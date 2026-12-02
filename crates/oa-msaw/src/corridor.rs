@@ -204,9 +204,9 @@ impl CorridorIndex {
             cell(f64::from(lon_e7) + dlon),
         );
         scratch.found.clear();
-        if scratch.stamp.len() < self.geoms.len() {
-            scratch.stamp.resize(self.geoms.len(), 0);
-        }
+        // Grown to one stamp per corridor of the index, never shrunk.
+        let stamps = self.geoms.len().max(scratch.stamp.len());
+        scratch.stamp.resize(stamps, 0);
         scratch.generation = scratch.generation.wrapping_add(1);
         if scratch.generation == 0 {
             // The stamps have come round: none may survive into the new count.
@@ -430,6 +430,28 @@ mod tests {
             small.near_into(400_000_000, -900_000_000, 0.0, &mut s),
             &[0]
         );
+    }
+
+    // REQ: OA-MSAW-054
+    #[test]
+    fn a_number_past_the_stamps_is_still_listed_once_by_search() {
+        // An index whose entries name corridors it holds no values for (none is built so): each is
+        // listed once, in the order the cells give them.
+        let ix = CorridorIndex {
+            entries: vec![(0, 0, 7), (0, 1, 3), (0, 1, 7), (0, 2, 3)],
+            geoms: Vec::new(),
+        };
+        let mut s = NearScratch::new();
+        assert_eq!(ix.near_into(0, 0, 20_000.0, &mut s), &[7, 3]);
+        assert!(s.stamp.is_empty());
+        // A corridor with stamps and one without in the same query.
+        let ix = CorridorIndex {
+            entries: vec![(0, 0, 0), (0, 0, 5), (0, 1, 0), (0, 1, 5)],
+            geoms: vec![CorridorGeom::default()],
+        };
+        let mut s = NearScratch::new();
+        assert_eq!(ix.near_into(0, 0, 20_000.0, &mut s), &[0, 5]);
+        assert_eq!(s.stamp, vec![1]);
     }
 
     // REQ: OA-MSAW-054

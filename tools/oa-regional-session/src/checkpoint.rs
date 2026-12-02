@@ -183,6 +183,44 @@ mod tests {
 
     // REQ: OA-MSAW-058
     #[test]
+    fn every_integer_width_and_byte_string_changes_the_hash() {
+        let h = |f: &dyn Fn(&mut CellHasher)| {
+            let mut x = CellHasher(0);
+            f(&mut x);
+            x.finish()
+        };
+        let empty = h(&|_| {});
+        assert_eq!(empty, 0);
+        let (a, b) = (h(&|x| x.write_u32(1)), h(&|x| x.write_u32(2)));
+        assert!(a != 0 && b != 0 && a != b);
+        let (a, b) = (h(&|x| x.write_u64(1)), h(&|x| x.write_u64(2)));
+        assert!(a != 0 && b != 0 && a != b);
+        let (a, b) = (h(&|x| x.write_usize(1)), h(&|x| x.write_usize(2)));
+        assert!(a != 0 && b != 0 && a != b);
+        let (a, b) = (h(&|x| x.write_i32(1)), h(&|x| x.write_i32(2)));
+        assert!(a != 0 && b != 0 && a != b);
+        let (a, b) = (h(&|x| x.write(b"ab")), h(&|x| x.write(b"ba")));
+        assert!(a != 0 && b != 0 && a != b);
+        assert_eq!(h(&|x| x.write(b"ab")), h(&|x| x.write(b"ab")));
+        assert_ne!(h(&|x| x.write(b"")), h(&|x| x.write(b"\x01")));
+        // Words are folded in order, and the same word is the same on every width of the word.
+        assert_ne!(
+            h(&|x| {
+                x.write_u32(1);
+                x.write_u32(2);
+            }),
+            h(&|x| {
+                x.write_u32(2);
+                x.write_u32(1);
+            })
+        );
+        assert_eq!(h(&|x| x.write_u32(7)), h(&|x| x.write_u64(7)));
+        assert_eq!(h(&|x| x.write_usize(7)), h(&|x| x.write_u64(7)));
+        assert_eq!(h(&|x| x.write_i32(7)), h(&|x| x.write_u32(7)));
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
     fn equal_cell_keys_hash_equal_and_neighbours_do_not_collide() {
         assert_eq!(hash_of((3, -4)), hash_of((3, -4)));
         assert_ne!(hash_of((3, -4)), hash_of((-4, 3)));
