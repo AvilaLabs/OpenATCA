@@ -1100,7 +1100,10 @@ mod tests {
         (x, mid.1 + (offs[k] * 18 - 5) * 16)
     }
 
-    fn list_with_blockers(blocked: &[(bool, usize)], mid: (i32, i32)) -> DisplayList {
+    // A candidate place: left side or not, and the row step.
+    type Place = (bool, usize);
+
+    fn list_with_blockers(blocked: &[Place], mid: (i32, i32)) -> DisplayList {
         let mut l = list_new(ListCaps {
             lines: 0,
             rects: 0,
@@ -1135,9 +1138,9 @@ mod tests {
     #[test]
     fn a_readout_takes_the_nearest_free_row_on_the_left_then_the_right() {
         let mid = (1000, 2000);
-        let all_left: Vec<(bool, usize)> = (0..9).map(|k| (true, k)).collect();
+        let all_left: Vec<Place> = (0..9).map(|k| (true, k)).collect();
         // (blocked places, the place expected, crowded)
-        let cases: Vec<(Vec<(bool, usize)>, (bool, usize), u32)> = vec![
+        let cases: Vec<(Vec<Place>, Place, u32)> = vec![
             (vec![], (true, 0), 0),
             (vec![(true, 0)], (true, 1), 0),
             (vec![(true, 0), (true, 1)], (true, 2), 0),
@@ -1174,7 +1177,7 @@ mod tests {
     #[test]
     fn a_readout_with_no_free_row_is_drawn_at_the_midpoint_and_counted() {
         let mid = (1000, 2000);
-        let all: Vec<(bool, usize)> = (0..9)
+        let all: Vec<Place> = (0..9)
             .map(|k| (true, k))
             .chain((0..9).map(|k| (false, k)))
             .collect();
