@@ -925,6 +925,33 @@ mod tests {
 
     // REQ: OA-DSP-008
     #[test]
+    fn only_the_layers_the_list_says_it_uses_are_drawn_whole_or_cached() {
+        let spec = spec(64, 48, 0);
+        let k = key(spec);
+        for layer in [2u8, 8] {
+            let mut l = list_new(caps()).unwrap();
+            push_line_w(&mut l, (0, 400), (1000, 400), 3, layer, 1).unwrap();
+            let mut scratch = raster_scratch_new(&caps()).unwrap();
+            let mut cache = static_cache_new(&spec).unwrap();
+            // The list says the layer is in use: the line is drawn, by both paths.
+            let mut drawn = buffer(&spec);
+            rasterize(&l, &spec, &mut drawn).unwrap();
+            assert_same(&l, &spec, &mut scratch, &mut cache, &k);
+            // The list says the layer is empty: nothing of it is drawn, by either path.
+            l.layers_used &= !(1 << layer);
+            let mut blank = buffer(&spec);
+            rasterize(&l, &spec, &mut blank).unwrap();
+            assert_ne!(drawn, blank);
+            let mut cache = static_cache_new(&spec).unwrap();
+            assert_same(&l, &spec, &mut scratch, &mut cache, &k);
+            let mut got = buffer(&spec);
+            rasterize_cached(&l, &spec, &mut got, &mut scratch, &mut cache, &k).unwrap();
+            assert_eq!(got, blank);
+        }
+    }
+
+    // REQ: OA-DSP-008
+    #[test]
     fn the_static_layers_end_below_the_text_layer() {
         let spec = spec(64, 48, 0);
         let mut l = list_new(caps()).unwrap();
