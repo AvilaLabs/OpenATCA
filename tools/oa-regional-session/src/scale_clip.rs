@@ -263,6 +263,11 @@ fn write_ppm(path: &Path, runtime: &RegionalRuntime) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Whether the frame `index` of the window gets a progress line: every tenth, when asked for.
+fn progress_due(progress: bool, index: u32) -> bool {
+    progress && index % 10 == 0
+}
+
 struct Stepper<'a> {
     config: &'a ClipConfig,
     runtime: RegionalRuntime,
@@ -298,7 +303,7 @@ impl Stepper<'_> {
             &mut self.totals.previous_rows,
         )
         .map_err(|text| format!("second {second}: {text}"))?;
-        if self.config.progress && index % 10 == 0 {
+        if progress_due(self.config.progress, index) {
             eprintln!(
                 "second {second} wall {:.0} s tracks {} events {} step {:.0} ms rss {} MiB ca_open {}",
                 self.started.elapsed().as_secs_f64(),
@@ -971,6 +976,19 @@ mod tests {
         assert!(body.contains("p50 2.5"));
         assert_eq!(crate::scale_run::report(result), format!("{header}{body}"));
         assert!(text.contains(&body));
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn a_progress_line_is_due_on_every_tenth_frame_when_asked_for() {
+        for index in [0, 10, 20, 100] {
+            assert!(progress_due(true, index), "{index}");
+            assert!(!progress_due(false, index), "{index}");
+        }
+        for index in [1, 5, 9, 11, 15, 19] {
+            assert!(!progress_due(true, index), "{index}");
+            assert!(!progress_due(false, index), "{index}");
+        }
     }
 
     type Summary = Result<Option<NormalizedStreamSummary>, String>;
