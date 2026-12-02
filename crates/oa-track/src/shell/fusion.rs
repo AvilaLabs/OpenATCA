@@ -754,10 +754,14 @@ impl CandList {
         let i = self.radars.iter().position(|&r| r != GONE_RADAR)?;
         self.list.get(i)
     }
-    fn push(&mut self, c: Cand) {
-        if self.list.len() >= self.list.capacity() && self.gone > 0 {
+    /// Makes room for `n` more records without a removal being needed later: while a batch is
+    /// processed places in the list must not move, so the removal is done here, before it.
+    fn make_room(&mut self, n: usize) {
+        if self.gone > 0 && self.list.len().saturating_add(n) > self.list.capacity() {
             self.compact();
         }
+    }
+    fn push(&mut self, c: Cand) {
         self.radars.push(c.radar);
         self.addrs.push(c.addr);
         self.list.push(c);
@@ -4211,6 +4215,8 @@ fn initiate_candidates(
     free.clear();
     anon.clear();
     cand_ix.clear();
+    // Each plot starts at most one candidate; the places of the list stay put until the next batch.
+    f.cands.make_room(plots.len());
     // Reserve the full-input classification pass before inspecting plots. If it cannot fit,
     // the refusal-accounting pass is separate, fixed at one pass over this input batch.
     if !charge_init_work(f, plots.len()) {
@@ -7755,6 +7761,7 @@ mod tests {
         full.push(cand(1, 1, 0));
         full.push(cand(1, 2, 0));
         full.mark_gone(0);
+        full.make_room(1);
         full.push(cand(2, 3, 0));
         assert_eq!((full.len(), full.list.len()), (2, 2));
         assert_eq!(full.position(1, 2), Some(0));
