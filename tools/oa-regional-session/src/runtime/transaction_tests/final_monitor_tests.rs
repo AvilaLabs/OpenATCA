@@ -894,6 +894,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // move (the 300th does not); with the symbols off the digest is the old b849f23b...; with them on,
 // every track, alert, receipt and counter of all 300 frames is identical and only the hashes differ
 // (checked by dumping both runs). The digest is taken without the three new first-report counters.
+// Combined pin of the alert tags, duplicate-code count and first-report symbols: with those fields cut from the
+// frame text, the first-report symbols off and the session marks off, the digest is b849f23b...ccaf and the
+// 300th frame hash a0d48ab0..., those of the base before any of them (checked).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -905,6 +908,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "15b6472dc16977db4b9521b63149c29aafcd87e6632c58a29325fcafb0c4e194"
+        "f6e89b48e2ca3103d7c6e44cddde107ba3faa24157137d8abc63729ae86ff6e4"
     );
 }

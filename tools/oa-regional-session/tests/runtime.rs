@@ -1591,6 +1591,8 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
 // the beacon bank's refusal count (`beacon_codes_refused`, in the flight driver statistics): both print 0
 // here; with those two lines cut from the text the previous hashes come back, and the rendered-frame
 // hashes did not change.
+// Combined pin of the tag, count and first-report causes above: with the new text fields cut, the symbols
+// off and the session marks off, every hash here is the base value (checked).
 // REQ: OA-REG-014
 #[test]
 fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
@@ -1659,12 +1661,12 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
         })
         .collect();
     let expected: [&str; 6] = [
-        "baseline 227645b081186db5f2950f540635e1f4e149ca1111d74c85415304622dd0b49a dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "opt_in de88180ebf1375e7e046df6f08633c034e2cb142ddc2aba5b7361cbba879e82e dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "mismatched_key a8eeaa660f3af50e36ae98715fbaaa78362633071d7a89f859beea418ba673be dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "duplicate b89df40ff29d7426ff8c7df4c21e4c1d095b7f051f5a5042baf54ce3b8910409 dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "plan_changed d301dbe138a32b455fa17622a701283a7b6d8eefa3322290e6a31a6e5be4fcd8 dc07c5e72dbfe6973ce9382e3caaa22a78066c63c6f35b2170f51bfb15f28c8b",
-        "unknown_flight 9739896dcb0ab327d0e13d5ae0e16b4baf34be6b7f0c59d4b2ab86af1653f44f 5bc152c23e19baae2e4f75eba2318c95e52de45a2181508ca0b801ccbcf42725",
+        "baseline 130975b36a0a462a10fc50200a38630ed2a2b8b9be368bbdee1983f0c6dbe3b7 dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
+        "opt_in 9222510b41ecc2ac2d852e30e39535cb4c2c16295450d516d7acf11b41450f9f dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
+        "mismatched_key fcc703d5ac3700d96747784918da0fc9a2e45c8f8461382c6b52f8b88aeba008 dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
+        "duplicate fd903113e0ce7d475f99b395d03f8e2fee83aa02261ba2153602ef52e66cad5f dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
+        "plan_changed 0827b5e6c8331f1991413b92f0a6abe5bfe0cc2637728b5c54d730c237372925 dc07c5e72dbfe6973ce9382e3caaa22a78066c63c6f35b2170f51bfb15f28c8b",
+        "unknown_flight 2ab0e9a6433a571e08a276c58da96e4cda72f172584bffc374965091af8ed95b 5bc152c23e19baae2e4f75eba2318c95e52de45a2181508ca0b801ccbcf42725",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
 }

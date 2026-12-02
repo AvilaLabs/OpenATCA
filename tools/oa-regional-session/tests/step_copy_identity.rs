@@ -33,18 +33,21 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // The default, peak, hour and CLI frame digests were re-recorded when a refused input began to
 // draw its REFUSED line on the status strip (the fixture session refuses items, and the frame
 // text prints that line among its warnings); the pixel digests did not change.
-const DEFAULT_FRAMES: &str = "5560ffedf13f024f387642cbe1be51f6224e81f57c80ffee0cffce3630cb75b3";
+// The frame and CLI digests below are the combined pin of the altitude count, tags, duplicate-code count and
+// first-report counters: with those fields cut from the text, the first-report symbols off and the session
+// marks off, each is the value of the base before them (checked); the pixel digests did not change.
+const DEFAULT_FRAMES: &str = "751c323699485fe31bc36ceb1809a53e4f267caa9a91f7508b2e6a286cefd42f";
 const DEFAULT_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const PEAK_FRAMES: &str = "5560ffedf13f024f387642cbe1be51f6224e81f57c80ffee0cffce3630cb75b3";
+const PEAK_FRAMES: &str = "751c323699485fe31bc36ceb1809a53e4f267caa9a91f7508b2e6a286cefd42f";
 const PEAK_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const HOUR_FRAMES: &str = "8e483f618f391335a9759c055e16b049c3e904f116ac06677b9415bccf789bff";
+const HOUR_FRAMES: &str = "1c2c4e83b53086f193b75cef329076e12b930dd358bf0248baabedc361254400";
 const HOUR_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const MSAW_FRAMES: &str = "a22a56f0e19f52305635dde1f5ac69452bb0ba1f370f03909e0d8aa48aa84d8d";
+const MSAW_FRAMES: &str = "53ec3b8e9a787b505d0e0be0566c8a92afd436a1eeb0c5db12eef48dd6ee58f2";
 const MSAW_PIXELS: &str = "e802470fa253fc147b2f27fd8a7d58f80ab61ee0f05bdaab4128ac43176876c6";
 const CLI_SESSION_FRAME_LINES: &str =
-    "c63a3b135027f29b08ca51b5b496a46a2fdda51f8c1c4cffbd03b805b41fbd21";
+    "f56746e0eb20a8a0187f831855cda910fbb588ac87aa7e2533767cdb86cab13c";
 const CLI_MSAW_FRAME_LINES: &str =
-    "fbf02fa79a81b066e42cc4cdb1abb9395470a13aaa1273c564e1fbf1de899e3e";
+    "6cf2f2c3ef4f47f3efea5cede005824e79a88cf4f5f2c2164d6479d4c83cda32";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
