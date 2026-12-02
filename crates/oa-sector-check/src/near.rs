@@ -10,7 +10,13 @@ use crate::{EdgeRef, Finding, Layer, Point, Work};
 /// Reports, for each active ring and each vertex of it, every edge of another active ring that
 /// the vertex is within `distance` of, unless the vertex lies on that other ring. Distance is the
 /// straight distance in the plane, in the units of the coordinates, compared exactly.
-pub(crate) fn near_misses(active: &[&Work<'_>], layer: Layer, distance: u32, sink: &mut Sink<'_>) {
+pub(crate) fn near_misses(
+    active: &[&Work<'_>],
+    layer: Layer,
+    distance: u32,
+    filtered: bool,
+    sink: &mut Sink<'_>,
+) {
     let limit = u128::from(distance);
     let limit2 = limit * limit;
     let mut hits: Vec<EdgeRef> = Vec::new();
