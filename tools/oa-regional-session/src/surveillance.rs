@@ -387,6 +387,8 @@ pub struct Surveillance {
     /// Addresses (strictly increasing) whose traffic detail is `SymbolOnly` in the current frame:
     /// the renderer draws their symbol and no data block, so block collection expects none.
     symbol_only_targets: Vec<u32>,
+    /// The controller's tools (range and bearing, halos, readouts, quick looks); empty draws nothing.
+    ctl: oa_display::core::ctl_tools::CtlTools,
     msaw: Option<crate::msaw_bridge::RegionalMsaw>,
     msaw_marker_budget: usize,
     baro_seen: BTreeMap<u32, BaroEvidence>,
@@ -722,6 +724,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             source.traffic_blocks.capacity(),
         )?,
         block_grid: source.block_grid.empty_like()?,
+        ctl: source.ctl.clone(),
         symbol_only_targets: crate::checkpoint::clone_vec(
             &source.symbol_only_targets,
             source.symbol_only_targets.capacity(),
@@ -1570,6 +1573,7 @@ pub fn surveillance_new_with_profile_and_ca(
             BLOCK_GRID_TEXT_ENTRIES,
         )?,
         symbol_only_targets: Vec::new(),
+        ctl: oa_display::core::ctl_tools::CtlTools::default(),
     })
 }
 
@@ -5353,6 +5357,30 @@ pub fn surveillance_frame_spec(s: &Surveillance) -> Result<oa_display::raster::F
     Ok(spec)
 }
 
+/// Applies one controller-tool entry. A trail length is applied to the scope's own history
+/// settings, from the next frame; the other tools draw with the next control presentation.
+pub fn surveillance_ctl_apply(
+    s: &mut Surveillance,
+    cmd: oa_display::core::ctl_tools::CtlCommand,
+) -> Result<(), &'static str> {
+    oa_display::core::ctl_tools::ctl_apply(&mut s.ctl, cmd)?;
+    if let oa_display::core::ctl_tools::CtlCommand::Trail(n) = cmd {
+        s.scope.cfg.style.trail_n = n;
+        s.scope.cfg.convert.trail_n = n;
+    }
+    Ok(())
+}
+
+/// The history length now in force for the scope's dots.
+pub fn surveillance_trail_n(s: &Surveillance) -> (u8, u8) {
+    (s.scope.cfg.style.trail_n, s.scope.cfg.convert.trail_n)
+}
+
+/// The sectors under quick look (at most `MAX_QUICK`).
+pub fn surveillance_ctl_quick(s: &Surveillance) -> Vec<[u8; 8]> {
+    oa_display::core::ctl_tools::ctl_quick(&s.ctl).to_vec()
+}
+
 /// Replace control primitives while retaining the exact observed/safety/map base. Input editing
 /// cannot accumulate old labels or consume another surveillance epoch (offline shell, C6/C7).
 pub fn surveillance_present_controls(
@@ -5458,6 +5486,15 @@ fn surveillance_present_controls_inner(
         &s.scope.view.proj,
     )
     .map_err(err)?;
+    if !oa_display::core::ctl_tools::ctl_is_empty(&s.ctl) {
+        oa_display::core::ctl_tools::append_ctl_tools(
+            &mut s.scope.list,
+            &s.scope.view.proj,
+            &targets_columns(&s.scope.set),
+            &s.ctl,
+        )
+        .map_err(err)?;
+    }
     oa_display::core::status_strip::append_regional_operator_rows(
         &mut s.scope.list,
         &status_plan,

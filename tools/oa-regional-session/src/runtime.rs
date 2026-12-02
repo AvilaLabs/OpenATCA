@@ -112,6 +112,7 @@ fn traffic_detail_for_current_view(
     view: Option<SharedFlightView>,
     runtime_centre: [u8; 4],
     identity_corroborated: bool,
+    quick_look: bool,
 ) -> oa_display::core::traffic::TrafficBlockDetail {
     use oa_display::core::traffic::TrafficBlockDetail;
 
@@ -129,7 +130,10 @@ fn traffic_detail_for_current_view(
             TrafficBlockDetail::AltitudeOnly
         };
     }
-    if runtime_centre == *b"ZAU\0"
+    // A flight owned by a sector under quick look gets its full block at any facility.
+    if quick_look && view.is_some() {
+        TrafficBlockDetail::Full
+    } else if runtime_centre == *b"ZAU\0"
         && view.is_some_and(|row| {
             matches!(
                 row.plan_state,
@@ -2866,6 +2870,7 @@ fn execute(
         let mut views = Vec::with_capacity(runtime.profile.max_flights);
         let mut current_flight_views = Vec::with_capacity(runtime.profile.surveillance.max_tracks);
         let runtime_centre = runtime.centre;
+        let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
         let flight_driver = &mut runtime.flights;
         let known_flights = &runtime.known_flights;
         let flight_liveness_now_ns = batch.receipt_ns;
@@ -2916,6 +2921,12 @@ fn execute(
                 candidate,
                 runtime_centre,
                 identity_corroborated,
+                identity_corroborated
+                    && candidate.is_some_and(|row| {
+                        quick_looks.iter().any(|&name| {
+                            oa_display::core::ctl_tools::owner_matches(row.owner_unit, name)
+                        })
+                    }),
             );
             current_flight_views.push(CurrentFlightView {
                 address: observed.address,
@@ -3506,6 +3517,24 @@ pub fn regional_has_selection(runtime: &RegionalRuntime) -> bool {
     oa_display::interaction::selection_kind(&runtime.interaction)
         != oa_display::interaction::SelectionKind::None
         || runtime.ownership_flight.is_some()
+}
+
+/// Applies one controller-tool entry and redraws the control layer. A refusal names its reason and
+/// changes nothing. The tools are aids: they never touch an alert, the safety layer or a flight.
+pub fn regional_ctl_apply(
+    runtime: &mut RegionalRuntime,
+    cmd: oa_display::core::ctl_tools::CtlCommand,
+) -> Result<[u8; 32], String> {
+    if runtime.failed || runtime.frame_sequence == 0 {
+        return Err("controller tools require a completed regional frame".into());
+    }
+    surveillance::surveillance_ctl_apply(&mut runtime.surveillance, cmd).map_err(String::from)?;
+    present_runtime_controls(runtime)
+}
+
+/// The history length in force for the scope's dots: drawn, and converted.
+pub fn regional_trail_n(runtime: &RegionalRuntime) -> (u8, u8) {
+    surveillance::surveillance_trail_n(&runtime.surveillance)
 }
 
 /// Clear only operator selection; captured authority requests retain their own full identity.

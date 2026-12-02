@@ -28,8 +28,8 @@ pub mod shell;
 
 pub use crate::core::raster::MAX_DISPLAY_PIXELS;
 pub use crate::core::{
-    alert_markers, coast_list, font, interaction, list, ownership, palette, project, raster,
-    raster_cache, safety, scene, status_area, status_strip, text, traffic, workstation,
+    alert_markers, coast_list, ctl_tools, font, interaction, list, ownership, palette, project,
+    raster, raster_cache, safety, scene, status_area, status_strip, text, traffic, workstation,
 };
 #[cfg(not(all(
     target_arch = "wasm32",

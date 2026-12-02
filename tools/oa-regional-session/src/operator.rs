@@ -11,6 +11,7 @@ use crate::runtime::{
 use crate::session::{flush_receipt_group, push_event, session_cursor_new, ReceiptBatch};
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH, MAX_FRAMES};
 use oa_airspace::core::model::Model;
+use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind, MAX_HALO_TENTHS};
 use oa_display::interaction::{
     FlightIdentity, Intent, PendingTake, TakeConfirm, TargetView, ENTRY_MESSAGES,
 };
@@ -57,6 +58,8 @@ pub enum Action {
     Undo,
     /// The second keystroke that confirms a pending take.
     Enter,
+    /// A controller tool: range and bearing, halo, separation readout, trail length, quick look.
+    Ctl(CtlCommand),
     Quit,
 }
 
@@ -282,6 +285,30 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
             }
             Ok(Action::Actor(parsed))
         }
+        ["RBL", a, b] => Ok(Action::Ctl(CtlCommand::Line(
+            parse_anchor(a)?,
+            parse_anchor(b)?,
+        ))),
+        ["HALO", address, nm] => Ok(Action::Ctl(CtlCommand::Halo(
+            parse_address(address, "HALO")?,
+            parse_tenths(nm)?,
+        ))),
+        ["SEP", a, b] => Ok(Action::Ctl(CtlCommand::Sep(
+            parse_address(a, "SEP")?,
+            parse_address(b, "SEP")?,
+        ))),
+        ["TRAIL", n] => Ok(Action::Ctl(CtlCommand::Trail(
+            n.parse::<u8>().map_err(|_| "TRAIL must be 0 to 10")?,
+        ))),
+        ["LOOK", name] => Ok(Action::Ctl(CtlCommand::Look(parse_unit_name(name)?))),
+        ["CLEAR", kind] => Ok(Action::Ctl(CtlCommand::Clear(match *kind {
+            "RBL" => CtlKind::Lines,
+            "HALO" => CtlKind::Halos,
+            "SEP" => CtlKind::Seps,
+            "LOOK" => CtlKind::Looks,
+            "ALL" => CtlKind::All,
+            _ => return Err("CLEAR takes RBL, HALO, SEP, LOOK or ALL".into()),
+        }))),
         ["ASSIGNED", feet] => Ok(Action::Intent(Intent::SetAssignedAltitude(
             feet.parse::<i32>()
                 .map_err(|_| "ASSIGNED requires integer feet")?,
@@ -297,6 +324,86 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
         ["HO_TAKE", unit] => Ok(Action::Intent(Intent::TakeHandoff(parse_unit(unit)?))),
         ["HO_CANCEL", unit] => Ok(Action::Intent(Intent::CancelHandoff(parse_unit(unit)?))),
         _ => Err("unknown or malformed console action".into()),
+    }
+}
+
+fn parse_address(text: &str, verb: &str) -> Result<u32, String> {
+    let text = text.strip_prefix("0x").unwrap_or(text);
+    match u32::from_str_radix(text, 16) {
+        Ok(a) if a != 0 && a <= 0x01ff_ffff => Ok(a),
+        _ => Err(format!(
+            "{verb} requires a positive full hexadecimal address"
+        )),
+    }
+}
+
+/// A target address, or a fixed point as `lat,lon` in decimal degrees.
+fn parse_anchor(text: &str) -> Result<Anchor, String> {
+    let Some((lat, lon)) = text.split_once(',') else {
+        return Ok(Anchor::Target(parse_address(text, "RBL")?));
+    };
+    let e7 = |s: &str, limit: f64| {
+        s.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && v.abs() <= limit)
+            .map(|v| (v * 1e7).round() as i32)
+            .ok_or_else(|| "RBL point must be lat,lon in decimal degrees".to_owned())
+    };
+    Ok(Anchor::Point {
+        lat_e7: e7(lat, 90.0)?,
+        lon_e7: e7(lon, 180.0)?,
+    })
+}
+
+/// A halo radius in nautical miles, to 0.1, as tenths.
+fn parse_tenths(text: &str) -> Result<u16, String> {
+    let bad = || format!("HALO radius must be 0.1 to {} NM", MAX_HALO_TENTHS / 10);
+    let (whole, frac) = text.split_once('.').unwrap_or((text, "0"));
+    if frac.len() != 1 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let whole = whole.parse::<u16>().map_err(|_| bad())?;
+    let tenths = whole
+        .checked_mul(10)
+        .and_then(|w| w.checked_add(u16::from(frac.as_bytes()[0] - b'0')))
+        .ok_or_else(bad)?;
+    if tenths == 0 || tenths > MAX_HALO_TENTHS {
+        return Err(bad());
+    }
+    Ok(tenths)
+}
+
+/// A unit or sector name: one to eight uppercase letters or digits.
+fn parse_unit_name(text: &str) -> Result<[u8; 8], String> {
+    if text.is_empty()
+        || text.len() > 8
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return Err("LOOK needs one to eight uppercase letters or digits".into());
+    }
+    let mut name = [0u8; 8];
+    for (slot, b) in name.iter_mut().zip(text.bytes()) {
+        *slot = b;
+    }
+    Ok(name)
+}
+
+/// The console row for an accepted tool entry.
+fn ctl_label(command: CtlCommand) -> String {
+    match command {
+        CtlCommand::Line(..) => "RBL SET".to_owned(),
+        CtlCommand::Halo(address, tenths) => {
+            format!("HALO {address:X} {}.{} NM", tenths / 10, tenths % 10)
+        }
+        CtlCommand::Sep(..) => "SEP SET".to_owned(),
+        CtlCommand::Trail(n) => format!("TRAIL {n} FROM NEXT FRAME"),
+        CtlCommand::Look(name) => format!(
+            "LOOK {} FROM NEXT FRAME",
+            String::from_utf8_lossy(name.split(|&b| b == 0).next().unwrap_or(&[]))
+        ),
+        CtlCommand::Clear(_) => "CLEARED".to_owned(),
     }
 }
 
@@ -758,6 +865,7 @@ impl SessionRunner {
             Action::Preview(intent) => self.preview_entry(intent, ordinal, stamp)?,
             Action::Undo => self.undo(ordinal, stamp)?,
             Action::Enter => self.enter(ordinal, stamp)?,
+            Action::Ctl(command) => self.ctl(command, ordinal, stamp)?,
             Action::Quit => {
                 if !self.queue.is_empty() {
                     return Err("QUIT with queued local commands is unresolved".into());
@@ -893,6 +1001,25 @@ impl SessionRunner {
         ));
         self.current_frame = Some(frame);
         Ok(())
+    }
+
+    /// A controller tool entry. Tools are aids: no flight, alert or queue is touched, and a refusal
+    /// is journaled and shown with its reason.
+    fn ctl(&mut self, command: CtlCommand, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
+        self.reserve_presentation_update()?;
+        match crate::runtime::regional_ctl_apply(&mut self.runtime, command) {
+            Ok(digest) => {
+                operator_journal_push(
+                    &mut self.journal,
+                    format!(
+                        "CTL\t{ordinal}\t{command:?}\t{}\n",
+                        oa_sha256::to_hex(&digest)
+                    ),
+                )?;
+                self.update_overlay(&ctl_label(command), ordinal, stamp)
+            }
+            Err(reason) => self.refusal(ordinal, &reason),
+        }
     }
 
     fn select(&mut self, address: u32, ordinal: u64) -> Result<(), String> {
@@ -2643,6 +2770,94 @@ mod entry_console_tests {
             .filter(|line| line.starts_with(&format!("{kind}\t")))
             .map(str::to_owned)
             .collect()
+    }
+
+    // REQ: OA-DSP-033
+    #[test]
+    fn controller_tool_entries_parse_and_refuse_with_a_reason() {
+        use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
+        assert_eq!(
+            parse_action("RBL ABC101 ABC102"),
+            Ok(Action::Ctl(CtlCommand::Line(
+                Anchor::Target(0xABC101),
+                Anchor::Target(0xABC102)
+            )))
+        );
+        assert_eq!(
+            parse_action("RBL ABC101 41.5,-87.25"),
+            Ok(Action::Ctl(CtlCommand::Line(
+                Anchor::Target(0xABC101),
+                Anchor::Point {
+                    lat_e7: 415_000_000,
+                    lon_e7: -872_500_000
+                }
+            )))
+        );
+        assert_eq!(
+            parse_action("HALO ABC101 5"),
+            Ok(Action::Ctl(CtlCommand::Halo(0xABC101, 50)))
+        );
+        assert_eq!(
+            parse_action("HALO ABC101 2.5"),
+            Ok(Action::Ctl(CtlCommand::Halo(0xABC101, 25)))
+        );
+        assert!(parse_action("HALO ABC101 0").is_err());
+        assert!(parse_action("HALO ABC101 101").is_err());
+        assert!(parse_action("HALO ABC101 2.55").is_err());
+        assert!(parse_action("RBL ABC101 91,0").is_err());
+        assert!(parse_action("SEP ABC101 0").is_err());
+        assert_eq!(
+            parse_action("TRAIL 10"),
+            Ok(Action::Ctl(CtlCommand::Trail(10)))
+        );
+        assert!(parse_action("TRAIL -1").is_err());
+        assert_eq!(
+            parse_action("LOOK ZAU12"),
+            Ok(Action::Ctl(CtlCommand::Look(*b"ZAU12\0\0\0")))
+        );
+        assert!(parse_action("LOOK zau").is_err());
+        assert_eq!(
+            parse_action("CLEAR ALL"),
+            Ok(Action::Ctl(CtlCommand::Clear(CtlKind::All)))
+        );
+        assert!(parse_action("CLEAR EVERYTHING").is_err());
+    }
+
+    // REQ: OA-DSP-033
+    #[test]
+    fn controller_tools_draw_follow_refuse_and_leave_flights_alone() {
+        let (mut runner, output) = runner("ctl-tools");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        let before = regional_pixels(&runner.runtime).unwrap().to_vec();
+        run(&mut runner, 0, "RBL ABC101 ABC102");
+        run(&mut runner, 0, "HALO ABC101 3");
+        run(&mut runner, 0, "SEP ABC101 ABC102");
+        let with_tools = regional_pixels(&runner.runtime).unwrap().to_vec();
+        let differing = before
+            .iter()
+            .zip(&with_tools)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(differing > 500, "tools drew {differing} bytes");
+        std::fs::write(output.join("ctl-tools.rgba"), &with_tools).unwrap();
+        // The bounds refuse with a reason, journaled.
+        for pair in [
+            "ABC101 41.0,-87.0",
+            "ABC101 41.1,-87.0",
+            "ABC101 41.2,-87.0",
+            "ABC101 41.3,-87.0",
+        ] {
+            run(&mut runner, 0, &format!("RBL {pair}"));
+        }
+        assert!(journal(&runner).contains("RBL table full (4 lines)"));
+        run(&mut runner, 0, "TRAIL 10");
+        assert_eq!(crate::runtime::regional_trail_n(&runner.runtime), (10, 10));
+        run(&mut runner, 0, "CLEAR ALL");
+        // Tools are aids: no entry was queued for a flight and the journal records each one.
+        assert!(runner.queue.is_empty());
+        assert!(!rows(&journal(&runner), "CTL").is_empty());
+        run(&mut runner, 0, "NEXT");
     }
 
     // REQ: OA-UI-021
