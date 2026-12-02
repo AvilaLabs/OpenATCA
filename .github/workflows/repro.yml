@@ -4,8 +4,8 @@ name: cross-host reproducible build
 # fails the run and prints, per binary, the ELF sections and first byte offsets that differ.
 # The same-host cold-clone replay is recorded separately; this is the cross-host check.
 # The compile itself runs in one fixed directory with one fixed cargo home on both hosts:
-# oa-sealed embeds the build directory through CARGO_MANIFEST_DIR, and cargo hashes RUSTFLAGS
-# (which name those directories) into the symbol metadata. Checkouts, homes and images differ.
+# oa-sealed embeds the build directory through CARGO_MANIFEST_DIR, and the path-remap flags name
+# the cargo home. Checkouts, homes and images differ.
 on:
   workflow_dispatch:
   schedule:
@@ -52,8 +52,8 @@ jobs:
           fi
           sudo mkdir -p /opt/openatca-build
           sudo chown "$(id -u)" /opt/openatca-build
-          # Cargo hashes RUSTFLAGS into every crate's metadata (symbol hashes, section order), so the
-          # flags must be byte-identical on both hosts: fixed cargo home, fixed build directory.
+          # RUSTFLAGS name these directories, so a fixed cargo home and build directory keep the flags
+          # byte-identical on both hosts.
           export CARGO_HOME=/opt/openatca-build/cargo
           mkdir -p "$CARGO_HOME"
           git clone -q --no-hardlinks "$GITHUB_WORKSPACE/$CHECKOUT" /opt/openatca-build/src
