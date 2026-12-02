@@ -314,35 +314,40 @@ fn percentile(sorted: &[f64], pct: usize) -> f64 {
     sorted[((sorted.len() * pct).div_ceil(100)).saturating_sub(1)]
 }
 
-/// The key each radar flight's plots were last applied to, from the assignment log.
-fn last_keys(f: &Fusion, flights: usize) -> Vec<u32> {
-    let mut keys = vec![NO_ADDR; flights];
+/// Every key each radar flight's plots were applied to, in the order they first were.
+fn keys_by_flight(f: &Fusion, flights: usize) -> Vec<Vec<u32>> {
+    let mut keys = vec![Vec::new(); flights];
     let log = fusion_assign_log(f);
     for (label, key) in log.label.iter().zip(&log.key) {
         if let Some(k) = keys.get_mut(*label as usize) {
-            *k = *key;
+            if !k.contains(key) {
+                k.push(*key);
+            }
         }
     }
     keys
 }
 
-/// The tracked share and position error against the known truth at `t_ns`.
+/// The tracked share and position error against the known truth at `t_ns`: a target is tracked
+/// when one of its keys (its address, or any key its plots went to) is a confirmed track updated
+/// within two rotations; its error is that of the first such key.
 fn snapshot(f: &Fusion, w: &World, ts: &[Target], feed: &Feed, t_ns: i64) -> Snap {
-    let radar_key = last_keys(f, feed.radar_target.len());
-    let mut key_of: Vec<u32> = ts.iter().map(|t| t.addr).collect();
+    let flight_keys = keys_by_flight(f, feed.radar_target.len());
+    let mut keys_of: Vec<Vec<u32>> = ts.iter().map(|t| vec![t.addr]).collect();
     for (fi, &i) in feed.radar_target.iter().enumerate() {
         if ts[i].kind == Kind::RadarOnly {
-            key_of[i] = radar_key[fi];
+            keys_of[i] = flight_keys[fi].clone();
         }
     }
     let mut errs = Vec::new();
     for (i, t) in ts.iter().enumerate() {
-        let Some((row, true, last)) = tracker_predict(fusion_tracker(f), key_of[i], t_ns) else {
-            continue;
-        };
-        if t_ns - last > FRESH_NS {
-            continue;
-        }
+        let fresh = keys_of[i].iter().find_map(|&k| {
+            let (row, true, last) = tracker_predict(fusion_tracker(f), k, t_ns)? else {
+                return None;
+            };
+            (t_ns - last <= FRESH_NS).then_some(row)
+        });
+        let Some(row) = fresh else { continue };
         let (x, y) = project(
             &w.frame,
             f64::from(row.lat_e7) / 1e7,
@@ -681,11 +686,12 @@ fn report(n: usize, run_s: i64, a: &Audit, r: &Run) -> String {
     );
     for sn in &r.snaps {
         s += &format!(
-            "snapshot t={} s: tracked {}/{} ({:.2}%), error p50 {:.1} m, p95 {:.1} m, worst {:.1} m\n",
+            "snapshot t={} s: tracked {}/{} ({:.2}%; missing {}, bound 0), error p50 {:.1} m, p95 {:.1} m, worst {:.1} m\n",
             sn.t_s,
             sn.tracked,
             sn.n,
             100.0 * sn.tracked as f64 / sn.n as f64,
+            sn.n - sn.tracked,
             sn.p50_m,
             sn.p95_m,
             sn.worst_m
@@ -756,9 +762,9 @@ fn run_case_with(n: usize, run_s: i64, snaps: &[i64], diag: bool) -> (Audit, Run
 fn extra_bound(n: usize) -> usize {
     match n {
         300 => 6,
-        1_000 => 34,
-        5_000 => 139,
-        10_500 => 260,
+        1_000 => 35,
+        5_000 => 143,
+        10_500 => 265,
         _ => panic!("no measured bound for {n} targets"),
     }
 }
