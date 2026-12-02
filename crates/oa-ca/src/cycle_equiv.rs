@@ -320,8 +320,16 @@ fn same_alerts(a: &[Alert], b: &[Alert], what: &str, ctx: &str) {
     }
 }
 
-fn same_cands(a: &[Cand], b: &[Cand], ctx: &str) {
-    assert_eq!(a, b, "candidate order {ctx}");
+/// The candidates the cycle evaluated are in the oracle's order; the rest, which only keep their
+/// alerts alive whatever their order, are the same set.
+fn same_cands(a: &[Cand], b: &[Cand], eval_budget: usize, ctx: &str) {
+    assert_eq!(a.len(), b.len(), "candidate count {ctx}");
+    let n = eval_budget.min(a.len());
+    assert_eq!(a[..n], b[..n], "candidate order {ctx}");
+    let (mut ta, mut tb) = (a[n..].to_vec(), b[n..].to_vec());
+    ta.sort_unstable();
+    tb.sort_unstable();
+    assert_eq!(ta, tb, "candidates past the budget {ctx}");
 }
 
 /// Everything one cycle left in the two rigs, equal or the test fails.
@@ -358,7 +366,7 @@ fn compare(
         format!("{:?}", old.net),
         "state table {ctx}"
     );
-    same_cands(&new.st.cands, &old.st.cands, ctx);
+    same_cands(&new.st.cands, &old.st.cands, new.st.cfg.eval_budget, ctx);
     assert_eq!(new.st.obs.len(), old.st.obs.len(), "tracks {ctx}");
 }
 
@@ -614,14 +622,19 @@ fn a_frame_is_made_only_for_a_track_whose_pair_is_evaluated() {
 #[test]
 #[ignore = "timing harness, run in release"]
 fn timing_of_one_cycle_old_against_new() {
-    for (name, hub) in [("dense", 100usize), ("spread", 1)] {
+    // The last kind evaluates 5,000 of the dense candidates (the partial sort's case).
+    for (name, hub, budget) in [
+        ("dense", 100usize, 1usize << 22),
+        ("spread", 1, 1 << 22),
+        ("dense-budget-5000", 100, 5_000),
+    ] {
         for n in [1_000usize, 4_000, 10_000] {
             let mut g = Lcg(99);
             let mut c = config();
             c.max_tracks = n;
             c.max_open = 4_096;
             c.max_candidates = 1 << 22;
-            c.eval_budget = 1 << 22;
+            c.eval_budget = budget;
             c.work_budget = u64::MAX / 2;
             let mut rows = Vec::new();
             for h in 0..n.div_ceil(hub) {
@@ -678,6 +691,214 @@ fn timing_of_one_cycle_old_against_new() {
                 t_old * 1e3 / f64::from(reps),
                 t_new * 1e3 / f64::from(reps)
             );
+        }
+    }
+}
+
+/// A level, known-altitude, stationary track for the hand-made pairs.
+fn still(g: &mut Lcg, lat: f64, lon: f64, addr: u32, alt: f32) -> CaTrack {
+    let mut o = track(g, lat, lon, addr, false);
+    o.r95_m = 0.0;
+    o.alt_ft = alt;
+    o.vrate_fpm = 0.0;
+    o.ground = AIRBORNE;
+    o.flags = 0;
+    o
+}
+
+/// One cycle of the new code and the oracle over `rows`, compared in full.
+fn both(c: &CaConfig, rows: &[CaTrack]) -> (Rig, crate::cycle::CycleOut) {
+    let (mut new, mut old) = (rig(c, 64), rig(c, 64));
+    let a = crate::cycle::ca_cycle(
+        &mut new.st,
+        10 * S,
+        rows,
+        &mut new.alerts,
+        &mut new.events,
+        &mut new.net,
+    );
+    let b = crate::cycle_oracle::ca_cycle(
+        &mut old.st,
+        10 * S,
+        rows,
+        &mut old.alerts,
+        &mut old.events,
+        &mut old.net,
+    );
+    compare(&new, &old, &a, &b, "hand-made");
+    (new, a)
+}
+
+/// A configuration whose largest vertical minimum (5,000 ft, in a box the pairs are not in) lets a
+/// pair 1,000 ft apart through the grid, while the default (300 ft) is what the pair gets.
+fn tall_config() -> CaConfig {
+    let mut c = config();
+    c.volumes[0] = Volume {
+        v_ft: 5_000.0,
+        ..vol(5_000.0, 5_000.0)
+    };
+    c.n_volumes = 1;
+    c
+}
+
+// REQ: OA-CA-011
+#[test]
+fn a_pair_whose_vertical_loss_is_empty_skips_the_velocity_conversions_at_its_edge_exactly() {
+    // Level pair, 2 km apart, inside the horizontal limit. Altitude gap 300 ft is not inside the
+    // 300 ft limit (strict): no conflict; 299 ft is: a conflict.
+    for (gap, conflict) in [
+        (301.0f32, false),
+        (300.0, false),
+        (299.0, true),
+        (0.0, true),
+    ] {
+        let mut g = Lcg(5);
+        let rows = [
+            still(&mut g, 41.0, -88.0, 1, 9_000.0),
+            still(&mut g, 41.018, -88.0, 2, 9_000.0 + gap),
+        ];
+        let (r, out) = both(&tall_config(), &rows);
+        assert_eq!(out.stats.evaluated, 1, "{gap}");
+        assert_eq!(out.stats.in_conflict, u64::from(conflict), "{gap}");
+        // The conversion at the origin was made only when the pair was not skipped.
+        assert_eq!(r.st.origin_vel[0].is_some(), conflict, "{gap}");
+        assert!(r.st.frames[0].is_some(), "{gap}");
+    }
+}
+
+// REQ: OA-CA-011
+#[test]
+fn the_vertical_skip_is_not_taken_when_a_rate_or_altitude_is_unknown() {
+    for (alt, rate) in [(f32::NAN, 0.0f32), (9_000.0 + 1_000.0, f32::NAN)] {
+        let mut g = Lcg(6);
+        let mut a = still(&mut g, 41.0, -88.0, 1, 9_000.0);
+        let mut b = still(&mut g, 41.018, -88.0, 2, alt);
+        a.vrate_fpm = 0.0;
+        b.vrate_fpm = rate;
+        let (r, out) = both(&tall_config(), &[a, b]);
+        // The horizontal-only test: in conflict, flagged, and the conversion was made.
+        assert_eq!(out.stats.in_conflict, 1);
+        assert_eq!(
+            out.stats.alt_unknown_pairs + out.stats.rate_unknown_pairs,
+            1
+        );
+        assert!(r.st.origin_vel[0].is_some());
+    }
+}
+
+// REQ: OA-CA-011
+#[test]
+fn the_chart_guard_of_the_skip_is_inclusive_at_ten_thousand_kilometres() {
+    use crate::cycle::{chart_holds, CHART_HOLDS_M};
+    assert_eq!(CHART_HOLDS_M, 1.0e7);
+    assert!(chart_holds(0.0));
+    assert!(chart_holds(CHART_HOLDS_M));
+    assert!(chart_holds(CHART_HOLDS_M * (1.0 - f64::EPSILON)));
+    assert!(!chart_holds(CHART_HOLDS_M * (1.0 + f64::EPSILON)));
+    assert!(!chart_holds(f64::INFINITY));
+    assert!(!chart_holds(f64::NAN));
+}
+
+// REQ: OA-CA-011
+#[test]
+fn the_origin_velocity_of_a_track_is_the_one_the_conversion_gives_at_the_antimeridian_and_poles() {
+    // Tracks over the antimeridian, at both poles and on the equator, each near another: every
+    // pair is evaluated (known altitudes inside the limit) and each track's cached velocity is the
+    // direct conversion in its own frame, bit for bit.
+    let spots = [
+        (0.0, 179.9995),
+        (0.0, -179.9995),
+        (89.9999, 10.0),
+        (89.9999, -170.0),
+        (-89.9999, 10.0),
+        (-89.9999, 100.0),
+        (60.0, 179.9999),
+        (60.0, -179.9999),
+    ];
+    let mut g = Lcg(8);
+    let mut rows = Vec::new();
+    for (k, (la, lo)) in spots.into_iter().enumerate() {
+        let mut o = still(&mut g, la, lo, k as u32 + 1, 9_000.0);
+        o.vel_east_mps = 120.0 + 7.0 * k as f32;
+        o.vel_north_mps = -90.0 + 11.0 * k as f32;
+        rows.push(o);
+    }
+    let mut c = config();
+    c.grid_band_m = 40_000.0;
+    let (r, out) = both(&c, &rows);
+    assert!(out.stats.evaluated >= 3, "{}", out.stats.evaluated);
+    let mut checked = 0;
+    for (k, o) in r.st.obs.iter().enumerate() {
+        if let Some(Some(v)) = r.st.origin_vel[k] {
+            let f = oa_geo::aeqd::frame_new(o.lat_deg, o.lon_deg);
+            let d = oa_geo::aeqd::try_frame_from_true_velocity_at(
+                &f,
+                0.0,
+                0.0,
+                f64::from(o.vel_east_mps),
+                f64::from(o.vel_north_mps),
+            )
+            .unwrap();
+            assert_eq!(
+                [v.0.to_bits(), v.1.to_bits()],
+                [d.0.to_bits(), d.1.to_bits()]
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 3, "{checked}");
+}
+
+/// A fixed set of tracks and a cycle at each budget about the candidate count.
+fn budget_rows() -> (CaConfig, Vec<CaTrack>) {
+    let c = config();
+    let mut g = Lcg(11);
+    let rows = make_rows(&mut g, Kind::Hubs, &ca_new(&c).unwrap());
+    (c, rows)
+}
+
+// REQ: OA-CA-011
+#[test]
+fn the_partial_sort_gives_the_oracles_cycle_below_at_and_above_the_budget() {
+    let (c, rows) = budget_rows();
+    let (_, full) = both(&c, &rows);
+    let n = full.stats.candidates as usize;
+    assert!(n >= 20, "{n}");
+    for budget in [1, 2, n / 2, n - 1, n, n + 1, 3 * n] {
+        let mut c = c;
+        c.eval_budget = budget;
+        let (r, out) = both(&c, &rows);
+        assert_eq!(
+            out.stats.evaluated + out.stats.eval_failed,
+            n.min(budget) as u64,
+            "{budget}"
+        );
+        assert_eq!(
+            out.stats.not_evaluated,
+            (n - n.min(budget)) as u64,
+            "{budget}"
+        );
+        assert_eq!(r.st.cands.len(), n, "{budget}");
+    }
+}
+
+// REQ: OA-CA-011
+#[test]
+fn the_partial_sort_orders_the_prefix_and_keeps_every_item() {
+    use crate::cycle::order_first;
+    let mut g = Lcg(13);
+    for len in [0usize, 1, 2, 5, 40] {
+        let items: Vec<u32> = (0..len).map(|_| g.below(1_000) as u32).collect();
+        let mut want = items.clone();
+        want.sort_unstable();
+        for n in [0, 1, len.saturating_sub(1), len, len + 1] {
+            let mut got = items.clone();
+            order_first(&mut got, n, |a, b| a.cmp(b));
+            let k = n.min(len);
+            assert_eq!(got[..k], want[..k], "{len} {n}");
+            let mut rest = got.clone();
+            rest.sort_unstable();
+            assert_eq!(rest, want, "{len} {n}");
         }
     }
 }

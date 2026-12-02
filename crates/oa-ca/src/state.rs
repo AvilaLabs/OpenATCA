@@ -72,6 +72,9 @@ pub struct CaState {
     pub(crate) speed: Vec<f64>,
     /// Azimuthal frame of each track, made at its first evaluation in the cycle (`None` before).
     pub(crate) frames: Vec<Option<Frame>>,
+    /// The true velocity of each track converted at its own frame's origin: `None` before a pair
+    /// needs it, then the conversion's result (it is a function of the track alone).
+    pub(crate) origin_vel: Vec<Option<Option<(f64, f64)>>>,
     pub(crate) keys: Vec<u64>,
     pub(crate) cands: Vec<Cand>,
     /// The candidates with their evaluation-order key, for one sort (`sort_for_evaluation`).
@@ -107,6 +110,7 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         unit: checkpoint_vec(&state.unit, state.cfg.max_tracks)?,
         speed: checkpoint_vec(&state.speed, state.cfg.max_tracks)?,
         frames: checkpoint_vec(&state.frames, state.cfg.max_tracks)?,
+        origin_vel: checkpoint_vec(&state.origin_vel, state.cfg.max_tracks)?,
         keys: checkpoint_vec(&state.keys, state.cfg.max_tracks)?,
         cands: checkpoint_vec(&state.cands, state.cfg.max_candidates)?,
         sort_keys: checkpoint_vec(&state.sort_keys, state.sort_keys_max)?,
@@ -294,6 +298,7 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
         unit: table(cfg.max_tracks)?,
         speed: table(cfg.max_tracks)?,
         frames: table(cfg.max_tracks)?,
+        origin_vel: table(cfg.max_tracks)?,
         keys: table(cfg.max_tracks)?,
         cands: table(cfg.max_candidates)?,
         sort_keys: table(cfg.max_candidates.min(SORT_KEYS_MAX))?,

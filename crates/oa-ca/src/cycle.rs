@@ -9,7 +9,7 @@ use oa_safety::inhibit::{
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
 use crate::grid::{exact_radius, grid_build, grid_scan, MAX_LAT_DEG};
-use crate::solve::{predict, Prediction, Vertical};
+use crate::solve::{predict, vertical_span, Prediction, Vertical};
 use crate::state::{alert_push, AltRec, CaState, Cand};
 use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
@@ -328,6 +328,19 @@ struct Seen {
     ground_either: bool,
 }
 
+/// A separation, metres, within which every point of the chart of a frame is inside its domain
+/// (`aeqd` refuses a point at `rho > half` or `c >= PI - ANTIPODE_MARGIN_RAD`, `c = rho / r`;
+/// `r` is at least `a sqrt(1 - e2)`, 6.356e6 m, so the domain's radius is at least 1.99e7 m). It
+/// is not a limit on what is evaluated, only on when the vertical early-out may skip the
+/// velocity conversions that could refuse a farther pair.
+pub(crate) const CHART_HOLDS_M: f64 = 1.0e7;
+
+/// True when a pair this far apart (the `h_now` of `evaluate`, the `rho` the chart tests) is
+/// inside the chart of either frame, so the conversions of its velocities cannot refuse it.
+pub(crate) fn chart_holds(h_now: f64) -> bool {
+    h_now <= CHART_HOLDS_M
+}
+
 /// Exact geometry of one candidate pair, and the alert it opens or extends. False if the pair
 /// could not be evaluated (a projection failed).
 fn evaluate(
@@ -369,14 +382,60 @@ fn evaluate(
         stats.beyond_reach += 1;
         return true;
     }
-    let (Some((vix, viy)), Some((vjx, vjy))) = (
+    let alt_known = oi.alt_ft.is_finite() && oj.alt_ft.is_finite();
+    let mid_alt = (f64::from(oi.alt_ft) + f64::from(oj.alt_ft)) / 2.0;
+    let lat_e7 = oa_ieee::round((oi.lat_deg + oj.lat_deg) / 2.0 * 1.0e7) as i32;
+    let lon_e7 = oa_ieee::round(mid_lon(oi.lon_deg, oj.lon_deg) * 1.0e7) as i32;
+    let (h_min, v_min) = volume_minima(&st.cfg, lat_e7, lon_e7, alt_known.then_some(mid_alt));
+    let h_eff = h_min + f64::from(oi.r95_m) + f64::from(oj.r95_m);
+    let mut v_eff = v_min;
+    for o in [&oi, &oj] {
+        if o.flags & (F_COAST | F_UNCERTAIN) != 0 {
+            v_eff += COAST_V_ALLOWANCE_FT;
+        }
+    }
+    let mut flags = track_flags(&oi) | track_flags(&oj);
+    let rate_known = oi.vrate_fpm.is_finite() && oj.vrate_fpm.is_finite();
+    let vert = (alt_known && rate_known).then(|| Vertical {
+        dz_ft: f64::from(oj.alt_ft) - f64::from(oi.alt_ft),
+        dvz_fps: (f64::from(oj.vrate_fpm) - f64::from(oi.vrate_fpm)) / 60.0,
+        v_eff_ft: v_eff,
+    });
+    // A pair whose vertical loss interval is empty has no conflict whatever the horizontal motion
+    // is: `predict` is `conflict_span` then more, `conflict_span` is `combine_spans` of the
+    // horizontal span and the vertical one, and `combine_spans` returns `None` when
+    // `vertical_span` of the same four values does (the horizontal span, a pure function, has no
+    // effect on that). What is skipped is therefore only the two velocity conversions and
+    // `predict`. The conversions can refuse the pair (`return false` below) only when a point is
+    // outside the chart, which a separation within `CHART_HOLDS_M` rules out, so the skip is
+    // taken only then: a pair the original would have failed is still failed. Nothing between
+    // here and `predict` writes to `stats` when the vertical part is known.
+    if let Some(z) = vert.as_ref() {
+        if chart_holds(h_now)
+            && vertical_span(z.dz_ft, z.dvz_fps, z.v_eff_ft, st.look_ahead_s).is_none()
+        {
+            return true;
+        }
+    }
+    // The velocity of track `i` at its own frame's origin is a function of the track alone: the
+    // same call on the same inputs, made once per cycle for the track instead of for each pair.
+    let slot = st.origin_vel.get(i).copied().flatten();
+    let origin_vel = slot.unwrap_or_else(|| {
         try_frame_from_true_velocity_at(
             &fi,
             0.0,
             0.0,
             f64::from(oi.vel_east_mps),
             f64::from(oi.vel_north_mps),
-        ),
+        )
+    });
+    if slot.is_none() {
+        if let Some(v) = st.origin_vel.get_mut(i) {
+            *v = Some(origin_vel);
+        }
+    }
+    let (Some((vix, viy)), Some((vjx, vjy))) = (
+        origin_vel,
         try_frame_from_true_velocity_at(
             &fi,
             x,
@@ -387,31 +446,10 @@ fn evaluate(
     ) else {
         return false;
     };
-    let cfg = st.cfg;
-    let alt_known = oi.alt_ft.is_finite() && oj.alt_ft.is_finite();
-    let mid_alt = (f64::from(oi.alt_ft) + f64::from(oj.alt_ft)) / 2.0;
-    let lat_e7 = oa_ieee::round((oi.lat_deg + oj.lat_deg) / 2.0 * 1.0e7) as i32;
-    let lon_e7 = oa_ieee::round(mid_lon(oi.lon_deg, oj.lon_deg) * 1.0e7) as i32;
-    let (h_min, v_min) = volume_minima(&cfg, lat_e7, lon_e7, alt_known.then_some(mid_alt));
-    let h_eff = h_min + f64::from(oi.r95_m) + f64::from(oj.r95_m);
-    let mut v_eff = v_min;
-    for o in [&oi, &oj] {
-        if o.flags & (F_COAST | F_UNCERTAIN) != 0 {
-            v_eff += COAST_V_ALLOWANCE_FT;
-        }
-    }
-    let mut flags = track_flags(&oi) | track_flags(&oj);
     // A rate is as needed as an altitude: an unknown one (the track has none, or the aircraft is
     // maybe not level) makes the vertical part of the test unsafe to assume, so the pair is
     // tested horizontally only and flagged, as with an unknown altitude.
-    let rate_known = oi.vrate_fpm.is_finite() && oj.vrate_fpm.is_finite();
-    let vert = if alt_known && rate_known {
-        Some(Vertical {
-            dz_ft: f64::from(oj.alt_ft) - f64::from(oi.alt_ft),
-            dvz_fps: (f64::from(oj.vrate_fpm) - f64::from(oi.vrate_fpm)) / 60.0,
-            v_eff_ft: v_eff,
-        })
-    } else {
+    if vert.is_none() {
         if alt_known {
             flags |= AF_RATE_UNKNOWN;
             stats.rate_unknown_pairs += 1;
@@ -419,8 +457,7 @@ fn evaluate(
             flags |= AF_ALT_UNKNOWN;
             stats.alt_unknown_pairs += 1;
         }
-        None
-    };
+    }
     let Some(p) = predict(
         x,
         y,
@@ -446,35 +483,7 @@ fn evaluate(
         ground_either: oi.ground == ON_GROUND || oj.ground == ON_GROUND,
     };
     if let Some(table) = inhibits.as_deref_mut() {
-        let key = pair_key(oi.addr, oj.addr);
-        let existing = st.open.iter().find(|a| pair_key(a.addr_a, a.addr_b) == key);
-        let alert_start_ns = existing.map_or(t_ns, |a| a.start_ns);
-        let overflow_before = oa_safety::inhibit::suppressed_overflow(table);
-        let altitude = alt_known.then_some(oa_ieee::round(mid_alt) as i32);
-        let candidate = AlertCandidate {
-            net: NetId::ConflictAlert,
-            addr_a: oi.addr,
-            addr_b: oj.addr,
-            alert_start_ns,
-            lat_e7,
-            lon_e7,
-            alt_ft: altitude,
-            now_ns: t_ns,
-            control_work_budget: CONTROL_LOOKUP_WORK_MAX,
-        };
-        let area_controls = inhibit_suppress_pair(table, &candidate);
-        let mut controlled = area_controls.count > 0;
-        match alert_control_suppress(table, &candidate) {
-            Ok(controlled_by_pair_or_group) => controlled |= controlled_by_pair_or_group,
-            Err(_) => {
-                stats.control_lookup_refused += 1;
-            }
-        }
-        let overflow_after = oa_safety::inhibit::suppressed_overflow(table);
-        stats.suppressions_dropped = stats
-            .suppressions_dropped
-            .saturating_add(overflow_after.saturating_sub(overflow_before));
-        if controlled {
+        if control_suppressed(st, table, [&oi, &oj], &seen, alt_known, stats) {
             stats.suppressed += 1;
             // Keep the condition and original alert instance in `st.open`; only current presentation
             // state changes. When suppression ends this same instance becomes visible again.
@@ -486,6 +495,47 @@ fn evaluate(
     }
     record(st, &oi, &oj, &seen, stats);
     true
+}
+
+/// True if the facility's controls hide the alert of the pair `[oi, oj]` seen as `seen`; the
+/// lookups' refusals and dropped records are counted in `stats`.
+fn control_suppressed(
+    st: &CaState,
+    table: &mut InhibitTable,
+    [oi, oj]: [&CaTrack; 2],
+    seen: &Seen,
+    alt_known: bool,
+    stats: &mut CycleStats,
+) -> bool {
+    let key = pair_key(oi.addr, oj.addr);
+    let existing = st.open.iter().find(|a| pair_key(a.addr_a, a.addr_b) == key);
+    let alert_start_ns = existing.map_or(seen.t_ns, |a| a.start_ns);
+    let overflow_before = oa_safety::inhibit::suppressed_overflow(table);
+    let altitude = alt_known.then_some(oa_ieee::round(seen.alt_ft) as i32);
+    let candidate = AlertCandidate {
+        net: NetId::ConflictAlert,
+        addr_a: oi.addr,
+        addr_b: oj.addr,
+        alert_start_ns,
+        lat_e7: seen.lat_e7,
+        lon_e7: seen.lon_e7,
+        alt_ft: altitude,
+        now_ns: seen.t_ns,
+        control_work_budget: CONTROL_LOOKUP_WORK_MAX,
+    };
+    let area_controls = inhibit_suppress_pair(table, &candidate);
+    let mut controlled = area_controls.count > 0;
+    match alert_control_suppress(table, &candidate) {
+        Ok(controlled_by_pair_or_group) => controlled |= controlled_by_pair_or_group,
+        Err(_) => {
+            stats.control_lookup_refused += 1;
+        }
+    }
+    let overflow_after = oa_safety::inhibit::suppressed_overflow(table);
+    stats.suppressions_dropped = stats
+        .suppressions_dropped
+        .saturating_add(overflow_after.saturating_sub(overflow_before));
+    controlled
 }
 
 /// Opens the alert of a pair in conflict or extends the one open.
@@ -765,10 +815,12 @@ fn ca_cycle_inner(
     // Frames are made when a pair of the track is evaluated (see `evaluate`).
     st.frames.clear();
     st.frames.resize(st.obs.len(), None);
+    st.origin_vel.clear();
+    st.origin_vel.resize(st.obs.len(), None);
     st.cands.clear();
     grid_scan(st, &mut stats);
-    sort_for_evaluation(st);
     let n_eval = st.cands.len().min(st.cfg.eval_budget);
+    sort_for_evaluation(st, n_eval);
     for k in 0..n_eval {
         let Some(c) = st.cands.get(k).copied() else {
             break;
@@ -891,23 +943,49 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
 /// each use and left holding the sorted keys after it). The order is total (`Cand` has distinct
 /// `(i, j)` per candidate), so any correct sort gives the one result. A cycle with more
 /// candidates than the key table holds sorts by the comparator that recomputes the key.
-fn sort_for_evaluation(st: &mut CaState) {
+fn sort_for_evaluation(st: &mut CaState, n_eval: usize) {
     let mut cands = core::mem::take(&mut st.cands);
     let mut keyed = core::mem::take(&mut st.sort_keys);
     if cands.len() <= st.sort_keys_max {
         keyed.clear();
         keyed.extend(cands.iter().map(|c| (time_to_reach(st, c), *c)));
-        keyed.sort_unstable_by(|a, b| oa_math::cmp_canon_f64(a.0, b.0).then_with(|| a.1.cmp(&b.1)));
+        order_first(&mut keyed, n_eval, |a, b| {
+            oa_math::cmp_canon_f64(a.0, b.0).then_with(|| a.1.cmp(&b.1))
+        });
         cands.clear();
         cands.extend(keyed.iter().map(|k| k.1));
     } else {
-        cands.sort_unstable_by(|a, b| {
+        order_first(&mut cands, n_eval, |a, b| {
             oa_math::cmp_canon_f64(time_to_reach(st, a), time_to_reach(st, b))
                 .then_with(|| a.cmp(b))
         });
     }
     st.sort_keys = keyed;
     st.cands = cands;
+}
+
+/// Puts the `n` least items of `items` under the total order `cmp` first, in order. The rest are
+/// left in no order: the cycle evaluates the first `n_eval` candidates in order and gives each of
+/// the others only `keep_pair`, which acts on that pair's own open alert alone and the same way
+/// whatever came before it, so their order is not used. With `n` at or above the length every
+/// item is sorted.
+pub(crate) fn order_first<T>(
+    items: &mut [T],
+    n: usize,
+    mut cmp: impl FnMut(&T, &T) -> core::cmp::Ordering,
+) {
+    if n == 0 {
+        return;
+    }
+    if n < items.len() {
+        // `cmp` is total, so the `n` least items are one set whichever way they are found.
+        items.select_nth_unstable_by(n - 1, &mut cmp);
+        if let Some(head) = items.get_mut(..n) {
+            head.sort_unstable_by(&mut cmp);
+        }
+    } else {
+        items.sort_unstable_by(&mut cmp);
+    }
 }
 
 fn keep_pair(st: &mut CaState, c: &Cand, t_ns: i64) {
