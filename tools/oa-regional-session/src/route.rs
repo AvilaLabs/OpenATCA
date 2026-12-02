@@ -1203,7 +1203,8 @@ pub fn trajectory_points(route: &ConvertedRoute) -> Result<Vec<t::RoutePoint>, &
             t::PathGeometry::GreatCircleLeg
         } else if source_is_procedure && path_term == PATH_DF {
             t::PathGeometry::DirectTo
-        } else if source_is_procedure && path_term == PATH_IF {
+        } else if source_is_procedure {
+            // Only IF remains: the checks above admit procedure points with IF, DF or TF alone.
             return Err("IF procedure leg cannot claim a connected incoming path");
         } else {
             return Err("connected route source/path-term has unsupported geometry");
