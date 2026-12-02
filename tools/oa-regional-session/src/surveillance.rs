@@ -11807,8 +11807,7 @@ mod tests {
         let projection = block_projection();
         let top = block_target(0);
         let origin = project(&projection, top.lat_e7, top.lon_e7).expect("on the map");
-        // The longitude of each column (28 px apart) and, for every cell, the latitude that puts
-        // its symbol exactly on the pitch.
+        // Each column's longitude (28 px apart) and each cell's latitude, on the pitch.
         let lons: Vec<i32> = (0..4)
             .map(|k| {
                 (0..400_000)
