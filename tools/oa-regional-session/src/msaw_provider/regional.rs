@@ -84,8 +84,8 @@ pub struct CifpIdentity {
     pub counts: CifpCounts,
 }
 
-/// The largest CIFP file read, bytes (the FAA's whole-country file is about 53 MB).
-pub const MAX_CIFP_FILE_BYTES: u64 = 256 * 1024 * 1024;
+/// The largest CIFP file read, bytes: 256 MiB (the FAA's whole-country file is about 53 MB).
+pub const MAX_CIFP_FILE_BYTES: u64 = 268_435_456;
 
 /// A declared AIXM chart file and the lower-case hex SHA-256 its bytes must have. A file whose
 /// bytes differ is refused, not loaded.
