@@ -1,0 +1,64 @@
+name: memory measure
+# Peak memory of the 10,000-aircraft synthetic scale load, measured for the branch head and for its
+# merge base with main on the same runner, so the two numbers compare. Synthetic data only: no
+# FAA-derived input is read, so the output can be public.
+on:
+  push:
+    branches:
+      - 'wip/mem-*'
+      - 'train/mem-*'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit to measure against its merge base with main
+        required: true
+permissions:
+  contents: read
+jobs:
+  scale-memory:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, head]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Choose the commit to measure
+        env:
+          SIDE: ${{ matrix.side }}
+        run: |
+          set -euo pipefail
+          if [[ "$SIDE" == base ]]; then
+            git checkout --quiet "$(git merge-base HEAD origin/main)"
+          fi
+          git log --oneline -1 | sed "s/^/$SIDE: /" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Measure 10,000 aircraft, CONUS, 600 s, no render
+        env:
+          SIDE: ${{ matrix.side }}
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v target/release/regional-scale-load --variant conus --aircraft 10000 --seconds 600 \
+            > "$RUNNER_TEMP/scale.out" 2> "$RUNNER_TEMP/scale.err"
+          hwm=$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/scale.err" | awk '{print $NF}')
+          wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/scale.err" | awk '{print $NF}')
+          printf '%s: peak resident %s KiB (%s MiB), wall %s\n' "$SIDE" "$hwm" "$((hwm / 1024))" "$wall" | tee -a "$GITHUB_STEP_SUMMARY"
+          tail -n 20 "$RUNNER_TEMP/scale.out"
