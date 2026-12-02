@@ -3063,6 +3063,79 @@ fn the_declutter_turns_a_block_away_from_a_neighbour_and_keeps_a_clear_one_east(
     assert_eq!(first, again);
 }
 
+// The map-based entry point places on the whole-pixel centres of the symbols, so it gives the
+// answer the pixel-based one gives for the same centres. Mutation killed: take the centre in
+// 1/16 pixel units, or its remainder, for whole pixels.
+// REQ: OA-DSP-040
+#[test]
+fn the_declutter_over_targets_equals_the_declutter_over_their_pixel_centres() {
+    let spots = [
+        (0, 0),
+        (40, 0),
+        (45, 30),
+        (-30, -20),
+        (-200, 150),
+        (70, -25),
+    ];
+    let (set, p) = crowd(&spots);
+    let (mut scratch, mut by_map) = scratch_and_out(spots.len());
+    declutter_leaders(
+        &p,
+        &set,
+        &DEFAULT_STYLE,
+        &[],
+        &[],
+        &mut scratch,
+        &mut by_map,
+    );
+    let c = centre();
+    let centres: Vec<(i32, i32, u32)> = spots
+        .iter()
+        .enumerate()
+        .map(|(k, (dx, dy))| {
+            let (lat, lon) =
+                oa_display::project::unproject(&p, c.0 + dx * 16, c.1 + dy * 16).unwrap();
+            let (x, y) = oa_display::project::project(&p, lat, lon).unwrap();
+            (x / 16, y / 16, 1 + k as u32)
+        })
+        .collect();
+    let mut by_pixels = Vec::new();
+    declutter_centres(
+        &centres,
+        &DEFAULT_STYLE,
+        &[],
+        &[],
+        &mut scratch,
+        &mut by_pixels,
+    );
+    assert_eq!(by_map.len(), spots.len());
+    assert_eq!(by_map, by_pixels);
+}
+
+// The names the command line spells the directions with are these, and only these.
+// REQ: OA-DSP-040
+#[test]
+fn the_leader_directions_have_their_command_line_names() {
+    let names = [
+        (LeaderDir::N, "N"),
+        (LeaderDir::NE, "NE"),
+        (LeaderDir::E, "E"),
+        (LeaderDir::SE, "SE"),
+        (LeaderDir::S, "S"),
+        (LeaderDir::SW, "SW"),
+        (LeaderDir::W, "W"),
+        (LeaderDir::NW, "NW"),
+        (LeaderDir::Centred, "C"),
+    ];
+    for (dir, name) in names {
+        assert_eq!(dir.name(), name);
+        assert_eq!(LeaderDir::parse(name), Some(dir), "{name}");
+    }
+    for bad in ["", "n", "NN", "NORTH", "EN", " E"] {
+        assert_eq!(LeaderDir::parse(bad), None, "{bad:?}");
+    }
+}
+
 // REQ: OA-DSP-040
 #[test]
 fn a_block_keeps_its_direction_from_frame_to_frame_while_it_is_clear() {
