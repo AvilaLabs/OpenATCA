@@ -202,8 +202,8 @@ fn a_track_is_left_out_exactly_when_it_cannot_reach_the_radars_plots() {
         f.snap[0].sigma_m
     };
     assert!(probe > 1.0 && probe < 200.0, "sigma {probe}");
-    let dt_ns = NS_PER_S;
-    let travel = (514.444_444_444 + 100.0 * 0.3048) * 1.0;
+    let dt_ns = 2 * NS_PER_S;
+    let travel = (514.444_444_444 + 100.0 * 0.3048) * 2.0;
     let window = 3_000.0 + 8.0 * (2.0 * probe + 50.0);
     let reach = 80_000.0;
     let edge = reach + travel + window + 100.0;

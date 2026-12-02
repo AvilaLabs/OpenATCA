@@ -343,7 +343,7 @@ const ALLOW: &str = "seal-allow:";
 // Exactly25 annotated sites disappear; no retained read or allowance changes.
 // Train 65 removes 29 reviewed sites: oa-bench 11, oa-track-tools 14,
 // oa-legacy-traj 1 and oa-msaw-run 3; retained allowances and scanner are unchanged.
-const ALLOW_COUNT: usize = 115;
+const ALLOW_COUNT: usize = 119;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

@@ -5157,6 +5157,47 @@ mod tests {
         assert_eq!(f.cands.len(), 2, "{st:?}");
     }
 
+    // REQ: OA-TRK-291
+    #[test]
+    fn initiation_forms_no_pair_beyond_the_pair_cap_and_counts_the_plot_refused() {
+        let run_with = |pairs_max: usize| {
+            let mut f = make_fusion(|_| {});
+            f.init_work_max = 1_000;
+            f.pairs_max = pairs_max;
+            let mut plot = mode_s_plot_at(NO_ADDR, 10 * NS_PER_S, 0);
+            plot.alt_ft = NONE_ALT;
+            let mut last = plot_convert(
+                f.geoms.first().unwrap(),
+                f.sites.first().unwrap(),
+                &plot,
+                &NO_BIAS,
+                Some((20_000.0 * FT_M, 15.0)),
+                NO_ADDR,
+            )
+            .unwrap()
+            .m;
+            last.toa_ns = 0;
+            f.cands.push(Cand {
+                radar: 0,
+                addr: NO_ADDR,
+                n: 1,
+                first_scan: 0,
+                last_scan: 0,
+                meas: [last; 4],
+                label: [7; 4],
+            });
+            let _ = run(&mut f, &[plot], &[]);
+            *fusion_stats(&f)
+        };
+        let open = run_with(MAX_BUCKET_PAIRS);
+        assert_eq!(open.init_tests, 1, "{open:?}");
+        assert_eq!(open.init_capped, 0, "{open:?}");
+        let capped = run_with(0);
+        assert_eq!(capped.init_tests, 0, "{capped:?}");
+        assert_eq!(capped.init_capped, 1, "{capped:?}");
+        assert_eq!(capped.init_plots_refused, 1, "{capped:?}");
+    }
+
     // REQ: OA-TRK-403
     #[test]
     fn initiation_retires_complete_evidence_after_search_budget_exhaustion() {

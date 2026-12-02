@@ -278,6 +278,7 @@ type RealPlots = (Vec<RadarSite>, Vec<(i64, usize, RadarPlot)>);
 /// `OPENATCA_R4_PLOTS_DIR`; `None` if it is unset.
 fn real_grid(n_sites: usize) -> Option<RealPlots> {
     let dir = std::path::PathBuf::from(std::env::var_os("OPENATCA_R4_PLOTS_DIR")?);
+    // seal-allow: an ignored measurement reads generated plot files from a directory the caller names.
     let tsv = std::fs::read_to_string(dir.join("sites.tsv")).unwrap();
     let mut sites = Vec::new();
     let mut names = Vec::new();
@@ -301,6 +302,7 @@ fn real_grid(n_sites: usize) -> Option<RealPlots> {
     }
     let mut plots = Vec::new();
     for (si, name) in names.iter().enumerate() {
+        // seal-allow: an ignored measurement reads generated plot files from a directory the caller names.
         let csv = std::fs::read_to_string(dir.join(format!("{name}.plots.csv"))).unwrap();
         for line in csv.lines().skip(1) {
             let c: Vec<&str> = line.split(',').collect();
@@ -336,6 +338,7 @@ fn real_grid(n_sites: usize) -> Option<RealPlots> {
 /// hour, one second per call. The first 60 s (tracks forming) are not in the time figures.
 /// CPU time of this thread in nanoseconds (Linux), which does not count a busy machine's waits.
 fn thread_cpu_ns() -> u64 {
+    // seal-allow: a /proc file of this thread.
     std::fs::read_to_string("/proc/thread-self/schedstat")
         .ok()
         .and_then(|s| s.split_whitespace().next()?.parse().ok())
@@ -383,6 +386,7 @@ fn measure_real(n_sites: usize, seconds: i64) {
             worst = worst.max(d);
         }
     }
+    // seal-allow: a /proc file of this process.
     let rss_mib = std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {
