@@ -863,6 +863,7 @@ impl CandList {
                 list: self,
                 at: self.head.get(radar).copied().unwrap_or(NOTE_NIL),
             }
+            .take(self.list.len() + 1)
             .collect();
             // A chain is in the order the records were made, which is the order of their places
             // only while no place has been reused.
@@ -4083,7 +4084,10 @@ fn note_plot_scan(f: &mut Fusion, key: u32, radar: usize, t_ns: i64) {
     // The radar's own note, else the first stale one.
     let (mut own, mut stale) = (None, None);
     let mut at = head.unwrap_or(NOTE_NIL);
-    while let Some(c) = f.note_cells.get(at as usize) {
+    for _ in 0..f.note_cells.len() {
+        let Some(c) = f.note_cells.get(at as usize) else {
+            break;
+        };
         if c.radar == r8 {
             own = Some(at);
             break;
@@ -4169,7 +4173,10 @@ fn note_free(f: &mut Fusion, i: u32) {
 fn refresh_expected(f: &mut Fusion, key: u32, t_ns: i64) {
     let mut best = i64::MAX;
     let mut at = f.notes.get(&key).copied().unwrap_or(NOTE_NIL);
-    while let Some(c) = f.note_cells.get(at as usize) {
+    for _ in 0..f.note_cells.len() {
+        let Some(c) = f.note_cells.get(at as usize) else {
+            break;
+        };
         if let Some(s) = f.sites.get(usize::from(c.radar)) {
             if t_ns.saturating_sub(c.time_ns) <= s.period_ns.saturating_mul(EXPECT_PERIODS) {
                 best = best.min(s.period_ns);
@@ -4215,14 +4222,20 @@ fn prune_plot_scan(f: &mut Fusion, t_ns: i64) {
         };
         let mut at = *head;
         let mut any = false;
-        while let Some(c) = cells.get(at as usize) {
+        for _ in 0..cells.len() {
+            let Some(c) = cells.get(at as usize) else {
+                break;
+            };
             any |= fresh(c);
             at = c.next;
         }
         if !any {
             // Every note of the key is old: its cells go back to the pool.
             let mut at = *head;
-            while let Some(c) = cells.get_mut(at as usize) {
+            for _ in 0..cells.len() {
+                let Some(c) = cells.get_mut(at as usize) else {
+                    break;
+                };
                 let next = c.next;
                 c.next = free;
                 free = at;
@@ -8025,7 +8038,10 @@ mod tests {
     fn notes_of(f: &Fusion, key: u32) -> Vec<(u16, i64)> {
         let mut v = Vec::new();
         let mut at = f.notes.get(&key).copied().unwrap_or(NOTE_NIL);
-        while let Some(c) = f.note_cells.get(at as usize) {
+        for _ in 0..f.note_cells.len() {
+            let Some(c) = f.note_cells.get(at as usize) else {
+                break;
+            };
             v.push((c.radar, c.time_ns));
             at = c.next;
         }
