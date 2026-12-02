@@ -1701,3 +1701,25 @@ fn a_table_that_writes_slots_as_issued_equals_one_written_whole() {
         }
     }
 }
+
+// The audit holds a table whose slots are not all written to the same account as one whose are: a
+// slot not yet written is free and on the free stack once, and the written part never passes the
+// capacity.
+// REQ: OA-FLT-013
+#[test]
+fn the_audit_refuses_an_unwritten_slot_that_is_not_free_and_a_table_longer_than_its_capacity() {
+    let mut t = table();
+    assert!(t.flights.is_empty());
+    flights_check(&t).unwrap();
+    // An unwritten slot missing from the free stack, and one on it twice.
+    let top = t.free.pop().unwrap();
+    assert!(flights_check(&t).is_err());
+    t.free.push(top);
+    t.free.push(top);
+    assert!(flights_check(&t).is_err());
+    t.free.pop();
+    flights_check(&t).unwrap();
+    // A written part longer than the capacity.
+    t.flights.resize(cfg().capacity + 1, FLIGHT_FREE);
+    assert!(flights_check(&t).is_err());
+}

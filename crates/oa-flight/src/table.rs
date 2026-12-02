@@ -230,7 +230,7 @@ pub(crate) fn flight_add(t: &mut FlightTable, key: &FlightKey) -> Option<u32> {
     }
     // Slots come off the free stack lowest first, so a slot never written is the next one past
     // the written part; writing it is a push inside the reserved room.
-    while t.flights.len() <= slot as usize && t.flights.len() < t.cfg.capacity {
+    while t.flights.len() <= slot as usize {
         t.flights.push(FLIGHT_FREE);
     }
     if let Some(f) = t.flights.get_mut(slot as usize) {

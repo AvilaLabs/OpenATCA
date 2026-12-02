@@ -669,7 +669,10 @@ mod profile_limit_tests {
         assert!(capacity >= budget.limit());
         let mut second = super::PreparedCutoff::with_buffer(2, 0, budget, kept);
         assert!(second.retained().is_empty());
-        assert_eq!((second.retained().as_ptr(), second.retained.capacity()), (at, capacity));
+        assert_eq!(
+            (second.retained().as_ptr(), second.retained.capacity()),
+            (at, capacity)
+        );
         for sequence in 0..budget.limit() as u64 {
             second
                 .push_other_critical(same_receipt_event(sequence))
