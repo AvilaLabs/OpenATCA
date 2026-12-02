@@ -1,5 +1,6 @@
 """Fail-closed tests for the pinned Kani JSON result contract."""
 
+import argparse
 import hashlib
 import io
 import json
@@ -25,6 +26,7 @@ from kani_validation import (
     _fn_attributes,
     _rust_fns,
     _rust_scan,
+    _solver_name,
     _unwind_attributes,
     _validate_loop_unwind_source,
     bind_loop_unwind_discovery,
@@ -34,6 +36,7 @@ from kani_validation import (
     evaluate_kani_report,
     main as kani_runner_main,
     resolve_loop_unwind_preset,
+    run_one,
     run_limited_process,
 )
 
@@ -1238,6 +1241,47 @@ class RunnerCliBindingTests(unittest.TestCase):
             self.assertEqual(rc, 2)
             self.assertFalse(out.exists())
             self.assertIn("expected Kani 0.68.0", stderr)
+
+
+class SolverNameTests(unittest.TestCase):
+    def test_named_solvers_and_binary_paths_pass_through_unchanged(self):
+        for name in ("bitwuzla", "cadical", "cvc5", "kissat", "minisat", "z3", "bin=/opt/k/kissat-1.0"):
+            self.assertEqual(_solver_name(name), name)
+
+    def test_anything_else_is_refused(self):
+        for bad in ("", "Kissat", "glucose", "bin=", "bin=a b", "bin=$(x)", "kissat --x", "cadical\n"):
+            with self.assertRaises(argparse.ArgumentTypeError, msg=bad):
+                _solver_name(bad)
+
+    def test_the_runner_passes_the_solver_to_kani_only_when_given(self):
+        for solver, expected in (("kissat", ["--solver", "kissat"]), (None, None)):
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                captured = {}
+
+                def fake_limited(argv, *rest):
+                    captured["argv"] = argv
+                    raise RuntimeError("stop after the command is built")
+
+                repo = root / "repo"
+                repo.mkdir()
+                (repo / "Cargo.toml").write_text("[workspace]\n")
+                for git_args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+                    subprocess.run(["git", "-C", str(repo), *git_args], check=True)
+                with mock.patch("kani_validation.run_limited_process", fake_limited):
+                    with self.assertRaises(RuntimeError):
+                        run_one(
+                            repo=repo, package="oa-track", harness="a::b", out=root / "out",
+                            target=root / "t", required_covers=[], stubbing=False, stub_summaries=[],
+                            cfgs=[], harness_timeout=60, timeout_seconds=120, memory_bytes=1 << 30,
+                            product_rustc="r", host_rustc="r", kani_version="0.68.0",
+                            kani_version_output="k", cargo_version="c", solver=solver,
+                        )
+                argv = captured["argv"]
+                if expected is None:
+                    self.assertNotIn("--solver", argv)
+                else:
+                    self.assertEqual(argv[argv.index("--solver"):argv.index("--solver") + 2], expected)
 
 
 if __name__ == "__main__":

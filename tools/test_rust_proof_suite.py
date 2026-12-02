@@ -38,6 +38,8 @@ class SuiteRun:
     invoked: Path | None = None
     changed_from: str | None = None
     shard: tuple[int, int] | None = None
+    only: tuple[str, ...] | None = None
+    solver: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,13 +127,13 @@ class SuiteConfigurationTests(unittest.TestCase):
         registry, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
         self.assertIsNotNone(registry)
-        self.assertEqual(registry["expected_proof_count"], 128)
-        self.assertEqual(len({p["id"] for p in registry["proofs"]}), 128)
+        self.assertEqual(registry["expected_proof_count"], 150)
+        self.assertEqual(len({p["id"] for p in registry["proofs"]}), 150)
         self.assertEqual(
             sum(p["enabled"] for p in registry["proofs"]),
             sum(not p["experimental"] for p in registry["proofs"]),
         )
-        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 117)
+        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 139)
         experimental = {p["id"] for p in registry["proofs"] if p["experimental"]}
         self.assertEqual(experimental, {
             "tracker-numerical-refusal-rollback",
@@ -276,7 +278,7 @@ class SuiteConfigurationTests(unittest.TestCase):
                 self.assertEqual(p["tier"], "nightly", p["id"])
         # A few known ones: slow tracker proofs and the long FSPEC walk are nightly.
         tiers = {p["id"]: p["tier"] for p in registry["proofs"]}
-        self.assertEqual(tiers["large-move-decision-rejected"], "nightly")
+        self.assertEqual(tiers["large-move-decision-rejected-ring"], "nightly")
         self.assertEqual(tiers["asterix-fspec-cat021"], "nightly")
         self.assertEqual(tiers["output-append"], "push")
         local = {p["id"] for p in registry["proofs"] if p["ci_seconds_source"] == "local"}
@@ -527,6 +529,10 @@ print("fake runner stdout")
             selection["changed_from"] = options.changed_from
         if options.shard is not None:
             selection["shard"] = options.shard
+        if options.only is not None:
+            selection["only"] = list(options.only)
+        if options.solver is not None:
+            selection["solver"] = options.solver
         with ExitStack() as contexts:
             contexts.enter_context(mock.patch.dict(os.environ, env))
             contexts.enter_context(redirect_stdout(stdout))
@@ -675,7 +681,7 @@ print("fake runner stdout")
     def test_real_nightly_proof_commands_keep_disjoint_targets_and_registered_limits(self):
         proof_ids = (
             "late-append-output-projection",
-            "large-move-decision-rejected-current-filter-snapshot",
+            "large-move-decision-rejected-snapshot-cur-current-filter",
         )
         registered, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
@@ -787,6 +793,96 @@ print("fake runner stdout")
             self.assertIn("late-replay-two-events", outcome["command"])
             run_record = json.loads((out / "proofs" / proof["id"] / "run" / "run.json").read_text())
             self.assertEqual(run_record["loop_unwind_presets"][proof["harness"]], ["late-replay-two-events"])
+
+    def test_only_runs_exactly_the_named_proofs_and_refuses_unknown_ids(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo, registry, out, target, _ = self.fake_workspace(Path(temp), proof_count=3)
+            captured = self.run_captured(
+                repo, out, target, registry, SuiteRun(only=("second-proof-2", "sample-proof")),
+            )
+            self.assertEqual(captured.result, 0, captured.stderr)
+            self.assertEqual(
+                [x["id"] for x in captured.suite["checks"]], ["sample-proof", "second-proof-2"],
+            )
+            self.assertEqual(captured.suite["selected_count"], 2)
+            self.assertEqual(captured.suite["configured_count"], 3)
+        with tempfile.TemporaryDirectory() as temp:
+            repo, registry, out, target, _ = self.fake_workspace(Path(temp), proof_count=2)
+            captured = self.run_captured(
+                repo, out, target, registry, SuiteRun(only=("sample-proof", "no-such-proof")),
+            )
+            self.assertEqual(captured.result, 2)
+            self.assertIsNone(captured.suite)
+            self.assertIn("--only names no selectable enabled proof: no-such-proof", captured.stderr)
+
+    def test_a_solver_override_wins_over_the_registered_solver_and_is_absent_otherwise(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo, registry, out, target, _ = self.fake_workspace(Path(temp), proof_count=2)
+            data = json.loads(registry.read_text())
+            data["proofs"][0]["solver"] = "minisat"
+            registry.write_text(json.dumps(data, indent=2) + "\n")
+            captured = self.run_captured(repo, out, target, registry)
+            self.assertEqual(captured.result, 0, captured.stderr)
+            first, second = (x["command"] for x in captured.suite["checks"])
+            self.assertEqual(first[first.index("--solver"):first.index("--solver") + 2], ["--solver", "minisat"])
+            self.assertNotIn("--solver", second)
+        with tempfile.TemporaryDirectory() as temp:
+            repo, registry, out, target, _ = self.fake_workspace(Path(temp), proof_count=2)
+            data = json.loads(registry.read_text())
+            data["proofs"][0]["solver"] = "minisat"
+            registry.write_text(json.dumps(data, indent=2) + "\n")
+            captured = self.run_captured(repo, out, target, registry, SuiteRun(solver="kissat"))
+            self.assertEqual(captured.result, 0, captured.stderr)
+            for outcome in captured.suite["checks"]:
+                command = outcome["command"]
+                self.assertEqual(command.count("--solver"), 1)
+                self.assertEqual(command[command.index("--solver") + 1], "kissat")
+
+    def test_the_cli_parses_only_and_solver_into_the_run(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            with mock.patch("rust_proof_suite.run_suite", return_value=0) as run_suite_mock:
+                result = main([
+                    "--repo", str(repo), "--out", str(repo / "out"), "--target-dir", str(repo / "t"),
+                    "--only", " a-proof, b-proof ,", "--solver", "kissat",
+                ])
+            self.assertEqual(result, 0)
+            self.assertEqual(run_suite_mock.call_args.kwargs["only"], ["a-proof", "b-proof"])
+            self.assertEqual(run_suite_mock.call_args.kwargs["solver"], "kissat")
+            with mock.patch("rust_proof_suite.run_suite", return_value=0) as run_suite_mock:
+                main(["--repo", str(repo), "--out", str(repo / "o"), "--target-dir", str(repo / "t"), "--only", ""])
+            self.assertIsNone(run_suite_mock.call_args.kwargs["only"])
+            self.assertIsNone(run_suite_mock.call_args.kwargs["solver"])
+            with mock.patch("rust_proof_suite.run_suite", return_value=0) as run_suite_mock:
+                main(["--repo", str(repo), "--out", str(repo / "o2"), "--target-dir", str(repo / "t"),
+                      "--solver", "bin=/usr/bin/kissat"])
+            self.assertEqual(run_suite_mock.call_args.kwargs["solver"], "bin=/usr/bin/kissat")
+
+    def test_an_unknown_solver_is_refused_on_the_cli_and_in_the_registry(self):
+        for bad in ("glucose", "", "bin=a b", "kissat;rm", "bin="):
+            stderr = io.StringIO()
+            with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                main(["--repo", str(REPO), "--out", str(REPO / "unused"),
+                      "--target-dir", str(REPO / "unused-t"), "--solver", bad])
+            self.assertEqual(error.exception.code, 2, bad)
+            self.assertIn("unknown solver", stderr.getvalue())
+        for good in ("cadical", "kissat", "minisat", "bitwuzla", "cvc5", "z3"):
+            entry = proof_entry()
+            entry["solver"] = good
+            self.assertEqual(validate_registry(registry_with(entry)), [], good)
+        for bad in ("glucose", "", 3, None):
+            entry = proof_entry()
+            entry["solver"] = bad
+            self.assertEqual(
+                validate_registry(registry_with(entry)), ["proofs[0].solver must be a Kani solver name"], bad,
+            )
+
+    def test_the_workflow_forwards_the_dispatch_inputs_through_the_environment(self):
+        text = (REPO / ".github" / "workflows" / "rust-proofs.yml").read_text()
+        self.assertIn("PROOFS: ${{ inputs.proofs }}", text)
+        self.assertIn("SOLVER: ${{ inputs.solver }}", text)
+        self.assertIn('args+=(--only "$PROOFS")', text)
+        self.assertIn('args+=(--solver "$SOLVER")', text)
 
 
 def sample_graph():

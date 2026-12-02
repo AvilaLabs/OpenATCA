@@ -18,7 +18,7 @@ import time
 import tomllib
 from typing import Any
 
-from kani_validation import LOOP_UNWIND_PRESETS, _source_snapshot, source_mapping_sha256
+from kani_validation import LOOP_UNWIND_PRESETS, _solver_name, _source_snapshot, source_mapping_sha256
 
 
 REGISTRY_VERSION = 1
@@ -296,7 +296,7 @@ def validate_registry(data: Any) -> list[str]:
             "harness_timeout_seconds", "external_timeout_seconds", "memory_mib", "tier",
             "ci_seconds", "ci_seconds_source",
         }
-        allowed_keys = required_keys | {"loop_unwind_overrides", "disabled_reason"}
+        allowed_keys = required_keys | {"loop_unwind_overrides", "disabled_reason", "solver"}
         if not required_keys.issubset(entry) or not set(entry).issubset(allowed_keys):
             errors.append(f"{label} keys must exactly match the registered proof schema")
         proof_id = entry.get("id")
@@ -377,6 +377,11 @@ def validate_registry(data: Any) -> list[str]:
             errors.append(f"{label}.external_timeout_seconds must exceed harness timeout")
         if entry.get("experimental") is True and entry.get("enabled") is True:
             errors.append(f"{label}: experimental proofs must remain disabled until promoted")
+        if "solver" in entry:
+            try:
+                _solver_name(entry["solver"])
+            except (argparse.ArgumentTypeError, TypeError):
+                errors.append(f"{label}.solver must be a Kani solver name")
         overrides = entry.get("loop_unwind_overrides", [])
         if not isinstance(overrides, list) or any(not isinstance(x, str) for x in overrides):
             errors.append(f"{label}.loop_unwind_overrides must be a list of preset names")
@@ -789,7 +794,7 @@ def _write_resource_record(
 
 def _run_one_proof(
     proof: dict[str, Any], repo: Path, out: Path, target_root: Path, runner: Path,
-    source_sha256: str,
+    source_sha256: str, solver: str | None = None,
 ) -> dict[str, Any]:
     proof_dir = out / "proofs" / proof["id"]
     proof_dir.mkdir(parents=True, exist_ok=False)
@@ -812,6 +817,10 @@ def _run_one_proof(
             cmd.extend(["--stub-summary", summary])
     for cfg in proof["cfgs"]:
         cmd.extend(["--cfg", cfg])
+    # A run-wide override wins over the solver recorded for the proof.
+    effective_solver = solver if solver is not None else proof.get("solver")
+    if effective_solver is not None:
+        cmd.extend(["--solver", effective_solver])
     started = time.monotonic()
     stdout_path, stderr_path = proof_dir / "stdout.log", proof_dir / "stderr.log"
     raw_resource_path = proof_dir / "gnu-time.txt"
@@ -887,6 +896,7 @@ def _run_one_proof(
 def run_suite(
     repo: Path, out: Path, target_dir: Path, registry_path: Path,
     shard: tuple[int, int] = (0, 1), changed_from: str | None = None,
+    only: list[str] | None = None, solver: str | None = None,
 ) -> int:
     try:
         registry_path = registry_path.resolve(strict=True)
@@ -950,6 +960,12 @@ def run_suite(
             graph, changed, base_directories,
         ) else affected_packages(graph, changed)
     chosen = select_proofs(registry["proofs"], affected)
+    if only:
+        unknown = sorted(set(only) - {p["id"] for p in chosen})
+        if unknown:
+            print(f"--only names no selectable enabled proof: {', '.join(unknown)}", file=sys.stderr)
+            return 2
+        chosen = [p for p in chosen if p["id"] in only]
     selected = balance_shards(chosen, shard_count)[shard_index]
     selection_report = proof_selection_report(
         registry["proofs"], chosen, selected, affected, changed_from, changed,
@@ -985,7 +1001,7 @@ def run_suite(
             format_start_line(position, len(selected), proof, _resource_line(target_dir)),
             flush=True,
         )
-        outcome = _run_one_proof(proof, repo, out, target_dir, runner, source_snapshot_sha256)
+        outcome = _run_one_proof(proof, repo, out, target_dir, runner, source_snapshot_sha256, solver)
         outcomes.append(outcome)
         print(
             format_end_line(position, len(selected), outcome, _resource_line(target_dir)),
@@ -1049,6 +1065,14 @@ def main(argv: list[str] | None = None) -> int:
         "--changed-from", metavar="REV",
         help="run every enabled proof for packages changed since REV or depending on a changed package",
     )
+    parser.add_argument(
+        "--only", metavar="IDS",
+        help="run only these comma-separated proof ids (still split by --shard); empty means the normal selection",
+    )
+    parser.add_argument(
+        "--solver", type=_solver_name,
+        help="run every selected proof with this Kani solver instead of its registered one",
+    )
     args = parser.parse_args(argv)
     if args.fail_fast:
         print("--fail-fast is deprecated and ignored; all selected proofs will run", file=sys.stderr)
@@ -1063,6 +1087,8 @@ def main(argv: list[str] | None = None) -> int:
     return run_suite(
         repo, args.out, args.target_dir, registry_path,
         shard=(shard_index, shard_count), changed_from=args.changed_from,
+        only=[x.strip() for x in args.only.split(",") if x.strip()] if args.only else None,
+        solver=args.solver,
     )
 
 

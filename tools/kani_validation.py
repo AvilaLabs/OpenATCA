@@ -1501,6 +1501,19 @@ def run_limited_process(
         return 124, True
 
 
+SOLVER_NAMES = ("bitwuzla", "cadical", "cvc5", "kissat", "minisat", "z3")
+SOLVER_BINARY_RE = re.compile(r"^bin=[A-Za-z0-9_./-]+$")
+
+
+def _solver_name(value: str) -> str:
+    """A Kani --solver value: a named solver or bin=<path>; nothing else reaches the command."""
+    if value in SOLVER_NAMES or SOLVER_BINARY_RE.fullmatch(value):
+        return value
+    raise argparse.ArgumentTypeError(
+        f"unknown solver {value!r}; use one of {', '.join(SOLVER_NAMES)} or bin=<path>"
+    )
+
+
 def _parse_cover_args(values: list[str], harnesses: set[str]) -> dict[str, list[str]]:
     result: dict[str, list[str]] = {h: [] for h in harnesses}
     for value in values:
@@ -1603,6 +1616,7 @@ def run_one(
     kani_version_output: str,
     cargo_version: str,
     loop_unwind_preset: str | None = None,
+    solver: str | None = None,
 ) -> dict[str, Any]:
     check_dir = out / "checks" / hashlib.sha256(harness.encode()).hexdigest()[:12]
     check_dir.mkdir(parents=True, exist_ok=False)
@@ -1614,6 +1628,8 @@ def run_one(
     ]
     if stubbing:
         argv.extend(["-Z", "stubbing"])
+    if solver is not None:
+        argv.extend(["--solver", solver])
     if loop_unwind_preset is not None:
         _validate_loop_unwind_source(repo, loop_unwind_preset, package, harness)
     checkout_namespace = hashlib.sha256(str(repo).encode("utf-8")).hexdigest()
@@ -1815,6 +1831,10 @@ def main(argv: list[str] | None = None) -> int:
         "--loop-unwind-preset", choices=sorted(LOOP_UNWIND_PRESETS),
         help="Use one closed, source-guarded CBMC per-loop bound preset",
     )
+    parser.add_argument(
+        "--solver", type=_solver_name,
+        help="CBMC solver for this run (Kani --solver); omitted means Kani's default",
+    )
     parser.add_argument("--harness-timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument("--timeout", type=int, help="external timeout; default harness timeout + 120s")
     parser.add_argument("--memory-mib", type=int, default=DEFAULT_MEMORY_MIB)
@@ -1909,6 +1929,7 @@ def main(argv: list[str] | None = None) -> int:
             kani_version_output=kani_version_output,
             cargo_version=cargo_version,
             loop_unwind_preset=args.loop_unwind_preset,
+            solver=args.solver,
         )
         records.append(record)
     run_status = "PASS" if len(records) == len(args.harness) and all(not r["evaluation_errors"] for r in records) else "FAIL"

@@ -1,6 +1,6 @@
 {
   "registry_version": 1,
-  "expected_proof_count": 128,
+  "expected_proof_count": 150,
   "proofs": [
     {
       "id": "output-append",
@@ -514,7 +514,7 @@
     },
     {
       "id": "large-move-decision-rejected",
-      "requirement": "OA-TRK-354: update_in_order_held with a report that is not applied: the move, its snapshot, the move's own columns, the counters that change (jump_rejected one more, at most one of moves_old_path_votes and moves_decision_rejected one more, moves_old_path_unpredictable never) and the old-path vote time are as before apart from the named counters, changed as the real rejected path changes them (default configuration: resync off and the run of refusals below RESYNC_AFTER; the snapshot in the pool is unchanged bit for bit; not: applied or large-move reports, ticks, forecasts, late replay). decide, filter_apply and filter_miss_m are stubs. Nine harnesses over eight groups, in each exactly one group symbolic and the others at one fixed value: here the move's start time, the vote time or none, the report's time (a 1000 ns window) and flags and the distances, which are symbolic in all nine; mv_first_ns and mv_first_sens only in first-times; only ring_m[0] in the ring harness; disagree_until_ns, expected_ns and newest_update_ns at their default only. Ring loops are bounded by the constant RING_DEPTH.",
+      "requirement": "OA-TRK-354: update_in_order_held with a report that is not applied: the move, the move's own columns, the counters that change (jump_rejected one more, at most one of moves_old_path_votes and moves_decision_rejected one more, moves_old_path_unpredictable never) and the old-path vote time are as before apart from the named counters, changed as the real rejected path changes them (default configuration: resync off and the run of refusals below RESYNC_AFTER; (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries); not: applied or large-move reports, ticks, forecasts, late replay). decide, filter_apply and filter_miss_m are stubs. Nine harnesses over eight groups, in each exactly one group symbolic and the others at one fixed value: here the move's start time, the vote time or none, the report's time (a 1000 ns window) and flags and the distances, which are symbolic in all nine; mv_first_ns and mv_first_sens only in first-times; only ring_m[0] in the ring harness; disagree_until_ns, expected_ns and newest_update_ns at their default only. Ring loops are bounded by the constant RING_DEPTH.",
       "package": "oa-track-core",
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_scalars_and_counters",
       "enabled": true,
@@ -533,9 +533,9 @@
       "cfgs": [],
       "harness_timeout_seconds": 2000,
       "external_timeout_seconds": 2400,
-      "memory_mib": 24576,
-      "tier": "nightly",
-      "ci_seconds": 361,
+      "memory_mib": 9216,
+      "tier": "push",
+      "ci_seconds": 102,
       "ci_seconds_source": "ci"
     },
     {
@@ -1445,9 +1445,9 @@
       "cfgs": [],
       "harness_timeout_seconds": 900,
       "external_timeout_seconds": 1200,
-      "memory_mib": 16384,
-      "tier": "nightly",
-      "ci_seconds": 123,
+      "memory_mib": 12288,
+      "tier": "push",
+      "ci_seconds": 75,
       "ci_seconds_source": "ci"
     },
     {
@@ -1472,7 +1472,7 @@
     },
     {
       "id": "large-move-decision-rejected-current-filter",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected (the moved track differs from the snapshot in every group), current filter symbolic: the vertical filter, trigonometry and every scalar of the current filter are as before but for its run of refusals (one more) and the start of a consistent run (the report). The horizontal half is proved by large-move-decision-rejected-current-filter-horizontal and the snapshot by large-move-decision-rejected-current-filter-snapshot.",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected (the moved track differs from the snapshot in every group), current filter symbolic: the vertical filter, trigonometry and every scalar of the current filter are as before but for its run of refusals (one more) and the start of a consistent run (the report). The horizontal half is proved by large-move-decision-rejected-current-filter-horizontal and the snapshot by the large-move-decision-rejected-snapshot-* entries.",
       "package": "oa-track-core",
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_current_filter",
       "enabled": true,
@@ -1489,9 +1489,9 @@
       "cfgs": [],
       "harness_timeout_seconds": 1200,
       "external_timeout_seconds": 1500,
-      "memory_mib": 16384,
-      "tier": "nightly",
-      "ci_seconds": 123,
+      "memory_mib": 9216,
+      "tier": "push",
+      "ci_seconds": 107,
       "ci_seconds_source": "ci"
     },
     {
@@ -1513,38 +1513,14 @@
       "cfgs": [],
       "harness_timeout_seconds": 1200,
       "external_timeout_seconds": 1500,
-      "memory_mib": 16384,
-      "tier": "nightly",
-      "ci_seconds": 136,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-current-filter-snapshot",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, current filter symbolic: the snapshot in the pool is unchanged bit for bit.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_with_any_current_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_with_any_current_filter reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 16384,
-      "tier": "nightly",
-      "ci_seconds": 243,
+      "memory_mib": 10240,
+      "tier": "push",
+      "ci_seconds": 108,
       "ci_seconds_source": "ci"
     },
     {
       "id": "large-move-decision-rejected-ring",
-      "requirement": "OA-TRK-354: the same scenario, ring entry symbolic: the ring is as before and the snapshot in the pool is unchanged bit for bit.",
+      "requirement": "OA-TRK-354: the same scenario, ring entry symbolic: the ring is as before (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries).",
       "package": "oa-track-core",
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_ring",
       "enabled": true,
@@ -1561,14 +1537,14 @@
       "cfgs": [],
       "harness_timeout_seconds": 1500,
       "external_timeout_seconds": 1800,
-      "memory_mib": 24576,
+      "memory_mib": 10240,
       "tier": "nightly",
-      "ci_seconds": 349,
+      "ci_seconds": 138,
       "ci_seconds_source": "ci"
     },
     {
       "id": "large-move-decision-rejected-anchor-filter",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, anchor filter symbolic: the anchor filter is as before bit for bit. The snapshot is proved by large-move-decision-rejected-anchor-filter-snapshot.",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, anchor filter symbolic: the anchor filter is as before bit for bit. The snapshot is proved by the large-move-decision-rejected-snapshot-* entries.",
       "package": "oa-track-core",
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_anchor_filter",
       "enabled": true,
@@ -1585,33 +1561,9 @@
       "cfgs": [],
       "harness_timeout_seconds": 1200,
       "external_timeout_seconds": 1500,
-      "memory_mib": 16384,
+      "memory_mib": 13312,
       "tier": "nightly",
-      "ci_seconds": 144,
-      "ci_seconds_source": "ci"
-    },
-    {
-      "id": "large-move-decision-rejected-anchor-filter-snapshot",
-      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, anchor filter symbolic: the snapshot in the pool is unchanged bit for bit.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_with_any_anchor_filter",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_with_any_anchor_filter reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
-        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 1200,
-      "external_timeout_seconds": 1500,
-      "memory_mib": 16384,
-      "tier": "nightly",
-      "ci_seconds": 307,
+      "ci_seconds": 132,
       "ci_seconds_source": "ci"
     },
     {
@@ -1632,6 +1584,582 @@
       "memory_mib": 8192,
       "tier": "push",
       "ci_seconds": 37,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-cur-moves",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the move and the counters symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_moves",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_moves reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 157,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-anchor-moves",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the move and the counters symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_moves",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_moves reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 148,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-ring-moves",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the move and the counters symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_moves",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_moves reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 8192,
+      "tier": "push",
+      "ci_seconds": 104,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-cur-last-time-and-updates",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the last-update time and update count symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_last_time_and_updates",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_last_time_and_updates reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 152,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-anchor-last-time-and-updates",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the last-update time and update count symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_last_time_and_updates",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_last_time_and_updates reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 155,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-ring-last-time-and-updates",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the last-update time and update count symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_last_time_and_updates",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_last_time_and_updates reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 8192,
+      "tier": "push",
+      "ci_seconds": 107,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-cur-first-times",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the track's first and confirmation times and the move's first report symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_first_times",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_first_times reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 155,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-anchor-first-times",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the track's first and confirmation times and the move's first report symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_first_times",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_first_times reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 171,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-ring-first-times",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the track's first and confirmation times and the move's first report symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_first_times",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_first_times reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 8192,
+      "tier": "push",
+      "ci_seconds": 115,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-cur-state-and-counts",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the state, hit count, ring length and head symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_state_and_counts",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_state_and_counts reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 163,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-anchor-state-and-counts",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the state, hit count, ring length and head symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_state_and_counts",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_state_and_counts reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 164,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-ring-state-and-counts",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the state, hit count, ring length and head symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_state_and_counts",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_state_and_counts reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 8192,
+      "tier": "push",
+      "ci_seconds": 105,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-cur-category",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the category symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_category",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_category reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 161,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-anchor-category",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the category symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_category",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_category reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 161,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-ring-category",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the category symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_category",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_category reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 8192,
+      "tier": "push",
+      "ci_seconds": 112,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-cur-current-filter",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the current filter symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_current_filter",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_current_filter reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 15360,
+      "tier": "nightly",
+      "ci_seconds": 179,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-anchor-current-filter",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the current filter symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_current_filter",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_current_filter reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 15360,
+      "tier": "nightly",
+      "ci_seconds": 180,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-ring-current-filter",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the current filter symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_current_filter",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_current_filter reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 10240,
+      "tier": "nightly",
+      "ci_seconds": 125,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-cur-anchor-filter",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the anchor filter symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_anchor_filter",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_anchor_filter reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 15360,
+      "tier": "nightly",
+      "ci_seconds": 170,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-anchor-anchor-filter",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the anchor filter symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_anchor_filter",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_anchor_filter reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 15360,
+      "tier": "nightly",
+      "ci_seconds": 169,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-ring-anchor-filter",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the anchor filter symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_anchor_filter",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_anchor_filter reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 10240,
+      "tier": "push",
+      "ci_seconds": 114,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-cur-ring-entry",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the first ring entry symbolic: the snapshot in the pool is unchanged bit for bit (current filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_ring_entry",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_current_filter_with_any_ring_entry reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 152,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-anchor-ring-entry",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the first ring entry symbolic: the snapshot in the pool is unchanged bit for bit (anchor filter; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_ring_entry",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_anchor_filter_with_any_ring_entry reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 14336,
+      "tier": "nightly",
+      "ci_seconds": 157,
+      "ci_seconds_source": "ci"
+    },
+    {
+      "id": "large-move-decision-rejected-snapshot-ring-ring-entry",
+      "requirement": "OA-TRK-354: the same scenario as large-move-decision-rejected, the first ring entry symbolic: the snapshot in the pool is unchanged bit for bit (ring and scalar columns; the other parts are the sibling entries).",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_ring_entry",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "update_in_order_held_with_a_report_that_is_not_applied_keeps_the_snapshot_ring_and_scalars_with_any_ring_entry reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
+        "filter_miss_m returns any distance, so every verdict of resolve_decide.",
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 1200,
+      "external_timeout_seconds": 1500,
+      "memory_mib": 8192,
+      "tier": "push",
+      "ci_seconds": 113,
       "ci_seconds_source": "ci"
     },
     {
@@ -2014,7 +2542,7 @@
     },
     {
       "id": "large-move-decision-rejected-category",
-      "requirement": "OA-TRK-354: the same scenario, category state symbolic: the category is as before and the snapshot in the pool is unchanged bit for bit.",
+      "requirement": "OA-TRK-354: the same scenario, category state symbolic: the category is as before (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries).",
       "package": "oa-track-core",
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_category",
       "enabled": true,
@@ -2031,14 +2559,14 @@
       "cfgs": [],
       "harness_timeout_seconds": 1200,
       "external_timeout_seconds": 1500,
-      "memory_mib": 16384,
-      "tier": "nightly",
-      "ci_seconds": 294,
+      "memory_mib": 6144,
+      "tier": "push",
+      "ci_seconds": 80,
       "ci_seconds_source": "ci"
     },
     {
       "id": "large-move-decision-rejected-state-and-counts",
-      "requirement": "OA-TRK-354: the same scenario, state, hit count and ring length and head symbolic: they are as before and the snapshot in the pool is unchanged bit for bit.",
+      "requirement": "OA-TRK-354: the same scenario, state, hit count and ring length and head symbolic: they are as before (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries).",
       "package": "oa-track-core",
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_state_and_counts",
       "enabled": true,
@@ -2055,14 +2583,14 @@
       "cfgs": [],
       "harness_timeout_seconds": 1200,
       "external_timeout_seconds": 1500,
-      "memory_mib": 16384,
-      "tier": "nightly",
-      "ci_seconds": 227,
+      "memory_mib": 6144,
+      "tier": "push",
+      "ci_seconds": 81,
       "ci_seconds_source": "ci"
     },
     {
       "id": "large-move-decision-rejected-first-times",
-      "requirement": "OA-TRK-354: the same scenario, the track's first and confirmation times and the move's first report time and sensor symbolic: they are as before and the snapshot in the pool is unchanged bit for bit.",
+      "requirement": "OA-TRK-354: the same scenario, the track's first and confirmation times and the move's first report time and sensor symbolic: they are as before (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries).",
       "package": "oa-track-core",
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_first_times",
       "enabled": true,
@@ -2079,14 +2607,14 @@
       "cfgs": [],
       "harness_timeout_seconds": 1200,
       "external_timeout_seconds": 1500,
-      "memory_mib": 16384,
-      "tier": "nightly",
-      "ci_seconds": 296,
+      "memory_mib": 6144,
+      "tier": "push",
+      "ci_seconds": 64,
       "ci_seconds_source": "ci"
     },
     {
       "id": "large-move-decision-rejected-last-time-and-updates",
-      "requirement": "OA-TRK-354: the same scenario, the last-update time and the update count symbolic: they, the fusion layer's two columns and the newest-update bound are as before and the snapshot in the pool is unchanged bit for bit.",
+      "requirement": "OA-TRK-354: the same scenario, the last-update time and the update count symbolic: they, the fusion layer's two columns and the newest-update bound are as before (the pool snapshot's bits are proved by the large-move-decision-rejected-snapshot-* entries).",
       "package": "oa-track-core",
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_last_time_and_updates",
       "enabled": true,
@@ -2103,9 +2631,9 @@
       "cfgs": [],
       "harness_timeout_seconds": 1200,
       "external_timeout_seconds": 1500,
-      "memory_mib": 16384,
-      "tier": "nightly",
-      "ci_seconds": 226,
+      "memory_mib": 6144,
+      "tier": "push",
+      "ci_seconds": 66,
       "ci_seconds_source": "ci"
     },
     {
@@ -2127,9 +2655,9 @@
       "cfgs": [],
       "harness_timeout_seconds": 1200,
       "external_timeout_seconds": 1500,
-      "memory_mib": 16384,
-      "tier": "nightly",
-      "ci_seconds": 179,
+      "memory_mib": 6144,
+      "tier": "push",
+      "ci_seconds": 78,
       "ci_seconds_source": "ci"
     },
     {

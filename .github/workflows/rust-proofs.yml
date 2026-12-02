@@ -6,6 +6,15 @@ on:
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
+    inputs:
+      proofs:
+        description: "Comma-separated proof ids to run (empty: the normal selection)"
+        required: false
+        default: ""
+      solver:
+        description: "Kani solver override: cadical, kissat, minisat, bitwuzla, cvc5, z3 or bin=<path> (empty: the registered one)"
+        required: false
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -83,10 +92,14 @@ jobs:
       - name: Run registered proof suite sequentially
         env:
           CHANGED_FROM: ${{ steps.pick.outputs.changed_from }}
+          PROOFS: ${{ inputs.proofs }}
+          SOLVER: ${{ inputs.solver }}
         shell: bash
         run: |
           args=(--shard "${{ matrix.shard }}")
           if [ -n "$CHANGED_FROM" ]; then args+=(--changed-from "$CHANGED_FROM"); fi
+          if [ -n "$PROOFS" ]; then args+=(--only "$PROOFS"); fi
+          if [ -n "$SOLVER" ]; then args+=(--solver "$SOLVER"); fi
           python3 tools/rust_proof_suite.py "${args[@]}" \
             --repo "$GITHUB_WORKSPACE" \
             --registry "$GITHUB_WORKSPACE/tools/rust_proofs.json" \
