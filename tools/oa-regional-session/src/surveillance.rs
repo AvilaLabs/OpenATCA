@@ -63,8 +63,8 @@ pub const MAX_OFFLINE_CA_WORK_PER_FRAME: u64 = 8_388_608;
 /// Largest simultaneous-track capacity of any offline profile (CAP gate J1c asks for 10,000; this is
 /// 1.23 times that, so a full 10,000 leaves room for tentative tracks and a late drop).
 pub const MAX_OFFLINE_TRACKS: usize = 12_288;
-/// Every pair of [`MAX_OFFLINE_TRACKS`]: the candidate-pair capacity a profile at that size needs
-/// (75,491,328 pairs of 16 B, about 1.2 GiB reserved and touched only as pairs are found).
+/// Every pair of [`MAX_OFFLINE_TRACKS`] (75,491,328): the ceiling of the candidate-pair table of any
+/// profile. A profile sizes its own table with [`candidate_capacity`], which is never above this.
 pub const MAX_OFFLINE_CANDIDATE_PAIRS: usize = MAX_OFFLINE_TRACKS * (MAX_OFFLINE_TRACKS - 1) / 2;
 /// Tracker output rows an offline profile may hold between drains. Sizing (C2): the session accepts
 /// a receipt gap of [`MAX_FRAME_GAP_NS`] (60 s), over which every live track emits one tick row a
@@ -73,12 +73,77 @@ pub const MAX_OFFLINE_CANDIDATE_PAIRS: usize = MAX_OFFLINE_TRACKS * (MAX_OFFLINE
 /// earlier 262,144 held a 60 s gap only up to 4,369 tracks). Measured by the scale test: see
 /// `scale_run::gap_probe`.
 pub const MAX_OFFLINE_DRAIN_ROWS: usize = 1 << 20;
+/// Tick rows one live track emits over a receipt gap of [`MAX_FRAME_GAP_NS`]: one a second.
+pub const GAP_TICK_ROWS: usize = (MAX_FRAME_GAP_NS / SECOND_NS) as usize;
 /// Update rows one receipt cutoff of the largest offline profile can add to the output table.
 pub const MAX_OFFLINE_RECEIPT_ROWS: usize = crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
 /// A 60-second gap emits at most 32 * 60 ticks plus 256 group updates, under 4096 rows (the default
 /// profile; the offline profiles size their own, see [`MAX_OFFLINE_DRAIN_ROWS`]).
 pub const MAX_FRAME_GAP_NS: i64 = 60 * SECOND_NS;
 pub const MAX_DRAIN_ROWS: usize = 4096;
+
+// Capacities of the big fixed tables, each derived from what a profile admits (cut 3 to 5 of the
+// memory plan). The measured peaks at 10,000 aircraft over CONUS in 600 s (seed 20261201) are
+// the check, not the source: 15,907 candidate pairs, 14,100 drain rows (1.36 MiB), 351 open
+// alerts, 27 closed alerts a frame and no ended track.
+
+/// Pairs the conflict alert's grid can hand to the candidate table in one cycle: every pair of
+/// `max_tracks`, and no more than the cycle's work budget, because the scan spends one unit of
+/// work on each track it meets in a cell before it appends that pair (`oa_ca` `grid_scan`), so a
+/// cycle finds at most `work` pairs. A table of this size never fills; if it did, the nearest
+/// pairs are kept and every drop is counted and degrades the net. At 12,288 tracks and the 8.4 M
+/// work budget: 8,388,608 (the table was 75,491,328, all pairs, 1.2 GiB reserved), 527 times the
+/// peak of 15,907.
+pub const fn candidate_capacity(max_tracks: usize, work_per_frame: u64) -> usize {
+    let pairs = max_tracks * max_tracks.saturating_sub(1) / 2;
+    if work_per_frame < pairs as u64 {
+        work_per_frame as usize
+    } else {
+        pairs
+    }
+}
+
+/// Open conflict alerts a profile holds. No traffic fixes a bound below the alert's own ceiling
+/// (stacked aircraft are in conflict in every pair), so the table is sized to this many partners
+/// for each track slot, never more than every pair: 16 * 12,288 = 196,608, 560 times the peak of
+/// 351 (it was 1,048,576). A full table drops the alert that would open, counts it
+/// (`open_dropped`) and degrades the net; an alert already open is never dropped. Every closed
+/// alert was open, so the closed-alert log of a cycle never needs more than this.
+pub const OPEN_ALERTS_PER_TRACK: usize = 16;
+pub const fn open_alert_capacity(max_tracks: usize) -> usize {
+    let pairs = max_tracks * max_tracks.saturating_sub(1) / 2;
+    let want = max_tracks * OPEN_ALERTS_PER_TRACK;
+    if want < pairs {
+        want
+    } else {
+        pairs
+    }
+}
+
+/// Tracker output rows one frame can drain at `max_tracks`: a tick row a second from every track
+/// over the longest receipt gap, plus the update rows of the cutoff itself
+/// ([`MAX_OFFLINE_RECEIPT_ROWS`]). At 12,288 tracks: 12,288 * 60 + 8,192 = 745,472 (it was
+/// 1,048,576), 53 times the 1-second-frame peak of 14,100. The requirement that a 60 s gap at 10,000
+/// aircraft is accepted holds with 10,000 * 60 + 8,192 = 608,192.
+pub const fn gap_drain_rows(max_tracks: usize) -> usize {
+    max_tracks * GAP_TICK_ROWS + MAX_OFFLINE_RECEIPT_ROWS
+}
+
+/// Entries the tracker's log of ended tracks needs between two readings. The session empties it
+/// every frame (`account_frame_loss`), so it holds one frame's ends: every track that was live
+/// at the start (`max_tracks`) plus every track the frame's events can start (one per update row,
+/// [`MAX_OFFLINE_RECEIPT_ROWS`]), each ending at most once; and never more than the output table
+/// (the older sizing). 20,480 at 12,288 tracks (it was 1,048,576). A full log counts the entry
+/// it cannot hold (`overflow`), and the reader then treats every alerting track that is no longer
+/// live as lost.
+pub const fn tracker_log_capacity(max_tracks: usize, drain_rows: usize) -> usize {
+    let frame = max_tracks + MAX_OFFLINE_RECEIPT_ROWS;
+    if frame < drain_rows {
+        frame
+    } else {
+        drain_rows
+    }
+}
 /// Recorded-hour engineering timing values, mirrored from
 /// `oa-track-tools/src/score.rs::SCORING_FIXED_10_30_120_*` (profile V1).
 pub const RECORDED_HOUR_EXPECTED_INTERVAL_NS: i64 = 10 * SECOND_NS;
@@ -1165,11 +1230,6 @@ fn validate_surveillance_profile(profile: SurveillanceProfile) -> Result<(), Str
     if profile.max_tracks == 0 || profile.max_tracks > MAX_OFFLINE_TRACKS {
         return Err("offline surveillance track capacity is outside its bounded contract".into());
     }
-    let maximum_pairs = profile
-        .max_tracks
-        .checked_mul(profile.max_tracks.saturating_sub(1))
-        .and_then(|pairs| pairs.checked_div(2))
-        .ok_or("track pair capacity overflow")?;
     if profile.max_frames == 0
         || profile.max_frames > MAX_OFFLINE_FRAMES
         || profile.max_drain_rows < profile.max_tracks
@@ -1180,7 +1240,8 @@ fn validate_surveillance_profile(profile: SurveillanceProfile) -> Result<(), Str
         || profile.max_open_alerts > (1 << 20)
         || profile.max_candidate_pairs == 0
         || profile.max_candidate_pairs > MAX_OFFLINE_CANDIDATE_PAIRS
-        || profile.max_candidate_pairs < maximum_pairs
+        || profile.max_candidate_pairs
+            < candidate_capacity(profile.max_tracks, profile.max_ca_work_per_frame)
         || profile.max_ca_work_per_frame == 0
         || profile.max_ca_work_per_frame > MAX_OFFLINE_CA_WORK_PER_FRAME
         || profile.max_presentation_updates > MAX_PRESENTATION_UPDATES
@@ -1220,7 +1281,7 @@ fn tracker_config_for_profile(profile: SurveillanceProfile) -> oa_track::Tracker
     let mut tracker_config = oa_track::TrackerConfig {
         max_tracks: profile.max_tracks,
         out_capacity: profile.max_drain_rows,
-        log_capacity: profile.max_drain_rows,
+        log_capacity: tracker_log_capacity(profile.max_tracks, profile.max_drain_rows),
         confirm_pool: profile.max_tracks,
         ..DEFAULT_CONFIG
     };
@@ -3516,6 +3577,9 @@ fn account_frame_loss(
         time_ns,
         &|address| lost_track_label(callsigns, address),
     );
+    // The reader has the entries; the next frame's ends start an empty log.
+    oa_track::tracker_log_clear(&mut s.tracker);
+    s.loss.log_drained();
     let alert_track_lost = s.loss.shown_lost(time_ns);
     if include_surveillance {
         s.notice_tracks_not_shown = tracks_not_shown;
@@ -11618,5 +11682,127 @@ mod tests {
             "every direction is chosen somewhere: {directions:?}"
         );
         assert!(shortened > 0 && unplaced > 0 && yielded_labels > 0 && far > 0);
+    }
+
+    /// A session of `max_tracks` tracks whose tracker output table holds `max_drain_rows` rows.
+    fn gap_session(max_tracks: usize, max_drain_rows: usize) -> Surveillance {
+        let profile = SurveillanceProfile {
+            max_tracks,
+            max_drain_rows,
+            max_candidate_pairs: candidate_capacity(
+                max_tracks,
+                DEFAULT_SURVEILLANCE_PROFILE.max_ca_work_per_frame,
+            ),
+            max_open_alerts: open_alert_capacity(max_tracks),
+            ..DEFAULT_SURVEILLANCE_PROFILE
+        };
+        surveillance_new_with_profile(test_model(), test_config(100.0), profile)
+            .expect("gap session")
+    }
+
+    /// Four confirmed aircraft (reports at 1, 2 and 3 s), then one cutoff at 63 s, a gap of the
+    /// full 60 s, with `reports` of each aircraft in it. The output rows of that frame, or the
+    /// refusal.
+    fn rows_of_the_gap_frame(max_drain_rows: usize, reports: u32) -> Result<usize, String> {
+        let mut s = gap_session(4, max_drain_rows);
+        let all: Vec<(u32, u32)> = (0..4).map(|k| (k, 1)).collect();
+        for t_s in 1..=3 {
+            loss_frame(&mut s, t_s, &all);
+        }
+        let time = 63 * SECOND_NS;
+        surveillance_begin(&mut s, time)?;
+        for k in 0..4u32 {
+            for r in 0..reports {
+                let sequence = 10_000 + u64::from(k) * 10 + u64::from(r);
+                let event = position_with(
+                    time,
+                    0x0010_0000 + k,
+                    sequence,
+                    loss_lon(k),
+                    0,
+                    Some(20_000),
+                );
+                surveillance_event(&mut s, &event)?;
+            }
+        }
+        surveillance_finish(&mut s, None)?;
+        Ok(s.drain.t_ns.len())
+    }
+
+    // Derivation: a gap of 60 s drains a tick row a second from each of 4 live tracks, 60 * 4 =
+    // 240 rows (`GAP_TICK_ROWS` each); with one update of each track at the cutoff, 4 more:
+    // 244. A table of exactly that many rows takes the frame; one fewer is refused with the
+    // output table's own loud error, never half applied. The sizing function adds the update
+    // rows a cutoff can carry (8,192), above both.
+    // Mutation killed: `>` to `>=` in the output-lost test, a tick count other than 60.
+    // REQ: OA-REG-061
+    #[test]
+    fn a_sixty_second_gap_fits_a_table_of_exactly_its_rows_and_one_fewer_is_refused() {
+        for (reports, rows) in [(0u32, 240usize), (1, 244)] {
+            assert_eq!(rows_of_the_gap_frame(4096, reports), Ok(rows));
+            assert_eq!(rows_of_the_gap_frame(rows, reports), Ok(rows));
+            assert_eq!(
+                rows_of_the_gap_frame(rows - 1, reports),
+                Err("tracker output lost work".to_owned())
+            );
+            assert!(rows <= gap_drain_rows(4));
+        }
+        assert_eq!(GAP_TICK_ROWS, 60);
+    }
+
+    // Derivation: the tracker's log of ended tracks is emptied after each frame's reading. Three
+    // aircraft are confirmed; two stop reporting and are dropped at 60 s, the third at 120 s.
+    // The log holds the drop in the frame it happens and is empty after it, so its room is for one
+    // frame's ends; the drops are all counted (3), never lost with the log.
+    // REQ: OA-REG-039
+    #[test]
+    fn the_log_of_ended_tracks_is_emptied_after_every_frame_and_every_drop_is_counted() {
+        let mut s = gap_session(4, 4096);
+        for t_s in 1..=3 {
+            loss_frame(&mut s, t_s, &[(0, 1), (1, 1), (2, 1)]);
+        }
+        let mut dropped = 0;
+        let mut logged_at_some_frame = false;
+        for t_s in 4..=130 {
+            let reports: &[(u32, u32)] = if t_s <= 60 { &[(0, 1)] } else { &[] };
+            let frame = loss_frame(&mut s, t_s, reports);
+            dropped += frame.track_loss.tracks_dropped;
+            logged_at_some_frame |= frame.track_loss.tracks_dropped > 0;
+            assert!(
+                oa_track::tracker_log(&s.tracker).addr.is_empty(),
+                "second {t_s}"
+            );
+        }
+        assert!(logged_at_some_frame);
+        assert_eq!(dropped, 3);
+        assert_eq!(oa_track::tracker_log(&s.tracker).overflow, 0);
+    }
+
+    // The tracker's log is sized for one frame's ends (`tracker_log_capacity`): at least the
+    // tracks live and the updates one cutoff can start, and never more than the output table.
+    // REQ: OA-REG-061
+    #[test]
+    fn the_tracker_log_capacity_is_one_frames_ends_and_never_above_the_output_table() {
+        for (tracks, drain, want) in [
+            (12_288usize, 745_472usize, 20_480usize),
+            (32, 4_096, 4_096),
+            (4_096, 262_144, 12_288),
+            (10, 8_202, 8_202),
+            (10, 8_203, 8_202),
+            (10, 8_201, 8_201),
+        ] {
+            assert_eq!(
+                tracker_log_capacity(tracks, drain),
+                want,
+                "{tracks} {drain}"
+            );
+        }
+        let profile = crate::runtime::RegionalRunProfile::scale_tracks().surveillance;
+        assert_eq!(tracker_config_for_profile(profile).log_capacity, 20_480);
+        assert_eq!(tracker_config_for_profile(profile).out_capacity, 745_472);
+        assert_eq!(
+            tracker_config_for_profile(DEFAULT_SURVEILLANCE_PROFILE).log_capacity,
+            MAX_DRAIN_ROWS
+        );
     }
 }

@@ -832,3 +832,41 @@ fn final_monitor_text_is_an_obstacle_to_data_blocks_and_unplaced_blocks_are_coun
     assert!(warnings.contains(&notice));
     super::overflow_pixels::assert_all_text_disjoint(&runtime);
 }
+
+/// SHA-256 of everything the product session published for the real excerpt, frame by frame: the
+/// frame hash (the scope raster, tracks and alerts), the frame evidence and cutoff audit (the
+/// receipts), and the whole surveillance frame (tracks, CA open and closed alerts, MSAW, counters,
+/// tracker statistics, track loss and warnings) in its debug text, which is exact for every field.
+fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
+    let mut digest = oa_sha256::Sha256::new();
+    for frame in frames {
+        let text = format!(
+            "{}|{}|{:?}|{:?}|{:?}\n",
+            frame.sequence,
+            oa_sha256::to_hex(&frame.surveillance.frame_sha256),
+            frame.input,
+            frame.cutoff_audit,
+            frame.surveillance
+        );
+        digest.update(text.as_bytes()).expect("short message");
+    }
+    oa_sha256::to_hex(&digest.finalize())
+}
+
+// Recorded on origin/main c0fb688 (the table capacities not yet sized from the profile): the 300
+// frames of the real excerpt, with the sizes of the big fixed tables cut, are byte-identical in
+// every safety output. Mutation killed: any change of a track, alert, receipt or frame hash.
+// REQ: OA-REG-061
+#[test]
+fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
+    let (frames, _) = real_excerpt_run();
+    assert_eq!(frames.len(), 300);
+    assert_eq!(
+        oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
+        "aa72a03bf98db2b89cc0c07559a757e64a07c30fedcc53771df77e03c600e58d"
+    );
+    assert_eq!(
+        excerpt_output_digest(&frames),
+        "79040cc8ea14a53656809f445d237c6a573b336d9a08852f71313e58399e1c6f"
+    );
+}

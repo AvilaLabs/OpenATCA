@@ -2146,3 +2146,112 @@ fn ca_checkpoint_copies_open_state_and_continues_independently() {
     let resumed_continued = step(&mut resumed, 2, &rows);
     assert_eq!(source_continued, resumed_continued);
 }
+
+/// Three isolated pairs, 500 m apart each and 100 km from the next: three candidates, three
+/// alerts opened in the first cycle.
+fn three_pairs() -> Vec<CaTrack> {
+    [
+        still(1, 0.0, 0.0, 500.0),
+        still(3, 100_000.0, 0.0, 500.0),
+        still(5, 200_000.0, 0.0, 500.0),
+    ]
+    .concat()
+}
+
+// Every table the regional profile sizes from its traffic holds exactly its capacity without a
+// drop and, one past it, counts the loss and degrades the net (it is never shown clear). The
+// candidate table, the open table and the closed-alert log, each at N and at N - 1 for three pairs.
+// Mutation killed: `<` to `<=` in the room tests of the candidate, open and log tables.
+// REQ: OA-CA-010, OA-CA-014
+#[test]
+fn each_table_holds_exactly_its_capacity_and_one_past_it_is_counted_and_degrades_the_net() {
+    let rows = three_pairs();
+    // Candidate table.
+    let mut c = cfg();
+    c.max_candidates = 3;
+    let mut r = rig_with(&c);
+    let out = step(&mut r, 0, &rows);
+    assert_eq!((out.stats.candidates, out.stats.candidates_dropped), (3, 0));
+    assert_eq!(out.report, NetReport::Running);
+    assert_eq!(ca_open_len(&r.st), 3);
+    c.max_candidates = 2;
+    let mut r = rig_with(&c);
+    let out = step(&mut r, 0, &rows);
+    assert_eq!((out.stats.candidates, out.stats.candidates_dropped), (3, 1));
+    assert!(matches!(out.report, NetReport::Degraded { .. }));
+    assert_eq!(ca_open_len(&r.st), 2);
+    // Open table.
+    let mut c = cfg();
+    c.max_open = 3;
+    let mut r = rig_with(&c);
+    let out = step(&mut r, 0, &rows);
+    assert_eq!((out.stats.opened, out.stats.open_dropped), (3, 0));
+    assert_eq!(out.report, NetReport::Running);
+    c.max_open = 2;
+    let mut r = rig_with(&c);
+    let out = step(&mut r, 0, &rows);
+    assert_eq!((out.stats.opened, out.stats.open_dropped), (2, 1));
+    assert!(matches!(out.report, NetReport::Degraded { .. }));
+    // Closed-alert log: the three alerts end together once the pairs are gone.
+    let mut r = rig();
+    r.alerts = alert_log_new(3).unwrap();
+    step(&mut r, 0, &rows);
+    let mut dropped = 0;
+    for t in 1..=6 {
+        let out = step(&mut r, t, &[]);
+        dropped += out.stats.alerts_dropped;
+        assert_eq!(out.report, NetReport::Running);
+    }
+    assert_eq!(
+        (r.alerts.items.len(), r.alerts.overflow, dropped),
+        (3, 0, 0)
+    );
+    let mut r = rig();
+    r.alerts = alert_log_new(2).unwrap();
+    step(&mut r, 0, &rows);
+    let mut degraded = false;
+    for t in 1..=6 {
+        let out = step(&mut r, t, &[]);
+        dropped += out.stats.alerts_dropped;
+        degraded |= matches!(out.report, NetReport::Degraded { .. });
+    }
+    assert_eq!(
+        (r.alerts.items.len(), r.alerts.overflow, dropped),
+        (2, 1, 1)
+    );
+    assert!(degraded);
+}
+
+// A cycle finds no more candidate pairs than the grid spent work on: each pair is appended after
+// the unit of work for the track met in a cell, so the candidate table never needs more entries
+// than the work budget, the bound the regional profile sizes it to. Twenty stacked aircraft (190
+// pairs) at every budget from 1 to 700: the candidates never exceed the work done, and the work
+// never exceeds the budget; with the budget met, every pair is found.
+// Mutation killed: counting a candidate without its unit of work, or letting work pass the budget.
+// REQ: OA-CA-010
+#[test]
+fn a_cycle_finds_no_more_candidate_pairs_than_the_work_budget() {
+    let rows: Vec<CaTrack> = (0..20u32)
+        .map(|k| trk(10 + k, f64::from(k) * 10.0, 0.0, 0.0, 0.0, 10_000.0))
+        .collect();
+    let mut all_found = None;
+    for budget in 1..=700u64 {
+        let mut c = cfg();
+        c.work_budget = budget;
+        c.max_candidates = 4096;
+        let mut r = rig_with(&c);
+        let out = step(&mut r, 0, &rows);
+        assert!(out.stats.grid_work <= budget, "budget {budget}");
+        assert!(
+            out.stats.candidates <= out.stats.grid_work,
+            "budget {budget}"
+        );
+        assert_eq!(out.stats.candidates_dropped, 0);
+        if out.stats.tracks_unscanned == 0 {
+            all_found.get_or_insert((budget, out.stats.candidates));
+        }
+    }
+    let (budget, found) = all_found.expect("a budget of 700 covers 20 aircraft");
+    assert_eq!(found, 190);
+    assert!(budget >= 190, "190 pairs need at least 190 units of work");
+}

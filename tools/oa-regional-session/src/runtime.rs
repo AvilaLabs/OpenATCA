@@ -401,17 +401,26 @@ impl RegionalRunProfile {
 
     /// Analysis profile for the simultaneous-track scale test (CAP gate J1c): the
     /// [`recorded_peak`](Self::recorded_peak) envelope with the track table raised from 4,096 to
-    /// [`surveillance::MAX_OFFLINE_TRACKS`] (12,288, 1.23 times 10,000) and the candidate-pair
-    /// table to every pair of those tracks (75,491,328 pairs of 16 B, about 1.2 GiB reserved and
-    /// touched only as pairs are found) and the output table to hold a 60 s gap of them
-    /// ([`surveillance::MAX_OFFLINE_DRAIN_ROWS`]). The flight table stays at 8,192 plans: a track needs no
+    /// [`surveillance::MAX_OFFLINE_TRACKS`] (12,288, 1.23 times 10,000). The big tables are sized
+    /// from what the profile admits, each derivation at its function in `surveillance`: the
+    /// candidate-pair table to the pairs the grid can emit in a cycle
+    /// ([`surveillance::candidate_capacity`]: 8,388,608 pairs of 16 B, 128 MiB, where all pairs
+    /// were 75,491,328 and 1.2 GiB), the open alerts and the closed-alert log
+    /// ([`surveillance::open_alert_capacity`]: 196,608) and the output table to hold a 60 s gap of
+    /// the tracks ([`surveillance::gap_drain_rows`]: 745,472). The flight table stays at 8,192 plans: a track needs no
     /// flight plan. Receipt cutoffs take the dense-cutoff ceiling of 8,192 events, above the
     /// 3,500 reports a second 10,000 aircraft at 1 to 5 s intervals produce on average.
     pub const fn scale_tracks() -> Self {
         let mut profile = Self::recorded_peak();
         profile.surveillance.max_tracks = surveillance::MAX_OFFLINE_TRACKS;
-        profile.surveillance.max_candidate_pairs = surveillance::MAX_OFFLINE_CANDIDATE_PAIRS;
-        profile.surveillance.max_drain_rows = surveillance::MAX_OFFLINE_DRAIN_ROWS;
+        profile.surveillance.max_candidate_pairs = surveillance::candidate_capacity(
+            surveillance::MAX_OFFLINE_TRACKS,
+            profile.surveillance.max_ca_work_per_frame,
+        );
+        profile.surveillance.max_open_alerts =
+            surveillance::open_alert_capacity(surveillance::MAX_OFFLINE_TRACKS);
+        profile.surveillance.max_drain_rows =
+            surveillance::gap_drain_rows(surveillance::MAX_OFFLINE_TRACKS);
         profile.max_events_per_receipt = RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
         profile
     }

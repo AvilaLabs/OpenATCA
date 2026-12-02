@@ -351,6 +351,12 @@ pub fn tracker_log(t: &Tracker) -> &TrackLog {
     &t.log
 }
 
+/// Empties the log of ended tracks once its reader has taken the entries, so the log holds the
+/// tracks of one reading interval and not of the whole session. The overflow count is kept.
+pub fn tracker_log_clear(t: &mut Tracker) {
+    crate::types::log_clear(&mut t.log);
+}
+
 /// The configuration the tracker was built with.
 pub fn tracker_config(t: &Tracker) -> &TrackerConfig {
     &t.cfg
@@ -2808,6 +2814,63 @@ mod tests {
         assert_eq!(first_tick_at_or_after(&t, -1), 0);
         assert_eq!(first_tick_at_or_after(&t, 0), 0);
         assert_eq!(first_tick_at_or_after(&t, step + 1), 2 * step);
+    }
+
+    /// A tracker with a log of `capacity` entries that has `aircraft` live tracks flushed at once.
+    fn log_after_flush(capacity: usize, aircraft: u32) -> Tracker {
+        let mut c = cfg(2, 0);
+        c.log_capacity = capacity;
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        for k in 0..aircraft {
+            let mut m = at(0, k as i32 * 1_000, 100.0);
+            m.addr = 0x100000 + k;
+            tracker_update(&mut t, &m, &mut out);
+        }
+        tracker_flush(&mut t, 1_100 * S, &mut out);
+        t
+    }
+
+    // The log holds exactly its capacity without an overflow; the entry past it is counted, and
+    // the older entries stay. Mutation killed: `<` to `<=` or `>` in the room test of `end_track`.
+    // REQ: OA-TRK-017
+    #[test]
+    fn the_log_of_ended_tracks_fills_to_exactly_its_capacity_and_counts_the_next() {
+        let t = log_after_flush(3, 3);
+        let log = tracker_log(&t);
+        assert_eq!((log.addr.len(), log.overflow, log.capacity), (3, 0, 3));
+        assert_eq!(log.addr, [0x100000, 0x100001, 0x100002]);
+        let t = log_after_flush(3, 4);
+        let log = tracker_log(&t);
+        assert_eq!((log.addr.len(), log.overflow), (3, 1));
+        assert_eq!(log.addr, [0x100000, 0x100001, 0x100002]);
+        assert_eq!(t.stats.ended.iter().sum::<u64>(), 4);
+    }
+
+    // The reader's clear empties every column and keeps the overflow count and the room, so the
+    // next interval's ends are logged again up to the capacity.
+    // REQ: OA-TRK-017
+    #[test]
+    fn clearing_the_log_empties_every_column_keeps_the_overflow_and_makes_room_again() {
+        let mut t = log_after_flush(3, 4);
+        let before = tracker_buffer_capacities(&t);
+        tracker_log_clear(&mut t);
+        let log = tracker_log(&t);
+        assert_eq!(log.overflow, 1);
+        assert_eq!(log.capacity, 3);
+        assert!(log.addr.is_empty() && log.first_ns.is_empty() && log.confirmed_ns.is_empty());
+        assert!(log.last_ns.is_empty() && log.updates.is_empty() && log.reason.is_empty());
+        assert_eq!(before, tracker_buffer_capacities(&t));
+        let mut out = output_new(1 << 12);
+        for k in 0..3u32 {
+            let mut m = at(2_000, k as i32 * 1_000, 100.0);
+            m.addr = 0x200000 + k;
+            tracker_update(&mut t, &m, &mut out);
+        }
+        tracker_flush(&mut t, 3_100 * S, &mut out);
+        let log = tracker_log(&t);
+        assert_eq!((log.addr.len(), log.overflow), (3, 1));
+        assert_eq!(log.addr, [0x200000, 0x200001, 0x200002]);
     }
 
     // REQ: OA-TRK-017

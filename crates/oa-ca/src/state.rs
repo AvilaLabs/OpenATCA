@@ -127,10 +127,12 @@ const MAX_TRACKS_LIMIT: usize = 1 << 20;
 // 100 MiB); a cycle with more sorts by the comparator that recomputes the key.
 const SORT_KEYS_MAX: usize = 1 << 22;
 const MAX_OPEN_LIMIT: usize = 1 << 20;
-// Sizing (C2): the regional session sizes the table to every pair of its largest track capacity,
-// 12,288 * 12,287 / 2 = 75,491,328 pairs of 16 B (about 1.2 GiB, reserved but touched only as
-// pairs are found). 2^27 = 134,217,728 holds that and leaves room for a larger profile without
-// another change; no checked-in profile may reserve more than it measured a need for.
+// Sizing (C2): a cycle finds at most `work_budget` candidate pairs, because the grid scan spends a
+// unit of work on each track it meets in a cell before it appends that pair; the regional session
+// sizes the table to the smaller of that and every pair of its tracks (8,388,608 pairs of 16 B,
+// 128 MiB, at 12,288 tracks), reserved but touched only as pairs are found. 2^27 = 134,217,728
+// leaves room for a larger profile without another change; no checked-in profile may reserve more
+// than it measured a need for.
 const MAX_CANDIDATES_LIMIT: usize = 1 << 27;
 /// The largest speed the configuration may allow, metres per second (a bound of the solver).
 const MAX_SPEED_LIMIT_MPS: f64 = 1.0e3;

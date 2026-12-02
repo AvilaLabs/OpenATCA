@@ -641,6 +641,16 @@ pub fn log_checkpoint(source: &TrackLog) -> Option<TrackLog> {
     })
 }
 
+/// Removes every entry, keeping the allocation; the overflow count is kept (as [`output_clear`]).
+pub fn log_clear(l: &mut TrackLog) {
+    l.addr.clear();
+    l.first_ns.clear();
+    l.confirmed_ns.clear();
+    l.last_ns.clear();
+    l.updates.clear();
+    l.reason.clear();
+}
+
 /// A log with room for `capacity` entries.
 pub fn log_new(capacity: usize) -> TrackLog {
     TrackLog {

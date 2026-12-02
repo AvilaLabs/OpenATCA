@@ -14,8 +14,8 @@ use oa_regional_session::runtime::{FlightEvidence, RegionalRunProfile};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_run::{gap_probe, measured, run, spread, RunConfig, RunResult};
 use oa_regional_session::surveillance::{
-    ObservedTrack, SurveillanceConfig, MAX_OFFLINE_CANDIDATE_PAIRS, MAX_OFFLINE_DRAIN_ROWS,
-    MAX_OFFLINE_TRACKS,
+    candidate_capacity, gap_drain_rows, open_alert_capacity, ObservedTrack, SurveillanceConfig,
+    MAX_OFFLINE_CANDIDATE_PAIRS, MAX_OFFLINE_DRAIN_ROWS, MAX_OFFLINE_TRACKS, OPEN_ALERTS_PER_TRACK,
 };
 
 // The capacities the gate needs, checked when this file compiles.
@@ -66,16 +66,58 @@ fn losses(result: &RunResult) -> u64 {
 fn the_scale_profile_is_the_largest_offline_envelope() {
     let profile = RegionalRunProfile::scale_tracks();
     assert_eq!(profile.surveillance.max_tracks, MAX_OFFLINE_TRACKS);
-    assert_eq!(
-        profile.surveillance.max_candidate_pairs,
-        MAX_OFFLINE_TRACKS * (MAX_OFFLINE_TRACKS - 1) / 2
-    );
     assert_eq!(MAX_OFFLINE_CANDIDATE_PAIRS, 75_491_328);
     assert!(
         RegionalRunProfile::scale_tracks_rendered()
             .surveillance
             .render_scope
     );
+}
+
+// The big tables of the scale profile, each from the traffic it admits (derivations at the
+// functions in `surveillance`), and each above the peak measured at 10,000 aircraft over CONUS in
+// 600 s (seed 20261201) by a wide margin: 15,907 candidate pairs, 351 open alerts, 14,100 output
+// rows. The candidate table is the work budget (every pair of 12,288 tracks is 75,491,328).
+// Mutation killed: any constant or comparison in the four sizing functions.
+// REQ: OA-REG-061
+#[test]
+fn the_scale_profile_tables_are_sized_from_the_traffic_it_admits() {
+    let profile = RegionalRunProfile::scale_tracks().surveillance;
+    assert_eq!(profile.max_ca_work_per_frame, 8_388_608);
+    assert_eq!(profile.max_candidate_pairs, 8_388_608);
+    assert_eq!(profile.max_open_alerts, 196_608);
+    assert_eq!(profile.max_drain_rows, 745_472);
+    assert!(profile.max_candidate_pairs > 500 * 15_907);
+    assert!(profile.max_open_alerts > 500 * 351);
+    assert!(profile.max_drain_rows > 50 * 14_100);
+    // The pairs one cycle can find: the smaller of all pairs and the work budget, on both sides.
+    assert_eq!(candidate_capacity(100, 4_950), 4_950);
+    assert_eq!(candidate_capacity(100, 4_949), 4_949);
+    assert_eq!(candidate_capacity(100, 4_951), 4_950);
+    assert_eq!(candidate_capacity(1, 5), 0);
+    assert_eq!(candidate_capacity(0, 5), 0);
+    assert_eq!(
+        candidate_capacity(MAX_OFFLINE_TRACKS, u64::MAX),
+        MAX_OFFLINE_CANDIDATE_PAIRS
+    );
+    // Sixteen open alerts a track, never more than every pair.
+    assert_eq!(OPEN_ALERTS_PER_TRACK, 16);
+    assert_eq!(open_alert_capacity(34), 544);
+    assert_eq!(open_alert_capacity(33), 528);
+    assert_eq!(open_alert_capacity(32), 496);
+    assert_eq!(open_alert_capacity(40), 640);
+    assert_eq!(open_alert_capacity(1), 0);
+    // A 60 s gap of every track and a cutoff's update rows.
+    assert_eq!(gap_drain_rows(10_000), 608_192);
+    assert_eq!(gap_drain_rows(0), 8_192);
+    assert_eq!(gap_drain_rows(MAX_OFFLINE_TRACKS), 745_472);
+    // The small profiles keep their own capacities.
+    let small = oa_regional_session::surveillance::DEFAULT_SURVEILLANCE_PROFILE;
+    assert_eq!(
+        small.max_candidate_pairs,
+        candidate_capacity(small.max_tracks, small.max_ca_work_per_frame)
+    );
+    assert_eq!(small.max_open_alerts, open_alert_capacity(small.max_tracks));
 }
 
 // REQ: OA-REG-061
@@ -131,6 +173,38 @@ fn the_same_seed_gives_the_same_frames_and_a_load_past_capacity_is_counted() {
     assert!(
         not_shown > 0,
         "the session reports aircraft that may be missing"
+    );
+}
+
+/// SHA-256 of every frame's track count, event count and capacity counters of a run, in debug
+/// text (exact for every field); the timing fields of a sample are not in it.
+fn counted_digest(result: &RunResult) -> String {
+    let mut digest = oa_sha256::Sha256::new();
+    for f in &result.frames {
+        let text = format!(
+            "{}|{}|{}|{}|{:?}\n",
+            f.second, f.tracks, f.tentative, f.events, f.counters
+        );
+        digest.update(text.as_bytes()).unwrap();
+    }
+    oa_sha256::to_hex(&digest.finalize())
+}
+
+// Recorded on origin/main c0fb688, before the candidate, alert, output and log tables were sized
+// from the profile: the same loads on the scale profile give the same counts in every frame (the
+// conflict-alert work and its open and closed alerts included in the dense load).
+// REQ: OA-REG-061
+#[test]
+fn the_reduced_loads_give_the_counts_recorded_before_the_tables_were_sized() {
+    let conus = run(&config(LoadVariant::Conus, 300, 20), |_| {}).unwrap();
+    assert_eq!(
+        counted_digest(&conus),
+        "1e3e1db60a67d22055323dd9857225103d88be3cc271e3b8c91c3926da860f7f"
+    );
+    let dense = run(&config(LoadVariant::Dense, 300, 20), |_| {}).unwrap();
+    assert_eq!(
+        counted_digest(&dense),
+        "ecb8400878ca18c630308884fc8c01d52f597d26f61ab920fe2ab3300567722f"
     );
 }
 
@@ -238,12 +312,27 @@ fn the_profile_ceilings_are_admitted_and_one_past_each_is_refused() {
     let mut pairs = at_limit;
     pairs.surveillance.max_candidate_pairs = MAX_OFFLINE_CANDIDATE_PAIRS + 1;
     assert!(build(pairs).is_err());
+    // The table holds what the grid can emit in a cycle: the work budget at this size. One fewer
+    // slot is refused; every pair of the tracks is more than needed and still admitted.
     let mut short = at_limit;
-    short.surveillance.max_candidate_pairs = MAX_OFFLINE_CANDIDATE_PAIRS - 1;
+    short.surveillance.max_candidate_pairs = candidate_capacity(
+        MAX_OFFLINE_TRACKS,
+        at_limit.surveillance.max_ca_work_per_frame,
+    ) - 1;
     assert!(
         build(short).is_err(),
-        "fewer slots than pairs of the tracks"
+        "fewer slots than the pairs one cycle can find"
     );
+    let mut all = at_limit;
+    all.surveillance.max_candidate_pairs = MAX_OFFLINE_CANDIDATE_PAIRS;
+    assert!(build(all).is_ok());
+    // A smaller work budget shrinks the need with it.
+    let mut work = at_limit;
+    work.surveillance.max_ca_work_per_frame = 1_000;
+    work.surveillance.max_candidate_pairs = 1_000;
+    assert!(build(work).is_ok());
+    work.surveillance.max_candidate_pairs = 999;
+    assert!(build(work).is_err());
     let mut rows = at_limit;
     rows.surveillance.max_drain_rows = MAX_OFFLINE_DRAIN_ROWS + 1;
     assert!(build(rows).is_err());

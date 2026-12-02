@@ -416,6 +416,11 @@ impl TrackLossState {
         (u32::try_from(dropped_total).unwrap_or(u32::MAX), alerting)
     }
 
+    /// The tracker's log was emptied after the last reading: the next entry is the first unread.
+    pub fn log_drained(&mut self) {
+        self.log_cursor = 0;
+    }
+
     /// The lost alerting tracks still shown at `time_ns` (age at most [`ALERT_TRACK_LOST_SHOWN_NS`]),
     /// newest first; older ones are forgotten.
     pub fn shown_lost(&mut self, time_ns: i64) -> Vec<LostAlertTrack> {
@@ -669,6 +674,36 @@ mod tests {
             (1, 1)
         );
         assert_eq!(state.shown_lost(70 * SECOND_NS)[0].address, 6);
+    }
+
+    // Derivation: the session empties the tracker's log after each reading, so the next frame's
+    // log starts at entry 0. Frame one reads two drops (5 and 6, both in an alert) and the log is
+    // emptied (`log_drained`); frame two's log holds one drop, of aircraft 7 in an alert, at entry
+    // 0, and it is read: alerting 1. Without `log_drained` the cursor stays at 2 and the entry is
+    // skipped (alerting 0, the aircraft not shown as lost).
+    // REQ: OA-REG-039
+    #[test]
+    fn a_log_emptied_after_its_reading_is_read_again_from_its_first_entry() {
+        let label = |address: u32| format!("A{address}");
+        let mut state = TrackLossState::default();
+        state.finish_frame(&TrackerStats::default(), vec![5, 6]);
+        let live = BTreeSet::new();
+        let first = log_of(&[(5, END_DROPPED), (6, END_DROPPED)], 0);
+        assert_eq!(
+            state.drops(&ended(2, 0), &first, &live, 70 * SECOND_NS, &label),
+            (2, 2)
+        );
+        state.log_drained();
+        state.finish_frame(&ended(2, 0), vec![7]);
+        let second = log_of(&[(7, END_DROPPED)], 0);
+        assert_eq!(
+            state.drops(&ended(3, 0), &second, &live, 71 * SECOND_NS, &label),
+            (1, 1)
+        );
+        assert!(state
+            .shown_lost(71 * SECOND_NS)
+            .iter()
+            .any(|l| l.address == 7));
     }
 
     // Derivation: a track lost at 70 s is shown while 70 s + age; age 0, 10 s (the limit) and
