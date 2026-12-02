@@ -6,6 +6,10 @@ on:
   pull_request:
 permissions:
   contents: read
+env:
+  # About 40 mutants at ~15 s each is ~10 min per shard; the plan job uses ceil(count / 40) shards.
+  MUTANTS_PER_SHARD: 40
+  MUTANTS_MAX_SHARDS: 12
 jobs:
   commit-hygiene:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/train/') || startsWith(github.ref, 'refs/heads/wip/') || startsWith(github.ref, 'refs/tags/')
@@ -38,15 +42,57 @@ jobs:
         run: |
           python3 .github/scripts/test_commit_hygiene.py
           python3 .github/scripts/check_commit_hygiene.py
-  # Mutation testing of every changed product line, split across runners so a large change
-  # finishes in about the time of its largest shard. Each shard builds its own baseline.
+  # Counts the mutants in the diff and sizes the shard matrix to it, so a small change does not
+  # take twelve runners. `--list` does not build; it uses the same script, packages and
+  # .cargo/mutants.toml as the shards, so the count is the set they test.
+  mutants-plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      n: ${{ steps.plan.outputs.n }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install product Rust toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Install pinned mutation runner
+        run: cargo +1.89.0 install --locked cargo-mutants --version 27.1.0
+      - name: Verify mutation runner
+        run: cargo mutants --version | grep -Fx 'cargo-mutants 27.1.0'
+      - name: Count changed mutants and size the shards
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+          PUSH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          .github/scripts/mutants_run.sh list > "$RUNNER_TEMP/mutants.list"
+          count="$(grep -c . "$RUNNER_TEMP/mutants.list" || true)"
+          n=$(( (count + MUTANTS_PER_SHARD - 1) / MUTANTS_PER_SHARD ))
+          if (( n > MUTANTS_MAX_SHARDS )); then n=$MUTANTS_MAX_SHARDS; fi
+          shards="$(python3 -c 'import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))' "$n")"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "n=$n" >> "$GITHUB_OUTPUT"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "Mutants in the diff: $count; shards: $n (at most $MUTANTS_PER_SHARD each before the cap of $MUTANTS_MAX_SHARDS)" | tee -a "$GITHUB_STEP_SUMMARY"
+  # Mutation testing of every changed product line, split across as many runners as the change
+  # needs. Each shard builds its own baseline. Skipped, not failed, when nothing changed.
   safety-mutations:
+    needs: mutants-plan
+    if: needs.mutants-plan.outputs.count != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        shard: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -70,44 +116,7 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           PUSH_REF: ${{ github.ref }}
         run: |
-          set -euo pipefail
-          if [[ "$EVENT" == pull_request ]]; then
-            base="$PR_BASE"
-          elif [[ "$EVENT" == push ]]; then
-            if [[ "$PUSH_REF" == refs/heads/main && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
-              base="$PUSH_BEFORE"
-            else
-              base="$(git merge-base "$HEAD_SHA" origin/main)"
-            fi
-          else
-            echo 'unsupported workflow event' >&2
-            exit 1
-          fi
-          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
-          git diff --binary "$base" HEAD -- '*.rs' > "$RUNNER_TEMP/safety-source.diff"
-          git diff "$base" HEAD -- .cargo/mutants.toml
-          packages=(
-            --package oa-asterix
-            --package oa-ca
-            --package oa-display
-            --package oa-feed
-            --package oa-migration-switch
-            --package oa-msaw
-            --package oa-runway
-            --package oa-safety
-            --package oa-sealed
-            --package oa-track
-            --package oa-track-core
-            --package oa-adapt
-            --package oa-regional-session
-            --package oa-scope-replay
-            --package oa-airspace
-            --package oa-flight
-            --package oa-mva
-            --package oa-audit-log
-          )
-          cargo mutants "${packages[@]}" --in-diff "$RUNNER_TEMP/safety-source.diff" \
-            --shard "${{ matrix.shard }}/12" --output "$RUNNER_TEMP"
+          .github/scripts/mutants_run.sh shard "${{ matrix.shard }}" "${{ needs.mutants-plan.outputs.n }}"
       - name: Keep the mutation results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

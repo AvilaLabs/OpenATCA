@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Builds the changed-source diff and runs cargo-mutants on it. One definition of the diff and the
+# package list serves both the planning job (`list`) and every shard (`shard K N`), so the
+# planned count is exactly the set the shards test.
+#   mutants_run.sh list            prints one mutant per line, no build
+#   mutants_run.sh shard K N       tests shard K of N, results under $RUNNER_TEMP
+set -euo pipefail
+mode="${1:?mode: list | shard K N}"
+if [[ -z "${BASE_OVERRIDE:-}" ]]; then
+  if [[ "$EVENT" == pull_request ]]; then
+    base="$PR_BASE"
+  elif [[ "$EVENT" == push ]]; then
+    if [[ "$PUSH_REF" == refs/heads/main && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
+      base="$PUSH_BEFORE"
+    else
+      base="$(git merge-base "$HEAD_SHA" origin/main)"
+    fi
+  else
+    echo 'unsupported workflow event' >&2
+    exit 1
+  fi
+else
+  base="$BASE_OVERRIDE"
+fi
+[[ "$base" =~ ^[0-9a-f]{40}$ ]]
+out="${RUNNER_TEMP:?}"
+git diff --binary "$base" HEAD -- '*.rs' > "$out/safety-source.diff"
+git diff "$base" HEAD -- .cargo/mutants.toml >&2
+packages=(
+  --package oa-asterix
+  --package oa-ca
+  --package oa-display
+  --package oa-feed
+  --package oa-migration-switch
+  --package oa-msaw
+  --package oa-runway
+  --package oa-safety
+  --package oa-sealed
+  --package oa-track
+  --package oa-track-core
+  --package oa-adapt
+  --package oa-regional-session
+  --package oa-scope-replay
+  --package oa-airspace
+  --package oa-flight
+  --package oa-mva
+  --package oa-audit-log
+)
+case "$mode" in
+  list)
+    cargo mutants "${packages[@]}" --in-diff "$out/safety-source.diff" --list
+    ;;
+  shard)
+    cargo mutants "${packages[@]}" --in-diff "$out/safety-source.diff" \
+      --shard "${2:?shard index}/${3:?shard count}" --output "$out"
+    ;;
+  *)
+    echo "unknown mode: $mode" >&2
+    exit 1
+    ;;
+esac
