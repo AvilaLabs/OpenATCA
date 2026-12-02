@@ -115,8 +115,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-064** Memory is written as it is used, never ahead of it, and every table is sized from
   measured peaks.
   - **Written on use.** The tracker's rollback snapshot pool and the flight table write an entry
-    the first time it is issued, not at start. They issue the same entries in the same order, with
-    the same refusals, digests and audits, as tables written whole.
+    the first time it is issued, not at start, and the tracker's filter, anchor and measurement
+    ring tables write a slot when a track first begins in it. Each gives the same entries, output
+    rows, refusals, digests and audits as tables written whole.
+  - **Evidence rows.** A flight evidence row holds its flight view and trajectory only when the
+    track matched a plan, so a row is at most 112 bytes; its text and comparisons are unchanged.
   - **Sizes.** The scale profile's candidate-pair table holds the smaller of the pairs one cycle can
     find and 1,048,576. A full table keeps the nearest pairs and counts the rest as dropped. Its
     open-alert table holds 32,768. Both are more than 4 times the peaks of the densest measured
@@ -125,7 +128,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     are kept by the runtime between steps and emptied before reuse, with the same capacities and
     refusals as new ones.
   - **Evidence.** On the pinned 10,000-aircraft load, peak resident memory fell from 98,700 KiB to
-    65,344 KiB on the GitHub runner, with the scale output and every recorded frame digest
+    52,620 KiB on the GitHub runner, with the scale output and every recorded frame digest
     unchanged.
 
 ## Recorded-day streaming (oa-regional-session)
