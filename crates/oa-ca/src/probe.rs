@@ -268,8 +268,8 @@ pub fn probe_pair(a: &ProbeTrajectory, b: &ProbeTrajectory) -> ProbeResult {
     }
 }
 
-/// [`probe_pair`] and how many of its segments were skipped, for tests that check skipping happens.
-#[cfg(any(test, feature = "probe-oracle"))]
+/// [`probe_pair`] and how many of its segments were skipped (zero for a pair refused before its
+/// segments), so a caller can charge the work the pair took.
 pub fn probe_pair_counting_skips(a: &ProbeTrajectory, b: &ProbeTrajectory) -> (ProbeResult, usize) {
     match checked_count(a, b) {
         Ok(count) => probe_segments(a, b, count),
@@ -848,7 +848,7 @@ mod tests {
     // Segments that cannot hold a loss or beat the closest approach are skipped, and nothing the
     // probe returns changes: not the closest approach (the first of equal ones), not the loss, not
     // the count of segments examined.
-    // REQ: OA-ENC-023
+    // REQ: OA-ENC-023, OA-REG-063
     #[test]
     fn skipped_segments_leave_every_value_as_solving_them_gives() {
         let a = trajectory(1, 1, [0; 4], [10_000; 4]);

@@ -701,7 +701,9 @@
     "OA-REG-038",
     "OA-REG-039",
     "OA-REG-040",
+    "OA-REG-060",
     "OA-REG-061",
+    "OA-REG-063",
     "OA-RPL-027",
     "OA-RPL-028",
     "OA-RPL-029",
@@ -5207,7 +5209,9 @@
         "OA-RWY-021",
         "OA-ENC-023",
         "OA-CA-060",
-        "OA-RWY-030"
+        "OA-RWY-030",
+        "OA-REG-060",
+        "OA-REG-063"
       ],
       "source_refs": [
         {
@@ -5269,6 +5273,10 @@
         {
           "document": "docs/requirements/safety-nets.md",
           "locator": "OA-RWY-030"
+        },
+        {
+          "document": "docs/requirements/regional-session.md",
+          "locator": "OA-REG-060 and OA-REG-063"
         }
       ],
       "verification_refs": [
@@ -5586,6 +5594,26 @@
           "requirement_id": "OA-RWY-030",
           "file": "tools/oa-regional-session/src/runtime/transaction_tests/final_monitor_tests.rs",
           "test_name": "a_gap_longer_than_4_8_seconds_is_degraded_per_aircraft_and_on_the_strip"
+        },
+        {
+          "requirement_id": "OA-REG-060",
+          "file": "tools/oa-regional-session/tests/conflict_probe.rs",
+          "test_name": "a_degraded_probe_cycle_reaches_the_safety_banner_text"
+        },
+        {
+          "requirement_id": "OA-REG-060",
+          "file": "tools/oa-regional-session/tests/conflict_probe.rs",
+          "test_name": "an_unloaded_special_use_volume_reaches_the_safety_banner_text"
+        },
+        {
+          "requirement_id": "OA-REG-063",
+          "file": "tools/oa-regional-session/src/probe_cycle.rs",
+          "test_name": "the_segment_prefilter_never_clears_a_pair_the_probe_does_not_find_clear"
+        },
+        {
+          "requirement_id": "OA-REG-063",
+          "file": "tools/oa-regional-session/src/probe_cycle.rs",
+          "test_name": "skipping_segments_never_changes_the_probes_result"
         }
       ],
       "proof_refs": [
@@ -17416,6 +17444,18 @@
       "function": "conflict_alert",
       "hazard_id": "HZ-CA-001",
       "rationale": "Engineering safety candidate: the session must run the parallel-final monitor for every adapted pair, refuse to start on a pair it cannot prepare, mark a stale aircraft degraded rather than clear, and show the same state on the strip, marker and NTZ band. A missing or silently clear monitor could leave an NTZ blunder unalerted. Synthetic and one development recorded hour establish the wiring only, not operational adaptation accuracy."
+    },
+    {
+      "id": "OA-REG-060",
+      "function": "conflict_alert",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "Engineering safety candidate: a probe cycle that runs over its work, or leaves a pair out without saying so, could report a pair clear that was never evaluated. The cycle does bounded work set from the measured worst pair with a twofold margin, evaluates pairs closest first, lists a pair it did not evaluate as not evaluated and shows the count on the safety banner. Synthetic tests and development timings establish this only, not operational hardware cost."
+    },
+    {
+      "id": "OA-REG-063",
+      "function": "conflict_alert",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "Engineering safety candidate: a prefilter or a skipped segment that wrongly leaves out a pair the full probe would report in loss would hide a conflict. Each prefilter reach is derived from the probe's separation with a stated margin, a flight that defeats a prefilter is probed in full, and skipping never changes a reported value. Generated pairs (100,000 for the prefilter, 140,000 for skipping) found no difference; this is evidence for the bounded policy, not a proof."
     },
     {
       "id": "OA-SAF-001",

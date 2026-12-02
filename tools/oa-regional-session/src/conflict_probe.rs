@@ -6,7 +6,9 @@
 use oa_airspace::core::conflict_probe::{self, SuaTrajectoryKnots};
 pub use oa_airspace::core::conflict_probe::{SuaProbeResult, SuaRefusal, SuaStatus};
 use oa_airspace::core::geom::Area;
-use oa_ca::probe::{probe_pair, ProbeResult, ProbeTrajectory, NO_PROBE_TIME_MS};
+use oa_ca::probe::{
+    probe_pair, probe_pair_counting_skips, ProbeResult, ProbeTrajectory, NO_PROBE_TIME_MS,
+};
 use oa_flight::trajectory as t;
 
 pub const CONFLICT_PROBE_SCRATCH_BYTES: usize = 102_008;
@@ -434,7 +436,7 @@ fn probe_sampled(
     a_flight: SampledFlight<'_, '_>,
     b_flight: SampledFlight<'_, '_>,
     buffers: PairBuffers<'_>,
-) -> ProbeResult {
+) -> (ProbeResult, usize) {
     let (a_input, a, b_input, b) = (
         a_flight.input,
         a_flight.trajectory,
@@ -445,25 +447,25 @@ fn probe_sampled(
     seed_trajectory(b_input, buffers.trajectory_b);
     // One synchronized state epoch, as `build_pair` requires.
     if a_input.track.state_ms != b_input.track.state_ms {
-        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
     }
     let (Some(a_count), Some(b_count)) = (
         own_offsets(a, &mut buffers.offsets_a[..]),
         own_offsets(b, &mut buffers.offsets_b[..]),
     ) else {
-        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
     };
     let (Some(a_offsets), Some(b_offsets)) = (
         buffers.offsets_a.get(..a_count),
         buffers.offsets_b.get(..b_count),
     ) else {
-        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
     };
     let Some(count) = merge_offsets(a_offsets, b_offsets, buffers.pair_offsets) else {
-        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
     };
     let Some(merged) = buffers.pair_offsets.get(..count) else {
-        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
     };
     if fill_merged(
         a_input,
@@ -482,12 +484,12 @@ fn probe_sampled(
         &mut buffers.samples_b[..],
         buffers.trajectory_b,
     ) {
-        return probe_pair(buffers.trajectory_a, buffers.trajectory_b);
+        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
     }
     // A refused merge compares empty trajectories, which the probe refuses, as `build_pair` does.
     seed_trajectory(a_input, buffers.trajectory_a);
     seed_trajectory(b_input, buffers.trajectory_b);
-    probe_pair(buffers.trajectory_a, buffers.trajectory_b)
+    probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b)
 }
 
 /// Compare two flights already sampled once each (`sample_active_trajectory_into`). The flights'
@@ -499,6 +501,15 @@ pub fn probe_sampled_pair(
     b: SampledFlight<'_, '_>,
     scratch: &mut ConflictProbeScratch,
 ) -> ProbeResult {
+    probe_sampled(a, b, scratch.pair_buffers()).0
+}
+
+/// [`probe_sampled_pair`] and how many segments the probe skipped, for charging the cycle's work.
+pub fn probe_sampled_pair_counting_skips(
+    a: SampledFlight<'_, '_>,
+    b: SampledFlight<'_, '_>,
+    scratch: &mut ConflictProbeScratch,
+) -> (ProbeResult, usize) {
     probe_sampled(a, b, scratch.pair_buffers())
 }
 
@@ -563,6 +574,7 @@ pub fn probe_active_pair(
             trajectory_b,
         },
     )
+    .0
 }
 
 /// `probe_active_pair`, the same pair solved in every segment, and how many segments the first
@@ -1166,7 +1178,7 @@ mod tests {
     // The pair comparison on flights sampled once each is bit-identical to sampling the pair on
     // its merged timeline: the same result, and the same merged trajectories, on random pairs,
     // most with route vertices that differ between the two flights.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn a_pair_of_sampled_flights_equals_the_pair_sampled_together_on_random_pairs() {
         let mut state = 0x9e37_79b9_7f4a_7c15u64;
@@ -1271,7 +1283,7 @@ mod tests {
     }
 
     // A sample past the trajectory's count is stale table data and is never read as its own.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn a_stale_entry_past_the_sample_count_is_not_the_flights_sample() {
         let mut trajectory = EMPTY_PROBE_TRAJECTORY;
@@ -1288,7 +1300,7 @@ mod tests {
     }
 
     // Each way a predictor sample can be unusable refuses it, and only that.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn a_predictor_sample_is_usable_only_when_every_check_holds() {
         let good = t::HorizonOutput {
@@ -1329,7 +1341,7 @@ mod tests {
 
     // A flight that cannot be sampled (its route ends inside the horizon) makes the pair what it
     // always was, not a result built from the half-filled table.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn a_pair_with_an_unsampleable_flight_is_what_the_pair_probe_always_gave() {
         let short_route = [point(1_000_000)];
@@ -1371,7 +1383,7 @@ mod tests {
 
     // Leg lengths computed once and supplied give the predictor's outputs bit for bit, from the
     // active point on; a slice of the wrong length is ignored; a refused input gives none.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn supplied_leg_lengths_give_the_same_samples_as_computing_them() {
         let mut route: Vec<RoutePoint> = (1..=30usize)

@@ -18,8 +18,9 @@
 //! facility minima or an operational claim.
 
 use crate::conflict_probe::{
-    probe_sampled_pair, probe_sua, sample_active_trajectory_into, ConflictProbeScratch, RouteLegs,
-    SampledFlight, SuaRefusal, SuaStatus, EMPTY_PROBE_TRAJECTORY, EMPTY_ROUTE_LEGS,
+    probe_sampled_pair_counting_skips, probe_sua, sample_active_trajectory_into,
+    ConflictProbeScratch, RouteLegs, SampledFlight, SuaRefusal, SuaStatus, EMPTY_PROBE_TRAJECTORY,
+    EMPTY_ROUTE_LEGS,
 };
 use crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS;
 use crate::probe_grid::ProbeGrid;
@@ -57,24 +58,36 @@ const WORST_PAIR_SAMPLES: u64 = PROBE_MAX_SAMPLES as u64;
 /// fly 220 m apart for the whole horizon, so no segment can be skipped: skipping lowers the typical
 /// pair's cost, never this worst case, and the worst case is what the budget below is derived from.
 const WORST_PAIR_COST_US: u64 = 3_600;
-/// Cost of one sample on a pair's timeline: the worst pair's cost over its samples, rounded up.
-const SAMPLE_COST_US: u64 = WORST_PAIR_COST_US.div_ceil(WORST_PAIR_SAMPLES);
+/// Cost of one segment solve (and the sample around it), microseconds: the worst pair's cost over
+/// its segments, rounded up. The pair's timeline holds at most 553 samples, so 3,600 us over 553 is
+/// 6.5 us, taken as 7.
+const SOLVE_COST_US: u64 = WORST_PAIR_COST_US.div_ceil(WORST_PAIR_SAMPLES);
 /// The cost estimate is doubled for margin: other machines and the shared 4-core budget.
-const SAMPLE_COST_MARGIN: u64 = 2;
+const SOLVE_COST_MARGIN: u64 = 2;
 /// Core time one probe cycle may spend on full pair evaluations: one core-second.
 const PAIR_WORK_BUDGET_US: u64 = 1_000_000;
 /// Samples every sampled flight holds (the 30-second grid), so the least a pair's timeline holds.
 const MIN_PAIR_SAMPLES: usize = t::PROFILE_UNIFORM_SAMPLES;
-/// Most sample comparisons (timeline samples over all evaluated pairs) in one probe cycle.
-/// Derivation: 1,000,000 us of core time divided by (7 us per sample x 2 margin) = 71,428, where
-/// 7 us is the worst measured pair's 3,600 us over its 553-sample limit, rounded up. A pair costs
-/// the samples of its timeline, at most the sum of the two flights' samples less the shared grid.
-/// Typical pairs (41 samples) therefore number 1,742 per cycle; the worst pair (553) 129. Pairs
-/// are evaluated closest first until the next would pass this budget; the rest are counted and
+/// Work units one solved segment costs: the whole of the worst pair's per-segment cost.
+const SOLVE_UNITS: u64 = 4;
+/// Work units one skipped segment costs: a quarter of a solve. Measured at 0.3 us for the skip and
+/// about 0.8 us for the segment's share of merging the two timelines, so 1.1 us against the
+/// quarter's 1.75 us (7 us / 4): the charge is above the cost.
+const SKIPPED_UNITS: u64 = 1;
+/// Most segment solves one probe cycle may charge.
+/// Derivation: 1,000,000 us of core time divided by (7 us per solved segment x 2 margin) = 71,428
+/// solves, where 7 us is the worst measured pair's 3,600 us over its 553-sample limit, rounded up.
+/// The worst pair (553 segments, two flights 220 m apart for the whole horizon, none skippable)
+/// charges 553 solves, so 129 of them fit in a cycle, as before; skipping does not lower this
+/// worst case, so the total worst-case work is unchanged. A pair is admitted only when its worst
+/// case (every segment of its timeline solved) still fits what the cycle has already charged, so a
+/// cycle cannot overrun. A pair that skipped segments is charged what it did (a skipped segment
+/// costs a quarter of a solve), and the difference goes to the pairs after it. Pairs are
+/// evaluated closest first; the first one that does not fit and all after it are counted and
 /// listed on their flights (`pairs_deferred`). The once-per-flight sampling and the bucket scan
 /// are outside this budget and are bounded by the flight table (see the measured cycle times).
-pub const MAX_PROBE_SAMPLE_COMPARISONS_PER_CYCLE: usize =
-    (PAIR_WORK_BUDGET_US / (SAMPLE_COST_US * SAMPLE_COST_MARGIN)) as usize;
+pub const MAX_PROBE_SOLVES_PER_CYCLE: usize =
+    (PAIR_WORK_BUDGET_US / (SOLVE_COST_US * SOLVE_COST_MARGIN)) as usize;
 /// Most special-use volumes the session holds. A centre's own set is some tens; one flight is
 /// tested against each volume whose box its path box meets.
 pub const MAX_PROBE_SUA_VOLUMES: usize = 1_024;
@@ -245,6 +258,9 @@ pub struct ProbeCycle {
     /// Pairs that passed the prefilter and were not evaluated for lack of pair budget. They are
     /// never read as clear: each of their flights carries `AlertStatus::NotEvaluated`.
     pub pairs_deferred: u32,
+    /// Work the cycle charged against its budget, in `SOLVE_UNITS` per solved segment and
+    /// `SKIPPED_UNITS` per skipped one: never over the budget in solves times `SOLVE_UNITS`.
+    pub work_charged: u64,
     pub state: ProbeState,
     /// Pairs whose boxes cannot come within the probe's reach, so no probe was run.
     pub pairs_prefiltered: u32,
@@ -597,9 +613,9 @@ struct Candidate {
 pub struct ProbeWorkspace {
     capacity: usize,
     pair_capacity: usize,
-    /// Sample comparisons a cycle may spend, at most what the storage was sized for.
-    sample_budget: usize,
-    sample_budget_limit: usize,
+    /// Segment solves a cycle may charge, at most what the storage was sized for.
+    solve_budget: usize,
+    solve_budget_limit: usize,
     grid: ProbeGrid,
     trajectories: Box<[ProbeTrajectory]>,
     segments: Box<[FlightSegments]>,
@@ -614,15 +630,17 @@ pub struct ProbeWorkspace {
 }
 
 impl ProbeWorkspace {
-    /// Storage for `capacity` flights and `sample_budget` sample comparisons per cycle: no more
-    /// pairs can be evaluated than the budget holds least-cost pairs.
-    pub fn new(capacity: usize, sample_budget: usize) -> Self {
-        let pair_capacity = sample_budget / MIN_PAIR_SAMPLES;
+    /// Storage for `capacity` flights and `solve_budget` segment solves per cycle: no more pairs
+    /// can be evaluated than the budget holds pairs that skip every segment they can.
+    pub fn new(capacity: usize, solve_budget: usize) -> Self {
+        // The least a pair can be charged is every segment skipped.
+        let pair_capacity =
+            solve_budget * (SOLVE_UNITS as usize) / (MIN_PAIR_SAMPLES * (SKIPPED_UNITS as usize));
         Self {
             capacity,
             pair_capacity,
-            sample_budget,
-            sample_budget_limit: sample_budget,
+            solve_budget,
+            solve_budget_limit: solve_budget,
             grid: ProbeGrid::new(capacity),
             trajectories: vec![EMPTY_PROBE_TRAJECTORY; capacity].into_boxed_slice(),
             segments: vec![EMPTY_SEGMENTS; capacity].into_boxed_slice(),
@@ -643,13 +661,13 @@ impl ProbeWorkspace {
     }
 
     /// Lower the cycle's sample budget (never above what the storage was sized for).
-    pub fn set_sample_budget(&mut self, budget: usize) {
-        self.sample_budget = budget.min(self.sample_budget_limit);
+    pub fn set_solve_budget(&mut self, budget: usize) {
+        self.solve_budget = budget.min(self.solve_budget_limit);
     }
 
-    /// Sample comparisons one cycle may spend.
-    pub fn sample_budget(&self) -> usize {
-        self.sample_budget
+    /// Segment solves one cycle may charge.
+    pub fn solve_budget(&self) -> usize {
+        self.solve_budget
     }
 }
 
@@ -750,9 +768,10 @@ fn sample_flights(
 }
 
 /// Screen the pairs by their boxes through the bucket index and keep the closest of those that
-/// pass, up to `sample_budget` sample comparisons; count the rest as deferred, on the cycle and on
-/// each of their two flights.
-fn select_pairs(cycle: &mut ProbeCycle, sample_budget: usize, workspace: &mut ProbeWorkspace) {
+/// pass, as many as the budget could hold if every one skipped all it could; count the rest as
+/// deferred, on the cycle and on each of their two flights. `evaluate_pairs` admits them against the
+/// budget as it charges them.
+fn select_pairs(cycle: &mut ProbeCycle, workspace: &mut ProbeWorkspace) {
     let ProbeWorkspace {
         pair_capacity,
         grid,
@@ -820,27 +839,17 @@ fn select_pairs(cycle: &mut ProbeCycle, sample_budget: usize, workspace: &mut Pr
     order.clear();
     order.extend(heap.drain());
     order.sort_unstable();
-    // Closest first until the next pair would pass the sample budget; the rest are deferred.
-    let mut spent = 0usize;
-    let mut kept = 0usize;
-    for candidate in order.iter() {
-        spent = spent.saturating_add(candidate.cost as usize);
-        if spent > sample_budget {
-            break;
-        }
-        kept += 1;
-    }
-    for candidate in order.iter().skip(kept) {
-        defer(deferred, candidate);
-        bump(&mut cycle.pairs_deferred);
-    }
-    order.truncate(kept);
 }
 
-/// Evaluate the selected pairs, closest first, and add each loss to both flights' rows.
+/// Evaluate the selected pairs, closest first, and add each loss to both flights' rows. A pair is
+/// admitted only when its worst case (every segment of its timeline solved) fits the budget left
+/// after what the pairs before it were charged; the first that does not fit and every pair after it
+/// are deferred. A pair is charged what it did: a skipped segment costs `SKIPPED_UNITS`, any other
+/// `SOLVE_UNITS`, and a refused pair its worst case.
 fn evaluate_pairs(
     cycle: &mut ProbeCycle,
     flights: &[CycleFlight<'_>],
+    solve_budget: usize,
     workspace: &mut ProbeWorkspace,
 ) {
     let ProbeWorkspace {
@@ -849,9 +858,18 @@ fn evaluate_pairs(
         probeable,
         order,
         scratch,
+        deferred,
         ..
     } = workspace;
-    for candidate in order.iter() {
+    let budget_units = (solve_budget as u64).saturating_mul(SOLVE_UNITS);
+    let mut charged = 0u64;
+    let mut admitted = order.len();
+    for (position, candidate) in order.iter().enumerate() {
+        let worst = u64::from(candidate.cost).saturating_mul(SOLVE_UNITS);
+        if charged.saturating_add(worst) > budget_units {
+            admitted = position;
+            break;
+        }
         let (Some(&row_a), Some(&row_b)) = (
             probeable.get(candidate.first as usize),
             probeable.get(candidate.second as usize),
@@ -872,7 +890,7 @@ fn evaluate_pairs(
         ) else {
             continue;
         };
-        let result = probe_sampled_pair(
+        let (result, skipped) = probe_sampled_pair_counting_skips(
             SampledFlight {
                 input: a,
                 trajectory: a_trajectory,
@@ -885,6 +903,12 @@ fn evaluate_pairs(
             },
             scratch,
         );
+        let saved = if result.status == ProbeStatus::Unavailable {
+            0
+        } else {
+            (skipped as u64).saturating_mul(SOLVE_UNITS - SKIPPED_UNITS)
+        };
+        charged = charged.saturating_add(worst.saturating_sub(saved));
         match result.status {
             ProbeStatus::Unavailable => bump(&mut cycle.pairs_refused),
             ProbeStatus::Clear => bump(&mut cycle.pairs_probed),
@@ -907,17 +931,22 @@ fn evaluate_pairs(
             }
         }
     }
+    for candidate in order.iter().skip(admitted) {
+        defer(deferred, candidate);
+        bump(&mut cycle.pairs_deferred);
+    }
+    cycle.work_charged = charged;
 }
 
 /// Probe each flight against every volume and every other flight. The first `workspace.capacity()`
 /// flights are probed; the rest are listed as over capacity. Pairs are evaluated in full up to
-/// `sample_budget` sample comparisons; over budget the pairs of smallest current separation are
+/// `solve_budget` sample comparisons; over budget the pairs of smallest current separation are
 /// evaluated, and the rest are counted and listed on their flights as not evaluated.
 pub(crate) fn probe_cycle(
     frame_sequence: u64,
     state_ms: i64,
     flights: &[CycleFlight<'_>],
-    sample_budget: usize,
+    solve_budget: usize,
     volumes: &[SuaVolume],
     sua_not_loaded: SuaNotLoaded,
     workspace: &mut ProbeWorkspace,
@@ -937,6 +966,7 @@ pub(crate) fn probe_cycle(
         pairs_probed: 0,
         pairs_refused: 0,
         pairs_deferred: 0,
+        work_charged: 0,
         state: ProbeState::Complete,
         pairs_prefiltered: 0,
         pairs_prefiltered_by_segments: 0,
@@ -949,8 +979,8 @@ pub(crate) fn probe_cycle(
         aircraft: Vec::with_capacity(flights.len()),
     };
     sample_flights(&mut cycle, flights, volumes, workspace);
-    select_pairs(&mut cycle, sample_budget, workspace);
-    evaluate_pairs(&mut cycle, flights, workspace);
+    select_pairs(&mut cycle, workspace);
+    evaluate_pairs(&mut cycle, flights, solve_budget, workspace);
     for (slot, &count) in workspace.deferred.iter().enumerate() {
         if let (true, Some(&row)) = (count > 0, workspace.probeable.get(slot)) {
             push_alert(
@@ -1015,7 +1045,7 @@ pub(crate) fn run_frame_cycle(
         frame_sequence,
         state_ms,
         &cycle_flights,
-        workspace.sample_budget,
+        workspace.solve_budget,
         volumes,
         sua_not_loaded,
         workspace,
@@ -1093,7 +1123,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
     use super::*;
-    use crate::conflict_probe::{probe_active_pair, sample_active_trajectory};
+    use crate::conflict_probe::{probe_active_pair, probe_sampled_pair, sample_active_trajectory};
     use oa_airspace::core::geom::build_area_e7;
     use oa_ca::probe::ProbeResult;
     use oa_flight::trajectory::*;
@@ -1795,7 +1825,7 @@ mod tests {
 
     // Exactly at the budget every pair is evaluated and the cycle is complete; one over, one pair
     // is deferred, the cycle is degraded with that count, and both its flights say so.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn a_cycle_exactly_at_the_pair_budget_is_complete_and_one_over_is_degraded() {
         let points = [point(200_000_000)];
@@ -1821,7 +1851,7 @@ mod tests {
 
     // Over budget the pairs of smallest separation are evaluated first, wherever they are in the
     // table.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn over_budget_the_closest_pairs_are_evaluated_first_whatever_their_table_order() {
         let points = [point(200_000_000)];
@@ -1840,7 +1870,7 @@ mod tests {
     }
 
     // Equal separations are broken by the lower flight address, then the higher.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn equal_separations_are_broken_by_the_lower_address_then_the_higher() {
         let points = [point(200_000_000)];
@@ -1871,7 +1901,7 @@ mod tests {
 
     // A deferred pair is never reported clear: with no budget a converging pair has no alert and
     // no clear count, and each of its flights says its pairs were not evaluated.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn a_deferred_converging_pair_is_never_reported_clear() {
         let (east, west) = ([point(200_000_000)], [point(-200_000_000)]);
@@ -1903,7 +1933,7 @@ mod tests {
     }
 
     // A flight's not-evaluated entry sorts after its dated alerts and its unresolved ones.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn a_not_evaluated_entry_is_listed_after_dated_and_unresolved_alerts() {
         let (east, west) = ([point(200_000_000)], [point(-200_000_000)]);
@@ -1929,7 +1959,7 @@ mod tests {
     }
 
     // Flights far apart are prefiltered, not deferred, and do not use the budget.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn prefiltered_pairs_do_not_use_the_pair_budget() {
         let points = [point(200_000_000)];
@@ -1946,7 +1976,7 @@ mod tests {
 
     // The ordering key: the separation of the current positions, east-west scaled by the cosine
     // step of the mean latitude, across the antimeridian the short way.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn the_separation_key_orders_by_north_south_and_scaled_east_west_distance() {
         let at = |lat: i32, lon: i32| FlightNow {
@@ -2448,7 +2478,7 @@ mod tests {
     }
 
     // Per-pair and per-flight cost; run with `--ignored --nocapture`. Not a requirement test: the
-    // numbers derive MAX_PROBE_SAMPLE_COMPARISONS_PER_CYCLE.
+    // numbers derive MAX_PROBE_SOLVES_PER_CYCLE.
     #[test]
     #[ignore]
     fn measure_pair_cost() {
@@ -2528,6 +2558,18 @@ mod tests {
             }
             let skipping = started.elapsed().as_secs_f64() * 1e3 / f64::from(reps);
             let (_, skips) = oa_ca::probe::probe_pair_counting_skips(merged_a, merged_b);
+            // The cost of a skipped segment: what skipping took beyond the solved segments' share.
+            let segments = usize::from(merged_a.sample_count).saturating_sub(1);
+            let solved = segments - skips;
+            let per_solve_us = unskipped * 1e3 / segments as f64;
+            let per_skip_us = if skips > 0 {
+                (skipping * 1e3 - per_solve_us * solved as f64) / skips as f64
+            } else {
+                0.0
+            };
+            eprintln!(
+                "{label:18}: {segments} segments, {skips} skipped, {per_solve_us:.2} us a solved segment, {per_skip_us:.2} us a skipped one"
+            );
             eprintln!(
                 "{label:18}: sample one flight {sample:7.3} ms, pair on sampled flights {pair:7.3} ms, pair sampling both {together:7.3} ms, probe alone unskipped {unskipped:7.3} ms and skipping {skipping:7.3} ms ({skips} skipped), merged samples {}, status {:?}",
                 table[0].sample_count,
@@ -2616,7 +2658,7 @@ mod tests {
                 let run = cycle_with(
                     &flights,
                     count,
-                    MAX_PROBE_SAMPLE_COMPARISONS_PER_CYCLE / MIN_PAIR_SAMPLES,
+                    MAX_PROBE_SOLVES_PER_CYCLE / MIN_PAIR_SAMPLES,
                     NO_VOLUMES,
                 );
                 full = full.min(started.elapsed().as_secs_f64() * 1e3);
@@ -2812,7 +2854,7 @@ mod tests {
     // prefilter says clear, the full probe says clear too. Near-tangent pairs just outside and just
     // inside the reach, both hemispheres, and the antimeridian are drawn. Reports the looseness:
     // pairs the prefilter passed that the probe then found clear.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-063
     #[test]
     fn the_segment_prefilter_never_clears_a_pair_the_probe_does_not_find_clear() {
         let rounds: u32 = 100_000;
@@ -2938,7 +2980,7 @@ mod tests {
     // floats to the bit, equals the result of solving every segment, on the property test's
     // 100,000 pairs and 40,000 pairs that start further apart. Reports how often a segment is
     // skipped, so the test is known to exercise skipping.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-063
     #[test]
     fn skipping_segments_never_changes_the_probes_result() {
         fn same(a: &ProbeResult, b: &ProbeResult) -> bool {
@@ -3002,7 +3044,7 @@ mod tests {
 
     // Paths that overlap in the plane but are never together are counted as prefiltered by segment
     // boxes, not probed and not deferred, and the cycle stays complete.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-063
     #[test]
     fn pairs_clear_at_every_shared_instant_are_prefiltered_not_deferred() {
         let points = [point(200_000_000)];
@@ -3033,7 +3075,7 @@ mod tests {
 
     // A pair costs the samples of its timeline, so one with route vertices uses more of the budget
     // than the 41-sample pair, and a pair that does not fit is deferred whole, never half-run.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn a_pair_costs_the_samples_of_its_timeline() {
         let a_route = vertex_route(20, 0);
@@ -3067,9 +3109,109 @@ mod tests {
         }
     }
 
+    /// Five flights that start within a few kilometres of each other and fly apart on different
+    /// headings: every pair is near at the start and far soon after, so the probe skips almost every
+    /// segment of every pair.
+    fn flying_apart() -> Vec<(Spec, [RoutePoint; 1])> {
+        [
+            (0.0, 0),
+            (72.0, 1_000),
+            (144.0, 2_000),
+            (216.0, 3_000),
+            (288.0, 4_000),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, (heading, offset_m))| {
+            heading_flight(
+                u32::try_from(index).unwrap() + 1,
+                400_000_000 + lat_e7_of(f64::from(*offset_m)),
+                -900_000_000,
+                *heading,
+                200,
+                20_000,
+                0,
+            )
+        })
+        .collect()
+    }
+
+    fn cycle_with_solve_budget(flights: &[CycleFlight<'_>], budget: usize) -> ProbeCycle {
+        probe_cycle(
+            5,
+            1_000_000,
+            flights,
+            budget,
+            NO_VOLUMES,
+            SuaNotLoaded::default(),
+            &mut ProbeWorkspace::new(5, 10 * MIN_PAIR_SAMPLES),
+        )
+    }
+
+    // A pair that skipped segments is charged what it did, so the pairs after it get the rest of
+    // the budget: more pairs are evaluated than their worst cases would allow, the first pair that
+    // does not fit is exactly one that needs one more solve, and a cycle never charges more than its
+    // budget.
+    // REQ: OA-REG-060
+    #[test]
+    fn a_pair_that_skipped_segments_leaves_its_unspent_budget_to_the_next_pairs() {
+        let specs = flying_apart();
+        let inputs: Vec<_> = specs.iter().map(|(s, p)| flight_of(s, p)).collect();
+        let flights: Vec<_> = inputs.iter().map(entry).collect();
+        let worst = 41 * SOLVE_UNITS;
+        // The first pair at exactly its worst case: admitted, and charged less than that.
+        let first = cycle_with_solve_budget(&flights, 41);
+        assert_eq!((first.pairs_probed, first.pairs_deferred), (1, 9));
+        assert!(first.work_charged < worst, "{}", first.work_charged);
+        // One solve short of the first pair's worst case defers every pair and charges nothing.
+        let short = cycle_with_solve_budget(&flights, 40);
+        assert_eq!((short.pairs_probed, short.pairs_deferred), (0, 10));
+        assert_eq!(short.work_charged, 0);
+        // The least budget that admits a second pair is the first pair's charge plus a worst case,
+        // in whole solves rounded up; one solve less defers it.
+        let needed = (first.work_charged + worst).div_ceil(SOLVE_UNITS) as usize;
+        let at = cycle_with_solve_budget(&flights, needed);
+        let under = cycle_with_solve_budget(&flights, needed - 1);
+        assert_eq!(under.pairs_probed, 1);
+        assert!(at.pairs_probed >= 2, "{}", at.pairs_probed);
+        // The budget of two worst cases evaluates more than two pairs.
+        let credited = cycle_with_solve_budget(&flights, 2 * 41);
+        assert!(credited.pairs_probed > 2, "{}", credited.pairs_probed);
+        // A budget that covers every pair's worst case evaluates all ten and charges far less.
+        let all = cycle_with_solve_budget(&flights, 10 * 41);
+        assert_eq!((all.pairs_probed, all.pairs_deferred), (10, 0));
+        assert!(all.work_charged < 10 * worst / 2, "{}", all.work_charged);
+        // Whatever the budget, the cycle charges no more than it, and every pair is evaluated or
+        // deferred, never lost.
+        for budget in 0..=420 {
+            let cycle = cycle_with_solve_budget(&flights, budget);
+            assert!(
+                cycle.work_charged <= budget as u64 * SOLVE_UNITS,
+                "budget {budget}: charged {}",
+                cycle.work_charged
+            );
+            assert_eq!(
+                cycle.pairs_probed + cycle.pairs_refused + cycle.pairs_deferred,
+                10
+            );
+        }
+    }
+
+    // Pairs that skip nothing are charged their whole worst case: a cycle of near-parallel pairs
+    // charges exactly the solves of their timelines, and the budget sizes the number evaluated.
+    // REQ: OA-REG-060
+    #[test]
+    fn a_pair_that_skips_nothing_is_charged_all_its_solves() {
+        let points = [point(200_000_000)];
+        let inputs = row_of_flights(&[0, 40_000, 80_000, 80_500], &points);
+        let flights: Vec<_> = inputs.iter().map(entry).collect();
+        let cycle = cycle_with(&flights, 4, 6, NO_VOLUMES);
+        assert_eq!(cycle.work_charged, 6 * 41 * SOLVE_UNITS);
+    }
+
     // A flight no bucket can hold is paired with every other flight, counted on the cycle, and its
     // pairs are still tested and still evaluated.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-063
     #[test]
     fn an_off_grid_flight_is_counted_and_still_paired() {
         let points = [point(200_000_000)];
@@ -3092,7 +3234,7 @@ mod tests {
     }
 
     // The workspace reports the capacity it was sized with.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn the_workspace_reports_its_capacity() {
         assert_eq!(ProbeWorkspace::new(7, 3).capacity(), 7);
@@ -3101,7 +3243,7 @@ mod tests {
 
     // A later pair that ties the kept pair on separation and has the lower address replaces it, and
     // a closer later pair replaces a farther kept one; the selection never exceeds the budget.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-060
     #[test]
     fn a_later_closer_or_tied_lower_pair_replaces_the_kept_pair_within_the_budget() {
         let points = [point(200_000_000)];

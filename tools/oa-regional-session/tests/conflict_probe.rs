@@ -11,7 +11,7 @@ use oa_regional_session::probe_cycle::{
     PROBE_DEVELOPMENT_HORIZONTAL_M, PROBE_DEVELOPMENT_VERTICAL_FT,
 };
 use oa_regional_session::runtime::{
-    regional_new, regional_set_probe_sample_budget, regional_set_sua_volumes, regional_step,
+    regional_new, regional_set_probe_solve_budget, regional_set_sua_volumes, regional_step,
     RegionalFrame, RegionalRuntime,
 };
 use oa_regional_session::surveillance::{ObservedTrack, SurveillanceConfig};
@@ -643,7 +643,7 @@ fn banner_notices(frame: &RegionalFrame) -> Vec<&str> {
 
 // A degraded probe cycle reaches the safety banner text, on the cycle frame and the frames after it
 // until a complete cycle; a complete cycle shows no notice.
-// REQ: OA-REG-062
+// REQ: OA-REG-060
 #[test]
 fn a_degraded_probe_cycle_reaches_the_safety_banner_text() {
     // Ten flights that pass the prefilter make 45 pairs. With the budget lowered to five of the
@@ -652,7 +652,7 @@ fn a_degraded_probe_cycle_reaches_the_safety_banner_text() {
         .map(|index| east_flight(index + 1, 41.0 + 0.0004 * index as f64, -87.0))
         .collect();
     let mut engine = runtime();
-    regional_set_probe_sample_budget(&mut engine, 5 * 41).unwrap();
+    regional_set_probe_solve_budget(&mut engine, 5 * 41).unwrap();
     let frames = run(&mut engine, &specs, 7);
     let cycle = frames[4].conflict_probe.as_ref().expect("a cycle frame");
     assert_eq!(
@@ -686,7 +686,7 @@ fn a_degraded_probe_cycle_reaches_the_safety_banner_text() {
     // The built-in budget holds all of these pairs: a complete cycle, no notice. A budget raised
     // past the built-in limit is held to it.
     let mut engine = runtime();
-    regional_set_probe_sample_budget(&mut engine, usize::MAX).unwrap();
+    regional_set_probe_solve_budget(&mut engine, usize::MAX).unwrap();
     let frames = run(&mut engine, &specs[..3], 5);
     let cycle = cycle_frame(&frames);
     assert_eq!(
@@ -698,7 +698,7 @@ fn a_degraded_probe_cycle_reaches_the_safety_banner_text() {
 
 // A special-use volume the session could not load is counted and shown on the safety banner from the first
 // frame, with or without a degraded cycle.
-// REQ: OA-REG-062
+// REQ: OA-REG-060
 #[test]
 fn an_unloaded_special_use_volume_reaches_the_safety_banner_text() {
     let mut engine = runtime_with_unloadable_sua();

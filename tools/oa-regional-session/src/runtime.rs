@@ -10,7 +10,7 @@ use crate::flight::{
 use crate::nam_flight::{self, NamFlightContext, NamFlightResult, NamFlightRuntime};
 use crate::probe_cycle::{
     self, ProbeCycle, ProbeState, ProbeWorkspace, SuaNotLoaded, SuaVolume,
-    MAX_PROBE_SAMPLE_COMPARISONS_PER_CYCLE, MAX_PROBE_SUA_VOLUMES,
+    MAX_PROBE_SOLVES_PER_CYCLE, MAX_PROBE_SUA_VOLUMES,
 };
 use crate::route::{self, RouteRefusal, RouteStore};
 use crate::session::{
@@ -2430,7 +2430,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         sua_not_loaded: sua.not_loaded,
         probe_workspace: std::sync::Arc::new(std::sync::Mutex::new(ProbeWorkspace::new(
             profile.max_flights,
-            MAX_PROBE_SAMPLE_COMPARISONS_PER_CYCLE,
+            MAX_PROBE_SOLVES_PER_CYCLE,
         ))),
         probe_pairs_not_evaluated: 0,
         phase_candidate_totals: PhaseCandidateTotals::default(),
@@ -3637,9 +3637,9 @@ pub fn regional_set_sua_volumes(
 }
 
 /// Lower the sample comparisons one conflict-probe cycle may spend, at most the built-in limit
-/// (`MAX_PROBE_SAMPLE_COMPARISONS_PER_CYCLE`). Over the budget the closest pairs are evaluated and
+/// (`MAX_PROBE_SOLVES_PER_CYCLE`). Over the budget the closest pairs are evaluated and
 /// the rest are deferred and listed.
-pub fn regional_set_probe_sample_budget(
+pub fn regional_set_probe_solve_budget(
     runtime: &mut RegionalRuntime,
     budget: usize,
 ) -> Result<(), String> {
@@ -3650,7 +3650,7 @@ pub fn regional_set_probe_sample_budget(
         .probe_workspace
         .lock()
         .map_err(|_| "conflict probe workspace is unavailable")?
-        .set_sample_budget(budget);
+        .set_solve_budget(budget);
     Ok(())
 }
 

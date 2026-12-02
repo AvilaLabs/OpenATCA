@@ -31,9 +31,10 @@
 use crate::probe::{ProbeTrajectory, PROBE_HORIZONTAL_M, PROBE_VERTICAL_FT};
 use crate::solve::vertical_miss;
 
-/// Upper bounds on metres per 1e-7 degree: latitude at the poles, longitude at the equator.
-const MAX_M_PER_E7_LAT: f64 = 0.011_170;
-const MAX_M_PER_E7_LON: f64 = 0.011_133;
+/// Upper bounds on micrometres per 1e-7 degree: latitude at the poles, longitude at the equator.
+/// Distances are whole micrometres so each limit below is an exact integer comparison.
+const MAX_UM_PER_E7_LAT: i64 = 11_170;
+const MAX_UM_PER_E7_LON: i64 = 11_133;
 /// Lower bounds on metres per 1e-7 degree: latitude at the equator, longitude (before the
 /// cosine floor).
 const MIN_M_PER_E7_LAT: f64 = 0.011_057;
@@ -42,11 +43,12 @@ const MIN_M_PER_E7_LON: f64 = 0.011_000;
 const MAX_LAT_E7: i32 = 800_000_000;
 const MAX_LON_E7: i32 = 1_790_000_000;
 /// Longest distance from the first flight's first knot to either flight's knots.
-const MAX_REACH_M: f64 = 400_000.0;
+const MAX_REACH_UM: i64 = 400_000_000_000;
 /// Longest leg of either flight.
-const MAX_LEG_M: f64 = 100_000.0;
-/// The relative speed bound must stay under this, below the probe's 4,000 m/s refusal.
-const MAX_SPEED_MPS: f64 = 3_500.0;
+const MAX_LEG_UM: i64 = 100_000_000_000;
+/// The relative speed bound must stay under this, below the probe's 4,000 m/s refusal: 3,500 m/s is
+/// 3,500,000 micrometres per millisecond, and the second flight's leg is stretched by a tenth.
+const MAX_SPEED_UM_PER_MS: i64 = 3_500_000;
 /// The chart stretches a separation by under a tenth; a geodesic leaves its knot box by under a km.
 const CHART_STRETCH: f64 = 1.1;
 const BULGE_M: f64 = 1_000.0;
@@ -88,12 +90,12 @@ fn cosine_floor(lat_e7: i32) -> f64 {
         .unwrap_or(0.173)
 }
 
-/// Upper bound on the geodesic distance between two positions, metres: along a meridian, then a
-/// parallel (no longer than the equator's).
-fn distance_ceiling_m(lat_a: i32, lon_a: i32, lat_b: i32, lon_b: i32) -> f64 {
-    let dlat = (i64::from(lat_a) - i64::from(lat_b)).unsigned_abs() as f64;
-    let dlon = (i64::from(lon_a) - i64::from(lon_b)).unsigned_abs() as f64;
-    dlat * MAX_M_PER_E7_LAT + dlon * MAX_M_PER_E7_LON
+/// Upper bound on the geodesic distance between two positions, micrometres: along a meridian, then
+/// a parallel (no longer than the equator's).
+fn distance_ceiling_um(lat_a: i32, lon_a: i32, lat_b: i32, lon_b: i32) -> i64 {
+    let dlat = (i64::from(lat_a) - i64::from(lat_b)).abs();
+    let dlon = (i64::from(lon_a) - i64::from(lon_b)).abs();
+    dlat * MAX_UM_PER_E7_LAT + dlon * MAX_UM_PER_E7_LON
 }
 
 /// The gap between the spans `[a0, a1]` and `[b0, b1]` (either order), fixed-point degrees.
@@ -139,14 +141,20 @@ pub(crate) fn segment_floor(
     time0.checked_add(crate::probe::PROBE_MAX_GAP_MS)?;
     let duration_s = duration_ms as f64 / 1_000.0;
     let (a_leg, b_leg) = (
-        distance_ceiling_m(alat0, alon0, alat1, alon1),
-        distance_ceiling_m(blat0, blon0, blat1, blon1),
+        distance_ceiling_um(alat0, alon0, alat1, alon1),
+        distance_ceiling_um(blat0, blon0, blat1, blon1),
     );
-    if a_leg > MAX_LEG_M
-        || b_leg > MAX_LEG_M
-        || distance_ceiling_m(alat0, alon0, blat0, blon0) > MAX_REACH_M
-        || distance_ceiling_m(alat0, alon0, blat1, blon1) > MAX_REACH_M
-        || (CHART_STRETCH * b_leg + a_leg) / duration_s > MAX_SPEED_MPS
+    // The speed bound is a tenth over the second flight's leg plus the first's, per millisecond:
+    // 11 * b + 10 * a over ten times the gap.
+    let speed_um = 11 * b_leg + 10 * a_leg;
+    let speed_limit_um = duration_ms
+        .saturating_mul(MAX_SPEED_UM_PER_MS)
+        .saturating_mul(10);
+    if a_leg > MAX_LEG_UM
+        || b_leg > MAX_LEG_UM
+        || distance_ceiling_um(alat0, alon0, blat0, blon0) > MAX_REACH_UM
+        || distance_ceiling_um(alat0, alon0, blat1, blon1) > MAX_REACH_UM
+        || speed_um > speed_limit_um
     {
         return None;
     }
@@ -168,11 +176,7 @@ pub(crate) fn segment_floor(
     let gap_north = gap_e7(alat0, alat1, blat0, blat1) as f64 * MIN_M_PER_E7_LAT;
     let gap_east =
         gap_e7(alon0, alon1, blon0, blon1) as f64 * MIN_M_PER_E7_LON * cosine_floor(lat_top);
-    let gap = if gap_north > gap_east {
-        gap_north
-    } else {
-        gap_east
-    };
+    let gap = oa_math::max_f64(gap_north, gap_east);
     let horizontal_m = oa_math::max_f64((gap - BULGE_M) / CHART_STRETCH, 0.0);
     Some(SegmentFloor {
         horizontal_m,
@@ -228,7 +232,7 @@ mod tests {
 
     // The bound of a pair 0.1 degree of latitude apart is exact: the gap at the smallest metres per
     // degree, less the margin, over the stretch; and the vertical miss is exact.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-063
     #[test]
     fn the_horizontal_bound_is_the_gap_less_the_margin_over_the_stretch() {
         let floor = at_lat(1_000_000).unwrap();
@@ -244,7 +248,7 @@ mod tests {
 
     // Longitude gaps use 110 km per degree times the floor of the cosine at the largest latitude;
     // each step of that floor changes at its own latitude.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-063
     #[test]
     fn the_longitude_gap_uses_the_cosine_floor_of_the_largest_latitude() {
         let at = |lat: i32| {
@@ -270,7 +274,7 @@ mod tests {
 
     // A segment is bounded only inside the envelope the probe's own checks need: each limit is
     // tested at, just below and just above its edge.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-063
     #[test]
     fn a_segment_outside_the_envelope_is_not_bounded() {
         // Poles and the antimeridian, either sign, at either flight.
@@ -305,92 +309,143 @@ mod tests {
         }
     }
 
+    /// A latitude and longitude difference, fixed-point degrees, whose distance ceiling is exactly
+    /// `limit_um` micrometres: the limits are integers, so each can be hit exactly.
+    fn exactly(limit_um: i64) -> (i32, i32) {
+        for dlon in 0..MAX_UM_PER_E7_LAT {
+            let rest = limit_um - dlon * MAX_UM_PER_E7_LON;
+            if rest >= 0 && rest % MAX_UM_PER_E7_LAT == 0 {
+                return (
+                    i32::try_from(rest / MAX_UM_PER_E7_LAT).unwrap(),
+                    dlon as i32,
+                );
+            }
+        }
+        panic!("no difference reaches {limit_um}");
+    }
+
+    // The distance ceiling is the sum of the two differences at the largest metres per degree.
+    // REQ: OA-REG-063
+    #[test]
+    fn the_distance_ceiling_is_the_sum_of_the_latitude_and_longitude_differences() {
+        assert_eq!(
+            distance_ceiling_um(0, 0, 1_000, 1_000),
+            11_170_000 + 11_133_000
+        );
+        assert_eq!(
+            distance_ceiling_um(1_000, 1_000, 0, 0),
+            11_170_000 + 11_133_000
+        );
+        assert_eq!(
+            distance_ceiling_um(-500, 700, 500, -300),
+            11_170_000 + 11_133_000
+        );
+        assert_eq!(distance_ceiling_um(5, 7, 5, 7), 0);
+        let (dlat, dlon) = exactly(MAX_LEG_UM);
+        assert_eq!(distance_ceiling_um(0, 0, dlat, dlon), MAX_LEG_UM);
+        assert!(dlat > 0 && dlon > 0);
+    }
+
     // Each distance limit at, just below and just above: 100 km a leg and 400 km from the first
-    // flight's first knot to either knot of the second.
-    // REQ: OA-REG-062
+    // flight's first knot to either knot of the second. The limit itself is inside.
+    // REQ: OA-REG-063
     #[test]
     fn a_long_leg_or_a_far_pair_is_not_bounded() {
-        // Units of latitude whose ceiling is just within, then beyond, a distance in metres.
-        // A distance is the metres of both differences, not their difference.
-        assert!((distance_ceiling_m(0, 0, 1_000, 1_000) - (11.170 + 11.133)).abs() < 1e-9);
-        assert!((distance_ceiling_m(1_000, 1_000, 0, 0) - (11.170 + 11.133)).abs() < 1e-9);
-        assert!((distance_ceiling_m(-500, 700, 500, -300) - (11.170 + 11.133)).abs() < 1e-9);
-        let units = |metres: f64| (metres / MAX_M_PER_E7_LAT).floor() as i32;
-        let within = units(MAX_LEG_M);
-        assert!(distance_ceiling_m(0, 0, within, 0) <= MAX_LEG_M);
-        assert!(distance_ceiling_m(0, 0, within + 1, 0) > MAX_LEG_M);
-        let a_leg = |lat: i32| {
-            let a = trajectory(|k| (if k == 0 { 0 } else { lat }, 0, 10_000));
-            let b = trajectory(|_| (0, 0, 10_000));
-            segment_floor(&a, &b, 0)
-        };
-        assert!(a_leg(within).is_some());
-        assert!(a_leg(within + 1).is_none());
-        let b_leg = |lat: i32| {
-            // A long gap between the knots keeps the speed bound out of the way.
-            let mut a = trajectory(|_| (0, 0, 10_000));
-            let mut b = trajectory(|k| (if k == 0 { 0 } else { lat }, 0, 10_000));
+        let (dlat, dlon) = exactly(MAX_LEG_UM);
+        // A long gap between the knots keeps the speed bound out of the way.
+        let leg = |a_lat: i32, a_lon: i32, b_lat: i32, b_lon: i32| {
+            let mut a = trajectory(|k| {
+                (
+                    if k == 0 { 0 } else { a_lat },
+                    if k == 0 { 0 } else { a_lon },
+                    10_000,
+                )
+            });
+            let mut b = trajectory(|k| {
+                (
+                    if k == 0 { 0 } else { b_lat },
+                    if k == 0 { 0 } else { b_lon },
+                    10_000,
+                )
+            });
             a.time_ms[1] = a.time_ms[0] + 100_000;
             b.time_ms[1] = b.time_ms[0] + 100_000;
             segment_floor(&a, &b, 0)
         };
-        assert!(b_leg(within).is_some());
-        assert!(b_leg(within + 1).is_none());
-        let reach = units(MAX_REACH_M);
-        assert!(distance_ceiling_m(0, 0, reach, 0) <= MAX_REACH_M);
-        assert!(distance_ceiling_m(0, 0, reach + 1, 0) > MAX_REACH_M);
-        // The second flight's first knot, then its second, at the reach.
-        let b_at = |first_knot: i32, second_knot: i32| {
+        assert!(leg(dlat, dlon, 0, 0).is_some());
+        assert!(leg(dlat + 1, dlon, 0, 0).is_none());
+        assert!(leg(dlat, dlon + 1, 0, 0).is_none());
+        assert!(leg(0, 0, dlat, dlon).is_some());
+        assert!(leg(0, 0, dlat + 1, dlon).is_none());
+        assert!(leg(0, 0, dlat, dlon + 1).is_none());
+        // The second flight's knots at 400 km from the first's first knot, one then the other.
+        let (rlat, rlon) = exactly(MAX_REACH_UM);
+        let reach = |first: (i32, i32), second: (i32, i32)| {
             let a = trajectory(|_| (0, 0, 10_000));
-            let b = trajectory(|k| (if k == 0 { first_knot } else { second_knot }, 0, 10_000));
+            let b = trajectory(|k| {
+                let (lat, lon) = if k == 0 { first } else { second };
+                (lat, lon, 10_000)
+            });
             segment_floor(&a, &b, 0)
         };
-        // A 400 km leg is too long, so move both knots together to test the reach alone.
-        assert!(b_at(reach, reach).is_some());
-        assert!(b_at(reach + 1, reach + 1).is_none());
-        assert!(b_at(reach, reach + 1).is_none());
-        assert!(b_at(reach + 1, reach).is_none());
+        assert!(reach((rlat, rlon), (rlat, rlon)).is_some());
+        assert!(reach((rlat + 1, rlon), (rlat, rlon)).is_none());
+        assert!(reach((rlat, rlon), (rlat + 1, rlon)).is_none());
+        assert!(reach((rlat, rlon + 1), (rlat, rlon)).is_none());
+        assert!(reach((rlat, rlon), (rlat, rlon + 1)).is_none());
     }
 
-    // The relative-speed bound: a tenth over the second flight's leg plus the first's, per second,
-    // at most 3,500 m/s; a gap of one millisecond between knots shows it.
-    // REQ: OA-REG-062
+    // The relative-speed bound: a tenth over the second flight's leg plus the first's, per
+    // millisecond, at most 3,500 m/s; a gap of one millisecond or less shows it, and the limit
+    // itself is inside.
+    // REQ: OA-REG-063
     #[test]
     fn a_fast_segment_is_not_bounded_and_a_zero_or_reversed_gap_never_is() {
-        let with_gap = |gap_ms: i64, b_move: i32| {
-            let mut a = trajectory(|_| (0, 0, 10_000));
-            let mut b = trajectory(|k| (if k == 0 { 0 } else { b_move }, 0, 10_000));
+        let with_gap = |gap_ms: i64, a_move: (i32, i32), b_move: (i32, i32)| {
+            let mut a = trajectory(|k| {
+                (
+                    if k == 0 { 0 } else { a_move.0 },
+                    if k == 0 { 0 } else { a_move.1 },
+                    10_000,
+                )
+            });
+            let mut b = trajectory(|k| {
+                (
+                    if k == 0 { 0 } else { b_move.0 },
+                    if k == 0 { 0 } else { b_move.1 },
+                    10_000,
+                )
+            });
             a.time_ms[1] = a.time_ms[0] + gap_ms;
             b.time_ms[1] = b.time_ms[0] + gap_ms;
             segment_floor(&a, &b, 0)
         };
-        // 1.1 * leg / 1 s at most 3,500 m/s: a leg of 3,181.8 m, which is 284,838 units.
-        let limit = (MAX_SPEED_MPS / CHART_STRETCH / MAX_M_PER_E7_LAT).floor() as i32;
-        assert!(
-            (CHART_STRETCH * distance_ceiling_m(0, 0, limit, 0)) / 1.0 <= MAX_SPEED_MPS
-                && (CHART_STRETCH * distance_ceiling_m(0, 0, limit + 1, 0)) / 1.0 > MAX_SPEED_MPS
-        );
-        assert!(with_gap(1_000, limit).is_some());
-        assert!(with_gap(1_000, limit + 1).is_none());
-        assert!(with_gap(0, 0).is_none());
-        assert!(with_gap(-1, 0).is_none());
-        // The first flight's own leg counts, without the stretch.
-        let a_fast = |move_e7: i32| {
-            let a = trajectory(|k| (if k == 0 { 0 } else { move_e7 }, 0, 10_000));
-            let mut b = trajectory(|_| (0, 0, 10_000));
-            let mut a = a;
-            a.time_ms[1] = a.time_ms[0] + 1_000;
-            b.time_ms[1] = b.time_ms[0] + 1_000;
-            segment_floor(&a, &b, 0)
-        };
-        let a_limit = (MAX_SPEED_MPS / MAX_M_PER_E7_LAT).floor() as i32;
-        assert!(a_fast(a_limit).is_some());
-        assert!(a_fast(a_limit + 1).is_none());
+        // Over one second: 11 * b + 10 * a at most 10 * 3,500 m. Take the second flight's leg as
+        // exactly 2,000 m and the first's as the remainder, 1,300 m.
+        let limit = 10 * MAX_SPEED_UM_PER_MS * 1_000;
+        let (b_um, a_um) = (2_000_000_000, 1_300_000_000);
+        assert_eq!(11 * b_um + 10 * a_um, limit);
+        let (a_lat, a_lon) = exactly(a_um);
+        let (b_lat, b_lon) = exactly(b_um);
+        assert!(with_gap(1_000, (a_lat, a_lon), (b_lat, b_lon)).is_some());
+        assert!(with_gap(1_000, (a_lat + 1, a_lon), (b_lat, b_lon)).is_none());
+        assert!(with_gap(1_000, (a_lat, a_lon), (b_lat + 1, b_lon)).is_none());
+        // A millisecond shorter fails the same legs; a millisecond longer passes them.
+        assert!(with_gap(999, (a_lat, a_lon), (b_lat, b_lon)).is_none());
+        assert!(with_gap(1_001, (a_lat, a_lon), (b_lat, b_lon)).is_some());
+        assert!(with_gap(0, (0, 0), (0, 0)).is_none());
+        assert!(with_gap(-1, (0, 0), (0, 0)).is_none());
+        // The first flight's leg counts at ten, the second's at eleven.
+        let alone = limit / 10;
+        let (l_lat, l_lon) = exactly(alone);
+        assert!(with_gap(1_000, (l_lat, l_lon), (0, 0)).is_some());
+        assert!(with_gap(1_000, (l_lat + 1, l_lon), (0, 0)).is_none());
+        assert!(with_gap(1_000, (0, 0), (l_lat, l_lon)).is_none());
     }
 
     // The probe's vertical refusals are never skipped: 1,000,000 ft of relative altitude and
     // 2,000 ft/s of relative rate are the last bounded values.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-063
     #[test]
     fn a_segment_the_probe_would_refuse_vertically_is_not_bounded() {
         let altitudes = |dz: i32, dz_end: i32| {
@@ -420,7 +475,7 @@ mod tests {
     }
 
     // A time the probe's own arithmetic could overflow is solved, not skipped.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-063
     #[test]
     fn a_time_near_the_end_of_the_range_is_not_bounded() {
         let near = |time0: i64| {
@@ -439,7 +494,7 @@ mod tests {
 
     // `cannot_lose` is true only past the horizontal minimum or the vertical minimum, with the
     // vertical margin; each term decides in its own case.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-063
     #[test]
     fn a_loss_is_ruled_out_only_past_a_minimum() {
         let floor = |horizontal_m: f64, vertical_ft: f64| SegmentFloor {
@@ -456,7 +511,7 @@ mod tests {
     }
 
     // An index past the trajectory is never bounded.
-    // REQ: OA-REG-062
+    // REQ: OA-REG-063
     #[test]
     fn a_segment_past_the_samples_is_not_bounded() {
         let a = trajectory(|_| (0, 0, 10_000));
