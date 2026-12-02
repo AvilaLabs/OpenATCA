@@ -1310,7 +1310,7 @@ fn init_runner(
         centre_lon_e7: -870_000_000,
         range_nm: 180.0,
     };
-    let (mut runtime, model_label, local_activation, processor_report) = match model_source {
+    let (runtime, model_label, local_activation, processor_report) = match model_source {
         crate::cli::ModelSource::IssuedPackage {
             root,
             expected_manifest_sha256,
@@ -1400,11 +1400,6 @@ fn init_runner(
             )
         }
     };
-    // Before any input: a memory shortfall ends the session here, not mid-shift.
-    eprintln!(
-        "{}",
-        crate::runtime::regional_start_memory_line(&mut runtime)
-    );
     let model_sha = regional_adaptation_sha256(&runtime);
     if let Some(activation) = local_activation.as_ref() {
         if model_sha != activation.loaded_adaptation_sha256() {
@@ -1422,6 +1417,11 @@ fn init_runner(
     write_new(&output.join("settings.tsv"), settings.as_bytes())?;
     let start = Instant::now();
     let mut runtime = runtime;
+    // Before any input: a memory shortfall ends the session here, not mid-shift.
+    eprintln!(
+        "{}",
+        crate::runtime::regional_start_memory_line(&mut runtime)
+    );
     // Every entry is recorded here before it takes effect; the file exists once one is recorded.
     crate::runtime::regional_set_entry_audit(
         &mut runtime,

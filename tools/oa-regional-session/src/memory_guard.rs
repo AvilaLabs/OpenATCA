@@ -174,6 +174,8 @@ pub fn start_line(report: &PrefaultReport, profile: &MemoryGuardProfile) -> Stri
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn vec_with(cap: usize, len: usize) -> Vec<u64> {
