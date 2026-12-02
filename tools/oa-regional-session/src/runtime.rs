@@ -1629,10 +1629,8 @@ pub(crate) fn regional_ownership_line_for_test(
 #[cfg(test)]
 pub(crate) fn regional_text_rows_for_test(runtime: &RegionalRuntime) -> Vec<String> {
     surveillance::surveillance_text_rows(&runtime.surveillance)
-        .expect("runtime text rows")
-        .into_iter()
-        .map(|row| row.text)
-        .collect()
+        .map(|rows| rows.into_iter().map(|row| row.text).collect())
+        .unwrap_or_default()
 }
 
 /// The ownership line for the flight being followed, from the flight table's record. A flight

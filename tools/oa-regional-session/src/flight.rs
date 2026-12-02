@@ -1496,6 +1496,8 @@ fn view_result(
 
 #[cfg(test)]
 mod bank_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
+
     use super::*;
     use crate::input::Identity;
 
@@ -1535,8 +1537,11 @@ mod bank_tests {
             plan_id: *b"PLAN00000001",
             status: 2,
         };
-        flight_apply_event(driver, &event(gufi, time_ms, time_ms as u64, plan))
-            .expect("whole-millisecond stamps");
+        flight_apply_event(
+            driver,
+            &event(gufi, time_ms, u64::try_from(time_ms).unwrap_or(0), plan),
+        )
+        .expect("whole-millisecond stamps");
     }
 
     fn code(driver: &FlightDriver, gufi: u128) -> Option<u16> {

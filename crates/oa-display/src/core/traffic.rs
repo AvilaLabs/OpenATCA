@@ -453,9 +453,7 @@ pub fn targets_new(capacity: usize) -> Result<TargetSet, DisplayError> {
 }
 
 fn alloc_codes() -> Vec<u32> {
-    let mut v = Vec::with_capacity(CODE_SPACE);
-    v.resize(CODE_SPACE, 0);
-    v
+    vec![0; CODE_SPACE]
 }
 
 /// True when a target's observed code can be a duplicate: observed within [`DUP_MAX_AGE_S`], a
