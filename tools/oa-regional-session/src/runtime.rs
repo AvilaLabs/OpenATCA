@@ -17,6 +17,7 @@ use crate::session::{
 use crate::surveillance::{self, Surveillance, SurveillanceConfig, SurveillanceFrame};
 use oa_adapt::manifest::VerifiedPackage;
 use oa_airspace::core::model::Model;
+use oa_display::core::ownership::{OwnershipPhase, OwnershipStatus};
 use oa_flight::trajectory::{PerformanceEnvelope, TrajectoryIssueOutput, VerticalProfileOutput};
 use oa_quarantine::{
     queue_acknowledge, queue_front, route_input, source_stats, Disposition, InputIdentity,
@@ -289,6 +290,16 @@ pub struct RegionalRuntime {
     /// The event buffer of the prepared cutoff, kept between steps so each step reuses it; empty
     /// until the first step, and after a step that failed.
     cutoff_events: Vec<crate::input::NormalizedEvent>,
+    /// The offer an operator entry made this cutoff that was refused as stale, for the ownership
+    /// line; replaced or cleared by the next cutoff.
+    stale_offer: Option<StaleOffer>,
+}
+
+/// A refused-as-stale offer: the flight it named and the unit it offered to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StaleOffer {
+    gufi: u128,
+    to: [u8; 8],
 }
 
 impl crate::memory_guard::ReservedTables for RegionalRuntime {
@@ -409,6 +420,7 @@ impl RegionalRuntime {
             final_monitor_display: self.final_monitor_display.checkpoint()?,
             over_budget_refusals: self.over_budget_refusals,
             cutoff_events: Vec::new(),
+            stale_offer: self.stale_offer,
         })
     }
 }
@@ -1550,7 +1562,37 @@ fn flight_key_from_view(view: &SharedFlightView) -> Option<oa_flight::FlightKey>
     valid_flight_key(key).then_some(key)
 }
 
+/// Test view of the control frame: the ownership line's text and whether one was left out for
+/// want of room.
+#[cfg(test)]
+pub(crate) fn regional_ownership_line_for_test(
+    runtime: &RegionalRuntime,
+) -> (Option<String>, bool) {
+    surveillance::surveillance_ownership_line_for_test(&runtime.surveillance)
+}
+
+/// The selected flight's ownership line, from the flight table's record. Only a bound flight
+/// selection has one; a flight that is gone, or has no usable record, has none.
+fn selected_ownership(runtime: &RegionalRuntime) -> Option<OwnershipStatus> {
+    let identity = oa_display::interaction::selected_identity(&runtime.interaction)?;
+    let gufi = u128::from_be_bytes(identity.gufi);
+    if gufi == 0 {
+        return None;
+    }
+    let status = flight::flight_ownership_status(&runtime.flights, oa_flight::key_gufi(gufi))?;
+    // A refused-as-stale offer shows only while the record holds no handoff of its own.
+    match (runtime.stale_offer, status.phase) {
+        (Some(stale), OwnershipPhase::Current) if stale.gufi == gufi => Some(OwnershipStatus {
+            phase: OwnershipPhase::StaleOffer { to: stale.to },
+            ..status
+        }),
+        _ => Some(status),
+    }
+}
+
 fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
+    let ownership = selected_ownership(runtime);
+    surveillance::surveillance_set_ownership(&mut runtime.surveillance, ownership);
     let mode = automation_status_label(runtime.last_automation);
     let console = runtime.console_text.as_str();
     let presented = if runtime.final_monitor.is_configured() {
@@ -2114,6 +2156,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         final_monitor_display: crate::final_monitor::RegionalFinalMonitorFrame::not_configured(),
         over_budget_refusals: 0,
         cutoff_events: Vec::new(),
+        stale_offer: None,
     })
 }
 
@@ -2268,6 +2311,7 @@ fn execute(
     quarantine_records
         .try_reserve_exact(budget.limit().min(batch.events.len()))
         .map_err(|_| "runtime quarantine output allocation refused")?;
+    runtime.stale_offer = None;
     let mut frame_started = false;
     let mut order_cursor = flight::flight_order_cursor(&runtime.flights);
     let mut flight_operations = Vec::with_capacity(budget.limit().min(batch.events.len()));
@@ -2387,6 +2431,12 @@ fn execute(
                     event,
                     request,
                 );
+                if let Some(to) = commands::stale_offer(&runtime.interaction, request) {
+                    runtime.stale_offer = Some(StaleOffer {
+                        gufi: event.identity.flight_gufi,
+                        to,
+                    });
+                }
                 if dispatch.terminal_failure {
                     return Err(format!(
                         "controller bridge invariant failure: {}",
@@ -2531,8 +2581,9 @@ fn execute(
     let input = summarize_input_batch_with_budget(&prepared_batch, budget)
         .map_err(|error| format!("prepared cutoff accounting: {error:?}"))?;
     runtime.cutoff_events = prepared_batch.events;
-    // Flight ownership presentation currently requires an explicitly selected flight. Per-flight
-    // snapshots below preserve every owner; no arbitrary 'first' flight is promoted to selection.
+    // The ownership line is drawn for the explicitly selected flight only, with the control
+    // redraw (`present_runtime_controls`), so the frame finish takes none. Per-flight snapshots
+    // below preserve every owner; no arbitrary 'first' flight is promoted to selection.
     let track_health_period_ns = surveillance::SECOND_NS;
     let current_feeds = surveillance::feed_statuses_with_track_period(
         &runtime.surveillance,
@@ -3178,6 +3229,12 @@ pub fn regional_console_overlay(
     runtime.console_text.clear();
     runtime.console_text.push_str(text);
     present_runtime_controls(runtime)
+}
+
+/// Whether the scope holds a selection (display-only or a bound flight).
+pub fn regional_has_selection(runtime: &RegionalRuntime) -> bool {
+    oa_display::interaction::selection_kind(&runtime.interaction)
+        != oa_display::interaction::SelectionKind::None
 }
 
 /// Clear only operator selection; captured authority requests retain their own full identity.

@@ -759,3 +759,153 @@ fn doubt_event_reaches_the_shared_view_bits_and_a_valid_value_clears_them() {
     let view = flight_view_for_gufi(&mut table, gufi, CENTRE, 105).expect("view is available");
     assert_eq!(view.doubt, oa_flight::DOUBT_INTERIM);
 }
+
+const OWN_GUFI: u128 = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10;
+
+fn own_key() -> oa_flight::FlightKey {
+    oa_flight::key_gufi(OWN_GUFI)
+}
+
+fn own(
+    table: &mut oa_regional_session::flight::FlightDriver,
+    time_ms: i64,
+    sequence: u64,
+    operation: FlightOperation,
+) {
+    let outcome = apply(
+        table,
+        flight_event(OWN_GUFI, ADDRESS, time_ms, sequence, operation),
+    );
+    assert_eq!(outcome.adapter_refusal, None, "{operation:?}");
+}
+
+/// A held flight with a callsign and, when `owner` is set, that owner (sequence 1..=4).
+fn owned_flight(owner: Option<&[u8; 8]>) -> oa_regional_session::flight::FlightDriver {
+    let mut table = driver(4, 16, 16);
+    let [plan, address] = active_plan(OWN_GUFI, ADDRESS, 100, 1);
+    apply(&mut table, plan);
+    apply(&mut table, address);
+    own(
+        &mut table,
+        110,
+        3,
+        FlightOperation::SetIdentity {
+            callsign: *b"ABC101\0\0",
+            departure: [0; 12],
+            arrival: [0; 12],
+        },
+    );
+    if let Some(unit) = owner {
+        own(
+            &mut table,
+            120,
+            4,
+            FlightOperation::SetOwner { unit: *unit },
+        );
+    }
+    table
+}
+
+fn status(
+    table: &oa_regional_session::flight::FlightDriver,
+) -> Option<oa_display::core::ownership::OwnershipStatus> {
+    oa_regional_session::flight::flight_ownership_status(table, own_key())
+}
+
+// REQ: OA-UI-022
+#[test]
+fn ownership_line_is_the_records_owner_and_handoff_phase() {
+    use oa_display::core::ownership::{OwnershipPhase, OwnershipStatus};
+    let one = *b"SECTOR1\0";
+    let two = *b"SECTOR2\0";
+    let mut table = owned_flight(Some(&one));
+    let expected = |current_owner, phase| {
+        Some(OwnershipStatus {
+            callsign: *b"ABC101\0\0",
+            current_owner,
+            phase,
+        })
+    };
+    assert_eq!(status(&table), expected(one, OwnershipPhase::Current));
+    own(
+        &mut table,
+        130,
+        5,
+        FlightOperation::Handoff {
+            operation: HandoffOperation::Offer,
+            unit: two,
+        },
+    );
+    assert_eq!(
+        status(&table),
+        expected(one, OwnershipPhase::Offered { to: two })
+    );
+    own(
+        &mut table,
+        140,
+        6,
+        FlightOperation::Handoff {
+            operation: HandoffOperation::Accept,
+            unit: two,
+        },
+    );
+    assert_eq!(
+        status(&table),
+        expected(one, OwnershipPhase::Accepted { by: two })
+    );
+    own(
+        &mut table,
+        150,
+        7,
+        FlightOperation::Handoff {
+            operation: HandoffOperation::Take,
+            unit: two,
+        },
+    );
+    assert_eq!(status(&table), expected(two, OwnershipPhase::Current));
+}
+
+// REQ: OA-UI-022
+#[test]
+fn no_ownership_line_without_a_flight_an_owner_a_callsign_or_with_either_in_doubt() {
+    let table = driver(4, 16, 16);
+    assert_eq!(status(&table), None, "no such flight");
+    assert_eq!(status(&owned_flight(None)), None, "no owner stated");
+    assert!(status(&owned_flight(Some(b"SECTOR1\0"))).is_some());
+
+    let mut no_callsign = driver(4, 16, 16);
+    let [plan, address] = active_plan(OWN_GUFI, ADDRESS, 100, 1);
+    apply(&mut no_callsign, plan);
+    apply(&mut no_callsign, address);
+    own(
+        &mut no_callsign,
+        120,
+        3,
+        FlightOperation::SetOwner {
+            unit: *b"SECTOR1\0",
+        },
+    );
+    assert_eq!(status(&no_callsign), None, "no callsign stated");
+
+    for (mask, label) in [
+        (oa_flight::DOUBT_OWNER, "owner"),
+        (oa_flight::DOUBT_HANDOFF, "handoff"),
+    ] {
+        let mut doubtful = owned_flight(Some(b"SECTOR1\0"));
+        own(&mut doubtful, 125, 5, FlightOperation::SetDoubt { mask });
+        assert_eq!(status(&doubtful), None, "{label} in doubt");
+    }
+    let mut other = owned_flight(Some(b"SECTOR1\0"));
+    own(
+        &mut other,
+        125,
+        5,
+        FlightOperation::SetDoubt {
+            mask: oa_flight::DOUBT_INTERIM,
+        },
+    );
+    assert!(
+        status(&other).is_some(),
+        "an unrelated doubt draws the line"
+    );
+}

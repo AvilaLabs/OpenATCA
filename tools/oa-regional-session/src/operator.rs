@@ -1261,6 +1261,10 @@ impl SessionRunner {
         self.input_loss_unresolved = true;
         self.selected = None;
         self.actor = None;
+        // The scope's own selection, with its ownership line, goes with the runner's.
+        if crate::runtime::regional_has_selection(&self.runtime) {
+            self.clear_runtime_selection("INPUT_LOSS")?;
+        }
         let cutoff = self
             .current_frame
             .as_ref()
@@ -2277,6 +2281,151 @@ mod entry_console_tests {
         let (runner, _, _) =
             init_runner(&output, &crate::cli::ModelSource::Synthetic, batches).unwrap();
         (runner, output)
+    }
+
+    /// `runner` over the rows received up to `until_ns`, then `extra` recorded rows.
+    fn runner_with_rows(name: &str, until_ns: u64, extra: &str) -> (SessionRunner, PathBuf) {
+        let source = fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        )
+        .unwrap();
+        let mut recording: String = source
+            .lines()
+            .filter(|line| !line.contains("\tCOMMAND\t"))
+            .filter(|line| {
+                line.split('\t')
+                    .nth(1)
+                    .and_then(|ns| ns.parse::<u64>().ok())
+                    .is_none_or(|ns| ns <= until_ns)
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        recording.push_str(extra);
+        let output = std::env::temp_dir().join(format!(
+            "oa-operator-ownership-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&output);
+        let batches = parse_recording(recording.as_bytes()).unwrap();
+        let (runner, _, _) =
+            init_runner(&output, &crate::cli::ModelSource::Synthetic, batches).unwrap();
+        (runner, output)
+    }
+
+    /// The ownership line on the scope now, and whether one was left out for want of room.
+    fn ownership_line(runner: &SessionRunner) -> (Option<String>, bool) {
+        crate::runtime::regional_ownership_line_for_test(&runner.runtime)
+    }
+
+    fn line_is(runner: &SessionRunner, text: &str) {
+        assert_eq!(ownership_line(runner), (Some(text.to_owned()), false));
+    }
+
+    fn no_line(runner: &SessionRunner) {
+        assert_eq!(ownership_line(runner), (None, false));
+    }
+
+    // REQ: OA-UI-022
+    #[test]
+    fn the_selected_flights_ownership_line_follows_offer_accept_and_take() {
+        let (mut runner, output) = runner("ownership");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        // No selection, no line.
+        no_line(&runner);
+        run(&mut runner, 0, "SELECT ABC101");
+        line_is(&runner, "FLIGHT ABC101 OWNER SECTOR1 | CURRENT");
+
+        // The offer is applied by the next frame; selecting again shows it, and ownership has
+        // not moved.
+        run(&mut runner, 0, "ACTOR 1");
+        run(&mut runner, 0, "HO_OFFER 2");
+        line_is(&runner, "FLIGHT ABC101 OWNER SECTOR1 | CURRENT");
+        run(&mut runner, 0, "NEXT");
+        no_line(&runner);
+        run(&mut runner, 0, "SELECT ABC101");
+        line_is(&runner, "FLIGHT ABC101 OWNER SECTOR1 | OFFERED TO SECTOR2");
+
+        // The receiving unit accepts; the owner is still the offering unit.
+        run(&mut runner, 0, "ACTOR 2");
+        run(&mut runner, 0, "HO_ACCEPT 2");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "SELECT ABC101");
+        line_is(&runner, "FLIGHT ABC101 OWNER SECTOR1 | ACCEPTED BY SECTOR2");
+
+        // A take needs its second entry, and the new owner shows once the frame applies it.
+        run(&mut runner, 10 * SECOND_US, "ACTOR 2");
+        run(&mut runner, 10 * SECOND_US, "HO_TAKE 2");
+        line_is(&runner, "FLIGHT ABC101 OWNER SECTOR1 | ACCEPTED BY SECTOR2");
+        run(&mut runner, 11 * SECOND_US, "ENTER");
+        // The frame that applies the take is the feed-down one; the flight is selectable again
+        // at the next.
+        run(&mut runner, 11 * SECOND_US, "NEXT");
+        run(&mut runner, 11 * SECOND_US, "NEXT");
+        run(&mut runner, 11 * SECOND_US, "SELECT ABC101");
+        line_is(&runner, "FLIGHT ABC101 OWNER SECTOR2 | CURRENT");
+
+        // Selecting a flight that is not in the view clears the selection, and the line.
+        run(&mut runner, 12 * SECOND_US, "SELECT ABC103");
+        no_line(&runner);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // REQ: OA-UI-022
+    #[test]
+    fn an_offer_refused_as_stale_shows_as_stale_while_the_owner_stays() {
+        // The next receipt is 6 s after the 8 s one, so an entry typed before it has aged out.
+        let row = |seconds: u64, sequence: u64| {
+            format!("v1\t{seconds}000000000\t{seconds}000000000\t{sequence}\tSURVEILLANCE\t00000000000000000000000000000001\tABC101\tZAU1\tPOS\t410000000\t-869900000\t10000\t100000\t0\t0\tCALLSIGN\tABC101\n")
+        };
+        let rows = row(14, 13) + &row(15, 14) + &row(16, 15);
+        let (mut runner, output) = runner_with_rows("stale", 8_000_000_000, &rows);
+        for _ in 0..6 {
+            run(&mut runner, 0, "NEXT");
+        }
+        run(&mut runner, 0, "SELECT ABC101");
+        run(&mut runner, 0, "ACTOR 1");
+        run(&mut runner, 0, "HO_OFFER 2");
+        line_is(&runner, "FLIGHT ABC101 OWNER SECTOR1 | CURRENT");
+        run(&mut runner, 0, "NEXT");
+        assert!(
+            journal(&runner).contains("REFUSED: OPERATOR TRACK EVIDENCE IS STALE"),
+            "{}",
+            journal(&runner)
+        );
+        no_line(&runner);
+        run(&mut runner, 0, "SELECT ABC101");
+        line_is(
+            &runner,
+            "FLIGHT ABC101 OWNER SECTOR1 | STALE OFFER TO SECTOR2",
+        );
+
+        // The refusal belongs to its own frame: the next frame leaves nothing of it.
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "SELECT ABC101");
+        line_is(&runner, "FLIGHT ABC101 OWNER SECTOR1 | CURRENT");
+        // An offer refused for want of authority, not as stale, shows nothing of itself.
+        run(&mut runner, 0, "ACTOR 2");
+        run(&mut runner, 0, "HO_OFFER 1");
+        run(&mut runner, 0, "NEXT");
+        assert!(journal(&runner).contains("REFUSED: OPERATOR UNIT HAS NO AUTHORITY"));
+        run(&mut runner, 0, "SELECT ABC101");
+        line_is(&runner, "FLIGHT ABC101 OWNER SECTOR1 | CURRENT");
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // REQ: OA-UI-022, OA-REG-016
+    #[test]
+    fn lost_input_removes_the_ownership_line() {
+        let (mut runner, output) = runner("ownership-lost");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "SELECT ABC101");
+        line_is(&runner, "FLIGHT ABC101 OWNER SECTOR1 | CURRENT");
+        runner.input_lost(77, "EVDEV", stamp(SECOND_US)).unwrap();
+        assert!(runner.selected.is_none());
+        no_line(&runner);
+        let _ = fs::remove_dir_all(output);
     }
 
     fn journal(runner: &SessionRunner) -> String {

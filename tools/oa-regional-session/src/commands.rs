@@ -283,6 +283,23 @@ fn clocks() -> (i64, u64) {
     (wall_ms, monotonic_ns)
 }
 
+/// The unit an operator offer named, when the entry has just been refused as stale (the frame, the
+/// request or the track it was typed against had moved on). The offer changed nothing: the flight's
+/// record still says who owns it.
+pub(crate) fn stale_offer(
+    interaction: &ui::InteractionState,
+    request: OperatorCommand,
+) -> Option<[u8; 8]> {
+    match request.intent {
+        Intent::OfferHandoff(to)
+            if ui::command_outcome(interaction) == ui::CommandOutcome::Stale =>
+        {
+            unit(to).ok()
+        }
+        _ => None,
+    }
+}
+
 fn unit_number(name: [u8; 8]) -> u32 {
     UNITS
         .iter()

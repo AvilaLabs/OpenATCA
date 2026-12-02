@@ -5,10 +5,11 @@
 use oa_flight::{
     flight_get, flight_is_live, flights_apply, flights_claiming_address, flights_len, flights_new,
     flights_remove, key_gufi, op_new, Alt, Flight, FlightConfig, FlightTable, Outcome, Stamp,
-    ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, HO_NONE, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL,
-    OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
-    OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_SET_PLAN,
-    REM_RETIRED, R_COUNT, ST_ACTIVE, ST_PROPOSED,
+    ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_HANDOFF, DOUBT_OWNER, HO_ACCEPTED, HO_NONE,
+    HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART,
+    OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE,
+    OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_OWNER, OP_SET_PLAN, REM_RETIRED, R_COUNT, ST_ACTIVE,
+    ST_PROPOSED,
 };
 
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
@@ -1252,6 +1253,37 @@ pub fn flight_view_for_key(
 /// counters. Used to reclaim retired keys from the bounded offline view ledger.
 pub fn flight_driver_has_key(driver: &FlightDriver, key: oa_flight::FlightKey) -> bool {
     flight_get(&driver.table, &key).is_some()
+}
+
+/// The ownership line the display draws for one flight, read from the authoritative table record
+/// (never from a transport acknowledgment) without touching any query counter. `None` when the
+/// flight is not held, has no stated callsign or owner, or its owner or handoff is in doubt
+/// (OA-FLT-045): the line then says nothing rather than a value the source called unknown.
+/// The owner shown is always the record's; a handoff pending in it is offered or accepted.
+pub fn flight_ownership_status(
+    driver: &FlightDriver,
+    key: oa_flight::FlightKey,
+) -> Option<oa_display::core::ownership::OwnershipStatus> {
+    use oa_display::core::ownership::{OwnershipPhase, OwnershipStatus};
+    let flight = flight_get(&driver.table, &key)?;
+    if flight.owner == [0; 8]
+        || flight.callsign == [0; 8]
+        || flight.doubt & (DOUBT_OWNER | DOUBT_HANDOFF) != 0
+    {
+        return None;
+    }
+    let phase = match flight.ho_state {
+        HO_OFFERED => OwnershipPhase::Offered { to: flight.ho_to },
+        HO_ACCEPTED => OwnershipPhase::Accepted {
+            by: flight.ho_accepted_by,
+        },
+        _ => OwnershipPhase::Current,
+    };
+    Some(OwnershipStatus {
+        callsign: flight.callsign,
+        current_owner: flight.owner,
+        phase,
+    })
 }
 
 /// Maximum index probes one exact-key lookup can perform in this driver's allocated key index.

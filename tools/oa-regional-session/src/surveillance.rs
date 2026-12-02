@@ -18,7 +18,7 @@ use oa_ca::{
 };
 use oa_display::core::font::{self, TextBounds};
 use oa_display::core::list::DisplayList;
-use oa_display::core::ownership::OwnershipStatus;
+use oa_display::core::ownership::{build_ownership_status, ownership_status_fits, OwnershipStatus};
 use oa_display::core::project::{project, Projection};
 use oa_display::core::raster::frame_digest;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
@@ -363,6 +363,11 @@ pub struct Surveillance {
     map_labels_yielded: usize,
     data_blocks_not_placed: usize,
     data_blocks_decluttered: usize,
+    /// The selected flight's ownership line did not fit the frame at the last control redraw.
+    ownership_clipped: bool,
+    /// The selected flight's ownership, set by the runtime before each control redraw; none draws
+    /// no line. It is overlay input only: the observed frame and its base never carry it.
+    ownership: Option<OwnershipStatus>,
     priority_text_start: Option<usize>,
     traffic_blocks: Vec<BlockGroup>,
     /// The index the declutter pass looks obstacles up in; sized once, cleared every pass.
@@ -461,6 +466,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         map_labels_yielded: source.map_labels_yielded,
         data_blocks_not_placed: source.data_blocks_not_placed,
         data_blocks_decluttered: source.data_blocks_decluttered,
+        ownership_clipped: source.ownership_clipped,
+        ownership: source.ownership,
         priority_text_start: source.priority_text_start,
         traffic_blocks: crate::checkpoint::clone_vec(
             &source.traffic_blocks,
@@ -1294,6 +1301,8 @@ pub fn surveillance_new_with_profile_and_ca(
         map_labels_yielded: 0,
         data_blocks_not_placed: 0,
         data_blocks_decluttered: 0,
+        ownership_clipped: false,
+        ownership: None,
         priority_text_start: None,
         traffic_blocks: Vec::new(),
         block_grid: BlockGrid::new(
@@ -1720,6 +1729,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_tracks_not_shown = 0;
     s.notice_lost_tracks.clear();
     s.data_blocks_decluttered = 0;
+    s.ownership_clipped = false;
     s.priority_text_start = None;
     s.traffic_blocks.clear();
     s.symbol_only_targets.clear();
@@ -5074,6 +5084,19 @@ fn surveillance_present_controls_inner(
         console,
     )
     .map_err(err)?;
+    // The selected flight's ownership line, from the authoritative record. A line that does not
+    // fit, or whose identifiers the display cannot draw, is left out and counted, never an error.
+    s.ownership_clipped = false;
+    if let Some(status) = s.ownership {
+        match ownership_status_fits(&s.scope.view.proj, &status) {
+            Ok(true) => {
+                build_ownership_status(&mut s.scope.list, &s.scope.view.proj, &status)
+                    .map_err(err)?;
+            }
+            Ok(false) => s.ownership_clipped = true,
+            Err(_) => {}
+        }
+    }
     // Losing the track feed withholds the scope; say so at a size the controller cannot miss.
     if mode
         == oa_display::core::status_strip::regional_operator_mode_label(
@@ -5133,6 +5156,24 @@ fn surveillance_present_controls_inner(
     let digest = frame_digest(&s.scope.spec, &s.scope.buf).map_err(err)?;
     s.failed = false;
     Ok((digest, final_monitor_stats))
+}
+
+/// Sets the ownership line the next control redraw draws; none removes it.
+pub(crate) fn surveillance_set_ownership(s: &mut Surveillance, ownership: Option<OwnershipStatus>) {
+    s.ownership = ownership;
+}
+
+/// Test view of the control frame: the ownership line's text, and whether one was left out.
+#[cfg(test)]
+pub(crate) fn surveillance_ownership_line_for_test(s: &Surveillance) -> (Option<String>, bool) {
+    let list = &s.scope.list;
+    // The selection marker shares the layer; the status line is the one that begins `FLIGHT `.
+    let line = (0..list.texts.layer.len())
+        .filter(|&row| list.texts.layer[row] == oa_display::core::ownership::LAYER_OWNERSHIP)
+        .map(|row| text_at(list, row))
+        .find(|text| text.starts_with("FLIGHT "))
+        .map(str::to_owned);
+    (line, s.ownership_clipped)
 }
 
 fn truncate_to_overlay_base(list: &mut DisplayList, base: OverlayBase) {
@@ -10064,6 +10105,83 @@ mod tests {
                 .err()
                 .is_some_and(|error| error.contains("outside its bounded capacity contract")));
         }
+    }
+
+    // REQ: OA-UI-022
+    #[test]
+    fn the_ownership_line_is_overlay_only_and_leaves_the_frame_digest_alone_without_it() {
+        use oa_display::core::ownership::{OwnershipPhase, OwnershipStatus};
+        let mut s = new_surveillance();
+        surveillance_begin(&mut s, SECOND_NS).expect("begin scan");
+        surveillance_finish(&mut s, None).expect("frame");
+        let interaction = oa_display::interaction::interaction_new();
+        let plain =
+            surveillance_present_controls(&mut s, &interaction, "").expect("plain controls");
+        assert_eq!(surveillance_ownership_line_for_test(&s), (None, false));
+
+        let status = OwnershipStatus {
+            callsign: *b"ABC101\0\0",
+            current_owner: *b"SECTOR1\0",
+            phase: OwnershipPhase::Offered { to: *b"SECTOR2\0" },
+        };
+        surveillance_set_ownership(&mut s, Some(status));
+        let shown = surveillance_present_controls(&mut s, &interaction, "").expect("with line");
+        assert_ne!(shown, plain, "the line is on the raster");
+        assert_eq!(
+            surveillance_ownership_line_for_test(&s),
+            (
+                Some("FLIGHT ABC101 OWNER SECTOR1 | OFFERED TO SECTOR2".to_owned()),
+                false
+            )
+        );
+        // Redrawing replaces the line rather than adding another.
+        let again = surveillance_present_controls(&mut s, &interaction, "").expect("redraw");
+        assert_eq!(again, shown);
+
+        // Removing it returns the exact frame digest of a frame that never had one.
+        surveillance_set_ownership(&mut s, None);
+        let removed = surveillance_present_controls(&mut s, &interaction, "").expect("removed");
+        assert_eq!(removed, plain);
+        assert_eq!(surveillance_ownership_line_for_test(&s), (None, false));
+    }
+
+    // REQ: OA-UI-022
+    #[test]
+    fn an_ownership_line_that_does_not_fit_is_left_out_and_reported_not_an_error() {
+        use oa_display::core::ownership::{OwnershipPhase, OwnershipStatus};
+        let mut s = new_surveillance();
+        surveillance_begin(&mut s, SECOND_NS).expect("begin scan");
+        surveillance_finish(&mut s, None).expect("frame");
+        let interaction = oa_display::interaction::interaction_new();
+        let plain =
+            surveillance_present_controls(&mut s, &interaction, "").expect("plain controls");
+        let line = |callsign: &[u8; 8]| OwnershipStatus {
+            callsign: *callsign,
+            current_owner: *b"SECTOR1\0",
+            phase: OwnershipPhase::Current,
+        };
+        // Identifiers the display cannot draw leave no line and fail nothing.
+        surveillance_set_ownership(&mut s, Some(line(b"abc101\0\0")));
+        let lower = surveillance_present_controls(&mut s, &interaction, "").expect("redraw");
+        assert_eq!(lower, plain);
+        assert_eq!(surveillance_ownership_line_for_test(&s), (None, false));
+        // A frame with no room for the row leaves it out and says so.
+        surveillance_set_ownership(&mut s, Some(line(b"ABC101\0\0")));
+        let height = s.scope.view.proj.height;
+        s.scope.view.proj.height = 40;
+        let clipped = surveillance_present_controls(&mut s, &interaction, "").expect("redraw");
+        s.scope.view.proj.height = height;
+        assert_eq!(clipped, plain);
+        assert_eq!(surveillance_ownership_line_for_test(&s), (None, true));
+        // The flag follows the latest redraw.
+        surveillance_present_controls(&mut s, &interaction, "").expect("redraw");
+        assert_eq!(
+            surveillance_ownership_line_for_test(&s),
+            (
+                Some("FLIGHT ABC101 OWNER SECTOR1 | CURRENT".to_owned()),
+                false
+            )
+        );
     }
 
     // Mutation killed: return a constant digest from the plain control presenter, or present it
