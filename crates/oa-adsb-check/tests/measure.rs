@@ -1,5 +1,6 @@
 //! Timings and sizes of a full 12 288-aircraft table. Run in release through the lane workflow
-//! (filter `measure_show`): it then fails on purpose so that the numbers appear in the log.
+//! (filter `measure_show`, and `--nocapture` to see the output); the numbers also go to the step
+//! summary when one is set.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -135,8 +136,4 @@ fn measure_show_timings_and_sizes() {
             let _ = writeln!(f, "```\n{out}```");
         }
     }
-    assert!(
-        !std::env::args().any(|a| a.contains("measure_show")),
-        "{out}"
-    );
 }
