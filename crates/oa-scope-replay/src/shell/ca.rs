@@ -23,7 +23,7 @@ use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_table_new, StateTable};
 
 /// Both doubts of a track.
-const F_BOTH: u8 = F_COAST | F_UNCERTAIN;
+const F_BOTH: u8 = 3;
 /// Knots to metres a second.
 const KT_MPS: f64 = 1852.0 / 3600.0;
 /// Right margin and row of the status line, pixels: in the legend strip, clear of the legend.
@@ -54,8 +54,9 @@ pub fn replay_ca_new(max_targets: usize, stale_ns: i64) -> Result<ReplayCa, &'st
             lon_min_e7: -1_800_000_000,
             lon_max_e7: 1_800_000_000,
         },
-        alt_lo_ft: -2_000,
-        alt_hi_ft: 100_000,
+        // No volume is listed, so every pair takes these minima at any altitude.
+        alt_lo_ft: i32::MIN,
+        alt_hi_ft: i32::MAX,
         h_m: 3.0 * 1852.0,
         v_ft: 1000.0,
     };

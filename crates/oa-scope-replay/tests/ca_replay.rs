@@ -329,7 +329,7 @@ fn the_horizontal_and_vertical_limits_are_three_nautical_miles_and_a_thousand_fe
     // 500 ft apart is a conflict, 2,000 ft apart is not.
     assert_eq!(head_on(0.0, 10_500.0), 1);
     assert_eq!(head_on(0.0, 12_000.0), 0);
-    // Low aircraft are inside the volume, and it reaches below sea level (a field below it).
+    // The minima hold at every altitude, low ones and below sea level included.
     for alt in [500.0, -1_000.0] {
         let low = alerts(
             ac(0.0, 0.0, 200.0, 0.0, alt),
@@ -400,6 +400,7 @@ fn a_track_carries_its_position_velocity_altitude_rate_and_doubts() {
     assert_eq!((t1.alt_ft, t1.vrate_fpm), (10_000.0, 0.0));
     assert!(t1.r95_m > 0.0);
     assert_eq!(t1.flags, F_COAST | F_UNCERTAIN);
+    assert_eq!(t1.flags, 3);
     assert_eq!(t1.ground, AIRBORNE);
     // A track with neither: no flags, and an altitude and rate that are not numbers.
     let t2 = ca_track_of(&c, by_addr(2)).unwrap();
