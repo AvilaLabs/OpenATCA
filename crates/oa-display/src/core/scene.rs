@@ -1879,17 +1879,21 @@ fn legend(
     }
     y += pitch;
 
-    if v.diagnostics {
-        let h = hidden_line(v).map_err(legend_format_full)?;
-        legend_text_size(
-            l,
-            st,
-            width16,
-            (x, y),
-            palette::TEXT,
-            HIDDEN_LEGEND_SIZE,
-            label_str(&h),
-        )?;
+    // The colour key (FAA-HF-STD-010A 5.3): each colour that carries meaning outside the map,
+    // named in its own colour. Red is for alerts only, so it is named here in the text colour: the
+    // alert colour is drawn only when something needs attention.
+    let mut kx = x;
+    for (name, colour) in [
+        ("KEY", palette::DIM_TEXT),
+        ("WHITE OWNED TRACK", palette::TEXT),
+        ("GREEN OTHER TRACK", palette::TARGET),
+        ("RED ALERT ONLY", palette::TEXT),
+        ("DASHED LOW BOUNDARY", palette::DIM_TEXT),
+    ] {
+        legend_text(l, st, width16, (kx, y), colour, name)?;
+        kx = kx
+            .saturating_add(legend_width16(name.len()))
+            .saturating_add(legend_width16(2));
     }
     y += pitch;
 
@@ -1908,9 +1912,10 @@ fn legend(
         let mut t = label();
         write!(t, "LABELS DROPPED: {}", st.labels_dropped).map_err(legend_format_full)?;
         legend_text(l, st, width16, (nx, y), palette::TEXT, label_str(&t))?;
+        nx = nx
+            .saturating_add(legend_width16(t.len))
+            .saturating_add(legend_width16(3));
     }
-    y += pitch;
-
     // The alert colour is for what needs attention: data the map tried to place and could not.
     if v.diagnostics && st.points_unplaced + st.legs_unplaced + st.edges_unplaced > 0 {
         let mut t = label();
@@ -1920,7 +1925,21 @@ fn legend(
             st.points_unplaced, st.legs_unplaced, st.edges_unplaced
         )
         .map_err(legend_format_full)?;
-        legend_text(l, st, width16, (x, y), palette::ALERT, label_str(&t))?;
+        legend_text(l, st, width16, (nx, y), palette::ALERT, label_str(&t))?;
+    }
+    y += pitch;
+
+    if v.diagnostics {
+        let h = hidden_line(v).map_err(legend_format_full)?;
+        legend_text_size(
+            l,
+            st,
+            width16,
+            (x, y),
+            palette::TEXT,
+            HIDDEN_LEGEND_SIZE,
+            label_str(&h),
+        )?;
     }
     Ok(())
 }

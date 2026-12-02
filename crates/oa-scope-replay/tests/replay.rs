@@ -808,7 +808,7 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
 // frame, the same targets and furniture without that row.
 // And again when line 3 of the block became the computer ID and the ground speed in whole knots.
 // And again when the velocity vector went off by default and each block got its leader line.
-const GOLDEN: &str = "7a3513c5285e667f34450712cb5a7e286b1e8092689e649f10df6e929fc5f76e";
+const GOLDEN: &str = "c5703c2a6dc60da2f703646bf621947705f971292b891d67685612a5d347b529";
 
 // REQ: OA-DSP-072
 #[test]

@@ -275,6 +275,12 @@ dot).
 | 11    | neighbour LOW  | `#895170` | dim neighbour boundary      |
 | 12    | target     | `#7FE0B0` | live targets: symbol, leader, data block |
 
+The legend carries a colour key on its third row (FAA-HF-STD-010A 5.3), each entry in its own colour:
+`WHITE OWNED TRACK`, `GREEN OTHER TRACK`, `RED ALERT ONLY` and `DASHED LOW BOUNDARY`. The red entry
+is written in the text colour, because the alert colour is drawn only when something needs
+attention. The developer rows (`HIDDEN`, `LABELS DROPPED`, `NOT PLACED`) follow it, behind the
+diagnostics switch.
+
 FAA-HF-STD-010A 5.2: orange/amber and yellow are reserved for alerts and cautions, so no map colour
 is orange, yellow or red; a test keeps every map colour at least 0.04 (CIE 1976 u'v') from the FAA
 red, orange and yellow and from the alert colour. Aqua is the standard's own Aqua (Table 5.13.1-I).

@@ -828,6 +828,8 @@ fn the_legend_strip_hides_no_map_data_and_its_rows_never_overlap() {
             pal::NEIGHBOUR_LOW,
             pal::ALERT,
             pal::RING,
+            pal::DIM_TEXT,
+            pal::TARGET,
         ];
         for px in with[..below].as_chunks::<4>().0 {
             let v = u32::from_le_bytes(*px);
@@ -1600,7 +1602,7 @@ fn the_hand_built_map_renders_to_a_pinned_hash() {
     // row remains wider than 800 pixels at 50 NM and is marked at the right edge by a bar.
     assert_eq!(
         to_hex(&d),
-        "3c3b11866f01f2d53352c6b2bacf27e7f0d821c143608652f3672c5615be4267"
+        "f3a6ed508e68c27d1d109dcaebd2caa36a926eb2c1d842756240c92d2503905d"
     );
 }
 
@@ -1632,7 +1634,7 @@ fn a_controller_screen_has_no_developer_readouts() {
     let d = render(&off, &sp, &mut buf).unwrap();
     assert_eq!(
         to_hex(&d),
-        "3f772040a289a829ad2aa7dd5d6c8224c0a6c438fbc6d63ad11ae950193a5949"
+        "e338becac5b1f7b8029217c72a9f3c0b26eb3a3fa9f895a2cdf487a711943bec"
     );
 }
 
@@ -2013,7 +2015,7 @@ fn compact_hidden_legend_uses_nine_pixel_text_and_fits_its_full_line() {
             .position(|text| *text == expected)
             .expect("complete hidden legend row is present");
         assert_eq!(list.texts.size[row], 9);
-        assert_eq!((list.texts.x[row], list.texts.y[row]), (8 * 16, 46 * 16));
+        assert_eq!((list.texts.x[row], list.texts.y[row]), (8 * 16, 84 * 16));
         assert_eq!(stats.legend_cut, expected_cuts);
         let bars: Vec<_> = (0..list.lines.layer.len())
             .filter(|&index| {
@@ -2025,7 +2027,7 @@ fn compact_hidden_legend_uses_nine_pixel_text_and_fits_its_full_line() {
         if expected_cuts == 0 {
             assert!(bars.is_empty());
         } else {
-            assert_eq!(bars.as_slice(), &[(46 * 16, 55 * 16)]);
+            assert_eq!(bars.as_slice(), &[(84 * 16, 93 * 16)]);
         }
     }
 }
@@ -2370,4 +2372,40 @@ fn the_legend_names_source_cycles_only_when_the_model_has_one() {
         title(0, 2611),
         "ZAU NASR 0 CIFP 2611  NORTH UP  RANGE 50 NM  RINGS 20 NM"
     );
+}
+
+// The colour key is on the legend in every frame, named in the colours it names, and never uses
+// the alert colour (which is drawn only when something needs attention).
+// REQ: OA-DSP-025
+#[test]
+fn the_legend_has_a_colour_key_that_does_not_use_the_alert_colour() {
+    let m = model(Tail::Border);
+    for diagnostics in [false, true] {
+        let (l, _, _) = build(&m, 30.0, |v| v.diagnostics = diagnostics);
+        let key: Vec<(&str, u8)> = texts(&l)
+            .into_iter()
+            .zip(l.texts.colour.iter().copied())
+            .filter(|(t, _)| {
+                [
+                    "KEY",
+                    "WHITE OWNED TRACK",
+                    "GREEN OTHER TRACK",
+                    "RED ALERT ONLY",
+                    "DASHED LOW BOUNDARY",
+                ]
+                .contains(t)
+            })
+            .collect();
+        assert_eq!(
+            key,
+            [
+                ("KEY", pal::DIM_TEXT),
+                ("WHITE OWNED TRACK", pal::TEXT),
+                ("GREEN OTHER TRACK", pal::TARGET),
+                ("RED ALERT ONLY", pal::TEXT),
+                ("DASHED LOW BOUNDARY", pal::DIM_TEXT),
+            ],
+            "diagnostics {diagnostics}"
+        );
+    }
 }
