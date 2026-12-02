@@ -127,13 +127,13 @@ class SuiteConfigurationTests(unittest.TestCase):
         registry, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
         self.assertIsNotNone(registry)
-        self.assertEqual(registry["expected_proof_count"], 151)
-        self.assertEqual(len({p["id"] for p in registry["proofs"]}), 151)
+        self.assertEqual(registry["expected_proof_count"], 156)
+        self.assertEqual(len({p["id"] for p in registry["proofs"]}), 156)
         self.assertEqual(
             sum(p["enabled"] for p in registry["proofs"]),
             sum(not p["experimental"] for p in registry["proofs"]),
         )
-        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 140)
+        self.assertEqual(sum(p["enabled"] for p in registry["proofs"]), 145)
         experimental = {p["id"] for p in registry["proofs"] if p["experimental"]}
         self.assertEqual(experimental, {
             "tracker-numerical-refusal-rollback",
@@ -218,8 +218,11 @@ class SuiteConfigurationTests(unittest.TestCase):
         registry, errors = load_registry(REGISTRY_PATH)
         self.assertEqual(errors, [])
         enabled = {proof["id"]: proof for proof in registry["proofs"] if proof["enabled"]}
-        components = {"current-filter", "anchor-filter", "ring", "metadata", "stats", "output"}
-        common_stubs = enabled["late-append-output-projection"]["stub_summaries"]
+        components = {
+            "current-filter-horizontal", "current-filter-rest", "anchor-filter-horizontal",
+            "anchor-filter-rest", "ring", "metadata", "stats", "output-lens", "output-row",
+        }
+        common_stubs = enabled["late-append-output-lens-projection"]["stub_summaries"]
         for mode in ("append", "overflow"):
             expected = {f"late-{mode}-{component}-projection" for component in components}
             expected.add(f"late-{mode}-reachability")
@@ -680,7 +683,7 @@ print("fake runner stdout")
     # Kills the shared-root substitution in _run_one_proof using two real nightly registry rows.
     def test_real_nightly_proof_commands_keep_disjoint_targets_and_registered_limits(self):
         proof_ids = (
-            "late-append-output-projection",
+            "late-append-output-row-projection",
             "large-move-decision-rejected-snapshot-cur-current-filter",
         )
         registered, errors = load_registry(REGISTRY_PATH)

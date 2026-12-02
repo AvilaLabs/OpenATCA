@@ -1,6 +1,6 @@
 {
   "registry_version": 1,
-  "expected_proof_count": 151,
+  "expected_proof_count": 156,
   "proofs": [
     {
       "id": "output-append",
@@ -845,14 +845,14 @@
       "ci_seconds_source": "ci"
     },
     {
-      "id": "late-append-anchor-filter-projection",
+      "id": "late-append-anchor-filter-horizontal-projection",
       "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
       "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_anchor_filter_projection",
+      "harness": "tracker::proofs::rollback_paths::late_append_anchor_filter_horizontal_projection",
       "enabled": true,
       "experimental": false,
       "required_covers": [
-        "late_append_anchor_filter_projection reaches its end"
+        "late_append_anchor_filter_horizontal_projection reaches its end"
       ],
       "stubbing": true,
       "stub_summaries": [
@@ -871,18 +871,18 @@
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 202,
-      "ci_seconds_source": "ci"
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
     },
     {
-      "id": "late-append-current-filter-projection",
+      "id": "late-append-anchor-filter-rest-projection",
       "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
       "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_current_filter_projection",
+      "harness": "tracker::proofs::rollback_paths::late_append_anchor_filter_rest_projection",
       "enabled": true,
       "experimental": false,
       "required_covers": [
-        "late_append_current_filter_projection reaches its end"
+        "late_append_anchor_filter_rest_projection reaches its end"
       ],
       "stubbing": true,
       "stub_summaries": [
@@ -901,8 +901,66 @@
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 143,
-      "ci_seconds_source": "ci"
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "late-append-current-filter-horizontal-projection",
+      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::rollback_paths::late_append_current_filter_horizontal_projection",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "late_append_current_filter_horizontal_projection reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
+        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
+        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
+        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
+        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 600,
+      "external_timeout_seconds": 720,
+      "memory_mib": 12288,
+      "loop_unwind_overrides": [
+        "late-replay-two-events-pinned-cargo"
+      ],
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "late-append-current-filter-rest-projection",
+      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::rollback_paths::late_append_current_filter_rest_projection",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "late_append_current_filter_rest_projection reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
+        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
+        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
+        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
+        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 600,
+      "external_timeout_seconds": 720,
+      "memory_mib": 12288,
+      "loop_unwind_overrides": [
+        "late-replay-two-events-pinned-cargo"
+      ],
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
     },
     {
       "id": "late-append-metadata-projection",
@@ -935,14 +993,14 @@
       "ci_seconds_source": "ci"
     },
     {
-      "id": "late-append-output-projection",
+      "id": "late-append-output-lens-projection",
       "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
       "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_append_output_projection",
+      "harness": "tracker::proofs::rollback_paths::late_append_output_lens_projection",
       "enabled": true,
       "experimental": false,
       "required_covers": [
-        "late_append_output_projection reaches its end"
+        "late_append_output_lens_projection reaches its end"
       ],
       "stubbing": true,
       "stub_summaries": [
@@ -961,8 +1019,37 @@
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 130,
-      "ci_seconds_source": "ci"
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "late-append-output-row-projection",
+      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::rollback_paths::late_append_output_row_projection",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "late_append_output_row_projection reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
+        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
+        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
+        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
+        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 600,
+      "external_timeout_seconds": 720,
+      "memory_mib": 12288,
+      "loop_unwind_overrides": [
+        "late-replay-two-events-pinned-cargo"
+      ],
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
     },
     {
       "id": "late-append-ring-projection",
@@ -1025,14 +1112,14 @@
       "ci_seconds_source": "ci"
     },
     {
-      "id": "late-overflow-anchor-filter-projection",
+      "id": "late-overflow-anchor-filter-horizontal-projection",
       "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
       "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_anchor_filter_projection",
+      "harness": "tracker::proofs::rollback_paths::late_overflow_anchor_filter_horizontal_projection",
       "enabled": true,
       "experimental": false,
       "required_covers": [
-        "late_overflow_anchor_filter_projection reaches its end"
+        "late_overflow_anchor_filter_horizontal_projection reaches its end"
       ],
       "stubbing": true,
       "stub_summaries": [
@@ -1051,18 +1138,18 @@
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 188,
-      "ci_seconds_source": "ci"
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
     },
     {
-      "id": "late-overflow-current-filter-projection",
+      "id": "late-overflow-anchor-filter-rest-projection",
       "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
       "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_current_filter_projection",
+      "harness": "tracker::proofs::rollback_paths::late_overflow_anchor_filter_rest_projection",
       "enabled": true,
       "experimental": false,
       "required_covers": [
-        "late_overflow_current_filter_projection reaches its end"
+        "late_overflow_anchor_filter_rest_projection reaches its end"
       ],
       "stubbing": true,
       "stub_summaries": [
@@ -1081,8 +1168,66 @@
         "late-replay-two-events-pinned-cargo"
       ],
       "tier": "nightly",
-      "ci_seconds": 138,
-      "ci_seconds_source": "ci"
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "late-overflow-current-filter-horizontal-projection",
+      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::rollback_paths::late_overflow_current_filter_horizontal_projection",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "late_overflow_current_filter_horizontal_projection reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
+        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
+        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
+        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
+        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 600,
+      "external_timeout_seconds": 720,
+      "memory_mib": 12288,
+      "loop_unwind_overrides": [
+        "late-replay-two-events-pinned-cargo"
+      ],
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "late-overflow-current-filter-rest-projection",
+      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::rollback_paths::late_overflow_current_filter_rest_projection",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "late_overflow_current_filter_rest_projection reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
+        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
+        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
+        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
+        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 600,
+      "external_timeout_seconds": 720,
+      "memory_mib": 12288,
+      "loop_unwind_overrides": [
+        "late-replay-two-events-pinned-cargo"
+      ],
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
     },
     {
       "id": "late-overflow-metadata-projection",
@@ -1115,14 +1260,14 @@
       "ci_seconds_source": "ci"
     },
     {
-      "id": "late-overflow-output-projection",
+      "id": "late-overflow-output-lens-projection",
       "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
       "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::late_overflow_output_projection",
+      "harness": "tracker::proofs::rollback_paths::late_overflow_output_lens_projection",
       "enabled": true,
       "experimental": false,
       "required_covers": [
-        "late_overflow_output_projection reaches its end"
+        "late_overflow_output_lens_projection reaches its end"
       ],
       "stubbing": true,
       "stub_summaries": [
@@ -1140,9 +1285,38 @@
       "loop_unwind_overrides": [
         "late-replay-two-events-pinned-cargo"
       ],
-      "tier": "push",
-      "ci_seconds": 120,
-      "ci_seconds_source": "ci"
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
+    },
+    {
+      "id": "late-overflow-output-row-projection",
+      "requirement": "OA-TRK-335 bounded late replay rollback fixture; modeled first success then later numerical refusal; scope is limited to this harness and its stated projection.",
+      "package": "oa-track-core",
+      "harness": "tracker::proofs::rollback_paths::late_overflow_output_row_projection",
+      "enabled": true,
+      "experimental": false,
+      "required_covers": [
+        "late_overflow_output_row_projection reaches its end"
+      ],
+      "stubbing": true,
+      "stub_summaries": [
+        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
+        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
+        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
+        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
+        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
+      ],
+      "cfgs": [],
+      "harness_timeout_seconds": 600,
+      "external_timeout_seconds": 720,
+      "memory_mib": 12288,
+      "loop_unwind_overrides": [
+        "late-replay-two-events-pinned-cargo"
+      ],
+      "tier": "nightly",
+      "ci_seconds": 0,
+      "ci_seconds_source": "none"
     },
     {
       "id": "late-overflow-ring-projection",
@@ -3407,35 +3581,6 @@
       "harness_timeout_seconds": 300,
       "external_timeout_seconds": 420,
       "memory_mib": 8192,
-      "tier": "nightly",
-      "ci_seconds": 0,
-      "ci_seconds_source": "none"
-    },
-    {
-      "id": "probe-late-base",
-      "requirement": "OA-TRK-335: temporary memory probe, not a claim.",
-      "package": "oa-track-core",
-      "harness": "tracker::proofs::rollback_paths::probe_late_base_refusal_count_only",
-      "enabled": true,
-      "experimental": false,
-      "required_covers": [
-        "probe_late_base_refusal_count_only reaches its end"
-      ],
-      "stubbing": true,
-      "stub_summaries": [
-        "filter_apply -> filter_apply_insert_then_refuse: modeled first replay success followed by later numerical refusal; not production filter mathematics",
-        "filter_output -> return_late_row: supplies a representable report row for the fixed fixture",
-        "filter_replay -> filter_replay_must_be_unreachable: panic sentinel for the excluded path",
-        "implausible -> implausible_must_be_unreachable: panic sentinel for the excluded path",
-        "track_begin -> track_begin_must_be_unreachable: panic sentinel for the excluded path"
-      ],
-      "cfgs": [],
-      "harness_timeout_seconds": 600,
-      "external_timeout_seconds": 720,
-      "memory_mib": 12288,
-      "loop_unwind_overrides": [
-        "late-replay-two-events-pinned-cargo"
-      ],
       "tier": "nightly",
       "ci_seconds": 0,
       "ci_seconds_source": "none"

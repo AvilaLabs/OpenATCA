@@ -607,78 +607,84 @@ fn assert_measurement_bits(a: &Measurement, b: &Measurement) {
 }
 
 fn assert_output_row(out: &TrackOutput, i: usize, row: &OutRow) {
-    assert_eq!(out.t_ns[i], row.t_ns);
-    assert_eq!(out.addr[i], row.addr);
-    assert_eq!(out.ident[i], row.ident);
-    assert_eq!(out.ident_ns[i], row.ident_ns);
-    assert_eq!(out.ident_conflict[i], row.ident_conflict);
-    assert_eq!(out.lat_e7[i], row.lat_e7);
-    assert_eq!(out.lon_e7[i], row.lon_e7);
-    assert_f32_bits(out.vel_east_mps[i], row.vel_east_mps);
-    assert_f32_bits(out.vel_north_mps[i], row.vel_north_mps);
+    let mut same = true;
+    same &= out.t_ns[i] == row.t_ns;
+    same &= out.addr[i] == row.addr;
+    same &= out.ident[i] == row.ident;
+    same &= out.ident_ns[i] == row.ident_ns;
+    same &= out.ident_conflict[i] == row.ident_conflict;
+    same &= out.lat_e7[i] == row.lat_e7;
+    same &= out.lon_e7[i] == row.lon_e7;
+    same &= f32_bits_same(out.vel_east_mps[i], row.vel_east_mps);
+    same &= f32_bits_same(out.vel_north_mps[i], row.vel_north_mps);
     for j in 0..3 {
-        assert_f32_bits(out.pos_cov_m2[i][j], row.pos_cov_m2[j]);
-        assert_f32_bits(out.vel_cov_m2s2[i][j], row.vel_cov_m2s2[j]);
+        same &= f32_bits_same(out.pos_cov_m2[i][j], row.pos_cov_m2[j]);
+        same &= f32_bits_same(out.vel_cov_m2s2[i][j], row.vel_cov_m2s2[j]);
     }
-    assert_f32_bits(out.turn_rate_rps[i], row.turn_rate_rps);
-    assert_f32_bits(out.alt_ft[i], row.alt_ft);
-    assert_f32_bits(out.alt_var_ft2[i], row.alt_var_ft2);
-    assert_f32_bits(out.vrate_fpm[i], row.vrate_fpm);
-    assert_f32_bits(out.vrate_var_fps2[i], row.vrate_var_fps2);
+    same &= f32_bits_same(out.turn_rate_rps[i], row.turn_rate_rps);
+    same &= f32_bits_same(out.alt_ft[i], row.alt_ft);
+    same &= f32_bits_same(out.alt_var_ft2[i], row.alt_var_ft2);
+    same &= f32_bits_same(out.vrate_fpm[i], row.vrate_fpm);
+    same &= f32_bits_same(out.vrate_var_fps2[i], row.vrate_var_fps2);
     for j in 0..2 {
-        assert_f32_bits(out.mu_h[i][j], row.mu_h[j]);
-        assert_f32_bits(out.mu_v[i][j], row.mu_v[j]);
+        same &= f32_bits_same(out.mu_h[i][j], row.mu_h[j]);
+        same &= f32_bits_same(out.mu_v[i][j], row.mu_v[j]);
     }
-    assert_eq!(out.flags[i], row.flags);
+    same &= out.flags[i] == row.flags;
+    assert!(same);
 }
 
 fn assert_output_txn_eq(a: &OutputTxn, b: &OutputTxn) {
+    let mut same = true;
     // A new production column must force this exhaustive proof comparison to be updated.
     let _: &[usize; 19] = &a.lens;
-    assert_eq!(a.overflow, b.overflow);
+    same &= a.overflow == b.overflow;
     // Check every current output-column length without a proof-time loop, preserving the
     // production snapshot's fixed 19-entry representation and the existing harness unwind.
-    assert_eq!(a.lens[0], b.lens[0]);
-    assert_eq!(a.lens[1], b.lens[1]);
-    assert_eq!(a.lens[2], b.lens[2]);
-    assert_eq!(a.lens[3], b.lens[3]);
-    assert_eq!(a.lens[4], b.lens[4]);
-    assert_eq!(a.lens[5], b.lens[5]);
-    assert_eq!(a.lens[6], b.lens[6]);
-    assert_eq!(a.lens[7], b.lens[7]);
-    assert_eq!(a.lens[8], b.lens[8]);
-    assert_eq!(a.lens[9], b.lens[9]);
-    assert_eq!(a.lens[10], b.lens[10]);
-    assert_eq!(a.lens[11], b.lens[11]);
-    assert_eq!(a.lens[12], b.lens[12]);
-    assert_eq!(a.lens[13], b.lens[13]);
-    assert_eq!(a.lens[14], b.lens[14]);
-    assert_eq!(a.lens[15], b.lens[15]);
-    assert_eq!(a.lens[16], b.lens[16]);
-    assert_eq!(a.lens[17], b.lens[17]);
-    assert_eq!(a.lens[18], b.lens[18]);
+    same &= a.lens[0] == b.lens[0];
+    same &= a.lens[1] == b.lens[1];
+    same &= a.lens[2] == b.lens[2];
+    same &= a.lens[3] == b.lens[3];
+    same &= a.lens[4] == b.lens[4];
+    same &= a.lens[5] == b.lens[5];
+    same &= a.lens[6] == b.lens[6];
+    same &= a.lens[7] == b.lens[7];
+    same &= a.lens[8] == b.lens[8];
+    same &= a.lens[9] == b.lens[9];
+    same &= a.lens[10] == b.lens[10];
+    same &= a.lens[11] == b.lens[11];
+    same &= a.lens[12] == b.lens[12];
+    same &= a.lens[13] == b.lens[13];
+    same &= a.lens[14] == b.lens[14];
+    same &= a.lens[15] == b.lens[15];
+    same &= a.lens[16] == b.lens[16];
+    same &= a.lens[17] == b.lens[17];
+    same &= a.lens[18] == b.lens[18];
+    assert!(same);
 }
 
 fn assert_output_len(out: &TrackOutput, n: usize) {
-    assert_eq!(out.t_ns.len(), n);
-    assert_eq!(out.addr.len(), n);
-    assert_eq!(out.ident.len(), n);
-    assert_eq!(out.ident_ns.len(), n);
-    assert_eq!(out.ident_conflict.len(), n);
-    assert_eq!(out.lat_e7.len(), n);
-    assert_eq!(out.lon_e7.len(), n);
-    assert_eq!(out.vel_east_mps.len(), n);
-    assert_eq!(out.vel_north_mps.len(), n);
-    assert_eq!(out.pos_cov_m2.len(), n);
-    assert_eq!(out.vel_cov_m2s2.len(), n);
-    assert_eq!(out.turn_rate_rps.len(), n);
-    assert_eq!(out.alt_ft.len(), n);
-    assert_eq!(out.alt_var_ft2.len(), n);
-    assert_eq!(out.vrate_fpm.len(), n);
-    assert_eq!(out.vrate_var_fps2.len(), n);
-    assert_eq!(out.mu_h.len(), n);
-    assert_eq!(out.mu_v.len(), n);
-    assert_eq!(out.flags.len(), n);
+    let mut same = true;
+    same &= out.t_ns.len() == n;
+    same &= out.addr.len() == n;
+    same &= out.ident.len() == n;
+    same &= out.ident_ns.len() == n;
+    same &= out.ident_conflict.len() == n;
+    same &= out.lat_e7.len() == n;
+    same &= out.lon_e7.len() == n;
+    same &= out.vel_east_mps.len() == n;
+    same &= out.vel_north_mps.len() == n;
+    same &= out.pos_cov_m2.len() == n;
+    same &= out.vel_cov_m2s2.len() == n;
+    same &= out.turn_rate_rps.len() == n;
+    same &= out.alt_ft.len() == n;
+    same &= out.alt_var_ft2.len() == n;
+    same &= out.vrate_fpm.len() == n;
+    same &= out.vrate_var_fps2.len() == n;
+    same &= out.mu_h.len() == n;
+    same &= out.mu_v.len() == n;
+    same &= out.flags.len() == n;
+    assert!(same);
 }
 
 fn assert_track_restore_stats(before: &TrackerStats, after: &TrackerStats) {
@@ -959,33 +965,63 @@ fn assert_late_anchor_filter_projection(before: &TrackTxn, after: &TrackTxn) {
     assert_filter_bits(&before.anchor, &after.anchor);
 }
 
+fn assert_late_current_filter_horizontal_projection(before: &TrackTxn, after: &TrackTxn) {
+    assert_filter_bits_horizontal(&before.cur, &after.cur);
+}
+
+fn assert_late_current_filter_rest_projection(before: &TrackTxn, after: &TrackTxn) {
+    assert_filter_bits_rest(&before.cur, &after.cur);
+}
+
+fn assert_late_anchor_filter_horizontal_projection(before: &TrackTxn, after: &TrackTxn) {
+    assert_filter_bits_horizontal(&before.anchor, &after.anchor);
+}
+
+fn assert_late_anchor_filter_rest_projection(before: &TrackTxn, after: &TrackTxn) {
+    assert_filter_bits_rest(&before.anchor, &after.anchor);
+}
+
 fn assert_late_ring_projection(before: &TrackTxn, after: &TrackTxn) {
-    for k in 0..RING_DEPTH {
-        assert_measurement_bits(&before.ring[k], &after.ring[k]);
-    }
-    assert_eq!(before.ring_len, after.ring_len);
-    assert_eq!(before.ring_head, after.ring_head);
+    let mut same = ring_bits_same(&before.ring, &after.ring);
+    same &= before.ring_len == after.ring_len;
+    same &= before.ring_head == after.ring_head;
+    assert!(same);
 }
 
 fn assert_late_metadata_projection(before: &TrackTxn, after: &TrackTxn) {
-    assert_eq!(before.first_ns, after.first_ns);
-    assert_eq!(before.confirmed_ns, after.confirmed_ns);
-    assert_eq!(before.last_ns, after.last_ns);
-    assert_eq!(before.disagree_until_ns, after.disagree_until_ns);
-    assert_eq!(before.expected_ns, after.expected_ns);
-    assert_eq!(before.newest_update_ns, after.newest_update_ns);
-    assert_eq!(before.cat.trusted, after.cat.trusted);
-    assert_eq!(before.cat.cand, after.cat.cand);
-    assert_eq!(before.cat.cand_n, after.cat.cand_n);
-    assert_eq!(before.updates, after.updates);
-    assert_eq!(before.state, after.state);
-    assert_eq!(before.hits, after.hits);
+    let mut same = true;
+    same &= before.first_ns == after.first_ns;
+    same &= before.confirmed_ns == after.confirmed_ns;
+    same &= before.last_ns == after.last_ns;
+    same &= before.disagree_until_ns == after.disagree_until_ns;
+    same &= before.expected_ns == after.expected_ns;
+    same &= before.newest_update_ns == after.newest_update_ns;
+    same &= before.cat.trusted == after.cat.trusted;
+    same &= before.cat.cand == after.cat.cand;
+    same &= before.cat.cand_n == after.cat.cand_n;
+    same &= before.updates == after.updates;
+    same &= before.state == after.state;
+    same &= before.hits == after.hits;
+    assert!(same);
 }
 
 fn assert_late_stats_projection(before: &TrackTxn, after: &TrackTxn) {
     let mut expected = before.stats;
     expected.numerical_refused = expected.numerical_refused.saturating_add(1);
     assert_stats_eq(&after.stats, &expected);
+}
+
+/// The output's column lengths, overflow count and capacity are as before, and one row is held.
+fn assert_late_output_lens_projection(case: &LateReplayCase) {
+    assert_output_txn_eq(&case.before_output, &output_txn(&case.output));
+    assert_eq!(case.output.capacity, case.capacity);
+    assert_output_len(&case.output, 1);
+}
+
+/// The one output row held is the sentinel, bit for bit.
+fn assert_late_output_row_projection(case: &LateReplayCase) {
+    assert_output_len(&case.output, 1);
+    assert_output_row(&case.output, 0, &case.sentinel);
 }
 
 fn assert_late_output_projection(case: &LateReplayCase) {

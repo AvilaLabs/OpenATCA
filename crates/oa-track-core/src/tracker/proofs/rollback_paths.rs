@@ -305,7 +305,7 @@ fn late_replay_append_reachability() {
     kani::cover!(case.capacity == 2, "late replay append rollback case");
 }
 
-// Preserves the shared late-replay scenario and checks only the current postcondition.
+// Preserves the shared late-replay scenario and checks only the horizontal half of the current filter after the rollback.
 // REQ: OA-TRK-335
 #[kani::proof]
 #[kani::unwind(16)]
@@ -316,19 +316,19 @@ fn late_replay_append_reachability() {
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
 #[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
-fn late_overflow_current_filter_projection() {
+fn late_overflow_current_filter_horizontal_projection() {
     let case = run_late_replay_case(1);
     let after = &case.after_track;
-    assert_late_current_filter_projection(&case.before_track, after);
+    assert_late_current_filter_horizontal_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 1);
     kani::cover!(
         true,
-        "late_overflow_current_filter_projection reaches its end"
+        "late_overflow_current_filter_horizontal_projection reaches its end"
     );
 }
 
-// Preserves the shared late-replay scenario and checks only the anchor postcondition.
+// Preserves the shared late-replay scenario and checks only the rest of the current filter (vertical filter, trigonometry, scalars) after the rollback.
 // REQ: OA-TRK-335
 #[kani::proof]
 #[kani::unwind(16)]
@@ -339,15 +339,61 @@ fn late_overflow_current_filter_projection() {
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
 #[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
-fn late_overflow_anchor_filter_projection() {
+fn late_overflow_current_filter_rest_projection() {
     let case = run_late_replay_case(1);
     let after = &case.after_track;
-    assert_late_anchor_filter_projection(&case.before_track, after);
+    assert_late_current_filter_rest_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 1);
     kani::cover!(
         true,
-        "late_overflow_anchor_filter_projection reaches its end"
+        "late_overflow_current_filter_rest_projection reaches its end"
+    );
+}
+
+// Preserves the shared late-replay scenario and checks only the horizontal half of the anchor filter after the rollback.
+// REQ: OA-TRK-335
+#[kani::proof]
+#[kani::unwind(16)]
+#[kani::solver(cadical)]
+#[kani::stub(filter_apply, filter_apply_insert_then_refuse)]
+#[kani::stub(filter_output, return_late_row)]
+#[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
+#[kani::stub(implausible, implausible_must_be_unreachable)]
+#[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
+fn late_overflow_anchor_filter_horizontal_projection() {
+    let case = run_late_replay_case(1);
+    let after = &case.after_track;
+    assert_late_anchor_filter_horizontal_projection(&case.before_track, after);
+    assert_late_refusal_count(&case);
+    assert_eq!(case.capacity, 1);
+    kani::cover!(
+        true,
+        "late_overflow_anchor_filter_horizontal_projection reaches its end"
+    );
+}
+
+// Preserves the shared late-replay scenario and checks only the rest of the anchor filter (vertical filter, trigonometry, scalars) after the rollback.
+// REQ: OA-TRK-335
+#[kani::proof]
+#[kani::unwind(16)]
+#[kani::solver(cadical)]
+#[kani::stub(filter_apply, filter_apply_insert_then_refuse)]
+#[kani::stub(filter_output, return_late_row)]
+#[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
+#[kani::stub(implausible, implausible_must_be_unreachable)]
+#[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
+fn late_overflow_anchor_filter_rest_projection() {
+    let case = run_late_replay_case(1);
+    let after = &case.after_track;
+    assert_late_anchor_filter_rest_projection(&case.before_track, after);
+    assert_late_refusal_count(&case);
+    assert_eq!(case.capacity, 1);
+    kani::cover!(
+        true,
+        "late_overflow_anchor_filter_rest_projection reaches its end"
     );
 }
 
@@ -411,7 +457,7 @@ fn late_overflow_stats_projection() {
     kani::cover!(true, "late_overflow_stats_projection reaches its end");
 }
 
-// Preserves the shared late-replay scenario and checks only the current postcondition.
+// Preserves the shared late-replay scenario and checks only the horizontal half of the current filter after the rollback.
 // REQ: OA-TRK-335
 #[kani::proof]
 #[kani::unwind(16)]
@@ -422,19 +468,19 @@ fn late_overflow_stats_projection() {
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
 #[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
-fn late_append_current_filter_projection() {
+fn late_append_current_filter_horizontal_projection() {
     let case = run_late_replay_case(2);
     let after = &case.after_track;
-    assert_late_current_filter_projection(&case.before_track, after);
+    assert_late_current_filter_horizontal_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 2);
     kani::cover!(
         true,
-        "late_append_current_filter_projection reaches its end"
+        "late_append_current_filter_horizontal_projection reaches its end"
     );
 }
 
-// Preserves the shared late-replay scenario and checks only the anchor postcondition.
+// Preserves the shared late-replay scenario and checks only the rest of the current filter (vertical filter, trigonometry, scalars) after the rollback.
 // REQ: OA-TRK-335
 #[kani::proof]
 #[kani::unwind(16)]
@@ -445,13 +491,62 @@ fn late_append_current_filter_projection() {
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
 #[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
-fn late_append_anchor_filter_projection() {
+fn late_append_current_filter_rest_projection() {
     let case = run_late_replay_case(2);
     let after = &case.after_track;
-    assert_late_anchor_filter_projection(&case.before_track, after);
+    assert_late_current_filter_rest_projection(&case.before_track, after);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 2);
-    kani::cover!(true, "late_append_anchor_filter_projection reaches its end");
+    kani::cover!(
+        true,
+        "late_append_current_filter_rest_projection reaches its end"
+    );
+}
+
+// Preserves the shared late-replay scenario and checks only the horizontal half of the anchor filter after the rollback.
+// REQ: OA-TRK-335
+#[kani::proof]
+#[kani::unwind(16)]
+#[kani::solver(cadical)]
+#[kani::stub(filter_apply, filter_apply_insert_then_refuse)]
+#[kani::stub(filter_output, return_late_row)]
+#[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
+#[kani::stub(implausible, implausible_must_be_unreachable)]
+#[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
+fn late_append_anchor_filter_horizontal_projection() {
+    let case = run_late_replay_case(2);
+    let after = &case.after_track;
+    assert_late_anchor_filter_horizontal_projection(&case.before_track, after);
+    assert_late_refusal_count(&case);
+    assert_eq!(case.capacity, 2);
+    kani::cover!(
+        true,
+        "late_append_anchor_filter_horizontal_projection reaches its end"
+    );
+}
+
+// Preserves the shared late-replay scenario and checks only the rest of the anchor filter (vertical filter, trigonometry, scalars) after the rollback.
+// REQ: OA-TRK-335
+#[kani::proof]
+#[kani::unwind(16)]
+#[kani::solver(cadical)]
+#[kani::stub(filter_apply, filter_apply_insert_then_refuse)]
+#[kani::stub(filter_output, return_late_row)]
+#[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
+#[kani::stub(implausible, implausible_must_be_unreachable)]
+#[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
+fn late_append_anchor_filter_rest_projection() {
+    let case = run_late_replay_case(2);
+    let after = &case.after_track;
+    assert_late_anchor_filter_rest_projection(&case.before_track, after);
+    assert_late_refusal_count(&case);
+    assert_eq!(case.capacity, 2);
+    kani::cover!(
+        true,
+        "late_append_anchor_filter_rest_projection reaches its end"
+    );
 }
 
 // Preserves the shared late-replay scenario and checks only the ring postcondition.
@@ -514,7 +609,7 @@ fn late_append_stats_projection() {
     kani::cover!(true, "late_append_stats_projection reaches its end");
 }
 
-// Preserves the shared late-replay scenario and checks only the output postcondition.
+// Preserves the shared late-replay scenario and checks only the output lengths, overflow count and capacity after the rollback.
 // REQ: OA-TRK-335
 #[kani::proof]
 #[kani::unwind(16)]
@@ -525,15 +620,15 @@ fn late_append_stats_projection() {
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
 #[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
-fn late_overflow_output_projection() {
+fn late_overflow_output_lens_projection() {
     let case = run_late_replay_case(1);
-    assert_late_output_projection(&case);
+    assert_late_output_lens_projection(&case);
     assert_late_refusal_count(&case);
     assert_eq!(case.capacity, 1);
-    kani::cover!(true, "late_overflow_output_projection reaches its end");
+    kani::cover!(true, "late_overflow_output_lens_projection reaches its end");
 }
 
-// Preserves the shared late-replay scenario and checks only the output postcondition.
+// Preserves the shared late-replay scenario and checks only the retained output row after the rollback.
 // REQ: OA-TRK-335
 #[kani::proof]
 #[kani::unwind(16)]
@@ -544,15 +639,15 @@ fn late_overflow_output_projection() {
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
 #[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
-fn late_append_output_projection() {
-    let case = run_late_replay_case(2);
-    assert_late_output_projection(&case);
+fn late_overflow_output_row_projection() {
+    let case = run_late_replay_case(1);
+    assert_late_output_row_projection(&case);
     assert_late_refusal_count(&case);
-    assert_eq!(case.capacity, 2);
-    kani::cover!(true, "late_append_output_projection reaches its end");
+    assert_eq!(case.capacity, 1);
+    kani::cover!(true, "late_overflow_output_row_projection reaches its end");
 }
 
-// TEMPORARY memory probe (removed once the late-replay proofs are restructured).
+// Preserves the shared late-replay scenario and checks only the output lengths, overflow count and capacity after the rollback.
 // REQ: OA-TRK-335
 #[kani::proof]
 #[kani::unwind(16)]
@@ -562,8 +657,30 @@ fn late_append_output_projection() {
 #[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
 #[kani::stub(implausible, implausible_must_be_unreachable)]
 #[kani::stub(track_begin, track_begin_must_be_unreachable)]
-fn probe_late_base_refusal_count_only() {
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
+fn late_append_output_lens_projection() {
     let case = run_late_replay_case(2);
+    assert_late_output_lens_projection(&case);
     assert_late_refusal_count(&case);
-    kani::cover!(true, "probe_late_base_refusal_count_only reaches its end");
+    assert_eq!(case.capacity, 2);
+    kani::cover!(true, "late_append_output_lens_projection reaches its end");
+}
+
+// Preserves the shared late-replay scenario and checks only the retained output row after the rollback.
+// REQ: OA-TRK-335
+#[kani::proof]
+#[kani::unwind(16)]
+#[kani::solver(cadical)]
+#[kani::stub(filter_apply, filter_apply_insert_then_refuse)]
+#[kani::stub(filter_output, return_late_row)]
+#[kani::stub(filter_replay, filter_replay_must_be_unreachable)]
+#[kani::stub(implausible, implausible_must_be_unreachable)]
+#[kani::stub(track_begin, track_begin_must_be_unreachable)]
+#[kani::stub(filter_restart, filter_restart_must_be_unreachable)]
+fn late_append_output_row_projection() {
+    let case = run_late_replay_case(2);
+    assert_late_output_row_projection(&case);
+    assert_late_refusal_count(&case);
+    assert_eq!(case.capacity, 2);
+    kani::cover!(true, "late_append_output_row_projection reaches its end");
 }
