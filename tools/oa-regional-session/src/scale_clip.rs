@@ -351,7 +351,8 @@ impl Stepper<'_> {
             }
         }
         if let Some(heap) = self.heap.as_mut() {
-            heap.sample();
+            let runtime = &self.runtime;
+            heap.sample(|| crate::scale_memory::heap_spans(runtime, Some(&frame)));
         }
         let busiest = self.record(&frame, sample, second);
         self.snapshots(second, index, busiest)
@@ -447,7 +448,13 @@ pub fn run_clip_events(
         }
         None => None,
     };
-    let heap = stepper.heap.take().map(HeapSampler::finish);
+    let heap = match stepper.heap.take() {
+        Some(heap) => {
+            let spans = crate::scale_memory::heap_spans(&stepper.runtime, None);
+            Some(heap.finish(spans))
+        }
+        None => None,
+    };
     let totals = stepper.totals;
     let result = RunResult {
         config: RunConfig {

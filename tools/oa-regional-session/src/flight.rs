@@ -129,8 +129,7 @@ pub(crate) fn visit_reserved(
     visit("flights.removals", &mut driver.table.removals);
 }
 
-/// The sizes of the flight table's buffers, for the scale tool's memory report. The table's three
-/// key indexes are private to `oa-flight` and are not counted.
+/// The sizes of the flight table's buffers, for the scale tool's memory report.
 pub(crate) fn memory_rows(driver: &FlightDriver, rows: &mut crate::scale_memory::Rows) {
     use crate::scale_memory::RUNTIME;
     let t = &driver.table;
@@ -139,6 +138,9 @@ pub(crate) fn memory_rows(driver: &FlightDriver, rows: &mut crate::scale_memory:
     rows.vec(RUNTIME, "flight table: refusal log", &t.refusals);
     rows.vec(RUNTIME, "flight table: conflict log", &t.conflicts);
     rows.vec(RUNTIME, "flight table: removal log", &t.removals);
+    for cells in oa_flight::flight_index_cells(t) {
+        rows.vec(RUNTIME, "flight table: key indexes", cells);
+    }
 }
 
 pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, String> {

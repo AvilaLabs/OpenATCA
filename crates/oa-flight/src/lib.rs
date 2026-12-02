@@ -61,9 +61,9 @@ mod types;
 
 pub use apply::{flights_apply, flights_op_avail, op_new};
 pub use table::{
-    flight_get, flight_is_flying, flight_is_live, flight_key_index_cells, flights_check,
-    flights_claiming_address, flights_digest, flights_len, flights_log_clear, flights_new,
-    flights_remove, flights_sweep, view_of, Claimants,
+    flight_get, flight_index_cells, flight_is_flying, flight_is_live, flight_key_index_cells,
+    flights_check, flights_claiming_address, flights_digest, flights_len, flights_log_clear,
+    flights_new, flights_remove, flights_sweep, view_of, Claimants,
 };
 pub use types::{
     key_gufi, key_tfms, Alt, Conflict, Flight, FlightConfig, FlightError, FlightKey, FlightStats,

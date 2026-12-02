@@ -586,7 +586,42 @@ pub struct Floors {
     pub stats: FloorStats,
 }
 
+impl ObstacleIndex {
+    /// The size of the obstacle grid, for the scale tool's memory report.
+    fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
+        rows.map_vecs(
+            crate::scale_memory::RUNTIME,
+            "MSAW obstacle cells",
+            &self.cells,
+        );
+        if let Some(cover) = &self.coverage {
+            rows.hash_table::<(i32, i32), ()>(
+                crate::scale_memory::RUNTIME,
+                "MSAW obstacle coverage set",
+                cover.capacity(),
+                cover.len(),
+            );
+        }
+    }
+}
+
 impl Floors {
+    /// The size of the terrain, obstacle and chart tables and the area lookups, for the scale
+    /// tool's memory report.
+    pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
+        let holder = crate::scale_memory::RUNTIME;
+        self.coarse.memory_rows(rows);
+        if let Some(obstacles) = &self.obstacles {
+            obstacles.memory_rows(rows);
+        }
+        if let Some(chart) = &self.chart {
+            chart.memory_rows(rows);
+        }
+        self.area_grid.memory_rows(rows);
+        rows.vec(holder, "MSAW airport areas", &self.airports);
+        rows.vec(holder, "MSAW clearance areas", &self.areas);
+    }
+
     pub fn checkpoint(&self) -> Option<Self> {
         let areas = self
             .areas
