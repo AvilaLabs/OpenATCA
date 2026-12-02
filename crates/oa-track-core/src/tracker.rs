@@ -875,12 +875,12 @@ pub fn tracker_newest_update_ns(t: &Tracker) -> i64 {
 /// Writes the blank filter state, anchor and ring entries of every slot below `upto` not yet
 /// written, within the reserved room: the values a table written whole at construction held.
 fn write_slots_to(t: &mut Tracker, upto: usize) {
-    let upto = upto.min(t.cfg.max_tracks);
-    if t.cur.len() < upto {
-        t.cur.resize(upto, blank_filter());
-        t.anchor.resize(upto, blank_filter());
-        t.ring_m.resize(upto * RING_DEPTH, blank_measurement());
-    }
+    // Never below the slots already written, so the tables only grow; resizing to the same
+    // length leaves them unchanged.
+    let upto = upto.min(t.cfg.max_tracks).max(t.cur.len());
+    t.cur.resize(upto, blank_filter());
+    t.anchor.resize(upto, blank_filter());
+    t.ring_m.resize(upto * RING_DEPTH, blank_measurement());
 }
 
 /// Starts (or restarts) a tentative track in `slot` from `m`.
@@ -4848,6 +4848,30 @@ mod tests {
         assert_eq!(source_output.t_ns, resumed_output.t_ns);
         assert_eq!(source_output.addr, resumed_output.addr);
         assert_eq!(source_output.flags, resumed_output.flags);
+    }
+
+    // REQ: OA-REG-064
+    // Mutation: the ring's checkpoint room `max_tracks * RING_DEPTH` replaced by a sum. Every slot
+    // holds a track, so the ring is full and only the product's room holds it.
+    #[test]
+    fn a_tracker_with_every_slot_begun_checkpoints_its_whole_measurement_ring() {
+        let config = cfg(2, 0);
+        let mut source = tracker_new(&config).unwrap();
+        let mut output = output_new(config.out_capacity);
+        for i in 0..config.max_tracks {
+            let m = Measurement {
+                addr: ADDR + 1 + u32::try_from(i).unwrap(),
+                lon_e7: i32::try_from(i).unwrap() * 10_000_000,
+                ..at(0, 0, 100.0)
+            };
+            tracker_update(&mut source, &m, &mut output);
+        }
+        assert_eq!(source.ring_m.len(), config.max_tracks * RING_DEPTH);
+
+        let resumed = tracker_checkpoint(&source).expect("a full ring checkpoints");
+        assert_eq!(resumed.ring_m.len(), source.ring_m.len());
+        assert!(resumed.ring_m.capacity() >= config.max_tracks * RING_DEPTH);
+        assert_eq!(tracker_live(&resumed), tracker_live(&source));
     }
 
     /// Reports of one aircraft (stationary, so every gate passes) at the given seconds.
