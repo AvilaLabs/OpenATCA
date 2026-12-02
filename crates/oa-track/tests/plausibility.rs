@@ -1,5 +1,5 @@
-//! The speed-plausibility rule and the restart of a large move whose altitude was refused
-//! (OA-TRK-347, OA-TRK-414). The reports are synthetic: an
+//! The speed-plausibility rule, the restart of a large move whose altitude was refused, and the
+//! ICAO confirmation window (OA-TRK-011, OA-TRK-347, OA-TRK-414). The reports are synthetic: an
 //! aircraft that reported every 3 s, then one report after a gap, at an offset from its path.
 #![allow(
     clippy::unwrap_used,
@@ -12,11 +12,12 @@ mod common;
 
 use common::*;
 use oa_track::{
-    output_new, tracker_new, tracker_stats, tracker_update, Measurement, TrackerConfig,
-    TrackerStats, M_HAS_VEL,
+    output_new, tracker_live, tracker_new, tracker_stats, tracker_update, Measurement,
+    TrackerConfig, TrackerStats, M_HAS_VEL,
 };
 
 const ADDR: u32 = 0xA0_0001;
+const S: i64 = 1_000_000_000;
 
 /// Reports every 3 s to 40 s, then one at `40 + gap` s `offset_n` metres north of the path, with
 /// no velocity, and with the altitude `alt_jump_ft` higher.
@@ -118,4 +119,56 @@ fn a_large_move_whose_altitude_was_refused_restarts_the_track() {
     assert!(jumped.resyncs >= 1);
     let (same, _) = run_world(&big_config(), &world(36.0, 10_000.0, 120.0, 0.0));
     assert_eq!(same.moves_alt_restarted, 0, "{same:?}");
+}
+
+/// Two reports `gap_s` apart 100 m, of `addr`, through a tracker with the plain window 20 s and
+/// the ICAO window 60 s: (extended, expired, live tracks).
+fn pair(addr: u32, gap_s: i64) -> (u64, u64, usize) {
+    let cfg = TrackerConfig {
+        init_confirm_window_ns: 20 * S,
+        init_confirm_window_icao_ns: 60 * S,
+        ..big_config()
+    };
+    let f = frame0();
+    let mut rng = Rng(3);
+    let mut t = tracker_new(&cfg).unwrap();
+    let mut out = output_new(1 << 16);
+    for (i, secs) in [0, gap_s].into_iter().enumerate() {
+        let tr = Truth {
+            e: 100.0 * i as f64,
+            n: 0.0,
+            ve: 0.0,
+            vn: 0.0,
+            alt_ft: 5000.0,
+            vrate_fpm: 0.0,
+        };
+        let m = measure(&f, addr, secs as f64, &tr, 10.0, None, true, &mut rng);
+        tracker_update(&mut t, &m, &mut out);
+    }
+    let s = tracker_stats(&t);
+    (
+        s.init_window_extended,
+        s.init_window_expired,
+        tracker_live(&t).len(),
+    )
+}
+
+// Derivation: the second report of a pair that is 20 s after the first is inside the plain window
+// (kept for either address). From 21 s to 60 s an ICAO address keeps the pair (extended 1, one
+// live track); a non-ICAO address (bit 24 set) restarts it or has its lone report ended by the
+// sweep first: never extended, no live track. At 61 s the ICAO pair restarts as well.
+// REQ: OA-TRK-011
+#[test]
+fn the_icao_window_runs_to_the_drop_age_and_the_non_icao_window_does_not() {
+    let icao = ADDR;
+    let other = ADDR | (1 << 24);
+    assert_eq!(pair(icao, 20), (0, 0, 1));
+    assert_eq!(pair(other, 20), (0, 0, 1));
+    assert_eq!(pair(icao, 21), (1, 0, 1));
+    assert_eq!(pair(icao, 60), (1, 0, 1));
+    assert_eq!(pair(icao, 61), (0, 1, 0));
+    for gap in [21, 60, 61] {
+        let (extended, _, live) = pair(other, gap);
+        assert_eq!((extended, live), (0, 0), "{gap}");
+    }
 }

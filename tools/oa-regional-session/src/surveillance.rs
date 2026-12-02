@@ -1340,6 +1340,8 @@ fn tracker_config_for_profile(profile: SurveillanceProfile) -> oa_track::Tracker
         tracker_config.init_confirm_window_ns =
             i64::from(tracker_config.init_n).saturating_mul(RECORDED_HOUR_INIT_INTERVAL_NS);
         tracker_config.drop_after_ns = RECORDED_HOUR_DROP_AFTER_NS;
+        // The archived timing is the recorded 10/30/120 s one: no longer window for ICAO addresses.
+        tracker_config.init_confirm_window_icao_ns = tracker_config.init_confirm_window_ns;
     }
     tracker_config
 }
@@ -7202,8 +7204,13 @@ mod tests {
         archived_profile.tracker_timing = TrackerTimingProfile::ArchivedFixed10_30_120V1;
         let archived = run_sparse_aircraft_profile(archived_profile)?;
 
+        // The live profile also confirms these ICAO reports now (its ICAO window runs to the 60 s
+        // drop age), so what archived timing must do is confirm them under its own 90 s window,
+        // with no extension.
         assert!(
-            archived.tracker_stats.confirmed > live_style.tracker_stats.confirmed,
+            archived.tracker_stats.confirmed >= 1
+                && archived.tracker_stats.confirmed >= live_style.tracker_stats.confirmed
+                && archived.tracker_stats.init_window_extended == 0,
             "archived timing did not confirm the three sparse reports: archive={:?}, default={:?}",
             archived.tracker_stats,
             live_style.tracker_stats
@@ -7364,7 +7371,8 @@ mod tests {
     }
 
     // Kills a confirmation window that is not 20 s on the live profile: reports 8 s apart confirm,
-    // reports 25 s apart do not and are counted tentative.
+    // reports 25 s apart of a non-ICAO address do not and are counted tentative, while an ICAO
+    // address (which runs to the 60 s drop age) confirms them.
     // REQ: OA-REG-021
     #[test]
     fn live_profile_confirms_reports_eight_seconds_apart_not_twenty_five() -> Result<(), String> {
@@ -7387,7 +7395,25 @@ mod tests {
 
         let mut s = new_surveillance();
         let mut latest = None;
-        // 25 s apart: the second report is past the window, so no track is confirmed.
+        // 25 s apart, the address with the non-ICAO bit set: the second report is past the
+        // window, so no track is confirmed.
+        for second in [1i64, 26] {
+            surveillance_begin(&mut s, second * SECOND_NS)?;
+            let sequence = u64::try_from(second).map_err(|_| "second")?;
+            let non_icao = 0x111111 | (1 << 24);
+            surveillance_event(
+                &mut s,
+                &position_accurate(second * SECOND_NS, non_icao, sequence, accuracy),
+            )?;
+            latest = Some(surveillance_finish(&mut s, None)?);
+        }
+        let tentative = latest.ok_or("no frame")?;
+        assert!(tentative.tracks.is_empty());
+        assert_eq!(tentative.tentative_tracks, 1);
+
+        // The same two reports of an ICAO address: confirmed (the extended window).
+        let mut s = new_surveillance();
+        let mut latest = None;
         for second in [1i64, 26] {
             surveillance_begin(&mut s, second * SECOND_NS)?;
             let sequence = u64::try_from(second).map_err(|_| "second")?;
@@ -7397,9 +7423,9 @@ mod tests {
             )?;
             latest = Some(surveillance_finish(&mut s, None)?);
         }
-        let tentative = latest.ok_or("no frame")?;
-        assert!(tentative.tracks.is_empty());
-        assert_eq!(tentative.tentative_tracks, 1);
+        let extended = latest.ok_or("no frame")?;
+        assert_eq!(extended.tracks.len(), 1);
+        assert_eq!(extended.tentative_tracks, 0);
         Ok(())
     }
 

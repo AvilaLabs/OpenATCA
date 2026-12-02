@@ -589,9 +589,16 @@ fn five_minutes_of_real_adsb_traffic_track_with_every_loss_counted() {
     assert_eq!(a.hash, b.hash);
     assert_eq!(a.errors, b.errors);
     assert_eq!(
-        a.hash, "dffc770f0552fc86c791f77492331a8a0d22f79d448f490590da112b6d5af090",
+        a.hash, "e1662f9e4afb2204874db13f9187bb9f48bb695573a83e81e6b0fe59d472c0a1",
         // Changed from 4fc49b57... because resync_consistent_k is now 2 in DEFAULT_CONFIG, and again
-        // (7c41f0b7... to this) because a resync now carries a vertical channel that agrees.
+        // (7c41f0b7... to dffc770f...) because a resync now carries a vertical channel that agrees,
+        // and again because the window of a tentative track of an ICAO address is now the drop age
+        // (60 s, the excerpt's plain window being 58.44 s): the sweep ends such a track 1.56 s later,
+        // so a slot is freed later and new tracks take other slots, which reorders the rows of a
+        // tick. Confirmed by dumping every output row of the old (ICAO window 1 ns) and new runs:
+        // 192,052 rows each, the same rows in the same 16,932 ticks, 226 ticks in a different order
+        // and none with different content. The counts are those above (no window extended, no
+        // speed repaired, no restart).
         "digest of every tracker output row"
     );
 }

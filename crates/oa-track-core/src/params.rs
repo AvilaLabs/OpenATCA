@@ -162,6 +162,11 @@ pub const CONFIRM_MOVE_M: f64 = 926.0;
 /// manoeuvre allowance and never over [`CONFIRM_MOVE_M`]: the two reports must agree more
 /// closely than the move they decide.
 pub const CONFIRM_AGREE_M: f64 = 300.0;
+/// A tentative pair of an ICAO address kept past the plain window is refused when its report lies
+/// within this, metres, of the predicted position of a confirmed track of another address: a
+/// repeated ghost of that aircraft, not a new one. The radius of a move the tracker already treats
+/// as one aircraft ([`CONFIRM_MOVE_M`]).
+pub const SHADOW_RADIUS_M: f64 = CONFIRM_MOVE_M;
 /// The floor of the time, ns, within which the next report decides a move (see
 /// [`CONFIRM_WINDOW_INTERVALS`]); a report past the window leaves the move standing (undecided,
 /// counted).

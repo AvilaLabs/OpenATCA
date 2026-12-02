@@ -68,7 +68,9 @@ use crate::filter::{
     filter_row_distance_m, Applied, Filter,
 };
 use crate::hfilter::{h_combine, HFilter};
-use crate::params::{CHI2_2_95, FAIL_CLOSED_R95_M, NS_PER_S, PLAUSIBLE_SLACK_M, RING_DEPTH};
+use crate::params::{
+    CHI2_2_95, FAIL_CLOSED_R95_M, NS_PER_S, PLAUSIBLE_SLACK_M, RING_DEPTH, SHADOW_RADIUS_M,
+};
 use crate::time_gate::{
     gate_decide, gate_new, gate_note_applied, gate_run_restarted, GateCfg, GateState, Verdict,
     RUN_BUF,
@@ -681,6 +683,20 @@ fn init_window_ns(t: &Tracker) -> i64 {
     t.cfg.init_confirm_window_ns
 }
 
+/// The window a tentative track of `addr` has to collect its reports: the longer one of
+/// `init_confirm_window_icao_ns` for an ICAO address (below the radar handles and without the
+/// non-ICAO bit), the plain one for every other key, which distinct aircraft can share.
+fn init_window_of(t: &Tracker, addr: u32) -> i64 {
+    if addr < RADAR_KEY_BASE && addr != NO_ADDR && addr & NON_ICAO_BIT == 0 {
+        i64::max(
+            i64::min(t.cfg.init_confirm_window_icao_ns, t.cfg.drop_after_ns),
+            t.cfg.init_confirm_window_ns,
+        )
+    } else {
+        t.cfg.init_confirm_window_ns
+    }
+}
+
 /// The non-ICAO address bit (`oa_adsb::NON_ICAO`, readsb's `MODES_NON_ICAO_ADDRESS`): an
 /// anonymous address, tracked under its own key, never equal to an ICAO address with the same
 /// low 24 bits.
@@ -1081,6 +1097,21 @@ fn implausible(t: &Tracker, slot: usize, m: &Measurement) -> bool {
     jump_verdict(&pair, CAP_ORDINARY_KT) != JumpVerdict::Plausible
 }
 
+/// Whether `m` lies within [`SHADOW_RADIUS_M`] of the predicted position of a confirmed track of
+/// another address at its time: an aircraft already tracked under its own address, reported again
+/// under a garbled one. Scans the confirmed tracks; only the rare pair past the plain window asks.
+fn shadows_confirmed_track(t: &Tracker, slot: usize, m: &Measurement) -> bool {
+    let key = col(&t.key, slot, NO_ADDR);
+    (0..t.high).any(|s| {
+        s != slot
+            && col(&t.state, s, FREE) == CONFIRMED
+            && col(&t.key, s, NO_ADDR) != key
+            && t.cur
+                .get(s)
+                .is_some_and(|f| filter_miss_m(f, m) <= SHADOW_RADIUS_M)
+    })
+}
+
 /// Adds an applied measurement's printed category to the track's.
 fn note_category(t: &mut Tracker, slot: usize, m: &Measurement) {
     let mut c = col(&t.cat, slot, CategoryState::default());
@@ -1114,7 +1145,7 @@ struct TrackTxn {
 // count and four byte fields.
 // A7.1: +16 bytes carry a source Mode 3/A range-refusal counter and same-time conflict counter.
 // One bounded stack checkpoint; no track key changes during an update or its replay.
-const _: () = assert!(core::mem::size_of::<TrackTxn>() == 2760);
+const _: () = assert!(core::mem::size_of::<TrackTxn>() == 2768);
 
 /// The pool entry of a move with no snapshot.
 const NO_SNAP: u32 = u32::MAX;
@@ -1469,13 +1500,24 @@ enum Step {
 /// track's newest update.
 fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
     if col(&t.state, slot, FREE) == TENTATIVE {
-        if m.toa_ns - col(&t.first_ns, slot, 0) > init_window_ns(t) {
-            t.stats.init_window_expired += 1;
-            return if track_begin(t, slot, m) {
-                Step::Begun
+        let elapsed = m.toa_ns - col(&t.first_ns, slot, 0);
+        if elapsed > init_window_ns(t) {
+            // A pair of an ICAO address that is further apart than the plain window but within
+            // the longer one is kept when it is plausible (the test below judges it as it does any
+            // second report) and is not the shadow of a confirmed track of another address.
+            if elapsed <= init_window_of(t, m.addr)
+                && !implausible(t, slot, m)
+                && !shadows_confirmed_track(t, slot, m)
+            {
+                t.stats.init_window_extended += 1;
             } else {
-                Step::NumericalRefused
-            };
+                t.stats.init_window_expired += 1;
+                return if track_begin(t, slot, m) {
+                    Step::Begun
+                } else {
+                    Step::NumericalRefused
+                };
+            }
         }
         if implausible(t, slot, m) {
             t.stats.init_implausible += 1;
@@ -2341,13 +2383,13 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
 
 /// Drops and expires tracks that are too old at `now_ns`.
 fn sweep(t: &mut Tracker, now_ns: i64) {
-    let window = init_window_ns(t);
     for slot in 0..t.high {
         let st = col(&t.state, slot, FREE);
         if st == FREE {
             continue;
         }
         let age = now_ns - col(&t.last_ns, slot, 0);
+        let window = init_window_of(t, col(&t.key, slot, NO_ADDR));
         if st == TENTATIVE && age > window {
             end_track(t, slot, END_TENTATIVE);
         } else if age > t.cfg.drop_after_ns {
@@ -2660,6 +2702,8 @@ mod tests {
             init_m,
             init_n: 3,
             h_mode,
+            // The tests of the window itself judge the plain one; the ICAO extension has its own.
+            init_confirm_window_icao_ns: 1,
             ..DEFAULT_CONFIG
         }
     }
@@ -3459,6 +3503,7 @@ mod tests {
 
     /// A0 with a loose variance, a precise report `LATE_OFF_E7` (445 m) east at 1 s, then `n` precise
     /// reports back at the origin that the late one's state rejects.
+    /// 445 m in 1 s is a speed (445 m/s) under the speed bound, so the filter keeps the velocity it reads.
     const LATE_OFF_E7: i32 = 40_000;
 
     fn streak_world(n: i64) -> (Vec<Measurement>, Vec<Measurement>) {
@@ -4636,6 +4681,135 @@ mod tests {
         assert!(!out.t_ns.is_empty());
     }
 
+    // REQ: OA-TRK-011
+    #[test]
+    fn an_icao_address_keeps_a_plausible_pair_up_to_its_own_window_and_another_key_does_not() {
+        // Derivation: with the plain window 3 s and the ICAO window 60 s, reports of an ICAO
+        // address 8 s and exactly 60 s apart (the test is `>`) are the second hit: 1 confirmed,
+        // counted extended, no expiry; 60 s and 1 ns apart is outside: an expiry, no extension. The
+        // same 8 s for a key with the non-ICAO bit set is outside the plain window: an expiry.
+        let c = TrackerConfig {
+            init_confirm_window_icao_ns: 60 * S,
+            ..cfg(2, 0)
+        };
+        let pair = |addr: u32, gap_ns: i64| {
+            let mut t = tracker_new(&c).unwrap();
+            let mut out = output_new(c.out_capacity);
+            let mut first = at(0, 0, 100.0);
+            first.addr = addr;
+            let mut second = at(8, 0, 100.0);
+            second.addr = addr;
+            second.toa_ns = first.toa_ns + gap_ns;
+            tracker_update(&mut t, &first, &mut out);
+            tracker_update(&mut t, &second, &mut out);
+            (
+                tracker_counts(&t),
+                tracker_stats(&t).init_window_extended,
+                expiries(&t),
+            )
+        };
+        assert_eq!(pair(ADDR, 8 * S), ((0, 1), 1, 0));
+        assert_eq!(pair(ADDR, 60 * S), ((0, 1), 1, 0));
+        assert_eq!(pair(ADDR, 60 * S + 1), ((1, 0), 0, 1));
+        assert_eq!(pair(ADDR | (1 << 24), 8 * S), ((1, 0), 0, 1));
+    }
+
+    // REQ: OA-TRK-011
+    #[test]
+    fn a_pair_on_the_predicted_position_of_a_confirmed_track_of_another_address_is_not_extended() {
+        // Derivation: address A is confirmed (three reports at the origin, 0, 1 and 8 s). A
+        // tentative address B reports at 0 s and again at 8 s, past the 3 s plain window and within
+        // the 60 s ICAO one, at the position A holds (it does not move): within the shadow radius of a confirmed track,
+        // so the pair expires (restart) and is not extended. The same B pair placed 5 km away is
+        // extended. The shadow radius is 926 m: 900 m east of A is a shadow, 950 m is not (on the
+        // equator 1 m is 89.83 units of 1e-7 degree).
+        let c = TrackerConfig {
+            init_confirm_window_icao_ns: 60 * S,
+            ..cfg(2, 0)
+        };
+        let run_pair = |b_east_m: f64| {
+            let b_lon_e7 = (b_east_m * 89.83).round() as i32;
+            let mut t = tracker_new(&c).unwrap();
+            let mut out = output_new(c.out_capacity);
+            for (s, addr) in [(0, ADDR), (1, ADDR), (8, ADDR)] {
+                let mut m = at(s, 0, 100.0);
+                m.addr = addr;
+                tracker_update(&mut t, &m, &mut out);
+            }
+            for s in [0, 8] {
+                let mut m = at(s, b_lon_e7, 100.0);
+                m.addr = ADDR + 1;
+                tracker_update(&mut t, &m, &mut out);
+            }
+            (tracker_stats(&t).init_window_extended, expiries(&t))
+        };
+        assert_eq!(run_pair(0.0), (0, 1));
+        assert_eq!(run_pair(900.0), (0, 1));
+        assert_eq!(run_pair(950.0), (1, 0));
+        assert_eq!(run_pair(5_000.0), (1, 0));
+    }
+
+    // REQ: OA-TRK-011
+    #[test]
+    fn the_window_of_a_key_is_the_icao_one_only_below_the_radar_handles_and_with_no_marker() {
+        // Derivation: the plain window is 3 s and the ICAO one 60 s. A 24-bit address, and the
+        // largest key below the radar handles, take 60 s; the first radar handle, the absent
+        // address and a key with the non-ICAO bit take 3 s. An ICAO window under the plain one,
+        // or over the drop age, is clamped: the longer of the plain and the shorter of the ICAO
+        // window and the drop age.
+        let t = tracker_new(&TrackerConfig {
+            init_confirm_window_icao_ns: 60 * S,
+            ..cfg(2, 0)
+        })
+        .unwrap();
+        assert_eq!(init_window_of(&t, ADDR), 60 * S);
+        assert_eq!(init_window_of(&t, 0xFF_FFFF), 60 * S);
+        assert_eq!(init_window_of(&t, RADAR_KEY_BASE), 3 * S);
+        assert_eq!(init_window_of(&t, NO_ADDR), 3 * S);
+        assert_eq!(init_window_of(&t, ADDR | (1 << 24)), 3 * S);
+        let clamp = |icao_ns: i64| {
+            let t = tracker_new(&TrackerConfig {
+                init_confirm_window_icao_ns: icao_ns,
+                ..cfg(2, 0)
+            })
+            .unwrap();
+            init_window_of(&t, ADDR)
+        };
+        assert_eq!(clamp(2 * S), 3 * S);
+        assert_eq!(
+            clamp(crate::params::DROP_AFTER_NS + S),
+            crate::params::DROP_AFTER_NS
+        );
+    }
+
+    // REQ: OA-TRK-011
+    #[test]
+    fn a_lone_report_of_an_icao_address_is_ended_by_the_sweep_at_its_own_window() {
+        // Derivation: with the ICAO window 60 s, a lone report is still tentative 59 s later and
+        // ended (END_TENTATIVE, once) after 61 s; the same report of a key with the non-ICAO bit
+        // is ended after 4 s (plain window 3 s).
+        let c = TrackerConfig {
+            init_confirm_window_icao_ns: 60 * S,
+            ..cfg(2, 0)
+        };
+        let ended = |addr: u32, after_s: i64| {
+            let mut t = tracker_new(&c).unwrap();
+            let mut out = output_new(c.out_capacity);
+            let mut m = at(0, 0, 100.0);
+            m.addr = addr;
+            tracker_update(&mut t, &m, &mut out);
+            tracker_advance(&mut t, m.toa_ns + after_s * S, &mut out);
+            (
+                tracker_counts(&t),
+                tracker_stats(&t).ended[usize::from(END_TENTATIVE)],
+            )
+        };
+        assert_eq!(ended(ADDR, 59), ((1, 0), 0));
+        assert_eq!(ended(ADDR, 61), ((0, 0), 1));
+        assert_eq!(ended(ADDR | (1 << 24), 2), ((1, 0), 0));
+        assert_eq!(ended(ADDR | (1 << 24), 4), ((0, 0), 1));
+    }
+
     // REQ: OA-TRK-347
     #[test]
     fn a_large_move_with_a_refused_altitude_restarts_the_track_and_one_without_stays_a_move() {
@@ -4798,10 +4972,14 @@ mod tests {
             let mut second = at(20, 0, 100.0);
             second.toa_ns += extra_ns;
             tracker_update(&mut t, &second, &mut out);
-            (tracker_counts(&t), expiries(&t))
+            (
+                tracker_counts(&t),
+                expiries(&t),
+                tracker_stats(&t).init_window_extended,
+            )
         };
-        assert_eq!(run(0), ((0, 1), 0));
-        assert_eq!(run(1), ((1, 0), 1));
+        assert_eq!(run(0), ((0, 1), 0, 0));
+        assert_eq!(run(1), ((1, 0), 1, 0));
     }
 
     // REQ: OA-TRK-051

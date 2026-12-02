@@ -45,6 +45,7 @@ pub fn tracker_counters(stats: &TrackerStats) -> Vec<(String, String)> {
         confirmed,
         init_implausible,
         init_window_expired,
+        init_window_extended,
         speed_implausible,
         moves_alt_restarted,
         ticks,
@@ -99,6 +100,7 @@ pub fn tracker_counters(stats: &TrackerStats) -> Vec<(String, String)> {
         ("confirmed", confirmed),
         ("init_implausible", init_implausible),
         ("init_window_expired", init_window_expired),
+        ("init_window_extended", init_window_extended),
         ("speed_implausible", speed_implausible),
         ("moves_alt_restarted", moves_alt_restarted),
         ("ticks", ticks),
@@ -178,6 +180,9 @@ pub fn tracker_stats_delta(now: &TrackerStats, prev: &TrackerStats) -> TrackerSt
         init_window_expired: now
             .init_window_expired
             .saturating_sub(prev.init_window_expired),
+        init_window_extended: now
+            .init_window_extended
+            .saturating_sub(prev.init_window_extended),
         speed_implausible: now.speed_implausible.saturating_sub(prev.speed_implausible),
         moves_alt_restarted: now
             .moves_alt_restarted
@@ -499,58 +504,59 @@ mod tests {
             ended: [24, 25, 26],
             init_implausible: 27,
             init_window_expired: 28,
-            speed_implausible: 29,
-            moves_alt_restarted: 30,
-            ticks: 31,
-            ticks_skipped: 32,
-            rows_computed: 33,
-            rows_unrepresentable: 34,
-            rows_uncertain: 35,
-            nan_covariance: 36,
-            velocity_gated: 37,
-            time_held: 38,
-            time_steps: 39,
-            time_held_applied: 40,
-            time_steps_back: 41,
-            time_future_dropped: 42,
-            time_sensor_evicted: 43,
-            moves_unconfirmed: 44,
-            moves_confirmed: 45,
-            moves_rolled_back: 46,
-            moves_undecided: 47,
-            moves_decision_rejected: 48,
-            moves_late: 49,
-            moves_rollback_lost_late: 50,
-            moves_abandoned_ended: 51,
-            moves_abandoned_restarted: 52,
-            moves_abandoned_resync: 53,
-            moves_abandoned_demoted: 54,
-            moves_old_path_votes: 55,
-            moves_old_path_unpredictable: 56,
-            moves_resync_marked: 57,
-            move_no_snapshot: 58,
-            move_widen_failed: 59,
-            moves_internal_refused: 60,
-            moves_peak_active: 61,
-            nis_sum: 62.5,
-            nis_n: 63,
+            init_window_extended: 29,
+            speed_implausible: 30,
+            moves_alt_restarted: 31,
+            ticks: 32,
+            ticks_skipped: 33,
+            rows_computed: 34,
+            rows_unrepresentable: 35,
+            rows_uncertain: 36,
+            nan_covariance: 37,
+            velocity_gated: 38,
+            time_held: 39,
+            time_steps: 40,
+            time_held_applied: 41,
+            time_steps_back: 42,
+            time_future_dropped: 43,
+            time_sensor_evicted: 44,
+            moves_unconfirmed: 45,
+            moves_confirmed: 46,
+            moves_rolled_back: 47,
+            moves_undecided: 48,
+            moves_decision_rejected: 49,
+            moves_late: 50,
+            moves_rollback_lost_late: 51,
+            moves_abandoned_ended: 52,
+            moves_abandoned_restarted: 53,
+            moves_abandoned_resync: 54,
+            moves_abandoned_demoted: 55,
+            moves_old_path_votes: 56,
+            moves_old_path_unpredictable: 57,
+            moves_resync_marked: 58,
+            move_no_snapshot: 59,
+            move_widen_failed: 60,
+            moves_internal_refused: 61,
+            moves_peak_active: 62,
+            nis_sum: 63.5,
+            nis_n: 64,
         }
     }
 
-    // Derivation: `numbered` gives the 63 values 1 to 63 (the 3 array fields give 10 of them, and
-    // the float 62.5). Every value must be a published column: 63 cumulative columns, whose values
-    // are those numbers, then the same 63 as `<name>_delta`; the delta of a stats value against
+    // Derivation: `numbered` gives the 64 values 1 to 64 (the 3 array fields give 10 of them, and
+    // the float 63.5). Every value must be a published column: 64 cumulative columns, whose values
+    // are those numbers, then the same 64 as `<name>_delta`; the delta of a stats value against
     // itself reads 0 for each counter, and against the all-zero default reads the values.
     // REQ: OA-REG-036
     #[test]
     fn every_tracker_counter_is_published_cumulative_and_as_a_delta() {
         let stats = numbered();
         let columns = tracker_count_columns(&stats, &stats);
-        assert_eq!(columns.len(), 2 * 63);
-        let published: Vec<&str> = columns.iter().take(63).map(|(_, v)| v.as_str()).collect();
-        for expected in (1..=63).map(|v| {
-            if v == 62 {
-                "62.5".to_owned()
+        assert_eq!(columns.len(), 2 * 64);
+        let published: Vec<&str> = columns.iter().take(64).map(|(_, v)| v.as_str()).collect();
+        for expected in (1..=64).map(|v| {
+            if v == 63 {
+                "63.5".to_owned()
             } else {
                 v.to_string()
             }

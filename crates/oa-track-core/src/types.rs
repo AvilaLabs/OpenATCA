@@ -219,6 +219,15 @@ pub struct TrackerConfig {
     /// the expected interval can still be confirmed. [`crate::params::ADSB_CONFIRM_WINDOW_NS`]
     /// for the live ADS-B profile; `init_n * init_interval_ns` for every other profile.
     pub init_confirm_window_ns: i64,
+    /// The window for an ICAO address, ns: the reports of a tentative track with a 24-bit ICAO
+    /// address may be this far apart, as long as the pair passes the plausibility rule
+    /// ([`crate::params::DROP_AFTER_NS`], the age at which a silent track is dropped). A
+    /// non-ICAO address (the non-ICAO bit set: anonymous and TIS-B-style addresses, which
+    /// distinct aircraft can share) keeps `init_confirm_window_ns`. The
+    /// window of such an address is the longer of this and `init_confirm_window_ns`, and never over
+    /// `drop_after_ns` (unless the plain window is); at or under the plain window the extension
+    /// is off. Positive.
+    pub init_confirm_window_icao_ns: i64,
     /// The fastest speed a posterior velocity is believed at, m/s ([`crate::params::MAX_TRACK_SPEED_MPS`];
     /// infinity turns the rule off). After an update, a velocity above it is replaced by the
     /// displacement over the time since the track's last applied report, with the covariance that
@@ -256,6 +265,7 @@ pub const DEFAULT_CONFIG: TrackerConfig = TrackerConfig {
     ooo_window_ns: OOO_WINDOW_NS,
     clock_step_limit_ns: CLOCK_STEP_LIMIT_NS,
     init_confirm_window_ns: INIT_N as i64 * EXPECTED_INTERVAL_NS,
+    init_confirm_window_icao_ns: DROP_AFTER_NS,
     max_speed_mps: crate::params::MAX_TRACK_SPEED_MPS,
     init_m: INIT_M,
     init_n: INIT_N,
@@ -352,6 +362,10 @@ pub fn check_config(c: &TrackerConfig) -> Result<(), TrackError> {
     }
     if c.init_confirm_window_ns <= 0 || c.init_confirm_window_ns > 86_400 * 1_000_000_000 {
         return bad("init_confirm_window_ns");
+    }
+    if c.init_confirm_window_icao_ns <= 0 || c.init_confirm_window_icao_ns > 86_400 * 1_000_000_000
+    {
+        return bad("init_confirm_window_icao_ns");
     }
     if c.max_speed_mps.is_nan() || c.max_speed_mps <= 0.0 {
         return bad("max_speed_mps");
@@ -732,9 +746,13 @@ pub struct TrackerStats {
     pub init_implausible: u64,
     /// Tentative tracks restarted because the window passed without confirmation.
     pub init_window_expired: u64,
+    /// Second reports of an ICAO address that came after `init_confirm_window_ns` but within
+    /// `init_confirm_window_icao_ns` and passed the plausibility rule: the pair was kept, not
+    /// restarted.
+    pub init_window_extended: u64,
     /// Updates whose posterior velocity was above `max_speed_mps`, so that the velocity was set from
-    /// the displacement over the elapsed time (or, for a step under half a second or a displacement
-    /// that is itself over the bound, kept at its prediction). The first application's count, as `velocity_gated`.
+    /// the displacement over the elapsed time (or, for a step under half a second, kept at its
+    /// prediction). The first application's count, as `velocity_gated`.
     pub speed_implausible: u64,
     /// Large moves that came with a rejected altitude: the report is taken as another aircraft
     /// sharing the address, and the filter restarts at it instead of moving (also counted in
@@ -916,9 +934,28 @@ mod tests {
 
     // REQ: OA-TRK-011
     #[test]
-    fn check_config_bounds_the_speed_bound_exactly() {
-        // Derivation: the speed bound is a positive number (infinity, which turns the rule off, is accepted; zero,
+    fn check_config_bounds_the_icao_window_and_the_speed_bound_exactly() {
+        // Derivation: the ICAO window is over 0 and at most one day, like the plain window; the
+        // speed bound is a positive number (infinity, which turns the rule off, is accepted; zero,
         // negative and NaN are refused), each error naming its field.
+        for (window, ok) in [
+            (-1, false),
+            (0, false),
+            (1, true),
+            (DAY_NS, true),
+            (DAY_NS + 1, false),
+        ] {
+            let c = TrackerConfig {
+                init_confirm_window_icao_ns: window,
+                ..DEFAULT_CONFIG
+            };
+            let want = if ok {
+                Ok(())
+            } else {
+                Err(TrackError::BadConfig("init_confirm_window_icao_ns"))
+            };
+            assert_eq!(check_config(&c), want, "window {window}");
+        }
         for (speed, ok) in [
             (f64::NAN, false),
             (-1.0, false),

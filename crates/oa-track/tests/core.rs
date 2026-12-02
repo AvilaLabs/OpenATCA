@@ -706,21 +706,31 @@ fn a_track_is_confirmed_by_two_reports_of_three_and_restarts_on_an_implausible_s
     let lg = tracker_log(&t);
     assert_eq!(lg.confirmed_ns[0] - lg.first_ns[0], 1_000_000_000);
 
-    // A lone report that is never followed expires after the window (3 expected intervals).
+    // A lone report that is never followed expires after the window of its address: the ICAO
+    // window, the drop age (60 s), for an ICAO address.
     let mut t = tracker_new(&big_config()).unwrap();
     let mut out = output_new(1 << 16);
     tracker_update(&mut t, &ms[0], &mut out);
-    let other = base_measurements(0x888888, 40, 1.0, 6);
-    for m in &other {
+    let other = base_measurements(0x888888, 70, 1.0, 6);
+    for m in &other[..40] {
+        tracker_update(&mut t, m, &mut out);
+    }
+    assert_eq!(tracker_stats(&t).ended[usize::from(END_TENTATIVE)], 0);
+    for m in &other[40..] {
         tracker_update(&mut t, m, &mut out);
     }
     assert_eq!(tracker_stats(&t).ended[usize::from(END_TENTATIVE)], 1);
 
-    // A second report beyond the window restarts the track from it.
+    // A second report beyond the plain window (3 expected intervals) restarts the track of a
+    // non-ICAO address from it; an ICAO address keeps its plausible pair.
+    let non_icao = |mut m: Measurement| {
+        m.addr |= 1 << 24;
+        m
+    };
     let mut t = tracker_new(&big_config()).unwrap();
     let mut out = output_new(1 << 16);
-    tracker_update(&mut t, &ms[0], &mut out);
-    let mut late = ms[5];
+    tracker_update(&mut t, &non_icao(ms[0]), &mut out);
+    let mut late = non_icao(ms[5]);
     late.toa_ns = 3_500_000_000;
     tracker_update(&mut t, &late, &mut out);
     assert_eq!(tracker_stats(&t).init_window_expired, 1);
@@ -1304,6 +1314,9 @@ fn scrambled_input_keeps_its_pinned_replay_counters_and_output() {
     let cfg = TrackerConfig {
         coast_max_r95_m: f64::INFINITY,
         reacquire_gap_ns: i64::MAX,
+        // The ICAO window extension is off here: this pin is the estimator's replay, not the
+        // initiation rule (the extended window has its own pin below).
+        init_confirm_window_icao_ns: 1,
         ..big_config()
     };
     let (t, out) = run(&cfg, &ms, 200.0);
@@ -1333,6 +1346,26 @@ fn scrambled_input_keeps_its_pinned_replay_counters_and_output() {
     assert_eq!(counters, GOLDEN_COUNTERS);
     assert_eq!(s.nis_sum.to_bits(), GOLDEN_NIS_BITS);
     assert_eq!(digest, GOLDEN_DIGEST);
+}
+
+// REQ: OA-TRK-040
+#[test]
+fn scrambled_input_with_the_default_icao_window_refuses_the_extension_of_a_shadowing_pair() {
+    // The same world as the pin above, with the default ICAO confirmation window (up to the drop
+    // age): its one second report after the 3 s window lies on the predicted position of a
+    // confirmed track of another address (a shadow), so the extension is refused and the run is
+    // the pinned one, counter for counter and row for row.
+    let ms = scrambled_world();
+    let cfg = TrackerConfig {
+        coast_max_r95_m: f64::INFINITY,
+        reacquire_gap_ns: i64::MAX,
+        ..big_config()
+    };
+    let (t, out) = run(&cfg, &ms, 200.0);
+    let s = tracker_stats(&t);
+    assert_eq!((s.init_window_extended, s.init_window_expired), (0, 1));
+    assert_eq!(s.nis_sum.to_bits(), GOLDEN_NIS_BITS);
+    assert_eq!(hash_of(&out), GOLDEN_DIGEST);
 }
 
 // Re-recorded when the repeat check began to look at every stored report (OA-TRK-077) and a late

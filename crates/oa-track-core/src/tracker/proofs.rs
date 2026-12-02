@@ -238,6 +238,7 @@ fn arbitrary_stats() -> TrackerStats {
         ended: [kani::any(), kani::any(), kani::any()],
         init_implausible: kani::any(),
         init_window_expired: kani::any(),
+        init_window_extended: kani::any(),
         speed_implausible: kani::any(),
         moves_alt_restarted: kani::any(),
         ticks: kani::any(),
@@ -445,6 +446,7 @@ fn assert_stats_eq(a: &TrackerStats, b: &TrackerStats) {
     }
     assert_eq!(a.init_implausible, b.init_implausible);
     assert_eq!(a.init_window_expired, b.init_window_expired);
+    assert_eq!(a.init_window_extended, b.init_window_extended);
     assert_eq!(a.speed_implausible, b.speed_implausible);
     assert_eq!(a.moves_alt_restarted, b.moves_alt_restarted);
     assert_eq!(a.ticks, b.ticks);
