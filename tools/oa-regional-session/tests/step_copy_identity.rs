@@ -25,17 +25,19 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // the conflict-alert grid work counter's value left out (see `frame_text`). The two CLI digests
 // were re-recorded when the scan stopped paying for cells with no aircraft: the evidence digest
 // on each manifest line hashes that counter; the image digests on the same lines are unchanged
-// (the pixel digests above), and the frame digests above are the recorded ones.
-const DEFAULT_FRAMES: &str = "b295d9e668c4bbf5e9bfee9d7a1879231962ec46372a912a0f3f417ecd463d85";
+// (the pixel digests above). The frame digests were re-recorded on origin/train/stack-17 with the
+// value masked, and are equal on the scan before and after (checked with both scans); the
+// controller-entry changes of that base (OA-UI-021, OA-UI-025, OA-UI-026) are in them.
+const DEFAULT_FRAMES: &str = "a57b0adbf56dabfb0a3e63fa206c31550ee5a66771bb717526fe511a1469b763";
 const DEFAULT_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
-const PEAK_FRAMES: &str = "b295d9e668c4bbf5e9bfee9d7a1879231962ec46372a912a0f3f417ecd463d85";
+const PEAK_FRAMES: &str = "a57b0adbf56dabfb0a3e63fa206c31550ee5a66771bb717526fe511a1469b763";
 const PEAK_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
-const HOUR_FRAMES: &str = "fa939ae9a7864d393638701082d94ee61da96d352ebfbeef076033f615f282a8";
+const HOUR_FRAMES: &str = "59edf75972ff08c18de22e7f6c8a1149bc9072d3db7bf51a0fcf6868d5fe6318";
 const HOUR_PIXELS: &str = "c2efb5b71e34c4ae5403761b2d758325e876df62fb78dab24448d25792bc17e0";
 const MSAW_FRAMES: &str = "d14625fe5a53a1b8cd38e24b91d2efba6e46f78a00eb6b4d5e39f125c1bff498";
 const MSAW_PIXELS: &str = "daea84cdbe0931adaa96a128db3cbcb571087572a22cb7673ef9ce3fedcbba03";
 const CLI_SESSION_FRAME_LINES: &str =
-    "02159d6133c1bad9550b5736b90088e195388f9151a372cff937327f777be5f6";
+    "23bfa9afcbdf7df5c7098c7f10af4cc02622fe718d9f256a3817bbcfb88a1b13";
 const CLI_MSAW_FRAME_LINES: &str =
     "0bf7e0326384b24047b474cbec6f1ac843af3ecb28ddb06559b33924372b1c80";
 
