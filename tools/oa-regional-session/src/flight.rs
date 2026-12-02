@@ -89,6 +89,8 @@ pub struct FlightDriverStats {
     pub failing_unit_mismatches: u64,
     /// Core Removal rows synchronously consumed by the retention-watermark path.
     pub retirements_consumed: u64,
+    /// Live flights the beacon code bank could not give a code (every issuable code held).
+    pub beacon_codes_refused: u64,
 }
 
 /// Complete bounded-flight accounting snapshot, including core log overflow counters.
@@ -115,6 +117,9 @@ pub struct FlightDriver {
     stats: FlightDriverStats,
     last_receipt_ns: Option<i64>,
     capacity: usize,
+    /// The facility's beacon code bank, from the adaptation package; `None` when it ships none,
+    /// and then no code is ever assigned.
+    bank: Option<oa_flight::CodeBank>,
 }
 
 /// Offers every table of the flight table to the start-time memory check.
@@ -157,6 +162,7 @@ pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, St
         stats: driver.stats,
         last_receipt_ns: driver.last_receipt_ns,
         capacity: driver.capacity,
+        bank: driver.bank.clone(),
     })
 }
 
@@ -567,6 +573,7 @@ pub fn flight_driver_new_bounded(
         stats: FlightDriverStats::default(),
         last_receipt_ns: None,
         capacity: config.flight_capacity,
+        bank: None,
     })
 }
 
@@ -612,6 +619,9 @@ pub(crate) fn flight_driver_remove_retired(
     }
     driver.table.removals.clear();
     driver.stats.retirements_consumed = driver.stats.retirements_consumed.saturating_add(1);
+    if let Some(bank) = driver.bank.as_mut() {
+        oa_flight::bank_sync(bank, &driver.table);
+    }
     Ok(Some(removal))
 }
 
@@ -1004,11 +1014,40 @@ fn flight_apply_validated_event(
         op.arr = arr;
     }
     let result = flights_apply(&mut driver.table, &op);
+    assign_beacon_code(driver, &op.key);
     FlightApplyOutcome {
         operation: Some(result),
         adapter_refusal: None,
         ignored_non_flight_event: false,
     }
+}
+
+/// Gives the flight a beacon code when it is live and holds none; a flight that already holds one
+/// keeps it. A bank that cannot give one is counted in [`FlightDriverStats::beacon_codes_refused`].
+/// With no bank loaded nothing happens.
+fn assign_beacon_code(driver: &mut FlightDriver, key: &oa_flight::FlightKey) {
+    let Some(bank) = driver.bank.as_mut() else {
+        return;
+    };
+    if !flight_get(&driver.table, key).is_some_and(|f| flight_is_live(&f))
+        || oa_flight::bank_code_of(bank, key).is_some()
+    {
+        return;
+    }
+    if oa_flight::bank_assign(bank, &driver.table, key) == Err(oa_flight::BankRefusal::Exhausted) {
+        driver.stats.beacon_codes_refused = driver.stats.beacon_codes_refused.saturating_add(1);
+    }
+}
+
+/// Loads the facility's beacon code bank (adaptation data). Flights already live are given codes
+/// as they next change; none is given before.
+pub fn flight_driver_set_bank(driver: &mut FlightDriver, bank: oa_flight::CodeBank) {
+    driver.bank = Some(bank);
+}
+
+/// The beacon code bank, when one is loaded.
+pub fn flight_driver_bank(driver: &FlightDriver) -> Option<&oa_flight::CodeBank> {
+    driver.bank.as_ref()
 }
 
 fn record_adapter_refusal(driver: &mut FlightDriver, reason: AdapterRefusal) -> FlightApplyOutcome {

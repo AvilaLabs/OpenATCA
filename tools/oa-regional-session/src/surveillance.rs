@@ -1783,6 +1783,14 @@ pub fn surveillance_alert_control(
     )
 }
 
+/// Puts the end of each pair suppression that ran out or lost its alert on the audit chain.
+pub(crate) fn surveillance_audit_ended(
+    s: &mut Surveillance,
+    audit: &mut crate::alert_control::AlertControlAudit,
+) -> Result<u32, String> {
+    crate::alert_control::audit_ended(&mut s.ended_controls, audit)
+}
+
 impl Surveillance {
     /// The controls that ended in the last minute, for the tests.
     #[cfg(test)]
@@ -3071,6 +3079,22 @@ fn run_frame_products(
         &mut s.states,
         &mut s.inhibits,
     );
+    // A suppression whose alert is gone with it: a track lost or the pair parted. Ended here, with
+    // the reason, rather than left to run to its end unseen.
+    let lost = crate::alert_control::end_pairs_without_alert(
+        &mut s.inhibits,
+        ca_open(&s.ca),
+        |address| context.tracks.iter().any(|t| t.address == address),
+        context.time_ns,
+    );
+    if !lost.is_empty() {
+        crate::alert_control::housekeeping_ended(
+            &mut s.inhibits,
+            &mut s.ended_controls,
+            context.time_ns,
+            &lost,
+        );
+    }
     if let Some(ledger) = s.ca_onsets.as_mut() {
         ledger.observe(
             context.time_ns,

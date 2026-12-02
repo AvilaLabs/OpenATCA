@@ -2783,6 +2783,11 @@ fn execute(
         (surveillance, current_flight_views)
     };
     runtime.frame_sequence = next_frame_sequence;
+    // A pair suppression that ran out or lost its alert this cycle goes on the same chain as its
+    // entry and removal.
+    if let Some(audit) = runtime.entry_audit.as_mut() {
+        surveillance::surveillance_audit_ended(&mut runtime.surveillance, audit)?;
+    }
     if surveillance.tracks.len() != current_flight_views.len() {
         return Err("exported tracks and cached flight views are not aligned".into());
     }
