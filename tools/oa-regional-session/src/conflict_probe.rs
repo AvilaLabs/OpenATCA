@@ -9,11 +9,12 @@ use oa_airspace::core::geom::Area;
 use oa_ca::probe::{probe_pair, ProbeResult, ProbeTrajectory, NO_PROBE_TIME_MS};
 use oa_flight::trajectory as t;
 
-pub const CONFLICT_PROBE_SCRATCH_BYTES: usize = 97_896;
+pub const CONFLICT_PROBE_SCRATCH_BYTES: usize = 102_008;
 
 /// Fixed startup-owned workspace. At 97,896 bytes it holds two bounded route-profile offset sets,
 /// their shared pair timeline, two predictor output sets, two aligned SoA trajectories for the
-/// pair's merged timeline, and two single-flight trajectories for `probe_active_pair`.
+/// pair's merged timeline, two single-flight trajectories for `probe_active_pair`, and the two
+/// flights' route leg lengths.
 #[repr(C)]
 pub struct ConflictProbeScratch {
     offsets_a: [i64; t::MAX_PROFILE_SAMPLES],
@@ -25,8 +26,39 @@ pub struct ConflictProbeScratch {
     trajectory_b: ProbeTrajectory,
     sampled_a: ProbeTrajectory,
     sampled_b: ProbeTrajectory,
+    legs_a: RouteLegs,
+    legs_b: RouteLegs,
 }
 const _: () = assert!(core::mem::size_of::<ConflictProbeScratch>() == CONFLICT_PROBE_SCRATCH_BYTES);
+
+/// One flight's route leg lengths (`oa_flight::trajectory::route_leg_lengths`), computed once when
+/// the flight is sampled and read by every pair the flight is in.
+#[derive(Clone, Copy)]
+pub struct RouteLegs {
+    lengths: [f64; t::MAX_ROUTE_POINTS],
+    count: usize,
+}
+
+/// No leg lengths: the predictor computes them as usual.
+pub const EMPTY_ROUTE_LEGS: RouteLegs = RouteLegs {
+    lengths: [0.0; t::MAX_ROUTE_POINTS],
+    count: 0,
+};
+
+impl RouteLegs {
+    fn as_slice(&self) -> &[f64] {
+        self.lengths.get(..self.count).unwrap_or(&[])
+    }
+}
+
+/// One flight already sampled for a cycle: its predictor input, its sampled trajectory, and its leg
+/// lengths.
+#[derive(Clone, Copy)]
+pub struct SampledFlight<'a, 'b> {
+    pub input: &'a t::TrajectoryIssueInput<'b>,
+    pub trajectory: &'a ProbeTrajectory,
+    pub legs: &'a RouteLegs,
+}
 
 /// An empty trajectory, for fixed tables sized at start.
 pub const EMPTY_PROBE_TRAJECTORY: ProbeTrajectory = ProbeTrajectory {
@@ -69,6 +101,8 @@ impl ConflictProbeScratch {
             trajectory_b: EMPTY_PROBE_TRAJECTORY,
             sampled_a: EMPTY_PROBE_TRAJECTORY,
             sampled_b: EMPTY_PROBE_TRAJECTORY,
+            legs_a: EMPTY_ROUTE_LEGS,
+            legs_b: EMPTY_ROUTE_LEGS,
         }
     }
 }
@@ -175,6 +209,9 @@ fn merge_offsets(a: &[i64], b: &[i64], out: &mut [i64]) -> Option<usize> {
     Some(count)
 }
 
+/// The pair sampled together, as the probe first did it: the oracle the sampled-pair path is tested
+/// against.
+#[cfg(test)]
 fn build_pair(
     a: &t::TrajectoryIssueInput<'_>,
     b: &t::TrajectoryIssueInput<'_>,
@@ -229,8 +266,10 @@ fn sample_into(
     offsets: &mut [i64],
     samples: &mut [t::HorizonOutput],
     out: &mut ProbeTrajectory,
+    legs: &mut RouteLegs,
 ) -> bool {
     seed_trajectory(input, out);
+    legs.count = t::route_leg_lengths(input, &mut legs.lengths).unwrap_or(0);
     let (profile, count) = t::trajectory_profile_offsets(input, offsets);
     if profile.eta.refusal != t::Refusal::None {
         return false;
@@ -238,7 +277,7 @@ fn sample_into(
     let (Some(offsets), Some(samples)) = (offsets.get(..count), samples.get_mut(..count)) else {
         return false;
     };
-    let evaluated = t::issue_trajectory_samples(input, offsets, samples);
+    let evaluated = t::issue_trajectory_samples_with_legs(input, legs.as_slice(), offsets, samples);
     evaluated.eta.refusal == t::Refusal::None && fill_trajectory(input, offsets, samples, out)
 }
 
@@ -248,8 +287,15 @@ pub fn sample_active_trajectory_into(
     input: &t::TrajectoryIssueInput<'_>,
     scratch: &mut ConflictProbeScratch,
     out: &mut ProbeTrajectory,
+    legs: &mut RouteLegs,
 ) -> bool {
-    sample_into(input, &mut scratch.offsets_a, &mut scratch.samples_a, out)
+    sample_into(
+        input,
+        &mut scratch.offsets_a,
+        &mut scratch.samples_a,
+        out,
+        legs,
+    )
 }
 
 /// The pair workspace: every scratch field except the two single-flight trajectories.
@@ -301,6 +347,7 @@ fn own_has(own: &ProbeTrajectory, index: usize, offset: i64) -> bool {
 fn fill_merged(
     input: &t::TrajectoryIssueInput<'_>,
     own: &ProbeTrajectory,
+    legs: &RouteLegs,
     merged: &[i64],
     missing: &mut [i64],
     results: &mut [t::HorizonOutput],
@@ -327,7 +374,7 @@ fn fill_merged(
         return false;
     };
     if missing_count > 0
-        && t::issue_trajectory_samples(input, missing, results)
+        && t::issue_trajectory_samples_with_legs(input, legs.as_slice(), missing, results)
             .eta
             .refusal
             != t::Refusal::None
@@ -384,12 +431,16 @@ fn fill_merged(
 }
 
 fn probe_sampled(
-    a_input: &t::TrajectoryIssueInput<'_>,
-    a: &ProbeTrajectory,
-    b_input: &t::TrajectoryIssueInput<'_>,
-    b: &ProbeTrajectory,
+    a_flight: SampledFlight<'_, '_>,
+    b_flight: SampledFlight<'_, '_>,
     buffers: PairBuffers<'_>,
 ) -> ProbeResult {
+    let (a_input, a, b_input, b) = (
+        a_flight.input,
+        a_flight.trajectory,
+        b_flight.input,
+        b_flight.trajectory,
+    );
     seed_trajectory(a_input, buffers.trajectory_a);
     seed_trajectory(b_input, buffers.trajectory_b);
     // One synchronized state epoch, as `build_pair` requires.
@@ -417,6 +468,7 @@ fn probe_sampled(
     if fill_merged(
         a_input,
         a,
+        a_flight.legs,
         merged,
         &mut buffers.offsets_a[..],
         &mut buffers.samples_a[..],
@@ -424,6 +476,7 @@ fn probe_sampled(
     ) && fill_merged(
         b_input,
         b,
+        b_flight.legs,
         merged,
         &mut buffers.offsets_b[..],
         &mut buffers.samples_b[..],
@@ -440,46 +493,42 @@ fn probe_sampled(
 /// Compare two flights already sampled once each (`sample_active_trajectory_into`). The flights'
 /// samples are put on their common time axis: a sample both flights have is reused, and only the
 /// route vertices one flight alone has are evaluated by the predictor for the other. The result
-/// equals `probe_active_pair` on the same inputs.
+/// equals the pair sampled together (`build_pair`, kept as the test oracle).
 pub fn probe_sampled_pair(
-    a_input: &t::TrajectoryIssueInput<'_>,
-    a: &ProbeTrajectory,
-    b_input: &t::TrajectoryIssueInput<'_>,
-    b: &ProbeTrajectory,
+    a: SampledFlight<'_, '_>,
+    b: SampledFlight<'_, '_>,
     scratch: &mut ConflictProbeScratch,
 ) -> ProbeResult {
-    probe_sampled(a_input, a, b_input, b, scratch.pair_buffers())
+    probe_sampled(a, b, scratch.pair_buffers())
 }
 
 /// Sample both active plans once, then compare them on their common 30-second/route-vertex time
-/// axis (`probe_sampled_pair`). The caller supplies one startup-owned scratch value.
+/// axis (`probe_sampled_pair`). A plan that cannot be sampled makes the pair refused, as an empty
+/// pair is. The caller supplies one startup-owned scratch value.
 pub fn probe_active_pair(
     a: &t::TrajectoryIssueInput<'_>,
     b: &t::TrajectoryIssueInput<'_>,
     scratch: &mut ConflictProbeScratch,
 ) -> ProbeResult {
-    // Differently timed tracks are refused as before, without sampling.
-    if a.track.state_ms != b.track.state_ms {
-        return build_pair(a, b, scratch);
-    }
     let sampled_a = sample_into(
         a,
         &mut scratch.offsets_a,
         &mut scratch.samples_a,
         &mut scratch.sampled_a,
+        &mut scratch.legs_a,
     );
     let sampled_b = sample_into(
         b,
         &mut scratch.offsets_b,
         &mut scratch.samples_b,
         &mut scratch.sampled_b,
+        &mut scratch.legs_b,
     );
-    if !(sampled_a && sampled_b) {
-        return build_pair(a, b, scratch);
-    }
     let ConflictProbeScratch {
-        sampled_a,
-        sampled_b,
+        sampled_a: trajectory_of_a,
+        sampled_b: trajectory_of_b,
+        legs_a,
+        legs_b,
         offsets_a,
         offsets_b,
         pair_offsets,
@@ -488,11 +537,22 @@ pub fn probe_active_pair(
         trajectory_a,
         trajectory_b,
     } = scratch;
+    if !(sampled_a && sampled_b) {
+        seed_trajectory(a, trajectory_a);
+        seed_trajectory(b, trajectory_b);
+        return probe_pair(trajectory_a, trajectory_b);
+    }
     probe_sampled(
-        a,
-        sampled_a,
-        b,
-        sampled_b,
+        SampledFlight {
+            input: a,
+            trajectory: trajectory_of_a,
+            legs: legs_a,
+        },
+        SampledFlight {
+            input: b,
+            trajectory: trajectory_of_b,
+            legs: legs_b,
+        },
         PairBuffers {
             offsets_a,
             offsets_b,
@@ -528,7 +588,7 @@ pub fn probe_trial_plan(
             {
                 return None;
             }
-            Some(build_pair(trial, active_b, scratch))
+            Some(probe_active_pair(trial, active_b, scratch))
         }
         1 => {
             if trial.track != active_b.track
@@ -543,7 +603,7 @@ pub fn probe_trial_plan(
             {
                 return None;
             }
-            Some(build_pair(active_a, trial, scratch))
+            Some(probe_active_pair(active_a, trial, scratch))
         }
         _ => None,
     }
@@ -1150,13 +1210,26 @@ mod tests {
             let mut sampled = ConflictProbeScratch::new();
             let mut table = [EMPTY_PROBE_TRAJECTORY; 2];
             let expected = build_pair(&a, &b, &mut together);
-            let ok_a = sample_active_trajectory_into(&a, &mut sampled, &mut table[0]);
-            let ok_b = sample_active_trajectory_into(&b, &mut sampled, &mut table[1]);
+            let mut legs = [EMPTY_ROUTE_LEGS; 2];
+            let ok_a = sample_active_trajectory_into(&a, &mut sampled, &mut table[0], &mut legs[0]);
+            let ok_b = sample_active_trajectory_into(&b, &mut sampled, &mut table[1], &mut legs[1]);
             if !(ok_a && ok_b) {
                 continue;
             }
             let (first, second) = table.split_at_mut(1);
-            let actual = probe_sampled_pair(&a, &first[0], &b, &second[0], &mut sampled);
+            let actual = probe_sampled_pair(
+                SampledFlight {
+                    input: &a,
+                    trajectory: &first[0],
+                    legs: &legs[0],
+                },
+                SampledFlight {
+                    input: &b,
+                    trajectory: &second[0],
+                    legs: &legs[1],
+                },
+                &mut sampled,
+            );
             assert_eq!(actual, expected, "round {round}");
             assert_eq!(sampled.trajectory_a, together.trajectory_a, "round {round}");
             assert_eq!(sampled.trajectory_b, together.trajectory_b, "round {round}");
@@ -1256,7 +1329,13 @@ mod tests {
         b.route_cursor.as_mut().unwrap().next_fix = long_route[0].fix;
         let mut scratch = ConflictProbeScratch::new();
         let mut out = EMPTY_PROBE_TRAJECTORY;
-        assert!(!sample_active_trajectory_into(&a, &mut scratch, &mut out));
+        let mut legs = EMPTY_ROUTE_LEGS;
+        assert!(!sample_active_trajectory_into(
+            &a,
+            &mut scratch,
+            &mut out,
+            &mut legs
+        ));
         let expected = build_pair(&a, &b, &mut ConflictProbeScratch::new());
         assert_eq!(
             probe_active_pair(&a, &b, &mut ConflictProbeScratch::new()),
@@ -1267,4 +1346,66 @@ mod tests {
             build_pair(&b, &a, &mut ConflictProbeScratch::new())
         );
     }
+
+    // Leg lengths computed once and supplied give the predictor's outputs bit for bit, from the
+    // active point on; a slice of the wrong length is ignored; a refused input gives none.
+    // REQ: OA-REG-061
+    #[test]
+    fn supplied_leg_lengths_give_the_same_samples_as_computing_them() {
+        let mut route: Vec<RoutePoint> = (1..=30usize)
+            .map(|index| {
+                let mut vertex = point(40_000 * i32::try_from(index).unwrap());
+                vertex.lat_e7 = i32::try_from((index * 7_919) % 90_000).unwrap() - 45_000;
+                vertex.fix.ident.bytes[0] = b'A' + u8::try_from(index % 26).unwrap();
+                vertex.fix.ident.bytes[1] = b'a' + u8::try_from(index / 26).unwrap();
+                vertex
+            })
+            .collect();
+        let mut end = point(200_000_000);
+        end.fix.ident.bytes[0] = b'Z';
+        route.push(end);
+        let offsets: Vec<i64> = (0..=40).map(|step| step * 30_000).collect();
+        for active in [0usize, 3, 17] {
+            let mut input = issue(1, 1, *b"PLAN-A\0\0\0\0\0\0", 0, 0, 10_000, 0, &route);
+            input.route_cursor.as_mut().unwrap().next_fix = route[active].fix;
+            let mut legs = [0.0f64; MAX_ROUTE_POINTS];
+            let count = route_leg_lengths(&input, &mut legs).unwrap();
+            assert_eq!(count, route.len() - active);
+            let blank = issue_trajectory_samples(&input, &offsets, &mut [EMPTY_SAMPLE; 41]);
+            let (mut plain, mut cached) = ([EMPTY_SAMPLE; 41], [EMPTY_SAMPLE; 41]);
+            let first = issue_trajectory_samples(&input, &offsets, &mut plain);
+            let second =
+                issue_trajectory_samples_with_legs(&input, &legs[..count], &offsets, &mut cached);
+            assert_eq!(first.eta.refusal, second.eta.refusal);
+            assert_eq!(blank.eta.refusal, Refusal::None);
+            assert_eq!(plain, cached, "active {active}");
+            // A slice of the wrong length is ignored.
+            let mut ignored = [EMPTY_SAMPLE; 41];
+            let wrong = [1.0f64; 3];
+            issue_trajectory_samples_with_legs(&input, &wrong, &offsets, &mut ignored);
+            assert_eq!(plain, ignored, "active {active}");
+        }
+        // An input the predictor refuses has no lengths, and a short buffer gives none either.
+        let mut refused = issue(1, 1, *b"PLAN-A\0\0\0\0\0\0", 0, 0, 10_000, 0, &route);
+        refused.route_cursor = None;
+        assert_eq!(
+            route_leg_lengths(&refused, &mut [0.0; MAX_ROUTE_POINTS]),
+            None
+        );
+        let input = issue(1, 1, *b"PLAN-A\0\0\0\0\0\0", 0, 0, 10_000, 0, &route);
+        assert_eq!(route_leg_lengths(&input, &mut [0.0; 3]), None);
+    }
+
+    const EMPTY_SAMPLE: HorizonOutput = HorizonOutput {
+        horizon_ms: 0,
+        predicted_time_ms: 0,
+        lat_e7: 0,
+        lon_e7: 0,
+        altitude_ft: NO_ALTITUDE_FT,
+        groundspeed_mmps: 0,
+        flags: 0,
+        available: Availability::Unavailable,
+        refusal: Refusal::None,
+        reserved: [0; 2],
+    };
 }

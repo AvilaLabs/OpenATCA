@@ -7,18 +7,17 @@ use oa_flight::trajectory::{great_circle_m, Place};
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::probe_cycle::{
     AlertStatus, NotProbed, ProbeAircraft, ProbeCycle, ProbeState, ProbeTarget, SuaNotLoaded,
-    SuaSchedule, SuaVolume, MAX_PROBE_PAIRS_PER_CYCLE, MAX_PROBE_SUA_VOLUMES, PROBE_CYCLE_FRAMES,
+    SuaSchedule, SuaVolume, MAX_PROBE_SUA_VOLUMES, PROBE_CYCLE_FRAMES,
     PROBE_DEVELOPMENT_HORIZONTAL_M, PROBE_DEVELOPMENT_VERTICAL_FT,
 };
 use oa_regional_session::runtime::{
-    regional_new, regional_set_sua_volumes, regional_step, RegionalFrame, RegionalRuntime,
+    regional_new, regional_set_probe_sample_budget, regional_set_sua_volumes, regional_step,
+    RegionalFrame, RegionalRuntime,
 };
 use oa_regional_session::surveillance::{ObservedTrack, SurveillanceConfig};
 use oa_regional_session::{parse_event_line, NormalizedEvent, ReceiptBatch};
 
 const SECOND: i64 = 1_000_000_000;
-// Ten flights make 45 pairs, more than the cycle's budget.
-const _: () = assert!(MAX_PROBE_PAIRS_PER_CYCLE < 45);
 const EAST_ROUTE: &str = "FIX:FIXA:K1:1:- DCT:FIXB:K1:1:-";
 const EAST_HASH: &str = "2f6fb15ca1faf3d7d3f4f082096b670efc91dbe6f4d44c0ac4a57c713e181840";
 const WEST_ROUTE: &str = "FIX:FIXB:K1:1:- DCT:FIXA:K1:1:-";
@@ -636,19 +635,24 @@ fn strip_notices(frame: &RegionalFrame) -> Vec<&str> {
 // REQ: OA-REG-061
 #[test]
 fn a_degraded_probe_cycle_reaches_the_status_strip_text() {
-    // Ten flights that pass the prefilter make 45 pairs, five over the budget.
+    // Ten flights that pass the prefilter make 45 pairs. With the budget lowered to five of the
+    // least-cost pairs (41 samples each) at most five are evaluated and the rest are deferred.
     let specs: Vec<Spec> = (0..10)
-        .map(|index| east_flight(index + 1, 41.0 + 0.002 * index as f64, -87.0))
+        .map(|index| east_flight(index + 1, 41.0 + 0.0004 * index as f64, -87.0))
         .collect();
     let mut engine = runtime();
+    regional_set_probe_sample_budget(&mut engine, 5 * 41).unwrap();
     let frames = run(&mut engine, &specs, 7);
     let cycle = frames[4].conflict_probe.as_ref().expect("a cycle frame");
-    let deferred = u32::try_from(45 - MAX_PROBE_PAIRS_PER_CYCLE).unwrap();
-    assert_eq!(cycle.pairs_deferred, deferred);
+    assert_eq!(
+        cycle.pairs_probed + cycle.pairs_refused + cycle.pairs_deferred,
+        45
+    );
+    assert!(cycle.pairs_deferred >= 40);
     assert_eq!(
         cycle.state,
         ProbeState::Degraded {
-            shortfall: deferred
+            shortfall: cycle.pairs_deferred + cycle.pairs_refused
         }
     );
     // Every flight with a deferred pair says so on its row.
@@ -664,8 +668,10 @@ fn a_degraded_probe_cycle_reaches_the_status_strip_text() {
         frames[3].surveillance.frame_sha256,
         frames[4].surveillance.frame_sha256
     );
-    // Few flights: a complete cycle, no notice.
+    // The built-in budget holds all of these pairs: a complete cycle, no notice. A budget raised
+    // past the built-in limit is held to it.
     let mut engine = runtime();
+    regional_set_probe_sample_budget(&mut engine, usize::MAX).unwrap();
     let frames = run(&mut engine, &specs[..3], 5);
     let cycle = cycle_frame(&frames);
     assert_eq!(

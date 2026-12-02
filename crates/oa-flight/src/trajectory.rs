@@ -1185,9 +1185,11 @@ struct HorizonPosition {
 fn project_horizon_position(
     input: &TrajectoryIssueInput<'_>,
     context: TrajectoryHorizonContext,
+    leg_lengths_m: &[f64],
     horizon_ms: i64,
 ) -> HorizonPosition {
     let mut distance_m = context.speed_mps * (horizon_ms as f64 / 1000.0);
+    let mut leg_index = 0usize;
     let mut origin = context.start;
     let mut origin_e7 = (input.track.lat_e7, input.track.lon_e7);
     let mut first_leg = true;
@@ -1211,6 +1213,8 @@ fn project_horizon_position(
         vectors_gap |= point.geometry == PathGeometry::VectorsGap;
         let leg_m = if first_leg {
             context.remaining_m
+        } else if let Some(cached) = leg_lengths_m.get(leg_index) {
+            *cached
         } else {
             route_leg_length_m(origin, point)
         };
@@ -1297,6 +1301,7 @@ fn project_horizon_position(
         };
         origin_e7 = (point.lat_e7, point.lon_e7);
         first_leg = false;
+        leg_index += 1;
     }
     HorizonPosition {
         position,
@@ -1504,6 +1509,7 @@ fn issue_trajectory_with_horizons(
     horizon_offsets_ms: &[i64],
     horizon_outputs: &mut [HorizonOutput],
     horizons_valid: &mut bool,
+    leg_lengths_m: &[f64],
 ) -> TrajectoryIssueOutput {
     if let Err(error) =
         validate_horizon_and_work(input, horizon_offsets_ms, horizon_outputs, horizons_valid)
@@ -1574,7 +1580,7 @@ fn issue_trajectory_with_horizons(
         owner_valid,
     };
     for (horizon_ms, horizon_output) in horizon_offsets_ms.iter().zip(horizon_outputs.iter_mut()) {
-        let projected = project_horizon_position(input, context, *horizon_ms);
+        let projected = project_horizon_position(input, context, leg_lengths_m, *horizon_ms);
         *horizon_output = build_horizon_output(input, context, *horizon_ms, projected);
     }
 
@@ -1589,7 +1595,7 @@ pub fn issue_trajectory(input: &TrajectoryIssueInput<'_>) -> TrajectoryIssueOutp
     let mut samples = [unavailable_horizon(HORIZON_5_MIN_MS, Refusal::None); HORIZON_COUNT];
     let mut horizons_valid = false;
     let mut output =
-        issue_trajectory_with_horizons(input, &HORIZON_MS, &mut samples, &mut horizons_valid);
+        issue_trajectory_with_horizons(input, &HORIZON_MS, &mut samples, &mut horizons_valid, &[]);
     if horizons_valid {
         output.horizons = samples;
     }
@@ -1611,6 +1617,72 @@ pub fn issue_trajectory_samples(
         horizon_offsets_ms,
         horizon_outputs,
         &mut horizons_valid,
+        &[],
+    )
+}
+
+/// The length in metres of each route leg from the active point on, as the route walk takes it:
+/// entry 0 is the distance from the current position to the active point, entry `k` the leg from
+/// point `k - 1` to point `k` (counting from the active point). Returns the entry count, or `None`
+/// when the input is refused or `out` is too short. The values are those the walk would compute for
+/// every horizon, so a caller sampling one flight many times computes them once.
+pub fn route_leg_lengths(input: &TrajectoryIssueInput<'_>, out: &mut [f64]) -> Option<usize> {
+    let route = prepare_trajectory_route_base(input).ok()?;
+    let count = input.points.len().checked_sub(route.active_index)?;
+    let slots = out.get_mut(..count)?;
+    let start = Place {
+        lat_deg: input.track.lat_e7 as f64 / 10_000_000.0,
+        lon_deg: input.track.lon_e7 as f64 / 10_000_000.0,
+    };
+    let mut origin = start;
+    for (index, (slot, point)) in slots
+        .iter_mut()
+        .zip(input.points.iter().skip(route.active_index))
+        .enumerate()
+    {
+        *slot = if index == 0 {
+            great_circle_m(
+                start,
+                Place {
+                    lat_deg: route.first.lat_e7 as f64 / 10_000_000.0,
+                    lon_deg: route.first.lon_e7 as f64 / 10_000_000.0,
+                },
+            )
+        } else {
+            route_leg_length_m(origin, point)
+        };
+        origin = Place {
+            lat_deg: point.lat_e7 as f64 / 10_000_000.0,
+            lon_deg: point.lon_e7 as f64 / 10_000_000.0,
+        };
+    }
+    Some(count)
+}
+
+/// `issue_trajectory_samples` with the route's leg lengths supplied (`route_leg_lengths` of the
+/// same input). The outputs are bit-identical; the lengths are looked up instead of recomputed for
+/// every horizon. A slice of the wrong length is ignored and the lengths are computed as usual.
+pub fn issue_trajectory_samples_with_legs(
+    input: &TrajectoryIssueInput<'_>,
+    leg_lengths_m: &[f64],
+    horizon_offsets_ms: &[i64],
+    horizon_outputs: &mut [HorizonOutput],
+) -> TrajectoryIssueOutput {
+    let usable = match prepare_trajectory_route_base(input) {
+        Ok(route)
+            if input.points.len().checked_sub(route.active_index) == Some(leg_lengths_m.len()) =>
+        {
+            leg_lengths_m
+        }
+        _ => &[],
+    };
+    let mut horizons_valid = false;
+    issue_trajectory_with_horizons(
+        input,
+        horizon_offsets_ms,
+        horizon_outputs,
+        &mut horizons_valid,
+        usable,
     )
 }
 
@@ -1633,6 +1705,7 @@ pub fn trajectory_profile_offsets(
         &HORIZON_MS,
         &mut baseline_samples,
         &mut baseline_valid,
+        &[],
     );
     if !baseline_valid {
         return (baseline, 0);

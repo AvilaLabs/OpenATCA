@@ -29,6 +29,7 @@ pub mod nam_handoff;
 pub mod operator;
 pub mod performance;
 pub mod probe_cycle;
+mod probe_grid;
 pub mod processor_inventory;
 pub mod radar_input;
 pub mod radar_merge;
