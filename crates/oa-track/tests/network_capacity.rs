@@ -738,6 +738,17 @@ fn diagnose_duplicates(w: &World, ts: &[Target], feed: &Feed, d: &Diag) -> (usiz
         dups += 1;
         let target = &ts[feed.radar_target[*label as usize]];
         let (k1, k2) = (firsts[0], firsts[1]);
+        // A candidate's hits are logged together when it confirms; the confirming plot is the
+        // key's last row of its first run.
+        let confirm_of = |key: u32| {
+            r.iter()
+                .filter(|x| x.1 == key)
+                .take(3)
+                .map(|x| x.0)
+                .last()
+                .unwrap_or(0)
+        };
+        let (c1, c2) = (confirm_of(k1.0), confirm_of(k2.0));
         let dist_at = |key: u32, t_ns: i64| {
             let sec = t_ns.div_euclid(NS) * NS;
             d.trail.iter().find(|x| x.0 >= sec && x.1 == key).map(|x| {
@@ -765,8 +776,20 @@ fn diagnose_duplicates(w: &World, ts: &[Target], feed: &Feed, d: &Diag) -> (usiz
             k1.0,
             dist_at(k1.0, k2.1),
         );
+        text += &format!(
+            "  confirmed: key {} at t={:.2}s (second {}), key {} at t={:.2}s (second {}); \
+             key {} off truth {:?} one second after the later confirmation\n",
+            k1.0,
+            c1 as f64 / 1e9,
+            c1.div_euclid(NS),
+            k2.0,
+            c2 as f64 / 1e9,
+            c2.div_euclid(NS),
+            k1.0,
+            dist_at(k1.0, c1.max(c2) + NS),
+        );
         if dups <= 3 {
-            text += &window_rows(d, *label, k1.1, k2.1, k1.0, k2.0);
+            text += &window_rows(d, *label, k1.1, c1.max(c2), k1.0, k2.0);
         }
     }
     let _ = w;
@@ -779,8 +802,7 @@ fn window_rows(d: &Diag, label: u32, t1: i64, t2: i64, k1: u32, k2: u32) -> Stri
     let mut s = format!("  decisions of flight {label}, tracks {k1} then {k2}:\n");
     let mut shown = 0;
     for i in 0..fo.t_ns.len() {
-        if fo.label[i] != label || fo.t_ns[i] < t1 - NS || fo.t_ns[i] > t2 + 24 * NS || shown >= 40
-        {
+        if fo.label[i] != label || fo.t_ns[i] < t1 - NS || fo.t_ns[i] > t2 + 2 * NS || shown >= 40 {
             continue;
         }
         shown += 1;

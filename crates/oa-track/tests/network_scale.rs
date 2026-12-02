@@ -27,7 +27,7 @@ use oa_track::fusion_params::{
     MAX_RADAR_NETWORK_UNITS, NETWORK_BUCKET_EVENTS_MAX, NETWORK_PENDING_MAX,
     NETWORK_RADAR_PLOTS_MAX,
 };
-use oa_track::radar::{RadarPlot, RadarSite, NONE_CODE};
+use oa_track::radar::{polar_of, radar_geom, RadarPlot, RadarSite, FT_M, NONE_CODE};
 use oa_track::{output_new, tracker_live, DEFAULT_CONFIG, NO_ADDR};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -430,4 +430,51 @@ fn memory_and_time_per_rotation_on_the_real_hour() {
     for n in sizes.split(',') {
         measure_real(n.parse().unwrap(), seconds);
     }
+}
+
+/// One aircraft, plots from two radars of two work units whose scans fall in the same second,
+/// no noise: each radar's candidate reaches its third hit in the bucket of 34 s, the first
+/// radar's confirmation is not seen by the second's (candidates are per radar, and the bucket's
+/// association ran before either confirmed), and the aircraft gets two tracks.
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+fn two_units_confirming_in_one_bucket_keep_one_track_of_one_aircraft() {
+    let w = world(16, 8);
+    // Sites 7 and 8 are neighbours in units 0 and 1.
+    let (a, b) = (7usize, 8usize);
+    assert_ne!(unit_of(a), unit_of(b));
+    let fl = Flight {
+        x0: (w.xy[a].0 + w.xy[b].0) / 2.0,
+        y0: w.xy[a].1 + 40_000.0,
+        vx: 60.0,
+        vy: 0.0,
+        alt_ft: 20_000,
+        t0_s: 0.0,
+        t1_s: 60.0,
+    };
+    let h = f64::from(fl.alt_ft) * FT_M;
+    let plot_at = |si: usize, t_ns: i64| {
+        let (x, y) = fl.at(t_ns as f64 / 1e9);
+        let (lat, lon) = oa_geo::aeqd::unproject(&w.frame, x, y).unwrap();
+        let (rho, az) = polar_of(&radar_geom(&w.sites[si]), lat, lon, h);
+        RadarPlot {
+            time_ns: t_ns,
+            range_m: rho,
+            az_deg: az,
+            alt_ft: fl.alt_ft,
+            addr: NO_ADDR,
+            label: 0,
+            mode_a: NONE_CODE,
+        }
+    };
+    let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
+    for k in 0..4i64 {
+        plots[a].push(plot_at(a, (10 + 12 * k) * NS));
+        plots[b].push(plot_at(b, (10 + 12 * k) * NS + NS / 10));
+    }
+    let mut f = network_fusion(&w.sites, true, 4096);
+    let mut out = big_output();
+    drive(&mut f, &w, &plots, 60, &mut out);
+    let live = tracker_live(fusion_tracker(&f));
+    assert_eq!(live.len(), 1, "tracks of one aircraft: {live:?}");
 }
