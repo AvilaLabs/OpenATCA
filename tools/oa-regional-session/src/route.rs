@@ -208,12 +208,12 @@ pub fn route_history_expired(
     store: &RouteStore,
     key: t::FlightKey,
     cutoff_ms: i64,
-) -> Result<bool, String> {
+) -> Result<bool, &'static str> {
     if store.reclaim_current_by_key && cutoff_ms < store.history_watermark_ms {
         return Ok(true);
     }
     if store.history_expiries.len() > store.revision_capacity {
-        return Err("route history-expiry budget exceeded".into());
+        return Err("route history-expiry budget exceeded");
     }
     let mut matching_key_seen = false;
     for expiry in &store.history_expiries {
@@ -221,11 +221,11 @@ pub fn route_history_expired(
             || expiry.from_available_ms < 0
             || expiry.until_available_ms < expiry.from_available_ms
         {
-            return Err("invalid route history-expiry interval".into());
+            return Err("invalid route history-expiry interval");
         }
         if expiry.key == key {
             if matching_key_seen {
-                return Err("duplicate route history-expiry key".into());
+                return Err("duplicate route history-expiry key");
             }
             matching_key_seen = true;
             if expiry.from_available_ms <= cutoff_ms
@@ -494,12 +494,12 @@ pub fn route_refusal_blocks(
     store: &RouteStore,
     selected: t::RevisionEvidence,
     cutoff_ms: i64,
-) -> Result<bool, String> {
+) -> Result<bool, &'static str> {
     if store.route_refusals.len() > store.refusal_capacity
         || (!store.reclaim_current_by_key
             && store.revisions.len() + store.route_refusals.len() > store.revision_capacity)
     {
-        return Err("route revision/fence budget exceeded".into());
+        return Err("route revision/fence budget exceeded");
     }
     for fence in &store.route_refusals {
         if !valid_refusal_key(fence.key)
@@ -509,7 +509,7 @@ pub fn route_refusal_blocks(
                 .is_some_and(|source| source < 0 || source > fence.available_ms)
             || fence.reason == 0
         {
-            return Err("invalid route refusal fence".into());
+            return Err("invalid route refusal fence");
         }
         if fence.available_ms > cutoff_ms || fence.key != selected.key {
             continue;
@@ -847,12 +847,12 @@ fn event_key(event: &NormalizedEvent, plan_id: [u8; 12]) -> t::FlightKey {
     }
 }
 
-fn ms(ns: i64) -> Result<i64, String> {
+fn ms(ns: i64) -> Result<i64, &'static str> {
     if ns < 0 || ns % 1_000_000 != 0 {
-        return Err("trajectory evidence requires exact whole milliseconds".into());
+        return Err("trajectory evidence requires exact whole milliseconds");
     }
     if oa_sealed::in_sealed_window(ns) {
-        return Err("sealed timestamp refused".into());
+        return Err("sealed timestamp refused");
     }
     Ok(ns / 1_000_000)
 }
@@ -1070,11 +1070,11 @@ pub fn route_event(
     Ok(())
 }
 
-fn value<T: Copy>(column: &[T], i: usize) -> Result<T, String> {
+fn value<T: Copy>(column: &[T], i: usize) -> Result<T, &'static str> {
     column
         .get(i)
         .copied()
-        .ok_or_else(|| "inconsistent converted route columns".into())
+        .ok_or("inconsistent converted route columns")
 }
 
 fn same_flight(a: t::FlightKey, b: t::FlightKey) -> bool {
@@ -1102,10 +1102,10 @@ fn flight_view_in_cutoff(view: &SharedFlightView, cutoff_ms: i64) -> bool {
     .all(|stamp| stamp_in_cutoff(*stamp, cutoff_ms))
 }
 
-pub fn trajectory_points(route: &ConvertedRoute) -> Result<Vec<t::RoutePoint>, String> {
+pub fn trajectory_points(route: &ConvertedRoute) -> Result<Vec<t::RoutePoint>, &'static str> {
     let n = usize::from(route.len);
     if n > t::MAX_ROUTE_POINTS {
-        return Err("converted route exceeds trajectory capacity".into());
+        return Err("converted route exceeds trajectory capacity");
     }
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -1114,7 +1114,7 @@ pub fn trajectory_points(route: &ConvertedRoute) -> Result<Vec<t::RoutePoint>, S
         let connected = value(&route.connected, i)?;
         let turn = value(&route.turn, i)?;
         if turn != model::turn::NONE {
-            return Err("route turn constraint is unsupported by the trajectory model".into());
+            return Err("route turn constraint is unsupported by the trajectory model");
         }
         let source_is_direct_fix = source == RouteSource::DirectFix as u8;
         let source_is_direct_connector = source == RouteSource::DirectConnector as u8;
@@ -1125,24 +1125,24 @@ pub fn trajectory_points(route: &ConvertedRoute) -> Result<Vec<t::RoutePoint>, S
             || source_is_airway
             || source_is_procedure)
         {
-            return Err("converted route has an unknown source code".into());
+            return Err("converted route has an unknown source code");
         }
         if connected > 1 {
-            return Err("converted route has invalid connected flag".into());
+            return Err("converted route has invalid connected flag");
         }
         if (source_is_direct_fix || source_is_airway) && path_term != model::path_term::NONE {
-            return Err("non-procedure route point has a procedure path term".into());
+            return Err("non-procedure route point has a procedure path term");
         }
         if source_is_direct_connector && path_term != PATH_DF {
-            return Err("explicit direct connector requires its converted DF path term".into());
+            return Err("explicit direct connector requires its converted DF path term");
         }
         if source_is_procedure && !matches!(path_term, PATH_IF | PATH_DF | PATH_TF) {
-            return Err("procedure path term is unsupported by trajectory geometry".into());
+            return Err("procedure path term is unsupported by trajectory geometry");
         }
         let gps_mea = value(&route.gps_mea_ft, i)?;
         let gps_mea_dir = value(&route.gps_mea_dir, i)?;
         if gps_mea != model::ALT_NONE || gps_mea_dir != model::compass::NONE {
-            return Err("GPS MEA cannot be applied without aircraft equipment evidence".into());
+            return Err("GPS MEA cannot be applied without aircraft equipment evidence");
         }
         let mut low = t::NO_ALTITUDE_FT;
         let mut high = t::NO_ALTITUDE_FT;
@@ -1204,9 +1204,9 @@ pub fn trajectory_points(route: &ConvertedRoute) -> Result<Vec<t::RoutePoint>, S
         } else if source_is_procedure && path_term == PATH_DF {
             t::PathGeometry::DirectTo
         } else if source_is_procedure && path_term == PATH_IF {
-            return Err("IF procedure leg cannot claim a connected incoming path".into());
+            return Err("IF procedure leg cannot claim a connected incoming path");
         } else {
-            return Err("connected route source/path-term has unsupported geometry".into());
+            return Err("connected route source/path-term has unsupported geometry");
         };
         out.push(t::RoutePoint {
             lat_e7: value(&route.lat_e7, i)?,
@@ -1354,6 +1354,74 @@ fn prepared_input(prepared: &PreparedRouteIssue) -> t::TrajectoryIssueInput<'_> 
     }
 }
 
+/// Why a route issue was refused: a fixed message or a fixed-size record, never a heap string.
+/// `Display` prints exactly the text the evidence rows carried before they were made fixed-size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteRefusal {
+    Static(&'static str),
+    /// The counts are the selector's own, narrowed to `u32` (each is bounded by the route store).
+    Evidence {
+        refusal: t::EvidenceRefusal,
+        counts: [u32; 11],
+    },
+    Conversion(RouteReport),
+}
+
+impl RouteRefusal {
+    fn evidence(refusal: t::EvidenceRefusal, counts: t::EvidenceCounts) -> Self {
+        let narrow = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+        Self::Evidence {
+            refusal,
+            counts: [
+                narrow(counts.examined),
+                narrow(counts.foreign_gufi),
+                narrow(counts.foreign_aircraft_address),
+                narrow(counts.foreign_reporting_centre),
+                narrow(counts.future_source),
+                narrow(counts.future_availability),
+                narrow(counts.invalid_time_order),
+                narrow(counts.invalid_identity),
+                narrow(counts.duplicates),
+                narrow(counts.conflicts),
+                narrow(counts.over_capacity_unexamined),
+            ],
+        }
+    }
+}
+
+impl From<&'static str> for RouteRefusal {
+    fn from(text: &'static str) -> Self {
+        Self::Static(text)
+    }
+}
+
+impl core::fmt::Display for RouteRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Static(text) => f.write_str(text),
+            Self::Evidence { refusal, counts } => {
+                let [examined, foreign_gufi, foreign_aircraft_address, foreign_reporting_centre, future_source, future_availability, invalid_time_order, invalid_identity, duplicates, conflicts, over_capacity_unexamined] =
+                    counts.map(u64::from);
+                let counts = t::EvidenceCounts {
+                    examined,
+                    foreign_gufi,
+                    foreign_aircraft_address,
+                    foreign_reporting_centre,
+                    future_source,
+                    future_availability,
+                    invalid_time_order,
+                    invalid_identity,
+                    duplicates,
+                    conflicts,
+                    over_capacity_unexamined,
+                };
+                write!(f, "route evidence: {refusal:?}; counts={counts:?}")
+            }
+            Self::Conversion(report) => write!(f, "route conversion: {report:?}"),
+        }
+    }
+}
+
 /// Converts one receipt into the exact issue-time values shared by horizontal and optional
 /// vertical forecasting. Both modes use this selector, cursor, track, clearance and route slice.
 fn prepare_route_issue(
@@ -1362,7 +1430,7 @@ fn prepare_route_issue(
     observed: &ObservedTrack,
     cutoff_ns: i64,
     frame_sequence: u64,
-) -> Result<PreparedRouteIssue, String> {
+) -> Result<PreparedRouteIssue, RouteRefusal> {
     let cutoff_ms = ms(cutoff_ns)?;
     if !flight_view_in_cutoff(view, cutoff_ms) {
         return Err("flight view has invalid or future-stamped state at cutoff".into());
@@ -1390,10 +1458,7 @@ fn prepare_route_issue(
         .collect();
     let selected = t::select_revision_evidence(key, cutoff_ms, &evidence);
     if selected.available == t::Availability::Unavailable {
-        return Err(format!(
-            "route evidence: {:?}; counts={:?}",
-            selected.refusal, selected.counts
-        ));
+        return Err(RouteRefusal::evidence(selected.refusal, selected.counts));
     }
     if selected.selected.key != key {
         return Err("newest route revision does not match frozen flight plan".into());
@@ -1407,7 +1472,7 @@ fn prepare_route_issue(
         .find(|r| r.evidence == selected.selected)
         .ok_or("selected revision unavailable")?;
     if revision.report.failure != RouteFailure::None {
-        return Err(format!("route conversion: {:?}", revision.report));
+        return Err(RouteRefusal::Conversion(revision.report));
     }
     let pairs = store
         .cursors
@@ -1580,7 +1645,7 @@ pub fn route_issue(
     observed: &ObservedTrack,
     cutoff_ns: i64,
     frame_sequence: u64,
-) -> Result<t::TrajectoryIssueOutput, String> {
+) -> Result<t::TrajectoryIssueOutput, RouteRefusal> {
     let prepared = prepare_route_issue(store, view, observed, cutoff_ns, frame_sequence)?;
     Ok(t::issue_trajectory(&prepared_input(&prepared)))
 }
@@ -1593,7 +1658,7 @@ pub fn route_issue_with_performance(
     cutoff_ns: i64,
     frame_sequence: u64,
     performance: t::PerformanceEnvelope,
-) -> Result<(t::TrajectoryIssueOutput, t::VerticalProfileOutput), String> {
+) -> Result<(t::TrajectoryIssueOutput, t::VerticalProfileOutput), RouteRefusal> {
     let prepared = prepare_route_issue(store, view, observed, cutoff_ns, frame_sequence)?;
     let input = prepared_input(&prepared);
     Ok((
@@ -1604,7 +1669,7 @@ pub fn route_issue_with_performance(
 
 /// Converts a receipt nanosecond timestamp through the shared exact-millisecond gate.
 pub(crate) fn receipt_cutoff_ms(cutoff_ns: i64) -> Result<i64, String> {
-    ms(cutoff_ns)
+    ms(cutoff_ns).map_err(String::from)
 }
 
 #[cfg(test)]
@@ -1957,5 +2022,94 @@ mod admit_batch_tests {
         event.identity.aircraft_address = 0;
         assert!(route_admit_batch(&store, &[event]).is_err());
         assert!(route_admit_batch(&store, &[]).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod route_refusal_text_tests {
+    use super::*;
+
+    // REQ: OA-REG-014
+    #[test]
+    fn evidence_refusal_prints_every_count_in_its_own_place() {
+        // Eleven distinct values: a count read from, or written to, the wrong slot changes the text.
+        let counts = t::EvidenceCounts {
+            examined: 1,
+            foreign_gufi: 2,
+            foreign_aircraft_address: 3,
+            foreign_reporting_centre: 4,
+            future_source: 5,
+            future_availability: 6,
+            invalid_time_order: 7,
+            invalid_identity: 8,
+            duplicates: 9,
+            conflicts: 10,
+            over_capacity_unexamined: 11,
+        };
+        let refusal = RouteRefusal::evidence(t::EvidenceRefusal::NoAvailableEvidence, counts);
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "route evidence: {:?}; counts={:?}",
+                t::EvidenceRefusal::NoAvailableEvidence,
+                counts
+            )
+        );
+        assert_eq!(
+            refusal,
+            RouteRefusal::Evidence {
+                refusal: t::EvidenceRefusal::NoAvailableEvidence,
+                counts: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            }
+        );
+    }
+
+    // REQ: OA-REG-014
+    #[test]
+    fn evidence_counts_narrow_at_the_u32_edge() {
+        let at_edge = t::EvidenceCounts {
+            examined: u64::from(u32::MAX),
+            foreign_gufi: u64::from(u32::MAX) + 1,
+            foreign_aircraft_address: 0,
+            foreign_reporting_centre: 0,
+            future_source: 0,
+            future_availability: 0,
+            invalid_time_order: 0,
+            invalid_identity: 0,
+            duplicates: 0,
+            conflicts: 0,
+            over_capacity_unexamined: 0,
+        };
+        assert_eq!(
+            RouteRefusal::evidence(t::EvidenceRefusal::TooManyCandidates, at_edge),
+            RouteRefusal::Evidence {
+                refusal: t::EvidenceRefusal::TooManyCandidates,
+                // The largest representable count is exact; one past it saturates, never wraps.
+                counts: [u32::MAX, u32::MAX, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            }
+        );
+    }
+
+    // REQ: OA-REG-014
+    #[test]
+    fn conversion_and_static_refusals_print_their_exact_words() {
+        let report = RouteReport {
+            failure: RouteFailure::None,
+            offered: 1,
+            resolved: 2,
+            unsupported: 3,
+            refused: 4,
+            unexamined: 5,
+            work_used: 6,
+            work_limit: 7,
+        };
+        assert_eq!(
+            RouteRefusal::Conversion(report).to_string(),
+            format!("route conversion: {report:?}")
+        );
+        assert_eq!(
+            RouteRefusal::from("same-source cursor conflict").to_string(),
+            "same-source cursor conflict"
+        );
     }
 }

@@ -8,7 +8,7 @@ use crate::flight::{
     MAX_DRIVER_LOG_ENTRIES,
 };
 use crate::nam_flight::{self, NamFlightContext, NamFlightResult, NamFlightRuntime};
-use crate::route::{self, RouteStore};
+use crate::route::{self, RouteRefusal, RouteStore};
 use crate::session::{
     is_phase_candidate, summarize_input_batch_with_budget, CutoffAudit, CutoffBudget, CutoffClass,
     FrameEvidence, PreparedCutoff, ReceiptBatch, MAX_EVENTS_PER_RECEIPT,
@@ -543,17 +543,193 @@ pub(crate) fn automation_status_label(status: RegionalAutomationStatus) -> &'sta
 // A3/C6: cold offline evidence rows/frame are bounded by the selected flight profile capacity
 // (32 by default, 8192 in recorded_peak); snapshots are copied, never aliased. Optional vertical
 // outputs remain limited by MAX_PERFORMANCE_ENVELOPES and fixed point profile capacity.
+// The 8,352 B vertical profile is not held inline: it lives in the frame's `VerticalProfileTable`,
+// sized to the flights that have one, and the row holds only an index. Refusal text is a fixed code
+// (`RouteRefusal`, `VerticalNote`), never a heap string; `text()` rebuilds the exact words.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlightEvidence {
     pub address: u32,
     pub claimants: usize,
     pub view: Option<SharedFlightView>,
     pub trajectory: Option<TrajectoryIssueOutput>,
-    pub vertical_profile: Option<VerticalProfileOutput>,
-    pub vertical_refusal: String,
-    pub refusal: String,
+    /// Index into the frame's `VerticalProfileTable`, or `NO_VERTICAL_PROFILE`.
+    pub vertical_profile: u32,
+    pub vertical_note: VerticalNote,
+    pub refusal: Option<RouteRefusal>,
 }
-#[derive(Clone, Debug, PartialEq)]
+// A7.2: budget 760 = 336-byte view + 328-byte trajectory + 56-byte refusal + 24-byte note + 16
+// for address, claimants and the profile index; 752 measured. The 8,352-byte inline profile and the
+// two `String`s are gone (was 9,088). Growth past 760 needs a stated reason.
+const _: () = assert!(core::mem::size_of::<FlightEvidence>() == 752);
+
+/// Sentinel `FlightEvidence::vertical_profile` for a flight with no stored profile.
+pub const NO_VERTICAL_PROFILE: u32 = u32::MAX;
+
+/// Why a flight has no vertical profile: a fixed code, printed through `text`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerticalNote {
+    /// A profile exists and has no refusal.
+    None,
+    Static(&'static str),
+    /// "route input unavailable: " followed by the row's own refusal text.
+    RouteInputUnavailable,
+    /// The profile was computed and refused: the profile's own refusal code.
+    Refused(oa_flight::trajectory::Refusal),
+}
+
+impl FlightEvidence {
+    /// The refusal text, empty when the flight was not refused.
+    #[must_use]
+    pub fn refusal_text(&self) -> String {
+        self.refusal
+            .map_or_else(String::new, |reason| reason.to_string())
+    }
+
+    /// The vertical refusal text, empty when a profile exists with no refusal.
+    #[must_use]
+    pub fn vertical_refusal_text(&self) -> String {
+        match self.vertical_note {
+            VerticalNote::None => String::new(),
+            VerticalNote::Static(text) => text.to_owned(),
+            VerticalNote::RouteInputUnavailable => {
+                format!("route input unavailable: {}", self.refusal_text())
+            }
+            VerticalNote::Refused(refusal) => format!("{refusal:?}"),
+        }
+    }
+}
+
+/// The exact `{:?}` text of a flight-view lookup refusal, as the rows printed it.
+fn flight_view_refusal(status: FlightViewStatus) -> &'static str {
+    match status {
+        FlightViewStatus::Found => "flight view: Found",
+        FlightViewStatus::AmbiguousAddress => "flight view: AmbiguousAddress",
+        FlightViewStatus::UnknownFlight => "flight view: UnknownFlight",
+        FlightViewStatus::UnknownCentre => "flight view: UnknownCentre",
+        FlightViewStatus::FutureSnapshot => "flight view: FutureSnapshot",
+        FlightViewStatus::OutputCapacity => "flight view: OutputCapacity",
+    }
+}
+
+/// Fixed table of the vertical profiles of one frame. Its capacity is set when the frame is
+/// started (the performance rows offered, at most the flight capacity); a full table is counted
+/// and the flight shows no profile, the state the display already shows for "no profile".
+#[derive(Clone, Debug)]
+pub struct VerticalProfileTable {
+    rows: Vec<VerticalProfileOutput>,
+    capacity: usize,
+    /// Profiles that were computed but did not fit.
+    overflow: u32,
+}
+
+// Two tables are equal when they hold the same profiles and the same overflow count; the reserve
+// is a sizing choice, not evidence (a frame offered two envelopes equals one offered one).
+impl PartialEq for VerticalProfileTable {
+    fn eq(&self, other: &Self) -> bool {
+        self.rows == other.rows && self.overflow == other.overflow
+    }
+}
+
+impl VerticalProfileTable {
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            rows: Vec::with_capacity(capacity),
+            capacity,
+            overflow: 0,
+        }
+    }
+
+    /// Stores one profile and returns its index, or counts the overflow and returns
+    /// `NO_VERTICAL_PROFILE`.
+    pub fn store(&mut self, profile: VerticalProfileOutput) -> u32 {
+        if self.rows.len() >= self.capacity {
+            self.overflow = self.overflow.saturating_add(1);
+            return NO_VERTICAL_PROFILE;
+        }
+        let Ok(index) = u32::try_from(self.rows.len()) else {
+            self.overflow = self.overflow.saturating_add(1);
+            return NO_VERTICAL_PROFILE;
+        };
+        if index == NO_VERTICAL_PROFILE {
+            self.overflow = self.overflow.saturating_add(1);
+            return NO_VERTICAL_PROFILE;
+        }
+        self.rows.push(profile);
+        index
+    }
+
+    #[must_use]
+    pub fn get(&self, index: u32) -> Option<&VerticalProfileOutput> {
+        self.rows.get(usize::try_from(index).ok()?)
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Profiles computed but not stored because the table was full.
+    #[must_use]
+    pub fn overflow(&self) -> u32 {
+        self.overflow
+    }
+}
+
+/// One evidence row printed with its profile resolved, byte-for-byte as the row used to print
+/// when the profile and the two refusal strings were inline fields.
+struct EvidenceText<'a> {
+    row: &'a FlightEvidence,
+    profile: Option<&'a VerticalProfileOutput>,
+}
+
+impl core::fmt::Debug for EvidenceText<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let FlightEvidence {
+            address,
+            claimants,
+            view,
+            trajectory,
+            vertical_profile: _,
+            vertical_note: _,
+            refusal: _,
+        } = self.row;
+        f.debug_struct("FlightEvidence")
+            .field("address", address)
+            .field("claimants", claimants)
+            .field("view", view)
+            .field("trajectory", trajectory)
+            .field("vertical_profile", &self.profile)
+            .field("vertical_refusal", &self.row.vertical_refusal_text())
+            .field("refusal", &self.row.refusal_text())
+            .finish()
+    }
+}
+
+struct EvidenceListText<'a>(&'a RegionalFrame);
+
+impl core::fmt::Debug for EvidenceListText<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list()
+            .entries(self.0.flights.iter().map(|row| EvidenceText {
+                row,
+                profile: self.0.vertical_profile(row),
+            }))
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq)]
 pub struct RegionalFrame {
     pub sequence: u64,
     pub input: FrameEvidence,
@@ -565,6 +741,8 @@ pub struct RegionalFrame {
     pub automation: RegionalAutomationStatus,
     pub flight_operations: Vec<FlightApplyOutcome>,
     pub flights: Vec<FlightEvidence>,
+    /// The vertical profiles the rows in `flights` index into.
+    pub vertical_profiles: VerticalProfileTable,
     /// Bounded full-key plan/owner/handoff views, including flights with no surveillance target.
     pub flight_data: Vec<flight::SharedFlightView>,
     /// Per-field as-of state aligned by index with `flight_data`; ages are observations, not
@@ -588,6 +766,76 @@ pub struct RegionalFrame {
     /// The parallel-final monitor's result for this frame: `NotConfigured` when the issued
     /// adaptation names no pair, never an empty healthy result.
     pub final_monitor: crate::final_monitor::RegionalFinalMonitorFrame,
+}
+
+impl RegionalFrame {
+    /// The vertical profile of one evidence row, `None` when the row has none stored.
+    #[must_use]
+    pub fn vertical_profile(&self, row: &FlightEvidence) -> Option<&VerticalProfileOutput> {
+        self.vertical_profiles.get(row.vertical_profile)
+    }
+}
+
+// The evidence text (`{:#?}`) is written to disk and hashed into receipts, so it prints the rows
+// with their profiles and refusal words resolved, exactly as before the rows were made small. The
+// table's overflow count is printed only when it is not zero, so a full table is never silent.
+impl core::fmt::Debug for RegionalFrame {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let Self {
+            sequence,
+            input,
+            phase_candidates_dropped,
+            cutoff_audit,
+            surveillance,
+            automation,
+            flight_operations,
+            flights: _,
+            vertical_profiles,
+            flight_data,
+            flight_data_as_of,
+            flight_data_unavailable,
+            flight_correlation,
+            flight_report,
+            refused_legacy_route_events,
+            controller_views,
+            controller_dispatches,
+            controller_outcome,
+            controller_selection_kind,
+            controller_selected_address,
+            controller_selection,
+            console_text,
+            quarantine,
+            final_monitor,
+        } = self;
+        let mut out = f.debug_struct("RegionalFrame");
+        out.field("sequence", sequence)
+            .field("input", input)
+            .field("phase_candidates_dropped", phase_candidates_dropped)
+            .field("cutoff_audit", cutoff_audit)
+            .field("surveillance", surveillance)
+            .field("automation", automation)
+            .field("flight_operations", flight_operations)
+            .field("flights", &EvidenceListText(self));
+        if vertical_profiles.overflow() != 0 {
+            out.field("vertical_profile_overflow", &vertical_profiles.overflow());
+        }
+        out.field("flight_data", flight_data)
+            .field("flight_data_as_of", flight_data_as_of)
+            .field("flight_data_unavailable", flight_data_unavailable)
+            .field("flight_correlation", flight_correlation)
+            .field("flight_report", flight_report)
+            .field("refused_legacy_route_events", refused_legacy_route_events)
+            .field("controller_views", controller_views)
+            .field("controller_dispatches", controller_dispatches)
+            .field("controller_outcome", controller_outcome)
+            .field("controller_selection_kind", controller_selection_kind)
+            .field("controller_selected_address", controller_selected_address)
+            .field("controller_selection", controller_selection)
+            .field("console_text", console_text)
+            .field("quarantine", quarantine)
+            .field("final_monitor", final_monitor)
+            .finish()
+    }
 }
 
 struct ExecutedCutoff {
@@ -2289,6 +2537,10 @@ fn execute(
         return Err("exported tracks and cached flight views are not aligned".into());
     }
     let mut flights = Vec::with_capacity(runtime.profile.surveillance.max_tracks);
+    // One profile per flight with a matched envelope, so the offered rows bound the table.
+    let mut vertical_profiles = VerticalProfileTable::with_capacity(
+        performance.map_or(0, |rows| rows.len().min(runtime.profile.max_flights)),
+    );
     let mut flight_correlation = FlightCorrelationSummary::default();
     for (index, observed) in surveillance.tracks.iter().enumerate() {
         let current = current_flight_views
@@ -2301,13 +2553,13 @@ fn execute(
             claimants: result.claimants,
             view: None,
             trajectory: None,
-            vertical_profile: None,
-            vertical_refusal: if performance.is_some() {
-                "performance evidence missing for full flight key".into()
+            vertical_profile: NO_VERTICAL_PROFILE,
+            vertical_note: VerticalNote::Static(if performance.is_some() {
+                "performance evidence missing for full flight key"
             } else {
-                "vertical profile not requested".into()
-            },
-            refusal: String::new(),
+                "vertical profile not requested"
+            }),
+            refusal: None,
         };
         match result.status {
             FlightViewStatus::Found if current.identity_corroborated => {
@@ -2336,14 +2588,16 @@ fn execute(
             }
         }
         if result.status != FlightViewStatus::Found {
-            row.refusal = format!("flight view: {:?}", result.status);
+            row.refusal = Some(RouteRefusal::Static(flight_view_refusal(result.status)));
         } else if !current.identity_corroborated {
-            row.refusal = "address candidate lacks co-timed callsign corroboration".into();
+            row.refusal = Some(RouteRefusal::Static(
+                "address candidate lacks co-timed callsign corroboration",
+            ));
         } else if let Some(view) = current.view.as_ref() {
             row.view = Some(*view);
             if view.plan_state != oa_flight::ST_ACTIVE && view.plan_state != oa_flight::ST_DEPARTED
             {
-                row.refusal = "flight plan is not active/departed".into();
+                row.refusal = Some(RouteRefusal::Static("flight plan is not active/departed"));
             } else {
                 let selected_performance = match (performance, performance_cutoff_ms) {
                     (Some(rows), Some(cutoff_ms)) => {
@@ -2355,7 +2609,7 @@ fn execute(
                     _ => (None, None),
                 };
                 if let Some(reason) = selected_performance.1 {
-                    row.vertical_refusal = reason.into();
+                    row.vertical_note = VerticalNote::Static(reason);
                     match route::route_issue(
                         &runtime.routes,
                         view,
@@ -2364,7 +2618,7 @@ fn execute(
                         runtime.frame_sequence,
                     ) {
                         Ok(trajectory) => row.trajectory = Some(trajectory),
-                        Err(reason) => row.refusal = reason,
+                        Err(reason) => row.refusal = Some(reason),
                     }
                 } else if let Some(envelope) = selected_performance.0 {
                     match route::route_issue_with_performance(
@@ -2377,18 +2631,19 @@ fn execute(
                     ) {
                         Ok((trajectory, vertical_profile)) => {
                             row.trajectory = Some(trajectory);
-                            row.vertical_refusal = if vertical_profile.refusal
-                                == oa_flight::trajectory::Refusal::None
-                            {
-                                String::new()
+                            let refusal = vertical_profile.refusal;
+                            row.vertical_profile = vertical_profiles.store(vertical_profile);
+                            row.vertical_note = if row.vertical_profile == NO_VERTICAL_PROFILE {
+                                VerticalNote::Static("vertical profile table full")
+                            } else if refusal == oa_flight::trajectory::Refusal::None {
+                                VerticalNote::None
                             } else {
-                                format!("{:?}", vertical_profile.refusal)
+                                VerticalNote::Refused(refusal)
                             };
-                            row.vertical_profile = Some(vertical_profile);
                         }
                         Err(reason) => {
-                            row.vertical_refusal = format!("route input unavailable: {reason}");
-                            row.refusal = reason;
+                            row.vertical_note = VerticalNote::RouteInputUnavailable;
+                            row.refusal = Some(reason);
                         }
                     }
                 } else {
@@ -2401,8 +2656,8 @@ fn execute(
                     ) {
                         Ok(trajectory) => row.trajectory = Some(trajectory),
                         Err(reason) => {
-                            row.vertical_refusal = format!("route input unavailable: {reason}");
-                            row.refusal = reason;
+                            row.vertical_note = VerticalNote::RouteInputUnavailable;
+                            row.refusal = Some(reason);
                         }
                     }
                 }
@@ -2473,6 +2728,7 @@ fn execute(
             automation,
             flight_operations,
             flights,
+            vertical_profiles,
             flight_data,
             flight_data_as_of,
             flight_data_unavailable,
@@ -5621,5 +5877,90 @@ mod ca_preset_tests {
         let (preset, sha) = issued_ca_preset("ZAU", Some(&zau)).unwrap();
         assert_eq!(preset.default_volume.h_m, 5556.0);
         assert_eq!(sha, oa_sha256::sha256(&zau));
+    }
+}
+
+#[cfg(test)]
+mod flight_evidence_tests {
+    use super::*;
+
+    // REQ: OA-REG-014
+    #[test]
+    fn flight_view_refusal_text_matches_the_debug_text_for_every_status() {
+        for status in [
+            FlightViewStatus::Found,
+            FlightViewStatus::AmbiguousAddress,
+            FlightViewStatus::UnknownFlight,
+            FlightViewStatus::UnknownCentre,
+            FlightViewStatus::FutureSnapshot,
+            FlightViewStatus::OutputCapacity,
+        ] {
+            assert_eq!(
+                flight_view_refusal(status),
+                format!("flight view: {status:?}")
+            );
+        }
+    }
+
+    fn row(vertical_note: VerticalNote, refusal: Option<RouteRefusal>) -> FlightEvidence {
+        FlightEvidence {
+            address: 1,
+            claimants: 1,
+            view: None,
+            trajectory: None,
+            vertical_profile: NO_VERTICAL_PROFILE,
+            vertical_note,
+            refusal,
+        }
+    }
+
+    // REQ: OA-REG-014
+    #[test]
+    fn refusal_words_are_rebuilt_exactly() {
+        assert_eq!(row(VerticalNote::None, None).refusal_text(), "");
+        assert_eq!(row(VerticalNote::None, None).vertical_refusal_text(), "");
+        let reason = RouteRefusal::Static("route cursor comparison budget exceeded");
+        let refused = row(VerticalNote::RouteInputUnavailable, Some(reason));
+        assert_eq!(
+            refused.refusal_text(),
+            "route cursor comparison budget exceeded"
+        );
+        assert_eq!(
+            refused.vertical_refusal_text(),
+            "route input unavailable: route cursor comparison budget exceeded"
+        );
+        assert_eq!(
+            row(VerticalNote::Static("vertical profile not requested"), None)
+                .vertical_refusal_text(),
+            "vertical profile not requested"
+        );
+        assert_eq!(
+            row(
+                VerticalNote::Refused(oa_flight::trajectory::Refusal::StaleTrack),
+                None
+            )
+            .vertical_refusal_text(),
+            format!("{:?}", oa_flight::trajectory::Refusal::StaleTrack)
+        );
+    }
+
+    // REQ: OA-REG-014
+    #[test]
+    fn evidence_text_prints_the_inline_field_names_in_the_old_order() {
+        let text = format!(
+            "{:?}",
+            EvidenceText {
+                row: &row(
+                    VerticalNote::Static("why"),
+                    Some(RouteRefusal::Static("no"))
+                ),
+                profile: None,
+            }
+        );
+        assert_eq!(
+            text,
+            "FlightEvidence { address: 1, claimants: 1, view: None, trajectory: None, \
+             vertical_profile: None, vertical_refusal: \"why\", refusal: \"no\" }"
+        );
     }
 }

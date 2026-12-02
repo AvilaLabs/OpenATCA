@@ -10,7 +10,9 @@ use oa_regional_session::commands::{current_views, dispatch};
 use oa_regional_session::flight::{flight_driver_new, FlightDriverConfig};
 use oa_regional_session::input::OperatorCommand;
 use oa_regional_session::parse_event_line;
-use oa_regional_session::runtime::{FlightEvidence, RegionalRunProfile};
+use oa_regional_session::runtime::{
+    FlightEvidence, RegionalRunProfile, VerticalNote, NO_VERTICAL_PROFILE,
+};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_run::{gap_probe, measured, run, spread, RunConfig, RunResult};
 use oa_regional_session::surveillance::{
@@ -360,9 +362,9 @@ fn evidence(count: usize) -> Vec<FlightEvidence> {
             claimants: 0,
             view: None,
             trajectory: None,
-            vertical_profile: None,
-            vertical_refusal: String::new(),
-            refusal: String::new(),
+            vertical_profile: NO_VERTICAL_PROFILE,
+            vertical_note: VerticalNote::None,
+            refusal: None,
         })
         .collect()
 }

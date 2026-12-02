@@ -46,7 +46,7 @@ fn raw_surveillance_needs_no_invented_flight_identity() {
     assert_eq!(frame.controller_views[0].identity_present, 0);
     assert_eq!(frame.controller_views[0].identity_claims, 0);
     assert!(frame.flights[0].trajectory.is_none());
-    assert!(frame.flights[0].refusal.contains("UnknownFlight"));
+    assert!(frame.flights[0].refusal_text().contains("UnknownFlight"));
     assert_eq!(frame.flight_report.flights, 0);
 }
 
@@ -755,7 +755,7 @@ fn actual_tracker_flight_route_ca_and_scope_share_one_cutoff() {
     assert_eq!(frame.surveillance.time_ns, 2 * SECOND);
     assert_eq!(frame.flights.len(), 2);
     for flight in &frame.flights {
-        assert!(flight.refusal.is_empty(), "{}", flight.refusal);
+        assert!(flight.refusal.is_none(), "{}", flight.refusal_text());
         let view = flight.view.unwrap();
         assert_eq!(view.address, flight.address);
         let forecast = flight.trajectory.unwrap();
@@ -1074,9 +1074,11 @@ fn route_plan_mismatch_refuses_old_route_and_failed_frame_rolls_back_for_continu
     let frame = regional_step(&mut engine, &changed).unwrap();
     assert!(frame.flights[0].trajectory.is_none());
     assert!(
-        frame.flights[0].refusal.contains("NoAvailableEvidence"),
+        frame.flights[0]
+            .refusal_text()
+            .contains("NoAvailableEvidence"),
         "route plan change must refuse without matching full-key route evidence: {}",
-        frame.flights[0].refusal
+        frame.flights[0].refusal_text()
     );
     let mut independent = runtime();
     confirmed(&mut independent);
@@ -1225,8 +1227,11 @@ fn confirmed_with_performance(
 fn opt_in_uses_full_key_performance_and_preserves_horizontal_only_results() {
     let baseline = confirmed(&mut runtime());
     for flight in &baseline.flights {
-        assert!(flight.vertical_profile.is_none());
-        assert_eq!(flight.vertical_refusal, "vertical profile not requested");
+        assert!(baseline.vertical_profile(flight).is_none());
+        assert_eq!(
+            flight.vertical_refusal_text(),
+            "vertical profile not requested"
+        );
     }
 
     let envelope = performance_for(first_flight_key());
@@ -1242,7 +1247,7 @@ fn opt_in_uses_full_key_performance_and_preserves_horizontal_only_results() {
         .find(|f| f.address == 0xabc101)
         .unwrap();
     assert_eq!(baseline_first.trajectory, opt_in_first.trajectory);
-    let profile = opt_in_first.vertical_profile.unwrap();
+    let profile = opt_in.vertical_profile(opt_in_first).unwrap();
     assert_eq!(profile.performance, envelope);
     assert_eq!(profile.key, envelope.key);
     assert_eq!(
@@ -1255,15 +1260,17 @@ fn opt_in_uses_full_key_performance_and_preserves_horizontal_only_results() {
     );
     assert_eq!(profile.points[0].reachable_min_ft, 10_000);
     assert!(profile.points[0].reachable_max_ft >= 10_000);
-    assert!(opt_in_first.vertical_refusal.is_empty());
+    assert!(opt_in_first.vertical_refusal_text().is_empty());
 
     let other_flight = opt_in
         .flights
         .iter()
         .find(|f| f.address == 0xabc102)
         .unwrap();
-    assert!(other_flight.vertical_profile.is_none());
-    assert!(other_flight.vertical_refusal.contains("full flight key"));
+    assert!(opt_in.vertical_profile(other_flight).is_none());
+    assert!(other_flight
+        .vertical_refusal_text()
+        .contains("full flight key"));
 
     let disabled = confirmed_with_performance(&[]);
     for expected in &baseline.flights {
@@ -1273,7 +1280,7 @@ fn opt_in_uses_full_key_performance_and_preserves_horizontal_only_results() {
             .find(|f| f.address == expected.address)
             .unwrap();
         assert_eq!(expected.trajectory, actual.trajectory);
-        assert!(actual.vertical_profile.is_none());
+        assert!(disabled.vertical_profile(actual).is_none());
     }
 }
 
@@ -1289,8 +1296,8 @@ fn only_one_eligible_exact_full_key_envelope_is_selected() {
         .find(|f| f.address == 0xabc101)
         .unwrap();
     assert!(mismatch.trajectory.is_some());
-    assert!(mismatch.vertical_profile.is_none());
-    assert!(mismatch.vertical_refusal.contains("full flight key"));
+    assert!(mismatch_frame.vertical_profile(mismatch).is_none());
+    assert!(mismatch.vertical_refusal_text().contains("full flight key"));
 
     let envelope = performance_for(first_flight_key());
     let duplicate_frame = confirmed_with_performance(&[envelope, envelope]);
@@ -1300,8 +1307,10 @@ fn only_one_eligible_exact_full_key_envelope_is_selected() {
         .find(|f| f.address == 0xabc101)
         .unwrap();
     assert!(duplicate.trajectory.is_some());
-    assert!(duplicate.vertical_profile.is_none());
-    assert!(duplicate.vertical_refusal.contains("duplicate eligible"));
+    assert!(duplicate_frame.vertical_profile(duplicate).is_none());
+    assert!(duplicate
+        .vertical_refusal_text()
+        .contains("duplicate eligible"));
 }
 
 // REQ: OA-REG-014
@@ -1580,7 +1589,10 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
             "FLIGHT\tPLAN\tPLAN00000003\t2",
         )],
     };
-    frames.push(("plan_changed", regional_step(&mut engine, &changed).unwrap()));
+    frames.push((
+        "plan_changed",
+        regional_step(&mut engine, &changed).unwrap(),
+    ));
     let mut bare = runtime();
     for second in [1, 2] {
         let frame = regional_step(
@@ -1619,4 +1631,132 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
         "unknown_flight 51876e513349d179fc2612576d048f101b9f4651d9f498938487e1671cb9aa8c af1c016a99ffe13d459fe23a89ca59c36dce84b309142e59c6c15a4449d79daf",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
+}
+
+// REQ: OA-REG-014
+#[test]
+fn vertical_profile_table_stores_to_capacity_then_counts_every_overflow() {
+    use oa_regional_session::runtime::{VerticalProfileTable, NO_VERTICAL_PROFILE};
+    let frame = confirmed_with_performance(&[performance_for(first_flight_key())]);
+    let row = frame
+        .flights
+        .iter()
+        .find(|f| f.address == 0xabc101)
+        .unwrap();
+    let profile = *frame.vertical_profile(row).unwrap();
+
+    let mut table = VerticalProfileTable::with_capacity(2);
+    assert_eq!((table.len(), table.capacity(), table.overflow()), (0, 2, 0));
+    assert!(table.is_empty());
+    assert_eq!(table.store(profile), 0);
+    assert_eq!(table.store(profile), 1);
+    assert_eq!((table.len(), table.overflow()), (2, 0));
+    assert!(!table.is_empty());
+    // One past the capacity: refused, counted, nothing stored.
+    assert_eq!(table.store(profile), NO_VERTICAL_PROFILE);
+    assert_eq!((table.len(), table.overflow()), (2, 1));
+    assert_eq!(table.store(profile), NO_VERTICAL_PROFILE);
+    assert_eq!(table.overflow(), 2);
+    assert_eq!(table.get(0), Some(&profile));
+    assert_eq!(table.get(1), Some(&profile));
+    assert_eq!(table.get(2), None);
+    assert_eq!(table.get(NO_VERTICAL_PROFILE), None);
+
+    let mut none = VerticalProfileTable::with_capacity(0);
+    assert_eq!(none.store(profile), NO_VERTICAL_PROFILE);
+    assert_eq!((none.len(), none.overflow()), (0, 1));
+}
+
+// REQ: OA-REG-014
+#[test]
+fn frame_profile_table_is_sized_to_the_offered_rows_and_holds_only_matched_flights() {
+    let envelope = performance_for(first_flight_key());
+    let mut other_key = first_flight_key();
+    other_key.plan_id[0] ^= 1;
+    let mut other = performance_for(other_key);
+    other.message_id += 1;
+
+    let none = confirmed(&mut runtime());
+    assert_eq!(none.vertical_profiles.capacity(), 0);
+    assert!(none.vertical_profiles.is_empty());
+    assert_eq!(none.vertical_profiles.overflow(), 0);
+
+    let empty = confirmed_with_performance(&[]);
+    assert_eq!(empty.vertical_profiles.capacity(), 0);
+
+    let one = confirmed_with_performance(&[envelope]);
+    assert_eq!(one.vertical_profiles.capacity(), 1);
+    assert_eq!(one.vertical_profiles.len(), 1);
+    assert_eq!(one.vertical_profiles.overflow(), 0);
+    let with_profile: Vec<_> = one
+        .flights
+        .iter()
+        .filter(|f| one.vertical_profile(f).is_some())
+        .map(|f| f.address)
+        .collect();
+    assert_eq!(with_profile, [0xabc101]);
+
+    // A second row that matches no flight widens the table but stores nothing more.
+    let two = confirmed_with_performance(&[envelope, other]);
+    assert_eq!(two.vertical_profiles.capacity(), 2);
+    assert_eq!(two.vertical_profiles.len(), 1);
+}
+
+// REQ: OA-REG-014
+#[test]
+fn a_full_profile_table_is_visible_in_the_frame_text_and_absent_when_not_full() {
+    let mut frame = confirmed_with_performance(&[performance_for(first_flight_key())]);
+    let clean = format!("{frame:#?}");
+    assert!(!clean.contains("vertical_profile_overflow"));
+    let profile = *frame
+        .vertical_profile(
+            frame
+                .flights
+                .iter()
+                .find(|f| f.address == 0xabc101)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        frame.vertical_profiles.store(profile),
+        oa_regional_session::runtime::NO_VERTICAL_PROFILE
+    );
+    let full = format!("{frame:#?}");
+    assert!(
+        full.contains("    vertical_profile_overflow: 1,\n"),
+        "{full}"
+    );
+    // The overflow line sits directly after the rows, before the flight-data fields.
+    let rows_end = full.find("    vertical_profile_overflow").unwrap();
+    assert!(full[..rows_end].contains("    flights: ["));
+    assert!(full[rows_end..].contains("    flight_data: ["));
+    assert_eq!(
+        full.replace("    vertical_profile_overflow: 1,\n", ""),
+        clean
+    );
+}
+
+// REQ: OA-REG-014
+#[test]
+fn profile_table_equality_is_content_and_overflow_never_the_reserve() {
+    use oa_regional_session::runtime::VerticalProfileTable;
+    let frame = confirmed_with_performance(&[performance_for(first_flight_key())]);
+    let profile = *frame
+        .vertical_profile(
+            frame
+                .flights
+                .iter()
+                .find(|f| f.address == 0xabc101)
+                .unwrap(),
+        )
+        .unwrap();
+    let mut small = VerticalProfileTable::with_capacity(1);
+    let mut large = VerticalProfileTable::with_capacity(4);
+    assert_eq!(small, large);
+    small.store(profile);
+    assert_ne!(small, large, "different rows");
+    large.store(profile);
+    assert_eq!(small, large);
+    small.store(profile);
+    assert_ne!(small, large, "different overflow counts");
 }
