@@ -2,7 +2,11 @@
 //! evaluation sort cached its key and the frames were made at first use): over generated traffic
 //! every output must be equal, floats by bit pattern: the cycle result, the finished alerts, the
 //! altitude events, the open alerts, the totals, the state table and the order of the candidates
-//! left in the state. Every configuration value below is a SYNTHETIC TEST VALUE.
+//! left in the state. The one output that differs is the grid work counter, which is never more
+//! than the oracle's (the new scan does not pay for cells with no track); a cycle in which the
+//! oracle ran out of its budget is the other exception, and is compared against the unlimited
+//! oracle (`a_cycle_that_ran_the_oracle_out_of_budget_...`). Every configuration value below is a
+//! SYNTHETIC TEST VALUE.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -87,6 +91,7 @@ enum Kind {
     Spread,
     Edges,
     Budget,
+    Airport,
 }
 
 struct Rig {
@@ -184,6 +189,26 @@ fn make_rows(g: &mut Lcg, kind: Kind, st: &CaState) -> Vec<CaTrack> {
             let la = g.range(-30.0, 30.0);
             add(&mut rows, g, la, 179.99);
             add(&mut rows, g, la, -179.99);
+        }
+        Kind::Airport => {
+            // A big airport: a hundred or two aircraft within a few kilometres, on the ground or
+            // stacked in altitude in whole thousands of feet, level, climbing or descending.
+            let (hl, ho) = (g.range(-60.0, 60.0), g.range(-179.0, 179.0));
+            for _ in 0..(100 + g.below(100)) {
+                let (dy, dx) = (g.range(-0.05, 0.05), g.range(-0.07, 0.07));
+                add(&mut rows, g, hl + dy, ho + dx);
+                let on_ground = g.below(4) == 0;
+                let stack = g.below(40) as f32 * 1_000.0;
+                let rate = [0.0, 0.0, 1_500.0, -1_500.0, 3_000.0][g.below(5) as usize];
+                if let Some(t) = rows.last_mut() {
+                    if on_ground {
+                        (t.ground, t.alt_ft, t.vrate_fpm) = (ON_GROUND, 0.0, 0.0);
+                        (t.vel_east_mps, t.vel_north_mps) = (0.0, 0.0);
+                    } else {
+                        (t.alt_ft, t.vrate_fpm) = (stack, rate);
+                    }
+                }
+            }
         }
         Kind::Edges => {
             let band = st.band_deg;
@@ -332,7 +357,14 @@ fn same_cands(a: &[Cand], b: &[Cand], eval_budget: usize, ctx: &str) {
     assert_eq!(ta, tb, "candidates past the budget {ctx}");
 }
 
-/// Everything one cycle left in the two rigs, equal or the test fails.
+/// `out` with the grid work counter cleared: the work is the one output the two scans differ in.
+fn without_work(mut out: crate::cycle::CycleOut) -> crate::cycle::CycleOut {
+    out.stats.grid_work = 0;
+    out
+}
+
+/// Everything one cycle left in the two rigs, equal or the test fails (the work counter is at
+/// most the oracle's).
 fn compare(
     new: &Rig,
     old: &Rig,
@@ -340,7 +372,17 @@ fn compare(
     out_old: &crate::cycle::CycleOut,
     ctx: &str,
 ) {
-    assert_eq!(out_new, out_old, "cycle result {ctx}");
+    assert!(
+        out_new.stats.grid_work <= out_old.stats.grid_work,
+        "work {} against {} {ctx}",
+        out_new.stats.grid_work,
+        out_old.stats.grid_work
+    );
+    assert_eq!(
+        without_work(*out_new),
+        without_work(*out_old),
+        "cycle result {ctx}"
+    );
     same_alerts(&new.alerts.items, &old.alerts.items, "finished alert", ctx);
     assert_eq!(
         new.alerts.overflow, old.alerts.overflow,
@@ -359,7 +401,9 @@ fn compare(
         "event overflow {ctx}"
     );
     same_alerts(ca_open(&new.st), ca_open(&old.st), "open alert", ctx);
-    let (tn, to): (CycleStats, CycleStats) = (ca_totals(&new.st), ca_totals(&old.st));
+    let (mut tn, mut to): (CycleStats, CycleStats) = (ca_totals(&new.st), ca_totals(&old.st));
+    assert!(tn.grid_work <= to.grid_work, "total work {ctx}");
+    (tn.grid_work, to.grid_work) = (0, 0);
     assert_eq!(tn, to, "totals {ctx}");
     assert_eq!(
         format!("{:?}", new.net),
@@ -377,6 +421,8 @@ struct Seen {
     in_conflict: u64,
     candidates_dropped: u64,
     tracks_unscanned: u64,
+    old_capped: u64,
+    new_finished_where_old_capped: u64,
     not_evaluated: u64,
     ground_excluded: u64,
     rows_duplicate: u64,
@@ -443,13 +489,29 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
             &mut old.events,
             &mut old.net,
         );
+        if out_old.stats.tracks_unscanned > 0 {
+            // The oracle ran out of work: the new scan, which needs less, reached at least as
+            // many tracks and found at least the pairs the oracle found. The two states part
+            // here (the oracle's keep-alives are not the new cycle's alerts), so the scenario ends.
+            let (a, b) = (out_new.stats, out_old.stats);
+            assert!(a.tracks_unscanned <= b.tracks_unscanned, "{ctx}");
+            assert!(
+                a.grid_work <= c.work_budget && b.grid_work <= c.work_budget,
+                "{ctx}"
+            );
+            seen.old_capped += 1;
+            seen.tracks_unscanned += b.tracks_unscanned;
+            if a.tracks_unscanned == 0 {
+                seen.new_finished_where_old_capped += 1;
+            }
+            return;
+        }
         compare(&new, &old, &out_new, &out_old, &ctx);
         let s = out_new.stats;
         seen.cycles += 1;
         seen.evaluated += s.evaluated;
         seen.in_conflict += s.in_conflict;
         seen.candidates_dropped += s.candidates_dropped;
-        seen.tracks_unscanned += s.tracks_unscanned;
         seen.not_evaluated += s.not_evaluated;
         seen.ground_excluded += s.ground_excluded;
         seen.rows_duplicate += s.rows_duplicate;
@@ -481,9 +543,15 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
 #[test]
 fn the_cycle_equals_the_oracle_over_generated_traffic() {
     let mut seen = Seen::default();
-    let kinds = [Kind::Hubs, Kind::Spread, Kind::Edges, Kind::Budget];
-    for seed in 0..1_100u64 {
-        run_scenario(seed, kinds[(seed % 4) as usize], 10, &mut seen);
+    let kinds = [
+        Kind::Hubs,
+        Kind::Spread,
+        Kind::Edges,
+        Kind::Budget,
+        Kind::Airport,
+    ];
+    for seed in 0..1_800u64 {
+        run_scenario(seed, kinds[(seed % 5) as usize], 10, &mut seen);
     }
     assert!(seen.cycles >= 11_000, "{}", seen.cycles);
     // The traffic reaches every path the change touches.
@@ -495,9 +563,15 @@ fn the_cycle_equals_the_oracle_over_generated_traffic() {
         seen.candidates_dropped
     );
     assert!(
-        seen.tracks_unscanned > 100,
-        "unscanned {}",
-        seen.tracks_unscanned
+        seen.tracks_unscanned > 100 && seen.old_capped > 20,
+        "unscanned {} cycles {}",
+        seen.tracks_unscanned,
+        seen.old_capped
+    );
+    assert!(
+        seen.new_finished_where_old_capped > 5,
+        "finished {}",
+        seen.new_finished_where_old_capped
     );
     assert!(
         seen.not_evaluated > 100,
@@ -654,6 +728,7 @@ fn timing_of_one_cycle_old_against_new() {
             let reps = 5u32;
             let (mut t_new, mut t_old) = (0.0f64, 0.0f64);
             let mut cands = 0;
+            let mut work = (0, 0);
             for rep in 0..=reps {
                 let t = (10 + i64::from(rep) * 5) * S;
                 let s0 = Instant::now();
@@ -676,7 +751,8 @@ fn timing_of_one_cycle_old_against_new() {
                     &mut old.net,
                 );
                 let d_old = s1.elapsed().as_secs_f64();
-                assert_eq!(a, b);
+                assert_eq!(without_work(a), without_work(b));
+                work = (b.stats.grid_work, a.stats.grid_work);
                 cands = a.stats.candidates;
                 alert_log_clear(&mut new.alerts);
                 alert_log_clear(&mut old.alerts);
@@ -687,7 +763,9 @@ fn timing_of_one_cycle_old_against_new() {
                 }
             }
             eprintln!(
-                "TIMING {name} n={n} candidates={cands}: old {:.3} ms  new {:.3} ms  per cycle",
+                "TIMING {name} n={n} candidates={cands} work old {} new {}: old {:.3} ms  new {:.3} ms  per cycle",
+                work.0,
+                work.1,
                 t_old * 1e3 / f64::from(reps),
                 t_new * 1e3 / f64::from(reps)
             );
@@ -981,5 +1059,196 @@ fn a_coast_or_uncertain_track_widens_the_vertical_limit_by_the_allowance_once_pe
             u64::from(conflict),
             "{fa} {fb} {gap}"
         );
+    }
+}
+
+/// One cycle of the new code alone.
+fn run_new(c: &CaConfig, rows: &[CaTrack]) -> (Rig, crate::cycle::CycleOut) {
+    let mut r = rig(c, 64);
+    let out = crate::cycle::ca_cycle(
+        &mut r.st,
+        10 * S,
+        rows,
+        &mut r.alerts,
+        &mut r.events,
+        &mut r.net,
+    );
+    (r, out)
+}
+
+// REQ: OA-CA-011
+#[test]
+fn a_big_airport_gives_the_oracles_alerts_with_less_work() {
+    // Rows stacked in altitude over a small area, a cycle at a time against the oracle: every
+    // output but the work equal (the comparison inside `both`), the work less, and the vertical
+    // skip and the ground exclusion both taken.
+    let (mut new_work, mut old_work, mut skipped, mut grounded, mut conflicts) = (0, 0, 0, 0, 0);
+    for seed in 0..40u64 {
+        let mut g = Lcg(1_000 + seed);
+        let mut c = config();
+        c.grid_band_m = [5_000.0, 10_000.0, 40_000.0][(seed % 3) as usize];
+        let rows = make_rows(&mut g, Kind::Airport, &ca_new(&c).unwrap());
+        let (r, out) = both(&c, &rows);
+        let mut old = rig(&c, 64);
+        let b = crate::cycle_oracle::ca_cycle(
+            &mut old.st,
+            10 * S,
+            &rows,
+            &mut old.alerts,
+            &mut old.events,
+            &mut old.net,
+        );
+        assert!(out.stats.grid_work < b.stats.grid_work, "{seed}");
+        assert_eq!(out.stats.tracks_unscanned, 0, "{seed}");
+        new_work += out.stats.grid_work;
+        old_work += b.stats.grid_work;
+        skipped += out.stats.pairs_skipped_vertical;
+        grounded += out.stats.ground_excluded;
+        conflicts += out.stats.in_conflict;
+        assert!(!r.st.cands.is_empty(), "{seed}");
+    }
+    assert!(skipped > 1_000 && grounded > 1_000 && conflicts > 100);
+    // The cells of the window with no aircraft in them were most of the old scan's work.
+    assert!(new_work * 2 < old_work, "{new_work} against {old_work}");
+}
+
+// REQ: OA-CA-011
+#[test]
+fn the_scan_pays_one_unit_for_a_run_of_cells_and_one_for_each_track_met_in_it() {
+    // One level, still track at the equator: the window is the band of the track and one either
+    // side (three band steps), one run of cells in each (three searches), and the track itself
+    // met once. Two at one position: each meets both.
+    let mut g = Lcg(21);
+    let one = [still(&mut g, 0.0, 0.0, 1, 9_000.0)];
+    let (_, out) = both(&config(), &one);
+    assert_eq!(out.stats.grid_work, 3 + 3 + 1);
+    let two = [one[0], still(&mut g, 0.0, 0.0, 2, 9_000.0)];
+    let (_, out) = both(&config(), &two);
+    assert_eq!(out.stats.grid_work, 2 * (3 + 3 + 2));
+    assert_eq!(out.stats.candidates, 1);
+    // Across the antimeridian the window of each band is two runs of cells, one either side.
+    let across = [
+        still(&mut g, 0.0, 179.99, 1, 9_000.0),
+        still(&mut g, 0.0, -179.99, 2, 9_000.0),
+    ];
+    let (_, out) = both(&config(), &across);
+    assert_eq!(out.stats.candidates, 1);
+    let (_, one_across) = both(&config(), &across[..1]);
+    assert_eq!(one_across.stats.grid_work, 3 + 2 * 3 + 1);
+}
+
+// REQ: OA-CA-011
+#[test]
+fn a_band_at_the_pole_whose_window_is_every_cell_finds_the_pair_near_and_not_the_far_one() {
+    // Close to the pole the window of a band is all its cells (one run from the first): the pair
+    // 0.4 km apart is found, the track across the pole (22 km away) is not paired.
+    let mut g = Lcg(22);
+    let rows = [
+        still(&mut g, 89.9, 10.0, 1, 9_000.0),
+        still(&mut g, 89.9, 12.0, 2, 9_000.0),
+        still(&mut g, 89.9, -170.0, 3, 9_000.0),
+    ];
+    let (r, out) = both(&config(), &rows);
+    assert_eq!(out.stats.candidates, 1, "{:?}", r.st.cands);
+    assert_eq!((r.st.cands[0].i, r.st.cands[0].j), (0, 1));
+}
+
+// REQ: OA-CA-011
+#[test]
+fn a_work_budget_at_the_whole_scan_reaches_every_track_and_one_below_does_not() {
+    let mut g = Lcg(23);
+    let mut c = config();
+    let rows = make_rows(&mut g, Kind::Airport, &ca_new(&c).unwrap());
+    let (reference, full) = run_new(&c, &rows);
+    let w = full.stats.grid_work;
+    assert!(w > 1_000 && full.stats.tracks_unscanned == 0, "{w}");
+    let n = reference.st.obs.len();
+    let mut want = reference.st.cands.clone();
+    want.sort_unstable();
+    for budget in [w, w - 1, w - 2, w + 1, w / 2, 1, 2, 7] {
+        c.work_budget = budget;
+        let (r, out) = run_new(&c, &rows);
+        let s = out.stats;
+        if budget >= w {
+            assert_eq!((s.grid_work, s.tracks_unscanned), (w, 0), "{budget}");
+            assert_eq!(out.work_short, 0, "{budget}");
+        } else {
+            // The scan stops with the budget spent exactly, on the track it stood at.
+            assert_eq!(s.grid_work, budget, "{budget}");
+            assert!(s.tracks_unscanned >= 1, "{budget}");
+            assert_eq!(out.work_short, s.tracks_unscanned, "{budget}");
+            let stood = n - s.tracks_unscanned as usize;
+            let mut got = r.st.cands.clone();
+            got.sort_unstable();
+            // Every pair of the tracks before it, and none that is not in the whole scan's.
+            assert!(
+                got.iter().all(|k| want.binary_search(k).is_ok()),
+                "{budget}"
+            );
+            assert!(got.iter().all(|k| k.i as usize <= stood), "{budget}");
+            assert!(
+                want.iter()
+                    .filter(|k| (k.i as usize) < stood)
+                    .all(|k| got.binary_search(k).is_ok()),
+                "{budget}"
+            );
+        }
+    }
+}
+
+// REQ: OA-CA-011
+#[test]
+fn the_vertical_skip_is_exact_at_the_distance_the_pair_can_close_in_the_look_ahead() {
+    // The largest vertical limit is 5,000 ft and the look-ahead 120 s. A pair closing at 1,200
+    // ft/min (20 ft/s) closes 2,400 ft in the look-ahead: 7,400 ft apart it is just inside the
+    // limit at the end (kept), 1 ft more it never is (skipped). Either order, either track
+    // closing, and 100 ft more for each flagged track.
+    let kept = |gap: f32, up: bool, fa: u8, fb: u8| {
+        let mut g = Lcg(24);
+        let (mut a, mut b) = (
+            still(&mut g, 41.0, -88.0, 1, 9_000.0),
+            still(&mut g, 41.018, -88.0, 2, 9_000.0 + gap),
+        );
+        // `b` is above `a`: it descends, or `a` climbs.
+        if up {
+            a.vrate_fpm = 1_200.0;
+        } else {
+            b.vrate_fpm = -1_200.0;
+        }
+        (a.flags, b.flags) = (fa, fb);
+        let (_, out) = both(&tall_config(), &[a, b]);
+        assert_eq!(out.stats.candidates + out.stats.pairs_skipped_vertical, 1);
+        out.stats.candidates == 1
+    };
+    for up in [false, true] {
+        for (gap, flags, keeps) in [
+            (7_399.0, (0, 0), true),
+            (7_400.0, (0, 0), true),
+            (7_401.0, (0, 0), false),
+            (7_499.0, (F_COAST, 0), true),
+            (7_500.0, (F_COAST, 0), true),
+            (7_501.0, (F_COAST, 0), false),
+            (7_500.0, (0, F_UNCERTAIN), true),
+            (7_501.0, (0, F_UNCERTAIN), false),
+            (7_600.0, (F_COAST, F_UNCERTAIN), true),
+            (7_601.0, (F_COAST, F_UNCERTAIN), false),
+        ] {
+            assert_eq!(
+                kept(gap, up, flags.0, flags.1),
+                keeps,
+                "{gap} {up} {flags:?}"
+            );
+        }
+    }
+    // Level: the gap must be under the limit itself (strict).
+    for (gap, keeps) in [(4_999.0, true), (5_000.0, false), (5_001.0, false)] {
+        let mut g = Lcg(25);
+        let rows = [
+            still(&mut g, 41.0, -88.0, 1, 9_000.0),
+            still(&mut g, 41.018, -88.0, 2, 9_000.0 + gap),
+        ];
+        let (_, out) = both(&tall_config(), &rows);
+        assert_eq!(out.stats.candidates == 1, keeps, "{gap}");
+        assert_eq!(out.stats.pairs_skipped_vertical == 1, !keeps, "{gap}");
     }
 }

@@ -128,7 +128,8 @@ pub struct CaConfig {
     pub look_ahead_ns: i64,
     /// An alert whose pair has been out of conflict this long ends, nanoseconds.
     pub hysteresis_ns: i64,
-    /// Grid work per cycle: band steps, cell probes and tracks visited in a cell.
+    /// Grid work per cycle: band steps, searches for the first track of a run of cells, and tracks
+    /// visited in a cell.
     pub work_budget: u64,
     /// Exact pair evaluations per cycle.
     pub eval_budget: usize,

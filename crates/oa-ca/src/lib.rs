@@ -18,8 +18,9 @@
 //!   both 95 % radii, the vertical by [`COAST_V_ALLOWANCE_FT`] per coasting or uncertain track.
 //!   A pair with an altitude unknown on either track is tested horizontally only and carries
 //!   [`AF_ALT_UNKNOWN`]; a track that loses a known altitude raises an [`AltLost`] event.
-//! * Work is bounded (RULESET C7, rule 5): the grid scan has a budget of band steps, cell probes
-//!   and tracks visited, the exact evaluation a budget of pairs per cycle. Over budget, pairs
+//! * Work is bounded (RULESET C7, rule 5): the grid scan has a budget of band steps,
+//!   searches for the first track of a run of cells and tracks visited, the exact evaluation a
+//!   budget of pairs per cycle. Over budget, pairs
 //!   are evaluated in order of smallest current horizontal separation (ties by address), the
 //!   rest are counted, and an open alert whose pair was not evaluated is kept alive and marked,
 //!   never ended by the gap.

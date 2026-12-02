@@ -66,7 +66,7 @@ The preset carries no look-ahead or hysteresis. Those are session values.
 
 ## Bounded work
 
-The grid scan has a budget of band steps, cell probes and tracks visited, and the exact test a
+The grid scan has a budget of band steps, searches for the first track of a run of cells and tracks visited, and the exact test a
 budget of pairs per cycle. Over budget, pairs are evaluated in order of smallest current
 horizontal separation, ties broken by address. The rest are counted, and the net reports
 degraded. An open alert whose pair was not reached stays open and is marked, never ended by the
