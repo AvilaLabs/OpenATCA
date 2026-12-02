@@ -372,3 +372,54 @@ fn a_point_is_outside_the_sector_exactly_past_the_angle_its_reach_subtends() {
     assert!(!outside_sector(&s, 0.0, -ground, reach + 1.0));
     assert!(outside_sector(&s, 0.0, -ground, reach - 1.0));
 }
+
+/// Ground range from `SITE` (east and north parts, as the sector test sees them) of a target at
+/// 20,000 ft due north at slant range `slant_m`.
+fn ground_at_slant(slant_m: f64) -> f64 {
+    let g = radar_geom(&SITE);
+    let lat = lat_at_slant(&SITE, 20_000, slant_m);
+    let p = ecef(lat, SITE.lon_deg, 20_000.0 * FT_M);
+    let d = [p[0] - g.origin[0], p[1] - g.origin[1], p[2] - g.origin[2]];
+    let e = d[0] * g.east[0] + d[1] * g.east[1] + d[2] * g.east[2];
+    let n = d[0] * g.north[0] + d[1] * g.north[1] + d[2] * g.north[2];
+    oa_ieee::sqrt(e * e + n * n)
+}
+
+/// The slant range at which a target 20,000 ft up due north is `ground_m` out.
+fn slant_at_ground(ground_m: f64) -> f64 {
+    let (mut lo, mut hi) = (10_000.0, 400_000.0);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if ground_at_slant(mid) < ground_m {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+// REQ: OA-TRK-420
+#[test]
+fn the_sector_leaves_a_track_out_exactly_beyond_ninety_percent_of_its_reach_in_ground_range() {
+    let sigma = {
+        let mut f = fusion_with_tracks(&[100_000.0], false);
+        snapshot_tracks(&mut f);
+        f.snap[0].sigma_m
+    };
+    let dt_ns = 3 * NS_PER_S;
+    let travel = (514.444_444_444 + 100.0 * 0.3048) * 3.0;
+    let window = 3_000.0 + 8.0 * (2.0 * sigma + 50.0);
+    let reach = travel + 2.0 * window + 2_000.0 + 20_000.0 + 100.0;
+    let edge = reach / 0.9;
+    let (inside, outside) = (slant_at_ground(edge - 20.0), slant_at_ground(edge + 20.0));
+    let mut f = fusion_with_tracks(&[inside, outside], false);
+    snapshot_tracks(&mut f);
+    assert_eq!(f.snap.len(), 2);
+    let mut v = Vec::with_capacity(8);
+    // Plots due south: both tracks are due north, behind the sector.
+    let sector = plot_sector(&[plot_at_az(180.0)]);
+    tracks_at_sector(&f, 0, f.snap_ns + dt_ns, 400_000.0, sector, &mut v);
+    let kept: Vec<u32> = v.iter().map(|t| t.key).collect();
+    assert_eq!(kept, [0xA0_0000], "reach {reach} edge {edge}");
+}

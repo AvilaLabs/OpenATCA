@@ -757,7 +757,7 @@ impl CandList {
     /// Makes room for `n` more records without a removal being needed later: while a batch is
     /// processed places in the list must not move, so the removal is done here, before it.
     fn make_room(&mut self, n: usize) {
-        if self.gone > 0 && self.list.len().saturating_add(n) > self.list.capacity() {
+        if self.list.len().saturating_add(n) > self.list.capacity() {
             self.compact();
         }
     }
