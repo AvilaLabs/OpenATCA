@@ -463,6 +463,7 @@ fn the_manifest_declares_the_cifp_with_its_digest_and_refuses_a_bad_row() {
 /// A figure of this process's `/proc/self/status` in kibibytes: `VmHWM` (the peak resident memory so
 /// far) or `VmRSS` (the resident memory now).
 fn status_kib(name: &str) -> u64 {
+    // seal-allow: this process's own /proc status; it holds no sealed data.
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {
@@ -489,6 +490,7 @@ fn real_cifp_aggregates() {
         // most, so this is not a session's path): the most the build ever holds.
         let start = std::time::Instant::now();
         let held = crate::msaw_provider::cifp::Held::read(
+            // seal-allow: the local-only real-CIFP aggregate test reads the FAA file by hand.
             std::io::BufReader::new(std::fs::File::open(&path).unwrap()),
             "real",
         )
@@ -525,6 +527,7 @@ fn real_cifp_aggregates() {
     }
     let airports: Vec<String> = if which == "64" {
         let held = crate::msaw_provider::cifp::Held::read(
+            // seal-allow: the local-only real-CIFP aggregate test reads the FAA file by hand.
             std::io::BufReader::new(std::fs::File::open(&path).unwrap()),
             "real",
         )
@@ -561,6 +564,7 @@ fn real_cifp_aggregates() {
 
 /// The lower-case hex SHA-256 of a file, read as a stream.
 fn sha256_file(path: &str) -> String {
+    // seal-allow: the local-only real-CIFP aggregate test reads the FAA file by hand.
     let digest = oa_sha256::sha256_reader(std::fs::File::open(path).unwrap()).unwrap();
     oa_sha256::to_hex(&digest)
 }

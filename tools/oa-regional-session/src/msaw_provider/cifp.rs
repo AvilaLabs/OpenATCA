@@ -858,7 +858,7 @@ fn airport_areas(c: &Held, p: &CifpParams<'_>, counts: &mut CifpCounts) -> Vec<A
         });
     }
     // Stable, so airports at one latitude keep the file's order.
-    out.sort_by(|a, b| a.lat.total_cmp(&b.lat));
+    out.sort_by(|a, b| oa_math::cmp_canon_f64(a.lat, b.lat));
     counts.airport_areas = out.len() as u64;
     out
 }
