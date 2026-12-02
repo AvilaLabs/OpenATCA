@@ -9,7 +9,8 @@
 //! ```
 //!
 //! The biases, coverage and split geometry have no sourced value and so no default (docs/
-//! BENCHMARKS.md 3.1 "Gaps"); every run must state them. Sites: `terminal` is the O'Hare
+//! BENCHMARKS.md 3.1 "Gaps"); every run must state them. `--profile realistic_mssr` turns the
+//! opt-in realism effects on (crate README). Sites: `terminal` is the O'Hare
 //! airport reference point (NASR 2026-10-29: 41.97694027 N, 87.90814972 W, 680 ft), period 4.8
 //! s; `enroute` is the Peoria (PIA) airport reference point (40.66419444 N, 89.69325 W, 660.7
 //! ft), period 12 s. Both are approximations of a radar's real position (an ARP is not an
@@ -146,12 +147,12 @@ fn run(drops: &mut oa_sealed::DropReport) -> Result<(), String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("{out_dir}: {e}"))?;
     let base = Path::new(out_dir);
     fs::write(base.join(format!("{name}.cat048")), &bytes).map_err(|e| e.to_string())?;
-    let mut csv = String::from("time_ns,scan,kind,range_m,az_deg,alt_ft,mode_a,addr,truth_addr,truth_range_m,truth_az_deg\n");
+    let mut csv = String::from("time_ns,scan,kind,range_m,az_deg,alt_ft,mode_a,addr,truth_addr,truth_range_m,truth_az_deg,garbled\n");
     for i in 0..plots_len(&plots) {
         let Some(p) = plots_row(&plots, i) else { break };
         let opt_i = |v: i64, none: bool| if none { String::new() } else { v.to_string() };
         csv.push_str(&format!(
-            "{},{},{},{:.3},{:.5},{},{},{},{},{:.3},{:.5}\n",
+            "{},{},{},{:.3},{:.5},{},{},{},{},{:.3},{:.5},{}\n",
             p.time_ns,
             p.scan,
             p.kind,
@@ -166,18 +167,22 @@ fn run(drops: &mut oa_sealed::DropReport) -> Result<(), String> {
             opt_i(i64::from(p.addr), p.addr == NONE_ADDR),
             opt_i(i64::from(p.truth_addr), p.truth_addr == NONE_ADDR),
             p.truth_range_m,
-            p.truth_az_deg
+            p.truth_az_deg,
+            u8::from(p.garbled)
         ));
     }
     fs::write(base.join(format!("{name}.plots.csv")), csv).map_err(|e| e.to_string())?;
     let cov_den = (st.in_coverage + st.out_of_range + st.below_horizon).max(1);
     println!("profile {}, seed {seed}", site.profile.name);
     println!(
-        "plots: {} total ({} true, {} split, {} false), {} bytes CAT048",
+        "plots: {} total ({} true, {} split, {} false, {} clutter, {} ghost; {} garbled), {} bytes CAT048",
         plots_len(&plots),
         st.detected,
         st.split_plots,
         st.false_plots,
+        st.clutter_plots,
+        st.ghost_plots,
+        st.garbled_plots,
         bytes.len()
     );
     println!(

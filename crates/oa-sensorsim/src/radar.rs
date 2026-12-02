@@ -771,12 +771,16 @@ fn garble_rows(
             let mut n = 0u32;
             // Forward round the circle while the azimuth offset stays inside the window, then
             // backward; a neighbour is on one side only because the window is at most 90 degrees.
-            for dir in [1usize, m.saturating_sub(1)] {
+            for forward in [true, false] {
                 for step in 1..m {
-                    let j = (gi + dir * step) % m;
+                    let j = if forward {
+                        (gi + step) % m
+                    } else {
+                        (gi + m - step) % m
+                    };
                     let Some(o) = grp.get(j) else { break };
-                    let passed_end = if dir == 1 { j < gi } else { j > gi };
-                    let mut d = if dir == 1 { o.1 - me.1 } else { me.1 - o.1 };
+                    let passed_end = if forward { j < gi } else { j > gi };
+                    let mut d = if forward { o.1 - me.1 } else { me.1 - o.1 };
                     if passed_end {
                         d += 360.0;
                     }
