@@ -1,0 +1,34 @@
+# Defect detection log
+
+Every defect found in OpenATCA's own code or evidence gets one row here, naming the method that
+found it. The log exists to show which verification methods find real defects, so effort goes
+where defects are found. It started on 2 December 2026. Rows before that date are the ones whose
+method is on record; earlier defects without a recorded method are not reconstructed.
+
+Methods are named from this list.
+
+- **Real-data run.** A recorded hour or excerpt of real traffic through the product.
+- **Mutation testing.** A surviving mutant in the CI mutation shards.
+- **Kani proof.** A counterexample from a bounded proof.
+- **Class check.** The core and shell class rules (`oa-trace --test classcheck`).
+- **Trace check.** Requirement, test and hazard links (`oa-trace`, `generate_safety_tables.py`).
+- **Pinned digest.** A frame, pixel or output digest that moved.
+- **Unit or integration test.** A test that failed when the defect was introduced.
+- **Review.** A person or an independent agent reading code, output or a rendered frame against a
+  source.
+
+A defect that one method found and another later confirmed is listed under the method that found
+it first.
+
+| Found | Defect | Method | Fix |
+|---|---|---|---|
+| 2026-12-02 | Terrain warning's pressure-setting lookup caches gain entries all session and never evict, so memory grows over a shift (about 25 MiB after one hour) | Real-data run (resident memory attributed by address on the 13 Nov whole-US hour) | In progress |
+| 2026-12-02 | The live regional session drew no CA or LA tags and no assigned-altitude forms; only the stand-alone replay did | Review (while wiring the altitude-deviation tag) | In progress |
+| 2026-12-02 | The ESASSP incorrect-identity limit was coded as 0.01% where ESASSP gives 0.1% | Review (against the source) | 753e174 |
+| 2026-12-02 | The range-and-bearing and separation readouts overprinted each other | Review (rendered test frame) | On `wip/ctl-tools`, in the next train |
+| 2026-12-02 | Two display safety requirements had no hazard verification reference | Trace check (CI safety tables) | 30032ed |
+| 2026-12-02 | Bare float `min` and `max` and a `crate::` path outside the core in the ESASSP scorecard | Class check (CI) | 9ff7f76 |
+| 2026-12-02 | A tracker checkpoint test did not check that the whole measurement ring is restored | Mutation testing (shard 25) | d9e527f |
+| 2026-12-02 | The drawn session refused every frame after second 254 when two aircraft stacked exactly one block row apart | Real-data run (13 Nov whole-US hour) | 44296b2 (OA-DSP-100) |
+| 2026-12-02 | Conflict alert reached its work budget at the national peak; 26 pairs alerted late or not at all | Real-data run (13 Nov whole-US hour) | b9eaedf (OA-CA-010) |
+| 2026-12-02 | The tracker left one aircraft at about 1,620 m/s out of conflict alert, and restarted sparse ADS-B reporters without ever showing them | Real-data run | 20ee485 (OA-TRK-416 to 418) |
