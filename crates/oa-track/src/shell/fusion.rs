@@ -719,6 +719,21 @@ struct HoldRun {
     bucket: i64,
 }
 
+/// Radars that noted a plot of one key, newest note time. A7.2: cold, per-key.
+#[derive(Debug, Clone, Copy)]
+struct SeenRadars {
+    /// Radars listed, or [`SEEN_OVER`] when more than [`SEEN_MAX`] noted the key.
+    n: u8,
+    last_ns: i64,
+    radars: [u16; SEEN_MAX],
+}
+
+/// Radars listed per key: a track is seen by a few radars at once.
+const SEEN_MAX: usize = 6;
+/// `SeenRadars::n` of a key more radars noted than can be listed (its expected interval is
+/// found by visiting every radar).
+const SEEN_OVER: u8 = u8::MAX;
+
 /// A pending plot with its radar.
 #[derive(Debug, Clone, Copy)]
 struct PendPlot {
@@ -856,6 +871,12 @@ pub struct Fusion {
     /// Plot freshness maps; network profile keeps one unchanged-capacity map per physical source,
     /// while legacy keeps its original single global map.
     plot_scan: Vec<FixedMap<(u32, u16), i64>>,
+    /// Network profile: for each key the radars that noted it in `plot_scan`, so that its expected
+    /// interval visits those and not every radar. Entries older than the notes can matter are
+    /// pruned with them.
+    plot_seen: FixedMap<u32, SeenRadars>,
+    /// The table above filled, so it no longer lists every radar: every radar is visited.
+    seen_lossy: bool,
     /// The earliest bucket of any pending input; `i64::MAX` with none (so a call that finds
     /// nothing ready is constant time, not a scan of a long queue).
     pend_min_bucket: i64,
@@ -1073,6 +1094,8 @@ fn fusion_new_profile(
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
+        plot_seen: FixedMap::new(if network_profile { KEY_TABLE_SLOTS } else { 1 }),
+        seen_lossy: !network_profile,
         pend_min_bucket: i64::MAX,
         assoc: if cfg.association_forensics {
             assoc_scratch_new_forensics(MAX_SOLVE_TRACKS, MAX_BUCKET_PLOTS, pairs_max)
@@ -1202,6 +1225,7 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     let (keyinfo_addr, keyinfo_slots) = fixed_map_buffer(&f.keyinfo);
     let _ = keyinfo_addr;
     add::<Option<(u32, KeyInfo)>>(&mut total, keyinfo_slots);
+    add::<Option<(u32, SeenRadars)>>(&mut total, f.plot_seen.slot_count());
     add::<Cand>(&mut total, f.cands.capacity());
     add::<RadarTrackRec>(&mut total, f.tracks.capacity());
     add::<RegSample>(&mut total, f.reg_hist.iter().map(Vec::capacity).sum());
@@ -3696,6 +3720,40 @@ fn note_plot_scan(f: &mut Fusion, key: u32, radar: usize, t_ns: i64) {
         *s = (*s).max(t_ns);
     } else if !scan_map.insert((key, r8), t_ns) {
         f.stats.plot_scan_full += 1;
+        return;
+    }
+    note_seen(f, key, r8, t_ns);
+}
+
+/// Lists `radar` among the radars that noted `key`.
+fn note_seen(f: &mut Fusion, key: u32, radar: u16, t_ns: i64) {
+    if f.seen_lossy {
+        return;
+    }
+    if let Some(e) = f.plot_seen.get_mut(&key) {
+        e.last_ns = e.last_ns.max(t_ns);
+        let n = usize::from(e.n);
+        if e.n != SEEN_OVER && !e.radars.iter().take(n).any(|&r| r == radar) {
+            if n < SEEN_MAX {
+                e.radars[n] = radar;
+                e.n += 1;
+            } else {
+                e.n = SEEN_OVER;
+            }
+        }
+        return;
+    }
+    let mut radars = [0u16; SEEN_MAX];
+    radars[0] = radar;
+    if !f.plot_seen.insert(
+        key,
+        SeenRadars {
+            n: 1,
+            last_ns: t_ns,
+            radars,
+        },
+    ) {
+        f.seen_lossy = true;
     }
 }
 
@@ -3703,8 +3761,32 @@ fn note_plot_scan(f: &mut Fusion, key: u32, radar: usize, t_ns: i64) {
 /// period among the radars that updated it within their last three periods; none such leaves it
 /// to the configured interval.
 fn refresh_expected(f: &mut Fusion, key: u32, t_ns: i64) {
+    let best = match f.plot_seen.get(&key) {
+        _ if f.seen_lossy => expected_over(f, key, t_ns, 0..f.sites.len()),
+        None => i64::MAX,
+        Some(e) if e.n == SEEN_OVER => expected_over(f, key, t_ns, 0..f.sites.len()),
+        Some(e) => {
+            let listed = e.radars;
+            let n = usize::from(e.n);
+            listed
+                .iter()
+                .take(n)
+                .map(|&r| expected_over(f, key, t_ns, usize::from(r)..usize::from(r) + 1))
+                .min()
+                .unwrap_or(i64::MAX)
+        }
+    };
+    #[cfg(test)]
+    assert_eq!(best, expected_over(f, key, t_ns, 0..f.sites.len()));
+    let ns = if best == i64::MAX { 0 } else { best };
+    tracker_set_expected_interval(&mut f.tracker, key, ns);
+}
+
+/// The shortest scan period among `radars` that noted `key` within their last three periods.
+fn expected_over(f: &Fusion, key: u32, t_ns: i64, radars: core::ops::Range<usize>) -> i64 {
     let mut best = i64::MAX;
-    for (r, s) in f.sites.iter().enumerate() {
+    for r in radars {
+        let Some(s) = f.sites.get(r) else { continue };
         let r8 = u16::try_from(r).unwrap_or(u16::MAX);
         let map_index = if f.network_profile { r } else { 0 };
         let near = f
@@ -3718,14 +3800,19 @@ fn refresh_expected(f: &mut Fusion, key: u32, t_ns: i64) {
             best = best.min(s.period_ns);
         }
     }
-    let ns = if best == i64::MAX { 0 } else { best };
-    tracker_set_expected_interval(&mut f.tracker, key, ns);
+    best
 }
 
 /// Drops the plot notes older than [`RADAR_INIT_N`] + 2 scans before `t_ns` once the table is half
 /// full (a note that old can matter to neither candidates, which are at most that many scans old,
 /// nor the expected interval, which looks back three periods).
 fn prune_plot_scan(f: &mut Fusion, t_ns: i64) {
+    if f.plot_seen.len() >= f.plot_seen.slot_count() / 2 {
+        // A key last noted longer ago than every radar's pruning age has no note that counts.
+        let oldest = f.sites.iter().map(|s| s.period_ns).max().unwrap_or(0);
+        let before = t_ns.saturating_sub(oldest.saturating_mul(i64::from(RADAR_INIT_N) + 2));
+        f.plot_seen.retain(|_, e| e.last_ns >= before);
+    }
     let sites = &f.sites;
     for map in &mut f.plot_scan {
         if map.len() < map.slot_count() / 2 {
@@ -7456,6 +7543,43 @@ mod tests {
     }
 
     // REQ: OA-TRK-291, OA-TRK-421
+    #[test]
+    fn the_expected_interval_visits_the_listed_radars_and_all_when_the_list_overflows_or_fills() {
+        let sites: Vec<RadarSite> = (1..=8u16)
+            .map(|sensor| RadarSite {
+                sensor,
+                period_ns: 4_000_000_000 + i64::from(sensor) * 100_000_000,
+                ..SITE
+            })
+            .collect();
+        let cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
+        let mut f = fusion_new_network(&cfg, &sites).unwrap();
+        for r in 0..SEEN_MAX {
+            note_plot_scan(&mut f, 7, r, 10 * NS_PER_S);
+            refresh_expected(&mut f, 7, 10 * NS_PER_S);
+        }
+        assert_eq!(f.plot_seen.get(&7).map(|e| e.n), Some(SEEN_MAX as u8));
+        // A repeat note lists nothing new; the seventh radar overflows the list.
+        note_plot_scan(&mut f, 7, 0, 11 * NS_PER_S);
+        assert_eq!(f.plot_seen.get(&7).map(|e| e.n), Some(SEEN_MAX as u8));
+        note_plot_scan(&mut f, 7, 7, 11 * NS_PER_S);
+        assert_eq!(f.plot_seen.get(&7).map(|e| e.n), Some(SEEN_OVER));
+        refresh_expected(&mut f, 7, 11 * NS_PER_S);
+        // A key nobody noted has none; a full table falls back to every radar.
+        refresh_expected(&mut f, 99, 11 * NS_PER_S);
+        f.seen_lossy = true;
+        refresh_expected(&mut f, 7, 11 * NS_PER_S);
+        // Old keys are pruned once the table is half full.
+        f.seen_lossy = false;
+        let half = f.plot_seen.slot_count() / 2;
+        for k in 0..half as u32 {
+            note_seen(&mut f, 1_000 + k, 0, 10 * NS_PER_S);
+        }
+        prune_plot_scan(&mut f, 1_000 * NS_PER_S);
+        assert!(f.plot_seen.is_empty());
+    }
+
+    // REQ: OA-TRK-291
     #[test]
     fn a_network_source_over_its_plot_cap_is_refused_and_counted_per_source() {
         let sites: Vec<RadarSite> = (1..=3u16)
