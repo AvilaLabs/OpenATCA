@@ -46,7 +46,11 @@ jobs:
   # Counts the mutants in the diff and sizes the shard matrix to it, so a small change does not
   # take twelve runners. `--list` does not build; it uses the same script, packages and
   # .cargo/mutants.toml as the shards, so the count is the set they test.
+  # Not on work-in-progress pushes: a wip push runs up to 40 shards and many lanes push at once,
+  # which queued every run behind them. Mutation testing runs on train/**, main, pull requests
+  # and tags, so it still gates every landing; a lane wanting it early pushes to train/<lane>.
   mutants-plan:
+    if: ${{ !startsWith(github.ref, 'refs/heads/wip/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
