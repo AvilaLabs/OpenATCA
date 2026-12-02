@@ -808,7 +808,6 @@ pub(crate) struct Hashed<R: Read> {
     inner: std::io::BufReader<std::io::Take<R>>,
     hasher: oa_sha256::Sha256,
     len: u64,
-    limit: u64,
 }
 
 impl<R: Read> Hashed<R> {
@@ -820,31 +819,42 @@ impl<R: Read> Hashed<R> {
             ),
             hasher: oa_sha256::Sha256::new(),
             len: 0,
-            limit,
         }
     }
 
     /// Reads what is left of the file through the hash, and gives its length and digest.
     pub(crate) fn finish(mut self) -> std::io::Result<(u64, [u8; 32])> {
-        // A file's reads give 4096 bytes or more a pass until its end, so a pass count past the limit
-        // over that is a reader that does not end: refused, not waited for.
-        let mut ended = false;
-        for _ in 0..self.limit / 4096 + 2 {
-            let n = self.fill_buf()?.len();
-            if n == 0 {
-                ended = true;
-                break;
-            }
-            self.consume(n);
-        }
-        if !ended {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "the file did not end within its limit",
-            ));
-        }
+        let mut rest = HashSink {
+            hasher: &mut self.hasher,
+            len: &mut self.len,
+        };
+        std::io::copy(&mut self.inner, &mut rest)?;
         Ok((self.len, self.hasher.finalize()))
     }
+}
+
+/// Where the rest of a file goes: into the hash and the count.
+struct HashSink<'a> {
+    hasher: &'a mut oa_sha256::Sha256,
+    len: &'a mut u64,
+}
+
+impl std::io::Write for HashSink<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let _ = self.hasher.update(bytes);
+        *self.len = self.len.saturating_add(bytes.len() as u64);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// True if a file of `len` bytes, counted as [`Hashed`] counts (one past the limit at most), is
+/// within the limit.
+pub(crate) fn within_limit(len: u64, limit: u64) -> bool {
+    len <= limit
 }
 
 impl<R: Read> Read for Hashed<R> {
@@ -900,7 +910,7 @@ fn load_cifp(
     // The rest of the file goes through the hash too, so that the digest is of the whole file and a
     // file that is not the declared one is refused as that, not for what the parser made of it.
     let (len, digest) = reader.finish().map_err(|e| format!("{shown}: {e}"))?;
-    if len > MAX_CIFP_FILE_BYTES {
+    if !within_limit(len, MAX_CIFP_FILE_BYTES) {
         return Err(format!(
             "{shown}: source exceeds {MAX_CIFP_FILE_BYTES} bytes"
         ));

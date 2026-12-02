@@ -346,6 +346,11 @@ fn a_file_that_is_not_the_declared_one_is_refused_as_that_even_if_it_is_not_a_ci
     assert_eq!(digest, oa_sha256::sha256(&data[..1001]));
     let (len, _) = Hashed::new(&data[..1000], 1000).finish().unwrap();
     assert_eq!(len, 1000);
+    // The limit itself is within it and one byte past is not.
+    use crate::msaw_provider::regional::within_limit;
+    assert!(within_limit(999, 1000));
+    assert!(within_limit(1000, 1000));
+    assert!(!within_limit(1001, 1000));
 }
 
 // REQ: OA-MSAW-090
