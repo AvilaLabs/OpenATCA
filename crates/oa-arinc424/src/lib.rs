@@ -43,7 +43,7 @@ pub use airspace::{
 pub use airway::{Airway, AirwayFix};
 pub use error::{Error, ErrorKind};
 pub use field::{parse_lat, parse_lon};
-pub use file::{cifp_cycle, parse_bytes, parse_reader, Cifp};
+pub use file::{cifp_cycle, parse_bytes, parse_reader, parse_reader_with, Cifp, Item};
 pub use header::Header;
 pub use mora::GridMora;
 pub use navaid::{Ndb, VhfNavaid};

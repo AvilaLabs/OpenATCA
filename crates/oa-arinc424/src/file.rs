@@ -55,6 +55,20 @@ pub struct Cifp {
     pub errors_dropped: usize,
 }
 
+/// One decoded record handed over by [`parse_reader_with`] as soon as it is complete. A procedure
+/// is complete when the next procedure begins (or the file ends); the others at once.
+#[derive(Debug, Clone, PartialEq)]
+// A7.2: cold struct, size guard waived
+pub enum Item {
+    Airport(Airport),
+    Runway(Runway),
+    VhfNavaid(VhfNavaid),
+    Ndb(Ndb),
+    TerminalNdb(Ndb),
+    Waypoint(Waypoint),
+    Procedure(Procedure),
+}
+
 /// The cycle named by the header.
 pub fn cifp_cycle(c: &Cifp) -> Option<Cycle> {
     c.header.as_ref().map(|h| h.cycle)
@@ -71,8 +85,25 @@ pub fn parse_bytes(bytes: &[u8], source: &str) -> Result<Cifp, Error> {
 /// Fatal problems (a limit exceeded, no header, a cycle later than the header's, a record
 /// count that disagrees with the header, an unreadable stream) return `Err`. A record that
 /// fails to decode is recorded in [`Cifp::errors`] and parsing continues.
-pub fn parse_reader<R: BufRead>(mut reader: R, source: &str) -> Result<Cifp, Error> {
-    let mut b = Builder::new(source);
+pub fn parse_reader<R: BufRead>(reader: R, source: &str) -> Result<Cifp, Error> {
+    read_all(reader, Builder::new(source, None))
+}
+
+/// Parses a file from a reader without keeping its records: each airport, runway, navaid,
+/// waypoint and procedure (STARs included) is handed to `sink` once complete, and the returned
+/// [`Cifp`] holds the header, the counts and the record-level errors only. Airways, airspace,
+/// localizers and MORA are counted and not handed over. Everything else is as for
+/// [`parse_reader`]: the same lines are decoded, the same limits, errors and fatal problems apply.
+/// Memory is bounded by the longest procedure, not by the file.
+pub fn parse_reader_with<R: BufRead>(
+    reader: R,
+    source: &str,
+    sink: &mut dyn FnMut(Item),
+) -> Result<Cifp, Error> {
+    read_all(reader, Builder::new(source, Some(sink)))
+}
+
+fn read_all<R: BufRead>(mut reader: R, mut b: Builder<'_>) -> Result<Cifp, Error> {
     let mut buf: Vec<u8> = Vec::with_capacity(MAX_LINE_LEN);
     let mut line_no = 0usize;
     loop {
@@ -133,6 +164,8 @@ fn read_bounded_line<R: BufRead>(
 // A7.2: cold struct, size guard waived
 struct Builder<'s> {
     source: &'s str,
+    /// Where records go when the file is not kept; `None` keeps them in `out`.
+    sink: Option<&'s mut dyn FnMut(Item)>,
     out: Cifp,
     in_header: bool,
     header_lines: usize,
@@ -145,9 +178,10 @@ struct Builder<'s> {
 }
 
 impl<'s> Builder<'s> {
-    fn new(source: &'s str) -> Self {
+    fn new(source: &'s str, sink: Option<&'s mut dyn FnMut(Item)>) -> Self {
         Builder {
             source,
+            sink,
             out: Cifp::default(),
             in_header: true,
             header_lines: 0,
@@ -261,7 +295,17 @@ impl<'s> Builder<'s> {
         self.last_volume = None;
     }
 
-    fn finish(self, last_line: usize) -> Result<Cifp, Error> {
+    /// Hands the procedures that are complete to the sink, if there is one.
+    fn flush_procedures(&mut self) {
+        if let Some(sink) = self.sink.as_mut() {
+            for p in self.out.procedures.drain(..) {
+                sink(Item::Procedure(p));
+            }
+        }
+    }
+
+    fn finish(mut self, last_line: usize) -> Result<Cifp, Error> {
+        self.flush_procedures();
         let Some(h) = &self.out.header else {
             return Err(self.fatal(last_line, ErrorKind::MissingHeader));
         };
@@ -288,6 +332,9 @@ impl<'s> Builder<'s> {
         if !was_airspace {
             self.last_volume = None;
         }
+        if self.sink.is_some() {
+            return self.place_to_sink(line_no, text, record);
+        }
         match record {
             Record::Airport(x) => self.out.airports.push(x),
             Record::Runway(x) => self.out.runways.push(x),
@@ -308,6 +355,36 @@ impl<'s> Builder<'s> {
             Record::AirspaceContinuation(c) => {
                 self.place_airspace_continuation(line_no, text, c)?
             }
+        }
+        Ok(())
+    }
+
+    /// The same, for a file that is not kept: legs are grouped (the procedure in progress is the
+    /// only record held), the other records handed over, and what the sink does not take dropped.
+    fn place_to_sink(
+        &mut self,
+        line_no: usize,
+        text: &str,
+        record: Record,
+    ) -> Result<(), ErrorKind> {
+        let item = match record {
+            Record::Airport(x) => Item::Airport(x),
+            Record::Runway(x) => Item::Runway(x),
+            Record::VhfNavaid(x) => Item::VhfNavaid(x),
+            Record::Ndb(x) => Item::Ndb(x),
+            Record::TerminalNdb(x) => Item::TerminalNdb(x),
+            Record::Waypoint(x) => Item::Waypoint(x),
+            Record::Leg(x) => return self.place_leg(line_no, text, x),
+            Record::LegContinuation(c) => return self.place_leg_continuation(line_no, text, c),
+            Record::Localizer(_)
+            | Record::GridMora(_)
+            | Record::Other { .. }
+            | Record::AirwayFix(_)
+            | Record::Airspace(_)
+            | Record::AirspaceContinuation(_) => return Ok(()),
+        };
+        if let Some(sink) = self.sink.as_mut() {
+            sink(item);
         }
         Ok(())
     }
@@ -357,6 +434,7 @@ impl<'s> Builder<'s> {
                 && p.ident == leg.ident
         });
         if !same {
+            self.flush_procedures();
             self.out.procedures.push(Procedure {
                 customer_area: leg.meta.customer_area.clone(),
                 airport_ident: leg.airport_ident.clone(),
