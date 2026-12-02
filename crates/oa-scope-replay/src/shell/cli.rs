@@ -948,14 +948,15 @@ pub struct RunTotals {
     pub r95_unknown: u64,
     /// Altitudes written `999+` or `-99-`: shown, not lost.
     pub alt_display_clamped: u64,
+    /// Ground speeds written `999+`: shown, not lost.
+    pub gs_display_clamped: u64,
     // LOSS: targets refused, and the parts of targets not drawn.
     pub refused: u64,
     pub malformed: u64,
     pub inconsistent: u64,
     pub invalid_position: u64,
     pub unprojectable: u64,
-    pub vector_bad_track: u64,
-    pub vector_failed: u64,
+    pub vector_lost: u64,
     pub circle_failed: u64,
     pub circle_radius_clamped: u64,
     pub trail_dropped: u64,
@@ -986,13 +987,13 @@ pub fn totals_add(
     tot.cs_conflict += u64::from(tf.cs_conflict);
     tot.r95_unknown += u64::from(tf.r95_unknown);
     tot.alt_display_clamped += u64::from(tf.alt_display_clamped);
+    tot.gs_display_clamped += u64::from(tf.gs_display_clamped);
     tot.refused += u64::from(tf.refused);
     tot.malformed += u64::from(tf.malformed);
     tot.inconsistent += u64::from(tf.inconsistent);
     tot.invalid_position += u64::from(tf.invalid_position);
     tot.unprojectable += u64::from(tf.unprojectable);
-    tot.vector_bad_track += u64::from(tf.vector_bad_track);
-    tot.vector_failed += u64::from(tf.vector_failed);
+    tot.vector_lost += u64::from(tf.vector_lost);
     tot.circle_failed += u64::from(tf.circle_failed);
     tot.circle_radius_clamped += u64::from(tf.circle_radius_clamped);
     tot.trail_dropped += u64::from(tf.trail_dropped);
@@ -1269,7 +1270,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     );
     let _ = writeln!(
         out,
-        "targets  at most {} drawn in a frame, {} frames refused targets at the capacity of {}; over {} frames: {} track-frames ended, {} target-frames off the map and {} off the screen, {} shown with a callsign conflict, {} uncertain with no 95% radius, {} altitudes beyond the data block shown as 999+ or -99-",
+        "targets  at most {} drawn in a frame, {} frames refused targets at the capacity of {}; over {} frames: {} track-frames ended, {} target-frames off the map and {} off the screen, {} shown with a callsign conflict, {} uncertain with no 95% radius, {} altitudes beyond the data block shown as 999+ or -99-, {} ground speeds shown as 999+",
         tot.most_drawn,
         tot.frames_with_refused,
         a.max_targets,
@@ -1279,7 +1280,8 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         tot.off_screen,
         tot.cs_conflict,
         tot.r95_unknown,
-        tot.alt_display_clamped
+        tot.alt_display_clamped,
+        tot.gs_display_clamped
     );
     let _ = writeln!(
         out,
@@ -1346,10 +1348,9 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
             "targets that do not project (target-frames)",
             tot.unprojectable,
         ),
-        ("vectors not drawn, bad track", tot.vector_bad_track),
         (
-            "vectors not drawn, geodesic or projection failed",
-            tot.vector_failed,
+            "vectors not drawn (bad track, or the end did not project)",
+            tot.vector_lost,
         ),
         ("95% circles not drawn", tot.circle_failed),
         (

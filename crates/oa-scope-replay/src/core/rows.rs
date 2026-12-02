@@ -638,15 +638,18 @@ fn target_of(
 /// ended, carries the coast flag), with the whole seconds since its newest measurement. The age is
 /// that of the measurement, never of the predicted state, as for the `OLD` tag; it is `None` when
 /// the row has no measurement time. Tracks off the map are listed too: a track that lost
-/// surveillance is on the list wherever it is. `out` is cleared and filled in address order.
+/// surveillance is on the list wherever it is. `out` is cleared and filled in address order; it
+/// never grows past the capacity it has (a frame allocates nothing), and the tracks that did not
+/// fit are the count returned.
 pub fn coast_entries_at(
     store: &RowStore,
     calls: &Callsigns,
     t_ns: i64,
     cfg: &ConvertConfig,
     out: &mut Vec<CoastEntry>,
-) {
+) -> u32 {
     out.clear();
+    let mut omitted = 0u32;
     for (&addr, v) in &store.by_addr {
         let Some(row) = newest(v, t_ns).and_then(|i| row_at(v, i)) else {
             continue;
@@ -667,6 +670,10 @@ pub fn coast_entries_at(
             })
             .flatten()
             .map(|a| u32::try_from(a / NS_PER_S).unwrap_or(u32::MAX));
+        if out.len() >= out.capacity() {
+            omitted = omitted.saturating_add(1);
+            continue;
+        }
         out.push(CoastEntry {
             callsign: call.callsign,
             addr,
@@ -674,6 +681,7 @@ pub fn coast_entries_at(
             age_s,
         });
     }
+    omitted
 }
 
 /// Fills `set` (which the caller has cleared) with the targets shown at `t_ns`, in address order.

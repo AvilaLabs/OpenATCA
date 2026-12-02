@@ -785,7 +785,6 @@ struct BlockPlace {
 /// `n` pixels along one axis of `unit`, with the diagonals scaled by 181/256 (1/sqrt 2).
 fn along(unit: (i32, i32), n: i32) -> (i32, i32) {
     let scale = |u: i32| match u {
-        0 => 0,
         _ if unit.0 != 0 && unit.1 != 0 => u * (n * 181 / 256),
         _ => u * n,
     };
@@ -825,7 +824,7 @@ fn block_place(center: (i32, i32), dir: LeaderDir, len: u8) -> BlockPlace {
 }
 
 /// The box a block of `dir` and `len` is allowed, `[x0, y0, x1, y1]` in pixels about the symbol.
-fn block_box(dir: LeaderDir, len: u8) -> [i32; 4] {
+pub fn block_box(dir: LeaderDir, len: u8) -> [i32; 4] {
     let place = block_place((0, 0), dir, len);
     let (x, y) = (place.anchor.0 / 16, place.anchor.1 / 16);
     let (x0, x1) = match place.align {
@@ -842,7 +841,7 @@ pub const MAX_DECLUTTER_TARGETS: usize = 2048;
 
 /// Tables for [`declutter_leaders`], made once.
 // A7.2: cold struct (one per display).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct DeclutterScratch {
     /// Symbol centres of the targets on the map, in pixels, and their addresses.
     centres: Vec<(i32, i32, u32)>,
@@ -859,7 +858,8 @@ pub fn declutter_scratch_new(capacity: usize) -> DeclutterScratch {
     }
 }
 
-fn boxes_overlap(a: &[i32; 4], b: &[i32; 4]) -> bool {
+/// True when two boxes `[x0, y0, x1, y1]` share area; boxes that only touch do not.
+pub fn boxes_overlap(a: &[i32; 4], b: &[i32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
@@ -887,9 +887,7 @@ pub fn declutter_leaders(
     scratch: &mut DeclutterScratch,
     out: &mut Vec<BlockLeader>,
 ) {
-    out.clear();
     scratch.centres.clear();
-    scratch.placed.clear();
     for i in 0..set.lat_e7.len() {
         if scratch.centres.len() >= MAX_DECLUTTER_TARGETS {
             break;
@@ -903,6 +901,20 @@ pub fn declutter_leaders(
             scratch.centres.push((x / 16, y / 16, addr));
         }
     }
+    declutter_placed(style, fixed, prev, scratch, out);
+}
+
+/// [`declutter_leaders`] over the symbol centres already in `scratch` (pixels, with the
+/// addresses), in the order they are placed.
+fn declutter_placed(
+    style: &TrafficStyle,
+    fixed: &[BlockLeader],
+    prev: &[BlockLeader],
+    scratch: &mut DeclutterScratch,
+    out: &mut Vec<BlockLeader>,
+) {
+    out.clear();
+    scratch.placed.clear();
     let at = |list: &[BlockLeader], addr: u32| {
         list.binary_search_by_key(&addr, |l| l.address)
             .ok()
@@ -980,6 +992,23 @@ pub fn declutter_leaders(
     }
     out.sort_unstable_by_key(|l| l.address);
     out.dedup_by_key(|l| l.address);
+}
+
+/// [`declutter_leaders`] for targets whose symbol centres are given in whole pixels, with their
+/// addresses, in the order they are placed (the targets that are on the map).
+pub fn declutter_centres(
+    centres: &[(i32, i32, u32)],
+    style: &TrafficStyle,
+    fixed: &[BlockLeader],
+    prev: &[BlockLeader],
+    scratch: &mut DeclutterScratch,
+    out: &mut Vec<BlockLeader>,
+) {
+    scratch.centres.clear();
+    scratch
+        .centres
+        .extend(centres.iter().take(MAX_DECLUTTER_TARGETS).copied());
+    declutter_placed(style, fixed, prev, scratch, out);
 }
 
 /// Text retained in a regional traffic block after its current flight-view correlation.
@@ -1248,10 +1277,9 @@ pub struct TrafficStats {
     /// Uncertain targets whose 95% radius is unknown (NaN or not positive): the diamond and the
     /// tag `R95?` are drawn, no circle. Shown on the data block, so not a loss.
     pub r95_unknown: u32,
-    /// Leaders not drawn because the track was not in [0, 3600).
-    pub vector_bad_track: u32,
-    /// Leaders not drawn because the geodesic or the projection failed.
-    pub vector_failed: u32,
+    /// Velocity vectors not drawn because the track was not in [0, 3600) or the geodesic or the
+    /// projection failed.
+    pub vector_lost: u32,
     /// 95% circles not drawn although the radius is known (the geodesic or the projection failed).
     pub circle_failed: u32,
     /// 95% circles drawn smaller than true because the radius was clamped to the largest the display
@@ -1285,8 +1313,7 @@ pub fn traffic_loss(s: &TrafficStats) -> u64 {
         s.inconsistent,
         s.invalid_position,
         s.unprojectable,
-        s.vector_bad_track,
-        s.vector_failed,
+        s.vector_lost,
         s.circle_failed,
         s.circle_radius_clamped,
         s.trail_dropped,
@@ -2403,8 +2430,7 @@ fn build_traffic_inner(
                 push_line(l, c, end, ink, LAYER_LEADER)?;
                 stats.with_vector += 1;
             }
-            Vector::BadTrack => stats.vector_bad_track += 1,
-            Vector::Failed => stats.vector_failed += 1,
+            Vector::BadTrack | Vector::Failed => stats.vector_lost += 1,
             Vector::Absent => {}
         }
 

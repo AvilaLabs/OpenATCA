@@ -36,9 +36,13 @@ type Row = (String, i32, i32, u8, u8);
 
 /// The rows of a list built from `entries`, as (text, x, y, colour, layer), and its stats.
 fn draw(entries: &[CoastEntry]) -> (Vec<Row>, CoastListStats) {
+    draw_with(entries, 0)
+}
+
+fn draw_with(entries: &[CoastEntry], omitted: u32) -> (Vec<Row>, CoastListStats) {
     let proj = projection_new(ORD.0, ORD.1, 30.0, 800, 600, 104).unwrap();
     let mut l = list_new(coast_caps()).unwrap();
-    let st = build_coast_list(&mut l, &proj, entries).unwrap();
+    let st = build_coast_list(&mut l, &proj, entries, omitted).unwrap();
     assert!(!l.faulted);
     let rows = (0..l.texts.x.len())
         .map(|i| {
@@ -160,4 +164,56 @@ fn the_capacity_holds_the_longest_list() {
     let (rows, st) = draw(&entries);
     assert_eq!(rows.len(), MAX_COAST_ROWS + 2);
     assert_eq!(st.more, 20 - MAX_COAST_ROWS as u32);
+}
+
+// Tracks the caller could not hand over are counted: listed, and on the last row.
+// REQ: OA-DSP-091
+#[test]
+fn tracks_the_caller_left_out_for_want_of_room_are_counted() {
+    let (rows, st) = draw_with(&[entry("A", 1, Some(1))], 4);
+    assert_eq!(texts(&rows), [s("COAST 5"), row("A", "0:01"), s("+4 MORE")]);
+    assert_eq!((st.listed, st.shown, st.more), (5, 1, 4));
+}
+
+// A younger entry that comes after an older one goes before it, one that comes after younger ones
+// stays after them, and of two the same in age and address the first one given stays first.
+// REQ: OA-DSP-091
+#[test]
+fn rows_are_in_order_of_age_whatever_order_the_entries_come_in() {
+    let ages = |entries: &[CoastEntry]| {
+        let (rows, _) = draw(entries);
+        texts(&rows)[1..].to_vec()
+    };
+    let (a, b, c) = (
+        entry("A", 1, Some(10)),
+        entry("B", 2, Some(20)),
+        entry("C", 3, Some(30)),
+    );
+    let want = [row("A", "0:10"), row("B", "0:20"), row("C", "0:30")];
+    for order in [
+        [a, b, c],
+        [a, c, b],
+        [b, a, c],
+        [b, c, a],
+        [c, a, b],
+        [c, b, a],
+    ] {
+        assert_eq!(ages(&order), want, "{order:?}");
+    }
+    // The same age and the same address: the first given stays first.
+    let first = entry("FIRST", 5, Some(7));
+    let second = entry("SECOND", 5, Some(7));
+    assert_eq!(
+        ages(&[first, second]),
+        [row("FIRST", "0:07"), row("SECOND", "0:07")]
+    );
+}
+
+// The list's room is its heading, its rows and the overflow row, each at the most a row holds.
+// REQ: OA-DSP-091
+#[test]
+fn the_capacity_is_the_heading_the_rows_and_the_overflow_row() {
+    let caps = coast_caps();
+    assert_eq!(caps.texts, 10);
+    assert_eq!(caps.text_bytes, 240);
 }

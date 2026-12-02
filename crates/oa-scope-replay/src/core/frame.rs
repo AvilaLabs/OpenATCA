@@ -136,6 +136,8 @@ pub struct Replay {
     pub spans: BlockSpans,
     /// The tracks coasting at the last [`replay_prepare`], for the coast list.
     pub coast: Vec<CoastEntry>,
+    /// Coasting tracks that did not fit `coast`, counted on the list.
+    pub coast_omitted: u32,
     pub view: View,
     model: Model,
     index: SceneIndex,
@@ -158,6 +160,7 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         set: oa_display::core::traffic::targets_checkpoint(&source.set)?,
         spans: block_spans_new(source.cfg.max_targets),
         coast: Vec::with_capacity(source.coast.capacity()),
+        coast_omitted: source.coast_omitted,
         view: source.view,
         model: source.model.clone(),
         index: source.index.clone(),
@@ -267,6 +270,7 @@ pub fn replay_new_with_top_inset(
         set: targets_new(cfg.max_targets)?,
         spans: block_spans_new(cfg.max_targets),
         coast: Vec::with_capacity(cfg.max_targets),
+        coast_omitted: 0,
         view,
         model,
         index,
@@ -459,7 +463,7 @@ pub(crate) fn replay_build_raw_with_after_gap(
 /// altitude filter, so those are unknown and open. The surveillance state is that of the safety
 /// layer when one was composed (a frozen picture failed, anything on the banner degraded) and
 /// unknown otherwise: a replay with no health data never claims the picture is normal.
-fn status_inputs(
+pub fn status_inputs(
     range_nm: f64,
     t_ns: i64,
     safety: Option<&SafetyStats>,
@@ -510,7 +514,7 @@ pub fn replay_prepare(
     t_ns: i64,
 ) -> ConvertStats {
     targets_clear(&mut r.set);
-    coast_entries_at(store, calls, t_ns, &r.cfg.convert, &mut r.coast);
+    r.coast_omitted = coast_entries_at(store, calls, t_ns, &r.cfg.convert, &mut r.coast);
     targets_at(store, calls, t_ns, &r.cfg.convert, &r.view.proj, &mut r.set)
 }
 
@@ -572,7 +576,7 @@ pub fn replay_build_prepared(
     } else {
         None
     };
-    let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast)?;
+    let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast, r.coast_omitted)?;
     build_status_area(
         &mut r.list,
         &r.view.proj,

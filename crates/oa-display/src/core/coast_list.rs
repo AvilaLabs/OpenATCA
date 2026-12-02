@@ -91,13 +91,19 @@ fn order_key(e: &CoastEntry) -> (u32, u32) {
     (e.age_s.unwrap_or(u32::MAX), e.addr)
 }
 
-/// Draws the coast list of `entries` into `l`. Allocates nothing. On an error the list is faulted.
+/// Draws the coast list of `entries` into `l`; `omitted` more tracks that the caller could not
+/// hand over for want of room are counted as listed and on `+n MORE`. Allocates nothing. On an
+/// error the list is faulted.
 pub fn build_coast_list(
     l: &mut DisplayList,
     proj: &Projection,
     entries: &[CoastEntry],
+    omitted: u32,
 ) -> Result<CoastListStats, DisplayError> {
-    let mut stats = CoastListStats::default();
+    let mut stats = CoastListStats {
+        listed: omitted,
+        ..CoastListStats::default()
+    };
     // The rows to show: the least ages, in order, kept by insertion into a small array.
     let mut rows: [Option<CoastEntry>; MAX_COAST_ROWS] = [None; MAX_COAST_ROWS];
     for e in entries {

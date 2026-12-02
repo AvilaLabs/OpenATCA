@@ -190,9 +190,8 @@ pub fn replay_ca_marks(ca: &ReplayCa, t_ns: i64) -> BlockMarks<'_> {
     BlockMarks {
         alerts: &ca.marks,
         flash: flash_at(t_ns),
-        // The replay has no flight data, so no altitude is assigned: the no-assigned form.
-        assigned: &[],
-        // No sector assignment either: every track is of unknown ownership, green with a full block.
+        // The replay has no flight data, so no altitude is assigned (the no-assigned form), and no
+        // sector assignment, so every track is of unknown ownership (green, with a full block).
         ..BlockMarks::default()
     }
 }

@@ -1018,7 +1018,7 @@ fn a_track_outside_the_circle_is_counted_not_silently_left_without_a_leader() {
         ..DEFAULT_STYLE
     };
     let (l, st) = draw(&[t], &one);
-    assert_eq!((st.with_vector, st.vector_bad_track), (0, 1));
+    assert_eq!((st.with_vector, st.vector_lost), (0, 1));
     assert_eq!(traffic_loss(&st), 1);
     assert!(lines_of(&l)
         .iter()
@@ -3362,4 +3362,115 @@ fn a_list_of_marks_holds_at_most_the_largest_number_of_targets() {
     };
     assert!(build(MAX_TARGETS).is_ok());
     assert!(build(MAX_TARGETS + 1).is_err());
+}
+
+// The symbol centres are the projected positions in whole pixels: targets far apart on the map
+// are far apart to the declutter and keep the east, and the order of the choices is the order of
+// the addresses.
+// REQ: OA-DSP-040
+#[test]
+fn targets_far_apart_on_the_map_keep_the_east() {
+    let (set, p) = crowd(&[(-200, 30), (190, -40), (7, 0)]);
+    let (mut scratch, mut out) = scratch_and_out(3);
+    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    assert_eq!(
+        out.iter().map(|l| (l.address, l.dir)).collect::<Vec<_>>(),
+        [(1, LeaderDir::E), (2, LeaderDir::E), (3, LeaderDir::E)]
+    );
+}
+
+// The history dots of the second target are its own, in the set's own rows, and a dot that cannot
+// be projected is counted.
+// REQ: OA-DSP-046
+#[test]
+fn each_target_draws_its_own_history_and_counts_a_dot_it_cannot_place() {
+    let p = proj();
+    let c = centre();
+    let spot = |dx: i32, dy: i32| {
+        let (lat, lon) = oa_display::project::unproject(&p, c.0 + dx * 16, c.1 + dy * 16).unwrap();
+        (lat, lon)
+    };
+    let (a_lat, a_lon) = spot(-100, 0);
+    let (b_lat, b_lon) = spot(100, 0);
+    let mut a = plain(a_lat, a_lon);
+    a.addr = 1;
+    a.trail = [(0, 0); MAX_TRAIL];
+    let mut b = plain(b_lat, b_lon);
+    b.addr = 2;
+    b.trail = [(0, 0); MAX_TRAIL];
+    // Target a: one dot at (-100, 20). Target b: two dots, at (100, 40) and (100, 60).
+    let da = spot(-100, 20);
+    let db = [spot(100, 40), spot(100, 60)];
+    a.trail[0] = da;
+    a.trail_len = 1;
+    b.trail[0] = db[0];
+    b.trail[1] = db[1];
+    b.trail_len = 2;
+    let (l, st) = draw(&[a, b], &DEFAULT_STYLE);
+    let dots: Vec<(i32, i32)> = (0..l.rects.x0.len())
+        .filter(|&i| l.rects.layer[i] == LAYER_TRAIL)
+        .map(|i| {
+            (
+                (l.rects.x0[i] + l.rects.x1[i]) / 2 / 16,
+                (l.rects.y0[i] + l.rects.y1[i]) / 2 / 16,
+            )
+        })
+        .collect();
+    let near = |got: (i32, i32), dx: i32, dy: i32| {
+        let want = ((c.0 / 16) + dx, (c.1 / 16) + dy);
+        (got.0 - want.0).abs() <= 1 && (got.1 - want.1).abs() <= 1
+    };
+    assert_eq!(dots.len(), 3, "{dots:?}");
+    assert!(near(dots[0], -100, 20), "{dots:?}");
+    assert!(near(dots[1], 100, 40), "{dots:?}");
+    assert!(near(dots[2], 100, 60), "{dots:?}");
+    assert_eq!(st.trail_dropped, 0);
+    // A history position that cannot be projected (the antipode of the centre, which is found by
+    // a search about the opposite side of the globe) is counted and the rest are drawn.
+    let opposite = (-ORD.0, ORD.1 + 1_800_000_000);
+    let antipode = (-120..=120)
+        .flat_map(|i| (-120..=120).map(move |j| (i, j)))
+        .map(|(i, j)| (opposite.0 + i * 500_000, opposite.1 + j * 500_000))
+        .find(|&(lat, lon)| project(&p, lat, lon).is_none())
+        .expect("a position the projection cannot place");
+    b.trail[1] = antipode;
+    let (_, st) = draw(&[a, b], &DEFAULT_STYLE);
+    assert_eq!(st.trail_dropped, 1);
+}
+
+// The block policy given to the span builder is applied: a symbol-only block has no text, and the
+// same target without the policy has its block.
+// REQ: OA-DSP-040
+#[test]
+fn the_span_builder_applies_the_block_policy() {
+    let mut t = plain(ORD.0, ORD.1);
+    t.addr = 9;
+    t.callsign = callsign("AAL9");
+    t.alt_ft = NO_ALT;
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &t).unwrap();
+    let policy = [TrafficBlockPolicy {
+        address: 9,
+        detail: TrafficBlockDetail::SymbolOnly,
+        flight_callsign: None,
+        ground: TrafficGround::NotReported,
+        flight_plan_in_doubt: false,
+    }];
+    let rows = |policy: Option<&[TrafficBlockPolicy]>| {
+        let mut spans = block_spans_new(1);
+        let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+        build_traffic_spans(
+            &mut l,
+            &proj(),
+            &oa_geo::wgs84(),
+            &set,
+            &DEFAULT_STYLE,
+            policy,
+            &mut spans,
+        )
+        .unwrap();
+        block_span(&spans, 0).map_or(0, |(_, n)| n)
+    };
+    assert!(rows(None) >= 2);
+    assert_eq!(rows(Some(&policy)), 0);
 }

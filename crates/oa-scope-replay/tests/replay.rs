@@ -1284,6 +1284,9 @@ fn the_vector_leader_and_diagnostics_flags_reach_the_frames() {
     // Naming the direction fixes it: the run is the same every time.
     let named = ["--leader-dir", "E", "--hashes-only"];
     assert_eq!(hashes("named", &named), hashes("named2", &named));
+    // The three aircraft of the clip are a mile apart: their east blocks cover each other, so the
+    // declutter moves some, and the default run is not the run with every block fixed east.
+    assert_ne!(hashes("named", &named), base);
 }
 
 // REQ: OA-DSP-044
@@ -3746,14 +3749,15 @@ fn a_negative_time_or_an_old_time_below_the_boundary_is_refused() {
 #[test]
 fn the_coast_list_has_the_coasting_tracks_with_the_age_of_their_measurement() {
     let list = |store: &RowStore, t_ns: i64| {
-        let mut out = Vec::new();
-        coast_entries_at(
+        let mut out = Vec::with_capacity(8);
+        let omitted = coast_entries_at(
             store,
             &Callsigns::default(),
             t_ns,
             &DEFAULT_CONVERT,
             &mut out,
         );
+        assert_eq!(omitted, 0);
         out.iter().map(|e| (e.addr, e.age_s)).collect::<Vec<_>>()
     };
     let coasting = aged_store(Some(T0 - 12 * S), O_COAST | O_TICK);
@@ -3808,4 +3812,189 @@ fn a_replay_frame_has_the_status_area_and_the_coast_list() {
             .any(|t| t.starts_with("000002") && t.ends_with("0:00")),
         "{texts:?}"
     );
+}
+
+// A list that is full does not grow (a frame allocates nothing): the tracks that did not fit are
+// counted, and the entries that fit are the lowest addresses.
+// REQ: OA-DSP-091
+#[test]
+fn a_full_coast_list_counts_what_did_not_fit_and_never_grows() {
+    let mut o = output_new(4);
+    for addr in 1..=3 {
+        push(
+            &mut o,
+            T0,
+            addr,
+            ORD,
+            (0.0, 0.0),
+            f32::NAN,
+            COV,
+            O_COAST | O_TICK,
+        );
+    }
+    let store = store_of(&o);
+    let mut out = Vec::with_capacity(2);
+    let cap = out.capacity();
+    let omitted = coast_entries_at(
+        &store,
+        &Callsigns::default(),
+        T0,
+        &DEFAULT_CONVERT,
+        &mut out,
+    );
+    assert_eq!(out.capacity(), cap);
+    assert_eq!(out.len() + omitted as usize, 3);
+    assert_eq!(omitted as usize, 3 - cap.min(3));
+    assert!(out.iter().map(|e| e.addr).eq(1..=out.len() as u32));
+}
+
+// Every count of a frame is added to the run's, once for each frame: two frames of distinct counts
+// give twice each, and the most drawn is the larger.
+// REQ: OA-DSP-046
+#[test]
+fn a_run_adds_up_every_count_of_every_frame() {
+    let tf = oa_display::traffic::TrafficStats {
+        drawn: 3,
+        off_screen: 5,
+        cs_conflict: 7,
+        r95_unknown: 11,
+        alt_display_clamped: 13,
+        gs_display_clamped: 17,
+        refused: 19,
+        malformed: 23,
+        inconsistent: 29,
+        invalid_position: 31,
+        unprojectable: 37,
+        vector_lost: 41,
+        circle_failed: 43,
+        circle_radius_clamped: 47,
+        trail_dropped: 53,
+        text_clipped: 59,
+        ..Default::default()
+    };
+    let cv = ConvertStats {
+        ended: 61,
+        off_map: 67,
+        reacq_age_unrepresentable: 71,
+        time_overflow: 73,
+        invalid_position: 79,
+        unprojectable: 83,
+        trail_dropped: 89,
+        columns_inconsistent: 97,
+        ..Default::default()
+    };
+    let mut tot = cli::RunTotals::default();
+    cli::totals_add(&mut tot, &tf, &cv, 1, true);
+    let mut small = tf;
+    small.drawn = 2;
+    cli::totals_add(&mut tot, &small, &cv, 0, false);
+    assert_eq!(
+        tot,
+        cli::RunTotals {
+            most_drawn: 3,
+            frames_with_refused: 1,
+            ended: 122,
+            off_map: 134,
+            off_screen: 10,
+            cs_conflict: 14,
+            r95_unknown: 22,
+            alt_display_clamped: 26,
+            gs_display_clamped: 34,
+            refused: 38,
+            malformed: 46,
+            inconsistent: 58,
+            invalid_position: 62,
+            unprojectable: 74,
+            vector_lost: 82,
+            circle_failed: 86,
+            circle_radius_clamped: 94,
+            trail_dropped: 106,
+            text_clipped: 118,
+            stamp_clipped: 1,
+            convert_invalid_position: 158,
+            convert_unprojectable: 166,
+            convert_trail_dropped: 178,
+            reacq_age_unrepresentable: 142,
+            time_overflow: 146,
+            columns_inconsistent: 194,
+        }
+    );
+}
+
+// The status area's surveillance state is that of the safety layer: unknown with none, failed when
+// the picture is frozen, degraded when anything is on the banner, normal otherwise; its time is the
+// time of the day of the frame, its range whole, and its unowned count that of the frame.
+// REQ: OA-DSP-025
+#[test]
+fn the_status_area_reads_the_safety_layer_the_clock_and_the_ownership_count() {
+    use oa_display::safety::SafetyStats;
+    use oa_display::status_area::SurveillanceState as S_;
+    use oa_scope_replay::frame::status_inputs;
+    let tf = oa_display::traffic::TrafficStats {
+        ownership_unknown_tracks: 4,
+        ..Default::default()
+    };
+    let state = |s: Option<&SafetyStats>| status_inputs(30.0, T0, s, &tf).surveillance;
+    assert_eq!(state(None), S_::Unknown);
+    let calm = SafetyStats::default();
+    assert_eq!(state(Some(&calm)), S_::Normal);
+    let banner = SafetyStats {
+        banner_lines: 1,
+        ..calm
+    };
+    assert_eq!(state(Some(&banner)), S_::Degraded);
+    let frozen = SafetyStats {
+        frozen: true,
+        ..calm
+    };
+    assert_eq!(state(Some(&frozen)), S_::Failed);
+    // Frozen outranks a banner.
+    let both = SafetyStats {
+        frozen: true,
+        banner_lines: 3,
+        ..calm
+    };
+    assert_eq!(state(Some(&both)), S_::Failed);
+    let i = status_inputs(29.6, 0, None, &tf);
+    assert_eq!(i.utc_seconds_of_day, Some(0));
+    assert_eq!(i.range_nm, 30);
+    assert_eq!(i.unowned_tracks, 4);
+    assert_eq!(
+        (i.altimeter_hundredths, i.filter_low_hundreds),
+        (None, None)
+    );
+    // 86 399 s into the day, and a time before 1970 reads as the time of its own day.
+    assert_eq!(
+        status_inputs(1.0, 86_399 * S, None, &tf).utc_seconds_of_day,
+        Some(86_399)
+    );
+    assert_eq!(
+        status_inputs(1.0, 86_400 * S, None, &tf).utc_seconds_of_day,
+        Some(0)
+    );
+    assert_eq!(
+        status_inputs(1.0, -S, None, &tf).utc_seconds_of_day,
+        Some(86_399)
+    );
+}
+
+// A track is still listed when its newest row is exactly the stale time old, and not a nanosecond
+// after.
+// REQ: OA-DSP-091
+#[test]
+fn a_coasting_track_is_listed_up_to_and_including_the_stale_time() {
+    let coasting = aged_store(Some(T0), O_COAST | O_TICK);
+    let list = |t_ns: i64| {
+        let mut out = Vec::with_capacity(4);
+        coast_entries_at(
+            &coasting,
+            &Callsigns::default(),
+            t_ns,
+            &DEFAULT_CONVERT,
+            &mut out,
+        );
+        out.len()
+    };
+    assert_eq!(list(T0 + DEFAULT_CONVERT.stale_ns), 1);
+    assert_eq!(list(T0 + DEFAULT_CONVERT.stale_ns + 1), 0);
 }

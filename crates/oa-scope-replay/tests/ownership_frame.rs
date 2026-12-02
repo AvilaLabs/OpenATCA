@@ -511,3 +511,63 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
         .iter()
         .all(|line| !line.starts_with("AREA PROXIMITY ") && !line.starts_with("APPROACH PATH ")));
 }
+
+// The safety layer's block policy reaches a frame that is built with marks on its blocks: with a
+// policy that allows the altitude only, the block is the altitude only, and without the policy it
+// is the full block.
+// REQ: OA-DSP-040
+#[test]
+fn the_block_policy_applies_to_a_frame_built_with_marks() {
+    use oa_display::traffic::{BlockMarks, TrafficBlockDetail, TrafficBlockPolicy, TrafficGround};
+    use oa_scope_replay::frame::{replay_build_prepared, replay_prepare};
+    let mut replay = replay_new(
+        model(),
+        &ReplayConfig {
+            centre_lat_e7: 419_786_000,
+            centre_lon_e7: -879_048_000,
+            range_nm: 30.0,
+            width: WIDTH,
+            height: HEIGHT,
+            max_targets: 4,
+            style: DEFAULT_STYLE,
+            convert: DEFAULT_CONVERT,
+        },
+    )
+    .unwrap();
+    let (states, inhibits, feeds) = safety_inputs();
+    let policy = [TrafficBlockPolicy {
+        address: ADDR,
+        detail: TrafficBlockDetail::AltitudeOnly,
+        flight_callsign: None,
+        ground: TrafficGround::NotReported,
+        flight_plan_in_doubt: false,
+    }];
+    let safety = |policy| ReplaySafety {
+        states: &states,
+        inhibits: &inhibits,
+        feeds: &feeds,
+        newest_track_ns: Some(T0),
+        frozen_limit_ns: S,
+        use_reserved_status_header: false,
+        traffic_block_policies: policy,
+    };
+    let store = store_of(&output());
+    let marks = BlockMarks::default();
+    let mut blocks = |policy| {
+        let t = T0 + S;
+        let convert = replay_prepare(&mut replay, &store, &callsigns(), t);
+        let info = replay_build_prepared(
+            &mut replay,
+            &convert,
+            t,
+            "T+1S",
+            Some(&safety(policy)),
+            None,
+            Some(&marks),
+        )
+        .unwrap();
+        (info.traffic.full_blocks, info.traffic.altitude_only_blocks)
+    };
+    assert_eq!(blocks(None), (1, 0));
+    assert_eq!(blocks(Some(&policy)), (0, 1));
+}
