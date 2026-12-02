@@ -41,7 +41,7 @@ use oa_track::radar::RadarPlot;
 use oa_track::DEFAULT_CONFIG;
 use oa_track::{
     output_clear, to_e7, tracker_live, tracker_predict, Measurement, TrackerStats, NONE_I32,
-    NO_ADDR, NO_IDENT, O_IDENTITY_UNCONFIRMED, RADAR_KEY_BASE,
+    NO_IDENT, O_IDENTITY_UNCONFIRMED, RADAR_KEY_BASE,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
