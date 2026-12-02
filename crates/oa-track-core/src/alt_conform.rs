@@ -141,7 +141,7 @@ mod tests {
         last
     }
 
-    // REQ: OA-CA-001 (nearest; no altitude-conformance requirement exists yet)
+    // REQ: OA-CA-001
     #[test]
     fn no_reference_is_never_judged() {
         let mut m = AltConformMem::default();
