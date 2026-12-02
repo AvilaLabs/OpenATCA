@@ -23,6 +23,10 @@
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("this crate supports 64-bit targets only");
 
+// The in-crate tests include the integration tests' world code, which names this crate.
+#[cfg(test)]
+extern crate self as oa_track;
+
 pub mod core;
 pub mod shell;
 

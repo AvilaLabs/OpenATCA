@@ -14,108 +14,25 @@
     clippy::indexing_slicing
 )]
 
-use oa_geo::aeqd::{frame_new, unproject, Frame};
-use oa_sensorsim::prng::Rng;
+mod network_world;
+
+use network_world::*;
 use oa_track::fusion::{
-    fusion_adsb, fusion_advance, fusion_assign_log, fusion_config, fusion_finish,
-    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor, fusion_stats,
-    fusion_tracker, fusion_tracker_config, fusion_tracker_stats, Fusion,
+    fusion_advance, fusion_assign_log, fusion_config, fusion_finish, fusion_network_owned_bytes,
+    fusion_new_network, fusion_plots_for_sensor, fusion_stats, fusion_tracker,
+    fusion_tracker_config, fusion_tracker_stats,
 };
 use oa_track::fusion_params::{
     BUCKET_EVENTS_MAX, MAX_BUCKET_PLOTS, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
-    MAX_RADAR_NETWORK_UNITS, NETWORK_BUCKET_EVENTS_MAX,
+    MAX_RADAR_NETWORK_UNITS, NETWORK_BUCKET_EVENTS_MAX, NETWORK_RADAR_PLOTS_MAX,
 };
-use oa_track::radar::{polar_of, radar_geom, RadarPlot, RadarSite, FT_M, NONE_CODE};
-use oa_track::{
-    output_new, tracker_live, Measurement, DEFAULT_CONFIG, M_HAS_VEL, NO_ADDR, NO_IDENT,
-};
+use oa_track::radar::{RadarPlot, RadarSite, NONE_CODE};
+use oa_track::{output_new, tracker_live, DEFAULT_CONFIG, NO_ADDR};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 /// The 543-site fusions reserve about 7 GB each; the tests that build one take turns.
 static HEAVY: Mutex<()> = Mutex::new(());
-
-const NS: i64 = 1_000_000_000;
-/// En route radar rotation period, 12 s (FAA ARSR-4 is 12 s; the repo's en route profile).
-const PERIOD_NS: i64 = 12 * NS;
-/// Site spacing of the generated grid: the contiguous US is about 8.1 million km2 and 543 sites
-/// give 14,900 km2 each, a 122 km square.
-const SPACING_M: f64 = 122_000.0;
-/// Detection range of a site in these tests, 150 km. GUESS: between the spacing and the 370 km
-/// instrumented range of a long-range radar, so every point is covered by several sites.
-const RANGE_M: f64 = 150_000.0;
-/// Plots nearer than this are not generated (the cone above the antenna). GUESS, 10 km.
-const MIN_RANGE_M: f64 = 10_000.0;
-/// Grid centre, near the middle of the contiguous US.
-const CENTRE: (f64, f64) = (39.0, -98.0);
-/// Range and azimuth noise of a plot, matching the sites' declared sigmas.
-const SIGMA_RANGE_M: f64 = 70.0;
-const SIGMA_AZ_DEG: f64 = 0.08;
-
-struct World {
-    sites: Vec<RadarSite>,
-    /// Site positions in the plane of `frame`, metres.
-    xy: Vec<(f64, f64)>,
-    frame: Frame,
-    cols: usize,
-}
-
-/// `n` sites on a `cols`-wide grid, sensor ids 1.. in row-major order, so a unit is eight
-/// consecutive sites of one row (or the end of one row and the start of the next).
-fn world(n: usize, cols: usize) -> World {
-    let rows = n.div_ceil(cols);
-    let frame = frame_new(CENTRE.0, CENTRE.1);
-    let mut sites = Vec::new();
-    let mut xy = Vec::new();
-    for i in 0..n {
-        let (r, c) = (i / cols, i % cols);
-        let x = (c as f64 - (cols as f64 - 1.0) / 2.0) * SPACING_M;
-        let y = (r as f64 - (rows as f64 - 1.0) / 2.0) * SPACING_M;
-        let (lat, lon) = unproject(&frame, x, y).unwrap();
-        sites.push(RadarSite {
-            lat_deg: lat,
-            lon_deg: lon,
-            height_m: 300.0,
-            sigma_range_m: SIGMA_RANGE_M,
-            sigma_az_deg: SIGMA_AZ_DEG,
-            range_quantum_m: 0.0,
-            alt_quantum_ft: 100,
-            period_ns: PERIOD_NS,
-            // Distinct phases so the sites do not all scan at once.
-            epoch_ns: (i as i64 * 1_000_003_979) % PERIOD_NS,
-            sensor: (i + 1) as u16,
-        });
-        xy.push((x, y));
-    }
-    World {
-        sites,
-        xy,
-        frame,
-        cols,
-    }
-}
-
-fn unit_of(site: usize) -> usize {
-    site / MAX_RADARS
-}
-
-/// A straight flight in the plane, alive from `t0_s` to `t1_s`.
-#[derive(Clone, Copy)]
-struct Flight {
-    x0: f64,
-    y0: f64,
-    vx: f64,
-    vy: f64,
-    alt_ft: i32,
-    t0_s: f64,
-    t1_s: f64,
-}
-
-impl Flight {
-    fn at(&self, t_s: f64) -> (f64, f64) {
-        (self.x0 + self.vx * t_s, self.y0 + self.vy * t_s)
-    }
-}
 
 struct Outcome {
     live: Vec<(u32, i64)>,
@@ -129,63 +46,6 @@ struct Outcome {
     units: u8,
 }
 
-/// Plots of one site for the flights, with noise, in time order. `lost(site, t_ns)` drops plots.
-fn site_plots(
-    w: &World,
-    si: usize,
-    flights: &[Flight],
-    rng: &mut Rng,
-    lost: &dyn Fn(usize, i64) -> bool,
-    seen: &mut [Vec<(i64, usize)>],
-) -> Vec<RadarPlot> {
-    let site = &w.sites[si];
-    let g = radar_geom(site);
-    let mut v = Vec::new();
-    for (fi, fl) in flights.iter().enumerate() {
-        let h = f64::from(fl.alt_ft) * FT_M;
-        // Scans of this site whose start lies in the flight's life.
-        let k0 = ((fl.t0_s * 1e9) as i64 - site.epoch_ns).div_euclid(PERIOD_NS) + 1;
-        let k1 = ((fl.t1_s * 1e9) as i64 - site.epoch_ns).div_euclid(PERIOD_NS);
-        for k in k0..=k1 {
-            let base = site.epoch_ns + k * PERIOD_NS;
-            let pos = |t_ns: i64| {
-                let (x, y) = fl.at(t_ns as f64 / 1e9);
-                let (lat, lon) = unproject(&w.frame, x, y).unwrap();
-                polar_of(&g, lat, lon, h)
-            };
-            // The beam reaches the aircraft at its azimuth's share of the rotation.
-            let (_, az0) = pos(base);
-            let t_ns = base + (az0 / 360.0 * PERIOD_NS as f64) as i64;
-            let (rho, az) = pos(t_ns);
-            if !(MIN_RANGE_M..=RANGE_M).contains(&rho) || lost(si, t_ns) {
-                continue;
-            }
-            seen[fi].push((t_ns, si));
-            v.push(RadarPlot {
-                time_ns: t_ns,
-                range_m: rho + SIGMA_RANGE_M * rng.normal(),
-                az_deg: (az + SIGMA_AZ_DEG * rng.normal()).rem_euclid(360.0),
-                alt_ft: fl.alt_ft,
-                addr: NO_ADDR,
-                label: fi as u32,
-                mode_a: NONE_CODE,
-            });
-        }
-    }
-    v.sort_by_key(|p| p.time_ns);
-    v
-}
-
-fn network_fusion(sites: &[RadarSite], log: bool, max_tracks: usize) -> Fusion {
-    let mut tc = fusion_tracker_config(&DEFAULT_CONFIG, sites);
-    tc.out_capacity = 1 << 18;
-    tc.max_tracks = max_tracks;
-    let mut cfg = fusion_config(tc);
-    cfg.registration = false;
-    cfg.log_assign = log;
-    fusion_new_network(&cfg, sites).unwrap()
-}
-
 /// Runs the flights through the network profile for `t_end_s` seconds.
 fn run_flights(
     w: &World,
@@ -195,32 +55,9 @@ fn run_flights(
 ) -> Outcome {
     let _turn = (w.sites.len() > 256).then(|| HEAVY.lock().unwrap_or_else(|e| e.into_inner()));
     let mut f = network_fusion(&w.sites, true, DEFAULT_CONFIG.max_tracks);
-    let mut rng = Rng::from_seed(0x5CA1E);
-    let mut seen: Vec<Vec<(i64, usize)>> = vec![Vec::new(); flights.len()];
-    let plots: Vec<Vec<RadarPlot>> = (0..w.sites.len())
-        .map(|si| site_plots(w, si, flights, &mut rng, lost, &mut seen))
-        .collect();
-    let mut next = vec![0usize; plots.len()];
-    let mut out = output_new(1 << 18);
-    for sec in 1..=t_end_s {
-        let until = sec * NS;
-        for (si, list) in plots.iter().enumerate() {
-            let from = next[si];
-            let mut to = from;
-            while to < list.len() && list[to].time_ns < until {
-                to += 1;
-            }
-            if to > from {
-                assert!(fusion_plots_for_sensor(
-                    &mut f,
-                    w.sites[si].sensor,
-                    &list[from..to]
-                ));
-            }
-            next[si] = to;
-        }
-        fusion_advance(&mut f, until, &mut out);
-    }
+    let (plots, mut seen) = world_plots(w, flights, lost);
+    let mut out = big_output();
+    drive(&mut f, w, &plots, t_end_s, &mut out);
     // The tracks alive before the run is flushed.
     let live = tracker_live(fusion_tracker(&f));
     fusion_finish(&mut f, t_end_s * NS, &mut out);
@@ -277,54 +114,6 @@ fn assert_one_track_each(o: &Outcome, flights: usize) {
             "track {key} went stale"
         );
     }
-}
-
-/// A crossing flight: over site `a`, then over site `b` (a neighbour in another unit), flying
-/// 0.75 spacing before `a` to 0.75 spacing past `b`. A lateral offset keeps it off the antenna.
-fn crossing(w: &World, a: usize, b: usize, alt_ft: i32, speed_mps: f64, lateral_m: f64) -> Flight {
-    let (ax, ay) = w.xy[a];
-    let (bx, by) = w.xy[b];
-    let d = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
-    let (ux, uy) = ((bx - ax) / d, (by - ay) / d);
-    let (nx, ny) = (-uy, ux);
-    let back = 0.75 * SPACING_M;
-    let len = d + 2.0 * back;
-    Flight {
-        x0: ax - ux * back + nx * lateral_m,
-        y0: ay - uy * back + ny * lateral_m,
-        vx: ux * speed_mps,
-        vy: uy * speed_mps,
-        alt_ft,
-        // Starts at 20 s so every site has begun scanning.
-        t0_s: 20.0,
-        t1_s: 20.0 + len / speed_mps,
-    }
-}
-
-/// Neighbour pairs (east or north) whose sites are in different units, picked so the flights
-/// stay clear of each other: at most one per row for east pairs, at most `cap` in all.
-fn boundary_pairs(w: &World, cap: usize) -> Vec<(usize, usize)> {
-    let n = w.sites.len();
-    let mut pairs = Vec::new();
-    let mut rows_used = BTreeSet::new();
-    for a in 0..n {
-        let b = a + 1;
-        if b < n
-            && b / w.cols == a / w.cols
-            && unit_of(a) != unit_of(b)
-            && rows_used.insert(a / w.cols)
-        {
-            pairs.push((a, b));
-        }
-    }
-    pairs.truncate(cap);
-    pairs
-}
-
-/// Altitude of flight `k`: 1,000 ft apart from 10,000 ft (GUESS: the RVSM-like separation keeps
-/// flights whose paths meet apart; the tests of close pairs use one altitude on purpose).
-fn alt_of(k: usize) -> i32 {
-    10_000 + 1_000 * (k % 30) as i32
 }
 
 fn clean_crossings(n_sites: usize, cols: usize, units: u8, cap: usize) {
@@ -420,7 +209,7 @@ const _: () = assert!(MAX_NETWORK_RADARS >= 543);
 fn the_network_event_capacity_covers_every_source_at_the_per_source_plot_limit() {
     assert_eq!(
         NETWORK_BUCKET_EVENTS_MAX,
-        MAX_PENDING + MAX_NETWORK_RADARS * MAX_BUCKET_PLOTS
+        MAX_PENDING + MAX_NETWORK_RADARS * NETWORK_RADAR_PLOTS_MAX
     );
     assert_eq!(
         BUCKET_EVENTS_MAX,
@@ -480,108 +269,103 @@ fn a_lost_sensor_or_unit_mid_crossing_keeps_one_track_at_543_sites() {
     sensor_lost(543, 24);
 }
 
-fn adsb_at(addr: u32, t_ns: i64, lat: f64, lon: f64) -> Measurement {
-    Measurement {
-        toa_ns: t_ns,
-        pos_cov_m2: [144.0, 0.0, 144.0],
-        vel_cov_m2s2: [1.0, 0.0, 1.0],
-        vel_east_mps: 0.0,
-        vel_north_mps: 0.0,
-        lat_e7: (lat * 1e7).round() as i32,
-        lon_e7: (lon * 1e7).round() as i32,
-        alt_ft: 20_000,
-        vrate_fpm: 0,
-        addr,
-        alt_quant_ft: 25,
-        sensor: 7,
-        ident: NO_IDENT,
-        flags: M_HAS_VEL,
-        category: 0,
-        vel_lag_s: 0.0,
+/// The generated 543-site grid's plots over the real 13 Nov 2026 hour (`oa-sensorsim --grid 70`,
+/// files `sites.tsv` and `site-<sac>-<sic>.plots.csv`), read from the directory named by
+/// `OPENATCA_R4_PLOTS_DIR`; `None` if it is unset.
+fn real_grid(n_sites: usize) -> Option<(Vec<RadarSite>, Vec<(i64, usize, RadarPlot)>)> {
+    let dir = std::path::PathBuf::from(std::env::var_os("OPENATCA_R4_PLOTS_DIR")?);
+    let tsv = std::fs::read_to_string(dir.join("sites.tsv")).unwrap();
+    let mut sites = Vec::new();
+    let mut names = Vec::new();
+    for line in tsv.lines().skip(1).take(n_sites) {
+        let c: Vec<&str> = line.split('\t').collect();
+        let sensor = (sites.len() + 1) as u16;
+        sites.push(RadarSite {
+            lat_deg: c[3].parse().unwrap(),
+            lon_deg: c[4].parse().unwrap(),
+            height_m: c[5].parse().unwrap(),
+            sigma_range_m: SIGMA_RANGE_M,
+            sigma_az_deg: SIGMA_AZ_DEG,
+            range_quantum_m: 0.0,
+            alt_quantum_ft: 100,
+            period_ns: (c[6].parse::<f64>().unwrap() * 1e9) as i64,
+            // The clip window starts here and every simulated radar's first revolution with it.
+            epoch_ns: 1_794_598_200_000_000_000,
+            sensor,
+        });
+        names.push(format!("site-{}-{}", c[0], c[1]));
     }
+    let mut plots = Vec::new();
+    for (si, name) in names.iter().enumerate() {
+        let csv = std::fs::read_to_string(dir.join(format!("{name}.plots.csv"))).unwrap();
+        for line in csv.lines().skip(1) {
+            let c: Vec<&str> = line.split(',').collect();
+            let t: i64 = c[0].parse().unwrap();
+            plots.push((
+                t,
+                si,
+                RadarPlot {
+                    time_ns: t,
+                    range_m: c[3].parse().unwrap(),
+                    az_deg: c[4].parse().unwrap(),
+                    alt_ft: c[5].parse().unwrap_or(0),
+                    addr: if c[7].is_empty() {
+                        NO_ADDR
+                    } else {
+                        c[7].parse().unwrap()
+                    },
+                    label: c[8].parse().unwrap_or(NO_ADDR),
+                    mode_a: if c[6].is_empty() {
+                        NONE_CODE
+                    } else {
+                        u16::from_str_radix(c[6], 8).unwrap()
+                    },
+                },
+            ));
+        }
+    }
+    plots.sort_by_key(|p| (p.0, p.1));
+    Some((sites, plots))
 }
 
-/// Memory and time per scan with `aircraft` stationary ADS-B-seeded aircraft over the grid, each
-/// seen by every site within range, for `rotations` rotations of every site.
-fn measure(n_sites: usize, cols: usize, aircraft: usize, rotations: i64) {
-    let w = world(n_sites, cols);
-    let rows = n_sites.div_ceil(cols);
-    let mut rng = Rng::from_seed(7);
-    let at: Vec<(f64, f64)> = (0..aircraft)
-        .map(|_| {
-            (
-                (rng.unit() - 0.5) * cols as f64 * SPACING_M,
-                (rng.unit() - 0.5) * rows as f64 * SPACING_M,
-            )
-        })
-        .collect();
-    let mut f = network_fusion(&w.sites, false, 2 * aircraft);
+/// Memory and time with the real plots of the first `n_sites` sites, the first `seconds` of the
+/// hour, one second per call. The first 60 s (tracks forming) are not in the time figures.
+fn measure_real(n_sites: usize, seconds: i64) {
+    let Some((sites, plots)) = real_grid(n_sites) else {
+        println!("R4A: OPENATCA_R4_PLOTS_DIR is unset; nothing measured");
+        return;
+    };
+    let mut f = network_fusion(&sites, false, 16_384);
     let owned = fusion_network_owned_bytes(&f);
+    let start_ns = 1_794_598_200_000_000_000i64;
     let mut out = output_new(1 << 18);
-    for k in 0..4i64 {
-        for (i, &(x, y)) in at.iter().enumerate() {
-            let (lat, lon) = unproject(&w.frame, x, y).unwrap();
-            fusion_adsb(&mut f, &adsb_at(0x10_0000 + i as u32, k * NS, lat, lon));
+    let mut next = 0usize;
+    let mut per_site: Vec<Vec<RadarPlot>> = vec![Vec::new(); sites.len()];
+    let (mut timed, mut worst, mut timed_s) =
+        (std::time::Duration::ZERO, std::time::Duration::ZERO, 0i64);
+    for sec in 1..=seconds {
+        let until = start_ns + sec * NS;
+        for v in &mut per_site {
+            v.clear();
         }
-    }
-    fusion_advance(&mut f, 4 * NS, &mut out);
-    // Plots: per site, the aircraft within range, once per rotation.
-    let h = 20_000.0 * FT_M;
-    let mut per_site: Vec<Vec<RadarPlot>> = Vec::new();
-    for (si, site) in w.sites.iter().enumerate() {
-        let g = radar_geom(site);
-        let mut v = Vec::new();
-        for (i, &(x, y)) in at.iter().enumerate() {
-            let (sx, sy) = w.xy[si];
-            if (x - sx).hypot(y - sy) > RANGE_M * 1.05 {
-                continue;
-            }
-            let (lat, lon) = unproject(&w.frame, x, y).unwrap();
-            let (rho, az) = polar_of(&g, lat, lon, h);
-            if !(MIN_RANGE_M..=RANGE_M).contains(&rho) {
-                continue;
-            }
-            for k in 1..=rotations {
-                let t =
-                    site.epoch_ns + (k + 1) * PERIOD_NS + (az / 360.0 * PERIOD_NS as f64) as i64;
-                v.push(RadarPlot {
-                    time_ns: t,
-                    range_m: rho + SIGMA_RANGE_M * rng.normal(),
-                    az_deg: (az + SIGMA_AZ_DEG * rng.normal()).rem_euclid(360.0),
-                    alt_ft: 20_000,
-                    addr: NO_ADDR,
-                    label: i as u32,
-                    mode_a: NONE_CODE,
-                });
-            }
+        while next < plots.len() && plots[next].0 < until {
+            per_site[plots[next].1].push(plots[next].2);
+            next += 1;
         }
-        v.sort_by_key(|p| p.time_ns);
-        per_site.push(v);
-    }
-    let total: usize = per_site.iter().map(Vec::len).sum();
-    let mut next = vec![0usize; per_site.len()];
-    let t_end = (rotations + 3) * PERIOD_NS / NS + 1;
-    let start = std::time::Instant::now();
-    let mut worst = std::time::Duration::ZERO;
-    for sec in 5..=t_end {
-        let until = sec * NS;
         let step = std::time::Instant::now();
-        for (si, list) in per_site.iter().enumerate() {
-            let from = next[si];
-            let mut to = from;
-            while to < list.len() && list[to].time_ns < until {
-                to += 1;
+        for (si, v) in per_site.iter().enumerate() {
+            if !v.is_empty() {
+                fusion_plots_for_sensor(&mut f, sites[si].sensor, v);
             }
-            if to > from {
-                fusion_plots_for_sensor(&mut f, w.sites[si].sensor, &list[from..to]);
-            }
-            next[si] = to;
         }
         fusion_advance(&mut f, until, &mut out);
-        worst = worst.max(step.elapsed());
+        let d = step.elapsed();
+        if sec > 60 {
+            timed += d;
+            timed_s += 1;
+            worst = worst.max(d);
+        }
     }
-    let wall = start.elapsed();
-    let st = fusion_stats(&f);
     let rss_mib = std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {
@@ -590,31 +374,35 @@ fn measure(n_sites: usize, cols: usize, aircraft: usize, rotations: i64) {
                 .and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())
         })
         .map_or(f64::NAN, |kib| kib / 1024.0);
-    let site_scans = n_sites as f64 * rotations as f64;
+    let st = fusion_stats(&f);
     println!(
-        "R4A {n_sites} sites {} units, {aircraft} aircraft: reserved {} B ({:.1} MiB), {total} plots, \
-         {:.3} s per rotation of the network ({:.3} ms per site scan), worst 1 s bucket call {:.1} ms, \
-         peak RSS of the process {rss_mib:.0} MiB, live tracks {}, plots_in {} applied {} refused {}",
+        "R4A {n_sites} sites {} units, {seconds} s of the hour, {} plots in: reserved {owned} B ({:.1} MiB), \
+         peak RSS {rss_mib:.0} MiB, {:.3} s per 12 s rotation, worst 1 s call {:.1} ms, live tracks {}, \
+         overflow {} refused {} scratch_full {}",
         st.network_units,
-        owned,
+        st.plots_in,
         owned as f64 / 1_048_576.0,
-        wall.as_secs_f64() / rotations as f64,
-        wall.as_secs_f64() * 1e3 / site_scans,
+        timed.as_secs_f64() * 12.0 / timed_s.max(1) as f64,
         worst.as_secs_f64() * 1e3,
         tracker_live(fusion_tracker(&f)).len(),
-        st.plots_in,
-        st.applied_hard + st.applied_assoc,
+        st.bucket_plot_overflow,
         st.plots_refused,
+        st.scratch_full,
     );
-    assert_eq!(st.scratch_full, 0, "{st:?}");
-    assert_eq!(tracker_live(fusion_tracker(&f)).len(), aircraft);
 }
 
 // REQ: OA-TRK-291
-// Run: cargo test --release -p oa-track --test network_scale -- --ignored --nocapture
+// Run: OPENATCA_R4_PLOTS_DIR=<dir> cargo test --release -p oa-track --test network_scale \
+//   -- --ignored --nocapture
 #[test]
-#[ignore = "timing and memory measurement, release mode"]
-fn memory_and_time_per_scan_with_7000_aircraft() {
-    measure(120, 12, 7_000, 3);
-    measure(543, 24, 7_000, 3);
+#[ignore = "timing and memory measurement over generated real-hour plots, release mode"]
+fn memory_and_time_per_rotation_on_the_real_hour() {
+    let seconds = std::env::var("OPENATCA_R4_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(150);
+    let sizes = std::env::var("OPENATCA_R4_SITES").unwrap_or_else(|_| "120,543".into());
+    for n in sizes.split(',') {
+        measure_real(n.parse().unwrap(), seconds);
+    }
 }

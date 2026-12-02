@@ -116,11 +116,12 @@ pub const REG_MIN_RANGE_M: f64 = 5_000.0;
 pub const REG_PUBLISH_NS: i64 = 10 * NS_PER_S;
 /// Limit: published estimates per radar, 1 Mi (a day at one per 10 s is 8,640).
 pub const REG_HISTORY_MAX: usize = 1 << 20;
-/// Per-source published registration samples in the 543-source (68-unit) network profile. At one sample
-/// per ten seconds this retains 45.5 hours, including the full required day with over 1.8x room.
-/// This is deliberately a stricter diagnostic-history cap than the legacy per-source ceiling;
-/// hitting it is counted and never affects registration decisions.
-pub const NETWORK_REG_HISTORY_MAX: usize = 16_384;
+/// Per-source published registration samples in the 543-source (68-unit) network profile: one
+/// sample per [`REG_PUBLISH_NS`] (10 s) is at most 8,640 a day, a bound of the publishing rule
+/// (the hour of data measured 360), and the cap is that day plus a 4 hour margin, 10,080 (28
+/// hours). It is a diagnostic-history cap; hitting it is counted and never affects registration
+/// decisions.
+pub const NETWORK_REG_HISTORY_MAX: usize = 10_080;
 /// Largest bias the estimator accepts, range metres and azimuth degrees; an estimate beyond is
 /// counted and held at the limit (a radar that far off is faulty, not mis-registered).
 pub const REG_LIMIT_RANGE_M: f64 = 2_000.0;
@@ -177,6 +178,17 @@ pub const MAX_RADARS: usize = 8;
 /// the product feeds the profile (R4a requirement; the grid size is the product's, not measured
 /// here). Units are consecutive groups of 8 sites in physical-sensor-id order.
 pub const MAX_RADAR_NETWORK_UNITS: usize = 68;
+/// Plots of one source accepted in one bucket in the network profile, 512. Measured on the real
+/// 13 Nov 2026 hour clip (`hour.clip`) over the generated 543-site, 70 NM grid with the first ten
+/// minutes simulated (about 1.17 million plots): the most plots any one site produced in one
+/// 12 s scan was 224 (and 52 in one 1 s bucket), so 2 x 224 = 448, rounded up to the power of two
+/// 512. Plots beyond it are refused and counted per source (`bucket_plot_overflow_radar`).
+pub const NETWORK_RADAR_PLOTS_MAX: usize = 512;
+/// Slots of one source's `(track, source)` freshness map in the network profile, 2,048. The same
+/// run: the most distinct aircraft one site saw in the six scans (`RADAR_INIT_N + 2`) an entry
+/// is kept for was 306, so 2 x 306 = 612, rounded up to the power of two 1,024 live entries; the
+/// map prunes at half full and so needs twice that, 2,048 slots.
+pub const NETWORK_PLOT_SCAN_SLOTS: usize = 2_048;
 /// Maximum physical radar sources in the opt-in network profile.
 pub const MAX_NETWORK_RADARS: usize = MAX_RADARS * MAX_RADAR_NETWORK_UNITS;
 /// Radar-only tracks are keyed above every 24-bit address (and the non-ICAO bit 24).
@@ -241,7 +253,8 @@ pub const READY_MAX: usize = MAX_PENDING;
 /// exact capacity from configured source count and refuses beyond pending/source bounds.
 pub const BUCKET_EVENTS_MAX: usize = MAX_PENDING + MAX_RADARS * MAX_BUCKET_PLOTS;
 /// Absolute event capacity of the largest admitted 68-unit network profile.
-pub const NETWORK_BUCKET_EVENTS_MAX: usize = MAX_PENDING + MAX_NETWORK_RADARS * MAX_BUCKET_PLOTS;
+pub const NETWORK_BUCKET_EVENTS_MAX: usize =
+    MAX_PENDING + MAX_NETWORK_RADARS * NETWORK_RADAR_PLOTS_MAX;
 /// Capacity of the candidate indices of one radar's association: the candidates, at most
 /// [`MAX_CANDIDATES`].
 pub const CAND_IX_MAX: usize = MAX_CANDIDATES;
