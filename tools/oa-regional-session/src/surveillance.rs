@@ -1487,7 +1487,9 @@ fn outage_declared(s: &Surveillance) -> bool {
     any
 }
 
-pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), String> {
+/// Every refusal `surveillance_begin` can make before it changes anything. The runtime asks this
+/// before the first item of a cutoff is applied, so a refused frame time leaves the session whole.
+pub(crate) fn surveillance_begin_refusal(s: &Surveillance, time_ns: i64) -> Result<(), String> {
     if s.failed {
         return Err("surveillance failed; reconstruct from the admitted input prefix".into());
     }
@@ -1513,7 +1515,14 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
         if gap <= 0 || (gap > MAX_FRAME_GAP_NS && !outage_declared(s)) {
             return Err("frame gap must be positive and at most 60 seconds".into());
         }
-        if gap > MAX_FRAME_GAP_NS {
+    }
+    Ok(())
+}
+
+pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), String> {
+    surveillance_begin_refusal(s, time_ns)?;
+    if let Some(previous) = s.previous_ns {
+        if time_ns - previous > MAX_FRAME_GAP_NS {
             let mut live = Vec::new();
             live.try_reserve_exact(s.profile.max_tracks)
                 .map_err(|_| "outage track list allocation refused")?;

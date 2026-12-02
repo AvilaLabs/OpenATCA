@@ -282,6 +282,8 @@ pub struct RegionalRuntime {
     final_monitor: crate::final_monitor::FinalMonitorSession,
     /// The monitor's latest frame, drawn again by every control redraw until the next frame.
     final_monitor_display: crate::final_monitor::RegionalFinalMonitorFrame,
+    /// Cutoff items refused because the receipt group was already full (OA-REG-018).
+    over_budget_refusals: u64,
 }
 
 /// Cumulative scalar totals for unmatched or stale phase candidates.
@@ -327,6 +329,7 @@ impl RegionalRuntime {
             last_cutoff_audit: self.last_cutoff_audit,
             final_monitor: self.final_monitor.checkpoint()?,
             final_monitor_display: self.final_monitor_display.checkpoint()?,
+            over_budget_refusals: self.over_budget_refusals,
         })
     }
 }
@@ -765,27 +768,34 @@ fn reclaim_retired_flight_keys(runtime: &mut RegionalRuntime, now_ms: i64) -> Re
     Ok(())
 }
 
+/// What the key ledger can do for one item. `Ready(Some)` reserves a new exact key for commit.
+enum KeyPreflight {
+    Ready(Option<(oa_flight::FlightKey, usize)>),
+    /// A new key with no room in the ledger: the item is refused, not the step.
+    LedgerFull,
+}
+
 /// Capacity and bounded lookup preflight, before the flight driver, quarantine queue, route store,
-/// or surveillance subsystem commits this item. `Some` reserves a new exact key for commit.
+/// or surveillance subsystem commits this item.
 fn preflight_flight_key(
     runtime: &mut RegionalRuntime,
     event: &crate::input::NormalizedEvent,
-) -> Result<Option<(oa_flight::FlightKey, usize)>, String> {
+) -> Result<KeyPreflight, String> {
     let Some(key) = event_flight_key(event) else {
-        return Ok(None);
+        return Ok(KeyPreflight::Ready(None));
     };
     if runtime.known_flights.len() >= runtime.profile.max_flights {
         reclaim_retired_flight_keys(runtime, event.receipt_ns / 1_000_000)?;
     }
     match flight_key_search(&runtime.known_flights, key)? {
-        Ok(_) => Ok(None),
+        Ok(_) => Ok(KeyPreflight::Ready(None)),
         Err(insert_at) if runtime.known_flights.len() < runtime.profile.max_flights => {
             if runtime.known_flights.len() > MAX_FLIGHT_KEY_INSERT_MOVES {
                 return Err("flight-key insertion move budget exceeded before item commit".into());
             }
-            Ok(Some((key, insert_at)))
+            Ok(KeyPreflight::Ready(Some((key, insert_at))))
         }
-        Err(_) => Err("known flight view capacity exhausted before item commit".into()),
+        Err(_) => Ok(KeyPreflight::LedgerFull),
     }
 }
 
@@ -1751,7 +1761,13 @@ fn regional_new_with_source_identity_and_checkpoint(
         last_cutoff_audit: CutoffAudit::default(),
         final_monitor: final_session,
         final_monitor_display: crate::final_monitor::RegionalFinalMonitorFrame::not_configured(),
+        over_budget_refusals: 0,
     })
+}
+
+/// Cutoff items refused so far because their receipt group was already full of admitted items.
+pub fn regional_over_budget_refusals(runtime: &RegionalRuntime) -> u64 {
+    runtime.over_budget_refusals
 }
 
 /// Read the final quarantine counters after an optional on-demand release.
@@ -1788,11 +1804,22 @@ pub fn regional_issued_manifest_sha256(runtime: &RegionalRuntime) -> Option<[u8;
     runtime.issued_manifest_sha256
 }
 
-fn execute(
-    runtime: &mut RegionalRuntime,
+/// Values the pre-pass derives while it checks a cutoff, handed to the step that applies it.
+#[derive(Clone, Copy)]
+struct StepPlan {
+    performance_cutoff_ms: Option<i64>,
+    next_frame_sequence: u64,
+}
+
+/// The pre-pass (OA-REG-018). Every refusal that depends only on the input or on a capacity is
+/// decided here, before the step changes anything: the step applies items in place, so an `Err`
+/// it returns after its first item leaves the session failed and rebuilt from the admitted prefix.
+/// A refusal here leaves the session exactly as it was and the next frame accepted.
+fn refuse_before_mutation(
+    runtime: &RegionalRuntime,
     batch: &ReceiptBatch,
     performance: Option<&[PerformanceEnvelope]>,
-) -> Result<ExecutedCutoff, String> {
+) -> Result<StepPlan, String> {
     if batch.events.iter().any(|e| {
         batch.receipt_ns <= 0
             || e.receipt_ns != batch.receipt_ns
@@ -1811,7 +1838,6 @@ fn execute(
     {
         return Err("operator requests are unavailable in the analysis-only replay profile".into());
     }
-    let budget = runtime.cutoff_budget;
     let performance_cutoff_ms = match performance {
         Some(_) => Some(route::receipt_cutoff_ms(batch.receipt_ns)?),
         None => None,
@@ -1820,6 +1846,70 @@ fn execute(
         .frame_sequence
         .checked_add(1)
         .ok_or("frame sequence overflow")?;
+    // Phase candidates may turn out not to need a slot; every other item always does.
+    let critical = batch
+        .events
+        .iter()
+        .filter(|event| !is_phase_candidate(event))
+        .count();
+    if critical > runtime.cutoff_budget.limit() {
+        return Err(format!(
+            "cutoff accounting: {:?}",
+            crate::session::SessionError::ReceiptGroupFull
+        ));
+    }
+    // Ordering is judged as the step will judge it, taking every item that passes as committed.
+    let mut order_cursor = flight::flight_order_cursor(&runtime.flights);
+    for event in &batch.events {
+        let order = flight::flight_stage_order(&runtime.flights, &order_cursor, event);
+        if is_phase_candidate(event) {
+            if let Err(error) =
+                surveillance::surveillance_stage_unbegun_event(&runtime.surveillance, event)
+            {
+                return Err(format!("surveillance adapter preflight: {error:?}"));
+            }
+        }
+        if transaction_item(event) {
+            // A refused item is quarantined by its source; some sources have no queue.
+            quarantine_source(event)?;
+        } else {
+            order.map_err(|error| format!("flight adapter preflight: {error:?}"))?;
+        }
+        if order.is_ok() {
+            flight::flight_commit_order(&mut order_cursor, event);
+        }
+    }
+    route::route_admit_batch(&runtime.routes, &batch.events)?;
+    // The frame begins unless the cutoff is only phase candidates and none applies.
+    let begins = batch.events.is_empty()
+        || batch.events.iter().any(|event| {
+            !is_phase_candidate(event)
+                || !matches!(
+                    surveillance::phase_candidate_status(&runtime.surveillance, event),
+                    Ok(surveillance::PhaseCandidateStatus::Unmatched
+                        | surveillance::PhaseCandidateStatus::Stale)
+                )
+        });
+    if begins {
+        surveillance::surveillance_begin_refusal(&runtime.surveillance, batch.receipt_ns)?;
+    }
+    Ok(StepPlan {
+        performance_cutoff_ms,
+        next_frame_sequence,
+    })
+}
+
+fn execute(
+    runtime: &mut RegionalRuntime,
+    batch: &ReceiptBatch,
+    performance: Option<&[PerformanceEnvelope]>,
+    plan: StepPlan,
+) -> Result<ExecutedCutoff, String> {
+    let budget = runtime.cutoff_budget;
+    let StepPlan {
+        performance_cutoff_ms,
+        next_frame_sequence,
+    } = plan;
     let batch_ordinal = next_frame_sequence;
     let processing_started = Instant::now();
     let mut quarantine_records = Vec::new();
@@ -1861,6 +1951,14 @@ fn execute(
             } else {
                 (None, None)
             };
+        if class != Some(CutoffClass::NonApplicablePhase)
+            && prepared.retained().len() >= budget.limit()
+        {
+            // Earlier applicable phase candidates filled the group: this item is refused and
+            // counted, not the step.
+            runtime.over_budget_refusals = runtime.over_budget_refusals.saturating_add(1);
+            continue;
+        }
         match class {
             Some(CutoffClass::NonApplicablePhase) => {
                 let status =
@@ -1995,7 +2093,10 @@ fn execute(
                     flight::flight_table_capacity_refusal(&runtime.flights, event);
             }
             if !flight_capacity_refusal {
-                pending_flight_key = preflight_flight_key(runtime, event)?;
+                match preflight_flight_key(runtime, event)? {
+                    KeyPreflight::Ready(reservation) => pending_flight_key = reservation,
+                    KeyPreflight::LedgerFull => flight_capacity_refusal = true,
+                }
             }
         }
         if flight_capacity_refusal {
@@ -2481,8 +2582,23 @@ fn regional_step_inner(
     if runtime.failed {
         return Err("session failed; reconstruct from the admitted input prefix".into());
     }
-    let mut staged = runtime.checkpoint_clone()?;
-    let executed = execute(&mut staged, batch, performance)?;
+    let plan = refuse_before_mutation(runtime, batch, performance)?;
+    // From here the step applies its items in place. Any `Err` is an invariant failure after the
+    // first item: the session is failed, never served partly applied (OA-REG-018).
+    let result = apply_cutoff(runtime, batch, performance, plan);
+    if result.is_err() {
+        runtime.failed = true;
+    }
+    result
+}
+
+fn apply_cutoff(
+    runtime: &mut RegionalRuntime,
+    batch: &ReceiptBatch,
+    performance: Option<&[PerformanceEnvelope]>,
+    plan: StepPlan,
+) -> Result<Option<RegionalFrame>, String> {
+    let executed = execute(runtime, batch, performance, plan)?;
     let totals = PhaseCandidateTotals {
         total: runtime
             .phase_candidate_totals
@@ -2500,24 +2616,19 @@ fn regional_step_inner(
             .checked_add(executed.audit.non_applicable_phase_dropped)
             .ok_or("phase candidate dropped counter overflow")?,
     };
+    runtime.phase_candidate_totals = totals;
+    runtime.last_cutoff_audit = executed.audit;
     match executed.frame {
         Some(mut frame) => {
             route::advance_route_history_watermark(
-                &mut staged.routes,
+                &mut runtime.routes,
                 batch.receipt_ns / 1_000_000,
             );
-            staged.phase_candidate_totals = totals;
-            staged.last_cutoff_audit = executed.audit;
             frame.phase_candidates_dropped = totals.dropped;
             frame.cutoff_audit = executed.audit;
-            *runtime = staged;
             Ok(Some(frame))
         }
-        None => {
-            runtime.phase_candidate_totals = totals;
-            runtime.last_cutoff_audit = executed.audit;
-            Ok(None)
-        }
+        None => Ok(None),
     }
 }
 
@@ -2702,6 +2813,7 @@ mod transaction_tests {
     mod final_monitor_tests;
     mod flight_doubt_tests;
     mod overflow_pixels;
+    mod step_refusal_tests;
     mod track_loss_tests;
 
     use super::*;
@@ -3473,11 +3585,11 @@ mod transaction_tests {
         assert_ne!(order, flight::flight_order_cursor(&engine.flights));
     }
 
-    // Mutation killed: a required route-refusal fence capacity error poisons the runtime and
-    // prevents the next valid frame from continuing.
+    // Mutation killed: a full route-refusal fence table is found only after earlier items were
+    // applied, or poisons the session instead of refusing the cutoff before its first item.
     // REQ: OA-REG-018
     #[test]
-    fn required_route_refusal_fence_capacity_failure_is_atomic() {
+    fn required_route_refusal_fence_capacity_refuses_before_any_mutation() {
         let mut engine = runtime();
         let key = oa_flight::trajectory::FlightKey {
             gufi: 1_u128.to_be_bytes(),

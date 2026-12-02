@@ -522,6 +522,54 @@ pub fn route_refusal_blocks(
     Ok(false)
 }
 
+/// The class i and ii refusals the filed-route events of one cutoff can make, answered before the
+/// cutoff applies its first item: a filed route without a full flight key, and room in the revision,
+/// refusal-fence and history-expiry tables. Every filed route leaves exactly one revision or one
+/// fence, so with the tables in their plain form this is exact. When current routes are reclaimed
+/// by key, a batch is judged by its worst case: a new key per event not already held, and a fence
+/// and an expiry for every event.
+pub(crate) fn route_admit_batch(
+    store: &RouteStore,
+    events: &[NormalizedEvent],
+) -> Result<(), String> {
+    let mut filed = 0usize;
+    let mut new_keys = 0usize;
+    for event in events {
+        let EventKind::FiledRoute { plan_id, .. } = event.kind else {
+            continue;
+        };
+        let key = event_key(event, plan_id);
+        if !valid_refusal_key(key) {
+            return Err("cannot process filed route without a valid full flight key".into());
+        }
+        filed += 1;
+        if !store
+            .revisions
+            .iter()
+            .any(|revision| revision.evidence.key == key)
+        {
+            new_keys += 1;
+        }
+    }
+    let fits = if store.reclaim_current_by_key {
+        store.revisions.len().saturating_add(new_keys) <= store.revision_capacity
+            && store.route_refusals.len().saturating_add(filed) <= store.refusal_capacity
+            && store.history_expiries.len().saturating_add(filed) <= store.revision_capacity
+    } else {
+        store
+            .revisions
+            .len()
+            .saturating_add(store.route_refusals.len())
+            .saturating_add(filed)
+            <= store.revision_capacity.min(store.refusal_capacity)
+    };
+    if fits {
+        Ok(())
+    } else {
+        Err("route revision/fence capacity exhausted".into())
+    }
+}
+
 /// Purely validate and stage a route item. A failed filed amendment produces separate refusal
 /// metadata so callers can quarantine it without exposing an older route as current.
 pub fn route_stage_event(
@@ -1767,5 +1815,147 @@ mod refusal_fence_tests {
         store.revisions.push(stored_revision(plan, 12, watermark));
         advance_route_history_watermark(&mut store, watermark + 1);
         assert!(store.route_refusals.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod admit_batch_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn filed(gufi: u128, plan: u8) -> NormalizedEvent {
+        let mut event = crate::input::parse_event_line(&format!(
+            "v1\t2000000000\t2000000000\t1\tROUTE\t{gufi:032x}\tABCDEF\tZAU1\tFILED_ROUTE\tPLAN0000000{plan}\tFIXB\tNOT A ROUTE"
+        ))
+        .unwrap();
+        event.identity.flight_gufi = gufi;
+        event
+    }
+
+    fn fence(key: t::FlightKey) -> RouteRefusalFence {
+        RouteRefusalFence {
+            key,
+            source_ms: Some(1),
+            available_ms: 1,
+            message_id: 1,
+            attempted_text_sha256: [0; 32],
+            reason: 1,
+        }
+    }
+
+    fn key_of(event: &NormalizedEvent) -> t::FlightKey {
+        let EventKind::FiledRoute { plan_id, .. } = event.kind else {
+            unreachable!()
+        };
+        event_key(event, plan_id)
+    }
+
+    // REQ: OA-REG-018
+    #[test]
+    fn plain_tables_admit_up_to_exactly_their_free_rows() {
+        let event = filed(1, 1);
+        let mut store = route_store_new_with_capacity([0; 32], 4, false);
+        // 2 free rows: one event fits, two fit, three do not.
+        store.route_refusals.resize(3, fence(key_of(&event)));
+        store.route_refusals.truncate(2);
+        let two = [filed(1, 1), filed(2, 1)];
+        let three = [filed(1, 1), filed(2, 1), filed(3, 1)];
+        assert!(route_admit_batch(&store, &two[..1]).is_ok());
+        assert!(route_admit_batch(&store, &two).is_ok());
+        assert_eq!(
+            route_admit_batch(&store, &three).unwrap_err(),
+            "route revision/fence capacity exhausted"
+        );
+        // Other items never count.
+        let mut mixed = three.to_vec();
+        mixed.truncate(2);
+        mixed.push(crate::input::parse_event_line(
+            "v1\t2000000000\t2000000000\t2\tSURVEILLANCE\t00000000000000000000000000000000\tABCDEF\tZAU1\tGROUND_UNKNOWN",
+        ).unwrap());
+        assert!(route_admit_batch(&store, &mixed).is_ok());
+    }
+
+    // REQ: OA-REG-018
+    #[test]
+    fn refusals_and_revisions_share_the_smaller_capacity() {
+        let event = filed(1, 1);
+        let mut store = route_store_new_with_capacity([0; 32], 4, false);
+        store.refusal_capacity = 3;
+        store.route_refusals.resize(2, fence(key_of(&event)));
+        // Refusal capacity 3 binds below revision capacity 4: one free row.
+        assert!(route_admit_batch(&store, &[filed(1, 1)]).is_ok());
+        assert!(route_admit_batch(&store, &[filed(1, 1), filed(2, 1)]).is_err());
+        store.refusal_capacity = 5;
+        store.revision_capacity = 3;
+        assert!(route_admit_batch(&store, &[filed(1, 1)]).is_ok());
+        assert!(route_admit_batch(&store, &[filed(1, 1), filed(2, 1)]).is_err());
+    }
+
+    // REQ: OA-REG-018
+    #[test]
+    fn reclaimed_tables_judge_new_keys_fences_and_expiries_separately() {
+        let event = filed(1, 1);
+        let key = key_of(&event);
+        let revision = |k| RouteRevision {
+            evidence: t::RevisionEvidence {
+                source_ms: 1,
+                available_ms: 1,
+                message_id: 1,
+                payload_sha256: [0; 32],
+                key: k,
+                reserved: [0; 4],
+            },
+            text_sha256: [0; 32],
+            report: RouteReport {
+                failure: RouteFailure::None,
+                offered: 0,
+                resolved: 0,
+                unsupported: 0,
+                refused: 0,
+                unexamined: 0,
+                work_used: 0,
+                work_limit: oa_airspace::core::route::MAX_ROUTE_WORK,
+            },
+            converted: empty_converted_route(),
+        };
+        // Revisions: capacity 2, one held for key 1. A second new key fits, a third does not;
+        // an amendment of the held key needs no revision row.
+        let mut store = route_store_new_with_capacity([0; 32], 2, true);
+        store.revisions.push(revision(key));
+        assert!(route_admit_batch(&store, &[filed(1, 1), filed(1, 1)]).is_ok());
+        assert!(route_admit_batch(&store, &[filed(2, 1)]).is_ok());
+        assert!(route_admit_batch(&store, &[filed(2, 1), filed(3, 1)]).is_err());
+        // Fences: capacity 2 with one held leaves one.
+        let mut store = route_store_new_with_capacity([0; 32], 2, true);
+        store.route_refusals.push(fence(key));
+        assert!(route_admit_batch(&store, &[filed(1, 1)]).is_ok());
+        assert!(route_admit_batch(&store, &[filed(1, 1), filed(1, 2)]).is_err());
+        // Expiries: capacity 2 with one held leaves one.
+        let mut store = route_store_new_with_capacity([0; 32], 2, true);
+        store.history_expiries.push(RouteHistoryExpiry {
+            key,
+            from_available_ms: 0,
+            until_available_ms: 9,
+            until_inclusive: false,
+        });
+        assert!(route_admit_batch(&store, &[filed(1, 1)]).is_ok());
+        assert!(route_admit_batch(&store, &[filed(1, 1), filed(1, 2)]).is_err());
+    }
+
+    // REQ: OA-REG-018
+    #[test]
+    fn a_filed_route_without_a_full_key_is_refused_whatever_the_room() {
+        let store = route_store_new_with_capacity([0; 32], 4, false);
+        let mut event = filed(1, 1);
+        event.identity.flight_gufi = 0;
+        assert_eq!(
+            route_admit_batch(&store, &[event]).unwrap_err(),
+            "cannot process filed route without a valid full flight key"
+        );
+        let mut event = filed(1, 1);
+        event.identity.aircraft_address = 0;
+        assert!(route_admit_batch(&store, &[event]).is_err());
+        assert!(route_admit_batch(&store, &[]).is_ok());
     }
 }

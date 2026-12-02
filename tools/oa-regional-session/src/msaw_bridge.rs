@@ -1304,11 +1304,12 @@ mod tests {
         }
     }
 
-    // Mutation killed: a cutoff refusal after earlier POS mutations leaves partial tracker,
-    // causality, or alert state visible to the next valid clear frame.
+    // Mutation killed: an over-budget cutoff is found only after earlier POS items were applied,
+    // leaving partial tracker, causality, or alert state visible to the next valid clear frame.
+    // The pre-pass refuses it before the first item, so nothing needs rolling back.
     // REQ: OA-RPL-037
     #[test]
-    fn late_cutoff_refusal_rolls_back_alert_state_before_valid_clear_continuation() {
+    fn over_budget_cutoff_is_refused_before_any_mutation_and_the_valid_clear_continues() {
         let mut aborted = regional(regional_msaw_synthetic(32).unwrap());
         let mut control = regional(regional_msaw_synthetic(32).unwrap());
         let aborted_seed = seed_descending_pair(&mut aborted);

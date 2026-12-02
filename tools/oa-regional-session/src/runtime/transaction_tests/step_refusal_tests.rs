@@ -1,0 +1,552 @@
+//! The step applies a cutoff in place and has no copy to fall back on (OA-REG-018). Every refusal
+//! that depends only on the input or on a capacity is decided before the first item is applied or
+//! quarantined in-band; a failure after the first item fails the session.
+use super::*;
+
+const SECOND: i64 = surveillance::SECOND_NS;
+
+fn tick(second: i64) -> ReceiptBatch {
+    ReceiptBatch {
+        receipt_ns: second * SECOND,
+        source_clock_regressions: 0,
+        events: Vec::new(),
+    }
+}
+
+fn batch(second: i64, events: Vec<NormalizedEvent>) -> ReceiptBatch {
+    ReceiptBatch {
+        receipt_ns: second * SECOND,
+        source_clock_regressions: 0,
+        events,
+    }
+}
+
+fn position(second: i64, sequence: u64, address: u32) -> NormalizedEvent {
+    let receipt_ns = second * SECOND;
+    parse_event_line(&format!(
+        "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tSURVEILLANCE\t{:032x}\t{address:06x}\tZAU1\tPOS\t410000000\t-870000000\t10000\t0\t0\t0",
+        0
+    ))
+    .unwrap()
+}
+
+fn ground_unknown(second: i64, sequence: u64, address: u32) -> NormalizedEvent {
+    let receipt_ns = second * SECOND;
+    parse_event_line(&format!(
+        "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tSURVEILLANCE\t{:032x}\t{address:06x}\tZAU1\tGROUND_UNKNOWN",
+        0
+    ))
+    .unwrap()
+}
+
+fn filed_route(second: i64, sequence: u64, gufi: u128) -> NormalizedEvent {
+    let receipt_ns = second * SECOND;
+    parse_event_line(&format!(
+        "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tROUTE\t{gufi:032x}\tABCDEF\tZAU1\tFILED_ROUTE\tPLAN00000001\tFIXB\tNOT A ROUTE"
+    ))
+    .unwrap()
+}
+
+fn flight_line(second: i64, sequence: u64, gufi: u128, operation: &str) -> NormalizedEvent {
+    let receipt_ns = second * SECOND;
+    parse_event_line(&format!(
+        "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tFLIGHT\t{gufi:032x}\tABC10{}\tZAU1\tFLIGHT\t{operation}",
+        gufi % 10
+    ))
+    .unwrap()
+}
+
+fn operator(second: i64, sequence: u64, source: SourceKind) -> NormalizedEvent {
+    let mut event = position(second, sequence, 0xabc);
+    event.kind = EventKind::Operator(crate::input::OperatorCommand {
+        plan_id: *b"PLAN00000001",
+        target_generation: 0,
+        view_sequence: 0,
+        actor_unit: 0,
+        intent: oa_display::interaction::Intent::ClearInterimAltitude,
+    });
+    event.source = source;
+    event
+}
+
+fn analysis_only() -> RegionalRuntime {
+    let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
+    profile.surveillance.render_scope = false;
+    runtime_with_profile_and_centre(profile, *b"ZAU1")
+}
+
+/// Steps `refused` on one runtime and then `next` on it and on a control that never saw `refused`.
+/// A refusal that changed nothing leaves the two frames equal, receipts and counters included.
+fn refused_then_continued(
+    build: impl Fn() -> RegionalRuntime,
+    setup: &[ReceiptBatch],
+    refused: &ReceiptBatch,
+    next: &ReceiptBatch,
+) -> String {
+    let mut engine = build();
+    let mut control = build();
+    for batch in setup {
+        regional_step(&mut engine, batch).unwrap();
+        regional_step(&mut control, batch).unwrap();
+    }
+    let error = regional_step(&mut engine, refused).unwrap_err();
+    assert!(!engine.failed, "{error}");
+    let actual = regional_step(&mut engine, next).unwrap();
+    let expected = regional_step(&mut control, next).unwrap();
+    assert_eq!(actual, expected, "{error}");
+    error
+}
+
+// REQ: OA-REG-018
+#[test]
+fn no_class_i_or_ii_condition_poisons_the_session() {
+    let next = batch(3, vec![position(3, 1, 0xabc)]);
+    let first = || vec![tick(1)];
+
+    // A clock that disagrees with its batch, after an item that would have been applied.
+    let mut skewed = position(2, 2, 0xabd);
+    skewed.receipt_ns += 1;
+    let error = refused_then_continued(
+        runtime,
+        &first(),
+        &batch(2, vec![position(2, 1, 0xabc), skewed]),
+        &next,
+    );
+    assert_eq!(error, "malformed receipt batch");
+
+    // An operator request in the analysis-only profile.
+    let error = refused_then_continued(
+        analysis_only,
+        &first(),
+        &batch(
+            2,
+            vec![position(2, 1, 0xabc), operator(2, 2, SourceKind::Flight)],
+        ),
+        &next,
+    );
+    assert_eq!(
+        error,
+        "operator requests are unavailable in the analysis-only replay profile"
+    );
+
+    // An operator request from the wrong source, which the flight adapter refuses.
+    let error = refused_then_continued(
+        runtime,
+        &first(),
+        &batch(
+            2,
+            vec![
+                position(2, 1, 0xabc),
+                operator(2, 2, SourceKind::Surveillance),
+            ],
+        ),
+        &next,
+    );
+    assert_eq!(error, "flight adapter preflight: WrongSourceKind");
+
+    // One more critical item than the receipt group holds.
+    let overfull = (1..=u64::try_from(MAX_EVENTS_PER_RECEIPT).unwrap() + 1)
+        .map(|sequence| position(2, sequence, 0xabc))
+        .collect();
+    let error = refused_then_continued(runtime, &first(), &batch(2, overfull), &next);
+    assert_eq!(error, "cutoff accounting: ReceiptGroupFull");
+
+    // A phase candidate the surveillance stage refuses, behind an item that would have been applied.
+    let error = refused_then_continued(
+        runtime,
+        &first(),
+        &batch(
+            2,
+            vec![position(2, 1, 0xabc), {
+                let mut event = ground_unknown(2, 2, 0xabd);
+                event.identity.aircraft_address = 0;
+                event
+            }],
+        ),
+        &next,
+    );
+    assert_eq!(error, "surveillance adapter preflight: InvalidPosition");
+
+    // A refused item whose source has no quarantine queue.
+    let mut weather = position(2, 2, 0xabd);
+    weather.source = SourceKind::Weather;
+    let error = refused_then_continued(
+        runtime,
+        &first(),
+        &batch(2, vec![position(2, 1, 0xabc), weather]),
+        &next,
+    );
+    assert_eq!(
+        error,
+        "this runtime transaction slice has no quarantine source mapping"
+    );
+
+    // A filed route without a full flight key.
+    let error = refused_then_continued(
+        runtime,
+        &first(),
+        &batch(
+            2,
+            vec![position(2, 1, 0xabc), {
+                let mut event = filed_route(2, 1, 1);
+                event.identity.flight_gufi = 0;
+                event
+            }],
+        ),
+        &next,
+    );
+    assert_eq!(
+        error,
+        "cannot process filed route without a valid full flight key"
+    );
+
+    // A frame time off the second grid and one more than a minute after the last frame.
+    let error = refused_then_continued(
+        runtime,
+        &first(),
+        &ReceiptBatch {
+            receipt_ns: 2 * SECOND + 500_000_000,
+            source_clock_regressions: 0,
+            events: vec![{
+                let mut event = position(2, 1, 0xabc);
+                event.receipt_ns = 2 * SECOND + 500_000_000;
+                event.input_receipt_ns = event.receipt_ns;
+                event.source_ns = event.receipt_ns;
+                event
+            }],
+        },
+        &next,
+    );
+    assert_eq!(
+        error,
+        "frame receipt does not match the selected time resolution"
+    );
+    let error = refused_then_continued(
+        runtime,
+        &first(),
+        &batch(62, vec![position(62, 1, 0xabc)]),
+        // Exactly a minute after the last frame is still admitted.
+        &batch(61, vec![position(61, 1, 0xabc)]),
+    );
+    assert_eq!(error, "frame gap must be positive and at most 60 seconds");
+    // A second frame at the same time is not after the last one.
+    let error = refused_then_continued(
+        runtime,
+        &first(),
+        &batch(1, vec![position(1, 1, 0xabc)]),
+        &next,
+    );
+    assert_eq!(error, "frame gap must be positive and at most 60 seconds");
+}
+
+// REQ: OA-REG-018
+#[test]
+fn a_full_route_fence_table_refuses_the_cutoff_before_its_first_item() {
+    let build = || {
+        let mut engine = runtime();
+        let key = oa_flight::trajectory::FlightKey {
+            gufi: 1_u128.to_be_bytes(),
+            aircraft_address: 0x00ab_cdef,
+            centre: *b"ZAU1",
+            plan_id: *b"PLAN00000001",
+        };
+        engine.routes.route_refusals.resize(
+            route::MAX_ROUTE_REVISIONS,
+            route::RouteRefusalFence {
+                key,
+                source_ms: Some(1),
+                available_ms: 1,
+                message_id: 1,
+                attempted_text_sha256: [0; 32],
+                reason: REASON_INPUT_INVALID,
+            },
+        );
+        engine
+    };
+    let error = refused_then_continued(
+        build,
+        &[tick(1)],
+        &batch(2, vec![position(2, 1, 0xabc), filed_route(2, 1, 1)]),
+        &batch(3, vec![position(3, 1, 0xabc)]),
+    );
+    assert_eq!(error, "route revision/fence capacity exhausted");
+}
+
+// REQ: OA-REG-018
+#[test]
+fn the_last_free_route_fence_row_still_admits_the_cutoff() {
+    let mut engine = runtime();
+    let key = oa_flight::trajectory::FlightKey {
+        gufi: 1_u128.to_be_bytes(),
+        aircraft_address: 0x00ab_cdef,
+        centre: *b"ZAU1",
+        plan_id: *b"PLAN00000001",
+    };
+    engine.routes.route_refusals.resize(
+        route::MAX_ROUTE_REVISIONS - 1,
+        route::RouteRefusalFence {
+            key,
+            source_ms: Some(1),
+            available_ms: 1,
+            message_id: 1,
+            attempted_text_sha256: [0; 32],
+            reason: REASON_INPUT_INVALID,
+        },
+    );
+    let frame = regional_step(&mut engine, &batch(1, vec![filed_route(1, 1, 1)])).unwrap();
+    assert_eq!(frame.quarantine.records.len(), 1);
+    assert_eq!(
+        engine.routes.route_refusals.len(),
+        route::MAX_ROUTE_REVISIONS
+    );
+    assert!(!engine.failed);
+}
+
+// REQ: OA-REG-018
+#[test]
+fn a_frame_table_that_is_full_refuses_every_later_cutoff_without_failing() {
+    let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
+    profile.surveillance.max_frames = 2;
+    let mut engine = runtime_with_profile_and_centre(profile, *b"ZAU1");
+    regional_step(&mut engine, &tick(1)).unwrap();
+    regional_step(&mut engine, &tick(2)).unwrap();
+    for second in [3, 4] {
+        let error = regional_step(&mut engine, &tick(second)).unwrap_err();
+        assert_eq!(
+            error,
+            "regional frame capacity exhausted before application"
+        );
+        assert!(!engine.failed);
+        assert_eq!(engine.frame_sequence, 2);
+    }
+}
+
+// REQ: OA-REG-018
+#[test]
+fn a_new_flight_key_with_no_room_in_the_ledger_is_quarantined_not_refused_as_a_step() {
+    let mut engine = runtime_with_flight_capacity(1);
+    let plan = flight_line(1, 1, 1, "PLAN\tPLAN00000001\t2");
+    regional_step(&mut engine, &batch(1, vec![plan])).unwrap();
+    assert_eq!(engine.known_flights.len(), 1);
+    let refused_before = flight::flight_driver_report(&engine.flights)
+        .adapter
+        .output_capacity_refusals;
+
+    // Not a plan, so the flight table does not refuse it; the ledger has no row for a new key.
+    let frame = regional_step(
+        &mut engine,
+        &batch(
+            2,
+            vec![position(2, 1, 0xabc), flight_line(2, 1, 2, "DEPART")],
+        ),
+    )
+    .unwrap();
+    assert!(!engine.failed);
+    assert_eq!(frame.quarantine.records.len(), 1);
+    let record = frame.quarantine.records.first().unwrap();
+    assert_eq!(record.item_index, 1);
+    assert_eq!(record.reasons.0, REASON_RESOURCE_LIMIT);
+    assert_eq!(engine.known_flights.len(), 1);
+    assert_eq!(
+        flight::flight_driver_report(&engine.flights)
+            .adapter
+            .output_capacity_refusals,
+        refused_before + 1
+    );
+    assert_eq!(frame.input.input_events, 2);
+}
+
+fn seeded_for_clear() -> RegionalRuntime {
+    let mut engine = runtime();
+    for second in 1..=2 {
+        regional_step(
+            &mut engine,
+            &batch(second, vec![position(second, 1, 0xabc)]),
+        )
+        .unwrap();
+    }
+    engine
+}
+
+fn positions_then_clear(second: i64, positions: usize) -> ReceiptBatch {
+    let mut events: Vec<NormalizedEvent> = (0..positions)
+        .map(|index| position(second, 1 + index as u64, 0x1000 + index as u32))
+        .collect();
+    events.push(ground_unknown(second, 1 + positions as u64, 0xabc));
+    batch(second, events)
+}
+
+// REQ: OA-REG-018
+#[test]
+fn an_applicable_clear_past_a_full_group_is_refused_and_counted_not_the_step() {
+    let limit = MAX_EVENTS_PER_RECEIPT;
+    let mut engine = seeded_for_clear();
+    let frame = regional_step(&mut engine, &positions_then_clear(3, limit)).unwrap();
+    assert!(!engine.failed);
+    assert_eq!(regional_over_budget_refusals(&engine), 1);
+    assert_eq!(frame.input.input_events as usize, limit);
+    assert_eq!(frame.cutoff_audit.measurement_events, limit as u64);
+    assert_eq!(frame.cutoff_audit.clear_events, 0);
+    assert_eq!(frame.surveillance.ground_transitions_applied, 0);
+
+    // One slot fewer fills the group exactly: the clear is admitted and nothing is refused.
+    let mut engine = seeded_for_clear();
+    let frame = regional_step(&mut engine, &positions_then_clear(3, limit - 1)).unwrap();
+    assert_eq!(regional_over_budget_refusals(&engine), 0);
+    assert_eq!(frame.input.input_events as usize, limit);
+    assert_eq!(frame.cutoff_audit.measurement_events, limit as u64 - 1);
+    assert_eq!(frame.cutoff_audit.clear_events, 1);
+}
+
+// REQ: OA-REG-018
+#[test]
+fn a_failure_after_the_first_item_fails_the_session_and_serves_nothing() {
+    let mut engine = runtime();
+    regional_step(&mut engine, &tick(1)).unwrap();
+    // An inconsistent key ledger is an invariant failure, not input: it is found at the flight
+    // item, after the position before it has been applied.
+    engine.known_flights = vec![
+        KnownFlight {
+            key: oa_flight::key_gufi(9),
+            last_consumed_receipt_ns: None,
+        };
+        flight::MAX_OFFLINE_DRIVER_FLIGHTS + 1
+    ];
+    let error = regional_step(
+        &mut engine,
+        &batch(
+            2,
+            vec![
+                position(2, 1, 0xabc),
+                flight_line(2, 1, 1, "PLAN\tPLAN00000001\t2"),
+            ],
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(error, "flight-key retirement scan exceeded its C7 bound");
+    assert!(engine.failed);
+    assert_eq!(
+        regional_step(&mut engine, &tick(3)).unwrap_err(),
+        "session failed; reconstruct from the admitted input prefix"
+    );
+    assert_eq!(
+        regional_pixels(&engine).unwrap_err(),
+        "no publishable frame after session failure"
+    );
+}
+
+// REQ: OA-REG-018
+#[test]
+fn a_source_only_phase_cutoff_off_the_second_grid_is_not_refused_and_a_frame_is() {
+    let off_grid = 5 * SECOND + 500_000_000;
+    let mut unmatched = ground_unknown(5, 1, 0xabc);
+    unmatched.receipt_ns = off_grid;
+    unmatched.input_receipt_ns = off_grid;
+    unmatched.source_ns = off_grid;
+    let phase_only = ReceiptBatch {
+        receipt_ns: off_grid,
+        source_clock_regressions: 0,
+        events: vec![unmatched],
+    };
+    let mut engine = runtime();
+    regional_step(&mut engine, &tick(1)).unwrap();
+    assert!(regional_step_optional(&mut engine, &phase_only)
+        .unwrap()
+        .is_none());
+
+    // The same instant with no items at all would publish a frame, so it is refused up front.
+    let empty = ReceiptBatch {
+        receipt_ns: off_grid,
+        source_clock_regressions: 0,
+        events: Vec::new(),
+    };
+    assert_eq!(
+        regional_step(&mut engine, &empty).unwrap_err(),
+        "frame receipt does not match the selected time resolution"
+    );
+    assert!(!engine.failed);
+
+    // A non-phase item publishes a frame too.
+    let mut moved = position(5, 1, 0xabc);
+    moved.receipt_ns = off_grid;
+    moved.input_receipt_ns = off_grid;
+    moved.source_ns = off_grid;
+    assert_eq!(
+        regional_step(
+            &mut engine,
+            &ReceiptBatch {
+                receipt_ns: off_grid,
+                source_clock_regressions: 0,
+                events: vec![moved],
+            }
+        )
+        .unwrap_err(),
+        "frame receipt does not match the selected time resolution"
+    );
+}
+
+// REQ: OA-REG-018
+#[test]
+fn an_applicable_or_a_stale_phase_candidate_decides_whether_the_frame_begins() {
+    let off_grid = 5 * SECOND + 500_000_000;
+    let at_off_grid = |mut event: NormalizedEvent| {
+        event.receipt_ns = off_grid;
+        event.input_receipt_ns = off_grid;
+        event.source_ns = off_grid;
+        ReceiptBatch {
+            receipt_ns: off_grid,
+            source_clock_regressions: 0,
+            events: vec![event],
+        }
+    };
+    let mut engine = seeded_for_clear();
+    // Live track, newer evidence than this clear's source time: stale, no frame.
+    let mut stale = ground_unknown(5, 1, 0xabc);
+    stale.receipt_ns = off_grid;
+    stale.input_receipt_ns = off_grid;
+    stale.source_ns = 1;
+    stale.sequence = 1;
+    let stale_batch = ReceiptBatch {
+        receipt_ns: off_grid,
+        source_clock_regressions: 0,
+        events: vec![stale],
+    };
+    assert!(regional_step_optional(&mut engine, &stale_batch)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        regional_last_cutoff_audit(&engine).non_applicable_phase_events,
+        1
+    );
+    // Live track, newer clear: applicable, so the frame must begin and the off-grid time refuses.
+    assert_eq!(
+        regional_step_optional(&mut engine, &at_off_grid(ground_unknown(5, 1, 0xabc))).unwrap_err(),
+        "frame receipt does not match the selected time resolution"
+    );
+    assert!(!engine.failed);
+}
+
+// REQ: OA-REG-018
+#[test]
+fn the_receipt_group_boundary_admits_exactly_its_limit_of_critical_items() {
+    let limit = MAX_EVENTS_PER_RECEIPT as u64;
+    // Phase candidates never count towards the refusal: a limit of positions and 300 unmatched
+    // clears is admitted, one more position is not.
+    let mut events: Vec<NormalizedEvent> = (1..=limit)
+        .map(|sequence| position(1, sequence, 0xabc))
+        .collect();
+    events.extend((1..=300u64).map(|offset| ground_unknown(1, limit + offset, 0xfff)));
+    let mut engine = runtime();
+    let frame = regional_step(&mut engine, &batch(1, events)).unwrap();
+    assert_eq!(frame.input.input_events as u64, limit);
+    assert_eq!(frame.cutoff_audit.non_applicable_phase_events, 300);
+
+    let mut engine = runtime();
+    let events = (1..=limit + 1)
+        .map(|sequence| position(1, sequence, 0xabc))
+        .collect();
+    assert_eq!(
+        regional_step(&mut engine, &batch(1, events)).unwrap_err(),
+        "cutoff accounting: ReceiptGroupFull"
+    );
+}
