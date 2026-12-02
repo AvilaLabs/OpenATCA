@@ -663,10 +663,9 @@ impl Maker<'_> {
             let faf_nm = match dist {
                 FafAt::Placed(d) if (FAF_MIN_NM..=DEFAULT_FAF_NM).contains(&(d / NM_M)) => d / NM_M,
                 FafAt::Placed(d) => {
-                    if d / NM_M < FAF_MIN_NM {
-                        self.counts.default_fix_too_near += 1;
-                    } else {
-                        self.counts.default_fix_beyond_5_nm += 1;
+                    match (d / NM_M).partial_cmp(&FAF_MIN_NM) {
+                        Some(core::cmp::Ordering::Less) => self.counts.default_fix_too_near += 1,
+                        _ => self.counts.default_fix_beyond_5_nm += 1,
                     }
                     DEFAULT_FAF_NM
                 }
@@ -1699,6 +1698,15 @@ mod tests {
         for out in ["-199", "-601", "-891", "+300", "+000", "-000", "-"] {
             assert_eq!(angle_of(out), (3.0, 1), "{out}");
         }
+        // Several angles on the legs of one approach after the fix: the lowest is taken.
+        let b = kang_corridors(&kang(&[
+            "KANG F I36 I - 010 NOWHR E__F @ 02500 -",
+            "KANG F I36 I - 020 - - - - -300",
+            "KANG F I36 I - 030 - - - - -280",
+            "KANG F I36 I - 040 - - - - -350",
+        ]));
+        let c = b.corridors.iter().find(|c| c.kind == CK_APPROACH).unwrap();
+        assert_eq!(c.path_angle_deg, 2.8);
         // Several approaches to one end and a step-down before the fix: the lowest of the final
         // legs counts, the step-down (2.5, in range) before the fix does not.
         let b = kang_corridors(&kang(&[

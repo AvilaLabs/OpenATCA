@@ -824,7 +824,13 @@ impl<R: Read> Hashed<R> {
 
     /// Reads what is left of the file through the hash, and gives its length and digest.
     pub(crate) fn finish(mut self) -> std::io::Result<(u64, [u8; 32])> {
-        std::io::copy(&mut self, &mut std::io::sink())?;
+        loop {
+            let n = self.fill_buf()?.len();
+            if n == 0 {
+                break;
+            }
+            self.consume(n);
+        }
         Ok((self.len, self.hasher.finalize()))
     }
 }

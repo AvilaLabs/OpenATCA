@@ -2246,6 +2246,12 @@ mod entry_console_tests {
 
     const SECOND_US: u64 = 1_000_000;
 
+    #[test]
+    fn the_size_limits_on_the_files_the_operator_reads_are_these() {
+        assert_eq!(MAX_SNAPSHOT_BYTES, 67_108_864);
+        assert_eq!(MAX_EXECUTABLE_BYTES, 268_435_456);
+    }
+
     fn stamp(monotonic_us: u64) -> ClockStamp {
         ClockStamp {
             wall_ms: 1_000,
