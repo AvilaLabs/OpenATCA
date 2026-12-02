@@ -1064,7 +1064,8 @@
     "OA-TRK-417",
     "OA-TRK-418",
     "OA-TRK-419",
-    "OA-TRK-420"
+    "OA-TRK-420",
+    "OA-MSAW-092"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -9754,7 +9755,8 @@
         "OA-MSAW-081",
         "OA-MSAW-082",
         "OA-MSAW-083",
-        "OA-MSAW-084"
+        "OA-MSAW-084",
+        "OA-MSAW-092"
       ],
       "source_refs": [
         {
@@ -10062,6 +10064,46 @@
           "requirement_id": "OA-MSAW-091",
           "file": "tools/oa-regional-session/src/msaw_bridge.rs",
           "test_name": "a_refused_clearance_area_degrades_msaw_for_the_whole_session_and_none_does_not"
+        },
+        {
+          "requirement_id": "OA-MSAW-092",
+          "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+          "test_name": "the_loaded_cifp_is_published_with_its_name_digest_and_counts_on_every_frame"
+        },
+        {
+          "requirement_id": "OA-MSAW-092",
+          "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+          "test_name": "a_session_with_no_cifp_runs_and_publishes_none"
+        },
+        {
+          "requirement_id": "OA-MSAW-092",
+          "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+          "test_name": "a_cifp_whose_digest_differs_is_refused_and_so_is_a_missing_one"
+        },
+        {
+          "requirement_id": "OA-MSAW-092",
+          "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+          "test_name": "a_file_that_is_not_the_declared_one_is_refused_as_that_even_if_it_is_not_a_cifp"
+        },
+        {
+          "requirement_id": "OA-MSAW-092",
+          "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+          "test_name": "a_malformed_cifp_is_refused"
+        },
+        {
+          "requirement_id": "OA-MSAW-092",
+          "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+          "test_name": "a_service_is_refused_for_cifp_settings_the_data_did_not_load"
+        },
+        {
+          "requirement_id": "OA-MSAW-092",
+          "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+          "test_name": "the_manifest_declares_the_cifp_with_its_digest_and_refuses_a_bad_row"
+        },
+        {
+          "requirement_id": "OA-MSAW-092",
+          "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
+          "test_name": "cifp_settings_need_a_loaded_cifp_and_the_margin_is_never_taken"
         }
       ],
       "proof_refs": [
@@ -19145,6 +19187,12 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "Leaving a track out of a radar's association could drop a real update; the prefilter leaves out only tracks that provably cannot reach the plots, and its output is the same bits as without it."
+    },
+    {
+      "id": "OA-MSAW-092",
+      "function": "minimum_safe_altitude_warning",
+      "hazard_id": "HZ-MSAW-001",
+      "rationale": "A wrong, swapped or damaged CIFP would put airport areas and approach corridors in the wrong place and change terrain-warning floors; the session refuses it by digest and parse checks, and every default or omission is counted and published."
     }
   ],
   "unresolved_requirement_assessments": []

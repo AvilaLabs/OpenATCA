@@ -145,7 +145,7 @@ fn run_cycle(service: &mut RegionalMsaw, at_ns: i64) -> crate::msaw_bridge::Regi
     regional_msaw_cycle(service, at_ns, &[], &mut states, &mut inhibits).unwrap()
 }
 
-// REQ: OA-MSAW-059, OA-MSAW-060, OA-MSAW-090
+// REQ: OA-MSAW-059, OA-MSAW-060, OA-MSAW-092
 #[test]
 fn the_loaded_cifp_is_published_with_its_name_digest_and_counts_on_every_frame() {
     let fixture = Fixture::new(KTST);
@@ -186,7 +186,7 @@ fn the_loaded_cifp_is_published_with_its_name_digest_and_counts_on_every_frame()
     );
 }
 
-// REQ: OA-MSAW-090
+// REQ: OA-MSAW-092
 #[test]
 fn a_session_with_no_cifp_runs_and_publishes_none() {
     let fixture = Fixture::new("");
@@ -299,7 +299,7 @@ fn an_obstacle_under_the_cifp_approach_surface_is_left_out_for_the_aligned_track
     );
 }
 
-// REQ: OA-MSAW-090
+// REQ: OA-MSAW-092
 #[test]
 fn a_cifp_whose_digest_differs_is_refused_and_so_is_a_missing_one() {
     let fixture = Fixture::new(KTST);
@@ -315,7 +315,7 @@ fn a_cifp_whose_digest_differs_is_refused_and_so_is_a_missing_one() {
     assert!(error.contains("absent"), "{error}");
 }
 
-// REQ: OA-MSAW-090
+// REQ: OA-MSAW-092
 #[test]
 fn a_file_that_is_not_the_declared_one_is_refused_as_that_even_if_it_is_not_a_cifp() {
     use crate::msaw_provider::regional::Hashed;
@@ -353,7 +353,7 @@ fn a_file_that_is_not_the_declared_one_is_refused_as_that_even_if_it_is_not_a_ci
     assert!(!within_limit(1001, 1000));
 }
 
-// REQ: OA-MSAW-090
+// REQ: OA-MSAW-092
 #[test]
 fn a_malformed_cifp_is_refused() {
     let fixture = Fixture::new("");
@@ -397,7 +397,7 @@ fn a_named_airport_the_file_lacks_a_cifp_airport_line_with_no_file_and_a_margin_
     assert!(error.contains("cifp_area_margin_nm"), "{error}");
 }
 
-// REQ: OA-MSAW-090
+// REQ: OA-MSAW-092
 #[test]
 fn a_service_is_refused_for_cifp_settings_the_data_did_not_load() {
     let fixture = Fixture::new(KTST);
@@ -424,7 +424,7 @@ fn what_the_cifp_left_out_is_counted_in_what_the_session_publishes() {
     assert_eq!(counts.airport_areas, 2);
 }
 
-// REQ: OA-MSAW-090
+// REQ: OA-MSAW-092
 #[test]
 fn the_manifest_declares_the_cifp_with_its_digest_and_refuses_a_bad_row() {
     let fixture = Fixture::new(KTST);
@@ -574,7 +574,7 @@ fn sha256_file(path: &str) -> String {
     oa_sha256::to_hex(&digest)
 }
 
-// REQ: OA-MSAW-090
+// REQ: OA-MSAW-092
 #[test]
 fn cifp_settings_need_a_loaded_cifp_and_the_margin_is_never_taken() {
     use crate::msaw_bridge::refuse_unloaded_cifp;

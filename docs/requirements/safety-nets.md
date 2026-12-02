@@ -497,6 +497,21 @@ FAA value.
   repaired, and never reaches a lookup, so no area can make a lookup panic. A session with any
   refused area shows terrain warning degraded, input missing, with the number refused, on every
   frame for the rest of the session.
+- **OA-MSAW-092** The regional session builds its airport areas (OA-MSAW-059) and approach corridors
+  (OA-MSAW-060) from one FAA CIFP named in its MSAW input manifest by a `CIFP` row with the file's
+  SHA-256. The session refuses to start when the digest differs, the file is missing, larger than its
+  size limit or malformed, or a named airport is not in it; nothing is repaired.
+  - **Reading.** The file is read as a stream, hashed as it is read, and reduced record by record to
+    what the areas and corridors need; nothing else is kept.
+  - **Corridors.** A corridor runs from the runway threshold along the final approach course to the
+    final approach fix, found in the terminal or en route waypoint, navaid or runway tables. When the
+    fix is unplaced, under 1 NM out or beyond 5 NM, the box takes the 5 NM length of OA-MSAW-060 and
+    the case is counted by reason. The path angle is the lowest coded angle from 2 to 6 degrees in the
+    runway end's approaches, else a counted default. A circling-only approach has no runway alignment
+    and builds no corridor.
+  - **Published.** Every frame publishes the CIFP's name, digest, airports, areas and corridors, and
+    each count of what was left out or defaulted. A corridor the net's configuration has no room for,
+    or that the core refuses, is counted and not given to it.
 
 ## M5 — Terrain and obstacles
 
