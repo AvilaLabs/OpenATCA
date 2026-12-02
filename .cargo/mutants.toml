@@ -31,5 +31,10 @@ exclude_re = [
   # A track whose slant range less its bounds is exactly the plots' reach (a float equality of
   # sums of metres) is not reachable: `>` and `>=` leave the same tracks out.
   '^crates/oa-track/src/shell/fusion\.rs:\d+:\d+: replace > with >= in tracks_at_within$',
+  # `lat_window` is a prefilter: a wider window than the gate's gives the same claims, so a mutant
+  # that only widens it (the band times or modulo the gate, the lower edge to `<=` or `==`, the
+  # upper edge to `<`) leaves every claim as it was. The mutants that narrow or empty the window
+  # stay and are killed.
+  '^crates/oa-track/src/core/track_score\.rs:\d+:\d+: replace (< with (<=|==)|<= with <|/ with [%*]) in lat_window$',
 ]
 exclude_globs = ['**/proofs.rs', '**/proofs_wire.rs', '**/proofs/**']
