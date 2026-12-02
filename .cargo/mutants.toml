@@ -36,5 +36,7 @@ exclude_re = [
   # upper edge to `<`) leaves every claim as it was. The mutants that narrow or empty the window
   # stay and are killed.
   '^crates/oa-track/src/core/track_score\.rs:\d+:\d+: replace (< with (<=|==)|<= with <|/ with [%*]) in lat_window$',
+  # With an equal miss and an equal index, `Known::note` writes back the values it already holds.
+  '^crates/oa-ca/src/probe\.rs:473:68: replace < with <= in Known::note$',
 ]
 exclude_globs = ['**/proofs.rs', '**/proofs_wire.rs', '**/proofs/**']

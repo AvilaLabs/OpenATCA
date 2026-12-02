@@ -1141,6 +1141,53 @@ mod tests {
         }
     }
 
+    // The position check comes before the altitude check whichever flight fails it: a pair with one
+    // flight at an impossible latitude and the other at an unknown altitude is refused for the
+    // position.
+    // REQ: OA-ENC-023, OA-REG-064
+    #[test]
+    fn a_bad_position_in_either_flight_is_refused_before_an_unknown_altitude() {
+        let good = |address, byte| trajectory(address, byte, [0; 4], [10_000; 4]);
+        let (mut first, mut second) = (good(1, 1), good(2, 2));
+        first.lat_e7[7] = 910_000_000;
+        second.altitude_ft[7] = i32::MIN;
+        assert_eq!(
+            probe_pair(&first, &second).refusal,
+            ProbeRefusal::InvalidPosition
+        );
+        let (mut first, mut second) = (good(1, 1), good(2, 2));
+        first.altitude_ft[7] = i32::MIN;
+        second.lat_e7[7] = 910_000_000;
+        assert_eq!(
+            probe_pair(&first, &second).refusal,
+            ProbeRefusal::InvalidPosition
+        );
+    }
+
+    // The vertical rate limit counts A's own climb as it counts B's: 60,000 ft in a 30 s segment is
+    // exactly 2,000 ft/s, one foot more is refused.
+    // REQ: OA-ENC-023, OA-REG-064
+    #[test]
+    fn the_rate_limit_applies_to_the_first_flights_climb_alone() {
+        let level = |k: i32| (400_000_000, -900_000_000 + 1_000 * k, 10_000);
+        let b = flown(2, 2, |k| {
+            let (lat, lon, altitude) = level(k);
+            (lat, lon + 1_000_000, altitude)
+        });
+        let climbing = |climb: i32| {
+            flown(1, 1, |k| {
+                let (lat, lon, altitude) = level(k);
+                (lat, lon, altitude + if k == 1 { climb } else { 0 })
+            })
+        };
+        let refusal = |a: &ProbeTrajectory| probe_pair(a, &b).refusal;
+        let over = ProbeRefusal::ProjectionOutOfBounds;
+        assert_eq!(refusal(&climbing(60_000)), ProbeRefusal::None);
+        assert_eq!(refusal(&climbing(-60_000)), ProbeRefusal::None);
+        assert_eq!(refusal(&climbing(60_001)), over);
+        assert_eq!(refusal(&climbing(-60_001)), over);
+    }
+
     // The closest approach known is the smaller miss; equal misses keep the earlier segment.
     // REQ: OA-ENC-023, OA-REG-064
     #[test]
