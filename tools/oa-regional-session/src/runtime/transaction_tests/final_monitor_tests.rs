@@ -855,7 +855,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 
 // Recorded on origin/main c929299 (the table capacities not yet sized from the profile): the 300
 // frames of the real excerpt, with the sizes of the big fixed tables cut, are byte-identical in
-// every safety output. Mutation killed: any change of a track, alert, receipt or frame hash.
+// every safety output. Re-recorded with the OLD measurement-age row (OA-DSP-099): tracks, alerts and
+// receipts are unchanged; only the pixels and the count of data blocks not placed differ, because a
+// stale target's block gains a row. Mutation killed: any change of a track, alert, receipt or frame hash.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -863,10 +865,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "220a3f49e8b92485d10b86c1c899babc94790550fcb530f949fcb507affeb499"
+        "9560d355018a2af570320fe91e967ca0f4f7db803b484c9918dbc7c5284a2773"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "906fcdda0ad3921907148ecef076e2ef13b6b8223c66d3967afa03474c980edd"
+        "2df11589707331fd7fbe1f72cc1f1a7f6c476476efd129b0329d164e8e5adc0a"
     );
 }
