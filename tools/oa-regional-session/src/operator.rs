@@ -2686,6 +2686,13 @@ mod entry_console_tests {
         assert_eq!(MAX_ENTRY_AUDIT_BYTES, 128 * 1024 * 1024);
     }
 
+    // REQ: OA-UI-026
+    #[test]
+    fn the_snapshot_and_executable_hashing_limits_are_pinned() {
+        assert_eq!(MAX_SNAPSHOT_BYTES, 64 * 1024 * 1024);
+        assert_eq!(MAX_EXECUTABLE_BYTES, 256 * 1024 * 1024);
+    }
+
     fn selected(address: u32, seed: u8, generation: u32) -> SelectedTarget {
         let identity = FlightIdentity {
             gufi: [seed; 16],
