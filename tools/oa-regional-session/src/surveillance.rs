@@ -3692,8 +3692,6 @@ trait BlockObstacles {
     /// Total overlap area with the placed blocks and the symbols, and with the map labels when
     /// `with_map` is set.
     fn ordinary_overlap(&self, candidate: TextBounds, with_map: bool) -> i64;
-    /// Whether any map label overlaps `bounds`.
-    fn label_hit(&self, bounds: TextBounds) -> bool;
     /// Whether warning text, a placed block or a symbol overlaps `bounds`.
     fn blocked(&self, bounds: TextBounds) -> bool;
 }
@@ -3728,12 +3726,6 @@ impl BlockObstacles for BruteScene<'_> {
             .saturating_add(labels.iter().fold(0i64, |sum, (_, bounds)| {
                 sum.saturating_add(overlap_area(candidate, *bounds))
             }))
-    }
-
-    fn label_hit(&self, bounds: TextBounds) -> bool {
-        self.labels
-            .iter()
-            .any(|(_, label)| overlap_area(bounds, *label) > 0)
     }
 
     fn blocked(&self, bounds: TextBounds) -> bool {
@@ -3787,11 +3779,6 @@ impl BlockObstacles for GridScene<'_> {
             .overlap_sum(BLOCK_KIND_PLACED, candidate, self.placed, |b| *b)
             .saturating_add(symbols)
             .saturating_add(labels)
-    }
-
-    fn label_hit(&self, bounds: TextBounds) -> bool {
-        self.grid
-            .any_overlap(BLOCK_KIND_LABEL, bounds, self.labels, |(_, b)| *b)
     }
 
     fn blocked(&self, bounds: TextBounds) -> bool {
@@ -3897,7 +3884,7 @@ fn place_block_bounds(
             y1: y0.saturating_add(height),
         };
         let outside =
-            (i64::from(width) * i64::from(height)).saturating_sub(overlap_area(candidate, view));
+            overlap_area(candidate, candidate).saturating_sub(overlap_area(candidate, view));
         let priority_overlap = scene.priority_overlap(candidate);
         let ordinary_overlap = scene.ordinary_overlap(candidate, with_map);
         // Warning text is a hard exclusion; ordinary scene collisions remain soft costs.
@@ -4270,13 +4257,12 @@ fn place_renderable_block(
 ) -> Result<BlockChoice, String> {
     let width = group.original.x1 - group.original.x0;
     let height = group.original.y1 - group.original.y0;
-    let with_map = place_block_bounds(group.center, width, height, scene, true, projection);
-    let without_map = place_block_bounds(group.center, width, height, scene, false, projection);
-    let full = if scene.label_hit(without_map) {
-        without_map
-    } else {
-        with_map
-    };
+    // With map labels as soft costs the candidates cost what they do without them plus their
+    // overlap with labels. Where the best candidate without labels touches none, no other can beat
+    // it with them (it costs the same, and every other costs at least what it did), so the same
+    // one is chosen; where it touches one, the labels yield to the block. Either way the answer is
+    // the best candidate without labels.
+    let full = place_block_bounds(group.center, width, height, scene, false, projection);
     if block_candidate_is_safe(projection, full, scene) {
         return Ok(BlockChoice::Whole(full));
     }

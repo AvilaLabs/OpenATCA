@@ -189,7 +189,7 @@ impl BlockGrid {
         // goes through the grid, which gives the same sums.
         self.sat_w = 0;
         self.sat_h = 0;
-        if len <= self.sat.len() && len > 0 {
+        if len <= self.sat.len() {
             self.sat_w = w;
             self.sat_h = len / w;
             self.sat
@@ -208,7 +208,7 @@ impl BlockGrid {
         if self.sat_w == 0 {
             return Ok(false);
         }
-        let (width, height) = (self.sat_w - 1, self.sat_h - 1);
+        let (width, height) = (self.sat_w.saturating_sub(1), self.sat_h.saturating_sub(1));
         let inside = |lo: i32, hi: i32, limit: usize| {
             let lo = lo
                 .checked_add(SAT_PAD_PX)
@@ -290,16 +290,14 @@ impl BlockGrid {
             let hi = (i64::from(hi) + i64::from(SAT_PAD_PX)).clamp(0, limit);
             (lo, hi)
         };
-        let (x0, x1) = clip(query.x0, query.x1, self.sat_w - 1);
-        let (y0, y1) = clip(query.y0, query.y1, self.sat_h - 1);
+        let (x0, x1) = clip(query.x0, query.x1, self.sat_w.saturating_sub(1));
+        let (y0, y1) = clip(query.y0, query.y1, self.sat_h.saturating_sub(1));
         if x1 <= x0 || y1 <= y0 {
             return 0;
         }
-        // The running sum through pixel (x, y); nothing before the first pixel.
+        // The running sum through pixel (x, y); nothing before the first pixel (a negative index
+        // does not convert, and reads as zero).
         let through = |x: i64, y: i64| -> i64 {
-            if x < 0 || y < 0 {
-                return 0;
-            }
             let at = usize::try_from(y)
                 .ok()
                 .zip(usize::try_from(x).ok())
@@ -734,5 +732,92 @@ mod tests {
         none.begin(800, 600).unwrap();
         assert_eq!(none.add_symbol(at(10, 10, 29, 29)), Ok(false));
         assert_eq!(none.symbol_sum(at(0, 0, 800, 600)), 0);
+    }
+
+    // Mutation killed: any sign or term of the four-cell read, the table's edge cells, the clip of
+    // a query to the table, or a box of reversed corners.
+    // Derivation: symbols S1 = x 100..119, y 100..119 and S2 = x 110..129, y 110..129 (19 px
+    // squares) overlap in 9 x 9 = 81 pixels. Query (105,105)-(125,125) meets S1 in 14 x 14 = 196
+    // and S2 in 15 x 15 = 225 (421); (110,110)-(119,119) is 9 x 9 in both (162); the whole frame
+    // is 361 + 361 = 722; (90,90)-(110,110) meets S1 in 10 x 10 = 100. A symbol at the corner of
+    // the table (-16..3) and one at the far corner (797..816, 597..616) are read at their first
+    // and last pixel, and from queries reaching past the table.
+    // REQ: OA-REG-019
+    #[test]
+    fn the_symbol_table_reads_hand_computed_overlaps_at_every_edge() {
+        let at = |x0, y0, x1, y1| TextBounds { x0, y0, x1, y1 };
+        let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
+        grid.begin(800, 600).unwrap();
+        for b in [
+            at(100, 100, 119, 119),
+            at(110, 110, 129, 129),
+            at(-16, -16, 3, 3),
+            at(797, 597, 816, 616),
+        ] {
+            assert_eq!(grid.add_symbol(b), Ok(true));
+        }
+        grid.finish_symbols().unwrap();
+        let sum = |x0, y0, x1, y1| grid.symbol_sum(at(x0, y0, x1, y1));
+        assert_eq!(sum(105, 105, 125, 125), 421);
+        assert_eq!(sum(110, 110, 119, 119), 162);
+        assert_eq!(sum(90, 90, 110, 110), 100);
+        assert_eq!(sum(100, 100, 110, 110), 100);
+        assert_eq!(sum(0, 0, 800, 600), 722 + 9 + 9);
+        assert_eq!(sum(129, 129, 140, 140), 0);
+        assert_eq!(sum(129 - 1, 129 - 1, 140, 140), 1);
+        // One pixel: the first and last of S1, and the pixels just outside it.
+        assert_eq!(sum(100, 100, 101, 101), 1);
+        assert_eq!(sum(118, 118, 119, 119), 2);
+        assert_eq!(sum(99, 99, 100, 100), 0);
+        assert_eq!(sum(119, 100, 120, 101), 0);
+        assert_eq!(sum(100, 119, 101, 120), 0);
+        assert_eq!(sum(119, 110, 120, 111), 1);
+        assert_eq!(sum(110, 119, 111, 120), 1);
+        assert_eq!(sum(99, 100, 100, 101), 0);
+        assert_eq!(sum(100, 99, 101, 100), 0);
+        // Exactly one symbol's own box.
+        assert_eq!(sum(100, 100, 119, 119), 361 + 81);
+        assert_eq!(sum(-16, -16, 3, 3), 361);
+        // The first and last pixel of the table.
+        assert_eq!(sum(-16, -16, -15, -15), 1);
+        assert_eq!(sum(-17, -17, -15, -15), 1);
+        assert_eq!(sum(-100, -100, -15, -15), 1);
+        assert_eq!(sum(-16, 0, -15, 1), 1);
+        assert_eq!(sum(0, -16, 1, -15), 1);
+        assert_eq!(sum(-100, -100, -16, -16), 0);
+        assert_eq!(sum(815, 615, 816, 616), 1);
+        assert_eq!(sum(815, 615, 900, 900), 1);
+        assert_eq!(sum(816, 616, 900, 900), 0);
+        assert_eq!(sum(816, 600, 900, 700), 0);
+        assert_eq!(sum(800, 616, 900, 700), 0);
+        // A query of reversed corners overlaps nothing.
+        assert_eq!(sum(125, 105, 105, 125), 0);
+        assert_eq!(sum(105, 125, 125, 105), 0);
+    }
+
+    // Mutation killed: take a box of reversed corners as a symbol.
+    // Derivation: a box with its right edge left of its left (x 50 to 40), or its bottom above its
+    // top, covers no pixel: it is taken (true) and adds nothing to the table.
+    // REQ: OA-REG-019
+    #[test]
+    fn a_symbol_box_of_reversed_corners_adds_nothing_to_the_table() {
+        let at = |x0, y0, x1, y1| TextBounds { x0, y0, x1, y1 };
+        let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
+        grid.begin(800, 600).unwrap();
+        assert_eq!(grid.add_symbol(at(50, 10, 40, 30)), Ok(true));
+        assert_eq!(grid.add_symbol(at(10, 50, 30, 40)), Ok(true));
+        assert_eq!(grid.add_symbol(at(10, 10, 10, 30)), Ok(true));
+        grid.finish_symbols().unwrap();
+        assert_eq!(grid.symbol_sum(at(-16, -16, 816, 616)), 0);
+        assert_eq!(grid.symbol_sum(at(0, 0, 100, 100)), 0);
+    }
+
+    // Mutation killed: change the area one symbol is budgeted.
+    // Derivation: a symbol is a 19 px square (`symbol_bounds`: 9 up and left, 10 down and right).
+    // REQ: OA-REG-019
+    #[test]
+    fn a_symbol_is_budgeted_361_pixels() {
+        assert_eq!(SYMBOL_AREA, 361);
+        assert_eq!(SAT_PAD_PX, 16);
     }
 }
