@@ -779,6 +779,11 @@ fn load_chart(
     )))
 }
 
+/// How many corridors the CIFP may add to the `existing` ones of the configuration.
+pub(crate) fn corridor_room(existing: usize) -> usize {
+    oa_msaw::MAX_CORRIDORS.saturating_sub(existing)
+}
+
 /// Reads the declared CIFP through the sealed guard, holds its bytes to the declared digest,
 /// parses it and builds the airport terminal areas and the corridors. The corridors are added to
 /// the configuration's own, which the core is then asked to check again. A file that is missing,
@@ -821,7 +826,7 @@ fn load_cifp(
             approach_half_width_nm: settings.approach_half_width_nm,
             named: &settings.cifp_airports,
             area: None,
-            room: oa_msaw::MAX_CORRIDORS.saturating_sub(existing),
+            room: corridor_room(existing),
             max_airports: cifp::MAX_AIRPORT_AREAS,
             accepts: &accepts,
         },

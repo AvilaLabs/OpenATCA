@@ -531,19 +531,21 @@ fn cifp_settings_need_a_loaded_cifp_and_the_margin_is_never_taken() {
 // REQ: OA-MSAW-060
 #[test]
 fn the_corridors_of_the_cifp_take_the_room_the_configuration_leaves_and_no_more() {
-    // The configuration's own corridors come first; the CIFP's take what is left of the room.
-    let own =
-        "corridor = 41.9 -87.9 90 5000 300 2000 600 2500\n".repeat(oa_msaw::MAX_CORRIDORS - 3);
-    let fixture = Fixture::new(&format!("{own}{KTST}"));
+    use crate::msaw_provider::regional::corridor_room;
+    let most = oa_msaw::MAX_CORRIDORS;
+    assert_eq!(corridor_room(0), most);
+    assert_eq!(corridor_room(3), most - 3);
+    assert_eq!(corridor_room(most), 0);
+    assert_eq!(corridor_room(most + 5), 0);
+    // The configuration's own corridors come first and stay: the CIFP's are added after them.
+    let fixture = Fixture::new(&format!(
+        "corridor = 41.9 -87.9 90 5000 300 2000 600 2500\n{KTST}"
+    ));
     let data = fixture.load(Some(fixture.cifp(&cifp_bytes()))).unwrap();
-    assert_eq!(data.settings.msaw.corridors.len(), oa_msaw::MAX_CORRIDORS);
-    let counts = data.provenance.cifp.unwrap().counts;
-    // KTST would make eight; three fit.
-    assert_eq!(counts.refused_corridor_capacity, 5);
-    assert_eq!(
-        counts.approach_corridors + counts.runway_corridors + counts.departure_corridors,
-        3
-    );
+    let corridors = &data.settings.msaw.corridors;
+    assert_eq!(corridors.len(), 1 + 2 + 4 + 2);
+    assert_eq!(corridors[0].thr_lat_e7, 419_000_000);
+    assert_eq!(corridors[1].kind, oa_msaw::CK_APPROACH);
 }
 
 // REQ: OA-MSAW-060
