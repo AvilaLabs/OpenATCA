@@ -714,6 +714,9 @@ struct Cand {
 /// The candidates in the order they were made, with each one's radar and address kept in two
 /// packed lists: a pass that looks for one radar's candidates reads two bytes of each, not the
 /// 328 of the record. The lists always agree with the records.
+/// The packed radar of a candidate marked as leaving.
+const GONE_RADAR: u16 = u16::MAX;
+
 struct CandList {
     list: Vec<Cand>,
     radars: Vec<u16>,
@@ -785,6 +788,27 @@ impl CandList {
                 }
             }
         }
+    }
+    /// Marks the record at `i` as leaving (its packed radar becomes `u16::MAX`, which no source
+    /// has), to be removed by [`Self::remove_gone`].
+    fn mark_gone(&mut self, i: usize) {
+        if let Some(r) = self.radars.get_mut(i) {
+            *r = GONE_RADAR;
+        }
+    }
+    /// Removes the records marked gone, keeping the order of the rest; none is marked before
+    /// `from`.
+    fn remove_gone(&mut self, from: usize) {
+        let mut kept = from;
+        for read in from..self.list.len() {
+            if self.radars.get(read) != Some(&GONE_RADAR) {
+                if kept != read {
+                    self.move_down(read, kept);
+                }
+                kept += 1;
+            }
+        }
+        self.truncate(kept);
     }
     fn truncate(&mut self, n: usize) {
         self.list.truncate(n);
@@ -4677,45 +4701,47 @@ fn retire_candidates(f: &mut Fusion, radar: usize, plots: &[RadarPlot], out: &mu
         mark_init_capped(f, radar);
         return;
     }
-    let mut kept = 0usize;
-    for read in 0..retire_len {
-        // Look at the record in place: most candidates are other radars' and stay, and for those
-        // only the packed radar list is read.
-        let same_radar = f
-            .cands
-            .radars
-            .get(read)
-            .is_some_and(|&r| usize::from(r) == radar);
+    // Only this radar's candidates can be confirmed or expire; they are visited in order, and the
+    // list is compacted only if one of them leaves.
+    let mut mine = std::mem::take(&mut f.cand_ix);
+    mine.clear();
+    mine.extend(f.cands.places_of(radar));
+    let mut gone = 0usize;
+    let mut first_gone = retire_len;
+    for &read in &mine {
         let Some(&Cand {
             n: c_n,
             first_scan: c_first,
             ..
-        }) = f.cands.get(read).filter(|_| same_radar)
+        }) = f.cands.get(read)
         else {
-            if kept != read {
-                f.cands.move_down(read, kept);
-            }
-            kept += 1;
             continue;
         };
-        if c_n >= f.cfg.init_m {
+        let leaves = if c_n >= f.cfg.init_m {
             // Confirmation reads a copy of the record, never the candidate collection.
             if let Some(c) = f.cands.get(read).copied() {
                 let _ = confirm(f, radar, &c, out);
             }
+            true
         } else if now_scan
             .and_then(|n| n.checked_sub(c_first))
             .is_some_and(|d| d >= i64::from(f.cfg.init_n))
         {
             f.stats.cand_expired += 1;
+            true
         } else {
-            if kept != read {
-                f.cands.move_down(read, kept);
-            }
-            kept += 1;
+            false
+        };
+        if leaves {
+            gone += 1;
+            first_gone = first_gone.min(read);
+            f.cands.mark_gone(read);
         }
     }
-    f.cands.truncate(kept);
+    f.cand_ix = mine;
+    if gone > 0 {
+        f.cands.remove_gone(first_gone);
+    }
 }
 
 /// Accounts for one refused radar input batch before classifying any of its plots.
@@ -7718,6 +7744,13 @@ mod tests {
             let c = l.get(i).unwrap();
             assert_eq!((l.radars[i], l.addrs[i]), (c.radar, c.addr));
         }
+        let before: Vec<(u16, u32)> = (0..3).map(|i| (l.radars[i], l.addrs[i])).collect();
+        l.mark_gone(1);
+        l.remove_gone(1);
+        assert_eq!(l.len(), 2);
+        assert_eq!((l.radars[0], l.addrs[0]), before[0]);
+        assert_eq!((l.radars[1], l.addrs[1]), before[2]);
+        assert_eq!(l.get(1).map(|c| (c.radar, c.addr)), Some(before[2]));
         l.truncate(1);
         assert_eq!((l.radars.len(), l.addrs.len()), (1, 1));
     }
