@@ -2366,8 +2366,16 @@ mod entry_console_tests {
         no_line(&runner);
         run(&mut runner, 0, "SELECT ABC101");
         line_is(&runner, "FLIGHT ABC101 OWNER SECTOR1 | CURRENT");
+        let frame_clears = |runner: &SessionRunner| {
+            rows(&journal(runner), "CLEAR_SELECTION")
+                .iter()
+                .filter(|row| row.starts_with("CLEAR_SELECTION\tFRAME:"))
+                .count()
+        };
+        assert_eq!(frame_clears(&runner), 2);
         // The 3 s frame applies the recorded offer; the controller selects nothing more.
         run(&mut runner, 0, "NEXT");
+        assert_eq!(frame_clears(&runner), 3, "every frame clears the selection");
         assert!(
             runner.selected.is_none(),
             "commands still need a new selection"
@@ -2449,6 +2457,15 @@ mod entry_console_tests {
             1
         );
         run(&mut runner, 0, "NEXT");
+        no_line(&runner);
+        // The frame clears the selection but not the followed flight, and losing input still
+        // ends the line.
+        run(&mut runner, 0, "SELECT ABC101");
+        run(&mut runner, 0, "NEXT");
+        line_is(&runner, "FLIGHT ABC101 OWNER SECTOR1 | CURRENT");
+        runner
+            .input_lost(79, "EVDEV", stamp(3 * SECOND_US))
+            .unwrap();
         no_line(&runner);
         // Input lost again with nothing followed clears nothing more.
         let cleared = rows(&journal(&runner), "CLEAR_SELECTION").len();

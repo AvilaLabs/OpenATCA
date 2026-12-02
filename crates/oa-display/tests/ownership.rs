@@ -9,8 +9,8 @@
 use oa_display::list::{list_new, DisplayList, ALIGN_RIGHT};
 use oa_display::ownership::{
     build_ownership_line, build_ownership_status, ownership_caps, ownership_line_fits,
-    HandoffField, OwnerField, OwnershipLine, OwnershipPhase, OwnershipStatus, LAYER_OWNERSHIP,
-    OWNERSHIP_ID_BYTES, OWNERSHIP_TEXT_BYTES,
+    ownership_status_fits, HandoffField, OwnerField, OwnershipLine, OwnershipPhase,
+    OwnershipStatus, LAYER_OWNERSHIP, OWNERSHIP_ID_BYTES, OWNERSHIP_TEXT_BYTES,
 };
 use oa_display::palette;
 use oa_display::project::{projection_new, Projection};
@@ -263,4 +263,50 @@ fn a_status_and_its_line_form_draw_the_same_and_unusable_ids_are_refused() {
         projection_new(419_786_000, -879_048_000, 20.0, 100, 200, LEGEND_STRIP_PX).unwrap();
     assert_eq!(ownership_line_fits(&narrow, &line), Ok(false));
     assert_eq!(ownership_line_fits(&proj, &line), Ok(true));
+}
+
+fn at_width(width: u32) -> Projection {
+    projection_new(419_786_000, -879_048_000, 20.0, width, 200, LEGEND_STRIP_PX).unwrap()
+}
+
+#[test]
+fn the_line_fits_exactly_when_it_clears_the_eight_pixel_right_margin() {
+    let status = status(OwnershipPhase::Current, "ZAU12");
+    let line = OwnershipLine::from(status);
+    let text = "FLIGHT DAL56 OWNER ZAU12 | CURRENT";
+    // Independent of the code under test: the glyph grid width at size 10, in sixteenths.
+    let width16 = i64::from(oa_display::font::text_width_units(text.len())) * 10 * 16
+        / i64::from(oa_display::font::CAP_HEIGHT);
+    let narrowest = u32::try_from((width16 + 8 * 16 + 15) / 16).unwrap();
+    for (width, fits) in [
+        (narrowest - 1, false),
+        (narrowest, true),
+        (narrowest + 1, true),
+    ] {
+        let proj = at_width(width);
+        assert_eq!(ownership_line_fits(&proj, &line), Ok(fits), "width {width}");
+        assert_eq!(
+            ownership_status_fits(&proj, &status),
+            Ok(fits),
+            "width {width}"
+        );
+        let mut list = list_new(ownership_caps()).unwrap();
+        assert_eq!(
+            build_ownership_line(&mut list, &proj, &line).is_ok(),
+            fits,
+            "width {width}"
+        );
+        if fits {
+            // Right aligned, 8 px in from the right edge.
+            assert_eq!(list.texts.x[0], i32::try_from(width - 8).unwrap() * 16);
+        }
+    }
+    // The status form refuses what cannot be drawn and reports a frame with no room.
+    let bad = OwnershipStatus {
+        callsign: [0; 8],
+        ..status
+    };
+    assert!(ownership_status_fits(&at_width(800), &bad).is_err());
+    let short = projection_new(419_786_000, -879_048_000, 20.0, 800, 153, LEGEND_STRIP_PX).unwrap();
+    assert_eq!(ownership_status_fits(&short, &status), Ok(false));
 }

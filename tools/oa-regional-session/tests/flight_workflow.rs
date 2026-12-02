@@ -1011,12 +1011,21 @@ fn a_unit_the_line_cannot_draw_reads_as_in_doubt_not_as_no_line() {
             unit: *b"sector2\0",
         },
     );
-    assert_eq!(
-        status(&table).map(|r| r.line),
-        Some(line(
-            ident,
-            OwnerField::Stated(*b"SECTOR1\0"),
-            HandoffField::Doubtful
-        ))
+    let doubtful = Some(line(
+        ident,
+        OwnerField::Stated(*b"SECTOR1\0"),
+        HandoffField::Doubtful,
+    ));
+    assert_eq!(status(&table).map(|r| r.line), doubtful);
+    // And so does its acceptance by that unit.
+    own(
+        &mut table,
+        140,
+        6,
+        FlightOperation::Handoff {
+            operation: HandoffOperation::Accept,
+            unit: *b"sector2\0",
+        },
     );
+    assert_eq!(status(&table).map(|r| r.line), doubtful);
 }
