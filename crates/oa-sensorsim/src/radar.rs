@@ -20,7 +20,8 @@
 //! Randomness: one stream per (aircraft, revolution) from [`crate::prng::Rng::from_stream`], so
 //! an aircraft's plots do not depend on which other aircraft are in the truth. Draw order per
 //! crossing is fixed: detection, Mode A presence, altitude presence, range noise, azimuth noise,
-//! false-plot chance (then azimuth, range), split chance (then two signs).
+//! false-plot chance (then azimuth, range), split chance (then two signs). The opt-in effects of
+//! [`crate::realism`] draw from streams of their own, so they never move those draws.
 
 use oa_adsb::NON_ICAO;
 use oa_asterix::units::CAT048_RHO_NM;
@@ -30,14 +31,20 @@ use oa_truth::{
 
 use crate::error::SimError;
 use crate::geom::{
-    az_diff, central_angle, frame_at, line_of_sight, polar_of, wrap360, Frame, FT_M, NM_M,
+    az_diff, central_angle, elevation_deg, frame_at, line_of_sight, polar_of, wrap360, Frame, FT_M,
+    NM_M,
 };
 use crate::plots::{
-    plots_len, plots_push, Plot, Plots, KIND_FALSE, KIND_SPLIT, KIND_TRUE, MAX_PLOTS, NONE_ADDR,
-    NONE_ALT, NONE_CODE,
+    plots_len, plots_push, Plot, Plots, KIND_CLUTTER, KIND_FALSE, KIND_GHOST, KIND_SPLIT,
+    KIND_TRUE, MAX_PLOTS, NONE_ADDR, NONE_ALT, NONE_CODE,
 };
 use crate::prng::Rng;
 use crate::profile::RadarProfile;
+use crate::realism::{
+    annulus_point, blind, fade_step, garble_chance, mirror_ghost, pd_range_factor, poisson,
+    Realism, MAX_CLUSTERS, MAX_MEAN_PLOTS, SALT_CENTRE, SALT_CLUTTER, SALT_FADE, SALT_GARBLE,
+    SALT_GHOST, SALT_JITTER, SALT_PD_RANGE,
+};
 
 /// Limit: iterations of the crossing-time solve.
 pub const MAX_SOLVE_ITER: u32 = 12;
@@ -106,6 +113,15 @@ pub struct SimStats {
     pub detected: u64,
     pub false_plots: u64,
     pub split_plots: u64,
+    /// In range and line of sight but hidden by the cone of silence or the terrain mask (not
+    /// counted in `in_coverage`).
+    pub blind: u64,
+    /// Clutter plots (ground, weather, anomalous propagation).
+    pub clutter_plots: u64,
+    /// Reflection ghost plots.
+    pub ghost_plots: u64,
+    /// True plots whose replies were garbled.
+    pub garbled_plots: u64,
     /// Detections dropped because the measured range or azimuth was not finite.
     pub non_finite: u64,
 }
@@ -178,7 +194,96 @@ fn check_site(s: &RadarSite) -> Result<(), SimError> {
             return Err(SimError::BadSite(w));
         }
     }
+    check_realism(&p.realism)
+}
+
+fn check_realism(z: &Realism) -> Result<(), SimError> {
+    let fin = |v: f64| v.is_finite();
+    let unit = |v: f64| (0.0..=1.0).contains(&v);
+    if let Some(f) = &z.fade {
+        if !(fin(f.mean_len_scans) && f.mean_len_scans >= 1.0 && f.mean_len_scans <= 1.0e6) {
+            return Err(SimError::BadSite("fade length"));
+        }
+        if !(f.pd > 0.0 && f.pd <= 1.0) {
+            return Err(SimError::BadSite("fade detection probability"));
+        }
+    }
+    if let Some(r) = &z.pd_range {
+        if !((0.0..1.0).contains(&r.knee_frac) && unit(r.edge_factor)) {
+            return Err(SimError::BadSite("range detection curve"));
+        }
+    }
+    if let Some(e) = z.cone_elev_deg {
+        if !(fin(e) && (0.0..=90.0).contains(&e)) {
+            return Err(SimError::BadSite("cone of silence"));
+        }
+    }
+    if let Some(t) = &z.terrain {
+        if t.horizon_deg.is_empty() || !t.horizon_deg.iter().all(|h| fin(*h)) {
+            return Err(SimError::BadSite("terrain mask"));
+        }
+    }
+    let cluster = |n: u32, mean: f64, radius: f64| {
+        n <= MAX_CLUSTERS && (0.0..=MAX_MEAN_PLOTS).contains(&mean) && fin(radius) && radius >= 0.0
+    };
+    if let Some(g) = &z.ground {
+        let ok = cluster(g.clusters, g.mean_plots, g.radius_m);
+        if !(ok && fin(g.max_range_m) && g.max_range_m >= 0.0) {
+            return Err(SimError::BadSite("ground clutter"));
+        }
+    }
+    if let Some(w) = &z.weather {
+        let ok = cluster(w.cells, w.mean_plots, w.radius_m);
+        if !(ok && fin(w.wind_east_mps) && fin(w.wind_north_mps)) {
+            return Err(SimError::BadSite("weather clutter"));
+        }
+    }
+    if let Some(a) = &z.anomalous {
+        let ok = cluster(a.patches, a.mean_plots, a.radius_m) && unit(a.p_active);
+        if !(ok
+            && fin(a.min_range_m)
+            && a.min_range_m >= 0.0
+            && a.max_range_m >= a.min_range_m
+            && fin(a.max_range_m))
+        {
+            return Err(SimError::BadSite("anomalous propagation"));
+        }
+    }
+    if let Some(r) = &z.reflector {
+        let ok = fin(r.az_deg) && (0.0..360.0).contains(&r.az_deg) && unit(r.pd);
+        if !(ok
+            && fin(r.range_m)
+            && r.range_m > 0.0
+            && fin(r.half_width_m)
+            && r.half_width_m >= 0.0)
+        {
+            return Err(SimError::BadSite("reflector"));
+        }
+    }
+    if let Some(g) = &z.garble {
+        let ok = fin(g.dr_m) && g.dr_m >= 0.0 && g.daz_deg > 0.0 && g.daz_deg <= 90.0;
+        if !(ok && unit(g.base_rate) && unit(g.pair_rate)) {
+            return Err(SimError::BadSite("garble"));
+        }
+    }
+    if let Some(d) = &z.drift {
+        if !(fin(d.range_m_per_h) && fin(d.az_deg_per_h)) {
+            return Err(SimError::BadSite("registration drift"));
+        }
+    }
+    if !(fin(z.time_jitter_s) && (0.0..=10.0).contains(&z.time_jitter_s)) {
+        return Err(SimError::BadSite("time jitter"));
+    }
     Ok(())
+}
+
+/// The time the beam is at `az_deg` in the revolution that starts at `start`.
+fn beam_time(site: &RadarSite, start: i64, az_deg: f64) -> i64 {
+    let p_ns = period_ns(site);
+    let frac = wrap360(az_deg - site.initial_az_deg) / 360.0;
+    start
+        .saturating_add((frac * p_ns as f64).round() as i64)
+        .min(start.saturating_add(p_ns - 1))
 }
 
 /// The scan period in whole nanoseconds.
@@ -310,6 +415,9 @@ pub fn simulate_radar(
     let mut stats = SimStats::default();
     let mut rows: Vec<Plot> = Vec::new();
     let addrs = aircraft_addrs(truth);
+    let rz = &prof.realism;
+    // The revolutions that have an aircraft in the run, for the clutter that has none.
+    let (mut scan_lo, mut scan_hi) = (i64::MAX, i64::MIN);
     for (rank, &addr) in addrs.iter().enumerate() {
         let range = legs_of(truth, addr);
         stats.aircraft += 1;
@@ -319,6 +427,8 @@ pub fn simulate_radar(
         } else {
             NONE_ADDR
         };
+        let mut fading: Option<bool> = None;
+        let mut fade_rng = Rng::from_stream(seed, u64::from(addr) | SALT_FADE, 0);
         for l in 0..range.count {
             let leg = LegIx(range.first.0 + l);
             let (Some(ls), Some(le)) = (leg_start_ns(truth, leg), leg_end_ns(truth, leg)) else {
@@ -335,6 +445,8 @@ pub fn simulate_radar(
                 return Err(SimError::BadSite("epoch"));
             };
             let (k0, k1) = (d0.div_euclid(p_ns), d1.div_euclid(p_ns));
+            scan_lo = scan_lo.min(k0);
+            scan_hi = scan_hi.max(k1);
             for k in k0..=k1 {
                 stats.crossings += 1;
                 let start = scan_start_ns(site, k);
@@ -364,9 +476,16 @@ pub fn simulate_radar(
                     stats.below_horizon += 1;
                     continue;
                 }
+                if rz.cone_elev_deg.is_some() || rz.terrain.is_some() {
+                    let el = elevation_deg(site.height_m, h, theta, site.earth_k);
+                    if blind(rz, el, az_true) {
+                        stats.blind += 1;
+                        continue;
+                    }
+                }
                 stats.in_coverage += 1;
                 let mut rng = Rng::from_stream(seed, u64::from(addr), k as u64);
-                let det = rng.chance(prof.pd);
+                let mut det = rng.chance(prof.pd);
                 let has_a = rng.chance(prof.pd_mode_a);
                 let has_alt = rng.chance(prof.pd_alt);
                 let (nr, na) = (rng.normal(), rng.normal());
@@ -374,15 +493,31 @@ pub fn simulate_radar(
                 let (fa, fr) = (rng.unit(), rng.unit());
                 let split_hit = rng.chance(prof.split_rate);
                 let (s1, s2) = (rng.chance(0.5), rng.chance(0.5));
+                if let Some(f) = &rz.fade {
+                    let fade = fade_step(f, fading, &mut fade_rng);
+                    fading = Some(fade);
+                    det = !fade;
+                }
+                if let Some(pr) = &rz.pd_range {
+                    let mut r2 = Rng::from_stream(seed, u64::from(addr) | SALT_PD_RANGE, k as u64);
+                    let seen = r2.chance(pd_range_factor(pr, r_true, site.coverage_range_m));
+                    det = det && seen;
+                }
                 if !det {
                     stats.missed += 1;
                     continue;
                 }
-                let mut range_m = r_true + site.bias_range_m + prof.range_sigma_m * nr;
+                // Registration drift grows linearly from the site's epoch.
+                let (drift_r, drift_az) = rz.drift.map_or((0.0, 0.0), |d| {
+                    let hours = (t - site.epoch_ns) as f64 / 3.6e12;
+                    (d.range_m_per_h * hours, d.az_deg_per_h * hours)
+                });
+                let mut range_m = r_true + (site.bias_range_m + drift_r) + prof.range_sigma_m * nr;
                 if prof.range_quantum_m > 0.0 {
                     range_m = (range_m / prof.range_quantum_m).round() * prof.range_quantum_m;
                 }
-                let az_deg = wrap360(az_true + site.bias_az_deg + prof.az_sigma_deg * na);
+                let az_deg =
+                    wrap360(az_true + (site.bias_az_deg + drift_az) + prof.az_sigma_deg * na);
                 let alt_ft = match pos.alt_ft {
                     Some(a) if has_alt => quantise_alt(a, prof.alt_quantum_ft),
                     _ => NONE_ALT,
@@ -391,8 +526,14 @@ pub fn simulate_radar(
                     stats.non_finite += 1;
                     continue;
                 }
+                let time_ns = if rz.time_jitter_s > 0.0 {
+                    let mut rj = Rng::from_stream(seed, u64::from(addr) | SALT_JITTER, k as u64);
+                    t.saturating_add((rz.time_jitter_s * 1.0e9 * rj.normal()).round() as i64)
+                } else {
+                    t
+                };
                 let base = Plot {
-                    time_ns: t,
+                    time_ns,
                     scan: k,
                     kind: KIND_TRUE,
                     range_m,
@@ -400,6 +541,7 @@ pub fn simulate_radar(
                     alt_ft,
                     mode_a: if has_a { mode_a } else { NONE_CODE },
                     addr: rep_addr,
+                    garbled: false,
                     truth_addr: addr,
                     truth_range_m: r_true,
                     truth_az_deg: az_true,
@@ -416,14 +558,30 @@ pub fn simulate_radar(
                     });
                     stats.split_plots += 1;
                 }
+                if let Some(rf) = &rz.reflector {
+                    let mut rg = Rng::from_stream(seed, u64::from(addr) | SALT_GHOST, k as u64);
+                    let shown = rg.chance(rf.pd);
+                    if let Some((gr, gaz)) = mirror_ghost(rf, range_m, az_deg) {
+                        if shown && gr <= site.coverage_range_m {
+                            rows.push(Plot {
+                                time_ns: beam_time(site, start, gaz),
+                                kind: KIND_GHOST,
+                                range_m: gr,
+                                az_deg: gaz,
+                                truth_addr: NONE_ADDR,
+                                truth_range_m: 0.0,
+                                truth_az_deg: 0.0,
+                                ..base
+                            });
+                            stats.ghost_plots += 1;
+                        }
+                    }
+                }
                 if false_hit {
                     // Uniform in area over the coverage disc, uniform in azimuth; the time is
                     // when the beam is at that azimuth in the same revolution.
                     let az = fa * 360.0;
-                    let frac = wrap360(az - site.initial_az_deg) / 360.0;
-                    let ft = start
-                        .saturating_add((frac * p_ns as f64).round() as i64)
-                        .min(start.saturating_add(p_ns - 1));
+                    let ft = beam_time(site, start, az);
                     rows.push(Plot {
                         time_ns: ft,
                         scan: k,
@@ -433,6 +591,7 @@ pub fn simulate_radar(
                         alt_ft: NONE_ALT,
                         mode_a: NONE_CODE,
                         addr: NONE_ADDR,
+                        garbled: false,
                         truth_addr: NONE_ADDR,
                         truth_range_m: 0.0,
                         truth_az_deg: 0.0,
@@ -445,6 +604,15 @@ pub fn simulate_radar(
             }
         }
     }
+    if scan_lo <= scan_hi {
+        clutter_plots(site, seed, (scan_lo, scan_hi), &mut rows, &mut stats);
+    }
+    if let Some(g) = &rz.garble {
+        garble_rows(g, seed, &mut rows, &mut stats, prof.alt_quantum_ft);
+    }
+    if rows.len() > MAX_PLOTS {
+        return Err(SimError::TooManyPlots);
+    }
     let mut order: Vec<usize> = (0..rows.len()).collect();
     order.sort_by_key(|&i| (rows.get(i).map_or(i64::MAX, |r| r.time_ns), i));
     let mut plots = Plots::default();
@@ -455,6 +623,200 @@ pub fn simulate_radar(
     }
     debug_assert_eq!(plots_len(&plots), rows.len());
     Ok((plots, stats))
+}
+
+/// One cluster plot at (`x`, `y`) metres east and north of the radar, in revolution `k` starting
+/// at `start`, if it is inside the coverage range.
+fn clutter_plot(site: &RadarSite, start: i64, k: i64, x: f64, y: f64) -> Option<Plot> {
+    let range = x.hypot(y);
+    if !(range.is_finite() && range <= site.coverage_range_m) {
+        return None;
+    }
+    let az = wrap360(x.atan2(y).to_degrees());
+    Some(Plot {
+        time_ns: beam_time(site, start, az),
+        scan: k,
+        kind: KIND_CLUTTER,
+        range_m: range,
+        az_deg: az,
+        alt_ft: NONE_ALT,
+        mode_a: NONE_CODE,
+        addr: NONE_ADDR,
+        garbled: false,
+        truth_addr: NONE_ADDR,
+        truth_range_m: 0.0,
+        truth_az_deg: 0.0,
+    })
+}
+
+/// One kind of cluster: how many, how big, how often present and where they sit and move.
+struct ClusterSpec {
+    kind: u64,
+    n: u32,
+    mean_plots: f64,
+    radius_m: f64,
+    p_active: f64,
+    /// Centres are uniform in area between these ranges of the radar, metres.
+    centre_m: (f64, f64),
+    /// Drift of the centres, metres per second east and north.
+    wind_mps: (f64, f64),
+}
+
+/// Clutter clusters for revolutions `scans` (inclusive): ground, weather and anomalous
+/// propagation. Each cluster has its centre drawn once (stream `SALT_CENTRE`, kind, index) and
+/// its presence, count and scatter from a stream per (kind, index, revolution). A cluster's
+/// drift is counted from the first of `scans`.
+fn clutter_plots(
+    site: &RadarSite,
+    seed: u64,
+    scans: (i64, i64),
+    rows: &mut Vec<Plot>,
+    stats: &mut SimStats,
+) {
+    let rz = &site.profile.realism;
+    let mut specs: Vec<ClusterSpec> = Vec::new();
+    if let Some(g) = &rz.ground {
+        specs.push(ClusterSpec {
+            kind: 1,
+            n: g.clusters,
+            mean_plots: g.mean_plots,
+            radius_m: g.radius_m,
+            p_active: 1.0,
+            centre_m: (0.0, g.max_range_m),
+            wind_mps: (0.0, 0.0),
+        });
+    }
+    if let Some(w) = &rz.weather {
+        specs.push(ClusterSpec {
+            kind: 2,
+            n: w.cells,
+            mean_plots: w.mean_plots,
+            radius_m: w.radius_m,
+            p_active: 1.0,
+            centre_m: (0.0, site.coverage_range_m),
+            wind_mps: (w.wind_east_mps, w.wind_north_mps),
+        });
+    }
+    if let Some(a) = &rz.anomalous {
+        specs.push(ClusterSpec {
+            kind: 3,
+            n: a.patches,
+            mean_plots: a.mean_plots,
+            radius_m: a.radius_m,
+            p_active: a.p_active,
+            centre_m: (a.min_range_m, a.max_range_m),
+            wind_mps: (0.0, 0.0),
+        });
+    }
+    let first = scan_start_ns(site, scans.0);
+    for sp in &specs {
+        for idx in 0..u64::from(sp.n) {
+            let mut c = Rng::from_stream(seed, SALT_CENTRE | sp.kind, idx);
+            let (x0, y0) = annulus_point(sp.centre_m.0, sp.centre_m.1, &mut c);
+            for k in scans.0..=scans.1 {
+                let start = scan_start_ns(site, k);
+                let dt_s = (start - first) as f64 * 1.0e-9;
+                let (x, y) = (x0 + sp.wind_mps.0 * dt_s, y0 + sp.wind_mps.1 * dt_s);
+                let mut r = Rng::from_stream(seed, SALT_CLUTTER | sp.kind << 16 | idx, k as u64);
+                let active = r.chance(sp.p_active);
+                let count = poisson(sp.mean_plots, &mut r);
+                for _ in 0..count {
+                    let (n1, n2) = (r.normal(), r.normal());
+                    if !active {
+                        continue;
+                    }
+                    if let Some(p) =
+                        clutter_plot(site, start, k, x + sp.radius_m * n1, y + sp.radius_m * n2)
+                    {
+                        rows.push(p);
+                        stats.clutter_plots += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Garbles true plots whose reply overlaps another true plot's in the same revolution: within
+/// `dr_m` in range and `daz_deg` in azimuth (both inclusive). The chance is [`garble_chance`] for
+/// the number of such neighbours; a garbled plot gets its Mode A code XORed with a nonzero 12-bit
+/// mask, its altitude moved by one to five quanta up or down, and the garbled flag. Each plot
+/// draws from its own stream (aircraft, revolution), so a plot's draws do not depend on others.
+fn garble_rows(
+    g: &crate::realism::Garble,
+    seed: u64,
+    rows: &mut [Plot],
+    stats: &mut SimStats,
+    alt_quantum_ft: i32,
+) {
+    // (scan, azimuth, range, row) of every true plot, in revolution then azimuth order.
+    let mut ord: Vec<(i64, f64, f64, usize)> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.kind == KIND_TRUE)
+        .map(|(i, r)| (r.scan, r.az_deg, r.range_m, i))
+        .collect();
+    ord.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.3.cmp(&b.3)));
+    let mut neighbours = vec![0u32; rows.len()];
+    let mut lo = 0;
+    while lo < ord.len() {
+        let scan = ord.get(lo).map_or(0, |o| o.0);
+        let hi = lo
+            + ord
+                .get(lo..)
+                .map_or(0, |t| t.iter().take_while(|o| o.0 == scan).count());
+        let grp = ord.get(lo..hi).unwrap_or(&[]);
+        let m = grp.len();
+        for (gi, me) in grp.iter().enumerate() {
+            let mut n = 0u32;
+            // Forward round the circle while the azimuth offset stays inside the window, then
+            // backward; a neighbour is on one side only because the window is at most 90 degrees.
+            for dir in [1usize, m.saturating_sub(1)] {
+                for step in 1..m {
+                    let j = (gi + dir * step) % m;
+                    let Some(o) = grp.get(j) else { break };
+                    let passed_end = if dir == 1 { j < gi } else { j > gi };
+                    let mut d = if dir == 1 { o.1 - me.1 } else { me.1 - o.1 };
+                    if passed_end {
+                        d += 360.0;
+                    }
+                    if d > g.daz_deg {
+                        break;
+                    }
+                    n += u32::from((o.2 - me.2).abs() <= g.dr_m);
+                }
+            }
+            if let Some(c) = neighbours.get_mut(me.3) {
+                *c = n;
+            }
+        }
+        lo = hi;
+    }
+    for &(_, _, _, i) in &ord {
+        let n = neighbours.get(i).copied().unwrap_or(0);
+        let Some(r) = rows.get_mut(i) else { continue };
+        let mut rng = Rng::from_stream(seed, u64::from(r.truth_addr) | SALT_GARBLE, r.scan as u64);
+        let hit = rng.chance(garble_chance(g, n));
+        let mask = 1 + (rng.next_u64() % 0o7777) as u16;
+        let up = rng.chance(0.5);
+        let steps = 1 + (rng.next_u64() % 5) as i32;
+        if !hit {
+            continue;
+        }
+        r.garbled = true;
+        stats.garbled_plots += 1;
+        if r.mode_a != NONE_CODE {
+            r.mode_a ^= mask;
+        }
+        if r.alt_ft != NONE_ALT {
+            let d = steps.saturating_mul(alt_quantum_ft);
+            r.alt_ft = if up {
+                r.alt_ft.saturating_add(d)
+            } else {
+                r.alt_ft.saturating_sub(d)
+            };
+        }
+    }
 }
 
 #[cfg(test)]

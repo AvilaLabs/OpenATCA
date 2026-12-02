@@ -47,7 +47,10 @@ fn clip() -> Reports {
         let v = if k < 8 {
             (0.0, 0.0)
         } else {
-            (150.0 * (brg + 90.0).to_radians().sin(), 150.0 * (brg + 90.0).to_radians().cos())
+            (
+                150.0 * (brg + 90.0).to_radians().sin(),
+                150.0 * (brg + 90.0).to_radians().cos(),
+            )
         };
         track(&mut r, 0xa00000 + k, p0, v, 20_000 + 1_000 * k as i32);
     }
@@ -94,8 +97,8 @@ fn existing_profiles_keep_their_cat048_bytes() {
     let mut got = Vec::new();
     for p in PROFILES {
         for prof in [p, rates(p)] {
-            let (plots, _) = simulate_radar(&truth, &site(prof), 5, i64::MIN / 2, i64::MAX / 2)
-                .unwrap();
+            let (plots, _) =
+                simulate_radar(&truth, &site(prof), 5, i64::MIN / 2, i64::MAX / 2).unwrap();
             let b = to_cat048(&plots, oa_asterix::SourceId { sac: 7, sic: 9 }).unwrap();
             got.push((plots_len(&plots), b.len(), fnv1a(&b)));
         }

@@ -33,6 +33,13 @@ pub const KIND_FALSE: u8 = 1;
 /// Plot kind: the second plot of a split target.
 pub const KIND_SPLIT: u8 = 2;
 
+/// Plot kind: a clutter plot (ground, weather or anomalous-propagation cluster), no aircraft
+/// behind it.
+pub const KIND_CLUTTER: u8 = 3;
+/// Plot kind: a reflection ghost of a real aircraft (it carries that aircraft's codes and
+/// address, but the label says no aircraft is at the plot).
+pub const KIND_GHOST: u8 = 4;
+
 /// Radar plots, struct-of-arrays. Entry `i` of every column is one plot.
 #[derive(Debug, Clone, Default, PartialEq)]
 // A7.2: cold struct (collection of columns built once, read-only after)
@@ -41,7 +48,7 @@ pub struct Plots {
     pub time_ns: Vec<i64>,
     /// Scan index since the site's epoch (scan 0 starts at the epoch).
     pub scan: Vec<i64>,
-    /// [`KIND_TRUE`], [`KIND_FALSE`] or [`KIND_SPLIT`].
+    /// [`KIND_TRUE`], [`KIND_FALSE`], [`KIND_SPLIT`], [`KIND_CLUTTER`] or [`KIND_GHOST`].
     pub kind: Vec<u8>,
     /// Measured slant range, metres (noise, bias and quantum applied).
     pub range_m: Vec<f64>,
@@ -53,8 +60,11 @@ pub struct Plots {
     pub mode_a: Vec<u16>,
     /// Mode S address (24 bits); [`NONE_ADDR`] if absent.
     pub addr: Vec<u32>,
+    /// Whether the replies overlapped and the code was corrupted (the G bit of I048/070 and
+    /// I048/090 where those items are present).
+    pub garbled: Vec<bool>,
     /// Label: the truth aircraft key (with `oa_adsb::NON_ICAO` where set); [`NONE_ADDR`] for a
-    /// false plot.
+    /// false, clutter or ghost plot.
     pub truth_addr: Vec<u32>,
     /// Label: true slant range, metres (no noise, no bias); 0 for a false plot.
     pub truth_range_m: Vec<f64>,
@@ -73,6 +83,7 @@ pub struct Plot {
     pub alt_ft: i32,
     pub mode_a: u16,
     pub addr: u32,
+    pub garbled: bool,
     pub truth_addr: u32,
     pub truth_range_m: f64,
     pub truth_az_deg: f64,
@@ -93,6 +104,7 @@ pub fn plots_push(p: &mut Plots, r: &Plot) {
     p.alt_ft.push(r.alt_ft);
     p.mode_a.push(r.mode_a);
     p.addr.push(r.addr);
+    p.garbled.push(r.garbled);
     p.truth_addr.push(r.truth_addr);
     p.truth_range_m.push(r.truth_range_m);
     p.truth_az_deg.push(r.truth_az_deg);
@@ -109,6 +121,7 @@ pub fn plots_row(p: &Plots, i: usize) -> Option<Plot> {
         alt_ft: *p.alt_ft.get(i)?,
         mode_a: *p.mode_a.get(i)?,
         addr: *p.addr.get(i)?,
+        garbled: *p.garbled.get(i)?,
         truth_addr: *p.truth_addr.get(i)?,
         truth_range_m: *p.truth_range_m.get(i)?,
         truth_az_deg: *p.truth_az_deg.get(i)?,
@@ -125,6 +138,7 @@ fn columns_match(p: &Plots) -> bool {
         p.alt_ft.len(),
         p.mode_a.len(),
         p.addr.len(),
+        p.garbled.len(),
         p.truth_addr.len(),
         p.truth_range_m.len(),
         p.truth_az_deg.len(),
@@ -168,6 +182,7 @@ fn record_of(r: &Plot, source: SourceId) -> Result<Cat048, SimError> {
         }
         rec.mode3a = Some(Mode3a {
             code: r.mode_a,
+            garbled: r.garbled,
             ..Mode3a::default()
         });
     }
@@ -179,7 +194,7 @@ fn record_of(r: &Plot, source: SourceId) -> Result<Cat048, SimError> {
         }
         rec.flight_level = Some(FlightLevel048 {
             not_validated: false,
-            garbled: false,
+            garbled: r.garbled,
             raw: raw as i16,
         });
     }

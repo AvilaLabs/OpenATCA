@@ -12,6 +12,10 @@
 //! only SSR rates in the table, so the two ATC-302 profiles reuse them (the ATC-302 rows give
 //! error figures only); that reuse is an assumption.
 
+use crate::realism::{
+    AnomalousProp, Drift, Fade, Garble, GroundClutter, PdRange, Realism, Reflector, WeatherClutter,
+};
+
 /// Scan period of a terminal radar, seconds (docs/BENCHMARKS.md 3.1: Stone and Anderson Table 1;
 /// ATC-302 section 2).
 pub const SCAN_TERMINAL_S: f64 = 4.8;
@@ -57,6 +61,8 @@ pub struct RadarProfile {
     pub false_rate: f64,
     /// Probability that a true plot is split in two.
     pub split_rate: f64,
+    /// Opt-in real-radar behaviour; [`Realism::OFF`] for the three sourced profiles.
+    pub realism: Realism,
 }
 
 /// MSSR, the EUROCONTROL 1997 standard's random errors: range 70 m, azimuth 0.08 degree (one
@@ -75,6 +81,7 @@ pub const MSSR_EUROCONTROL_1997: RadarProfile = RadarProfile {
     pd_alt: SSR_PD_MODE_C,
     false_rate: SSR_FALSE_RATE,
     split_rate: SSR_SPLIT_RATE,
+    realism: Realism::OFF,
 };
 
 /// Mode S sensor, the FAA test assumption of MIT Lincoln Laboratory ATC-302 (Gertz and
@@ -92,6 +99,7 @@ pub const MODE_S_ATC302: RadarProfile = RadarProfile {
     pd_alt: SSR_PD_MODE_C,
     false_rate: SSR_FALSE_RATE,
     split_rate: SSR_SPLIT_RATE,
+    realism: Realism::OFF,
 };
 
 /// Older SSR CD-2, the FAA test assumption of ATC-302 section 4.1: range 30.5 m (100 ft) with a
@@ -108,12 +116,103 @@ pub const SSR_CD2_ATC302: RadarProfile = RadarProfile {
     pd_alt: SSR_PD_MODE_C,
     false_rate: SSR_FALSE_RATE,
     split_rate: SSR_SPLIT_RATE,
+    realism: Realism::OFF,
 };
 
 /// Every named profile.
 pub const PROFILES: [RadarProfile; 3] = [MSSR_EUROCONTROL_1997, MODE_S_ATC302, SSR_CD2_ATC302];
 
-/// The profile called `name`, if any.
+/// Every named profile with the realism effects on (the sourced profiles above stay as they are).
+pub const REALISTIC_PROFILES: [RadarProfile; 1] = [REALISTIC_MSSR];
+
+/// The profile called `name`, if any (a sourced profile or a realistic one).
 pub fn profile_by_name(name: &str) -> Option<RadarProfile> {
-    PROFILES.iter().copied().find(|p| p.name == name)
+    PROFILES
+        .iter()
+        .chain(REALISTIC_PROFILES.iter())
+        .copied()
+        .find(|p| p.name == name)
 }
+
+/// Speed of light, m/s (exact).
+const C_MPS: f64 = 299_792_458.0;
+
+/// `realistic_mssr`: [`MSSR_EUROCONTROL_1997`] with every [`Realism`] effect on. The errors and
+/// rates of the base profile are the sourced ones; each effect's number is cited at its field, or
+/// marked `GUESS` with why: there is no published value, and the number is a plausible magnitude
+/// that a user should replace with a measured one. The crate README lists them in a table.
+pub const REALISTIC_MSSR: RadarProfile = RadarProfile {
+    name: "realistic_mssr",
+    realism: Realism {
+        // Overall Pd is the sourced SSR_PD (">97%", SURICG/6 IP/04 Table 1). GUESS: a mean fade
+        // of 3 scans; no published run length was found, only that misses are not independent.
+        fade: Some(Fade {
+            mean_len_scans: 3.0,
+            pd: SSR_PD,
+        }),
+        // GUESS: a knee at 70% of coverage and 85% of Pd left at the edge; the standard asks for
+        // >97% within coverage and says nothing about the roll-off at its edge.
+        pd_range: Some(PdRange {
+            knee_frac: 0.7,
+            edge_factor: 0.85,
+        }),
+        // GUESS: 45 degrees; open-array SSR antennas have a cone of silence above the radar but
+        // its angle was not found in a source (it depends on the antenna).
+        cone_elev_deg: Some(45.0),
+        // No terrain source in the crate: a viewshed table goes here (see `TerrainMask`).
+        terrain: None,
+        // GUESS (all clutter numbers): a secondary radar has little ground or weather clutter
+        // (those are primary-radar effects, and false SSR plots come from reflections and
+        // fruit); these are magnitudes for a tracker's clutter handling, not measurements.
+        ground: Some(GroundClutter {
+            clusters: 3,
+            mean_plots: 0.3,
+            radius_m: 800.0,
+            max_range_m: 20_000.0,
+        }),
+        weather: Some(WeatherClutter {
+            cells: 2,
+            mean_plots: 1.0,
+            radius_m: 5_000.0,
+            wind_east_mps: 10.0,
+            wind_north_mps: 3.0,
+        }),
+        anomalous: Some(AnomalousProp {
+            patches: 2,
+            p_active: 0.2,
+            mean_plots: 2.0,
+            radius_m: 1_500.0,
+            min_range_m: 40_000.0,
+            max_range_m: 120_000.0,
+        }),
+        // GUESS: a 1.6 km wall 6 km out at 135 degrees reflecting a third of the scans.
+        reflector: Some(Reflector {
+            az_deg: 135.0,
+            range_m: 6_000.0,
+            half_width_m: 800.0,
+            pd: 0.3,
+        }),
+        garble: Some(Garble {
+            // Two replies overlap when their ranges differ by under half the 20.3 us framing
+            // interval (F1 to F2) of an SSR reply, times c (ICAO Annex 10 Vol IV: the framing pulses F1 and F2 of a Mode A/C reply).
+            dr_m: 20.3e-6 * C_MPS / 2.0,
+            // GUESS: 2.4 degrees, a typical SSR beamwidth (not checked against a data sheet).
+            daz_deg: 2.4,
+            // GUESS: no garble without an overlap; half the overlapped replies are garbled.
+            base_rate: 0.0,
+            pair_rate: 0.5,
+        }),
+        // GUESS: 5 m and 0.005 degrees an hour; slow drift is reported for real radars but no
+        // rate was found.
+        drift: Some(Drift {
+            range_m_per_h: 5.0,
+            az_deg_per_h: 0.005,
+        }),
+        // ESASSP R6, the relative time of applicability of two nearby aircraft, is within 0.3 s
+        // RMS (docs/BENCHMARKS.md 3.1, EUROCONTROL-SPEC-0147). Independent jitter on two plots
+        // has a difference of sqrt(2) times one plot's, so one sigma is 0.3 / sqrt(2): the bound,
+        // not a measured jitter.
+        time_jitter_s: 0.3 / std::f64::consts::SQRT_2,
+    },
+    ..MSSR_EUROCONTROL_1997
+};

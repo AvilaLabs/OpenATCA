@@ -13,6 +13,9 @@
 //!   quantisation, Mode A and Mode S identity, detection probability, false and split plots.
 //! * [`plots`]: the plot table (struct-of-arrays, with scoring labels) and CAT048 output through
 //!   `oa-asterix`.
+//! * [`realism`]: opt-in real-radar behaviour (fades in runs, range and blind-spot detection,
+//!   clustered clutter, ghosts, garbled replies, registration drift, timing jitter), a field of
+//!   the profile and off in the sourced ones.
 //! * [`prng`]: xoshiro256** seeded by SplitMix64, with the published test vectors.
 //! * [`geom`]: WGS-84 radar frame and line of sight.
 
@@ -23,5 +26,6 @@ pub mod plots;
 pub mod prng;
 pub mod profile;
 pub mod radar;
+pub mod realism;
 
 pub use error::SimError;

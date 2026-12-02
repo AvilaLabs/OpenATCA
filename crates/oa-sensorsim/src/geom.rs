@@ -98,6 +98,17 @@ pub fn line_of_sight(h1_m: f64, h2_m: f64, theta_rad: f64, k: f64) -> bool {
     theta_rad / k <= horizon(h1_m) + horizon(h2_m)
 }
 
+/// The elevation angle in degrees of a target at height `h2_m` seen from an antenna at height
+/// `h1_m`, the central angle between their ground points being `theta_rad`, on an earth of
+/// effective radius `k * EARTH_MEAN_RADIUS_M` (the same sphere as [`line_of_sight`]). Straight
+/// overhead is 90 degrees; a target below the antenna's horizontal is negative.
+pub fn elevation_deg(h1_m: f64, h2_m: f64, theta_rad: f64, k: f64) -> f64 {
+    let re = k * EARTH_MEAN_RADIUS_M;
+    let te = theta_rad / k;
+    let (r1, r2) = (re + h1_m, re + h2_m);
+    (r2 * te.cos() - r1).atan2(r2 * te.sin()).to_degrees()
+}
+
 /// The largest offset [`offset_deg`] accepts, metres. At 500 m the flat approximation is within
 /// 1 cm of the geodesic at mid latitudes (about 2 cm at 1 km; checked in the tests).
 pub const FLAT_OFFSET_MAX_M: f64 = 500.0;
