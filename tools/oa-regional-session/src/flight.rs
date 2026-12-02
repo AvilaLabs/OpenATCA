@@ -1313,14 +1313,13 @@ pub fn flight_ownership(
 }
 
 /// Whether the ownership line can draw this unit: uppercase letters and digits, zero padded on
-/// the right, at least one. An all-zero unit is not stated, which is a different thing.
+/// the right. An all-zero unit is not stated, which is a different thing, and also passes.
 fn drawable_unit(unit: &[u8; 8]) -> bool {
     let used = unit.iter().position(|&c| c == 0).unwrap_or(unit.len());
     let (head, tail) = unit.split_at(used);
     head.iter()
         .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
         && tail.iter().all(|&c| c == 0)
-        && (used > 0 || tail.len() == unit.len())
 }
 
 /// The data block's identity for a flight: the callsign without its padding, else the six-digit
