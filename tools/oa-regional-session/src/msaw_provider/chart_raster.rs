@@ -3,7 +3,7 @@
 //! altitude: conservative), built once per one-degree block when a point first falls in it. A
 //! cell no sector touches has no chart. Holes of a sector are ignored (a superset). Shell (B3).
 
-use std::collections::HashMap;
+use crate::checkpoint::CellMap;
 
 use oa_mva::{ring_is_hole, ring_range, ring_vertices, sector_count, Model, SectorIx, SetKind};
 
@@ -19,7 +19,7 @@ const EPS: f64 = 1.0e-6;
 // A7.2: cold struct, size guard waived
 pub struct ChartRaster {
     model: Model,
-    blocks: HashMap<(i32, i32), Vec<i16>>,
+    blocks: CellMap<(i32, i32), Vec<i16>>,
 }
 
 impl ChartRaster {
@@ -127,7 +127,7 @@ impl ChartRaster {
     pub fn new(model: Model) -> ChartRaster {
         ChartRaster {
             model,
-            blocks: HashMap::new(),
+            blocks: CellMap::default(),
         }
     }
 

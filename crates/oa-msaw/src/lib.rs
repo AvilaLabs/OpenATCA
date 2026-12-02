@@ -51,7 +51,9 @@ pub use calc::{
     extrapolated_alt_ft, floor_of, not_climbing, runway_elev_at, track_deg_of, violates,
     with_airport_area, AltUse, PAVEMENT_MARGIN_M, UNKNOWN_RATE_DESCENT_FPM,
 };
-pub use corridor::{corridor_hit_at, corridor_index_new, corridor_runway_elev_at, CorridorIndex};
+pub use corridor::{
+    corridor_hit_at, corridor_index_new, corridor_runway_elev_at, CorridorIndex, NearScratch,
+};
 pub use cycle::{
     msaw_evaluate, msaw_finish, msaw_plan, msaw_publish_cycle_failed, net_report_of, CycleOut,
 };

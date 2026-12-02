@@ -22,20 +22,23 @@
 //! * The chart is the highest minimum altitude of the FUS3, FUS5 and TAV sectors that contain the
 //!   point, absent where no sector of any of them does.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use oa_dof::Dof;
+#[cfg(test)]
+use oa_msaw::{corridor_hit_for, corridor_hit_ft};
 use oa_msaw::{
-    corridor_hit_for, corridor_hit_ft, Corridor, FloorSample, MsawConfig, SamplePoint, CK_APPROACH,
-    CK_DEPARTURE, FLOOR_NONE,
+    Corridor, FloorSample, MsawConfig, NearScratch, SamplePoint, CK_APPROACH, CK_DEPARTURE,
+    FLOOR_NONE,
 };
 use oa_mva::Model;
 use oa_sealed::Sealed;
 use oa_sha256::sha256;
 use oa_tiff::{Grid, TileSet, METRES_PER_FOOT};
 
+use crate::checkpoint::{CellMap, CellSet};
 use crate::msaw_provider::area_grid::AreaGrid;
 use crate::msaw_provider::chart_raster::ChartRaster;
 use crate::msaw_provider::coarse::{Coarse, CoarseTerrain, CELLS_PER_DEG};
@@ -89,6 +92,9 @@ pub struct FloorStats {
     /// Also counted in `tiles_refused`.
     pub tiles_void_refused: u64,
     pub chart_blocks: u64,
+    /// Clearance areas `set_areas` refused as malformed (no requirement states this yet); each is missing from the
+    /// floor, so any above zero degrades the terrain warning.
+    pub areas_refused: u64,
 }
 
 /// One obstacle: latitude and longitude in 1e-7 degree, top in feet MSL (with its vertical
@@ -100,7 +106,7 @@ type Obstacle = (i32, i32, i32, u32, u16);
 // A7.2: cold struct, size guard waived
 #[derive(Debug, Default)]
 pub struct ObstacleIndex {
-    cells: HashMap<(i32, i32), Vec<Obstacle>>,
+    cells: CellMap<(i32, i32), Vec<Obstacle>>,
     pub count: usize,
     /// The extent of the DOF file the obstacles came from, 1e-7 degree: south, north, west, east
     /// (the bounding area of its obstacles). `None`: no extent was given (the data is taken as
@@ -111,7 +117,7 @@ pub struct ObstacleIndex {
     /// The coverage of the files loaded: the union of each file's own covered cells of
     /// [`COVER_CELL_DEG`] (see [`cover_cells`]; a bounding box of a state would cover its
     /// neighbours). `None`: no extent was given.
-    coverage: Option<std::collections::HashSet<(i32, i32)>>,
+    coverage: Option<CellSet<(i32, i32)>>,
     /// The files the set is made of.
     pub files: usize,
 }
@@ -152,7 +158,7 @@ const GAP_CELLS: i32 = 4;
 /// empty cell with obstacle cells on both sides of it within [`GAP_CELLS`] along its row or column.
 /// Empty cells connected to a file's bounding edge remain uncovered. Fill each file's interior
 /// gaps before taking the union of the files.
-fn cover_cells(points: impl Iterator<Item = (i32, i32)>) -> std::collections::HashSet<(i32, i32)> {
+fn cover_cells(points: impl Iterator<Item = (i32, i32)>) -> CellSet<(i32, i32)> {
     const NEIGHBOURS: [(i32, i32); 8] = [
         (-1, -1),
         (-1, 0),
@@ -163,7 +169,7 @@ fn cover_cells(points: impl Iterator<Item = (i32, i32)>) -> std::collections::Ha
         (1, 0),
         (1, 1),
     ];
-    let mut have = std::collections::HashSet::new();
+    let mut have = CellSet::default();
     for (la, lo) in points {
         have.insert((
             cell_of(f64::from(la) / 1e7, COVER_CELL_DEG),
@@ -181,7 +187,7 @@ fn cover_cells(points: impl Iterator<Item = (i32, i32)>) -> std::collections::Ha
     let side = |a: i32, b: i32, da: i32, db: i32| {
         (1..=GAP_CELLS).any(|k| have.contains(&(a + da * k, b + db * k)))
     };
-    let mut exterior = std::collections::HashSet::new();
+    let mut exterior = CellSet::default();
     let mut pending: Vec<_> = (a0..=a1)
         .flat_map(|a| [(a, b0), (a, b1)])
         .chain((b0..=b1).flat_map(|b| [(a0, b), (a1, b)]))
@@ -445,6 +451,24 @@ pub enum Area {
 }
 
 impl Area {
+    /// True if the area can be looked up without a panic and with a meaning: a box has finite
+    /// bounds with south <= north and west <= east (`f64::clamp` panics on NaN or inverted bounds),
+    /// a circle a finite centre and a finite radius of zero or more, a polygon three or more
+    /// finite vertices. `set_areas` refuses every other area.
+    pub fn is_well_formed(&self) -> bool {
+        match self {
+            Area::Box(s, n, w, e) => {
+                s.is_finite() && n.is_finite() && w.is_finite() && e.is_finite() && s <= n && w <= e
+            }
+            Area::Circle(la, lo, r) => {
+                la.is_finite() && lo.is_finite() && r.is_finite() && *r >= 0.0
+            }
+            Area::Polygon(v) => {
+                v.len() >= 3 && v.iter().all(|&(y, x)| y.is_finite() && x.is_finite())
+            }
+        }
+    }
+
     pub fn holds(&self, lat: f64, lon: f64) -> bool {
         match self {
             Area::Box(s, n, w, e) => lat >= *s && lat <= *n && lon >= *w && lon <= *e,
@@ -523,6 +547,15 @@ pub struct AirportArea {
     pub clearance_ft: i32,
 }
 
+/// The working space of the obstacle lookup: the corridors that count for the point being looked up
+/// (indices), and the corridor search's scratch.
+// A7.2: cold struct, size guard waived
+#[derive(Debug, Default)]
+struct Holding {
+    held: Vec<u16>,
+    near: NearScratch,
+}
+
 /// The lookups with their data and cache. A7.2: cold struct, size guard waived.
 pub struct Floors {
     tile_dir: Option<PathBuf>,
@@ -544,8 +577,8 @@ pub struct Floors {
     airports: Vec<AirportArea>,
     /// The largest airport radius, in degrees of latitude: set with `airports`, never stale.
     airport_reach_deg: f64,
-    /// The corridors that count for the point being looked up (indices), reused by every point.
-    holding: Vec<u16>,
+    /// The working space of the obstacle lookup, reused by every point.
+    holding: Holding,
     /// The corridors of the net, for the obstacles an approach surface stands for.
     corridors: Option<Box<MsawConfig>>,
     /// The grid index of those corridors.
@@ -586,7 +619,7 @@ impl Floors {
             airports: crate::checkpoint::clone_vec(&self.airports, self.airports.capacity())
                 .ok()?,
             airport_reach_deg: self.airport_reach_deg,
-            holding: Vec::new(),
+            holding: Holding::default(),
             corridors: self.corridors.clone(),
             cidx: match &self.cidx {
                 Some(index) => Some(index.checkpoint()?),
@@ -737,7 +770,7 @@ impl Floors {
             area_grid: AreaGrid::empty(),
             airports: Vec::new(),
             airport_reach_deg: 0.0,
-            holding: Vec::new(),
+            holding: Holding::default(),
             corridors: None,
             cidx: None,
             stats: FloorStats::default(),
@@ -810,9 +843,9 @@ impl Floors {
         lon: f64,
         radius_m: f64,
         track_deg: i16,
-        holding: &mut Vec<u16>,
+        holding: &mut Holding,
     ) -> i32 {
-        holding.clear();
+        holding.held.clear();
         let Some(ix) = self.obstacles.as_ref() else {
             return FLOOR_NONE;
         };
@@ -820,7 +853,7 @@ impl Floors {
             return ix.highest_within(lat, lon, radius_m);
         };
         let (la, lo) = ((lat * 1e7).round() as i32, (lon * 1e7).round() as i32);
-        for k in cidx.near(la, lo, radius_m) {
+        for &k in cidx.near_into(la, lo, radius_m, &mut holding.near) {
             let Some(c) = cfg.corridors.get(usize::from(k)) else {
                 continue;
             };
@@ -828,10 +861,11 @@ impl Floors {
                 if reaches(c, lat, lon, radius_m) {
                     return ix.highest_within(lat, lon, radius_m);
                 }
-            } else if corridor_hit_for(c, la, lo, radius_m, track_deg, cfg).is_some() {
-                holding.push(k);
+            } else if cidx.hit_for(cfg, k, la, lo, radius_m, track_deg).is_some() {
+                holding.held.push(k);
             }
         }
+        let holding = &holding.held;
         if holding.is_empty() {
             return ix.highest_within(lat, lon, radius_m);
         }
@@ -852,16 +886,26 @@ impl Floors {
         ix.highest_where(lat, lon, radius_m, &|ola, olo, top| {
             let surface = holding
                 .iter()
-                .filter_map(held)
-                .filter_map(|c| corridor_hit_ft(c, ola, olo, 0.0, cfg).and_then(|h| h.surface_ft))
+                .filter_map(|&k| {
+                    cidx.hit_ft(cfg, k, ola, olo, 0.0)
+                        .and_then(|h| h.surface_ft)
+                })
                 .max();
             surface.is_none_or(|s| top > s)
         })
     }
 
-    pub fn set_areas(&mut self, areas: Vec<(Area, i32)>) {
+    /// Sets the clearance areas, refusing each malformed one (see [`Area::is_well_formed`]): it is
+    /// left out, counted in `stats.areas_refused` and returned in the count. The lookups only ever
+    /// see areas that cannot make `overlaps` panic.
+    pub fn set_areas(&mut self, mut areas: Vec<(Area, i32)>) -> u64 {
+        let before = areas.len();
+        areas.retain(|(a, _)| a.is_well_formed());
+        let refused = (before - areas.len()) as u64;
+        self.stats.areas_refused = self.stats.areas_refused.saturating_add(refused);
         self.area_grid = AreaGrid::build(&areas);
         self.areas = areas;
+        refused
     }
 
     /// Sets the airport areas, which must be sorted by latitude (the lookup bisects on it), and the
@@ -1737,10 +1781,183 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         q
     }
 
+    /// Timing of the obstacle cell lookups: `cargo test --release obstacle_cell_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn obstacle_cell_timing() {
+        let mut r = Rng(0x0B57);
+        let pts: Vec<(i32, i32, i32, u16)> = (0..400_000)
+            .map(|_| {
+                let (la, lo) = (r.range(30.0, 45.0), r.range(-100.0, -80.0));
+                (
+                    (la * 1e7) as i32,
+                    (lo * 1e7) as i32,
+                    100 + r.pick(2_000) as i32,
+                    r.pick(60) as u16,
+                )
+            })
+            .collect();
+        let ix = ObstacleIndex::from_accurate_points(pts.into_iter());
+        let q: Vec<(f64, f64, f64)> = (0..20_000)
+            .map(|_| {
+                (
+                    r.range(30.0, 45.0),
+                    r.range(-100.0, -80.0),
+                    r.range(500.0, 9_000.0),
+                )
+            })
+            .collect();
+        let mut best = u128::MAX;
+        let mut sum = 0i64;
+        for _ in 0..25 {
+            let t = Instant::now();
+            for &(la, lo, rad) in &q {
+                sum += i64::from(ix.highest_within(la, lo, rad));
+            }
+            best = best.min(t.elapsed().as_nanos());
+        }
+        println!(
+            "highest_within: {} ns/call over {} cells, check {sum}",
+            best / q.len() as u128,
+            ix.cells.len()
+        );
+    }
+
     fn floors_with(areas: Vec<(Area, i32)>) -> Floors {
         let mut f = Floors::new(None, None, None);
         f.set_areas(areas);
         f
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn each_malformed_area_is_refused_and_counted_and_each_good_one_is_kept() {
+        let nan = f64::NAN;
+        let inf = f64::INFINITY;
+        let good = [
+            Area::Box(1.0, 2.0, 3.0, 4.0),
+            Area::Box(1.0, 1.0, 3.0, 3.0),
+            Area::Circle(10.0, 10.0, 0.0),
+            Area::Circle(-10.0, 10.0, 500.0),
+            Area::Polygon(vec![(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)]),
+        ];
+        let bad = [
+            Area::Box(nan, 2.0, 3.0, 4.0),
+            Area::Box(1.0, nan, 3.0, 4.0),
+            Area::Box(1.0, 2.0, nan, 4.0),
+            Area::Box(1.0, 2.0, 3.0, nan),
+            Area::Box(-inf, 2.0, 3.0, 4.0),
+            Area::Box(1.0, inf, 3.0, 4.0),
+            Area::Box(1.0, 2.0, -inf, 4.0),
+            Area::Box(1.0, 2.0, 3.0, inf),
+            Area::Box(2.0, 1.0, 3.0, 4.0),
+            Area::Box(1.0, 2.0, 4.0, 3.0),
+            Area::Circle(nan, 10.0, 5.0),
+            Area::Circle(inf, 10.0, 5.0),
+            Area::Circle(10.0, nan, 5.0),
+            Area::Circle(10.0, -inf, 5.0),
+            Area::Circle(10.0, 10.0, -1.0),
+            Area::Circle(10.0, 10.0, -0.000_001),
+            Area::Circle(10.0, 10.0, nan),
+            Area::Circle(10.0, 10.0, inf),
+            Area::Polygon(Vec::new()),
+            Area::Polygon(vec![(0.0, 0.0)]),
+            Area::Polygon(vec![(0.0, 0.0), (1.0, 1.0)]),
+            Area::Polygon(vec![(0.0, 0.0), (0.0, 1.0), (nan, 0.0)]),
+            Area::Polygon(vec![(0.0, 0.0), (0.0, inf), (1.0, 0.0)]),
+            Area::Polygon(vec![(-inf, 0.0), (0.0, 1.0), (1.0, 0.0)]),
+            Area::Polygon(vec![(0.0, 0.0), (0.0, 1.0), (1.0, nan)]),
+        ];
+        for a in &good {
+            assert!(a.is_well_formed(), "{a:?}");
+        }
+        for a in &bad {
+            assert!(!a.is_well_formed(), "{a:?}");
+            let mut f = Floors::new(None, None, None);
+            let all: Vec<(Area, i32)> = vec![(a.clone(), 9_000), (good[0].clone(), 700)];
+            assert_eq!(f.set_areas(all), 1, "{a:?}");
+            assert_eq!(f.stats.areas_refused, 1);
+            assert_eq!(f.areas.len(), 1);
+            // The lookup over the refused area's own place does not panic and ignores it.
+            assert_eq!(f.gtm_at(1.5, 3.5, 100.0), 700);
+            assert_eq!(f.gtm_at(f64::NAN, f64::NAN, f64::NAN), FLOOR_NONE);
+        }
+        let mut f = Floors::new(None, None, None);
+        let mixed: Vec<(Area, i32)> = bad
+            .iter()
+            .chain(good.iter())
+            .map(|a| (a.clone(), 100))
+            .collect();
+        assert_eq!(f.set_areas(mixed), bad.len() as u64);
+        assert_eq!(f.stats.areas_refused, bad.len() as u64);
+        assert_eq!(f.areas.len(), good.len());
+        // A second set adds to the count and replaces the areas.
+        assert_eq!(f.set_areas(vec![(Area::Circle(0.0, 0.0, -1.0), 1)]), 1);
+        assert_eq!(f.stats.areas_refused, bad.len() as u64 + 1);
+        assert!(f.areas.is_empty());
+        assert_eq!(f.set_areas(Vec::new()), 0);
+    }
+
+    /// An f64 of any bit pattern, now and then a plain value so well-formed areas are common.
+    fn any_f64(r: &mut Rng) -> f64 {
+        match r.pick(4) {
+            0 => r.range(-100.0, 100.0),
+            1 => [
+                0.0,
+                -0.0,
+                1.0,
+                -1.0,
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::MAX,
+                f64::MIN,
+                f64::MIN_POSITIVE,
+            ][r.pick(10)],
+            _ => f64::from_bits(r.next()),
+        }
+    }
+
+    // REQ: OA-MSAW-058
+    #[test]
+    fn the_area_lookup_never_panics_for_any_bit_pattern_in_an_area_or_a_query() {
+        let mut r = Rng(0xBAD_F10A7);
+        let mut kept = 0usize;
+        for _ in 0..12_000 {
+            let areas: Vec<(Area, i32)> = (0..3)
+                .map(|_| {
+                    let a = match r.pick(3) {
+                        0 => Area::Box(
+                            any_f64(&mut r),
+                            any_f64(&mut r),
+                            any_f64(&mut r),
+                            any_f64(&mut r),
+                        ),
+                        1 => Area::Circle(any_f64(&mut r), any_f64(&mut r), any_f64(&mut r)),
+                        _ => Area::Polygon(
+                            (0..r.pick(6))
+                                .map(|_| (any_f64(&mut r), any_f64(&mut r)))
+                                .collect(),
+                        ),
+                    };
+                    (a, 100 + r.pick(900) as i32)
+                })
+                .collect();
+            let mut f = Floors::new(None, None, None);
+            let refused = f.set_areas(areas);
+            kept += f.areas.len();
+            assert_eq!(f.stats.areas_refused, refused);
+            for _ in 0..3 {
+                let (la, lo, rad) = (any_f64(&mut r), any_f64(&mut r), any_f64(&mut r));
+                let _ = f.gtm_at(la, lo, rad);
+                for (a, _) in &f.areas {
+                    let _ = a.overlaps(la, lo, rad);
+                    let _ = a.holds(la, lo);
+                }
+            }
+        }
+        // Enough of the areas were well formed that the lookup itself was exercised.
+        assert!(kept > 2_000, "{kept}");
     }
 
     // REQ: OA-MSAW-058
@@ -2212,7 +2429,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         let (la5, lo5) = east_of_threshold(5_000.0);
         let (_, lo5b) = east_of_threshold(5_100.0);
         let mut f = obstacle_floors(&[(la5, lo5, 400), (la5, lo5b, 900)], &cfg);
-        let mut holding = Vec::new();
+        let mut holding = Holding::default();
         let mut top = |f: &Floors, lat: f64, lon: f64, rad: f64, trk: i16| {
             let (new, old) = (
                 f.obstacle_top(lat, lon, rad, trk, &mut holding),
@@ -2239,7 +2456,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         };
         assert_eq!(narrow, 900);
         // The count of corridors that hold stays in the scratch, not across calls.
-        assert!(holding.is_empty() || holding.len() == 1);
+        assert!(holding.held.is_empty() || holding.held.len() == 1);
     }
 
     // REQ: OA-MSAW-058
@@ -2262,7 +2479,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             })
             .collect();
         let f = obstacle_floors(&obstacles, &cfg);
-        let mut holding = Vec::new();
+        let mut holding = Holding::default();
         let mut distinct = std::collections::BTreeSet::new();
         for _ in 0..6_000 {
             let (la, lo) = (r.range(29.8, 30.2), r.range(-88.3, -87.7));

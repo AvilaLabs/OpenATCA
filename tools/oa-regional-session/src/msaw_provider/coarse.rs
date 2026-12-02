@@ -10,7 +10,7 @@
 //! never below the fine query over the same circle (`oa-tiff`'s conservative maximum, the oracle
 //! of the tests); it is also never given where the fine query is not.
 
-use std::collections::HashMap;
+use crate::checkpoint::CellMap;
 
 use oa_tiff::Grid;
 
@@ -52,7 +52,7 @@ pub enum Coarse {
 // A7.2: cold struct, size guard waived
 #[derive(Debug, Default)]
 pub struct CoarseTerrain {
-    blocks: HashMap<(i32, i32), Vec<i16>>,
+    blocks: CellMap<(i32, i32), Vec<i16>>,
 }
 
 fn cell_of(deg: f64) -> i32 {

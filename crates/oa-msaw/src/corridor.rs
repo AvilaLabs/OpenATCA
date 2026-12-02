@@ -6,7 +6,10 @@
 
 use alloc::vec::Vec;
 
-use crate::calc::{aligned, corridor_hit_for, hit_union, runway_elev_at, M_PER_DEG, RAD_PER_DEG};
+use crate::calc::{
+    aligned, corridor_hit_for_geom, corridor_hit_geom, hit_union, runway_elev_at, CorridorGeom,
+    M_PER_DEG, RAD_PER_DEG,
+};
 use crate::types::{Corridor, CorridorHit, MsawConfig, SamplePoint};
 
 /// The cell of the index, 1e-7 degree (0.1 degree).
@@ -20,6 +23,30 @@ const MARGIN_E7: f64 = 2_000.0;
 #[derive(Debug, Default)]
 pub struct CorridorIndex {
     entries: Vec<(i32, i32, u16)>,
+    /// The query-independent values of each corridor, by corridor number.
+    geoms: Vec<CorridorGeom>,
+}
+
+/// The working space of [`CorridorIndex::near_into`]: the corridors found, and for each corridor
+/// the number of the last query that found it (a stamp, so that a corridor met again in another
+/// cell of the same query is known without a search of the list). Reused by every query.
+// A7.2: cold struct (one per caller), size guard waived
+#[derive(Debug, Default)]
+pub struct NearScratch {
+    found: Vec<u16>,
+    stamp: Vec<u32>,
+    generation: u32,
+}
+
+impl NearScratch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The corridors the last query found, in the order found.
+    pub fn found(&self) -> &[u16] {
+        &self.found
+    }
 }
 
 impl CorridorIndex {
@@ -36,7 +63,41 @@ impl CorridorIndex {
         let mut entries = Vec::new();
         entries.try_reserve_exact(self.entries.len()).ok()?;
         entries.extend(self.entries.iter().copied());
-        Some(Self { entries })
+        let mut geoms = Vec::new();
+        geoms.try_reserve_exact(self.geoms.len()).ok()?;
+        geoms.extend(self.geoms.iter().copied());
+        Some(Self { entries, geoms })
+    }
+
+    /// [`corridor_hit_for`](crate::calc::corridor_hit_for) of corridor `k` of `cfg` (the
+    /// configuration the index was built from), from the values held at build; `None` for a
+    /// number that names no corridor.
+    pub fn hit_for(
+        &self,
+        cfg: &MsawConfig,
+        k: u16,
+        lat_e7: i32,
+        lon_e7: i32,
+        radius_m: f64,
+        track_deg: i16,
+    ) -> Option<CorridorHit> {
+        let c = cfg.corridors.get(usize::from(k))?;
+        let g = self.geoms.get(usize::from(k))?;
+        corridor_hit_for_geom(c, g, lat_e7, lon_e7, radius_m, track_deg, cfg)
+    }
+
+    /// [`corridor_hit_ft`](crate::calc::corridor_hit_ft) of corridor `k` of `cfg`, likewise.
+    pub fn hit_ft(
+        &self,
+        cfg: &MsawConfig,
+        k: u16,
+        lat_e7: i32,
+        lon_e7: i32,
+        radius_m: f64,
+    ) -> Option<CorridorHit> {
+        let c = cfg.corridors.get(usize::from(k))?;
+        let g = self.geoms.get(usize::from(k))?;
+        corridor_hit_geom(c, g, lat_e7, lon_e7, radius_m, cfg)
     }
 }
 
@@ -97,15 +158,35 @@ pub fn corridor_index_new(cfg: &MsawConfig) -> Result<CorridorIndex, &'static st
         }
     }
     entries.sort_unstable();
-    Ok(CorridorIndex { entries })
+    let mut geoms: Vec<CorridorGeom> = Vec::new();
+    geoms
+        .try_reserve_exact(cfg.corridors.len())
+        .map_err(|_| "corridors: the index cannot be allocated")?;
+    geoms.extend(cfg.corridors.iter().map(CorridorGeom::of));
+    Ok(CorridorIndex { entries, geoms })
 }
 
 impl CorridorIndex {
     /// The numbers of the corridors whose cells the box of `radius_m` around a point touches (a
-    /// superset of those that can hold or reach a circle of that radius), each once.
+    /// superset of those that can hold or reach a circle of that radius), each once, in the order
+    /// the cells list them.
+    pub fn near(&self, lat_e7: i32, lon_e7: i32, radius_m: f64) -> Vec<u16> {
+        let mut scratch = NearScratch::new();
+        self.near_into(lat_e7, lon_e7, radius_m, &mut scratch);
+        scratch.found
+    }
+
+    /// [`near`](Self::near) into the caller's scratch, which holds the answer until the next
+    /// query. No allocation once the scratch has met an index of this size.
     // E8: the values are held within the i32 range before the cast.
     #[allow(clippy::cast_possible_truncation)]
-    pub fn near(&self, lat_e7: i32, lon_e7: i32, radius_m: f64) -> Vec<u16> {
+    pub fn near_into<'a>(
+        &self,
+        lat_e7: i32,
+        lon_e7: i32,
+        radius_m: f64,
+        scratch: &'a mut NearScratch,
+    ) -> &'a [u16] {
         let dlat = radius_m / M_PER_DEG * 1.0e7 + MARGIN_E7;
         // The widest the degree of longitude is: the narrowest, at the latitude of the point.
         let cos_lat =
@@ -122,7 +203,17 @@ impl CorridorIndex {
             cell(f64::from(lon_e7) - dlon),
             cell(f64::from(lon_e7) + dlon),
         );
-        let mut out: Vec<u16> = Vec::new();
+        scratch.found.clear();
+        if scratch.stamp.len() < self.geoms.len() {
+            scratch.stamp.resize(self.geoms.len(), 0);
+        }
+        scratch.generation = scratch.generation.wrapping_add(1);
+        if scratch.generation == 0 {
+            // The stamps have come round: none may survive into the new count.
+            scratch.stamp.fill(0);
+            scratch.generation = 1;
+        }
+        let generation = scratch.generation;
         for a in a0..=a1 {
             for b in b0..=b1 {
                 let from = self.entries.partition_point(|&(x, y, _)| (x, y) < (a, b));
@@ -130,13 +221,23 @@ impl CorridorIndex {
                     if (x, y) != (a, b) {
                         break;
                     }
-                    if !out.contains(&k) {
-                        out.push(k);
+                    match scratch.stamp.get_mut(usize::from(k)) {
+                        Some(seen) if *seen == generation => {}
+                        Some(seen) => {
+                            *seen = generation;
+                            scratch.found.push(k);
+                        }
+                        // A number past the corridors of the index (none is built): by search.
+                        None => {
+                            if !scratch.found.contains(&k) {
+                                scratch.found.push(k);
+                            }
+                        }
                     }
                 }
             }
         }
-        out
+        &scratch.found
     }
 }
 
@@ -157,16 +258,13 @@ pub fn corridor_hit_at(
         if (a, b) != cell {
             break;
         }
-        let Some(c) = cfg.corridors.get(usize::from(k)) else {
-            continue;
-        };
-        if let Some(h) = corridor_hit_for(
-            c,
+        if let Some(h) = ix.hit_for(
+            cfg,
+            k,
             p.lat_e7,
             p.lon_e7,
             f64::from(p.radius_m),
             p.track_deg,
-            cfg,
         ) {
             best = Some(hit_union(best, h));
         }
@@ -203,4 +301,225 @@ pub fn corridor_runway_elev_at(
         }
     }
     best
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::calc::geom_tests::{config, random_corridor, Rng};
+    use crate::calc::{corridor_hit_for, corridor_hit_ft};
+    use alloc::vec;
+
+    /// The old `near`: a fresh list, each corridor found tested against it by search.
+    fn near_old(ix: &CorridorIndex, lat_e7: i32, lon_e7: i32, radius_m: f64) -> Vec<u16> {
+        let dlat = radius_m / M_PER_DEG * 1.0e7 + MARGIN_E7;
+        let cos_lat =
+            oa_math::max_f64(oa_math::cos(f64::from(lat_e7) * 1.0e-7 * RAD_PER_DEG), 0.05);
+        let dlon = radius_m / (M_PER_DEG * cos_lat) * 1.0e7 + MARGIN_E7;
+        let cell = |v: f64| {
+            oa_math::clamp_f64(oa_ieee::floor(v / f64::from(CELL_E7)), -2.0e3, 2.0e3) as i32
+        };
+        let (a0, a1) = (
+            cell(f64::from(lat_e7) - dlat),
+            cell(f64::from(lat_e7) + dlat),
+        );
+        let (b0, b1) = (
+            cell(f64::from(lon_e7) - dlon),
+            cell(f64::from(lon_e7) + dlon),
+        );
+        let mut out: Vec<u16> = Vec::new();
+        for a in a0..=a1 {
+            for b in b0..=b1 {
+                let from = ix.entries.partition_point(|&(x, y, _)| (x, y) < (a, b));
+                for &(x, y, k) in ix.entries.get(from..).unwrap_or(&[]) {
+                    if (x, y) != (a, b) {
+                        break;
+                    }
+                    if !out.contains(&k) {
+                        out.push(k);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn index_of(corridors: Vec<crate::types::Corridor>) -> (MsawConfig, CorridorIndex) {
+        let mut cfg = config();
+        cfg.corridors = corridors.into_boxed_slice();
+        let ix = corridor_index_new(&cfg).expect("the index fits");
+        (cfg, ix)
+    }
+
+    /// Corridors that share cells, so that one is met from several cells of a query.
+    fn crowded(r: &mut Rng, n: usize) -> Vec<crate::types::Corridor> {
+        (0..n)
+            .map(|_| {
+                let mut c = random_corridor(r);
+                c.thr_lat_e7 = 400_000_000 + r.pick(60_000_000) as i32;
+                c.thr_lon_e7 = -900_000_000 + r.pick(60_000_000) as i32;
+                if c.length_m < 2_000.0 {
+                    c.length_m = 2_000.0 + r.range(0.0, 30_000.0);
+                }
+                c
+            })
+            .collect()
+    }
+
+    // REQ: OA-MSAW-054
+    #[test]
+    fn the_scratch_lookup_finds_the_corridors_the_old_lookup_did_in_the_same_order() {
+        let mut r = Rng(0x00C0_FFEE);
+        let mut scratch = NearScratch::new();
+        let mut longest = 0;
+        let mut cases = 0;
+        for round in 0..40 {
+            let (_cfg, ix) = index_of(crowded(&mut r, [1, 3, 12, 60][round % 4]));
+            for _ in 0..300 {
+                let la = 400_000_000 + r.pick(70_000_000) as i32 - 5_000_000;
+                let lo = -900_000_000 + r.pick(70_000_000) as i32 - 5_000_000;
+                let rad = [0.0, 100.0, 5_000.0, 40_000.0, 150_000.0][r.pick(5) as usize];
+                let old = near_old(&ix, la, lo, rad);
+                longest = longest.max(old.len());
+                assert_eq!(ix.near_into(la, lo, rad, &mut scratch), &old[..]);
+                assert_eq!(scratch.found(), &old[..]);
+                assert_eq!(ix.near(la, lo, rad), old);
+                cases += 1;
+            }
+        }
+        assert!(cases >= 12_000);
+        // Some queries found several corridors, each met from more than one cell.
+        assert!(longest >= 5, "{longest}");
+    }
+
+    // REQ: OA-MSAW-054
+    #[test]
+    fn a_corridor_met_in_several_cells_is_listed_once_and_a_scratch_is_reusable() {
+        let mut r = Rng(5);
+        let mut c = random_corridor(&mut r);
+        c.thr_lat_e7 = 400_000_000;
+        c.thr_lon_e7 = -900_000_000;
+        c.length_m = 30_000.0;
+        c.out_bearing_deg = 45.0;
+        let (_cfg, ix) = index_of(vec![c, c]);
+        assert!(ix.len() > 2);
+        let mut s = NearScratch::new();
+        assert_eq!(
+            ix.near_into(400_000_000, -900_000_000, 20_000.0, &mut s),
+            &[0, 1]
+        );
+        // The same scratch, asked again, and asked elsewhere, then again.
+        assert_eq!(
+            ix.near_into(400_000_000, -900_000_000, 20_000.0, &mut s),
+            &[0, 1]
+        );
+        assert!(ix.near_into(0, 0, 100.0, &mut s).is_empty());
+        assert_eq!(
+            ix.near_into(400_000_000, -900_000_000, 0.0, &mut s),
+            &[0, 1]
+        );
+        // A scratch that has served a larger index is as good for a smaller one.
+        let (_c2, small) = index_of(vec![c]);
+        assert_eq!(
+            small.near_into(400_000_000, -900_000_000, 0.0, &mut s),
+            &[0]
+        );
+    }
+
+    // REQ: OA-MSAW-054
+    #[test]
+    fn a_stamp_count_that_wraps_clears_the_stamps() {
+        let mut r = Rng(9);
+        let mut c = random_corridor(&mut r);
+        c.thr_lat_e7 = 400_000_000;
+        c.thr_lon_e7 = -900_000_000;
+        c.length_m = 10_000.0;
+        let (_cfg, ix) = index_of(vec![c]);
+        let mut s = NearScratch::new();
+        assert_eq!(ix.near_into(400_000_000, -900_000_000, 0.0, &mut s), &[0]);
+        assert_eq!(s.generation, 1);
+        // The next count is zero: the stamps are cleared and the count restarts at one, or the
+        // stamp of the first query would hide the corridor.
+        s.generation = u32::MAX;
+        assert_eq!(ix.near_into(400_000_000, -900_000_000, 0.0, &mut s), &[0]);
+        assert_eq!(s.generation, 1);
+        assert_eq!(s.stamp, vec![1]);
+        // One short of the wrap needs no clearing.
+        s.generation = u32::MAX - 1;
+        assert_eq!(ix.near_into(400_000_000, -900_000_000, 0.0, &mut s), &[0]);
+        assert_eq!(s.generation, u32::MAX);
+    }
+
+    // REQ: OA-MSAW-054
+    #[test]
+    fn the_index_hits_equal_the_old_hits_and_a_checkpoint_keeps_them() {
+        let mut r = Rng(0xFEED_0054);
+        let (cfg, ix) = index_of(crowded(&mut r, 40));
+        let copy = ix.checkpoint().expect("the copy fits");
+        for _ in 0..6_000 {
+            let k = r.pick(40) as u16;
+            let c = cfg.corridors[usize::from(k)];
+            let la = c
+                .thr_lat_e7
+                .saturating_add(r.pick(2_000_000) as i32 - 1_000_000);
+            let lo = c
+                .thr_lon_e7
+                .saturating_add(r.pick(2_000_000) as i32 - 1_000_000);
+            let rad = [0.0, 10.0, 300.0, 3_000.0][r.pick(4) as usize];
+            let track = r.pick(361) as i16 - 1;
+            for i in [&ix, &copy] {
+                assert_eq!(
+                    i.hit_ft(&cfg, k, la, lo, rad),
+                    corridor_hit_ft(&c, la, lo, rad, &cfg)
+                );
+                assert_eq!(
+                    i.hit_for(&cfg, k, la, lo, rad, track),
+                    corridor_hit_for(&c, la, lo, rad, track, &cfg)
+                );
+            }
+        }
+        // A number that names no corridor has no hit.
+        assert_eq!(ix.hit_ft(&cfg, 40, 0, 0, 0.0), None);
+        assert_eq!(ix.hit_for(&cfg, 40, 0, 0, 0.0, 0), None);
+        assert_eq!(copy.geoms.len(), ix.geoms.len());
+        assert_eq!(copy.geoms, ix.geoms);
+    }
+
+    /// `cargo test --release -p oa-msaw near_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn near_timing() {
+        let mut r = Rng(77);
+        let (_cfg, ix) = index_of(crowded(&mut r, 300));
+        let q: Vec<(i32, i32, f64)> = (0..20_000)
+            .map(|_| {
+                (
+                    400_000_000 + r.pick(60_000_000) as i32,
+                    -900_000_000 + r.pick(60_000_000) as i32,
+                    [100.0, 3_000.0, 20_000.0][r.pick(3) as usize],
+                )
+            })
+            .collect();
+        let (mut old_ns, mut new_ns, mut sum) = (u128::MAX, u128::MAX, 0usize);
+        let mut s = NearScratch::new();
+        for _ in 0..15 {
+            let t = std::time::Instant::now();
+            for &(la, lo, rad) in &q {
+                sum += near_old(&ix, la, lo, rad).len();
+            }
+            old_ns = old_ns.min(t.elapsed().as_nanos());
+            let t = std::time::Instant::now();
+            for &(la, lo, rad) in &q {
+                sum += ix.near_into(la, lo, rad, &mut s).len();
+            }
+            new_ns = new_ns.min(t.elapsed().as_nanos());
+        }
+        std::println!(
+            "near: old {} ns/call, new {} ns/call (300 corridors, {} entries, {sum})",
+            old_ns / q.len() as u128,
+            new_ns / q.len() as u128,
+            ix.len()
+        );
+    }
 }

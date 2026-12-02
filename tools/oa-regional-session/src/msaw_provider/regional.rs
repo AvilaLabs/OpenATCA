@@ -178,6 +178,9 @@ pub struct RegionalProvenance {
     /// Obstacle lines refused while reading the DOF files, over all files. The obstacles on them
     /// are missing from the floor, so any above zero degrades MSAW for the whole session.
     pub dof_rejected_lines: u64,
+    /// Clearance areas refused as malformed when they were set: missing from the floor, so any
+    /// above zero degrades the terrain warning.
+    pub gtm_areas_refused: u64,
     /// The currency (effective) date of each DOF file, in the order the files were given.
     pub dof_currencies: Vec<oa_dof::Currency>,
     pub metar_rows: u64,
@@ -531,7 +534,7 @@ pub fn load_regional_data(
         max_resident_bytes: limits.max_terrain_resident_bytes,
         max_query_cells: limits.max_terrain_query_cells,
     });
-    floors.set_areas(areas);
+    let gtm_areas_refused = floors.set_areas(areas);
     floors.set_corridors(&settings.msaw);
 
     let manifest_sha256 = manifest_hash(
@@ -554,6 +557,7 @@ pub fn load_regional_data(
         metar_source_files: paths.metar_files.len(),
         dof_records: dof_total_records,
         dof_rejected_lines: dof_facts.rejected_lines,
+        gtm_areas_refused,
         dof_currencies: dof_facts.currencies,
         metar_rows: qnh.stats.rows,
         metar_stations: qnh.stats.stations,
