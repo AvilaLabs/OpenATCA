@@ -1606,7 +1606,7 @@ fn the_hand_built_map_renders_to_a_pinned_hash() {
     );
 }
 
-// REQ: OA-DSP-025
+// REQ: OA-DSP-025, OA-DSP-107
 #[test]
 fn a_controller_screen_has_no_developer_readouts() {
     let m = model(Tail::Border);
@@ -2380,7 +2380,7 @@ fn the_legend_names_source_cycles_only_when_the_model_has_one() {
 
 // The colour key is on the legend in every frame, named in the colours it names, and never uses
 // the alert colour (which is drawn only when something needs attention).
-// REQ: OA-DSP-025
+// REQ: OA-DSP-025, OA-DSP-110
 #[test]
 fn the_legend_has_a_colour_key_that_does_not_use_the_alert_colour() {
     let m = model(Tail::Border);

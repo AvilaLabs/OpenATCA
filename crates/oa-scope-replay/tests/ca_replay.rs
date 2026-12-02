@@ -581,7 +581,7 @@ fn tag_rows(r: &Replay) -> Vec<(String, u8)> {
         .collect()
 }
 
-// REQ: OA-DSP-027
+// REQ: OA-DSP-027, OA-DSP-101
 #[test]
 fn both_aircraft_of_a_conflict_pair_carry_a_red_ca_that_keeps_flashing() {
     let store = scene_store(
@@ -613,7 +613,7 @@ fn both_aircraft_of_a_conflict_pair_carry_a_red_ca_that_keeps_flashing() {
     assert_eq!(tag_rows(&r).len(), 2);
 }
 
-// REQ: OA-DSP-027
+// REQ: OA-DSP-027, OA-DSP-101
 #[test]
 fn a_diverging_pair_carries_no_tag_and_the_frame_is_the_untagged_one() {
     let store = scene_store(

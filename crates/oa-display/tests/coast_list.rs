@@ -72,7 +72,7 @@ fn texts(rows: &[Row]) -> Vec<String> {
     rows.iter().map(|r| r.0.clone()).collect()
 }
 
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn an_empty_list_still_says_so_at_its_fixed_place() {
     let (rows, st) = draw(&[]);
@@ -85,7 +85,7 @@ fn an_empty_list_still_says_so_at_its_fixed_place() {
     assert_eq!(st, CoastListStats::default());
 }
 
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn a_row_is_the_callsign_and_the_time_since_the_last_update() {
     let (rows, st) = draw(&[entry("UAL123", 1, Some(65)), entry("DAL9", 2, Some(5))]);
@@ -101,7 +101,7 @@ fn a_row_is_the_callsign_and_the_time_since_the_last_update() {
     assert_eq!((st.listed, st.shown, st.more, st.expired), (2, 2, 0, 0));
 }
 
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn a_track_is_listed_for_five_minutes_and_not_after() {
     assert_eq!(COAST_LISTED_S, 300);
@@ -117,7 +117,7 @@ fn a_track_is_listed_for_five_minutes_and_not_after() {
     assert_eq!((st.listed, st.expired), (2, 0));
 }
 
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn entries_of_one_age_are_ordered_by_address_and_beyond_the_rows_are_counted() {
     let mut entries = Vec::new();
@@ -142,7 +142,7 @@ fn entries_of_one_age_are_ordered_by_address_and_beyond_the_rows_are_counted() {
     assert_eq!(texts(&rows)[1..], [row("A", "0:07"), row("B", "0:07")]);
 }
 
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn a_track_with_no_callsign_or_two_is_named_by_its_address() {
     let mut conflict = entry("UAL1", 0xABC, Some(1));
@@ -154,7 +154,7 @@ fn a_track_with_no_callsign_or_two_is_named_by_its_address() {
     );
 }
 
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn the_capacity_holds_the_longest_list() {
     let caps = coast_caps();
@@ -167,7 +167,7 @@ fn the_capacity_holds_the_longest_list() {
 }
 
 // Tracks the caller could not hand over are counted: listed, and on the last row.
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn tracks_the_caller_left_out_for_want_of_room_are_counted() {
     let (rows, st) = draw_with(&[entry("A", 1, Some(1))], 4);
@@ -177,7 +177,7 @@ fn tracks_the_caller_left_out_for_want_of_room_are_counted() {
 
 // A younger entry that comes after an older one goes before it, one that comes after younger ones
 // stays after them, and of two the same in age and address the first one given stays first.
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn rows_are_in_order_of_age_whatever_order_the_entries_come_in() {
     let ages = |entries: &[CoastEntry]| {
@@ -210,7 +210,7 @@ fn rows_are_in_order_of_age_whatever_order_the_entries_come_in() {
 }
 
 // The list's room is its heading, its rows and the overflow row, each at the most a row holds.
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn the_capacity_is_the_heading_the_rows_and_the_overflow_row() {
     let caps = coast_caps();

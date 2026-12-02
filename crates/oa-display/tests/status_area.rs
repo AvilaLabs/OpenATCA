@@ -31,7 +31,7 @@ fn rows(i: &StatusAreaInputs) -> Vec<String> {
         .collect()
 }
 
-// REQ: OA-DSP-025
+// REQ: OA-DSP-025, OA-DSP-109
 #[test]
 fn the_rows_are_the_time_range_altimeter_filter_surveillance_and_unowned_count() {
     assert_eq!(
@@ -57,7 +57,7 @@ fn the_rows_are_the_time_range_altimeter_filter_surveillance_and_unowned_count()
     assert_eq!(rows(&i)[0], "2359 59");
 }
 
-// REQ: OA-DSP-025
+// REQ: OA-DSP-025, OA-DSP-109
 #[test]
 fn a_value_that_is_not_known_is_dashes_and_never_a_normal_one() {
     let mut i = inputs();

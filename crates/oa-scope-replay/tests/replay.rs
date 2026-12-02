@@ -1252,7 +1252,7 @@ fn the_command_writes_one_ppm_a_step_and_a_hashes_file_that_repeats() {
     assert_ne!(std::fs::read_to_string(o4.join("hashes.txt")).unwrap(), h1);
 }
 
-// REQ: OA-DSP-044
+// REQ: OA-DSP-044, OA-DSP-107
 #[test]
 fn the_vector_leader_and_diagnostics_flags_reach_the_frames() {
     let dir = tmp("replay-cli-style");
@@ -3745,7 +3745,7 @@ fn a_negative_time_or_an_old_time_below_the_boundary_is_refused() {
 
 // A coasting track is listed with the whole seconds since its newest measurement; a track that is
 // not coasting, or whose row has ended, is not; an unknown measurement time is listed as unknown.
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn the_coast_list_has_the_coasting_tracks_with_the_age_of_their_measurement() {
     let list = |store: &RowStore, t_ns: i64| {
@@ -3777,7 +3777,7 @@ fn the_coast_list_has_the_coasting_tracks_with_the_age_of_their_measurement() {
 // the frame as HHMM SS, the range, an unknown altimeter and an open filter, a surveillance state
 // that is unknown without health data, every drawn track counted as unowned, and the coasting
 // tracks listed.
-// REQ: OA-DSP-025
+// REQ: OA-DSP-025, OA-DSP-109
 #[test]
 fn a_replay_frame_has_the_status_area_and_the_coast_list() {
     let store = synthetic_store();
@@ -3817,7 +3817,7 @@ fn a_replay_frame_has_the_status_area_and_the_coast_list() {
 
 // A list that is full does not grow (a frame allocates nothing): the tracks that did not fit are
 // counted, and the entries that fit are the lowest addresses.
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn a_full_coast_list_counts_what_did_not_fit_and_never_grows() {
     let mut o = output_new(4);
@@ -3925,7 +3925,7 @@ fn a_run_adds_up_every_count_of_every_frame() {
 // The status area's surveillance state is that of the safety layer: unknown with none, failed when
 // the picture is frozen, degraded when anything is on the banner, normal otherwise; its time is the
 // time of the day of the frame, its range whole, and its unowned count that of the frame.
-// REQ: OA-DSP-025
+// REQ: OA-DSP-025, OA-DSP-109
 #[test]
 fn the_status_area_reads_the_safety_layer_the_clock_and_the_ownership_count() {
     use oa_display::safety::SafetyStats;
@@ -3981,7 +3981,7 @@ fn the_status_area_reads_the_safety_layer_the_clock_and_the_ownership_count() {
 
 // A track is still listed when its newest row is exactly the stale time old, and not a nanosecond
 // after.
-// REQ: OA-DSP-091
+// REQ: OA-DSP-091, OA-DSP-108
 #[test]
 fn a_coasting_track_is_listed_up_to_and_including_the_stale_time() {
     let coasting = aged_store(Some(T0), O_COAST | O_TICK);

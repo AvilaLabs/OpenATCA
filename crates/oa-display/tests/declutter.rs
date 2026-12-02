@@ -23,7 +23,7 @@ const ALL: [LeaderDir; 9] = [
 // The box a block is allowed, `[x0, y0, x1, y1]` in pixels about the symbol, for every direction
 // and length 0 to 3: a block 60 by 60 hanging 6 + 8 * length pixels out along the leader (the
 // diagonals 181/256 of that), the east one at length 1 where the block always was (14, -30).
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-105
 #[test]
 fn the_box_of_a_block_for_every_direction_and_length() {
     #[rustfmt::skip]
@@ -121,7 +121,7 @@ fn run(centres: &[(i32, i32, u32)], style: &TrafficStyle) -> Vec<BlockLeader> {
 // Two targets at every offset from -90 to 90 pixels in each axis: the declutter picks what the
 // plain model picks, so every edge of every box, the symbol clearances and the tie between
 // directions that cover equally are right, at each length.
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-106
 #[test]
 fn two_targets_get_what_a_plain_model_gives_at_every_offset() {
     for len in 0..=3u8 {
@@ -149,7 +149,7 @@ fn two_targets_get_what_a_plain_model_gives_at_every_offset() {
 }
 
 // Three targets in a row, then a cluster: the same model (a third block sees both placed boxes).
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-106
 #[test]
 fn a_crowd_gets_what_a_plain_model_gives() {
     let style = DEFAULT_STYLE;
@@ -171,7 +171,7 @@ fn a_crowd_gets_what_a_plain_model_gives() {
 }
 
 // A target with no neighbours keeps the first direction, the east, at the style's length.
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-106
 #[test]
 fn a_lone_target_takes_the_east() {
     let got = run(&[(10, 10, 7)], &DEFAULT_STYLE);

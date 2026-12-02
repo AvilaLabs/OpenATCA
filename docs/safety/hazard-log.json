@@ -1065,7 +1065,18 @@
     "OA-TRK-418",
     "OA-TRK-419",
     "OA-TRK-420",
-    "OA-MSAW-092"
+    "OA-MSAW-092",
+    "OA-DSP-101",
+    "OA-DSP-102",
+    "OA-DSP-103",
+    "OA-DSP-104",
+    "OA-DSP-105",
+    "OA-DSP-106",
+    "OA-DSP-107",
+    "OA-DSP-108",
+    "OA-DSP-109",
+    "OA-DSP-110",
+    "OA-DSP-111"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -6111,7 +6122,18 @@
         "OA-DSP-078",
         "OA-WS-004",
         "OA-DEMO-002",
-        "OA-DEMO-003"
+        "OA-DEMO-003",
+        "OA-DSP-101",
+        "OA-DSP-102",
+        "OA-DSP-103",
+        "OA-DSP-104",
+        "OA-DSP-105",
+        "OA-DSP-106",
+        "OA-DSP-107",
+        "OA-DSP-108",
+        "OA-DSP-109",
+        "OA-DSP-110",
+        "OA-DSP-111"
       ],
       "source_refs": [
         {
@@ -6794,6 +6816,111 @@
           "requirement_id": "OA-DSP-100",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "a_span_over_rows_that_are_not_block_text_is_refused"
+        },
+        {
+          "requirement_id": "OA-DSP-101",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "a_conflict_pair_carries_a_red_ca_at_the_top_left_of_both_blocks"
+        },
+        {
+          "requirement_id": "OA-DSP-101",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "an_unacknowledged_tag_flashes_an_acknowledged_one_is_solid_and_a_static_frame_is_solid"
+        },
+        {
+          "requirement_id": "OA-DSP-102",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_computer_id_is_three_characters_fixed_by_the_address"
+        },
+        {
+          "requirement_id": "OA-DSP-102",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "line_three_is_the_id_and_the_groundspeed_and_the_id_does_not_change_with_the_track"
+        },
+        {
+          "requirement_id": "OA-DSP-103",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "without_an_assigned_altitude_the_line_is_the_altitude_and_the_trend"
+        },
+        {
+          "requirement_id": "OA-DSP-103",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "an_assigned_altitude_gives_the_eram_forms"
+        },
+        {
+          "requirement_id": "OA-DSP-104",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "an_owned_track_is_white_with_a_full_block_and_a_not_owned_one_is_green_and_limited"
+        },
+        {
+          "requirement_id": "OA-DSP-104",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "a_limited_block_keeps_the_state_tags_the_alert_tag_and_the_emergency_word"
+        },
+        {
+          "requirement_id": "OA-DSP-105",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_default_leader_is_east_length_one_where_the_block_always_was"
+        },
+        {
+          "requirement_id": "OA-DSP-105",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "each_direction_hangs_the_block_from_the_end_of_its_leader"
+        },
+        {
+          "requirement_id": "OA-DSP-106",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_declutter_turns_a_block_away_from_a_neighbour_and_keeps_a_clear_one_east"
+        },
+        {
+          "requirement_id": "OA-DSP-106",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_declutter_over_targets_equals_the_declutter_over_their_pixel_centres"
+        },
+        {
+          "requirement_id": "OA-DSP-107",
+          "file": "crates/oa-display/tests/scene.rs",
+          "test_name": "a_controller_screen_has_no_developer_readouts"
+        },
+        {
+          "requirement_id": "OA-DSP-107",
+          "file": "crates/oa-scope-replay/tests/replay.rs",
+          "test_name": "the_vector_leader_and_diagnostics_flags_reach_the_frames"
+        },
+        {
+          "requirement_id": "OA-DSP-108",
+          "file": "crates/oa-display/tests/coast_list.rs",
+          "test_name": "an_empty_list_still_says_so_at_its_fixed_place"
+        },
+        {
+          "requirement_id": "OA-DSP-108",
+          "file": "crates/oa-display/tests/coast_list.rs",
+          "test_name": "a_row_is_the_callsign_and_the_time_since_the_last_update"
+        },
+        {
+          "requirement_id": "OA-DSP-109",
+          "file": "crates/oa-display/tests/status_area.rs",
+          "test_name": "the_rows_are_the_time_range_altimeter_filter_surveillance_and_unowned_count"
+        },
+        {
+          "requirement_id": "OA-DSP-109",
+          "file": "crates/oa-display/tests/status_area.rs",
+          "test_name": "a_value_that_is_not_known_is_dashes_and_never_a_normal_one"
+        },
+        {
+          "requirement_id": "OA-DSP-110",
+          "file": "crates/oa-display/tests/scene.rs",
+          "test_name": "the_legend_has_a_colour_key_that_does_not_use_the_alert_colour"
+        },
+        {
+          "requirement_id": "OA-DSP-111",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "a_single_source_track_has_its_own_symbol_form_in_the_same_colour"
+        },
+        {
+          "requirement_id": "OA-DSP-111",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "source_entries_must_be_address_sorted_and_others_are_ignored"
         }
       ],
       "proof_refs": []
@@ -19199,6 +19326,72 @@
       "function": "minimum_safe_altitude_warning",
       "hazard_id": "HZ-MSAW-001",
       "rationale": "A wrong, swapped or damaged CIFP would put airport areas and approach corridors in the wrong place and change terrain-warning floors; the session refuses it by digest and parse checks, and every default or omission is counted and published."
+    },
+    {
+      "id": "OA-DSP-101",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "An alert the controller cannot find on the aircraft it concerns, or cannot tell is new, delays the response the alert exists for."
+    },
+    {
+      "id": "OA-DSP-102",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "The block is how the controller reads an aircraft; a field in an unexpected place or an identifier that changes leads to a misread aircraft."
+    },
+    {
+      "id": "OA-DSP-103",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A wrong altitude form would show an aircraft level, approaching or past its clearance when it is not."
+    },
+    {
+      "id": "OA-DSP-104",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A controller who cannot tell owned traffic from other traffic may act on an aircraft that is not theirs or miss one that is; the limited block never hides an alert or emergency."
+    },
+    {
+      "id": "OA-DSP-105",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A block that is not joined to its aircraft, or that jumps, can be read against the wrong target."
+    },
+    {
+      "id": "OA-DSP-106",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "Overlapping blocks hide fields and alerts; blocks that hop between frames make the controller re-find them."
+    },
+    {
+      "id": "OA-DSP-107",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "Text a controller does not need competes with the traffic and alerts for attention."
+    },
+    {
+      "id": "OA-DSP-108",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A track that has lost surveillance must stay findable; a list that drops entries silently hides an aircraft no longer being updated."
+    },
+    {
+      "id": "OA-DSP-109",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A missing value read as a normal one, such as a stale altimeter setting, misleads the controller."
+    },
+    {
+      "id": "OA-DSP-110",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "Colour meanings must be learnable on the screen itself, and the alert colour must keep its meaning."
+    },
+    {
+      "id": "OA-DSP-111",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A position from one source alone is weaker evidence; colour is kept for ownership and alerts."
     }
   ],
   "unresolved_requirement_assessments": []

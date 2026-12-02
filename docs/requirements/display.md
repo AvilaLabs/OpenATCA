@@ -901,6 +901,58 @@ frame of their feed has been fed (as the ADS-B table is).
   exactly one block row apart in a column, keep their own rows through declutter, and a frame with
   stacked targets is drawn, never refused. A recorded span that does not cover block text is
   refused as a damaged display list.
+- **OA-DSP-101** Both aircraft of a conflict-alert pair carry a red `CA` at the top left of their
+  data blocks, and an aircraft with a terrain warning carries `LA`; an aircraft with both shows them
+  on one row. In a live frame an unacknowledged tag flashes at 1 Hz, on and off for 500 ms each, and
+  an acknowledged one is solid. A still, a report or a source with no clock draws every tag solid.
+  The tag shows at every block detail, the limited block included.
+- **OA-DSP-102** A full data block reads callsign, altitude line, state tags when there are any,
+  computer ID and groundspeed, then Mode A code. The computer ID is three characters from
+  `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (no 0, 1, I or O), fixed by the aircraft address, so it never
+  changes while the track lives; two addresses can share one. The groundspeed is three digits of
+  knots; a faster one is marked and counted.
+- **OA-DSP-103** The altitude line is in hundreds of feet. With no assigned altitude it is the
+  reported altitude and its trend. With one it follows ERAM: `350C` within 200 ft of the assigned
+  altitude; `350↑280` or `350↓380` when approaching it from below or above; `230+253` or `230-253`
+  once the aircraft has passed through it climbing or descending at 500 ft/min or more away from it;
+  `100T253` for an interim altitude; `X` with no reported altitude. An unknown rate is read as
+  approaching, never as passed. The 200 ft and 500 ft/min values are placeholders until sourced.
+- **OA-DSP-104** A track the position owns is drawn in white with a full block. A track another
+  position owns is drawn in green with a limited block (callsign, altitude line, state tags, alert
+  tag and emergency word). A track of unknown ownership is drawn in green with a full block and
+  counted as unowned. Opening a limited block to the full one is not yet built.
+- **OA-DSP-105** Each data block hangs from a leader with a direction (N, NE, E, SE, S, SW, W, NW or
+  centred above the symbol) and a length of 0 to 3 (6, 14, 22 and 30 px out), with a line from the
+  symbol's edge to the block when the length is not 0 and the block is not centred. East, length 1 is
+  the default. The style sets every block's leader and a block's own leader replaces it. Blocks are
+  placed by a fixed height, so a block that gains a tag row does not move.
+- **OA-DSP-106** The declutter chooses each block's leader so blocks do not cover one another or
+  another symbol. Leaders the controller set are kept and placed first. A block keeps the direction it
+  had in the previous frame while that is still clear; otherwise it takes the first clear direction in
+  a fixed preference order at the style's length, or the one that covers least. At most 2,048
+  targets on the map are placed; the rest keep the style's leader. Its result equals a plain model
+  that compares every pair.
+- **OA-DSP-107** A controller screen shows no developer readouts. The hidden-detail distance, the
+  dropped-label count and the not-placed alert are drawn only with the diagnostics switch
+  (`--diagnostics`), off by default; the replay refuses it together with a raw witness, whose pixels
+  it would change. The velocity vector is its own control, 0 to 30 minutes of flight, apart from the
+  leader.
+- **OA-DSP-108** The coast list sits at a fixed place, the left edge of the map just under the legend
+  strip. It always shows the heading `COAST n`, then up to 8 coasting tracks by callsign (or address)
+  and time since their last update, least time first, and `+n MORE` for the rest. A track is listed
+  for 300 s from its last update, up to and including the stale time. A track whose time since update
+  is unknown is listed with `--:--`. A track left out for want of room is counted.
+- **OA-DSP-109** The status area sits at the top right, just under the legend strip, right-aligned,
+  in six fixed rows: time, range, altimeter, altitude filter limits, surveillance state, and the
+  count of tracks of unknown ownership. The rows never move or change number, and a value that is not
+  known is written as dashes, never left out or shown as a normal value.
+- **OA-DSP-110** The legend's third row is a colour key, each entry drawn in the colour it names:
+  owned track white, other track green, low boundary dashed. The alert entry is written in the text
+  colour, so the alert colour appears only where something needs attention.
+- **OA-DSP-111** A track with a single kind of surveillance says so in its symbol's form, not its
+  colour: ADS-B only adds a 3 px tick above the symbol and beacon replies only a tick below it, inside
+  the space kept clear around the symbol. A track with several sources, or an unknown one, keeps the
+  plain symbol.
 
 ## Controller interaction (oa-display)
 

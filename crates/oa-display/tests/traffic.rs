@@ -2278,7 +2278,7 @@ fn mark(address: u32, conflict: AlertState, terrain: AlertState) -> BlockAlertMa
     }
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-101
 #[test]
 fn a_conflict_pair_carries_a_red_ca_at_the_top_left_of_both_blocks() {
     let none = AlertState::None;
@@ -2322,7 +2322,7 @@ fn a_conflict_pair_carries_a_red_ca_at_the_top_left_of_both_blocks() {
     assert_eq!(rest, base);
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-101
 #[test]
 fn an_unacknowledged_tag_flashes_an_acknowledged_one_is_solid_and_a_static_frame_is_solid() {
     let (none, unack, ack) = (
@@ -2355,7 +2355,7 @@ fn an_unacknowledged_tag_flashes_an_acknowledged_one_is_solid_and_a_static_frame
     assert_eq!(flash_at(-1), Flash::Off, "before the epoch too");
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-101
 #[test]
 fn a_terrain_warning_is_la_and_both_alerts_share_one_row() {
     let (none, unack, ack) = (
@@ -2380,7 +2380,7 @@ fn a_terrain_warning_is_la_and_both_alerts_share_one_row() {
     assert!(rows(mark(9, unack, unack), Flash::Static).is_empty());
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-101
 #[test]
 fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
     let unack = AlertState::Unacknowledged;
@@ -2440,7 +2440,7 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
     assert_eq!(block_span(&spans, 0), Some((0, 1)));
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-102
 #[test]
 fn the_computer_id_is_three_characters_fixed_by_the_address() {
     let alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -2461,7 +2461,7 @@ fn the_computer_id_is_three_characters_fixed_by_the_address() {
     assert!(seen.len() >= 4000, "{} distinct IDs of 4096", seen.len());
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-102
 #[test]
 fn line_three_is_the_id_and_the_groundspeed_and_the_id_does_not_change_with_the_track() {
     let mut t = measured(0xF0_0123);
@@ -2504,7 +2504,7 @@ fn line_three_is_the_id_and_the_groundspeed_and_the_id_does_not_change_with_the_
     }
 }
 
-// REQ: OA-DSP-046
+// REQ: OA-DSP-046, OA-DSP-102
 #[test]
 fn a_groundspeed_beyond_three_digits_is_marked_and_counted() {
     let mut t = plain(ORD.0, ORD.1);
@@ -2528,7 +2528,7 @@ fn line_of(alt_ft: i32, vrate: i16, assigned: Option<(i32, Option<i32>)>) -> Str
     text_str(&b).to_string()
 }
 
-// REQ: OA-DSP-086
+// REQ: OA-DSP-086, OA-DSP-103
 #[test]
 fn without_an_assigned_altitude_the_line_is_the_altitude_and_the_trend() {
     for (alt_ft, vrate) in [
@@ -2546,7 +2546,7 @@ fn without_an_assigned_altitude_the_line_is_the_altitude_and_the_trend() {
     assert_eq!(line_of(NO_ALT, NO_VRATE, None), "---?");
 }
 
-// REQ: OA-DSP-086
+// REQ: OA-DSP-086, OA-DSP-103
 #[test]
 fn an_assigned_altitude_gives_the_eram_forms() {
     let (up, down) = ("\u{2191}", "\u{2193}");
@@ -2705,7 +2705,7 @@ fn colours(l: &DisplayList) -> std::collections::BTreeSet<u8> {
     c
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-104
 #[test]
 fn an_owned_track_is_white_with_a_full_block_and_a_not_owned_one_is_green_and_limited() {
     let own = |owner| [BlockOwnership { address: 5, owner }];
@@ -2756,7 +2756,7 @@ fn an_owned_track_is_white_with_a_full_block_and_a_not_owned_one_is_green_and_li
     );
 }
 
-// REQ: OA-DSP-085
+// REQ: OA-DSP-085, OA-DSP-104
 #[test]
 fn a_limited_block_keeps_the_state_tags_the_alert_tag_and_the_emergency_word() {
     let mut t = moving();
@@ -2794,7 +2794,7 @@ fn a_limited_block_keeps_the_state_tags_the_alert_tag_and_the_emergency_word() {
     assert_eq!(block_lines(&l)[..4], ["CA", "UAL5", "270", "CST LQ"]);
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-104
 #[test]
 fn ownership_entries_must_be_sorted_by_address() {
     let bad = [
@@ -2860,7 +2860,7 @@ fn leader_style(dir: LeaderDir, len: u8) -> TrafficStyle {
     }
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-105
 #[test]
 fn the_default_leader_is_east_length_one_where_the_block_always_was() {
     assert_eq!(
@@ -2877,7 +2877,7 @@ fn the_default_leader_is_east_length_one_where_the_block_always_was() {
     assert_eq!(st.leader_lines, 1);
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-105
 #[test]
 fn each_direction_hangs_the_block_from_the_end_of_its_leader() {
     let mut t = plain(ORD.0, ORD.1);
@@ -2917,7 +2917,7 @@ fn each_direction_hangs_the_block_from_the_end_of_its_leader() {
     }
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-105
 #[test]
 fn leader_lengths_run_from_none_to_three_and_centred_has_no_line() {
     let mut t = plain(ORD.0, ORD.1);
@@ -2969,7 +2969,7 @@ fn leader_lengths_run_from_none_to_three_and_centred_has_no_line() {
     .is_err());
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-105
 #[test]
 fn a_blocks_own_leader_replaces_the_styles_and_the_line_follows_the_block() {
     let mut t = plain(ORD.0, ORD.1);
@@ -3037,7 +3037,7 @@ fn crowd(spots: &[(i32, i32)]) -> (TargetSet, Projection) {
     (set, p)
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-106
 #[test]
 fn the_declutter_turns_a_block_away_from_a_neighbour_and_keeps_a_clear_one_east() {
     // 1 alone is clear: east. 2 sits 40 px east of 1, where 1's east block would go: 1 turns.
@@ -3066,7 +3066,7 @@ fn the_declutter_turns_a_block_away_from_a_neighbour_and_keeps_a_clear_one_east(
 // The map-based entry point places on the whole-pixel centres of the symbols, so it gives the
 // answer the pixel-based one gives for the same centres. Mutation killed: take the centre in
 // 1/16 pixel units, or its remainder, for whole pixels.
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-106
 #[test]
 fn the_declutter_over_targets_equals_the_declutter_over_their_pixel_centres() {
     let spots = [
@@ -3113,7 +3113,7 @@ fn the_declutter_over_targets_equals_the_declutter_over_their_pixel_centres() {
 }
 
 // The names the command line spells the directions with are these, and only these.
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-105
 #[test]
 fn the_leader_directions_have_their_command_line_names() {
     let names = [
@@ -3136,7 +3136,7 @@ fn the_leader_directions_have_their_command_line_names() {
     }
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-106
 #[test]
 fn a_block_keeps_its_direction_from_frame_to_frame_while_it_is_clear() {
     let (set, p) = crowd(&[(0, 0), (40, 0)]);
@@ -3186,7 +3186,7 @@ fn a_block_keeps_its_direction_from_frame_to_frame_while_it_is_clear() {
     assert_ne!(out2[0].dir, LeaderDir::E);
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-106
 #[test]
 fn a_leader_the_controller_set_is_kept_and_others_work_round_it() {
     let (set, p) = crowd(&[(0, 0), (-40, 0)]);
@@ -3210,7 +3210,7 @@ fn a_leader_the_controller_set_is_kept_and_others_work_round_it() {
     assert_ne!(out[1].dir, LeaderDir::E, "2 avoids the fixed block");
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-106
 #[test]
 fn the_declutter_result_draws_the_blocks_apart() {
     let (set, p) = crowd(&[(0, 0), (40, 0), (20, 30)]);
@@ -3270,7 +3270,7 @@ fn the_declutter_result_draws_the_blocks_apart() {
     }
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-106
 #[test]
 fn the_declutter_places_at_most_a_bounded_number_and_off_map_targets_have_no_entry() {
     let (mut scratch, mut out) = scratch_and_out(4);
@@ -3314,7 +3314,7 @@ fn draw_sourced(sources: &[BlockSource], t: Target) -> (DisplayList, TrafficStat
 // The source of a track is read from the symbol's form, not its colour: a tick above the outline
 // for ADS-B only, below it for beacon only, the plain symbol otherwise; the state forms (diamond
 // for uncertain) keep their own outline and take the tick too.
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-111
 #[test]
 fn a_single_source_track_has_its_own_symbol_form_in_the_same_colour() {
     let src = |source| [BlockSource { address: 5, source }];
@@ -3353,7 +3353,7 @@ fn a_single_source_track_has_its_own_symbol_form_in_the_same_colour() {
     assert_eq!(texts_of(&adsb), texts_of(&plain));
 }
 
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-111
 #[test]
 fn source_entries_must_be_address_sorted_and_others_are_ignored() {
     let mut set = targets_new(1).unwrap();
@@ -3394,7 +3394,7 @@ fn source_entries_must_be_address_sorted_and_others_are_ignored() {
 
 // A frame that clamps an altitude shown against an assigned one counts it, once for each altitude
 // written; the assigned altitude and the reported one are both counted.
-// REQ: OA-DSP-086
+// REQ: OA-DSP-086, OA-DSP-103
 #[test]
 fn an_altitude_line_with_an_assigned_altitude_counts_each_clamped_altitude() {
     let count = |alt_ft: i32, assigned: i32, interim: Option<i32>| {
@@ -3450,7 +3450,7 @@ fn a_list_of_marks_holds_at_most_the_largest_number_of_targets() {
 // The symbol centres are the projected positions in whole pixels: targets far apart on the map
 // are far apart to the declutter and keep the east, and the order of the choices is the order of
 // the addresses.
-// REQ: OA-DSP-040
+// REQ: OA-DSP-040, OA-DSP-106
 #[test]
 fn targets_far_apart_on_the_map_keep_the_east() {
     let (set, p) = crowd(&[(-200, 30), (190, -40), (7, 0)]);
