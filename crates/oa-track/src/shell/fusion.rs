@@ -938,6 +938,11 @@ pub struct Fusion {
     reg: Vec<RegState>,
     reg_hist: Vec<Vec<RegSample>>,
     reg_history_max: usize,
+    /// Samples published, and handed out by [`fusion_registration_drain`], per source.
+    reg_total: Vec<u64>,
+    reg_drained: Vec<u64>,
+    /// The history is a ring that a new sample overwrites the oldest of (network profile).
+    reg_ring: bool,
     /// Plots of one source taken in one bucket at most: [`RADAR_PLOTS_MAX`], or
     /// [`NETWORK_RADAR_PLOTS_MAX`] in the network profile.
     radar_plots_max: usize,
@@ -1180,6 +1185,9 @@ fn fusion_new_profile(
             .map(|_| Vec::with_capacity(reg_history_max))
             .collect(),
         reg_history_max,
+        reg_total: vec![0; sites.len()],
+        reg_drained: vec![0; sites.len()],
+        reg_ring: network_profile,
         radar_plots_max,
         pending_max,
         pairs_max,
@@ -1296,6 +1304,10 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     add::<RegState>(&mut total, f.reg.capacity());
     add::<Vec<RegSample>>(&mut total, f.reg_hist.capacity());
     add::<i64>(&mut total, f.reg_pub_ns.capacity());
+    add::<u64>(
+        &mut total,
+        f.reg_total.capacity() + f.reg_drained.capacity(),
+    );
     add::<Measurement>(&mut total, f.pend_adsb.capacity());
     add::<PendPlot>(&mut total, f.pend_plots.capacity());
     add::<(u32, Measurement)>(&mut total, f.sort_a.capacity());
@@ -1435,6 +1447,32 @@ pub fn fusion_tracker(f: &Fusion) -> &Tracker {
 /// Radar `radar`'s current estimate and its published history; `None` for a bad index.
 pub fn fusion_registration(f: &Fusion, radar: usize) -> Option<(&RegState, &[RegSample])> {
     Some((f.reg.get(radar)?, f.reg_hist.get(radar)?.as_slice()))
+}
+
+/// Hands out radar `radar`'s published registration samples not yet handed out, oldest first,
+/// into `out` (as many as fit; the rest stay for the next call), and returns how many. In the
+/// network profile the history kept in the layer is a ring of [`NETWORK_REG_HISTORY_MAX`]
+/// samples, so a caller that wants the whole record drains it at least that often; a sample
+/// overwritten before it was handed out is counted in `reg_history_full`, never lost silently.
+pub fn fusion_registration_drain(f: &mut Fusion, radar: usize, out: &mut [RegSample]) -> usize {
+    let (Some(hist), Some(&total), Some(drained)) = (
+        f.reg_hist.get(radar),
+        f.reg_total.get(radar),
+        f.reg_drained.get_mut(radar),
+    ) else {
+        return 0;
+    };
+    let cap = f.reg_history_max.max(1) as u64;
+    let first = (*drained).max(total.saturating_sub(hist.len() as u64));
+    let n = usize::try_from(total - first).map_or(out.len(), |n| n.min(out.len()));
+    for (k, slot) in out.iter_mut().take(n).enumerate() {
+        let at = usize::try_from((first + k as u64) % cap).unwrap_or(0);
+        if let Some(sample) = hist.get(at) {
+            *slot = *sample;
+        }
+    }
+    *drained = first + n as u64;
+    n
 }
 
 /// The address and capacity of every buffer of the association (the solver's scratch), in a
@@ -4042,10 +4080,12 @@ fn prune_plot_scan(f: &mut Fusion, t_ns: i64) {
 }
 
 fn publish_registration(f: &mut Fusion, radar: usize, t_ns: i64) {
-    let (Some(st), Some(last), Some(hist)) = (
+    let (Some(st), Some(last), Some(hist), Some(total), Some(&drained)) = (
         f.reg.get(radar),
         f.reg_pub_ns.get_mut(radar),
         f.reg_hist.get_mut(radar),
+        f.reg_total.get_mut(radar),
+        f.reg_drained.get(radar),
     ) else {
         return;
     };
@@ -4055,6 +4095,15 @@ fn publish_registration(f: &mut Fusion, radar: usize, t_ns: i64) {
     if *last == i64::MIN || t_ns.saturating_sub(*last) >= REG_PUBLISH_NS {
         if hist.len() < f.reg_history_max {
             hist.push(reg_sample(st, t_ns));
+            *total += 1;
+        } else if f.reg_ring {
+            // The oldest sample goes; it is lost if it was never handed out.
+            let cap = f.reg_history_max.max(1) as u64;
+            f.stats.reg_history_full += u64::from(drained + cap <= *total);
+            if let Some(slot) = hist.get_mut(usize::try_from(*total % cap).unwrap_or(0)) {
+                *slot = reg_sample(st, t_ns);
+            }
+            *total += 1;
         } else {
             f.stats.reg_history_full += 1;
         }
@@ -7929,6 +7978,56 @@ mod tests {
         assert_eq!((full.len(), full.list.len()), (2, 2));
         assert_eq!(full.position(1, 2), Some(0));
         assert_eq!(full.position(2, 3), Some(1));
+    }
+
+    // REQ: OA-TRK-421
+    #[test]
+    fn the_network_registration_history_is_a_ring_drained_in_order_and_counts_what_it_overwrites() {
+        let sites = [RadarSite { sensor: 1, ..SITE }];
+        let cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
+        let mut f = fusion_new_network(&cfg, &sites).unwrap();
+        assert_eq!(NETWORK_REG_HISTORY_MAX, 64);
+        assert_eq!(f.reg_hist[0].capacity(), 64);
+        let publish = |f: &mut Fusion, k: i64| {
+            f.reg[0].used = 1;
+            publish_registration(f, 0, k * REG_PUBLISH_NS);
+        };
+        let blank = reg_sample(&f.reg[0], 0);
+        let mut buf = [blank; 100];
+        // Nothing published, nothing to hand out.
+        assert_eq!(fusion_registration_drain(&mut f, 0, &mut buf), 0);
+        assert_eq!(fusion_registration_drain(&mut f, 5, &mut buf), 0);
+        for k in 0..64 {
+            publish(&mut f, k);
+        }
+        // One handed out, then the ring wraps: the first overwrite (of a sample already handed
+        // out) loses nothing, the second (of one not handed out) loses one.
+        assert_eq!(fusion_registration_drain(&mut f, 0, &mut buf[..1]), 1);
+        assert_eq!(buf[0].t_ns, 0);
+        publish(&mut f, 64);
+        assert_eq!(fusion_stats(&f).reg_history_full, 0);
+        publish(&mut f, 65);
+        assert_eq!(fusion_stats(&f).reg_history_full, 1);
+        // What is left comes out oldest first, in pieces that fit; the sample 1 was overwritten.
+        assert_eq!(fusion_registration_drain(&mut f, 0, &mut buf[..10]), 10);
+        let times: Vec<i64> = buf[..10].iter().map(|s| s.t_ns / REG_PUBLISH_NS).collect();
+        assert_eq!(times, (2..12).collect::<Vec<i64>>());
+        assert_eq!(fusion_registration_drain(&mut f, 0, &mut buf), 54);
+        let times: Vec<i64> = buf[..54].iter().map(|s| s.t_ns / REG_PUBLISH_NS).collect();
+        assert_eq!(times, (12..66).collect::<Vec<i64>>());
+        assert_eq!(fusion_registration_drain(&mut f, 0, &mut buf), 0);
+        // The ring itself holds the newest 64.
+        assert_eq!(fusion_registration(&f, 0).unwrap().1.len(), 64);
+        // A caller that drains in time loses nothing however long the run.
+        for k in 66..1_000 {
+            publish(&mut f, k);
+            if k % 50 == 0 {
+                let n = fusion_registration_drain(&mut f, 0, &mut buf);
+                // The first drain, at the 101st sample, finds the 35 after the 66 handed out.
+                assert_eq!(n, if k == 100 { 35 } else { 50 });
+            }
+        }
+        assert_eq!(fusion_stats(&f).reg_history_full, 1);
     }
 
     // REQ: OA-TRK-291

@@ -116,12 +116,12 @@ pub const REG_MIN_RANGE_M: f64 = 5_000.0;
 pub const REG_PUBLISH_NS: i64 = 10 * NS_PER_S;
 /// Limit: published estimates per radar, 1 Mi (a day at one per 10 s is 8,640).
 pub const REG_HISTORY_MAX: usize = 1 << 20;
-/// Per-source published registration samples in the 543-source (68-unit) network profile: one
-/// sample per [`REG_PUBLISH_NS`] (10 s) is at most 8,640 a day, a bound of the publishing rule
-/// (the hour of data measured 360), and the cap is that day plus a 4 hour margin, 10,080 (28
-/// hours). It is a diagnostic-history cap; hitting it is counted and never affects registration
-/// decisions.
-pub const NETWORK_REG_HISTORY_MAX: usize = 10_080;
+/// Per-source published registration samples kept in the layer in the 543-source (68-unit)
+/// network profile: a ring of 64 (10 minutes at one per [`REG_PUBLISH_NS`]). The full record is
+/// handed out by `fusion_registration_drain` to the caller, who writes it to the run's output; a
+/// sample overwritten before it was handed out is counted (`reg_history_full`). The ring never
+/// affects registration decisions.
+pub const NETWORK_REG_HISTORY_MAX: usize = 64;
 /// Largest bias the estimator accepts, range metres and azimuth degrees; an estimate beyond is
 /// counted and held at the limit (a radar that far off is faulty, not mis-registered).
 pub const REG_LIMIT_RANGE_M: f64 = 2_000.0;
