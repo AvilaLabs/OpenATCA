@@ -354,7 +354,7 @@ fn run_live(live: &mut LoggedSession<Vec<u8>>) -> (Vec<Evidence>, usize) {
     (evidence, inputs.len())
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn every_input_kind_replays_identically_with_the_audit_chain_rebuilt() {
     let live_dir = temp_dir("live");
@@ -440,7 +440,7 @@ fn nam_with_variations() -> LogInput {
     LogInput::NamReceive(message)
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
     let identity = identity();
@@ -515,7 +515,7 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
     assert_ne!(restamped, all[all.len() - 1]);
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn audit_and_manifest_inputs_without_a_path_are_refused_not_dropped() {
     let mut session = LoggedSession::new(runtime(), Vec::new(), 100, 1 << 20).unwrap();

@@ -121,7 +121,7 @@ impl Default for TrackCodes {
 
 /// `t_ns` in whole milliseconds from `base_ns`, if it fits.
 fn offset_ms(base_ns: i64, t_ns: i64) -> Option<i32> {
-    i32::try_from(t_ns.checked_sub(base_ns)?.div_euclid(MS)).ok()
+    i32::try_from(i64::div_euclid(t_ns.checked_sub(base_ns)?, MS)).ok()
 }
 
 impl TrackCodes {
@@ -155,7 +155,7 @@ impl TrackCodes {
             edge: CodeEdge::Same,
             evicted: false,
         };
-        let Some(period_ms) = u32::try_from(period_ns.div_euclid(MS))
+        let Some(period_ms) = u32::try_from(i64::div_euclid(period_ns, MS))
             .ok()
             .filter(|p| *p > 0)
         else {

@@ -112,6 +112,7 @@ fn trace(
 }
 
 // A good sync: the step finishes while the sync is held, and the frame still waits for it.
+// REQ: OA-REG-078
 #[test]
 fn the_frame_is_not_released_before_the_sync_finishes() {
     let mut runtime = runtime();
@@ -140,6 +141,7 @@ fn the_frame_is_not_released_before_the_sync_finishes() {
 }
 
 // A failed sync: the same stop, count, evidence, frame and next step as the sequential form.
+// REQ: OA-REG-078
 #[test]
 fn a_failed_sync_ends_as_it_does_in_the_sequential_form() {
     let inputs = steps(3);
@@ -186,6 +188,7 @@ fn a_failed_sync_ends_as_it_does_in_the_sequential_form() {
 }
 
 // A panic in the step: the worker is joined, its outcome recorded, and the step's panic goes on.
+// REQ: OA-REG-078
 #[test]
 fn a_panic_in_the_step_joins_the_worker_and_records_the_sync() {
     for sync_fails in [false, true] {
@@ -219,6 +222,7 @@ fn a_panic_in_the_step_joins_the_worker_and_records_the_sync() {
 }
 
 // The log bytes, evidence lines, frames and pixels of a run are those of the sequential form.
+// REQ: OA-REG-078
 #[test]
 fn the_overlapped_form_gives_the_bytes_evidence_and_frames_of_the_sequential_form() {
     let inputs = steps(10);
@@ -243,6 +247,7 @@ fn the_overlapped_form_gives_the_bytes_evidence_and_frames_of_the_sequential_for
 }
 
 // The one step that writes outside the session is not overlapped; plain steps are.
+// REQ: OA-REG-078
 #[test]
 fn only_a_step_with_nothing_to_audit_is_overlapped() {
     let runtime = runtime();
@@ -255,6 +260,7 @@ fn only_a_step_with_nothing_to_audit_is_overlapped() {
 }
 
 // The worker thread is refused: the sync runs on this thread before the step, and is counted.
+// REQ: OA-REG-078
 #[test]
 fn a_refused_worker_syncs_before_the_step() {
     let runtime = runtime();
@@ -279,6 +285,7 @@ fn a_refused_worker_syncs_before_the_step() {
 
 // Refusing the worker for every cutoff gives the bytes, evidence, frames and pixels of the
 // sequential form, and counts each cutoff as a fallback.
+// REQ: OA-REG-078
 #[test]
 fn a_refused_worker_gives_the_bytes_evidence_and_frames_of_the_sequential_form() {
     let inputs = steps(10);
@@ -320,6 +327,7 @@ fn a_refused_worker_gives_the_bytes_evidence_and_frames_of_the_sequential_form()
 
 // What a failed sync does to `unlogged`, in each form: the record reached the log, so the input
 // that met the failure is not counted; each later input is. The three forms agree on all of it.
+// REQ: OA-REG-078
 #[test]
 fn a_failed_sync_counts_the_same_in_every_form() {
     let inputs = steps(3);
@@ -392,6 +400,7 @@ fn audited(dir: &std::path::Path) -> (RegionalRuntime, LogInput, std::path::Path
 // The audited case: a step whose batch holds an operator request, with the entry audit on, is not
 // overlapped. It syncs first on the caller's thread, so nothing of the step (and no audit file)
 // exists while the sync is held, and the result is that of the sequential form.
+// REQ: OA-REG-078
 #[test]
 fn an_audited_step_syncs_first_and_is_never_overlapped() {
     let dir = std::env::temp_dir().join(format!("oa-overlap-audited-{}", std::process::id()));

@@ -69,7 +69,7 @@ fn synthetic_rows() -> String {
     text
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn a_cli_session_log_replays_from_the_file_with_identical_evidence() {
     let dir = temp("synthetic");
@@ -107,7 +107,7 @@ fn a_cli_session_log_replays_from_the_file_with_identical_evidence() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn the_committed_real_excerpt_through_the_cli_replays_from_its_file() {
     use oa_regional_session::recordings_cli::convert_recorded_hour_window_scoped;
@@ -186,7 +186,7 @@ fn the_committed_real_excerpt_through_the_cli_replays_from_its_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn the_whole_five_minute_excerpt_through_the_cli_replays_from_its_file() {
     use oa_regional_session::recordings_cli::convert_recorded_hour_window_scoped;
@@ -288,7 +288,7 @@ fn assert_msaw_log_replays(dir: &std::path::Path, safety: &MsawSource, setup: &s
     assert!(report.contains("replay matches live evidence"), "{report}");
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn the_synthetic_msaw_path_replays_identically_from_its_log() {
     let dir = temp("msaw-synthetic");
@@ -296,7 +296,7 @@ fn the_synthetic_msaw_path_replays_identically_from_its_log() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn the_manifest_msaw_path_replays_identically_from_its_log() {
     let dir = temp("msaw-manifest");
@@ -342,7 +342,7 @@ fn run_free(bytes: &[u8], dir: &std::path::Path) {
     .expect("free session runs");
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     let rows = synthetic_rows();

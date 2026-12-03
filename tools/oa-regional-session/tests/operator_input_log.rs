@@ -38,7 +38,7 @@ fn run(executable: &Path, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn a_console_session_log_replays_from_its_file_with_identical_evidence() {
     // The example recording with its controller commands: each is an entry-chain record whose
@@ -141,7 +141,7 @@ fn console_run(input: &Path, script: &Path, log: Option<&Path>) -> PathBuf {
     output
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn a_console_whose_log_fills_publishes_every_frame_and_says_so() {
     let input = temp_path("fill-input");

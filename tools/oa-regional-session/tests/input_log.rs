@@ -263,7 +263,7 @@ fn live_session() -> (Vec<Evidence>, Vec<u8>, [u8; 32]) {
     (evidence, log.into_inner(), tail)
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn a_session_rebuilt_from_its_log_is_identical_frame_for_frame() {
     let (live, bytes, tail) = live_session();
@@ -277,7 +277,7 @@ fn a_session_rebuilt_from_its_log_is_identical_frame_for_frame() {
     assert_eq!(reader.tail(), tail);
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn the_log_is_deterministic_and_bound_to_its_adaptation() {
     let (_, first, _) = live_session();
@@ -307,7 +307,7 @@ fn refused(bytes: &[u8]) -> LogFault {
     replay_log(&mut runtime(), bytes).unwrap_err()
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn a_flipped_byte_is_refused_at_its_record() {
     let (_, bytes, _) = live_session();
@@ -330,7 +330,7 @@ fn a_flipped_byte_is_refused_at_its_record() {
     }
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn a_dropped_duplicated_or_reordered_record_is_refused_at_the_exact_record() {
     let (_, bytes, _) = live_session();
@@ -379,7 +379,7 @@ impl std::io::Write for FailsAfter {
     }
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn a_full_or_failing_log_is_counted_and_applies_nothing() {
     let mut full = LoggedSession::new(runtime(), Vec::new(), 2, 1 << 20).unwrap();
@@ -537,7 +537,7 @@ fn other_kinds() -> Vec<oa_regional_session::EventKind> {
     kinds
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn every_event_form_round_trips_through_the_log() {
     use oa_regional_session::{EventKind, Identity, SourceKind};
@@ -584,7 +584,7 @@ fn every_event_form_round_trips_through_the_log() {
     assert_eq!(reader.next_record().unwrap(), None);
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn the_committed_real_excerpt_rebuilds_identically_from_its_log() {
     use oa_regional_session::recordings_cli::convert_recorded_hour_window_scoped;
@@ -719,7 +719,7 @@ fn restamped(bytes: &[u8]) -> Vec<u8> {
     writer.into_inner()
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn a_session_with_an_entry_audit_chain_and_dispatched_entries_replays_identically() {
     let (live, bytes) = audited_live_session();
@@ -747,7 +747,7 @@ fn a_session_with_an_entry_audit_chain_and_dispatched_entries_replays_identicall
     assert_eq!(lines(&again), lines(&live));
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn a_changed_stamp_is_refused_at_its_record() {
     let (live, bytes) = audited_live_session();
@@ -775,7 +775,7 @@ fn a_changed_stamp_is_refused_at_its_record() {
     assert_eq!(first, Some(at));
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn the_first_log_format_is_refused_by_name() {
     let (_, mut bytes, _) = live_session();
@@ -788,7 +788,7 @@ fn the_first_log_format_is_refused_by_name() {
 // The evidence takes the pixel digest from the scope's own frame digest. That is only the hash of
 // the pixels if nothing draws on the scope after the frame digest is set: compared here after the
 // whole cutoff, on frames that carry the flight list, with the log-stopped strip drawn.
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn the_scope_frame_digest_is_the_pixel_hash_after_the_whole_cutoff_with_flights_and_the_strip() {
     use oa_regional_session::runtime::{regional_pixels, regional_set_log_stopped, regional_step};

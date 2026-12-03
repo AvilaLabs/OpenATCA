@@ -2301,7 +2301,7 @@ fn by_label(b: u16) -> impl Fn(usize, u32, usize, i64) -> u16 {
     move |_, label, _, _| if label == 0 { CODE_A } else { b }
 }
 
-// REQ: OA-TRK-323
+// REQ: OA-TRK-323, OA-TRK-429
 #[test]
 fn hidden_close_pair_with_different_discrete_codes_raises_the_flag_on_the_surviving_key() {
     for delay in [1i64, 5] {
@@ -2424,7 +2424,7 @@ fn the_code_conflict_table_costs_under_a_megabyte_at_any_track_capacity() {
     assert!(big > small);
 }
 
-// REQ: OA-TRK-323
+// REQ: OA-TRK-323, OA-TRK-429
 #[test]
 fn hidden_close_pair_without_two_different_discrete_codes_raises_nothing() {
     use oa_track::radar::NONE_CODE;
@@ -2450,7 +2450,7 @@ fn hidden_close_pair_without_two_different_discrete_codes_raises_nothing() {
     assert_eq!(r.stats.code_conflict_onsets, 0);
 }
 
-// REQ: OA-TRK-323
+// REQ: OA-TRK-323, OA-TRK-429
 #[test]
 fn one_aircraft_seen_by_two_radars_that_changes_its_code_raises_nothing() {
     // The controller's change reaches radar 7 at 130 s and radar 8 up to a scan later.
@@ -2472,7 +2472,7 @@ fn one_aircraft_seen_by_two_radars_that_changes_its_code_raises_nothing() {
     }
 }
 
-// REQ: OA-TRK-323
+// REQ: OA-TRK-323, OA-TRK-429
 #[test]
 fn a_garbled_or_wrong_code_from_one_radar_raises_nothing_until_it_lasts_three_plots() {
     use oa_track::radar::NONE_CODE;
@@ -2502,7 +2502,7 @@ fn a_garbled_or_wrong_code_from_one_radar_raises_nothing_until_it_lasts_three_pl
     assert!(r.flagged_rows > 0);
 }
 
-// REQ: OA-TRK-323
+// REQ: OA-TRK-323, OA-TRK-429
 #[test]
 fn the_code_conflict_flag_changes_no_other_row_value() {
     use oa_track::radar::NONE_CODE;

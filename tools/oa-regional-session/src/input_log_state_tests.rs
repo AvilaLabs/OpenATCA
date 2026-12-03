@@ -257,7 +257,7 @@ macro_rules! every_field_counts_at {
     }};
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn every_field_of_an_observed_track_is_in_the_state_digest() {
     every_field_counts!(
@@ -278,7 +278,7 @@ fn every_field_of_an_observed_track_is_in_the_state_digest() {
     );
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn every_field_of_an_open_alert_is_in_the_state_digest() {
     every_field_counts!(
@@ -310,7 +310,7 @@ fn every_field_of_an_open_alert_is_in_the_state_digest() {
     );
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn every_field_of_a_closed_alert_is_in_the_state_digest() {
     every_field_counts!(
@@ -342,7 +342,7 @@ fn every_field_of_a_closed_alert_is_in_the_state_digest() {
     );
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn every_field_of_an_altitude_loss_is_in_the_state_digest() {
     every_field_counts!(
@@ -352,7 +352,7 @@ fn every_field_of_an_altitude_loss_is_in_the_state_digest() {
     );
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn every_flag_word_is_in_the_state_digest() {
     let frame = full();
@@ -364,7 +364,7 @@ fn every_flag_word_is_in_the_state_digest() {
     }
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn order_length_and_the_list_an_element_is_in_are_in_the_state_digest() {
     let frame = full();
@@ -434,7 +434,7 @@ fn order_length_and_the_list_an_element_is_in_are_in_the_state_digest() {
     );
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn the_rest_of_the_frame_is_in_the_state_digest_as_text() {
     let frame = full();
@@ -451,7 +451,7 @@ fn the_rest_of_the_frame_is_in_the_state_digest_as_text() {
     assert_eq!(digest(&frame), before, "a copy digests the same");
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn the_state_digest_is_not_the_digest_of_the_debug_text() {
     let frame = full();
@@ -461,7 +461,7 @@ fn the_state_digest_is_not_the_digest_of_the_debug_text() {
     );
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn every_field_of_the_new_lists_is_in_the_state_digest() {
     every_field_counts_at!(
@@ -522,7 +522,7 @@ fn all_distinct<T: Copy>(set: impl Fn(&mut RegionalFrame, T), values: &[T], what
     }
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn every_enum_variant_and_option_state_is_distinct_in_the_state_digest() {
     all_distinct(
@@ -580,7 +580,7 @@ fn every_enum_variant_and_option_state_is_distinct_in_the_state_digest() {
     );
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn order_and_length_of_the_new_lists_are_in_the_state_digest() {
     let frame = full();
@@ -609,7 +609,7 @@ fn order_and_length_of_the_new_lists_are_in_the_state_digest() {
     check(&|f| f.surveillance.feeds.truncate(1), "feeds shortened");
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn the_digest_leaves_the_frame_as_it_found_it() {
     let mut frame = full();
@@ -631,7 +631,7 @@ fn the_digest_leaves_the_frame_as_it_found_it() {
     assert_eq!(state_digest(&mut frame), first);
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn every_field_of_a_flight_evidence_row_is_in_the_state_digest() {
     every_field_counts_at!(

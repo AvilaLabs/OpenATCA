@@ -1116,7 +1116,11 @@
     "OA-FLT-055",
     "OA-FLT-056",
     "OA-FLT-057",
-    "OA-FLT-058"
+    "OA-FLT-058",
+    "OA-TRK-429",
+    "OA-REG-076",
+    "OA-REG-077",
+    "OA-REG-078"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -7417,7 +7421,10 @@
         "OA-CERT-015",
         "OA-AUDIT-011",
         "OA-AUDIT-012",
-        "OA-FEED-197"
+        "OA-FEED-197",
+        "OA-REG-076",
+        "OA-REG-077",
+        "OA-REG-078"
       ],
       "source_refs": [
         {
@@ -7836,6 +7843,51 @@
           "requirement_id": "OA-CERT-015",
           "file": "tools/oa-certification/src/lib.rs",
           "test_name": "legacy_schema_records_decode_marked_as_not_rederived"
+        },
+        {
+          "requirement_id": "OA-REG-076",
+          "file": "tools/oa-regional-session/src/input_log_stream_tests.rs",
+          "test_name": "a_log_cut_at_any_byte_of_a_record_is_a_fault_at_that_record_or_a_clean_end"
+        },
+        {
+          "requirement_id": "OA-REG-076",
+          "file": "tools/oa-regional-session/src/input_log_stream_tests.rs",
+          "test_name": "a_record_over_the_bound_is_refused_before_its_body_is_read"
+        },
+        {
+          "requirement_id": "OA-REG-076",
+          "file": "tools/oa-regional-session/src/input_log_stream_tests.rs",
+          "test_name": "a_log_larger_than_the_old_file_bound_replays_through_one_records_buffer"
+        },
+        {
+          "requirement_id": "OA-REG-077",
+          "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
+          "test_name": "the_streamed_debug_digest_equals_the_digest_of_the_string_on_real_frames"
+        },
+        {
+          "requirement_id": "OA-REG-077",
+          "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
+          "test_name": "the_reused_pixel_digest_equals_the_digest_of_the_pixels_on_real_frames"
+        },
+        {
+          "requirement_id": "OA-REG-077",
+          "file": "tools/oa-regional-session/src/input_log_state_tests.rs",
+          "test_name": "every_field_of_an_observed_track_is_in_the_state_digest"
+        },
+        {
+          "requirement_id": "OA-REG-078",
+          "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
+          "test_name": "input_log_cost_is_measured_at_a_small_size"
+        },
+        {
+          "requirement_id": "OA-REG-078",
+          "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
+          "test_name": "input_log_cost_at_one_thousand_and_ten_thousand_aircraft"
+        },
+        {
+          "requirement_id": "OA-REG-078",
+          "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
+          "test_name": "input_log_stages_at_one_thousand_and_ten_thousand_aircraft"
         }
       ],
       "proof_refs": []
@@ -10981,7 +11033,8 @@
         "OA-TRK-418",
         "OA-TRK-419",
         "OA-TRK-420",
-        "OA-DSP-119"
+        "OA-DSP-119",
+        "OA-TRK-429"
       ],
       "source_refs": [
         {
@@ -11479,6 +11532,26 @@
           "requirement_id": "OA-DSP-119",
           "file": "crates/oa-display/tests/traffic.rs",
           "test_name": "two_tracks_on_one_discrete_code_both_carry_dup_and_are_counted"
+        },
+        {
+          "requirement_id": "OA-TRK-429",
+          "file": "crates/oa-track/src/core/code_conflict.rs",
+          "test_name": "discrete_codes_are_the_ones_not_ending_in_00"
+        },
+        {
+          "requirement_id": "OA-TRK-429",
+          "file": "crates/oa-track/src/core/code_conflict.rs",
+          "test_name": "raised_when_the_runs_have_overlapped_for_two_scans_exactly"
+        },
+        {
+          "requirement_id": "OA-TRK-429",
+          "file": "crates/oa-track/src/core/code_conflict.rs",
+          "test_name": "the_overlap_boundary_is_the_sum_of_the_two_periods"
+        },
+        {
+          "requirement_id": "OA-TRK-429",
+          "file": "crates/oa-track/tests/network_capacity.rs",
+          "test_name": "hidden_close_pair_with_different_discrete_codes_raises_the_flag_on_the_surviving_key"
         }
       ],
       "proof_refs": [
@@ -20112,6 +20185,30 @@
       "function": "holds_table",
       "hazard_id": "HZ-FLIGHTOPS-001",
       "rationale": "Two aircraft holding at one fix and altitude, shown as one or not marked, would hide a loss of separation."
+    },
+    {
+      "id": "OA-TRK-429",
+      "function": "radar_only_code_conflict",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "Two radars reporting different codes on one track can mean two aircraft drawn as one; the flag shows it without changing the track."
+    },
+    {
+      "id": "OA-REG-076",
+      "function": "session_input_log",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "A log that can be altered or read against the wrong adaptation would give a misleading record of a session."
+    },
+    {
+      "id": "OA-REG-077",
+      "function": "session_input_log",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "A session that does not rebuild from its log cannot be reviewed after an event."
+    },
+    {
+      "id": "OA-REG-078",
+      "function": "session_input_log",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "A log that stops the session or hides its own stop would take the picture from the controller or lose the record unseen."
     }
   ],
   "unresolved_requirement_assessments": []

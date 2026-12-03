@@ -3297,13 +3297,19 @@ mod entry_console_tests {
         let source = crate::cli::ModelSource::Synthetic;
         for bad in [0, NATIVE_IDLE_LIMIT_SECONDS + 1] {
             assert_eq!(
-                run_device_session(input, &output, &source, &device(bad)),
+                run_device_session(input, &output, &source, &device(bad), None),
                 Err("native idle limit must be 1..=300 seconds".to_owned())
             );
         }
         // Within the limit the next refusal is the unreadable input, still before any device.
-        let error = run_device_session(input, &output, &source, &device(NATIVE_IDLE_LIMIT_SECONDS))
-            .unwrap_err();
+        let error = run_device_session(
+            input,
+            &output,
+            &source,
+            &device(NATIVE_IDLE_LIMIT_SECONDS),
+            None,
+        )
+        .unwrap_err();
         assert!(error.starts_with("guarded input"), "{error}");
     }
 

@@ -266,7 +266,7 @@ fn report(cost: &Cost) -> String {
     )
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn input_log_cost_is_measured_at_a_small_size() {
     let cost = measure(60, 3, 6);
@@ -275,7 +275,7 @@ fn input_log_cost_is_measured_at_a_small_size() {
 }
 
 // Release only: the lane workflow with `release` and the filter `input_log_cost`.
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn input_log_cost_at_one_thousand_and_ten_thousand_aircraft() {
     if cfg!(debug_assertions) {
@@ -572,7 +572,7 @@ fn debug_breakdown(frame: &crate::runtime::RegionalFrame) -> String {
 }
 
 // Release only: the lane workflow with `release` and the filter `input_log_cost`.
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn input_log_stages_at_one_thousand_and_ten_thousand_aircraft() {
     if cfg!(debug_assertions) {
@@ -587,7 +587,7 @@ fn input_log_stages_at_one_thousand_and_ten_thousand_aircraft() {
 
 // The streamed Debug digest is the digest of the Debug String it replaces, on every frame of a
 // synthetic run (state and alerts) and on text that crosses block boundaries.
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn the_streamed_debug_digest_equals_the_digest_of_the_string_on_real_frames() {
     let load = ScaleLoad::new(LoadSpec {
@@ -629,7 +629,7 @@ fn the_streamed_debug_digest_equals_the_digest_of_the_string_on_real_frames() {
 // The pixel digest the evidence carries is the SHA-256 of the pixels, whether it is hashed again
 // or taken from the scope's own frame digest, on every frame of a synthetic run, with and without
 // the log-stopped strip drawn.
-// REQ: OA-REG-006
+// REQ: OA-REG-077
 #[test]
 fn the_reused_pixel_digest_equals_the_digest_of_the_pixels_on_real_frames() {
     let load = ScaleLoad::new(LoadSpec {
@@ -821,7 +821,7 @@ fn slow_disk_run(aircraft: usize, warmup: u32, frames: u32, label: &str) -> Stri
 }
 
 // Release only: the lane workflow with `release` and the filter `input_log_`.
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn input_log_slow_disk_runs_at_ten_thousand_aircraft() {
     if cfg!(debug_assertions) {

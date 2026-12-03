@@ -333,7 +333,7 @@ fn healthy_ends() -> Vec<usize> {
     ends(&healthy.sink.bytes)
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn a_log_that_works_changes_nothing_a_session_publishes() {
     let inputs = steps();
@@ -345,7 +345,7 @@ fn a_log_that_works_changes_nothing_a_session_publishes() {
     }
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn a_sink_that_fails_at_the_first_record_stops_nothing() {
     let inputs = steps();
@@ -356,7 +356,7 @@ fn a_sink_that_fails_at_the_first_record_stops_nothing() {
     assert_eq!(live.sink.bytes.len(), HEADER);
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn a_sink_that_fails_mid_session_leaves_a_torn_record_the_reader_names() {
     let inputs = steps();
@@ -367,7 +367,7 @@ fn a_sink_that_fails_mid_session_leaves_a_torn_record_the_reader_names() {
     check(&inputs, &live, 4, 4, Some("truncated"));
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn a_failing_fsync_at_a_cutoff_stops_the_log_but_not_the_session() {
     let inputs = steps();
@@ -378,7 +378,7 @@ fn a_failing_fsync_at_a_cutoff_stops_the_log_but_not_the_session() {
     assert_eq!(live.sink.bytes.len(), healthy_ends()[2]);
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn a_log_at_its_record_bound_stops_with_a_valid_prefix() {
     let inputs = steps();
@@ -387,7 +387,7 @@ fn a_log_at_its_record_bound_stops_with_a_valid_prefix() {
     check(&inputs, &live, 5, 5, None);
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn a_log_at_its_byte_bound_stops_with_a_valid_prefix() {
     let inputs = steps();
@@ -399,7 +399,7 @@ fn a_log_at_its_byte_bound_stops_with_a_valid_prefix() {
     assert_eq!(live.sink.bytes.len(), ends[2]);
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn an_input_with_no_log_form_closes_the_log_and_the_session_goes_on() {
     let mut inputs = steps();

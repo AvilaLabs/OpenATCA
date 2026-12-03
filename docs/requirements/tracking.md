@@ -707,3 +707,14 @@ This check is a library. No product binary runs it yet, and it never removes or 
 - **OA-TRK-428** A full table makes room for a new aircraft by replacing the oldest stale entry that is not suspect,
   or if there is none the oldest stale suspect, which is counted. The lower address goes first in a tie. A suspect
   that is not stale is never replaced: with nothing else to replace, the new aircraft is refused and counted.
+- **OA-TRK-429** `O_CODE_CONFLICT` (512) marks every row of a radar-only track on which two radars each have a
+  run of at least 3 consecutive applied plots with one valid discrete Mode A code, the codes differ, and
+  the runs overlap for at least the sum of the two radars' scan periods. It clears after 3 consecutive applied
+  plots without such a pair, or when fewer than 2 radars have reported a coded plot within
+  `RADAR_DISAGREE_SCANS` of their scans. It changes no position, gate or assignment.
+  - **Counts.** `code_conflict_onsets` counts raises, and `code_conflict_table_full` counts tracks left
+    unchecked, since at most 4,096 radar-only tracks are followed. `fusion_code_check` tells an unchecked track
+    from a clear one.
+  - **Limits.** Codes ending in 00, 1200, and absent, garbled or invalid codes never count, so the flag can't
+    see two aircraft on the same code or with no code (OA-TRK-323). The flag is above the low byte, so the
+    canonical row, the output digest and spill files don't hold it, and no scope draws it yet.

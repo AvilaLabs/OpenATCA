@@ -61,7 +61,7 @@ fn product_sources() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-078
 #[test]
 fn no_product_path_uses_a_form_that_stops_the_session_on_a_log_failure() {
     // The forms that refuse on a log failure are `LoggedSession` and
@@ -84,7 +84,7 @@ fn no_product_path_uses_a_form_that_stops_the_session_on_a_log_failure() {
     assert!(file.contains(".apply_live(runtime, input)"));
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn a_log_cut_at_any_byte_of_a_record_is_a_fault_at_that_record_or_a_clean_end() {
     let inputs: Vec<LogInput> = (1..=4).map(small).collect();
@@ -140,7 +140,7 @@ impl Read for ThenPanics {
     }
 }
 
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn a_record_over_the_bound_is_refused_before_its_body_is_read() {
     let mut bytes = log_of(&[small(1)])[..HEADER].to_vec();
@@ -252,7 +252,7 @@ fn big_cutoff() -> LogInput {
 // Which source: a generated `Read` (not a file, not sparse). The writer produces each record of
 // the chain as the reader asks for it, so the stream is a real, verifiable log of more than the
 // old 1 GiB file bound that is never held or written anywhere.
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn a_log_larger_than_the_old_file_bound_replays_through_one_records_buffer() {
     let input = big_cutoff();
@@ -277,7 +277,7 @@ fn a_log_larger_than_the_old_file_bound_replays_through_one_records_buffer() {
 }
 
 // Sparse files: the bound on the open, with no data written.
-// REQ: OA-REG-006
+// REQ: OA-REG-076
 #[test]
 fn the_file_bound_is_the_one_the_writer_works_to() {
     let dir = std::env::temp_dir().join(format!("oa-log-bound-{}", std::process::id()));

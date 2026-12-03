@@ -222,6 +222,25 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Bounds.** The table holds the profile's track capacity. A full table counts the new report and
     drops no other aircraft's symbol.
 
+- **OA-REG-076** With `--input-log`, the session writes every input it consumes to one new file before
+  applying it. Each record carries its sequence number, its kind, its length and the SHA-256 of the record
+  before it, and the file starts with the format name and the adaptation's SHA-256. A flipped byte, a
+  dropped, repeated or reordered record, a log for another adaptation, a record over its 8 MiB bound and the
+  first log format are each refused by name at the exact record. The chain does not detect a file cut at a
+  record boundary, or a forger who recomputes the digests; the log is not signed.
+- **OA-REG-077** A session rebuilt from its input log alone gives the live session's evidence lines, frame
+  state, pixels and alerts, and the audit records where an audit is configured. The state digest covers every
+  listed field, and the pixel digest is the one of the drawn frame.
+- **OA-REG-078** A failing input log never stops the session or withholds a frame. The log stops where it is, the
+  records written so far stay a valid prefix, later inputs are applied and counted as not logged, and the
+  controller's strip says so from the next frame. At a frame cutoff the record is written first, then its sync
+  runs beside the step, and the frame is released when both have finished. A step that can write the entry
+  audit file syncs first, so no audit record is durable before its input. If no worker thread can be made,
+  the sync runs first on the session's thread and is counted. Measured at 10,000 aircraft on one GitHub runner
+  (run 47027385324): the log added a median of 5.8 to 5.9 ms to a frame and at most 95 ms, with a sync of up to
+  232 ms beside it. A sync longer than the step still delays the frame by the difference. One runner and one
+  kind of disk; not measured on a physical disk.
+
 ## Recorded-day streaming (oa-regional-session)
 
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
