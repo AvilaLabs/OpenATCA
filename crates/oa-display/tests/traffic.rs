@@ -3896,3 +3896,36 @@ fn the_notices_are_drawn_at_the_notice_size_asked_for_and_today_is_the_default()
     assert_eq!(notice_size(&none), 12);
     assert_eq!(notice_size(&big), 17);
 }
+
+// REQ: OA-DSP-041
+#[test]
+fn the_notice_rows_sit_where_the_notice_size_puts_them_by_number() {
+    let mut set = targets_new(1).unwrap();
+    assert!(targets_push(&mut set, &plain(ORD.0, ORD.1)).is_ok());
+    assert!(targets_push(&mut set, &plain(ORD.0, ORD.1)).is_err());
+    let draw = |notice_px: Option<u8>| {
+        let mut spans = block_spans_new(1);
+        let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+        build_traffic_marked(
+            &mut l,
+            &proj(),
+            &oa_geo::wgs84(),
+            &set,
+            &DEFAULT_STYLE,
+            &mut spans,
+            &BlockMarks {
+                notice_px,
+                ..BlockMarks::default()
+            },
+        )
+        .unwrap();
+        let i = texts_of(&l)
+            .iter()
+            .position(|t| t.0.starts_with("TARGETS NOT DRAWN"))
+            .unwrap();
+        l.texts.y[i]
+    };
+    // The proj() frame is 600 px high. Row 0 is 22 px from the bottom (22 + 5 * 7 / 6 = 27 at 17 px).
+    assert_eq!(draw(None), (600 - 22) * 16);
+    assert_eq!(draw(Some(17)), (600 - 27) * 16);
+}

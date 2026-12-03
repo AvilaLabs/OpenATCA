@@ -13,7 +13,6 @@ use crate::core::text::{
     text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str, TextBuf,
 };
 
-const STRIP_FIRST_ANCHOR_PX: i32 = crate::core::scene::LEGEND_STRIP_PX as i32 + 2;
 const STRIP_X_PX: i32 = 8;
 const STRIP_LAYER: u8 = 15;
 pub const MODE_ROW_SIZE: u8 = 7;
@@ -351,7 +350,11 @@ pub fn regional_status_plan_with(sizes: &TextSizes) -> Result<RegionalStatusPlan
         max_chars: TRACK_LOSS_MAX_CHARS,
         ..notice_style
     };
-    let mut y = STRIP_FIRST_ANCHOR_PX;
+    // The first row starts two pixels under the legend strip.
+    let mut y = i32::try_from(crate::core::scene::legend_strip_px(sizes)?)
+        .ok()
+        .and_then(|strip| strip.checked_add(2))
+        .ok_or(DisplayError::BadView("status strip first anchor overflows"))?;
     let mode = placement_at(y, mode_style)?;
     y = next_anchor(mode)?;
     let msaw_heading = placement_at(y, alert_style)?;

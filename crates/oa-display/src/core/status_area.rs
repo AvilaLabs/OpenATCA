@@ -30,7 +30,7 @@ pub const STATUS_ROWS: usize = 6;
 const RIGHT_PX: i32 = 8;
 const TOP_PX: i32 = 8;
 pub const SIZE: u8 = 10;
-const PITCH_PX: i32 = 14;
+pub(crate) const PITCH_PX: i32 = 14;
 const ROW_BYTES: usize = 24;
 
 /// How the surveillance picture is doing, as the caller knows it.

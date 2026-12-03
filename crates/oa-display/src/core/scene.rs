@@ -136,6 +136,27 @@ const MARGIN: i32 = 64 * 16;
 pub const LABEL_SIZE: u8 = 12;
 pub const LEGEND_SIZE: u8 = 12;
 pub const HIDDEN_LEGEND_SIZE: u8 = 9;
+
+/// Rows the legend draws: the title, the two key rows, the notes and the hidden line.
+const LEGEND_ROWS: u32 = 5;
+
+/// The pitch of one legend row at `size`, pixels: the height the stroke renderer bounds one row
+/// of text at, as [`legend`] spaces its rows.
+fn legend_row_px(size: u8) -> u32 {
+    let b = crate::core::font::text_block_bounds_px((0, 0), size, 0, 1, 1, 0);
+    u32::try_from(b.y1.saturating_sub(b.y0)).unwrap_or(0)
+}
+
+/// The height of the legend strip for a legend drawn at `sizes.legend`: [`LEGEND_STRIP_PX`] at
+/// today's size, and for a larger one that plus the growth of every one of the legend's
+/// [`LEGEND_ROWS`] rows, each row growing as its text bounds do. Never under today's.
+pub fn legend_strip_px(sizes: &TextSizes) -> Result<u32, DisplayError> {
+    let growth = legend_row_px(sizes.legend).saturating_sub(legend_row_px(LEGEND_SIZE));
+    growth
+        .checked_mul(LEGEND_ROWS)
+        .and_then(|g| LEGEND_STRIP_PX.checked_add(g))
+        .ok_or(DisplayError::BadView("legend strip height overflows"))
+}
 /// Rows reserved beyond the points for fixed furniture (rings, legend, centre mark).
 const FURNITURE: usize = 256;
 
@@ -1694,6 +1715,33 @@ fn labels(
     Ok(())
 }
 
+/// The characters of the legend's boundary key (with a three-letter facility) and of its colour
+/// key, in the order they are drawn. Each is followed by a two-character gap but the last.
+const LEGEND_KEY_ROWS: [&[usize]; 2] = [&[8, 7, 14, 13], &[3, 17, 17, 14, 19]];
+
+/// The narrowest frame that holds the legend's two key rows whole, pixels, at `sizes.legend`: the
+/// 8 pixel left margin and the widest row, whose last text, with its trailing glyph gap as the
+/// renderer bounds it, ends at the frame's right edge at the earliest. The first legend line varies with the model and is cut and counted, not sized for.
+pub fn legend_min_width_px(sizes: &TextSizes) -> u32 {
+    let size = sizes.legend;
+    let mut widest16 = 0i64;
+    for row in LEGEND_KEY_ROWS {
+        let mut end16 = 8 * 16;
+        for (i, &chars) in row.iter().enumerate() {
+            end16 += i64::from(legend_width16_size(chars, size));
+            if i + 1 < row.len() {
+                end16 += i64::from(legend_width16_size(2, size));
+            }
+        }
+        // The renderer bounds a text by its advances, so the last glyph's trailing gap counts.
+        end16 +=
+            i64::from(crate::core::font::ADVANCE - crate::core::font::WIDTH) * i64::from(size) * 16
+                / i64::from(CAP_HEIGHT);
+        widest16 = widest16.max(end16);
+    }
+    u32::try_from((widest16 + 15) / 16).unwrap_or(u32::MAX)
+}
+
 /// Width of a string of `chars` characters at `size`, 1/16 pixel.
 fn legend_width16_size(chars: usize, size: u8) -> i32 {
     let units = i64::from(text_width_units(chars));
@@ -1857,7 +1905,7 @@ fn legend(
         .and_then(|pixels| pixels.checked_mul(16))
         .ok_or(DisplayError::BadView("legend row pitch overflow"))?;
     let mut y = 8 * 16;
-    let strip16 = i32::try_from(LEGEND_STRIP_PX * 16).unwrap_or(i32::MAX);
+    let strip16 = i32::try_from(legend_strip_px(sizes)?.saturating_mul(16)).unwrap_or(i32::MAX);
     let reserved16 = i32::try_from(i64::from(p.top_inset) * 16).unwrap_or(i32::MAX);
     let width16 = i32::try_from(i64::from(p.width) * 16).unwrap_or(i32::MAX);
     // An opaque backdrop the full width of the strip, and a rule under it.

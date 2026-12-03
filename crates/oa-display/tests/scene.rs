@@ -2517,4 +2517,20 @@ mod text_sizes {
         );
         assert_eq!(label_geom(80, 160, 1000, 2000, 0), at(12, 0));
     }
+
+    #[test]
+    fn the_legend_strip_and_the_strip_anchor_below_it_follow_the_legend_size_by_number() {
+        use oa_display::status_strip::{regional_status_plan_with, StatusStripRow};
+        // 104 px at today's 12 px legend. A row is 17 px at 12 px text and 22 px at 17 px (size * 7 / 6
+        // + 1, and 2 px of clearance each side), and the legend has 5 rows: 104 + 5 * 5 = 129.
+        assert_eq!(legend_strip_px(&TEXT_SIZES_TODAY).unwrap(), 104);
+        assert_eq!(legend_strip_px(&SEVENTEEN).unwrap(), 129);
+        // The first strip row starts 2 px under the legend strip.
+        let first = |sizes: &TextSizes| {
+            let plan = regional_status_plan_with(sizes).unwrap();
+            plan.row(StatusStripRow::Mode).unwrap().y_px()
+        };
+        assert_eq!(first(&TEXT_SIZES_TODAY), 106);
+        assert_eq!(first(&SEVENTEEN), 131);
+    }
 }

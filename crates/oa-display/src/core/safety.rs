@@ -69,9 +69,9 @@ use crate::core::list::{
     ListCaps, ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT,
 };
 use crate::core::palette;
-use crate::core::profile::{TextSizes, TEXT_SIZES_TODAY};
+use crate::core::profile::{follow_size, TextSizes, TEXT_SIZES_TODAY};
 use crate::core::project::{project, Projection};
-use crate::core::scene::LEGEND_STRIP_PX;
+use crate::core::scene::legend_strip_px;
 use crate::core::status_strip::{regional_status_plan_with, StatusStripPlacement, StatusStripRow};
 use crate::core::text::{
     text_clear, text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str,
@@ -118,8 +118,6 @@ pub const MAX_BANNER_LINES: usize = 1 + 1 + 2 * oa_safety::net::NET_COUNT + MAX_
 const ALSO_LINE_CHARS: usize = 80;
 
 pub const BANNER_SIZE: u8 = 12;
-/// Space left at the bottom of the frame for the traffic notices (`TARGETS NOT DRAWN` and the like).
-const BOTTOM_RESERVE: i32 = 48;
 const BANNER_PITCH: i32 = 16;
 const BANNER_X: i32 = 8;
 const BANNER_PAD: i32 = 4;
@@ -567,7 +565,7 @@ const STRIP_NOTE_GAP_PX: i32 = 6;
 const NOTE_X: i32 = 8;
 const NOTE_FROM_BOTTOM: i32 = 22;
 const NOTE_PITCH: i32 = 14;
-const NOT_PROVIDED_ROW: i32 = 2;
+pub(crate) const NOT_PROVIDED_ROW: i32 = 2;
 /// The data-age line sits one row above the stamp line at the bottom right.
 const DATA_AGE_ROW: i32 = 1;
 
@@ -579,9 +577,24 @@ struct View<'a> {
     sizes: &'a TextSizes,
 }
 
-fn note_y(proj: &Projection, row: i32) -> i32 {
-    px(i32::try_from(proj.height).unwrap_or(i32::MAX))
-        .saturating_sub(px(NOTE_FROM_BOTTOM + row * NOTE_PITCH))
+/// The y of note row `row` (0 is the bottom one) for notes drawn at `size`, 1/16 pixel: the
+/// distance from the bottom and the row pitch both follow the size ([`follow_size`] from
+/// [`NOTE_SIZE`]).
+fn note_y(proj: &Projection, row: i32, size: u8) -> Result<i32, DisplayError> {
+    let from_bottom = note_from_bottom(row, size)?;
+    Ok(px(i32::try_from(proj.height).unwrap_or(i32::MAX)).saturating_sub(px(from_bottom)))
+}
+
+/// The distance of note row `row` from the frame bottom, pixels, for notes drawn at `size`.
+pub(crate) fn note_from_bottom(row: i32, size: u8) -> Result<i32, DisplayError> {
+    let follow = |base: i32| {
+        u32::try_from(base)
+            .ok()
+            .and_then(|b| follow_size(b, NOTE_SIZE, size))
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or(DisplayError::BadView("safety note row position overflows"))
+    };
+    Ok(follow(NOTE_FROM_BOTTOM)?.saturating_add(row.saturating_mul(follow(NOTE_PITCH)?)))
 }
 
 /// The y of the strip's data-block notice row, in 1/16 pixel.
@@ -630,7 +643,7 @@ fn draw_not_provided(
         )
     } else {
         (
-            (px(NOTE_X), note_y(proj, NOT_PROVIDED_ROW)),
+            (px(NOTE_X), note_y(proj, NOT_PROVIDED_ROW, view.sizes.note)?),
             view.sizes.note,
         )
     };
@@ -734,7 +747,7 @@ pub fn build_data_age_with(
     let (at, size) = if reserved_header {
         ((right, strip_note_y(sizes)?), sizes.strip_note)
     } else {
-        ((right, note_y(proj, DATA_AGE_ROW)), sizes.note)
+        ((right, note_y(proj, DATA_AGE_ROW, sizes.note)?), sizes.note)
     };
     push_text(
         l,
@@ -798,6 +811,8 @@ struct BannerLayout {
     pad: i32,
     top_px: i32,
     fit: usize,
+    /// Line pitch of the free-standing banner, pixels.
+    pitch: i32,
     rows: Option<[StatusStripPlacement; 2]>,
 }
 
@@ -822,20 +837,39 @@ fn banner_layout(proj: &Projection, view: View<'_>) -> Result<BannerLayout, Disp
             pad,
             top_px: first.y_px(),
             fit: 2,
+            pitch: BANNER_PITCH,
             rows: Some([first, second]),
         });
     }
-    let free = i64::from(proj.height)
-        - i64::from(proj.top_inset.max(LEGEND_STRIP_PX))
-        - 8
-        - i64::from(BOTTOM_RESERVE);
+    let strip = legend_strip_px(view.sizes)?;
+    let follow = |base: u32, base_size: u8, size: u8| {
+        follow_size(base, base_size, size)
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or(DisplayError::BadView("safety banner layout overflows"))
+    };
+    let pitch = follow(BANNER_PITCH as u32, BANNER_SIZE, view.sizes.banner)?;
+    // Room kept for the two traffic notice rows: the top of the second one, plus its height.
+    let notice = view.sizes.traffic_notice;
+    let reserve = follow(
+        crate::core::traffic::NOTICE_FROM_BOTTOM as u32,
+        crate::core::traffic::NOTICE_SIZE,
+        notice,
+    )?
+    .saturating_add(follow(
+        crate::core::traffic::NOTICE_PITCH as u32,
+        crate::core::traffic::NOTICE_SIZE,
+        notice,
+    )?)
+    .saturating_add(i32::from(notice));
+    let free =
+        i64::from(proj.height) - i64::from(proj.top_inset.max(strip)) - 8 - i64::from(reserve);
     Ok(BannerLayout {
         x_px: BANNER_X,
         size: view.sizes.banner,
         pad: BANNER_PAD,
-        top_px: i32::try_from(i64::from(proj.top_inset.max(LEGEND_STRIP_PX)) + 8)
-            .unwrap_or(i32::MAX),
-        fit: usize::try_from((free / i64::from(BANNER_PITCH)).max(1)).unwrap_or(1),
+        top_px: i32::try_from(i64::from(proj.top_inset.max(strip)) + 8).unwrap_or(i32::MAX),
+        fit: usize::try_from((free / i64::from(pitch)).max(1)).unwrap_or(1),
+        pitch,
         rows: None,
     })
 }
@@ -859,7 +893,7 @@ fn box_of(n: usize, widest_units: i32, layout: BannerLayout) -> (i32, i32, i32, 
     } else {
         let top = px(layout.top_px).saturating_sub(px(layout.pad));
         let bottom = top.saturating_add(px(rows
-            .saturating_mul(BANNER_PITCH)
+            .saturating_mul(layout.pitch)
             .saturating_add(layout.pad)));
         (top, bottom)
     };
@@ -963,7 +997,7 @@ fn banner_draw(
             LAYER_BANNER,
             text_str(t),
         )?;
-        y = y.saturating_add(BANNER_PITCH);
+        y = y.saturating_add(layout.pitch);
     }
     Ok(())
 }

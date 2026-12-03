@@ -1975,4 +1975,35 @@ mod text_sizes {
             assert_eq!(l.texts.size, [note, strip_note, lost, ca]);
         }
     }
+
+    #[test]
+    fn the_banner_pitch_and_the_note_rows_follow_the_size_by_number() {
+        let p = projection(LEGEND_STRIP_PX);
+        let (st, inh, feeds) = busy();
+        let sc = scene(&st, &inh, &feeds);
+        for (sizes, pitch, not_provided_from_bottom, data_age_from_bottom) in
+            [(TEXT_SIZES_TODAY, 16, 50, 36), (SEVENTEEN, 21, 65, 46)]
+        {
+            let mut l = list_new(safety_caps()).unwrap();
+            build_safety_with(&mut l, &p, &sc, &sizes).unwrap();
+            let banner = rows_on_layer(&l, LAYER_BANNER).len();
+            assert!(banner >= 2, "{banner}");
+            let ys: Vec<i32> = (0..l.texts.y.len())
+                .filter(|&i| l.texts.layer[i] == LAYER_BANNER)
+                .map(|i| l.texts.y[i])
+                .collect();
+            assert!(
+                ys.windows(2).all(|w| w[1] - w[0] == pitch * 16),
+                "{pitch} {ys:?}"
+            );
+            let note_ys: Vec<i32> = (0..l.texts.y.len())
+                .filter(|&i| l.texts.layer[i] == LAYER_STATUS_NOTE)
+                .map(|i| l.texts.y[i])
+                .collect();
+            assert_eq!(note_ys, [(900 - not_provided_from_bottom) * 16]);
+            let mut l = list_new(safety_caps()).unwrap();
+            build_data_age_with(&mut l, &p, Some(NOW), NOW, 5 * S, false, &sizes).unwrap();
+            assert_eq!(l.texts.y, [(900 - data_age_from_bottom) * 16]);
+        }
+    }
 }

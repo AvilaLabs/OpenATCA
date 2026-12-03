@@ -6,6 +6,7 @@
 pub mod alert_markers;
 pub mod coast_list;
 pub mod ctl_tools;
+pub mod fit;
 pub mod font;
 pub mod interaction;
 pub mod list;

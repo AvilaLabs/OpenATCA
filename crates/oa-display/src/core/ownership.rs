@@ -24,7 +24,7 @@ const STATUS_TEXT_FROM_BOTTOM_PX: i32 = 42;
 
 /// The distance of the line's top from the frame bottom at `size`: 42 px at today's size, and
 /// larger text starts higher by [`follow_size`], so its bottom edge stays where today's is.
-fn from_bottom_px(size: u8) -> Result<i32, DisplayError> {
+pub(crate) fn from_bottom_px(size: u8) -> Result<i32, DisplayError> {
     follow_size(STATUS_TEXT_FROM_BOTTOM_PX as u32, STATUS_SIZE, size)
         .and_then(|p| i32::try_from(p).ok())
         .ok_or(DisplayError::BadView("ownership row anchor overflows"))
