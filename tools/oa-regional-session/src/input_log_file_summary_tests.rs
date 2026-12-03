@@ -2,8 +2,8 @@
 //! runtime refuses.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use super::{FileLog, LogSummary};
-use crate::input_log::{LogInput, LogStop};
+use super::{fault_text, replay_lines_from, FileLog, LogSummary};
+use crate::input_log::{InputSide, LogInput, LogStop};
 use crate::runtime::regional_adaptation_sha256;
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for};
@@ -71,5 +71,48 @@ fn the_strict_form_returns_a_refusal_and_passes_an_applied_input() {
         applied.evidence.line()
     );
     drop(log);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: one line per record, its number, a tab and its evidence line, in order. A last record
+// that isn't whole ends the replay with a fault that names it, after the lines before it.
+// REQ: OA-REG-077
+#[test]
+fn a_replay_gives_one_numbered_line_per_record_and_names_the_torn_one() {
+    let dir = std::env::temp_dir().join(format!("oa-lines-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("run.log");
+    let fresh = || new_runtime(centre_for(LoadVariant::Conus), profile_for(true), false).unwrap();
+    let mut live = fresh();
+    let mut log = FileLog::create(&path, regional_adaptation_sha256(&live)).unwrap();
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 50,
+        variant: LoadVariant::Conus,
+    });
+    let mut expected = Vec::new();
+    for second in 1..=2 {
+        let step = LogInput::Step {
+            batch: load.batch(second).unwrap(),
+            stamp: crate::commands::read_stamp(),
+        };
+        let applied = log.apply_strict(&mut live, &step).unwrap();
+        expected.push(format!("{}\t{}", second - 1, applied.evidence.line()));
+    }
+    drop(log);
+    let bytes = oa_sealed::read(&path).unwrap();
+    let (lines, fault) = replay_lines_from(&mut fresh(), &mut InputSide::none(), bytes.as_slice());
+    assert!(fault.is_none());
+    assert_eq!(lines, expected);
+    let torn = bytes.get(..bytes.len() - 1).unwrap();
+    let (lines, fault) = replay_lines_from(&mut fresh(), &mut InputSide::none(), torn);
+    assert_eq!(lines, expected.get(..1).unwrap());
+    let fault = fault.expect("a torn record is a fault");
+    assert_eq!(fault.record, 1);
+    assert_eq!(
+        fault_text(&fault),
+        format!("log refused at record 1: {}", fault.reason)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
