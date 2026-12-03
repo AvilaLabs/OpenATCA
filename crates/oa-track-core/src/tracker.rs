@@ -912,6 +912,16 @@ pub fn tracker_set_radars_split(t: &mut Tracker, key: u32, on: bool) -> bool {
     true
 }
 
+/// Ends the track of `key` through the ordinary drop path (logged as dropped, slot freed), for a
+/// caller that has joined it into another track. Returns whether there was such a track.
+pub fn tracker_end_key(t: &mut Tracker, key: u32) -> bool {
+    let Some(slot) = lookup(t, key) else {
+        return false;
+    };
+    end_track(t, slot, END_DROPPED);
+    true
+}
+
 /// The newest update time any track has had (`i64::MIN` before any): at least that of the newest
 /// live track, and equal to it until the track that had it ends.
 pub fn tracker_newest_update_ns(t: &Tracker) -> i64 {

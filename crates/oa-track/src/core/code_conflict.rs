@@ -139,6 +139,16 @@ impl TrackCodes {
         self.active
     }
 
+    /// The discrete code that some radar has held for at least [`CODE_RUN_PLOTS`] plots in a row
+    /// (the lowest radar's if several), or `None`. Only a discrete code is ever held.
+    pub fn stable_code(&self) -> Option<u16> {
+        self.slots
+            .iter()
+            .filter(|s| s.radar != FREE_RADAR && s.run >= CODE_RUN_PLOTS)
+            .min_by_key(|s| s.radar)
+            .map(|s| s.code)
+    }
+
     /// Radars with a slot in use.
     pub fn radars_held(&self) -> usize {
         self.slots.iter().filter(|s| s.radar != FREE_RADAR).count()

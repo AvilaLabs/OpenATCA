@@ -107,17 +107,22 @@ use crate::registration::{
 #[cfg(test)]
 use crate::shell::tracker::tracker_predict_if_altitude;
 use crate::shell::tracker::{
-    check_advance_time, tracker_advance, tracker_flush, tracker_has_key, tracker_is_confirmed,
-    tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_predict_checked,
-    tracker_predict_for_association, tracker_predict_for_association_if_altitude,
-    tracker_set_code_conflict, tracker_set_expected_interval, tracker_set_radars_split,
-    tracker_stats, tracker_update, Tracker,
+    check_advance_time, tracker_advance, tracker_end_key, tracker_flush, tracker_has_key,
+    tracker_is_confirmed, tracker_live_iter, tracker_new, tracker_note_radar_disagreement,
+    tracker_predict_checked, tracker_predict_for_association,
+    tracker_predict_for_association_if_altitude, tracker_set_code_conflict,
+    tracker_set_expected_interval, tracker_set_radars_split, tracker_stats, tracker_update,
+    Tracker,
 };
 use crate::types::{
     output_clear, output_new, output_push, Measurement, OutRow, PredictError, TrackError,
     TrackOutput, TrackerConfig, TrackerStats, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT,
     TIME_LIMIT_NS,
 };
+
+mod local;
+pub use local::{fusion_local_stats, fusion_set_local_tracks, LocalStats};
+use local::{local_note_owner, local_pass, local_withholds};
 
 /// Association rule of the run: exact global nearest neighbour, or the plain nearest neighbour
 /// of the baseline.
@@ -872,6 +877,9 @@ pub struct Fusion {
     /// [`fusion_set_radar_split`], and then it costs one fixed table and one prediction per applied
     /// plot of a radar-only track. Nothing in the default configuration turns it on.
     split: Option<SplitState>,
+    /// Separate tracks per radar joined on evidence ([`local`]): `None` until a caller turns it on
+    /// with [`fusion_set_local_tracks`]. Nothing in the default configuration turns it on.
+    local: Option<Box<local::LocalState>>,
     /// Per (key, radar): the time of that radar's newest plot the track took. A radar gives one
     /// plot per aircraft per scan, so a candidate of that radar whose latest plot is in a scan the
     /// track already took a plot in is another aircraft, not the track's; and the radars whose
@@ -1096,6 +1104,7 @@ fn fusion_new_profile(
         codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
         codes_max: CODE_RECORDS_MAX,
         split: None,
+        local: None,
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
@@ -2409,7 +2418,9 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
         // `tracks` and `skip` are made with the same capacity.
         push_within(
             &mut skip,
-            taken.binary_search(&t.key).is_ok() || split_frees(f, t.key, radar),
+            taken.binary_search(&t.key).is_ok()
+                || split_frees(f, t.key, radar)
+                || local_withholds(f, t.key, radar),
         );
     }
     count_freed_plots(f, radar, &tracks, &plots, &anon, &bias);
@@ -3664,6 +3675,14 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
         }
     }
     f.evs = evs;
+    if f.local.is_some() {
+        let now = plots
+            .iter()
+            .map(|p| p.plot.time_ns)
+            .max()
+            .unwrap_or(i64::MIN);
+        local_pass(f, now);
+    }
     // Registration, then initiation, per radar.
     #[cfg(test)]
     {
@@ -4957,6 +4976,9 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         f.next_serial = serial;
     }
     f.stats.cand_confirmed += 1;
+    if serial.is_some() {
+        local_note_owner(f, key, radar);
+    }
     for i in 0..n {
         let Some(m) = c.meas.get(i) else { continue };
         let label = c.label.get(i).copied().unwrap_or(NO_ADDR);

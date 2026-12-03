@@ -200,6 +200,8 @@ pub struct TrackSplit {
     /// to be under for the flag to be up).
     stat_run: f64,
     last_stats: [f64; 3],
+    /// Plots accepted over the record's life (what a caller counts observations by).
+    seen: u32,
 }
 
 impl Default for TrackSplit {
@@ -294,9 +296,10 @@ fn axis_fit(plots: &[PlotRec], axis: usize, tc_ms: i32) -> Option<AxisFit> {
     None
 }
 
-/// The pair statistic of two radars' fits, `None` when the pair has no evidence (too few plots in
-/// the common span, or a radar whose fit is bad).
-fn pair_stat(a: &RadarFit, b: &RadarFit) -> Option<f64> {
+/// The difference of two radars' fits at the middle of their common span and the covariance
+/// `[ee, en, nn]` of that difference (the fits' and both radars' bias), `None` when the pair has
+/// no evidence (too few plots in the common span, or a radar whose fit is bad).
+fn fit_diff(a: &RadarFit, b: &RadarFit) -> Option<([f64; 2], [f64; 3])> {
     let lo = a.first_ms().max(b.first_ms());
     let hi = a.last_ms().min(b.last_ms());
     if hi < lo || a.inside(lo, hi) < SPLIT_OVERLAP_PLOTS || b.inside(lo, hi) < SPLIT_OVERLAP_PLOTS {
@@ -308,13 +311,66 @@ fn pair_stat(a: &RadarFit, b: &RadarFit) -> Option<f64> {
     let d = [ae.0 - be.0, an.0 - bn.0];
     let [bee, ben, bnn] = a.bias.map(f64::from);
     let [cee, cen, cnn] = b.bias.map(f64::from);
-    let c = [ae.1 + be.1 + bee + cee, ben + cen, an.1 + bn.1 + bnn + cnn];
+    Some((
+        d,
+        [ae.1 + be.1 + bee + cee, ben + cen, an.1 + bn.1 + bnn + cnn],
+    ))
+}
+
+/// The pair statistic of two radars' fits, `None` when the pair has no evidence.
+fn pair_stat(a: &RadarFit, b: &RadarFit) -> Option<f64> {
+    let (d, c) = fit_diff(a, b)?;
+    chi2_of(d, c)
+}
+
+/// The chi-square (2 degrees of freedom) of the difference `d` on covariance `c`.
+fn chi2_of(d: [f64; 2], c: [f64; 3]) -> Option<f64> {
     let det = c[0] * c[2] - c[1] * c[1];
     if !(det > 0.0 && c[0] > 0.0) {
         return None;
     }
     let chi2 = (d[0] * d[0] * c[2] - 2.0 * d[0] * d[1] * c[1] + d[1] * d[1] * c[0]) / det;
     (chi2.is_finite() && chi2 >= 0.0).then_some(chi2)
+}
+
+/// The comparison of one radar's fit on one track's record with another radar's on another's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrossFit {
+    /// Distance between the two fits at the middle of their common span, metres.
+    pub dist_m: f64,
+    /// One sigma of the difference along its worst axis (the fits' covariance plus both radars'
+    /// bias covariances), metres.
+    pub sigma_m: f64,
+    /// The pair statistic, as for two radars on one track.
+    pub chi2: f64,
+}
+
+/// Compares radar `ra`'s plots on `a` with radar `rb`'s plots on `b` (two tracks' records). `shift_m`
+/// is where `b`'s frame origin lies in `a`'s frame (east, north, metres). `None` without evidence.
+pub fn cross_fit(
+    a: &TrackSplit,
+    ra: u16,
+    b: &TrackSplit,
+    rb: u16,
+    shift_m: (f64, f64),
+) -> Option<CrossFit> {
+    let fa = a.slots.iter().find(|s| s.radar == ra)?;
+    let fb = b.slots.iter().find(|s| s.radar == rb)?;
+    let dt = i32::try_from(i64::div_euclid(b.base_ns.checked_sub(a.base_ns)?, MS)).ok()?;
+    let mut moved = *fb;
+    for p in &mut moved.plots {
+        p.t_ms = p.t_ms.checked_add(dt)?;
+        p.pos = [p.pos[0] + shift_m.0 as f32, p.pos[1] + shift_m.1 as f32];
+    }
+    let (d, c) = fit_diff(fa, &moved)?;
+    let chi2 = chi2_of(d, c)?;
+    let half = 0.5 * (c[0] + c[2]);
+    let spread = oa_ieee::sqrt(0.25 * (c[0] - c[2]) * (c[0] - c[2]) + c[1] * c[1]);
+    Some(CrossFit {
+        dist_m: oa_ieee::sqrt(d[0] * d[0] + d[1] * d[1]),
+        sigma_m: oa_ieee::sqrt(half + spread),
+        chi2,
+    })
 }
 
 impl TrackSplit {
@@ -330,6 +386,7 @@ impl TrackSplit {
             freed: FREE_RADAR,
             stat_run: 0.0,
             last_stats: [0.0; 3],
+            seen: 0,
         }
     }
 
@@ -363,6 +420,16 @@ impl TrackSplit {
     /// Radars with a slot in use.
     pub fn radars_held(&self) -> usize {
         self.slots.iter().filter(|s| s.radar != FREE_RADAR).count()
+    }
+
+    /// Plots accepted over the record's life.
+    pub fn seen(&self) -> u32 {
+        self.seen
+    }
+
+    /// Time of the record's base in ns (what [`cross_fit`] aligns two records by).
+    pub fn base_ns(&self) -> i64 {
+        self.base_ns
     }
 
     /// Notes a plot of `radar` at `t_ns`, applied to the track, at `plot`. `period_ns` is the
@@ -445,6 +512,7 @@ impl TrackSplit {
                 }
                 s.period_ms = period_ms;
                 s.bias = plot.bias.map(|v| v as f32);
+                self.seen = self.seen.saturating_add(1);
             }
         }
         if fresh {
