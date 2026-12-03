@@ -113,11 +113,5 @@ pub fn stage_table(result: &RunResult) -> String {
             permille(s.total_us, wall.total_us)
         ));
     }
-    if !UNBRACKETED.is_empty() {
-        out.push_str(&format!(
-            "# not bracketed (inside runtime.rs and surveillance.rs functions): {}\n",
-            UNBRACKETED.join(", ")
-        ));
-    }
     out
 }

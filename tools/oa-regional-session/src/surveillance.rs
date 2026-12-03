@@ -4027,6 +4027,25 @@ fn end_pairs_without_alert(s: &mut Surveillance, tracks: &[ObservedTrack], time_
     }
 }
 
+/// The terrain-warning cycle of one frame, bracketed as the MSAW stage; `None` without the service.
+fn msaw_stage(
+    s: &mut Surveillance,
+    time_ns: i64,
+    rows: &[oa_msaw::MsawTrack],
+) -> Option<Result<crate::msaw_bridge::RegionalMsawFrame, String>> {
+    let service = s.msaw.as_mut()?;
+    let mark = stage_clock::enter(Stage::Msaw);
+    let cycle = crate::msaw_bridge::regional_msaw_cycle(
+        service,
+        time_ns,
+        rows,
+        &mut s.states,
+        &mut s.inhibits,
+    );
+    stage_clock::leave(mark);
+    Some(cycle)
+}
+
 fn run_frame_products(
     s: &mut Surveillance,
     mut context: ProductCycleContext<'_, '_, '_>,
@@ -4082,21 +4101,7 @@ fn run_frame_products(
         }
     }
     crate::alert_control::housekeeping(&mut s.inhibits, &mut s.ended_controls, context.time_ns);
-    let msaw = match s.msaw.as_mut() {
-        Some(service) => {
-            let msaw_mark = stage_clock::enter(Stage::Msaw);
-            let cycle = crate::msaw_bridge::regional_msaw_cycle(
-                service,
-                context.time_ns,
-                context.msaw_rows,
-                &mut s.states,
-                &mut s.inhibits,
-            );
-            stage_clock::leave(msaw_mark);
-            Some(cycle)
-        }
-        None => None,
-    };
+    let msaw = msaw_stage(s, context.time_ns, context.msaw_rows);
     let msaw = msaw.transpose()?;
     let ca_mark = stage_clock::enter(Stage::ConflictAlert);
     let ca = ca_cycle_with_inhibits(

@@ -123,7 +123,7 @@ fn row<'a>(table: &'a str, name: &str) -> Vec<&'a str> {
     table
         .lines()
         .find(|l| l.split('\t').next() == Some(name))
-        .unwrap_or_else(|| panic!("no row {name:?} in {table}"))
+        .expect("the stage row is in the table")
         .split('\t')
         .collect()
 }
@@ -162,7 +162,7 @@ fn scale_stage_table_lists_each_stage_and_the_rest_of_the_step() {
     assert_eq!(outside[3], "64");
     // Every stage is bracketed: no trailer, and the table ends the way the CI job reads it.
     assert!(!table.contains("not bracketed"));
-    assert!(UNBRACKETED.is_empty());
+    assert_eq!(UNBRACKETED.iter().count(), 0);
 }
 
 // REQ: OA-REG-070
