@@ -1517,3 +1517,58 @@ fn a_removal_names_the_kind_of_the_control_it_ends() {
         assert!(removed.removed && removed.id == id && removed.kind == kind);
     }
 }
+
+/// The strip rows that say controller-entry records are not on the chain.
+fn entry_rows(runtime: &RegionalRuntime) -> Vec<String> {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("runtime text rows")
+        .into_iter()
+        .map(|row| row.text)
+        .filter(|text| text.contains("ENTRY NOT AUDITED"))
+        .collect()
+}
+
+// Derivation: the entry chain's file is in a directory that does not exist, so an expired take
+// (recorded through regional_record_entry) cannot be written. The first failure shows "ENTRY NOT
+// AUDITED 1" on the next frame (18 characters and one digit, under the row's 28 + number), a second
+// shows 2, nothing fails the step, and with no failure there is no row. The line sits beside
+// the alert-end line when both apply, each with its own count.
+// REQ: OA-AUDIT-001, OA-AUDIT-005
+#[test]
+fn an_expired_take_that_cannot_be_recorded_is_counted_on_the_strip() {
+    let mut f = fixture();
+    regional_set_entry_audit(
+        &mut f.runtime,
+        AlertControlAudit {
+            audit_log: f.dir.join("missing-directory").join("entry.audit"),
+            checkpoint: oa_audit_core::genesis(),
+            registry: crate::entry_audit::local_unit_registry().expect("registry"),
+        },
+    );
+    warm(&mut f.runtime);
+    assert!(entry_rows(&f.runtime).is_empty(), "nothing failed, no line");
+    let record = crate::entry_audit::EntryRecord {
+        actor_unit: 1,
+        identity: oa_display::interaction::FlightIdentity {
+            gufi: [0; 16],
+            aircraft_address: 1,
+            centre: *b"ZAU1",
+            plan_id: [0; 12],
+        },
+        intent: oa_display::interaction::Intent::TakeHandoff(1),
+        prior: None,
+        new_value: None,
+        result: crate::entry_audit::EntryResult::Expired,
+        time_ns: 0,
+        wall_ms: 1,
+        monotonic_ns: 2,
+    };
+    assert!(regional_record_entry(&mut f.runtime, &record).is_err());
+    step(&mut f.runtime, 6);
+    assert_eq!(entry_rows(&f.runtime), ["ENTRY NOT AUDITED 1"]);
+    assert!(regional_record_entry(&mut f.runtime, &record).is_err());
+    step(&mut f.runtime, 7);
+    assert_eq!(entry_rows(&f.runtime), ["ENTRY NOT AUDITED 2"]);
+    assert!(!f.runtime.failed);
+    assert_eq!(surveillance::entry_not_audited_text(2).len(), 18 + 1);
+}

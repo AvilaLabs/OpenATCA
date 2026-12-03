@@ -3592,7 +3592,13 @@ pub fn regional_record_entry(
     record: &crate::entry_audit::EntryRecord<'_>,
 ) -> Result<Option<u64>, String> {
     match runtime.entry_audit.as_mut() {
-        Some(audit) => crate::entry_audit::append_entry(audit, record).map(Some),
+        Some(audit) => crate::entry_audit::append_entry(audit, record)
+            .map(Some)
+            .inspect_err(|_| {
+                // The caller journals the failure; the strip counts it too, so the controller
+                // sees that a record is missing.
+                runtime.entries_unrecorded = runtime.entries_unrecorded.saturating_add(1);
+            }),
         None => Ok(None),
     }
 }
