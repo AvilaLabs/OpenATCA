@@ -405,7 +405,7 @@ fn lost_notice_top(w: u32, h: u32, pairs: usize) -> i32 {
     let names = CaNames::new();
     let ca_pairs = vec![(alert, CaPairState::NoPosition); pairs];
     render_ca_list(&mut list, &proj, &ca_pairs, &names, 3).expect("CA list");
-    append_lost_notice(&mut list, &proj).expect("notice");
+    append_lost_notice(&mut list, &proj, &TEXT_SIZES_TODAY).expect("notice");
     let row = (0..list.texts.x.len())
         .find(|&row| text_at(&list, row) == "SURVEILLANCE LOST")
         .expect("the notice is drawn");

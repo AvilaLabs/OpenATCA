@@ -147,6 +147,7 @@ fn request_slot(request: &AlertControlRequest) -> usize {
         AlertControlRequest::GroupSuppress { .. } => 1,
         AlertControlRequest::AreaInhibit { .. } => 2,
         AlertControlRequest::Remove { .. } => 3,
+        AlertControlRequest::TerrainInhibit { .. } => 4,
     }
 }
 
@@ -156,6 +157,7 @@ fn control_kind_slot(kind: AlertControlKind) -> usize {
         AlertControlKind::Pair => 0,
         AlertControlKind::Group => 1,
         AlertControlKind::Area => 2,
+        AlertControlKind::Terrain => 3,
     }
 }
 
@@ -172,6 +174,7 @@ fn command(reason: &str, request: AlertControlRequest) -> AlertControlCommand {
         principal: 51,
         time_ns: 24_000_000_000,
         reason: reason.to_owned(),
+        role: None,
         request,
     }
 }

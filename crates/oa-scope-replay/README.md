@@ -13,6 +13,7 @@ oa-scope-replay --snapshot <file> --adsb <clip.oaf> --centre <lat,lon> --range-n
                 [--diagnostics]
                 [--raw-only --raw-receipt recorded|archive-reconstructed]
                 [--raw-witness-out <file>|--verify-raw-witness <file>] [--resume-raw-publication]
+                [--position-profile <file>]
 ```
 
 ## Output
