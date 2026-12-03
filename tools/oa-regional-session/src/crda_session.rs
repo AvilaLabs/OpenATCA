@@ -475,7 +475,7 @@ impl Clone for CrdaFrame {
 }
 
 impl CrdaFrame {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             ghosts: Vec::with_capacity(MAX_GHOSTS),
             stopped: [0; STOPPED.len()],
@@ -491,6 +491,24 @@ impl CrdaFrame {
         self.over_capacity = 0;
         self.counts = RefusalCounts::default();
         self.tracks_unavailable = false;
+    }
+
+    /// The text for the track-loss row: [`Self::status_text`] and, when a ghost kept was outside the
+    /// picture, ` OFF PICTURE n`. `None` when no aircraft was in any region and nothing was lost,
+    /// so the row shows nothing.
+    pub fn strip_text(&self, off_picture: u32) -> Option<String> {
+        if !self.tracks_unavailable
+            && self.ghosts.is_empty()
+            && self.not_drawn() == 0
+            && off_picture == 0
+        {
+            return None;
+        }
+        let mut text = self.status_text();
+        if off_picture > 0 {
+            text.push_str(&format!(" OFF PICTURE {off_picture}"));
+        }
+        Some(text)
     }
 
     /// How many ghosts were not kept, for any reason.

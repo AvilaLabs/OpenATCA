@@ -149,6 +149,10 @@ mod tests {
     use crate::core::list::{list_new, DisplayList};
     use crate::core::project::projection_new;
 
+    // Above the map layers, below the leader, symbol and block layers.
+    const _: () = assert!(GHOST_LAYER > crate::core::scene::LAYER_TEXT);
+    const _: () = assert!(GHOST_LAYER < crate::core::traffic::LAYER_LEADER);
+
     fn proj() -> Projection {
         projection_new(419_786_000, -879_048_000, 20.0, 800, 600, 30).unwrap()
     }
@@ -236,9 +240,6 @@ mod tests {
             Some(palette::Form::Symbol),
             "a ghost is a symbol: its colour is one the colour table counts as a symbol's"
         );
-        // Above the map layers, below the leader, symbol and block layers.
-        assert!(GHOST_LAYER > crate::core::scene::LAYER_TEXT);
-        assert!(GHOST_LAYER < crate::core::traffic::LAYER_LEADER);
     }
 
     // REQ: OA-DSP-130

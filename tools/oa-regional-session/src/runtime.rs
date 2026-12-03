@@ -2325,7 +2325,9 @@ pub fn regional_enable_crda(
     if runtime.crda.is_some() {
         return Err("crda config is already set".into());
     }
-    runtime.crda = Some(crate::crda_session::CrdaSession::new(config)?);
+    let session = crate::crda_session::CrdaSession::new(config)?;
+    surveillance::surveillance_enable_crda(&mut runtime.surveillance)?;
+    runtime.crda = Some(session);
     Ok(())
 }
 
@@ -3584,6 +3586,11 @@ fn execute(
     runtime.final_monitor_display = runtime.final_monitor.evaluate(&surveillance);
     if let Some(crda) = runtime.crda.as_deref_mut() {
         crda.evaluate(&surveillance);
+        surveillance::surveillance_set_crda(
+            &mut runtime.surveillance,
+            crda.frame(),
+            &runtime.observed,
+        );
     }
     let conflict_probe = {
         let mut workspace = runtime

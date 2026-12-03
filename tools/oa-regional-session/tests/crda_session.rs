@@ -42,11 +42,17 @@ fn options(crda: Option<CrdaConfig>) -> RegionalSessionOptions {
 /// One aircraft at 41.3 N 85.9958 W for six cutoffs: about 350 m east of the first approach's
 /// reference point, on its centre line.
 fn rows() -> String {
+    rows_with(6, "")
+}
+
+/// [`rows`] for `count` cutoffs, each report followed by `tail` (an accuracy group that the
+/// tracker takes as a good position makes the ghost possible).
+fn rows_with(count: i64, tail: &str) -> String {
     let mut text = String::from("OA-RS\t1\n");
-    for (n, second) in (1..=6_i64).enumerate() {
+    for (n, second) in (1..=count).enumerate() {
         let t = second * SECOND;
         text.push_str(&format!(
-            "v1\t{t}\t{t}\t{}\tSURVEILLANCE\t{:032X}\tABC101\tZAU1\tPOS\t413000000\t-859958000\t10000\t0\t0\t0\tCALLSIGN\tABC101\n",
+            "v1\t{t}\t{t}\t{}\tSURVEILLANCE\t{:032X}\tABC101\tZAU1\tPOS\t413000000\t-859958000\t10000\t0\t0\t0\tCALLSIGN\tABC101{tail}\n",
             n + 1,
             1
         ));
@@ -55,10 +61,14 @@ fn rows() -> String {
 }
 
 fn run(dir: &Path, crda: Option<CrdaConfig>) -> PathBuf {
+    run_rows(dir, crda, &rows())
+}
+
+fn run_rows(dir: &Path, crda: Option<CrdaConfig>, text: &str) -> PathBuf {
     let log = dir.join("input.oalog");
     run_session_with_radar(
         SessionInput {
-            bytes: rows().as_bytes(),
+            bytes: text.as_bytes(),
             radar: None,
             input_log: Some(&log),
         },
@@ -92,8 +102,8 @@ fn replay(log: &Path, crda: Option<CrdaConfig>) -> Result<String, String> {
 }
 
 // With the config, the run's frames are the frames of the run without it, record for record: a
-// ghost is no aircraft, no alert and no row of any list, and nothing is drawn by this slice. The
-// log's first record is the digest and the run's settings name it.
+// ghost is no aircraft, no alert and no row of any list. The log's first record is the digest and
+// the run's settings name it.
 // REQ: OA-DSP-130, OA-FLT-064
 #[test]
 fn a_run_with_the_config_has_the_frames_of_a_run_without_it_and_logs_the_digest_first() {
@@ -115,7 +125,20 @@ fn a_run_with_the_config_has_the_frames_of_a_run_without_it_and_logs_the_digest_
             })
             .collect()
     };
-    assert_eq!(body(&live_on)[1..], body(&live_off)[..]);
+    // This aircraft's reports do not give a good position, so there is no ghost, but the row
+    // says why from the second cutoff: the frame digests differ there and nothing else does.
+    let (on_body, off_body) = (body(&live_on), body(&live_off));
+    assert_eq!(on_body.len() - 1, off_body.len());
+    for (on_line, off_line) in on_body[1..].iter().zip(&off_body) {
+        let cut = |line: &str| -> Vec<String> {
+            line.split('\t')
+                .enumerate()
+                .filter(|(i, _)| !(line.starts_with("frame") && (2..=4).contains(i)))
+                .map(|(_, f)| f.to_owned())
+                .collect()
+        };
+        assert_eq!(cut(on_line), cut(off_line));
+    }
     assert!(live_on.iter().filter(|l| l.contains("\tframe\t")).count() >= 6);
     let settings =
         String::from_utf8(oa_sealed::read(on_dir.join("out").join("settings.tsv")).unwrap())
@@ -164,5 +187,179 @@ fn a_replay_with_the_same_file_matches_and_another_file_or_none_is_refused_by_na
         )),
         "{error}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The frame report of cutoff `n` with the frame digest's bytes left out: they are the only
+/// bytes of it a ghost may change.
+fn report(dir: &Path, n: usize) -> String {
+    let text = String::from_utf8(
+        oa_sealed::read(dir.join("out").join(format!("frame-{n:04}.txt"))).unwrap(),
+    )
+    .unwrap();
+    let mut out = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("frame_sha256: [") {
+            inside = true;
+            out.push_str("frame_sha256 omitted\n");
+        } else if inside {
+            inside = !line.trim_start().starts_with("],");
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// A rendered frame as (width, height, pixel bytes).
+fn pixels(dir: &Path, n: usize) -> (usize, usize, Vec<u8>) {
+    let bytes = oa_sealed::read(dir.join("out").join(format!("frame-{n:04}.ppm"))).unwrap();
+    let mut at = 0;
+    let mut fields = Vec::new();
+    while fields.len() < 4 {
+        let end = at
+            + bytes[at..]
+                .iter()
+                .position(|b| b.is_ascii_whitespace())
+                .unwrap();
+        fields.push(String::from_utf8(bytes[at..end].to_vec()).unwrap());
+        at = end + 1;
+    }
+    (
+        fields[1].parse().unwrap(),
+        fields[2].parse().unwrap(),
+        bytes[at..].to_vec(),
+    )
+}
+
+/// The pixels that differ between two runs' cutoff `n`, as (x, y).
+fn changed(a: &Path, b: &Path, n: usize) -> Vec<(usize, usize)> {
+    let (w, h, pa) = pixels(a, n);
+    let (_, _, pb) = pixels(b, n);
+    let mut out = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 3;
+            if pa[i..i + 3] != pb[i..i + 3] {
+                out.push((x, y));
+            }
+        }
+    }
+    out
+}
+
+/// An accuracy group the tracker takes as a good position: the aircraft's ghost can be kept.
+const GOOD_POSITION: &str = "\tACCURACY\t3000\t-\t0\tOK";
+
+/// Where the ghost and its tag are in the 800 by 600 frame (found by looking at the frame), and
+/// the track-loss row's lines.
+fn on_ghost_or_row(&(x, y): &(usize, usize)) -> bool {
+    ((425..=575).contains(&x) && (410..=440).contains(&y)) || (240..=253).contains(&y)
+}
+
+// A ghost is drawn when the aircraft is inside, with everything else of the frame the same as the
+// run without the config: every row of the frame report (alerts, probe, data blocks, selection,
+// ownership, lists) is equal but the frame digest, and the pixels that differ are the ghost, its
+// tag and the track-loss row.
+// REQ: OA-DSP-130
+#[test]
+fn a_ghost_is_drawn_and_nothing_else_of_the_frame_changes() {
+    let (on, off) = (temp("draw-on"), temp("draw-off"));
+    let rows = rows_with(6, GOOD_POSITION);
+    run_rows(&on, Some(config(FILE)), &rows);
+    run_rows(&off, None, &rows);
+    for n in 1..=6 {
+        assert_eq!(report(&on, n), report(&off, n), "frame {n}");
+    }
+    let diff = changed(&on, &off, 6);
+    assert!(diff.len() > 100, "the ghost and its row are drawn");
+    assert!(diff.iter().all(on_ghost_or_row), "{:?}", &diff[..20]);
+    // The ghost itself: pixels of the fix colour in the ghost's box, which the run without the
+    // config does not have.
+    assert!(diff
+        .iter()
+        .any(|&(x, y)| (425..=575).contains(&x) && (410..=440).contains(&y)));
+    // The config's own digest is the only other record of the log.
+    for dir in [&on, &off] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+// The altitude limits at the session: the aircraft is at 10,000 ft. A floor of 10,000 or a ceiling
+// of 10,000 keeps the ghost; a floor of 10,001 or a ceiling of 9,999 leaves the region, so the frame
+// is the frame of the run without the config, byte for byte (nothing to say, no row).
+// REQ: OA-DSP-130, OA-FLT-064
+#[test]
+fn the_altitude_limits_decide_the_ghost_at_the_foot() {
+    let rows = rows_with(6, GOOD_POSITION);
+    let off = temp("alt-off");
+    run_rows(&off, None, &rows);
+    for (floor, ceiling, drawn) in [
+        (10_000, 20_000, true),
+        (10_001, 20_000, false),
+        (0, 10_000, true),
+        (0, 9_999, false),
+    ] {
+        let dir = temp(&format!("alt-{floor}-{ceiling}"));
+        let text = FILE.replace(
+            "floor_ft=-2000 ceiling_ft=60000",
+            &format!("floor_ft={floor} ceiling_ft={ceiling}"),
+        );
+        run_rows(&dir, Some(config(&text)), &rows);
+        let diff = changed(&dir, &off, 6);
+        assert_eq!(!diff.is_empty(), drawn, "{floor} {ceiling}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let _ = std::fs::remove_dir_all(&off);
+}
+
+// The ghost goes when the aircraft leaves: its last reports are 50 km north, outside every region.
+// REQ: OA-DSP-130
+#[test]
+fn the_ghost_is_gone_when_the_aircraft_leaves() {
+    let mut text = String::from("OA-RS\t1\n");
+    for (n, second) in (1..=8_i64).enumerate() {
+        let t = second * SECOND;
+        let lat = if second <= 4 {
+            413_000_000
+        } else {
+            417_500_000
+        };
+        text.push_str(&format!(
+            "v1\t{t}\t{t}\t{}\tSURVEILLANCE\t{:032X}\tABC101\tZAU1\tPOS\t{lat}\t-859958000\t10000\t0\t0\t0\tCALLSIGN\tABC101{GOOD_POSITION}\n",
+            n + 1,
+            1
+        ));
+    }
+    let (on, off) = (temp("leave-on"), temp("leave-off"));
+    run_rows(&on, Some(config(FILE)), &text);
+    run_rows(&off, None, &text);
+    let in_box = |&(x, y): &(usize, usize)| (425..=575).contains(&x) && (410..=440).contains(&y);
+    assert!(
+        changed(&on, &off, 4).iter().any(in_box),
+        "drawn while inside"
+    );
+    // After the jump the old track coasts or waits for a second report: no ghost is drawn from a
+    // position nobody trusts, and the row says why. Only the row differs from the run without.
+    let gone = changed(&on, &off, 8);
+    assert!(!gone.iter().any(in_box), "gone when it has left");
+    assert!(gone.iter().all(|&(_, y)| (240..=253).contains(&y)));
+    for dir in [&on, &off] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+// A replay from the log draws the same frames: the evidence of the replay matches the run's, frame
+// digests included.
+// REQ: OA-DSP-130, OA-REG-078
+#[test]
+fn a_replay_draws_the_same_frames_with_a_ghost() {
+    let dir = temp("replay-draw");
+    let c = config(FILE);
+    let log = run_rows(&dir, Some(c), &rows_with(6, GOOD_POSITION));
+    let report = replay(&log, Some(c)).expect("the same file replays");
+    assert!(report.contains("replay matches live evidence"), "{report}");
     let _ = std::fs::remove_dir_all(&dir);
 }

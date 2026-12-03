@@ -1042,7 +1042,7 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-DSP-120** A converging-runway ghost is the point on the other approach at the aircraft's own distance back
   along the course and its own signed lateral offset (right of the course is positive), plus the stagger distance
   when that mode is chosen. This is a library (oa-terminal-aids): the regional session runs it on each frame when the
-  run gives a CRDA config (OA-FLT-064, OA-DSP-130); no product program draws it yet.
+  run gives a CRDA config (OA-FLT-064, OA-DSP-130), which draws it.
   - **Region.** There is a ghost only when the aircraft is inside its own approach's region, both edges included.
     Otherwise there is none. The ghost is not tested against the other region.
   - **Refusals.** A value that is not finite or is out of range is refused by its own name and counted, never
@@ -1202,9 +1202,18 @@ frame of their feed has been fed (as the ADS-B table is).
     most 32 are drawn, in the order given; one whose centre has no place on the projection or is outside the picture
     is not drawn and is counted `OFF PICTURE`, and those past 32 are counted. It reserves 32 polylines, 160 vertices,
     32 texts and 448 text bytes, allocates nothing, and the caller reserves them only when a config is given.
-  - **Open.** The session does not call it yet: the ghosts are not drawn in a regional frame and the status row is not
-    on the track-loss row. The session holds the kept ghosts and the row's text (`regional_crda_frame`), and every
-    count above.
+  - **In the frame.** With the config the regional session draws the ghosts on the control frame, after the traffic
+    has been placed, so no data block, alert, probe row or list moves for them; the reservation of the 32 ghosts'
+    rows is made when the config is given and not otherwise, and a run without it draws the frames it always drew.
+    The identity beside the ghost is the callsign the tracker holds for the aircraft's current report, else its hex
+    address, as a data block's first line. The order is the ghosts' key order, so a frame is the same whatever order
+    the tracks came in. Tests assert that every row of the frame report except the frame digest is equal with and
+    without the config, that the pixels that differ are the ghost, its tag and the status row, and that a replay
+    draws the same frames.
+  - **Status row.** The status text, with ` OFF PICTURE n` for the ghosts outside the picture, is the last and lowest
+    priority part of the track-loss row (fitted with the lost alert, `ALT`, `RTE` and the holds notice, which it never
+    pushes out): it is dropped first for room and `+N MORE NOTICES` says so. With no aircraft in any region, nothing is
+    lost and nothing is outside the picture, no text is shown. It is drawn in the status strip's colour for that row.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

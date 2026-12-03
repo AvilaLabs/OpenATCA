@@ -451,6 +451,9 @@ pub struct Surveillance {
     /// The holds notice of this cutoff (OA-DSP-125); `None` unless the run has hold limits and a
     /// hold has a passed EFC or a gone flight, or its list was refused.
     notice_hold: Option<String>,
+    /// The converging-runway ghosts to draw and their status text (OA-DSP-130); `None` unless the
+    /// run gave a CRDA config. Display only: nothing here is read by any safety net.
+    crda: Option<Box<CrdaDraw>>,
     /// The owner sectors the position of this scope holds (OA-FLT-063); `None` unless the run has
     /// a sector config and the console has said which position it is. When set, a flight is owned
     /// if its owner is one of these, instead of the profile's `scope_unit`.
@@ -892,6 +895,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         route_conform: source.route_conform.clone(),
         notice_route: source.notice_route.clone(),
         notice_hold: source.notice_hold.clone(),
+        crda: source.crda.clone(),
         scope_sectors: source.scope_sectors.clone(),
         first_reports: source.first_reports.clone(),
         first_reports_enabled: source.first_reports_enabled,
@@ -1844,6 +1848,7 @@ pub fn surveillance_new_with_profile_and_ca(
         route_conform: None,
         notice_route: None,
         notice_hold: None,
+        crda: None,
         scope_sectors: None,
         first_reports: BTreeMap::new(),
         first_reports_enabled: true,
@@ -2620,6 +2625,9 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_route = None;
     s.notice_alt.clear();
     s.notice_hold = None;
+    if let Some(crda) = s.crda.as_deref_mut() {
+        crda.clear();
+    }
     s.data_blocks_decluttered = 0;
     s.ownership_clipped = false;
     s.priority_text_start = None;
@@ -4452,7 +4460,12 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         .max_chars();
     let status = s.notice_route.clone().unwrap_or_default();
     // A raised ALT or RTE line or the holds notice: one rule fits the whole row (strip_row.rs).
-    if !s.notice_alt.is_empty() || !status.raised.is_empty() || s.notice_hold.is_some() {
+    let crda_text = s.crda.as_deref().and_then(|crda| crda.notice.as_deref());
+    if !s.notice_alt.is_empty()
+        || !status.raised.is_empty()
+        || s.notice_hold.is_some()
+        || crda_text.is_some()
+    {
         let lost = alert_track_lost_text(&s.notice_lost_tracks);
         let mut lead: Vec<String> = s
             .notice_log_stopped
@@ -4468,9 +4481,11 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
                 alt: &s.notice_alt,
                 route: &status,
                 hold: s.notice_hold.as_deref(),
+                // The ghosts' status is the last part and may always give way.
                 rest: loss
                     .iter()
                     .map(|part| (part.clone(), lost.as_deref() == Some(part.as_str())))
+                    .chain(crda_text.map(|text| (text.to_owned(), false)))
                     .collect(),
             },
             max,
@@ -4564,6 +4579,115 @@ fn loss_row_with_lead_lines(
 /// Sets the sectors the position of this scope holds, or none (OA-FLT-063).
 pub(crate) fn set_scope_sectors(s: &mut Surveillance, held: Option<Vec<[u8; 8]>>) {
     s.scope_sectors = held;
+}
+
+/// The ghosts of one frame as the display draws them, and the text for the track-loss row. Room
+/// for [`oa_display::core::crda_ghosts::MAX_GHOSTS`] is reserved once, when the run gives a config.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone)]
+pub(crate) struct CrdaDraw {
+    marks: Vec<(i32, i32, oa_display::core::text::TextBuf)>,
+    /// The status text of the frame without the picture count; `None` shows nothing.
+    status: Option<String>,
+    /// The row's text once the ghosts were drawn: the status and the count outside the picture.
+    notice: Option<String>,
+}
+
+impl CrdaDraw {
+    fn clear(&mut self) {
+        self.marks.clear();
+        self.status = None;
+        self.notice = None;
+    }
+}
+
+/// Reserves the display-list rows of the converging-runway ghosts and the session's own ghost
+/// rows. Called once, before the first frame, and only when the run gives a config; without it
+/// nothing is reserved and no frame byte changes. An analysis-only profile draws nothing and
+/// reserves nothing.
+pub(crate) fn surveillance_enable_crda(s: &mut Surveillance) -> Result<(), String> {
+    use oa_display::core::crda_ghosts::{GHOST_CAPS, MAX_GHOSTS};
+    if s.crda.is_some() {
+        return Err("crda ghosts are already enabled".into());
+    }
+    if s.frames != 0 {
+        return Err("crda ghosts must be enabled before the first frame".into());
+    }
+    if s.profile.render_scope {
+        let caps = oa_display::traffic::caps_add(&s.scope.list.caps, &GHOST_CAPS).map_err(err)?;
+        s.scope.list = oa_display::list::list_new(caps).map_err(err)?;
+        oa_scope_replay::frame::replay_fit_raster_scratch(&mut s.scope).map_err(err)?;
+    }
+    s.crda = Some(Box::new(CrdaDraw {
+        marks: Vec::with_capacity(MAX_GHOSTS),
+        status: None,
+        notice: None,
+    }));
+    Ok(())
+}
+
+/// Sets this cutoff's ghosts, each with the identity line of its aircraft (the callsign the
+/// tracker holds for the current report, else the hex address, as a data block's first line), and
+/// the status text. A run without a CRDA config ignores it.
+pub(crate) fn surveillance_set_crda(
+    s: &mut Surveillance,
+    frame: &crate::crda_session::CrdaFrame,
+    tracks: &[ObservedTrack],
+) {
+    let Some(mut crda) = s.crda.take() else {
+        return;
+    };
+    crda.clear();
+    for ghost in &frame.ghosts {
+        let callsign = tracks
+            .iter()
+            .find(|track| track.address == ghost.address)
+            .and_then(|track| {
+                s.track_callsigns
+                    .get(&ghost.address)
+                    .filter(|evidence| evidence.source_ns == track.newest_source_ns)
+            })
+            .map_or([0; 8], |evidence| evidence.callsign);
+        let mut label = oa_display::core::text::text_new();
+        oa_display::core::traffic::ident_text(&mut label, &callsign, ghost.address, false);
+        crda.marks.push((ghost.lat_e7, ghost.lon_e7, label));
+    }
+    crda.status = frame.strip_text(0);
+    s.crda = Some(crda);
+}
+
+/// Draws the ghosts of this cutoff on the control frame, after the traffic has been placed so
+/// that no block moves for them, and fixes the row's text with the count outside the picture.
+fn append_crda_ghosts(s: &mut Surveillance) -> Result<(), String> {
+    use oa_display::core::crda_ghosts::{append_crda_ghosts, GhostMark, MAX_GHOSTS};
+    let Some(crda) = s.crda.as_deref_mut() else {
+        return Ok(());
+    };
+    let mut marks = [GhostMark {
+        lat_e7: 0,
+        lon_e7: 0,
+        label: "",
+    }; MAX_GHOSTS];
+    for (slot, (lat_e7, lon_e7, label)) in marks.iter_mut().zip(&crda.marks) {
+        *slot = GhostMark {
+            lat_e7: *lat_e7,
+            lon_e7: *lon_e7,
+            label: oa_display::core::text::text_str(label),
+        };
+    }
+    let stats = append_crda_ghosts(
+        &mut s.scope.list,
+        &s.scope.view.proj,
+        marks.get(..crda.marks.len()).unwrap_or(&[]),
+    )
+    .map_err(err)?;
+    crda.notice = match (&crda.status, stats.off_picture) {
+        (Some(text), 0) => Some(text.clone()),
+        (Some(text), n) => Some(format!("{text} OFF PICTURE {n}")),
+        (None, 0) => None,
+        (None, n) => Some(format!("CRDA 0 GHOSTS, 0 NOT DRAWN OFF PICTURE {n}")),
+    };
+    Ok(())
 }
 
 /// Sets the holds notice of this cutoff (drawn on the track-loss row of the strip).
@@ -6735,6 +6859,7 @@ fn surveillance_present_controls_inner(
         .ok_or("map label yield count overflow")?;
     #[cfg(test)]
     force_data_blocks(s);
+    append_crda_ghosts(s)?;
     append_data_block_notice(s)?;
     replay_raster(&mut s.scope).map_err(err)?;
     apply_session_brightness(s)?;

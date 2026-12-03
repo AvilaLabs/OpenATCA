@@ -841,3 +841,96 @@ fn the_altitude_limits_are_inclusive_and_outside_them_is_not_counted() {
     };
     assert_eq!(run(&mut s, &[far], &[0]).not_drawn(), 0);
 }
+
+// The row's text: nothing when no aircraft was in any region, the status and the count outside the
+// picture otherwise, and a frame with no track product always says so.
+// REQ: OA-DSP-130
+#[test]
+fn the_strip_text_is_empty_only_when_nothing_happened() {
+    let mut f = CrdaFrame::new();
+    assert_eq!(f.strip_text(0), None);
+    assert_eq!(
+        f.strip_text(2).as_deref(),
+        Some("CRDA 0 GHOSTS, 0 NOT DRAWN OFF PICTURE 2")
+    );
+    f.stopped[0] = 1;
+    assert_eq!(
+        f.strip_text(0).as_deref(),
+        Some("CRDA 0 GHOSTS, 1 NOT DRAWN COASTING 1")
+    );
+    f.stopped[0] = 0;
+    f.over_capacity = 1;
+    assert!(f.strip_text(0).is_some());
+    f.over_capacity = 0;
+    f.ghosts.push(CrdaGhost {
+        address: 1,
+        pair: 0,
+        on_approach: 1,
+        lat_e7: 0,
+        lon_e7: 0,
+    });
+    assert_eq!(
+        f.strip_text(1).as_deref(),
+        Some("CRDA 1 GHOSTS, 0 NOT DRAWN OFF PICTURE 1")
+    );
+    f.ghosts.clear();
+    f.tracks_unavailable = true;
+    assert_eq!(
+        f.strip_text(0).as_deref(),
+        Some("CRDA NO TRACK PRODUCT, NO GHOSTS")
+    );
+}
+
+// The ghosts' text is the lowest priority on the track-loss row: it comes last, it is the first to
+// be dropped for room and then `+1 MORE NOTICES` says so, and it never pushes out the lost-alert
+// line, ALT, RTE or the holds notice.
+// REQ: OA-DSP-130
+#[test]
+fn the_ghost_text_gives_way_to_every_other_part_of_the_row() {
+    use crate::route_conform::RouteStatus;
+    use crate::strip_row::{fit_row, RowParts};
+    let crda = "CRDA 2 GHOSTS, 0 NOT DRAWN".to_owned();
+    let alt = vec!["UAL1".to_owned()];
+    let route = RouteStatus {
+        raised: vec!["DAL2".to_owned()],
+        ..RouteStatus::default()
+    };
+    let row = |max: usize| {
+        fit_row(
+            &RowParts {
+                lead: Vec::new(),
+                alt: &alt,
+                route: &route,
+                hold: Some("HOLDS 1"),
+                rest: vec![("LOST UAL9".to_owned(), true), (crda.clone(), false)],
+            },
+            max,
+        )
+    };
+    let full = row(200);
+    assert_eq!(
+        full,
+        "ALT UAL1 | RTE DAL2 | HOLDS 1 | LOST UAL9 | CRDA 2 GHOSTS, 0 NOT DRAWN"
+    );
+    // One character short of everything: the ghost text goes, the rest stays whole.
+    let short = row(full.len() - 1);
+    assert_eq!(
+        short,
+        "ALT UAL1 | RTE DAL2 | HOLDS 1 | LOST UAL9 | +1 MORE NOTICES"
+    );
+    // Alone on the row it is shown as it is, and dropped when there is no room for it.
+    let alone = |max: usize| {
+        fit_row(
+            &RowParts {
+                lead: Vec::new(),
+                alt: &[],
+                route: &RouteStatus::default(),
+                hold: None,
+                rest: vec![(crda.clone(), false)],
+            },
+            max,
+        )
+    };
+    assert_eq!(alone(crda.len()), crda);
+    assert_eq!(alone(crda.len() - 1), "+1 MORE NOTICES");
+}
