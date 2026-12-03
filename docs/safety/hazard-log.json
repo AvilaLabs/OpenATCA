@@ -1120,7 +1120,12 @@
     "OA-TRK-429",
     "OA-REG-076",
     "OA-REG-077",
-    "OA-REG-078"
+    "OA-REG-078",
+    "OA-FLT-059",
+    "OA-FLT-060",
+    "OA-CA-062",
+    "OA-DSP-122",
+    "OA-DSP-123"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -5293,7 +5298,8 @@
         "OA-REG-073",
         "OA-REG-074",
         "OA-CA-061",
-        "OA-DSP-121"
+        "OA-DSP-121",
+        "OA-CA-062"
       ],
       "source_refs": [
         {
@@ -5711,6 +5717,21 @@
           "requirement_id": "OA-DSP-121",
           "file": "crates/oa-terminal-aids/tests/in_trail.rs",
           "test_name": "full_capacity_is_accepted_and_one_more_is_refused"
+        },
+        {
+          "requirement_id": "OA-CA-062",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+          "test_name": "a_terrain_inhibit_needs_a_facility_limit_shows_on_the_scope_and_ends"
+        },
+        {
+          "requirement_id": "OA-CA-062",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+          "test_name": "a_claimed_role_must_be_the_role_the_registry_holds"
+        },
+        {
+          "requirement_id": "OA-CA-062",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+          "test_name": "a_removal_names_the_kind_of_the_control_it_ends"
         }
       ],
       "proof_refs": [
@@ -6371,7 +6392,9 @@
         "OA-DSP-114",
         "OA-DSP-115",
         "OA-DSP-116",
-        "OA-DSP-117"
+        "OA-DSP-117",
+        "OA-DSP-122",
+        "OA-DSP-123"
       ],
       "source_refs": [
         {
@@ -7179,6 +7202,26 @@
           "requirement_id": "OA-DSP-116",
           "file": "tools/oa-regional-session/src/runtime.rs",
           "test_name": "a_flight_outside_the_home_centre_gets_a_full_block_only_under_quick_look"
+        },
+        {
+          "requirement_id": "OA-DSP-122",
+          "file": "crates/oa-display/tests/fit.rs",
+          "test_name": "each_row_kind_is_refused_one_pixel_under_its_width_or_height_and_accepted_exactly_at_them"
+        },
+        {
+          "requirement_id": "OA-DSP-122",
+          "file": "crates/oa-display/tests/profile.rs",
+          "test_name": "at_250_um_600_mm_each_size_meets_its_class"
+        },
+        {
+          "requirement_id": "OA-DSP-122",
+          "file": "crates/oa-display/tests/scene.rs",
+          "test_name": "at_todays_sizes_the_scene_is_the_no_argument_scene_byte_for_byte"
+        },
+        {
+          "requirement_id": "OA-DSP-123",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_brightness_below_the_floor_or_off_a_step_is_refused_at_startup_by_name"
         }
       ],
       "proof_refs": []
@@ -7882,12 +7925,7 @@
         {
           "requirement_id": "OA-REG-078",
           "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
-          "test_name": "input_log_cost_at_one_thousand_and_ten_thousand_aircraft"
-        },
-        {
-          "requirement_id": "OA-REG-078",
-          "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
-          "test_name": "input_log_stages_at_one_thousand_and_ten_thousand_aircraft"
+          "test_name": "input_log_stages_are_measured_at_a_small_size"
         }
       ],
       "proof_refs": []
@@ -9385,7 +9423,8 @@
         "OA-FLT-055",
         "OA-FLT-056",
         "OA-FLT-057",
-        "OA-FLT-058"
+        "OA-FLT-058",
+        "OA-FLT-059"
       ],
       "source_refs": [
         {
@@ -9808,6 +9847,21 @@
           "requirement_id": "OA-FLT-058",
           "file": "crates/oa-hold/tests/limits.rs",
           "test_name": "the_stack_is_by_altitude_and_shows_shared_altitudes_without_dropping_any"
+        },
+        {
+          "requirement_id": "OA-FLT-059",
+          "file": "crates/oa-route-conform/tests/states.rs",
+          "test_name": "raise_needs_the_count_and_clear_needs_the_count"
+        },
+        {
+          "requirement_id": "OA-FLT-059",
+          "file": "crates/oa-route-conform/tests/states.rs",
+          "test_name": "every_reason_is_reached_and_a_raised_alert_stays_raised"
+        },
+        {
+          "requirement_id": "OA-FLT-059",
+          "file": "crates/oa-route-conform/tests/states.rs",
+          "test_name": "a_changed_route_restarts_and_reports_the_end"
         }
       ],
       "proof_refs": []
@@ -9889,7 +9943,8 @@
         "OA-MATH-038",
         "OA-MATH-039",
         "OA-RWY-014",
-        "OA-DSP-120"
+        "OA-DSP-120",
+        "OA-FLT-060"
       ],
       "source_refs": [
         {
@@ -10231,6 +10286,21 @@
           "requirement_id": "OA-DSP-120",
           "file": "crates/oa-terminal-aids/tests/crda.rs",
           "test_name": "each_condition_alone_gives_no_ghost"
+        },
+        {
+          "requirement_id": "OA-FLT-060",
+          "file": "crates/oa-route-conform/src/nearest/tests.rs",
+          "test_name": "pruned_search_equals_the_full_search_bit_for_bit"
+        },
+        {
+          "requirement_id": "OA-FLT-060",
+          "file": "crates/oa-route-conform/src/nearest/tests.rs",
+          "test_name": "the_leg_bound_never_exceeds_the_true_distance"
+        },
+        {
+          "requirement_id": "OA-FLT-060",
+          "file": "crates/oa-route-conform/tests/geometry.rs",
+          "test_name": "seeded_sweep_of_2500_cases_against_the_sampling_reference"
         }
       ],
       "proof_refs": [
@@ -20209,6 +20279,36 @@
       "function": "session_input_log",
       "hazard_id": "HZ-EVIDENCE-001",
       "rationale": "A log that stops the session or hides its own stop would take the picture from the controller or lose the record unseen."
+    },
+    {
+      "id": "OA-FLT-059",
+      "function": "route_conformance",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "An aircraft leaving its cleared route without the controller noticing can enter airspace assigned to another aircraft."
+    },
+    {
+      "id": "OA-FLT-060",
+      "function": "route_conformance",
+      "hazard_id": "HZ-GEOMETRY-001",
+      "rationale": "A distance to the route that reads low would hide a deviation."
+    },
+    {
+      "id": "OA-CA-062",
+      "function": "conflict_alert",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "A control entered under the wrong role, or removed under the wrong kind, can hide alerts nobody decided to hide."
+    },
+    {
+      "id": "OA-DSP-122",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "Text too small to read at the controller's distance, or a row cut by a small frame, hides what it says."
+    },
+    {
+      "id": "OA-DSP-123",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-001",
+      "rationale": "A display dimmed below readable contrast hides alerts."
     }
   ],
   "unresolved_requirement_assessments": []

@@ -16,12 +16,14 @@ fn with(f: impl FnOnce(&mut Policy)) -> Result<RouteConformer, PolicyError> {
     RouteConformer::new(p)
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn a_good_policy_is_kept_as_given() {
     let c = conformer();
     assert_eq!(*c.policy(), policy());
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn limit_must_be_finite() {
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -30,6 +32,7 @@ fn limit_must_be_finite() {
     }
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn limit_over_zero_exactly() {
     for bad in [0.0, -0.0, -1.0, f64::MIN] {
@@ -40,6 +43,7 @@ fn limit_over_zero_exactly() {
     assert!(with(|p| p.lateral_limit_m = 5e-324).is_ok());
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn limit_at_most_the_maximum_exactly() {
     assert_eq!(MAX_LIMIT_M, 100_000.0);
@@ -48,6 +52,7 @@ fn limit_at_most_the_maximum_exactly() {
     assert_eq!(e, PolicyError::LimitTooLarge);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn counts_of_zero_are_refused_and_one_is_not() {
     assert_eq!(
@@ -70,6 +75,7 @@ fn counts_of_zero_are_refused_and_one_is_not() {
     .is_ok());
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn gap_in_one_to_the_maximum_exactly() {
     assert_eq!(MAX_GAP_NS, 86_400_000_000_000);
@@ -87,6 +93,7 @@ fn gap_in_one_to_the_maximum_exactly() {
     );
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn policy_errors_are_checked_in_the_stated_order() {
     let all_bad = Policy {
@@ -117,6 +124,7 @@ fn policy_errors_are_checked_in_the_stated_order() {
     assert!(RouteConformer::new(p).is_ok());
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn evidence_at_and_one_step_past_each_boundary() {
     // Outside needs the distance minus the r95 to be OVER the limit.
@@ -141,6 +149,7 @@ fn evidence_at_and_one_step_past_each_boundary() {
     assert_eq!(classify(100.0, 1.0, 100.0), Evidence::Inside);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn evidence_signs_and_terms() {
     // A larger r95 only ever moves Outside toward Between, never the other way.

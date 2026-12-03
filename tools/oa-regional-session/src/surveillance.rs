@@ -9760,6 +9760,7 @@ mod tests {
     // where the furniture is, the pass moves the block clear of it (no overlap, still placed);
     // told nothing, the same pass leaves the block on the row, so the keep-out is what moved it.
     // A row of the same layer outside the range is no obstacle: a block does not yield to a block.
+    // REQ: OA-DSP-108, OA-DSP-109
     #[test]
     fn a_block_keeps_clear_of_the_furniture_rows_it_is_told_of() {
         use oa_display::core::list::{list_new, push_text};
@@ -9869,6 +9870,7 @@ mod tests {
     // The furniture range adds its rows whatever their layer and position: a block-layer row inside
     // the range and a leader-layer row before the start are both obstacles, and the rows next to
     // them (one before the range, one at its end) are not.
+    // REQ: OA-DSP-108, OA-DSP-109
     #[test]
     fn the_furniture_range_adds_exactly_its_rows_to_the_priority_obstacles() {
         use oa_display::core::list::{list_new, push_text, ListCaps};
@@ -9921,6 +9923,7 @@ mod tests {
     // layer, and no other. Checked row by row against the rows' own positions, 200 px apart.
     // Mutation killed: first exclusive, end inclusive, either bound off by one, or the range
     // dropped for an empty one.
+    // REQ: OA-DSP-108, OA-DSP-109
     #[test]
     fn the_keep_out_range_is_exactly_the_rows_from_first_up_to_end() {
         use oa_display::core::list::{list_new, push_text, ListCaps};
@@ -11910,6 +11913,7 @@ mod tests {
 
     // No brightness and 100 percent leave every frame byte for byte as it was; 80 percent dims
     // every pixel by the module's own rule and changes the digest.
+    // REQ: OA-DSP-123
     #[test]
     fn absent_and_full_brightness_leave_frames_byte_identical_and_a_dimmer_one_dims_every_pixel(
     ) -> Result<(), String> {
@@ -11931,6 +11935,7 @@ mod tests {
 
     // The floor of the module's brightness steps holds in the session: 70 is accepted, 65, 72 and
     // 105 are refused by name at startup.
+    // REQ: OA-DSP-123
     #[test]
     fn a_brightness_below_the_floor_or_off_a_step_is_refused_at_startup_by_name() {
         for pct in [70u8, 75, 100] {
@@ -11961,6 +11966,7 @@ mod tests {
     }
 
     // The refusal names the rows that do not follow a profile, and no row that does.
+    // REQ: OA-DSP-122
     #[test]
     fn the_viewing_profile_refusal_names_only_the_rows_that_do_not_follow_it() {
         let named = rows_not_following_profile();
@@ -11977,6 +11983,7 @@ mod tests {
 
     // A viewing profile sizes the data blocks; none leaves them at 10 px; a half profile or an
     // out-of-range one is refused by name.
+    // REQ: OA-DSP-122
     #[test]
     fn a_viewing_profile_sizes_the_blocks_and_a_bad_one_is_refused_by_name() -> Result<(), String> {
         let none = run_view(DEFAULT_SURVEILLANCE_PROFILE)?;

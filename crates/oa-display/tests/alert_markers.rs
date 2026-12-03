@@ -1628,6 +1628,7 @@ mod text_sizes {
         regional_status_plan_with(sizes).unwrap().top_inset_px()
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn at_todays_sizes_every_presenter_and_budget_equals_its_no_argument_form() {
         let markers = [marker(1, MarkerState::Warning, 419_786_000, -879_048_000)];
@@ -1660,6 +1661,7 @@ mod text_sizes {
         }
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn at_17_px_the_headings_sit_on_the_17_px_plan_and_the_width_limit_is_exact() {
         let plan = regional_status_plan_with(&SEVENTEEN).unwrap();

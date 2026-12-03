@@ -274,13 +274,11 @@ fn input_log_cost_is_measured_at_a_small_size() {
     assert!(report(&cost).contains("60 aircraft"));
 }
 
-// Release only: the lane workflow with `release` and the filter `input_log_cost`.
+// A measurement: the lane workflow with `release`, `ignored` and the filter `input_log_cost`.
 // REQ: OA-REG-078
 #[test]
+#[ignore = "a release measurement at 10,000 aircraft, minutes long, run on request"]
 fn input_log_cost_at_one_thousand_and_ten_thousand_aircraft() {
-    if cfg!(debug_assertions) {
-        return;
-    }
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     for aircraft in [1_000, 10_000] {
         let mut added = Vec::new();
@@ -571,14 +569,17 @@ fn debug_breakdown(frame: &crate::runtime::RegionalFrame) -> String {
     out
 }
 
-// Release only: the lane workflow with `release` and the filter `input_log_cost`.
 // REQ: OA-REG-078
 #[test]
+fn input_log_stages_are_measured_at_a_small_size() {
+    assert!(stage_table(60, 2, 4).contains("60 aircraft"));
+}
+
+// A measurement: the lane workflow with `release`, `ignored` and the filter `input_log_stages`.
+// REQ: OA-REG-078
+#[test]
+#[ignore = "a release measurement at 10,000 aircraft, minutes long, run on request"]
 fn input_log_stages_at_one_thousand_and_ten_thousand_aircraft() {
-    if cfg!(debug_assertions) {
-        assert!(stage_table(60, 2, 4).contains("60 aircraft"));
-        return;
-    }
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     for aircraft in [1_000, 10_000] {
         let _ = writeln!(std::io::stderr(), "{}", stage_table(aircraft, 12, 60));
@@ -820,14 +821,17 @@ fn slow_disk_run(aircraft: usize, warmup: u32, frames: u32, label: &str) -> Stri
     out
 }
 
-// Release only: the lane workflow with `release` and the filter `input_log_`.
 // REQ: OA-REG-078
 #[test]
+fn an_input_log_slow_disk_run_is_measured_at_a_small_size() {
+    assert!(slow_disk_run(60, 2, 6, "debug").contains("slow disk run debug"));
+}
+
+// A measurement: the lane workflow with `release`, `ignored` and the filter `input_log_slow_disk`.
+// REQ: OA-REG-078
+#[test]
+#[ignore = "a release measurement at 10,000 aircraft, minutes long, run on request"]
 fn input_log_slow_disk_runs_at_ten_thousand_aircraft() {
-    if cfg!(debug_assertions) {
-        assert!(slow_disk_run(60, 2, 6, "debug").contains("slow disk run debug"));
-        return;
-    }
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     for run in ["first", "second"] {
         let _ = writeln!(std::io::stderr(), "{}", slow_disk_run(10_000, 12, 600, run));

@@ -2055,6 +2055,7 @@ mod text_sizes {
         }
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn at_todays_sizes_the_safety_picture_is_the_no_argument_picture_in_both_placements() {
         let (st, inh, feeds) = busy();
@@ -2078,6 +2079,7 @@ mod text_sizes {
         assert_eq!(digest(&spec(), &a), digest(&spec(), &b));
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn at_17_px_every_safety_text_is_17_in_both_placements() {
         let (st, inh, feeds) = busy();
@@ -2106,6 +2108,7 @@ mod text_sizes {
         assert!(l.texts.size.is_empty());
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn the_inhibition_label_follows_the_label_size() {
         let (st, mut inh, feeds) = well();
@@ -2132,6 +2135,7 @@ mod text_sizes {
         }
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn data_age_surveillance_lost_and_ca_status_follow_their_sizes() {
         let p = projection(LEGEND_STRIP_PX);
@@ -2153,6 +2157,7 @@ mod text_sizes {
         }
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn the_banner_pitch_and_the_note_rows_follow_the_size_by_number() {
         let p = projection(LEGEND_STRIP_PX);

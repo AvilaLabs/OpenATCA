@@ -363,6 +363,14 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     tried again every frame until it is on the chain, and the strip shows `ALERT END NOT AUDITED n`
     from the next frame. A record that can no longer be held is counted in n. On a full row a lost
     alerting track comes before this text.
+- **OA-CA-062** The console takes a group suppression, a conflict alert area inhibit, a terrain warning area inhibit and
+  the removal of any control. Each command names a principal, the role claimed and a reason of 1 to 32 characters,
+  and goes through the session input log.
+  - **Role.** A claimed role that is not the registry's is refused, audited as refused, and creates nothing.
+  - **Removal.** It names the kind and the number. The wrong kind is refused and the actual kind is named.
+  - **Terrain inhibit.** It is refused unless the facility's preset sets a longest duration. No issued preset sets one,
+    because no source for the value has been found, so the command is refused in every issued configuration.
+  - **Length.** These command lines may be 1,024 bytes. Every other action line keeps 128.
 
 ## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw)
 

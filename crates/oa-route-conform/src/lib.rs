@@ -445,6 +445,7 @@ mod tests {
         .unwrap()
     }
 
+    // REQ: OA-FLT-059
     #[test]
     fn the_two_counts_saturate_and_never_wrap() {
         let c = conformer();

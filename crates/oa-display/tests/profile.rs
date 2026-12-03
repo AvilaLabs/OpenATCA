@@ -668,6 +668,7 @@ fn the_fullest_block_with_the_mark_is_never_clipped_at_10_and_17_px() {
 
 // ---- Text sizes ------------------------------------------------------------------------------
 
+// REQ: OA-DSP-122
 #[test]
 fn with_no_profile_every_size_is_todays_constant_by_number() {
     let t = text_sizes(None).unwrap();
@@ -695,6 +696,7 @@ fn with_no_profile_every_size_is_todays_constant_by_number() {
     );
 }
 
+// REQ: OA-DSP-122
 #[test]
 fn with_the_default_profile_only_the_strip_safety_row_changes() {
     let none = text_sizes(None).unwrap();
@@ -709,6 +711,7 @@ fn with_the_default_profile_only_the_strip_safety_row_changes() {
     );
 }
 
+// REQ: OA-DSP-122
 #[test]
 fn at_250_um_600_mm_each_size_meets_its_class() {
     let p = prof(250, 600);
@@ -745,6 +748,7 @@ fn at_250_um_600_mm_each_size_meets_its_class() {
 
 // ---- The strip takes its sizes from TextSizes --------------------------------------------------
 
+// REQ: OA-DSP-122
 #[test]
 fn the_strip_plan_at_todays_sizes_is_the_no_argument_plan() {
     use oa_display::status_strip::{regional_status_plan, regional_status_plan_with};
@@ -755,6 +759,7 @@ fn the_strip_plan_at_todays_sizes_is_the_no_argument_plan() {
     );
 }
 
+// REQ: OA-DSP-122
 #[test]
 fn the_strip_plan_rows_take_their_sizes_from_the_sizes_given() {
     use oa_display::status_strip::{regional_status_plan_with, StatusStripRow as R};
@@ -785,6 +790,7 @@ fn the_strip_plan_rows_take_their_sizes_from_the_sizes_given() {
 
 // ---- Pitches and anchors follow the size: base + (size - base_size) * 7 / 6 --------------------
 
+// REQ: OA-DSP-122
 #[test]
 fn a_pitch_follows_its_size_by_the_stated_formula_and_never_shrinks() {
     // At the base size the pitch is the base.
@@ -804,6 +810,7 @@ fn a_pitch_follows_its_size_by_the_stated_formula_and_never_shrinks() {
     assert_eq!(follow_size(u32::MAX - 7, 10, 17), None);
 }
 
+// REQ: OA-DSP-122
 #[test]
 fn the_strip_row_pitches_are_todays_at_todays_sizes_and_follow_at_17_px() {
     use oa_display::status_strip::{regional_status_plan_with, StatusStripRow as R};
@@ -832,6 +839,7 @@ fn the_strip_row_pitches_are_todays_at_todays_sizes_and_follow_at_17_px() {
     assert_eq!(pitch(&plan, R::Console(1)), 20);
 }
 
+// REQ: OA-DSP-122
 #[test]
 fn the_status_area_rows_and_the_ownership_line_move_with_their_size_by_number() {
     use oa_display::list::{list_new, ALIGN_RIGHT};

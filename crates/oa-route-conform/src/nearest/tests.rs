@@ -219,6 +219,7 @@ fn same_as_full(seed: u64, cases: usize) -> (usize, usize) {
     (pruned_work, full_work)
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn pruned_search_equals_the_full_search_bit_for_bit() {
     let (pruned, full_min) = same_as_full(0x5EED_0001, 5_000);
@@ -227,6 +228,7 @@ fn pruned_search_equals_the_full_search_bit_for_bit() {
     assert!(pruned < full_min, "{pruned} {full_min}");
 }
 
+// REQ: OA-FLT-060
 #[test]
 #[ignore = "100,000 cases, about a minute"]
 fn pruned_search_equals_the_full_search_on_100000_cases() {
@@ -309,17 +311,20 @@ fn bound_sweep(seed: u64, cases: usize) {
     );
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn the_leg_bound_never_exceeds_the_true_distance() {
     bound_sweep(0xB0_0001, 3_000);
 }
 
+// REQ: OA-FLT-060
 #[test]
 #[ignore = "20,000 cases"]
 fn the_leg_bound_never_exceeds_the_true_distance_on_20000_cases() {
     bound_sweep(0xB0_0002, 20_000);
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn the_bound_constants_are_what_the_comments_say() {
     let ell = wgs84();
@@ -338,6 +343,7 @@ fn the_bound_constants_are_what_the_comments_say() {
     assert!(ratio > 1.0 && ratio < 1.002, "{ratio}");
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn ecef_points_are_on_the_ellipsoid() {
     let ell = wgs84();
@@ -357,6 +363,7 @@ fn ecef_points_are_on_the_ellipsoid() {
     assert!((d - 2.0 * 6_378_137.0 * (0.5_f64.to_radians()).sin()).abs() < 1e-6);
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn a_zero_length_leg_bound_is_the_point_bound() {
     let ell = wgs84();

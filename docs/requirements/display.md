@@ -1040,6 +1040,16 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Limits.** The caller gives the required separation of every pair used and the horizon; there is no wake
     table here. Only the aircraft next ahead is compared. A requirement behind a heavier aircraft further ahead is
     not checked, so the caller must not treat a clear pair as clear of all wake. No product program runs this yet.
+- **OA-DSP-122** Every text role of the scope can take its size from a viewing profile of pixel pitch and viewing
+  distance, and the row pitches and anchors follow the size. With no profile every picture is byte for byte today's.
+  - **Fit.** Each row kind states the width and height it needs, a frame one pixel under either is refused, and the
+    refusal names the first such row with what it needs and has. At today's sizes and at 17 px a frame exactly at the
+    limits holds every placed row unclipped and apart.
+  - **Limits.** The session scales the data blocks and refuses a profile at startup while other rows do not follow it,
+    naming them. The session does not call the frame check yet. The free-standing safety banner states no need.
+- **OA-DSP-123** Display brightness is a session setting from 70 to 100 percent in steps of 5. A value below the floor,
+  above full or off a step is refused at startup by name. Absent and 100 leave every frame byte for byte as it is. At
+  70 the weakest safety text keeps 3.15:1 against the dimmed background.
 
 ## Controller interaction (oa-display)
 

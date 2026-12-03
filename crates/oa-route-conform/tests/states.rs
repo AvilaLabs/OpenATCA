@@ -23,6 +23,7 @@ fn judged(c: &RouteConformer, m: &mut ConformMem, t: i64, lat: f64) -> Update {
     upd(c, m, &input(t, off(lat), &route))
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn the_test_offsets_are_where_the_comments_say() {
     let far = dist(off(0.0), off(FAR));
@@ -31,6 +32,7 @@ fn the_test_offsets_are_where_the_comments_say() {
     assert!((55.0..56.0).contains(&near), "{near}");
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn raise_needs_the_count_and_clear_needs_the_count() {
     let mut p = policy();
@@ -65,6 +67,7 @@ fn raise_needs_the_count_and_clear_needs_the_count() {
     assert_eq!(judged(&c, &mut m, 7, NEAR).ended, None);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn one_off_update_between_two_on_updates_resets_the_clear_count() {
     let c = conformer();
@@ -77,6 +80,7 @@ fn one_off_update_between_two_on_updates_resets_the_clear_count() {
     assert!(!judged(&c, &mut m, 6, NEAR).raised);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn off_updates_must_be_consecutive_to_raise() {
     let c = conformer();
@@ -87,6 +91,7 @@ fn off_updates_must_be_consecutive_to_raise() {
     assert!(judged(&c, &mut m, 4, FAR).raised);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn between_the_limits_the_state_does_not_change() {
     // About 110.6 m off with an r95 of 20 m: over the limit, but not by more than the r95.
@@ -119,6 +124,7 @@ fn between_the_limits_the_state_does_not_change() {
     assert!(!judged(&c, &mut m, 15, NEAR).raised);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn the_r95_boundary_through_the_whole_update() {
     let route = equator();
@@ -146,6 +152,7 @@ fn the_r95_boundary_through_the_whole_update() {
     assert_eq!(ev(dm.next_down(), step).0, Evidence::Between);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn every_reason_is_reached_and_a_raised_alert_stays_raised() {
     let c = conformer();
@@ -210,6 +217,7 @@ fn every_reason_is_reached_and_a_raised_alert_stays_raised() {
     assert!(m.raised());
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn reasons_are_checked_in_the_stated_order() {
     let c = conformer();
@@ -253,6 +261,7 @@ fn reasons_are_checked_in_the_stated_order() {
     );
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn r95_valid_range_exact() {
     let c = conformer();
@@ -276,6 +285,7 @@ fn r95_valid_range_exact() {
     assert_eq!(v(Some(f64::INFINITY)), unknown);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn a_not_judged_update_breaks_the_run() {
     let c = conformer();
@@ -295,6 +305,7 @@ fn a_not_judged_update_breaks_the_run() {
     assert!(!judged(&c, &mut m, 8, NEAR).raised);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn gap_exactly_at_the_limit_is_judged_and_one_past_restarts() {
     let c = conformer();
@@ -314,6 +325,7 @@ fn gap_exactly_at_the_limit_is_judged_and_one_past_restarts() {
     assert!(!judged(&c, &mut m, 131, NEAR).raised);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn gap_restarts_the_raise_count_and_the_first_update_has_no_gap() {
     let c = conformer();
@@ -336,6 +348,7 @@ fn gap_restarts_the_raise_count_and_the_first_update_has_no_gap() {
     );
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn out_of_order_changes_nothing_and_is_counted() {
     let c = conformer();
@@ -361,6 +374,7 @@ fn out_of_order_changes_nothing_and_is_counted() {
     assert_eq!(m.out_of_order(), 2);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn one_nanosecond_later_is_in_order() {
     let c = conformer();
@@ -393,6 +407,7 @@ fn one_nanosecond_later_is_in_order() {
     );
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn a_changed_route_restarts_and_reports_the_end() {
     let c = conformer();
@@ -414,6 +429,7 @@ fn a_changed_route_restarts_and_reports_the_end() {
     assert_eq!(upd(&c, &mut m, &i).ended, None);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn a_changed_route_with_no_alert_ends_nothing_and_resets_the_run() {
     let c = conformer();
@@ -426,6 +442,7 @@ fn a_changed_route_with_no_alert_ends_nothing_and_resets_the_run() {
     assert_eq!((u.raised, u.ended), (false, None));
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn a_changed_route_that_cannot_be_judged_still_reports_the_end() {
     let c = conformer();
@@ -449,6 +466,7 @@ fn a_changed_route_that_cannot_be_judged_still_reports_the_end() {
     assert_eq!((u.raised, u.ended), (false, Some(AlertEnd::RouteChanged)));
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn the_route_size_limit_is_exact_and_a_refusal_changes_only_its_count() {
     assert_eq!(MAX_ROUTE_POINTS, 128);
@@ -475,6 +493,7 @@ fn the_route_size_limit_is_exact_and_a_refusal_changes_only_its_count() {
     assert_eq!(u.verdict, Verdict::NoAlert);
 }
 
+// REQ: OA-FLT-059
 #[test]
 fn an_empty_memory_is_all_zero() {
     let m = ConformMem::default();

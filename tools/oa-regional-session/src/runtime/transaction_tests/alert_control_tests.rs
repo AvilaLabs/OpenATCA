@@ -1325,6 +1325,7 @@ fn refusal(f: &mut Fixture, c: &AlertControlCommand) -> crate::alert_control::Al
 // 4 s limit the same command at 5 s is accepted (kind terrain, 5 s to 9 s), the scope shows the
 // terrain net inhibited at 6 s and 8 s but not at 9 s, and conflict alert is untouched: the pair
 // inside the area is still presented, and the conflict-alert strip notice does not appear.
+// REQ: OA-CA-062
 #[test]
 fn a_terrain_inhibit_needs_a_facility_limit_shows_on_the_scope_and_ends() {
     let mut f = fixture();
@@ -1366,6 +1367,7 @@ fn a_terrain_inhibit_needs_a_facility_limit_shows_on_the_scope_and_ends() {
 // names the terrain kind and the id, the scope stops showing it at the next frame, and removing it
 // a second time is refused, audited, with "no such control in force". A command that is over the
 // limit by one second is refused with the duration reason.
+// REQ: OA-CA-062
 #[test]
 fn a_terrain_inhibit_is_removed_by_id_and_the_limit_is_exact() {
     let mut f = fixture();
@@ -1403,6 +1405,7 @@ fn a_terrain_inhibit_is_removed_by_id_and_the_limit_is_exact() {
 // command that claims the other one is refused and audited as refused with both roles named, and
 // creates nothing; a monitor claiming monitor is refused as a principal without the acknowledge
 // role, unaudited; no claim is accepted as before.
+// REQ: OA-CA-062
 #[test]
 fn a_claimed_role_must_be_the_role_the_registry_holds() {
     use oa_audit_core::Role;
@@ -1464,6 +1467,7 @@ fn a_claimed_role_must_be_the_role_the_registry_holds() {
 // group for pair, terrain for area, area for terrain) is refused with the actual kind, audited as
 // refused under the kind it named, and ends nothing: the strip counts and the terrain line are
 // as before. The same four numbers with their own kinds are then removed.
+// REQ: OA-CA-062
 #[test]
 fn a_removal_names_the_kind_of_the_control_it_ends() {
     let mut f = fixture();

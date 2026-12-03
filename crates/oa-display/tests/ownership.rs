@@ -313,6 +313,7 @@ fn the_line_fits_exactly_when_it_clears_the_eight_pixel_right_margin() {
 
 // ---- The ownership line takes its size from TextSizes --------------------------------------------
 
+// REQ: OA-DSP-122
 #[test]
 fn the_line_at_a_given_size_fits_exactly_when_it_clears_the_margin_at_that_size() {
     use oa_display::ownership::{build_ownership_line_with, ownership_line_fits_with};
@@ -360,6 +361,7 @@ fn the_line_at_a_given_size_fits_exactly_when_it_clears_the_margin_at_that_size(
     assert_eq!(a.texts.y, b.texts.y);
 }
 
+// REQ: OA-DSP-122
 #[test]
 fn the_status_forms_with_a_size_equal_the_line_forms_with_it() {
     use oa_display::ownership::{build_ownership_status_with, ownership_status_fits_with};

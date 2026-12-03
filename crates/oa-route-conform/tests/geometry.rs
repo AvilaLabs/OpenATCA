@@ -20,12 +20,14 @@ fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-6, "{a} vs {b}");
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn constants_are_what_the_comments_say() {
     assert_eq!(FOOT_STEPS, 40);
     assert_eq!(FOOT_TOL_M, 1e-6);
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn fewer_than_two_points_has_no_nearest() {
     let p = ll(0.0, 0.0);
@@ -33,6 +35,7 @@ fn fewer_than_two_points_has_no_nearest() {
     assert!(nearest_on_route(&wgs84(), &[p], p).is_none());
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn the_equator_leg_distance_is_the_meridian_arc() {
     for lat in [0.0005, 0.001, 0.1, 1.0, 5.0, 20.0] {
@@ -44,6 +47,7 @@ fn the_equator_leg_distance_is_the_meridian_arc() {
     }
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn either_side_of_the_leg_gives_the_same_distance() {
     let route = [ll(60.0, 10.0), ll(80.0, 10.0)];
@@ -60,6 +64,7 @@ fn either_side_of_the_leg_gives_the_same_distance() {
     assert!(near(&equator(), ll(0.02, 0.5)).distance_m > a);
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn a_point_on_the_route_is_zero_away() {
     let route = [ll(60.0, 10.0), ll(80.0, 10.0)];
@@ -69,6 +74,7 @@ fn a_point_on_the_route_is_zero_away() {
     assert_eq!(n.place, Place::Along);
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn the_nearest_is_over_the_whole_route_not_one_leg() {
     // An L: east along the equator, then north along longitude 1.
@@ -89,6 +95,7 @@ fn the_nearest_is_over_the_whole_route_not_one_leg() {
     );
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn before_the_first_and_past_the_last_point() {
     let r = equator();
@@ -107,6 +114,7 @@ fn before_the_first_and_past_the_last_point() {
     assert_eq!(near(&r, ll(0.001, 0.9995)).place, Place::Along);
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn a_position_exactly_at_an_end_point_is_along() {
     let r = equator();
@@ -116,6 +124,7 @@ fn a_position_exactly_at_an_end_point_is_along() {
     assert_eq!((b.distance_m, b.place), (0.0, Place::Along));
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn a_tie_between_the_first_and_last_point_keeps_the_first() {
     // A there and back route: the first and last points are one point. A position beyond it
@@ -127,6 +136,7 @@ fn a_tie_between_the_first_and_last_point_keeps_the_first() {
     close(n.distance_m, dist(ll(0.0, -0.1), a));
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn only_the_nearest_end_is_before_or_past() {
     // Beside the first leg's middle, nothing is before or past.
@@ -139,6 +149,7 @@ fn only_the_nearest_end_is_before_or_past() {
     assert!(n.distance_m < dist(ll(0.0, 0.5), ll(0.0003, 0.5)));
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn zero_length_legs_and_repeated_points() {
     let (a, b) = (ll(10.0, 20.0), ll(10.0, 21.0));
@@ -199,6 +210,7 @@ fn ring(centre: LatLon, radius_m: f64) -> Vec<LatLon> {
         .collect()
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn work_is_counted_and_bounded() {
     assert_eq!(max_solutions(0), 0);
@@ -216,6 +228,7 @@ fn work_is_counted_and_bounded() {
     assert_eq!(near(&[a, a], ll(1.0, 1.1)).solutions, 3);
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn a_long_route_solves_only_the_legs_that_could_be_nearest() {
     // 128 points, 127 legs: beside the middle, the first and the last leg, a handful of
@@ -242,6 +255,7 @@ fn a_long_route_solves_only_the_legs_that_could_be_nearest() {
     assert_eq!((n.solutions, n.place), (255, Place::PastEnd));
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn offsets_to_1000_km_are_exact_and_beyond_never_below_the_truth() {
     let ell = wgs84();
@@ -269,6 +283,7 @@ fn offsets_to_1000_km_are_exact_and_beyond_never_below_the_truth() {
     }
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn legs_across_the_antimeridian() {
     let r = [ll(0.0, 170.0), ll(0.0, -170.0)];
@@ -286,6 +301,7 @@ fn legs_across_the_antimeridian() {
     assert_eq!(n.place, Place::Along);
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn high_latitudes_and_the_pole() {
     let r = [ll(80.0, 0.0), ll(80.0, 120.0)];
@@ -383,11 +399,13 @@ fn bound(len: f64, d: f64) -> f64 {
     1.1 * e + 1e-3
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn seeded_sweep_of_2500_cases_against_the_sampling_reference() {
     sweep(0x0A7C_A001, 2_500);
 }
 
+// REQ: OA-FLT-060
 #[test]
 #[ignore = "20,000 cases, about 10 s"]
 fn seeded_sweep_of_20000_cases_against_the_sampling_reference() {
@@ -423,6 +441,7 @@ fn sweep(seed: u64, cases: usize) {
     assert!(near_zero * 10 < cases);
 }
 
+// REQ: OA-FLT-060
 #[test]
 fn the_maximum_route_is_judged_at_every_leg() {
     let route: Vec<LatLon> = (0..MAX_ROUTE_POINTS)
@@ -441,6 +460,7 @@ fn the_maximum_route_is_judged_at_every_leg() {
     );
 }
 
+// REQ: OA-FLT-060
 #[test]
 #[ignore = "timing, prints only"]
 fn worst_case_time_per_update() {
@@ -456,6 +476,7 @@ fn worst_case_time_per_update() {
     eprintln!("per update: {:?}", t0.elapsed() / n as u32);
 }
 
+// REQ: OA-FLT-060
 #[test]
 #[ignore = "timing, prints only"]
 fn worst_case_time_per_update_ring() {
@@ -479,6 +500,7 @@ fn worst_case_time_per_update_ring() {
     eprintln!("per update (ring): {:?}", t0.elapsed() / n as u32);
 }
 
+// REQ: OA-FLT-060
 #[test]
 #[ignore = "timing, prints only"]
 fn worst_case_time_per_update_far() {

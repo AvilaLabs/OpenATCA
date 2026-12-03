@@ -3628,6 +3628,7 @@ mod entry_console_tests {
     // inhibit. Unknown principal 99, monitor 52 and principal 0 are refused before an audit record
     // can be made (no valid role); the other five are refused by the facility policy or the role
     // claim and each is on the chain as refused, so the chain holds exactly 5 records.
+    // REQ: OA-CA-062
     #[test]
     fn a_refused_control_command_changes_nothing_and_says_why() {
         let (mut runner, output) = control_runner("ca-control-refused");
@@ -3667,6 +3668,7 @@ mod entry_console_tests {
     // area, the terrain net's line on the scope shows one inhibit while it is in force, and 53
     // removes the terrain inhibit and the group by number: the strip and the terrain line go back.
     // Every accepted command is on the chain, 5 records.
+    // REQ: OA-CA-062
     #[test]
     fn the_console_takes_a_group_an_area_and_a_terrain_inhibit_and_removes_them() {
         let (mut runner, output) = control_runner("ca-control-accepted");
@@ -3748,6 +3750,7 @@ mod entry_console_tests {
     // with the actual kind, audited, and both blocks keep the mark; naming it as a pair ends it and
     // the marks go at the next frame. The chain holds the suppression, the refusal and the
     // removal, 3 records.
+    // REQ: OA-CA-062
     #[test]
     fn a_console_removal_of_a_pair_names_its_kind() {
         let (mut runner, output) = control_runner("ca-control-pair");
@@ -3800,6 +3803,7 @@ mod entry_console_tests {
     // command (32 vertices, extreme altitudes) is 914; both parse. White space pads a legal line
     // to exactly 1,024, which parses, and one byte more is refused with the bound named. The
     // control verb only lifts the bound as the first word.
+    // REQ: OA-CA-062
     #[test]
     fn a_control_line_has_its_own_bound_and_other_lines_keep_128() {
         let reason = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
@@ -3884,6 +3888,7 @@ mod entry_console_tests {
     // lift the bound and a word that merely starts with one does not.
     // Mutation killed: `<` as `<=` or `>` in the room test, a verb dropped from the list, or the
     // bound taken from a later word.
+    // REQ: OA-CA-062
     #[test]
     fn a_typed_line_has_room_exactly_below_its_own_limit() {
         let other = |n: usize| format!("SELECT {}", "A".repeat(n - 7));
@@ -3902,6 +3907,7 @@ mod entry_console_tests {
         assert!(line_has_room(""));
     }
 
+    // REQ: OA-CA-062
     #[test]
     fn the_control_verbs_reach_the_action_grammar_and_nothing_else_does() {
         let parsed = parse_action("CA_GROUP 51 operate 60 ABC101,ABC102 EXERCISE");

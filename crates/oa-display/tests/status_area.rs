@@ -115,6 +115,7 @@ fn the_area_is_at_the_same_place_in_every_state_and_only_a_failure_is_in_the_ale
     assert_eq!(alert, [4]);
 }
 
+// REQ: OA-DSP-122
 #[test]
 fn the_rows_are_drawn_at_the_size_given_and_today_is_the_no_argument_form() {
     use oa_display::profile::{TextSizes, TEXT_SIZES_TODAY};

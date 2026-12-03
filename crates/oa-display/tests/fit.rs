@@ -48,6 +48,7 @@ fn width(chars: i64, size: i64) -> u32 {
     u32::try_from((units * size * 16 / i64::from(CAP_HEIGHT) + 15) / 16).unwrap()
 }
 
+// REQ: OA-DSP-122
 #[test]
 fn the_needs_of_each_row_kind_are_these_numbers_at_todays_sizes_and_at_17_px() {
     for (sizes, s, grow) in [(TEXT_SIZES_TODAY, 10i64, 0u32), (at17(), 17, 1)] {
@@ -113,6 +114,7 @@ fn the_needs_of_each_row_kind_are_these_numbers_at_todays_sizes_and_at_17_px() {
     }
 }
 
+// REQ: OA-DSP-122
 #[test]
 fn each_row_kind_is_refused_one_pixel_under_its_width_or_height_and_accepted_exactly_at_them() {
     for sizes in [TEXT_SIZES_TODAY, at17()] {
@@ -136,6 +138,7 @@ fn each_row_kind_is_refused_one_pixel_under_its_width_or_height_and_accepted_exa
     }
 }
 
+// REQ: OA-DSP-122
 #[test]
 fn the_check_names_the_first_row_in_order_that_the_frame_cannot_hold() {
     for sizes in [TEXT_SIZES_TODAY, at17()] {
@@ -162,6 +165,7 @@ fn the_check_names_the_first_row_in_order_that_the_frame_cannot_hold() {
     }
 }
 
+// REQ: OA-DSP-122
 #[test]
 fn larger_text_needs_a_larger_frame_in_both_directions() {
     let (a, b) = (
@@ -395,6 +399,7 @@ mod placed {
         out
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn at_todays_sizes_and_at_17_px_a_frame_exactly_at_the_limits_holds_every_placed_row_unclipped_and_apart(
     ) {

@@ -2458,6 +2458,7 @@ mod text_sizes {
         l
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn at_todays_sizes_the_scene_is_the_no_argument_scene_byte_for_byte() {
         for hidden in [false, true] {
@@ -2467,6 +2468,7 @@ mod text_sizes {
         }
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn at_17_px_the_ring_labels_point_labels_and_legend_are_17() {
         let l = built(Some(&SEVENTEEN), false);
@@ -2487,6 +2489,7 @@ mod text_sizes {
         assert!(t.contains(&"DPA") && t.contains(&"JOT"), "{t:?}");
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn the_label_geometry_follows_the_size_by_number() {
         // Size 12 and 17, offset 0 (north east) and 3 (south west), gap 80, width 160, at (1000, 2000).
@@ -2518,6 +2521,7 @@ mod text_sizes {
         assert_eq!(label_geom(80, 160, 1000, 2000, 0), at(12, 0));
     }
 
+    // REQ: OA-DSP-122
     #[test]
     fn the_legend_strip_and_the_strip_anchor_below_it_follow_the_legend_size_by_number() {
         use oa_display::status_strip::{regional_status_plan_with, StatusStripRow};

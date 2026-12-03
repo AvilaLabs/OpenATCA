@@ -146,4 +146,21 @@
 - **OA-FLT-058** The stack at one fix lists its holds by ascending altitude with unstated altitudes last, and marks
   every hold that shares a stated altitude with another. None is dropped, and a stack that does not fit is refused and
   nothing is written.
+- **OA-FLT-059** An aircraft is judged against its whole cleared route and one lateral limit the caller gives. An
+  update counts as off the route only when the distance less the position's own 95 percent radius is over the
+  limit, and as back on it only when the distance itself is within the limit. Between the two nothing changes.
+  - **Alert.** It is raised and ended after the caller's numbers of consecutive updates. There are no defaults
+    and no FAA value in the library.
+  - **Not judged.** A missing or doubtful route, an unknown position or radius, a position before the first or
+    past the last point, a gap over the caller's limit and an update out of order each give a named reason. None
+    of them ends a raised alert. A new route version ends it and says so.
+  - **No alert is not on route.** The result without an alert says nothing about being on the route. The measured
+    state is given beside it.
+  - **Limits.** 128 route points; a longer route is refused by name and counted. No product program runs this yet.
+- **OA-FLT-060** The distance to a route is the geodesic distance to its nearest point, over every leg. Legs are left
+  out by a proven lower bound and the answer is bit for bit the one of the full search. Offsets to 1,000 km are
+  within 5 cm of a dense-sampling reference and never below it.
+  - **Past 1,000 km** the distance may read high and is an upper bound only.
+  - **Work.** The geodesic solutions are counted and bounded. A position far from its route, or ringed by it, needs
+    many more than one near it, so a caller with many aircraft must bound its own cycle.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

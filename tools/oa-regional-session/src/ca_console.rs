@@ -300,6 +300,7 @@ mod tests {
         parse(line).expect_err(line)
     }
 
+    // REQ: OA-CA-062
     #[test]
     fn a_line_that_is_not_a_control_verb_is_left_to_the_other_grammar() {
         assert!(parse_control(&[]).is_none());
@@ -309,6 +310,7 @@ mod tests {
         assert!(parse_control(&["CA_GROUPS", "1"]).is_none());
     }
 
+    // REQ: OA-CA-062
     #[test]
     fn a_group_command_carries_principal_role_seconds_members_and_reason() {
         let entry = parse("CA_GROUP 51 operate 30 ac0001,0xac0002 SPECIAL  OP").unwrap();
@@ -335,6 +337,7 @@ mod tests {
         );
     }
 
+    // REQ: OA-CA-062
     #[test]
     fn every_field_of_a_group_command_is_checked_at_its_boundary() {
         // principal and role
@@ -412,6 +415,7 @@ mod tests {
         );
     }
 
+    // REQ: OA-CA-062
     #[test]
     fn a_reason_is_one_to_thirty_two_characters() {
         let thirty_two = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
@@ -436,6 +440,7 @@ mod tests {
 
     const SQUARE: &str = "41.5,-87.5/41.5,-86.5/40.5,-86.5";
 
+    // REQ: OA-CA-062
     #[test]
     fn an_inhibit_carries_its_area_band_and_net() {
         let ca = parse(&format!(
@@ -474,6 +479,7 @@ mod tests {
         );
     }
 
+    // REQ: OA-CA-062
     #[test]
     fn every_field_of_an_inhibit_is_checked_at_its_boundary() {
         let area = |text: &str| format!("CA_INHIBIT 1 operate 1 0 1 {text} R");
@@ -519,6 +525,7 @@ mod tests {
         );
     }
 
+    // REQ: OA-CA-062
     #[test]
     fn a_removal_names_the_kind_and_the_number() {
         for (word, kind) in [

@@ -604,8 +604,8 @@ jobs:
       - name: Test (dev profile)
         run: cargo +1.89.0 test --workspace --no-fail-fast --locked
   # Per-stage time budgets (tools/check_time_budgets.py, .github/quality/time-budgets.json). The
-  # synthetic scale load is built for the head and for its merge base with main (on main, the first
-  # parent) and run alternately on this one runner, so the runner's speed cancels in the ratios.
+  # synthetic scale load is built for the head and for its merge base with main (on main, the commit
+  # main was at before the push, so an accepted entry holds on the train and on main alike) and run alternately on this one runner, so the runner's speed cancels in the ratios.
   time-budgets:
     if: ${{ !startsWith(github.ref, 'refs/heads/wip/') }}
     runs-on: ubuntu-24.04
@@ -630,13 +630,15 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-${{ hashFiles('Cargo.lock') }}-${{ github.job }}-${{ runner.arch }}
       - name: Build head and base, run them alternately
+        env:
+          MAIN_BEFORE: ${{ github.event.before }}
         run: |
           set -uo pipefail
           out="$RUNNER_TEMP/time-budgets"
           mkdir -p "$out"
           head_sha="$(git rev-parse HEAD)"
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
-            base_sha="$(git rev-parse --verify --quiet 'HEAD^1' || true)"
+            base_sha="$(git rev-parse --verify --quiet "$MAIN_BEFORE^{commit}" || true)"
           else
             base_sha="$(git merge-base origin/main HEAD || true)"
           fi
