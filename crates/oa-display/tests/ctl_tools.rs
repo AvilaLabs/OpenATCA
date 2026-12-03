@@ -113,6 +113,51 @@ fn pair() -> (Target, Target) {
 
 // REQ: OA-DSP-117
 #[test]
+fn an_entry_is_off_the_scope_when_any_target_it_names_is_not_displayed() {
+    let (a, b) = pair();
+    let set = set_of(&[a, b]);
+    let cols = targets_columns(&set);
+    let t = Anchor::Target;
+    let point = Anchor::Point {
+        lat_e7: ORD.0,
+        lon_e7: ORD.1,
+    };
+    let off = |c| ctl_target_off_scope(c, &cols);
+    assert!(!off(CtlCommand::Line(t(0xA1), t(0xB2))));
+    assert!(off(CtlCommand::Line(t(0xA1), t(0xC3))));
+    assert!(off(CtlCommand::Line(t(0xC3), t(0xA1))));
+    assert!(!off(CtlCommand::Line(t(0xA1), point)));
+    assert!(off(CtlCommand::Line(point, t(0xC3))));
+    assert!(!off(CtlCommand::Halo(0xA1, 10)));
+    assert!(off(CtlCommand::Halo(0xC3, 10)));
+    assert!(!off(CtlCommand::Sep(0xA1, 0xB2)));
+    assert!(off(CtlCommand::Sep(0xA1, 0xC3)));
+    assert!(off(CtlCommand::Sep(0xC3, 0xB2)));
+    assert!(!off(CtlCommand::Trail(5)));
+    assert!(!off(CtlCommand::Look(*b"ZAU12\0\0\0")));
+    assert!(!off(CtlCommand::Clear(CtlKind::All)));
+}
+
+// REQ: OA-DSP-117
+#[test]
+fn a_stored_tool_for_an_absent_target_draws_nothing_and_draws_when_the_target_returns() {
+    let (a, b) = pair();
+    let mut tools = CtlTools::default();
+    ctl_apply(
+        &mut tools,
+        CtlCommand::Line(Anchor::Target(0xA1), Anchor::Target(0xB2)),
+    )
+    .unwrap();
+    let (absent, st) = frame(&set_of(&[a]), &tools);
+    assert_eq!((st.lines, st.lost), (0, 1));
+    assert!(texts_on_layer(&absent).is_empty());
+    let (back, st) = frame(&set_of(&[a, b]), &tools);
+    assert_eq!((st.lines, st.lost), (1, 0));
+    assert_eq!(texts_on_layer(&back).len(), 1);
+}
+
+// REQ: OA-DSP-117
+#[test]
 fn no_tool_appends_nothing_and_the_frame_is_the_traffic_frame() {
     let (a, b) = pair();
     let set = set_of(&[a, b]);

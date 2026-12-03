@@ -3966,6 +3966,14 @@ pub fn regional_ctl_apply(
     present_runtime_controls(runtime)
 }
 
+/// True when a tool entry names a target that is not on the scope this frame.
+pub fn regional_ctl_off_scope(
+    runtime: &RegionalRuntime,
+    cmd: oa_display::core::ctl_tools::CtlCommand,
+) -> bool {
+    surveillance::surveillance_ctl_off_scope(&runtime.surveillance, cmd)
+}
+
 /// The history length in force for the scope's dots: drawn, and converted.
 pub fn regional_trail_n(runtime: &RegionalRuntime) -> (u8, u8) {
     surveillance::surveillance_trail_n(&runtime.surveillance)
