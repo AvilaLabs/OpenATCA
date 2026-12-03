@@ -366,7 +366,6 @@ name = "oa-regional-input"
 version = "0.0.1"
 dependencies = [
  "oa-adsb",
- "oa-airspace",
  "oa-display",
  "oa-feed",
  "oa-fixm",

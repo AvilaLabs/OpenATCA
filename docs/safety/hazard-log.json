@@ -10244,7 +10244,7 @@
         },
         {
           "requirement_id": "OA-FLT-045",
-          "file": "tools/oa-regional-input/src/recordings.rs",
+          "file": "tools/oa-regional-session/src/recordings_runtime_tests.rs",
           "test_name": "sfdps_doubt_operation_is_emitted_serialized_applied_and_reaches_the_view"
         },
         {

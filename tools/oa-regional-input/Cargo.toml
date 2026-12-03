@@ -41,8 +41,6 @@ oa-flight-sfdps = { path = "../../crates/oa-flight-sfdps" }
 # F1: recorded source rows are classified before normalized events are committed, with bounded
 # per-source manual-handling accounting.
 oa-quarantine = { path = "../../crates/oa-quarantine" }
-# The synthetic model the recording tests snapshot; import sites: the test modules.
-oa-airspace = { path = "../../crates/oa-airspace" }
 
 [package.metadata.openatca]
 class = "shell"
