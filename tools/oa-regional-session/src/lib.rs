@@ -27,6 +27,8 @@ pub mod entry_audit;
 pub mod feed_gap;
 pub mod final_monitor;
 pub mod flight;
+#[cfg(test)]
+mod frame_buffer_tests;
 pub mod hold_console;
 pub mod holds;
 #[cfg(test)]

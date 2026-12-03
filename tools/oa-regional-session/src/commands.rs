@@ -88,6 +88,47 @@ pub fn current_views(
     next_generation: &mut u32,
     capacity: usize,
 ) -> Result<Vec<TargetView>, String> {
+    let mut by_address = Vec::with_capacity(prior.len());
+    let mut out = Vec::with_capacity(capacity);
+    current_views_into(
+        prior,
+        flights,
+        next_generation,
+        capacity,
+        &mut by_address,
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+/// [`current_views`] into caller-owned buffers: `out` is emptied and filled with the rows, and
+/// `by_address` is the sorted index (emptied first). On a refusal `out` is left empty, so no row of
+/// a refused cutoff can be read.
+pub fn current_views_into(
+    prior: &[TargetView],
+    flights: &[FlightEvidence],
+    next_generation: &mut u32,
+    capacity: usize,
+    by_address: &mut Vec<(u32, u32)>,
+    out: &mut Vec<TargetView>,
+) -> Result<(), String> {
+    out.clear();
+    by_address.clear();
+    let built = build_current_views(prior, flights, next_generation, capacity, by_address, out);
+    if built.is_err() {
+        out.clear();
+    }
+    built
+}
+
+fn build_current_views(
+    prior: &[TargetView],
+    flights: &[FlightEvidence],
+    next_generation: &mut u32,
+    capacity: usize,
+    by_address: &mut Vec<(u32, u32)>,
+    out: &mut Vec<TargetView>,
+) -> Result<(), String> {
     if capacity == 0
         || capacity > ui::MAX_TARGET_VIEWS
         || prior.len() > capacity
@@ -96,7 +137,6 @@ pub fn current_views(
         return Err("controller view capacity exceeded".into());
     }
     // (address, position in `prior`), at most `capacity` pairs of 8 bytes, dropped on return.
-    let mut by_address: Vec<(u32, u32)> = Vec::with_capacity(prior.len());
     for (position, row) in prior.iter().enumerate() {
         by_address.push((
             row.address,
@@ -119,7 +159,6 @@ pub fn current_views(
         centre: [0; 4],
         plan_id: [0; 12],
     };
-    let mut out = Vec::with_capacity(capacity);
     for flight in flights {
         let bound = flight.view.as_deref().map(identity);
         let claims = u16::try_from(flight.claimants)
@@ -147,7 +186,7 @@ pub fn current_views(
         }
         out.push(row);
     }
-    Ok(out)
+    Ok(())
 }
 
 /// [`current_views`] as it was, a scan of the prior rows for each flight: the oracle. Test only.

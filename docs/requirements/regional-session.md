@@ -291,7 +291,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 ## Recorded-day streaming (oa-regional-session)
 
 - **OA-REG-081** A session frame makes a bounded number of allocator calls after warm-up, and the address
-  index of the frame is allocated once. The rows of the frame stamped at its time are gathered into a vector
+  index of the frame and the buffers the runtime fills each cutoff (the flight views of a query, the per-track
+  flight views, the controller views being built and their sort index) are allocated once, held between cutoffs,
+  emptied before use, and dropped with an error so that no row of an earlier or refused cutoff can be read (a refusal inside a cutoff also fails the session, OA-REG-018, so no later cutoff runs on what a refused one held). The rows of the frame stamped at its time are gathered into a vector
   and sorted by address, the live confirmed tracks into another, and the two address lists the frame's
   accounting reads (live tracks and live tracks with no row) are vectors too; all four are created at the
   profile's track capacity on the first frame and emptied, not freed, after each frame, in place of the maps
@@ -303,7 +305,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   are returned to the caller and are sized to the rows of the frame, not to the capacity. `validation/
   oa-session-alloc-check` runs the synthetic scale load (500 aircraft, 40 warm-up seconds, 10 measured) through
   `regional_step` under a counting allocator whose positive control must pass first, and fails when a measured
-  frame makes more than 14 allocator calls or 8,600,000 requested bytes; it prints the digest of every frame,
+  frame makes more than 10 allocator calls or 158,500 requested bytes; it prints the digest of every frame,
   track and flag, which is the same before and after the change. The check measures calls, not a zero: the
   frame loop is shell and the vectors the runtime sizes to the profile are still allocated each frame.
   - **Tests.** `surveillance/tests/frame_index_tests.rs`, and the check's own tests.
