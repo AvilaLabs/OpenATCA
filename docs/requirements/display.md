@@ -1178,21 +1178,33 @@ frame of their feed has been fed (as the ADS-B table is).
     and no safety net is given it. Tests assert that the other rows of a run are the same with and without the config.
   - **Which positions.** Each aircraft the tracker reports on the frame, in the plane about the midpoint of the pair's
     two reference points; an aircraft with no plane there is outside both regions and is not counted.
+  - **Altitude.** An aircraft is inside an approach's region only between that approach's `floor_ft` and
+    `ceiling_ft`, both included, of the frame's pressure altitude (uncorrected). One foot outside either is outside
+    the region: no ghost and no count, as for distance. An aircraft inside by position whose frame has no altitude has
+    no ghost and is counted `NO ALTITUDE`.
   - **No ghost.** An aircraft whose track is coasting, uncertain (which includes a report under the 91.227 bar), has
     a position jump no second report has confirmed, or is contradicted by a radar gets no ghost, because a ghost of a
     position nobody trusts would show a runway conflict nobody can check. A track with no flag on the frame is also not
     given one. Other flags (a tick row, an altitude, an unconfirmed identity, a reacquired track) do not stop it.
   - **Counted by name.** Every ghost not kept is counted by its reason in the status row `CRDA n GHOSTS, m NOT DRAWN`
     followed by each reason that has a count (` COASTING 2`): `COASTING`, `UNCERTAIN`, `MOVE UNCONFIRMED`,
-    `RADAR DISAGREES`, `FLAGS UNKNOWN`, `NOT PLACED`, `OVER CAPACITY`, and the library's twelve refusals by name
+    `RADAR DISAGREES`, `FLAGS UNKNOWN`, `NO ALTITUDE`, `NOT PLACED`, `OVER CAPACITY`, and the library's twelve refusals by name
     (`POSITION NOT FINITE` and the rest). A frame with no tracker product gives `CRDA NO TRACK PRODUCT, NO GHOSTS`.
   - **Capacity.** At most 32 ghosts a frame (our own choice), the lowest keys kept (the aircraft address, then the pair,
     then the approach the ghost is on) whatever the order of the tracks; the rest are `OVER CAPACITY`. The session
     reserves 32 ghost rows of 16 bytes and 8 pairs of about 150 bytes when the config is given, and the work of a frame
     is at most 16 library calls for each track and 32 row moves for each kept ghost, with no allocation.
-  - **Open.** The status row and the ghost symbol (an open dashed diamond tagged `GHOST` and the aircraft's ident,
-    in a colour that is not an alert colour) are not drawn yet, nor is the count of a ghost outside the picture or the
-    frame. The session holds the kept ghosts and the row's text (`regional_crda_frame`), and every count above.
+  - **Symbol.** `oa_display::crda_ghosts::append_crda_ghosts` draws each ghost as an open diamond (a closed one-pixel
+    polyline 6 pixels from the centre to each point) and the tag `GHOST` and the aircraft's identity, the first line
+    of its data block, cut to 8 characters with a final `*` when longer, 10 pixels right of the centre, in the fix
+    colour (not the alert colour and not the aircraft colour) on the layer of the history trails: above the map, below
+    leaders, symbols and data blocks. It draws no block, leader, trail, halo, selection, probe row or alert mark. At
+    most 32 are drawn, in the order given; one whose centre has no place on the projection or is outside the picture
+    is not drawn and is counted `OFF PICTURE`, and those past 32 are counted. It reserves 32 polylines, 160 vertices,
+    32 texts and 448 text bytes, allocates nothing, and the caller reserves them only when a config is given.
+  - **Open.** The session does not call it yet: the ghosts are not drawn in a regional frame and the status row is not
+    on the track-loss row. The session holds the kept ghosts and the row's text (`regional_crda_frame`), and every
+    count above.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.
