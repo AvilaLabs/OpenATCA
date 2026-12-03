@@ -689,7 +689,7 @@ jobs:
           git checkout --quiet --detach "$head_sha"
           # Only the stage table is kept: it holds synthetic-load times and nothing else.
           run() {
-            "$out/$1-bin" --variant conus --aircraft 10000 --seconds 60 --stages > "$out/$1-$2.raw" \
+            "$out/$1-bin" --variant conus --aircraft 10000 --seconds 60 --render --msaw --stages > "$out/$1-$2.raw" \
               && awk '/^stage\t/ {p=1} p && /^(#|$)/ {exit} p' "$out/$1-$2.raw" > "$out/$1-$2.txt"
           }
           for round in 1 2 3 4 5; do
