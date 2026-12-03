@@ -6837,6 +6837,9 @@ mod memory_guard_tests {
         assert!(on.iter().all(|profile| profile.prefault_at_start));
         let mut same = OPERATOR_REGIONAL_RUN_PROFILE;
         same.prefault_at_start = false;
+        // The operator console is the one profile that draws the coast list and the status area.
+        assert!(same.surveillance.furniture);
+        same.surveillance.furniture = false;
         assert_eq!(same, DEFAULT_REGIONAL_RUN_PROFILE);
     }
 
