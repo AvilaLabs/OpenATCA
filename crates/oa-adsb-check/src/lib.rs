@@ -20,6 +20,7 @@ compile_error!("the core crates support 64-bit targets only, so that usize is 64
 mod geometry;
 mod history;
 
+use core::cmp::Ordering;
 use core::f64::consts::{PI, TAU};
 
 use geometry::{predict, Geodetic};
@@ -514,11 +515,9 @@ fn wrap_azimuth(d: f64) -> f64 {
 /// The azimuth contribution of the position error, radians: its sigma over the ground range,
 /// at most `pi` (a target over the site has no usable azimuth).
 fn azimuth_position_term(sigma_m: f64, ground_m: f64) -> f64 {
-    if ground_m > 0.0 {
-        oa_math::min_f64(sigma_m / ground_m, PI)
-    } else {
-        PI
-    }
+    // A zero ground range divides to infinity (or NaN for a zero sigma), which `min_f64` takes
+    // to `pi`; the sigma comes from a validated, positive radius.
+    oa_math::min_f64(sigma_m / ground_m, PI)
 }
 
 /// Compares one report with one plot.
@@ -755,7 +754,7 @@ impl<const N: usize> CheckTable<N> {
         if let Some(slot) = self.slots.get_mut(index) {
             slot.bits = history::push(slot.bits, !result.inside());
             slot.held = history::grow(slot.held);
-            if plot.time_ns > slot.last_ns {
+            if let Ordering::Greater = plot.time_ns.cmp(&slot.last_ns) {
                 slot.last_ns = plot.time_ns;
             }
         }
@@ -958,6 +957,7 @@ mod tests {
         assert_eq!(azimuth_position_term(PI.next_up(), 1.0), PI);
         assert_eq!(azimuth_position_term(PI.next_down(), 1.0), PI.next_down());
         assert_eq!(azimuth_position_term(1.0, 0.0), PI);
+        assert_eq!(azimuth_position_term(0.0, 0.0), PI);
         assert_eq!(azimuth_position_term(1.0, f64::MIN_POSITIVE), PI);
     }
 
@@ -1002,6 +1002,18 @@ mod tests {
             stale_after_ns: 10_000_000_000,
         };
         (report, plot, config)
+    }
+
+    // REQ: OA-TRK-426
+    #[test]
+    fn a_table_is_empty_only_while_it_holds_no_aircraft() {
+        let (report, plot, config) = sample();
+        let mut t = CheckTable::<2>::new();
+        assert!(t.is_empty());
+        assert_eq!(t.len(), 0);
+        assert!(t.observe(&report, &plot, &config).is_ok());
+        assert!(!t.is_empty());
+        assert_eq!(t.len(), 1);
     }
 
     // REQ: OA-TRK-426

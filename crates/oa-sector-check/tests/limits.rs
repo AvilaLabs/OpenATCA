@@ -276,3 +276,20 @@ fn pieces_in_a_layer_exactly_at_the_limit_and_one_past() {
     let over = pieces_exact(MAX_PIECES + 1);
     assert_eq!(refusal(&over, 0, 8), Some(Refusal::TooManyPieces));
 }
+
+// REQ: OA-ASP-082
+#[test]
+fn near_miss_distance_is_compared_squared_and_exactly() {
+    // The vertex (13, 5) of the triangle is exactly 3 units from the edge x = 10 of the square.
+    let c = case(
+        rect(-50, -50, 150, 150),
+        vec![
+            one(1, rect(0, 0, 10, 10)),
+            one(2, vec![pt(13, 5), pt(23, 0), pt(23, 10)]),
+        ],
+    );
+    let (hit, _) = c.run(3, 64);
+    let (miss, _) = c.run(2, 64);
+    assert_eq!(miss.near_misses, 0);
+    assert_eq!(hit.near_misses, 1);
+}

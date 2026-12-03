@@ -110,7 +110,7 @@ fn check_layer(
     let mut pieces = split(&edges, &active, filtered)?;
     cancel(&mut pieces, layer, sink);
     if near_miss > 0 {
-        near_misses(&active, layer, near_miss, filtered, sink);
+        near_misses(&active, layer, near_miss, sink);
     }
     Ok(())
 }

@@ -222,7 +222,9 @@ fn at_rank(aircraft: &[Aircraft], rank: usize) -> Option<(usize, &Aircraft)> {
 fn status_of(gap_m: f64, required_m: f64, closure_mps: f64, horizon_s: f64) -> Status {
     if gap_m < required_m {
         Status::BelowNow
-    } else if closure_mps > 0.0 && gap_m - required_m < closure_mps * horizon_s {
+    // Here `gap_m >= required_m` and the horizon is not negative, so a closure that is not
+    // positive gives a reach that is not positive and never exceeds the margin.
+    } else if gap_m - required_m < closure_mps * horizon_s {
         Status::BelowWithin
     } else {
         Status::Clear

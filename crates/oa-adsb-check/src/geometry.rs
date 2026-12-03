@@ -100,7 +100,9 @@ fn ecef(p: Geodetic, a: f64, e2: f64) -> V {
 /// The compass angle of an east and a north component, in `[0, 2*pi)`.
 fn azimuth(east: f64, north: f64) -> f64 {
     let az = oa_math::atan2(east, north);
-    if az < 0.0 {
+    // The sign bit, so that -0.0 also takes the wrapped branch (to 0.0) and no comparison sits
+    // on the boundary.
+    if oa_math::is_sign_negative_canon_f64(az) {
         let wrapped = az + TAU;
         // A tiny negative angle can round up to exactly 2*pi.
         if wrapped >= TAU {
@@ -153,6 +155,7 @@ mod tests {
     fn azimuth_quadrants() {
         let half_pi = core::f64::consts::FRAC_PI_2;
         assert_eq!(azimuth(0.0, 1.0), 0.0);
+        assert!(!oa_math::is_sign_negative_canon_f64(azimuth(-0.0, 1.0)));
         assert!((azimuth(1.0, 0.0) - half_pi).abs() < 1e-14);
         assert!((azimuth(0.0, -1.0) - 2.0 * half_pi).abs() < 1e-14);
         assert!((azimuth(-1.0, 0.0) - 3.0 * half_pi).abs() < 1e-14);
