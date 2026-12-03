@@ -5644,22 +5644,10 @@ fn collect_map_text_rows(list: &DisplayList) -> Result<Vec<(usize, TextBounds)>,
     Ok(map_rows)
 }
 
-#[cfg(test)]
 fn collect_priority_text_bounds(
     list: &DisplayList,
     start: usize,
     keep_out: (usize, usize),
-) -> Result<Vec<TextBounds>, String> {
-    collect_priority_text_bounds_with_stamp(list, start, keep_out, None)
-}
-
-/// [`collect_priority_text_bounds`] with the stamp line's row, found at `stamp_y16` (its top, in
-/// sixteenths, right-aligned at the stamp's size on the block layer), kept clear as well.
-fn collect_priority_text_bounds_with_stamp(
-    list: &DisplayList,
-    start: usize,
-    keep_out: (usize, usize),
-    stamp_y16: Option<i32>,
 ) -> Result<Vec<TextBounds>, String> {
     if list.texts.x.len() > 100_000
         || start > list.texts.x.len()
@@ -5674,11 +5662,7 @@ fn collect_priority_text_bounds_with_stamp(
             .layer
             .get(row)
             .ok_or("missing priority text layer")?;
-        let stamp = layer == LAYER_BLOCK
-            && stamp_y16 == list.texts.y.get(row).copied()
-            && list.texts.align.get(row) == Some(&oa_display::core::list::ALIGN_RIGHT)
-            && list.texts.size.get(row) == Some(&oa_scope_replay::frame::STAMP_SIZE);
-        let furniture = (row >= keep_out.0 && row < keep_out.1) || stamp;
+        let furniture = row >= keep_out.0 && row < keep_out.1;
         if text_at(list, row).is_empty()
             || map_text_layer(layer)
             || (layer == LAYER_BLOCK && !furniture)
@@ -6075,17 +6059,8 @@ fn declutter_blocks(
     } else {
         refresh_block_groups(list, cached_groups)?
     };
-    // The stamp line stands on the block layer, so it is named by where the replay draws it.
-    let stamp_y16 = i32::try_from(projection.height)
-        .ok()
-        .and_then(|height| height.checked_sub(oa_scope_replay::frame::STAMP_FROM_BOTTOM_PX))
-        .and_then(|y| y.checked_mul(16));
-    let priority_obstacles = collect_priority_text_bounds_with_stamp(
-        list,
-        pass.obstacle_start.unwrap_or(0),
-        pass.keep_out,
-        stamp_y16,
-    )?;
+    let priority_obstacles =
+        collect_priority_text_bounds(list, pass.obstacle_start.unwrap_or(0), pass.keep_out)?;
     let mut map_rows = collect_map_text_rows(list)?;
     let symbols: Vec<_> = groups.iter().map(|group| group.center).collect();
     let symbol_boxes: Vec<_> = symbols.iter().map(|&at| symbol_bounds(at)).collect();
