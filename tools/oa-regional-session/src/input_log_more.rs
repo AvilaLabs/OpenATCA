@@ -455,10 +455,21 @@ pub fn encode_ack(enc: &mut Enc, ack: &QuarantineAck) -> Result<(), CodecError> 
     enc.u64(ack.principal);
     enc.u64(ack.time_ns);
     put_text(enc, ack.manual_handoff_ref.as_bytes())?;
+    // The registry has the bound of its own parser, not that of a text.
     if ack.registry.len() > oa_audit_core::MAX_PRINCIPAL_REGISTRY_BYTES {
         return Err(bad("registry length"));
     }
-    put_text(enc, &ack.registry)
+    enc.u32(u32::try_from(ack.registry.len()).map_err(|_| bad("registry length"))?);
+    enc.raw(&ack.registry);
+    Ok(())
+}
+
+fn get_registry(dec: &mut Dec<'_>) -> Result<Vec<u8>, CodecError> {
+    let len = usize::try_from(dec.u32()?).map_err(|_| bad("registry length"))?;
+    if len > oa_audit_core::MAX_PRINCIPAL_REGISTRY_BYTES {
+        return Err(bad("registry length"));
+    }
+    Ok(dec.rest(len)?.to_vec())
 }
 
 pub fn decode_ack(dec: &mut Dec<'_>) -> Result<QuarantineAck, CodecError> {
@@ -472,7 +483,7 @@ pub fn decode_ack(dec: &mut Dec<'_>) -> Result<QuarantineAck, CodecError> {
         principal: dec.u64()?,
         time_ns: dec.u64()?,
         manual_handoff_ref: get_string(dec)?,
-        registry: get_text(dec)?,
+        registry: get_registry(dec)?,
     })
 }
 
@@ -492,7 +503,7 @@ fn refused(reason: String) -> Applied {
     applied(Evidence::Refused(reason), Outcome::None)
 }
 
-fn digest_text(value: &dyn core::fmt::Debug) -> String {
+pub(crate) fn digest_text(value: &dyn core::fmt::Debug) -> String {
     oa_sha256::to_hex(&oa_sha256::sha256(format!("{value:?}").as_bytes()))
 }
 
@@ -579,7 +590,7 @@ pub fn apply_nam_receive(
     }
 }
 
-fn chain_text(checkpoint: &oa_audit_core::Checkpoint) -> String {
+pub(crate) fn chain_text(checkpoint: &oa_audit_core::Checkpoint) -> String {
     format!(
         "chain={}:{}",
         checkpoint.count,

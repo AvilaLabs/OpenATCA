@@ -973,9 +973,10 @@ mod tests {
     use super::{
         input_byte_limit, load_quarantine_principal_registry, parse_cli_profile, parse_input,
         parse_input_with_limit, parse_input_with_profile_limits, read_bounded_bytes, read_input,
-        session_options, session_options_with_warmup, CliError, FrameEvidence, InputError,
-        RowAccounting, MAX_EVENTS_PER_RECEIPT, MAX_INPUT_BYTES, MAX_RECORDED_HOUR_INPUT_BYTES,
-        MAX_RECORDED_PROFILE_EVENTS, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
+        read_pinned_registry_text, session_options, session_options_with_warmup, CliError,
+        FrameEvidence, InputError, RowAccounting, MAX_EVENTS_PER_RECEIPT, MAX_INPUT_BYTES,
+        MAX_RECORDED_HOUR_INPUT_BYTES, MAX_RECORDED_PROFILE_EVENTS,
+        RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
     };
     use oa_regional_session::cli::RegionalCliProfile;
     use oa_regional_session::surveillance;
@@ -1247,6 +1248,40 @@ mod tests {
         )
         .is_err());
         assert!(load_quarantine_principal_registry(&path, [0; 32], 51, None).is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    // REQ: OA-AUDIT-002, OA-AUDIT-008
+    #[test]
+    fn the_registry_text_the_log_keeps_is_the_file_the_pin_covers() {
+        let id = REGISTRY_TEST_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "oa-regional-quarantine-pinned-text-{}-{id}.tsv",
+            std::process::id()
+        ));
+        let bytes = b"OACERT-LOCAL-PRINCIPALS-V1\n51\toperate\n52\tmonitor\n";
+        std::fs::write(&path, bytes).expect("write synthetic registry");
+        let pin = oa_sha256::sha256(bytes);
+        // The exact bytes come back, not a stand-in for them.
+        assert_eq!(
+            read_pinned_registry_text(&path, pin).expect("pinned file reads"),
+            bytes.to_vec()
+        );
+        // A file one byte off its pin is refused, whichever byte moved.
+        for index in [0, bytes.len() / 2, bytes.len() - 1] {
+            let mut changed = bytes.to_vec();
+            *changed.get_mut(index).expect("index in range") ^= 1;
+            std::fs::write(&path, &changed).expect("rewrite synthetic registry");
+            let refused = read_pinned_registry_text(&path, pin);
+            assert!(
+                matches!(&refused, Err(CliError::Runtime(message))
+                    if message == "quarantine principal registry changed after it was pinned"),
+                "a changed registry must be refused"
+            );
+        }
+        // The pin of the empty file does not admit this file either.
+        std::fs::write(&path, bytes).expect("restore synthetic registry");
+        assert!(read_pinned_registry_text(&path, oa_sha256::sha256(b"")).is_err());
         let _ = std::fs::remove_file(path);
     }
 
