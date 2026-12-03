@@ -658,6 +658,24 @@ impl ProbeWorkspace {
         }
     }
 
+    /// Entries written in the three per-flight tables.
+    #[cfg(test)]
+    pub(crate) fn table_lengths(&self) -> (usize, usize, usize) {
+        (
+            self.trajectories.len(),
+            self.segments.len(),
+            self.legs.len(),
+        )
+    }
+
+    /// Bytes the three per-flight tables reserve.
+    #[cfg(test)]
+    pub(crate) fn three_tables_bytes(&self) -> usize {
+        self.trajectories.capacity() * size_of::<ProbeTrajectory>()
+            + self.segments.capacity() * size_of::<FlightSegments>()
+            + self.legs.capacity() * size_of::<RouteLegs>()
+    }
+
     /// Most flights probed in one cycle.
     pub fn capacity(&self) -> usize {
         self.capacity
@@ -671,6 +689,26 @@ impl ProbeWorkspace {
     /// Segment solves one cycle may charge.
     pub fn solve_budget(&self) -> usize {
         self.solve_budget
+    }
+}
+
+/// The workspace's tables sized by capacity, for the operated console's start-time prefault
+/// (OA-REG-063). Not part of the runtime's own list, so the scale report and its clone totals do
+/// not move. The tables of flights are empty until used; the prefault writes their spare
+/// capacity, never their length.
+impl crate::memory_guard::ReservedTables for ProbeWorkspace {
+    fn visit_tables(
+        &mut self,
+        visit: &mut dyn FnMut(&'static str, &mut dyn crate::memory_guard::Prefault),
+    ) {
+        visit("probe.trajectories", &mut self.trajectories);
+        visit("probe.segments", &mut self.segments);
+        visit("probe.legs", &mut self.legs);
+        visit("probe.probeable", &mut self.probeable);
+        visit("probe.boxes", &mut self.boxes);
+        visit("probe.now", &mut self.now);
+        visit("probe.deferred", &mut self.deferred);
+        visit("probe.order", &mut self.order);
     }
 }
 
@@ -1143,10 +1181,68 @@ pub fn sua_volumes_from_model(model: &Model) -> SuaLoad {
     load
 }
 
+/// Helpers of the resident-memory tests here and in `runtime`.
+#[cfg(test)]
+pub(crate) mod test_support {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Resident bytes of the three per-flight tables, page granular.
+    pub(crate) fn tables_resident(workspace: &ProbeWorkspace) -> u64 {
+        let pages = crate::scale_resident::Pagemap::default();
+        let of = |start: usize, capacity: usize, size: usize| {
+            pages.resident_bytes(start, capacity * size)
+        };
+        of(
+            workspace.trajectories.as_ptr() as usize,
+            workspace.trajectories.capacity(),
+            size_of::<ProbeTrajectory>(),
+        ) + of(
+            workspace.segments.as_ptr() as usize,
+            workspace.segments.capacity(),
+            size_of::<FlightSegments>(),
+        ) + of(
+            workspace.legs.as_ptr() as usize,
+            workspace.legs.capacity(),
+            size_of::<RouteLegs>(),
+        )
+    }
+
+    /// A transparent huge page can make one written entry resident as 2 MiB; the bounds below
+    /// allow one such page per table and nothing near the 115 MB the tables used to write.
+    pub(crate) const HUGE_PAGE_SLACK: u64 = 3 * 2 * 1024 * 1024;
+
+    /// Runs `test` alone in a fresh process and reports whether this is that process. Pages a
+    /// finished test freed stay resident and the allocator hands them to a later table, so the
+    /// resident counts below are only meaningful in a process of their own: the first call (in
+    /// the shared test process) runs the named test in a child and asserts it passed, and the
+    /// child's call returns true.
+    pub(crate) fn in_own_process(test: &str) -> bool {
+        const CHILD: &str = "OA_PROBE_MEMORY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--test-threads=1", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+    use super::test_support::{in_own_process, tables_resident, HUGE_PAGE_SLACK};
     use super::*;
     use crate::conflict_probe::{probe_active_pair, probe_sampled_pair, sample_active_trajectory};
     use crate::scale_resident::PAGE_BYTES;
@@ -1445,56 +1541,6 @@ mod tests {
         );
     }
 
-    /// Resident bytes of the three per-flight tables, page granular.
-    fn tables_resident(workspace: &ProbeWorkspace) -> u64 {
-        let pages = crate::scale_resident::Pagemap::default();
-        let of = |start: usize, capacity: usize, size: usize| {
-            pages.resident_bytes(start, capacity * size)
-        };
-        of(
-            workspace.trajectories.as_ptr() as usize,
-            workspace.trajectories.capacity(),
-            size_of::<ProbeTrajectory>(),
-        ) + of(
-            workspace.segments.as_ptr() as usize,
-            workspace.segments.capacity(),
-            size_of::<FlightSegments>(),
-        ) + of(
-            workspace.legs.as_ptr() as usize,
-            workspace.legs.capacity(),
-            size_of::<RouteLegs>(),
-        )
-    }
-
-    /// A transparent huge page can make one written entry resident as 2 MiB; the bounds below
-    /// allow one such page per table and nothing near the 115 MB the tables used to write.
-    const HUGE_PAGE_SLACK: u64 = 3 * 2 * 1024 * 1024;
-
-    /// Runs `test` alone in a fresh process and reports whether this is that process. Pages a
-    /// finished test freed stay resident and the allocator hands them to a later table, so the
-    /// resident counts below are only meaningful in a process of their own: the first call (in
-    /// the shared test process) runs the named test in a child and asserts it passed, and the
-    /// child's call returns true.
-    fn in_own_process(test: &str) -> bool {
-        const CHILD: &str = "OA_PROBE_MEMORY_TEST_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            return true;
-        }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--test-threads=1", "--nocapture"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-        false
-    }
-
     fn spread_flights(count: usize) -> Vec<[RoutePoint; 1]> {
         (0..count)
             .map(|n| [point_at(n as i32 * 10_000_000, 200_000_000)])
@@ -1607,6 +1653,75 @@ mod tests {
         );
         assert_eq!(again.probed_flights, 10);
         assert_eq!(workspace.trajectories.len(), count);
+    }
+
+    // After the console's prefault the tables' pages are resident, no table has an entry, and the
+    // first probe of flights writes entries in place: no table moves or grows, and the cycle is the
+    // one an unwritten workspace gives.
+    // REQ: OA-REG-063
+    #[test]
+    fn the_first_probe_after_the_prefault_grows_no_table_and_changes_no_result() {
+        if !in_own_process(
+            "probe_cycle::tests::the_first_probe_after_the_prefault_grows_no_table_and_changes_no_result",
+        ) {
+            return;
+        }
+        let capacity = 8_192;
+        let budget = 64 * MIN_PAIR_SAMPLES;
+        let mut written = ProbeWorkspace::new(capacity, budget);
+        let report = crate::memory_guard::prefault_all(&mut written);
+        assert!(report.prefaulted_bytes > 115_000_000);
+        assert_eq!(written.table_lengths(), (0, 0, 0));
+        let three = capacity
+            * (size_of::<ProbeTrajectory>() + size_of::<FlightSegments>() + size_of::<RouteLegs>());
+        // Page granular, so each table's partial end pages count whole.
+        let resident = tables_resident(&written);
+        assert!(resident >= three as u64 && resident <= three as u64 + 3 * PAGE_BYTES as u64);
+        let before = (
+            written.trajectories.as_ptr(),
+            written.segments.as_ptr(),
+            written.legs.as_ptr(),
+            written.trajectories.capacity(),
+        );
+        let points = spread_flights(12);
+        let inputs: Vec<_> = points
+            .iter()
+            .enumerate()
+            .map(|(n, p)| {
+                flight_of(
+                    &Spec {
+                        lat_e7: n as i32 * 10_000_000,
+                        ..spec(n as u32 + 1, 0, 1_000_000)
+                    },
+                    p,
+                )
+            })
+            .collect();
+        let flights: Vec<_> = inputs.iter().map(entry).collect();
+        let run = |workspace: &mut ProbeWorkspace| {
+            probe_cycle(
+                5,
+                1_000_000,
+                &flights,
+                budget,
+                NO_VOLUMES,
+                SuaNotLoaded::default(),
+                workspace,
+            )
+        };
+        let cycle = run(&mut written);
+        assert_eq!(cycle, run(&mut ProbeWorkspace::new(capacity, budget)));
+        assert_eq!(cycle.probed_flights, 12);
+        assert_eq!(written.table_lengths(), (12, 12, 12));
+        assert_eq!(
+            before,
+            (
+                written.trajectories.as_ptr(),
+                written.segments.as_ptr(),
+                written.legs.as_ptr(),
+                written.trajectories.capacity(),
+            )
+        );
     }
 
     // Every slot up to the capacity works and one flight more is refused, as with tables written

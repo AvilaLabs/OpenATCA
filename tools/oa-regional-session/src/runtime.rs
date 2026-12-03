@@ -484,7 +484,13 @@ pub fn regional_start_memory_line(runtime: &mut RegionalRuntime) -> String {
             std::path::Path::new("/sys/fs/cgroup"),
         ),
     };
-    let report = if guard.prefault_at_start {
+    // The probe workspace is shared by the runtime's clones and is not in the runtime's own list
+    // (the scale report reads that list), so its tables are added to the line here.
+    let shared = std::sync::Arc::clone(&runtime.probe_workspace);
+    let mut probe = shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut report = if guard.prefault_at_start {
         crate::memory_guard::prefault_all(runtime)
     } else {
         crate::memory_guard::PrefaultReport {
@@ -492,6 +498,18 @@ pub fn regional_start_memory_line(runtime: &mut RegionalRuntime) -> String {
             ..Default::default()
         }
     };
+    if guard.prefault_at_start {
+        let tables = crate::memory_guard::prefault_all(&mut *probe);
+        report.reserved_bytes = report.reserved_bytes.saturating_add(tables.reserved_bytes);
+        report.prefaulted_bytes = report
+            .prefaulted_bytes
+            .saturating_add(tables.prefaulted_bytes);
+        report.tables.extend(tables.tables);
+    } else {
+        report.reserved_bytes = report
+            .reserved_bytes
+            .saturating_add(crate::memory_guard::reserved_bytes(&mut *probe));
+    }
     crate::memory_guard::start_line(&report, &guard)
 }
 
@@ -7568,6 +7586,83 @@ mod memory_guard_tests {
                 "memory: reserved={reserved} prefaulted=0 ceiling="
             )),
             "{line}"
+        );
+    }
+
+    fn runtime_of(profile: RegionalRunProfile) -> RegionalRuntime {
+        let model = crate::cli::synthetic_model().unwrap();
+        let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
+        regional_new_with_profile(
+            model,
+            oa_sha256::sha256(&snapshot),
+            *b"ZAU1",
+            SurveillanceConfig {
+                centre_lat_e7: 410_000_000,
+                centre_lon_e7: -870_000_000,
+                range_nm: 180.0,
+            },
+            profile,
+        )
+        .unwrap()
+    }
+
+    // The console's start line also writes the probe workspace's tables, which the runtime's own
+    // list does not hold; they come out resident, empty, and counted in the line.
+    // REQ: OA-REG-063
+    #[test]
+    fn the_console_start_line_writes_the_probe_tables_and_counts_them() {
+        if !crate::probe_cycle::test_support::in_own_process(
+            "runtime::memory_guard_tests::the_console_start_line_writes_the_probe_tables_and_counts_them",
+        ) {
+            return;
+        }
+        let mut console = runtime_of(OPERATOR_REGIONAL_RUN_PROFILE);
+        let own = reserved_bytes(&mut console);
+        let line = regional_start_memory_line(&mut console);
+        let shared = std::sync::Arc::clone(&console.probe_workspace);
+        let mut probe = shared.lock().unwrap();
+        let probe_reserved = reserved_bytes(&mut *probe);
+        assert!(probe_reserved > 115_000_000);
+        assert!(
+            line.starts_with(&format!(
+                "memory: reserved={} prefaulted=",
+                own + probe_reserved
+            )),
+            "{line}"
+        );
+        // Every page of the three tables is resident and none holds an entry.
+        let three = probe.three_tables_bytes();
+        let resident = crate::probe_cycle::test_support::tables_resident(&probe);
+        assert!(resident >= three as u64 && resident <= three as u64 + 3 * 4096);
+        assert_eq!(probe.table_lengths(), (0, 0, 0));
+    }
+
+    // A profile that does not write at start leaves the probe tables unwritten and counts only
+    // their reserved bytes.
+    // REQ: OA-REG-063
+    #[test]
+    fn a_profile_that_does_not_prefault_writes_none_of_the_probe_tables() {
+        if !crate::probe_cycle::test_support::in_own_process(
+            "runtime::memory_guard_tests::a_profile_that_does_not_prefault_writes_none_of_the_probe_tables",
+        ) {
+            return;
+        }
+        let mut off = runtime_of(DEFAULT_REGIONAL_RUN_PROFILE);
+        let own = reserved_bytes(&mut off);
+        let line = regional_start_memory_line(&mut off);
+        let shared = std::sync::Arc::clone(&off.probe_workspace);
+        let mut probe = shared.lock().unwrap();
+        let probe_reserved = reserved_bytes(&mut *probe);
+        assert!(
+            line.starts_with(&format!(
+                "memory: reserved={} prefaulted=0 ceiling=",
+                own + probe_reserved
+            )),
+            "{line}"
+        );
+        assert!(
+            crate::probe_cycle::test_support::tables_resident(&probe)
+                <= crate::probe_cycle::test_support::HUGE_PAGE_SLACK
         );
     }
 
