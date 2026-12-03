@@ -126,6 +126,8 @@ fn capped(sizes: &TextSizes, floor: &TextSizes, cap: u8) -> TextSizes {
         strip_alert: c(sizes.strip_alert, floor.strip_alert),
         strip_safety: c(sizes.strip_safety, floor.strip_safety),
         strip_notice: c(sizes.strip_notice, floor.strip_notice),
+        alert_list: c(sizes.alert_list, floor.alert_list),
+        pair_label: c(sizes.pair_label, floor.pair_label),
     }
 }
 

@@ -192,7 +192,6 @@ pub const MAX_PRESENTATION_UPDATES: usize = 8192;
 const MAX_PAIRS: usize = MAX_TRACKS * (MAX_TRACKS - 1) / 2;
 const CA_CONNECTOR_LAYER: u8 = 12;
 const CA_LABEL_LAYER: u8 = 15;
-const CA_LABEL_SIZE: u8 = 10;
 /// Bytes of a CA label: `CA`. Who the pair is, and doubt about it, are in the CA list and the
 /// connector (dashed for doubt), because a label with two identities cannot be kept clear of the
 /// other text of a dense scope.
@@ -207,11 +206,8 @@ const CA_DASHED_CONNECTORS: usize = 64;
 /// Rows of the CA list below its heading. More active pairs than this are counted in the heading
 /// (`CA n (+k NOT LISTED)`), problem pairs first so a pair that cannot be drawn is never the one
 /// left off.
-const CA_LIST_ROWS: usize = 8;
-const CA_LIST_SIZE: u8 = 10;
-/// Row pitch: the height of a size 10 text row, so rows never overlap.
-const CA_LIST_PITCH_PX: i32 = 16;
-const CA_LIST_MARGIN_PX: i32 = 8;
+const CA_LIST_ROWS: usize = oa_display::core::alert_list::ROWS;
+const CA_LIST_MARGIN_PX: i32 = oa_display::core::alert_list::MARGIN_PX;
 /// Bytes of the list heading (`CA 4294967295 (+4294967295 NOT LISTED)` is 38) and of one row
 /// (two eight-character identities, `/`, `?` and ` NO POSITION`).
 const CA_LIST_HEADING_BYTES: usize = 40;
@@ -219,7 +215,7 @@ const CA_LIST_ROW_BYTES: usize = 33;
 /// Bytes of the note `CA DOUBT NOT DASHED 4294967295` under the CA heading.
 const CA_DOUBT_NOTE_BYTES: usize = 32;
 /// Rows of the MSAW list below its heading `LA <n>`, with the same overflow rule as the CA list.
-const MSAW_LIST_ROWS: usize = 8;
+const MSAW_LIST_ROWS: usize = oa_display::core::alert_list::ROWS;
 /// Bytes of the MSAW heading and of one row: an identity of at most eight characters, ` WARNING`
 /// (or ` CAUTION`, ` LOST`), `?` and ` NO POSITION`.
 const MSAW_LIST_HEADING_BYTES: usize = 40;
@@ -2089,9 +2085,20 @@ pub(crate) struct FurnitureLayout {
 const FURNITURE_GAP_PX: i32 = 4;
 
 pub(crate) fn furniture_layout(top_inset_px: u32) -> FurnitureLayout {
+    furniture_layout_with(top_inset_px, &TEXT_SIZES_TODAY)
+}
+
+/// [`furniture_layout`] with the alert lists at `sizes.alert_list`: their pitch follows the size,
+/// so the coast list and the status area stand lower by what the lists grow.
+pub(crate) fn furniture_layout_with(top_inset_px: u32, sizes: &TextSizes) -> FurnitureLayout {
     use oa_display::core::{coast_list as coast, status_area as status};
     let top = i32::try_from(top_inset_px).unwrap_or(i32::MAX);
-    let list_rows = |rows: usize| i32::try_from(rows).unwrap_or(i32::MAX) * CA_LIST_PITCH_PX;
+    let pitch = alert_list_pitch(sizes.alert_list).unwrap_or(i32::MAX / 64);
+    let list_rows = |rows: usize| {
+        i32::try_from(rows)
+            .unwrap_or(i32::MAX / 64)
+            .saturating_mul(pitch)
+    };
     // The MSAW list: heading and its rows. The CA list: heading, its doubt note and its rows.
     let msaw_end = top + CA_LIST_MARGIN_PX + list_rows(1 + MSAW_LIST_ROWS);
     let ca_end = top + CA_LIST_MARGIN_PX + list_rows(1 + 1 + CA_LIST_ROWS);
@@ -2109,6 +2116,13 @@ pub(crate) fn furniture_layout(top_inset_px: u32) -> FurnitureLayout {
         coast_chars: coast::COAST_LIST_MAX_CHARS,
         status_chars: status::STATUS_AREA_MAX_CHARS,
     }
+}
+
+/// The row pitch of the alert lists at text size `size`: 16 px at 10, growing with the size.
+fn alert_list_pitch(size: u8) -> Result<i32, String> {
+    oa_display::core::alert_list::pitch_px(size)
+        .and_then(|pitch| i32::try_from(pitch).ok())
+        .ok_or_else(|| "alert list row pitch overflows".to_owned())
 }
 
 /// The padded bounds, left and right, of one text row at `size` of `chars` characters.
@@ -3150,12 +3164,25 @@ fn push_ca_connector(
     Ok(())
 }
 
+#[cfg(test)]
 fn render_ca_overlay(
     list: &mut oa_display::core::list::DisplayList,
     projection: &oa_display::core::project::Projection,
     alerts: &[oa_ca::Alert],
     tracks: &[ObservedTrack],
     states: &mut Vec<CaPairState>,
+) -> Result<CaOverlayStats, String> {
+    render_ca_overlay_with(list, projection, alerts, tracks, states, &TEXT_SIZES_TODAY)
+}
+
+/// [`render_ca_overlay`] with the `CA` label drawn at `sizes.pair_label`.
+fn render_ca_overlay_with(
+    list: &mut oa_display::core::list::DisplayList,
+    projection: &oa_display::core::project::Projection,
+    alerts: &[oa_ca::Alert],
+    tracks: &[ObservedTrack],
+    states: &mut Vec<CaPairState>,
+    sizes: &TextSizes,
 ) -> Result<CaOverlayStats, String> {
     let mut stats = CaOverlayStats {
         pairs_examined: u32::try_from(alerts.len()).map_err(|_| "CA alert count overflow")?,
@@ -3201,12 +3228,12 @@ fn render_ca_overlay(
         let mid_y = ((i64::from(point_a.1) + i64::from(point_b.1)) / 2) as i32;
         let label_x = mid_x.clamp(rect.0, rect.2);
         let label_y = mid_y
-            .saturating_sub(i32::from(CA_LABEL_SIZE / 2) * 16)
+            .saturating_sub(i32::from(sizes.pair_label / 2) * 16)
             .clamp(rect.1, rect.3);
         oa_display::core::list::push_text(
             list,
             (label_x, label_y),
-            CA_LABEL_SIZE,
+            sizes.pair_label,
             oa_display::core::list::ALIGN_CENTRE,
             oa_display::core::palette::ALERT,
             CA_LABEL_LAYER,
@@ -3259,6 +3286,7 @@ fn ca_list_row(alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) -> Str
 /// on the scope, are the ones left off. When `doubt_solid` doubted connectors were drawn solid
 /// because of the dash cap, the row under the heading says `CA DOUBT NOT DASHED <n>`. Nothing is
 /// drawn for no pairs.
+#[cfg(test)]
 fn render_ca_list(
     list: &mut oa_display::core::list::DisplayList,
     projection: &oa_display::core::project::Projection,
@@ -3266,6 +3294,26 @@ fn render_ca_list(
     names: &CaNames,
     doubt_solid: u32,
 ) -> Result<CaListStats, String> {
+    render_ca_list_with(
+        list,
+        projection,
+        pairs,
+        names,
+        doubt_solid,
+        &TEXT_SIZES_TODAY,
+    )
+}
+
+/// [`render_ca_list`] with the rows at `sizes.alert_list` on the pitch that follows it.
+fn render_ca_list_with(
+    list: &mut oa_display::core::list::DisplayList,
+    projection: &oa_display::core::project::Projection,
+    pairs: &[(oa_ca::Alert, CaPairState)],
+    names: &CaNames,
+    doubt_solid: u32,
+    sizes: &TextSizes,
+) -> Result<CaListStats, String> {
+    let pitch = alert_list_pitch(sizes.alert_list)?;
     let total = u32::try_from(pairs.len()).map_err(|_| "CA list pair count overflow")?;
     if pairs.is_empty() {
         return Ok(CaListStats::default());
@@ -3290,11 +3338,11 @@ fn render_ca_list(
             .map(|(alert, state)| ca_list_row(alert, *state, names)),
     );
     for (row, text) in texts.enumerate() {
-        let y = top + i32::try_from(row).map_err(|_| "CA list row")? * CA_LIST_PITCH_PX;
+        let y = top + i32::try_from(row).map_err(|_| "CA list row")? * pitch;
         oa_display::core::list::push_text(
             list,
             (x, y * 16),
-            CA_LIST_SIZE,
+            sizes.alert_list,
             oa_display::core::list::ALIGN_RIGHT,
             oa_display::core::palette::ALERT,
             CA_LABEL_LAYER,
@@ -3919,12 +3967,13 @@ fn render_ca_overlay_and_list(
         return Ok(None);
     }
     let mut states = Vec::with_capacity(context.ca_presented.len());
-    let stats = render_ca_overlay(
+    let stats = render_ca_overlay_with(
         &mut s.scope.list,
         &s.scope.view.proj,
         context.ca_presented,
         context.tracks,
         &mut states,
+        &s.sizes,
     )?;
     let mut pairs: Vec<_> = context.ca_presented.iter().copied().zip(states).collect();
     pairs.extend(
@@ -3934,12 +3983,13 @@ fn render_ca_overlay_and_list(
             .map(|alert| (*alert, CaPairState::Suppressed)),
     );
     let doubt_solid = ca_doubt_solid(&pairs)?;
-    render_ca_list(
+    render_ca_list_with(
         &mut s.scope.list,
         &s.scope.view.proj,
         &pairs,
         names,
         doubt_solid,
+        &s.sizes,
     )?;
     Ok(Some(stats))
 }
@@ -4488,12 +4538,25 @@ fn msaw_list_row(entry: &MsawListEntry, names: &CaNames) -> String {
 /// marker cannot be drawn come first, then by severity, so the rows left off when they run out
 /// (`LA <n> (+<k> NOT LISTED)`) are the least severe alerts that show on the scope. Nothing is
 /// drawn for no alerts.
+#[cfg(test)]
 fn render_msaw_list(
     list: &mut oa_display::core::list::DisplayList,
     projection: &oa_display::core::project::Projection,
     entries: &[MsawListEntry],
     names: &CaNames,
 ) -> Result<CaListStats, String> {
+    render_msaw_list_with(list, projection, entries, names, &TEXT_SIZES_TODAY)
+}
+
+/// [`render_msaw_list`] with the rows at `sizes.alert_list` on the pitch that follows it.
+fn render_msaw_list_with(
+    list: &mut oa_display::core::list::DisplayList,
+    projection: &oa_display::core::project::Projection,
+    entries: &[MsawListEntry],
+    names: &CaNames,
+    sizes: &TextSizes,
+) -> Result<CaListStats, String> {
+    let pitch = alert_list_pitch(sizes.alert_list)?;
     use oa_display::core::alert_markers::MarkerState;
     let total = u32::try_from(entries.len()).map_err(|_| "MSAW list alert count overflow")?;
     if entries.is_empty() {
@@ -4523,11 +4586,11 @@ fn render_msaw_list(
             .map(|entry| msaw_list_row(entry, names)),
     );
     for (row, text) in texts.enumerate() {
-        let y = top + i32::try_from(row).map_err(|_| "MSAW list row")? * CA_LIST_PITCH_PX;
+        let y = top + i32::try_from(row).map_err(|_| "MSAW list row")? * pitch;
         oa_display::core::list::push_text(
             list,
             (x, y * 16),
-            CA_LIST_SIZE,
+            sizes.alert_list,
             oa_display::core::list::ALIGN_LEFT,
             oa_display::core::palette::ALERT,
             CA_LABEL_LAYER,
@@ -4611,7 +4674,13 @@ fn append_msaw_markers(
         &s.sizes,
     )
     .map_err(err)?;
-    render_msaw_list(&mut s.scope.list, &s.scope.view.proj, &entries, names)?;
+    render_msaw_list_with(
+        &mut s.scope.list,
+        &s.scope.view.proj,
+        &entries,
+        names,
+        &s.sizes,
+    )?;
     Ok(Some(stats))
 }
 
@@ -6598,6 +6667,7 @@ fn append_lost_notice(
         1,
         u32::from(size) + 2,
     );
+    let list_pitch = alert_list_pitch(sizes.alert_list)?;
     let first_row_y = (inset + CA_LIST_MARGIN_PX) * 16;
     let mut clear_top: Option<i32> = None;
     for row in 0..list.texts.x.len() {
@@ -6611,10 +6681,10 @@ fn append_lost_notice(
         ) else {
             continue;
         };
-        let on_list = row_size == CA_LIST_SIZE
+        let on_list = row_size == sizes.alert_list
             && layer == CA_LABEL_LAYER
             && (x == CA_LIST_MARGIN_PX * 16 || x == (width - CA_LIST_MARGIN_PX) * 16)
-            && (y - first_row_y) % (CA_LIST_PITCH_PX * 16) == 0;
+            && (y - first_row_y) % (list_pitch * 16) == 0;
         if !on_list || text_at(list, row).is_empty() {
             continue;
         }
@@ -6660,7 +6730,7 @@ pub fn surveillance_set_position(
         check_position_fit(&sizes, strip, s.profile.frame_width, s.profile.frame_height)?;
     }
     let inset = plan.top_inset_px();
-    let layout = furniture_layout(inset);
+    let layout = furniture_layout_with(inset, &sizes);
     if s.profile.furniture {
         furniture_fits(
             layout,

@@ -25,16 +25,18 @@ pub enum RowKind {
     SafetyNotes,
     OwnershipLine,
     TrafficNotices,
+    AlertLists,
 }
 
 /// Every row kind, in the order the check reports them.
-pub const ROW_KINDS: [RowKind; 6] = [
+pub const ROW_KINDS: [RowKind; 7] = [
     RowKind::LegendStrip,
     RowKind::StatusStrip,
     RowKind::StatusArea,
     RowKind::SafetyNotes,
     RowKind::OwnershipLine,
     RowKind::TrafficNotices,
+    RowKind::AlertLists,
 ];
 
 /// The name a refusal gives the row kind.
@@ -46,6 +48,7 @@ pub const fn row_name(kind: RowKind) -> &'static str {
         RowKind::SafetyNotes => "safety notes",
         RowKind::OwnershipLine => "ownership line",
         RowKind::TrafficNotices => "traffic notices",
+        RowKind::AlertLists => "alert lists",
     }
 }
 
@@ -109,6 +112,26 @@ fn status_area_bottom(sizes: &TextSizes, inset: u32) -> Result<u32, DisplayError
     add(last_top, row_px(sizes.status_area)?)
 }
 
+/// What both alert lists need at their fullest: the conflict-alert list (heading, doubt note and
+/// eight rows) and the terrain-alert list side by side at the frame's two edges, each as wide as
+/// its longest line, under the strip. The height is the bottom of the last conflict-alert row.
+fn alert_lists_need(sizes: &TextSizes, inset: u32) -> Result<RowNeed, DisplayError> {
+    use crate::core::alert_list;
+    let size = sizes.alert_list;
+    let margin = u32::try_from(alert_list::MARGIN_PX).map_err(|_| overflow())?;
+    let pitch = alert_list::pitch_px(size).ok_or_else(overflow)?;
+    let steps = u32::try_from(alert_list::CA_LINES - 1).map_err(|_| overflow())?;
+    let last_top = add(
+        add(inset, margin)?,
+        pitch.checked_mul(steps).ok_or_else(overflow)?,
+    )?;
+    let one = add(margin, text_px(alert_list::HEADING_CHARS, size)?)?;
+    Ok(RowNeed {
+        width_px: add(one, one)?,
+        height_px: add(last_top, row_px(size)?)?,
+    })
+}
+
 /// What `kind` needs of the frame at `sizes`.
 pub fn row_need(
     kind: RowKind,
@@ -156,6 +179,7 @@ pub fn row_need(
                 px(crate::core::ownership::from_bottom_px(sizes.ownership)?)?,
             )?,
         }),
+        RowKind::AlertLists => alert_lists_need(sizes, inset),
         RowKind::TrafficNotices => {
             let from_bottom = crate::core::traffic::notice_from_bottom(1, sizes.traffic_notice)?;
             Ok(RowNeed {

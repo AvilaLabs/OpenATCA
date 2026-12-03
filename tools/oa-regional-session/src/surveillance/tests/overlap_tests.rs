@@ -181,7 +181,17 @@ fn describe(a: &Ink, b: &Ink) -> String {
 /// the lost-surveillance notice, every strip notice, the probe's banner lines, three
 /// approach-monitor markers, the coast list and status area, and the stamp.
 fn worst_scene(w: u32, h: u32, at: (i32, i32), extra: &[(i32, i32)]) -> Vec<Ink> {
-    worst_scene_with(w, h, at, extra, None).0
+    worst_scene_with(w, h, at, extra, None).items
+}
+
+/// What a built scene gives: its ink, what the last frame decided, the text sizes of the rows of
+/// the pair's two data blocks, and the row anchors and sizes of the two alert lists.
+struct Scene {
+    items: Vec<Ink>,
+    decided: String,
+    block_sizes: Vec<u8>,
+    list_rows: Vec<(i32, i32, u8)>,
+    label_sizes: Vec<u8>,
 }
 
 /// [`worst_scene`] under a position profile, with the tracks, flags and alerts the last frame
@@ -192,7 +202,7 @@ fn worst_scene_with(
     at: (i32, i32),
     extra: &[(i32, i32)],
     viewing: Option<&oa_scope_replay::position::PositionSettings>,
-) -> (Vec<Ink>, String) {
+) -> Scene {
     let mut s = session_at(w, h).expect("a frame that holds the furniture");
     if let Some(viewing) = viewing {
         surveillance_set_position(&mut s, viewing).expect("a profile the frame holds");
@@ -248,7 +258,7 @@ fn worst_scene_with(
     }
     // The pair's own list rows are replaced by the lists at their largest, drawn next.
     for row in 0..s.scope.list.texts.x.len() {
-        let on_list_grid = s.scope.list.texts.size[row] == CA_LIST_SIZE
+        let on_list_grid = s.scope.list.texts.size[row] == s.sizes.alert_list
             && s.scope.list.texts.layer[row] == CA_LABEL_LAYER
             && (s.scope.list.texts.x[row] == 8 * 16
                 || s.scope.list.texts.x[row] == (i32::try_from(w).unwrap() - 8) * 16);
@@ -263,12 +273,12 @@ fn worst_scene_with(
     // The overlay base is where the control redraw starts over: it keeps these rows.
     s.overlay_base = None;
     let ca0 = s.scope.list.texts.x.len();
-    render_ca_list(&mut s.scope.list, &proj, &pairs, &names, 3).expect("CA list");
+    render_ca_list_with(&mut s.scope.list, &proj, &pairs, &names, 3, &s.sizes).expect("CA list");
     let ca1 = s.scope.list.texts.x.len();
     let entries: Vec<MsawListEntry> = (0..12)
         .map(|i| entry(0x100 + i, MarkerState::Warning, true, MsawPlace::NoPosition))
         .collect();
-    render_msaw_list(&mut s.scope.list, &proj, &entries, &names).expect("MSAW list");
+    render_msaw_list_with(&mut s.scope.list, &proj, &entries, &names, &s.sizes).expect("MSAW list");
     let la1 = s.scope.list.texts.x.len();
     set_log_stopped_notice(&mut s, Some(9_999_999));
     set_refused_input_notice(&mut s, Some("REFUSED ABCDEF12 BAD GEOMETRY +90".to_owned()));
@@ -310,11 +320,32 @@ fn worst_scene_with(
         8,
     )
     .expect("controls");
+    let list = &s.scope.list;
+    let block_sizes = (0..list.texts.x.len())
+        .filter(|&row| {
+            list.texts.layer[row] == oa_display::core::traffic::LAYER_BLOCK
+                && text_at(list, row).contains("1234")
+        })
+        .map(|row| list.texts.size[row])
+        .collect();
+    let label_sizes = (0..ca0)
+        .filter(|&row| text_at(list, row) == "CA")
+        .map(|row| list.texts.size[row])
+        .collect();
+    let list_rows = (ca0..la1)
+        .map(|row| (list.texts.x[row], list.texts.y[row], list.texts.size[row]))
+        .collect();
     let items = ink_items(
         &s.scope.list,
         &[("CA list", ca0..ca1), ("LA list", ca1..la1)],
     );
-    (items, decided)
+    Scene {
+        items,
+        decided,
+        block_sizes,
+        list_rows,
+        label_sizes,
+    }
 }
 
 /// Spots of the pair, as fractions of the frame, over the corners, the centre where the notice
@@ -486,6 +517,9 @@ struct Checked {
     cut: Vec<String>,
     alert_texts: Vec<String>,
     decided: Vec<String>,
+    block_sizes: Vec<u8>,
+    list_rows: Vec<(i32, i32, u8)>,
+    label_sizes: Vec<u8>,
 }
 
 fn check_at(position: &oa_scope_replay::position::PositionSettings) -> Checked {
@@ -495,10 +529,17 @@ fn check_at(position: &oa_scope_replay::position::PositionSettings) -> Checked {
         cut: Vec::new(),
         alert_texts: Vec::new(),
         decided: Vec::new(),
+        block_sizes: Vec::new(),
+        list_rows: Vec::new(),
+        label_sizes: Vec::new(),
     };
     for at in spots(w, h) {
-        let (items, decided) = worst_scene_with(w, h, at, &[], Some(position));
+        let scene = worst_scene_with(w, h, at, &[], Some(position));
+        let (items, decided) = (scene.items, scene.decided);
         out.decided.push(decided);
+        out.block_sizes.extend(scene.block_sizes);
+        out.list_rows.extend(scene.list_rows);
+        out.label_sizes.extend(scene.label_sizes);
         let (wi, hi) = (i32::try_from(w).unwrap(), i32::try_from(h).unwrap());
         for item in &items {
             let listed = item.owner == "CA list" || item.owner == "LA list";
@@ -529,7 +570,7 @@ fn describe_item(i: &Ink) -> String {
 // Derivation: the worst scene (data blocks, a conflict pair, the terrain list, the lost notice and
 // both alert lists at their largest) is built at 1920 x 1080 with 10 px data blocks, and no row of
 // an alert list or the notice is cut by the frame, none is overlapped by another owner's ink.
-// REQ: OA-DSP-127
+// REQ: OA-DSP-127, OA-DSP-129
 #[test]
 fn with_10_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080() {
     let c = check_at(&POSITION_10);
@@ -540,10 +581,13 @@ fn with_10_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080() {
         c.overlaps.join("\n")
     );
     assert!(!c.alert_texts.is_empty());
+    assert!(!c.block_sizes.is_empty() && c.block_sizes.iter().all(|&px| px == 10));
+    assert!(c.list_rows.iter().all(|r| r.2 == 10));
+    assert!(!c.label_sizes.is_empty() && c.label_sizes.iter().all(|&px| px == 10));
 }
 
 // The same at 17 px data blocks.
-// REQ: OA-DSP-127
+// REQ: OA-DSP-127, OA-DSP-129
 #[test]
 fn with_17_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080() {
     let c = check_at(&POSITION_17);
@@ -553,6 +597,13 @@ fn with_17_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080() {
         "OVERLAPS:\n{}",
         c.overlaps.join("\n")
     );
+    // The blocks and both lists are drawn at the profile's size in the scene itself, and each
+    // list is full: the conflict list a heading, a note and eight rows, the terrain list a
+    // heading and eight rows, at each of the seven spots.
+    assert!(!c.block_sizes.is_empty() && c.block_sizes.iter().all(|&px| px == 17));
+    assert!(c.list_rows.iter().all(|r| r.2 == 17));
+    assert!(!c.label_sizes.is_empty() && c.label_sizes.iter().all(|&px| px == 17));
+    assert_eq!(c.list_rows.len(), 7 * (10 + 9));
 }
 
 // Only drawing differs between the two sizes: the same alert rows are listed and the same tracks,
@@ -568,4 +619,138 @@ fn the_same_alerts_are_listed_and_decided_at_10_px_and_at_17_px() {
         .decided
         .iter()
         .all(|d| d.contains("ca_open") || !d.is_empty()));
+}
+
+/// The anchor and size of one list row.
+type ListRow = (i32, i32, u8);
+
+/// The alert lists at `px` on a frame whose strip is `inset` px tall, both full: the anchors and
+/// sizes of every row of the conflict list (right) and of the terrain list (left).
+fn full_lists_at(px: u8, inset: u32) -> (Vec<ListRow>, Vec<ListRow>) {
+    let sizes = TextSizes {
+        alert_list: px,
+        ..TEXT_SIZES_TODAY
+    };
+    let proj = oa_display::core::project::projection_new(
+        410_000_000,
+        -870_000_000,
+        100.0,
+        1920,
+        1080,
+        inset,
+    )
+    .expect("a projection");
+    let (_, alert, _) = pair_session();
+    let names = CaNames::new();
+    let mut list = oa_display::core::list::list_new(oa_display::core::list::ListCaps {
+        lines: 0,
+        rects: 0,
+        circles: 0,
+        polylines: 0,
+        poly_vertices: 0,
+        texts: 40,
+        text_bytes: 2_000,
+    })
+    .expect("list");
+    let pairs = vec![(alert, CaPairState::NoPosition); 12];
+    render_ca_list_with(&mut list, &proj, &pairs, &names, 3, &sizes).expect("CA list");
+    let first_msaw = list.texts.x.len();
+    let entries: Vec<MsawListEntry> = (0..12)
+        .map(|i| entry(0x100 + i, MarkerState::Warning, true, MsawPlace::NoPosition))
+        .collect();
+    render_msaw_list_with(&mut list, &proj, &entries, &names, &sizes).expect("MSAW list");
+    let rows = |range: std::ops::Range<usize>| {
+        range
+            .map(|r| (list.texts.x[r], list.texts.y[r], list.texts.size[r]))
+            .collect::<Vec<_>>()
+    };
+    (rows(0..first_msaw), rows(first_msaw..list.texts.x.len()))
+}
+
+// Derivation: the rows stand `top_inset + 8` px under the frame top, one pitch apart, and the
+// pitch is 16 at 10 px and grows by 7/6 px a step (16 + 3 * 7 / 6 = 19 at 13, 16 + 7 * 7 / 6 = 24 at
+// 17). The conflict list (heading, note, eight rows) is at the right edge, the terrain list
+// (heading, eight rows) at the left, each row at the size.
+// REQ: OA-DSP-129
+#[test]
+fn the_alert_list_rows_stand_at_the_exact_pitch_and_top_for_10_13_and_17_px() {
+    for (px, pitch) in [(10u8, 16i32), (13, 19), (17, 24)] {
+        let inset = 150u32;
+        let (ca, la) = full_lists_at(px, inset);
+        assert_eq!((ca.len(), la.len()), (10, 9), "{px}");
+        let top = i32::try_from(inset).unwrap() + 8;
+        for (i, row) in ca.iter().enumerate() {
+            assert_eq!(
+                *row,
+                (
+                    (1920 - 8) * 16,
+                    (top + i32::try_from(i).unwrap() * pitch) * 16,
+                    px
+                )
+            );
+        }
+        for (i, row) in la.iter().enumerate() {
+            assert_eq!(
+                *row,
+                (8 * 16, (top + i32::try_from(i).unwrap() * pitch) * 16, px)
+            );
+        }
+        // The furniture stands 4 px under the last row of each list.
+        let layout = furniture_layout_with(
+            inset,
+            &TextSizes {
+                alert_list: px,
+                ..TEXT_SIZES_TODAY
+            },
+        );
+        assert_eq!(layout.coast_top_px, top + 9 * pitch + 4, "{px}");
+        assert_eq!(layout.status_top_px, top + 10 * pitch + 4, "{px}");
+    }
+    assert_eq!(furniture_layout(150).coast_top_px, 150 + 8 + 9 * 16 + 4);
+}
+
+// Derivation: the same twelve pairs and twelve terrain alerts are listed in the same order at 10
+// and at 17 px: only the anchors and the size differ.
+// REQ: OA-DSP-129
+#[test]
+fn the_alert_lists_hold_the_same_rows_in_the_same_order_at_every_size() {
+    let sizes_of = |px: u8| {
+        let sizes = TextSizes {
+            alert_list: px,
+            ..TEXT_SIZES_TODAY
+        };
+        let proj = oa_display::core::project::projection_new(
+            410_000_000,
+            -870_000_000,
+            100.0,
+            1920,
+            1080,
+            150,
+        )
+        .unwrap();
+        let (_, alert, _) = pair_session();
+        let mut names = CaNames::new();
+        names.insert(0x123456, callsign("UAL123"));
+        let mut list = oa_display::core::list::list_new(oa_display::core::list::ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 40,
+            text_bytes: 2_000,
+        })
+        .unwrap();
+        let pairs = vec![(alert, CaPairState::OffMap); 12];
+        let stats = render_ca_list_with(&mut list, &proj, &pairs, &names, 0, &sizes).unwrap();
+        let texts: Vec<String> = (0..list.texts.x.len())
+            .map(|r| text_at(&list, r).to_owned())
+            .collect();
+        (stats.not_listed, texts)
+    };
+    let (a, b, c) = (sizes_of(10), sizes_of(13), sizes_of(17));
+    assert_eq!(a.0, 4);
+    assert_eq!(a.1.len(), 9);
+    assert_eq!(a, b);
+    assert_eq!(a, c);
 }
