@@ -34,10 +34,10 @@ use crate::{
 
 const S: i64 = 1_000_000_000;
 
-struct Lcg(u64);
+pub(crate) struct Lcg(pub(crate) u64);
 
 impl Lcg {
-    fn next(&mut self) -> f64 {
+    pub(crate) fn next(&mut self) -> f64 {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -47,7 +47,7 @@ impl Lcg {
     fn below(&mut self, n: u64) -> u64 {
         ((self.next() * n as f64) as u64).min(n - 1)
     }
-    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+    pub(crate) fn range(&mut self, lo: f64, hi: f64) -> f64 {
         lo + self.next() * (hi - lo)
     }
 }
@@ -67,7 +67,7 @@ fn vol(h_m: f64, v_ft: f64) -> Volume {
     }
 }
 
-fn config() -> CaConfig {
+pub(crate) fn config() -> CaConfig {
     CaConfig {
         max_tracks: 512,
         max_open: 512,
@@ -111,7 +111,7 @@ fn rig(c: &CaConfig, alert_capacity: usize) -> Rig {
     }
 }
 
-fn track(g: &mut Lcg, lat: f64, lon: f64, addr: u32, fast: bool) -> CaTrack {
+pub(crate) fn track(g: &mut Lcg, lat: f64, lon: f64, addr: u32, fast: bool) -> CaTrack {
     let speed = if fast { g.range(0.0, 250.0) } else { 0.0 };
     let hdg = g.range(0.0, core::f64::consts::TAU);
     let known = g.below(10) != 0;
