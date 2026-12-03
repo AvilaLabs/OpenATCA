@@ -316,6 +316,9 @@ pub const HOLD_RELEASE_NONE: u8 = 0;
 pub const HOLD_RELEASE_STARVED: u8 = 1;
 /// Release by the per-track denial record ([`HOLD_DENIED_PLOTS`], two radars, one scan).
 pub const HOLD_RELEASE_DENIED: u8 = 2;
+/// [`HOLD_RELEASE_DENIED`], and an ambiguous plot whose alternate track meets the release
+/// condition goes to the released track with the older last update (the selected one on a tie).
+pub const HOLD_RELEASE_ALTERNATE: u8 = 3;
 /// Held plots of a track (as selected key or as the competitor) since its last update that
 /// release the next one, from at least two radars and after [`HOLD_DENIED_SCANS`] scans.
 pub const HOLD_DENIED_PLOTS: u8 = 3;

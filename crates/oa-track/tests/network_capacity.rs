@@ -408,6 +408,10 @@ struct Identity {
     extra_bad: usize,
     /// Keys that took plots of more than one radar flight (swap or merge).
     multi_label_keys: usize,
+    /// The target index of each extra, and how many of them have their first track live: a twin
+    /// of an aircraft already tracked, not a ghost.
+    extra_targets: Vec<usize>,
+    extra_twin_of_live: usize,
 }
 
 fn identity_audit(f: &Fusion, ts: &[Target], feed: &Feed, t_ns: i64) -> Identity {
@@ -451,12 +455,34 @@ fn identity_audit(f: &Fusion, ts: &[Target], feed: &Feed, t_ns: i64) -> Identity
             !(k >= RADAR_KEY_BASE && flagged && one_target)
         })
         .count();
+    let target_of = |k: u32| {
+        let l = labels_of.get(&k)?;
+        (l.len() == 1).then(|| feed.radar_target[*l.iter().next()? as usize])
+    };
+    let extra_targets: Vec<usize> = extras.iter().filter_map(|&k| target_of(k)).collect();
+    let extra_twin_of_live = extra_targets
+        .iter()
+        .filter(|&&i| {
+            if ts[i].kind == Kind::Both {
+                live.contains(&ts[i].addr)
+            } else {
+                feed.radar_target
+                    .iter()
+                    .position(|&x| x == i)
+                    .and_then(|fi| keys_of.get(&(fi as u32)))
+                    .and_then(|ks| ks.first())
+                    .is_some_and(|k| live.contains(k))
+            }
+        })
+        .count();
     Identity {
         live: live.len(),
         missing,
         extra: extras.len(),
         extra_bad,
         multi_label_keys: labels_of.values().filter(|l| l.len() > 1).count(),
+        extra_targets,
+        extra_twin_of_live,
     }
 }
 
@@ -1173,18 +1199,27 @@ fn variant_line(v: u8, n: usize, r: &Run) -> String {
         .iter()
         .map(|s| s.worst_m)
         .fold(0.0, |a: f64, b| if b > a { b } else { a });
+    let worst_who = r
+        .snaps
+        .iter()
+        .max_by(|a, b| a.worst_m.total_cmp(&b.worst_m))
+        .map_or(String::new(), |s| format!("t={} s {}", s.t_s, s.worst_who));
     format!(
         "V{v} {n:>6}: untracked@72s {:>3}, untracked@end {:>3}, swapped keys {}, extras {}, \
-         worst error {:.0} m, p95@end {:.1} m, refused {refused}, held {}, forced {}, \
+         worst error {:.0} m ({}), p95@end {:.1} m, refused {refused}, held {}, forced {}, \
+         bad extras {}, extras that twin a live aircraft {}, \
          CPU/rotation {:.3} s, reserved {:.1} MiB, RSS {:.0} MiB\n",
         first.map_or(0, |s| s.n - s.tracked),
         last.map_or(0, |s| s.n - s.tracked),
         r.identity.multi_label_keys,
         r.identity.extra,
         worst,
+        worst_who,
         last.map_or(f64::NAN, |s| s.p95_m),
         r.stats.held,
         r.stats.held_forced,
+        r.identity.extra_bad,
+        r.identity.extra_twin_of_live,
         cpu(r.timing.submit_cpu + r.timing.advance_cpu),
         r.owned_bytes as f64 / 1_048_576.0,
         r.rss_mib,
@@ -1198,7 +1233,8 @@ fn variant_line(v: u8, n: usize, r: &Run) -> String {
 #[ignore = "report-only: the four sizes under each hold-release variant, always fails to print"]
 fn capacity_variants_report() {
     let mut all = String::new();
-    for v in 0..=2u8 {
+    let mut v0_extras: Vec<(usize, Vec<usize>)> = Vec::new();
+    for v in [0u8, 2, 3] {
         set_variant(Some(v));
         for (n, run_s) in [
             (300usize, 120i64),
@@ -1208,6 +1244,29 @@ fn capacity_variants_report() {
         ] {
             let (_, run) = run_case(n, run_s, &[72, 96, run_s]);
             all += &variant_line(v, n, &run);
+            if v == 0 {
+                v0_extras.push((n, run.identity.extra_targets.clone()));
+            } else if let Some((_, base)) = v0_extras.iter().find(|e| e.0 == n) {
+                let new: Vec<usize> = run
+                    .identity
+                    .extra_targets
+                    .iter()
+                    .filter(|t| !base.contains(t))
+                    .copied()
+                    .collect();
+                all += &format!("    V{v} {n}: extras of targets V0 has none for: {new:?}\n");
+            }
+            if n == 10_500 {
+                let mut cpu = Vec::new();
+                for _ in 0..2 {
+                    let (_, again) = run_case(n, run_s, &[72, 96, run_s]);
+                    cpu.push(again.timing.submit_cpu + again.timing.advance_cpu);
+                }
+                all += &format!(
+                    "    V{v} 10500 CPU of two more repeats: {:?} ns total\n",
+                    cpu
+                );
+            }
         }
     }
     set_variant(None);

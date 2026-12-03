@@ -860,7 +860,7 @@ fn starvation_noisy_twins_are_not_starved_of_plots() {
 #[ignore = "report-only: the noisy twin and pair runs under each variant, always fails to print"]
 fn noisy_variants_report() {
     let mut all = String::new();
-    for v in 0..=2u8 {
+    for v in [0u8, 2, 3] {
         set_variant(Some(v));
         all += &format!("== V{v}\none aircraft, gaps of each key (s) per seed:\n");
         let (mut worst, mut held, mut forced) = (0i64, 0u64, 0u64);

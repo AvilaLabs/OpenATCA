@@ -83,16 +83,16 @@ use crate::fusion_params::{
     CAND_IX_MAX, CAND_MAX_ACCEL_MPS2, CAND_MAX_SPEED_MPS, CAND_MAX_VRATE_FPS, CAND_ORDER_WORDS,
     CAND_SLACK_M, COARSE_M, COARSE_STD_M, GATE_H_CHI2, GATE_MANEUVER_MAX_DT_S, GATE_MANEUVER_MPS2,
     GATE_TOTAL_CHI2, GATE_VRATE_SIGMA_FPM, GATE_V_CHI2, HARD_GATE_CHI2, HOLD_DENIED_PLOTS,
-    HOLD_DENIED_SCANS, HOLD_MAX_RUN, HOLD_RELEASE_DENIED, HOLD_RELEASE_STARVED, HOLD_STARVE_SCANS,
-    INIT_CELL_M, INIT_STD_M, INIT_WIDE_MAX, KEY_RADAR_BASE, KEY_TABLE_SLOTS, MAX_ASSOC_ORDER_WORK,
-    MAX_ASSOC_TRACKS, MAX_BUCKET_PAIRS, MAX_BUCKET_PLOTS, MAX_BUCKET_POLAR_WORK, MAX_BUCKET_TESTS,
-    MAX_CANDIDATES, MAX_INIT_WORK, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
-    MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS, MAX_TRACK_RECS, NETWORK_BUCKET_PAIRS_MAX,
-    NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS, NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX,
-    RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX,
-    REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES,
-    REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
-    RESCUED_COST_FRACTION, WIDE_TRACKS_MAX,
+    HOLD_DENIED_SCANS, HOLD_MAX_RUN, HOLD_RELEASE_ALTERNATE, HOLD_RELEASE_DENIED,
+    HOLD_RELEASE_STARVED, HOLD_STARVE_SCANS, INIT_CELL_M, INIT_STD_M, INIT_WIDE_MAX,
+    KEY_RADAR_BASE, KEY_TABLE_SLOTS, MAX_ASSOC_ORDER_WORK, MAX_ASSOC_TRACKS, MAX_BUCKET_PAIRS,
+    MAX_BUCKET_PLOTS, MAX_BUCKET_POLAR_WORK, MAX_BUCKET_TESTS, MAX_CANDIDATES, MAX_INIT_WORK,
+    MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS, MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS,
+    MAX_TRACK_RECS, NETWORK_BUCKET_PAIRS_MAX, NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS,
+    NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX, RADAR_DISAGREE_SCANS, RADAR_INIT_M,
+    RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX, REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS,
+    REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES, REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS,
+    REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX, RESCUED_COST_FRACTION, WIDE_TRACKS_MAX,
 };
 use crate::params::{ALT_BASE_SIGMA_FT, NS_PER_S, OOO_WINDOW_NS};
 use crate::radar::{
@@ -3104,6 +3104,12 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         };
         let key = info.m.addr;
         let ambiguous = assoc_ambiguous(&f.assoc).get(a).copied().unwrap_or(false);
+        let to_alt = (hold && ambiguous && f.cfg.hold_release == HOLD_RELEASE_ALTERNATE)
+            .then(|| alternate_choice(f, a, info, &pairs, &infos, p.time_ns, r8))
+            .flatten()
+            .and_then(|ix| infos.get(ix as usize).map(|i| (ix, i)));
+        let (k, info) = to_alt.unwrap_or((k, info));
+        let key = info.m.addr;
         let hold_run = f.hold_run.get(&(key, r8)).map_or(0, |h| h.run);
         let mut held = false;
         let mut forced = false;
@@ -3807,9 +3813,36 @@ fn hold_released(f: &Fusion, key: u32, last_ns: i64, t_ns: i64, r8: u16) -> bool
     }
 }
 
+/// The pair index of the alternate track when the test-only rule [`HOLD_RELEASE_ALTERNATE`] sends
+/// plot `a` to it: the alternate meets the release condition, no other plot of this radar took it
+/// in the bucket (a track takes one plot per radar and bucket), and either the selected track
+/// does not meet the condition or the alternate was updated earlier. Its pair already passed the
+/// gates, so nothing else is checked.
+fn alternate_choice(
+    f: &Fusion,
+    a: usize,
+    sel: &PairInfo,
+    pairs: &[Pair],
+    infos: &[PairInfo],
+    t_ns: i64,
+    r8: u16,
+) -> Option<u32> {
+    let ix = *assoc_alternate_pair(&f.assoc).get(a)?;
+    let alt = infos.get(ix as usize)?;
+    let alt_track = pairs.get(ix as usize)?.track;
+    let taken = assoc_pair_of(&f.assoc)
+        .iter()
+        .any(|&x| pairs.get(x as usize).is_some_and(|q| q.track == alt_track));
+    if taken || !hold_released(f, alt.m.addr, alt.last_ns, t_ns, r8) {
+        return None;
+    }
+    let sel_released = hold_released(f, sel.m.addr, sel.last_ns, t_ns, r8);
+    (!sel_released || alt.last_ns < sel.last_ns).then_some(ix)
+}
+
 /// Whether the rule keeps the denial records (the table is allocated for it).
 fn denial_rule(rule: u8) -> bool {
-    rule == HOLD_RELEASE_DENIED
+    rule == HOLD_RELEASE_DENIED || rule == HOLD_RELEASE_ALTERNATE
 }
 
 /// Counts a plot of radar `r8` held for the track `key` (last updated at `last_ns`), as selected
