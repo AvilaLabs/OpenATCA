@@ -718,6 +718,24 @@ This check is a library. No product binary runs it yet, and it never removes or 
   - **Limits.** Codes ending in 00, 1200, and absent, garbled or invalid codes never count, so the flag can't
     see two aircraft on the same code or with no code (OA-TRK-323). The flag is above the low byte, so the
     canonical row, the output digest and spill files don't hold it, and no scope draws it yet.
+- **OA-TRK-431** `O_RADARS_SPLIT` (1024) marks every row of a radar-only track on which two radars' applied plots
+  lie apart: each radar with at least 6 applied plots has a running mean (at most 16 plots, then exponential) of its
+  residuals from the track's predicted position in east-north metres, and some pair's means are at least 100 m
+  apart with a chi-square (2 degrees of freedom, the summed covariances of the two means) above 100 on 3
+  observations in a row. It clears after 3 observations without such a pair, or when fewer than 2 radars have a
+  plot in the last `RADAR_DISAGREE_SCANS` of their scans. It reads no Mode 3/A code and changes no position, gate or
+  assignment. The detector is off unless a caller turns it on with `fusion_set_radar_split`, and nothing in the
+  repository does.
+  - **Freeing.** With `free_plots` also set, the plots of the later radar of a flagged track (the radar that first
+    had a plot applied to it later) are not offered to that track in association and stay free, so that radar's own
+    candidate can form. No other gate or assignment changes. Both switches are off by default and with them off the
+    output is byte-identical to the build without the detector.
+  - **Counts.** `fusion_split_stats` counts onsets, evicted radar slots, tracks left without a record (at most
+    4,096 are followed) and freed plots.
+  - **Limits.** A radar bias that registration has not removed, or a turn the filter lags, makes one aircraft look
+    split; the report in `crates/oa-track/tests/radar_split.rs` gives the rates. Two aircraft too close for the radars'
+    plot noise are not seen. The flag is above the low byte, so the canonical row, the output digest and spill files
+    don't hold it.
 - **OA-TRK-430** A tracker output table made with `output_new_with_meas` carries one more column, `meas_ns`, with one
   entry per row: the time of the newest measurement the tracker applied to the track when it wrote the row, taken
   from the track's own last-update time. A measurement the tracker refused (position gate, plausibility, a failed
