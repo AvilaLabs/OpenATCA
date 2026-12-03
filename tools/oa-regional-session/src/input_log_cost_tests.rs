@@ -127,3 +127,161 @@ fn input_log_cost_at_one_thousand_and_ten_thousand_aircraft() {
         let _ = writeln!(std::io::stderr(), "{line}");
     }
 }
+
+/// Mean, p50 and p99 of one stage, in milliseconds.
+struct Stage {
+    name: &'static str,
+    ms: Vec<f64>,
+}
+
+impl Stage {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            ms: Vec::new(),
+        }
+    }
+
+    fn time<T>(&mut self, work: impl FnOnce() -> T) -> T {
+        let before = Instant::now();
+        let out = work();
+        self.ms.push(before.elapsed().as_secs_f64() * 1000.0);
+        out
+    }
+
+    fn mean(&self) -> f64 {
+        self.ms.iter().sum::<f64>() / self.ms.len().max(1) as f64
+    }
+
+    fn line(&self) -> String {
+        let (p50, p99) = percentiles(self.ms.clone());
+        format!(
+            "  {:<28} p50 {:>8.3}  p99 {:>8.3}  mean {:>8.3} ms",
+            self.name,
+            p50,
+            p99,
+            self.mean()
+        )
+    }
+}
+
+/// Times every stage of the log's work on one frame's input, per frame, on a real file log. The
+/// stages repeat the log's own steps on a shadow file with the same bytes (the log's steps are
+/// private to one call), after the real call has run, so the sum is compared with the real added
+/// time and the gap is stated.
+fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft,
+        variant: LoadVariant::Conus,
+    });
+    let view = centre_for(LoadVariant::Conus);
+    let batches: Vec<_> = (1..=warmup + frames)
+        .map(|s| load.batch(s).unwrap())
+        .collect();
+    let mut runtime = new_runtime(view, profile_for(true), false).unwrap();
+    let mut free = Vec::new();
+    for (index, batch) in batches.iter().enumerate() {
+        let before = Instant::now();
+        regional_step(&mut runtime, batch).unwrap();
+        if index >= warmup as usize {
+            free.push(before.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    drop(runtime);
+    let dir = std::env::temp_dir().join(format!("oa-log-stage-{}-{aircraft}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut runtime = new_runtime(view, profile_for(true), false).unwrap();
+    let mut log =
+        FileLog::create(&dir.join("s.oalog"), regional_adaptation_sha256(&runtime)).unwrap();
+    let mut shadow = std::fs::File::create(dir.join("shadow")).unwrap();
+    let mut shadow_evidence =
+        std::io::BufWriter::new(std::fs::File::create(dir.join("shadow.ev")).unwrap());
+    let names = [
+        "encode",
+        "record sha256",
+        "write+flush",
+        "fsync",
+        "pixel digest",
+        "state format",
+        "state sha256",
+        "alerts digest",
+        "evidence line write",
+    ];
+    let mut stages: Vec<Stage> = names.into_iter().map(Stage::new).collect();
+    let (mut total, mut added, mut debug_bytes, mut record_bytes, mut sum) =
+        (Vec::new(), Vec::new(), 0, 0, Vec::new());
+    for (index, batch) in batches.iter().enumerate() {
+        let input = LogInput::Step {
+            batch: batch.clone(),
+            stamp: crate::commands::read_stamp(),
+        };
+        let before = Instant::now();
+        let applied = log.apply(&mut runtime, &input);
+        let whole = before.elapsed().as_secs_f64() * 1000.0;
+        let Some(frame) = applied.frame.as_deref() else {
+            continue;
+        };
+        let at = |stage: &Stage| stage.ms.last().copied().unwrap_or(0.0);
+        let (_, body) = stages[0].time(|| crate::input_log::encode_input(&input).unwrap());
+        record_bytes = body.len();
+        let mut record = body.clone();
+        record.extend_from_slice(&[0; 32]);
+        let digest = stages[1].time(|| oa_sha256::sha256(&record));
+        record.extend_from_slice(&digest);
+        stages[2].time(|| {
+            shadow.write_all(&record).unwrap();
+            shadow.flush().unwrap();
+        });
+        stages[3].time(|| shadow.sync_data().unwrap());
+        stages[4].time(|| oa_sha256::sha256(crate::runtime::regional_pixels(&runtime).unwrap()));
+        let text = stages[5].time(|| format!("{frame:?}"));
+        debug_bytes = text.len();
+        stages[6].time(|| oa_sha256::sha256(text.as_bytes()));
+        stages[7]
+            .time(|| oa_sha256::sha256(format!("{:?}", frame.surveillance.ca_open).as_bytes()));
+        stages[8]
+            .time(|| writeln!(shadow_evidence, "{index}\t{}", applied.evidence.line()).unwrap());
+        if index >= warmup as usize {
+            total.push(whole);
+            added.push(whole - free[index - warmup as usize]);
+            sum.push(stages.iter().map(at).sum::<f64>());
+        } else {
+            for stage in &mut stages {
+                stage.ms.pop();
+            }
+        }
+    }
+    let _ = log.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+    let (added50, added99) = percentiles(added.clone());
+    let (sum50, sum99) = percentiles(sum.clone());
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    let mut out = format!(
+        "input log stages, synthetic, {aircraft} aircraft, {} frames (ms per frame)\n",
+        added.len()
+    );
+    for stage in &stages {
+        out.push_str(&stage.line());
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "  sum of stages                p50 {sum50:>8.3}  p99 {sum99:>8.3}  mean {:>8.3} ms\n  added by log (logged - free) p50 {added50:>8.3}  p99 {added99:>8.3}  mean {:>8.3} ms\n  gap added - sum, mean        {:>8.3} ms (stages run on a shadow file after the real call; cache and fsync state differ)\n  whole logged frame mean      {:>8.3} ms\n  one record body {record_bytes} bytes; the state Debug text {debug_bytes} bytes, so the String peaks at {debug_bytes}..{} bytes (growth doubling) beside the frame\n",
+        mean(&sum), mean(&added), mean(&added) - mean(&sum), mean(&total), debug_bytes * 2,
+    ));
+    out
+}
+
+// Release only: the lane workflow with `release` and the filter `input_log_cost`.
+// REQ: OA-REG-006
+#[test]
+fn input_log_stages_at_one_thousand_and_ten_thousand_aircraft() {
+    if cfg!(debug_assertions) {
+        assert!(stage_table(60, 2, 4).contains("60 aircraft"));
+        return;
+    }
+    for aircraft in [1_000, 10_000] {
+        let _ = writeln!(std::io::stderr(), "{}", stage_table(aircraft, 12, 60));
+    }
+}

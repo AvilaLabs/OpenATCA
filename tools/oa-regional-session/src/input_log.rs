@@ -150,7 +150,7 @@ pub enum AuditChain {
     Entry,
 }
 
-fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
+pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
     let mut enc = Enc::new();
     let kind = match input {
         LogInput::Step { batch, stamp } => {
