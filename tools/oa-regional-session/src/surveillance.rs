@@ -443,6 +443,9 @@ pub struct Surveillance {
     route_conform: Option<Box<crate::route_conform::RouteConform>>,
     /// The route conformance lines of the status strip for this frame; empty when not configured.
     notice_route: Vec<String>,
+    /// The holds notice of this cutoff (OA-DSP-125); `None` unless the run has hold limits and a
+    /// hold has a passed EFC or a gone flight, or its list was refused.
+    notice_hold: Option<String>,
     /// Aircraft whose first report the tracker holds unconfirmed, drawn as a plain display-only
     /// symbol until the tracker confirms the track or the report ages out. Display only: nothing
     /// here is read by the tracker, conflict alert or terrain warning.
@@ -876,6 +879,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         alt_conform: source.alt_conform.clone(),
         route_conform: source.route_conform.clone(),
         notice_route: source.notice_route.clone(),
+        notice_hold: source.notice_hold.clone(),
         first_reports: source.first_reports.clone(),
         first_reports_enabled: source.first_reports_enabled,
         first_reports_expired: source.first_reports_expired,
@@ -1817,6 +1821,7 @@ pub fn surveillance_new_with_profile_and_ca(
         alt_conform: BTreeMap::new(),
         route_conform: None,
         notice_route: Vec::new(),
+        notice_hold: None,
         first_reports: BTreeMap::new(),
         first_reports_enabled: true,
         first_reports_expired: 0,
@@ -2560,6 +2565,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_refused_inputs = None;
     s.notice_log_stopped = None;
     s.notice_route.clear();
+    s.notice_hold = None;
     s.data_blocks_decluttered = 0;
     s.ownership_clipped = false;
     s.priority_text_start = None;
@@ -4253,6 +4259,7 @@ fn strip_notice_parts(s: &Surveillance) -> Result<(Option<String>, Vec<String>),
         loss.push(tracks_not_shown_text(s.notice_tracks_not_shown));
     }
     loss.extend(s.notice_route.iter().cloned());
+    loss.extend(s.notice_hold.iter().cloned());
     if let Some(text) = alert_track_lost_text(&s.notice_lost_tracks) {
         loss.push(text);
     }
@@ -4332,6 +4339,14 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;
     }
     let unaudited = s.ended_controls.audit_unwritten();
+    if let Some(hold) = s.notice_hold.as_deref() {
+        let max = regional_status_plan()?
+            .row(StatusStripRow::TrackLoss)
+            .ok_or("track-loss notice row is unavailable")?
+            .max_chars();
+        let text = loss_row_with_hold(s, &loss, hold, unaudited, max);
+        return push_strip_notice(s, StatusStripRow::TrackLoss, &text);
+    }
     if s.notice_log_stopped.is_some() || unaudited > 0 {
         let max = regional_status_plan()?
             .row(StatusStripRow::TrackLoss)
@@ -4409,6 +4424,54 @@ fn loss_row_with_lead_lines(
         text.truncate(max);
     }
     text
+}
+
+/// The track-loss row of a frame that carries the holds notice (OA-DSP-125). The notices are
+/// joined in their order, the holds notice after the route lines. When they are over the row, the
+/// ones given up are the last that are not the holds notice, a lost alert track or a log line, and
+/// the row says how many with `+N MORE NOTICES`. A row with no holds notice never comes here, so
+/// no other frame changes.
+fn loss_row_with_hold(
+    s: &Surveillance,
+    loss: &[String],
+    hold: &str,
+    unaudited: u64,
+    max: usize,
+) -> String {
+    let mut lead: Vec<String> = Vec::new();
+    lead.extend(s.notice_log_stopped.map(log_stopped_text));
+    if unaudited > 0 {
+        lead.push(alert_end_not_audited_text(unaudited));
+    }
+    let lost = alert_track_lost_text(&s.notice_lost_tracks);
+    let protected = |text: &str| text == hold || lost.as_deref() == Some(text);
+    let build = |parts: &[&str], dropped: usize| {
+        let mut all: Vec<String> = lead.clone();
+        all.extend(parts.iter().map(|part| (*part).to_owned()));
+        if dropped > 0 {
+            all.push(format!("+{dropped} MORE NOTICES"));
+        }
+        all.join(" | ")
+    };
+    let mut parts: Vec<&str> = loss.iter().map(String::as_str).collect();
+    let mut dropped = 0usize;
+    while build(&parts, dropped).len() > max {
+        match parts.iter().rposition(|part| !protected(part)) {
+            Some(index) => {
+                parts.remove(index);
+                dropped += 1;
+            }
+            None => break,
+        }
+    }
+    let mut text = build(&parts, dropped);
+    text.truncate(max);
+    text
+}
+
+/// Sets the holds notice of this cutoff (drawn on the track-loss row of the strip).
+pub(crate) fn set_hold_notice(s: &mut Surveillance, text: Option<String>) {
+    s.notice_hold = text;
 }
 
 /// Sets the line naming the inputs set aside this frame (drawn on the status strip).

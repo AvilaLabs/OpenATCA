@@ -608,7 +608,36 @@ fn state_text(state: DueState) -> String {
     }
 }
 
+impl HoldList {
+    /// The notice for the strip: how many EFCs have passed and how many flights have gone, only
+    /// the parts that apply, or `None` when neither does. Due holds are not in it.
+    pub fn notice(&self) -> Option<String> {
+        let passed = (self.passed > 0).then(|| format!("EFC PASSED {}", self.passed));
+        let gone = (self.gone > 0).then(|| format!("HOLD FLIGHT GONE {}", self.gone));
+        match (passed, gone) {
+            (None, None) => None,
+            (Some(p), None) => Some(p),
+            (None, Some(g)) => Some(g),
+            (Some(p), Some(g)) => Some(format!("{p} {g}")),
+        }
+    }
+}
+
 impl HoldSession {
+    /// The strip notice at the cutoff clock `now_ns`: none while there are no holds or nothing
+    /// has passed or gone; the words `HOLD LIST NOT SHOWN` and the reason when the library
+    /// refuses the list. One copy of the table and one sort of at most 1,024 holds, once per
+    /// cutoff, and nothing at all while the table is empty.
+    pub fn cutoff_notice(&self, now_ns: i64, lookup: FlightLookup<'_>) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        match self.list(now_ns, lookup) {
+            Ok(list) => list.notice(),
+            Err(reason) => Some(format!("HOLD LIST NOT SHOWN: {}", clean(&reason, 60))),
+        }
+    }
+
     /// The due list at `now_ns`, once. The library refuses a clock before a hold's last change;
     /// that refusal comes back as its words. A hold whose flight is not in the flight table is
     /// listed and marked.

@@ -7272,6 +7272,36 @@
           "test_name": "the_row_counts_the_holds_the_passed_efcs_the_due_ones_and_the_flights_gone"
         },
         {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "the_notice_appears_on_the_efc_instant_and_not_for_due_or_ahead_holds"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "a_gone_flight_a_refused_list_and_an_empty_table_give_their_notices"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/src/surveillance/tests/notice_row_tests.rs",
+          "test_name": "the_holds_notice_is_kept_and_what_gives_way_for_it_is_counted_on_the_row"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/src/surveillance/tests/notice_row_tests.rs",
+          "test_name": "two_notices_and_the_holds_notice_over_the_row_are_cut_with_a_count"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/src/surveillance/tests/notice_row_tests.rs",
+          "test_name": "the_holds_notice_is_drawn_in_the_alert_colour_and_no_notice_draws_nothing"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/tests/operator_holds.rs",
+          "test_name": "a_passed_efc_shows_on_the_strip_from_the_cutoff_it_passes_and_a_session_without_holds_is_unchanged"
+        },
+        {
           "requirement_id": "OA-DSP-126",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "a_route_deviation_shows_the_rte_tag_and_the_status_lines_and_a_run_without_the_settings_shows_neither"
@@ -20466,7 +20496,7 @@
       "id": "OA-DSP-125",
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
-      "rationale": "A count of holds that left out those past their EFC, or a list that failed without a word, would hide a holding aircraft."
+      "rationale": "A hold whose EFC has passed or whose flight has gone that is shown only when the controller asks, a list that failed without a word, or a notice cut off the row without a mark, would hide a holding aircraft."
     },
     {
       "id": "OA-FLT-062",

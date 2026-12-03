@@ -23,7 +23,9 @@ fn config() -> Config {
 }
 
 fn audit(tag: &str) -> AlertControlAudit {
-    let dir = std::env::temp_dir().join(format!("oa-holds-{tag}-{}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("oa-holds-{tag}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     AlertControlAudit {
@@ -520,4 +522,84 @@ fn a_malformed_hold_record_is_refused_by_name() {
     let mut long = body.clone();
     long.push(0);
     assert!(decode(&long).is_err());
+}
+
+fn two_holds(efc_a: i64, efc_b: i64) -> (Option<Box<HoldSession>>, Present, AlertControlAudit) {
+    let mut a = audit("notice");
+    let present = Present(RefCell::new(vec![1, 2]));
+    let mut session = Some(HoldSession::new(config()).unwrap());
+    run(
+        &mut session,
+        None,
+        &present.lookup(),
+        &mut a,
+        &enter(key_gufi(1), 10, Efc::At(efc_a * S)),
+    )
+    .unwrap();
+    run(
+        &mut session,
+        None,
+        &present.lookup(),
+        &mut a,
+        &enter(key_gufi(2), 11, Efc::At(efc_b * S)),
+    )
+    .unwrap();
+    (session, present, a)
+}
+
+// Derivation: the warning is 600 s. An EFC at 1,000 s is ahead until the clock is 400 s (600 s
+// before it is the first moment it is due, and 399.999999999 s is 600 s and one nanosecond away),
+// is due up to 999.999999999 s, and has passed at 1,000 s exactly. Due and ahead give no notice;
+// the notice appears on the instant, and counts one.
+// REQ: OA-DSP-125
+#[test]
+fn the_notice_appears_on_the_efc_instant_and_not_for_due_or_ahead_holds() {
+    let (session, present, _a) = two_holds(1000, 7000);
+    let live = session.as_ref().unwrap();
+    let at = |ns: i64| live.cutoff_notice(ns, &present.lookup());
+    assert_eq!(at(20 * S), None);
+    // Both sides of the due limit: ahead by 600 s + 1 ns, then by exactly 600 s.
+    let ahead = live.list(400 * S - 1, &present.lookup()).unwrap();
+    assert_eq!((ahead.due, ahead.passed), (0, 0));
+    let due = live.list(400 * S, &present.lookup()).unwrap();
+    assert_eq!((due.due, due.passed), (1, 0));
+    assert_eq!(at(400 * S), None);
+    assert_eq!(at(1000 * S - 1), None);
+    // Both sides of the EFC instant.
+    assert_eq!(at(1000 * S), Some("EFC PASSED 1".to_owned()));
+    assert_eq!(at(1000 * S + 1), Some("EFC PASSED 1".to_owned()));
+    assert_eq!(at(7000 * S), Some("EFC PASSED 2".to_owned()));
+}
+
+// REQ: OA-DSP-125
+#[test]
+fn a_gone_flight_a_refused_list_and_an_empty_table_give_their_notices() {
+    let (session, present, _a) = two_holds(5000, 6000);
+    let live = session.as_ref().unwrap();
+    assert_eq!(live.cutoff_notice(100 * S, &present.lookup()), None);
+    present.0.borrow_mut().retain(|g| *g != 2);
+    assert_eq!(
+        live.cutoff_notice(100 * S, &present.lookup()),
+        Some("HOLD FLIGHT GONE 1".to_owned())
+    );
+    present.0.borrow_mut().clear();
+    assert_eq!(
+        live.cutoff_notice(100 * S, &present.lookup()),
+        Some("HOLD FLIGHT GONE 2".to_owned())
+    );
+    // A clock before the last change (at 11 s) is refused by the library, and the notice says so.
+    assert_eq!(
+        live.cutoff_notice(10 * S, &present.lookup()),
+        Some("HOLD LIST NOT SHOWN: the session clock is before a hold's last change".to_owned())
+    );
+    let (both, present2, _b) = two_holds(50, 5000);
+    present2.0.borrow_mut().retain(|g| *g != 2);
+    assert_eq!(
+        both.as_ref()
+            .unwrap()
+            .cutoff_notice(100 * S, &present2.lookup()),
+        Some("EFC PASSED 1 HOLD FLIGHT GONE 1".to_owned())
+    );
+    let empty = HoldSession::new(config()).unwrap();
+    assert_eq!(empty.cutoff_notice(0, &present.lookup()), None);
 }

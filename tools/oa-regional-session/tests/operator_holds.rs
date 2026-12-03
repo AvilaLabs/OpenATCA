@@ -226,3 +226,113 @@ fn cleanup(files: &[&Path], dir: &Path) {
     }
     let _ = fs::remove_dir_all(dir);
 }
+
+/// The example recording and a later position row at 70 s, so the session clock passes 00:01.
+fn long_recording() -> PathBuf {
+    let mut text = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+    )
+    .unwrap();
+    text.push_str("v1\t70000000000\t70000000000\t20\tSURVEILLANCE\t00000000000000000000000000000002\tABC102\tZAU1\tPOS\t410000000\t-869800000\t10000\t-100000\t0\t0\n");
+    let path = temp_path("long-input");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+fn run_long(script: &str, holds: Option<oa_hold::Config>) -> (PathBuf, PathBuf) {
+    let input = long_recording();
+    let script_path = temp_path("long-script");
+    fs::write(&script_path, script).unwrap();
+    let output = temp_path("long-out");
+    let log = temp_path("long-log");
+    run_script_session_with_holds(
+        &input,
+        &output,
+        &ModelSource::Synthetic,
+        &script_path,
+        Some(&log),
+        holds,
+    )
+    .expect("the console session runs");
+    let _ = fs::remove_file(&input);
+    let _ = fs::remove_file(&script_path);
+    (output, log)
+}
+
+fn frames(output: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut names: Vec<_> = fs::read_dir(output)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("frame-") && n.ends_with(".ppm"))
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .map(|n| {
+            let bytes = fs::read(output.join(&n)).unwrap();
+            (n, bytes)
+        })
+        .collect()
+}
+
+// Derivation: the entry is taken at the first frame (a few seconds on the session clock), and
+// EFC=0001 is 00:01, 60 s after the day's start. The recording's last group is at 70 s, so only
+// the frames from the cutoff at 70 s carry EFC PASSED 1 on the track-loss row; the frames before
+// have no such text. A run with the options and no hold, and a run without the options, draw the
+// same frames byte for byte.
+// REQ: OA-DSP-125
+#[test]
+fn a_passed_efc_shows_on_the_strip_from_the_cutoff_it_passes_and_a_session_without_holds_is_unchanged(
+) {
+    let nexts = "NEXT\n".repeat(14);
+    let plain = format!("{nexts}QUIT\n");
+    let (base, base_log) = run_long(&plain, None);
+    let (with_options, with_log) = run_long(&plain, limits());
+    assert_eq!(frames(&base), frames(&with_options));
+    let script = format!(
+        "NEXT\nNEXT\nSELECT ABC101\nACTOR 1\nHOLD FIX=KUBBS CRS=270 TURN=R LEG=60S EFC=0001\n{}QUIT\n",
+        "NEXT\n".repeat(12)
+    );
+    let (held, held_log) = run_long(&script, limits());
+    let texts: Vec<_> = fs::read_dir(&held)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("frame-") && n.ends_with(".txt"))
+        .collect();
+    let mut with_notice: Vec<_> = texts
+        .iter()
+        .filter(|n| {
+            fs::read_to_string(held.join(n))
+                .unwrap()
+                .contains("EFC PASSED 1")
+        })
+        .cloned()
+        .collect();
+    with_notice.sort();
+    assert!(
+        !with_notice.is_empty(),
+        "the notice appears once the clock passes the EFC"
+    );
+    assert!(with_notice.len() < texts.len(), "and not before");
+    // Nothing without the hold carries it, and a replay with the limits gives the same rows.
+    for n in &texts {
+        assert!(fs::read_to_string(base.join(n)).is_ok_and(|t| !t.contains("EFC PASSED")));
+    }
+    let evidence = PathBuf::from(format!("{}.evidence", held_log.display()));
+    let report = replay_input_log_with_holds(
+        &held_log,
+        &ModelSource::Synthetic,
+        Some(&evidence),
+        limits(),
+    )
+    .expect("the replay matches");
+    assert!(report.contains("replay matches live evidence"), "{report}");
+    for (o, l) in [
+        (&base, &base_log),
+        (&with_options, &with_log),
+        (&held, &held_log),
+    ] {
+        let evidence = PathBuf::from(format!("{}.evidence", l.display()));
+        cleanup(&[l, &evidence], o);
+    }
+}

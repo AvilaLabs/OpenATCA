@@ -3090,6 +3090,11 @@ fn execute(
     runtime.pending_row_first = None;
     runtime.pending_row_count = 0;
     surveillance::set_log_stopped_notice(&mut runtime.surveillance, runtime.log_stopped);
+    // The holds notice is read once per cutoff, at the session clock of the cutoff.
+    let hold_notice = runtime.holds.as_deref().and_then(|holds| {
+        holds.cutoff_notice(batch.receipt_ns, &hold_flight_lookup(&runtime.flights))
+    });
+    surveillance::set_hold_notice(&mut runtime.surveillance, hold_notice);
     // The ownership line is drawn for the explicitly selected flight only, with the control
     // redraw (`present_runtime_controls`), so the frame finish takes none. Per-flight snapshots
     // below preserve every owner; no arbitrary 'first' flight is promoted to selection.
