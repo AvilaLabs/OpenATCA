@@ -261,7 +261,12 @@ const ENDED_EMPTY: EndedControl = EndedControl {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndedControls {
     items: [EndedControl; ENDED_CAP],
-    len: usize,
+    /// Items held. The three counters are narrow so the record keeps its size.
+    len: u16,
+    /// Records that failed to write on the last pass and are still pending.
+    audit_failed: u16,
+    /// Pair-end records that left the table without being written (record full), cumulative.
+    audit_lost: u32,
 }
 
 impl EndedControls {
@@ -269,12 +274,14 @@ impl EndedControls {
         Self {
             items: [ENDED_EMPTY; ENDED_CAP],
             len: 0,
+            audit_failed: 0,
+            audit_lost: 0,
         }
     }
 
     /// The controls held, oldest found first.
     pub fn items(&self) -> &[EndedControl] {
-        self.items.get(..self.len).unwrap_or(&[])
+        self.items.get(..usize::from(self.len)).unwrap_or(&[])
     }
 
     /// How many ended within `ENDED_NOTICE_NS` before `now_ns`.
@@ -287,12 +294,19 @@ impl EndedControls {
         u32::try_from(n).unwrap_or(u32::MAX)
     }
 
-    /// Drops what ended `ENDED_NOTICE_NS` or more before `now_ns`.
+    /// How many pair-end audit records are not on the chain: those that failed on the last pass
+    /// plus those lost from the table unwritten. This is the number the strip shows.
+    pub fn audit_unwritten(&self) -> u64 {
+        u64::from(self.audit_failed).saturating_add(u64::from(self.audit_lost))
+    }
+
+    /// Drops what ended `ENDED_NOTICE_NS` or more before `now_ns`, except a pair end whose audit
+    /// record is not yet written: that stays until it is, so it is never dropped silently.
     fn prune(&mut self, now_ns: i64) {
         let mut kept = 0usize;
-        for i in 0..self.len {
+        for i in 0..usize::from(self.len) {
             if let Some(c) = self.items.get(i).copied() {
-                if now_ns.saturating_sub(c.end_ns) < ENDED_NOTICE_NS {
+                if c.audit.is_some() || now_ns.saturating_sub(c.end_ns) < ENDED_NOTICE_NS {
                     if let Some(slot) = self.items.get_mut(kept) {
                         *slot = c;
                     }
@@ -300,19 +314,33 @@ impl EndedControls {
                 }
             }
         }
-        self.len = kept;
+        self.len = u16::try_from(kept).unwrap_or(u16::MAX);
     }
 
-    /// Holds `control`; false (and nothing held) when the record is full.
+    /// Holds `control`; false (and nothing held) when the record is full. A pair end whose audit
+    /// record is still unwritten that does not fit is counted in `audit_lost`.
     fn push(&mut self, control: EndedControl) -> bool {
-        match self.items.get_mut(self.len) {
+        match self.items.get_mut(usize::from(self.len)) {
             Some(slot) => {
                 *slot = control;
                 self.len += 1;
                 true
             }
-            None => false,
+            None => {
+                if control.audit.is_some() {
+                    self.audit_lost = self.audit_lost.saturating_add(1);
+                }
+                false
+            }
         }
+    }
+
+    /// Gives up the pending records when no audit chain is held: there is nothing to write them to.
+    pub(crate) fn discard_audit(&mut self) {
+        for control in self.items.iter_mut().take(usize::from(self.len)) {
+            control.audit = None;
+        }
+        self.audit_failed = 0;
     }
 }
 
@@ -844,51 +872,74 @@ fn audit_event(
 /// Appends the audit record of every pair suppression that ended without a command (ran out, or
 /// lost its alert) and is not yet on the chain, to the same chain as its entry and removal, under
 /// the principal that entered it and dated at its end. A record that cannot be appended stays
-/// pending, and the error says why.
+/// pending and is tried again on the next pass; the pass goes on to the later items, because a
+/// refused principal or a bad event touches nothing on the chain, and an append that fails leaves
+/// the checkpoint as it was, so a later item either writes at the right place or fails the same
+/// way. A record already written is cleared and never written twice. Returns the first error; it
+/// is for the caller to show, never to fail the session over.
 pub(crate) fn audit_ended(
     ended: &mut EndedControls,
     audit: &mut AlertControlAudit,
 ) -> Result<(), String> {
-    for control in ended.items.iter_mut().take(ended.len) {
+    let mut first_error = None;
+    let mut failed = 0u16;
+    for control in ended.items.iter_mut().take(usize::from(ended.len)) {
         let Some(end) = control.audit else { continue };
-        let role = oa_audit_core::authorize_principal(
-            &audit.registry,
-            end.principal,
-            Action::AlertAcknowledge,
-        )
-        .map_err(|error| format!("alert control end principal refused: {error:?}"))?;
-        let (lo, hi) = (end.addr_a, end.addr_b);
-        let planned = Planned {
-            kind: AlertControlKind::Pair,
-            op: "end",
-            target: format!("CA-PAIR {lo:06X}/{hi:06X}"),
-            detail: format!(
-                "addrs\t{lo:06X},{hi:06X}\nalert_start_ns\t{}\nstart_ns\t{}\nend_ns\t{}",
-                end.alert_start_ns, control.end_ns, control.end_ns,
-            ),
-        };
-        let cmd = AlertControlCommand {
-            principal: end.principal,
-            time_ns: u64::try_from(control.end_ns).map_err(|_| "negative end time".to_owned())?,
-            reason: end.reason.word().into(),
-            request: AlertControlRequest::Remove {
-                kind: AlertControlKind::Pair,
-                id: control.id,
-            },
-        };
-        let applied = Applied {
-            id: control.id,
-            removed: true,
-            start_ns: end.start_ns,
-            end_ns: control.end_ns,
-        };
-        let event = audit_event(end.principal, role, &planned, &cmd, Ok(&applied))?;
-        let (checkpoint, _) =
-            oa_audit_log::shell::append_receipt(&audit.audit_log, audit.checkpoint, event)
-                .map_err(|error| format!("alert control end audit append: {error:?}"))?;
-        audit.checkpoint = checkpoint;
-        control.audit = None;
+        match audit_one(control.id, control.end_ns, &end, audit) {
+            Ok(()) => control.audit = None,
+            Err(error) => {
+                failed = failed.saturating_add(1);
+                first_error.get_or_insert(error);
+            }
+        }
     }
+    ended.audit_failed = failed;
+    first_error.map_or(Ok(()), Err)
+}
+
+/// One pair end's record on the chain; the checkpoint moves only when the append succeeds.
+fn audit_one(
+    id: u32,
+    end_ns: i64,
+    end: &PairEnd,
+    audit: &mut AlertControlAudit,
+) -> Result<(), String> {
+    let role = oa_audit_core::authorize_principal(
+        &audit.registry,
+        end.principal,
+        Action::AlertAcknowledge,
+    )
+    .map_err(|error| format!("alert control end principal refused: {error:?}"))?;
+    let (lo, hi) = (end.addr_a, end.addr_b);
+    let planned = Planned {
+        kind: AlertControlKind::Pair,
+        op: "end",
+        target: format!("CA-PAIR {lo:06X}/{hi:06X}"),
+        detail: format!(
+            "addrs\t{lo:06X},{hi:06X}\nalert_start_ns\t{}\nstart_ns\t{}\nend_ns\t{}",
+            end.alert_start_ns, end_ns, end_ns,
+        ),
+    };
+    let cmd = AlertControlCommand {
+        principal: end.principal,
+        time_ns: u64::try_from(end_ns).map_err(|_| "negative end time".to_owned())?,
+        reason: end.reason.word().into(),
+        request: AlertControlRequest::Remove {
+            kind: AlertControlKind::Pair,
+            id,
+        },
+    };
+    let applied = Applied {
+        id,
+        removed: true,
+        start_ns: end.start_ns,
+        end_ns,
+    };
+    let event = audit_event(end.principal, role, &planned, &cmd, Ok(&applied))?;
+    let (checkpoint, _) =
+        oa_audit_log::shell::append_receipt(&audit.audit_log, audit.checkpoint, event)
+            .map_err(|error| format!("alert control end audit append: {error:?}"))?;
+    audit.checkpoint = checkpoint;
     Ok(())
 }
 
@@ -1378,6 +1429,56 @@ mod tests {
         assert_eq!(ended.items().len(), 1);
         ended.prune(70 * S);
         assert!(ended.items().is_empty());
+    }
+
+    fn pending_end(id: u32, end_ns: i64) -> EndedControl {
+        EndedControl {
+            audit: Some(PairEnd {
+                reason: EndReason::Expired,
+                principal: 51,
+                addr_a: 1,
+                addr_b: 2,
+                alert_start_ns: 0,
+                start_ns: 0,
+            }),
+            ..ended_at(id, end_ns)
+        }
+    }
+
+    // Derivation: a pair end whose audit record is unwritten stays held after the 60 s notice
+    // time (it is no longer counted for the strip, but is not dropped); once its record is
+    // written it is pruned like any other, at exactly 60 s.
+    // REQ: OA-CA-060, OA-CA-061
+    #[test]
+    fn a_pair_end_with_an_unwritten_record_is_not_pruned() {
+        let mut ended = EndedControls::new();
+        assert!(ended.push(pending_end(1, 10 * S)));
+        ended.prune(10_000 * S);
+        assert_eq!(ended.items().len(), 1);
+        assert_eq!(ended.count(10_000 * S), 0);
+        ended.discard_audit();
+        ended.prune(70 * S - 1);
+        assert_eq!(ended.items().len(), 1);
+        ended.prune(70 * S);
+        assert!(ended.items().is_empty());
+    }
+
+    // Derivation: a full record (64) that has to drop a pair end whose record is unwritten counts
+    // it: 0 before, 1 after, and a plain end dropped beside it adds nothing.
+    // REQ: OA-CA-060, OA-CA-061
+    #[test]
+    fn an_unwritten_pair_end_that_does_not_fit_is_counted() {
+        let mut ended = EndedControls::new();
+        for id in 0..ENDED_CAP as u32 {
+            assert!(ended.push(ended_at(id, 5 * S)));
+        }
+        assert_eq!(ended.audit_unwritten(), 0);
+        assert!(!ended.push(ended_at(998, 5 * S)));
+        assert_eq!(ended.audit_unwritten(), 0);
+        assert!(!ended.push(pending_end(999, 5 * S)));
+        assert_eq!(ended.audit_unwritten(), 1);
+        assert!(!ended.push(pending_end(1000, 5 * S)));
+        assert_eq!(ended.audit_unwritten(), 2);
     }
 
     // Derivation: pruning keeps the newer ones in order and drops the older ones among them.

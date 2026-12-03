@@ -37,11 +37,11 @@ use crate::nam_flight::NamFlightResult;
 use crate::nam_handoff::NamIngressResult;
 use crate::runtime::regional_set_log_stopped;
 use crate::runtime::{
-    regional_adaptation_sha256, regional_alert_control, regional_ca_control,
-    regional_clear_selection, regional_console_overlay, regional_ctl_apply, regional_deselect,
-    regional_enable_msaw, regional_enable_synthetic_msaw, regional_entry_checkpoint,
-    regional_frame_spec, regional_pixels, regional_refuse_row, regional_refuse_unlisted_rows,
-    regional_select, regional_set_entry_audit, regional_set_entry_stamp, regional_step_optional,
+    regional_adaptation_sha256, regional_ca_control, regional_clear_selection,
+    regional_console_overlay, regional_ctl_apply, regional_deselect, regional_enable_msaw,
+    regional_enable_synthetic_msaw, regional_entry_checkpoint, regional_frame_spec,
+    regional_pixels, regional_refuse_row, regional_refuse_unlisted_rows, regional_select,
+    regional_set_entry_audit, regional_set_entry_stamp, regional_step_optional,
     regional_step_with_performance_optional, regional_take_arm, regional_take_cancel,
     regional_take_confirm, regional_take_expire, QuarantineMaintenanceReceipt, RegionalFrame,
     RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
@@ -105,13 +105,13 @@ pub enum LogInput {
         envelopes: Vec<PerformanceEnvelope>,
         stamp: Stamp,
     },
-    /// One conflict-alert control command, applied to the alert chain set by `SetAudit`.
+    /// One conflict-alert control command, audited on the entry chain the runtime holds.
     AlertControl(AlertControlCommand),
     /// One controller-tool entry.
     CtlApply(CtlCommand),
-    /// Starts an audit chain from genesis with the principal registry given as its text form.
+    /// Starts the entry audit chain from genesis with the principal registry given as its text
+    /// form.
     SetAudit {
-        chain: AuditChain,
         registry: Vec<u8>,
     },
     /// One input row set aside as invalid.
@@ -142,19 +142,6 @@ pub enum LogInput {
     NamReceive(Box<NamReceive>),
     /// A manual quarantine handoff by a named principal.
     QuarantineAck(Box<QuarantineAck>),
-    /// One conflict-alert control command of the operated console, audited on the entry chain
-    /// the runtime holds.
-    ConsoleAlertControl(AlertControlCommand),
-}
-
-/// Which audit chain a [`LogInput::SetAudit`] starts.
-// A7.2: cold enum, size guard waived; two values.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AuditChain {
-    /// The conflict-alert control chain, held beside the runtime.
-    Alert,
-    /// The controller-entry chain, held by the runtime.
-    Entry,
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -234,8 +221,7 @@ fn encode_more(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             encode_ctl(enc, command);
             12
         }
-        LogInput::SetAudit { chain, registry } => {
-            enc.u8(u8::from(*chain == AuditChain::Entry));
+        LogInput::SetAudit { registry } => {
             enc.u32(u32::try_from(registry.len()).map_err(|_| CodecError::BadValue("count"))?);
             enc.raw(registry);
             13
@@ -280,10 +266,6 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
         LogInput::QuarantineAck(ack) => {
             encode_ack(enc, ack)?;
             22
-        }
-        LogInput::ConsoleAlertControl(command) => {
-            encode_alert_command(enc, command)?;
-            23
         }
         _ => return Err(CodecError::BadValue("input kind")),
     })
@@ -367,23 +349,16 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         }
         21 => LogInput::NamReceive(Box::new(decode_nam_receive(dec)?)),
         22 => LogInput::QuarantineAck(Box::new(decode_ack(dec)?)),
-        23 => LogInput::ConsoleAlertControl(decode_alert_command(dec)?),
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
 }
 
 fn decode_set_audit(dec: &mut Dec<'_>) -> Result<LogInput, CodecError> {
-    let chain = match dec.u8()? {
-        0 => AuditChain::Alert,
-        1 => AuditChain::Entry,
-        tag => return Err(CodecError::UnknownTag("audit chain", tag)),
-    };
     let len = usize::try_from(dec.u32()?).map_err(|_| CodecError::BadValue("count"))?;
     if len > oa_audit_core::MAX_PRINCIPAL_REGISTRY_BYTES {
         return Err(CodecError::BadValue("registry length"));
     }
     Ok(LogInput::SetAudit {
-        chain,
         registry: dec.rest(len)?.to_vec(),
     })
 }
@@ -830,7 +805,6 @@ pub enum Outcome {
 // A7.2: cold struct, size guard waived; one per session.
 #[derive(Default)]
 pub struct InputSide {
-    pub alert_audit_path: Option<PathBuf>,
     pub entry_audit_path: Option<PathBuf>,
     pub msaw_manifest: Option<PathBuf>,
     /// MSAW data and manifest digest the caller already loaded; used once instead of reading the
@@ -841,7 +815,6 @@ pub struct InputSide {
     pub quarantine_chain: Option<oa_audit_core::Checkpoint>,
     /// The NAM peer session, once a `NamPeer` record configured it.
     pub nam_ingress: Option<crate::nam_handoff::NamSessionIngress>,
-    alert_audit: Option<AlertControlAudit>,
 }
 
 impl InputSide {
@@ -850,19 +823,13 @@ impl InputSide {
         Self::default()
     }
 
-    /// Audit chains as files `alert-control.audit` and `entry.audit` in `dir`.
+    /// Audit chains as files `entry.audit` and `quarantine.audit` in `dir`.
     pub fn in_dir(dir: &Path) -> Self {
         Self {
-            alert_audit_path: Some(dir.join("alert-control.audit")),
             entry_audit_path: Some(dir.join("entry.audit")),
             quarantine_audit_path: Some(dir.join("quarantine.audit")),
             ..Self::default()
         }
-    }
-
-    /// The alert chain's position, when one was started.
-    pub fn alert_checkpoint(&self) -> Option<oa_audit_core::Checkpoint> {
-        self.alert_audit.as_ref().map(|audit| audit.checkpoint)
     }
 }
 
@@ -973,9 +940,9 @@ pub fn apply_with(
             let result = regional_step_with_performance_optional(runtime, batch, envelopes);
             step_evidence(runtime, result)
         }
-        LogInput::AlertControl(command) => apply_alert_control(runtime, side, command),
+        LogInput::AlertControl(command) => apply_alert_control(runtime, command),
         LogInput::CtlApply(command) => control_evidence(regional_ctl_apply(runtime, *command)),
-        LogInput::SetAudit { chain, registry } => set_audit(runtime, side, *chain, registry),
+        LogInput::SetAudit { registry } => set_audit(runtime, side, registry),
         LogInput::RefuseRow { line, kind } => done_evidence(
             regional_refuse_row(runtime, *line, *kind).map(|()| "row set aside".into()),
         ),
@@ -991,7 +958,6 @@ pub fn apply_with(
         LogInput::NamLocal { event, now_ms } => apply_nam_local(side, event, *now_ms),
         LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
         LogInput::QuarantineAck(ack) => apply_ack(runtime, side, ack),
-        LogInput::ConsoleAlertControl(command) => apply_console_alert_control(runtime, command),
         other => apply_controller(runtime, other),
     }
 }
@@ -1060,12 +1026,10 @@ fn alert_control_evidence(
     }
 }
 
-/// A console command: the runtime's own entry chain audits it, so nothing beside the runtime is
-/// needed to apply it again.
-fn apply_console_alert_control(
-    runtime: &mut RegionalRuntime,
-    command: &AlertControlCommand,
-) -> Applied {
+/// A conflict-alert control command: the runtime's own entry chain audits it, so nothing beside
+/// the runtime is needed to apply it again, and every record's evidence carries the chain
+/// position, so a replay that audits differently from the live session differs at that record.
+fn apply_alert_control(runtime: &mut RegionalRuntime, command: &AlertControlCommand) -> Applied {
     let result = regional_ca_control(runtime, command);
     let chain =
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
@@ -1074,51 +1038,23 @@ fn apply_console_alert_control(
     applied
 }
 
-/// Audit side of replay: the alert chain is rebuilt from genesis in the replay's own file and
-/// every record's evidence carries the chain position, so a replay that audits differently from
-/// the live session differs at that record.
-fn apply_alert_control(
-    runtime: &mut RegionalRuntime,
-    side: &mut InputSide,
-    command: &AlertControlCommand,
-) -> Applied {
-    let Some(audit) = side.alert_audit.as_mut() else {
-        return done_evidence(Err("no alert-control audit chain was started".into()));
-    };
-    let result = regional_alert_control(runtime, audit, command);
-    done_evidence(alert_control_evidence(
-        &result,
-        &chain_text(&audit.checkpoint),
-    ))
-}
-
-fn set_audit(
-    runtime: &mut RegionalRuntime,
-    side: &mut InputSide,
-    chain: AuditChain,
-    registry: &[u8],
-) -> Applied {
-    let path = match chain {
-        AuditChain::Alert => side.alert_audit_path.clone(),
-        AuditChain::Entry => side.entry_audit_path.clone(),
-    };
-    let Some(audit_log) = path else {
-        return done_evidence(Err("no audit file path for this chain".into()));
+fn set_audit(runtime: &mut RegionalRuntime, side: &mut InputSide, registry: &[u8]) -> Applied {
+    let Some(audit_log) = side.entry_audit_path.clone() else {
+        return done_evidence(Err("no audit file path for the entry chain".into()));
     };
     let registry = match oa_audit_core::parse_principal_registry(registry) {
         Ok(registry) => registry,
         Err(error) => return done_evidence(Err(format!("principal registry: {error:?}"))),
     };
-    let audit = AlertControlAudit {
-        audit_log,
-        checkpoint: oa_audit_core::genesis(),
-        registry,
-    };
-    match chain {
-        AuditChain::Alert => side.alert_audit = Some(audit),
-        AuditChain::Entry => regional_set_entry_audit(runtime, audit),
-    }
-    done_evidence(Ok(format!("audit chain {chain:?} started")))
+    regional_set_entry_audit(
+        runtime,
+        AlertControlAudit {
+            audit_log,
+            checkpoint: oa_audit_core::genesis(),
+            registry,
+        },
+    );
+    done_evidence(Ok("audit chain Entry started".into()))
 }
 
 fn enable_msaw(runtime: &mut RegionalRuntime, side: &mut InputSide, cutoff_ms: i64) -> Applied {

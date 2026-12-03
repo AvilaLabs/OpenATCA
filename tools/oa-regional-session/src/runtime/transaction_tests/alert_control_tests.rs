@@ -1164,3 +1164,126 @@ fn a_suppression_whose_track_was_lost_is_audited_as_track_lost() {
     let text = details(&ends[0]);
     assert!(text.contains("\noperator_reason\tTRACK LOST\n"), "{text}");
 }
+
+/// The strip rows that say pair-end audit records are not on the chain.
+fn unaudited_rows(runtime: &RegionalRuntime) -> Vec<String> {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("runtime text rows")
+        .into_iter()
+        .map(|row| row.text)
+        .filter(|text| text.contains("ALERT END NOT AUDITED"))
+        .collect()
+}
+
+/// `f.runtime` keeping its entry chain in `entry.audit` beside the fixture's own chain, with
+/// `registry` as that chain's principals. `f.audit` (principals 51, 52, 53 and 54) is the chain
+/// that commands go through in the test, so the suppression's author need not be in `registry`.
+fn entry_chain_with(registry: &[u8]) -> Fixture {
+    let mut f = fixture();
+    f.audit.registry = oa_audit_core::parse_principal_registry(
+        b"OACERT-LOCAL-PRINCIPALS-V1\n51\toperate\n52\tmonitor\n53\tconfigure\n54\toperate\n",
+    )
+    .expect("synthetic principal registry");
+    regional_set_entry_audit(
+        &mut f.runtime,
+        AlertControlAudit {
+            audit_log: f.dir.join("entry.audit"),
+            checkpoint: oa_audit_core::genesis(),
+            registry: oa_audit_core::parse_principal_registry(registry)
+                .expect("synthetic principal registry"),
+        },
+    );
+    f
+}
+
+// Derivation: the suppression of pair (0,1) is entered by principal 51 at 5 s for 3 s, on a chain
+// whose registry does not know 51; the runtime's entry chain knows only 53. It ends at 8 s and its
+// end record cannot be written (principal refused). The frame at 8 s is still produced and the
+// alert is presented again at 8 s, not later. The strip shows ALERT END NOT AUDITED 1 from the
+// next frame (the failure is found after the 8 s frame is drawn), and still 1 at 9 s and 10 s: the
+// record stays pending, is tried each frame, is counted once. Before the end the strip has no such
+// line (count 0). The entry chain holds no record.
+// REQ: OA-CA-060, OA-CA-061, OA-AUDIT-001
+#[test]
+fn an_end_record_that_cannot_be_written_does_not_fail_the_step_or_keep_the_alert_hidden() {
+    let mut f = entry_chain_with(b"OACERT-LOCAL-PRINCIPALS-V1\n53\tconfigure\n");
+    warm(&mut f.runtime);
+    control(&mut f, &command(51, 5, pair_request(0, 3)));
+    for second in [6, 7] {
+        let frame = step(&mut f.runtime, second);
+        assert!(!has_pair(&frame, 0), "still suppressed at {second} s");
+        assert!(unaudited_rows(&f.runtime).is_empty());
+    }
+    let back = step(&mut f.runtime, 8);
+    assert!(has_pair(&back, 0), "the alert is presented again at 8 s");
+    assert_eq!(back.surveillance.ca_stats.suppressed, 0);
+    assert_eq!(f.runtime.surveillance.ended_controls().audit_unwritten(), 1);
+    for second in [9, 10] {
+        step(&mut f.runtime, second);
+        assert_eq!(unaudited_rows(&f.runtime), ["ALERT END NOT AUDITED 1"]);
+    }
+    assert!(!f.runtime.failed);
+    assert_eq!(
+        regional_entry_checkpoint(&f.runtime).map(|c| c.count),
+        Some(0)
+    );
+}
+
+// Derivation: pair (0,1) is entered by principal 54 and pair 1 (aircraft 2 and 3) by principal 51, both
+// ending at 8 s, and the runtime's entry chain knows 51 and not 54. The failing first item does
+// not hold back the second: after 8 s the chain holds exactly one end record, for 51, and the strip
+// counts 1 (the 54 record), which stays 1 while later frames write nothing more.
+// REQ: OA-CA-060, OA-CA-061, OA-AUDIT-001
+#[test]
+fn a_failing_end_record_does_not_block_a_later_one_that_can_be_written() {
+    let mut f = entry_chain_with(b"OACERT-LOCAL-PRINCIPALS-V1\n51\toperate\n");
+    warm(&mut f.runtime);
+    control(&mut f, &command(54, 5, pair_request(0, 3)));
+    control(&mut f, &command(51, 5, pair_request(1, 3)));
+    for second in 8..=11 {
+        step(&mut f.runtime, second);
+    }
+    let ends: Vec<_> = {
+        let checkpoint = regional_entry_checkpoint(&f.runtime).expect("chain");
+        let mut out = Vec::new();
+        oa_audit_log::shell::read_records(&f.dir.join("entry.audit"), checkpoint, &mut |r| {
+            out.push(r);
+        })
+        .expect("the chain verifies");
+        out
+    };
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].event.principal, 51);
+    assert_eq!(target(&ends[0]), "CA-PAIR AC0002/AC0003");
+    assert_eq!(unaudited_rows(&f.runtime), ["ALERT END NOT AUDITED 1"]);
+}
+
+// Derivation: two suppressions (pairs 0 and 1) by principal 51 end at 8 s while the directory of
+// the chain is gone. The steps at 8 s and 9 s succeed, the strip says 2 from 9 s and stays 2 past
+// the 60 s notice time (a frame at 69 s, 61 s after the ends: the pending records are not
+// dropped). With the directory back, the next frame writes both records, once each, and the line is
+// gone; a further frame writes nothing more (chain: 2 entries, 2 ends).
+// REQ: OA-CA-060, OA-CA-061, OA-AUDIT-001, OA-AUDIT-005
+#[test]
+fn end_records_wait_for_the_chain_and_are_written_once_when_it_returns() {
+    let mut f = chained();
+    warm(&mut f.runtime);
+    enter(&mut f, 51, 5, pair_request(0, 3));
+    enter(&mut f, 51, 5, pair_request(1, 3));
+    let away = f.dir.with_extension("away");
+    std::fs::rename(&f.dir, &away).expect("move the chain's directory away");
+    step(&mut f.runtime, 8);
+    step(&mut f.runtime, 9);
+    assert_eq!(unaudited_rows(&f.runtime), ["ALERT END NOT AUDITED 2"]);
+    step(&mut f.runtime, 68);
+    step(&mut f.runtime, 69);
+    assert_eq!(unaudited_rows(&f.runtime), ["ALERT END NOT AUDITED 2"]);
+    std::fs::rename(&away, &f.dir).expect("restore the chain's directory");
+    step(&mut f.runtime, 70);
+    assert!(unaudited_rows(&f.runtime).is_empty());
+    assert_eq!(end_records(&f).len(), 2);
+    step(&mut f.runtime, 71);
+    assert_eq!(end_records(&f).len(), 2);
+    assert_eq!(chain_records(&f).len(), 4);
+    assert!(unaudited_rows(&f.runtime).is_empty());
+}

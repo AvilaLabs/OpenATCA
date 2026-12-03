@@ -3075,9 +3075,14 @@ fn execute(
     };
     runtime.frame_sequence = next_frame_sequence;
     // A pair suppression that ran out or lost its alert this cycle goes on the same chain as its
-    // entry and removal.
-    if let Some(audit) = runtime.entry_audit.as_mut() {
-        surveillance::surveillance_audit_ended(&mut runtime.surveillance, audit)?;
+    // entry and removal. A record that cannot be written stays pending and is tried again next
+    // frame, and the strip says so; it never fails the step, because the suppression has ended
+    // either way and the facility keeps its scope.
+    match runtime.entry_audit.as_mut() {
+        Some(audit) => {
+            let _ = surveillance::surveillance_audit_ended(&mut runtime.surveillance, audit);
+        }
+        None => surveillance::surveillance_discard_ended_audit(&mut runtime.surveillance),
     }
     if surveillance.tracks.len() != current_flight_views.len() {
         return Err("exported tracks and cached flight views are not aligned".into());

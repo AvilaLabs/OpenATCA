@@ -9,9 +9,7 @@ use crate::input::parse_event_line;
 use crate::input::{
     EventKind, Identity, InputError, NormalizedEvent, PositionAccuracy, SourceKind,
 };
-use crate::input_log::{
-    replay_log_with, AuditChain, Evidence, InputSide, LogInput, LoggedSession, Outcome,
-};
+use crate::input_log::{replay_log_with, Evidence, InputSide, LogInput, LoggedSession, Outcome};
 use crate::input_log_more::{EntryLog, EntryLogResult, NamLocalEvent, NamReceive, QuarantineAck};
 use crate::runtime::{
     regional_new_with_ca_preset_and_profile_for_test, RegionalRuntime, DEFAULT_REGIONAL_RUN_PROFILE,
@@ -23,7 +21,9 @@ use oa_display::core::ctl_tools::CtlCommand;
 const S: i64 = 1_000_000_000;
 const PRESET: &str = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=120000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
 const ALERT_REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n51\toperate\n52\tmonitor\n";
-const ENTRY_REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\toperate\n";
+// The entry chain knows the console units (1, 2) and the alert principals (51 operates, 52 monitors).
+const ENTRY_REGISTRY: &[u8] =
+    b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\toperate\n51\toperate\n52\tmonitor\n";
 
 fn runtime() -> RegionalRuntime {
     let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
@@ -127,11 +127,6 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 fn inputs() -> Vec<LogInput> {
     let mut out = vec![
         LogInput::SetAudit {
-            chain: AuditChain::Alert,
-            registry: ALERT_REGISTRY.to_vec(),
-        },
-        LogInput::SetAudit {
-            chain: AuditChain::Entry,
             registry: ENTRY_REGISTRY.to_vec(),
         },
         LogInput::RefuseUnlisted { rows: 2 },
@@ -366,13 +361,15 @@ fn every_input_kind_replays_identically_with_the_audit_chain_rebuilt() {
     let mut live = LoggedSession::new(runtime(), Vec::new(), 10_000, 1 << 28).unwrap();
     *live.side_mut() = InputSide::in_dir(&live_dir);
     let (evidence, count) = run_live(&mut live);
-    let live_chain = live.side_mut().alert_checkpoint().unwrap();
-    // The accepted command is audited; the monitor principal is refused before any record.
-    assert_eq!(live_chain.count, 1);
+    let live_chain = crate::runtime::regional_entry_checkpoint(&live.runtime).unwrap();
+    // The accepted command is audited on the entry chain, whose position its evidence carries;
+    // the monitor principal is refused before any record.
     // The accepted command, its refusal, the controller-tool command and the expiry all show.
-    assert!(matches!(&evidence[11], Evidence::Done(text) if text.starts_with("accepted")));
-    assert!(matches!(&evidence[12], Evidence::Refused(_)));
-    assert!(matches!(&evidence[10], Evidence::Control(_)));
+    assert!(
+        matches!(&evidence[10], Evidence::Done(text) if text.starts_with("accepted") && text.contains("chain=1:"))
+    );
+    assert!(matches!(&evidence[11], Evidence::Refused(text) if text.contains("audited=")));
+    assert!(matches!(&evidence[9], Evidence::Control(_)));
     let alerts: Vec<_> = evidence
         .iter()
         .filter_map(|item| match item {
@@ -402,7 +399,10 @@ fn every_input_kind_replays_identically_with_the_audit_chain_rebuilt() {
     let mut fresh = runtime();
     let replayed = replay_log_with(&mut fresh, &mut side, &bytes).unwrap();
     assert_eq!(replayed, evidence);
-    assert_eq!(side.alert_checkpoint(), Some(live_chain));
+    assert_eq!(
+        crate::runtime::regional_entry_checkpoint(&fresh),
+        Some(live_chain)
+    );
     // The NAM message rebuilt the same filed flight from the log alone.
     assert_eq!(
         crate::runtime::regional_flight_reclamation_counts(&fresh).0,
@@ -478,12 +478,7 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
         LogInput::TakeExpire { now_micros: 11 },
         LogInput::TakeCancel,
         LogInput::EnableSyntheticMsaw,
-        LogInput::ConsoleAlertControl(AlertControlCommand {
-            principal: 1,
-            time_ns: 7,
-            reason: "CONTROLLER ENTRY".to_owned(),
-            request: pair_suppress(10),
-        }),
+        command(1, 7, pair_suppress(10)),
         LogInput::EnableMsaw { cutoff_ms: -4 },
         LogInput::QuarantineAck(Box::new(QuarantineAck {
             identity: oa_quarantine::InputIdentity {
@@ -529,28 +524,21 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
 /// A console suppression of the open pair, a refused removal, and cutoffs past the expiry. With
 /// `log_the_command` false the suppression is left out, as when a caller goes round the log.
 fn console_controls(log_the_command: bool) -> Vec<LogInput> {
-    let console = |input: LogInput| {
-        let LogInput::AlertControl(command) = input else {
-            unreachable!("`command` gives an alert control")
-        };
-        LogInput::ConsoleAlertControl(command)
-    };
     let mut out = vec![LogInput::SetAudit {
-        chain: AuditChain::Entry,
         registry: ENTRY_REGISTRY.to_vec(),
     }];
     out.extend((1..=6).map(step_input));
     if log_the_command {
-        out.push(console(command(1, 6, pair_suppress(10))));
+        out.push(command(1, 6, pair_suppress(10)));
     }
-    out.push(console(command(
+    out.push(command(
         1,
         6,
         AlertControlRequest::Remove {
             kind: crate::alert_control::AlertControlKind::Pair,
             id: 99,
         },
-    )));
+    ));
     out.extend((7..=20).map(step_input));
     out
 }
@@ -637,8 +625,7 @@ fn audit_and_manifest_inputs_without_a_path_are_refused_not_dropped() {
     let mut session = LoggedSession::new(runtime(), Vec::new(), 100, 1 << 20).unwrap();
     for input in [
         LogInput::SetAudit {
-            chain: AuditChain::Alert,
-            registry: ALERT_REGISTRY.to_vec(),
+            registry: ENTRY_REGISTRY.to_vec(),
         },
         command(51, 1, pair_suppress(10)),
         LogInput::EnableMsaw { cutoff_ms: 0 },

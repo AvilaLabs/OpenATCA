@@ -4,7 +4,7 @@
 use crate::input::{
     EventKind, Identity, NormalizedEvent, OperatorCommand, SourceKind, MAX_EVENT_LINE_BYTES,
 };
-use crate::input_log::{apply_with, Applied, AuditChain, Evidence, InputSide, LogInput, Outcome};
+use crate::input_log::{apply_with, Applied, Evidence, InputSide, LogInput, Outcome};
 use crate::input_log_file::FileLog;
 use crate::input_log_more::{EntryLog, EntryLogResult};
 use crate::runtime::{
@@ -1226,7 +1226,7 @@ impl SessionRunner {
             reason: "CONTROLLER ENTRY".into(),
             request,
         };
-        let applied = self.input(&LogInput::ConsoleAlertControl(command))?;
+        let applied = self.input(&LogInput::AlertControl(command))?;
         let Outcome::AlertControl(outcome) = applied.outcome else {
             return Err(format!("unexpected evidence {}", applied.evidence.line()));
         };
@@ -1760,7 +1760,6 @@ fn start_entry_audit(
     side.entry_audit_path = Some(output.join(ENTRY_AUDIT_FILE));
     // Every entry is recorded here before it takes effect; the file exists once one is recorded.
     let audit = LogInput::SetAudit {
-        chain: AuditChain::Entry,
         registry: crate::entry_audit::local_unit_registry_text().to_vec(),
     };
     match log {

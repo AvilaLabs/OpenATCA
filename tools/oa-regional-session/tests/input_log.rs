@@ -7,8 +7,8 @@ use oa_display::interaction::FlightIdentity;
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::entry_audit::Stamp;
 use oa_regional_session::input_log::{
-    replay_log, replay_log_with, AuditChain, Evidence, InputLogWriter, InputSide, LogFault,
-    LogInput, LogReader, LogWriteError, LoggedSession,
+    replay_log, replay_log_with, Evidence, InputLogWriter, InputSide, LogFault, LogInput,
+    LogReader, LogWriteError, LoggedSession,
 };
 use oa_regional_session::runtime::{
     regional_adaptation_sha256, regional_new, regional_new_with_profile, RegionalRuntime,
@@ -681,7 +681,6 @@ fn audited_live_session() -> (Vec<Evidence>, Vec<u8>) {
     *session.side_mut() = InputSide::in_dir(&dir);
     let setup = session
         .apply(&LogInput::SetAudit {
-            chain: AuditChain::Entry,
             registry: ENTRY_REGISTRY.to_vec(),
         })
         .unwrap();

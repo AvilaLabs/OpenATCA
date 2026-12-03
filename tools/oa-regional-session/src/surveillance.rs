@@ -2079,6 +2079,11 @@ pub(crate) fn surveillance_audit_ended(
     crate::alert_control::audit_ended(&mut s.ended_controls, audit)
 }
 
+/// Gives up the pending end records of a session that holds no audit chain.
+pub(crate) fn surveillance_discard_ended_audit(s: &mut Surveillance) {
+    s.ended_controls.discard_audit();
+}
+
 impl Surveillance {
     /// The controls that ended in the last minute, for the tests.
     #[cfg(test)]
@@ -3975,12 +3980,13 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
     if let Some(text) = data_block {
         push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;
     }
-    if let Some(unlogged) = s.notice_log_stopped {
+    let unaudited = s.ended_controls.audit_unwritten();
+    if s.notice_log_stopped.is_some() || unaudited > 0 {
         let max = regional_status_plan()?
             .row(StatusStripRow::TrackLoss)
             .ok_or("track-loss notice row is unavailable")?
             .max_chars();
-        let text = loss_row_with_log_stopped(s, &loss, unlogged, max);
+        let text = loss_row_with_lead_lines(s, &loss, s.notice_log_stopped, unaudited, max);
         push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
     } else if !loss.is_empty() {
         let mut text = loss.join(" | ");
@@ -4008,21 +4014,32 @@ pub(crate) fn log_stopped_text(unlogged: u64) -> String {
     format!("INPUT LOG STOPPED {unlogged}")
 }
 
-/// The track-loss row's text with the log-stopped line in it. The alert-track-lost line and the
-/// log line are never dropped; when the row is full the other notices give way, last first.
-fn loss_row_with_log_stopped(
+/// The strip line for pair-end audit records that are not on the chain.
+pub(crate) fn alert_end_not_audited_text(unwritten: u64) -> String {
+    format!("ALERT END NOT AUDITED {unwritten}")
+}
+
+/// The track-loss row's text with the log-stopped line and the alert-end line in it, each only
+/// when it applies. The alert-track-lost line and these lines are never dropped; when the row is
+/// full the other notices give way, last first.
+fn loss_row_with_lead_lines(
     s: &Surveillance,
     loss: &[String],
-    unlogged: u64,
+    unlogged: Option<u64>,
+    unaudited: u64,
     max: usize,
 ) -> String {
-    let log_line = log_stopped_text(unlogged);
+    let mut lead: Vec<String> = Vec::new();
+    lead.extend(unlogged.map(log_stopped_text));
+    if unaudited > 0 {
+        lead.push(alert_end_not_audited_text(unaudited));
+    }
     let keep_first =
         |text: &str| alert_track_lost_text(&s.notice_lost_tracks).as_deref() == Some(text);
     let mut parts: Vec<&str> = loss.iter().map(String::as_str).collect();
     let joined = |parts: &[&str]| {
-        let mut all = parts.to_vec();
-        all.insert(0, log_line.as_str());
+        let mut all: Vec<&str> = lead.iter().map(String::as_str).collect();
+        all.extend_from_slice(parts);
         all.join(" | ")
     };
     while joined(&parts).len() > max {
@@ -12219,6 +12236,34 @@ mod tests {
         assert_eq!(log_stopped_text(0), "INPUT LOG STOPPED 0");
         let (_, loss) = strip_notice_parts(&s).unwrap();
         assert!(loss.iter().all(|part| !part.contains("INPUT LOG")));
+    }
+
+    // Derivation: the alert-end line is "ALERT END NOT AUDITED " and the count (22 + 1 = 23
+    // characters for one digit); beside the log-stopped line (19 characters for one digit) it
+    // follows it after " | " (19 + 3 + 23 = 45); alone it is the row; a row of 30 keeps the lines
+    // and drops the other notice.
+    // REQ: OA-DSP-096, OA-CA-061
+    #[test]
+    fn the_alert_end_line_joins_the_log_line_and_leaves_the_row_alone_otherwise() {
+        let s = loss_session(4);
+        assert_eq!(alert_end_not_audited_text(3), "ALERT END NOT AUDITED 3");
+        let other = vec!["TRACKS NOT SHOWN 9".to_owned()];
+        assert_eq!(
+            loss_row_with_lead_lines(&s, &[], Some(7), 2, 96),
+            "INPUT LOG STOPPED 7 | ALERT END NOT AUDITED 2"
+        );
+        assert_eq!(
+            loss_row_with_lead_lines(&s, &other, None, 3, 96),
+            "ALERT END NOT AUDITED 3 | TRACKS NOT SHOWN 9"
+        );
+        assert_eq!(
+            loss_row_with_lead_lines(&s, &other, None, 3, 30),
+            "ALERT END NOT AUDITED 3"
+        );
+        assert_eq!(
+            loss_row_with_lead_lines(&s, &other, Some(7), 0, 96),
+            "INPUT LOG STOPPED 7 | TRACKS NOT SHOWN 9"
+        );
     }
 
     // Derivation: with 2 data blocks not placed, 5 shortened, 3 tracks not shown and one lost
