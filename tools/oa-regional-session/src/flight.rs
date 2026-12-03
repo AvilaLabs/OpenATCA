@@ -1029,9 +1029,7 @@ fn assign_beacon_code(driver: &mut FlightDriver, key: &oa_flight::FlightKey) {
     let Some(bank) = driver.bank.as_mut() else {
         return;
     };
-    if !flight_get(&driver.table, key).is_some_and(|f| flight_is_live(&f))
-        || oa_flight::bank_code_of(bank, key).is_some()
-    {
+    if !flight_get(&driver.table, key).is_some_and(|f| flight_is_live(&f)) {
         return;
     }
     if oa_flight::bank_assign(bank, &driver.table, key) == Err(oa_flight::BankRefusal::Exhausted) {
