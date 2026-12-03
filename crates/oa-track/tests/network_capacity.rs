@@ -1799,3 +1799,348 @@ fn twin_track_cause_report() {
     }
     panic!("{all}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// A. Staggered entry: are twins a cold-start fault or also a steady-state one?
+// ---------------------------------------------------------------------------------------------
+
+/// `build_feed` with the radar-only aircraft appearing at seeded random times in the first 300 s
+/// (`stagger` is the seed) instead of all at 0 s. An aircraft appearing at `t0` is put where it
+/// would have been at `t0` had it started at 0 s, so it appears over the same start box. The ADS-B
+/// aircraft and the aircraft seen by both start at 0 s as before. Returns the feed and the start
+/// time of each radar flight (index = plot label).
+fn staggered_feed(
+    w: &World,
+    ts: &[Target],
+    run_s: i64,
+    stagger: Option<u64>,
+) -> (Feed, Vec<Flight>) {
+    let mut rng = Rng::from_seed(stagger.unwrap_or(0) ^ 0x57A6_6E12);
+    let mut flights = Vec::new();
+    let mut radar_target = Vec::new();
+    let mut slots: [Vec<usize>; 4] = Default::default();
+    for (i, t) in ts.iter().enumerate() {
+        if t.kind != Kind::AdsbOnly {
+            let mut fl = t.flight;
+            fl.t1_s = run_s as f64;
+            if let (Some(_), Kind::RadarOnly) = (stagger, t.kind) {
+                let t0 = 300.0 * rng.unit();
+                fl.x0 -= fl.vx * t0;
+                fl.y0 -= fl.vy * t0;
+                fl.t0_s = t0;
+            }
+            flights.push(fl);
+            radar_target.push(i);
+        }
+        if t.kind != Kind::RadarOnly {
+            slots[i % 4].push(i);
+        }
+    }
+    let (plots, _seen) = world_plots(w, &flights, &|_, _| false);
+    (
+        Feed {
+            next: vec![0; plots.len()],
+            plots,
+            slots,
+            rng: Rng::from_seed(0xADB5),
+            radar_target,
+        },
+        flights,
+    )
+}
+
+/// The capacity world run to `run_s` in quarter-second steps (as `run_world`, without the timing).
+fn run_plain(w: &World, ts: &[Target], feed: &mut Feed, run_s: i64) -> Fusion {
+    let mut f = capacity_fusion(&w.sites, false);
+    let mut out = big_output();
+    for sec in 0..run_s {
+        for q in 0..4usize {
+            let until = sec * NS + (q as i64 + 1) * NS / 4;
+            for m in &adsb_reports(w, ts, feed, sec, q) {
+                fusion_adsb(&mut f, m);
+            }
+            submit_plots(&mut f, w, feed, until);
+            fusion_advance(&mut f, until, &mut out);
+            output_clear(&mut out);
+        }
+    }
+    f
+}
+
+/// One line for a world: radar-only aircraft, those with two or more radar-only keys, how many of
+/// those pairs of keys confirmed in one 1 s bucket, how many twins confirmed after 60 s, the
+/// radar-only aircraft inside coverage at the end and at least 60 s old with no key within 500 m
+/// updated in the last two rotations, and the worst nearest-key distance among those that have one.
+fn staggered_line(n: usize, run_s: i64, stagger: Option<u64>) -> String {
+    let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    let w = world(SITES, COLS);
+    let ts = build_targets(n, 0xC0FFEE);
+    let (mut feed, flights) = staggered_feed(&w, &ts, run_s, stagger);
+    let f = run_plain(&w, &ts, &mut feed, run_s);
+    let a = fusion_assign_log(&f);
+    let mut confirm: BTreeMap<u32, (u32, i64)> = BTreeMap::new();
+    for i in 0..a.key.len() {
+        if a.how[i] == 2 && a.key[i] >= RADAR_KEY_BASE {
+            let e = confirm.entry(a.key[i]).or_insert((a.label[i], 0));
+            e.1 = e.1.max(a.t_ns[i]);
+        }
+    }
+    let mut by_label: BTreeMap<u32, Vec<i64>> = BTreeMap::new();
+    for (l, c) in confirm.values() {
+        by_label.entry(*l).or_default().push(*c);
+    }
+    let radar_only = (0..feed.radar_target.len())
+        .filter(|&l| ts[feed.radar_target[l]].kind == Kind::RadarOnly)
+        .count();
+    let (mut twins, mut same_bucket, mut late) = (0, 0, 0);
+    for (l, v) in by_label.iter_mut() {
+        if ts[feed.radar_target[*l as usize]].kind != Kind::RadarOnly || v.len() < 2 {
+            continue;
+        }
+        v.sort_unstable();
+        twins += 1;
+        same_bucket += v
+            .windows(2)
+            .filter(|p| p[0].div_euclid(NS) == p[1].div_euclid(NS))
+            .count();
+        late += usize::from(v[1] > 60 * NS);
+    }
+    let end = run_s * NS;
+    let live: Vec<(u32, (f64, f64), i64)> = tracker_live(fusion_tracker(&f))
+        .into_iter()
+        .filter_map(|(k, _)| {
+            let (row, _, last) = tracker_predict(fusion_tracker(&f), k, end)?;
+            let p = project(
+                &w.frame,
+                f64::from(row.lat_e7) / 1e7,
+                f64::from(row.lon_e7) / 1e7,
+            );
+            Some((k, p, last))
+        })
+        .collect();
+    let (mut eligible, mut untracked, mut worst) = (0, 0, 0.0f64);
+    for l in 0..feed.radar_target.len() {
+        let t = &ts[feed.radar_target[l]];
+        let (x, y) = flights[l].at(run_s as f64);
+        if t.kind != Kind::RadarOnly
+            || flights[l].t0_s > (run_s - 60) as f64
+            || !radar_covers(&w, x, y)
+        {
+            continue;
+        }
+        eligible += 1;
+        let near = live
+            .iter()
+            .map(|(_, p, last)| (((p.0 - x).powi(2) + (p.1 - y).powi(2)).sqrt(), *last))
+            .min_by(|u, v| u.0.total_cmp(&v.0));
+        match near {
+            Some((d, last)) if d <= 500.0 && end - last <= FRESH_NS => worst = worst.max(d),
+            _ => untracked += 1,
+        }
+    }
+    format!(
+        "{n:5} targets {run_s} s {:>14}: radar-only {radar_only:4}, with 2+ radar-only keys {twins:3}, key pairs in one bucket {same_bucket:3}, twins confirmed after 60 s {late:3}, eligible at end {eligible:4}, untracked {untracked:2}, worst error of the tracked {worst:.0} m, log overflow {}\n",
+        stagger.map_or("all at 0 s".to_string(), |s| format!("staggered seed {s}")),
+        fusion_stats(&f).assign_log_overflow,
+    )
+}
+
+/// Report only: the 300 and 1,000 target worlds run for 360 s with the radar-only aircraft all
+/// starting at 0 s, and then appearing at seeded random times over the first 300 s (3 seeds). The
+/// staggered aircraft keep flying straight from where they would be at 0 s, so they appear over
+/// the start box, inside the coverage of several radars at once. Entering one radar's coverage
+/// first and the others later is not isolated: this world has no aircraft that enters coverage
+/// from outside. It always fails, to print.
+// REQ: OA-TRK-175
+#[test]
+#[ignore = "report-only: twins with staggered radar-only entry, 300 and 1,000 targets, always fails to print"]
+fn twin_track_staggered_entry_report() {
+    let mut all = String::new();
+    for n in [300usize, 1_000] {
+        all += &staggered_line(n, 360, None);
+        for seed in [1u64, 2, 3] {
+            all += &staggered_line(n, 360, Some(seed));
+        }
+    }
+    panic!("{all}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// B. Two real radar-only aircraft close together, each seen by a different radar.
+// ---------------------------------------------------------------------------------------------
+
+/// Plots of an aircraft flying east at 120 m/s and 20,000 ft, `north_m` north of the line 40 km
+/// north of sites 7 and 8 (the line between them is the middle), from `site`, every 12 s from
+/// 10 s plus `offset_ns` and `delay_scans` scans later, until 300 s, with the world's noise.
+fn pair_plots(
+    w: &World,
+    site: usize,
+    label: u32,
+    north_m: f64,
+    offset_ns: i64,
+    delay_scans: i64,
+    rng: &mut Rng,
+) -> Vec<RadarPlot> {
+    let g = oa_track::radar::radar_geom(&w.sites[site]);
+    let h = 20_000.0 * oa_track::radar::FT_M;
+    (delay_scans..24)
+        .map(|k| {
+            let t_ns = (10 + 12 * k) * NS + offset_ns + i64::from(label) * 10_000_000;
+            let (x, y) = pair_truth(w, north_m, t_ns);
+            let (lat, lon) = unproject(&w.frame, x, y).unwrap();
+            let (rho, az) = oa_track::radar::polar_of(&g, lat, lon, h);
+            RadarPlot {
+                time_ns: t_ns,
+                range_m: rho + SIGMA_RANGE_M * rng.normal(),
+                az_deg: (az + SIGMA_AZ_DEG * rng.normal()).rem_euclid(360.0),
+                alt_ft: 20_000,
+                addr: oa_track::NO_ADDR,
+                label,
+                mode_a: oa_track::radar::NONE_CODE,
+            }
+        })
+        .collect()
+}
+
+fn pair_truth(w: &World, north_m: f64, t_ns: i64) -> (f64, f64) {
+    (
+        (w.xy[7].0 + w.xy[8].0) / 2.0 + 120.0 * t_ns as f64 / 1e9,
+        w.xy[7].1 + 40_000.0 + north_m,
+    )
+}
+
+/// One run of the pair: separation `sep_m`, aircraft 2 starting `delay_scans` scans after
+/// aircraft 1, radar 7 seeing only aircraft 1 and radar 8 only aircraft 2 (`split`) or both seeing
+/// both. Returns (live keys at 300 s, scans after both should be confirmed, scans without two
+/// distinct keys each within 1 NM of its aircraft, worst nearest-key distance m, keys that took
+/// plots of both aircraft, counters text).
+fn pair_run(
+    sep_m: f64,
+    delay_scans: i64,
+    split: bool,
+    seed: u64,
+) -> (usize, usize, usize, f64, usize, String) {
+    let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    let w = world(16, 8);
+    let mut rng = Rng::from_seed(seed);
+    let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
+    let north = [0.0, sep_m];
+    for (site, off) in [(7usize, 0i64), (8, NS / 10)] {
+        for label in 0..2u32 {
+            if split && label as usize != site - 7 {
+                continue;
+            }
+            let delay = if label == 1 { delay_scans } else { 0 };
+            plots[site].extend(pair_plots(
+                &w,
+                site,
+                label,
+                north[label as usize],
+                off,
+                delay,
+                &mut rng,
+            ));
+        }
+        plots[site].sort_by_key(|p| p.time_ns);
+    }
+    let mut f = network_fusion(&w.sites, true, 4096);
+    let mut out = big_output();
+    let mut next = vec![0usize; plots.len()];
+    // Both aircraft's third plots of their first radar: 34 s, and 12 s per delayed scan.
+    let both_confirmed = 34 + 12 * delay_scans;
+    let (mut scans, mut failing, mut worst) = (0usize, 0usize, 0.0f64);
+    let r_nm = 1852.0;
+    for sec in 1..=300i64 {
+        let until = sec * NS;
+        for (si, list) in plots.iter().enumerate() {
+            let mut to = next[si];
+            while to < list.len() && list[to].time_ns < until {
+                to += 1;
+            }
+            if to > next[si] {
+                assert!(fusion_plots_for_sensor(
+                    &mut f,
+                    w.sites[si].sensor,
+                    &list[next[si]..to]
+                ));
+            }
+            next[si] = to;
+        }
+        fusion_advance(&mut f, until, &mut out);
+        output_clear(&mut out);
+        if sec % 12 == 11 && sec >= both_confirmed + 12 {
+            let keys: Vec<(f64, f64)> = tracker_live(fusion_tracker(&f))
+                .into_iter()
+                .filter_map(|(k, _)| {
+                    let (row, _, _) = tracker_predict(fusion_tracker(&f), k, until)?;
+                    Some(project(
+                        &w.frame,
+                        f64::from(row.lat_e7) / 1e7,
+                        f64::from(row.lon_e7) / 1e7,
+                    ))
+                })
+                .collect();
+            let d = |p: (f64, f64), n: f64| {
+                let t = pair_truth(&w, n, until);
+                ((p.0 - t.0).powi(2) + (p.1 - t.1).powi(2)).sqrt()
+            };
+            scans += 1;
+            let mut ok = false;
+            for (i, &pa) in keys.iter().enumerate() {
+                for (j, &pb) in keys.iter().enumerate() {
+                    ok |= i != j && d(pa, 0.0) <= r_nm && d(pb, sep_m) <= r_nm;
+                }
+            }
+            failing += usize::from(!ok);
+            for n in north {
+                worst = worst.max(keys.iter().map(|&p| d(p, n)).fold(f64::INFINITY, f64::min));
+            }
+        }
+    }
+    let live = tracker_live(fusion_tracker(&f));
+    let a = fusion_assign_log(&f);
+    let mut labels: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for i in 0..a.key.len() {
+        labels.entry(a.key[i]).or_default().insert(a.label[i]);
+    }
+    let mixed = labels.values().filter(|s| s.len() > 1).count();
+    let st = fusion_stats(&f);
+    let flags = live
+        .iter()
+        .filter_map(|&(k, _)| tracker_predict(fusion_tracker(&f), k, 300 * NS).map(|r| r.0.flags))
+        .fold(0u16, |a, b| a | b);
+    let text = format!(
+        "started {} confirmed {} expired {} held {} forced {} unassigned {} flags {flags:#06x}",
+        st.cand_started, st.cand_confirmed, st.cand_expired, st.held, st.held_forced, st.unassigned
+    );
+    (live.len(), scans, failing, worst, mixed, text)
+}
+
+/// Report only: two real radar-only aircraft on parallel tracks at one altitude, 0.5, 1, 2, 3 and
+/// 5 NM apart, 300 s. Split: radar 7 sees only aircraft 1 and radar 8 only aircraft 2, with
+/// aircraft 2 starting 0, 1 and 5 scans after aircraft 1 (case 1 confirms both in the same 1 s
+/// bucket). Control: both radars see both. Three noise seeds each. Prints per run the live keys
+/// at the end, the scans checked, the scans where no two distinct keys each lay within 1 NM of
+/// their aircraft, the worst nearest-key distance, the keys that took plots of both aircraft and
+/// the counters. It always fails, to print.
+// REQ: OA-TRK-053, OA-TRK-323
+#[test]
+#[ignore = "report-only: close real aircraft seen by different radars, always fails to print"]
+fn close_pair_each_seen_by_one_radar_report() {
+    let mut all = String::new();
+    for split in [true, false] {
+        for delay in [0i64, 1, 5] {
+            for nm in [0.5f64, 1.0, 2.0, 3.0, 5.0] {
+                for seed in [1u64, 2, 3] {
+                    let r = pair_run(nm * 1852.0, delay, split, seed);
+                    all += &format!(
+                        "{} case delay {delay} scans, {nm} NM, seed {seed}: live keys {}, scans {}, scans without two distinct keys within 1 NM {}, worst nearest key {:.0} m, keys fed by both aircraft {}; {}\n",
+                        if split { "split  " } else { "control" },
+                        r.0, r.1, r.2, r.3, r.4, r.5
+                    );
+                }
+            }
+        }
+    }
+    panic!("{all}");
+}
