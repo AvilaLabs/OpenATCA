@@ -212,8 +212,11 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
         "state sha256",
         "alerts digest",
         "evidence line write",
+        "state streamed (now)",
+        "pixel reuse (now)",
     ];
     let mut stages: Vec<Stage> = names.into_iter().map(Stage::new).collect();
+    let mut old = Vec::new();
     let (mut total, mut added, mut debug_bytes, mut record_bytes, mut sum) =
         (Vec::new(), Vec::new(), 0, 0, Vec::new());
     for (index, batch) in batches.iter().enumerate() {
@@ -247,10 +250,13 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
             .time(|| oa_sha256::sha256(format!("{:?}", frame.surveillance.ca_open).as_bytes()));
         stages[8]
             .time(|| writeln!(shadow_evidence, "{index}\t{}", applied.evidence.line()).unwrap());
+        stages[9].time(|| crate::input_log::debug_sha256(frame));
+        stages[10].time(|| crate::input_log::pixel_digest(&runtime, frame));
         if index >= warmup as usize {
+            old.push(stages[..9].iter().map(at).sum::<f64>());
             total.push(whole);
             added.push(whole - free[index - warmup as usize]);
-            sum.push(stages.iter().map(at).sum::<f64>());
+            sum.push(stages[..4].iter().chain(&stages[7..]).map(at).sum::<f64>());
         } else {
             for stage in &mut stages {
                 stage.ms.pop();
@@ -271,8 +277,8 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
         out.push('\n');
     }
     out.push_str(&format!(
-        "  sum of stages                p50 {sum50:>8.3}  p99 {sum99:>8.3}  mean {:>8.3} ms\n  added by log (logged - free) p50 {added50:>8.3}  p99 {added99:>8.3}  mean {:>8.3} ms\n  gap added - sum, mean        {:>8.3} ms (stages run on a shadow file after the real call; cache and fsync state differ)\n  whole logged frame mean      {:>8.3} ms\n  one record body {record_bytes} bytes; the state Debug text {debug_bytes} bytes, so the String peaks at {debug_bytes}..{} bytes (growth doubling) beside the frame\n",
-        mean(&sum), mean(&added), mean(&added) - mean(&sum), mean(&total), debug_bytes * 2,
+        "  sum, old path (format+hash, pixels hashed) mean {:>8.3} ms\n  sum of stages, path now      p50 {sum50:>8.3}  p99 {sum99:>8.3}  mean {:>8.3} ms\n  added by log (logged - free) p50 {added50:>8.3}  p99 {added99:>8.3}  mean {:>8.3} ms\n  gap added - sum, mean        {:>8.3} ms (stages run on a shadow file after the real call; cache and fsync state differ)\n  whole logged frame mean      {:>8.3} ms\n  one record body {record_bytes} bytes; the state Debug text {debug_bytes} bytes, so the String peaks at {debug_bytes}..{} bytes (growth doubling) beside the frame\n",
+        mean(&old), mean(&sum), mean(&added), mean(&added) - mean(&sum), mean(&total), debug_bytes * 2,
     ));
     out
 }
