@@ -15,6 +15,7 @@ use crate::runtime::{
 use crate::surveillance::SurveillanceConfig;
 use crate::ReceiptBatch;
 use oa_airspace::core::model;
+use oa_display::core::safety::{FeedState, FeedStatus};
 
 const SECOND: i64 = 1_000_000_000;
 /// The filed route of every flight: FIXA to FIXB, along 41.0 N from 87.0 W to 85.0 W.
@@ -220,6 +221,7 @@ struct Cutoff {
     all: Vec<String>,
     digest: [u8; 32],
     set_aside: usize,
+    feeds: Vec<FeedStatus>,
 }
 
 /// One run through the runtime's own step, `seconds` cutoffs, with the route conformance on or
@@ -239,17 +241,10 @@ fn run(amendments: Amendments<'_>, seconds: i64, on: bool) -> Vec<Cutoff> {
             all: regional_text_rows_for_test(&runtime),
             digest: frame.surveillance.frame_sha256,
             set_aside: frame.quarantine.records.len(),
+            feeds: frame.surveillance.feeds.clone(),
         });
     }
     out
-}
-
-/// The route rows of cutoffs `from..=to` (1-based, inclusive).
-fn rows_of(run: &[Cutoff], from: usize, to: usize) -> Vec<&[String]> {
-    run[from - 1..to]
-        .iter()
-        .map(|c| c.rows.as_slice())
-        .collect()
 }
 
 /// The data block tag and the strip line of an aircraft with the alert raised.
@@ -356,35 +351,87 @@ fn a_refused_amendment_leaves_the_alert_standing_and_says_why() {
 }
 
 // An amendment for the other flight changes nothing of this flight's alert: every cutoff shows
-// the same route rows, and the whole scope the same text but for the count of states not shown,
-// which counts the other flight's amendment on its two cutoffs.
+// the same route rows and the same scope text. The one difference is a true state that ends: the
+// amendment is a message on the ROUTE feed (a feed is per source, not per flight), so the ROUTE
+// feed, lost since cutoff 1 in the control, is live on cutoffs 8 and 9 and slow (2 s, the
+// slow threshold, surveillance.rs feed state) on 10. A live feed has no state line, so the
+// banner has one line fewer and its overflow row reads +4 instead of +5 on exactly those two
+// cutoffs. The ROUTE line is among the lines hidden in that row (the banner shows the first
+// lines that fit), so the row is the only place the difference shows.
 // REQ: OA-FLT-062, OA-DSP-126
 #[test]
 fn an_amendment_for_another_flight_changes_nothing_of_this_flights_alert() {
     let control = run(&[], 14, true);
     let got = run(&[(8, TWO, ROUTE_A_REVERSED)], 14, true);
-    let words = |rows: &[String]| -> Vec<String> {
+    let more = |rows: &[String]| -> Vec<String> {
         rows.iter()
-            .filter(|row| !row.ends_with("MORE STATES NOT SHOWN"))
+            .filter(|row| row.ends_with("MORE STATES NOT SHOWN"))
             .cloned()
             .collect()
     };
+    let route_feed = |cutoff: &Cutoff| {
+        let feed = cutoff
+            .feeds
+            .iter()
+            .find(|f| f.name[..5] == *b"ROUTE")
+            .unwrap();
+        feed.state
+    };
     for second in 0..14 {
-        assert_eq!(
-            got[second].rows,
-            control[second].rows,
-            "cutoff {}",
-            second + 1
-        );
-        assert_eq!(
-            words(&got[second].all),
-            words(&control[second].all),
-            "cutoff {}",
-            second + 1
-        );
-        assert_eq!(got[second].set_aside, 0);
+        let (a, c) = (&got[second], &control[second]);
+        let cutoff = second + 1;
+        assert_eq!(a.rows, c.rows, "cutoff {cutoff}");
+        assert_eq!(a.set_aside, 0);
+        let others = |run: &Cutoff| {
+            run.feeds
+                .iter()
+                .filter(|f| f.name[..5] != *b"ROUTE")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(others(a), others(c), "cutoff {cutoff}");
+        let (feed_a, feed_c) = (route_feed(a), route_feed(c));
+        match cutoff {
+            8 | 9 => {
+                assert_eq!(feed_a, FeedState::Live, "cutoff {cutoff}");
+                assert_eq!(
+                    more(&c.all),
+                    ["+5 MORE STATES NOT SHOWN"],
+                    "cutoff {cutoff}"
+                );
+                assert_eq!(
+                    more(&a.all),
+                    ["+4 MORE STATES NOT SHOWN"],
+                    "cutoff {cutoff}"
+                );
+                // Everything else on the scope is the same text.
+                let swapped: Vec<String> = c
+                    .all
+                    .iter()
+                    .map(|row| {
+                        if row.ends_with("MORE STATES NOT SHOWN") {
+                            "+4 MORE STATES NOT SHOWN".to_owned()
+                        } else {
+                            row.clone()
+                        }
+                    })
+                    .collect();
+                assert_eq!(a.all, swapped, "cutoff {cutoff}");
+            }
+            10 => {
+                assert_eq!(feed_a, FeedState::Slow { age_ms: 2000 });
+                assert_eq!(a.all, c.all, "cutoff {cutoff}");
+            }
+            _ => assert_eq!(a.all, c.all, "cutoff {cutoff}"),
+        }
+        if cutoff < 8 {
+            assert_eq!(feed_a, feed_c, "cutoff {cutoff}");
+        }
     }
-    assert_eq!(rows_of(&got, 8, 8), [raised().as_slice()]);
+    // From cutoff 11 the ROUTE feed is slow or lost on its age in both runs: slow until 5 s.
+    assert_eq!(route_feed(&got[10]), FeedState::Slow { age_ms: 3000 });
+    assert_eq!(route_feed(&got[12]), FeedState::Lost { age_ms: 5000 });
+    assert_eq!(route_feed(&control[12]), FeedState::Lost { age_ms: 12000 });
 }
 
 /// One logged run: record 0 turns the route conformance on with `limit_mm`, then one cutoff for
