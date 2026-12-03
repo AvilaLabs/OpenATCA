@@ -101,7 +101,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   flight table (8,192), receipt cutoff limit (8,192 events) and event total sized to match. They keep
   the 512-frame retention and the drawn scope. They reserve about 121 MiB where the former 32-track
   default reserved about 13 MiB, and the console writes all of it at start (OA-REG-063). The
-  operated console has no option to choose a smaller profile.
+  conflict probe's tables are outside that figure: about 110 MiB more at 8,192 flights, which the
+  console also writes at start and counts in its start line. The operated console has no option to
+  choose a smaller profile.
 - **OA-REG-062** In a recorded hour the session keeps, for each conflict alert, the first frame time at
   which each candidate presentation rule would have shown it: the conflict held for 0, 3, 6, 12 or 24 s;
   a time to loss of 30 s or less; loss current; or doubt (rate unknown, a cycle kept alive unevaluated, or

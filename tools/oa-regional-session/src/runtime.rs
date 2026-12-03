@@ -7571,8 +7571,13 @@ mod memory_guard_tests {
     fn start_line_reports_the_prefault_only_when_on() {
         let mut on = small_runtime(true);
         let line = regional_start_memory_line(&mut on);
-        let reserved = reserved_bytes(&mut on);
-        let prefaulted = prefault_all(&mut on).prefaulted_bytes;
+        // The line counts the runtime's own tables and the probe workspace's.
+        let shared = std::sync::Arc::clone(&on.probe_workspace);
+        let mut probe = shared.lock().unwrap();
+        let reserved = reserved_bytes(&mut on) + reserved_bytes(&mut *probe);
+        let prefaulted =
+            prefault_all(&mut on).prefaulted_bytes + prefault_all(&mut *probe).prefaulted_bytes;
+        assert_eq!((reserved, prefaulted), (9_064_032, 9_063_968));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="
