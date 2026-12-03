@@ -432,6 +432,99 @@ fn reject_jump(
     Applied::Rejected
 }
 
+/// The rate an altitude filter restarts with: the refused run's, else the one the altitude
+/// gives when the reported rate is contradicted, else the reported one.
+fn alt_restart_rate(
+    f: &Filter,
+    m: &Measurement,
+    evidence: BaroRateEvidence,
+    reported: Option<(f64, f64)>,
+    run: Option<(f64, f64)>,
+) -> Option<(f64, f64)> {
+    run.or_else(|| {
+        if evidence == BaroRateEvidence::Contradicted {
+            altitude_derived_rate(f, m)
+        } else {
+            reported
+        }
+    })
+}
+
+/// The vertical rates a run of refused altitudes may show, feet per second: the limit above which
+/// a reported rate is not trusted (`RISKY_VRATE_FPM`).
+const RUN_MAX_RATE_FPS: f64 = RISKY_VRATE_FPM / 60.0;
+/// Two rates of a run agree when they differ by no more than this many standard deviations of
+/// their difference.
+const RUN_AGREE_SIGMAS: f64 = 3.0;
+/// The run state lives in the fields of the newest refused horizontal report, which a refused
+/// altitude never needs (the report was applied): time in `rej_t_ns`, altitude in `rej_lon_e7`,
+/// and in `rej_lat_e7` the run length in the low 3 bits and above them the rate in 1/16 ft/s. It
+/// is read only while `rej_v` counts a run and no horizontal refusal has overwritten the fields.
+const RUN_COUNT_BITS: u32 = 3;
+const RUN_COUNT_MASK: i32 = (1 << RUN_COUNT_BITS) - 1;
+const RUN_RATE_UNIT: f64 = 16.0;
+
+/// The rate from altitude `from_ft` at `from_ns` to the altitude of `m`, feet per second, and its
+/// variance from the quantisation of both ends (`from_var` is the first end's). `None` for an
+/// absent or not later first end, a rate of zero or above `RUN_MAX_RATE_FPS`.
+fn run_pair(from_ft: i32, from_ns: i64, from_var: f64, m: &Measurement) -> Option<(f64, f64)> {
+    if from_ft == NONE_I32 {
+        return None;
+    }
+    let dt_ns = m.toa_ns.checked_sub(from_ns).filter(|&d| d > 0)?;
+    let dt_s = dt_ns as f64 / NS_PER_S as f64;
+    let rate = (i64::from(m.alt_ft) - i64::from(from_ft)) as f64 / dt_s;
+    let var = (alt_var(m) + from_var) / (dt_s * dt_s);
+    (rate != 0.0 && rate.abs() <= RUN_MAX_RATE_FPS && var.is_finite()).then_some((rate, var))
+}
+
+/// Adds the altitude of `m`, refused by the gate, to the run of refused altitudes that agree with
+/// one vertical motion. `refused` counts it (`rej_v` after this refusal), `k` is
+/// `alt_resync_consistent_k`. Returns the rate and its variance to restart the altitude filter
+/// with when the run has `k` altitudes: each step (from the last accepted altitude to the first
+/// refused, then between consecutive refused ones) is a nonzero rate of one sign within
+/// `RUN_MAX_RATE_FPS`, each equal to the one before within `RUN_AGREE_SIGMAS` standard deviations
+/// of their difference (variances from the altitudes' quantisation; the earlier step's is taken
+/// as this one's). The rate returned is the whole run's, from the last accepted altitude. A step
+/// that does not agree starts the run again at this altitude. Does nothing when `k` is 0.
+fn alt_run_step(f: &mut Filter, m: &Measurement, refused: u8, k: u8) -> Option<(f64, f64)> {
+    if k == 0 {
+        return None;
+    }
+    let held = refused > 1 && f.rej_h == 0 && f.rej_c == 0;
+    let count = if held {
+        f.rej_lat_e7 & RUN_COUNT_MASK
+    } else {
+        0
+    };
+    let anchor_var = alt_var_quant(f.last_baro_quant_ft);
+    let from_anchor = || run_pair(f.last_baro_alt_ft, f.last_baro_t_ns, anchor_var, m);
+    let (step, count) = if count > 0 {
+        let prev = f64::from(f.rej_lat_e7 >> RUN_COUNT_BITS) / RUN_RATE_UNIT;
+        match run_pair(f.rej_lon_e7, f.rej_t_ns, alt_var(m), m) {
+            Some((r, var))
+                if r * prev > 0.0
+                    && (r - prev).abs() <= RUN_AGREE_SIGMAS * oa_ieee::sqrt(2.0 * var) =>
+            {
+                (Some((r, var)), count + 1)
+            }
+            _ => (from_anchor(), 1),
+        }
+    } else {
+        (from_anchor(), 1)
+    };
+    let (rate16, count) = step.map_or((0, 0), |(r, _)| {
+        (oa_ieee::round(r * RUN_RATE_UNIT) as i32, count)
+    });
+    f.rej_t_ns = m.toa_ns;
+    f.rej_lon_e7 = m.alt_ft;
+    f.rej_lat_e7 = rate16 * (RUN_COUNT_MASK + 1) + count;
+    if count < i32::from(k) {
+        return None;
+    }
+    run_pair(f.last_baro_alt_ft, f.last_baro_t_ns, anchor_var, m)
+}
+
 /// A step shorter than this has no displacement worth dividing by its time (the least separation
 /// at which a second report is taken as one, `CONFIRM_MIN_SEP_NS`), seconds.
 const MIN_SPEED_STEP_S: f64 = 0.5;
@@ -687,12 +780,9 @@ fn apply(
             if y.abs() > ALT_GATE_SIGMAS * oa_ieee::sqrt(s) {
                 stats.alt_rejected += 1;
                 rej_v = rej_v.saturating_add(1);
-                if rej_v >= RESYNC_AFTER {
-                    let restart_rate = if evidence == BaroRateEvidence::Contradicted {
-                        altitude_derived_rate(f, m)
-                    } else {
-                        rate
-                    };
+                let run_rate = alt_run_step(f, m, rej_v, cfg.alt_resync_consistent_k);
+                if rej_v >= RESYNC_AFTER || run_rate.is_some() {
+                    let restart_rate = alt_restart_rate(f, m, evidence, rate, run_rate);
                     v = v_init(f64::from(m.alt_ft), var, restart_rate);
                     accepted_alt = true;
                     rej_v = 0;
@@ -1873,5 +1963,189 @@ mod tests {
         assert_eq!(st.alt_rejected, 1);
         assert_eq!(history(&accepted).0, near.alt_ft);
         assert_eq!(history(&accepted).1, near.toa_ns);
+    }
+
+    fn run_base() -> (Filter, Measurement) {
+        let mut m = meas(41.9, -88.3, 0, [25.0, 0.0, 25.0]);
+        m.alt_ft = 20_000;
+        m.alt_quant_ft = 100;
+        (filter_init(&m, 0), m)
+    }
+
+    fn run_at(m: &Measurement, t_s: i64, alt_ft: i32) -> Measurement {
+        Measurement {
+            toa_ns: t_s * NS_PER_S,
+            alt_ft,
+            ..*m
+        }
+    }
+
+    // With the rule off the filter is not touched; with it on, the first refused altitude only
+    // starts the run, and the second that agrees restarts at the run's rate and its variance.
+    // REQ: OA-TRK-007, OA-TRK-355
+    #[test]
+    fn a_run_of_refused_altitudes_that_agree_returns_the_rate_of_the_whole_run() {
+        let (f0, m) = run_base();
+        let (a, b) = (run_at(&m, 12, 20_600), run_at(&m, 24, 21_200));
+        let mut off = f0;
+        assert_eq!(alt_run_step(&mut off, &a, 1, 0), None);
+        assert_eq!(alt_run_step(&mut off, &b, 2, 0), None);
+        assert_eq!(off, f0);
+        let mut f = f0;
+        assert_eq!(alt_run_step(&mut f, &a, 1, 2), None);
+        assert_eq!(
+            (f.rej_t_ns, f.rej_lon_e7, f.rej_lat_e7),
+            (12 * NS_PER_S, 20_600, 50 * 16 * 8 + 1)
+        );
+        f.rej_v = 1;
+        let var = 2.0 * alt_var(&m) / (24.0 * 24.0);
+        assert_eq!(alt_run_step(&mut f, &b, 2, 2), Some((50.0, var)));
+        // Three needed: the second only extends the run.
+        let mut g = f0;
+        assert_eq!(alt_run_step(&mut g, &a, 1, 3), None);
+        assert_eq!(alt_run_step(&mut g, &b, 2, 3), None);
+        assert_eq!(g.rej_lat_e7 & 7, 2);
+        assert_eq!(g.rej_lat_e7 >> 3, 50 * 16);
+        let c = run_at(&m, 36, 21_800);
+        assert_eq!(
+            alt_run_step(&mut g, &c, 3, 3),
+            Some((50.0, 2.0 * alt_var(&m) / (36.0 * 36.0)))
+        );
+    }
+
+    // One wild altitude, two unrelated ones, an alternating garble and a swapped code (the same
+    // altitude twice) do not restart the filter at k = 2.
+    // REQ: OA-TRK-007, OA-TRK-355
+    #[test]
+    fn garbled_altitudes_do_not_complete_a_run() {
+        let (f0, m) = run_base();
+        let cases: [[i32; 2]; 5] = [
+            [20_600, 20_600],
+            [20_600, 19_400],
+            [20_600, 20_000],
+            [20_600, 25_000],
+            [-20_000, 20_600],
+        ];
+        for [x, y] in cases {
+            let mut f = f0;
+            assert_eq!(alt_run_step(&mut f, &run_at(&m, 12, x), 1, 2), None, "{x}");
+            assert_eq!(
+                alt_run_step(&mut f, &run_at(&m, 24, y), 2, 2),
+                None,
+                "{x} {y}"
+            );
+        }
+        // A single one.
+        let mut f = f0;
+        assert_eq!(alt_run_step(&mut f, &run_at(&m, 12, 29_000), 1, 2), None);
+    }
+
+    // The physical bound is 7,200 fpm (120 ft/s): a step at it counts, one foot more does not;
+    // the rates of two steps agree within 3 standard deviations of their difference and no more.
+    // REQ: OA-TRK-007, OA-TRK-355
+    #[test]
+    fn a_run_step_is_bounded_in_rate_and_agrees_within_its_variance() {
+        let (f0, m) = run_base();
+        let at_limit = run_at(&m, 10, 20_000 + 1_200);
+        assert_eq!(
+            run_pair(20_000, 0, 0.0, &at_limit).map(|p| p.0),
+            Some(120.0)
+        );
+        let over = run_at(&m, 10, 20_000 + 1_201);
+        assert_eq!(run_pair(20_000, 0, 0.0, &over), None);
+        let down = run_at(&m, 10, 20_000 - 1_200);
+        assert_eq!(run_pair(20_000, 0, 0.0, &down).map(|p| p.0), Some(-120.0));
+        assert_eq!(run_pair(NONE_I32, 0, 0.0, &down), None);
+        assert_eq!(run_pair(20_000, 10 * NS_PER_S, 0.0, &down), None);
+        // Variance of one step: both ends' quantisation over the square of the time.
+        let v = run_pair(20_000, 0, 7.0, &at_limit).map(|p| p.1);
+        assert_eq!(v, Some((alt_var(&m) + 7.0) / 100.0));
+        // First step 600 ft in 12 s (50 ft/s); the second 12 s later: 3 sigma = 3 sqrt(2 var).
+        let tol = RUN_AGREE_SIGMAS * oa_ieee::sqrt(2.0 * 2.0 * alt_var(&m) / 144.0);
+        let first = run_at(&m, 12, 20_600);
+        let edge = |extra: f64| {
+            let mut f = f0;
+            alt_run_step(&mut f, &first, 1, 2);
+            let alt = 20_600 + 600 + (extra * 12.0) as i32;
+            alt_run_step(&mut f, &run_at(&m, 24, alt), 2, 2).is_some()
+        };
+        let whole = (tol * 12.0).floor() / 12.0;
+        assert!(edge(whole));
+        assert!(!edge(whole + 2.0));
+    }
+
+    // A horizontal refusal between two refused altitudes overwrote the run's fields: the run starts
+    // again. So does a first refusal that follows an accepted altitude.
+    // REQ: OA-TRK-007, OA-TRK-355
+    #[test]
+    fn a_horizontal_refusal_breaks_the_run() {
+        let (f0, m) = run_base();
+        let (a, b) = (run_at(&m, 12, 20_600), run_at(&m, 24, 21_200));
+        for (rej_h, rej_c) in [(1, 0), (0, 1)] {
+            let mut f = f0;
+            alt_run_step(&mut f, &a, 1, 2);
+            (f.rej_h, f.rej_c) = (rej_h, rej_c);
+            assert_eq!(alt_run_step(&mut f, &b, 2, 2), None, "{rej_h} {rej_c}");
+            assert_eq!(f.rej_lat_e7 & 7, 1);
+        }
+        let mut f = f0;
+        alt_run_step(&mut f, &a, 1, 2);
+        // refused == 1 means the run was ended by an accepted altitude in between.
+        assert_eq!(alt_run_step(&mut f, &b, 1, 2), None);
+    }
+
+    // Through the filter: with k = 2 the second refused altitude of a climb restarts the vertical
+    // filter at it with the run's rate (counted nowhere else); with it off the filter waits for
+    // RESYNC_AFTER refusals. The configuration refuses k of 1 and above RESYNC_AFTER.
+    // REQ: OA-TRK-007, OA-TRK-355
+    #[test]
+    fn the_rule_restarts_the_altitude_filter_through_apply_and_is_checked() {
+        let (f0, m) = run_base();
+        let run = |k: u8, n: i64| {
+            let mut f = f0;
+            let mut st = TrackerStats::default();
+            let cfg = TrackerConfig {
+                alt_resync_consistent_k: k,
+                ..vg(f64::INFINITY)
+            };
+            // Thirty level reports settle the filter; then the climb at 3,000 fpm, 12 s apart.
+            for i in 1..=30 {
+                let z = run_at(&m, 12 * i, 20_000);
+                assert_eq!(filter_apply(&mut f, &z, &mut st, &cfg), Applied::Yes);
+            }
+            assert_eq!(st.alt_rejected, 0);
+            for i in 1..=n {
+                let z = run_at(&m, 360 + 12 * i, 20_000 + 600 * i as i32);
+                assert_eq!(filter_apply(&mut f, &z, &mut st, &cfg), Applied::Yes);
+            }
+            (f, st)
+        };
+        let (on, st) = run(2, 2);
+        assert_eq!((st.alt_rejected, on.rej_v), (2, 0));
+        let x = on.v.m[1].x;
+        assert!(
+            (x[0] - 21_200.0).abs() < 1.0 && (x[1] - 50.0).abs() < 1.0,
+            "{x:?}"
+        );
+        let (off, st) = run(0, 2);
+        assert_eq!((st.alt_rejected, off.rej_v), (2, 2));
+        let (off4, _) = run(0, 4);
+        assert_eq!(off4.rej_v, 4);
+        let (off5, _) = run(0, 5);
+        assert_eq!(off5.rej_v, 0);
+        for k in [0, 2, 3, 4, 5] {
+            let c = TrackerConfig {
+                alt_resync_consistent_k: k,
+                ..crate::types::DEFAULT_CONFIG
+            };
+            assert!(crate::types::check_config(&c).is_ok(), "{k}");
+        }
+        for k in [1, 6, 255] {
+            let c = TrackerConfig {
+                alt_resync_consistent_k: k,
+                ..crate::types::DEFAULT_CONFIG
+            };
+            assert!(crate::types::check_config(&c).is_err(), "{k}");
+        }
     }
 }
