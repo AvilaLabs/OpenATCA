@@ -155,8 +155,12 @@ fn plan_found_alone(result: FlightViewResult) -> bool {
 /// The assigned and interim altitudes the altitude conformance check judges a flight against, feet:
 /// each only as one level. A cleared or never-stated interim altitude leaves the assigned one as
 /// the reference; any other interim form (a block, VFR, at a fix) is authoritative but not one
-/// level, so nothing is judged.
+/// level, so nothing is judged. Either altitude marked in doubt (OA-FLT-045) leaves nothing sure to
+/// judge against, as it does in the predictor.
 fn conformance_levels(view: &SharedFlightView) -> (Option<i32>, Option<i32>) {
+    if view.in_doubt(oa_flight::DOUBT_ASSIGNED | oa_flight::DOUBT_INTERIM) {
+        return (None, None);
+    }
     let level = |altitude: &flight::SharedAltitude| {
         (altitude.form == oa_flight::ALT_SIMPLE).then_some(altitude.a_ft)
     };
@@ -165,6 +169,11 @@ fn conformance_levels(view: &SharedFlightView) -> (Option<i32>, Option<i32>) {
         oa_flight::ALT_SIMPLE => (level(&view.assigned), level(&view.interim)),
         _ => (None, None),
     }
+}
+
+/// The owner the scope may draw as sure: none when it was never stated or is marked in doubt.
+fn stated_owner(view: &SharedFlightView) -> Option<[u8; 8]> {
+    (view.owner_unit != [0; 8] && !view.in_doubt(oa_flight::DOUBT_OWNER)).then_some(view.owner_unit)
 }
 
 /// Whether a flight plan claims the aircraft but the block does not show it, so the block says
@@ -2986,9 +2995,7 @@ fn execute(
                 flight_plan_in_doubt: flight_plan_in_doubt(result, identity_matched),
                 assigned_ft: conformance_levels.0,
                 interim_ft: conformance_levels.1,
-                owner_unit: view
-                    .map(|row| row.owner_unit)
-                    .filter(|owner| *owner != [0; 8]),
+                owner_unit: view.and_then(|row| stated_owner(&row)),
             })
         };
         let surveillance = surveillance::surveillance_finish_with_traffic_policy_and_track_period(
@@ -7029,6 +7036,60 @@ mod quick_look_detail_tests {
             doubt: 0,
             reserved_tail: [0; 7],
         }
+    }
+
+    fn altitude(form: u8, a_ft: i32) -> SharedAltitude {
+        SharedAltitude {
+            form,
+            reserved_form: [0; 3],
+            a_ft,
+            b_ft: 0,
+        }
+    }
+
+    // An interim altitude of one level is given with the assigned one; none or a cleared one leaves
+    // the assigned; any other form, or a doubt on either altitude, leaves nothing to judge against.
+    // REQ: OA-DSP-118
+    #[test]
+    fn the_levels_judged_are_single_sure_levels() {
+        let mut v = view();
+        v.assigned = altitude(oa_flight::ALT_SIMPLE, 30_000);
+        assert_eq!(conformance_levels(&v), (Some(30_000), None));
+        v.interim = altitude(oa_flight::ALT_NIL, 0);
+        assert_eq!(conformance_levels(&v), (Some(30_000), None));
+        v.interim = altitude(oa_flight::ALT_SIMPLE, 24_000);
+        assert_eq!(conformance_levels(&v), (Some(30_000), Some(24_000)));
+        for doubt in [oa_flight::DOUBT_ASSIGNED, oa_flight::DOUBT_INTERIM] {
+            let mut doubted = v;
+            doubted.doubt = doubt;
+            assert_eq!(conformance_levels(&doubted), (None, None), "{doubt}");
+        }
+        let mut other_doubt = v;
+        other_doubt.doubt = oa_flight::DOUBT_OWNER;
+        assert_eq!(
+            conformance_levels(&other_doubt),
+            (Some(30_000), Some(24_000))
+        );
+        v.interim = altitude(oa_flight::ALT_VFR, 0);
+        assert_eq!(conformance_levels(&v), (None, None));
+        v.interim = altitude(oa_flight::ALT_NONE, 0);
+        v.assigned = altitude(oa_flight::ALT_VFR, 0);
+        assert_eq!(conformance_levels(&v), (None, None));
+    }
+
+    // The scope is given an owner only when one is stated and not in doubt.
+    // REQ: OA-FLT-045
+    #[test]
+    fn a_doubted_or_unstated_owner_is_not_drawn_as_sure() {
+        let mut v = view();
+        assert_eq!(stated_owner(&v), Some(v.owner_unit));
+        v.doubt = oa_flight::DOUBT_ASSIGNED;
+        assert_eq!(stated_owner(&v), Some(v.owner_unit));
+        v.doubt = oa_flight::DOUBT_OWNER;
+        assert_eq!(stated_owner(&v), None);
+        v.doubt = 0;
+        v.owner_unit = [0; 8];
+        assert_eq!(stated_owner(&v), None);
     }
 
     fn track() -> crate::surveillance::ObservedTrack {
