@@ -35,7 +35,8 @@ use oa_track::fusion::{
     fusion_adsb, fusion_advance, fusion_assign_log, fusion_config, fusion_forensics,
     fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor, fusion_stats,
     fusion_tracker, fusion_tracker_config, fusion_tracker_stats, AssignLog, AssocForensics, Fusion,
-    FusionStats, FORENSIC_APPLIED, FORENSIC_HELD, FORENSIC_REFUSED, FORENSIC_UNASSIGNED,
+    FusionStats, FORENSIC_APPLIED, FORENSIC_HELD, FORENSIC_INIT, FORENSIC_REFUSED,
+    FORENSIC_UNASSIGNED,
 };
 use oa_track::radar::RadarPlot;
 use oa_track::DEFAULT_CONFIG;
@@ -1327,6 +1328,474 @@ fn stale_track_classification_report() {
         for t in [72, 96, run_s] {
             all += &classify_untracked(&ts, &feed, d, t);
         }
+    }
+    panic!("{all}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Twin radar-only tracks: why does one aircraft get a second radar-only track?
+// ---------------------------------------------------------------------------------------------
+
+/// What one live track of a plot's aircraft looked like to that plot, taken from the tracker just
+/// before the plot was offered (at most one quarter second before the association): the gate terms
+/// as `pair_cost` in `fusion.rs` forms them (the manoeuvre allowance is 0, so gate and cost agree
+/// horizontally), the track's error from truth, its position sigma and the time since its last
+/// update.
+#[derive(Clone, Copy)]
+struct TwinEvidence {
+    key: u32,
+    dh: f64,
+    dv_gate: f64,
+    err_m: f64,
+    sigma_m: f64,
+    since_update_s: f64,
+}
+
+/// The gate terms of `plot` against track `key` now, or `None` if the track or the conversion is
+/// missing. Mirrors `pair_cost` (`fusion.rs`): horizontal Mahalanobis with the track and plot
+/// covariances added, vertical with the quantum, base sigma and the climb-rate onset allowance.
+fn twin_evidence(
+    f: &Fusion,
+    w: &World,
+    ts: &[Target],
+    feed: &Feed,
+    si: usize,
+    p: &RadarPlot,
+    key: u32,
+) -> Option<TwinEvidence> {
+    let site = &w.sites[si];
+    let g = oa_track::radar::radar_geom(site);
+    let conv =
+        oa_track::radar::plot_convert(&g, site, p, &oa_track::radar::NO_BIAS, None, key).ok()?;
+    let (row, _, last) =
+        oa_track::tracker_predict_checked(fusion_tracker(f), key, p.time_ns).ok()?;
+    let frame = oa_geo::aeqd::frame_new(f64::from(row.lat_e7) / 1e7, f64::from(row.lon_e7) / 1e7);
+    let (x, y) = project(
+        &frame,
+        f64::from(conv.m.lat_e7) / 1e7,
+        f64::from(conv.m.lon_e7) / 1e7,
+    );
+    let c = |a: [f32; 3]| [f64::from(a[0]), f64::from(a[1]), f64::from(a[2])];
+    let (pc, zc) = (c(row.pos_cov_m2), c(conv.m.pos_cov_m2));
+    let s = [pc[0] + zc[0], pc[1] + zc[1], pc[2] + zc[2]];
+    let det = s[0] * s[2] - s[1] * s[1];
+    let dh = (s[2] * x * x - 2.0 * s[1] * x * y + s[0] * y * y) / det;
+    let since = p.time_ns.saturating_sub(last);
+    let dt_min = since.clamp(0, 6 * NS) as f64 / (60.0 * NS as f64);
+    let onset = oa_track::fusion_params::GATE_VRATE_SIGMA_FPM * dt_min;
+    let q = f64::from(site.alt_quantum_ft);
+    let var = f64::from(row.alt_var_ft2).max(0.0)
+        + q * q / 12.0
+        + oa_track::params::ALT_BASE_SIGMA_FT * oa_track::params::ALT_BASE_SIGMA_FT
+        + onset * onset;
+    let dz = f64::from(p.alt_ft) - f64::from(row.alt_ft);
+    let dv_gate = if row.flags & oa_track::O_HAS_ALT == 0 {
+        0.0
+    } else {
+        dz * dz / var
+    };
+    let (tx, ty) = ts[feed.radar_target[p.label as usize]]
+        .flight
+        .at(p.time_ns as f64 / 1e9);
+    let (kx, ky) = project(
+        &w.frame,
+        f64::from(row.lat_e7) / 1e7,
+        f64::from(row.lon_e7) / 1e7,
+    );
+    Some(TwinEvidence {
+        key,
+        dh,
+        dv_gate,
+        err_m: ((kx - tx).powi(2) + (ky - ty).powi(2)).sqrt(),
+        sigma_m: ((pc[0] + pc[2]) / 2.0).sqrt(),
+        since_update_s: since as f64 / 1e9,
+    })
+}
+
+/// Two tracks compared with each other at `at_ns`: position distance squared normalised by both
+/// covariances, altitude difference in feet, and altitude distance squared normalised by both
+/// altitude variances plus the quantum and the base sigma. `None` if either has no forecast.
+fn twin_pair_evidence(
+    f: &Fusion,
+    w: &World,
+    k1: u32,
+    k2: u32,
+    at_ns: i64,
+) -> Option<(f64, f64, f64)> {
+    let (r1, _, _) = oa_track::tracker_predict_checked(fusion_tracker(f), k1, at_ns).ok()?;
+    let (r2, _, _) = oa_track::tracker_predict_checked(fusion_tracker(f), k2, at_ns).ok()?;
+    let at = |r: &oa_track::OutRow| {
+        project(
+            &w.frame,
+            f64::from(r.lat_e7) / 1e7,
+            f64::from(r.lon_e7) / 1e7,
+        )
+    };
+    let ((x1, y1), (x2, y2)) = (at(&r1), at(&r2));
+    let (x, y) = (x2 - x1, y2 - y1);
+    let s: Vec<f64> = (0..3)
+        .map(|i| f64::from(r1.pos_cov_m2[i]) + f64::from(r2.pos_cov_m2[i]))
+        .collect();
+    let det = s[0] * s[2] - s[1] * s[1];
+    let dh = (s[2] * x * x - 2.0 * s[1] * x * y + s[0] * y * y) / det;
+    let dalt = f64::from(r2.alt_ft) - f64::from(r1.alt_ft);
+    let var = f64::from(r1.alt_var_ft2).max(0.0)
+        + f64::from(r2.alt_var_ft2).max(0.0)
+        + 100.0 * 100.0 / 12.0
+        + oa_track::params::ALT_BASE_SIGMA_FT * oa_track::params::ALT_BASE_SIGMA_FT;
+    Some((dh, dalt, dalt * dalt / var))
+}
+
+/// A twin: an aircraft with two radar-only keys, the second confirmed later than the first.
+struct Twin {
+    label: u32,
+    kind: Kind,
+    k1: u32,
+    k2: u32,
+    /// Confirmation time (third plot) of each, ns.
+    c1: i64,
+    c2: i64,
+    /// The three plots that made the second track: (time ns, radar).
+    plots2: Vec<(i64, u16)>,
+    /// Radar of the first track's first plot.
+    radar1: u16,
+    more_keys: usize,
+}
+
+/// One quarter-second-stepped run of `n` targets with the evidence of every plot of an aircraft that
+/// already has a key, then the table of why each twin's second track was started. Same world,
+/// seed and configuration as `run_world`.
+fn twin_report_for(n: usize, run_s: i64) -> String {
+    let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    let w = world(SITES, COLS);
+    let ts = build_targets(n, 0xC0FFEE);
+    let mut feed = build_feed(&w, &ts, run_s);
+    let mut f = capacity_fusion(&w.sites, true);
+    let mut out = big_output();
+    let mut keys_of: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut seen_rows = 0usize;
+    let mut evidence: BTreeMap<(u32, usize, i64), Vec<TwinEvidence>> = BTreeMap::new();
+    // Radar-only keys confirmed in the last second: (key, label, step time).
+    let mut recent: Vec<(u32, u32, i64)> = Vec::new();
+    // Pairs of radar-only keys confirmed within one second of each other: (same aircraft, position
+    // distance squared normalised by both covariances, altitude difference ft, altitude distance
+    // squared normalised by both variances, quantum and base sigma).
+    let mut pair_ev: Vec<(bool, f64, f64, f64)> = Vec::new();
+    // For a new radar-only key of an aircraft that already has another one: the confirming plot
+    // against that other key, in the tracker as it stands just after the confirmation.
+    let mut post_ev: BTreeMap<u32, TwinEvidence> = BTreeMap::new();
+    for sec in 0..run_s {
+        for q in 0..4usize {
+            let until = sec * NS + (q as i64 + 1) * NS / 4;
+            for m in &adsb_reports(&w, &ts, &mut feed, sec, q) {
+                fusion_adsb(&mut f, m);
+            }
+            for (si, list) in feed.plots.iter().enumerate() {
+                let mut to = feed.next[si];
+                while to < list.len() && list[to].time_ns < until {
+                    let p = &list[to];
+                    if let Some(ks) = keys_of.get(&p.label) {
+                        let ev: Vec<_> = ks
+                            .iter()
+                            .filter_map(|&k| twin_evidence(&f, &w, &ts, &feed, si, p, k))
+                            .collect();
+                        evidence.insert((p.label, si, p.time_ns), ev);
+                    }
+                    to += 1;
+                }
+            }
+            submit_plots(&mut f, &w, &mut feed, until);
+            fusion_advance(&mut f, until, &mut out);
+            output_clear(&mut out);
+            let a = fusion_assign_log(&f);
+            recent.retain(|r| r.2 > until - NS);
+            let mut fresh: Vec<usize> = Vec::new();
+            for i in seen_rows..a.key.len() {
+                let v = keys_of.entry(a.label[i]).or_default();
+                if !v.contains(&a.key[i]) {
+                    v.push(a.key[i]);
+                    if a.how[i] == 2 && a.key[i] >= RADAR_KEY_BASE {
+                        let new = (a.key[i], a.label[i], until);
+                        for old in &recent {
+                            if let Some(e) = twin_pair_evidence(&f, &w, new.0, old.0, until) {
+                                pair_ev.push((new.1 == old.1, e.0, e.1, e.2));
+                            }
+                        }
+                        recent.push(new);
+                        fresh.push(i);
+                    }
+                }
+            }
+            for &i in &fresh {
+                let other = keys_of[&a.label[i]]
+                    .iter()
+                    .copied()
+                    .find(|&k| k != a.key[i] && k >= RADAR_KEY_BASE);
+                let j3 = (i + 2).min(a.key.len() - 1);
+                let last = Some((a.t_ns[j3], a.radar[j3]));
+                if let (Some(k1), Some((t3, r3))) = (other, last) {
+                    let plot = feed.plots[r3 as usize]
+                        .iter()
+                        .find(|p| p.time_ns == t3 && p.label == a.label[i]);
+                    if let Some(e) =
+                        plot.and_then(|p| twin_evidence(&f, &w, &ts, &feed, r3 as usize, p, k1))
+                    {
+                        post_ev.insert(a.key[i], e);
+                    }
+                }
+            }
+            seen_rows = a.key.len();
+        }
+    }
+    let a = fusion_assign_log(&f);
+    let fo = fusion_forensics(&f);
+    // Per radar-only key: its three INIT plots (time, radar), in log order.
+    let mut init: BTreeMap<u32, (u32, Vec<(i64, u16)>)> = BTreeMap::new();
+    let mut label_keys: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for i in 0..a.key.len() {
+        if a.how[i] == 2 && a.key[i] >= RADAR_KEY_BASE {
+            let e = init.entry(a.key[i]).or_insert((a.label[i], Vec::new()));
+            e.1.push((a.t_ns[i], a.radar[i]));
+            if e.1.len() == 1 {
+                label_keys.entry(a.label[i]).or_default().push(a.key[i]);
+            }
+        }
+    }
+    let kind_of = |label: u32| ts[feed.radar_target[label as usize]].kind;
+    let mut twins = Vec::new();
+    let mut both_extra = 0usize;
+    for (label, keys) in &label_keys {
+        if kind_of(*label) == Kind::Both {
+            both_extra += keys.len();
+            continue;
+        }
+        if keys.len() < 2 {
+            continue;
+        }
+        let mut ks: Vec<(i64, u32)> = keys
+            .iter()
+            .map(|k| (init[k].1.iter().map(|x| x.0).max().unwrap_or(0), *k))
+            .collect();
+        ks.sort_unstable();
+        twins.push(Twin {
+            label: *label,
+            kind: kind_of(*label),
+            k1: ks[0].1,
+            k2: ks[1].1,
+            c1: ks[0].0,
+            c2: ks[1].0,
+            plots2: init[&ks[1].1].1.clone(),
+            radar1: init[&ks[0].1].1[0].1,
+            more_keys: ks.len() - 2,
+        });
+    }
+    // Forensics by plot, without the INIT replays.
+    let mut fo_at: BTreeMap<(u32, u16, i64), (u8, u32, u8)> = BTreeMap::new();
+    for i in 0..fo.t_ns.len() {
+        if fo.action[i] != FORENSIC_INIT {
+            fo_at.insert(
+                (fo.label[i], fo.radar[i], fo.t_ns[i]),
+                (fo.action[i], fo.selected_key[i], fo.hold_run[i]),
+            );
+        }
+    }
+    let gate = |e: &TwinEvidence| {
+        use oa_track::fusion_params::{GATE_H_CHI2, GATE_TOTAL_CHI2, GATE_V_CHI2};
+        if e.dh > GATE_H_CHI2 {
+            Some("outside the gate (horizontal)")
+        } else if e.dv_gate > GATE_V_CHI2 {
+            Some("outside the gate (altitude)")
+        } else if e.dh + e.dv_gate > GATE_TOTAL_CHI2 {
+            Some("outside the gate (total)")
+        } else {
+            None
+        }
+    };
+    // Why the plot at (t, radar) of `label` did not go to `k1`.
+    let why = |label: u32, t: i64, radar: u16, k1: u32, c1: i64| -> String {
+        let Some(evs) = evidence.get(&(label, radar as usize, t)) else {
+            return if t < c1 {
+                "first key not confirmed yet (race)".into()
+            } else {
+                "first key confirmed in this or a later bucket (race, same bucket)".into()
+            };
+        };
+        let Some(e) = evs.iter().find(|e| e.key == k1) else {
+            return if t < c1 {
+                "first key not confirmed yet (race)".into()
+            } else {
+                "first key confirmed in this or a later bucket (race, same bucket)".into()
+            };
+        };
+        if let Some(g) = gate(e) {
+            return g.into();
+        }
+        match fo_at.get(&(label, radar, t)) {
+            Some(&(FORENSIC_UNASSIGNED, _, _)) => {
+                let stolen = (0..a.key.len()).any(|i| {
+                    a.key[i] == k1
+                        && a.radar[i] == radar
+                        && a.label[i] != label
+                        && (a.t_ns[i] - t).abs() < 6 * NS
+                });
+                if stolen {
+                    "inside the gate, first key taken by another aircraft's plot".into()
+                } else {
+                    "inside the gate, unassigned, first key not taken (not in the candidate list or budget)".into()
+                }
+            }
+            Some(&(act, ..)) => format!("inside the gate, plot action {act} (not unassigned)"),
+            None => "inside the gate, no decision row".into(),
+        }
+    };
+    let mut first_plot: BTreeMap<String, usize> = BTreeMap::new();
+    let mut all_plots: BTreeMap<String, usize> = BTreeMap::new();
+    let mut detail = String::new();
+    let (mut same_radar, mut hold_before, mut hold_after) = (0usize, 0usize, 0usize);
+    let (mut stale, mut sig_small) = (0usize, 0usize);
+    for t in &twins {
+        let (t1, r1) = t.plots2[0];
+        let cause = why(t.label, t1, r1, t.k1, t.c1);
+        *first_plot.entry(cause.clone()).or_default() += 1;
+        for &(pt, pr) in &t.plots2 {
+            *all_plots
+                .entry(why(t.label, pt, pr, t.k1, t.c1))
+                .or_default() += 1;
+        }
+        same_radar += usize::from(t.plots2.iter().any(|x| x.1 == t.radar1));
+        // Holds on the first key in the 3 rotations before the second track's first plot, and on
+        // either key after it.
+        hold_before += usize::from((0..fo.t_ns.len()).any(|i| {
+            fo.held[i]
+                && fo.selected_key[i] == t.k1
+                && fo.t_ns[i] < t1
+                && fo.t_ns[i] >= t1 - 36 * NS
+        }));
+        hold_after += usize::from((0..fo.t_ns.len()).any(|i| {
+            fo.held[i]
+                && (fo.selected_key[i] == t.k1 || fo.selected_key[i] == t.k2)
+                && fo.t_ns[i] >= t1
+        }));
+        let ev = evidence
+            .get(&(t.label, r1 as usize, t1))
+            .and_then(|v| v.iter().find(|e| e.key == t.k1));
+        if let Some(e) = ev {
+            stale += usize::from(e.since_update_s > 24.0);
+            sig_small += usize::from(e.sigma_m < 100.0);
+        }
+        let plot = feed.plots[r1 as usize]
+            .iter()
+            .find(|p| p.time_ns == t1 && p.label == t.label);
+        detail += &format!(
+            "label {} {:?} k1 {:x} (c {:.1}s, radar {}) k2 {:x} (c {:.1}s) start plot t {:.1}s radar {} {} -> {}{}\n",
+            t.label,
+            t.kind,
+            t.k1,
+            t.c1 as f64 / 1e9,
+            t.radar1,
+            t.k2,
+            t.c2 as f64 / 1e9,
+            t1 as f64 / 1e9,
+            r1,
+            plot.map_or(String::new(), |p| format!(
+                "[range {:.0} m az {:.2} alt {} code {:?} addr {:x}]",
+                p.range_m, p.az_deg, p.alt_ft, p.mode_a, p.addr
+            )),
+            cause,
+            ev.map_or(String::new(), |e| format!(
+                "; first track then: age {:.1}s, since update {:.1}s, err {:.0} m, sigma {:.0} m, dh {:.1} dv {:.1} (gates {} {} {})",
+                (t1 - t.c1) as f64 / 1e9,
+                e.since_update_s,
+                e.err_m,
+                e.sigma_m,
+                e.dh,
+                e.dv_gate,
+                oa_track::fusion_params::GATE_H_CHI2,
+                oa_track::fusion_params::GATE_V_CHI2,
+                oa_track::fusion_params::GATE_TOTAL_CHI2,
+            )),
+        );
+    }
+    let same_bucket = twins
+        .iter()
+        .filter(|t| t.c1.div_euclid(NS) == t.c2.div_euclid(NS))
+        .count();
+    let c_lo = twins.iter().map(|t| t.c1).min().unwrap_or(0) as f64 / 1e9;
+    let c_hi = twins.iter().map(|t| t.c2).max().unwrap_or(0) as f64 / 1e9;
+    let gap_max = twins.iter().map(|t| t.c2 - t.c1).max().unwrap_or(0) as f64 / 1e9;
+    let (g_h, g_v) = (
+        oa_track::fusion_params::GATE_H_CHI2,
+        oa_track::fusion_params::GATE_V_CHI2,
+    );
+    let pass = |same: bool| {
+        let all: Vec<_> = pair_ev.iter().filter(|e| e.0 == same).collect();
+        let ok = all.iter().filter(|e| e.1 <= g_h && e.3 <= g_v).count();
+        let worst = all
+            .iter()
+            .filter(|e| e.1 <= g_h && e.3 <= g_v)
+            .fold(0.0f64, |a, e| a.max(e.1));
+        (all.len(), ok, worst)
+    };
+    let (same_n, same_ok, same_worst) = pass(true);
+    let (diff_n, diff_ok, _) = pass(false);
+    let p3_in = twins
+        .iter()
+        .filter(|t| {
+            post_ev
+                .get(&t.k2)
+                .is_some_and(|e| e.dh <= g_h && e.dv_gate <= g_v)
+        })
+        .count();
+    let p3_n = twins.iter().filter(|t| post_ev.contains_key(&t.k2)).count();
+    let p3_worst = twins
+        .iter()
+        .filter_map(|t| post_ev.get(&t.k2))
+        .fold(0.0f64, |a, e| a.max(e.dh));
+    let radar_only = ts.iter().filter(|t| t.kind == Kind::RadarOnly).count();
+    let mut s = format!(
+        "##### {n} targets, {run_s} s: {radar_only} radar-only aircraft, {} with two or more radar-only keys ({} with three or more); {both_extra} radar-only keys on both-source aircraft (not classified)\n",
+        twins.len(),
+        twins.iter().filter(|t| t.more_keys > 0).count(),
+    );
+    s += &format!(
+        "Confirmation times of the twins {c_lo:.1} s to {c_hi:.1} s (world start 0 s); second confirmed in the same 1 s bucket as the first: {same_bucket} of {}; largest gap {gap_max:.2} s\n",
+        twins.len()
+    );
+    s += &format!(
+        "Radar-only keys confirmed within 1 s of each other, compared by position (gate {g_h}) and altitude (gate {g_v}): same aircraft {same_n} pairs, {same_ok} pass both (worst position {same_worst:.1}); different aircraft {diff_n} pairs, {diff_ok} pass both\n"
+    );
+    s += &format!(
+        "The second track's confirming plot against the first track as it stands just after the first confirmation: {p3_in} of {p3_n} inside the gate (worst horizontal {p3_worst:.1}); the first track did not exist at the start of that plot's bucket, so the association could not offer it\n"
+    );
+    s += "Cause of the second track, by its first plot (count, share):\n";
+    for (k, v) in &first_plot {
+        s += &format!(
+            "  {v:4} {:5.1}%  {k}\n",
+            100.0 * *v as f64 / twins.len().max(1) as f64
+        );
+    }
+    s += "Each of the second track's three plots against the first track:\n";
+    for (k, v) in &all_plots {
+        s += &format!("  {v:4}  {k}\n");
+    }
+    s += &format!(
+        "Second track has a plot from the first track's radar: {same_radar}; first track had a held plot in the 36 s before the second started: {hold_before}; held plots on either key at or after it: {hold_after}; first track not updated for over 24 s at the start: {stale}; first track sigma under 100 m at the start: {sig_small}\n"
+    );
+    s + &detail
+}
+
+/// Report only: for the 300 and 1,000 target worlds, why an aircraft gets a second radar-only
+/// track. It runs the capacity world in quarter-second steps, records for every plot of an
+/// aircraft that already has a key how that plot gated against each of the aircraft's keys, then
+/// classifies the first plot of every second track (the plot that started its candidate) and
+/// prints the counts, one detail line per twin and the table. It always fails, to print.
+// REQ: OA-TRK-175
+#[test]
+#[ignore = "report-only: why an aircraft gets a second radar-only track, 300 and 1,000 targets, always fails to print"]
+fn twin_track_cause_report() {
+    let mut all = String::new();
+    for (n, run_s) in [(300usize, 120i64), (1_000, 120)] {
+        all += &twin_report_for(n, run_s);
     }
     panic!("{all}");
 }
