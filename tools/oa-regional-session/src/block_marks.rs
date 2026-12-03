@@ -279,7 +279,9 @@ mod tests {
     fn the_marks_of_a_position_follow_the_sectors_it_holds() {
         let name = |text: &[u8]| {
             let mut n = [0u8; 8];
-            n[..text.len()].copy_from_slice(text);
+            for (slot, byte) in n.iter_mut().zip(text) {
+                *slot = *byte;
+            }
             n
         };
         let policies = [

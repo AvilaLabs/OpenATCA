@@ -178,14 +178,9 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let mut input_log = None;
     let mut replay_log = None;
     let mut check_evidence = None;
-    let mut drm = None;
-    let mut tty = None;
-    let mut connector = None;
-    let mut input_device = None;
+    let (mut drm, mut tty, mut connector, mut input_device) = (None, None, None, None);
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
-    let mut hold_warn_ns = None;
-    let mut hold_ahead_ns = None;
-    let mut sector_config = None;
+    let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
     let mut index = 0usize;
     while index < args.len() {
         let key = args.get(index).ok_or("missing option")?.as_str();

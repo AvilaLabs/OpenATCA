@@ -134,7 +134,7 @@ pub fn parse_config(bytes: &[u8]) -> Result<SectorConfig, String> {
         }
         match fields.as_slice() {
             ["sector", name] => {
-                let id = parse_name(name).map_err(&fail)?;
+                let id = parse_name(name).map_err(fail)?;
                 if config.sectors.contains(&id) {
                     return Err(fail(format!("sector {name} is repeated")));
                 }
@@ -144,7 +144,7 @@ pub fn parse_config(bytes: &[u8]) -> Result<SectorConfig, String> {
                 config.sectors.push(id);
             }
             ["position", name] => {
-                let id = parse_name(name).map_err(&fail)?;
+                let id = parse_name(name).map_err(fail)?;
                 if config.positions.contains(&id) {
                     return Err(fail(format!("position {name} is repeated")));
                 }
@@ -154,8 +154,8 @@ pub fn parse_config(bytes: &[u8]) -> Result<SectorConfig, String> {
                 config.positions.push(id);
             }
             ["assign", sector, position] => {
-                let s = parse_name(sector).map_err(&fail)?;
-                let p = parse_name(position).map_err(&fail)?;
+                let s = parse_name(sector).map_err(fail)?;
+                let p = parse_name(position).map_err(fail)?;
                 if !config.sectors.contains(&s) {
                     return Err(fail(format!("sector {sector} is not declared")));
                 }
