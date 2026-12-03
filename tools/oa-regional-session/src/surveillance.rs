@@ -4021,7 +4021,8 @@ pub(crate) fn alert_end_not_audited_text(unwritten: u64) -> String {
 
 /// The track-loss row's text with the log-stopped line and the alert-end line in it, each only
 /// when it applies. The alert-track-lost line and these lines are never dropped; when the row is
-/// full the other notices give way, last first.
+/// full the other notices give way, last first. If it is still too long, the alert-track-lost line
+/// goes first and the cut falls on the log lines, never on a lost alert before them.
 fn loss_row_with_lead_lines(
     s: &Surveillance,
     loss: &[String],
@@ -4051,7 +4052,11 @@ fn loss_row_with_lead_lines(
         }
     }
     let mut text = joined(&parts);
-    text.truncate(max);
+    if text.len() > max {
+        parts.extend(lead.iter().map(String::as_str));
+        text = parts.join(" | ");
+        text.truncate(max);
+    }
     text
 }
 
@@ -12264,6 +12269,34 @@ mod tests {
             loss_row_with_lead_lines(&s, &other, Some(7), 0, 96),
             "INPUT LOG STOPPED 7 | TRACKS NOT SHOWN 9"
         );
+    }
+
+    // Derivation: one lost alerting track "UAL1" reads "ALERT TRACK LOST UAL1" (21 characters);
+    // with the two lead lines the row is 45 + 3 + 21 = 69. At 69 it is whole, lead lines first. At
+    // 68 the lost alert goes first and the last character cut is the alert-end count. At 21 only
+    // the lost alert is left.
+    // REQ: OA-DSP-096, OA-CA-061
+    #[test]
+    fn a_row_too_long_keeps_the_lost_alert_and_cuts_the_log_lines() {
+        let mut s = loss_session(4);
+        s.notice_lost_tracks = vec![LostAlertTrack {
+            address: 1,
+            label: "UAL1".to_owned(),
+            lost_ns: SECOND_NS,
+        }];
+        let lost = alert_track_lost_text(&s.notice_lost_tracks).unwrap();
+        assert_eq!(lost, "ALERT TRACK LOST UAL1");
+        let loss = vec![lost, "TRACKS NOT SHOWN 9".to_owned()];
+        let row = |max| loss_row_with_lead_lines(&s, &loss, Some(7), 2, max);
+        assert_eq!(
+            row(69),
+            "INPUT LOG STOPPED 7 | ALERT END NOT AUDITED 2 | ALERT TRACK LOST UAL1"
+        );
+        assert_eq!(
+            row(68),
+            "ALERT TRACK LOST UAL1 | INPUT LOG STOPPED 7 | ALERT END NOT AUDITED "
+        );
+        assert_eq!(row(21), "ALERT TRACK LOST UAL1");
     }
 
     // Derivation: with 2 data blocks not placed, 5 shortened, 3 tracks not shown and one lost

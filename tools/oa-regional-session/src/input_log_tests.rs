@@ -325,10 +325,15 @@ fn run_live(live: &mut LoggedSession<Vec<u8>>) -> (Vec<Evidence>, usize) {
         evidence.push(applied.evidence);
     }
     let set_aside = live.apply(&quarantined_route(23)).unwrap();
+    assert!(
+        set_aside.frame.is_some(),
+        "no frame: {}",
+        set_aside.evidence.line()
+    );
     assert!(!set_aside
         .frame
         .as_ref()
-        .unwrap_or_else(|| panic!("no frame: {}", set_aside.evidence.line()))
+        .unwrap()
         .quarantine
         .records
         .is_empty());

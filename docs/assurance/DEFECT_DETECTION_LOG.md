@@ -44,3 +44,5 @@ it first.
 | 2026-12-02 | Conflict alert reached its work budget at the national peak; 26 pairs alerted late or not at all | Real-data run (13 Nov whole-US hour) | b9eaedf (OA-CA-010) |
 | 2026-12-02 | The tracker left one aircraft at about 1,620 m/s out of conflict alert, and restarted sparse ADS-B reporters without ever showing them | Real-data run | 20ee485 (OA-TRK-416 to 418) |
 | 2026-11-20 | The terrain warning's violation time divided 0 by 0 for a descent rate that rounds to nothing | Kani proof (recorded in the code comment at the fix, `oa-msaw/src/calc.rs`) | bf98e26 |
+| 2026-12-03 | The session failed, and its scope with it, when the audit record for the end of a conflict alert suppression could not be written | CI test failure on the merged fifth train, traced by hand | 0d276a7 (OA-CA-061) |
+| 2026-12-03 | A pair suppression entered on the console bypassed the session input log, so a replay would not have had it | Review of the console branch against the input log | a7858f1 (OA-REG-077) |

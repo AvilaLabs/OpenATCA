@@ -359,6 +359,10 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     or when a track of the pair is lost. Each such end is on the audit chain once, under the principal
     that entered it, with its reason (EXPIRED, ALERT CLOSED or TRACK LOST). The 120 s is a placeholder:
     FAA JO 7110.65BB ties the suppression to a specific alert and gives no duration.
+  - **End record not written.** The alert is shown again on time and the session goes on. The record is
+    tried again every frame until it is on the chain, and the strip shows `ALERT END NOT AUDITED n`
+    from the next frame. A record that can no longer be held is counted in n. On a full row a lost
+    alerting track comes before this text.
 
 ## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw)
 
