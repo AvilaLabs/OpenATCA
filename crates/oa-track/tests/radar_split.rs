@@ -18,8 +18,8 @@ use oa_geo::aeqd::{project, unproject};
 use oa_sensorsim::prng::Rng;
 use oa_track::fusion::{
     fusion_advance, fusion_assign_log, fusion_local_stats, fusion_plots_for_sensor,
-    fusion_set_local_tracks, fusion_set_radar_split, fusion_split_stat, fusion_split_stats,
-    fusion_tracker, Fusion,
+    fusion_set_local_registered, fusion_set_local_tracks, fusion_set_radar_split,
+    fusion_split_stat, fusion_split_stats, fusion_tracker, Fusion,
 };
 use oa_track::radar::RadarPlot;
 use oa_track::{output_clear, tracker_live, tracker_predict, O_RADARS_SPLIT};
@@ -60,6 +60,8 @@ enum Mode {
     Free,
     /// Local tracks joined within this many metres ([`fusion_set_local_tracks`]).
     Local(f64),
+    /// [`Mode::Local`] with the registration filter's covariance for a registered radar.
+    LocalReg(f64),
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +77,11 @@ struct Cell {
     err: bool,
     /// Converge: the closing path eases in and out (no velocity jump at 120 s).
     smooth: bool,
+    /// Mode 3/A codes on the plots: 0 none, 1 each aircraft its own discrete code, 2 all 1200,
+    /// 3 every aircraft the same discrete code.
+    code: u8,
+    /// Twenty ADS-B neighbours in view of both radars and the registration filter on.
+    reg: bool,
 }
 
 /// Thresholds the report counts the statistic against.
@@ -111,6 +118,14 @@ struct Outcome {
     /// Distance of each aircraft from its nearest fresh live track forecast to the second, from
     /// [`COVER_FROM_S`], metres.
     errs: Vec<f64>,
+    /// From [`COVER_FROM_S`]: aircraft-seconds with no live track fed by that aircraft's plots in
+    /// [`STALE_S`] (by label), and with such a track but none within 1 NM of it.
+    nolabel_s: i64,
+    /// Registration cells: (second, radar, [range est, sigma, az est, sigma], true [range, az], used).
+    reg: Vec<(i64, usize, [f64; 4], [f64; 2], u64)>,
+    far_s: i64,
+    log_cursor: usize,
+    last_by: BTreeMap<(u32, u32), i64>,
     /// One-aircraft cells: seconds from 40 s with two fresh tracks within 1 NM of the aircraft, and
     /// the last such second.
     dup_s: i64,
@@ -132,6 +147,15 @@ fn truth(w: &World, c: &Cell, label: u32, t_s: f64) -> (f64, f64, i32) {
     let x0 = (w.xy[c.pair.0].0 + w.xy[c.pair.1].0) / 2.0;
     let y0 = w.xy[c.pair.0].1 + 40_000.0;
     let v = 120.0;
+    if label >= 100 {
+        // An ADS-B neighbour: a grid of 3 km spacing 6 km or more north of the aircraft's line.
+        let k = f64::from(label - 100);
+        return (
+            x0 + v * t_s + (k % 5.0 - 2.0) * 3000.0,
+            y0 + 6000.0 + (k / 5.0).floor() * 3000.0,
+            15_000 + 250 * (label - 100) as i32,
+        );
+    }
     let north = if label == 1 && c.kind == Kind::Pair {
         c.sep_m
     } else if label == 1 && c.kind == Kind::Converge {
@@ -176,6 +200,10 @@ fn truth(w: &World, c: &Cell, label: u32, t_s: f64) -> (f64, f64, i32) {
         _ => (x0 + v * t_s, y0 + north, 20_000),
     }
 }
+
+/// ADS-B neighbours of a registration cell and the first of their addresses.
+const NEIGH: u32 = 20;
+const NEIGH_ADDR: u32 = 0x00A1_0000;
 
 /// What one radar does wrong beyond the world's noise (ATC-302 cells): the noise it draws with,
 /// a fixed azimuth bias (degrees), a fixed position offset (east, north, metres) of the sensor,
@@ -232,9 +260,18 @@ fn plots_of(
                 az_deg: (az + e.sigma_az_deg * rng.normal() + bias.1 + e.az_bias_deg)
                     .rem_euclid(360.0),
                 alt_ft: alt,
-                addr: oa_track::NO_ADDR,
+                addr: if label >= 100 {
+                    NEIGH_ADDR + label
+                } else {
+                    oa_track::NO_ADDR
+                },
                 label,
-                mode_a: oa_track::radar::NONE_CODE,
+                mode_a: match c.code {
+                    1 => 0o2101 + 0o221 * label as u16,
+                    2 => 0o1200,
+                    3 => 0o2101,
+                    _ => oa_track::radar::NONE_CODE,
+                },
             }
         })
         .collect()
@@ -313,6 +350,20 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
                 &mut rng,
             ));
         }
+        if c.reg {
+            for k in 0..NEIGH {
+                plots[site].extend(plots_of(
+                    &w,
+                    &c,
+                    site,
+                    100 + k,
+                    (off, 0),
+                    bias[i],
+                    &errs[i],
+                    &mut rng,
+                ));
+            }
+        }
         plots[site].sort_by_key(|p| p.time_ns);
     }
     let start_s = if c.kind == Kind::Pair { 10 + 12 } else { 0 };
@@ -321,12 +372,26 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     } else {
         300
     };
-    let mut f = network_fusion(&w.sites, true, 4096);
+    let mut f = if c.reg {
+        let mut tc = oa_track::fusion::fusion_tracker_config(&oa_track::DEFAULT_CONFIG, &w.sites);
+        tc.out_capacity = 1 << 18;
+        tc.max_tracks = 4096;
+        let mut cfg = oa_track::fusion::fusion_config(tc);
+        cfg.registration = true;
+        cfg.log_assign = true;
+        oa_track::fusion::fusion_new_network(&cfg, &w.sites).unwrap()
+    } else {
+        network_fusion(&w.sites, true, 4096)
+    };
     match mode {
         Mode::Off => {}
         Mode::Flag => fusion_set_radar_split(&mut f, true, false),
         Mode::Free => fusion_set_radar_split(&mut f, true, true),
         Mode::Local(m) => fusion_set_local_tracks(&mut f, true, m),
+        Mode::LocalReg(m) => {
+            fusion_set_local_tracks(&mut f, true, m);
+            fusion_set_local_registered(&mut f, true);
+        }
     }
     let mut out = big_output();
     let mut next = vec![0usize; plots.len()];
@@ -350,7 +415,55 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             }
             next[si] = to;
         }
+        if c.reg {
+            for k in 0..NEIGH {
+                let toa = until - NS / 2;
+                let (x, y, alt) = truth(&w, &c, 100 + k, toa as f64 / 1e9);
+                let (lat, lon) =
+                    unproject(&w.frame, x + 5.0 * rng.normal(), y + 5.0 * rng.normal()).unwrap();
+                let var = 10.0f32 * 10.0;
+                oa_track::fusion::fusion_adsb(
+                    &mut f,
+                    &oa_track::Measurement {
+                        toa_ns: toa,
+                        pos_cov_m2: [var, 0.0, var],
+                        vel_cov_m2s2: [0.0; 3],
+                        vel_east_mps: 0.0,
+                        vel_north_mps: 0.0,
+                        lat_e7: oa_track::to_e7(lat).unwrap(),
+                        lon_e7: oa_track::to_e7(lon).unwrap(),
+                        alt_ft: alt,
+                        vrate_fpm: oa_track::NONE_I32,
+                        addr: NEIGH_ADDR + 100 + k,
+                        alt_quant_ft: 25,
+                        sensor: 900,
+                        ident: oa_track::NO_IDENT,
+                        flags: 0,
+                        category: 0,
+                        vel_lag_s: 0.0,
+                    },
+                );
+            }
+        }
         fusion_advance(&mut f, until, &mut out);
+        if c.reg && [60, 120, 180, 300].contains(&sec) {
+            for (i, &r) in radars.iter().enumerate() {
+                if let Some((st, _)) = oa_track::fusion::fusion_registration(&f, r) {
+                    o.reg.push((
+                        sec,
+                        i,
+                        [
+                            st.range_m,
+                            st.var_range_m2.sqrt(),
+                            st.az_deg,
+                            st.var_az_deg2.sqrt(),
+                        ],
+                        [bias[i].0, errs[i].az_bias_deg + bias[i].1],
+                        st.used,
+                    ));
+                }
+            }
+        }
         for i in 0..out.addr.len() {
             let flags = out.flags[i];
             o.total_rows += 1;
@@ -477,6 +590,39 @@ fn measure(w: &World, c: &Cell, f: &Fusion, sec: i64, o: &mut Outcome) {
             );
             let a = truth(w, c, 0, last as f64 / 1e9);
             near += usize::from(((q.0 - a.0).powi(2) + (q.1 - a.1).powi(2)).sqrt() <= NM);
+        }
+    }
+    let a = fusion_assign_log(f);
+    for i in o.log_cursor..a.key.len() {
+        let e = o.last_by.entry((a.label[i], a.key[i])).or_insert(i64::MIN);
+        *e = (*e).max(a.t_ns[i]);
+    }
+    o.log_cursor = a.key.len();
+    if sec >= COVER_FROM_S {
+        let live: Vec<u32> = tracker_live(fusion_tracker(f))
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        for l in 0..n as u32 {
+            let mut d = f64::INFINITY;
+            let mut fed = false;
+            for (&(lab, k), &t) in &o.last_by {
+                if lab != l || until - t > STALE_S * NS || !live.contains(&k) {
+                    continue;
+                }
+                fed = true;
+                if let Some((row, _, _)) = tracker_predict(fusion_tracker(f), k, until) {
+                    let p = project(
+                        &w.frame,
+                        f64::from(row.lat_e7) / 1e7,
+                        f64::from(row.lon_e7) / 1e7,
+                    );
+                    let a = truth(w, c, l, sec as f64);
+                    d = d.min(((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt());
+                }
+            }
+            o.nolabel_s += i64::from(!fed);
+            o.far_s += i64::from(fed && d > NM);
         }
     }
     if sec >= COVER_FROM_S {
@@ -616,6 +762,8 @@ fn radar_split_report() {
                     bias: 0.0,
                     err: false,
                     smooth: false,
+                    code: 0,
+                    reg: false,
                 },
             ));
         }
@@ -636,6 +784,8 @@ fn radar_split_report() {
                         bias,
                         err: false,
                         smooth: false,
+                        code: 0,
+                        reg: false,
                     },
                 ));
             }
@@ -664,6 +814,8 @@ fn the_detector_off_and_on_give_the_same_rows_but_for_its_flag() {
             bias: 1.0,
             err: false,
             smooth: false,
+            code: 0,
+            reg: false,
         };
         let off = run(c, 3, Mode::Off);
         let on = run(c, 3, Mode::Flag);
@@ -689,6 +841,8 @@ fn a_single_aircraft_without_bias_raises_no_flag() {
             bias: 0.0,
             err: false,
             smooth: false,
+            code: 0,
+            reg: false,
         };
         let o = run(c, seed, Mode::Flag);
         assert_eq!(o.flagged_rows, 0, "seed {seed}");
@@ -716,6 +870,8 @@ fn radar_split_converge_report() {
                 bias: 0.0,
                 err: false,
                 smooth: false,
+                code: 0,
+                reg: false,
             };
             for (mode, mname) in [(Mode::Off, "off"), (Mode::Free, "free")] {
                 let outs: Vec<Outcome> = seeds(0).map(|s| run(c, s, mode)).collect();
@@ -765,6 +921,8 @@ fn converge_trace() {
         bias: 0.0,
         err: false,
         smooth: false,
+        code: 0,
+        reg: false,
     };
     let mode = if std::env::var("FREE").is_ok() {
         Mode::Free
@@ -788,6 +946,8 @@ fn the_cover_metric_is_zero_for_one_aircraft_alone_and_for_two_5_nm_apart() {
             bias: 0.0,
             err: false,
             smooth: false,
+            code: 0,
+            reg: false,
         };
         for seed in seeds(0) {
             for mode in [Mode::Off, Mode::Flag, Mode::Free] {
@@ -811,6 +971,8 @@ fn freed_plots_counts_the_plots_freeing_leaves_out_and_is_zero_otherwise() {
         bias: 0.0,
         err: false,
         smooth: false,
+        code: 0,
+        reg: false,
     };
     let freed: Vec<u64> = (1..=3)
         .map(|seed| run(c, seed, Mode::Free).freed_plots)
@@ -856,6 +1018,10 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
     let n = outs.len();
     let hidden = outs.iter().filter(|o| o.uncovered_s > 0).count();
     let secs: i64 = outs.iter().map(|o| o.uncovered_s).sum();
+    let nl_runs = outs.iter().filter(|o| o.nolabel_s > 0).count();
+    let nl: i64 = outs.iter().map(|o| o.nolabel_s).sum();
+    let fr_runs = outs.iter().filter(|o| o.far_s > 0).count();
+    let fr: i64 = outs.iter().map(|o| o.far_s).sum();
     let extra = outs.iter().filter(|o| o.live > o.aircraft).count();
     let dups: Vec<&Outcome> = outs.iter().filter(|o| o.dup_s > 0).collect();
     let dup_secs: i64 = dups.iter().map(|o| o.dup_s).sum();
@@ -863,7 +1029,7 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         dups.iter().filter_map(|o| o.last_dup_s).sum::<i64>() as f64 / dups.len().max(1) as f64;
     let mut errs: Vec<f64> = outs.iter().flat_map(|o| o.errs.iter().copied()).collect();
     format!(
-        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {}\n",
+        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {}\n",
         dups.len(),
         outs.iter().map(|o| o.wrong_joins).sum::<usize>(),
         outs.iter().map(|o| o.switches).sum::<usize>(),
@@ -894,6 +1060,7 @@ fn local_tracks_report() {
     let kinds = var("KINDS", "single,turn,climb,crossing,pair,converge,smooth");
     let modes = var("MODES", "off,free,200,400,800");
     let mut all = String::new();
+    let code: u8 = var("CODE", "0").parse().unwrap();
     let mk = |kind, sep_m, smooth| Cell {
         kind,
         pair,
@@ -901,6 +1068,8 @@ fn local_tracks_report() {
         bias: 0.0,
         err,
         smooth,
+        code,
+        reg: var("REG", "0") == "1",
     };
     for kname in kinds.split(',') {
         let cells: Vec<(String, Cell)> = match kname {
@@ -923,6 +1092,17 @@ fn local_tracks_report() {
                     )
                 })
                 .collect(),
+            "pair2" | "smooth2" => [100.0, 200.0]
+                .iter()
+                .map(|m| {
+                    let kind = if kname == "pair2" {
+                        Kind::Pair
+                    } else {
+                        Kind::Converge
+                    };
+                    (format!("{kname} {m} m"), mk(kind, *m, kname == "smooth2"))
+                })
+                .collect(),
             _ => Vec::new(),
         };
         for (name, c) in cells {
@@ -930,6 +1110,7 @@ fn local_tracks_report() {
                 let mode = match m {
                     "off" => Mode::Off,
                     "free" => Mode::Free,
+                    "reg" => Mode::LocalReg(400.0),
                     v => Mode::Local(v.parse().unwrap()),
                 };
                 all += &local_line(
@@ -955,6 +1136,8 @@ fn local_tracks_join_one_aircraft_and_keep_two_apart() {
         bias: 0.0,
         err: false,
         smooth: false,
+        code: 0,
+        reg: false,
     };
     // One aircraft seen by two radars: a track each at first, then one.
     let joined: u64 = (1..=5)
@@ -986,8 +1169,67 @@ fn local_tracks_off_is_the_detector_off() {
             bias: 1.0,
             err: false,
             smooth: false,
+            code: 0,
+            reg: false,
         };
         let off = run(c, 3, Mode::Off);
         assert_eq!((off.joins, off.unjoins, off.refused), (0, 0, 0));
     }
+}
+
+/// Registration estimates against the injected bias at 60, 120, 180, 300 s, averaged over the
+/// seeds: range and azimuth estimate, their sigma, the true bias and the mean absolute error.
+/// `ERR`, `GEOM`, `SET` as for the local-tracks report. Report only.
+// REQ: OA-TRK-323
+#[test]
+#[ignore = "report: always fails to print"]
+fn registration_report() {
+    let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+    let err = var("ERR", "1") == "1";
+    let set: u64 = var("SET", "0").parse().unwrap();
+    let pair = if var("GEOM", "near") == "far" {
+        (7, 8)
+    } else {
+        near()
+    };
+    let c = Cell {
+        kind: Kind::Single,
+        pair,
+        sep_m: 0.0,
+        bias: if err { 0.0 } else { 1.0 },
+        err,
+        smooth: false,
+        code: 0,
+        reg: true,
+    };
+    let outs = runs_of(c, Mode::Off, set);
+    let mut text = String::new();
+    for sec in [60i64, 120, 180, 300] {
+        for r in 0..2usize {
+            let rows: Vec<_> = outs
+                .iter()
+                .flat_map(|o| o.reg.iter())
+                .filter(|x| x.0 == sec && x.1 == r)
+                .collect();
+            let n = rows.len().max(1) as f64;
+            let m = |f: &dyn Fn(&&(i64, usize, [f64; 4], [f64; 2], u64)) -> f64| {
+                rows.iter().map(f).sum::<f64>() / n
+            };
+            text += &format!(
+                "t={sec:>3} radar {r} err{} {}: used {:.0} | range est {:+.1} sigma {:.1} true {:+.1} mean|err| {:.1} m | az est {:+.4} sigma {:.4} true {:+.4} mean|err| {:.4} deg\n",
+                u8::from(err),
+                if pair == (7, 8) { "far" } else { "near" },
+                m(&|x| x.4 as f64),
+                m(&|x| x.2[0]),
+                m(&|x| x.2[1]),
+                m(&|x| x.3[0]),
+                m(&|x| (x.2[0] - x.3[0]).abs()),
+                m(&|x| x.2[2]),
+                m(&|x| x.2[3]),
+                m(&|x| x.3[1]),
+                m(&|x| (x.2[2] - x.3[1]).abs()),
+            );
+        }
+    }
+    panic!("\n{text}");
 }

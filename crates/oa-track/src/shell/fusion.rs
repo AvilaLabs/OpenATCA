@@ -99,7 +99,7 @@ use crate::radar::{
     site_check, Bias, Converted, RadarError, RadarGeom, RadarPlot, RadarSite, FT_M, NONE_ALT,
     NONE_CODE, NO_BIAS,
 };
-use crate::radar_split::{bias_cov, SplitEdge, SplitPlot, TrackSplit, SPLIT_RECORDS_MAX};
+use crate::radar_split::{SplitEdge, SplitPlot, TrackSplit, SPLIT_RECORDS_MAX};
 use crate::registration::{
     reg_bias, reg_new_with, reg_offer, reg_predict, reg_residual, reg_sample, RegSample, RegState,
     Residual,
@@ -121,8 +121,10 @@ use crate::types::{
 };
 
 mod local;
-pub use local::{fusion_local_stats, fusion_set_local_tracks, LocalStats};
-use local::{local_note_owner, local_pass, local_withholds};
+pub use local::{
+    fusion_local_stats, fusion_set_local_registered, fusion_set_local_tracks, LocalStats,
+};
+use local::{local_bias_cov, local_note_owner, local_pass, local_withholds};
 
 /// Association rule of the run: exact global nearest neighbour, or the plain nearest neighbour
 /// of the baseline.
@@ -3881,6 +3883,7 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
         return;
     };
     let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
+    let bias = local_bias_cov(f, radar, p.range_m, p.az_deg);
     let Some(st) = f.split.as_mut() else {
         return;
     };
@@ -3909,7 +3912,7 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
         east_m,
         north_m,
         cov: cov_f64(m.pos_cov_m2),
-        bias: bias_cov(p.range_m, p.az_deg),
+        bias,
     };
     let obs = entry.observe(radar16, m.toa_ns, period_ns, &plot);
     if obs.evicted {

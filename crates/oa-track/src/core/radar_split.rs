@@ -73,10 +73,21 @@ pub const SPLIT_BIAS: SplitBias = SplitBias {
 /// azimuth `az_deg` (degrees clockwise from north): the range bias along the beam and the azimuth
 /// bias, times the range, across it.
 pub fn bias_cov(range_m: f64, az_deg: f64) -> [f64; 3] {
+    bias_cov_sigma(range_m, az_deg, SPLIT_BIAS.range_m, SPLIT_BIAS.az_deg)
+}
+
+/// [`bias_cov`] for a radar bias of `range_sigma_m` and `az_sigma_deg` (1 sigma), as a
+/// registration filter's own variances give them.
+pub fn bias_cov_sigma(
+    range_m: f64,
+    az_deg: f64,
+    range_sigma_m: f64,
+    az_sigma_deg: f64,
+) -> [f64; 3] {
     let az = az_deg.to_radians();
     let (s, c) = (oa_math::sin(az), oa_math::cos(az));
-    let along = SPLIT_BIAS.range_m * SPLIT_BIAS.range_m;
-    let across = range_m * SPLIT_BIAS.az_deg.to_radians();
+    let along = range_sigma_m * range_sigma_m;
+    let across = range_m * az_sigma_deg.to_radians();
     let across = across * across;
     // Along the beam (s, c); across it (c, -s).
     [

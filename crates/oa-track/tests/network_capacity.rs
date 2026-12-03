@@ -530,6 +530,9 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fus
     if mode > 0 {
         oa_track::fusion::fusion_set_radar_split(&mut f, true, mode == 2);
     }
+    if mode == 3 {
+        oa_track::fusion::fusion_set_local_tracks(&mut f, true, 400.0);
+    }
     f
 }
 
@@ -2282,6 +2285,6 @@ fn planted_pairs_run(mode: u8) -> String {
 #[test]
 #[ignore = "report-only: 64-radar world with 20 planted close pairs, always fails to print"]
 fn radar_split_planted_pairs_report() {
-    let all: Vec<String> = (0..3u8).map(planted_pairs_run).collect();
+    let all: Vec<String> = [0u8, 2, 3].into_iter().map(planted_pairs_run).collect();
     panic!("{}", all.join("\n=====\n"));
 }

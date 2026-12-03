@@ -20,7 +20,8 @@
 
 use super::*;
 use crate::code_conflict::TrackCodes as Codes;
-use crate::radar_split::{cross_fit, SPLIT_RAISE_CHI2};
+use crate::fusion_params::REG_MIN_REFS;
+use crate::radar_split::{bias_cov, bias_cov_sigma, cross_fit, SPLIT_RAISE_CHI2};
 
 /// Radars joined to a track besides its owner.
 pub const LOCAL_JOINED: usize = 3;
@@ -70,6 +71,8 @@ impl LocalTrack {
 /// The local-tracks table and counters. A7.2: cold, one per fusion, only when on.
 pub(super) struct LocalState {
     join_m: f64,
+    /// A registered radar's bias covariance in the join test is the filter's own.
+    registered: bool,
     table: FixedMap<u32, LocalTrack>,
     /// East, north (m) and key of the tracks of a pass.
     pts: Vec<(f64, f64, u32)>,
@@ -101,6 +104,7 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
         }
         Box::new(LocalState {
             join_m,
+            registered: false,
             table: FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2)),
             pts: Vec::with_capacity(SPLIT_RECORDS_MAX),
             last_pass_ns: i64::MIN,
@@ -109,6 +113,39 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
             refused: 0,
         })
     });
+}
+
+/// Makes the join test use, for a radar whose registration filter has [`REG_MIN_REFS`] references
+/// or more, that filter's variances as the radar's residual bias instead of the fixed
+/// `SPLIT_BIAS`; an unregistered radar keeps the fixed one. Call after
+/// [`fusion_set_local_tracks`]; without registration on it changes nothing.
+pub fn fusion_set_local_registered(f: &mut Fusion, on: bool) {
+    if let Some(st) = f.local.as_mut() {
+        st.registered = on;
+    }
+}
+
+/// The bias covariance the splits detector records for a plot of `radar` (see
+/// [`fusion_set_local_registered`]).
+pub(super) fn local_bias_cov(f: &Fusion, radar: usize, range_m: f64, az_deg: f64) -> [f64; 3] {
+    if f.local.as_ref().is_some_and(|l| l.registered) {
+        if let Some(r) = f.reg.get(radar) {
+            let ok = r.used >= REG_MIN_REFS as u64
+                && r.var_range_m2 > 0.0
+                && r.var_az_deg2 > 0.0
+                && r.var_range_m2.is_finite()
+                && r.var_az_deg2.is_finite();
+            if ok {
+                return bias_cov_sigma(
+                    range_m,
+                    az_deg,
+                    r.var_range_m2.sqrt(),
+                    r.var_az_deg2.sqrt(),
+                );
+            }
+        }
+    }
+    bias_cov(range_m, az_deg)
 }
 
 /// Local tracks' counters.
