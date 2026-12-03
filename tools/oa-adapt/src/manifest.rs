@@ -56,17 +56,35 @@ pub enum VerifyError {
     Truncated,
     BadMagic,
     UnsupportedManifestVersion(u16),
-    UnsupportedReader { min: u16, max: u16 },
+    UnsupportedReader {
+        min: u16,
+        max: u16,
+    },
     InvalidField(&'static str),
     WrongComponentCount(u8),
     NonCanonical,
-    ManifestIdentityMismatch { expected: String, actual: String },
-    ComponentLengthMismatch { expected: u64, actual: u64 },
-    ComponentDigestMismatch { expected: String, actual: String },
+    ManifestIdentityMismatch {
+        expected: String,
+        actual: String,
+    },
+    ComponentLengthMismatch {
+        expected: u64,
+        actual: u64,
+    },
+    ComponentDigestMismatch {
+        expected: String,
+        actual: String,
+    },
     SnapshotDecode(String),
-    FacilityMismatch { manifest: String, snapshot: String },
+    FacilityMismatch {
+        manifest: String,
+        snapshot: String,
+    },
     PackageChanged(&'static str),
     Output(String),
+    /// The manifest verifies but carries no issue record, so no issuer or approver stands behind
+    /// it. Offline tools may read such a package; product startup refuses it.
+    NotIssued,
 }
 
 impl fmt::Display for VerifyError {
@@ -109,6 +127,9 @@ impl fmt::Display for VerifyError {
             ),
             Self::PackageChanged(what) => write!(f, "package changed during verification: {what}"),
             Self::Output(e) => write!(f, "package output refused: {e}"),
+            Self::NotIssued => {
+                f.write_str("package has no issue record; startup needs an issued package")
+            }
         }
     }
 }

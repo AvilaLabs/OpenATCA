@@ -1968,6 +1968,10 @@ pub fn regional_new_from_issued_package_with_audit_checkpoint(
     audit_checkpoint: oa_audit_core::Checkpoint,
 ) -> Result<RegionalRuntime, String> {
     let identity = package.identity();
+    // Same refusal as `verify_local_startup`, for callers that hold a package from elsewhere.
+    if identity.issue.is_none() {
+        return Err("package has no issue record; startup needs an issued package".to_owned());
+    }
     let ca_preset = issued_ca_preset(&identity.facility, package.ca_preset_bytes())?;
     let final_monitor = issued_final_monitor(&identity.facility, package.final_monitor_bytes())?;
     regional_new_with_source_identity_and_checkpoint(
