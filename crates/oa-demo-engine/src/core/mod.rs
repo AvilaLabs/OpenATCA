@@ -18,10 +18,17 @@ use oa_display::core::{
     raster::{frame_len, render, FrameSpec, RenderError},
     traffic::{
         caps_add, targets_clear, targets_new, targets_push, traffic_caps, Target, TargetSet,
-        TrafficError, DEFAULT_STYLE, IDENT_UNKNOWN, MAX_TRAIL, NO_ALT, NO_IDENT, NO_REACQ,
+        TrafficError, TrafficStyle, DEFAULT_STYLE, IDENT_UNKNOWN, MAX_TRAIL, NO_ALT, NO_IDENT, NO_REACQ,
         NO_VRATE, T_COAST, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MOVE_UNCONFIRMED, T_UNCERTAIN,
     },
     workstation::{build_r_side, r_side_overlay_caps, RSideFrame},
+};
+
+/// The demo has no sector assignment, so every block is of unknown ownership; its label placer is
+/// tuned to the block widths without the unknown-ownership mark, so the demo hides it.
+const DEMO_STYLE: TrafficStyle = TrafficStyle {
+    unknown_mark: false,
+    ..DEFAULT_STYLE
 };
 use oa_flight::{
     flights_apply, flights_new, key_gufi, op_new, FlightConfig, FlightKey, FlightTable, Outcome,
@@ -434,7 +441,7 @@ impl DemoEngine {
             DEMO_FRAME_HEIGHT,
             104,
         )?;
-        let style = DEFAULT_STYLE;
+        let style = DEMO_STYLE;
         let t_caps = traffic_caps(MAX_AIRCRAFT, &style)?;
         let r_caps = caps_add(&t_caps, &r_side_overlay_caps())?;
         let safety = r_caps;
@@ -764,7 +771,7 @@ impl DemoEngine {
                 ellipsoid: &self.ellipsoid,
                 position: &self.position,
                 targets: &self.target_set,
-                traffic_style: &DEFAULT_STYLE,
+                traffic_style: &DEMO_STYLE,
                 interaction: interaction_frame,
                 entry_receipt: self.receipt.as_ref(),
             },

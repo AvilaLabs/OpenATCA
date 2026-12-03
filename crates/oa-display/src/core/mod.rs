@@ -11,6 +11,7 @@ pub mod interaction;
 pub mod list;
 pub mod ownership;
 pub mod palette;
+pub mod profile;
 pub mod project;
 pub mod raster;
 pub mod raster_cache;

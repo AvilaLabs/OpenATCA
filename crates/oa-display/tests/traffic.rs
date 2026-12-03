@@ -16,6 +16,13 @@ use oa_display::text::{text_new, text_str};
 use oa_display::traffic::*;
 use oa_sha256::to_hex;
 
+/// The default style with the unknown-ownership mark hidden: these tests pin the block text and the
+/// frames as they were before the mark; `tests/profile.rs` shows the mark is the only difference.
+const PLAIN_STYLE: TrafficStyle = TrafficStyle {
+    unknown_mark: false,
+    ..oa_display::traffic::DEFAULT_STYLE
+};
+
 const ORD: (i32, i32) = (419_786_000, -879_048_000);
 
 fn proj() -> Projection {
@@ -50,7 +57,7 @@ fn mode_a_data_block_distinguishes_observed_zero_unknown_conflict_and_age() {
     target.ident = 0;
     target.ident_age_s = 18;
     target.ident_state = IDENT_OBSERVED;
-    let texts = texts_of(&draw(&[target], &DEFAULT_STYLE).0);
+    let texts = texts_of(&draw(&[target], &PLAIN_STYLE).0);
     assert!(texts
         .iter()
         .any(|(text, _, _)| text == "MODE A 0000 AGE 18s"));
@@ -58,11 +65,11 @@ fn mode_a_data_block_distinguishes_observed_zero_unknown_conflict_and_age() {
     target.ident = NO_IDENT;
     target.ident_age_s = u32::MAX;
     target.ident_state = IDENT_CONFLICT;
-    let texts = texts_of(&draw(&[target], &DEFAULT_STYLE).0);
+    let texts = texts_of(&draw(&[target], &PLAIN_STYLE).0);
     assert!(texts.iter().any(|(text, _, _)| text == "MODE A CONFLICT"));
 
     target.ident_state = IDENT_UNKNOWN;
-    let texts = texts_of(&draw(&[target], &DEFAULT_STYLE).0);
+    let texts = texts_of(&draw(&[target], &PLAIN_STYLE).0);
     assert!(texts.iter().all(|(text, _, _)| !text.starts_with("MODE A")));
 }
 
@@ -140,13 +147,13 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
             owner_unit: None,
         },
     ];
-    let mut list = list_new(traffic_caps(3, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut list = list_new(traffic_caps(3, &PLAIN_STYLE).unwrap()).unwrap();
     let stats = build_traffic_with_policy(
         &mut list,
         &p,
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         Some(&policy),
     )
     .unwrap();
@@ -177,13 +184,13 @@ fn regional_block_policy_limits_unmatched_detail_without_dropping_symbols() {
 fn regional_block_policy_refuses_missing_target_entries() {
     let mut set = targets_new(1).unwrap();
     targets_push(&mut set, &plain(ORD.0, ORD.1)).unwrap();
-    let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut list = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let err = build_traffic_with_policy(
         &mut list,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         Some(&[]),
     )
     .unwrap_err();
@@ -193,13 +200,13 @@ fn regional_block_policy_refuses_missing_target_entries() {
 fn assert_bad_policy_is_atomic(target: &Target, policy: &[TrafficBlockPolicy]) {
     let mut set = targets_new(1).unwrap();
     targets_push(&mut set, target).unwrap();
-    let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut list = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let result = build_traffic_with_policy(
         &mut list,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         Some(policy),
     );
     assert!(matches!(result, Err(DisplayError::BadView(_))));
@@ -249,13 +256,13 @@ fn regional_policy_accepts_its_exact_capacity_boundary() {
         .collect();
     let mut set = targets_new(1).unwrap();
     targets_push(&mut set, &target).unwrap();
-    let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut list = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let stats = build_traffic_with_policy(
         &mut list,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         Some(&policy),
     )
     .unwrap();
@@ -385,7 +392,7 @@ fn a_tracking_target_is_a_square_with_a_centre_dot_and_no_leader() {
     t.gs_dkt = 4_200;
     let style = TrafficStyle {
         vector_min: 0.0,
-        ..DEFAULT_STYLE
+        ..PLAIN_STYLE
     };
     let (l, st) = draw(&[t], &style);
     let c = centre();
@@ -427,7 +434,7 @@ fn a_tracking_target_is_a_square_with_a_centre_dot_and_no_leader() {
 fn a_coasting_target_has_an_x_through_the_square_instead_of_the_dot() {
     let mut t = plain(ORD.0, ORD.1);
     t.flags = T_COAST;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    let (l, st) = draw(&[t], &PLAIN_STYLE);
     let c = centre();
     let ls = lines_of(&l);
     assert_eq!(ls.len(), 7, "the square, the X and the leader");
@@ -451,7 +458,7 @@ fn an_uncertain_target_is_a_diamond_with_its_r95_circle_at_true_scale() {
     let mut t = plain(ORD.0, ORD.1);
     t.flags = T_UNCERTAIN;
     t.r95_m = 1_852.0;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    let (l, st) = draw(&[t], &PLAIN_STYLE);
     let c = centre();
     let (n, e, s, w) = (off(c, 0, -6), off(c, 6, 0), off(c, 0, 6), off(c, -6, 0));
     let mut want: Vec<_> = [(n, e), (e, s), (s, w), (w, n)]
@@ -478,7 +485,7 @@ fn an_uncertain_coasting_target_has_the_diamond_the_x_and_both_tags() {
     let mut t = plain(ORD.0, ORD.1);
     t.flags = T_UNCERTAIN | T_COAST;
     t.r95_m = f32::NAN;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    let (l, st) = draw(&[t], &PLAIN_STYLE);
     let c = centre();
     let ls = lines_of(&l);
     assert_eq!(ls.len(), 7, "the diamond, the X and the leader");
@@ -498,19 +505,19 @@ fn an_uncertain_coasting_target_has_the_diamond_the_x_and_both_tags() {
 fn the_reacquired_mark_lasts_the_configured_seconds() {
     let mut t = plain(ORD.0, ORD.1);
     t.reacq_age_s = 9;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    let (l, st) = draw(&[t], &PLAIN_STYLE);
     assert_eq!(l.circles.r, vec![9 * 16]);
     assert_eq!(l.circles.colour, vec![pal::ALERT]);
     assert_eq!(texts_of(&l)[2].0, "REACQ");
     assert_eq!(st.reacquired, 1);
     t.reacq_age_s = 10;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    let (l, st) = draw(&[t], &PLAIN_STYLE);
     assert!(l.circles.r.is_empty());
     assert_eq!(st.reacquired, 0);
     t.reacq_age_s = 100;
     let longer = TrafficStyle {
         reacquired_s: 120,
-        ..DEFAULT_STYLE
+        ..PLAIN_STYLE
     };
     assert_eq!(draw(&[t], &longer).0.circles.r.len(), 1);
 }
@@ -523,10 +530,10 @@ fn the_leader_points_along_the_track_and_is_as_long_as_the_minutes_say() {
     t.track_ddeg = 900;
     t.gs_dkt = 6_000;
     // The velocity vector is its own control and off by default.
-    assert_eq!(draw(&[t], &DEFAULT_STYLE).1.with_vector, 0);
+    assert_eq!(draw(&[t], &PLAIN_STYLE).1.with_vector, 0);
     let one = TrafficStyle {
         vector_min: 1.0,
-        ..DEFAULT_STYLE
+        ..PLAIN_STYLE
     };
     let (l, st) = draw(&[t], &one);
     let c = centre();
@@ -545,7 +552,7 @@ fn the_leader_points_along_the_track_and_is_as_long_as_the_minutes_say() {
     // Two minutes is twice as long.
     let two = TrafficStyle {
         vector_min: 2.0,
-        ..DEFAULT_STYLE
+        ..PLAIN_STYLE
     };
     let l2 = draw(&[t], &two).0;
     let end2 = lines_of(&l2)
@@ -570,14 +577,14 @@ fn the_leader_points_along_the_track_and_is_as_long_as_the_minutes_say() {
 fn no_velocity_or_no_leader_minutes_draws_no_leader() {
     let mut t = plain(ORD.0, ORD.1);
     t.gs_dkt = 4_000;
-    assert_eq!(draw(&[t], &DEFAULT_STYLE).1.with_vector, 0, "no track");
+    assert_eq!(draw(&[t], &PLAIN_STYLE).1.with_vector, 0, "no track");
     t.track_ddeg = 1_800;
     t.gs_dkt = NO_U16;
-    assert_eq!(draw(&[t], &DEFAULT_STYLE).1.with_vector, 0, "no speed");
+    assert_eq!(draw(&[t], &PLAIN_STYLE).1.with_vector, 0, "no speed");
     t.gs_dkt = 4_000;
     let none = TrafficStyle {
         vector_min: 0.0,
-        ..DEFAULT_STYLE
+        ..PLAIN_STYLE
     };
     assert_eq!(draw(&[t], &none).1.with_vector, 0, "zero minutes");
 }
@@ -597,7 +604,7 @@ fn the_trail_is_the_last_n_positions_as_dim_dots_newest_first() {
     t.trail_len = 3;
     let style = TrafficStyle {
         trail_n: 2,
-        ..DEFAULT_STYLE
+        ..PLAIN_STYLE
     };
     let (l, _) = draw(&[t], &style);
     let dots: Vec<usize> = (0..l.rects.x0.len())
@@ -614,7 +621,7 @@ fn the_trail_is_the_last_n_positions_as_dim_dots_newest_first() {
     }
     let all = TrafficStyle {
         trail_n: 5,
-        ..DEFAULT_STYLE
+        ..PLAIN_STYLE
     };
     let n = (0..draw(&[t], &all).0.rects.x0.len()).count();
     assert_eq!(
@@ -690,7 +697,7 @@ fn data_block_text_rounds_and_shows_what_is_missing() {
 #[test]
 fn a_target_without_a_callsign_or_altitude_shows_its_hex_address_and_dashes() {
     let t = plain(ORD.0, ORD.1);
-    let (l, _) = draw(&[t], &DEFAULT_STYLE);
+    let (l, _) = draw(&[t], &PLAIN_STYLE);
     let c = centre();
     assert_eq!(
         texts_of(&l),
@@ -723,8 +730,8 @@ fn a_full_set_refuses_counts_and_the_frame_says_so() {
         .to_string()
         .contains("refused"));
     assert_eq!((targets_len(&set), targets_refused(&set)), (2, 2));
-    let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
-    let st = build_traffic(&mut l, &p, &oa_geo::wgs84(), &set, &DEFAULT_STYLE).unwrap();
+    let mut l = list_new(traffic_caps(2, &PLAIN_STYLE).unwrap()).unwrap();
+    let st = build_traffic(&mut l, &p, &oa_geo::wgs84(), &set, &PLAIN_STYLE).unwrap();
     assert_eq!((st.drawn, st.refused), (2, 2));
     let notice = texts_of(&l)
         .into_iter()
@@ -737,8 +744,8 @@ fn a_full_set_refuses_counts_and_the_frame_says_so() {
     targets_clear(&mut set);
     assert_eq!((targets_len(&set), targets_refused(&set)), (0, 0));
     assert!(targets_push(&mut set, &t).is_ok());
-    let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
-    build_traffic(&mut l, &p, &oa_geo::wgs84(), &set, &DEFAULT_STYLE).unwrap();
+    let mut l = list_new(traffic_caps(2, &PLAIN_STYLE).unwrap()).unwrap();
+    build_traffic(&mut l, &p, &oa_geo::wgs84(), &set, &PLAIN_STYLE).unwrap();
     assert!(texts_of(&l).iter().all(|t| !t.0.contains("NOT DRAWN")));
 }
 
@@ -759,7 +766,7 @@ fn the_capacities_hold_the_busiest_target_at_the_limit_of_the_set() {
     }
     let style = TrafficStyle {
         trail_n: MAX_TRAIL as u8,
-        ..DEFAULT_STYLE
+        ..PLAIN_STYLE
     };
     let ts = vec![t; 40];
     let p = proj();
@@ -789,8 +796,8 @@ fn targets_off_the_map_or_under_the_legend_strip_are_counted_not_drawn() {
     targets_push(&mut set, &plain(ORD.0, ORD.1)).unwrap();
     // North of the centre far enough to sit in the strip but inside the screen.
     targets_push(&mut set, &plain(ORD.0 + 3_600_000, ORD.1)).unwrap();
-    let mut l = list_new(traffic_caps(3, &DEFAULT_STYLE).unwrap()).unwrap();
-    let st = build_traffic(&mut l, &p, &oa_geo::wgs84(), &set, &DEFAULT_STYLE).unwrap();
+    let mut l = list_new(traffic_caps(3, &PLAIN_STYLE).unwrap()).unwrap();
+    let st = build_traffic(&mut l, &p, &oa_geo::wgs84(), &set, &PLAIN_STYLE).unwrap();
     assert_eq!((st.drawn, st.off_screen), (1, 2));
 }
 
@@ -800,19 +807,19 @@ fn a_bad_style_is_refused_and_a_huge_set_is_not_allocated() {
     for bad in [
         TrafficStyle {
             vector_min: f64::NAN,
-            ..DEFAULT_STYLE
+            ..PLAIN_STYLE
         },
         TrafficStyle {
             vector_min: -1.0,
-            ..DEFAULT_STYLE
+            ..PLAIN_STYLE
         },
         TrafficStyle {
             vector_min: 31.0,
-            ..DEFAULT_STYLE
+            ..PLAIN_STYLE
         },
         TrafficStyle {
             trail_n: MAX_TRAIL as u8 + 1,
-            ..DEFAULT_STYLE
+            ..PLAIN_STYLE
         },
     ] {
         assert!(matches!(
@@ -825,7 +832,7 @@ fn a_bad_style_is_refused_and_a_huge_set_is_not_allocated() {
         Err(DisplayError::TooLarge { .. })
     ));
     assert!(matches!(
-        traffic_caps(usize::MAX, &DEFAULT_STYLE),
+        traffic_caps(usize::MAX, &PLAIN_STYLE),
         Err(DisplayError::TooLarge { .. })
     ));
 }
@@ -866,7 +873,7 @@ fn scene() -> Vec<Target> {
 
 fn frame_hash(ts: &[Target]) -> String {
     let p = proj();
-    let (l, _) = draw(ts, &DEFAULT_STYLE);
+    let (l, _) = draw(ts, &PLAIN_STYLE);
     // Draw into a 800x600 frame; the list does not depend on anything else.
     let spec = FrameSpec {
         width: p.width,
@@ -917,7 +924,7 @@ fn traffic_draws_above_the_map_and_under_the_legend_strip() {
     assert!(traffic.iter().all(|&l| l < LAYER_LEGEND_BG));
     assert!(usize::from(LAYER_LEGEND) < MAX_LAYERS);
     // The traffic of a scene marks exactly its own layers.
-    let (l, _) = draw(&scene(), &DEFAULT_STYLE);
+    let (l, _) = draw(&scene(), &PLAIN_STYLE);
     assert_eq!(l.layers_used & !0b0111_1000_0000, 0);
 }
 
@@ -962,8 +969,8 @@ fn an_invalid_target_is_refused_counted_and_said_on_the_frame_never_defaulted() 
         ),
         (1, 1, 1, MAX_TRAIL)
     );
-    let mut l = list_new(traffic_caps(8, &DEFAULT_STYLE).unwrap()).unwrap();
-    let st = build_traffic(&mut l, &p, &oa_geo::wgs84(), &set, &DEFAULT_STYLE).unwrap();
+    let mut l = list_new(traffic_caps(8, &PLAIN_STYLE).unwrap()).unwrap();
+    let st = build_traffic(&mut l, &p, &oa_geo::wgs84(), &set, &PLAIN_STYLE).unwrap();
     assert_eq!((st.drawn, st.malformed, st.refused), (1, 4, 0));
     assert_eq!(traffic_loss(&st), 4);
     let notice = texts_of(&l)
@@ -984,7 +991,7 @@ fn a_callsign_conflict_shows_the_address_and_the_tag_not_either_callsign() {
     let mut t = plain(ORD.0, ORD.1);
     t.callsign = callsign("UAL123");
     t.flags = T_CS_CONFLICT;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    let (l, st) = draw(&[t], &PLAIN_STYLE);
     let tx = texts_of(&l);
     assert_eq!(tx[0].0, "A1B2C3");
     assert_eq!(tx[2].0, "CS?");
@@ -998,7 +1005,7 @@ fn a_zero_r95_is_unknown_and_does_not_emit_a_radius_circle() {
     let mut target = plain(ORD.0, ORD.1);
     target.flags = T_UNCERTAIN;
     target.r95_m = 0.0;
-    let (list, stats) = draw(&[target], &DEFAULT_STYLE);
+    let (list, stats) = draw(&[target], &PLAIN_STYLE);
     assert_eq!(stats.r95_unknown, 1);
     assert_eq!(stats.circle_failed, 0);
     assert!(list.circles.x.is_empty());
@@ -1010,7 +1017,7 @@ fn a_zero_r95_is_unknown_and_does_not_emit_a_radius_circle() {
 // REQ: OA-DSP-046
 #[test]
 fn unrelated_target_flags_do_not_create_a_callsign_conflict() {
-    let (list, stats) = draw(&[plain(ORD.0, ORD.1)], &DEFAULT_STYLE);
+    let (list, stats) = draw(&[plain(ORD.0, ORD.1)], &PLAIN_STYLE);
     assert_eq!(stats.cs_conflict, 0);
     assert!(texts_of(&list).iter().all(|(text, _, _)| text != "CS?"));
 }
@@ -1020,7 +1027,7 @@ fn unrelated_target_flags_do_not_create_a_callsign_conflict() {
 fn radar_disagreement_is_a_visible_tag_without_changing_the_track_symbol() {
     let mut t = plain(ORD.0, ORD.1);
     t.flags = T_RADAR_DISAGREES;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    let (l, st) = draw(&[t], &PLAIN_STYLE);
     let tx = texts_of(&l);
     assert_eq!(tx[2].0, "RADAR?");
     assert_eq!((st.drawn, st.uncertain, st.coasting), (1, 0, 0));
@@ -1039,7 +1046,7 @@ fn a_track_outside_the_circle_is_counted_not_silently_left_without_a_leader() {
     t.track_ddeg = 3_600;
     let one = TrafficStyle {
         vector_min: 1.0,
-        ..DEFAULT_STYLE
+        ..PLAIN_STYLE
     };
     let (l, st) = draw(&[t], &one);
     assert_eq!((st.with_vector, st.vector_lost), (0, 1));
@@ -1048,7 +1055,7 @@ fn a_track_outside_the_circle_is_counted_not_silently_left_without_a_leader() {
         .iter()
         .all(|x| x.3 != LAYER_LEADER || x.0 != centre()));
     // No velocity at all is not a loss.
-    let (_, st) = draw(&[plain(ORD.0, ORD.1)], &DEFAULT_STYLE);
+    let (_, st) = draw(&[plain(ORD.0, ORD.1)], &PLAIN_STYLE);
     assert_eq!(traffic_loss(&st), 0);
 }
 
@@ -1062,7 +1069,7 @@ fn the_longest_data_block_fits_the_per_target_text_budget_and_is_never_clipped()
     t.addr = 0x1FF_FFFF;
     t.alt_ft = -1_200_000;
     t.gs_dkt = NO_U16 - 1;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    let (l, st) = draw(&[t], &PLAIN_STYLE);
     let tx = texts_of(&l);
     assert_eq!(tx[0].0, "1FFFFFF");
     assert_eq!(tx[1].0, "-99-");
@@ -1077,12 +1084,12 @@ fn the_longest_data_block_fits_the_per_target_text_budget_and_is_never_clipped()
 fn an_altitude_beyond_the_data_block_is_marked_and_counted() {
     let mut t = plain(ORD.0, ORD.1);
     t.alt_ft = 250_000;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    let (l, st) = draw(&[t], &PLAIN_STYLE);
     assert_eq!(texts_of(&l)[1].0, "999+");
     assert_eq!(st.alt_display_clamped, 1);
     assert_eq!(traffic_loss(&st), 0, "it is shown, not lost");
     t.alt_ft = 35_000;
-    assert_eq!(draw(&[t], &DEFAULT_STYLE).1.alt_display_clamped, 0);
+    assert_eq!(draw(&[t], &PLAIN_STYLE).1.alt_display_clamped, 0);
 }
 
 // REQ: OA-DSP-046
@@ -1105,7 +1112,7 @@ fn draw_with(p: &Projection, ts: &[Target]) -> TrafficStats {
     for t in ts {
         targets_push(&mut set, t).unwrap();
     }
-    let st = DEFAULT_STYLE;
+    let st = PLAIN_STYLE;
     let mut l = list_new(traffic_caps(targets_capacity(&set), &st).unwrap()).unwrap();
     build_traffic(&mut l, p, &oa_geo::wgs84(), &set, &st).unwrap()
 }
@@ -1203,13 +1210,13 @@ fn draw_detail(t: &Target, detail: TrafficBlockDetail) -> (DisplayList, TrafficS
         interim_ft: None,
         owner_unit: None,
     }];
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let st = build_traffic_with_policy(
         &mut l,
         &p,
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         Some(&policy),
     )
     .unwrap();
@@ -1297,7 +1304,7 @@ fn codes_one_step_either_side_of_each_emergency_code_show_no_word() {
     for code in [
         0o7477, 0o7501, 0o7577, 0o7601, 0o7677, 0o7701, 0o7777, 0o0000, 0o1200,
     ] {
-        let (l, st) = draw(&[with_code(code)], &DEFAULT_STYLE);
+        let (l, st) = draw(&[with_code(code)], &PLAIN_STYLE);
         assert!(emergency_rows(&l).is_empty(), "{code:o}");
         assert_eq!(st.emergency_tracks, 0, "{code:o}");
     }
@@ -1313,7 +1320,7 @@ fn a_code_that_is_not_observed_never_shows_an_emergency_word() {
     // Unknown and conflicting identity carry NO_IDENT, so there is no code to read.
     let mut conflict = plain(ORD.0, ORD.1);
     conflict.ident_state = IDENT_CONFLICT;
-    let (l, st) = draw(&[plain(ORD.0, ORD.1), conflict], &DEFAULT_STYLE);
+    let (l, st) = draw(&[plain(ORD.0, ORD.1), conflict], &PLAIN_STYLE);
     assert!(emergency_rows(&l).is_empty());
     assert_eq!(st.emergency_tracks, 0);
     // An unobserved state holding an emergency code is refused as malformed, not drawn.
@@ -1339,7 +1346,7 @@ fn emergency_tracks_counts_every_emergency_target_including_off_screen_ones() {
     t4.addr = 4;
     let mut t5 = plain(ORD.0, ORD.1);
     t5.addr = 5;
-    let (l, st) = draw(&[t1, t2, t3, t4, t5], &DEFAULT_STYLE);
+    let (l, st) = draw(&[t1, t2, t3, t4, t5], &PLAIN_STYLE);
     assert_eq!(st.emergency_tracks, 3);
     assert_eq!(st.off_screen, 1);
     assert_eq!(st.drawn, 4);
@@ -1363,7 +1370,7 @@ fn a_non_emergency_code_changes_no_block_text() {
 fn traffic_capacity_holds_the_emergency_word_row_for_every_target() {
     // n targets need n * (1 alert tag row + 5 block rows + 1 emergency row) + 2 notices text rows:
     // 3 * 7 + 2 = 23 (17 before the alert tag row and the ID row).
-    let caps = traffic_caps(3, &DEFAULT_STYLE).unwrap();
+    let caps = traffic_caps(3, &PLAIN_STYLE).unwrap();
     assert_eq!(caps.texts, 23);
     // Three emergency targets in a full-capacity set all draw their word and none is clipped.
     let ts: Vec<Target> = [0o7500, 0o7600, 0o7700]
@@ -1381,7 +1388,7 @@ fn traffic_capacity_holds_the_emergency_word_row_for_every_target() {
             t
         })
         .collect();
-    let (l, st) = draw(&ts, &DEFAULT_STYLE);
+    let (l, st) = draw(&ts, &PLAIN_STYLE);
     assert_eq!(emergency_rows(&l).len(), 3);
     assert_eq!(st.text_clipped, 0);
     assert_eq!(st.emergency_tracks, 3);
@@ -1414,12 +1421,12 @@ fn a_conflict_that_includes_an_emergency_code_still_shows_its_word_with_a_questi
             assert_eq!((rows[0].0.as_str(), rows[0].2), (word, pal::ALERT));
             assert_eq!(st.emergency_tracks, 1);
         }
-        let (l, _) = draw(&[t], &DEFAULT_STYLE);
+        let (l, _) = draw(&[t], &PLAIN_STYLE);
         assert!(texts_of(&l).iter().any(|(s, _, _)| s == "MODE A CONFLICT"));
     }
     let mut ordinary = plain(ORD.0, ORD.1);
     ordinary.ident_state = IDENT_CONFLICT;
-    let (l, st) = draw(&[ordinary], &DEFAULT_STYLE);
+    let (l, st) = draw(&[ordinary], &PLAIN_STYLE);
     assert!(emergency_rows(&l).is_empty());
     assert_eq!(st.emergency_tracks, 0);
     // An ordinary code (7501 is one above 7500) in a conflict is not a valid target.
@@ -1460,13 +1467,13 @@ fn draw_with_doubt(
         interim_ft: None,
         owner_unit: None,
     }];
-    let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut list = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let stats = build_traffic_with_policy(
         &mut list,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         Some(&policy),
     )
     .unwrap();
@@ -1719,7 +1726,7 @@ fn the_ground_state_is_shown_as_gnd_or_gnd_unknown() {
     // Without a policy the target's own bits are all there is.
     let mut t = t;
     t.flags = T_ON_GROUND;
-    let texts = texts_of(&draw(&[t], &DEFAULT_STYLE).0);
+    let texts = texts_of(&draw(&[t], &PLAIN_STYLE).0);
     assert!(texts.iter().any(|(text, _, _)| text == "GND"));
 }
 
@@ -2005,7 +2012,7 @@ fn every_doubt_flag_is_accepted_and_an_unknown_bit_is_refused() {
 // REQ: OA-DSP-085
 #[test]
 fn an_unplaced_mark_is_a_dashed_ring_the_size_of_the_symbol_footprint() {
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let centre = (100 * 16, 200 * 16);
     push_unplaced_mark(&mut l, centre).unwrap();
     assert_eq!(UNPLACED_MARK_HALF, 9);
@@ -2040,8 +2047,8 @@ fn an_unplaced_mark_is_a_dashed_ring_the_size_of_the_symbol_footprint() {
     }
     // Line room per target: the leader (1), the diamond (4), the X (2) and the source tick (1) are
     // 9 with the spare the original sizing kept, and the 12 dashes of the mark: 21 a target.
-    assert_eq!(traffic_caps(1, &DEFAULT_STYLE).unwrap().lines, 21);
-    assert_eq!(traffic_caps(3, &DEFAULT_STYLE).unwrap().lines, 63);
+    assert_eq!(traffic_caps(1, &PLAIN_STYLE).unwrap().lines, 21);
+    assert_eq!(traffic_caps(3, &PLAIN_STYLE).unwrap().lines, 63);
 }
 
 // The measurement-age tags: `OLD nn` right after `CST`, `99+` from 100 s, `OLD?` for an unknown
@@ -2224,7 +2231,7 @@ fn block_spans_record_each_targets_own_text_rows() {
     let mut last = plain(ORD.0 + 100_000, ORD.1);
     last.addr = 3;
     last.alt_ft = 12_000;
-    let rows_of = |t: Target| draw(&[t], &DEFAULT_STYLE).0.texts.x.len();
+    let rows_of = |t: Target| draw(&[t], &PLAIN_STYLE).0.texts.x.len();
     let (first_rows, last_rows) = (rows_of(first), rows_of(last));
     assert!(first_rows >= 2 && last_rows >= 1);
 
@@ -2233,13 +2240,13 @@ fn block_spans_record_each_targets_own_text_rows() {
         targets_push(&mut set, &t).unwrap();
     }
     let mut spans = block_spans_new(3);
-    let mut l = list_new(traffic_caps(3, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(3, &PLAIN_STYLE).unwrap()).unwrap();
     build_traffic_spans(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         None,
         &mut spans,
     )
@@ -2251,13 +2258,13 @@ fn block_spans_record_each_targets_own_text_rows() {
     // Built again over a smaller set, nothing of the earlier frame is left.
     let mut one = targets_new(1).unwrap();
     targets_push(&mut one, &last).unwrap();
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     build_traffic_spans(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &one,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         None,
         &mut spans,
     )
@@ -2285,13 +2292,13 @@ fn draw_marked(alerts: &[BlockAlertMark], flash: Flash) -> (DisplayList, Traffic
         targets_push(&mut set, &t).unwrap();
     }
     let mut spans = block_spans_new(2);
-    let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(2, &PLAIN_STYLE).unwrap()).unwrap();
     let st = build_traffic_marked(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             alerts,
@@ -2330,7 +2337,7 @@ fn a_conflict_pair_carries_a_red_ca_at_the_top_left_of_both_blocks() {
             b.alt_ft = 35_000;
             [a, b]
         },
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
     );
     let (l, st, spans) = draw_marked(&[mark(1, unack, none), mark(2, unack, none)], Flash::Static);
     assert_eq!(st.alert_tags, 2);
@@ -2477,7 +2484,7 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
     t.addr = 7;
     let mut set = targets_new(1).unwrap();
     targets_push(&mut set, &t).unwrap();
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let mut spans = block_spans_new(1);
     let bad = [mark(5, unack, none), mark(5, unack, none)];
     assert!(build_traffic_marked(
@@ -2485,7 +2492,7 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
         &p,
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             alerts: &bad,
@@ -2507,13 +2514,13 @@ fn alert_marks_must_be_sorted_and_the_tag_shows_at_every_block_detail() {
         interim_ft: None,
         owner_unit: None,
     }];
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     build_traffic_marked(
         &mut l,
         &p,
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             policy: Some(&policy),
@@ -2599,12 +2606,12 @@ fn line_three_is_the_id_and_the_groundspeed_and_the_id_does_not_change_with_the_
 fn a_groundspeed_beyond_three_digits_is_marked_and_counted() {
     let mut t = plain(ORD.0, ORD.1);
     t.gs_dkt = 10_000;
-    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    let (l, st) = draw(&[t], &PLAIN_STYLE);
     assert!(texts_of(&l)[2].0.ends_with(" 999+"));
     assert_eq!(st.gs_display_clamped, 1);
     assert_eq!(traffic_loss(&st), 0, "it is shown, not lost");
     t.gs_dkt = 4_864;
-    assert_eq!(draw(&[t], &DEFAULT_STYLE).1.gs_display_clamped, 0);
+    assert_eq!(draw(&[t], &PLAIN_STYLE).1.gs_display_clamped, 0);
 }
 
 fn line_of(alt_ft: i32, vrate: i16, assigned: Option<(i32, Option<i32>)>) -> String {
@@ -2697,13 +2704,13 @@ fn the_assigned_altitude_reaches_the_block_by_address_and_only_that_blocks_line(
         interim_ft: None,
     }];
     let mut spans = block_spans_new(2);
-    let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(2, &PLAIN_STYLE).unwrap()).unwrap();
     build_traffic_marked(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             alerts: &[],
@@ -2723,25 +2730,25 @@ fn the_assigned_altitude_reaches_the_block_by_address_and_only_that_blocks_line(
         "no assignment: reported altitude and trend"
     );
     // The same rows as a build with no marks, apart from that line.
-    let mut plain_list = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut plain_list = list_new(traffic_caps(2, &PLAIN_STYLE).unwrap()).unwrap();
     build_traffic(
         &mut plain_list,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
     )
     .unwrap();
     assert_eq!(block_lines(&plain_list)[2..], rows[2..]);
     // Unsorted assignments are refused.
     let bad = [assigned[0], assigned[0]];
-    let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(2, &PLAIN_STYLE).unwrap()).unwrap();
     assert!(build_traffic_marked(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             alerts: &[],
@@ -2759,13 +2766,13 @@ fn draw_owned(owner: &[BlockOwnership], t: Target) -> (DisplayList, TrafficStats
     let mut set = targets_new(1).unwrap();
     targets_push(&mut set, &t).unwrap();
     let mut spans = block_spans_new(1);
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let st = build_traffic_marked(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             ownership: owner,
@@ -2865,14 +2872,14 @@ fn a_limited_block_keeps_the_state_tags_the_alert_tag_and_the_emergency_word() {
     let mut set = targets_new(1).unwrap();
     targets_push(&mut set, &t).unwrap();
     let alerts = [mark(5, AlertState::Unacknowledged, AlertState::None)];
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let mut spans = block_spans_new(1);
     build_traffic_marked(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             alerts: &alerts,
@@ -2899,14 +2906,14 @@ fn ownership_entries_must_be_sorted_by_address() {
     ];
     let mut set = targets_new(1).unwrap();
     targets_push(&mut set, &moving()).unwrap();
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let mut spans = block_spans_new(1);
     assert!(build_traffic_marked(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             ownership: &bad,
@@ -2946,7 +2953,7 @@ fn leader_style(dir: LeaderDir, len: u8) -> TrafficStyle {
     TrafficStyle {
         leader_dir: dir,
         leader_len: len,
-        ..DEFAULT_STYLE
+        ..PLAIN_STYLE
     }
 }
 
@@ -2954,13 +2961,13 @@ fn leader_style(dir: LeaderDir, len: u8) -> TrafficStyle {
 #[test]
 fn the_default_leader_is_east_length_one_where_the_block_always_was() {
     assert_eq!(
-        (DEFAULT_STYLE.leader_dir, DEFAULT_STYLE.leader_len),
+        (PLAIN_STYLE.leader_dir, PLAIN_STYLE.leader_len),
         (LeaderDir::E, 1)
     );
     let mut t = plain(ORD.0, ORD.1);
     t.callsign = callsign("UAL1");
     t.alt_ft = 35_000;
-    let (l, st) = draw_leader(t, &DEFAULT_STYLE, &[]);
+    let (l, st) = draw_leader(t, &PLAIN_STYLE, &[]);
     let c = centre();
     let first = &texts_of(&l)[0];
     assert_eq!(first.1, off(c, 14, -30), "14 px right, 30 px up, as before");
@@ -3042,14 +3049,14 @@ fn leader_lengths_run_from_none_to_three_and_centred_has_no_line() {
         dir: LeaderDir::E,
         len: 4,
     }];
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let mut spans = block_spans_new(1);
     assert!(build_traffic_marked(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             leaders: &bad,
@@ -3097,13 +3104,13 @@ fn a_blocks_own_leader_replaces_the_styles_and_the_line_follows_the_block() {
         interim_ft: None,
         owner_unit: None,
     }];
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let st = build_traffic_with_policy(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         Some(&policy),
     )
     .unwrap();
@@ -3136,7 +3143,7 @@ fn the_declutter_turns_a_block_away_from_a_neighbour_and_keeps_a_clear_one_east(
     // 1 alone is clear: east. 2 sits 40 px east of 1, where 1's east block would go: 1 turns.
     let (set, p) = crowd(&[(0, 0), (40, 0), (-200, 150)]);
     let (mut scratch, mut out) = scratch_and_out(3);
-    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    declutter_leaders(&p, &set, &PLAIN_STYLE, &[], &[], &mut scratch, &mut out);
     let dir = |addr: u32| out.iter().find(|l| l.address == addr).unwrap().dir;
     assert_eq!(dir(3), LeaderDir::E, "nothing near it");
     assert_ne!(
@@ -3148,11 +3155,11 @@ fn the_declutter_turns_a_block_away_from_a_neighbour_and_keeps_a_clear_one_east(
         out.windows(2).all(|w| w[0].address < w[1].address),
         "sorted for the build"
     );
-    assert!(out.iter().all(|l| l.len == DEFAULT_STYLE.leader_len));
+    assert!(out.iter().all(|l| l.len == PLAIN_STYLE.leader_len));
     // Pure: the same frame gives the same answer.
     let first = out.clone();
     let mut again = Vec::new();
-    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut again);
+    declutter_leaders(&p, &set, &PLAIN_STYLE, &[], &[], &mut scratch, &mut again);
     assert_eq!(first, again);
 }
 
@@ -3175,7 +3182,7 @@ fn the_declutter_over_targets_equals_the_declutter_over_their_pixel_centres() {
     declutter_leaders(
         &p,
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &[],
         &[],
         &mut scratch,
@@ -3195,7 +3202,7 @@ fn the_declutter_over_targets_equals_the_declutter_over_their_pixel_centres() {
     let mut by_pixels = Vec::new();
     declutter_centres(
         &centres,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &[],
         &[],
         &mut scratch,
@@ -3234,7 +3241,7 @@ fn the_leader_directions_have_their_command_line_names() {
 fn a_block_keeps_its_direction_from_frame_to_frame_while_it_is_clear() {
     let (set, p) = crowd(&[(0, 0), (40, 0)]);
     let (mut scratch, mut out) = scratch_and_out(2);
-    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    declutter_leaders(&p, &set, &PLAIN_STYLE, &[], &[], &mut scratch, &mut out);
     let before = out.clone();
     // The neighbour moves a little: 1's choice is still clear, so it stays, whatever the
     // preference order would now say.
@@ -3243,7 +3250,7 @@ fn a_block_keeps_its_direction_from_frame_to_frame_while_it_is_clear() {
     declutter_leaders(
         &p,
         &moved,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &[],
         &[],
         &mut scratch,
@@ -3253,7 +3260,7 @@ fn a_block_keeps_its_direction_from_frame_to_frame_while_it_is_clear() {
     declutter_leaders(
         &p,
         &moved,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &[],
         &before,
         &mut scratch,
@@ -3270,7 +3277,7 @@ fn a_block_keeps_its_direction_from_frame_to_frame_while_it_is_clear() {
     declutter_leaders(
         &p,
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &[],
         &blocked,
         &mut scratch,
@@ -3293,7 +3300,7 @@ fn a_leader_the_controller_set_is_kept_and_others_work_round_it() {
     declutter_leaders(
         &p,
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &fixed,
         &[],
         &mut scratch,
@@ -3308,15 +3315,15 @@ fn a_leader_the_controller_set_is_kept_and_others_work_round_it() {
 fn the_declutter_result_draws_the_blocks_apart() {
     let (set, p) = crowd(&[(0, 0), (40, 0), (20, 30)]);
     let (mut scratch, mut out) = scratch_and_out(3);
-    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    declutter_leaders(&p, &set, &PLAIN_STYLE, &[], &[], &mut scratch, &mut out);
     let mut spans = block_spans_new(3);
-    let mut l = list_new(traffic_caps(3, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(3, &PLAIN_STYLE).unwrap()).unwrap();
     build_traffic_marked(
         &mut l,
         &p,
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             leaders: &out,
@@ -3376,7 +3383,7 @@ fn the_declutter_places_at_most_a_bounded_number_and_off_map_targets_have_no_ent
     for t in [on, off_map] {
         targets_push(&mut set, &t).unwrap();
     }
-    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    declutter_leaders(&p, &set, &PLAIN_STYLE, &[], &[], &mut scratch, &mut out);
     assert_eq!(out.iter().map(|l| l.address).collect::<Vec<_>>(), [1]);
     // The replay's default capacity of 1024 targets fits.
     const _: () = assert!(MAX_DECLUTTER_TARGETS >= 1024);
@@ -3387,13 +3394,13 @@ fn draw_sourced(sources: &[BlockSource], t: Target) -> (DisplayList, TrafficStat
     let mut set = targets_new(1).unwrap();
     targets_push(&mut set, &t).unwrap();
     let mut spans = block_spans_new(1);
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     let st = build_traffic_marked(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             sources,
@@ -3462,13 +3469,13 @@ fn source_entries_must_be_address_sorted_and_others_are_ignored() {
         },
     ];
     let mut spans = block_spans_new(1);
-    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
     assert!(build_traffic_marked(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             sources: &bad,
@@ -3523,13 +3530,13 @@ fn a_list_of_marks_holds_at_most_the_largest_number_of_targets() {
         let mut set = targets_new(1).unwrap();
         targets_push(&mut set, &moving()).unwrap();
         let mut spans = block_spans_new(1);
-        let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+        let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
         build_traffic_marked(
             &mut l,
             &proj(),
             &oa_geo::wgs84(),
             &set,
-            &DEFAULT_STYLE,
+            &PLAIN_STYLE,
             &mut spans,
             &BlockMarks {
                 alerts: &alerts,
@@ -3549,7 +3556,7 @@ fn a_list_of_marks_holds_at_most_the_largest_number_of_targets() {
 fn targets_far_apart_on_the_map_keep_the_east() {
     let (set, p) = crowd(&[(-200, 30), (190, -40), (7, 0)]);
     let (mut scratch, mut out) = scratch_and_out(3);
-    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    declutter_leaders(&p, &set, &PLAIN_STYLE, &[], &[], &mut scratch, &mut out);
     assert_eq!(
         out.iter().map(|l| (l.address, l.dir)).collect::<Vec<_>>(),
         [(1, LeaderDir::E), (2, LeaderDir::E), (3, LeaderDir::E)]
@@ -3583,7 +3590,7 @@ fn each_target_draws_its_own_history_and_counts_a_dot_it_cannot_place() {
     b.trail[0] = db[0];
     b.trail[1] = db[1];
     b.trail_len = 2;
-    let (l, st) = draw(&[a, b], &DEFAULT_STYLE);
+    let (l, st) = draw(&[a, b], &PLAIN_STYLE);
     let dots: Vec<(i32, i32)> = (0..l.rects.x0.len())
         .filter(|&i| l.rects.layer[i] == LAYER_TRAIL)
         .map(|i| {
@@ -3611,7 +3618,7 @@ fn each_target_draws_its_own_history_and_counts_a_dot_it_cannot_place() {
         .find(|&(lat, lon)| project(&p, lat, lon).is_none())
         .expect("a position the projection cannot place");
     b.trail[1] = antipode;
-    let (_, st) = draw(&[a, b], &DEFAULT_STYLE);
+    let (_, st) = draw(&[a, b], &PLAIN_STYLE);
     assert_eq!(st.trail_dropped, 1);
 }
 
@@ -3638,13 +3645,13 @@ fn the_span_builder_applies_the_block_policy() {
     }];
     let rows = |policy: Option<&[TrafficBlockPolicy]>| {
         let mut spans = block_spans_new(1);
-        let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+        let mut l = list_new(traffic_caps(1, &PLAIN_STYLE).unwrap()).unwrap();
         build_traffic_spans(
             &mut l,
             &proj(),
             &oa_geo::wgs84(),
             &set,
-            &DEFAULT_STYLE,
+            &PLAIN_STYLE,
             policy,
             &mut spans,
         )
@@ -3680,7 +3687,7 @@ fn draw_all(ts: &[Target]) -> (DisplayList, TrafficStats) {
     for t in ts {
         targets_push(&mut set, t).unwrap();
     }
-    let st = DEFAULT_STYLE;
+    let st = PLAIN_STYLE;
     let mut l = list_new(traffic_caps(targets_capacity(&set), &st).unwrap()).unwrap();
     let stats = build_traffic(&mut l, &proj(), &oa_geo::wgs84(), &set, &st).unwrap();
     (l, stats)
@@ -3738,13 +3745,13 @@ fn ca_la_alt_ci_and_dup_all_show_on_one_block() {
         altitude: on,
     }];
     let mut spans = block_spans_new(2);
-    let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+    let mut l = list_new(traffic_caps(2, &PLAIN_STYLE).unwrap()).unwrap();
     let st = build_traffic_marked(
         &mut l,
         &proj(),
         &oa_geo::wgs84(),
         &set,
-        &DEFAULT_STYLE,
+        &PLAIN_STYLE,
         &mut spans,
         &BlockMarks {
             alerts: &alerts,
@@ -3807,7 +3814,7 @@ fn the_duplicate_mark_changes_only_the_tag_line_and_clears_with_the_frame() {
     targets_push(&mut set, &code_at(0o4021, 2, 20_000)).unwrap();
     let cp = targets_checkpoint(&set).unwrap();
     // The checkpoint carries the code counts: it draws the same two marks.
-    let st = DEFAULT_STYLE;
+    let st = PLAIN_STYLE;
     let mut l = list_new(traffic_caps(targets_capacity(&cp), &st).unwrap()).unwrap();
     let stats = build_traffic(&mut l, &proj(), &oa_geo::wgs84(), &cp, &st).unwrap();
     assert_eq!(stats.duplicate_code_tracks, 2);
@@ -3851,7 +3858,7 @@ fn draw_detail_pair(detail: TrafficBlockDetail) -> (DisplayList, TrafficStats) {
             owner_unit: None,
         })
         .collect();
-    let st = DEFAULT_STYLE;
+    let st = PLAIN_STYLE;
     let mut l = list_new(traffic_caps(targets_capacity(&set), &st).unwrap()).unwrap();
     let stats =
         build_traffic_with_policy(&mut l, &proj(), &oa_geo::wgs84(), &set, &st, Some(&policy))

@@ -1,0 +1,198 @@
+//! The position profile (**core**, B1, B2): how big the screen's pixels are and how far the
+//! controller sits, and what follows from them: the text size each style needs to meet its
+//! minimum visual angle (FAA-HF-STD-010A 5.6.3), and the brightness steps the position may set
+//! without dropping safety text below 3:1 contrast. Integer arithmetic throughout.
+
+use crate::core::palette::{PALETTE, PALETTE_LEN};
+use crate::core::raster::{check_frame, FrameSpec, RenderError};
+use crate::core::traffic::{TrafficStyle, BLOCK_SIZE, MAX_BLOCK_PX};
+
+/// Pixel pitch bounds, micrometres: 50 (about 500 pixels per inch) to 1000 (25 per inch).
+pub const PITCH_UM_MIN: u16 = 50;
+pub const PITCH_UM_MAX: u16 = 1000;
+/// Viewing distance bounds, millimetres.
+pub const DISTANCE_MM_MIN: u16 = 300;
+pub const DISTANCE_MM_MAX: u16 = 2000;
+
+/// Twice the tangent of half the minimum angle, in parts per million, rounded up to a multiple
+/// of 100: 24 arc minutes (5.6.3.2, short text read quickly) is 6981.3 ppm, so 7000 (24.06').
+pub const QUICK_PPM: u32 = 7000;
+/// The same for 16 arc minutes (5.6.3.1, other text): 4654.2 ppm, so 4700 (16.18').
+pub const OTHER_PPM: u32 = 4700;
+
+/// Which minimum a text style is held to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextClass {
+    /// Short text read quickly: data blocks and alert rows. 24 arc minutes.
+    ReadQuickly,
+    /// All other text. 16 arc minutes.
+    Other,
+}
+
+/// Pixel pitch and viewing distance of one position. A validated value (A1.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, one per position.
+pub struct PositionProfile {
+    pitch_um: u16,
+    distance_mm: u16,
+}
+
+/// Why a profile or a size was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold, errors are rare.
+pub enum ProfileError {
+    PitchOutOfRange(u16),
+    DistanceOutOfRange(u16),
+    /// The size that meets the minimum does not fit a text size (1 to 255 pixels).
+    TextTooLarge {
+        needed_px: u32,
+    },
+}
+
+/// The reference profile: 350 um at 500 mm, at which the scope's existing sizes already meet
+/// their minimums (10 px is 24.07 arc minutes, 7 px is 16.8). No real display is claimed.
+pub const DEFAULT_PROFILE: PositionProfile = PositionProfile {
+    pitch_um: 350,
+    distance_mm: 500,
+};
+
+/// A checked profile.
+pub fn profile_new(pitch_um: u16, distance_mm: u16) -> Result<PositionProfile, ProfileError> {
+    if !(PITCH_UM_MIN..=PITCH_UM_MAX).contains(&pitch_um) {
+        return Err(ProfileError::PitchOutOfRange(pitch_um));
+    }
+    if !(DISTANCE_MM_MIN..=DISTANCE_MM_MAX).contains(&distance_mm) {
+        return Err(ProfileError::DistanceOutOfRange(distance_mm));
+    }
+    Ok(PositionProfile {
+        pitch_um,
+        distance_mm,
+    })
+}
+
+pub fn profile_pitch_um(p: &PositionProfile) -> u16 {
+    p.pitch_um
+}
+
+pub fn profile_distance_mm(p: &PositionProfile) -> u16 {
+    p.distance_mm
+}
+
+/// The fewest pixels of cap height that subtend the class's minimum angle: the ceiling of
+/// `distance * ppm / 1e6 / pitch`.
+pub fn required_px(p: &PositionProfile, class: TextClass) -> u32 {
+    let ppm = match class {
+        TextClass::ReadQuickly => QUICK_PPM,
+        TextClass::Other => OTHER_PPM,
+    };
+    // distance_mm * ppm / 1000 is the height in micrometres times 1000/1000; scale by 1000 to
+    // keep it exact: height_um * 1000 = distance_mm * ppm.
+    let num = u32::from(p.distance_mm) * ppm;
+    let den = u32::from(p.pitch_um) * 1000;
+    num.div_ceil(den)
+}
+
+/// The size a style of today's size `base` draws at on this profile: `base`, or the size the
+/// class needs when that is larger. Refused when it needs more than 255 pixels.
+pub fn text_px(p: &PositionProfile, class: TextClass, base: u8) -> Result<u8, ProfileError> {
+    let need = required_px(p, class);
+    let Ok(need8) = u8::try_from(need) else {
+        return Err(ProfileError::TextTooLarge { needed_px: need });
+    };
+    Ok(if need8 > base { need8 } else { base })
+}
+
+/// `base` with the data block's text size raised to what the profile needs (data blocks and the
+/// alert rows above them are read quickly). Refused when that is above [`MAX_BLOCK_PX`].
+pub fn block_style(p: &PositionProfile, base: TrafficStyle) -> Result<TrafficStyle, ProfileError> {
+    let px = text_px(p, TextClass::ReadQuickly, BLOCK_SIZE)?;
+    if px > MAX_BLOCK_PX {
+        return Err(ProfileError::TextTooLarge {
+            needed_px: u32::from(px),
+        });
+    }
+    Ok(TrafficStyle {
+        block_px: px,
+        ..base
+    })
+}
+
+/// A brightness setting, percent. Only the multiples of [`BRIGHTNESS_STEP`] from
+/// [`BRIGHTNESS_FLOOR`] to 100 exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, one per position.
+pub struct Brightness(u8);
+
+/// Lowest setting: the weakest safety text (dim text, 5.5:1 at full) keeps 3.15:1 against the
+/// dimmed background; at 65 it falls to 2.84:1.
+pub const BRIGHTNESS_FLOOR: u8 = 70;
+pub const BRIGHTNESS_STEP: u8 = 5;
+pub const BRIGHTNESS_FULL: Brightness = Brightness(100);
+
+/// Why a brightness was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold, errors are rare.
+pub enum BrightnessError {
+    BelowFloor(u8),
+    AboveFull(u8),
+    NotAStep(u8),
+}
+
+/// A checked brightness.
+pub fn brightness_new(percent: u8) -> Result<Brightness, BrightnessError> {
+    if percent < BRIGHTNESS_FLOOR {
+        return Err(BrightnessError::BelowFloor(percent));
+    }
+    if percent > 100 {
+        return Err(BrightnessError::AboveFull(percent));
+    }
+    if percent % BRIGHTNESS_STEP != 0 {
+        return Err(BrightnessError::NotAStep(percent));
+    }
+    Ok(Brightness(percent))
+}
+
+pub fn brightness_percent(b: Brightness) -> u8 {
+    b.0
+}
+
+/// Each channel of an XRGB colour scaled by `percent`, rounded down.
+pub fn dim_colour(xrgb: u32, percent: u8) -> u32 {
+    let ch = |shift: u32| {
+        let v = (xrgb >> shift) & 255;
+        (v * u32::from(percent) / 100) << shift
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
+/// The palette at `b`.
+pub fn dimmed_palette(b: Brightness) -> [u32; PALETTE_LEN] {
+    PALETTE.map(|c| dim_colour(c, b.0))
+}
+
+/// Draws the brightness into a rasterized frame: every visible pixel is a palette colour, and
+/// each becomes its dimmed colour. Full brightness leaves the frame byte for byte as it was.
+pub fn apply_brightness(
+    spec: &FrameSpec,
+    buf: &mut [u8],
+    b: Brightness,
+) -> Result<(), RenderError> {
+    check_frame(spec, buf.len())?;
+    if b == BRIGHTNESS_FULL {
+        return Ok(());
+    }
+    let (width, stride, height) = (
+        spec.width as usize,
+        spec.stride as usize,
+        spec.height as usize,
+    );
+    for row in buf.chunks_exact_mut(stride).take(height) {
+        if let Some(visible) = row.get_mut(..width * 4) {
+            for p in visible.as_chunks_mut::<4>().0 {
+                let c = dim_colour(u32::from_le_bytes(*p), b.0);
+                *p = c.to_le_bytes();
+            }
+        }
+    }
+    Ok(())
+}

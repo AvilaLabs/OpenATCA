@@ -718,6 +718,10 @@ fn off_map_targets_do_not_use_capacity_and_a_full_set_counts_its_refusals() {
 }
 
 fn frame_cfg() -> ReplayConfig {
+    frame_cfg_with(oa_display::traffic::DEFAULT_STYLE)
+}
+
+fn frame_cfg_with(style: oa_display::traffic::TrafficStyle) -> ReplayConfig {
     ReplayConfig {
         centre_lat_e7: ORD.0,
         centre_lon_e7: ORD.1,
@@ -725,7 +729,7 @@ fn frame_cfg() -> ReplayConfig {
         width: 640,
         height: 480,
         max_targets: 8,
-        style: oa_display::traffic::DEFAULT_STYLE,
+        style,
         convert: DEFAULT_CONVERT,
     }
 }
@@ -800,6 +804,25 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
     assert_eq!(first[2], GOLDEN, "the replay frame changed");
 }
 
+// The three targets have no ownership entry, so each block carries the unknown-ownership mark and
+// the golden hash moved from `GOLDEN_UNMARKED`. With the mark hidden the old hash returns, so the
+// mark is the only change to the pixels.
+// REQ: OA-DSP-044
+#[test]
+fn the_unknown_ownership_mark_is_the_only_change_to_the_golden_frame() {
+    let store = synthetic_store();
+    let hidden = oa_display::traffic::TrafficStyle {
+        unknown_mark: false,
+        ..oa_display::traffic::DEFAULT_STYLE
+    };
+    let mut a = replay_new(model(), &frame_cfg_with(hidden)).unwrap();
+    assert_eq!(hash_at(&mut a, &store, T0 + 22 * S), GOLDEN_UNMARKED);
+    let mut b = replay_new(model(), &frame_cfg()).unwrap();
+    let marked = hash_at(&mut b, &store, T0 + 22 * S);
+    assert_eq!(marked, GOLDEN);
+    assert_ne!(marked, GOLDEN_UNMARKED);
+}
+
 // The legend without its developer readouts (the HIDDEN row), the renderer-derived pitch and the
 // block text bind these pixels. The hash changed when the block gained the vertical trend: target 2 (no altitude, so no known
 // rate) now draws "---? 12" where it drew "--- 12"; targets 1 and 3 have a known level rate and
@@ -808,7 +831,8 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
 // frame, the same targets and furniture without that row.
 // And again when line 3 of the block became the computer ID and the ground speed in whole knots.
 // And again when the velocity vector went off by default and each block got its leader line.
-const GOLDEN: &str = "e7905d36b0921df7d60b8eab5a5698aa53a4029adb58ee4c828572914c46c708";
+const GOLDEN_UNMARKED: &str = "e7905d36b0921df7d60b8eab5a5698aa53a4029adb58ee4c828572914c46c708";
+const GOLDEN: &str = "fa20b8f1314811bc04d876fa3adaf944c712ba5abd222031f8b66b41ea36f56b";
 
 // REQ: OA-DSP-072
 #[test]
