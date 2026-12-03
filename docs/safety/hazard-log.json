@@ -6392,9 +6392,7 @@
         "OA-DSP-114",
         "OA-DSP-115",
         "OA-DSP-116",
-        "OA-DSP-117",
-        "OA-DSP-122",
-        "OA-DSP-123"
+        "OA-DSP-117"
       ],
       "source_refs": [
         {
@@ -7202,7 +7200,29 @@
           "requirement_id": "OA-DSP-116",
           "file": "tools/oa-regional-session/src/runtime.rs",
           "test_name": "a_flight_outside_the_home_centre_gets_a_full_block_only_under_quick_look"
-        },
+        }
+      ],
+      "proof_refs": []
+    },
+    {
+      "id": "HZ-DISPLAY-002",
+      "function": "traffic_and_safety_status_display",
+      "cause": "Text is drawn too small for the viewing distance, too dim for its background, or cut by a frame that is too small for it.",
+      "effect": "A controller may miss or misread a traffic, alert or status indication that is present on the scope.",
+      "severity_class": "Catastrophic",
+      "severity_status": "engineering_candidate",
+      "severity_rationale": "An unreadable warning can contribute to a missed warning or a loss of separation, as a missing one can; probability and facility classification remain open.",
+      "mitigation_requirement_ids": [
+        "OA-DSP-122",
+        "OA-DSP-123"
+      ],
+      "source_refs": [
+        {
+          "document": "REQUIREMENTS.md",
+          "locator": "OA-DSP-122 and OA-DSP-123 in the owning functional sections"
+        }
+      ],
+      "verification_refs": [
         {
           "requirement_id": "OA-DSP-122",
           "file": "crates/oa-display/tests/fit.rs",
@@ -20301,13 +20321,13 @@
     {
       "id": "OA-DSP-122",
       "function": "traffic_and_safety_status_display",
-      "hazard_id": "HZ-DISPLAY-001",
+      "hazard_id": "HZ-DISPLAY-002",
       "rationale": "Text too small to read at the controller's distance, or a row cut by a small frame, hides what it says."
     },
     {
       "id": "OA-DSP-123",
       "function": "traffic_and_safety_status_display",
-      "hazard_id": "HZ-DISPLAY-001",
+      "hazard_id": "HZ-DISPLAY-002",
       "rationale": "A display dimmed below readable contrast hides alerts."
     }
   ],
