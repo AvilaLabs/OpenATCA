@@ -78,6 +78,13 @@ fn no_two_flights_hold_one_code_and_special_and_block_codes_are_never_issued() {
         assert!(!got.contains(&s), "{s:o}");
         assert!(!code_is_discrete(s));
     }
+    // A block code no row reserves is barred by its last two digits alone; its neighbours are not.
+    for block in [0o0100, 0o4000, 0o4100, 0o6300] {
+        assert!(!code_is_reserved(block), "{block:o}");
+        assert!(!code_is_discrete(block), "{block:o}");
+        assert!(code_is_discrete(block + 1), "{block:o}");
+        assert!(code_is_discrete(block + 0o77), "{block:o}");
+    }
     assert!(bank_check(&b));
 }
 
@@ -177,6 +184,9 @@ fn the_bank_text_is_ranges_of_four_octal_digits_and_anything_else_is_refused() {
         Err(BankError::Empty)
     ));
     assert!(matches!(bank_parse(""), Err(BankError::Empty)));
+    // Exactly the most ranges allowed parses; one more is refused.
+    let most = "RANGE 4001 4001\n".repeat(MAX_RANGES);
+    assert_eq!(bank_parse(&most).map(|b| bank_size(&b)), Ok(1));
     let many = "RANGE 4001 4001\n".repeat(MAX_RANGES + 1);
     assert!(matches!(bank_parse(&many), Err(BankError::TooManyRanges)));
 }
