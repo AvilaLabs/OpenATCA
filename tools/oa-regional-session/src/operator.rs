@@ -1226,8 +1226,11 @@ impl SessionRunner {
             reason: "CONTROLLER ENTRY".into(),
             request,
         };
-        let outcome = crate::runtime::regional_ca_control(&mut self.runtime, &command);
-        let line = match outcome {
+        let applied = self.input(&LogInput::ConsoleAlertControl(command))?;
+        let Outcome::AlertControl(outcome) = applied.outcome else {
+            return Err(format!("unexpected evidence {}", applied.evidence.line()));
+        };
+        let line = match *outcome {
             Ok(receipt) => format!(
                 "{text} ACCEPTED {} AUDIT {}",
                 receipt.id, receipt.audit_sequence

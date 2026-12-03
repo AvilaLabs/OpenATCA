@@ -313,6 +313,11 @@ fn run_live(live: &mut LoggedSession<Vec<u8>>) -> (Vec<Evidence>, usize) {
     inputs.extend((21..=22).map(step_input));
     for input in &inputs {
         let applied = live.apply(input).unwrap();
+        assert!(
+            !matches!(input, LogInput::Step { .. }) || applied.frame.is_some(),
+            "a cutoff gives a frame: {}",
+            applied.evidence.line()
+        );
         if let Outcome::Nam(result) = &applied.outcome {
             if let Some(flight) = &result.1 {
                 assert!(
@@ -328,7 +333,7 @@ fn run_live(live: &mut LoggedSession<Vec<u8>>) -> (Vec<Evidence>, usize) {
     assert!(!set_aside
         .frame
         .as_ref()
-        .unwrap()
+        .unwrap_or_else(|| panic!("no frame: {}", set_aside.evidence.line()))
         .quarantine
         .records
         .is_empty());
@@ -473,6 +478,12 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
         LogInput::TakeExpire { now_micros: 11 },
         LogInput::TakeCancel,
         LogInput::EnableSyntheticMsaw,
+        LogInput::ConsoleAlertControl(AlertControlCommand {
+            principal: 1,
+            time_ns: 7,
+            reason: "CONTROLLER ENTRY".to_owned(),
+            request: pair_suppress(10),
+        }),
         LogInput::EnableMsaw { cutoff_ms: -4 },
         LogInput::QuarantineAck(Box::new(QuarantineAck {
             identity: oa_quarantine::InputIdentity {
@@ -513,6 +524,111 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
         stamp: stamp(31),
     };
     assert_ne!(restamped, all[all.len() - 1]);
+}
+
+/// A console suppression of the open pair, a refused removal, and cutoffs past the expiry. With
+/// `log_the_command` false the suppression is left out, as when a caller goes round the log.
+fn console_controls(log_the_command: bool) -> Vec<LogInput> {
+    let console = |input: LogInput| {
+        let LogInput::AlertControl(command) = input else {
+            unreachable!("`command` gives an alert control")
+        };
+        LogInput::ConsoleAlertControl(command)
+    };
+    let mut out = vec![LogInput::SetAudit {
+        chain: AuditChain::Entry,
+        registry: ENTRY_REGISTRY.to_vec(),
+    }];
+    out.extend((1..=6).map(step_input));
+    if log_the_command {
+        out.push(console(command(1, 6, pair_suppress(10))));
+    }
+    out.push(console(command(
+        1,
+        6,
+        AlertControlRequest::Remove {
+            kind: crate::alert_control::AlertControlKind::Pair,
+            id: 99,
+        },
+    )));
+    out.extend((7..=20).map(step_input));
+    out
+}
+
+// A console alert control is audited on the entry chain, changes the alert state, and is rebuilt
+// from the log alone: the same evidence, frame for frame, and the same entry chain. A log without
+// the command gives different evidence.
+// REQ: OA-REG-077, OA-CA-061
+#[test]
+fn a_console_alert_control_replays_from_the_log_with_its_entry_chain() {
+    let live_dir = temp_dir("console-live");
+    let mut live = LoggedSession::new(runtime(), Vec::new(), 1_000, 1 << 24).unwrap();
+    *live.side_mut() = InputSide::in_dir(&live_dir);
+    let mut evidence = Vec::new();
+    let mut outcomes = Vec::new();
+    for input in &console_controls(true) {
+        let applied = live.apply(input).unwrap();
+        evidence.push(applied.evidence);
+        if let Outcome::AlertControl(outcome) = applied.outcome {
+            outcomes.push(*outcome);
+        }
+    }
+    assert_eq!(outcomes.len(), 2);
+    let receipt = outcomes[0].as_ref().unwrap();
+    assert!(!receipt.removed);
+    assert_eq!((receipt.start_ns, receipt.end_ns), (6 * S, 16 * S));
+    assert!(outcomes[1].is_err());
+    assert!(
+        matches!(&evidence[7], Evidence::Done(text) if text.starts_with("accepted") && text.contains("chain=1:"))
+    );
+    assert!(matches!(&evidence[8], Evidence::Refused(text) if text.contains("audited=")));
+    let chain = crate::runtime::regional_entry_checkpoint(&live.runtime).unwrap();
+    let bytes = live.into_log().into_inner();
+
+    let replay = |bytes: &[u8], tag: &str| {
+        let dir = temp_dir(tag);
+        let mut side = InputSide::in_dir(&dir);
+        let mut fresh = runtime();
+        let replayed = replay_log_with(&mut fresh, &mut side, bytes).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let chain = crate::runtime::regional_entry_checkpoint(&fresh).unwrap();
+        (replayed, chain)
+    };
+    assert_eq!(replay(&bytes, "console-replay"), (evidence.clone(), chain));
+
+    let mut without = LoggedSession::new(runtime(), Vec::new(), 1_000, 1 << 24).unwrap();
+    let without_dir = temp_dir("console-without");
+    *without.side_mut() = InputSide::in_dir(&without_dir);
+    for input in &console_controls(false) {
+        without.apply(input).unwrap();
+    }
+    let (missing, _) = replay(&without.into_log().into_inner(), "console-missing");
+    assert_ne!(missing.last(), evidence.last());
+    let _ = std::fs::remove_dir_all(&live_dir);
+    let _ = std::fs::remove_dir_all(&without_dir);
+}
+
+// The operated console changes the runtime only through its one logged function: outside its tests
+// the source lends the runtime mutably there, twice, and to the display-only entry preview.
+// REQ: OA-REG-077
+#[test]
+fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
+    let source = include_str!("operator.rs");
+    let product = source.split("#[cfg(test)]").next().unwrap();
+    let lends: Vec<&str> = product
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("&mut self.runtime"))
+        .collect();
+    assert_eq!(
+        lends,
+        [
+            "Some(log) => log.apply(&mut self.runtime, input),",
+            "None => apply_with(&mut self.runtime, &mut self.side, input),",
+            "&mut self.runtime,",
+        ]
+    );
+    assert!(product.contains("regional_entry_preview(\n            &mut self.runtime,"));
 }
 
 // REQ: OA-REG-076

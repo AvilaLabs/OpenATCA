@@ -11,7 +11,9 @@
 //! of its bytes up to and including `previous`; the first record's `previous` is the SHA-256 of
 //! the 40 header bytes.
 
-use crate::alert_control::{AlertControlAudit, AlertControlCommand};
+use crate::alert_control::{
+    AlertControlAudit, AlertControlCommand, AlertControlReceipt, AlertControlRefusal,
+};
 use crate::entry_audit::Stamp;
 use crate::input::InputError;
 use crate::input_log_codec::{
@@ -35,11 +37,11 @@ use crate::nam_flight::NamFlightResult;
 use crate::nam_handoff::NamIngressResult;
 use crate::runtime::regional_set_log_stopped;
 use crate::runtime::{
-    regional_adaptation_sha256, regional_alert_control, regional_clear_selection,
-    regional_console_overlay, regional_ctl_apply, regional_deselect, regional_enable_msaw,
-    regional_enable_synthetic_msaw, regional_entry_checkpoint, regional_frame_spec,
-    regional_pixels, regional_refuse_row, regional_refuse_unlisted_rows, regional_select,
-    regional_set_entry_audit, regional_set_entry_stamp, regional_step_optional,
+    regional_adaptation_sha256, regional_alert_control, regional_ca_control,
+    regional_clear_selection, regional_console_overlay, regional_ctl_apply, regional_deselect,
+    regional_enable_msaw, regional_enable_synthetic_msaw, regional_entry_checkpoint,
+    regional_frame_spec, regional_pixels, regional_refuse_row, regional_refuse_unlisted_rows,
+    regional_select, regional_set_entry_audit, regional_set_entry_stamp, regional_step_optional,
     regional_step_with_performance_optional, regional_take_arm, regional_take_cancel,
     regional_take_confirm, regional_take_expire, QuarantineMaintenanceReceipt, RegionalFrame,
     RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
@@ -140,6 +142,9 @@ pub enum LogInput {
     NamReceive(Box<NamReceive>),
     /// A manual quarantine handoff by a named principal.
     QuarantineAck(Box<QuarantineAck>),
+    /// One conflict-alert control command of the operated console, audited on the entry chain
+    /// the runtime holds.
+    ConsoleAlertControl(AlertControlCommand),
 }
 
 /// Which audit chain a [`LogInput::SetAudit`] starts.
@@ -276,6 +281,10 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             encode_ack(enc, ack)?;
             22
         }
+        LogInput::ConsoleAlertControl(command) => {
+            encode_alert_command(enc, command)?;
+            23
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -358,6 +367,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         }
         21 => LogInput::NamReceive(Box::new(decode_nam_receive(dec)?)),
         22 => LogInput::QuarantineAck(Box::new(decode_ack(dec)?)),
+        23 => LogInput::ConsoleAlertControl(decode_alert_command(dec)?),
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
 }
@@ -809,6 +819,8 @@ pub enum Outcome {
     Nam(Box<(NamIngressResult, Option<NamFlightResult>)>),
     /// The audited quarantine handoff.
     Ack(QuarantineMaintenanceReceipt),
+    /// The receipt or the refusal of a console alert control.
+    AlertControl(Box<Result<AlertControlReceipt, AlertControlRefusal>>),
 }
 
 /// State an input needs beside the runtime: where the audit chains live, the alert chain (the
@@ -979,6 +991,7 @@ pub fn apply_with(
         LogInput::NamLocal { event, now_ms } => apply_nam_local(side, event, *now_ms),
         LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
         LogInput::QuarantineAck(ack) => apply_ack(runtime, side, ack),
+        LogInput::ConsoleAlertControl(command) => apply_console_alert_control(runtime, command),
         other => apply_controller(runtime, other),
     }
 }
@@ -1025,12 +1038,40 @@ fn take_evidence(text: String, outcome: Outcome) -> Applied {
     }
 }
 
-fn chain_text(audit: &AlertControlAudit) -> String {
+fn chain_text(checkpoint: &oa_audit_core::Checkpoint) -> String {
     format!(
         "chain={}:{}",
-        audit.checkpoint.count,
-        oa_sha256::to_hex(&audit.checkpoint.tail)
+        checkpoint.count,
+        oa_sha256::to_hex(&checkpoint.tail)
     )
+}
+
+/// What a command came to, with the audit chain's position after it.
+fn alert_control_evidence(
+    result: &Result<AlertControlReceipt, AlertControlRefusal>,
+    chain: &str,
+) -> Result<String, String> {
+    match result {
+        Ok(receipt) => Ok(format!("accepted {receipt:?} {chain}")),
+        Err(refusal) => Err(format!(
+            "{} audited={} {chain}",
+            refusal.reason, refusal.audited
+        )),
+    }
+}
+
+/// A console command: the runtime's own entry chain audits it, so nothing beside the runtime is
+/// needed to apply it again.
+fn apply_console_alert_control(
+    runtime: &mut RegionalRuntime,
+    command: &AlertControlCommand,
+) -> Applied {
+    let result = regional_ca_control(runtime, command);
+    let chain =
+        regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
+    let mut applied = done_evidence(alert_control_evidence(&result, &chain));
+    applied.outcome = Outcome::AlertControl(Box::new(result));
+    applied
 }
 
 /// Audit side of replay: the alert chain is rebuilt from genesis in the replay's own file and
@@ -1045,14 +1086,10 @@ fn apply_alert_control(
         return done_evidence(Err("no alert-control audit chain was started".into()));
     };
     let result = regional_alert_control(runtime, audit, command);
-    let chain = chain_text(audit);
-    done_evidence(match result {
-        Ok(receipt) => Ok(format!("accepted {receipt:?} {chain}")),
-        Err(refusal) => Err(format!(
-            "{} audited={} {chain}",
-            refusal.reason, refusal.audited
-        )),
-    })
+    done_evidence(alert_control_evidence(
+        &result,
+        &chain_text(&audit.checkpoint),
+    ))
 }
 
 fn set_audit(

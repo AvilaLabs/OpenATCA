@@ -54,7 +54,7 @@ fn a_console_session_log_replays_from_its_file_with_identical_evidence() {
     // A selection, a preview, a take armed and then cancelled by the next frame, a controller
     // tool, and one entry sent through the bridge.
     let mut text = String::from(
-        "NEXT\nNEXT\nSELECT ABC101\nACTOR 1\nPREVIEW ASSIGNED 15000\nHO_TAKE 2\nTRAIL 5\nASSIGNED 15000\nENTER\n",
+        "NEXT\nNEXT\nSELECT ABC101\nACTOR 1\nPREVIEW ASSIGNED 15000\nHO_TAKE 2\nTRAIL 5\nCA_RESTORE 7\nASSIGNED 15000\nENTER\n",
     );
     // Past every receipt group of the recording, so each of its commands is dispatched.
     text.push_str(&"NEXT\n".repeat(12));
@@ -83,6 +83,13 @@ fn a_console_session_log_replays_from_its_file_with_identical_evidence() {
     for needle in ["\tframe\t", "\tcontrol\t", "\ttake\t", "\tdone\t"] {
         assert!(lines.contains(needle), "evidence lacks {needle}:\n{lines}");
     }
+    // The removal of a control that does not exist is refused, and the refusal is in the log.
+    assert!(
+        lines
+            .lines()
+            .any(|line| line.contains("audited=") && line.contains("chain=")),
+        "evidence lacks the alert control:\n{lines}"
+    );
     // The console's entry chain is the first record, so the replay rebuilds it too.
     assert!(lines
         .lines()
