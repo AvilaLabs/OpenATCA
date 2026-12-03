@@ -1884,17 +1884,43 @@ fn apply_session_brightness(s: &mut Surveillance) -> Result<(), String> {
     oa_display::core::profile::apply_brightness(&s.scope.spec, &mut s.scope.buf, b).map_err(err)
 }
 
-/// The text rows that do not yet take their size from a viewing profile. Only the data blocks
-/// and their alert tag row do; a profile is refused by name until this list is empty.
-const ROWS_NOT_FOLLOWING_PROFILE: &str = "traffic notices, safety banner, safety labels, \
-    not-provided and data-age notes, surveillance-lost word, conflict-alert status line, map \
-    labels, legend, hidden legend, ownership line, status area, coast list, regional strip rows";
+/// Every text row a viewing profile sizes, and whether the session draws it at the profile's size
+/// yet. Set a row to `true` in the same change that wires it; a profile is refused by name while
+/// any row is `false`. The data blocks and their alert tag row follow it through `block_style`.
+const PROFILE_ROWS: [(&str, bool); 14] = [
+    ("data blocks and alert tag row", true),
+    ("traffic notices", false),
+    ("safety banner and labels", false),
+    ("not-provided and data-age notes", false),
+    ("surveillance-lost word", false),
+    ("conflict-alert status line", false),
+    ("map labels", false),
+    ("legend and hidden legend", false),
+    ("ownership line", false),
+    ("status area", false),
+    // The coast list has no size in `TextSizes` yet; it waits for the console branch.
+    ("coast list", false),
+    ("regional strip rows", false),
+    ("alert marker headings", false),
+    ("operator mode and console rows", false),
+];
+
+/// The rows of [`PROFILE_ROWS`] that do not follow a profile yet, in the refusal's wording.
+fn rows_not_following_profile() -> String {
+    let rows: Vec<&str> = PROFILE_ROWS
+        .iter()
+        .filter(|(_, wired)| !wired)
+        .map(|(name, _)| *name)
+        .collect();
+    rows.join(", ")
+}
 
 /// Refuses a viewing profile while some rows would ignore it, so nothing half-applied is accepted.
 fn refuse_unsupported_viewing_profile(profile: &SurveillanceProfile) -> Result<(), String> {
-    if profile.pitch_um.is_some() || profile.distance_mm.is_some() {
+    let missing = rows_not_following_profile();
+    if (profile.pitch_um.is_some() || profile.distance_mm.is_some()) && !missing.is_empty() {
         return Err(format!(
-            "viewing profile not supported yet: rows that do not follow it: {ROWS_NOT_FOLLOWING_PROFILE}"
+            "viewing profile not supported yet: rows that do not follow it: {missing}"
         ));
     }
     Ok(())
@@ -11402,6 +11428,21 @@ mod tests {
             .expect("refused");
             assert!(e.contains("brightness refused") && e.contains(word), "{e}");
         }
+    }
+
+    // The refusal names the rows that do not follow a profile, and no row that does.
+    #[test]
+    fn the_viewing_profile_refusal_names_only_the_rows_that_do_not_follow_it() {
+        let named = rows_not_following_profile();
+        assert!(!named.contains("data blocks"), "{named}");
+        for row in ["legend and hidden legend", "coast list", "status area"] {
+            assert!(named.contains(row), "{row}: {named}");
+        }
+        assert!(PROFILE_ROWS.iter().any(|&(_, wired)| wired));
+        assert_eq!(
+            PROFILE_ROWS.iter().filter(|r| !r.1).count(),
+            named.split(", ").count()
+        );
     }
 
     // A viewing profile sizes the data blocks; none leaves them at 10 px; a half profile or an
