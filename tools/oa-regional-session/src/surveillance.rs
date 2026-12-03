@@ -10569,6 +10569,48 @@ mod tests {
         }
     }
 
+    // REQ: OA-DSP-117
+    #[test]
+    fn the_quick_look_sectors_are_those_entered_in_order_and_none_before() {
+        use oa_display::core::ctl_tools::CtlCommand;
+        let mut s = new_surveillance();
+        assert!(surveillance_ctl_quick(&s).is_empty());
+        surveillance_ctl_apply(&mut s, CtlCommand::Look(*b"ZAU12\0\0\0")).expect("first look");
+        surveillance_ctl_apply(&mut s, CtlCommand::Look(*b"SECTOR1\0")).expect("second look");
+        assert_eq!(
+            surveillance_ctl_quick(&s),
+            vec![*b"ZAU12\0\0\0", *b"SECTOR1\0"]
+        );
+    }
+
+    // REQ: OA-DSP-117
+    #[test]
+    fn a_halo_is_in_the_display_list_while_entered_and_clearing_it_restores_the_frame() {
+        use oa_display::core::ctl_tools::{CtlCommand, CtlKind};
+        let mut s = new_surveillance();
+        surveillance_begin(&mut s, SECOND_NS).expect("begin scan");
+        let mut event = position(SECOND_NS, SECOND_NS, 0x123456, 1);
+        event.identity.flight_gufi = 0x123456;
+        surveillance_event(&mut s, &event).expect("position is admitted");
+        surveillance_finish(&mut s, None).expect("frame");
+        for scan in 2..5 {
+            surveillance_begin(&mut s, scan * SECOND_NS).expect("begin scan");
+            let mut event = position(scan * SECOND_NS, scan * SECOND_NS, 0x123456, scan as u64);
+            event.identity.flight_gufi = 0x123456;
+            surveillance_event(&mut s, &event).expect("position is admitted");
+            surveillance_finish(&mut s, None).expect("frame");
+        }
+        let interaction = oa_display::interaction::interaction_new();
+        surveillance_present_controls(&mut s, &interaction, "").expect("plain controls");
+        let plain = s.scope.list.circles.x.len();
+        surveillance_ctl_apply(&mut s, CtlCommand::Halo(0x123456, 50)).expect("halo");
+        surveillance_present_controls(&mut s, &interaction, "").expect("halo drawn");
+        assert_eq!(s.scope.list.circles.x.len(), plain + 1, "one ring");
+        surveillance_ctl_apply(&mut s, CtlCommand::Clear(CtlKind::All)).expect("clear");
+        surveillance_present_controls(&mut s, &interaction, "").expect("cleared");
+        assert_eq!(s.scope.list.circles.x.len(), plain);
+    }
+
     // REQ: OA-UI-022, OA-DSP-112
     #[test]
     fn the_ownership_line_is_overlay_only_and_leaves_the_frame_digest_alone_without_it() {

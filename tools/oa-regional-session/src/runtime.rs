@@ -3880,6 +3880,46 @@ mod transaction_tests {
         model
     }
 
+    // REQ: OA-REG-071, OA-REG-072
+    #[test]
+    fn a_refused_item_names_its_first_reason_in_order_and_a_set_aside_row_keeps_its_row_flag() {
+        use oa_quarantine::{
+            REASON_ALTITUDE_ROUTE_INVALID as ROUTE,
+            REASON_IDENTITY_OR_LOCATION_CONFLICT as CONFLICT, REASON_INPUT_INVALID as INVALID,
+            REASON_RESOURCE_LIMIT as TABLE, REASON_WAYPOINT_NAME_AMBIGUOUS as AMBIGUOUS,
+        };
+        for (reasons, word) in [
+            (0, "INPUT INVALID"),
+            (INVALID, "INPUT INVALID"),
+            (AMBIGUOUS, "AMBIGUOUS FIX"),
+            (ROUTE, "ROUTE REFUSED"),
+            (TABLE, "TABLE FULL"),
+            (CONFLICT, "CONFLICT"),
+            (AMBIGUOUS | ROUTE | TABLE | CONFLICT, "AMBIGUOUS FIX"),
+            (ROUTE | TABLE | CONFLICT, "ROUTE REFUSED"),
+            (TABLE | CONFLICT, "TABLE FULL"),
+            (CONFLICT | INVALID, "CONFLICT"),
+        ] {
+            assert_eq!(refused_reason_word(reasons), word, "{reasons:#x}");
+        }
+        // The row's item is its line with the top bit set (line 0 counts as 1); a line that
+        // already has the top bit keeps it.
+        let item_of = |line: u64| {
+            let mut engine = runtime();
+            regional_refuse_row(&mut engine, line, crate::input::InputError::BadFieldCount)
+                .unwrap();
+            queue_front(&engine.quarantine_queue, InputSource::FlightData)
+                .unwrap()
+                .unwrap()
+                .identity
+                .item_id
+        };
+        assert_eq!(ROW_ITEM_FLAG, 1 << 63);
+        assert_eq!(item_of(7), (1 << 63) | 7);
+        assert_eq!(item_of(0), (1 << 63) | 1);
+        assert_eq!(item_of(u64::MAX), u64::MAX);
+    }
+
     fn runtime() -> RegionalRuntime {
         runtime_with_model(synthetic_model().unwrap())
     }
