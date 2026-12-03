@@ -48,6 +48,7 @@
     "oa-safety": {"too_many_lines":0,"too_many_arguments":0},
     "oa-scope-replay": {"too_many_lines":7,"too_many_arguments":1},
     "oa-sealed": {"too_many_lines":0,"too_many_arguments":0},
+    "oa-sector-check": {"too_many_lines":0,"too_many_arguments":0},
     "oa-sensorsim": {"too_many_lines":1,"too_many_arguments":0},
     "oa-sha256": {"too_many_lines":0,"too_many_arguments":1},
     "oa-stdds": {"too_many_lines":0,"too_many_arguments":2},
