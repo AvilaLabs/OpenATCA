@@ -22,7 +22,8 @@
 //!    [`AMBIGUITY_MARGIN`] is **held**, not applied: kinematics alone never decides between two
 //!    close tracks, and a track coasts through a crossing. A track whose last [`HOLD_MAX_RUN`]
 //!    plots of one radar were all held takes the next one on the assignment's own evidence
-//!    (counted in [`FusionStats::held_forced`]): two aircraft that stay together would otherwise
+//!    (counted in [`FusionStats::held_forced`]), as does a track with no plot applied from any
+//!    radar for [`HOLD_STARVE_SCANS`] scans of its shortest active radar: two aircraft that stay together would otherwise
 //!    never update their tracks, which would coast off while every plot started tracks beside
 //!    them. A Mode S plot is applied to the track of its address only inside a wide gate
 //!    ([`HARD_GATE_CHI2`]; a gross mismatch is counted, not applied, and flags the track's rows
@@ -81,16 +82,16 @@ use crate::fusion_params::{
     AMBIGUITY_MARGIN, ASSIGN_LOG_MAX, ASSOC_FORENSICS_MAX, BUCKET_NS, CAND_ALT_SLACK_FT,
     CAND_IX_MAX, CAND_MAX_ACCEL_MPS2, CAND_MAX_SPEED_MPS, CAND_MAX_VRATE_FPS, CAND_ORDER_WORDS,
     CAND_SLACK_M, COARSE_M, COARSE_STD_M, GATE_H_CHI2, GATE_MANEUVER_MAX_DT_S, GATE_MANEUVER_MPS2,
-    GATE_TOTAL_CHI2, GATE_VRATE_SIGMA_FPM, GATE_V_CHI2, HARD_GATE_CHI2, HOLD_MAX_RUN, INIT_CELL_M,
-    INIT_STD_M, INIT_WIDE_MAX, KEY_RADAR_BASE, KEY_TABLE_SLOTS, MAX_ASSOC_ORDER_WORK,
-    MAX_ASSOC_TRACKS, MAX_BUCKET_PAIRS, MAX_BUCKET_PLOTS, MAX_BUCKET_POLAR_WORK, MAX_BUCKET_TESTS,
-    MAX_CANDIDATES, MAX_INIT_WORK, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
-    MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS, MAX_TRACK_RECS, NETWORK_BUCKET_PAIRS_MAX,
-    NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS, NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX,
-    RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX,
-    REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES,
-    REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
-    RESCUED_COST_FRACTION, WIDE_TRACKS_MAX,
+    GATE_TOTAL_CHI2, GATE_VRATE_SIGMA_FPM, GATE_V_CHI2, HARD_GATE_CHI2, HOLD_MAX_RUN,
+    HOLD_STARVE_SCANS, INIT_CELL_M, INIT_STD_M, INIT_WIDE_MAX, KEY_RADAR_BASE, KEY_TABLE_SLOTS,
+    MAX_ASSOC_ORDER_WORK, MAX_ASSOC_TRACKS, MAX_BUCKET_PAIRS, MAX_BUCKET_PLOTS,
+    MAX_BUCKET_POLAR_WORK, MAX_BUCKET_TESTS, MAX_CANDIDATES, MAX_INIT_WORK, MAX_NETWORK_RADARS,
+    MAX_PENDING, MAX_RADARS, MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS, MAX_TRACK_RECS,
+    NETWORK_BUCKET_PAIRS_MAX, NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS,
+    NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX, RADAR_DISAGREE_SCANS, RADAR_INIT_M,
+    RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX, REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS,
+    REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES, REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS,
+    REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX, RESCUED_COST_FRACTION, WIDE_TRACKS_MAX,
 };
 use crate::params::{ALT_BASE_SIGMA_FT, NS_PER_S, OOO_WINDOW_NS};
 use crate::radar::{
@@ -741,6 +742,8 @@ struct Decision {
 struct PairInfo {
     m: Measurement,
     row: OutRow,
+    /// The track's newest update time when the pair was gated.
+    last_ns: i64,
 }
 
 /// One radar's lists in the association of a bucket (see the capacities in `fusion_params.rs`):
@@ -2719,7 +2722,7 @@ fn assoc_plot(
                 plot: a as u32,
                 cost,
             });
-            ra.infos.push(PairInfo { m, row });
+            ra.infos.push(PairInfo { m, row, last_ns });
         }
     }
     f.cand_buf = cand;
@@ -3055,7 +3058,7 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         let mut forced = false;
         let mut action = FORENSIC_APPLIED;
         if hold && ambiguous {
-            if hold_run < HOLD_MAX_RUN {
+            if hold_run < HOLD_MAX_RUN && !starved(f, key, info.last_ns, p.time_ns, r8) {
                 hold_note(f, key, r8, hold_run + 1);
                 f.stats.held += 1;
                 if let Some(d) = dec.get_mut(j) {
@@ -3697,6 +3700,35 @@ fn note_plot_scan(f: &mut Fusion, key: u32, radar: usize, t_ns: i64) {
     } else if !scan_map.insert((key, r8), t_ns) {
         f.stats.plot_scan_full += 1;
     }
+}
+
+/// Whether the track `key`, last updated at `last_ns`, has gone without a plot from any radar
+/// for more than [`HOLD_STARVE_SCANS`] scans of its shortest active radar at `t_ns`. That radar is
+/// the one [`refresh_expected`] chose at the update: the shortest period among the radars whose
+/// plot it took within three of their periods of `last_ns`; with none noted, the plot's own
+/// radar `r8`. Work: one table read per site.
+fn starved(f: &Fusion, key: u32, last_ns: i64, t_ns: i64, r8: u16) -> bool {
+    let mut best = i64::MAX;
+    for (r, s) in f.sites.iter().enumerate() {
+        let map_index = if f.network_profile { r } else { 0 };
+        let near = f
+            .plot_scan
+            .get(map_index)
+            .and_then(|map| map.get(&(key, u16::try_from(r).unwrap_or(u16::MAX))))
+            .is_some_and(|&lt| {
+                last_ns.saturating_sub(lt).abs() <= s.period_ns.saturating_mul(EXPECT_PERIODS)
+            });
+        if near {
+            best = best.min(s.period_ns);
+        }
+    }
+    if best == i64::MAX {
+        best = f
+            .sites
+            .get(usize::from(r8))
+            .map_or(NS_PER_S, |s| s.period_ns);
+    }
+    t_ns.saturating_sub(last_ns) > best.saturating_mul(HOLD_STARVE_SCANS)
 }
 
 /// Sets the expected update interval of the track `key`, updated at `t_ns`: the shortest scan

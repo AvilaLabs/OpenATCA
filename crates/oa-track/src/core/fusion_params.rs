@@ -303,6 +303,12 @@ pub const HARD_GATE_CHI2: f64 = 50.0;
 /// new tracks beside them. Set from the pair worlds: 2 keeps their swap counts at the held
 /// design's (docs/BENCHMARKS.md, M3 step 2 report).
 pub const HOLD_MAX_RUN: u8 = 2;
+/// A track that has had no plot applied from any radar for longer than this many scans of its
+/// shortest active radar takes the next ambiguous plot on the assignment's own evidence, whatever
+/// radar it is from. [`HOLD_MAX_RUN`] counts per (track, radar): when a track has several radars
+/// and its twin, each radar's run restarts as the selected key alternates, and a track can wait
+/// a dozen plots from all its radars (three rotations) with none forced. The same two scans.
+pub const HOLD_STARVE_SCANS: i64 = HOLD_MAX_RUN as i64;
 /// A Mode S plot outside the wide gate of its address's track marks the track as contradicted by
 /// radar for this many scans of that radar after the plot, so the mark stays through a scan or two
 /// that happen to miss the aircraft and clears after this many clean ones. Three scans: a

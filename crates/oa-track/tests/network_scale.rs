@@ -686,9 +686,8 @@ fn starvation_twins_of_one_aircraft_are_not_starved_of_plots() {
     assert_eq!(gaps.len(), 2, "two keys: {text:?}");
     assert!(
         gaps.values().all(|g| g.0 <= TWIN_GAP_MAX_NS),
-        "longest gap without a plot, limit {} s: {text:?} {:?}",
-        TWIN_GAP_MAX_NS / NS,
-        r.stats
+        "longest gap without a plot, limit {} s: {text:?}",
+        TWIN_GAP_MAX_NS / NS
     );
 }
 
@@ -726,9 +725,8 @@ fn starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
         }
         assert!(
             gaps.values().all(|g| g.0 <= TWIN_GAP_MAX_NS),
-            "longest gap without a plot at {gap_m} m, limit {} s: {text:?} {:?}",
-            TWIN_GAP_MAX_NS / NS,
-            r.stats
+            "longest gap without a plot at {gap_m} m, limit {} s: {text:?}",
+            TWIN_GAP_MAX_NS / NS
         );
     }
 }

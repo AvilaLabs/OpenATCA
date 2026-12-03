@@ -1140,7 +1140,7 @@ fn untracked_radar_only(ts: &[Target], feed: &Feed, d: &Diag, t_s: i64) -> Vec<u
 // REQ: OA-TRK-291
 #[test]
 #[ignore = "report-only: starvation evidence at 300 and 10,500 targets, always fails to print"]
-fn starvation_evidence_at_300_and_10500_targets() {
+fn stale_track_evidence_at_300_and_10500_targets() {
     let mut all = String::new();
     for (n, run_s, picks) in [
         (300usize, 120i64, Vec::<usize>::new()),
