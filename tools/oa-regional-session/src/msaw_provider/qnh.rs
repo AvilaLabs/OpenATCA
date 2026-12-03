@@ -850,6 +850,38 @@ mod tests {
 
     // REQ: OA-REG-064
     #[test]
+    fn each_low_setting_lookup_the_cache_cannot_keep_is_counted_once() {
+        let mut q = day_stations();
+        q.low_cache = BucketCache::with_limit(1);
+        for (lon, skipped) in [(-87.0, 0), (-87.5, 1), (-88.0, 2)] {
+            q.lowest_recent_hpa(41.0, lon, 7200);
+            assert_eq!(q.stats.cache_skipped, skipped);
+        }
+        assert_eq!(q.low_cache.len(), 1);
+    }
+
+    /// The memory report names the station list and both caches, with what they hold.
+    #[test]
+    fn the_memory_report_lists_the_stations_and_both_caches() {
+        let mut q = day_stations();
+        q.setting_hpa(41.0, -87.0, 7200);
+        q.lowest_recent_hpa(41.0, -87.0, 7200);
+        let mut rows = crate::scale_memory::Rows::default();
+        q.memory_rows(&mut rows);
+        let names: Vec<&str> = rows.rows().iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "MSAW QNH stations",
+                "MSAW QNH lookup cache",
+                "MSAW QNH low-setting cache",
+            ]
+        );
+        assert!(rows.rows().iter().all(|r| r.used_bytes > 0));
+    }
+
+    // REQ: OA-REG-064
+    #[test]
     fn an_older_bucket_is_computed_and_not_kept_and_the_newer_entries_stay() {
         let mut q = day_stations();
         let new = q.setting_hpa(41.0, -87.0, 7200);

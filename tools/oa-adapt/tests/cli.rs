@@ -626,8 +626,9 @@ fn arguments_are_strict_about_hex_duplicates_empty_values_and_unknown_flags() {
     }
 }
 
-/// The SHA-256 of the fixture snapshot, taken before the tiling check was added to `build`.
-const FIXTURE_SNAPSHOT_SHA256: &str = "d93ae57034764ac2c2e21fa677b5e92072315a70416847ced32af477db63d6b2";
+/// The SHA-256 of the fixture snapshot that `build` writes.
+const FIXTURE_SNAPSHOT_SHA256: &str =
+    "d93ae57034764ac2c2e21fa677b5e92072315a70416847ced32af477db63d6b2";
 
 #[test]
 fn the_fixture_snapshot_bytes_are_the_pinned_bytes_and_the_library_bytes() {
