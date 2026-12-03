@@ -122,6 +122,94 @@ const HORIZONS: [i64; 3] = [30, 60, 120];
 const VARIANTS: [&str; 2] = ["tracker_predict", "ca_straight"];
 const PATHS: [&str; 2] = ["straight", "turning"];
 const SRCS: [&str; 3] = ["all", "radar_only", "adsb_fed"];
+const TURN_CLASSES: [&str; 5] = [
+    "no_turn_in_window",
+    "turn_starts_in_window",
+    "turning_under_20s",
+    "established_continues",
+    "established_ends_inside",
+];
+const NM_M: f64 = 1852.0;
+
+/// How altitude is reported. `Base` is the first measurement: 25 ft for ADS-B, 100 ft for radar,
+/// no other noise. `NoQuant` reports 1 ft steps with 5 ft Gaussian noise (the tracker's declared
+/// base term). `Q25` quantises both sources at 25 ft. Plain data.
+#[derive(Clone, Copy, PartialEq)]
+enum AltMode {
+    Base,
+    NoQuant,
+    Q25,
+}
+
+impl AltMode {
+    fn adsb_quant(self) -> u16 {
+        match self {
+            AltMode::Base | AltMode::Q25 => 25,
+            AltMode::NoQuant => 1,
+        }
+    }
+    fn radar_quant(self) -> u16 {
+        match self {
+            AltMode::Base => 100,
+            AltMode::Q25 => 25,
+            AltMode::NoQuant => 1,
+        }
+    }
+    fn noise_ft(self) -> f64 {
+        if self == AltMode::NoQuant {
+            5.0
+        } else {
+            0.0
+        }
+    }
+}
+
+/// One run of every world: how altitude is reported and whether radar registration is on.
+struct Variant {
+    name: &'static str,
+    alt: AltMode,
+    registration: bool,
+    /// Metrics (indexes into METRICS) printed for this variant; the base prints everything.
+    metrics: &'static [usize],
+}
+
+const VARIANTS_RUN: [Variant; 4] = [
+    Variant {
+        name: "base",
+        alt: AltMode::Base,
+        registration: true,
+        metrics: &[0, 1, 2, 3],
+    },
+    Variant {
+        name: "alt_no_quantisation",
+        alt: AltMode::NoQuant,
+        registration: true,
+        metrics: &[2],
+    },
+    Variant {
+        name: "alt_25ft_both",
+        alt: AltMode::Q25,
+        registration: true,
+        metrics: &[2],
+    },
+    Variant {
+        name: "registration_off",
+        alt: AltMode::Base,
+        registration: false,
+        metrics: &[0],
+    },
+];
+
+/// An altitude report: truth plus noise, rounded to `q` feet.
+fn alt_report(alt_ft: f64, q: u16, noise_ft: f64, rng: &mut Rng) -> i32 {
+    let noisy = if noise_ft > 0.0 {
+        alt_ft + noise_ft * rng.normal()
+    } else {
+        alt_ft
+    };
+    let q = f64::from(q);
+    ((noisy / q).round() * q) as i32
+}
 
 fn ix(name: &str) -> usize {
     CELLS.iter().position(|c| *c == name).unwrap()
@@ -283,7 +371,7 @@ fn site_xy(radars: usize) -> Vec<(f64, f64)> {
     }
 }
 
-fn make_sites(frame: &Frame, xy: &[(f64, f64)]) -> Vec<RadarSite> {
+fn make_sites(frame: &Frame, xy: &[(f64, f64)], alt: AltMode) -> Vec<RadarSite> {
     xy.iter()
         .enumerate()
         .map(|(i, &(x, y))| {
@@ -295,7 +383,7 @@ fn make_sites(frame: &Frame, xy: &[(f64, f64)]) -> Vec<RadarSite> {
                 sigma_range_m: SIGMA_RANGE_M,
                 sigma_az_deg: SIGMA_AZ_DEG,
                 range_quantum_m: 0.0,
-                alt_quantum_ft: 100,
+                alt_quantum_ft: alt.radar_quant(),
                 period_ns: PERIOD_NS,
                 epoch_ns: (i as i64 * 4_000_000_003) % PERIOD_NS,
                 sensor: (i + 1) as u16,
@@ -384,6 +472,7 @@ fn site_plots(
     trajs: &[Traj],
     drops: &[Option<(f64, f64)>],
     rng: &mut Rng,
+    alt: AltMode,
 ) -> Vec<RadarPlot> {
     let g = radar_geom(site);
     let mut v = Vec::new();
@@ -413,7 +502,7 @@ fn site_plots(
                 time_ns: t_ns,
                 range_m: rho + SIGMA_RANGE_M * rng.normal(),
                 az_deg: (az + SIGMA_AZ_DEG * rng.normal()).rem_euclid(360.0),
-                alt_ft: ((tr.alt_ft / 100.0).round() * 100.0) as i32,
+                alt_ft: alt_report(tr.alt_ft, alt.radar_quant(), alt.noise_ft(), rng),
                 addr: NO_ADDR,
                 label: tj.addr,
                 mode_a: NONE_CODE,
@@ -430,6 +519,7 @@ fn adsb_msgs(
     drops: &[Option<(f64, f64)>],
     seed: u64,
     scn: &Scn,
+    alt: AltMode,
 ) -> Vec<Measurement> {
     let mut rng = Rng::from_stream(seed, scn.id, 200);
     let mut v = Vec::new();
@@ -463,10 +553,10 @@ fn adsb_msgs(
                 vel_north_mps: (tv.vn + ADSB_VEL_SIGMA_MPS * v2) as f32,
                 lat_e7: (lat * 1e7).round() as i32,
                 lon_e7: (lon * 1e7).round() as i32,
-                alt_ft: ((tr.alt_ft / 25.0).round() * 25.0) as i32,
+                alt_ft: alt_report(tr.alt_ft, alt.adsb_quant(), alt.noise_ft(), &mut rng),
                 vrate_fpm: (tr.vr_fpm + ADSB_VRATE_SIGMA_FPM * v3).round() as i32,
                 addr: tj.addr,
-                alt_quant_ft: 25,
+                alt_quant_ft: alt.adsb_quant(),
                 sensor: 100,
                 ident: NO_IDENT,
                 flags: M_HAS_VEL,
@@ -489,6 +579,8 @@ struct Pred {
     h_s: i64,
     at: OutRow,
     now: OutRow,
+    /// Sampled on the 30 s grid of the first measurement (the others are extra, every 10 s).
+    on30: bool,
 }
 
 /// A finished run. Plain data.
@@ -514,6 +606,7 @@ fn sample_preds(f: &Fusion, now_ns: i64, preds: &mut Vec<Pred>) {
                     h_s: h,
                     at,
                     now,
+                    on30: (now_ns / NS) % 30 == 0,
                 });
             }
         }
@@ -526,6 +619,7 @@ fn run_world(
     frame: &Frame,
     sites: &[RadarSite],
     trajs: &[Traj],
+    var: &Variant,
 ) -> Result<Run, String> {
     let drops = dropouts(seed, scn);
     let plots: Vec<Vec<RadarPlot>> = sites
@@ -536,17 +630,18 @@ fn run_world(
                 return Vec::new();
             }
             let mut rng = Rng::from_stream(seed, scn.id, 100 + si as u64);
-            site_plots(frame, s, trajs, &drops, &mut rng)
+            site_plots(frame, s, trajs, &drops, &mut rng, var.alt)
         })
         .collect();
     let adsb = if scn.adsb {
-        adsb_msgs(frame, trajs, &drops, seed, scn)
+        adsb_msgs(frame, trajs, &drops, seed, scn, var.alt)
     } else {
         Vec::new()
     };
     let tc = fusion_tracker_config(&DEFAULT_CONFIG, sites);
     let mut cfg = fusion_config(tc);
     cfg.log_assign = true;
+    cfg.registration = var.registration;
     let mut f = fusion_new(&cfg, sites).map_err(|e| format!("{e}"))?;
     let mut out = output_new(1 << 18);
     let mut next_p = vec![0usize; plots.len()];
@@ -570,7 +665,7 @@ fn run_world(
             next_a += 1;
         }
         fusion_advance(&mut f, until, &mut out);
-        if sec >= 60 && sec % 30 == 0 {
+        if sec >= 60 && sec % 10 == 0 {
             sample_preds(&f, until, &mut preds);
         }
     }
@@ -618,16 +713,21 @@ struct Acc {
     inside: u64,
     aux_n: u64,
     aux_in: u64,
+    sum_sd: f64,
+    sum_e2: f64,
 }
 
 impl Acc {
-    fn add(&mut self, tid: u64, d2: f64, dof: usize, aux: Option<bool>) {
+    /// `se` is the stated spread and the squared error, both per axis.
+    fn add(&mut self, tid: u64, d2: f64, dof: usize, aux: Option<bool>, se: (f64, f64)) {
         let b = self.blocks.entry(tid).or_default();
         b.0 += 1;
         b.1 += d2;
         if d2 <= CHI2_95[dof] {
             self.inside += 1;
         }
+        self.sum_sd += se.0;
+        self.sum_e2 += se.1;
         if let Some(x) = aux {
             self.aux_n += 1;
             self.aux_in += u64::from(x);
@@ -688,12 +788,14 @@ fn line(label: &str, dof: usize, a: &Acc) -> String {
     });
     let aux = s.aux.map_or(String::new(), |x| format!(" in_r95={x:.2}%"));
     format!(
-        "{label} rows={} tracks={} mean={:.3} exp={dof} ratio={:.3} ci95={ci} in_chi2_95={:.2}%{aux}",
+        "{label} rows={} tracks={} mean={:.3} exp={dof} ratio={:.3} ci95={ci} in_chi2_95={:.2}%{aux} sd={:.3} rms_err={:.3}",
         s.n,
         s.tracks,
         s.mean,
         s.mean / dof as f64,
-        s.inside
+        s.inside,
+        a.sum_sd / s.n as f64,
+        (a.sum_e2 / s.n as f64).sqrt()
     )
 }
 
@@ -743,6 +845,9 @@ struct Store {
     cells: BTreeMap<(usize, usize, usize), Acc>,
     seeds: BTreeMap<(u64, usize, usize), Acc>,
     look: BTreeMap<(usize, usize, usize, usize), Acc>,
+    lookc: BTreeMap<(usize, usize, usize, usize), Acc>,
+    r95: BTreeMap<(usize, usize, usize, usize), Vec<(f64, f64, u64)>>,
+    vage: BTreeMap<(usize, usize), VAge>,
     refused: BTreeMap<&'static str, u64>,
     offered: u64,
     used: u64,
@@ -765,20 +870,28 @@ struct Obs {
     tid: u64,
     d2: f64,
     aux: Option<bool>,
+    sd: f64,
+    e2: f64,
 }
 
 fn record(st: &mut Store, cells: &[usize], o: &Obs) {
     let dof = METRIC_DOF[o.metric];
     for &c in cells {
-        st.cells
-            .entry((o.kind, c, o.metric))
-            .or_default()
-            .add(o.tid, o.d2, dof, o.aux);
+        st.cells.entry((o.kind, c, o.metric)).or_default().add(
+            o.tid,
+            o.d2,
+            dof,
+            o.aux,
+            (o.sd, o.e2),
+        );
     }
-    st.seeds
-        .entry((o.seed, o.kind, o.metric))
-        .or_default()
-        .add(o.tid, o.d2, dof, o.aux);
+    st.seeds.entry((o.seed, o.kind, o.metric)).or_default().add(
+        o.tid,
+        o.d2,
+        dof,
+        o.aux,
+        (o.sd, o.e2),
+    );
 }
 
 fn label_of(key: u32, t_ns: i64, log: &BTreeMap<u32, Vec<(i64, u32)>>) -> Option<u32> {
@@ -903,6 +1016,8 @@ fn eval_rows(w: &World, run: &Run, st: &mut Store) {
             tid: tid_of(w, key),
             d2: 0.0,
             aux: None,
+            sd: 0.0,
+            e2: 0.0,
         };
         let (lat, lon) = (f64::from(o.lat_e7[i]) / 1e7, f64::from(o.lon_e7[i]) / 1e7);
         let (pe, pn) = enu_m(lat, lon, tr.lat, tr.lon);
@@ -912,11 +1027,14 @@ fn eval_rows(w: &World, run: &Run, st: &mut Store) {
             &cells,
             Obs {
                 aux: Some(within),
+                sd: sd_of(o.pos_cov_m2[i]),
+                e2: 0.5 * (pe * pe + pn * pn),
                 ..base
             },
             nees2(pe, pn, o.pos_cov_m2[i]),
         );
         eval_other(st, &cells, base, o, i, &tr);
+        eval_vage(st, w, o, i, tj, &tr);
     }
 }
 
@@ -926,7 +1044,12 @@ fn eval_other(st: &mut Store, cells: &[usize], base: Obs, o: &TrackOutput, i: us
         tr.ve - f64::from(o.vel_east_mps[i]),
         tr.vn - f64::from(o.vel_north_mps[i]),
     );
-    let vel = Obs { metric: 1, ..base };
+    let vel = Obs {
+        metric: 1,
+        sd: sd_of(o.vel_cov_m2s2[i]),
+        e2: 0.5 * (ve * ve + vn * vn),
+        ..base
+    };
     put(st, cells, vel, nees2(ve, vn, o.vel_cov_m2s2[i]));
     if o.flags[i] & O_HAS_ALT == 0 {
         st.refuse("no_altitude_stated");
@@ -937,16 +1060,210 @@ fn eval_other(st: &mut Store, cells: &[usize], base: Obs, o: &TrackOutput, i: us
     put(
         st,
         cells,
-        Obs { metric: 2, ..base },
+        Obs {
+            metric: 2,
+            sd: f64::from(o.alt_var_ft2[i]).max(0.0).sqrt(),
+            e2: ea * ea,
+            ..base
+        },
         nees1(ea, o.alt_var_ft2[i]),
     );
     let er = (tr.vr_fpm - f64::from(o.vrate_fpm[i])) / 60.0;
     put(
         st,
         cells,
-        Obs { metric: 3, ..base },
+        Obs {
+            metric: 3,
+            sd: f64::from(o.vrate_var_fps2[i]).max(0.0).sqrt(),
+            e2: er * er,
+            ..base
+        },
         nees1(er, o.vrate_var_fps2[i]),
     );
+}
+
+fn range_ix(w: &World, tr: &Tr) -> usize {
+    match range_cell(w, tr) {
+        "close_lt40km" => 0,
+        "mid_40_150km" => 1,
+        "long_ge150km" => 2,
+        _ => 3,
+    }
+}
+
+/// Whether any segment overlapping `[a_s, b_s]` satisfies `f`.
+fn seg_overlap(tj: &Traj, a_s: f64, b_s: f64, f: fn(&Seg) -> bool) -> bool {
+    let mut s = 0.0;
+    for seg in &tj.segs {
+        let e = s + seg.dur_s;
+        if f(seg) && s < b_s && e > a_s {
+            return true;
+        }
+        s = e;
+    }
+    false
+}
+
+/// Seconds since the last manoeuvre ended at or before `t_s` (infinite if none has).
+fn since_man_end(tj: &Traj, t_s: f64) -> f64 {
+    let mut s = 0.0;
+    let mut last: Option<f64> = None;
+    for seg in &tj.segs {
+        let e = s + seg.dur_s;
+        if is_man(seg) && e <= t_s {
+            last = Some(e);
+        }
+        s = e;
+    }
+    last.map_or(f64::INFINITY, |e| t_s - e)
+}
+
+/// The look-ahead window `[a_s, b_s]` against the turn: 0 no turn in it, 1 a turn starts inside it
+/// (straight at `a_s`), 2 turning at `a_s` for under 20 s, 3 turning for 20 s or more and still
+/// turning at `b_s`, 4 turning for 20 s or more and the turn ends inside the window.
+fn turn_class(tj: &Traj, a_s: f64, b_s: f64) -> usize {
+    let mut s = 0.0;
+    for seg in &tj.segs {
+        let e = s + seg.dur_s;
+        if a_s < e {
+            if seg.turn_dps != 0.0 {
+                return if a_s - s < 20.0 {
+                    2
+                } else if e >= b_s {
+                    3
+                } else {
+                    4
+                };
+            }
+            break;
+        }
+        s = e;
+    }
+    usize::from(turning_between(tj, a_s, b_s))
+}
+
+/// Seconds since the current pure climb or descent began, if `dt` is inside one.
+fn climb_age(tj: &Traj, dt: f64) -> Option<f64> {
+    let mut s = 0.0;
+    let n = tj.segs.len();
+    for (k, seg) in tj.segs.iter().enumerate() {
+        let e = s + seg.dur_s;
+        if dt < e || k + 1 == n {
+            return (k > 0 && seg.turn_dps == 0.0 && seg.vrate_fpm != 0.0).then_some(dt - s);
+        }
+        s = e;
+    }
+    None
+}
+
+fn sd_of(c: [f32; 3]) -> f64 {
+    (0.5 * (f64::from(c[0]) + f64::from(c[2]))).max(0.0).sqrt()
+}
+
+/// Vertical-rate error against time since a climb began, for one source class and 5 s bin.
+#[derive(Default)]
+struct VAge {
+    n: u64,
+    lag: f64,
+    e2: f64,
+    sd: f64,
+    d2: f64,
+    mu: f64,
+    tv: f64,
+}
+
+fn eval_vage(st: &mut Store, w: &World, o: &TrackOutput, i: usize, tj: &Traj, tr: &Tr) {
+    if o.flags[i] & O_TICK == 0 || o.flags[i] & O_HAS_ALT == 0 {
+        return;
+    }
+    let Some(age) = climb_age(tj, o.t_ns[i] as f64 / 1e9 - tj.t0_s) else {
+        return;
+    };
+    if age >= 60.0 {
+        return;
+    }
+    let key = o.addr[i];
+    let src = if key > MAX_AIRCRAFT_ADDRESS {
+        1
+    } else if w.scn.radars == 0 {
+        0
+    } else {
+        2
+    };
+    let dir = if tr.vr_fpm >= 0.0 { 1.0 } else { -1.0 };
+    let err = (f64::from(o.vrate_fpm[i]) - tr.vr_fpm) / 60.0;
+    let var = f64::from(o.vrate_var_fps2[i]);
+    if !(err.is_finite() && var.is_finite() && var > 0.0) {
+        return;
+    }
+    let a = st.vage.entry((src, (age / 5.0) as usize)).or_default();
+    a.n += 1;
+    a.lag += dir * err;
+    a.e2 += err * err;
+    a.sd += var.sqrt();
+    a.d2 += err * err / var;
+    a.mu += f64::from(o.mu_v[i][1]);
+    a.tv += tr.vr_fpm.abs() / 60.0;
+}
+
+/// A look-ahead error against truth. Plain data.
+struct LookErr {
+    d2: f64,
+    inside: bool,
+    sd: f64,
+    e2: f64,
+    r95: f64,
+    err: f64,
+}
+
+fn look_err(e: f64, n: f64, c: [f32; 3]) -> Result<LookErr, &'static str> {
+    let d2 = nees2(e, n, c)?;
+    let r95 = r95_m_of(&c);
+    let err = e.hypot(n);
+    Ok(LookErr {
+        d2,
+        inside: err <= r95,
+        sd: sd_of(c),
+        e2: 0.5 * (e * e + n * n),
+        r95,
+        err,
+    })
+}
+
+/// What a look-ahead sample is, for the tables. Plain data.
+struct PredCtx {
+    h: usize,
+    path: usize,
+    class: usize,
+    src: usize,
+    level: bool,
+    settled: bool,
+    range: usize,
+    tid: u64,
+}
+
+impl Store {
+    fn add_look(&mut self, variant: usize, c: &PredCtx, on30: bool, l: &LookErr) {
+        let se = (l.sd, l.e2);
+        for s in [0, c.src] {
+            if on30 {
+                let a = self.look.entry((variant, c.h, c.path, s)).or_default();
+                a.add(c.tid, l.d2, 2, Some(l.inside), se);
+            }
+            let a = self.lookc.entry((variant, c.h, c.class, s)).or_default();
+            a.add(c.tid, l.d2, 2, Some(l.inside), se);
+        }
+        // Straight and level for the whole window, 60 s ahead; "settled" is 20 s or more after
+        // the last manoeuvre ended.
+        if c.h == 1 && c.level {
+            for settled in 0..=usize::from(c.settled) {
+                self.r95
+                    .entry((variant, c.src, c.range, settled))
+                    .or_default()
+                    .push((l.r95, l.err, c.tid));
+            }
+        }
+    }
 }
 
 fn eval_preds(w: &World, run: &Run, st: &mut Store) {
@@ -960,19 +1277,27 @@ fn eval_preds(w: &World, run: &Run, st: &mut Store) {
             continue;
         };
         let (now_s, at_s) = (p.now_ns as f64 / 1e9, (p.now_ns / NS + p.h_s) as f64);
-        let Some(tr) = truth_at(w.frame, tj, at_s) else {
+        let (Some(tr), Some(tn)) = (truth_at(w.frame, tj, at_s), truth_at(w.frame, tj, now_s))
+        else {
             st.refuse("pred_truth_ends_before_horizon");
             continue;
         };
-        let path = usize::from(turning_between(tj, now_s - tj.t0_s, at_s - tj.t0_s));
-        let h = HORIZONS.iter().position(|&x| x == p.h_s).unwrap_or(0);
-        let src = if p.key > MAX_AIRCRAFT_ADDRESS { 1 } else { 2 };
+        let (a, b) = (now_s - tj.t0_s, at_s - tj.t0_s);
+        let c = PredCtx {
+            h: HORIZONS.iter().position(|&x| x == p.h_s).unwrap_or(0),
+            path: usize::from(turning_between(tj, a, b)),
+            class: turn_class(tj, a, b),
+            src: if p.key > MAX_AIRCRAFT_ADDRESS { 1 } else { 2 },
+            level: !seg_overlap(tj, a, b, is_man),
+            settled: since_man_end(tj, a) >= 20.0,
+            range: range_ix(w, &tn),
+            tid: tid_of(w, p.key),
+        };
         st.preds_used += 1;
         // The tracker's own prediction and its stated covariance for that time.
         let (la, lo) = (f64::from(p.at.lat_e7) / 1e7, f64::from(p.at.lon_e7) / 1e7);
         let (e, n) = enu_m(la, lo, tr.lat, tr.lon);
-        let r95 = r95_m_of(&p.at.pos_cov_m2);
-        let tp = nees2(e, n, p.at.pos_cov_m2).map(|d| (d, e.hypot(n) <= r95));
+        let tp = look_err(e, n, p.at.pos_cov_m2);
         // Conflict alert's prediction: the row at the sample time, straight line, current r95.
         let (lb, ob) = (f64::from(p.now.lat_e7) / 1e7, f64::from(p.now.lon_e7) / 1e7);
         let (e2, n2) = enu_m(lb, ob, tr.lat, tr.lon);
@@ -981,21 +1306,10 @@ fn eval_preds(w: &World, run: &Run, st: &mut Store) {
             e2 - f64::from(p.now.vel_east_mps) * hh,
             n2 - f64::from(p.now.vel_north_mps) * hh,
         );
-        let r95n = r95_m_of(&p.now.pos_cov_m2);
-        let ca = nees2(e2, n2, p.now.pos_cov_m2).map(|d| (d, e2.hypot(n2) <= r95n));
-        let tid = tid_of(w, p.key);
+        let ca = look_err(e2, n2, p.now.pos_cov_m2);
         for (variant, r) in [tp, ca].into_iter().enumerate() {
             match r {
-                Ok((d2, inside)) => {
-                    for s in [0, src] {
-                        st.look.entry((variant, h, path, s)).or_default().add(
-                            tid,
-                            d2,
-                            2,
-                            Some(inside),
-                        );
-                    }
-                }
+                Ok(l) => st.add_look(variant, &c, p.on30, &l),
                 Err(why) => st.refuse(why),
             }
         }
@@ -1004,8 +1318,146 @@ fn eval_preds(w: &World, run: &Run, st: &mut Store) {
 
 // ---------------------------------------------------------------- the report
 
-fn report(st: &Store, worlds: usize) -> String {
+fn report_rows(st: &Store, metrics: &[usize]) -> String {
     let mut s = String::new();
+    for (k, kind) in KINDS.iter().enumerate() {
+        for &m in metrics {
+            let name = METRICS[m];
+            s += &format!(
+                "== {kind} rows, {name} (expected mean {}; sd and rms_err are per axis, m, m/s, ft or ft/s) ==\n",
+                METRIC_DOF[m]
+            );
+            for (c, cell) in CELLS.iter().enumerate() {
+                let empty = Acc::default();
+                let a = st.cells.get(&(k, c, m)).unwrap_or(&empty);
+                s += &line(&format!("  {cell:<22}"), METRIC_DOF[m], a);
+                s += "\n";
+            }
+        }
+    }
+    s
+}
+
+fn report_look(st: &Store) -> String {
+    let mut s = String::from(
+        "== look-ahead position, 30 s grid (expected mean 2; in_r95 expected 95%) ==\n",
+    );
+    for (v, variant) in VARIANTS.iter().enumerate() {
+        for (h, hz) in HORIZONS.iter().enumerate() {
+            for (p, path) in PATHS.iter().enumerate() {
+                for (c, src) in SRCS.iter().enumerate() {
+                    let empty = Acc::default();
+                    let a = st.look.get(&(v, h, p, c)).unwrap_or(&empty);
+                    s += &line(&format!("  {variant} +{hz}s {path:<8} {src:<10}"), 2, a);
+                    s += "\n";
+                }
+            }
+        }
+    }
+    s += "== look-ahead position by turn class, 10 s grid ==\n";
+    for (v, variant) in VARIANTS.iter().enumerate() {
+        for (h, hz) in HORIZONS.iter().enumerate() {
+            for (k, class) in TURN_CLASSES.iter().enumerate() {
+                for (c, src) in SRCS.iter().enumerate() {
+                    let empty = Acc::default();
+                    let a = st.lookc.get(&(v, h, k, c)).unwrap_or(&empty);
+                    s += &line(&format!("  {variant} +{hz}s {class:<22} {src:<10}"), 2, a);
+                    s += "\n";
+                }
+            }
+        }
+    }
+    s
+}
+
+fn quantile95(mut x: Vec<f64>) -> f64 {
+    if x.is_empty() {
+        return f64::NAN;
+    }
+    x.sort_by(|a, b| a.total_cmp(b));
+    let i = ((0.95 * x.len() as f64).ceil() as usize).saturating_sub(1);
+    x[i.min(x.len() - 1)]
+}
+
+fn report_extra(st: &Store) -> String {
+    let mut s = String::from(
+        "== vertical rate against time since a pure climb or descent began (tick rows) ==\n  lag = tracker minus truth in the direction of the climb, ft/s; sd = stated sigma, ft/s; mu = mean climb-model probability\n",
+    );
+    for (src, name) in ["adsb_only", "radar_only", "both"].iter().enumerate() {
+        for bin in 0..12usize {
+            let e = Default::default();
+            let a: &VAge = st.vage.get(&(src, bin)).unwrap_or(&e);
+            let n = a.n as f64;
+            if a.n == 0 {
+                s += &format!("  {name:<10} age=[{},{})s rows=0\n", bin * 5, bin * 5 + 5);
+                continue;
+            }
+            s += &format!(
+                "  {name:<10} age=[{},{})s rows={} truth_rate={:.1} lag={:.2} rms_err={:.2} sd={:.2} mean_d2={:.2} mu_climb={:.3}\n",
+                bin * 5,
+                bin * 5 + 5,
+                a.n,
+                a.tv / n,
+                a.lag / n,
+                (a.e2 / n).sqrt(),
+                a.sd / n,
+                a.d2 / n,
+                a.mu / n
+            );
+        }
+    }
+    s += "== straight and level for the whole window, 60 s ahead: stated r95 against the radius holding 95% of the errors (NM) ==\n  stated = mean and median of the r95 the variant states; honest = 95th percentile of the error; k = 95th percentile of error / stated r95\n";
+    for (v, variant) in VARIANTS.iter().enumerate() {
+        for (src, sname) in [(1usize, "radar_only"), (2, "adsb_fed")] {
+            for (rg, rname) in ["close_lt40km", "mid_40_150km", "long_ge150km", "range_na"]
+                .iter()
+                .enumerate()
+            {
+                for settled in 0..2usize {
+                    let e = Vec::new();
+                    let d: &Vec<(f64, f64, u64)> = st.r95.get(&(v, src, rg, settled)).unwrap_or(&e);
+                    let lab = format!("  {variant} {sname:<10} {rname:<13} settled={settled}");
+                    if d.is_empty() {
+                        s += &format!("{lab} samples=0\n");
+                        continue;
+                    }
+                    let n = d.len() as f64;
+                    let tracks: std::collections::BTreeSet<u64> = d.iter().map(|x| x.2).collect();
+                    let mut stated: Vec<f64> = d.iter().map(|x| x.0).collect();
+                    let mean = stated.iter().sum::<f64>() / n;
+                    stated.sort_by(|a, b| a.total_cmp(b));
+                    let med = stated[stated.len() / 2];
+                    let honest = quantile95(d.iter().map(|x| x.1).collect());
+                    let k = quantile95(d.iter().map(|x| x.1 / x.0).collect());
+                    let inside = 100.0 * d.iter().filter(|x| x.1 <= x.0).count() as f64 / n;
+                    s += &format!(
+                        "{lab} samples={} tracks={} stated_mean={:.3} stated_median={:.3} honest={:.3} k={:.2} inside_stated={:.1}%\n",
+                        d.len(),
+                        tracks.len(),
+                        mean / NM_M,
+                        med / NM_M,
+                        honest / NM_M,
+                        k,
+                        inside
+                    );
+                }
+            }
+        }
+    }
+    s
+}
+
+fn report(st: &Store, var: &Variant, worlds: usize) -> String {
+    let mut s = format!(
+        "######## variant {} (altitude mode {}, registration {}) ########\n",
+        var.name,
+        match var.alt {
+            AltMode::Base => "25 ft ADS-B / 100 ft radar",
+            AltMode::NoQuant => "1 ft with 5 ft noise",
+            AltMode::Q25 => "25 ft both",
+        },
+        var.registration
+    );
     s += &format!(
         "oa-cov-check calibration: {worlds} worlds ({} scenarios x {} seeds), {N_AC} aircraft, {RUN_S} s each\n",
         SCNS.len(),
@@ -1019,117 +1471,101 @@ fn report(st: &Store, worlds: usize) -> String {
     for (why, n) in &st.refused {
         s += &format!("  {why}={n}\n");
     }
-    s += "per-seed, all update rows:\n";
-    for seed in SEEDS {
-        for (m, name) in METRICS.iter().enumerate() {
-            let empty = Acc::default();
-            let a = st.seeds.get(&(seed, 0, m)).unwrap_or(&empty);
-            s += &line(&format!("  seed={seed} {name:<6}"), METRIC_DOF[m], a);
-            s += "\n";
-        }
-    }
-    for (k, kind) in KINDS.iter().enumerate() {
-        for (m, name) in METRICS.iter().enumerate() {
-            s += &format!(
-                "== {kind} rows, {name} (expected mean {}) ==\n",
-                METRIC_DOF[m]
-            );
-            for (c, cell) in CELLS.iter().enumerate() {
+    if var.name == "base" {
+        s += "per-seed, all update rows:\n";
+        for seed in SEEDS {
+            for (m, name) in METRICS.iter().enumerate() {
                 let empty = Acc::default();
-                let a = st.cells.get(&(k, c, m)).unwrap_or(&empty);
-                s += &line(&format!("  {cell:<22}"), METRIC_DOF[m], a);
+                let a = st.seeds.get(&(seed, 0, m)).unwrap_or(&empty);
+                s += &line(&format!("  seed={seed} {name:<6}"), METRIC_DOF[m], a);
                 s += "\n";
             }
         }
     }
-    s += "== look-ahead position (expected mean 2; in_r95 expected 95%) ==\n";
-    for (v, variant) in VARIANTS.iter().enumerate() {
-        for (h, hz) in HORIZONS.iter().enumerate() {
-            for (p, path) in PATHS.iter().enumerate() {
-                for (c, src) in SRCS.iter().enumerate() {
-                    let empty = Acc::default();
-                    let a = st.look.get(&(v, h, p, c)).unwrap_or(&empty);
-                    s += &line(&format!("  {variant} +{hz}s {path:<8} {src:<10}"), 2, a);
-                    s += "\n";
-                }
-            }
-        }
+    s += &report_rows(st, var.metrics);
+    if var.name == "base" {
+        s += &report_look(st);
+        s += &report_extra(st);
     }
     s
 }
 
-fn run_all() -> (Store, usize) {
-    let mut st = Store::default();
-    let mut worlds = 0;
-    let mut lost = [0u64; 4];
-    for scn in &SCNS {
-        for seed in SEEDS {
-            let frame = frame_new(39.0, -98.0);
-            let xy = site_xy(scn.radars);
-            let sites = make_sites(&frame, &xy);
-            let trajs = make_trajs(seed, scn);
-            let run = run_world(scn, seed, &frame, &sites, &trajs).unwrap();
-            for (a, b) in lost.iter_mut().zip(run.lost) {
-                *a += b;
+fn run_all() -> Vec<Store> {
+    let mut stores = Vec::new();
+    for var in &VARIANTS_RUN {
+        let mut st = Store::default();
+        let mut lost = [0u64; 4];
+        for scn in &SCNS {
+            for seed in SEEDS {
+                let frame = frame_new(39.0, -98.0);
+                let xy = site_xy(scn.radars);
+                let sites = make_sites(&frame, &xy, var.alt);
+                let trajs = make_trajs(seed, scn);
+                let run = run_world(scn, seed, &frame, &sites, &trajs, var).unwrap();
+                for (a, b) in lost.iter_mut().zip(run.lost) {
+                    *a += b;
+                }
+                let w = World {
+                    scn,
+                    seed,
+                    frame: &frame,
+                    xy: &xy,
+                    trajs: &trajs,
+                };
+                let before = st.used;
+                eval_rows(&w, &run, &mut st);
+                eval_preds(&w, &run, &mut st);
+                if var.name == "base" {
+                    println!(
+                        "world {} seed {seed}: rows={} evaluated={} look_ahead_samples={}",
+                        scn.name,
+                        run.out.t_ns.len(),
+                        st.used - before,
+                        run.preds.len()
+                    );
+                }
+                assert!(
+                    st.used > before,
+                    "no evaluated rows in {} seed {seed}",
+                    scn.name
+                );
             }
-            let w = World {
-                scn,
-                seed,
-                frame: &frame,
-                xy: &xy,
-                trajs: &trajs,
-            };
-            let before = st.used;
-            eval_rows(&w, &run, &mut st);
-            eval_preds(&w, &run, &mut st);
-            println!(
-                "world {} seed {seed}: rows={} evaluated={} look_ahead_samples={}",
-                scn.name,
-                run.out.t_ns.len(),
-                st.used - before,
-                run.preds.len()
-            );
-            assert!(
-                st.used > before,
-                "no evaluated rows in {} seed {seed}",
-                scn.name
-            );
-            worlds += 1;
         }
+        println!(
+            "run losses ({}): plots_refused={} plots_late={} queue_overflow={} output_rows_lost={}",
+            var.name, lost[0], lost[1], lost[2], lost[3]
+        );
+        assert_eq!(lost[3], 0, "output rows were lost");
+        assert_eq!(lost[2], 0, "the input queue overflowed");
+        assert_eq!(lost[0], 0, "plots were refused by validation");
+        stores.push(st);
     }
-    println!(
-        "run losses: plots_refused={} plots_late={} queue_overflow={} output_rows_lost={}",
-        lost[0], lost[1], lost[2], lost[3]
-    );
-    assert_eq!(lost[3], 0, "output rows were lost");
-    assert_eq!(lost[2], 0, "the input queue overflowed");
-    assert_eq!(lost[0], 0, "plots were refused by validation");
-    (st, worlds)
+    stores
 }
 
 #[test]
 fn calibration_table() {
-    let (st, worlds) = run_all();
-    println!("{}", report(&st, worlds));
+    let stores = run_all();
+    let worlds = SCNS.len() * SEEDS.len();
+    for (var, st) in VARIANTS_RUN.iter().zip(&stores) {
+        println!("{}", report(st, var, worlds));
+    }
     // Structural checks only; no calibration figure is asserted (the bar is set after the numbers).
-    assert!(st.used > 0 && st.preds_used > 0, "no data");
-    assert_eq!(
-        st.refused.get("bad_cov").copied().unwrap_or(0),
-        0,
-        "a stated covariance is broken (not finite, negative variance or determinant)"
-    );
-    assert_eq!(
-        st.refused.get("nonfinite_value").copied().unwrap_or(0),
-        0,
-        "a row value is not finite"
-    );
-    let rows: u64 = st
-        .cells
-        .iter()
-        .filter(|((k, c, m), _)| *k == 0 && *c == ix("all") && *m == 0)
-        .map(|(_, a)| summarize(a).n)
-        .sum();
-    assert!(rows > 0, "no update rows evaluated");
+    for (var, st) in VARIANTS_RUN.iter().zip(&stores) {
+        assert!(st.used > 0 && st.preds_used > 0, "no data in {}", var.name);
+        assert_eq!(
+            st.refused.get("bad_cov").copied().unwrap_or(0),
+            0,
+            "a stated covariance is broken in {} (not finite, negative variance or determinant)",
+            var.name
+        );
+        assert_eq!(
+            st.refused.get("nonfinite_value").copied().unwrap_or(0),
+            0,
+            "a row value is not finite in {}",
+            var.name
+        );
+    }
 }
 
 /// The machinery on errors of known covariance: the mean of d2 is about 2 and the block interval
@@ -1148,7 +1584,7 @@ fn machinery_control() {
             let (a, b) = (rng.normal(), rng.normal());
             let (e, n) = (l11 * a, l21 * a + l22 * b);
             let d2 = nees2(e, n, c).unwrap();
-            acc.add(tid, d2, 2, None);
+            acc.add(tid, d2, 2, None, (0.0, 0.0));
         }
     }
     let s = summarize(&acc);
