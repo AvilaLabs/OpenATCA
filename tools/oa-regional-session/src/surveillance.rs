@@ -4745,7 +4745,7 @@ pub(crate) fn set_scope_sectors(s: &mut Surveillance, held: Option<Vec<[u8; 8]>>
 // A7.2: cold struct, size guard waived; one per run.
 #[derive(Clone)]
 pub(crate) struct CrdaDraw {
-    marks: Vec<(i32, i32, oa_display::core::text::TextBuf)>,
+    marks: Vec<(i32, i32, u32)>,
     /// The status text of the frame without the picture count; `None` shows nothing.
     status: Option<String>,
     /// The row's text once the ghosts were drawn: the status and the count outside the picture.
@@ -4785,34 +4785,40 @@ pub(crate) fn surveillance_enable_crda(s: &mut Surveillance) -> Result<(), Strin
     Ok(())
 }
 
-/// Sets this cutoff's ghosts, each with the identity line of its aircraft (the callsign the
-/// tracker holds for the current report, else the hex address, as a data block's first line), and
-/// the status text. A run without a CRDA config ignores it.
-pub(crate) fn surveillance_set_crda(
-    s: &mut Surveillance,
-    frame: &crate::crda_session::CrdaFrame,
-    tracks: &[ObservedTrack],
-) {
-    let Some(mut crda) = s.crda.take() else {
+/// Sets this cutoff's ghosts and the status text. A run without a CRDA config ignores it. The
+/// label of a ghost is made when it is drawn, from the displayed target of its aircraft.
+pub(crate) fn surveillance_set_crda(s: &mut Surveillance, frame: &crate::crda_session::CrdaFrame) {
+    let Some(crda) = s.crda.as_deref_mut() else {
         return;
     };
     crda.clear();
     for ghost in &frame.ghosts {
-        let callsign = tracks
-            .iter()
-            .find(|track| track.address == ghost.address)
-            .and_then(|track| {
-                s.track_callsigns
-                    .get(&ghost.address)
-                    .filter(|evidence| evidence.source_ns == track.newest_source_ns)
-            })
-            .map_or([0; 8], |evidence| evidence.callsign);
-        let mut label = oa_display::core::text::text_new();
-        oa_display::core::traffic::ident_text(&mut label, &callsign, ghost.address, false);
-        crda.marks.push((ghost.lat_e7, ghost.lon_e7, label));
+        crda.marks.push((ghost.lat_e7, ghost.lon_e7, ghost.address));
     }
     crda.status = frame.strip_text(0);
-    s.crda = Some(crda);
+}
+
+/// The identity a ghost shows: line 1 of its aircraft's data block, from the same displayed
+/// target (callsign, and the callsign-conflict flag), so a callsign in doubt shows as the hex
+/// address. An aircraft with no displayed target shows its hex address, never a callsign.
+pub(crate) fn ghost_identity(
+    targets: &oa_display::core::traffic::TargetColumns<'_>,
+    address: u32,
+) -> oa_display::core::text::TextBuf {
+    let (callsign, conflict) = targets
+        .addr
+        .iter()
+        .position(|a| *a == address)
+        .and_then(|i| Some((*targets.callsign.get(i)?, *targets.flags.get(i)?)))
+        .map_or(([0; 8], false), |(callsign, flags)| {
+            (
+                callsign,
+                flags & oa_display::core::traffic::T_CS_CONFLICT != 0,
+            )
+        });
+    let mut label = oa_display::core::text::text_new();
+    oa_display::core::traffic::ident_text(&mut label, &callsign, address, conflict);
+    label
 }
 
 /// Draws the ghosts of this cutoff on the control frame, after the traffic has been placed so
@@ -4827,7 +4833,12 @@ fn append_crda_ghosts(s: &mut Surveillance) -> Result<(), String> {
         lon_e7: 0,
         label: "",
     }; MAX_GHOSTS];
-    for (slot, (lat_e7, lon_e7, label)) in marks.iter_mut().zip(&crda.marks) {
+    let targets = targets_columns(&s.scope.set);
+    let mut labels = [oa_display::core::text::text_new(); MAX_GHOSTS];
+    for (label, (_, _, address)) in labels.iter_mut().zip(&crda.marks) {
+        *label = ghost_identity(&targets, *address);
+    }
+    for ((slot, label), (lat_e7, lon_e7, _)) in marks.iter_mut().zip(&labels).zip(&crda.marks) {
         *slot = GhostMark {
             lat_e7: *lat_e7,
             lon_e7: *lon_e7,

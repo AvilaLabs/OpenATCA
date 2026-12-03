@@ -1205,15 +1205,20 @@ frame of their feed has been fed (as the ADS-B table is).
   - **In the frame.** With the config the regional session draws the ghosts on the control frame, after the traffic
     has been placed, so no data block, alert, probe row or list moves for them; the reservation of the 32 ghosts'
     rows is made when the config is given and not otherwise, and a run without it draws the frames it always drew.
-    The identity beside the ghost is the callsign the tracker holds for the aircraft's current report, else its hex
-    address, as a data block's first line. The order is the ghosts' key order, so a frame is the same whatever order
+    The identity beside the ghost is line 1 of the aircraft's data block, from the same displayed target: its
+    callsign, but the hex address when the callsign is in doubt (two heard for one address), and the hex address when
+    the aircraft has no displayed target. The order is the ghosts' key order, so a frame is the same whatever order
     the tracks came in. Tests assert that every row of the frame report except the frame digest is equal with and
     without the config, that the pixels that differ are the ghost, its tag and the status row, and that a replay
     draws the same frames.
-  - **Status row.** The status text, with ` OFF PICTURE n` for the ghosts outside the picture, is the last and lowest
-    priority part of the track-loss row (fitted with the lost alert, `ALT`, `RTE` and the holds notice, which it never
-    pushes out): it is dropped first for room and `+N MORE NOTICES` says so. With no aircraft in any region, nothing is
-    lost and nothing is outside the picture, no text is shown. It is drawn in the status strip's colour for that row.
+  - **Status row.** The row's text is for trouble only, because red is for alerts only: the status text, with
+    ` OFF PICTURE n` for the ghosts outside the picture, is shown only when a ghost was not drawn (stopped, refused or
+    over capacity), a ghost kept is outside the picture, or the tracks were unavailable. When every ghost is drawn the
+    ghosts are the status and the row shows nothing, as it does with no aircraft in any region. When shown it is the
+    last and lowest priority part of the track-loss row (fitted with the lost alert, `ALT`, `RTE` and the holds
+    notice, which it never pushes out): it is dropped first for room and `+N MORE NOTICES` says so. It is drawn in the
+    status strip's colour for that row. A ghost can be up to 20 km from its aircraft, so an aircraft at the picture's
+    edge can have a ghost outside it; a test stages that.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

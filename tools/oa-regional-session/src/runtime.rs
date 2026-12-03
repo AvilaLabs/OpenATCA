@@ -3586,11 +3586,7 @@ fn execute(
     runtime.final_monitor_display = runtime.final_monitor.evaluate(&surveillance);
     if let Some(crda) = runtime.crda.as_deref_mut() {
         crda.evaluate(&surveillance);
-        surveillance::surveillance_set_crda(
-            &mut runtime.surveillance,
-            crda.frame(),
-            &runtime.observed,
-        );
+        surveillance::surveillance_set_crda(&mut runtime.surveillance, crda.frame());
     }
     let conflict_probe = {
         let mut workspace = runtime

@@ -7695,8 +7695,18 @@
         },
         {
           "requirement_id": "OA-DSP-130",
+          "file": "tools/oa-regional-session/tests/crda_session.rs",
+          "test_name": "a_ghost_off_the_picture_is_counted_when_its_aircraft_is_on_it"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
           "file": "tools/oa-regional-session/src/crda_session_tests.rs",
-          "test_name": "the_strip_text_is_empty_only_when_nothing_happened"
+          "test_name": "the_ghost_identity_is_the_data_blocks_and_a_callsign_in_doubt_is_the_hex_address"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "tools/oa-regional-session/src/crda_session_tests.rs",
+          "test_name": "the_strip_text_is_for_trouble_only"
         },
         {
           "requirement_id": "OA-DSP-130",

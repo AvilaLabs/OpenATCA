@@ -842,11 +842,12 @@ fn the_altitude_limits_are_inclusive_and_outside_them_is_not_counted() {
     assert_eq!(run(&mut s, &[far], &[0]).not_drawn(), 0);
 }
 
-// The row's text: nothing when no aircraft was in any region, the status and the count outside the
-// picture otherwise, and a frame with no track product always says so.
+// The row's text is for trouble only (red is for alerts): nothing while every ghost is drawn or
+// no aircraft is in any region; text when a ghost was not drawn, was off the picture, or the
+// tracks were unavailable.
 // REQ: OA-DSP-130
 #[test]
-fn the_strip_text_is_empty_only_when_nothing_happened() {
+fn the_strip_text_is_for_trouble_only() {
     let mut f = CrdaFrame::new();
     assert_eq!(f.strip_text(0), None);
     assert_eq!(
@@ -869,6 +870,8 @@ fn the_strip_text_is_empty_only_when_nothing_happened() {
         lat_e7: 0,
         lon_e7: 0,
     });
+    // Every ghost drawn: the ghosts are the status and the row shows nothing.
+    assert_eq!(f.strip_text(0), None);
     assert_eq!(
         f.strip_text(1).as_deref(),
         Some("CRDA 1 GHOSTS, 0 NOT DRAWN OFF PICTURE 1")
@@ -933,4 +936,61 @@ fn the_ghost_text_gives_way_to_every_other_part_of_the_row() {
     };
     assert_eq!(alone(crda.len()), crda);
     assert_eq!(alone(crda.len() - 1), "+1 MORE NOTICES");
+}
+
+// The ghost shows line 1 of its aircraft's data block, from the same displayed target: the
+// callsign, but the hex address when the target says the callsign is in doubt (E7), and the hex
+// address for an aircraft with no displayed target.
+// REQ: OA-DSP-130
+#[test]
+fn the_ghost_identity_is_the_data_blocks_and_a_callsign_in_doubt_is_the_hex_address() {
+    use crate::surveillance::ghost_identity;
+    use oa_display::core::text::text_str;
+    use oa_display::core::traffic::{
+        targets_columns, targets_new, targets_push, Target, MAX_TRAIL, NO_ALT, NO_REACQ, NO_U16,
+        NO_VRATE, T_CS_CONFLICT, T_UNCERTAIN,
+    };
+    let target = |addr: u32, callsign: &[u8; 8], flags: u16| Target {
+        lat_e7: 0,
+        lon_e7: 0,
+        alt_ft: NO_ALT,
+        addr,
+        ident_age_s: u32::MAX,
+        r95_m: f32::NAN,
+        trail: [(0, 0); MAX_TRAIL],
+        callsign: *callsign,
+        track_ddeg: NO_U16,
+        gs_dkt: NO_U16,
+        reacq_age_s: NO_REACQ,
+        ident: oa_display::core::traffic::NO_IDENT,
+        flags,
+        vrate_fpm: NO_VRATE,
+        trail_len: 0,
+        ident_state: 0,
+        meas_age_s: 0,
+    };
+    let mut set = targets_new(4).unwrap();
+    targets_push(&mut set, &target(0xABC101, b"UAL123\0\0", 0)).unwrap();
+    targets_push(&mut set, &target(0xABC102, b"UAL456\0\0", T_CS_CONFLICT)).unwrap();
+    targets_push(&mut set, &target(0xABC103, b"UAL789\0\0", T_UNCERTAIN)).unwrap();
+    targets_push(&mut set, &target(0xABC104, &[0; 8], 0)).unwrap();
+    let cols = targets_columns(&set);
+    let id = |addr: u32| text_str(&ghost_identity(&cols, addr)).to_owned();
+    assert_eq!(id(0xABC101), "UAL123");
+    assert_eq!(
+        id(0xABC102),
+        "ABC102",
+        "a callsign in doubt is the hex address"
+    );
+    assert_eq!(
+        id(0xABC103),
+        "UAL789",
+        "other flags do not change the identity"
+    );
+    assert_eq!(id(0xABC104), "ABC104");
+    assert_eq!(
+        id(0xABC999),
+        "ABC999",
+        "no displayed target: the hex address"
+    );
 }

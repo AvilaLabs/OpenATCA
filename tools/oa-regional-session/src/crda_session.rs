@@ -493,15 +493,13 @@ impl CrdaFrame {
         self.tracks_unavailable = false;
     }
 
-    /// The text for the track-loss row: [`Self::status_text`] and, when a ghost kept was outside the
-    /// picture, ` OFF PICTURE n`. `None` when no aircraft was in any region and nothing was lost,
-    /// so the row shows nothing.
+    /// The text for the track-loss row, only when something is wrong: a ghost was not drawn (stopped,
+    /// refused or over capacity), a ghost kept was outside the picture, or the tracks were
+    /// unavailable. It is [`Self::status_text`] and, for ghosts outside the picture, ` OFF PICTURE
+    /// n`. `None` otherwise: when every ghost is drawn the ghosts are the status, and the row (red
+    /// is for alerts only) shows nothing.
     pub fn strip_text(&self, off_picture: u32) -> Option<String> {
-        if !self.tracks_unavailable
-            && self.ghosts.is_empty()
-            && self.not_drawn() == 0
-            && off_picture == 0
-        {
+        if !self.tracks_unavailable && self.not_drawn() == 0 && off_picture == 0 {
             return None;
         }
         let mut text = self.status_text();

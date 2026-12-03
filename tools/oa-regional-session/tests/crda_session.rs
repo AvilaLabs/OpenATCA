@@ -253,16 +253,20 @@ fn changed(a: &Path, b: &Path, n: usize) -> Vec<(usize, usize)> {
 /// An accuracy group the tracker takes as a good position: the aircraft's ghost can be kept.
 const GOOD_POSITION: &str = "\tACCURACY\t3000\t-\t0\tOK";
 
-/// Where the ghost and its tag are in the 800 by 600 frame (found by looking at the frame), and
-/// the track-loss row's lines.
-fn on_ghost_or_row(&(x, y): &(usize, usize)) -> bool {
-    ((425..=575).contains(&x) && (410..=440).contains(&y)) || (240..=253).contains(&y)
+/// Where the ghost and its tag are in the 800 by 600 frame (found by looking at the frame).
+fn in_ghost_box(&(x, y): &(usize, usize)) -> bool {
+    (425..=575).contains(&x) && (410..=440).contains(&y)
+}
+
+/// The track-loss row's lines.
+fn on_row(&(_, y): &(usize, usize)) -> bool {
+    (240..=253).contains(&y)
 }
 
 // A ghost is drawn when the aircraft is inside, with everything else of the frame the same as the
 // run without the config: every row of the frame report (alerts, probe, data blocks, selection,
-// ownership, lists) is equal but the frame digest, and the pixels that differ are the ghost, its
-// tag and the track-loss row.
+// ownership, lists) is equal but the frame digest, and the pixels that differ are the ghost and its
+// tag, and the track-loss row stays empty while every ghost is drawn.
 // REQ: OA-DSP-130
 #[test]
 fn a_ghost_is_drawn_and_nothing_else_of_the_frame_changes() {
@@ -275,7 +279,8 @@ fn a_ghost_is_drawn_and_nothing_else_of_the_frame_changes() {
     }
     let diff = changed(&on, &off, 6);
     assert!(diff.len() > 100, "the ghost and its row are drawn");
-    assert!(diff.iter().all(on_ghost_or_row), "{:?}", &diff[..20]);
+    // Every ghost is drawn, so the track-loss row (red is for alerts) shows nothing.
+    assert!(diff.iter().all(in_ghost_box), "{:?}", &diff[..20]);
     // The ghost itself: pixels of the fix colour in the ghost's box, which the run without the
     // config does not have.
     assert!(diff
@@ -336,16 +341,15 @@ fn the_ghost_is_gone_when_the_aircraft_leaves() {
     let (on, off) = (temp("leave-on"), temp("leave-off"));
     run_rows(&on, Some(config(FILE)), &text);
     run_rows(&off, None, &text);
-    let in_box = |&(x, y): &(usize, usize)| (425..=575).contains(&x) && (410..=440).contains(&y);
     assert!(
-        changed(&on, &off, 4).iter().any(in_box),
+        changed(&on, &off, 4).iter().any(in_ghost_box),
         "drawn while inside"
     );
     // After the jump the old track coasts or waits for a second report: no ghost is drawn from a
     // position nobody trusts, and the row says why. Only the row differs from the run without.
     let gone = changed(&on, &off, 8);
-    assert!(!gone.iter().any(in_box), "gone when it has left");
-    assert!(gone.iter().all(|&(_, y)| (240..=253).contains(&y)));
+    assert!(!gone.iter().any(in_ghost_box), "gone when it has left");
+    assert!(gone.iter().all(on_row));
     for dir in [&on, &off] {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -362,4 +366,59 @@ fn a_replay_draws_the_same_frames_with_a_ghost() {
     let report = replay(&log, Some(c)).expect("the same file replays");
     assert!(report.contains("replay matches live evidence"), "{report}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A ghost can be up to 20 km from its aircraft, so an aircraft at the picture's right edge has a
+// ghost outside it. Pair: two approaches on one course, 10 km apart, so the ghost is the aircraft
+// moved 10 km east. The aircraft is 3 pixels inside the right edge (found with the display's own
+// projection) and its ghost is outside; the ghost is not drawn and is counted off the picture on
+// the status row, and nothing else of the frame changes.
+// REQ: OA-DSP-130
+#[test]
+fn a_ghost_off_the_picture_is_counted_when_its_aircraft_is_on_it() {
+    use oa_display::project::{project, projection_new};
+    let inset = oa_display::status_strip::regional_status_plan()
+        .unwrap()
+        .top_inset_px();
+    let proj = projection_new(410_000_000, -870_000_000, 180.0, 800, 600, inset).unwrap();
+    let x_of = |lon_e7: i32| project(&proj, 413_000_000, lon_e7).unwrap().0;
+    // The aircraft's longitude: the first (in steps of 0.001 degree) whose x is 797 px or more.
+    let aircraft_lon = (-870_000_000..-700_000_000)
+        .step_by(10_000)
+        .find(|lon| x_of(*lon) >= 797 * 16)
+        .unwrap();
+    assert!(
+        x_of(aircraft_lon) < 800 * 16,
+        "the aircraft is on the picture"
+    );
+    let ghost_lon = aircraft_lon + 1_200_000;
+    assert!(x_of(ghost_lon) > 800 * 16, "its ghost is outside it");
+    // Approach A's reference point is 300 m (36,000 in 1e-7 degree) west of the aircraft.
+    let a_lon = aircraft_lon - 36_000;
+    let file = format!(
+        "pair\nmode tie\napproach A lat_e7=413000000 lon_e7={a_lon} course_mdeg=270000 length_m=5000 half_width_m=500 floor_ft=-2000 ceiling_ft=60000\napproach B lat_e7=413000000 lon_e7={} course_mdeg=270000 length_m=5000 half_width_m=500 floor_ft=-2000 ceiling_ft=60000\n",
+        a_lon + 1_200_000
+    );
+    let text = rows_with(6, GOOD_POSITION).replace("-859958000", &aircraft_lon.to_string());
+    let (on, off) = (temp("edge-on"), temp("edge-off"));
+    run_rows(&on, Some(config(&file)), &text);
+    run_rows(&off, None, &text);
+    let diff = changed(&on, &off, 6);
+    assert!(!diff.is_empty(), "the status row says so");
+    assert!(
+        diff.iter().all(on_row),
+        "no ghost is drawn, nothing else changes: {:?}",
+        diff.iter()
+            .filter(|p| !on_row(p))
+            .take(30)
+            .collect::<Vec<_>>()
+    );
+    // The aircraft itself is drawn in both.
+    let (w, _, px) = pixels(&off, 6);
+    let right_edge =
+        (0..600).any(|y| (780..800).any(|x| px[(y * w + x) * 3..(y * w + x) * 3 + 3] != px[0..3]));
+    assert!(right_edge, "the aircraft is at the picture's right edge");
+    for dir in [&on, &off] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
