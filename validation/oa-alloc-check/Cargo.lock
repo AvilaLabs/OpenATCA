@@ -207,6 +207,7 @@ dependencies = [
  "oa-adsb",
  "oa-adsb-model",
  "oa-asterix",
+ "oa-flight",
  "oa-geo",
  "oa-ieee",
  "oa-math",

@@ -145,6 +145,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-flight"
+version = "0.0.1"
+dependencies = [
+ "oa-ieee",
+ "oa-math",
+]
+
+[[package]]
 name = "oa-fuzz"
 version = "0.0.1"
 dependencies = [
@@ -302,6 +310,7 @@ dependencies = [
  "oa-adsb",
  "oa-adsb-model",
  "oa-asterix",
+ "oa-flight",
  "oa-geo",
  "oa-ieee",
  "oa-math",
