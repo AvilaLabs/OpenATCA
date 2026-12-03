@@ -294,8 +294,6 @@ jobs:
         run: timeout 10m cargo +1.89.0 test --offline --manifest-path validation/oa-vectors/Cargo.toml --target-dir "$RUNNER_TEMP/oa-vectors-target" --locked
       - name: Validate checked-in conformance vectors (offline)
         run: timeout 10m cargo +1.89.0 run --offline --manifest-path validation/oa-vectors/Cargo.toml --target-dir "$RUNNER_TEMP/oa-vectors-target" --locked
-      - name: Test
-        run: cargo +1.89.0 test --workspace --no-fail-fast --release --locked
       - name: Build release candidate binaries for VDD digests
         run: cargo +1.89.0 build --workspace --release --locked --bins
       - name: Actual WASM engine startup and native frame parity
@@ -447,6 +445,41 @@ jobs:
           path: ${{ runner.temp }}/supply-chain-evidence/
           if-no-files-found: warn
           retention-days: 90
+  # The release-profile workspace tests, in their own job so the longest step of `check` does not set
+  # how long a landing waits. Two legs run in parallel: the slowest packages, and every other package
+  # (.github/scripts/test_shard.py holds the one list; its test proves the legs cover the workspace).
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [slow, rest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal --component clippy,rustfmt && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        id: rust-cache
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-clippy-rustfmt-${{ hashFiles('Cargo.lock', 'validation/oa-vectors/Cargo.lock') }}-${{ github.job }}-${{ matrix.leg }}-${{ runner.arch }}
+      - name: Record cache state
+        env:
+          RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: printf 'cache_hit=%s\n' "$RUST_CACHE_HIT" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Remove stale cached example executables
+        run: rm -rf target/debug/examples target/release/examples
+      - name: Test
+        run: cargo +1.89.0 test $(python3 .github/scripts/test_shard.py "${{ matrix.leg }}") --no-fail-fast --release --locked
   # The requirements register (docs/requirements/) promises results are the same bits on every IEEE-754 machine (oa-math). The
   # golden-digest tests run here on a second architecture (aarch64) to prove it.
   arm:
