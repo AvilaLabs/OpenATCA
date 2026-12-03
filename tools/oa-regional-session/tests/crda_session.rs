@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 const SECOND: i64 = 1_000_000_000;
 /// A crossing pair around 41.3 N 86.0 W, where the aircraft of `rows` flies: it is inside the
 /// first approach's region, 300 m back from its reference point.
-const FILE: &str = "pair\nmode tie\napproach A lat_e7=413000000 lon_e7=-860000000 course_mdeg=270000 length_m=5000 half_width_m=500\napproach B lat_e7=413050000 lon_e7=-860000000 course_mdeg=330000 length_m=5000 half_width_m=500\n";
+const FILE: &str = "pair\nmode tie\napproach A lat_e7=413000000 lon_e7=-860000000 course_mdeg=270000 length_m=5000 half_width_m=500 floor_ft=-2000 ceiling_ft=60000\napproach B lat_e7=413050000 lon_e7=-860000000 course_mdeg=330000 length_m=5000 half_width_m=500 floor_ft=-2000 ceiling_ft=60000\n";
 
 fn config(text: &str) -> CrdaConfig {
     parse_config(text.as_bytes()).unwrap()
@@ -144,8 +144,8 @@ fn a_replay_with_the_same_file_matches_and_another_file_or_none_is_refused_by_na
     let report = replay(&log, Some(c)).expect("the same file replays");
     assert!(report.contains("replay matches live evidence"), "{report}");
     let other = config(&FILE.replace(
-        "length_m=5000 half_width_m=500\napproach B",
-        "length_m=5001 half_width_m=500\napproach B",
+        "length_m=5000 half_width_m=500 floor_ft=-2000 ceiling_ft=60000\napproach B",
+        "length_m=5001 half_width_m=500 floor_ft=-2000 ceiling_ft=60000\napproach B",
     ));
     let error = replay(&log, Some(other)).unwrap_err();
     assert!(
