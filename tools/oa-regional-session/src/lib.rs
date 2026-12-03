@@ -21,6 +21,10 @@ pub mod entry_audit;
 pub mod feed_gap;
 pub mod final_monitor;
 pub mod flight;
+pub mod hold_console;
+pub mod holds;
+#[cfg(test)]
+mod holds_tests;
 pub mod input;
 pub mod input_log;
 mod input_log_codec;

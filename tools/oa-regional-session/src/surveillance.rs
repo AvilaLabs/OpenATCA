@@ -2311,6 +2311,11 @@ pub fn surveillance_alert_control(
     )
 }
 
+/// The session clock: the time of the last cutoff, or `None` before the first.
+pub(crate) fn surveillance_clock_ns(s: &Surveillance) -> Option<i64> {
+    s.previous_ns
+}
+
 /// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
 #[cfg(test)]
 pub(crate) fn surveillance_terrain_limit_for_test(s: &mut Surveillance, limit_ns: i64) {

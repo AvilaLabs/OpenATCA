@@ -303,6 +303,8 @@ pub struct RegionalRuntime {
     entry_audit: Option<crate::alert_control::AlertControlAudit>,
     /// Clock readings the next cutoff's entry records carry; set by the outer edge, never read here.
     entry_stamp: crate::entry_audit::Stamp,
+    /// The table of holds; present only when the run gave both limits (OA-FLT-061).
+    holds: Option<Box<crate::holds::HoldSession>>,
     /// Inputs applied without a record since the input log stopped; the strip says so from the
     /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
     log_stopped: Option<u64>,
@@ -505,6 +507,7 @@ impl RegionalRuntime {
                 }
             }),
             entry_stamp: self.entry_stamp,
+            holds: self.holds.clone(),
             log_stopped: self.log_stopped,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
@@ -2165,6 +2168,84 @@ pub fn regional_ca_control(
     result
 }
 
+/// Gives the session its table of holds on the caller's two limits. Without this every hold
+/// command is refused, and nothing is reserved. A second call is refused.
+pub fn regional_enable_holds(
+    runtime: &mut RegionalRuntime,
+    config: oa_hold::Config,
+) -> Result<(), String> {
+    if runtime.holds.is_some() {
+        return Err("hold limits are already set".into());
+    }
+    runtime.holds = Some(crate::holds::HoldSession::new(config)?);
+    Ok(())
+}
+
+/// What the flight table says of one key: the name its data block shows, or `None` when it holds
+/// no such flight.
+fn hold_flight_lookup(
+    flights: &FlightDriver,
+) -> impl Fn(&oa_flight::FlightKey) -> Option<[u8; 8]> + '_ {
+    move |key| flight::flight_ownership(flights, *key).map(|record| record.ident)
+}
+
+/// Takes one hold command on the session's own entry chain, audited before it takes effect.
+/// Refused, unaudited, when the session keeps no chain. See [`crate::holds`].
+pub fn regional_hold(
+    runtime: &mut RegionalRuntime,
+    command: &crate::holds::HoldCommand,
+) -> Result<crate::holds::HoldReceipt, crate::holds::HoldRefusal> {
+    if runtime.failed {
+        return Err(crate::holds::HoldRefusal {
+            reason: "session failed; reconstruct before a hold entry".into(),
+            audited: false,
+        });
+    }
+    let Some(mut audit) = runtime.entry_audit.take() else {
+        return Err(crate::holds::HoldRefusal {
+            reason: "no audit chain for this session".into(),
+            audited: false,
+        });
+    };
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let lookup = hold_flight_lookup(&runtime.flights);
+    let result = crate::holds::run(&mut runtime.holds, clock, &lookup, &mut audit, command);
+    runtime.entry_audit = Some(audit);
+    result
+}
+
+/// The version the flight's hold has now, 0 when it has none or the session has no table.
+pub fn regional_hold_version(runtime: &RegionalRuntime, key: &oa_flight::FlightKey) -> u64 {
+    runtime
+        .holds
+        .as_ref()
+        .map_or(0, |holds| holds.version_of(key))
+}
+
+/// The due list at `now_ns`. `Ok(None)` when the session has no table, so nothing is shown.
+pub fn regional_hold_list(
+    runtime: &RegionalRuntime,
+    now_ns: i64,
+) -> Result<Option<crate::holds::HoldList>, String> {
+    let lookup = hold_flight_lookup(&runtime.flights);
+    match runtime.holds.as_deref() {
+        None => Ok(None),
+        Some(holds) => holds.list(now_ns, &lookup).map(Some),
+    }
+}
+
+/// The holds at one fix, lowest altitude first. Refused with its reason when there is no table.
+pub fn regional_hold_stack(
+    runtime: &RegionalRuntime,
+    fix: &oa_hold::FixId,
+) -> Result<Vec<String>, String> {
+    let lookup = hold_flight_lookup(&runtime.flights);
+    match runtime.holds.as_deref() {
+        None => Err(crate::holds::NOT_CONFIGURED.to_owned()),
+        Some(holds) => holds.stack(fix, &lookup),
+    }
+}
+
 /// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
 #[cfg(test)]
 pub(crate) fn regional_terrain_limit_for_test(runtime: &mut RegionalRuntime, limit_ns: i64) {
@@ -2489,6 +2570,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         interaction: oa_display::interaction::interaction_new(),
         entry_audit: None,
         entry_stamp: crate::entry_audit::Stamp::default(),
+        holds: None,
         log_stopped: None,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),

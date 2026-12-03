@@ -74,6 +74,8 @@ oa-nam = { path = "../../crates/oa-nam" }
 oa-audit-log = { path = "../../crates/oa-audit-log" }
 # F1a: the regional shell constructs the core audit intent and checkpoint values.
 oa-audit-core = { path = "../../crates/oa-audit-core" }
+# The table of holds and its due list and stack; import site: holds.rs.
+oa-hold = { path = "../../crates/oa-hold" }
 # R3: the radar importer reads per-site CAT048 files and writes each record as its own block;
 # import sites: radar_input.rs, bin/regional-recording-import.rs.
 oa-asterix = { path = "../../crates/oa-asterix" }

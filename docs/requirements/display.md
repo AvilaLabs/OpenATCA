@@ -1060,6 +1060,12 @@ frame of their feed has been fed (as the ADS-B table is).
     778 x 600 to 1920 x 1080. No other text covers an alert in them.
   - **Open.** A data block can be drawn over the stamp line, and an alert mark can stand under an alert list row. The
     first needs a change to two pinned pictures, so it waits for the owner.
+- **OA-DSP-125** The holds picture is one row of text: `HOLDS n EFC PASSED p DUE d`, with `FLIGHT GONE g` after it when
+  any flight of a hold has left the flight table, and no row when there is no table or no hold. The due list is read
+  once at the session clock of the command; a clock the library refuses is shown as `HOLD LIST NOT SHOWN` with the
+  reason and the session goes on. The row is shown on the console row by `HOLDS` and is not yet drawn on the scope,
+  because a drawn row needs a row and bytes in the status strip's reservation, which would move pinned pictures
+  and budgets. Every frame is byte for byte what it was.
 
 ## Controller interaction (oa-display)
 

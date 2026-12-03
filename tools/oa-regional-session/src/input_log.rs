@@ -15,14 +15,15 @@ use crate::alert_control::{
     AlertControlAudit, AlertControlCommand, AlertControlReceipt, AlertControlRefusal,
 };
 use crate::entry_audit::Stamp;
+use crate::holds::{HoldCommand, HoldReceipt, HoldRefusal};
 use crate::input::InputError;
 use crate::input_log_codec::{
     decode_batch, decode_identity, decode_stamp, encode_batch, encode_identity, encode_stamp,
     CodecError, Dec, Enc,
 };
 use crate::input_log_codec_ext::{
-    decode_alert_command, decode_ctl, decode_envelopes, decode_input_error, encode_alert_command,
-    encode_ctl, encode_envelopes, encode_input_error,
+    decode_alert_command, decode_ctl, decode_envelopes, decode_hold_command, decode_input_error,
+    encode_alert_command, encode_ctl, encode_envelopes, encode_hold_command, encode_input_error,
 };
 use crate::input_log_more::{
     apply_ack, apply_entry, apply_nam_local, apply_nam_peer, apply_nam_receive, decode_ack,
@@ -142,6 +143,8 @@ pub enum LogInput {
     NamReceive(Box<NamReceive>),
     /// A manual quarantine handoff by a named principal.
     QuarantineAck(Box<QuarantineAck>),
+    /// One controller entry on the table of holds, audited on the entry chain.
+    Hold(HoldCommand),
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -267,11 +270,15 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             encode_ack(enc, ack)?;
             22
         }
+        LogInput::Hold(command) => {
+            encode_hold_command(enc, command);
+            23
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
 
-fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError> {
+pub(crate) fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError> {
     let mut dec = Dec::new(body);
     let input = match kind {
         1 => LogInput::Step {
@@ -349,6 +356,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         }
         21 => LogInput::NamReceive(Box::new(decode_nam_receive(dec)?)),
         22 => LogInput::QuarantineAck(Box::new(decode_ack(dec)?)),
+        23 => LogInput::Hold(decode_hold_command(dec)?),
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
 }
@@ -796,6 +804,8 @@ pub enum Outcome {
     Ack(QuarantineMaintenanceReceipt),
     /// The receipt or the refusal of a console alert control.
     AlertControl(Box<Result<AlertControlReceipt, AlertControlRefusal>>),
+    /// The receipt or the refusal of a hold entry.
+    Hold(Box<Result<HoldReceipt, HoldRefusal>>),
 }
 
 /// State an input needs beside the runtime: where the audit chains live, the alert chain (the
@@ -969,6 +979,7 @@ pub fn apply_with(
         LogInput::NamLocal { event, now_ms } => apply_nam_local(side, event, *now_ms),
         LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
         LogInput::QuarantineAck(ack) => apply_ack(runtime, side, ack),
+        LogInput::Hold(command) => apply_hold(runtime, command),
         other => apply_controller(runtime, other),
     }
 }
@@ -1046,6 +1057,24 @@ fn apply_alert_control(runtime: &mut RegionalRuntime, command: &AlertControlComm
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
     let mut applied = done_evidence(alert_control_evidence(&result, &chain));
     applied.outcome = Outcome::AlertControl(Box::new(result));
+    applied
+}
+
+/// A hold entry: the runtime's own entry chain audits it, and the evidence carries the chain
+/// position, as for an alert control, so a replay that audits differently differs at that record.
+fn apply_hold(runtime: &mut RegionalRuntime, command: &HoldCommand) -> Applied {
+    let result = crate::runtime::regional_hold(runtime, command);
+    let chain =
+        regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
+    let evidence = match &result {
+        Ok(receipt) => Ok(format!("accepted {receipt:?} {chain}")),
+        Err(refusal) => Err(format!(
+            "{} audited={} {chain}",
+            refusal.reason, refusal.audited
+        )),
+    };
+    let mut applied = done_evidence(evidence);
+    applied.outcome = Outcome::Hold(Box::new(result));
     applied
 }
 
