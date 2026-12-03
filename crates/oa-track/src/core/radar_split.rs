@@ -302,7 +302,7 @@ fn pair_stat(a: &RadarFit, b: &RadarFit) -> Option<f64> {
     if hi < lo || a.inside(lo, hi) < SPLIT_OVERLAP_PLOTS || b.inside(lo, hi) < SPLIT_OVERLAP_PLOTS {
         return None;
     }
-    let tc = i32::try_from((i64::from(lo) + i64::from(hi)).div_euclid(2)).ok()?;
+    let tc = i32::try_from(i64::div_euclid(i64::from(lo) + i64::from(hi), 2)).ok()?;
     let (ae, an) = (axis_fit(a.held(), 0, tc)?, axis_fit(a.held(), 1, tc)?);
     let (be, bn) = (axis_fit(b.held(), 0, tc)?, axis_fit(b.held(), 1, tc)?);
     let d = [ae.0 - be.0, an.0 - bn.0];
