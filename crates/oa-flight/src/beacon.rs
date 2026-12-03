@@ -252,11 +252,12 @@ pub fn bank_release(b: &mut CodeBank, key: &FlightKey) -> bool {
 /// returns how many. The driver calls it after it removes or sweeps flights.
 pub fn bank_sync(b: &mut CodeBank, t: &FlightTable) -> u32 {
     let mut n = 0u32;
-    let mut i = 0usize;
-    while let Some(&(key, c)) = b.holders.get(i) {
-        if flight_get(t, &key).is_some_and(|f| flight_is_live(&f)) {
-            i += 1;
-        } else {
+    // Backwards, so the entry `swap_remove` moves into a freed place has been looked at already.
+    for i in (0..b.holders.len()).rev() {
+        let Some(&(key, c)) = b.holders.get(i) else {
+            continue;
+        };
+        if !flight_get(t, &key).is_some_and(|f| flight_is_live(&f)) {
             b.holders.swap_remove(i);
             set_bit(&mut b.held, c, false);
             b.stats.returned = b.stats.returned.saturating_add(1);
@@ -277,4 +278,36 @@ pub fn bank_check(b: &CodeBank) -> bool {
         set_bit(&mut seen, c, true);
     }
     seen == b.held
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::key_gufi;
+
+    /// A bank whose holders and held codes are exactly the ones given, whether issuable or not.
+    fn bank_with(holders: &[(u128, u16)], held: &[u16]) -> CodeBank {
+        let mut b = bank_synthetic();
+        for &(k, c) in holders {
+            b.holders.push((key_gufi(k), c));
+        }
+        for &c in held {
+            set_bit(&mut b.held, c, true);
+        }
+        b
+    }
+
+    // Each fault alone fails the audit: a held code that is not issuable, one code held twice, a
+    // holder whose code is not marked held, and a held code with no holder.
+    // REQ: OA-FLT-048
+    #[test]
+    fn the_audit_fails_on_each_fault_alone() {
+        let (a, b) = (0o4001, 0o4002);
+        assert!(bank_check(&bank_with(&[], &[])));
+        assert!(bank_check(&bank_with(&[(1, a), (2, b)], &[a, b])));
+        assert!(!bank_check(&bank_with(&[(1, 0o1200)], &[0o1200])));
+        assert!(!bank_check(&bank_with(&[(1, a), (2, a)], &[a])));
+        assert!(!bank_check(&bank_with(&[(1, a), (2, b)], &[a])));
+        assert!(!bank_check(&bank_with(&[(1, a)], &[a, b])));
+    }
 }
