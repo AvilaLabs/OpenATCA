@@ -1005,6 +1005,33 @@ fn first_vt_wait_ms(lifecycle: oa_display_present::KmsLifecycle) -> u32 {
     }
 }
 
+/// Records the active loop may handle before it presents, so a key's MSC, KEY and SYN records
+/// share one present and a steady stream still shows the picture at least this often.
+const MAX_RECORDS_PER_PRESENT: u32 = 8;
+
+/// How long the key read waits. With records handled since the last present the picture is
+/// stale, so the read only looks at what is already queued and a timeout then presents at once.
+fn key_read_wait_ms(records_since_present: u32) -> u32 {
+    if records_since_present == 0 {
+        IDLE_PASS_WAIT_MS
+    } else {
+        0
+    }
+}
+
+/// Present when nothing more is queued (the read timed out) or when this many records have been
+/// handled since the last present. A VT release is still seen before every record is dispatched.
+fn present_now(read_timed_out: bool, records_since_present: u32) -> bool {
+    read_timed_out || records_since_present >= MAX_RECORDS_PER_PRESENT
+}
+
+/// Only an active pass whose read timed out after the full wait is charged to `MAX_NATIVE_POLLS`.
+/// Such a pass spent at least `IDLE_PASS_WAIT_MS` in poll, so the budget cannot be reached before
+/// `MAX_NATIVE_SESSION_SECONDS` ends the session. Record passes are bounded by that limit alone.
+fn poll_is_charged(read_timed_out: bool, waited_ms: u32) -> bool {
+    read_timed_out && waited_ms >= IDLE_PASS_WAIT_MS
+}
+
 fn is_idle_input_timeout(error: &oa_display_present::InputDeviceError) -> bool {
     *error == oa_display_present::InputDeviceError::Timeout
 }
@@ -2905,6 +2932,7 @@ pub fn run_device_session_with_sectors(
         let mut was_active = true;
         let mut inactive_discarded = 0u32;
         let mut native_polls = 0u32;
+        let mut records_since_present = 0u32;
         let result = (|| {
             while !quit {
                 if native_polls >= MAX_NATIVE_POLLS
@@ -2912,7 +2940,6 @@ pub fn run_device_session_with_sectors(
                 {
                     return Err("native console session work or duration budget exhausted".into());
                 }
-                native_polls += 1;
                 if last_input.elapsed().as_secs() >= idle_limit_seconds {
                     return Err("native console idle limit reached".into());
                 }
@@ -2924,6 +2951,8 @@ pub fn run_device_session_with_sectors(
                 }
                 let active = device_actions_enabled(display.lifecycle());
                 if !active {
+                    // An inactive pass always waited on the signal fd, so it is charged as before.
+                    native_polls += 1;
                     if was_active {
                         let discarded_commands = runner.queue.len();
                         let pending_bytes = line.len();
@@ -2995,7 +3024,8 @@ pub fn run_device_session_with_sectors(
                     runner.update_overlay("VT REACQUIRED; READY", runner.next_action, stamp)?;
                     continue;
                 }
-                let input_poll = evdev.read_record(25);
+                let read_wait_ms = key_read_wait_ms(records_since_present);
+                let input_poll = evdev.read_record(read_wait_ms);
                 display
                     .service_vt(0)
                     .map_err(|e| format!("VT service before input dispatch: {e:?}"))?;
@@ -3006,6 +3036,13 @@ pub fn run_device_session_with_sectors(
                             .ok_or("inactive input discard counter overflow")?;
                     }
                     continue;
+                }
+                let timed_out = matches!(&input_poll, Err(error) if is_idle_input_timeout(error));
+                if poll_is_charged(timed_out, read_wait_ms) {
+                    native_polls += 1;
+                }
+                if input_poll.is_ok() {
+                    records_since_present = records_since_present.saturating_add(1);
                 }
                 match input_poll {
                     Err(error) if is_idle_input_timeout(&error) => {}
@@ -3164,8 +3201,11 @@ pub fn run_device_session_with_sectors(
                         oa_display_present::InputRecordKind::SyncReport => {}
                     },
                 }
-                if runner.current_frame.is_some() {
-                    present_native(&mut display, &runner.runtime, &mut pixels, width, height)?;
+                if present_now(timed_out, records_since_present) {
+                    records_since_present = 0;
+                    if runner.current_frame.is_some() {
+                        present_native(&mut display, &runner.runtime, &mut pixels, width, height)?;
+                    }
                 }
             }
             if runner.current_frame.is_none() {
@@ -3355,7 +3395,11 @@ fn save_frame(
 
 #[cfg(test)]
 mod native_state_tests {
-    use super::{device_actions_enabled, first_vt_wait_ms, is_idle_input_timeout, usable_key_edge};
+    use super::{
+        device_actions_enabled, first_vt_wait_ms, is_idle_input_timeout, key_read_wait_ms,
+        poll_is_charged, present_now, usable_key_edge, MAX_NATIVE_POLLS,
+        MAX_NATIVE_SESSION_SECONDS, MAX_RECORDS_PER_PRESENT,
+    };
 
     // REQ: OA-REG-016
     #[test]
@@ -3436,6 +3480,42 @@ mod native_state_tests {
         // The wait never exceeds the 25 ms evdev wait that the pass already spends, so a VT
         // signal that arrives during the key wait is still seen within 25 ms.
         assert_eq!(super::IDLE_PASS_WAIT_MS, 25);
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn the_picture_is_presented_when_the_queue_is_empty_or_after_eight_records() {
+        assert_eq!(MAX_RECORDS_PER_PRESENT, 8);
+        // Nothing queued: present, whatever was handled.
+        for handled in [0, 1, 7, 8, 9] {
+            assert!(present_now(true, handled), "{handled}");
+        }
+        // Records still queued: present only from the eighth record on.
+        for handled in 0..8 {
+            assert!(!present_now(false, handled), "{handled}");
+        }
+        assert!(present_now(false, 8));
+        assert!(present_now(false, 9));
+        assert!(present_now(false, u32::MAX));
+        // Nothing handled: wait the full 25 ms; anything handled: look at the queue only.
+        assert_eq!(key_read_wait_ms(0), 25);
+        assert_eq!(key_read_wait_ms(1), 0);
+        assert_eq!(key_read_wait_ms(8), 0);
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn only_a_full_wait_that_timed_out_is_charged_to_the_poll_budget() {
+        assert!(poll_is_charged(true, 25));
+        assert!(!poll_is_charged(true, 24));
+        assert!(!poll_is_charged(true, 0));
+        assert!(!poll_is_charged(false, 25));
+        assert!(!poll_is_charged(false, 0));
+        // Derivation: a charged pass spends at least 25 ms in poll, so a session that is all
+        // charged passes ends at 1800 s / 25 ms = 72,000 charges, under the 100,000 budget.
+        let most_charges = MAX_NATIVE_SESSION_SECONDS * 1000 / 25;
+        assert_eq!(most_charges, 72_000);
+        assert!(most_charges < u64::from(MAX_NATIVE_POLLS));
     }
 
     // REQ: OA-REG-016
