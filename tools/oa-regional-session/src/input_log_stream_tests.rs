@@ -37,10 +37,22 @@ fn product_sources() -> Vec<(&'static str, &'static str)> {
         ("main.rs", include_str!("main.rs")),
         ("commands.rs", include_str!("commands.rs")),
         ("runtime.rs", include_str!("runtime.rs")),
-        ("session.rs", include_str!("session.rs")),
-        ("recordings.rs", include_str!("recordings.rs")),
-        ("recordings_cli.rs", include_str!("recordings_cli.rs")),
-        ("recordings_stream.rs", include_str!("recordings_stream.rs")),
+        (
+            "session.rs",
+            include_str!("../../oa-regional-input/src/session.rs"),
+        ),
+        (
+            "recordings.rs",
+            include_str!("../../oa-regional-input/src/recordings.rs"),
+        ),
+        (
+            "recordings_cli.rs",
+            include_str!("../../oa-regional-input/src/recordings_cli.rs"),
+        ),
+        (
+            "recordings_stream.rs",
+            include_str!("../../oa-regional-input/src/recordings_stream.rs"),
+        ),
         ("input_log_file.rs", include_str!("input_log_file.rs")),
         (
             "bin/regional-console.rs",
