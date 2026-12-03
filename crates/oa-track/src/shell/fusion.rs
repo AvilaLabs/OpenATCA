@@ -68,7 +68,7 @@ use crate::coarse::{
     point_grid_query_budgeted, sort_unique_indices_budgeted, sort_values_budgeted, PointGrid,
     PointGridBuildResult, PointGridQueryResult, SortUniqueResult,
 };
-use crate::code_conflict::{code_is_discrete, CodeEdge, TrackCodes, CODE_SILENT_SCANS};
+use crate::code_conflict::{code_is_discrete, CodeEdge, TrackCodes, CODE_RECORDS_MAX};
 use crate::core::coarse_polar::{
     polar_build, polar_new, polar_query, PolarBuildResult, PolarIndex, PolarQueryResult,
     PolarQuerySpec,
@@ -340,7 +340,9 @@ pub struct FusionStats {
     pub code_conflict_onsets: u64,
     /// A radar's code record on a track taken over by a fifth radar (a possible missed onset).
     pub code_conflict_slot_evicted: u64,
-    /// A radar-only track's code record refused because the table held a record for every track.
+    /// Plots of radar-only tracks with a discrete code whose track had no code record and got none,
+    /// because the table held [`CODE_RECORDS_MAX`] records of live tracks. Such a track is
+    /// unchecked, not clear ([`fusion_code_check`]).
     pub code_conflict_table_full: u64,
     /// Hard-constraint plots left out because the track took a better plot in the bucket (a
     /// track takes at most one plot per radar bucket).
@@ -859,9 +861,10 @@ pub struct Fusion {
     /// Entries of `hold_run` kept at most (a field so a test can lower it).
     hold_run_max: usize,
     /// Per radar-only track: each radar's run of Mode 3/A codes on the plots the track took, for
-    /// the code-conflict flag ([`crate::code_conflict`]). One record per track at most, so
-    /// `codes_max` (the tracker's `max_tracks`) bounds it; records of ended tracks are dropped
-    /// when the table is at that bound.
+    /// the code-conflict flag ([`crate::code_conflict`]). At most [`CODE_RECORDS_MAX`] records
+    /// whatever the track capacity (about 0.8 MB); records of ended tracks are dropped when the
+    /// table is at that bound, and a track left without one is counted in
+    /// `code_conflict_table_full` and reads as unchecked ([`fusion_code_check`]).
     codes: FixedMap<u32, TrackCodes>,
     codes_max: usize,
     /// Per (key, radar): the time of that radar's newest plot the track took. A radar gives one
@@ -1085,8 +1088,8 @@ fn fusion_new_profile(
         init_wide_max: INIT_WIDE_MAX,
         hold_run: FixedMap::new(KEY_TABLE_SLOTS),
         hold_run_max: MAX_ASSOC_TRACKS,
-        codes: FixedMap::new(cfg.tracker.max_tracks.saturating_mul(2)),
-        codes_max: cfg.tracker.max_tracks,
+        codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
+        codes_max: CODE_RECORDS_MAX,
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
@@ -3709,6 +3712,30 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
     }
 }
 
+/// Whether a radar-only track's Mode 3/A codes are being checked ([`crate::code_conflict`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeCheck {
+    /// No record: the track has had no plot with a discrete code applied since it began, or its
+    /// record was refused for want of room (`code_conflict_table_full` counts that) or dropped.
+    /// Nothing is known about its codes, and the absence of [`crate::types::O_CODE_CONFLICT`]
+    /// on its rows says nothing.
+    Unchecked,
+    /// A record exists and no pair of radars disagrees.
+    Clear,
+    /// The flag is raised.
+    Conflict,
+}
+
+/// What the code-conflict check knows of the track `key`. Only [`CodeCheck::Clear`] and
+/// [`CodeCheck::Conflict`] mean the track was looked at.
+pub fn fusion_code_check(f: &Fusion, key: u32) -> CodeCheck {
+    match f.codes.get(&key) {
+        None => CodeCheck::Unchecked,
+        Some(c) if c.is_active() => CodeCheck::Conflict,
+        Some(_) => CodeCheck::Clear,
+    }
+}
+
 /// Notes the Mode 3/A code of a plot of radar `radar` that the radar-only track `key` took, and
 /// raises or clears the track's [`crate::types::O_CODE_CONFLICT`] mark on the detector's say.
 /// Reads only the plot's code and time and the radar's scan period; it changes nothing the
@@ -3722,7 +3749,6 @@ fn note_plot_code(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
     };
     let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
     let code = (p.mode_a != NONE_CODE).then_some(p.mode_a);
-    let hold_ns = period_ns.saturating_mul(CODE_SILENT_SCANS);
     if !f.codes.contains_key(&key) {
         // A track with no record only needs one for a code that could count.
         if !code.is_some_and(code_is_discrete) {
@@ -3740,7 +3766,7 @@ fn note_plot_code(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
     let Some(entry) = f.codes.get_mut(&key) else {
         return;
     };
-    let obs = entry.observe(radar16, code, p.time_ns, hold_ns);
+    let obs = entry.observe(radar16, code, p.time_ns, period_ns);
     if obs.evicted {
         f.stats.code_conflict_slot_evicted = f.stats.code_conflict_slot_evicted.saturating_add(1);
     }
