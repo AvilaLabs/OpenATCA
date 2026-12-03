@@ -448,6 +448,9 @@ pub struct Surveillance {
     route_conform: Option<Box<crate::route_conform::RouteConform>>,
     /// The route conformance lines of the status strip for this frame; empty when not configured.
     notice_route: Option<crate::route_conform::RouteStatus>,
+    /// The holds notice of this cutoff (OA-DSP-125); `None` unless the run has hold limits and a
+    /// hold has a passed EFC or a gone flight, or its list was refused.
+    notice_hold: Option<String>,
     /// Aircraft whose first report the tracker holds unconfirmed, drawn as a plain display-only
     /// symbol until the tracker confirms the track or the report ages out. Display only: nothing
     /// here is read by the tracker, conflict alert or terrain warning.
@@ -884,6 +887,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_alt: source.notice_alt.clone(),
         route_conform: source.route_conform.clone(),
         notice_route: source.notice_route.clone(),
+        notice_hold: source.notice_hold.clone(),
         first_reports: source.first_reports.clone(),
         first_reports_enabled: source.first_reports_enabled,
         first_reports_expired: source.first_reports_expired,
@@ -1834,6 +1838,7 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_alt: Vec::new(),
         route_conform: None,
         notice_route: None,
+        notice_hold: None,
         first_reports: BTreeMap::new(),
         first_reports_enabled: true,
         first_reports_expired: 0,
@@ -2357,6 +2362,11 @@ pub fn surveillance_alert_control(
     )
 }
 
+/// The session clock: the time of the last cutoff, or `None` before the first.
+pub(crate) fn surveillance_clock_ns(s: &Surveillance) -> Option<i64> {
+    s.previous_ns
+}
+
 /// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
 #[cfg(test)]
 pub(crate) fn surveillance_terrain_limit_for_test(s: &mut Surveillance, limit_ns: i64) {
@@ -2592,6 +2602,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_log_stopped = None;
     s.notice_route = None;
     s.notice_alt.clear();
+    s.notice_hold = None;
     s.data_blocks_decluttered = 0;
     s.ownership_clipped = false;
     s.priority_text_start = None;
@@ -4418,8 +4429,35 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         .row(StatusStripRow::TrackLoss)
         .ok_or("track-loss notice row is unavailable")?
         .max_chars();
-    // The route lines lead the row and are fitted to what the lead lines leave, whole names
-    // only, so a route alert is never cut and never the part that gives way.
+    let status = s.notice_route.clone().unwrap_or_default();
+    // A raised ALT or RTE line or the holds notice: one rule fits the whole row (strip_row.rs).
+    if !s.notice_alt.is_empty() || !status.raised.is_empty() || s.notice_hold.is_some() {
+        let lost = alert_track_lost_text(&s.notice_lost_tracks);
+        let mut lead: Vec<String> = s
+            .notice_log_stopped
+            .map(log_stopped_text)
+            .into_iter()
+            .collect();
+        if unaudited > 0 {
+            lead.push(alert_end_not_audited_text(unaudited));
+        }
+        let text = crate::strip_row::fit_row(
+            &crate::strip_row::RowParts {
+                lead,
+                alt: &s.notice_alt,
+                route: &status,
+                hold: s.notice_hold.as_deref(),
+                rest: loss
+                    .iter()
+                    .map(|part| (part.clone(), lost.as_deref() == Some(part.as_str())))
+                    .collect(),
+            },
+            max,
+        );
+        return push_strip_notice(s, StatusStripRow::TrackLoss, &text);
+    }
+    // The route lines that may give way (ended, put off) lead the row, fitted to what the lead
+    // lines leave.
     let lead = s
         .notice_log_stopped
         .map_or(0, |n| log_stopped_text(n).len() + 3)
@@ -4428,11 +4466,7 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         } else {
             0
         };
-    let route = s
-        .notice_route
-        .clone()
-        .unwrap_or_default()
-        .lines_with(&s.notice_alt, max.saturating_sub(lead));
+    let route = status.lines(max.saturating_sub(lead));
     let routed = !route.is_empty();
     loss.splice(0..0, route);
     if s.notice_log_stopped.is_some() || unaudited > 0 {
@@ -4504,6 +4538,11 @@ fn loss_row_with_lead_lines(
         text.truncate(max);
     }
     text
+}
+
+/// Sets the holds notice of this cutoff (drawn on the track-loss row of the strip).
+pub(crate) fn set_hold_notice(s: &mut Surveillance, text: Option<String>) {
+    s.notice_hold = text;
 }
 
 /// Sets the line naming the inputs set aside this frame (drawn on the status strip).
@@ -4747,6 +4786,7 @@ pub(crate) fn surveillance_current_warnings(s: &Surveillance) -> Result<Vec<Stri
     let (data_block, loss) = strip_notice_parts(s)?;
     warnings.extend(data_block);
     warnings.extend(loss);
+    warnings.extend(s.notice_hold.iter().cloned());
     let mut line = oa_display::core::text::text_new();
     let banner = &s.probe_banner;
     if oa_display::core::safety::probe_degraded_line(&mut line, banner) {

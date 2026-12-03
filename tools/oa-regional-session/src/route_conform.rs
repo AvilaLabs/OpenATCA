@@ -249,7 +249,7 @@ pub struct CutoffWork {
 }
 
 /// The most aircraft a status line names before it counts the rest.
-pub const NAMES_SHOWN: usize = 3;
+pub(crate) const NAMES_SHOWN: usize = 3;
 
 /// What the status strip says of the newest cutoff, as names; the line is fitted to its width when
 /// it is drawn ([`RouteStatus::lines`]).
@@ -268,21 +268,29 @@ pub struct RouteStatus {
 pub(crate) fn fit_names(prefix: &str, names: &[String], suffix: &str, room: usize) -> String {
     let mut shown = names.len().min(NAMES_SHOWN);
     loop {
-        let mut text = String::from(prefix);
-        for name in names.iter().take(shown) {
-            text.push(' ');
-            text.push_str(name);
-        }
-        let rest = names.len() - shown;
-        if rest > 0 {
-            text.push_str(&format!(" +{rest}"));
-        }
-        text.push_str(suffix);
+        let text = names_line(prefix, names, shown, suffix);
         if text.len() <= room || shown == 0 {
             return text;
         }
         shown -= 1;
     }
+}
+
+/// `prefix`, the first `shown` of `names` and `+n` for the rest, then `suffix`. The one way a
+/// strip line of aircraft is written (`ALT`, `RTE`, `RTE ENDED`).
+pub(crate) fn names_line(prefix: &str, names: &[String], shown: usize, suffix: &str) -> String {
+    let shown = shown.min(names.len());
+    let mut text = String::from(prefix);
+    for name in names.iter().take(shown) {
+        text.push(' ');
+        text.push_str(name);
+    }
+    let rest = names.len() - shown;
+    if rest > 0 {
+        text.push_str(&format!(" +{rest}"));
+    }
+    text.push_str(suffix);
+    text
 }
 
 impl RouteStatus {

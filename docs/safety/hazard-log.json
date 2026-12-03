@@ -1130,7 +1130,9 @@
     "OA-DSP-127",
     "OA-FLT-062",
     "OA-DSP-126",
-    "OA-DSP-129"
+    "OA-DSP-129",
+    "OA-FLT-061",
+    "OA-DSP-125"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -7223,7 +7225,8 @@
         "OA-DSP-124",
         "OA-DSP-127",
         "OA-DSP-126",
-        "OA-DSP-129"
+        "OA-DSP-129",
+        "OA-DSP-125"
       ],
       "source_refs": [
         {
@@ -7386,6 +7389,51 @@
           "requirement_id": "OA-DSP-129",
           "file": "crates/oa-display/tests/profile.rs",
           "test_name": "the_alert_lists_and_the_pair_label_follow_the_profile_like_the_data_blocks"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "the_row_counts_the_holds_the_passed_efcs_the_due_ones_and_the_flights_gone"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "the_notice_appears_on_the_efc_instant_and_not_for_due_or_ahead_holds"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "a_gone_flight_a_refused_list_and_an_empty_table_give_their_notices"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/src/surveillance/tests/notice_row_tests.rs",
+          "test_name": "the_holds_notice_is_kept_and_what_gives_way_for_it_is_counted_on_the_row"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/src/surveillance/tests/notice_row_tests.rs",
+          "test_name": "two_notices_and_the_holds_notice_over_the_row_are_cut_with_a_count"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/src/surveillance/tests/notice_row_tests.rs",
+          "test_name": "the_holds_notice_is_drawn_in_the_alert_colour_and_no_notice_draws_nothing"
+        },
+        {
+          "requirement_id": "OA-DSP-125",
+          "file": "tools/oa-regional-session/tests/operator_holds.rs",
+          "test_name": "a_passed_efc_shows_on_the_strip_from_the_cutoff_it_passes_and_a_session_without_holds_is_unchanged"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/surveillance/tests/notice_row_tests.rs",
+          "test_name": "each_step_of_the_row_rule_starts_at_its_exact_width"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/surveillance/tests/notice_row_tests.rs",
+          "test_name": "alt_rte_the_holds_notice_and_a_lost_alert_all_stay_at_the_rows_width"
         }
       ],
       "proof_refs": []
@@ -9589,6 +9637,7 @@
         "OA-FLT-057",
         "OA-FLT-058",
         "OA-FLT-059",
+        "OA-FLT-061",
         "OA-FLT-062"
       ],
       "source_refs": [
@@ -10067,6 +10116,66 @@
           "requirement_id": "OA-DSP-118",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "the_alt_line_is_exact_before_the_rte_line_and_fits_the_row"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "a_command_before_the_session_clock_is_refused_and_one_at_it_is_taken"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "without_limits_every_command_is_refused_with_its_words_and_audited"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "the_unaudited_refusals_name_their_reason_and_write_no_record"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "flight_numbers_are_never_reused_and_a_stale_cancel_is_refused"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "a_hold_whose_flight_has_gone_stays_until_the_controller_cancels_it"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "a_hold_command_has_its_exact_bytes_and_round_trips_in_every_form"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "a_malformed_hold_record_is_refused_by_name"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/src/holds_tests.rs",
+          "test_name": "a_time_of_day_is_the_next_one_ahead_of_the_session_clock"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/tests/operator_holds.rs",
+          "test_name": "a_controller_enters_amends_lists_and_cancels_a_hold_and_a_replay_agrees"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/tests/operator_holds.rs",
+          "test_name": "an_unselected_flight_and_a_missing_actor_are_refused_never_guessed"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/tests/operator_holds.rs",
+          "test_name": "the_hold_limits_are_both_or_neither_and_are_checked_at_startup"
+        },
+        {
+          "requirement_id": "OA-FLT-061",
+          "file": "tools/oa-regional-session/src/hold_console.rs",
+          "test_name": "each_fault_in_a_hold_line_is_refused_with_its_reason"
         }
       ],
       "proof_refs": []
@@ -20544,6 +20653,18 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "Alert list rows left at 10 px under a profile that asks for larger text, or a list cut by a frame too small for it, hides the alert it names."
+    },
+    {
+      "id": "OA-FLT-061",
+      "function": "holds_table",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "A hold entered on the wrong flight, taken without a record, or dropped because its flight left the table would lose an aircraft told to hold."
+    },
+    {
+      "id": "OA-DSP-125",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "A hold whose EFC has passed or whose flight has gone that is shown only when the controller asks, a list that failed without a word, or a notice cut off the row without a mark, would hide a holding aircraft."
     }
   ],
   "unresolved_requirement_assessments": []

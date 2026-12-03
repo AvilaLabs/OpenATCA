@@ -1017,6 +1017,13 @@ frame of their feed has been fed (as the ADS-B table is).
     text. Only an aircraft with a corroborated flight view is judged, and not while its assigned or
     interim altitude is in doubt (OA-FLT-045). Tagged blocks are counted
     (`altitude_deviation_tracks`). The tag is display only and reaches no alert decision.
+  - **Row rule.** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
+    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
+    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+    step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
+    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
+    last, the row cut at its end as today. A row with none of the three goes through the old code unchanged.
   - **Strip.** Whenever the alert is raised, the track-loss row also names the aircraft, up to 3 by the ident the data
     block uses and then `+n`: `ALT UAL12 AAL345 DAL8 +2`. Longest raised first, then by address. It is drawn whether or
     not a block is drawn, so an aircraft whose block is not drawn is still named. It stands before the route line
@@ -1065,7 +1072,25 @@ frame of their feed has been fed (as the ADS-B table is).
     778 x 600 to 1920 x 1080. No other text covers an alert in them.
   - **Open.** A data block can be drawn over the stamp line, and an alert mark can stand under an alert list row. The
     first needs a change to two pinned pictures, so it waits for the owner.
-
+- **OA-DSP-125** The strip says when a hold needs the controller: on the track-loss row, after the `ALT` and `RTE` lines, in the
+  alert colour. The notice is read once per frame cutoff, at the cutoff's session clock, by one copy of the table and
+  one sort of at most 1,024 holds, and not at all while the table is empty.
+  - **When it shows.** Only when the run gave the hold limits and the table holds at least one hold and an EFC has
+    passed (the clock is at or after it), or a flight with a hold has left the flight table, or the library refused
+    the list. Otherwise there is no row. Holds that are due or ahead give none: they are in `HOLDS` only, which also
+    shows the row `HOLDS n EFC PASSED p DUE d [FLIGHT GONE g]` on the console row.
+  - **Text.** `EFC PASSED p` and `HOLD FLIGHT GONE g`, only the parts that apply, joined by a space. A refused list is
+    `HOLD LIST NOT SHOWN: ` and the reason, and the session goes on.
+  - **Cut.** The row holds 96 characters shared with the other notices. **The row rule** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
+    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
+    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+    step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
+    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
+    last, the row cut at its end as today. A row with none of the three goes through the old code unchanged.
+    The holds notice stands before the other notices. A frame with no holds notice is cut as it always was.
+  - **Unchanged.** Without the limits, with no hold, or with holds none of which has passed or gone, every frame is
+    byte for byte what it was. No row or byte reservation is added.
 - **OA-DSP-126** An aircraft whose route conformance alert is raised (OA-FLT-062) carries a solid red `RTE` on its data
   block, after `ALT`, beside `CA` and `LA` and never in place of them. It is drawn only when an alert is raised, so a
   frame without one is the same pixels as before.
@@ -1075,6 +1100,13 @@ frame of their feed has been fed (as the ADS-B table is).
     alert, and it leads the row, cut at whole names to what the row and any lead line leave. When an alert ends because
     the route was amended, the next cutoff's row says `RTE ENDED UAL12 ROUTE CHANGED`, once. When flights were put off,
     `ROUTE CHECK 40 PUT OFF` follows. With the feature off, or nothing to say, the row is as before.
+  - **Row rule.** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
+    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
+    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+    step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
+    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
+    last, the row cut at its end as today. A row with none of the three goes through the old code unchanged.
   - **Limits.** The text `RTE` is our own choice. The tag is display only and reaches no alert decision.
 - **OA-DSP-127** The regional session and the scope replay take an optional position profile (`--position-profile FILE`: lines
   `pitch_um`, `distance_mm` and `brightness_pct`, the first two required). Without one every frame, log and digest is
