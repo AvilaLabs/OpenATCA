@@ -21,6 +21,13 @@ use super::*;
 use std::sync::atomic::Ordering as AO;
 
 const VARIANTS_N: usize = 5;
+
+/// Written straight to stderr, which the test harness does not capture, so a lane run that times
+/// out still shows what finished.
+fn emit(s: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{s}");
+}
 const ALT_BAD_FT: f64 = 300.0;
 
 // ---------------------------------------------------------------- benefit
@@ -243,7 +250,7 @@ fn world_trajs(c: &HCell, seed: u64) -> Vec<Traj> {
     let mut v = Vec::new();
     for j in 0..c.n {
         let side = if j % 2 == 1 { 1.0 } else { -1.0 };
-        let rank = ((j + 1) / 2) as f64;
+        let rank = j.div_ceil(2) as f64;
         let (head, speed, lateral, alt) = if j == 0 {
             (h0, s0, 0.0, alt0)
         } else {
@@ -466,13 +473,13 @@ fn run_variant(
     let label_at = |key: u32, t: i64| -> Option<u32> {
         let v = per_key.get(&key)?;
         let pos = v.partition_point(|&(tt, _)| tt <= t);
-        v.get(pos.checked_sub(1).unwrap_or(0)).map(|x| x.1)
+        v.get(pos.saturating_sub(1)).map(|x| x.1)
     };
     // Rows of each aircraft's tracks, by second.
     let mut own: Vec<BTreeMap<i64, BTreeMap<u32, f64>>> = vec![BTreeMap::new(); trajs.len()];
     for i in 0..out.t_ns.len() {
         let t = out.t_ns[i];
-        let sec = (t + NS - 1) / NS;
+        let sec = -(-t).div_euclid(NS);
         let Some(l) = label_at(out.addr[i], t) else {
             continue;
         };
@@ -593,9 +600,9 @@ fn run_cell(c: &HCell, seeds: std::ops::Range<u64>) -> CellRes {
     for seed in seeds {
         let r = run_world(c, seed).unwrap_or_else(|e| panic!("{}: {e}", c.name()));
         res.seeds += 1;
-        for v in 0..VARIANTS_N {
-            res.sum[v].add(&r[v]);
-            for (m, x) in r[v].key().into_iter().enumerate() {
+        for (v, h) in r.iter().enumerate() {
+            res.sum[v].add(h);
+            for (m, x) in h.key().into_iter().enumerate() {
                 if x > res.worst[v][m].0 {
                     res.worst[v][m] = (x, seed);
                 }
@@ -624,7 +631,15 @@ fn par_cells(cells: &[HCell], seeds: std::ops::Range<u64>) -> Vec<CellRes> {
                 sc.spawn(move || {
                     cs.iter()
                         .enumerate()
-                        .map(|(i, c)| (start + i, run_cell(c, seeds.clone())))
+                        .map(|(i, c)| {
+                            let r = run_cell(c, seeds.clone());
+                            let line = (0..VARIANTS_N)
+                                .map(|v| format!("v{v}{:?}", r.sum[v].key()))
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            emit(&format!("CELL {} seeds {}: {line}", c.name(), r.seeds));
+                            (start + i, r)
+                        })
                         .collect::<Vec<_>>()
                 })
             })
@@ -646,8 +661,8 @@ fn table(title: &str, cells: &[HCell], res: &[CellRes], pick: &dyn Fn(&HCell) ->
     let mut seeds: BTreeMap<String, u64> = BTreeMap::new();
     for (c, r) in cells.iter().zip(res) {
         let g = groups.entry(pick(c)).or_default();
-        for v in 0..VARIANTS_N {
-            g[v].add(&r.sum[v]);
+        for (slot, h) in g.iter_mut().zip(&r.sum) {
+            slot.add(h);
         }
         *seeds.entry(pick(c)).or_default() += r.seeds;
     }
@@ -677,14 +692,36 @@ fn env_u64(name: &str, d: u64) -> u64 {
 }
 
 #[test]
-#[ignore = "report: run with --ignored --nocapture; VG_SCREEN, VG_FULL, VG_GARBLE (percent)"]
+#[ignore = "report: run with --ignored --nocapture; VG_SCREEN, VG_FULL, VG_GARBLE (percent), VG_KIND"]
 fn vgate_harm_report() {
-    let screen = env_u64("VG_SCREEN", 20);
-    let full = env_u64("VG_FULL", 200);
-    let garble = env_u64("VG_GARBLE", 0) as f64 / 100.0;
+    let kind = std::env::var("VG_KIND").ok().and_then(|k| k.parse().ok());
+    harm_report(
+        kind,
+        env_u64("VG_GARBLE", 0) as f64 / 100.0,
+        env_u64("VG_SCREEN", 20),
+        env_u64("VG_FULL", 200),
+    );
+}
+
+macro_rules! harm_lane {
+    ($name:ident, $kind:expr, $garble:expr) => {
+        #[test]
+        #[ignore = "report for the lane workflow: 20 screening seeds, 200 more where a variant differs"]
+        fn $name() {
+            harm_report(Some($kind), $garble, 20, 200);
+        }
+    };
+}
+harm_lane!(vgate_harm_k0_crossing, 0, 0.0);
+harm_lane!(vgate_harm_k1_parallel, 1, 0.0);
+harm_lane!(vgate_harm_k2_climb_through, 2, 0.0);
+harm_lane!(vgate_harm_k3_overtake, 3, 0.0);
+harm_lane!(vgate_garble1_climb_through, 2, 0.01);
+harm_lane!(vgate_garble5_climb_through, 2, 0.05);
+
+fn harm_report(kind: Option<usize>, garble: f64, screen: u64, full: u64) {
     let mut cells = all_cells(garble);
-    if let Ok(k) = std::env::var("VG_KIND") {
-        let k: usize = k.parse().unwrap_or(0);
+    if let Some(k) = kind {
         cells.retain(|c| KINDS.get(k) == Some(&c.kind));
     }
     let t0 = std::time::Instant::now();
@@ -707,6 +744,8 @@ fn vgate_harm_report() {
         hit.len(),
         cells.len()
     );
+    emit(&s);
+    s.clear();
     let hc: Vec<HCell> = hit.iter().map(|&i| cells[i]).collect();
     let fr = par_cells(&hc, 1000..1000 + full);
     s += &format!("full done in {:.0} s\n", t0.elapsed().as_secs_f64());
@@ -736,7 +775,7 @@ fn vgate_harm_report() {
     });
     s += "== worst single world per variant (full seeds) ==\n";
     for v in 0..VARIANTS_N {
-        for m in 0..6 {
+        for (m, name) in MEASURES.iter().enumerate() {
             let mut best = (0, 0, 0usize);
             for (i, r) in fr.iter().enumerate() {
                 let w = r.worst[v][m];
@@ -747,7 +786,7 @@ fn vgate_harm_report() {
             if best.0 > 0 {
                 s += &format!(
                     "v{v} {:<9} {:>4} seed {} cell {}\n",
-                    MEASURES[m],
+                    name,
                     best.0,
                     best.1,
                     hc[best.2].name()
@@ -763,7 +802,7 @@ fn vgate_harm_report() {
             s += &format!("   v{v} {:?}\n", r.sum[v].key());
         }
     }
-    println!("{s}");
+    emit(&s);
 }
 
 /// The study's harness itself: a fixed world run twice gives the same numbers.
