@@ -1086,6 +1086,9 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-DSP-128** On a scope with a sector config (OA-FLT-063) and a position named by `ACTOR`, a flight whose owner
   sector the position holds is drawn owned and one with another owner not owned, read at each frame cutoff, so a
   move shows from the next frame. The position is the actor unit's name (`SECTOR1`, `SECTOR2`).
+  - **No position.** An `ACTOR` that is no position in the config clears the position, so the marks are those of
+    no scope and not the previous actor's. A position that holds no sector owns nothing: every flight with an owner
+    is drawn not owned, which is not the same as no scope.
   - **Unchanged.** Without a sector config, or before `ACTOR`, the ownership marks are the ones the profile gave
     (none on the console), byte for byte; no frame, row or byte reservation is added.
   - **Needs action.** The handoffs a change leaves needing action are listed by ident in `SECTORS` and in the plan, not on

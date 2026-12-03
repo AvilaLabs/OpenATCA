@@ -235,9 +235,16 @@
   - **Audit.** Every move and undo is a controller entry on the session's entry chain with its principal and time,
     accepted or refused, and is recorded before it takes effect. With no audit chain it is refused, saying so. The
     list and the plan are queries and are not recorded. Which position this console is (the position named as the
-    actor unit) is set at `ACTOR`, logged and not audited, as the picture's setting and not an entry.
-  - **Log.** Input record 26 carries the command (a move, an undo or the scope), so a replay with the same config file
-    gives the same evidence; replayed without it, the first sector record differs.
+    actor unit) is set at `ACTOR`, logged and not audited, as the picture's setting and not an entry. An actor that is
+    no position in the config, or no local unit, is logged as a scope of none and the console row says why.
+  - **Log.** Input record 26 carries the command (a move, an undo, the scope or the config digest), so a replay with
+    the same config file gives the same evidence. The first sector record is the SHA-256 of the config file the run
+    was given; a replay given another file is refused at that record naming both digests, and a replay given none is
+    refused `sectors not configured`. Without `--sector-config` no byte is logged.
+  - **Faults.** Nothing a controller types, a stale version, a full flight table, or a failed audit write ends the
+    session or withholds a frame: each is a refusal shown on the console row with its reason, and a failed audit write
+    changes nothing. A failed log write stops the log as it does for every input (holds too): the move, already audited,
+    is applied, counted as not logged and the strip says so.
   - **Limits.** Reserved when the config is given: the plan (about 2.5 KiB) and 4,096 remembered handoffs of about 80
     bytes. A command copies both, allocates at most 4,096 flight facts and plan items once for that command, and
     does one pass over the flight table and the library's one sort of at most 4,096 flights.

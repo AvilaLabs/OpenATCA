@@ -2300,6 +2300,23 @@ pub fn regional_enable_sectors(
     Ok(())
 }
 
+/// Whether the session has sectors and `position` is one the config registers; `None` without
+/// sectors.
+pub fn regional_sector_position_known(
+    runtime: &RegionalRuntime,
+    position: &[u8; 8],
+) -> Option<bool> {
+    runtime
+        .sectors
+        .as_deref()
+        .map(|sectors| sectors.has_position(position))
+}
+
+/// The digest of the sector config the session runs under, `None` without sectors.
+pub fn regional_sector_config_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    runtime.sectors.as_deref().map(|s| s.config_sha256())
+}
+
 /// Whether the session has sectors.
 pub fn regional_has_sectors(runtime: &RegionalRuntime) -> bool {
     runtime.sectors.is_some()
@@ -2327,13 +2344,16 @@ pub fn regional_sector(
     if runtime.failed {
         return Err(refusal("session failed; reconstruct before a sector entry"));
     }
-    if let SectorRequest::Scope { position } = &command.request {
+    if let SectorRequest::Scope { .. } | SectorRequest::Config { .. } = &command.request {
         let Some(sectors) = runtime.sectors.as_deref_mut() else {
             return Err(refusal(NOT_CONFIGURED));
         };
-        sectors
-            .set_scope(*position)
-            .map_err(|reason| refusal(&reason))?;
+        match &command.request {
+            SectorRequest::Scope { position } => sectors.set_scope(*position),
+            SectorRequest::Config { sha256 } => sectors.check_config(sha256),
+            SectorRequest::Move { .. } | SectorRequest::Undo { .. } => Ok(()),
+        }
+        .map_err(|reason| refusal(&reason))?;
         return Ok(SectorReceipt {
             version: sectors.version(),
             audit_sequence: 0,

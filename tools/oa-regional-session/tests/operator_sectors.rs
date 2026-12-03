@@ -179,6 +179,80 @@ fn without_a_config_every_sector_command_is_refused_and_a_move_needs_an_actor_wi
     cleanup(&[&config, &other], &output);
 }
 
+/// Unit 1 is a position here and unit 2 is not.
+const CONFIG_ONE: &str = "sector SECTOR1\nsector SECTOR2\nposition SECTOR1\nposition POS9\n\
+    assign SECTOR1 SECTOR1\nassign SECTOR2 POS9\n";
+
+// Derivation: the ACTOR is unit 1 for frames 2 and 3, unit 2 (no position) for frames 4 and 5 and
+// unit 1 again for frame 6, a setting at each ACTOR taking effect at the next cutoff. Frames 2 and 3
+// are those of a run that stays unit 1; frames 4 and 5 are those of a run with no config (today's
+// marks), and differ from the unit 1 run's; frame 6 is unit 1's again. The refused setting is
+// logged as a scope of none, so the replay with the same file agrees, and the row says why.
+// REQ: OA-DSP-128
+#[test]
+fn an_actor_that_is_no_position_clears_the_marks_and_a_replay_does_the_same() {
+    let config = temp_path("one");
+    fs::write(&config, CONFIG_ONE).unwrap();
+    let swing = "NEXT\nNEXT\nACTOR 1\nNEXT\nNEXT\nACTOR 2\nNEXT\nNEXT\nACTOR 1\nNEXT\nQUIT\n";
+    let steady = "NEXT\nNEXT\nACTOR 1\nNEXT\nNEXT\nNEXT\nNEXT\nNEXT\nQUIT\n";
+    let plain = "NEXT\nNEXT\nNEXT\nNEXT\nNEXT\nNEXT\nNEXT\nQUIT\n";
+    let (journal, swung, swing_log) = session(swing, Some(&config));
+    let (_, kept, kept_log) = session(steady, Some(&config));
+    let (_, base, base_log) = session(plain, None);
+    let (s, k, b) = (frames(&swung), frames(&kept), frames(&base));
+    assert_eq!((s.len(), k.len(), b.len()), (7, 7, 7));
+    assert_eq!(s[..4], k[..4]);
+    assert_eq!(s[4..6], b[4..6], "no scope draws today's marks");
+    assert_ne!(s[4], k[4], "and not the sectors of unit 1");
+    assert_eq!(s[6], k[6], "unit 1 again draws its sectors");
+    assert!(console_rows(&journal)
+        .iter()
+        .any(|r| r
+            == "ACTOR 2 | NOT A SECTOR POSITION: SECTOR2 is not a position in the sector config"));
+    let evidence = PathBuf::from(format!("{}.evidence", swing_log.display()));
+    let report = replay_input_log_with_sectors(
+        &swing_log,
+        &ModelSource::Synthetic,
+        Some(&evidence),
+        None,
+        Some(&config),
+    )
+    .expect("the replay matches");
+    assert!(report.contains("replay matches live evidence"), "{report}");
+    for (o, l) in [(&swung, &swing_log), (&kept, &kept_log), (&base, &base_log)] {
+        let evidence = PathBuf::from(format!("{}.evidence", l.display()));
+        cleanup(&[l, &evidence], o);
+    }
+    cleanup(&[&config], &base);
+}
+
+// Derivation: a replay given a config file with one more comment line has another digest; the
+// first record of the log names the file the session ran under, so the replay is refused there, by
+// the digests, and not only by later evidence.
+// REQ: OA-FLT-063
+#[test]
+fn a_replay_given_another_sector_config_is_refused_by_name() {
+    let config = config_file();
+    let (_, output, log) = session("NEXT\nNEXT\nACTOR 1\nQUIT\n", Some(&config));
+    let other = temp_path("other-config");
+    fs::write(&other, format!("{CONFIG}# a comment\n")).unwrap();
+    let evidence = PathBuf::from(format!("{}.evidence", log.display()));
+    let error = replay_input_log_with_sectors(
+        &log,
+        &ModelSource::Synthetic,
+        Some(&evidence),
+        None,
+        Some(&other),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("is not the one the log was written under"),
+        "{error}"
+    );
+    assert!(error.contains("record 1"), "{error}");
+    cleanup(&[&log, &evidence, &config, &other], &output);
+}
+
 fn args(extra: &[&str]) -> Result<Option<PathBuf>, String> {
     let mut all: Vec<String> = [
         "--input",
@@ -272,6 +346,10 @@ fn the_ownership_marks_follow_the_sectors_the_position_holds_and_no_config_chang
     assert_ne!(
         held_frames[2], base_frames[2],
         "a held sector draws as owned"
+    );
+    assert_ne!(
+        moved_frames[2], base_frames[2],
+        "a position with no sector owns nothing, which is not the same as no scope"
     );
     for (o, l) in [
         (&base, &base_log),

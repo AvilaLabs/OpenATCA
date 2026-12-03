@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 //! oa-sector-plan: the pure core of combining and splitting sectors (tracker row w4-18). Class:
-//! core (RULESET B1, B7). A library only: nothing here is wired to a session or a display.
+//! core (RULESET B1, B7). A library: the operated console runs it (`oa-regional-session`,
+//! OA-FLT-063); nothing here holds a flight or writes an audit record.
 //!
 //! * A fixed set of basic sectors and a fixed set of positions are registered, then one
 //!   configuration is set: every sector is assigned to exactly one position. A position may hold

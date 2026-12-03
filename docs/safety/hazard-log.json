@@ -6186,6 +6186,26 @@
           "requirement_id": "OA-FLT-063",
           "file": "tools/oa-regional-session/tests/operator_sectors.rs",
           "test_name": "the_sector_config_is_one_file_named_once_and_a_bad_file_stops_the_run_by_line"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/tests/operator_sectors.rs",
+          "test_name": "a_replay_given_another_sector_config_is_refused_by_name"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "the_config_digest_is_the_files_and_another_file_is_refused_by_both_digests"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/tests/sector_failures.rs",
+          "test_name": "a_failing_audit_write_refuses_the_move_and_changes_nothing"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/tests/sector_failures.rs",
+          "test_name": "a_failing_log_write_stops_the_log_and_not_the_session"
         }
       ],
       "proof_refs": []
@@ -7404,6 +7424,16 @@
           "requirement_id": "OA-DSP-128",
           "file": "tools/oa-regional-session/tests/operator_sectors.rs",
           "test_name": "the_ownership_marks_follow_the_sectors_the_position_holds_and_no_config_changes_no_frame"
+        },
+        {
+          "requirement_id": "OA-DSP-128",
+          "file": "tools/oa-regional-session/tests/operator_sectors.rs",
+          "test_name": "an_actor_that_is_no_position_clears_the_marks_and_a_replay_does_the_same"
+        },
+        {
+          "requirement_id": "OA-DSP-128",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "a_scope_is_set_cleared_and_never_kept_by_a_refused_setting"
         }
       ],
       "proof_refs": []

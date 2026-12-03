@@ -1099,7 +1099,7 @@ impl SessionRunner {
             Action::Select(address) => self.select(address, ordinal)?,
             Action::Actor(unit) => {
                 self.actor = Some(unit);
-                let note = self.sector_scope(unit)?;
+                let note = self.sector_scope(unit);
                 operator_journal_push(
                     &mut self.journal,
                     format!(
@@ -1591,18 +1591,57 @@ impl SessionRunner {
     }
 
     /// Tells a session that has sectors which position this console is: the position named as the
-    /// actor unit. A unit that is no position in the config is said so on the console row, and the
-    /// picture keeps what it had. With no sectors nothing is logged and nothing changes.
-    fn sector_scope(&mut self, unit: u32) -> Result<String, String> {
-        if !crate::runtime::regional_has_sectors(&self.runtime) {
-            return Ok(String::new());
-        }
-        let position = usize::try_from(unit)
+    /// actor unit. A unit that is no position in the config, or no local unit, clears the scope
+    /// (a scope of none is what is logged, so a replay does the same), the picture goes back to
+    /// its unchanged marks, and the console row says why. With no sectors nothing is logged and
+    /// nothing changes. Never an error: a failure of the input is a note on the row.
+    fn sector_scope(&mut self, unit: u32) -> String {
+        let local = usize::try_from(unit)
             .ok()
             .and_then(|n| n.checked_sub(1))
             .and_then(|at| crate::commands::UNITS.get(at))
-            .copied()
-            .ok_or("ACTOR is not a local unit")?;
+            .copied();
+        let position = match (
+            local,
+            local.and_then(|p| crate::runtime::regional_sector_position_known(&self.runtime, &p)),
+        ) {
+            (_, None) => return String::new(),
+            (Some(position), Some(true)) => Some(position),
+            (None, Some(_)) => {
+                self.log_scope(unit, None);
+                return " | NOT A SECTOR POSITION: the ACTOR is not a local unit".into();
+            }
+            (Some(position), Some(false)) => {
+                self.log_scope(unit, None);
+                return format!(
+                    " | NOT A SECTOR POSITION: {} is not a position in the sector config",
+                    crate::sectors::name_text(&position)
+                );
+            }
+        };
+        self.log_scope(unit, position)
+            .map_or_else(String::new, |reason| format!(" | SCOPE REFUSED: {reason}"))
+    }
+
+    /// Logs the digest of the sector config once at the start, so a replay given another file is
+    /// refused by name at the first record. Nothing without sectors: no byte is logged.
+    fn log_sector_config(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_sector_config_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        let command = crate::sectors::SectorCommand {
+            principal: 0,
+            time_ns: 0,
+            request: crate::sectors::SectorRequest::Config { sha256 },
+        };
+        match self.input(&LogInput::Sector(command))?.outcome {
+            Outcome::Sector(outcome) => outcome.map(|_| ()).map_err(|refusal| refusal.reason),
+            _ => Err("unexpected evidence for the sector config".into()),
+        }
+    }
+
+    /// Logs and applies one scope setting; the reason when the session refused it.
+    fn log_scope(&mut self, unit: u32, position: Option<[u8; 8]>) -> Option<String> {
         let command = crate::sectors::SectorCommand {
             principal: u64::from(unit),
             time_ns: self
@@ -1611,14 +1650,11 @@ impl SessionRunner {
                 .map_or(0, |frame| frame.surveillance.time_ns),
             request: crate::sectors::SectorRequest::Scope { position },
         };
-        let applied = self.input(&LogInput::Sector(command))?;
-        Ok(match applied.outcome {
-            Outcome::Sector(outcome) => match *outcome {
-                Err(refusal) => format!(" | NOT A SECTOR POSITION: {}", refusal.reason),
-                Ok(_) => String::new(),
-            },
-            _ => String::new(),
-        })
+        let applied = self.input(&LogInput::Sector(command)).ok()?;
+        match applied.outcome {
+            Outcome::Sector(outcome) => outcome.err().map(|refusal| refusal.reason),
+            _ => Some("unexpected evidence".into()),
+        }
     }
 
     /// A sector command. A move or undo acts as the actor unit, is dated by the session clock of
@@ -1667,7 +1703,8 @@ impl SessionRunner {
         };
         let applied = self.input(&LogInput::Sector(command))?;
         let Outcome::Sector(outcome) = applied.outcome else {
-            return Err(format!("unexpected evidence {}", applied.evidence.line()));
+            let line = format!("{text} REFUSED: unexpected evidence");
+            return self.update_overlay(&line, ordinal, stamp);
         };
         match *outcome {
             Ok(receipt) => {
@@ -2383,35 +2420,33 @@ fn init_runner_with_holds(
         .map(|path| FileLog::create(path, model_sha))
         .transpose()?;
     let side = start_entry_audit(&mut runtime, log.as_mut(), output)?;
-    Ok((
-        SessionRunner {
-            runtime,
-            local_activation,
-            processor_report,
-            batches,
-            next_batch: 0,
-            set_aside: SetAsideRows::default(),
-            next_sequence: [0; 5],
-            next_action: 0,
-            selected: None,
-            actor: None,
-            queue: Vec::with_capacity(MAX_OPERATOR_QUEUE),
-            last_entry: None,
-            recent_results: Vec::new(),
-            current_frame: None,
-            journal: operator_journal_new(),
-            frame_manifest: Vec::with_capacity(MAX_FRAMES),
-            output: output.to_path_buf(),
-            settings_sha256,
-            console_redraws: 0,
-            wall_start: start,
-            input_loss_unresolved: false,
-            log,
-            side,
-        },
-        model_sha,
-        executable_sha,
-    ))
+    let mut runner = SessionRunner {
+        runtime,
+        local_activation,
+        processor_report,
+        batches,
+        next_batch: 0,
+        set_aside: SetAsideRows::default(),
+        next_sequence: [0; 5],
+        next_action: 0,
+        selected: None,
+        actor: None,
+        queue: Vec::with_capacity(MAX_OPERATOR_QUEUE),
+        last_entry: None,
+        recent_results: Vec::new(),
+        current_frame: None,
+        journal: operator_journal_new(),
+        frame_manifest: Vec::with_capacity(MAX_FRAMES),
+        output: output.to_path_buf(),
+        settings_sha256,
+        console_redraws: 0,
+        wall_start: start,
+        input_loss_unresolved: false,
+        log,
+        side,
+    };
+    runner.log_sector_config()?;
+    Ok((runner, model_sha, executable_sha))
 }
 
 fn close_output(

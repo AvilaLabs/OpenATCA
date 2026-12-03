@@ -516,7 +516,7 @@ fn idents_are_named_up_to_three_then_counted() {
 
 // Derivation: tag 26, then the principal (8 bytes), the time (8) and the request tag (1). A move
 // carries a version (8), the position (8), a count (2) and each sector (8), so a move of two is
-// 8 + 8 + 1 + 8 + 8 + 2 + 16 = 51 bytes; an undo is 8 + 8 + 1 + 8 = 25; a scope is 8 + 8 + 1 + 8 = 25.
+// 8 + 8 + 1 + 8 + 8 + 2 + 16 = 51 bytes; an undo is 8 + 8 + 1 + 8 = 25; a scope is 8 + 8 + 1 + 8 = 25, a scope of none 17 and a config 17 + 32 = 49.
 // REQ: OA-FLT-063
 #[test]
 fn a_sector_command_has_its_exact_bytes_and_round_trips_in_every_form() {
@@ -547,11 +547,26 @@ fn a_sector_command_has_its_exact_bytes_and_round_trips_in_every_form() {
         principal: 1,
         time_ns: 0,
         request: SectorRequest::Scope {
-            position: name("POS1"),
+            position: Some(name("POS1")),
         },
     });
     let (kind, body) = encode_input(&scope).unwrap();
     assert_eq!((kind, body.len(), body[16]), (26, 25, 2));
+    let no_scope = LogInput::Sector(SectorCommand {
+        principal: 2,
+        time_ns: 5,
+        request: SectorRequest::Scope { position: None },
+    });
+    let (kind, body) = encode_input(&no_scope).unwrap();
+    assert_eq!((kind, body.len(), body[16]), (26, 17, 3));
+    let config = LogInput::Sector(SectorCommand {
+        principal: 0,
+        time_ns: 0,
+        request: SectorRequest::Config { sha256: [7; 32] },
+    });
+    let (kind, body) = encode_input(&config).unwrap();
+    assert_eq!((kind, body.len(), body[16]), (26, 49, 4));
+    assert_eq!(&body[17..], &[7u8; 32]);
     let empty = LogInput::Sector(SectorCommand {
         principal: 1,
         time_ns: -1,
@@ -564,7 +579,7 @@ fn a_sector_command_has_its_exact_bytes_and_round_trips_in_every_form() {
         time_ns: 1,
         request: mv(&max_refs, "P", 0),
     });
-    let all = [mv2, undo, scope, empty, full];
+    let all = [mv2, undo, scope, no_scope, config, empty, full];
     let adaptation = [4u8; 32];
     let mut writer =
         crate::input_log::InputLogWriter::new(Vec::new(), adaptation, 100, 1 << 20).unwrap();
@@ -580,7 +595,7 @@ fn a_sector_command_has_its_exact_bytes_and_round_trips_in_every_form() {
     assert!(reader.next_record().unwrap().is_none());
 }
 
-// Derivation: the request tag is byte 16 of the body, and 3 is the first tag that names nothing. A
+// Derivation: the request tag is byte 16 of the body, and 5 is the first tag that names nothing. A
 // move that says 129 sectors is over the limit of 128 and is refused before its sectors are read;
 // a body one byte short or one byte long is refused; so is a move whose count says more than is
 // there.
@@ -596,7 +611,7 @@ fn a_malformed_sector_record_is_refused_by_name() {
     let decode = |bytes: &[u8]| crate::input_log::decode_input(26, bytes);
     assert_eq!(decode(&body).unwrap(), good);
     let mut bad = body.clone();
-    bad[16] = 3;
+    bad[16] = 5;
     assert!(decode(&bad).is_err());
     let mut over = body.clone();
     over[33..35].copy_from_slice(&129u16.to_le_bytes());
@@ -629,4 +644,44 @@ fn the_position_names_are_typed_as_the_display_draws_a_unit() {
     assert!(parse_name("").is_err());
     assert!(parse_name("a").is_err());
     assert!(parse_name("A-1").is_err());
+}
+
+// REQ: OA-FLT-063, OA-DSP-128
+#[test]
+fn a_scope_is_set_cleared_and_never_kept_by_a_refused_setting() {
+    let mut s = session().unwrap();
+    assert_eq!(s.scope(), None);
+    s.set_scope(Some(name("POS3"))).unwrap();
+    assert_eq!(s.scope(), Some(name("POS3")));
+    // A position that holds no sector is a scope that owns nothing, which is not no scope.
+    assert!(s.held_by(&name("POS3")).is_empty());
+    s.set_scope(Some(name("POS1"))).unwrap();
+    assert_eq!(s.scope(), Some(name("POS1")));
+    let refused = s.set_scope(Some(name("NOPE"))).unwrap_err();
+    assert_eq!(refused, "NOPE is not a position in the sector config");
+    assert_eq!(s.scope(), None, "a refused setting leaves no scope behind");
+    s.set_scope(Some(name("POS2"))).unwrap();
+    s.set_scope(None).unwrap();
+    assert_eq!(s.scope(), None);
+}
+
+// Derivation: the digest is the SHA-256 of the file's bytes; a file with one more byte has another.
+// REQ: OA-FLT-063
+#[test]
+fn the_config_digest_is_the_files_and_another_file_is_refused_by_both_digests() {
+    let a = parse_config(CONFIG.as_bytes()).unwrap();
+    let b = parse_config(format!("{CONFIG}\n").as_bytes()).unwrap();
+    let sa = SectorSession::new(&a).unwrap();
+    let sb = SectorSession::new(&b).unwrap();
+    assert_eq!(sa.config_sha256(), oa_sha256::sha256(CONFIG.as_bytes()));
+    assert!(sa.check_config(&sa.config_sha256()).is_ok());
+    let error = sa.check_config(&sb.config_sha256()).unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "sector config {} is not the one the log was written under, {}",
+            oa_sha256::to_hex(&sa.config_sha256()),
+            oa_sha256::to_hex(&sb.config_sha256())
+        )
+    );
 }

@@ -480,9 +480,16 @@ pub fn encode_sector_command(enc: &mut Enc, command: &SectorCommand) -> Result<(
             enc.u8(1);
             enc.u64(*version);
         }
-        SectorRequest::Scope { position } => {
+        SectorRequest::Scope {
+            position: Some(position),
+        } => {
             enc.u8(2);
             enc.raw(position);
+        }
+        SectorRequest::Scope { position: None } => enc.u8(3),
+        SectorRequest::Config { sha256 } => {
+            enc.u8(4);
+            enc.raw(sha256);
         }
     }
     Ok(())
@@ -513,8 +520,10 @@ pub fn decode_sector_command(dec: &mut Dec<'_>) -> Result<SectorCommand, CodecEr
             version: dec.u64()?,
         },
         2 => SectorRequest::Scope {
-            position: dec.arr()?,
+            position: Some(dec.arr()?),
         },
+        3 => SectorRequest::Scope { position: None },
+        4 => SectorRequest::Config { sha256: dec.arr()? },
         tag => return Err(CodecError::UnknownTag("sector request", tag)),
     };
     Ok(SectorCommand {

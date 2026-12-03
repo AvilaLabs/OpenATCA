@@ -103,6 +103,7 @@ pub fn name_text(name: &[u8; 8]) -> String {
 // A7.2: cold struct, size guard waived; one per run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SectorConfig {
+    sha256: [u8; 32],
     sectors: Vec<SectorId>,
     positions: Vec<PositionId>,
     initial: Vec<Assignment>,
@@ -121,6 +122,7 @@ pub fn parse_config(bytes: &[u8]) -> Result<SectorConfig, String> {
     }
     let text = std::str::from_utf8(bytes).map_err(|_| "sector config is not text".to_owned())?;
     let mut config = SectorConfig {
+        sha256: oa_sha256::sha256(bytes),
         sectors: Vec::new(),
         positions: Vec::new(),
         initial: Vec::new(),
@@ -234,7 +236,12 @@ pub enum SectorRequest {
     /// This console is `position`: what counts as owned on the scope follows the sectors it holds.
     /// A setting of the picture, not an entry, so it is not audited.
     Scope {
-        position: PositionId,
+        position: Option<PositionId>,
+    },
+    /// The digest of the sector config file the run was given. Logged once at the start so a
+    /// replay given another file is refused by name. Not an entry and not audited.
+    Config {
+        sha256: [u8; 32],
     },
 }
 
@@ -253,6 +260,7 @@ impl SectorRequest {
             Self::Move { .. } => "move",
             Self::Undo { .. } => "undo",
             Self::Scope { .. } => "scope",
+            Self::Config { .. } => "config",
         }
     }
 }
@@ -369,6 +377,7 @@ pub struct SectorSession {
     state: SectorState,
     positions: Vec<PositionId>,
     scope: Option<PositionId>,
+    sha256: [u8; 32],
 }
 
 /// The sector a flight's open handoff goes to now, or `None` when it has none or the flight is not
@@ -394,6 +403,7 @@ impl SectorSession {
             },
             positions: config.positions.clone(),
             scope: None,
+            sha256: config.sha256,
         }))
     }
 
@@ -463,9 +473,15 @@ impl SectorSession {
         apply(&mut trial, facts, request, 1, 1).map(|applied| applied.summary)
     }
 
-    /// Sets the position this console is.
-    pub(crate) fn set_scope(&mut self, position: PositionId) -> Result<(), String> {
+    /// Sets the position this console is, or clears it. A position that is not registered
+    /// clears it too, so a refused setting never leaves another console's sectors marked.
+    pub(crate) fn set_scope(&mut self, position: Option<PositionId>) -> Result<(), String> {
+        let Some(position) = position else {
+            self.scope = None;
+            return Ok(());
+        };
         if !self.has_position(&position) {
+            self.scope = None;
             return Err(format!(
                 "{} is not a position in the sector config",
                 name_text(&position)
@@ -473,6 +489,24 @@ impl SectorSession {
         }
         self.scope = Some(position);
         Ok(())
+    }
+
+    /// Checks the digest of the config file a log was written under against this session's.
+    pub(crate) fn check_config(&self, logged: &[u8; 32]) -> Result<(), String> {
+        if *logged == self.sha256 {
+            Ok(())
+        } else {
+            Err(format!(
+                "sector config {} is not the one the log was written under, {}",
+                oa_sha256::to_hex(&self.sha256),
+                oa_sha256::to_hex(logged)
+            ))
+        }
+    }
+
+    /// The digest of the config file this session runs under.
+    pub fn config_sha256(&self) -> [u8; 32] {
+        self.sha256
     }
 }
 
@@ -596,7 +630,9 @@ fn target_of(plan: &SectorPlan, request: &SectorRequest) -> Result<Vec<Assignmen
                 Ok(target)
             }
         }
-        SectorRequest::Scope { .. } => Err("a scope setting is not a change".into()),
+        SectorRequest::Scope { .. } | SectorRequest::Config { .. } => {
+            Err("a setting is not a change".into())
+        }
     }
 }
 
@@ -610,7 +646,9 @@ fn apply(
 ) -> Result<Applied, String> {
     let expected_version = match request {
         SectorRequest::Move { version, .. } | SectorRequest::Undo { version } => *version,
-        SectorRequest::Scope { .. } => return Err("a scope setting is not a change".into()),
+        SectorRequest::Scope { .. } | SectorRequest::Config { .. } => {
+            return Err("a setting is not a change".into())
+        }
     };
     let target = target_of(&state.plan, request)?;
     let eval = evaluate(&state.plan, facts)?;
@@ -717,7 +755,7 @@ fn audit_event(
         SectorRequest::Undo { version } => {
             let _ = writeln!(details, "version\t{version}");
         }
-        SectorRequest::Scope { .. } => {}
+        SectorRequest::Scope { .. } | SectorRequest::Config { .. } => {}
     }
     match outcome {
         Ok(applied) => {
