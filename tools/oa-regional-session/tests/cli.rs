@@ -70,8 +70,15 @@ fn reports_failure_counts_and_creates_no_partial_output() {
     let header = sample_rows.next().expect("sample has a header");
     let admitted = sample_rows.next().expect("sample has an event");
     let unexamined = sample_rows.next().expect("sample has a second event");
-    fs::write(&input, format!("{header}\n{admitted}\nbad\n{unexamined}\n"))
-        .expect("write malformed protocol input");
+    // A source time after its receipt breaks the log's own time guard and still stops the stage
+    // (a row that merely does not parse is set aside; see the test below).
+    let late = admitted.replacen("\t1000000000\t900000000\t", "\t900000000\t1000000000\t", 1);
+    assert_ne!(late, admitted);
+    fs::write(
+        &input,
+        format!("{header}\n{admitted}\n{late}\n{unexamined}\n"),
+    )
+    .expect("write malformed protocol input");
 
     let result = Command::new(env!("CARGO_BIN_EXE_oa-regional-session"))
         .arg("stage")
@@ -88,6 +95,51 @@ fn reports_failure_counts_and_creates_no_partial_output() {
     assert!(
         stderr.contains("normalized_event_rows admitted=1 refused=1 unexamined=1 denominator=3")
     );
+    fs::remove_dir_all(root).expect("remove isolated test directory");
+}
+
+// REQ: OA-REG-072
+#[test]
+fn stage_sets_a_row_that_does_not_parse_aside_and_reports_its_line() {
+    let _serial = CLI_PROCESS_LOCK.lock().expect("CLI fixture process lock");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock follows the Unix epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "oa-regional-session-aside-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&root).expect("create isolated test directory");
+    let sample = include_str!("../examples/synthetic-normalized.tsv");
+    let mut rows = sample.lines();
+    let header = rows.next().expect("sample has a header");
+    let first = rows.next().expect("sample has an event");
+    let second = rows.next().expect("sample has a second event");
+    let report_of = |name: &str, text: String| {
+        let input = root.join(format!("{name}.tsv"));
+        let output = root.join(format!("{name}-out"));
+        fs::write(&input, text).expect("write input");
+        let result = Command::new(env!("CARGO_BIN_EXE_oa-regional-session"))
+            .args(["stage", "--input"])
+            .arg(&input)
+            .arg("--out")
+            .arg(&output)
+            .output()
+            .expect("run the local CLI binary");
+        assert!(result.status.success(), "{name}");
+        fs::read_to_string(output.join("session-report.tsv")).expect("report")
+    };
+    let clean = report_of("clean", format!("{header}\n{first}\n{second}\n"));
+    assert!(!clean.contains("rows_set_aside"));
+    let dirty = report_of("dirty", format!("{header}\n{first}\nbad\n{second}\n"));
+    assert!(dirty.contains("rows_set_aside\t1\nrow_set_aside\t3\tBadFieldCount\n"));
+    let without_aside: String = dirty
+        .lines()
+        .filter(|line| !line.starts_with("rows_set_aside") && !line.starts_with("row_set_aside"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(without_aside, clean);
     fs::remove_dir_all(root).expect("remove isolated test directory");
 }
 
