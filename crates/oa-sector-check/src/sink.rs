@@ -12,6 +12,20 @@ pub(crate) struct Sink<'a> {
     stored: usize,
     blocking: usize,
     near_misses: usize,
+    /// How much work reached the exact tests; only the tests read it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) tested: Tested,
+}
+
+/// The counts of the pairs and vertices that reached an exact test, after any prefilter: edge
+/// pairs for crossings, edge and vertex pairs for splitting, vertex and edge pairs for near
+/// misses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived
+pub(crate) struct Tested {
+    pub(crate) crossings: usize,
+    pub(crate) splits: usize,
+    pub(crate) near: usize,
 }
 
 impl<'a> Sink<'a> {
@@ -21,6 +35,11 @@ impl<'a> Sink<'a> {
             stored: 0,
             blocking: 0,
             near_misses: 0,
+            tested: Tested {
+                crossings: 0,
+                splits: 0,
+                near: 0,
+            },
         }
     }
 
