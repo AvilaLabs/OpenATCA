@@ -95,6 +95,7 @@ pub mod sectors;
 #[cfg(test)]
 mod sectors_tests;
 pub mod session;
+pub mod stage_clock;
 mod strip_row;
 pub mod surveillance;
 pub mod track_counts;

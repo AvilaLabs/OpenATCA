@@ -7,6 +7,7 @@ use crate::block_grid::{
 };
 use crate::block_marks::{flash_clock_ns, held_ownership_marks, scene_marks, SceneMarks};
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
+use crate::stage_clock::{self, Stage};
 use crate::track_counts::{
     alert_track_lost_text, tracker_stats_delta, tracks_not_shown_text, LostAlertTrack,
     TrackLossFrame, TrackLossState,
@@ -3653,7 +3654,10 @@ fn prepare_current_frame_rows(
     s: &mut Surveillance,
     time_ns: i64,
 ) -> Result<PreparedFrameRows, String> {
+    let rows_mark = stage_clock::enter(Stage::PrepareRows);
+    let advance_mark = stage_clock::enter(Stage::TrackerAdvance);
     tracker_advance(&mut s.tracker, time_ns, &mut s.drain);
+    stage_clock::leave(advance_mark);
     if let Some(before) = s.outage_tracks.take() {
         let dropped = before
             .iter()
@@ -3743,6 +3747,7 @@ fn prepare_current_frame_rows(
     }
     s.frame_index = Some(index);
     settle_first_reports(s, time_ns, &prepared.live_now);
+    stage_clock::leave(rows_mark);
     Ok(prepared)
 }
 
@@ -4078,15 +4083,22 @@ fn run_frame_products(
     }
     crate::alert_control::housekeeping(&mut s.inhibits, &mut s.ended_controls, context.time_ns);
     let msaw = match s.msaw.as_mut() {
-        Some(service) => Some(crate::msaw_bridge::regional_msaw_cycle(
-            service,
-            context.time_ns,
-            context.msaw_rows,
-            &mut s.states,
-            &mut s.inhibits,
-        )?),
+        Some(service) => {
+            let msaw_mark = stage_clock::enter(Stage::Msaw);
+            let cycle = crate::msaw_bridge::regional_msaw_cycle(
+                service,
+                context.time_ns,
+                context.msaw_rows,
+                &mut s.states,
+                &mut s.inhibits,
+            );
+            stage_clock::leave(msaw_mark);
+            Some(cycle)
+        }
         None => None,
     };
+    let msaw = msaw.transpose()?;
+    let ca_mark = stage_clock::enter(Stage::ConflictAlert);
     let ca = ca_cycle_with_inhibits(
         &mut s.ca,
         context.time_ns,
@@ -4096,6 +4108,7 @@ fn run_frame_products(
         &mut s.states,
         &mut s.inhibits,
     );
+    stage_clock::leave(ca_mark);
     end_pairs_without_alert(s, context.tracks, context.time_ns);
     if let Some(ledger) = s.ca_onsets.as_mut() {
         ledger.observe(
@@ -4347,6 +4360,7 @@ fn render_scope_frame(
     s: &mut Surveillance,
     context: ScopeRenderContext<'_>,
 ) -> Result<ScopeRenderOutput, String> {
+    let build_mark = stage_clock::enter(Stage::ScopeBuild);
     let mut store = RowStore::default();
     if context.include_surveillance {
         let mut buf = ColumnBuf::default();
@@ -4364,7 +4378,9 @@ fn render_scope_frame(
         context.ca_suppressed_open,
         context.time_ns,
     );
-    let info = build_scope(s, &store, &context, newest_track, &ca_inhibited)?;
+    let built = build_scope(s, &store, &context, newest_track, &ca_inhibited);
+    stage_clock::leave(build_mark);
+    let info = built?;
     let safety_stats = info
         .safety_stats
         .ok_or("regional scope omitted safety-layer accounting")?;
@@ -4395,7 +4411,8 @@ fn render_scope_frame(
         context.traffic_block_policies,
     ));
     let mut counts = BlockCounts::default();
-    let mut map_labels_yielded = declutter_blocks(
+    let declutter_mark = stage_clock::enter(Stage::Declutter);
+    let first_yield = declutter_blocks(
         &mut s.scope.list,
         &BlockPass {
             projection: &s.scope.view.proj,
@@ -4408,7 +4425,9 @@ fn render_scope_frame(
         &mut s.traffic_blocks,
         &mut counts,
         &mut s.block_grid,
-    )?;
+    );
+    stage_clock::leave(declutter_mark);
+    let mut map_labels_yielded = first_yield?;
     let appended_text_start = s.scope.list.texts.x.len();
     let names = current_callsigns(s, context.tracks);
     let ca_overlay = render_ca_overlay_and_list(s, &context, &names)?;
@@ -4433,21 +4452,24 @@ fn render_scope_frame(
         context.tracks,
         &names,
     )?;
+    let declutter_mark = stage_clock::enter(Stage::Declutter);
+    let second_yield = declutter_blocks(
+        &mut s.scope.list,
+        &BlockPass {
+            projection: &s.scope.view.proj,
+            targets: &targets_columns(&s.scope.set),
+            symbol_only: &s.symbol_only_targets,
+            spans: &s.scope.spans,
+            obstacle_start: Some(appended_text_start),
+            keep_out: s.scope.furniture_rows,
+        },
+        &mut s.traffic_blocks,
+        &mut counts,
+        &mut s.block_grid,
+    );
+    stage_clock::leave(declutter_mark);
     map_labels_yielded = map_labels_yielded
-        .checked_add(declutter_blocks(
-            &mut s.scope.list,
-            &BlockPass {
-                projection: &s.scope.view.proj,
-                targets: &targets_columns(&s.scope.set),
-                symbol_only: &s.symbol_only_targets,
-                spans: &s.scope.spans,
-                obstacle_start: Some(appended_text_start),
-                keep_out: s.scope.furniture_rows,
-            },
-            &mut s.traffic_blocks,
-            &mut counts,
-            &mut s.block_grid,
-        )?)
+        .checked_add(second_yield?)
         .ok_or("map label yield count overflow")?;
     map_labels_yielded = map_labels_yielded
         .checked_add(yield_map_labels_against_appended_text(
@@ -4468,10 +4490,16 @@ fn render_scope_frame(
     // After the base is taken: the present-controls pass cuts back to it and marks again.
     append_unplaced_marks(&mut s.scope.list, &counts)?;
     append_data_block_notice(s)?;
-    replay_raster(&mut s.scope).map_err(err)?;
+    let raster_mark = stage_clock::enter(Stage::Raster);
+    let rastered = replay_raster(&mut s.scope);
+    stage_clock::leave(raster_mark);
+    rastered.map_err(err)?;
     apply_session_brightness(s)?;
     let warnings = surveillance_current_warnings(s)?;
-    let digest = frame_digest(&s.scope.spec, &s.scope.buf).map_err(err)?;
+    let digest_mark = stage_clock::enter(Stage::Digest);
+    let digest = frame_digest(&s.scope.spec, &s.scope.buf);
+    stage_clock::leave(digest_mark);
+    let digest = digest.map_err(err)?;
     Ok(ScopeRenderOutput {
         ca_overlay,
         safety_stats,
@@ -5177,11 +5205,14 @@ fn render_or_project(
     context: ScopeRenderContext<'_>,
 ) -> Result<FrameRender, String> {
     if !s.profile.render_scope {
+        let digest_mark = stage_clock::enter(Stage::Digest);
         let digest = if context.include_surveillance {
-            offline_projection_digest(context.time_ns, context.tracks, context.ca_presented)?
+            offline_projection_digest(context.time_ns, context.tracks, context.ca_presented)
         } else {
-            offline_projection_digest(context.time_ns, &[], &[])?
+            offline_projection_digest(context.time_ns, &[], &[])
         };
+        stage_clock::leave(digest_mark);
+        let digest = digest?;
         return Ok(FrameRender {
             ca_overlay: None,
             safety_stats: None,

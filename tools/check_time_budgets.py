@@ -5,7 +5,11 @@ The CI job runs `regional-scale-load --stages` for the head build and the base b
 (head-1, base-1, head-2, ...) on one runner and leaves the reports as `head-N.txt` and `base-N.txt`
 in one directory. A stage fails only when its median head/base ratio of window totals is at least
 MEDIAN_RATIO, every round's ratio is at least ROUND_RATIO, and the base time of the stage is at
-least MIN_SHARE of the whole step. Smaller stages are reported and not judged. A wide absolute
+least MIN_SHARE of the whole step. A stage of at least MID_SHARE and under MIN_SHARE is judged with
+the wider rule WIDE_MEDIAN_RATIO and WIDE_ROUND_RATIO, which two runs of identical code on a
+GitHub runner did not trip (see WIDE_SOURCE). A stage under MID_SHARE is reported and not judged.
+A stage that the base report lacks (a base commit from before the stage was measured) is reported
+and not judged. A wide absolute
 ceiling on the whole step (`.github/quality/time-budgets.json`) is a backstop. Only the stage
 rows of a report are read: they hold synthetic-load times and nothing else.
 """
@@ -19,6 +23,10 @@ from pathlib import Path
 MEDIAN_RATIO = 1.25
 ROUND_RATIO = 1.10
 MIN_SHARE = 0.05
+MID_SHARE = 0.01
+WIDE_MEDIAN_RATIO = 1.50
+WIDE_ROUND_RATIO = 1.20
+WIDE_SOURCE = "PROVISIONAL"
 WHOLE_STEP = "step, wall"
 COLUMN = "total_us"
 BASE_BUILD_FAILED = "base-build-failed"
@@ -115,8 +123,12 @@ def evaluate(heads, bases, ceiling_us, accepted, base_commit):
     if failures:
         return rows, failures, notes
     head_names, base_names = set(heads[0]), set(bases[0])
+    head_whole = statistics.median(r[WHOLE_STEP] for r in heads)
     for stage in sorted(head_names - base_names):
         notes.append(f"stage {stage!r}: new (in head, not in base); not judged")
+        head_med = statistics.median(r[stage] for r in heads)
+        share = head_med / head_whole if head_whole else 0.0
+        rows.append((stage, None, head_med, share, None, None, "new, not judged", []))
     for stage in sorted(base_names - head_names):
         notes.append(f"stage {stage!r}: gone (in base, not in head); not judged")
     whole_base = statistics.median(r[WHOLE_STEP] for r in bases)
@@ -130,22 +142,27 @@ def evaluate(heads, bases, ceiling_us, accepted, base_commit):
         accepted_max = accepted_ratio(accepted, stage, base_commit)
         if accepted_max is not None:
             limit = accepted_max
-        judged = share >= MIN_SHARE
-        slow = median >= limit and min(ratios) >= ROUND_RATIO
+        judged = share >= MID_SHARE
+        wide = judged and share < MIN_SHARE
+        round_limit = ROUND_RATIO
+        if wide:
+            limit = WIDE_MEDIAN_RATIO if accepted_max is None else accepted_max
+            round_limit = WIDE_ROUND_RATIO
+        slow = median >= limit and min(ratios) >= round_limit
         if not judged:
             verdict = "reported only (small)"
         elif slow:
-            verdict = "FAIL"
+            verdict = "FAIL (wide rule)" if wide else "FAIL"
             failures.append(
                 f"stage {stage!r}: median ratio {median:.3f} >= {limit:.2f} and every round >= "
-                f"{ROUND_RATIO:.2f} (lowest {min(ratios):.3f}); base {base_med} us, head {head_med} us"
+                f"{round_limit:.2f} (lowest {min(ratios):.3f}); base {base_med} us, head {head_med} us"
+                + (f"; share {share * 100:.1f}% is judged with the wide rule" if wide else "")
             )
         else:
-            verdict = "ok"
+            verdict = "ok (wide rule)" if wide else "ok"
         if accepted_max is not None and judged:
             verdict += f" (accepted up to {accepted_max:.2f})"
         rows.append((stage, base_med, head_med, share, median, min(ratios), verdict, ratios))
-    head_whole = statistics.median(r[WHOLE_STEP] for r in heads)
     if ceiling_us is not None and head_whole > ceiling_us:
         failures.append(
             f"whole step: head median {head_whole:.0f} us is over the ceiling {ceiling_us} us"
@@ -184,6 +201,9 @@ def table(rows, ceiling_us, head_whole, rounds, base_commit):
         "|---|---:|---:|---:|---:|---:|---|---|",
     ]
     for stage, base, head, share, median, low, verdict, ratios in rows:
+        if base is None:
+            out.append(f"| {stage} | - | {head / 1000:.1f} | {share * 100:.1f}% | - | - | - | {verdict} |")
+            continue
         each = " ".join(f"{r:.2f}" for r in ratios)
         out.append(
             f"| {stage} | {base / 1000:.1f} | {head / 1000:.1f} | {share * 100:.1f}% | {median:.3f} | {low:.3f} | {each} | {verdict} |"
@@ -193,6 +213,7 @@ def table(rows, ceiling_us, head_whole, rounds, base_commit):
     out += [
         "",
         f"A stage fails at a median ratio of {MEDIAN_RATIO} with every round at {ROUND_RATIO} or more and a base share of at least {MIN_SHARE * 100:.0f}%.",
+        f"A stage with a base share of {MID_SHARE * 100:.0f}% to under {MIN_SHARE * 100:.0f}% fails at {WIDE_MEDIAN_RATIO} with every round at {WIDE_ROUND_RATIO} or more.",
     ]
     return out
 

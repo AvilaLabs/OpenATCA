@@ -71,13 +71,64 @@ class Judge(unittest.TestCase):
         self.assertTrue(failures)
 
     def test_a_small_stage_is_reported_and_not_judged(self):
-        rows, failures, _ = self.run_rounds([1000] * 5, [1000] * 5, head_ca=[200] * 5, base_ca=[40] * 5)
+        rows, failures, _ = self.run_rounds([1000] * 5, [1000] * 5, head_ca=[200] * 5, base_ca=[9] * 5)
         self.assertEqual(failures, [])
         small = [r for r in rows if r[0].startswith("CA cycle")][0]
         self.assertIn("reported only", small[6])
+        # at exactly 1% of the step it is judged, with the wide rule
+        _, failures, _ = self.run_rounds([1000] * 5, [1000] * 5, head_ca=[200] * 5, base_ca=[10] * 5)
+        self.assertTrue(any("CA cycle" in f and "wide rule" in f for f in failures))
         # at exactly 5% of the step it is judged
         _, failures, _ = self.run_rounds([1000] * 5, [1000] * 5, head_ca=[200] * 5, base_ca=[50] * 5)
         self.assertTrue(any("CA cycle" in f for f in failures))
+
+    def test_a_middle_stage_is_judged_with_the_wide_rule(self):
+        # 4% of the step: the plain 1.25 does not apply, the wide median does, inclusive
+        wide = t.WIDE_MEDIAN_RATIO
+        base = 1000
+        head_at = int(40 * wide)
+        rows, failures, _ = self.run_rounds([base] * 5, [base] * 5, head_ca=[head_at] * 5, base_ca=[40] * 5)
+        self.assertTrue(any("CA cycle" in f for f in failures))
+        row = [r for r in rows if r[0].startswith("CA cycle")][0]
+        self.assertEqual(row[6], "FAIL (wide rule)")
+        _, failures, _ = self.run_rounds([base] * 5, [base] * 5, head_ca=[head_at - 1] * 5, base_ca=[40] * 5)
+        self.assertEqual(failures, [])
+        # a ratio over the plain limit and under the wide one passes
+        rows, failures, _ = self.run_rounds([base] * 5, [base] * 5, head_ca=[52] * 5, base_ca=[40] * 5)
+        self.assertEqual(failures, [])
+        self.assertEqual([r for r in rows if r[0].startswith("CA cycle")][0][6], "ok (wide rule)")
+
+    def test_a_middle_stage_needs_every_round_at_the_wide_round_floor(self):
+        # 40 -> 64 is 1.6 (over the median limit) with one round at 1.2 exactly: still fails
+        floor = int(40 * t.WIDE_ROUND_RATIO)
+        _, failures, _ = self.run_rounds([1000] * 5, [1000] * 5, head_ca=[64, 64, 64, floor, 64], base_ca=[40] * 5)
+        self.assertTrue(any("CA cycle" in f for f in failures))
+        _, failures, _ = self.run_rounds([1000] * 5, [1000] * 5, head_ca=[64, 64, 64, floor - 1, 64], base_ca=[40] * 5)
+        self.assertEqual(failures, [])
+
+    def test_a_middle_stage_can_be_accepted_up_to_a_ratio(self):
+        entry = [{"stage": "CA cycle alone, on a CPU (outside the step)", "max_ratio": 2.5, "base_commit": BASE[:10], "reason": "x"}]
+        _, failures, _ = self.run_rounds([1000] * 5, [1000] * 5, head_ca=[99] * 5, base_ca=[40] * 5, accepted=entry)
+        self.assertEqual(failures, [])
+        _, failures, _ = self.run_rounds([1000] * 5, [1000] * 5, head_ca=[100] * 5, base_ca=[40] * 5, accepted=entry)
+        self.assertTrue(failures)
+
+    def test_a_stage_the_base_lacks_is_reported_with_its_share_and_not_judged(self):
+        heads = parsed(*[report(1000, ca=300)] * 5)
+        bases = parsed(*[report(1000)] * 5)
+        rows, failures, notes = t.evaluate(heads, bases, None, [], BASE)
+        self.assertEqual(failures, [])
+        new = [r for r in rows if r[0].startswith("CA cycle")]
+        self.assertEqual(len(new), 1)
+        stage, base, head, share, median, low, verdict, ratios = new[0]
+        self.assertIsNone(base)
+        self.assertEqual(head, 300)
+        self.assertAlmostEqual(share, 0.3)
+        self.assertEqual(verdict, "new, not judged")
+        self.assertEqual(ratios, [])
+        self.assertTrue(any("new" in n for n in notes))
+        lines = "\n".join(t.table(rows, None, 1000, 5, BASE))
+        self.assertIn("| CA cycle alone, on a CPU (outside the step) | - | 0.3 | 30.0% | - | - | - | new, not judged |", lines)
 
     def test_ceiling_is_a_backstop(self):
         _, failures, _ = self.run_rounds([1000] * 5, [1000] * 5, ceiling=1000)
