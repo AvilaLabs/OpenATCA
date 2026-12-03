@@ -6,7 +6,11 @@ The pure core of the table of holds and the list a controller needs from it. It 
 clearance; it records what the controller entered and says what is due.
 
 - `HoldTable` holds at most `MAX_HOLDS` (1024, our own limit) holds, one per flight, each with a
-  version. A hold is the fix, the inbound course (1 to 360), the turn, the leg (time or distance,
+  version, which is a number from one counter in the table: every accepted enter, amend,
+  `revise_efc` and `withdraw_efc` takes the next number, and a number is never given twice. A late
+  caller holding the version of a cancelled hold is refused on a new hold of the same flight.
+  Cancel takes no number. At `u64::MAX` the four writes are refused as `VersionExhausted`; cancel
+  still works. `same_state` compares the counter. A hold is the fix, the inbound course (1 to 360), the turn, the leg (time or distance,
   not zero), an altitude if one was stated, and an EFC if one was given.
 - No time limit, leg time or altitude band of any order is written in the crate. `Config` gives
   the two limits it needs (`efc_warn_ns`, `max_efc_ahead_ns`), has no defaults, and is checked by

@@ -105,7 +105,7 @@ fn version_for(r: &mut Rng, m: &Model, f: u64) -> u64 {
 
 fn gen_op(r: &mut Rng, m: &Model, clock: &mut i64, flights: u64, enter_heavy: bool) -> Op {
     *clock += r.below(6) as i64;
-    let t = if r.below(15) == 0 {
+    let mut t = if r.below(15) == 0 {
         *clock - 1 - r.below(8) as i64
     } else {
         *clock
@@ -129,6 +129,17 @@ fn gen_op(r: &mut Rng, m: &Model, clock: &mut i64, flights: u64, enter_heavy: bo
     } else {
         r.below(14)
     };
+    if matches!(kind, 3..=4) && r.below(3) == 0 {
+        // An amendment that keeps the stored EFC, whatever the time.
+        if let Some(h) = m.holds.iter().find(|h| h.0.flight == f) {
+            e.efc = h.0.efc;
+            if let (Efc::At(a), true) = (h.0.efc, r.below(2) == 0) {
+                // Let the clock run to around the stored EFC, so the hold is passed or about to be.
+                *clock = i64::max(*clock, a - 2 + r.below(8) as i64);
+                t = *clock;
+            }
+        }
+    }
     match kind {
         0..=2 => Op::Enter(e, by, t),
         3..=4 => Op::Amend(e, version_for(r, m, f), by, t),
@@ -239,26 +250,26 @@ fn twenty_thousand_random_sequences_match_the_reference_model() {
     // Floors are about half of the counts of a passing run (see `Cov` printed above). The
     // version-exhausted refusal cannot be reached by operations; `table.rs` tests it.
     let refused = [
-        98_000, 8_000, 0, 299, 2_800, 36_000, 9_400, 17_000, 8_700, 2_600, 9_400, 3_500, 216, 950,
-        31_000,
+        98_000, 8_000, 0, 300, 2_900, 36_000, 9_300, 17_400, 8_700, 1_600, 8_800, 3_300, 215,
+        1_000, 31_000,
     ];
     for (i, f) in refused.iter().enumerate() {
         assert!(cov.refused[i] >= *f, "refusal {i} under floor {f}: {msg}");
     }
-    for (i, f) in [29_000, 8_000, 4_600, 4_800, 7_400].iter().enumerate() {
+    for (i, f) in [29_000, 9_600, 4_700, 4_700, 7_400].iter().enumerate() {
         assert!(cov.accepted[i] >= *f, "accepted {i} under floor {f}: {msg}");
     }
-    for (i, f) in [24_000, 3_400, 21_000, 10_000].iter().enumerate() {
+    for (i, f) in [24_000, 3_200, 22_500, 9_200].iter().enumerate() {
         assert!(cov.states[i] >= *f, "state {i} under floor {f}: {msg}");
     }
-    assert!(cov.shared >= 1_397, "{msg}");
+    assert!(cov.shared >= 1_360, "{msg}");
     assert!(cov.stack_multi >= 3_200, "{msg}");
-    assert!(cov.stack_none_alt >= 3_730, "{msg}");
-    assert!(cov.due_multi >= 17_707, "{msg}");
-    assert!(cov.full_table >= 4_651, "{msg}");
-    assert!(cov.lists_ok >= 132_789, "{msg}");
-    assert!(cov.kept_passed >= 22, "{msg}");
-    assert!(cov.kept_amends >= 6_500, "{msg}");
+    assert!(cov.stack_none_alt >= 3_740, "{msg}");
+    assert!(cov.due_multi >= 17_400, "{msg}");
+    assert!(cov.full_table >= 4_560, "{msg}");
+    assert!(cov.lists_ok >= 133_000, "{msg}");
+    assert!(cov.kept_passed >= 2_100, "{msg}");
+    assert!(cov.kept_amends >= 4_800, "{msg}");
     assert!(ops >= 800_000, "{msg}");
 }
 

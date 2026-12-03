@@ -120,8 +120,9 @@ pub struct HoldRecord {
     pub changed_ns: i64,
 }
 
-/// A record with its version. A new hold is at version 1; each accepted amendment, EFC revision
-/// or EFC withdrawal adds one.
+/// A record with its version. The table has one counter: every accepted enter, amendment, EFC
+/// revision or EFC withdrawal takes the next number, from 1, and that number is the hold's
+/// version. A number is never given twice in a table's life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived
 pub struct Hold {
@@ -141,7 +142,8 @@ pub enum AuditOp {
 
 /// What one accepted operation did, as data. The caller writes it where it keeps audit records;
 /// this crate writes it nowhere. `before` is `None` for an enter and `after` is `None` for a
-/// cancel. The versions are 0 before an enter, and equal for a cancel (no later version exists).
+/// cancel. The version before an enter is 0, and after it is the number the enter took. For a
+/// cancel they are equal: it takes no number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived
 pub struct AuditRecord {
@@ -230,7 +232,9 @@ pub enum Refusal {
     UnknownHold,
     /// The expected version is not the hold's current one.
     StaleVersion,
-    /// The hold's version is `u64::MAX`, so no later version exists (not checked for cancel).
+    /// The table's version counter is at `u64::MAX`, so a write has no number to take. Not checked
+    /// for cancel, which takes none. For an enter it is checked after `HoldAlreadyExists` and
+    /// before the field checks, though it is listed here with the others.
     VersionExhausted,
     /// The time is before the hold's `changed_ns`.
     TimeWentBack,

@@ -8,6 +8,11 @@ use crate::{
 
 /// The holds, one per flight, with their versions.
 ///
+/// One counter in the table gives the versions: every accepted enter, amend, EFC revision and
+/// EFC withdrawal takes the next number, starting at 1, and that number is the hold's version. A
+/// number is never given twice in a table's life, so a caller holding the version of a hold
+/// that was cancelled cannot change a later hold of the same flight.
+///
 /// Kept sorted by flight handle, so nothing depends on the order holds were entered in. All
 /// storage is inline; nothing allocates. A vacated slot is reset, so two tables with the same
 /// holds are equal in every slot.
@@ -17,6 +22,8 @@ pub struct HoldTable {
     config: Config,
     holds: [Hold; MAX_HOLDS],
     len: usize,
+    /// The last version given; 0 before the first write.
+    last_version: u64,
     counts: Counts,
 }
 
@@ -72,6 +79,7 @@ impl HoldTable {
             config,
             holds: [BLANK; MAX_HOLDS],
             len: 0,
+            last_version: 0,
             counts: Counts::ZERO,
         })
     }
@@ -102,10 +110,13 @@ impl HoldTable {
         self.holds.get(ix).copied()
     }
 
-    /// Whether `other` has the same config and the same holds in every slot. The counts are not
-    /// compared.
+    /// Whether `other` has the same config, the same holds in every slot and the same version
+    /// counter. The counts are not compared.
     pub fn same_state(&self, other: &HoldTable) -> bool {
-        self.config == other.config && self.len == other.len && self.holds == other.holds
+        self.config == other.config
+            && self.len == other.len
+            && self.holds == other.holds
+            && self.last_version == other.last_version
     }
 
     fn live(&self) -> &[Hold] {
@@ -163,8 +174,15 @@ impl HoldTable {
         self.check_efc(e.efc, time_ns)
     }
 
+    /// The number the next accepted write takes, or `VersionExhausted` when none is left.
+    fn next_version(&self) -> Result<u64, Refusal> {
+        self.last_version
+            .checked_add(1)
+            .ok_or(Refusal::VersionExhausted)
+    }
+
     /// Finds the hold, checks the version and that `time_ns` is not before its last write.
-    /// `next` asks for a later version to exist (every operation but cancel).
+    /// `next` asks for the counter to have a later number to give (every operation but cancel).
     fn locate(
         &self,
         flight: u64,
@@ -177,7 +195,7 @@ impl HoldTable {
         if h.version != expected_version {
             return Err(Refusal::StaleVersion);
         }
-        if next && h.version == u64::MAX {
+        if next && self.last_version == u64::MAX {
             return Err(Refusal::VersionExhausted);
         }
         if time_ns < h.record.changed_ns {
@@ -186,7 +204,7 @@ impl HoldTable {
         Ok((ix, h))
     }
 
-    /// Enters a hold at version 1. A flight with a hold already is refused, never replaced.
+    /// Enters a hold at the next version of the table. A flight with a hold already is refused, never replaced.
     pub fn enter(
         &mut self,
         entry: &HoldEntry,
@@ -209,6 +227,7 @@ impl HoldTable {
             Ok(_) => return Err(Refusal::HoldAlreadyExists),
             Err(at) => at,
         };
+        let version = self.next_version()?;
         self.check_entry(e, time_ns, None)?;
         if self.len >= MAX_HOLDS {
             return Err(Refusal::TableFull);
@@ -217,16 +236,17 @@ impl HoldTable {
         // `at <= len < MAX_HOLDS`, so both ranges are inside the array.
         self.holds.copy_within(at..self.len, at.saturating_add(1));
         if let Some(slot) = self.holds.get_mut(at) {
-            *slot = Hold { record, version: 1 };
+            *slot = Hold { record, version };
         }
         self.len = self.len.saturating_add(1);
+        self.last_version = version;
         Ok(AuditRecord {
             op: AuditOp::Enter,
             flight: e.flight,
             before: None,
             after: Some(record),
             version_before: 0,
-            version_after: 1,
+            version_after: version,
             principal,
             time_ns,
         })
@@ -375,7 +395,8 @@ impl HoldTable {
 
     /// Writes `record` over slot `ix` at the next version. Nothing here can refuse.
     fn replace(&mut self, ix: usize, old: Hold, record: HoldRecord, op: AuditOp) -> AuditRecord {
-        let next = old.version.saturating_add(1);
+        let next = self.last_version.saturating_add(1);
+        self.last_version = next;
         if let Some(slot) = self.holds.get_mut(ix) {
             *slot = Hold {
                 record,
@@ -422,17 +443,17 @@ impl HoldTable {
 mod tests {
     use super::*;
 
-    // The one refusal that no sequence of operations can reach in a test: the version cannot be
+    // The one refusal that no sequence of operations can reach in a test: the counter cannot be
     // counted to `u64::MAX`, so it is set directly.
     #[test]
-    fn a_hold_at_the_last_version_cannot_be_changed_but_can_be_cancelled() {
+    fn an_exhausted_counter_refuses_every_write_but_a_cancel() {
         let mut t = HoldTable::new(Config {
             efc_warn_ns: 10,
             max_efc_ahead_ns: 100,
         })
         .unwrap();
-        let e = HoldEntry {
-            flight: 1,
+        let e = |flight| HoldEntry {
+            flight,
             fix: [1; 8],
             course_deg: 90,
             turn: Turn::Right,
@@ -440,12 +461,16 @@ mod tests {
             altitude_ft: None,
             efc: Efc::NotStated,
         };
-        t.enter(&e, 1, 0).unwrap();
-        t.holds[0].version = u64::MAX - 1;
-        assert!(t.revise_efc(1, u64::MAX - 1, 5, 1, 0).is_ok());
+        t.enter(&e(1), 1, 0).unwrap();
+        t.last_version = u64::MAX - 1;
+        let a = t.revise_efc(1, 1, 5, 1, 0).unwrap();
+        assert_eq!((a.version_before, a.version_after), (1, u64::MAX));
         assert_eq!(t.get(1).unwrap().version, u64::MAX);
         let before = t.clone();
-        assert_eq!(t.amend(&e, u64::MAX, 1, 0), Err(Refusal::VersionExhausted));
+        assert_eq!(
+            t.amend(&e(1), u64::MAX, 1, 0),
+            Err(Refusal::VersionExhausted)
+        );
         assert_eq!(
             t.revise_efc(1, u64::MAX, 6, 1, 0),
             Err(Refusal::VersionExhausted)
@@ -454,12 +479,52 @@ mod tests {
             t.withdraw_efc(1, u64::MAX, 1, 0),
             Err(Refusal::VersionExhausted)
         );
+        assert_eq!(t.enter(&e(2), 1, 0), Err(Refusal::VersionExhausted));
         assert!(t.same_state(&before));
-        assert_eq!(t.counts().refused(Refusal::VersionExhausted), 3);
-        // Stale still wins over exhausted.
-        assert_eq!(t.amend(&e, 3, 1, 0), Err(Refusal::StaleVersion));
+        assert_eq!(t.counts().refused(Refusal::VersionExhausted), 4);
+        // An enter that already exists, or has a bad field, is named by its place in the order:
+        // the existing hold first, then the exhausted counter, then the fields.
+        assert_eq!(t.enter(&e(1), 1, 0), Err(Refusal::HoldAlreadyExists));
+        let bad = HoldEntry {
+            fix: [0; 8],
+            ..e(2)
+        };
+        assert_eq!(t.enter(&bad, 1, 0), Err(Refusal::VersionExhausted));
+        // Unknown and stale are named before exhausted, time after it.
+        assert_eq!(t.amend(&e(9), 1, 1, 0), Err(Refusal::UnknownHold));
+        assert_eq!(t.amend(&e(1), 3, 1, 0), Err(Refusal::StaleVersion));
+        assert_eq!(
+            t.amend(&e(1), u64::MAX, 1, -1),
+            Err(Refusal::VersionExhausted)
+        );
+        // A cancel needs no new number and still works; the counter stays where it was.
         let a = t.cancel(1, u64::MAX, 1, 0).unwrap();
         assert_eq!((a.version_before, a.version_after), (u64::MAX, u64::MAX));
         assert!(t.is_empty());
+        assert_eq!(t.enter(&e(1), 1, 0), Err(Refusal::VersionExhausted));
+    }
+
+    #[test]
+    fn a_cancel_resets_the_vacated_slot() {
+        let mut t = HoldTable::new(Config {
+            efc_warn_ns: 10,
+            max_efc_ahead_ns: 100,
+        })
+        .unwrap();
+        let e = |flight| HoldEntry {
+            flight,
+            fix: [1; 8],
+            course_deg: 90,
+            turn: Turn::Right,
+            leg: Leg::TimeS(60),
+            altitude_ft: Some(3000),
+            efc: Efc::NotStated,
+        };
+        t.enter(&e(1), 1, 0).unwrap();
+        t.enter(&e(2), 1, 0).unwrap();
+        t.cancel(1, 1, 1, 0).unwrap();
+        assert_eq!(t.holds[1], BLANK);
+        assert_eq!(t.holds[0].record.flight, 2);
+        assert_eq!(t.last_version, 2);
     }
 }

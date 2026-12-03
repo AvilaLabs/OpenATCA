@@ -452,9 +452,9 @@ fn cancel_removes_the_hold_and_returns_it() {
     }
     let before = t.get(3).unwrap();
     refused_with(&mut t, Refusal::StaleVersion, |t| {
-        ok(t.cancel(3, 2, 1, T + 1))
+        ok(t.cancel(3, 1, 1, T + 1))
     });
-    let a = t.cancel(3, 1, 6, T + 2).unwrap();
+    let a = t.cancel(3, 2, 6, T + 2).unwrap();
     assert_eq!(
         a,
         AuditRecord {
@@ -462,8 +462,8 @@ fn cancel_removes_the_hold_and_returns_it() {
             flight: 3,
             before: Some(before.record),
             after: None,
-            version_before: 1,
-            version_after: 1,
+            version_before: 2,
+            version_after: 2,
             principal: 6,
             time_ns: T + 2,
         }
@@ -472,11 +472,11 @@ fn cancel_removes_the_hold_and_returns_it() {
     assert_eq!(t.len(), 2);
     assert!(t.get(5).is_some() && t.get(9).is_some());
     refused_with(&mut t, Refusal::UnknownHold, |t| {
-        ok(t.cancel(3, 1, 1, T + 3))
+        ok(t.cancel(3, 2, 1, T + 3))
     });
-    // The flight can be entered again, as a new hold at version 1.
+    // The flight can be entered again, as a new hold with the next number of the table.
     t.enter(&e(3, Efc::NotStated), 1, T + 4).unwrap();
-    assert_eq!(t.get(3).unwrap().version, 1);
+    assert_eq!(t.get(3).unwrap().version, 4);
     // A cancelled hold is gone from the lists.
     t.cancel(5, 1, 1, T + 5).unwrap();
     let mut out = [Due::BLANK; 3];
@@ -799,7 +799,7 @@ fn lost_by_amend_and_full_table_and_lists_come_in_their_place() {
         ..junk
     };
     assert_eq!(
-        t.amend(&HoldEntry { flight: 2, ..lost }, 1, 1, T),
+        t.amend(&HoldEntry { flight: 2, ..lost }, 2, 1, T),
         Err(Refusal::FixNotStated)
     );
     let l = HoldEntry {
@@ -807,7 +807,7 @@ fn lost_by_amend_and_full_table_and_lists_come_in_their_place() {
         ..lost
     };
     assert_eq!(
-        t.amend(&HoldEntry { flight: 2, ..l }, 1, 1, T),
+        t.amend(&HoldEntry { flight: 2, ..l }, 2, 1, T),
         Err(Refusal::CourseOutOfRange)
     );
     let l = HoldEntry {
@@ -815,7 +815,7 @@ fn lost_by_amend_and_full_table_and_lists_come_in_their_place() {
         ..l
     };
     assert_eq!(
-        t.amend(&HoldEntry { flight: 2, ..l }, 1, 1, T),
+        t.amend(&HoldEntry { flight: 2, ..l }, 2, 1, T),
         Err(Refusal::LegZero)
     );
     let l = HoldEntry {
@@ -823,7 +823,7 @@ fn lost_by_amend_and_full_table_and_lists_come_in_their_place() {
         ..l
     };
     assert_eq!(
-        t.amend(&HoldEntry { flight: 2, ..l }, 1, 1, T),
+        t.amend(&HoldEntry { flight: 2, ..l }, 2, 1, T),
         Err(Refusal::EfcLostByAmend)
     );
     // A full table: duplicates and field faults still win over TableFull.
@@ -884,7 +884,7 @@ fn every_refusal_leaves_the_table_unchanged_byte_for_byte() {
     refused_with(&mut t, Refusal::UnknownHold, |t| ok(t.cancel(99, 1, 1, T)));
     refused_with(&mut t, Refusal::StaleVersion, |t| ok(t.cancel(4, 3, 1, T)));
     refused_with(&mut t, Refusal::TimeWentBack, |t| {
-        ok(t.cancel(4, 1, 1, T - 1))
+        ok(t.cancel(4, 4, 1, T - 1))
     });
     refused_with(&mut t, Refusal::HoldAlreadyExists, |t| {
         ok(t.enter(&e(4, Efc::NotStated), 1, T))
@@ -893,10 +893,10 @@ fn every_refusal_leaves_the_table_unchanged_byte_for_byte() {
         ok(t.enter(&entry(99, 0, None, Efc::NotStated), 1, T))
     });
     refused_with(&mut t, Refusal::EfcLostByAmend, |t| {
-        ok(t.amend(&e(4, Efc::NotStated), 1, 1, T))
+        ok(t.amend(&e(4, Efc::NotStated), 4, 1, T))
     });
     refused_with(&mut t, Refusal::EfcTooFarAhead, |t| {
-        ok(t.revise_efc(4, 1, T + 500, 1, T))
+        ok(t.revise_efc(4, 4, T + 500, 1, T))
     });
     refused_with(&mut t, Refusal::NowBeforeLastChange, |t| {
         ok(t.due_list(T - 1, &mut [Due::BLANK; 30]))
@@ -904,7 +904,8 @@ fn every_refusal_leaves_the_table_unchanged_byte_for_byte() {
     refused_with(&mut t, Refusal::OutputTooShort, |t| {
         ok(t.due_list(T, &mut [Due::BLANK; 29]))
     });
-    // A cancel leaves no residue: the table equals one built without that hold.
+    // A cancel leaves no residue in the holds. The version counter has moved on, so the two
+    // tables are not the same state.
     let mut a = table();
     let mut b = table();
     for f in [1u64, 2, 3] {
@@ -913,15 +914,16 @@ fn every_refusal_leaves_the_table_unchanged_byte_for_byte() {
     for f in [1u64, 3] {
         b.enter(&e(f, Efc::NotStated), 1, T).unwrap();
     }
-    a.cancel(2, 1, 1, T).unwrap();
-    assert!(a.same_state(&b));
-    a.cancel(3, 1, 1, T).unwrap();
-    b.cancel(3, 1, 1, T).unwrap();
-    assert!(a.same_state(&b));
-    assert!(!a.same_state(&table()));
+    a.cancel(2, 2, 1, T).unwrap();
+    assert_eq!((a.len(), a.get(2)), (2, None));
+    assert_eq!(a.get(1).unwrap().record, b.get(1).unwrap().record);
+    assert_eq!(a.get(3).unwrap().record, b.get(3).unwrap().record);
+    assert!(!a.same_state(&b));
+    assert!(a.same_state(&a.clone()));
     let mut c = with_one();
     c.cancel(1, 1, 1, T).unwrap();
-    assert!(c.same_state(&table()));
+    assert!(c.is_empty());
+    assert!(!c.same_state(&table()));
 }
 
 #[test]
@@ -934,7 +936,18 @@ fn the_table_does_not_depend_on_the_order_of_entry() {
     for f in [1u64, 2, 3] {
         b.enter(&e(f, Efc::NotStated), 1, T).unwrap();
     }
-    assert!(a.same_state(&b));
+    // The records are the same; the versions are the order the writes came in.
+    assert_eq!(a.len(), b.len());
+    for f in 1..=3u64 {
+        assert_eq!(a.get(f).unwrap().record, b.get(f).unwrap().record);
+    }
+    assert_eq!(a.get(3).unwrap().version, 1);
+    assert_eq!(b.get(3).unwrap().version, 3);
+    let mut out_a = [Due::BLANK; 3];
+    let mut out_b = [Due::BLANK; 3];
+    a.due_list(T, &mut out_a).unwrap();
+    b.due_list(T, &mut out_b).unwrap();
+    assert_eq!(out_a, out_b);
 }
 
 /// A hold entered at `T` by 7 with an EFC at `T + 50`, then passed: now is `T + 80`.
@@ -1078,7 +1091,73 @@ fn an_enter_after_a_cancel_begins_a_new_hold() {
     t.cancel(1, 2, 8, T + 20).unwrap();
     t.enter(&e(1, Efc::NotStated), 5, T + 30).unwrap();
     let h = t.get(1).unwrap();
-    assert_eq!(h.version, 1);
+    assert_eq!(h.version, 3);
     assert_eq!((h.record.entered_by, h.record.entered_ns), (5, T + 30));
     assert_eq!((h.record.changed_by, h.record.changed_ns), (5, T + 30));
+}
+
+/// Flight 1 entered (version 1), amended (2), cancelled, entered again with another fix, altitude
+/// and EFC (3). The caller holding version 1 or 2 of the old hold must not change the new one.
+fn reentered() -> HoldTable {
+    let mut t = with_one();
+    t.amend(&e(1, Efc::NotStated), 1, 7, T + 1).unwrap();
+    t.cancel(1, 2, 7, T + 2).unwrap();
+    t.enter(&entry(1, 2, Some(9000), Efc::At(T + 60)), 8, T + 3)
+        .unwrap();
+    t
+}
+
+#[test]
+fn a_late_call_with_the_old_hold_s_version_is_refused_on_the_new_hold() {
+    let mut t = reentered();
+    assert_eq!(t.get(1).unwrap().version, 3);
+    for old in [1u64, 2] {
+        let x = entry(1, 1, Some(5000), Efc::NotStated);
+        refused_with(&mut t, Refusal::StaleVersion, |t| {
+            ok(t.amend(&x, old, 1, T + 10))
+        });
+        refused_with(&mut t, Refusal::StaleVersion, |t| {
+            ok(t.revise_efc(1, old, T + 20, 1, T + 10))
+        });
+        refused_with(&mut t, Refusal::StaleVersion, |t| {
+            ok(t.withdraw_efc(1, old, 1, T + 10))
+        });
+        refused_with(&mut t, Refusal::StaleVersion, |t| {
+            ok(t.cancel(1, old, 1, T + 10))
+        });
+    }
+    let r = t.get(1).unwrap().record;
+    assert_eq!(
+        (r.fix, r.altitude_ft, r.efc),
+        (fix(2), Some(9000), Efc::At(T + 60))
+    );
+    assert_eq!(ok(t.cancel(1, 3, 1, T + 10)), Ok(()));
+}
+
+#[test]
+fn versions_rise_across_flights_and_a_refused_write_takes_no_number() {
+    let mut t = table();
+    let a = t.enter(&e(5, Efc::NotStated), 1, T).unwrap();
+    let b = t.enter(&e(2, Efc::NotStated), 1, T).unwrap();
+    assert_eq!((a.version_before, a.version_after), (0, 1));
+    assert_eq!((b.version_before, b.version_after), (0, 2));
+    let c = t.revise_efc(5, 1, T + 9, 1, T).unwrap();
+    assert_eq!((c.version_before, c.version_after), (1, 3));
+    let d = t.amend(&e(2, Efc::NotStated), 2, 1, T).unwrap();
+    assert_eq!((d.version_before, d.version_after), (2, 4));
+    let w = t.withdraw_efc(5, 3, 1, T).unwrap();
+    assert_eq!((w.version_before, w.version_after), (3, 5));
+    // Refused writes of every kind take none.
+    assert!(t.enter(&e(5, Efc::NotStated), 1, T).is_err());
+    assert!(t.enter(&e(7, Efc::At(T)), 1, T).is_err());
+    assert!(t.amend(&e(2, Efc::NotStated), 1, 1, T).is_err());
+    assert!(t.revise_efc(2, 4, T, 1, T).is_err());
+    assert!(t.withdraw_efc(2, 4, 1, T).is_err());
+    // A cancel takes none either.
+    let x = t.cancel(5, 5, 1, T).unwrap();
+    assert_eq!((x.version_before, x.version_after), (5, 5));
+    let n = t.enter(&e(5, Efc::NotStated), 1, T).unwrap();
+    assert_eq!(n.version_after, 6);
+    assert_eq!(t.get(2).unwrap().version, 4);
+    assert_eq!(t.get(5).unwrap().version, 6);
 }

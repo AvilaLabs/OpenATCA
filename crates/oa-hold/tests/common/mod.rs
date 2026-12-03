@@ -61,6 +61,8 @@ pub struct Model {
     pub holds: Vec<(HoldRecord, u64)>,
     pub refused: [u64; REFUSAL_COUNT],
     pub accepted: u64,
+    /// The last version given; every accepted write takes the next one.
+    pub last: u64,
 }
 
 fn rec(e: &HoldEntry, by: u64, at: i64) -> HoldRecord {
@@ -128,7 +130,7 @@ impl Model {
         if *v != ver {
             return Err(Refusal::StaleVersion);
         }
-        if bumps && *v == u64::MAX {
+        if bumps && self.last == u64::MAX {
             return Err(Refusal::VersionExhausted);
         }
         if t < r.changed_ns {
@@ -159,8 +161,16 @@ impl Model {
 
     fn put(&mut self, i: usize, new: HoldRecord, op: AuditOp, by: u64, t: i64) -> AuditRecord {
         let (old, v) = self.holds[i];
-        self.holds[i] = (new, v + 1);
-        Self::audit(op, new.flight, (Some(old), Some(new)), (v, v + 1), by, t)
+        self.last += 1;
+        self.holds[i] = (new, self.last);
+        Self::audit(
+            op,
+            new.flight,
+            (Some(old), Some(new)),
+            (v, self.last),
+            by,
+            t,
+        )
     }
 
     pub fn apply(&mut self, op: &Op) -> Result<AuditRecord, Refusal> {
@@ -169,17 +179,21 @@ impl Model {
                 if self.pos(e.flight).is_some() {
                     return Err(Refusal::HoldAlreadyExists);
                 }
+                if self.last == u64::MAX {
+                    return Err(Refusal::VersionExhausted);
+                }
                 Self::fields_ok(e, *t, None)?;
                 if self.holds.len() >= 1024 {
                     return Err(Refusal::TableFull);
                 }
                 let r = rec(e, *by, *t);
-                self.holds.push((r, 1));
+                self.last += 1;
+                self.holds.push((r, self.last));
                 Ok(Self::audit(
                     AuditOp::Enter,
                     e.flight,
                     (None, Some(r)),
-                    (0, 1),
+                    (0, self.last),
                     *by,
                     *t,
                 ))
