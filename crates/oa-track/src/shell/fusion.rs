@@ -22,8 +22,7 @@
 //!    [`AMBIGUITY_MARGIN`] is **held**, not applied: kinematics alone never decides between two
 //!    close tracks, and a track coasts through a crossing. A track whose last [`HOLD_MAX_RUN`]
 //!    plots of one radar were all held takes the next one on the assignment's own evidence
-//!    (counted in [`FusionStats::held_forced`]), as does a track with no plot applied from any
-//!    radar for [`HOLD_STARVE_SCANS`] scans of its shortest active radar: two aircraft that stay together would otherwise
+//!    (counted in [`FusionStats::held_forced`]): two aircraft that stay together would otherwise
 //!    never update their tracks, which would coast off while every plot started tracks beside
 //!    them. A Mode S plot is applied to the track of its address only inside a wide gate
 //!    ([`HARD_GATE_CHI2`]; a gross mismatch is counted, not applied, and flags the track's rows
@@ -60,9 +59,9 @@ use oa_geo::aeqd::{frame_new, project, unproject, Frame};
 use crate::assoc::{
     ambiguous_pairs, assigned_pairs, assoc_alternate_pair, assoc_ambiguous, assoc_component_path,
     assoc_component_size, assoc_metadata_writes, assoc_pair_of, assoc_plot_track, assoc_regret,
-    assoc_regret_status, assoc_regret_work, assoc_scratch_new, assoc_scratch_new_alternate,
-    assoc_scratch_new_forensics, gnn, gnn_forensics, nearest, AssocScratch, GnnStats, Pair,
-    NONE as NO_TRACK, PATH_NONE, REGRET_EXACT, REGRET_NONE, REGRET_OUT_OF_SCOPE, REGRET_SINGLE,
+    assoc_regret_status, assoc_regret_work, assoc_scratch_new, assoc_scratch_new_forensics, gnn,
+    gnn_forensics, nearest, AssocScratch, GnnStats, Pair, NONE as NO_TRACK, PATH_NONE,
+    REGRET_EXACT, REGRET_NONE, REGRET_OUT_OF_SCOPE, REGRET_SINGLE,
 };
 use crate::coarse::{
     coarse_distance, coarse_passes, point_grid_build_budgeted, point_grid_new,
@@ -82,17 +81,16 @@ use crate::fusion_params::{
     AMBIGUITY_MARGIN, ASSIGN_LOG_MAX, ASSOC_FORENSICS_MAX, BUCKET_NS, CAND_ALT_SLACK_FT,
     CAND_IX_MAX, CAND_MAX_ACCEL_MPS2, CAND_MAX_SPEED_MPS, CAND_MAX_VRATE_FPS, CAND_ORDER_WORDS,
     CAND_SLACK_M, COARSE_M, COARSE_STD_M, GATE_H_CHI2, GATE_MANEUVER_MAX_DT_S, GATE_MANEUVER_MPS2,
-    GATE_TOTAL_CHI2, GATE_VRATE_SIGMA_FPM, GATE_V_CHI2, HARD_GATE_CHI2, HOLD_DENIED_PLOTS,
-    HOLD_DENIED_SCANS, HOLD_MAX_RUN, HOLD_RELEASE_ALTERNATE, HOLD_RELEASE_DENIED,
-    HOLD_RELEASE_STARVED, HOLD_STARVE_SCANS, INIT_CELL_M, INIT_STD_M, INIT_WIDE_MAX,
-    KEY_RADAR_BASE, KEY_TABLE_SLOTS, MAX_ASSOC_ORDER_WORK, MAX_ASSOC_TRACKS, MAX_BUCKET_PAIRS,
-    MAX_BUCKET_PLOTS, MAX_BUCKET_POLAR_WORK, MAX_BUCKET_TESTS, MAX_CANDIDATES, MAX_INIT_WORK,
-    MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS, MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS,
-    MAX_TRACK_RECS, NETWORK_BUCKET_PAIRS_MAX, NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS,
-    NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX, RADAR_DISAGREE_SCANS, RADAR_INIT_M,
-    RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX, REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS,
-    REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES, REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS,
-    REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX, RESCUED_COST_FRACTION, WIDE_TRACKS_MAX,
+    GATE_TOTAL_CHI2, GATE_VRATE_SIGMA_FPM, GATE_V_CHI2, HARD_GATE_CHI2, HOLD_MAX_RUN, INIT_CELL_M,
+    INIT_STD_M, INIT_WIDE_MAX, KEY_RADAR_BASE, KEY_TABLE_SLOTS, MAX_ASSOC_ORDER_WORK,
+    MAX_ASSOC_TRACKS, MAX_BUCKET_PAIRS, MAX_BUCKET_PLOTS, MAX_BUCKET_POLAR_WORK, MAX_BUCKET_TESTS,
+    MAX_CANDIDATES, MAX_INIT_WORK, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
+    MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS, MAX_TRACK_RECS, NETWORK_BUCKET_PAIRS_MAX,
+    NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS, NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX,
+    RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX,
+    REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES,
+    REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
+    RESCUED_COST_FRACTION, WIDE_TRACKS_MAX,
 };
 use crate::params::{ALT_BASE_SIGMA_FT, NS_PER_S, OOO_WINDOW_NS};
 use crate::radar::{
@@ -191,10 +189,6 @@ pub struct FusionConfig {
     pub association_diagnostics: bool,
     /// Write the bounded, decision-inert association-forensics sidecar.
     pub association_forensics: bool,
-    /// Test-only: the rule that releases a held plot beyond the per-(track, radar) run
-    /// ([`HOLD_RELEASE_NONE`](crate::fusion_params::HOLD_RELEASE_NONE) in the design).
-    #[doc(hidden)]
-    pub hold_release: u8,
 }
 
 /// The design's values on a tracker configuration.
@@ -213,23 +207,7 @@ pub fn fusion_config(tracker: TrackerConfig) -> FusionConfig {
         init_diagnostics: false,
         association_diagnostics: false,
         association_forensics: false,
-        hold_release: default_hold_release(),
     }
-}
-
-/// The hold-release rule of the design: none. The crate's own unit tests read `OA_HOLD_VARIANT`
-/// so one run can put every rule through every unit world; no product build reads it.
-#[cfg(not(test))]
-fn default_hold_release() -> u8 {
-    0
-}
-
-#[cfg(test)]
-fn default_hold_release() -> u8 {
-    std::env::var("OA_HOLD_VARIANT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
 }
 
 /// Rows of the replay scratch table: a candidate's plots span at most `RADAR_INIT_N` scans of
@@ -741,18 +719,6 @@ struct HoldRun {
     bucket: i64,
 }
 
-/// Plots held for a track since it was last updated, as the selected key or as the competitor
-/// (test-only rule [`HOLD_RELEASE_DENIED`]). A7.2: cold, per-key.
-#[derive(Debug, Clone, Copy)]
-struct Denied {
-    /// The track's newest update time when the first plot was counted; another value starts over.
-    last_ns: i64,
-    n: u8,
-    radar0: u16,
-    /// A radar other than `radar0` had a plot held.
-    multi: bool,
-}
-
 /// A pending plot with its radar.
 #[derive(Debug, Clone, Copy)]
 struct PendPlot {
@@ -775,8 +741,6 @@ struct Decision {
 struct PairInfo {
     m: Measurement,
     row: OutRow,
-    /// The track's newest update time when the pair was gated.
-    last_ns: i64,
 }
 
 /// One radar's lists in the association of a bucket (see the capacities in `fusion_params.rs`):
@@ -885,14 +849,6 @@ pub struct Fusion {
     hold_run: FixedMap<(u32, u16), HoldRun>,
     /// Entries of `hold_run` kept at most (a field so a test can lower it).
     hold_run_max: usize,
-    /// Plots the test-only alternate rule sent to the alternate track (unit tests only).
-    #[cfg(test)]
-    alt_chosen: u64,
-    /// Per key: the denial record of the test-only release rule (two slots unless it is on).
-    denied: FixedMap<u32, Denied>,
-    /// Entries of `denied` kept at most; when full a new key is not recorded, so its track keeps
-    /// the per-radar rule only.
-    denied_max: usize,
     /// Per (key, radar): the time of that radar's newest plot the track took. A radar gives one
     /// plot per aircraft per scan, so a candidate of that radar whose latest plot is in a scan the
     /// track already took a plot in is another aircraft, not the track's; and the radars whose
@@ -1114,26 +1070,12 @@ fn fusion_new_profile(
         init_wide_max: INIT_WIDE_MAX,
         hold_run: FixedMap::new(KEY_TABLE_SLOTS),
         hold_run_max: MAX_ASSOC_TRACKS,
-        #[cfg(test)]
-        alt_chosen: 0,
-        denied: FixedMap::new(if denial_rule(cfg.hold_release) {
-            KEY_TABLE_SLOTS
-        } else {
-            2
-        }),
-        denied_max: if denial_rule(cfg.hold_release) {
-            MAX_ASSOC_TRACKS
-        } else {
-            0
-        },
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
         pend_min_bucket: i64::MAX,
         assoc: if cfg.association_forensics {
             assoc_scratch_new_forensics(MAX_SOLVE_TRACKS, MAX_BUCKET_PLOTS, pairs_max)
-        } else if denial_rule(cfg.hold_release) {
-            assoc_scratch_new_alternate(MAX_SOLVE_TRACKS, MAX_BUCKET_PLOTS, pairs_max)
         } else {
             assoc_scratch_new(MAX_SOLVE_TRACKS, MAX_BUCKET_PLOTS, pairs_max)
         },
@@ -1235,9 +1177,6 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     let (hold_addr, hold_slots) = fixed_map_buffer(&f.hold_run);
     let _ = hold_addr;
     add::<Option<((u32, u16), HoldRun)>>(&mut total, hold_slots);
-    let (denied_addr, denied_slots) = fixed_map_buffer(&f.denied);
-    let _ = denied_addr;
-    add::<Option<(u32, Denied)>>(&mut total, denied_slots);
     add::<FixedMap<(u32, u16), i64>>(&mut total, f.plot_scan.capacity());
     add::<Option<((u32, u16), i64)>>(
         &mut total,
@@ -2780,7 +2719,7 @@ fn assoc_plot(
                 plot: a as u32,
                 cost,
             });
-            ra.infos.push(PairInfo { m, row, last_ns });
+            ra.infos.push(PairInfo { m, row });
         }
     }
     f.cand_buf = cand;
@@ -3109,32 +3048,21 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         let Some(info) = infos.get(k as usize) else {
             continue;
         };
-        let ambiguous = assoc_ambiguous(&f.assoc).get(a).copied().unwrap_or(false);
-        let to_alt = (hold && ambiguous && f.cfg.hold_release == HOLD_RELEASE_ALTERNATE)
-            .then(|| alternate_choice(f, a, info, &pairs, &infos, p.time_ns, r8))
-            .flatten()
-            .and_then(|ix| infos.get(ix as usize).map(|i| (ix, i)));
-        #[cfg(test)]
-        if to_alt.is_some() {
-            f.alt_chosen += 1;
-        }
-        let (k, info) = to_alt.unwrap_or((k, info));
         let key = info.m.addr;
+        let ambiguous = assoc_ambiguous(&f.assoc).get(a).copied().unwrap_or(false);
         let hold_run = f.hold_run.get(&(key, r8)).map_or(0, |h| h.run);
         let mut held = false;
         let mut forced = false;
         let mut action = FORENSIC_APPLIED;
+        // An ambiguous plot (a competitor within AMBIGUITY_MARGIN) is held, not applied, for
+        // HOLD_MAX_RUN plots of one radar per track; the next one is applied. Measured worst case,
+        // 10,500 targets and 64 radars: a duplicate radar-only track can go unupdated until it is
+        // lost (worst error 14,504 m; 25 of 10,500 untracked at 72 s, 5 at the end). Three rules
+        // that release a held plot sooner were measured and rejected: each swapped or hid more
+        // aircraft in the close-pair sweep.
         if hold && ambiguous {
-            if hold_run < HOLD_MAX_RUN && !hold_released(f, key, info.last_ns, p.time_ns, r8) {
+            if hold_run < HOLD_MAX_RUN {
                 hold_note(f, key, r8, hold_run + 1);
-                deny(f, key, info.last_ns, r8);
-                let alt = assoc_alternate_pair(&f.assoc)
-                    .get(a)
-                    .and_then(|ix| infos.get(*ix as usize))
-                    .map(|i| (i.m.addr, i.last_ns));
-                if let Some((alt_key, alt_last)) = alt {
-                    deny(f, alt_key, alt_last, r8);
-                }
                 f.stats.held += 1;
                 if let Some(d) = dec.get_mut(j) {
                     d.kind = D_HELD;
@@ -3774,106 +3702,6 @@ fn note_plot_scan(f: &mut Fusion, key: u32, radar: usize, t_ns: i64) {
         *s = (*s).max(t_ns);
     } else if !scan_map.insert((key, r8), t_ns) {
         f.stats.plot_scan_full += 1;
-    }
-}
-
-/// The shortest scan period of the radars whose plot the track `key` took within three of their
-/// periods of `last_ns` (the choice [`refresh_expected`] made at that update); with none noted,
-/// the period of the plot's own radar `r8`. Work: one table read per site.
-fn shortest_active_period(f: &Fusion, key: u32, last_ns: i64, r8: u16) -> i64 {
-    let mut best = i64::MAX;
-    for (r, s) in f.sites.iter().enumerate() {
-        let map_index = if f.network_profile { r } else { 0 };
-        let near = f
-            .plot_scan
-            .get(map_index)
-            .and_then(|map| map.get(&(key, u16::try_from(r).unwrap_or(u16::MAX))))
-            .is_some_and(|&lt| {
-                last_ns.saturating_sub(lt).abs() <= s.period_ns.saturating_mul(EXPECT_PERIODS)
-            });
-        if near {
-            best = best.min(s.period_ns);
-        }
-    }
-    if best == i64::MAX {
-        best = f
-            .sites
-            .get(usize::from(r8))
-            .map_or(NS_PER_S, |s| s.period_ns);
-    }
-    best
-}
-
-/// Whether the held plot at `t_ns` for the track `key` (last updated at `last_ns`) is released
-/// by the test-only rule in `f.cfg.hold_release`, beyond the per-(key, radar) run.
-fn hold_released(f: &Fusion, key: u32, last_ns: i64, t_ns: i64, r8: u16) -> bool {
-    match f.cfg.hold_release {
-        HOLD_RELEASE_STARVED => {
-            t_ns.saturating_sub(last_ns)
-                > shortest_active_period(f, key, last_ns, r8).saturating_mul(HOLD_STARVE_SCANS)
-        }
-        HOLD_RELEASE_DENIED | HOLD_RELEASE_ALTERNATE => f.denied.get(&key).is_some_and(|d| {
-            d.last_ns == last_ns
-                && d.n >= HOLD_DENIED_PLOTS
-                && d.multi
-                && t_ns.saturating_sub(last_ns)
-                    > shortest_active_period(f, key, last_ns, r8).saturating_mul(HOLD_DENIED_SCANS)
-        }),
-        _ => false,
-    }
-}
-
-/// The pair index of the alternate track when the test-only rule [`HOLD_RELEASE_ALTERNATE`] sends
-/// plot `a` to it: the alternate meets the release condition, no other plot of this radar took it
-/// in the bucket (a track takes one plot per radar and bucket), and either the selected track
-/// does not meet the condition or the alternate was updated earlier. Its pair already passed the
-/// gates, so nothing else is checked.
-fn alternate_choice(
-    f: &Fusion,
-    a: usize,
-    sel: &PairInfo,
-    pairs: &[Pair],
-    infos: &[PairInfo],
-    t_ns: i64,
-    r8: u16,
-) -> Option<u32> {
-    let ix = *assoc_alternate_pair(&f.assoc).get(a)?;
-    let alt = infos.get(ix as usize)?;
-    let alt_track = pairs.get(ix as usize)?.track;
-    let taken = assoc_pair_of(&f.assoc)
-        .iter()
-        .any(|&x| pairs.get(x as usize).is_some_and(|q| q.track == alt_track));
-    if taken || !hold_released(f, alt.m.addr, alt.last_ns, t_ns, r8) {
-        return None;
-    }
-    let sel_released = hold_released(f, sel.m.addr, sel.last_ns, t_ns, r8);
-    (!sel_released || alt.last_ns < sel.last_ns).then_some(ix)
-}
-
-/// Whether the rule keeps the denial records (the table is allocated for it).
-fn denial_rule(rule: u8) -> bool {
-    rule == HOLD_RELEASE_DENIED || rule == HOLD_RELEASE_ALTERNATE
-}
-
-/// Counts a plot of radar `r8` held for the track `key` (last updated at `last_ns`), as selected
-/// key or as competitor. Not recorded when the table is full and the key has no entry.
-fn deny(f: &mut Fusion, key: u32, last_ns: i64, r8: u16) {
-    if !denial_rule(f.cfg.hold_release) {
-        return;
-    }
-    let mut d = match f.denied.get(&key) {
-        Some(d) if d.last_ns == last_ns => *d,
-        _ => Denied {
-            last_ns,
-            n: 0,
-            radar0: r8,
-            multi: false,
-        },
-    };
-    d.n = d.n.saturating_add(1);
-    d.multi |= r8 != d.radar0;
-    if f.denied.contains_key(&key) || f.denied.len() < f.denied_max {
-        f.denied.insert(key, d);
     }
 }
 
@@ -9427,13 +9255,13 @@ mod tests {
         assert!(got.len() > assoc_len + 40);
     }
 
-    // Does a hold-release rule hide a real aircraft? A sweep of two aircraft on parallel lines.
+    // Does the hold hide a real aircraft? A sweep of two aircraft on parallel lines.
 
     #[derive(Clone, Copy, PartialEq)]
     enum Way {
-        /// The test-only hold-release rule `0`, `2`, ... on the unchanged association.
-        Rule(u8),
-        /// Rule 0, radar 1 starting one scan (4.8 s) later, so ordinary association decides.
+        /// The design: the hold as it is.
+        Hold,
+        /// The design, radar 1 starting one scan (4.8 s) later, so ordinary association decides.
         LateRadar,
     }
 
@@ -9481,17 +9309,6 @@ mod tests {
             pb.retain(|p| p.time_ns >= 4_800_000_000);
         }
         let mut f = make_fusion_sites(&[SITE, SITE_EAST], 64);
-        let rule = match way {
-            Way::Rule(v) => v,
-            Way::LateRadar => 0,
-        };
-        f.cfg.hold_release = rule;
-        if denial_rule(rule) {
-            f.denied = FixedMap::new(KEY_TABLE_SLOTS);
-            f.denied_max = MAX_ASSOC_TRACKS;
-            f.assoc =
-                assoc_scratch_new_alternate(MAX_SOLVE_TRACKS, MAX_BUCKET_PLOTS, MAX_BUCKET_PAIRS);
-        }
         run_two(&mut f, &pa, &pb);
         f
     }
@@ -9522,14 +9339,9 @@ mod tests {
         labels.values().filter(|l| l.len() > 1).count()
     }
 
-    // REQ: OA-TRK-175
     #[test]
-    #[ignore = "report-only sweep of the hold-release rules over close pairs: always fails to print the table"]
-    fn diag_sweep_hidden_aircraft_by_rule_variants_report() {
-        // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
-        if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
-            return;
-        }
+    #[ignore = "report-only sweep of the hold over close pairs: always fails to print the table"]
+    fn diag_sweep_hidden_aircraft_report() {
         let gaps = [100.0, 300.0, 1_852.0, 3_000.0, 5_556.0];
         let heights: [(&str, (Option<i32>, Option<i32>)); 3] = [
             ("same", (Some(22_000), Some(22_000))),
@@ -9541,228 +9353,36 @@ mod tests {
             ("equal", Some((0o1234, 0o1234))),
             ("differ", Some((0o1234, 0o4321))),
         ];
-        let ways = [Way::Rule(0), Way::Rule(2), Way::Rule(3), Way::LateRadar];
+        let ways = [Way::Hold, Way::LateRadar];
         let mut text = String::from(
-            "hidden aircraft / swapped keys over 8 seeds x 3 code cases (48 aircraft per cell): V0 / V2 / V3 / late radar\n",
+            "hidden aircraft / swapped keys over 8 seeds x 3 code cases (48 aircraft per cell): hold / late radar\n",
         );
-        let mut worse = String::new();
         for one_each in [true, false] {
             for (hname, alts) in heights {
                 for gap in gaps {
-                    let mut hid = [0usize; 4];
-                    let mut swp = [0usize; 4];
-                    for (cname, cd) in codes {
+                    let mut hid = [0usize; 2];
+                    let mut swp = [0usize; 2];
+                    for (_, cd) in codes {
                         for seed in 1..=8u64 {
-                            let runs: Vec<Fusion> = ways
-                                .iter()
-                                .map(|&w| pair_run(one_each, gap, alts, cd, seed, w))
-                                .collect();
-                            let h: Vec<usize> = runs.iter().map(hidden_aircraft).collect();
-                            for i in 0..4 {
-                                hid[i] += h[i];
-                                swp[i] += swapped_keys(&runs[i]);
-                            }
-                            for (i, name) in [(1, "V2"), (2, "V3")] {
-                                if h[i] > h[0] {
-                                    worse += &format!(
-                                        "{name} HIDES MORE: one_each {one_each} {hname} gap {gap} codes {cname} seed {seed}: V0 {} {name} {}\n",
-                                        h[0], h[i]
-                                    );
-                                }
+                            for (i, &w) in ways.iter().enumerate() {
+                                let f = pair_run(one_each, gap, alts, cd, seed, w);
+                                hid[i] += hidden_aircraft(&f);
+                                swp[i] += swapped_keys(&f);
                             }
                         }
                     }
                     text += &format!(
-                        "{} {hname:8} gap {gap:6}: hidden {:3} / {:3} / {:3} / {:3}   swapped {:3} / {:3} / {:3} / {:3}\n",
+                        "{} {hname:8} gap {gap:6}: hidden {:3} / {:3}   swapped {:3} / {:3}\n",
                         if one_each { "one-each" } else { "both-see" },
-                        hid[0], hid[1], hid[2], hid[3], swp[0], swp[1], swp[2], swp[3]
+                        hid[0],
+                        hid[1],
+                        swp[0],
+                        swp[1]
                     );
                 }
             }
         }
-        panic!("{worse}{text}");
-    }
-    fn info_of(addr: u32, last_ns: i64) -> PairInfo {
-        PairInfo {
-            m: adsb_fix(addr, last_ns),
-            row: OutRow {
-                t_ns: last_ns,
-                addr,
-                ident: u16::MAX,
-                ident_ns: i64::MIN,
-                ident_conflict: 0,
-                lat_e7: 0,
-                lon_e7: 0,
-                vel_east_mps: 0.0,
-                vel_north_mps: 0.0,
-                pos_cov_m2: [100.0, 0.0, 100.0],
-                vel_cov_m2s2: [1.0, 0.0, 1.0],
-                turn_rate_rps: 0.0,
-                alt_ft: 5_000.0,
-                alt_var_ft2: 100.0,
-                vrate_fpm: 0.0,
-                vrate_var_fps2: 0.0,
-                mu_h: [1.0, 0.0],
-                mu_v: [1.0, 0.0],
-                flags: O_HAS_ALT,
-            },
-            last_ns,
-        }
-    }
-
-    /// Plot 0 took track 0 (key 1, last updated at `sel_last`); track 1 (key 2, last updated at
-    /// `alt_last`) is its alternate, unless `alt_ix` says otherwise. Key 2 has been denied by two
-    /// radars, `denials` times. Returns the fusion, the pairs and the infos.
-    fn alternate_world(
-        sel_last: i64,
-        alt_last: i64,
-        denials: u8,
-        alt_ix: u32,
-    ) -> (Fusion, Vec<Pair>, Vec<PairInfo>) {
-        let mut f = make_fusion(|c| c.hold_release = HOLD_RELEASE_ALTERNATE);
-        let pairs = vec![
-            Pair {
-                track: 0,
-                plot: 0,
-                cost: 1.0,
-            },
-            Pair {
-                track: 1,
-                plot: 0,
-                cost: 2.0,
-            },
-        ];
-        let infos = vec![info_of(1, sel_last), info_of(2, alt_last)];
-        f.assoc.n_plots = 1;
-        f.assoc.plot_track[0] = 0;
-        f.assoc.pair_of[0] = 0;
-        f.assoc.alternate_pair[0] = alt_ix;
-        for (key, last) in [(1, sel_last), (2, alt_last)] {
-            f.denied.insert(
-                key,
-                Denied {
-                    last_ns: last,
-                    n: if key == 2 { denials } else { 0 },
-                    radar0: 0,
-                    multi: key == 2,
-                },
-            );
-        }
-        (f, pairs, infos)
-    }
-
-    const ALT_NOW: i64 = 100 * NS_PER_S;
-
-    // REQ: OA-TRK-175
-    #[test]
-    fn the_alternate_gets_the_plot_when_it_is_released_and_the_selected_is_not() {
-        let (f, pairs, infos) = alternate_world(90 * NS_PER_S, 40 * NS_PER_S, HOLD_DENIED_PLOTS, 1);
-        let got = alternate_choice(&f, 0, &infos[0], &pairs, &infos, ALT_NOW, 0);
-        assert_eq!(got, Some(1));
-    }
-
-    // REQ: OA-TRK-175
-    #[test]
-    fn the_alternate_is_not_chosen_without_an_alternate_pair() {
-        let (f, pairs, infos) =
-            alternate_world(90 * NS_PER_S, 40 * NS_PER_S, HOLD_DENIED_PLOTS, NO_TRACK);
-        assert_eq!(
-            alternate_choice(&f, 0, &infos[0], &pairs, &infos, ALT_NOW, 0),
-            None
-        );
-        // A pair index past the pairs is no alternate either.
-        let (f, pairs, infos) = alternate_world(90 * NS_PER_S, 40 * NS_PER_S, HOLD_DENIED_PLOTS, 9);
-        assert_eq!(
-            alternate_choice(&f, 0, &infos[0], &pairs, &infos, ALT_NOW, 0),
-            None
-        );
-    }
-
-    // REQ: OA-TRK-175
-    #[test]
-    fn the_alternate_is_not_chosen_when_another_plot_took_its_track() {
-        let (mut f, mut pairs, infos) =
-            alternate_world(90 * NS_PER_S, 40 * NS_PER_S, HOLD_DENIED_PLOTS, 1);
-        // A second plot of the radar holds track 1.
-        pairs.push(Pair {
-            track: 1,
-            plot: 1,
-            cost: 0.5,
-        });
-        f.assoc.n_plots = 2;
-        f.assoc.plot_track[1] = 1;
-        f.assoc.pair_of[1] = 2;
-        assert_eq!(
-            alternate_choice(&f, 0, &infos[0], &pairs, &infos, ALT_NOW, 0),
-            None
-        );
-    }
-
-    // REQ: OA-TRK-175
-    #[test]
-    fn the_alternate_is_not_chosen_before_it_has_been_denied_enough() {
-        let (f, pairs, infos) =
-            alternate_world(90 * NS_PER_S, 40 * NS_PER_S, HOLD_DENIED_PLOTS - 1, 1);
-        assert_eq!(
-            alternate_choice(&f, 0, &infos[0], &pairs, &infos, ALT_NOW, 0),
-            None
-        );
-    }
-
-    // REQ: OA-TRK-175
-    #[test]
-    fn the_alternate_does_not_displace_a_released_selected_track_updated_earlier() {
-        // Both are released; the selected one was updated earlier, so it keeps the plot. Equal
-        // update times keep it too.
-        for sel_last in [30 * NS_PER_S, 40 * NS_PER_S] {
-            let (mut f, pairs, infos) =
-                alternate_world(sel_last, 40 * NS_PER_S, HOLD_DENIED_PLOTS, 1);
-            f.denied.insert(
-                1,
-                Denied {
-                    last_ns: sel_last,
-                    n: HOLD_DENIED_PLOTS,
-                    radar0: 0,
-                    multi: true,
-                },
-            );
-            let got = alternate_choice(&f, 0, &infos[0], &pairs, &infos, ALT_NOW, 0);
-            assert_eq!(got, None, "selected last {sel_last}");
-        }
-        // The alternate updated earlier than a released selected track does take it.
-        let (mut f, pairs, infos) =
-            alternate_world(50 * NS_PER_S, 40 * NS_PER_S, HOLD_DENIED_PLOTS, 1);
-        f.denied.insert(
-            1,
-            Denied {
-                last_ns: 50 * NS_PER_S,
-                n: HOLD_DENIED_PLOTS,
-                radar0: 0,
-                multi: true,
-            },
-        );
-        assert_eq!(
-            alternate_choice(&f, 0, &infos[0], &pairs, &infos, ALT_NOW, 0),
-            Some(1)
-        );
-    }
-
-    // REQ: OA-TRK-175
-    #[test]
-    fn only_the_denial_rules_keep_the_alternate_pair() {
-        let none = make_fusion(|c| c.hold_release = 0);
-        assert!(assoc_alternate_pair(&none.assoc).is_empty());
-        assert_eq!(none.assoc.alternate_pair.capacity(), 0);
-        for rule in [HOLD_RELEASE_DENIED, HOLD_RELEASE_ALTERNATE] {
-            let f = make_fusion(|c| c.hold_release = rule);
-            assert!(f.assoc.alternate_pair.capacity() > 0, "rule {rule}");
-            // Nothing else of the forensic metadata.
-            assert_eq!(f.assoc.regret.capacity(), 0);
-            assert_eq!(f.assoc.regret_dist.capacity(), 0);
-            assert_eq!(f.assoc.component_size.capacity(), 0);
-        }
-        let starved = make_fusion(|c| c.hold_release = HOLD_RELEASE_STARVED);
-        assert_eq!(starved.assoc.alternate_pair.capacity(), 0);
+        panic!("{text}");
     }
 }
 

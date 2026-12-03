@@ -408,9 +408,8 @@ struct Identity {
     extra_bad: usize,
     /// Keys that took plots of more than one radar flight (swap or merge).
     multi_label_keys: usize,
-    /// The target index of each extra, and how many of them have their first track live: a twin
-    /// of an aircraft already tracked, not a ghost.
-    extra_targets: Vec<usize>,
+    /// How many extras have their first track live: a twin of an aircraft already tracked, not a
+    /// ghost.
     extra_twin_of_live: usize,
 }
 
@@ -482,7 +481,6 @@ fn identity_audit(f: &Fusion, ts: &[Target], feed: &Feed, t_ns: i64) -> Identity
         extra: extras.len(),
         extra_bad,
         multi_label_keys: labels_of.values().filter(|l| l.len() > 1).count(),
-        extra_targets,
         extra_twin_of_live,
     }
 }
@@ -522,7 +520,6 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fus
     cfg.registration = false;
     cfg.log_assign = true;
     cfg.association_forensics = forensics;
-    cfg.hold_release = variant();
     fusion_new_network(&cfg, sites).unwrap()
 }
 
@@ -831,7 +828,7 @@ fn extra_bound(n: usize) -> usize {
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-#[ignore = "red: 2 of 300 targets untracked at 72 s, bound 0"]
+#[ignore = "known limit: a duplicate radar-only track starves (the hold); 2 of 300 targets untracked at 72 s, bound 0"]
 fn a_small_mixed_world_keeps_a_track_per_target_with_64_radars() {
     let n = 300;
     let (audit, run) = run_case(n, 120, &[72, 96, 120]);
@@ -842,7 +839,7 @@ fn a_small_mixed_world_keeps_a_track_per_target_with_64_radars() {
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-#[ignore = "red: 4 of 1,000 untracked at 72 s, bound 0"]
+#[ignore = "known limit: a duplicate radar-only track starves (the hold); 4 of 1,000 untracked at 72 s, bound 0"]
 fn capacity_1000_targets_with_64_radars() {
     let (audit, run) = run_case(1_000, 120, &[72, 96, 120]);
     assert_run(1_000, &audit, &run, &report(1_000, 120, &audit, &run));
@@ -850,7 +847,7 @@ fn capacity_1000_targets_with_64_radars() {
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-#[ignore = "red: 13 of 5,000 untracked at 72 s, bound 0"]
+#[ignore = "known limit: a duplicate radar-only track starves (the hold); 13 of 5,000 untracked at 72 s, bound 0"]
 fn capacity_5000_targets_with_64_radars() {
     let (audit, run) = run_case(5_000, 120, &[72, 96, 120]);
     assert_run(5_000, &audit, &run, &report(5_000, 120, &audit, &run));
@@ -858,7 +855,7 @@ fn capacity_5000_targets_with_64_radars() {
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-#[ignore = "red: 25 of 10,500 untracked at 72 s and one swapped key (14.5 km), bound 0"]
+#[ignore = "known limit: a duplicate radar-only track starves (the hold); 25 of 10,500 untracked at 72 s, 5 at the end, one swapped key (14.5 km), bound 0"]
 fn full_capacity_10500_targets_with_64_radars() {
     let (audit, run) = run_case(10_500, 180, &[72, 120, 180]);
     assert_run(10_500, &audit, &run, &report(10_500, 180, &audit, &run));
@@ -870,10 +867,6 @@ fn full_capacity_10500_targets_with_64_radars() {
 #[test]
 #[ignore = "report-only run of the four sizes: always fails to print"]
 fn four_sizes_print_only() {
-    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
-    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
-        return;
-    }
     let mut all = String::new();
     for (n, run_s) in [(300, 120), (1_000, 120), (5_000, 120), (10_500, 180)] {
         let w = world(SITES, COLS);
@@ -1169,10 +1162,6 @@ fn untracked_radar_only(ts: &[Target], feed: &Feed, d: &Diag, t_s: i64) -> Vec<u
 #[test]
 #[ignore = "report-only: starvation evidence at 300 and 10,500 targets, always fails to print"]
 fn stale_track_evidence_at_300_and_10500_targets() {
-    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
-    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
-        return;
-    }
     let mut all = String::new();
     for (n, run_s, picks) in [
         (300usize, 120i64, Vec::<usize>::new()),
@@ -1195,9 +1184,9 @@ fn stale_track_evidence_at_300_and_10500_targets() {
     panic!("{all}");
 }
 
-/// One line of the variant table for a finished run: untracked at the 72 s and final snapshots,
+/// One line of the size table for a finished run: untracked at the 72 s and final snapshots,
 /// swapped keys, extras, worst and p95 error, refusals, held and forced plots, CPU, memory.
-fn variant_line(v: u8, n: usize, r: &Run) -> String {
+fn size_line(n: usize, r: &Run) -> String {
     let first = r.snaps.first();
     let last = r.snaps.last();
     let refused: u64 = loss_counters(r).iter().map(|c| c.1).sum();
@@ -1214,7 +1203,7 @@ fn variant_line(v: u8, n: usize, r: &Run) -> String {
         .max_by(|a, b| a.worst_m.total_cmp(&b.worst_m))
         .map_or(String::new(), |s| format!("t={} s {}", s.t_s, s.worst_who));
     format!(
-        "V{v} {n:>6}: untracked@72s {:>3}, untracked@end {:>3}, swapped keys {}, extras {}, \
+        "{n:>6}: untracked@72s {:>3}, untracked@end {:>3}, swapped keys {}, extras {}, \
          worst error {:.0} m ({}), p95@end {:.1} m, refused {refused}, held {}, forced {}, \
          bad extras {}, extras that twin a live aircraft {}, \
          CPU/rotation {:.3} s, reserved {:.1} MiB, RSS {:.0} MiB\n",
@@ -1235,54 +1224,29 @@ fn variant_line(v: u8, n: usize, r: &Run) -> String {
     )
 }
 
-/// The four sizes under each hold-release variant: untracked, swaps, extras, errors, refusals,
-/// held and forced plots, CPU. Always fails, to print.
-// REQ: OA-TRK-291
+/// The four sizes with the hold as it is: untracked, swaps, extras, errors, refusals, held and
+/// forced plots, CPU, and two more CPU repeats at 10,500. Always fails, to print.
 #[test]
-#[ignore = "report-only: the four sizes under each hold-release variant, always fails to print"]
-fn capacity_variants_report() {
-    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
-    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
-        return;
-    }
+#[ignore = "report-only: the four sizes, always fails to print"]
+fn capacity_sizes_report() {
     let mut all = String::new();
-    let mut v0_extras: Vec<(usize, Vec<usize>)> = Vec::new();
-    for v in [0u8, 2, 3] {
-        set_variant(Some(v));
-        for (n, run_s) in [
-            (300usize, 120i64),
-            (1_000, 120),
-            (5_000, 120),
-            (10_500, 180),
-        ] {
-            let (_, run) = run_case(n, run_s, &[72, 96, run_s]);
-            all += &variant_line(v, n, &run);
-            if v == 0 {
-                v0_extras.push((n, run.identity.extra_targets.clone()));
-            } else if let Some((_, base)) = v0_extras.iter().find(|e| e.0 == n) {
-                let new: Vec<usize> = run
-                    .identity
-                    .extra_targets
-                    .iter()
-                    .filter(|t| !base.contains(t))
-                    .copied()
-                    .collect();
-                all += &format!("    V{v} {n}: extras of targets V0 has none for: {new:?}\n");
+    for (n, run_s) in [
+        (300usize, 120i64),
+        (1_000, 120),
+        (5_000, 120),
+        (10_500, 180),
+    ] {
+        let (_, run) = run_case(n, run_s, &[72, 96, run_s]);
+        all += &size_line(n, &run);
+        if n == 10_500 {
+            let mut cpu = Vec::new();
+            for _ in 0..2 {
+                let (_, again) = run_case(n, run_s, &[72, 96, run_s]);
+                cpu.push(again.timing.submit_cpu + again.timing.advance_cpu);
             }
-            if n == 10_500 {
-                let mut cpu = Vec::new();
-                for _ in 0..2 {
-                    let (_, again) = run_case(n, run_s, &[72, 96, run_s]);
-                    cpu.push(again.timing.submit_cpu + again.timing.advance_cpu);
-                }
-                all += &format!(
-                    "    V{v} 10500 CPU of two more repeats: {:?} ns total\n",
-                    cpu
-                );
-            }
+            all += &format!("    10500 CPU of two more repeats: {cpu:?} ns total\n");
         }
     }
-    set_variant(None);
     panic!("{all}");
 }
 
@@ -1352,11 +1316,6 @@ fn classify_untracked(ts: &[Target], feed: &Feed, d: &Diag, t_s: i64) -> String 
 #[test]
 #[ignore = "report-only: classification of every untracked target, always fails to print"]
 fn stale_track_classification_report() {
-    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
-    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
-        return;
-    }
-    set_variant(Some(0));
     let mut all = String::new();
     for (n, run_s) in [(300usize, 120i64), (10_500, 180)] {
         let w = world(SITES, COLS);
@@ -1369,6 +1328,5 @@ fn stale_track_classification_report() {
             all += &classify_untracked(&ts, &feed, d, t);
         }
     }
-    set_variant(None);
     panic!("{all}");
 }

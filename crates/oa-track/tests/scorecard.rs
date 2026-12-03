@@ -323,11 +323,6 @@ fn run_mode(scene: &Scene, mode: Mode) -> (TrackOutput, RunInfo) {
     // GUESS: the generated sites have no registration bias, so the estimator is left off, as in
     // the network-scale tests.
     cfg.registration = false;
-    // Test-only selector of the hold-release rule; 0 is the design.
-    cfg.hold_release = std::env::var("OA_HOLD_VARIANT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
     let mut f = fusion_new_network(&cfg, &scene.sites).unwrap();
     let mut out = output_new(1 << 20);
     let mut info = RunInfo::default();

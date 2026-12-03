@@ -22,10 +22,6 @@ on:
         description: Also run the tests marked #[ignore] that match the filter
         type: boolean
         default: false
-      variants:
-        description: Space-separated hold-release variants (test selector OA_HOLD_VARIANT); the tests run once per variant with --no-fail-fast
-        required: false
-        default: ''
       clippy:
         description: Also run clippy on the same packages (the workspace's deny-level lints fail it; warn-level lints are reported, as CI's baseline gate decides those)
         type: boolean
@@ -59,7 +55,6 @@ jobs:
           FILTER: ${{ inputs.filter }}
           RELEASE: ${{ inputs.release }}
           IGNORED: ${{ inputs.ignored }}
-          VARIANTS: ${{ inputs.variants }}
         run: |
           set -euo pipefail
           args=(--locked)
@@ -71,19 +66,11 @@ jobs:
           done
           extra=()
           [[ "$IGNORED" == true ]] && extra+=(--include-ignored)
-          [[ -n "$VARIANTS" ]] && args+=(--no-fail-fast)
-          status=0
-          for v in ${VARIANTS:-none}; do
-            [[ "$v" =~ ^[0-9a-z]+$ ]] || { echo "bad variant: $v"; exit 2; }
-            echo "=== hold-release variant $v ==="
-            if [[ "$v" == none ]]; then unset OA_HOLD_VARIANT; else export OA_HOLD_VARIANT="$v"; fi
-            if [[ -n "$FILTER" ]]; then
-              cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "${extra[@]}" "$FILTER" || status=1
-            else
-              cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "${extra[@]}" || status=1
-            fi
-          done
-          exit $status
+          if [[ -n "$FILTER" ]]; then
+            cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "${extra[@]}" "$FILTER"
+          else
+            cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "${extra[@]}"
+          fi
       - name: Clippy on the named packages
         if: inputs.clippy
         env:

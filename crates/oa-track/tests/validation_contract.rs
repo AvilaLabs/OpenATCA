@@ -62,20 +62,10 @@ fn sample(t_s: f64) -> Measurement {
     )
 }
 
-/// The design's fusion configuration with the test-only hold-release rule of `OA_HOLD_VARIANT`.
-fn variant_config(tc: TrackerConfig) -> oa_track::fusion::FusionConfig {
-    let mut cfg = fusion_config(tc);
-    cfg.hold_release = std::env::var("OA_HOLD_VARIANT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    cfg
-}
-
 // REQ: OA-TRK-001, OA-TRK-002
 #[test]
 fn refused_time_and_measurement_leave_later_valid_fusion_evidence_usable() {
-    let mut cfg = variant_config(fusion_tracker_config(
+    let mut cfg = fusion_config(fusion_tracker_config(
         &TrackerConfig {
             max_tracks: 16,
             out_capacity: 1 << 16,
@@ -122,7 +112,7 @@ fn refused_time_and_measurement_leave_later_valid_fusion_evidence_usable() {
 #[test]
 fn rejected_impossible_advance_does_not_close_future_input_buckets() {
     let make_fusion = || {
-        let cfg = variant_config(fusion_tracker_config(
+        let cfg = fusion_config(fusion_tracker_config(
             &TrackerConfig {
                 max_tracks: 16,
                 out_capacity: 1 << 16,
@@ -189,7 +179,7 @@ fn invalid_tracker_flush_times_do_not_end_live_tracks_or_emit_rows() {
 // REQ: OA-TRK-069
 #[test]
 fn invalid_fusion_finish_times_preserve_pending_inputs_and_live_tracks() {
-    let mut cfg = variant_config(fusion_tracker_config(
+    let mut cfg = fusion_config(fusion_tracker_config(
         &TrackerConfig {
             max_tracks: 16,
             out_capacity: 1 << 16,
@@ -252,7 +242,7 @@ fn valid_fusion_advance_times_at_both_limits_are_not_refused_after_bucket_roundi
         TIME_LIMIT_NS - 1,
         TIME_LIMIT_NS,
     ] {
-        let mut cfg = variant_config(fusion_tracker_config(
+        let mut cfg = fusion_config(fusion_tracker_config(
             &TrackerConfig {
                 max_tracks: 16,
                 out_capacity: 1 << 16,

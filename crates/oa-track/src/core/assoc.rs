@@ -170,9 +170,6 @@ pub struct AssocScratch {
     pub(crate) max_plots: usize,
     pub(crate) max_pairs: usize,
     pub(crate) collect_metadata: bool,
-    /// Only the alternate pair of each plot is kept (the test-only hold-release rules), none of
-    /// the other forensic metadata.
-    pub(crate) collect_alternate: bool,
     pub(crate) metadata_writes: u64,
     /// Result: the track of each plot, or [`NONE`]; the first `n_plots` entries are valid.
     pub(crate) plot_track: Vec<u32>,
@@ -212,17 +209,7 @@ pub struct AssocScratch {
 /// A scratch for up to `max_tracks` tracks, `max_plots` plots and `max_pairs` pairs per solve,
 /// each limited to [`MAX_SCRATCH_ITEMS`] (pairs [`MAX_SCRATCH_PAIRS`]).
 pub fn assoc_scratch_new(max_tracks: usize, max_plots: usize, max_pairs: usize) -> AssocScratch {
-    assoc_scratch_new_inner(max_tracks, max_plots, max_pairs, false, false)
-}
-
-/// A scratch that keeps the alternate pair of each plot ([`assoc_alternate_pair`]) and nothing
-/// else of the forensic metadata: no regret, component or path columns.
-pub fn assoc_scratch_new_alternate(
-    max_tracks: usize,
-    max_plots: usize,
-    max_pairs: usize,
-) -> AssocScratch {
-    assoc_scratch_new_inner(max_tracks, max_plots, max_pairs, false, true)
+    assoc_scratch_new_inner(max_tracks, max_plots, max_pairs, false)
 }
 
 /// A scratch with the bounded per-plot metadata used only by the opt-in forensics sidecar.
@@ -231,7 +218,7 @@ pub fn assoc_scratch_new_forensics(
     max_plots: usize,
     max_pairs: usize,
 ) -> AssocScratch {
-    assoc_scratch_new_inner(max_tracks, max_plots, max_pairs, true, false)
+    assoc_scratch_new_inner(max_tracks, max_plots, max_pairs, true)
 }
 
 fn assoc_scratch_new_inner(
@@ -239,7 +226,6 @@ fn assoc_scratch_new_inner(
     max_plots: usize,
     max_pairs: usize,
     collect_metadata: bool,
-    collect_alternate: bool,
 ) -> AssocScratch {
     let (max_tracks, max_plots) = (
         max_tracks.min(MAX_SCRATCH_ITEMS),
@@ -252,13 +238,12 @@ fn assoc_scratch_new_inner(
         max_plots,
         max_pairs,
         collect_metadata,
-        collect_alternate,
         metadata_writes: 0,
         plot_track: vec![NONE; max_plots],
         n_plots: 0,
         pair_of: vec![NONE; max_plots],
         amb: vec![false; max_plots],
-        alternate_pair: if collect_metadata || collect_alternate {
+        alternate_pair: if collect_metadata {
             vec![NONE; max_plots]
         } else {
             Vec::new()
@@ -380,10 +365,6 @@ fn reset_result(sc: &mut AssocScratch, n_plots: usize) {
             sc.component_path[j] = PATH_NONE;
             sc.regret[j] = 0.0;
             sc.regret_status[j] = REGRET_NONE;
-        }
-    } else if sc.collect_alternate {
-        for j in 0..sc.n_plots {
-            sc.alternate_pair[j] = NONE;
         }
     }
 }
@@ -1016,12 +997,12 @@ pub fn ambiguous_pairs(sc: &mut AssocScratch, pairs: &[Pair], margin: f64) {
         sc.other[k] = f64::INFINITY;
         sc.amb[k] = false;
     }
-    if sc.collect_metadata || sc.collect_alternate {
+    if sc.collect_metadata {
         for k in 0..n {
             sc.alternate_pair[k] = NONE;
         }
     }
-    if sc.collect_metadata || sc.collect_alternate {
+    if sc.collect_metadata {
         for (pair_ix, p) in pairs.iter().enumerate() {
             let j = p.plot as usize;
             if j >= n || sc.plot_track[j] == NONE {

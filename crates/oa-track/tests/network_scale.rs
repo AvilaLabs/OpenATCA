@@ -18,10 +18,9 @@ mod network_world;
 
 use network_world::*;
 use oa_track::fusion::{
-    fusion_advance, fusion_assign_log, fusion_config, fusion_finish, fusion_forensics,
-    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor, fusion_stats,
-    fusion_tracker, fusion_tracker_config, fusion_tracker_stats, AssignLog, AssocForensics,
-    FusionStats, FORENSIC_APPLIED, FORENSIC_HELD, FORENSIC_NONE,
+    fusion_advance, fusion_assign_log, fusion_config, fusion_finish, fusion_network_owned_bytes,
+    fusion_new_network, fusion_plots_for_sensor, fusion_stats, fusion_tracker,
+    fusion_tracker_config, fusion_tracker_stats, AssignLog, FusionStats,
 };
 use oa_track::fusion_params::{
     BUCKET_EVENTS_MAX, MAX_BUCKET_PLOTS, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
@@ -670,7 +669,7 @@ const TWIN_GAP_MAX_NS: i64 = 25 * NS;
 /// reporting it.
 // REQ: OA-TRK-175, OA-TRK-291
 #[test]
-#[ignore = "red: the noiseless repro has no alternating key; one twin takes every plot (gap 35.9 s, ghost 265.9 s); kept for the record, see the noisy test"]
+#[ignore = "known limit: a duplicate radar-only track starves; the noiseless repro has no alternating key, one twin takes every plot (gap 35.9 s, ghost 265.9 s); see the noisy test"]
 fn starvation_twins_of_one_aircraft_are_not_starved_of_plots() {
     let w = world(16, 8);
     let r = two_unit_scans(&[craft(long_flight(&w, 0.0))], NS / 10, FIVE_MINUTES_S, 24);
@@ -698,7 +697,7 @@ fn starvation_twins_of_one_aircraft_are_not_starved_of_plots() {
 /// guard against a rule that takes every plot.
 // REQ: OA-TRK-076, OA-TRK-175
 #[test]
-#[ignore = "red: at 100 m a key takes plots of both aircraft (cross-assignment at close range, separate from the starvation)"]
+#[ignore = "known limit: at 100 m a key takes plots of both aircraft (cross-assignment at close range, separate from the starvation)"]
 fn starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
     for gap_m in [100.0, 300.0] {
         let w = world(16, 8);
@@ -782,7 +781,6 @@ fn twin_seeds() -> Vec<usize> {
 
 struct Noisy {
     assign: AssignLog,
-    forensics: AssocForensics,
     held: u64,
     forced: u64,
 }
@@ -797,7 +795,6 @@ fn noisy_run(flights: &[Flight]) -> Noisy {
     let stats = fusion_stats(&f);
     Noisy {
         assign: fusion_assign_log(&f).clone(),
-        forensics: fusion_forensics(&f).clone(),
         held: stats.held,
         forced: stats.held_forced,
     }
@@ -830,71 +827,10 @@ fn hidden_at_end(a: &AssignLog, aircraft: u32) -> usize {
         .count()
 }
 
-/// The forensics sidecar only records: the denial rules (2 and 3) assign the same plots, hold
-/// the same and force the same with it on and off, on twin seeds 2 and 5.
-// REQ: OA-TRK-175
-#[test]
-fn forensics_do_not_change_what_the_denial_rules_do() {
-    for rule in [2, 3] {
-        for seed in [2, 5] {
-            let (x, y) = scatter_start(seed);
-            set_variant(Some(rule));
-            set_forensics(false);
-            let off = noisy_run(&[noisy_flight(x, y)]);
-            set_forensics(true);
-            let on = noisy_run(&[noisy_flight(x, y)]);
-            set_forensics(false);
-            set_variant(None);
-            assert!(!off.assign.key.is_empty(), "rule {rule} seed {seed}");
-            assert_eq!(off.assign, on.assign, "rule {rule} seed {seed}");
-            assert_eq!(off.held, on.held, "rule {rule} seed {seed}");
-            assert_eq!(off.forced, on.forced, "rule {rule} seed {seed}");
-        }
-    }
-}
-
-/// In a full run, a plot that rule 3 sends to the alternate track is applied to that track's key:
-/// the forensic row (selected and alternate key are the same only for a moved plot) matches an
-/// assignment of the same plot to the same key. Rule 2 moves none.
-// REQ: OA-TRK-175
-#[test]
-fn the_alternate_key_receives_the_plot_rule_3_sends_to_it() {
-    let moved = |rule: u8| {
-        let mut n = 0;
-        for seed in twin_seeds() {
-            let (x, y) = scatter_start(seed);
-            set_variant(Some(rule));
-            set_forensics(true);
-            let r = noisy_run(&[noisy_flight(x, y)]);
-            set_forensics(false);
-            set_variant(None);
-            let fo = &r.forensics;
-            for i in 0..fo.t_ns.len() {
-                if fo.action[i] != FORENSIC_APPLIED || fo.selected_key[i] != fo.alternate_key[i] {
-                    continue;
-                }
-                n += 1;
-                let a = &r.assign;
-                let got = (0..a.key.len()).any(|j| {
-                    a.t_ns[j] == fo.t_ns[i]
-                        && a.radar[j] == fo.radar[i]
-                        && a.label[j] == fo.label[i]
-                        && a.key[j] == fo.alternate_key[i]
-                });
-                assert!(got, "rule {rule} seed {seed} row {i}");
-            }
-        }
-        n
-    };
-    assert_eq!(moved(2), 0);
-    assert!(moved(3) > 0);
-}
-
 /// One aircraft seen by five staggered radars with noise: neither twin key may go longer than two
-/// scans between plots while the radars keep reporting it. Red with the hold as it is (V0).
-// REQ: OA-TRK-175, OA-TRK-291
+/// scans between plots while the radars keep reporting it.
 #[test]
-#[ignore = "red at V0: the twin keys starve for three scans (the defect); run with OA_HOLD_VARIANT"]
+#[ignore = "known limit: a duplicate radar-only track starves, one twin key goes up to 60 s without a plot (the hold, see assoc_finish)"]
 fn starvation_noisy_twins_are_not_starved_of_plots() {
     for seed in twin_seeds() {
         let (x, y) = scatter_start(seed);
@@ -911,22 +847,15 @@ fn starvation_noisy_twins_are_not_starved_of_plots() {
     }
 }
 
-/// The noisy twin and pair runs under each hold-release variant: per seed the keys and their
-/// longest gaps for one aircraft; for two aircraft 100 m, 300 m and 1 NM apart at one height the
-/// hidden aircraft, swapped keys, longest gap, held and forced plots over 8 seeds. Always fails,
-/// to print.
-// REQ: OA-TRK-175, OA-TRK-291
+/// The noisy twin and pair runs: per seed the keys and their longest gaps for one aircraft; for
+/// two aircraft 100 m, 300 m and 1 NM apart at one height the hidden aircraft, swapped keys,
+/// longest gap, held and forced plots over 8 seeds. Always fails, to print.
 #[test]
-#[ignore = "report-only: the noisy twin and pair runs under each variant, always fails to print"]
-fn noisy_variants_report() {
-    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
-    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
-        return;
-    }
+#[ignore = "report-only: the noisy twin and pair runs, always fails to print"]
+fn noisy_twin_and_pair_report() {
     let mut all = String::new();
-    for v in [0u8, 2, 3] {
-        set_variant(Some(v));
-        all += &format!("== V{v}\none aircraft, gaps of each key (s) per seed:\n");
+    {
+        all += "one aircraft, gaps of each key (s) per seed:\n";
         let (mut worst, mut held, mut forced) = (0i64, 0u64, 0u64);
         let seeds = twin_seeds();
         all += &format!("seeds with two or more keys (of 400 searched): {seeds:?}\n");
@@ -967,147 +896,5 @@ fn noisy_variants_report() {
             );
         }
     }
-    set_variant(None);
     panic!("{all}");
-}
-
-/// Which twin key the longest gap of the run belongs to: (gap, key, start, end) in ns.
-fn longest_gap(a: &AssignLog) -> Option<(i64, u32, i64, i64)> {
-    let mut times: BTreeMap<u32, Vec<i64>> = BTreeMap::new();
-    for i in 0..a.key.len() {
-        times.entry(a.key[i]).or_default().push(a.t_ns[i]);
-    }
-    let mut best: Option<(i64, u32, i64, i64)> = None;
-    for (k, mut t) in times {
-        t.sort_unstable();
-        for w in t.windows(2) {
-            if best.is_none_or(|b| w[1] - w[0] > b.0) {
-                best = Some((w[1] - w[0], k, w[0], w[1]));
-            }
-        }
-    }
-    best
-}
-
-/// The trace of one twin seed under V2: every plot that fits both keys from 60 s before the
-/// longest gap to its end, with both keys' costs, last updates and denial records (replayed from
-/// the held plots), and a count of what each plot of the gap was to the starved key: (a) the
-/// alternate, whose own record already met the release condition, (a') the alternate with the
-/// record not yet met, (b) the selected key, not released, (c) not a candidate.
-fn trace_twin(seed: usize) -> String {
-    set_variant(Some(2));
-    set_forensics(true);
-    let (x, y) = scatter_start(seed);
-    let r = noisy_run(&[noisy_flight(x, y)]);
-    set_forensics(false);
-    set_variant(None);
-    let (fo, a) = (&r.forensics, &r.assign);
-    let Some((gap, kg, t0, t1)) = longest_gap(a) else {
-        return format!("seed {seed}: no gap\n");
-    };
-    let mut applied: BTreeMap<u32, Vec<i64>> = BTreeMap::new();
-    for i in 0..a.key.len() {
-        applied.entry(a.key[i]).or_default().push(a.t_ns[i]);
-    }
-    for v in applied.values_mut() {
-        v.sort_unstable();
-    }
-    let last_before = |k: u32, t: i64| {
-        applied
-            .get(&k)
-            .and_then(|v| v.iter().rev().find(|&&u| u < t).copied())
-    };
-    // key -> (last update the record belongs to, held plots, first radar, a second radar seen)
-    let mut rec: BTreeMap<u32, (i64, u32, u16, bool)> = BTreeMap::new();
-    let state = |rec: &BTreeMap<u32, (i64, u32, u16, bool)>, k: u32, t: i64| {
-        let last = last_before(k, t).unwrap_or(0);
-        let (n, multi) = rec
-            .get(&k)
-            .filter(|r| r.0 == last)
-            .map_or((0, false), |r| (r.1, r.3));
-        let met = n >= 3 && multi && t - last > PERIOD_NS;
-        (last, n, multi, met)
-    };
-    let mut s = format!(
-        "== seed {seed} ({x:.0}, {y:.0}): longest gap {:.1} s of key {kg}, {:.1} to {:.1} s\n",
-        gap as f64 / 1e9,
-        t0 as f64 / 1e9,
-        t1 as f64 / 1e9
-    );
-    let (mut ca, mut ca_not, mut cb, mut cc) = (0, 0, 0, 0);
-    for i in 0..fo.t_ns.len() {
-        let t = fo.t_ns[i];
-        let (sel, alt) = (fo.selected_key[i], fo.alternate_key[i]);
-        let both = sel != FORENSIC_NONE && alt != FORENSIC_NONE;
-        let (ss, st) = if both {
-            (state(&rec, sel, t), state(&rec, alt, t))
-        } else {
-            ((0, 0, false, false), (0, 0, false, false))
-        };
-        let in_gap = t > t0 && t < t1;
-        if in_gap {
-            if sel == kg {
-                cb += 1;
-            } else if alt == kg && both {
-                if st.3 {
-                    ca += 1;
-                } else {
-                    ca_not += 1;
-                }
-            } else {
-                cc += 1;
-            }
-        }
-        if both && t >= t0 - 60 * NS && t <= t1 {
-            let act = match (fo.action[i], fo.forced[i]) {
-                (FORENSIC_HELD, _) => "held",
-                (FORENSIC_APPLIED, true) => "forced",
-                (FORENSIC_APPLIED, false) => "applied",
-                _ => "other",
-            };
-            s += &format!(
-                "  {:7.2}s r{} sel {} alt {} cost {:.2}/{:.2} last {:.2}/{:.2} rec(n {}, 2radars {}, met {})/(n {}, 2radars {}, met {}) {act}{}\n",
-                t as f64 / 1e9,
-                fo.radar[i],
-                sel,
-                alt,
-                fo.selected_cost[i],
-                fo.alternate_cost[i],
-                ss.0 as f64 / 1e9,
-                st.0 as f64 / 1e9,
-                ss.1,
-                ss.2,
-                ss.3,
-                st.1,
-                st.2,
-                st.3,
-                if in_gap { " [in gap]" } else { "" }
-            );
-        }
-        if both && fo.action[i] == FORENSIC_HELD {
-            for (k, last) in [(sel, ss.0), (alt, st.0)] {
-                let e = rec.entry(k).or_insert((last, 0, fo.radar[i], false));
-                if e.0 != last {
-                    *e = (last, 0, fo.radar[i], false);
-                }
-                e.1 += 1;
-                e.3 |= fo.radar[i] != e.2;
-            }
-        }
-    }
-    s + &format!(
-        "  plots in the gap by what they were to key {kg}: (a) alternate with its record already met {ca}; (a') alternate, record not yet met {ca_not}; (b) selected, held {cb}; (c) not a candidate {cc}\n"
-    )
-}
-
-/// The V2 trace of twin seeds 2 and 5. Always fails, to print.
-// REQ: OA-TRK-175, OA-TRK-291
-#[test]
-#[ignore = "report-only: the V2 trace of twin seeds 2 and 5, always fails to print"]
-fn diag_twin_trace_report() {
-    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
-    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
-        return;
-    }
-    panic!("{}{}", trace_twin(2), trace_twin(5));
 }
