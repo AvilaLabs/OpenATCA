@@ -429,24 +429,6 @@ fn identity_audit(f: &Fusion, ts: &[Target], feed: &Feed, t_ns: i64) -> Identity
         }
         labels_of.entry(*key).or_default().insert(*label);
     }
-    if std::env::var_os("OA_TRACE").is_some() {
-        for (k, l) in labels_of.iter().filter(|(_, l)| l.len() > 1) {
-            let mut prev = u32::MAX;
-            for i in 0..log.key.len() {
-                if log.key[i] == *k && (log.label[i] != prev) {
-                    prev = log.label[i];
-                    eprintln!(
-                        "SWAP key {k} labels {l:?} t {} r {} L {} target {:?} how {}",
-                        log.t_ns[i],
-                        log.radar[i],
-                        log.label[i],
-                        feed.radar_target.get(log.label[i] as usize),
-                        log.how[i]
-                    );
-                }
-            }
-        }
-    }
     let mut first = BTreeSet::new();
     let mut missing = 0;
     for t in ts.iter().filter(|t| t.kind != Kind::RadarOnly) {
@@ -1263,7 +1245,6 @@ fn capacity_variants_report() {
     if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
         return;
     }
-    std::env::set_var("OA_TRACE", "1");
     let mut all = String::new();
     let mut v0_extras: Vec<(usize, Vec<usize>)> = Vec::new();
     for v in [0u8, 2, 3] {
@@ -1274,10 +1255,6 @@ fn capacity_variants_report() {
             (5_000, 120),
             (10_500, 180),
         ] {
-            if std::env::var_os("OA_TRACE").is_some() && n != 10_500 {
-                continue;
-            }
-            eprintln!("CAP V{v} n {n}");
             let (_, run) = run_case(n, run_s, &[72, 96, run_s]);
             all += &variant_line(v, n, &run);
             if v == 0 {
@@ -1292,7 +1269,7 @@ fn capacity_variants_report() {
                     .collect();
                 all += &format!("    V{v} {n}: extras of targets V0 has none for: {new:?}\n");
             }
-            if n == 10_500 && std::env::var_os("OA_TRACE").is_none() {
+            if n == 10_500 {
                 let mut cpu = Vec::new();
                 for _ in 0..2 {
                     let (_, again) = run_case(n, run_s, &[72, 96, run_s]);

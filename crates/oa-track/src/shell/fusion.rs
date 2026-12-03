@@ -3118,24 +3118,6 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         if to_alt.is_some() {
             f.alt_chosen += 1;
         }
-        let trace0 = trace_on().then(|| {
-            let alt_ix = assoc_alternate_pair(&f.assoc)
-                .get(a)
-                .copied()
-                .unwrap_or(NO_TRACK);
-            let alt = infos.get(alt_ix as usize);
-            format!(
-                "sel {} last {} cost {:.2} alt {} last {} cost {:.2} amb {}",
-                info.m.addr,
-                info.last_ns,
-                pairs.get(k as usize).map_or(f64::NAN, |q| q.cost),
-                alt.map_or(0, |i| i.m.addr),
-                alt.map_or(0, |i| i.last_ns),
-                pairs.get(alt_ix as usize).map_or(f64::NAN, |q| q.cost),
-                ambiguous
-            )
-        });
-        let moved = to_alt.is_some();
         let (k, info) = to_alt.unwrap_or((k, info));
         let key = info.m.addr;
         let hold_run = f.hold_run.get(&(key, r8)).map_or(0, |h| h.run);
@@ -3159,12 +3141,6 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
                 }
                 held = true;
                 action = FORENSIC_HELD;
-                if let Some(t) = &trace0 {
-                    eprintln!(
-                        "TR v{} t {} r {} L {} HELD key {key} moved {moved} run {hold_run} {t}",
-                        f.cfg.hold_release, p.time_ns, r8, p.label
-                    );
-                }
                 log_forensic_if_enabled!(
                     f,
                     ForensicRow {
@@ -3214,12 +3190,6 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
             // The track has been starved of plots by ambiguity: it takes this one.
             f.stats.held_forced += 1;
             forced = true;
-            if let Some(t) = &trace0 {
-                eprintln!(
-                    "TR v{} t {} r {} L {} FORCED key {key} moved {moved} run {hold_run} {t}",
-                    f.cfg.hold_release, p.time_ns, r8, p.label
-                );
-            }
         }
         log_forensic_if_enabled!(
             f,
@@ -3265,12 +3235,6 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
                 capped,
             },
         );
-        if let (Some(t), false, true) = (&trace0, forced, ambiguous) {
-            eprintln!(
-                "TR v{} t {} r {} L {} APPLY key {key} moved {moved} run {hold_run} {t}",
-                f.cfg.hold_release, p.time_ns, r8, p.label
-            );
-        }
         f.hold_run.remove(&(key, r8));
         let resid = (f.cfg.registration && reg_eligible(f, key, &info.row, p))
             .then(|| residual_for(f, radar, &info.row, p))
@@ -3884,12 +3848,6 @@ fn alternate_choice(
     }
     let sel_released = hold_released(f, sel.m.addr, sel.last_ns, t_ns, r8);
     (!sel_released || alt.last_ns < sel.last_ns).then_some(ix)
-}
-
-/// Temporary trace switch (`OA_TRACE`).
-fn trace_on() -> bool {
-    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var_os("OA_TRACE").is_some())
 }
 
 /// Whether the rule keeps the denial records (the table is allocated for it).
@@ -9624,46 +9582,6 @@ mod tests {
         }
         panic!("{worse}{text}");
     }
-    // REQ: OA-TRK-175
-    #[test]
-    #[ignore = "report-only trace of the sweep cells where V3 is worse than V0: always fails to print"]
-    fn diag_sweep_divergence_trace_report() {
-        if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
-            return;
-        }
-        let same = (Some(22_000), Some(22_000));
-        let codes: [(&str, Option<(u16, u16)>); 3] = [
-            ("none", None),
-            ("equal", Some((0o1234, 0o1234))),
-            ("differ", Some((0o1234, 0o4321))),
-        ];
-        for (one_each, gap) in [(true, 300.0), (false, 300.0), (false, 100.0)] {
-            for (cname, cd) in codes.into_iter().take(1) {
-                for seed in 1..=8u64 {
-                    for rule in [0u8, 2, 3] {
-                        eprintln!(
-                            "RUN one_each {one_each} gap {gap} code {cname} seed {seed} V{rule}"
-                        );
-                        let f = pair_run(one_each, gap, same, cd, seed, Way::Rule(rule));
-                        eprintln!(
-                            "RESULT hidden {} swapped {}",
-                            hidden_aircraft(&f),
-                            swapped_keys(&f)
-                        );
-                        let log = fusion_assign_log(&f);
-                        for i in 0..log.key.len() {
-                            eprintln!(
-                                "ASSIGN t {} r {} L {} key {} how {}",
-                                log.t_ns[i], log.radar[i], log.label[i], log.key[i], log.how[i]
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        panic!("trace printed above");
-    }
-
     fn info_of(addr: u32, last_ns: i64) -> PairInfo {
         PairInfo {
             m: adsb_fix(addr, last_ns),
