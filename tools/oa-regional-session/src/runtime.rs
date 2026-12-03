@@ -2113,6 +2113,12 @@ pub fn regional_ca_control(
     result
 }
 
+/// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
+#[cfg(test)]
+pub(crate) fn regional_terrain_limit_for_test(runtime: &mut RegionalRuntime, limit_ns: i64) {
+    surveillance::surveillance_terrain_limit_for_test(&mut runtime.surveillance, limit_ns);
+}
+
 /// Returns the immutable validated capacities selected at construction.
 pub fn regional_profile_limits(runtime: &RegionalRuntime) -> RegionalRunProfile {
     runtime.profile

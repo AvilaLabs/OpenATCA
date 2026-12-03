@@ -64,6 +64,9 @@ pub enum Action {
     CaSuppress(u32),
     /// End the pair suppression with this id now.
     CaRestore(u32),
+    /// A group suppression, an area or terrain inhibit, or the removal of one, by a named principal
+    /// in a named role with a reason (OA-CA-060).
+    CaControl(crate::ca_console::ControlEntry),
     Quit,
 }
 
@@ -264,6 +267,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
         return Err("action must be at most 128 printable ASCII bytes".into());
     }
     let fields: Vec<_> = line.split_ascii_whitespace().collect();
+    if let Some(parsed) = crate::ca_console::parse_control(&fields) {
+        return parsed.map(Action::CaControl);
+    }
     match fields.as_slice() {
         ["NEXT"] => Ok(Action::Next),
         ["QUIT"] => Ok(Action::Quit),
@@ -344,7 +350,7 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     }
 }
 
-fn parse_address(text: &str, verb: &str) -> Result<u32, String> {
+pub(crate) fn parse_address(text: &str, verb: &str) -> Result<u32, String> {
     let text = text.strip_prefix("0x").unwrap_or(text);
     match u32::from_str_radix(text, 16) {
         Ok(a) if a != 0 && a <= 0x01ff_ffff => Ok(a),
@@ -369,7 +375,7 @@ fn parse_anchor(text: &str) -> Result<Anchor, String> {
 
 /// Decimal degrees as 1e-7 degree, by integer arithmetic (no float is read): an optional sign, at
 /// least one digit, and up to seven fraction digits; no more than `limit` degrees.
-fn parse_degrees_e7(text: &str, limit: i32) -> Option<i32> {
+pub(crate) fn parse_degrees_e7(text: &str, limit: i32) -> Option<i32> {
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
@@ -906,6 +912,7 @@ impl SessionRunner {
             Action::Ctl(command) => self.ctl(command, ordinal, stamp)?,
             Action::CaSuppress(other) => self.ca_control(Some(other), 0, ordinal, stamp)?,
             Action::CaRestore(id) => self.ca_control(None, id, ordinal, stamp)?,
+            Action::CaControl(entry) => self.ca_control_entry(&entry, ordinal, stamp)?,
             Action::Quit => {
                 if !self.queue.is_empty() {
                     return Err("QUIT with queued local commands is unresolved".into());
@@ -1113,9 +1120,44 @@ impl SessionRunner {
             principal: u64::from(unit),
             time_ns,
             reason: "CONTROLLER ENTRY".into(),
+            role: None,
             request,
         };
-        let outcome = crate::runtime::regional_ca_control(&mut self.runtime, &command);
+        self.run_ca_command(&command, &text, ordinal, stamp)
+    }
+
+    /// A group suppression, an area or terrain inhibit, or the removal of a control, by the
+    /// principal and role the command names. A refusal changes nothing and says why on the row.
+    fn ca_control_entry(
+        &mut self,
+        entry: &crate::ca_console::ControlEntry,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, "CA control requires a completed current frame");
+        };
+        let time_ns =
+            u64::try_from(frame.surveillance.time_ns).map_err(|_| "negative frame time")?;
+        let command = crate::alert_control::AlertControlCommand {
+            principal: entry.principal,
+            time_ns,
+            reason: entry.reason_text(),
+            role: Some(entry.role),
+            request: entry.request(),
+        };
+        self.run_ca_command(&command, &entry.label(), ordinal, stamp)
+    }
+
+    /// Takes `command` on the session's chain, journals the outcome and shows it on the row.
+    fn run_ca_command(
+        &mut self,
+        command: &crate::alert_control::AlertControlCommand,
+        text: &str,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let outcome = crate::runtime::regional_ca_control(&mut self.runtime, command);
         let line = match outcome {
             Ok(receipt) => format!(
                 "{text} ACCEPTED {} AUDIT {}",
@@ -3277,6 +3319,211 @@ mod entry_console_tests {
         let details = &record.event.details[..usize::from(record.event.details_len)];
         assert!(String::from_utf8_lossy(details).contains("\noperator_reason\tEXPIRED\n"));
         let _ = fs::remove_dir_all(output);
+    }
+
+    /// A runner on the conflict rows with a facility preset that allows a 60 s suppression, military
+    /// group suppression and a 60 s area inhibit up to 5 degrees across, and a registry of principal
+    /// 51 (operate), 52 (monitor) and 53 (configure). Test values, not facility minima.
+    fn control_runner(name: &str) -> (SessionRunner, PathBuf) {
+        let (mut runner, output) = runner_with_rows(name, 5_000_000_000, &conflict_rows());
+        let (model, model_sha, _) = load_model(&crate::cli::ModelSource::Synthetic).unwrap();
+        let preset = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=60000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
+        runner.runtime = crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
+            model,
+            model_sha,
+            *b"ZAU1",
+            crate::surveillance::SurveillanceConfig {
+                centre_lat_e7: 410_000_000,
+                centre_lon_e7: -870_000_000,
+                range_nm: 180.0,
+            },
+            crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
+            preset.as_bytes(),
+        )
+        .unwrap();
+        crate::runtime::regional_set_entry_audit(
+            &mut runner.runtime,
+            crate::alert_control::AlertControlAudit {
+                audit_log: output.join(ENTRY_AUDIT_FILE),
+                checkpoint: oa_audit_core::genesis(),
+                registry: oa_audit_core::parse_principal_registry(
+                    b"OACERT-LOCAL-PRINCIPALS-V1\n51\toperate\n52\tmonitor\n53\tconfigure\n",
+                )
+                .unwrap(),
+            },
+        );
+        for _ in 0..5 {
+            run(&mut runner, 0, "NEXT");
+        }
+        (runner, output)
+    }
+
+    /// The outcome line of the newest control command in the journal.
+    fn last_control(runner: &SessionRunner) -> String {
+        let all = rows(&journal(runner), "CA_CONTROL");
+        all.last().unwrap().rsplit('\t').next().unwrap().to_owned()
+    }
+
+    fn control_count(runner: &SessionRunner) -> usize {
+        rows(&journal(runner), "CA_CONTROL").len()
+    }
+
+    fn scope_rows(runner: &SessionRunner, prefix: &str) -> Vec<String> {
+        crate::runtime::regional_text_rows_for_test(&runner.runtime)
+            .into_iter()
+            .filter(|text| text.starts_with(prefix))
+            .collect()
+    }
+
+    fn audit_records(runner: &SessionRunner, output: &Path) -> usize {
+        let checkpoint = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
+        let mut n = 0;
+        oa_audit_log::shell::read_records(&output.join(ENTRY_AUDIT_FILE), checkpoint, &mut |_| {
+            n += 1;
+        })
+        .unwrap();
+        n
+    }
+
+    const SQUARE: &str = "40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0";
+
+    // Derivation: every refusal below is a command that must change nothing. Each one is journaled
+    // with its reason, the conflict-alert strip notice stays absent and no terrain row shows an
+    // inhibit. Unknown principal 99, monitor 52 and principal 0 are refused before an audit record
+    // can be made (no valid role); the other five are refused by the facility policy or the role
+    // claim and each is on the chain as refused, so the chain holds exactly 5 records.
+    #[test]
+    fn a_refused_control_command_changes_nothing_and_says_why() {
+        let (mut runner, output) = control_runner("ca-control-refused");
+        let refusals = [
+            ("CA_GROUP 99 operate 60 ABC101,ABC102 EXERCISE", "alert control principal refused: UnknownPrincipal"),
+            ("CA_GROUP 52 monitor 60 ABC101,ABC102 EXERCISE", "alert control principal refused: RoleDenied"),
+            ("CA_GROUP 0 operate 60 ABC101,ABC102 EXERCISE", "audit principal and timestamp must be positive"),
+            ("CA_GROUP 51 configure 60 ABC101,ABC102 EXERCISE", "the principal's role is Operate, not the Configure claimed"),
+            ("CA_GROUP 53 operate 60 ABC101,ABC102 EXERCISE", "the principal's role is Configure, not the Operate claimed"),
+            ("CA_GROUP 51 operate 61 ABC101,ABC102 EXERCISE", "the duration exceeds the facility maximum suppression"),
+            ("CA_GROUP 51 operate 60 ABC101 EXERCISE", "a group needs two to 64 tracks"),
+            ("CA_INHIBIT 53 configure 60 0 60000 30.0,-88.0/42.0,-88.0/42.0,-86.0 EXERCISE", "the area exceeds the facility extent limit"),
+            ("CA_INHIBIT 53 configure 61 0 60000 40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0 EXERCISE", "the duration exceeds the facility maximum"),
+            ("TERRAIN_INHIBIT 53 configure 60 0 60000 40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0 EXERCISE", "facility policy sets no terrain inhibit duration limit"),
+            ("CA_REMOVE 53 configure group 1 NOTHING THERE", "no such control in force"),
+        ];
+        for (n, (line, reason)) in refusals.iter().enumerate() {
+            run(&mut runner, 0, line);
+            assert_eq!(control_count(&runner), n + 1);
+            let outcome = last_control(&runner);
+            assert!(
+                outcome.ends_with(&format!(" REFUSED: {reason}")),
+                "{line}: {outcome}"
+            );
+        }
+        run(&mut runner, 0, "NEXT");
+        assert!(scope_rows(&runner, "CA SUPPRESSIONS").is_empty());
+        assert!(scope_rows(&runner, "MSAW ").is_empty());
+        // 3 refused before audit; 8 on the chain as refused.
+        assert_eq!(audit_records(&runner, &output), 8);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: principal 51 (operate) suppresses the group of both aircraft for 60 s, principal
+    // 53 (configure) inhibits conflict alert in a 2 by 2 degree square around them, then inhibits
+    // terrain warning once the session has a terrain limit. The strip counts the group and the
+    // area, the terrain net's line on the scope shows one inhibit while it is in force, and 53
+    // removes the terrain inhibit and the group by number: the strip and the terrain line go back.
+    // Every accepted command is on the chain, 5 records.
+    #[test]
+    fn the_console_takes_a_group_an_area_and_a_terrain_inhibit_and_removes_them() {
+        let (mut runner, output) = control_runner("ca-control-accepted");
+        let accepted_id = |runner: &SessionRunner, label: &str| -> u32 {
+            let outcome = last_control(runner);
+            let rest = outcome
+                .strip_prefix(label)
+                .and_then(|r| r.strip_prefix(" ACCEPTED "))
+                .unwrap_or_else(|| panic!("{label}: {outcome}"));
+            rest.split(' ').next().unwrap().parse().unwrap()
+        };
+        run(
+            &mut runner,
+            0,
+            "CA_GROUP 51 operate 60 ABC101,ABC102 EXERCISE",
+        );
+        let group = accepted_id(&runner, "CA_GROUP P51");
+        run(
+            &mut runner,
+            0,
+            &format!("CA_INHIBIT 53 configure 60 0 60000 {SQUARE} EXERCISE"),
+        );
+        let area = accepted_id(&runner, "CA_INHIBIT P53");
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(
+            scope_rows(&runner, "CA SUPPRESSIONS"),
+            ["CA SUPPRESSIONS 1 INHIBITS 1 ENDED 0"]
+        );
+        crate::runtime::regional_terrain_limit_for_test(&mut runner.runtime, 60_000_000_000);
+        run(
+            &mut runner,
+            0,
+            &format!("TERRAIN_INHIBIT 53 configure 60 0 60000 {SQUARE} EXERCISE"),
+        );
+        let terrain = accepted_id(&runner, "TERRAIN_INHIBIT P53");
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(
+            scope_rows(&runner, "MSAW "),
+            ["MSAW UNTIL 1970-01-01 00:01Z BY P53: EXERCISE"]
+        );
+        assert_eq!(
+            scope_rows(&runner, "CA SUPPRESSIONS"),
+            ["CA SUPPRESSIONS 1 INHIBITS 1 ENDED 0"],
+            "a terrain inhibit is not a conflict-alert inhibit"
+        );
+        run(
+            &mut runner,
+            0,
+            &format!("CA_REMOVE 53 configure terrain {terrain} DONE"),
+        );
+        assert!(
+            last_control(&runner).contains("ACCEPTED"),
+            "{}",
+            last_control(&runner)
+        );
+        run(
+            &mut runner,
+            0,
+            &format!("CA_REMOVE 53 configure group {group} DONE"),
+        );
+        assert!(
+            last_control(&runner).contains("ACCEPTED"),
+            "{}",
+            last_control(&runner)
+        );
+        run(&mut runner, 0, "NEXT");
+        assert!(scope_rows(&runner, "MSAW ").is_empty());
+        assert_eq!(
+            scope_rows(&runner, "CA SUPPRESSIONS"),
+            ["CA SUPPRESSIONS 0 INHIBITS 1 ENDED 2"]
+        );
+        let _ = area;
+        assert_eq!(audit_records(&runner, &output), 5);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    #[test]
+    fn the_control_verbs_reach_the_action_grammar_and_nothing_else_does() {
+        let Ok(Action::CaControl(entry)) =
+            parse_action("CA_GROUP 51 operate 60 ABC101,ABC102 EXERCISE")
+        else {
+            panic!("a control action");
+        };
+        assert_eq!(
+            (entry.principal, entry.reason_text()),
+            (51, "EXERCISE".to_owned())
+        );
+        assert!(parse_action("CA_GROUP").is_err());
+        assert!(parse_action("CA_REMOVE 1 operate pair x R").is_err());
+        assert!(matches!(
+            parse_action("CA_SUPPRESS ABC101"),
+            Ok(Action::CaSuppress(0xABC101))
+        ));
     }
 
     // REQ: OA-UI-021

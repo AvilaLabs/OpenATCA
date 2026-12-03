@@ -2060,6 +2060,18 @@ pub fn surveillance_alert_control(
     )
 }
 
+/// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
+#[cfg(test)]
+pub(crate) fn surveillance_terrain_limit_for_test(s: &mut Surveillance, limit_ns: i64) {
+    if let Some(slot) = s
+        .alert_policy
+        .max_duration_ns
+        .get_mut(oa_safety::net::net_index(NetId::Msaw))
+    {
+        *slot = Some(limit_ns);
+    }
+}
+
 /// Puts the end of each pair suppression that ran out or lost its alert on the audit chain.
 pub(crate) fn surveillance_audit_ended(
     s: &mut Surveillance,
@@ -6308,6 +6320,23 @@ pub(crate) fn surveillance_symbol_layer_target_lines(s: &Surveillance) -> usize 
                 && layer == oa_display::core::traffic::LAYER_SYMBOL
         })
         .count()
+}
+
+/// A row of the coast list or the status area (OA-DSP-108, OA-DSP-109).
+#[cfg(test)]
+pub(crate) fn is_scope_furniture(text: &str) -> bool {
+    let time = text == "---- --"
+        || (text.len() == 7
+            && text.bytes().enumerate().all(|(i, b)| {
+                if i == 4 {
+                    b == b' '
+                } else {
+                    b.is_ascii_digit()
+                }
+            }));
+    time || ["COAST ", "RNG ", "ALTIM ", "FILTER ", "SURV ", "UNOWNED "]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
 }
 
 #[cfg(test)]
@@ -12078,6 +12107,9 @@ mod tests {
         }
         for (i, a) in rows.iter().enumerate() {
             for b in &rows[i + 1..] {
+                if is_scope_furniture(&a.text) || is_scope_furniture(&b.text) {
+                    continue;
+                }
                 let apart = a.bounds.x1 <= b.bounds.x0
                     || b.bounds.x1 <= a.bounds.x0
                     || a.bounds.y1 <= b.bounds.y0

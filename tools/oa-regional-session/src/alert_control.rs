@@ -55,6 +55,8 @@ pub enum AlertControlKind {
     Group,
     /// Alerts inside an area and altitude band.
     Area,
+    /// Terrain warnings inside an area and altitude band.
+    Terrain,
 }
 
 impl AlertControlKind {
@@ -63,6 +65,7 @@ impl AlertControlKind {
             Self::Pair => "pair",
             Self::Group => "group",
             Self::Area => "area",
+            Self::Terrain => "terrain",
         }
     }
 }
@@ -90,6 +93,13 @@ pub enum AlertControlRequest {
         alt_high_ft: i32,
         duration_ns: i64,
     },
+    /// Inhibit terrain warning (MSAW) in the polygon and the altitude band for `duration_ns`.
+    TerrainInhibit {
+        vertices: Vec<Vertex>,
+        alt_low_ft: i32,
+        alt_high_ft: i32,
+        duration_ns: i64,
+    },
     /// End the control `id` of `kind` now.
     Remove { kind: AlertControlKind, id: u32 },
 }
@@ -104,6 +114,9 @@ pub struct AlertControlCommand {
     pub time_ns: u64,
     /// The operator's reason, at most 32 printable ASCII bytes.
     pub reason: String,
+    /// The role the command claims for its principal. A claim that differs from the registry's
+    /// role is refused and audited; `None` makes no claim.
+    pub role: Option<oa_audit_core::Role>,
     pub request: AlertControlRequest,
 }
 
@@ -560,7 +573,14 @@ fn plan(cmd: &AlertControlCommand, open: &[oa_ca::Alert], now_ns: i64) -> Planne
             alt_low_ft,
             alt_high_ft,
             duration_ns,
+        }
+        | AlertControlRequest::TerrainInhibit {
+            vertices,
+            alt_low_ft,
+            alt_high_ft,
+            duration_ns,
         } => {
+            let terrain = matches!(cmd.request, AlertControlRequest::TerrainInhibit { .. });
             let mut verts = String::new();
             for (i, (lat, lon)) in vertices.iter().enumerate() {
                 if i > 0 {
@@ -569,9 +589,17 @@ fn plan(cmd: &AlertControlCommand, open: &[oa_ca::Alert], now_ns: i64) -> Planne
                 let _ = write!(verts, "{lat}:{lon}");
             }
             Planned {
-                kind: AlertControlKind::Area,
+                kind: if terrain {
+                    AlertControlKind::Terrain
+                } else {
+                    AlertControlKind::Area
+                },
                 op: "create",
-                target: format!("CA-AREA vertices={}", vertices.len()),
+                target: format!(
+                    "{} vertices={}",
+                    if terrain { "TERRAIN-AREA" } else { "CA-AREA" },
+                    vertices.len()
+                ),
                 detail: format!(
                     "vertices\t{verts}\nalt_ft\t{alt_low_ft}..{alt_high_ft}\nstart_ns\t{now_ns}\nduration_ns\t{duration_ns}"
                 ),
@@ -594,7 +622,13 @@ fn create_reason(
     request: &AlertControlRequest,
 ) -> String {
     let text = match error {
-        InhibitError::NoMaxConfigured => "facility policy sets no area inhibit duration limit",
+        InhibitError::NoMaxConfigured => {
+            if matches!(request, AlertControlRequest::TerrainInhibit { .. }) {
+                "facility policy sets no terrain inhibit duration limit"
+            } else {
+                "facility policy sets no area inhibit duration limit"
+            }
+        }
         InhibitError::NoStartHorizonConfigured => {
             "facility policy sets no area inhibit start horizon"
         }
@@ -749,7 +783,18 @@ fn apply(
             alt_low_ft,
             alt_high_ft,
             duration_ns,
+        }
+        | AlertControlRequest::TerrainInhibit {
+            vertices,
+            alt_low_ft,
+            alt_high_ft,
+            duration_ns,
         } => {
+            let net = if matches!(cmd.request, AlertControlRequest::TerrainInhibit { .. }) {
+                NetId::Msaw
+            } else {
+                NetId::ConflictAlert
+            };
             let end_ns = now_ns
                 .checked_add(*duration_ns)
                 .ok_or("the duration overflows")?;
@@ -758,7 +803,7 @@ fn apply(
                     trial,
                     policy,
                     &InhibitRequest {
-                        net: NetId::ConflictAlert,
+                        net,
                         vertices,
                         alt_low_ft: *alt_low_ft,
                         alt_high_ft: *alt_high_ft,
@@ -774,7 +819,9 @@ fn apply(
         }
         AlertControlRequest::Remove { kind, id } => {
             let result = match kind {
-                AlertControlKind::Area => inhibit_remove(trial, *id, author, now_ns),
+                AlertControlKind::Area | AlertControlKind::Terrain => {
+                    inhibit_remove(trial, *id, author, now_ns)
+                }
                 AlertControlKind::Pair | AlertControlKind::Group => {
                     alert_control_remove(trial, *id, author, now_ns)
                 }
@@ -810,6 +857,9 @@ fn audit_event(
         clean(&cmd.reason, 64),
         planned.detail
     );
+    if let Some(claimed) = cmd.role {
+        let _ = write!(details, "claimed_role\t{claimed:?}\n");
+    }
     match outcome {
         Ok(applied) => {
             let _ = write!(details, "result\taccepted\nid\t{}\n", applied.id);
@@ -871,6 +921,7 @@ pub(crate) fn audit_ended(
             principal: end.principal,
             time_ns: u64::try_from(control.end_ns).map_err(|_| "negative end time".to_owned())?,
             reason: end.reason.word().into(),
+            role: None,
             request: AlertControlRequest::Remove {
                 kind: AlertControlKind::Pair,
                 id: control.id,
@@ -918,7 +969,11 @@ pub(crate) fn run(
     }
     let author = format!("P{}", cmd.principal);
     let planned = plan(cmd, open, now_ns);
-    let outcome = if clock_ns.is_some_and(|clock| now_ns < clock) {
+    let outcome = if let Some(claimed) = cmd.role.filter(|claimed| *claimed != role) {
+        Err(format!(
+            "the principal's role is {role:?}, not the {claimed:?} claimed"
+        ))
+    } else if clock_ns.is_some_and(|clock| now_ns < clock) {
         Err("the command is dated before the session clock".to_owned())
     } else {
         // Note what ended before the command's own expiry pass would drop it unseen.
