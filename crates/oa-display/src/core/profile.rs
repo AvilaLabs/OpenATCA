@@ -117,6 +117,98 @@ pub fn block_style(p: &PositionProfile, base: TrafficStyle) -> Result<TrafficSty
     })
 }
 
+/// Every text size the scope draws, pixels, made once from an optional profile. With no profile
+/// each is today's constant, in the module that draws it. With one, each is [`text_px`] of that
+/// constant at the style's class. A7.2: cold struct, one per session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSizes {
+    /// Data blocks and their alert tag row ([`BLOCK_SIZE`]); read quickly.
+    pub block: u8,
+    /// The traffic notices ([`traffic::NOTICE_SIZE`]).
+    pub traffic_notice: u8,
+    /// Safety banner lines; read quickly.
+    pub banner: u8,
+    /// Safety labels beside markers.
+    pub safety_label: u8,
+    /// The not-provided and data-age notes, and their strip forms.
+    pub note: u8,
+    pub strip_note: u8,
+    /// The surveillance-lost word; read quickly.
+    pub surveillance_lost: u8,
+    /// The conflict-alert status line; read quickly.
+    pub ca_status: u8,
+    /// Map labels, the legend and its hidden form.
+    pub map_label: u8,
+    pub legend: u8,
+    pub hidden_legend: u8,
+    /// The ownership line and the status area.
+    pub ownership: u8,
+    pub status_area: u8,
+    /// The regional strip rows: mode, alert headings, safety rows (read quickly) and notices.
+    pub strip_mode: u8,
+    pub strip_alert: u8,
+    pub strip_safety: u8,
+    pub strip_notice: u8,
+}
+
+/// A pitch or an anchor offset that follows its text size: `base + (size - base_size) * 7 / 6`
+/// whole pixels, the line pitch of the 14 px row at size 10 grown by 7/6 px per size step. It is
+/// `base` at `base_size`, and a size under `base_size` never shrinks it. `None` on overflow.
+pub fn follow_size(base: u32, base_size: u8, size: u8) -> Option<u32> {
+    let steps = u32::from(size.saturating_sub(base_size));
+    base.checked_add(steps.checked_mul(7)? / 6)
+}
+
+/// Today's sizes: each constant, in the module that draws it. What `text_sizes(None)` returns.
+pub const TEXT_SIZES_TODAY: TextSizes = TextSizes {
+    block: crate::core::traffic::BLOCK_SIZE,
+    traffic_notice: crate::core::traffic::NOTICE_SIZE,
+    banner: crate::core::safety::BANNER_SIZE,
+    safety_label: crate::core::safety::LABEL_SIZE,
+    note: crate::core::safety::NOTE_SIZE,
+    strip_note: crate::core::safety::STRIP_NOTE_SIZE,
+    surveillance_lost: crate::core::safety::SURVEILLANCE_LOST_SIZE,
+    ca_status: crate::core::safety::CA_STATUS_SIZE,
+    map_label: crate::core::scene::LABEL_SIZE,
+    legend: crate::core::scene::LEGEND_SIZE,
+    hidden_legend: crate::core::scene::HIDDEN_LEGEND_SIZE,
+    ownership: crate::core::ownership::STATUS_SIZE,
+    status_area: crate::core::status_area::SIZE,
+    strip_mode: crate::core::status_strip::MODE_ROW_SIZE,
+    strip_alert: crate::core::status_strip::ALERT_ROW_SIZE,
+    strip_safety: crate::core::status_strip::SAFETY_ROW_SIZE,
+    strip_notice: crate::core::status_strip::DATA_BLOCK_NOTICE_SIZE,
+};
+
+/// The sizes for `profile`; today's sizes for `None`. Refused when a size does not fit a byte.
+pub fn text_sizes(profile: Option<&PositionProfile>) -> Result<TextSizes, ProfileError> {
+    use crate::core::{ownership, safety, scene, status_area, status_strip, traffic};
+    let size = |class, base| match profile {
+        None => Ok(base),
+        Some(p) => text_px(p, class, base),
+    };
+    let (q, o) = (TextClass::ReadQuickly, TextClass::Other);
+    Ok(TextSizes {
+        block: size(q, traffic::BLOCK_SIZE)?,
+        traffic_notice: size(o, traffic::NOTICE_SIZE)?,
+        banner: size(q, safety::BANNER_SIZE)?,
+        safety_label: size(o, safety::LABEL_SIZE)?,
+        note: size(o, safety::NOTE_SIZE)?,
+        strip_note: size(o, safety::STRIP_NOTE_SIZE)?,
+        surveillance_lost: size(q, safety::SURVEILLANCE_LOST_SIZE)?,
+        ca_status: size(q, safety::CA_STATUS_SIZE)?,
+        map_label: size(o, scene::LABEL_SIZE)?,
+        legend: size(o, scene::LEGEND_SIZE)?,
+        hidden_legend: size(o, scene::HIDDEN_LEGEND_SIZE)?,
+        ownership: size(o, ownership::STATUS_SIZE)?,
+        status_area: size(o, status_area::SIZE)?,
+        strip_mode: size(o, status_strip::MODE_ROW_SIZE)?,
+        strip_alert: size(o, status_strip::ALERT_ROW_SIZE)?,
+        strip_safety: size(q, status_strip::SAFETY_ROW_SIZE)?,
+        strip_notice: size(o, status_strip::DATA_BLOCK_NOTICE_SIZE)?,
+    })
+}
+
 /// A brightness setting, percent. Only the multiples of [`BRIGHTNESS_STEP`] from
 /// [`BRIGHTNESS_FLOOR`] to 100 exist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

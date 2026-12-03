@@ -6,6 +6,7 @@
 use crate::core::font::{text_width_units, CAP_HEIGHT};
 use crate::core::list::{push_text, DisplayError, DisplayList, ListCaps, ALIGN_RIGHT};
 use crate::core::palette;
+use crate::core::profile::{follow_size, TextSizes, TEXT_SIZES_TODAY};
 use crate::core::project::Projection;
 use crate::core::text::{text_clipped, text_new, text_push_char, text_push_str, text_str, TextBuf};
 
@@ -17,9 +18,17 @@ pub const OWNERSHIP_TEXT_BYTES: usize = 64;
 /// Ownership status text, above map and traffic data.
 pub const LAYER_OWNERSHIP: u8 = 13;
 
-const STATUS_SIZE: u8 = 10;
+pub const STATUS_SIZE: u8 = 10;
 const RIGHT_PAD_PX: i32 = 8;
 const STATUS_TEXT_FROM_BOTTOM_PX: i32 = 42;
+
+/// The distance of the line's top from the frame bottom at `size`: 42 px at today's size, and
+/// larger text starts higher by [`follow_size`], so its bottom edge stays where today's is.
+pub(crate) fn from_bottom_px(size: u8) -> Result<i32, DisplayError> {
+    follow_size(STATUS_TEXT_FROM_BOTTOM_PX as u32, STATUS_SIZE, size)
+        .and_then(|p| i32::try_from(p).ok())
+        .ok_or(DisplayError::BadView("ownership row anchor overflows"))
+}
 
 /// The transfer state that belongs to a flight, with its current owner supplied separately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,10 +121,28 @@ pub fn ownership_status_fits(
     ownership_line_fits(proj, &OwnershipLine::from(*status))
 }
 
+/// [`ownership_status_fits`] with the line drawn at `sizes.ownership`.
+pub fn ownership_status_fits_with(
+    proj: &Projection,
+    status: &OwnershipStatus,
+    sizes: &TextSizes,
+) -> Result<bool, DisplayError> {
+    ownership_line_fits_with(proj, &OwnershipLine::from(*status), sizes)
+}
+
 /// [`ownership_status_fits`] for any line.
 pub fn ownership_line_fits(proj: &Projection, line: &OwnershipLine) -> Result<bool, DisplayError> {
+    ownership_line_fits_with(proj, line, &TEXT_SIZES_TODAY)
+}
+
+/// [`ownership_line_fits`] with the line drawn at `sizes.ownership`.
+pub fn ownership_line_fits_with(
+    proj: &Projection,
+    line: &OwnershipLine,
+    sizes: &TextSizes,
+) -> Result<bool, DisplayError> {
     check_identifiers(line)?;
-    if i64::from(proj.height) - i64::from(STATUS_TEXT_FROM_BOTTOM_PX)
+    if i64::from(proj.height) - i64::from(from_bottom_px(sizes.ownership)?)
         < i64::from(proj.top_inset) + 8
     {
         return Ok(false);
@@ -128,7 +155,7 @@ pub fn ownership_line_fits(proj: &Projection, line: &OwnershipLine) -> Result<bo
             "ownership status exceeds its text budget",
         ));
     }
-    Ok(left16(proj, content.len()) >= 0)
+    Ok(left16(proj, content.len(), sizes.ownership) >= 0)
 }
 
 fn check_identifiers(line: &OwnershipLine) -> Result<(), DisplayError> {
@@ -164,9 +191,9 @@ fn check_identifiers(line: &OwnershipLine) -> Result<(), DisplayError> {
 }
 
 /// Sixteenths of a pixel left of the text's left edge at the right margin; negative: too wide.
-fn left16(proj: &Projection, len: usize) -> i32 {
+fn left16(proj: &Projection, len: usize, size: u8) -> i32 {
     let text_width16 = text_width_units(len)
-        .saturating_mul(i32::from(STATUS_SIZE))
+        .saturating_mul(i32::from(size))
         .saturating_mul(16)
         / CAP_HEIGHT;
     i32::try_from(proj.width)
@@ -283,14 +310,34 @@ pub fn build_ownership_status(
     build_ownership_line(l, proj, &OwnershipLine::from(*status))
 }
 
+/// [`build_ownership_status`] with the line drawn at `sizes.ownership`.
+pub fn build_ownership_status_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    status: &OwnershipStatus,
+    sizes: &TextSizes,
+) -> Result<(), DisplayError> {
+    build_ownership_line_with(l, proj, &OwnershipLine::from(*status), sizes)
+}
+
 /// [`build_ownership_status`] for any line.
 pub fn build_ownership_line(
     l: &mut DisplayList,
     proj: &Projection,
     line: &OwnershipLine,
 ) -> Result<(), DisplayError> {
+    build_ownership_line_with(l, proj, line, &TEXT_SIZES_TODAY)
+}
+
+/// [`build_ownership_line`] with the line drawn at `sizes.ownership`.
+pub fn build_ownership_line_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    line: &OwnershipLine,
+    sizes: &TextSizes,
+) -> Result<(), DisplayError> {
     check_identifiers(line)?;
-    if i64::from(proj.height) - i64::from(STATUS_TEXT_FROM_BOTTOM_PX)
+    if i64::from(proj.height) - i64::from(from_bottom_px(sizes.ownership)?)
         < i64::from(proj.top_inset) + 8
     {
         return Err(DisplayError::BadView(
@@ -305,7 +352,7 @@ pub fn build_ownership_line(
             "ownership status exceeds its text budget",
         ));
     }
-    let left16 = left16(proj, content.len());
+    let left16 = left16(proj, content.len(), sizes.ownership);
     if left16 < 0 {
         return Err(DisplayError::BadView(
             "frame is too narrow for ownership status line",
@@ -317,12 +364,12 @@ pub fn build_ownership_line(
         .saturating_sub(RIGHT_PAD_PX * 16);
     let text_y = i32::try_from(proj.height)
         .unwrap_or(i32::MAX)
-        .saturating_sub(STATUS_TEXT_FROM_BOTTOM_PX)
+        .saturating_sub(from_bottom_px(sizes.ownership)?)
         .saturating_mul(16);
     push_text(
         l,
         (right16, text_y),
-        STATUS_SIZE,
+        sizes.ownership,
         ALIGN_RIGHT,
         colour,
         LAYER_OWNERSHIP,

@@ -8,17 +8,17 @@ use crate::core::font::{text_block_bounds_px, TextBounds};
 use crate::core::interaction::preflight_text_room;
 use crate::core::list::{push_text, DisplayError, DisplayList, ALIGN_LEFT};
 use crate::core::palette;
+use crate::core::profile::{follow_size, TextSizes, TEXT_SIZES_TODAY};
 use crate::core::text::{
     text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str, TextBuf,
 };
 
-const STRIP_FIRST_ANCHOR_PX: i32 = crate::core::scene::LEGEND_STRIP_PX as i32 + 2;
 const STRIP_X_PX: i32 = 8;
 const STRIP_LAYER: u8 = 15;
-const MODE_ROW_SIZE: u8 = 7;
-const ALERT_ROW_SIZE: u8 = 10;
-const SAFETY_ROW_SIZE: u8 = 8;
-const DATA_BLOCK_NOTICE_SIZE: u8 = 8;
+pub const MODE_ROW_SIZE: u8 = 7;
+pub const ALERT_ROW_SIZE: u8 = 10;
+pub const SAFETY_ROW_SIZE: u8 = 8;
+pub const DATA_BLOCK_NOTICE_SIZE: u8 = 8;
 const STRIP_ROW_PITCH_PX: u32 = 14;
 const SAFETY_ROW_PITCH_PX: u32 = 12;
 const NOTICE_ROW_PITCH_PX: u32 = 10;
@@ -301,21 +301,30 @@ fn next_anchor(placement: StatusStripPlacement) -> Result<i32, DisplayError> {
 
 /// Build the stable regional strip plan and derive its map inset from padded text rectangles.
 pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
+    regional_status_plan_with(&TEXT_SIZES_TODAY)
+}
+
+/// As [`regional_status_plan`], with the strip's four row sizes taken from `sizes`.
+pub fn regional_status_plan_with(sizes: &TextSizes) -> Result<RegionalStatusPlan, DisplayError> {
+    let pitch = |base: u32, base_size: u8, size: u8| {
+        follow_size(base, base_size, size)
+            .ok_or(DisplayError::BadView("status strip row pitch overflows"))
+    };
     let mode_style = RowStyle {
-        size: MODE_ROW_SIZE,
-        pitch_px: STRIP_ROW_PITCH_PX,
+        size: sizes.strip_mode,
+        pitch_px: pitch(STRIP_ROW_PITCH_PX, MODE_ROW_SIZE, sizes.strip_mode)?,
         colour: palette::TEXT,
         max_chars: MODE_ROW_MAX_CHARS,
     };
     let alert_style = RowStyle {
-        size: ALERT_ROW_SIZE,
-        pitch_px: STRIP_ROW_PITCH_PX,
+        size: sizes.strip_alert,
+        pitch_px: pitch(STRIP_ROW_PITCH_PX, ALERT_ROW_SIZE, sizes.strip_alert)?,
         colour: palette::ALERT,
         max_chars: HEADING_ROW_MAX_CHARS,
     };
     let safety_style = RowStyle {
-        size: SAFETY_ROW_SIZE,
-        pitch_px: SAFETY_ROW_PITCH_PX,
+        size: sizes.strip_safety,
+        pitch_px: pitch(SAFETY_ROW_PITCH_PX, SAFETY_ROW_SIZE, sizes.strip_safety)?,
         colour: palette::ALERT,
         max_chars: SAFETY_ROW_MAX_CHARS,
     };
@@ -324,20 +333,28 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
         ..alert_style
     };
     let notice_style = RowStyle {
-        size: DATA_BLOCK_NOTICE_SIZE,
-        pitch_px: NOTICE_ROW_PITCH_PX,
+        size: sizes.strip_notice,
+        pitch_px: pitch(
+            NOTICE_ROW_PITCH_PX,
+            DATA_BLOCK_NOTICE_SIZE,
+            sizes.strip_notice,
+        )?,
         colour: palette::ALERT,
         max_chars: DATA_BLOCK_NOTICE_MAX_CHARS,
     };
     let console_style = RowStyle {
-        pitch_px: CONSOLE_ROW_PITCH_PX,
+        pitch_px: pitch(CONSOLE_ROW_PITCH_PX, MODE_ROW_SIZE, sizes.strip_mode)?,
         ..mode_style
     };
     let track_loss_style = RowStyle {
         max_chars: TRACK_LOSS_MAX_CHARS,
         ..notice_style
     };
-    let mut y = STRIP_FIRST_ANCHOR_PX;
+    // The first row starts two pixels under the legend strip.
+    let mut y = i32::try_from(crate::core::scene::legend_strip_px(sizes)?)
+        .ok()
+        .and_then(|strip| strip.checked_add(2))
+        .ok_or(DisplayError::BadView("status strip first anchor overflows"))?;
     let mode = placement_at(y, mode_style)?;
     y = next_anchor(mode)?;
     let msaw_heading = placement_at(y, alert_style)?;
@@ -413,7 +430,15 @@ fn counted_notice(head: &str, count: usize, tail: &str) -> Result<TextBuf, Displ
 pub fn regional_strip_requirements(
     profile: RegionalStripProfile,
 ) -> Result<RegionalStripRequirements, DisplayError> {
-    let plan = regional_status_plan()?;
+    regional_strip_requirements_with(profile, &TEXT_SIZES_TODAY)
+}
+
+/// As [`regional_strip_requirements`], for a strip drawn at `sizes`.
+pub fn regional_strip_requirements_with(
+    profile: RegionalStripProfile,
+    sizes: &TextSizes,
+) -> Result<RegionalStripRequirements, DisplayError> {
+    let plan = regional_status_plan_with(sizes)?;
     let notice = plan
         .row(StatusStripRow::DataBlockOmitted)
         .ok_or(DisplayError::BadView(
@@ -453,9 +478,10 @@ pub fn regional_strip_requirements(
     }
 
     let msaw_budget = if let Some(marker_budget) = profile.msaw_marker_budget {
-        let budget = crate::core::alert_markers::alert_render_budget(
+        let budget = crate::core::alert_markers::alert_render_budget_with(
             crate::core::alert_markers::AlertRenderKind::Msaw,
             marker_budget,
+            sizes,
         )?;
         maximum = maximum.max(budget.minimum_width_px);
         Some(budget)
@@ -463,9 +489,10 @@ pub fn regional_strip_requirements(
         None
     };
     let final_monitor_budget = if let Some(marker_budget) = profile.final_monitor_marker_budget {
-        let budget = crate::core::alert_markers::alert_render_budget(
+        let budget = crate::core::alert_markers::alert_render_budget_with(
             crate::core::alert_markers::AlertRenderKind::FinalMonitor { degraded: true },
             marker_budget,
+            sizes,
         )?;
         maximum = maximum.max(budget.minimum_width_px);
         Some(budget)
@@ -485,6 +512,14 @@ pub fn regional_strip_requirements(
 /// [`regional_strip_requirements`] when they also need the alert allocations.
 pub fn regional_strip_minimum_width(profile: RegionalStripProfile) -> Result<u32, DisplayError> {
     Ok(regional_strip_requirements(profile)?.minimum_width_px())
+}
+
+/// As [`regional_strip_minimum_width`], for a strip drawn at `sizes`.
+pub fn regional_strip_minimum_width_with(
+    profile: RegionalStripProfile,
+    sizes: &TextSizes,
+) -> Result<u32, DisplayError> {
+    Ok(regional_strip_requirements_with(profile, sizes)?.minimum_width_px())
 }
 
 /// Validate and split operator text according to the reserved mode/console row widths.

@@ -17,6 +17,7 @@
 
 use crate::core::list::{push_text, DisplayError, DisplayList, ListCaps, ALIGN_RIGHT};
 use crate::core::palette;
+use crate::core::profile::{follow_size, TextSizes, TEXT_SIZES_TODAY};
 use crate::core::project::Projection;
 use crate::core::text::{
     text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str, TextBuf,
@@ -28,8 +29,8 @@ pub const STATUS_ROWS: usize = 6;
 /// Pixels from the right edge, and from the bottom of the legend strip, to the first row.
 const RIGHT_PX: i32 = 8;
 const TOP_PX: i32 = 8;
-const SIZE: u8 = 10;
-const PITCH_PX: i32 = 14;
+pub const SIZE: u8 = 10;
+pub(crate) const PITCH_PX: i32 = 14;
 const ROW_BYTES: usize = 24;
 
 /// How the surveillance picture is doing, as the caller knows it.
@@ -135,10 +136,7 @@ pub fn build_status_area(
     proj: &Projection,
     inputs: &StatusAreaInputs,
 ) -> Result<(), DisplayError> {
-    let top = i32::try_from(proj.top_inset)
-        .unwrap_or(i32::MAX)
-        .saturating_add(TOP_PX);
-    build_status_area_at(l, proj, inputs, top)
+    build_status_area_with(l, proj, inputs, &TEXT_SIZES_TODAY)
 }
 
 /// Pixels from one row to the next.
@@ -160,11 +158,38 @@ pub fn build_status_area_at(
     inputs: &StatusAreaInputs,
     top_px: i32,
 ) -> Result<(), DisplayError> {
+    build_status_area_placed(l, proj, inputs, top_px, &TEXT_SIZES_TODAY)
+}
+
+/// [`build_status_area`] with the rows drawn at `sizes.status_area`.
+pub fn build_status_area_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    inputs: &StatusAreaInputs,
+    sizes: &TextSizes,
+) -> Result<(), DisplayError> {
+    let top = i32::try_from(proj.top_inset)
+        .unwrap_or(i32::MAX)
+        .saturating_add(TOP_PX);
+    build_status_area_placed(l, proj, inputs, top, sizes)
+}
+
+/// The rows at `sizes.status_area` from `top_px` pixels below the top of the frame.
+fn build_status_area_placed(
+    l: &mut DisplayList,
+    proj: &Projection,
+    inputs: &StatusAreaInputs,
+    top_px: i32,
+    sizes: &TextSizes,
+) -> Result<(), DisplayError> {
     let x = i32::try_from(proj.width)
         .unwrap_or(i32::MAX)
         .saturating_sub(RIGHT_PX)
         .saturating_mul(16);
     let mut y = top_px.saturating_mul(16);
+    let pitch = follow_size(PITCH_PX as u32, SIZE, sizes.status_area)
+        .and_then(|p| i32::try_from(p).ok())
+        .ok_or(DisplayError::BadView("status area row pitch overflows"))?;
     for (k, row) in status_area_rows(inputs).iter().enumerate() {
         if text_clipped(row) {
             return Err(DisplayError::BadView(
@@ -179,13 +204,13 @@ pub fn build_status_area_at(
         push_text(
             l,
             (x, y),
-            SIZE,
+            sizes.status_area,
             ALIGN_RIGHT,
             colour,
             LAYER_BLOCK,
             text_str(row),
         )?;
-        y = y.saturating_add(PITCH_PX * 16);
+        y = y.saturating_add(pitch * 16);
     }
     Ok(())
 }

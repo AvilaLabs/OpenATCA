@@ -11,9 +11,10 @@ use crate::core::list::{
     push_circle, push_line, push_text, DisplayError, DisplayList, ALIGN_CENTRE, ALIGN_LEFT,
 };
 use crate::core::palette;
+use crate::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use crate::core::project::{project, Projection};
 use crate::core::status_strip::{
-    regional_status_plan, RegionalStatusPlan, StatusStripPlacement, StatusStripRow,
+    regional_status_plan_with, RegionalStatusPlan, StatusStripPlacement, StatusStripRow,
 };
 use crate::core::text::{text_new, text_push_char, text_push_dec, text_push_str, text_str};
 
@@ -204,6 +205,7 @@ struct AlertPresentationMode<'a> {
     header_source: AlertHeaderSource,
     /// Doubt of the visible markers, parallel to them; `None` draws every ring solid.
     doubts: Option<&'a [MarkerDoubt]>,
+    sizes: &'a TextSizes,
 }
 
 fn bad_alert(what: &'static str) -> DisplayError {
@@ -394,6 +396,15 @@ pub fn alert_render_budget(
     kind: AlertRenderKind,
     marker_budget: usize,
 ) -> Result<AlertRenderBudget, DisplayError> {
+    alert_render_budget_with(kind, marker_budget, &TEXT_SIZES_TODAY)
+}
+
+/// [`alert_render_budget`] for a strip drawn at `sizes`.
+pub fn alert_render_budget_with(
+    kind: AlertRenderKind,
+    marker_budget: usize,
+    sizes: &TextSizes,
+) -> Result<AlertRenderBudget, DisplayError> {
     if marker_budget > MAX_ALERT_MARKERS {
         return Err(DisplayError::TooLarge {
             what: "alert rendering budget",
@@ -402,7 +413,7 @@ pub fn alert_render_budget(
         });
     }
     let source = AlertHeaderSource::from(kind);
-    let plan = regional_status_plan()?;
+    let plan = regional_status_plan_with(sizes)?;
     let (heading_row, overflow_row) = alert_status_rows(&plan, source)?;
     let draws = marker_budget;
     let mut minimum_width_px = 0;
@@ -510,6 +521,16 @@ pub fn append_alert_markers(
     projection: &Projection,
     markers: &[AlertMarker],
 ) -> Result<MarkerStats, DisplayError> {
+    append_alert_markers_with(list, projection, markers, &TEXT_SIZES_TODAY)
+}
+
+/// [`append_alert_markers`] under a strip drawn at `sizes`.
+pub fn append_alert_markers_with(
+    list: &mut DisplayList,
+    projection: &Projection,
+    markers: &[AlertMarker],
+    sizes: &TextSizes,
+) -> Result<MarkerStats, DisplayError> {
     if markers.len() > MAX_ALERT_MARKERS {
         return Err(DisplayError::TooLarge {
             what: "MSAW alert marker records",
@@ -527,6 +548,7 @@ pub fn append_alert_markers(
             overflow_reserved: false,
             producer_omitted: ProducerRefusalInput::default(),
             doubts: None,
+            sizes,
         },
     )
 }
@@ -542,6 +564,27 @@ pub fn append_alert_markers_with_doubt(
     marker_budget: usize,
     producer_refusals: ProducerRefusalCounts,
 ) -> Result<MarkerStats, DisplayError> {
+    append_alert_markers_with_doubt_with(
+        list,
+        projection,
+        markers,
+        doubts,
+        marker_budget,
+        producer_refusals,
+        &TEXT_SIZES_TODAY,
+    )
+}
+
+/// [`append_alert_markers_with_doubt`] under a strip drawn at `sizes`.
+pub fn append_alert_markers_with_doubt_with(
+    list: &mut DisplayList,
+    projection: &Projection,
+    markers: &[AlertMarker],
+    doubts: &[MarkerDoubt],
+    marker_budget: usize,
+    producer_refusals: ProducerRefusalCounts,
+    sizes: &TextSizes,
+) -> Result<MarkerStats, DisplayError> {
     append_alert_markers_titled(
         list,
         projection,
@@ -555,6 +598,7 @@ pub fn append_alert_markers_with_doubt(
                 ..ProducerRefusalInput::default()
             },
             doubts: Some(doubts),
+            sizes,
         },
     )
 }
@@ -568,7 +612,43 @@ pub fn append_final_monitor_frame_with_budget(
     degraded: bool,
     marker_budget: usize,
 ) -> Result<MarkerStats, DisplayError> {
-    append_final_monitor_frame_impl(list, projection, markers, degraded, marker_budget, true)
+    append_final_monitor_frame_with_budget_with(
+        list,
+        projection,
+        markers,
+        degraded,
+        marker_budget,
+        &TEXT_SIZES_TODAY,
+    )
+}
+
+/// [`append_final_monitor_frame_with_budget`] under a strip drawn at `sizes`.
+pub fn append_final_monitor_frame_with_budget_with(
+    list: &mut DisplayList,
+    projection: &Projection,
+    markers: &[FinalMonitorMarker],
+    degraded: bool,
+    marker_budget: usize,
+    sizes: &TextSizes,
+) -> Result<MarkerStats, DisplayError> {
+    append_final_monitor_frame_impl(
+        list,
+        projection,
+        markers,
+        degraded,
+        marker_budget,
+        FinalOptions {
+            overflow_reserved: true,
+            sizes,
+        },
+    )
+}
+
+// A7.2: cold struct, size guard waived (one per call).
+#[derive(Clone, Copy)]
+struct FinalOptions<'a> {
+    overflow_reserved: bool,
+    sizes: &'a TextSizes,
 }
 
 fn append_final_monitor_frame_impl(
@@ -577,9 +657,13 @@ fn append_final_monitor_frame_impl(
     markers: &[FinalMonitorMarker],
     degraded: bool,
     marker_budget: usize,
-    overflow_reserved: bool,
+    options: FinalOptions<'_>,
 ) -> Result<MarkerStats, DisplayError> {
-    let plan = regional_status_plan()?;
+    let FinalOptions {
+        overflow_reserved,
+        sizes,
+    } = options;
+    let plan = regional_status_plan_with(sizes)?;
     if projection.top_inset < plan.top_inset_px() || projection.height <= projection.top_inset {
         return Err(bad_alert(
             "final monitor markers do not fit the reserved view",
@@ -616,6 +700,7 @@ fn append_final_monitor_frame_impl(
         AlertPresentationMode {
             header_source: source,
             doubts: None,
+            sizes,
         },
     )
 }
@@ -1072,6 +1157,7 @@ struct TitledOptions<'a> {
     overflow_reserved: bool,
     producer_omitted: ProducerRefusalInput,
     doubts: Option<&'a [MarkerDoubt]>,
+    sizes: &'a TextSizes,
 }
 
 fn append_alert_markers_titled(
@@ -1086,11 +1172,12 @@ fn append_alert_markers_titled(
         overflow_reserved,
         producer_omitted,
         doubts,
+        sizes,
     } = options;
     if doubts.is_some_and(|list| list.len() != markers.len()) {
         return Err(bad_alert("alert doubts must parallel the markers"));
     }
-    let plan = regional_status_plan()?;
+    let plan = regional_status_plan_with(sizes)?;
     if (!overflow_reserved && projection.width < MIN_ALERT_VIEW_WIDTH)
         || projection.top_inset < plan.top_inset_px()
         || projection.height <= projection.top_inset
@@ -1134,6 +1221,7 @@ fn append_alert_markers_titled(
         AlertPresentationMode {
             header_source,
             doubts: doubts.and(validated.doubts.get(..validated.visible_count)),
+            sizes,
         },
     )
 }
@@ -1150,7 +1238,7 @@ fn append_validated_markers(
     if list.faulted {
         return Err(bad_alert("alert markers cannot append to a faulted list"));
     }
-    let plan = regional_status_plan()?;
+    let plan = regional_status_plan_with(mode.sizes)?;
     let (header_text, heading_row) = checked_header(projection, stats, mode.header_source, &plan)?;
     let (_, overflow_row) = alert_status_rows(&plan, mode.header_source)?;
     let overflow = (stats.omitted > 0)

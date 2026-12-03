@@ -74,6 +74,7 @@ use crate::core::list::{
     ALIGN_LEFT, ALIGN_RIGHT, MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES,
 };
 use crate::core::palette;
+use crate::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use crate::core::project::{
     dlon_e7, in_bbox, project, project_rad, projection_new, ring_radius16, view_bbox, Bbox,
     Projection, MAX_RANGE_NM, MIN_RANGE_NM, NM_M,
@@ -132,9 +133,30 @@ const RING_STEPS_NM: [f64; 14] = [
 const SYM: i32 = 4 * 16;
 /// Off-screen margin inside which a primitive is still kept, 1/16 pixel.
 const MARGIN: i32 = 64 * 16;
-const LABEL_SIZE: u8 = 12;
-const LEGEND_SIZE: u8 = 12;
-const HIDDEN_LEGEND_SIZE: u8 = 9;
+pub const LABEL_SIZE: u8 = 12;
+pub const LEGEND_SIZE: u8 = 12;
+pub const HIDDEN_LEGEND_SIZE: u8 = 9;
+
+/// Rows the legend draws: the title, the two key rows, the notes and the hidden line.
+const LEGEND_ROWS: u32 = 5;
+
+/// The pitch of one legend row at `size`, pixels: the height the stroke renderer bounds one row
+/// of text at, as [`legend`] spaces its rows.
+fn legend_row_px(size: u8) -> u32 {
+    let b = crate::core::font::text_block_bounds_px((0, 0), size, 0, 1, 1, 0);
+    u32::try_from(b.y1.saturating_sub(b.y0)).unwrap_or(0)
+}
+
+/// The height of the legend strip for a legend drawn at `sizes.legend`: [`LEGEND_STRIP_PX`] at
+/// today's size, and for a larger one that plus the growth of every one of the legend's
+/// [`LEGEND_ROWS`] rows, each row growing as its text bounds do. Never under today's.
+pub fn legend_strip_px(sizes: &TextSizes) -> Result<u32, DisplayError> {
+    let growth = legend_row_px(sizes.legend).saturating_sub(legend_row_px(LEGEND_SIZE));
+    growth
+        .checked_mul(LEGEND_ROWS)
+        .and_then(|g| LEGEND_STRIP_PX.checked_add(g))
+        .ok_or(DisplayError::BadView("legend strip height overflows"))
+}
 /// Rows reserved beyond the points for fixed furniture (rings, legend, centre mark).
 const FURNITURE: usize = 256;
 
@@ -681,7 +703,19 @@ fn pad_box(b: &[i32; 4]) -> [i32; 4] {
 /// The text anchor, the alignment and the text box of a label of width `w` at offset `k` (0 north
 /// east, 1 south east, 2 north west, 3 south west) of a symbol at (`cx`, `cy`) with room `gap`.
 pub fn label_geom(gap: i32, w: i32, cx: i32, cy: i32, k: u8) -> ((i32, i32), u8, [i32; 4]) {
-    let h = i32::from(LABEL_SIZE) * 16;
+    label_geom_with(gap, w, cx, cy, k, LABEL_SIZE)
+}
+
+/// [`label_geom`] for labels `size` pixels tall.
+pub fn label_geom_with(
+    gap: i32,
+    w: i32,
+    cx: i32,
+    cy: i32,
+    k: u8,
+    size: u8,
+) -> ((i32, i32), u8, [i32; 4]) {
+    let h = i32::from(size) * 16;
     let east = k == 0 || k == 1;
     let north = k == 0 || k == 2;
     let ax = if east {
@@ -706,6 +740,11 @@ pub fn label_geom(gap: i32, w: i32, cx: i32, cy: i32, k: u8) -> ((i32, i32), u8,
 /// Places every candidate in `s.order` at its first free offset and records the outcome per
 /// candidate. Returns the number placed.
 pub fn place_labels(s: &mut Scratch) -> u32 {
+    place_labels_with(s, LABEL_SIZE)
+}
+
+/// [`place_labels`] for labels `size` pixels tall.
+pub fn place_labels_with(s: &mut Scratch, size: u8) -> u32 {
     for o in s.outcome.iter_mut().take(s.used) {
         *o = DROPPED_NO_ROOM;
     }
@@ -721,7 +760,7 @@ pub fn place_labels(s: &mut Scratch) -> u32 {
         let mut result = DROPPED_NO_ROOM;
         let mut full = false;
         for k in 0..4u8 {
-            let (_, _, tb) = label_geom(gap, w, cx, cy, k);
+            let (_, _, tb) = label_geom_with(gap, w, cx, cy, k, size);
             let b = pad_box(&tb);
             match grid_fit(s, &b) {
                 Fit::Free => {
@@ -997,6 +1036,18 @@ pub fn build_scene(
     v: &View,
     sc: &mut Scratch,
 ) -> Result<SceneStats, DisplayError> {
+    build_scene_with(l, m, idx, v, sc, &TEXT_SIZES_TODAY)
+}
+
+/// [`build_scene`] with the map labels, the legend and its hidden form drawn at `sizes`.
+pub fn build_scene_with(
+    l: &mut DisplayList,
+    m: &Model,
+    idx: &SceneIndex,
+    v: &View,
+    sc: &mut Scratch,
+    sizes: &TextSizes,
+) -> Result<SceneStats, DisplayError> {
     view_check(v)?;
     let cols = (v.proj.width as usize).div_ceil(64).max(1);
     let rows = (v.proj.height as usize).div_ceil(64).max(1);
@@ -1065,12 +1116,12 @@ pub fn build_scene(
     scratch_clear(sc, &v.proj);
     let mut st = SceneStats::default();
     if v.layers.rings {
-        rings(l, &v.proj, sc, &mut st)?;
+        rings(l, &v.proj, sc, &mut st, sizes)?;
     }
     boundaries(l, m, idx, v, &mut st)?;
     airways(l, m, idx, v, &mut st)?;
-    points(l, m, idx, v, sc, &mut st)?;
-    legend(l, m, v, &mut st)?;
+    points(l, m, idx, v, sc, &mut st, sizes)?;
+    legend(l, m, v, &mut st, sizes)?;
     Ok(st)
 }
 
@@ -1209,6 +1260,7 @@ fn rings(
     p: &Projection,
     sc: &mut Scratch,
     st: &mut SceneStats,
+    sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
     let centre = (oa_ieee::round(p.cx16) as i32, oa_ieee::round(p.cy16) as i32);
     let step = ring_step_nm(p);
@@ -1235,8 +1287,8 @@ fn rings(
             put_nm(&mut t, nm).map_err(legend_format_full)?;
             // Point labels keep clear of this one.
             let (wd, ht) = (
-                legend_width16(label_str(&t).len()),
-                i64::from(LABEL_SIZE) * 16,
+                legend_width16_size(label_str(&t).len(), sizes.map_label),
+                i64::from(sizes.map_label) * 16,
             );
             grid_reserve(
                 sc,
@@ -1250,7 +1302,7 @@ fn rings(
             push_text(
                 l,
                 (lx as i32, ly as i32),
-                LABEL_SIZE,
+                sizes.map_label,
                 ALIGN_LEFT,
                 palette::DIM_TEXT,
                 LAYER_TEXT,
@@ -1408,6 +1460,7 @@ fn points(
     v: &View,
     sc: &mut Scratch,
     st: &mut SceneStats,
+    sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
     let p = &v.proj;
     let range = p.range_nm;
@@ -1542,7 +1595,7 @@ fn points(
         let name = str_or_empty(&m.strings, *ident);
         if wanted && !name.is_empty() {
             if sc.used < lim {
-                let width = legend_width16(name.chars().count());
+                let width = legend_width16_size(name.chars().count(), sizes.map_label);
                 if set_candidate(sc, (c.0, c.1), gap, width, prio, i as u32).is_none() {
                     return Err(DisplayError::BadView("label scratch write is out of range"));
                 }
@@ -1552,7 +1605,7 @@ fn points(
             }
         }
     }
-    labels(l, m, sc, st)
+    labels(l, m, sc, st, sizes)
 }
 
 /// Writes the next candidate (index `sc.used`); `None` when that is outside any of its buffers.
@@ -1580,6 +1633,7 @@ fn labels(
     m: &Model,
     sc: &mut Scratch,
     st: &mut SceneStats,
+    sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
     let n = sc.used;
     for (i, o) in sc.order.iter_mut().take(n).enumerate() {
@@ -1615,7 +1669,7 @@ fn labels(
     sc.order = order;
     sc.order_tmp = tmp;
     sorted?;
-    let placed = place_labels(sc);
+    let placed = place_labels_with(sc, sizes.map_label);
     st.labels = placed;
     st.labels_dropped = (n as u32 - placed).saturating_add(sc.overflow);
     for oi in 0..sc.used {
@@ -1637,7 +1691,7 @@ fn labels(
         ) else {
             continue;
         };
-        let ((ax, ay), align, _) = label_geom(gap, w, cx, cy, k);
+        let ((ax, ay), align, _) = label_geom_with(gap, w, cx, cy, k, sizes.map_label);
         let name = m
             .points
             .ident
@@ -1648,16 +1702,47 @@ fn labels(
         } else {
             palette::TEXT
         };
-        push_text(l, (ax, ay), LABEL_SIZE, align, colour, LAYER_TEXT, name)?;
+        push_text(
+            l,
+            (ax, ay),
+            sizes.map_label,
+            align,
+            colour,
+            LAYER_TEXT,
+            name,
+        )?;
     }
     Ok(())
 }
 
-/// Width of a string of `chars` characters at the legend size, 1/16 pixel.
-fn legend_width16(chars: usize) -> i32 {
-    legend_width16_size(chars, LEGEND_SIZE)
+/// The characters of the legend's boundary key (with a three-letter facility) and of its colour
+/// key, in the order they are drawn. Each is followed by a two-character gap but the last.
+const LEGEND_KEY_ROWS: [&[usize]; 2] = [&[8, 7, 14, 13], &[3, 17, 17, 14, 19]];
+
+/// The narrowest frame that holds the legend's two key rows whole, pixels, at `sizes.legend`: the
+/// 8 pixel left margin and the widest row, whose last text, with its trailing glyph gap as the
+/// renderer bounds it, ends at the frame's right edge at the earliest. The first legend line varies with the model and is cut and counted, not sized for.
+pub fn legend_min_width_px(sizes: &TextSizes) -> u32 {
+    let size = sizes.legend;
+    let mut widest16 = 0i64;
+    for row in LEGEND_KEY_ROWS {
+        let mut end16 = 8 * 16;
+        for (i, &chars) in row.iter().enumerate() {
+            end16 += i64::from(legend_width16_size(chars, size));
+            if i + 1 < row.len() {
+                end16 += i64::from(legend_width16_size(2, size));
+            }
+        }
+        // The renderer bounds a text by its advances, so the last glyph's trailing gap counts.
+        end16 +=
+            i64::from(crate::core::font::ADVANCE - crate::core::font::WIDTH) * i64::from(size) * 16
+                / i64::from(CAP_HEIGHT);
+        widest16 = widest16.max(end16);
+    }
+    u32::try_from((widest16 + 15) / 16).unwrap_or(u32::MAX)
 }
 
+/// Width of a string of `chars` characters at `size`, 1/16 pixel.
 fn legend_width16_size(chars: usize, size: u8) -> i32 {
     let units = i64::from(text_width_units(chars));
     i32::try_from(units * i64::from(size) * 16 / i64::from(CAP_HEIGHT)).unwrap_or(i32::MAX)
@@ -1763,15 +1848,17 @@ fn legend_format_full(_: std::fmt::Error) -> DisplayError {
 
 /// One legend text. When it runs past the right edge of the screen it is marked there with a
 /// bar in the text colour (the alert colour is for unplaced data) and counted in `legend_cut`, so a narrow screen never cuts it silently.
+/// One legend text at the legend size of `sizes`.
 fn legend_text(
     l: &mut DisplayList,
     st: &mut SceneStats,
     width16: i32,
     at: (i32, i32),
     colour: u8,
+    sizes: &TextSizes,
     text: &str,
 ) -> Result<(), DisplayError> {
-    legend_text_size(l, st, width16, at, colour, LEGEND_SIZE, text)
+    legend_text_size(l, st, width16, at, colour, sizes.legend, text)
 }
 
 fn legend_text_size(
@@ -1807,17 +1894,18 @@ fn legend(
     m: &Model,
     v: &View,
     st: &mut SceneStats,
+    sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
     let p = &v.proj;
     let x = 8 * 16;
-    let row_bounds = crate::core::font::text_block_bounds_px((0, 0), LEGEND_SIZE, 0, 1, 1, 0);
+    let row_bounds = crate::core::font::text_block_bounds_px((0, 0), sizes.legend, 0, 1, 1, 0);
     let pitch = row_bounds
         .y1
         .checked_sub(row_bounds.y0)
         .and_then(|pixels| pixels.checked_mul(16))
         .ok_or(DisplayError::BadView("legend row pitch overflow"))?;
     let mut y = 8 * 16;
-    let strip16 = i32::try_from(LEGEND_STRIP_PX * 16).unwrap_or(i32::MAX);
+    let strip16 = i32::try_from(legend_strip_px(sizes)?.saturating_mul(16)).unwrap_or(i32::MAX);
     let reserved16 = i32::try_from(i64::from(p.top_inset) * 16).unwrap_or(i32::MAX);
     let width16 = i32::try_from(i64::from(p.width) * 16).unwrap_or(i32::MAX);
     // An opaque backdrop the full width of the strip, and a rule under it.
@@ -1855,7 +1943,7 @@ fn legend(
         put_nm(&mut t, ring_step_nm(p)).map_err(legend_format_full)?;
         write!(t, " NM").map_err(legend_format_full)?;
     }
-    legend_text(l, st, width16, (x, y), palette::TEXT, label_str(&t))?;
+    legend_text(l, st, width16, (x, y), palette::TEXT, sizes, label_str(&t))?;
     y += pitch;
 
     // The boundary key: own facility two pixels, neighbours dimmer.
@@ -1872,10 +1960,10 @@ fn legend(
         } else {
             write!(k, "{name}").map_err(legend_format_full)?;
         }
-        legend_text(l, st, width16, (kx, y), colour, label_str(&k))?;
+        legend_text(l, st, width16, (kx, y), colour, sizes, label_str(&k))?;
         kx = kx
-            .saturating_add(legend_width16(k.len))
-            .saturating_add(legend_width16(2));
+            .saturating_add(legend_width16_size(k.len, sizes.legend))
+            .saturating_add(legend_width16_size(2, sizes.legend));
     }
     y += pitch;
 
@@ -1890,10 +1978,10 @@ fn legend(
         ("RED ALERT ONLY", palette::TEXT),
         ("DASHED LOW BOUNDARY", palette::DIM_TEXT),
     ] {
-        legend_text(l, st, width16, (kx, y), colour, name)?;
+        legend_text(l, st, width16, (kx, y), colour, sizes, name)?;
         kx = kx
-            .saturating_add(legend_width16(name.len()))
-            .saturating_add(legend_width16(2));
+            .saturating_add(legend_width16_size(name.len(), sizes.legend))
+            .saturating_add(legend_width16_size(2, sizes.legend));
     }
     y += pitch;
 
@@ -1902,19 +1990,19 @@ fn legend(
         let mut t = label();
         write!(t, "{} LEGS END AT BORDER CROSSINGS", st.legs_at_border)
             .map_err(legend_format_full)?;
-        legend_text(l, st, width16, (nx, y), palette::TEXT, label_str(&t))?;
+        legend_text(l, st, width16, (nx, y), palette::TEXT, sizes, label_str(&t))?;
         nx = nx
-            .saturating_add(legend_width16(t.len))
-            .saturating_add(legend_width16(3));
+            .saturating_add(legend_width16_size(t.len, sizes.legend))
+            .saturating_add(legend_width16_size(3, sizes.legend));
     }
     // Normal colour: a dropped label is expected on a busy screen, not a fault.
     if v.diagnostics && (st.labels, st.labels_dropped) != (0, 0) {
         let mut t = label();
         write!(t, "LABELS DROPPED: {}", st.labels_dropped).map_err(legend_format_full)?;
-        legend_text(l, st, width16, (nx, y), palette::TEXT, label_str(&t))?;
+        legend_text(l, st, width16, (nx, y), palette::TEXT, sizes, label_str(&t))?;
         nx = nx
-            .saturating_add(legend_width16(t.len))
-            .saturating_add(legend_width16(3));
+            .saturating_add(legend_width16_size(t.len, sizes.legend))
+            .saturating_add(legend_width16_size(3, sizes.legend));
     }
     // The alert colour is for what needs attention: data the map tried to place and could not.
     if v.diagnostics && (st.points_unplaced, st.legs_unplaced, st.edges_unplaced) != (0, 0, 0) {
@@ -1925,7 +2013,15 @@ fn legend(
             st.points_unplaced, st.legs_unplaced, st.edges_unplaced
         )
         .map_err(legend_format_full)?;
-        legend_text(l, st, width16, (nx, y), palette::ALERT, label_str(&t))?;
+        legend_text(
+            l,
+            st,
+            width16,
+            (nx, y),
+            palette::ALERT,
+            sizes,
+            label_str(&t),
+        )?;
     }
     y += pitch;
 
@@ -1937,7 +2033,7 @@ fn legend(
             width16,
             (x, y),
             palette::TEXT,
-            HIDDEN_LEGEND_SIZE,
+            sizes.hidden_legend,
             label_str(&h),
         )?;
     }
@@ -2094,7 +2190,7 @@ mod work_budget_tests {
             }
             list_clear(&mut list);
             let mut stats = SceneStats::default();
-            legend(&mut list, &model, &view, &mut stats).unwrap();
+            legend(&mut list, &model, &view, &mut stats, &TEXT_SIZES_TODAY).unwrap();
             let row = (0..list.texts.start.len())
                 .find(|row| {
                     displayed_text(&list, *row).is_some_and(|text| text.starts_with("HIDDEN"))

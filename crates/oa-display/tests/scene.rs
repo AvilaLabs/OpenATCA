@@ -2413,3 +2413,124 @@ fn the_legend_has_a_colour_key_that_does_not_use_the_alert_colour() {
         );
     }
 }
+
+// ---- The map labels, legend and hidden legend take their sizes from TextSizes ----------------------
+
+mod text_sizes {
+    use super::*;
+    use oa_display::profile::{TextSizes, TEXT_SIZES_TODAY};
+
+    const SEVENTEEN: TextSizes = TextSizes {
+        map_label: 17,
+        legend: 17,
+        hidden_legend: 17,
+        ..TEXT_SIZES_TODAY
+    };
+
+    fn built(sizes: Option<&TextSizes>, hidden: bool) -> DisplayList {
+        let m = points_model(&[
+            (
+                point_kind::VOR,
+                "DPA".into(),
+                e7(41.9, -88.0).0,
+                e7(41.9, -88.0).1,
+            ),
+            (
+                point_kind::VOR,
+                "JOT".into(),
+                e7(41.7, -88.3).0,
+                e7(41.7, -88.3).1,
+            ),
+        ]);
+        let mut v = view_new(ORD.0, ORD.1, 30.0, 1200, 800).unwrap();
+        all_open(&mut v);
+        if hidden {
+            v.layers.rings = false;
+        }
+        let mut l = list_new(scene_caps(&m).unwrap()).unwrap();
+        let mut sc = scratch_for(&m, &v).unwrap();
+        let idx = scene_index(&m);
+        match sizes {
+            Some(s) => build_scene_with(&mut l, &m, &idx, &v, &mut sc, s).unwrap(),
+            None => build_scene(&mut l, &m, &idx, &v, &mut sc).unwrap(),
+        };
+        assert!(!l.faulted);
+        l
+    }
+
+    #[test]
+    fn at_todays_sizes_the_scene_is_the_no_argument_scene_byte_for_byte() {
+        for hidden in [false, true] {
+            let (a, b) = (built(None, hidden), built(Some(&TEXT_SIZES_TODAY), hidden));
+            assert_eq!(a, b);
+            assert!(a.texts.size.contains(&12));
+        }
+    }
+
+    #[test]
+    fn at_17_px_the_ring_labels_point_labels_and_legend_are_17() {
+        let l = built(Some(&SEVENTEEN), false);
+        let sizes_on = |layer: u8| -> Vec<u8> {
+            (0..l.texts.size.len())
+                .filter(|&i| l.texts.layer[i] == layer)
+                .map(|i| l.texts.size[i])
+                .collect()
+        };
+        let (map, legend) = (sizes_on(LAYER_TEXT), sizes_on(LAYER_LEGEND));
+        assert!(map.len() >= 3 && map.iter().all(|&s| s == 17), "{map:?}");
+        assert!(
+            legend.len() >= 2 && legend.iter().all(|&s| s == 17),
+            "{legend:?}"
+        );
+        // The two points are named, and both are drawn at 17.
+        let t = texts(&l);
+        assert!(t.contains(&"DPA") && t.contains(&"JOT"), "{t:?}");
+    }
+
+    #[test]
+    fn the_label_geometry_follows_the_size_by_number() {
+        // Size 12 and 17, offset 0 (north east) and 3 (south west), gap 80, width 160, at (1000, 2000).
+        let at = |size: u8, k: u8| label_geom_with(80, 160, 1000, 2000, k, size);
+        assert_eq!(
+            at(12, 0),
+            (
+                (1080, 2000 - 80 - 192),
+                ALIGN_LEFT,
+                [1080, 1728, 1240, 1920]
+            )
+        );
+        assert_eq!(
+            at(17, 0),
+            (
+                (1080, 2000 - 80 - 272),
+                ALIGN_LEFT,
+                [1080, 1648, 1240, 1920]
+            )
+        );
+        assert_eq!(
+            at(12, 3),
+            ((920, 2080), ALIGN_RIGHT, [760, 2080, 920, 2272])
+        );
+        assert_eq!(
+            at(17, 3),
+            ((920, 2080), ALIGN_RIGHT, [760, 2080, 920, 2352])
+        );
+        assert_eq!(label_geom(80, 160, 1000, 2000, 0), at(12, 0));
+    }
+
+    #[test]
+    fn the_legend_strip_and_the_strip_anchor_below_it_follow_the_legend_size_by_number() {
+        use oa_display::status_strip::{regional_status_plan_with, StatusStripRow};
+        // 104 px at today's 12 px legend. A row is 17 px at 12 px text and 22 px at 17 px (size * 7 / 6
+        // + 1, and 2 px of clearance each side), and the legend has 5 rows: 104 + 5 * 5 = 129.
+        assert_eq!(legend_strip_px(&TEXT_SIZES_TODAY).unwrap(), 104);
+        assert_eq!(legend_strip_px(&SEVENTEEN).unwrap(), 129);
+        // The first strip row starts 2 px under the legend strip.
+        let first = |sizes: &TextSizes| {
+            let plan = regional_status_plan_with(sizes).unwrap();
+            plan.row(StatusStripRow::Mode).unwrap().y_px()
+        };
+        assert_eq!(first(&TEXT_SIZES_TODAY), 106);
+        assert_eq!(first(&SEVENTEEN), 131);
+    }
+}

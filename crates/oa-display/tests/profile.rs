@@ -665,3 +665,213 @@ fn the_fullest_block_with_the_mark_is_never_clipped_at_10_and_17_px() {
         assert!(rows.len() >= 5, "{rows:?}");
     }
 }
+
+// ---- Text sizes ------------------------------------------------------------------------------
+
+#[test]
+fn with_no_profile_every_size_is_todays_constant_by_number() {
+    let t = text_sizes(None).unwrap();
+    assert_eq!(
+        [
+            t.block,
+            t.traffic_notice,
+            t.banner,
+            t.safety_label,
+            t.note,
+            t.strip_note,
+            t.surveillance_lost,
+            t.ca_status,
+            t.map_label,
+            t.legend,
+            t.hidden_legend,
+            t.ownership,
+            t.status_area,
+            t.strip_mode,
+            t.strip_alert,
+            t.strip_safety,
+            t.strip_notice,
+        ],
+        [10, 12, 12, 10, 12, 7, 24, 12, 12, 12, 9, 10, 10, 7, 10, 8, 8]
+    );
+}
+
+#[test]
+fn with_the_default_profile_only_the_strip_safety_row_changes() {
+    let none = text_sizes(None).unwrap();
+    let def = text_sizes(Some(&DEFAULT_PROFILE)).unwrap();
+    assert_eq!(def.strip_safety, 10, "read quickly: 10 px at the default");
+    assert_eq!(
+        TextSizes {
+            strip_safety: 8,
+            ..def
+        },
+        none
+    );
+}
+
+#[test]
+fn at_250_um_600_mm_each_size_meets_its_class() {
+    let p = prof(250, 600);
+    let t = text_sizes(Some(&p)).unwrap();
+    // Read quickly: at least 17. Other: at least 12.
+    for q in [
+        t.block,
+        t.banner,
+        t.surveillance_lost,
+        t.ca_status,
+        t.strip_safety,
+    ] {
+        assert!(q >= 17, "{q}");
+    }
+    for o in [
+        t.traffic_notice,
+        t.safety_label,
+        t.note,
+        t.strip_note,
+        t.map_label,
+        t.legend,
+        t.hidden_legend,
+        t.ownership,
+        t.status_area,
+        t.strip_mode,
+        t.strip_alert,
+        t.strip_notice,
+    ] {
+        assert!(o >= 12, "{o}");
+    }
+    assert_eq!((t.block, t.strip_note, t.surveillance_lost), (17, 12, 24));
+    assert!(text_sizes(Some(&prof(50, 2000))).is_err());
+}
+
+// ---- The strip takes its sizes from TextSizes --------------------------------------------------
+
+#[test]
+fn the_strip_plan_at_todays_sizes_is_the_no_argument_plan() {
+    use oa_display::status_strip::{regional_status_plan, regional_status_plan_with};
+    assert_eq!(TEXT_SIZES_TODAY, text_sizes(None).unwrap());
+    assert_eq!(
+        regional_status_plan_with(&TEXT_SIZES_TODAY).unwrap(),
+        regional_status_plan().unwrap()
+    );
+}
+
+#[test]
+fn the_strip_plan_rows_take_their_sizes_from_the_sizes_given() {
+    use oa_display::status_strip::{regional_status_plan_with, StatusStripRow as R};
+    let sizes = TextSizes {
+        strip_mode: 9,
+        strip_alert: 14,
+        strip_safety: 17,
+        strip_notice: 11,
+        ..TEXT_SIZES_TODAY
+    };
+    let plan = regional_status_plan_with(&sizes).unwrap();
+    let size = |r| plan.row(r).unwrap().size();
+    assert_eq!(size(R::Mode), 9);
+    assert_eq!(size(R::Console(0)), 9);
+    assert_eq!(size(R::Console(1)), 9);
+    assert_eq!(size(R::MsawHeading), 14);
+    assert_eq!(size(R::FinalHeading), 14);
+    assert_eq!(size(R::MsawOverflow), 14);
+    assert_eq!(size(R::FinalOverflow), 14);
+    assert_eq!(size(R::Safety(0)), 17);
+    assert_eq!(size(R::Safety(1)), 17);
+    assert_eq!(size(R::DataBlockOmitted), 11);
+    assert_eq!(size(R::TrackLoss), 11);
+    // Larger rows push the inset down.
+    let today = oa_display::status_strip::regional_status_plan().unwrap();
+    assert!(plan.top_inset_px() > today.top_inset_px());
+}
+
+// ---- Pitches and anchors follow the size: base + (size - base_size) * 7 / 6 --------------------
+
+#[test]
+fn a_pitch_follows_its_size_by_the_stated_formula_and_never_shrinks() {
+    // At the base size the pitch is the base.
+    assert_eq!(follow_size(14, 10, 10), Some(14));
+    // 17 px from 10: 7 steps * 7 / 6 = 8 (rounded down).
+    assert_eq!(follow_size(14, 10, 17), Some(22));
+    assert_eq!(follow_size(14, 10, 11), Some(15));
+    assert_eq!(follow_size(14, 10, 12), Some(16));
+    // 17 px from 7: 10 * 7 / 6 = 11; from 8: 9 * 7 / 6 = 10.
+    assert_eq!(follow_size(14, 7, 17), Some(25));
+    assert_eq!(follow_size(12, 8, 17), Some(22));
+    // A size under the base never shrinks it.
+    assert_eq!(follow_size(14, 10, 7), Some(14));
+    // Overflow is refused, one under the limit is not.
+    assert_eq!(follow_size(u32::MAX, 10, 17), None);
+    assert_eq!(follow_size(u32::MAX - 8, 10, 17), Some(u32::MAX));
+    assert_eq!(follow_size(u32::MAX - 7, 10, 17), None);
+}
+
+#[test]
+fn the_strip_row_pitches_are_todays_at_todays_sizes_and_follow_at_17_px() {
+    use oa_display::status_strip::{regional_status_plan_with, StatusStripRow as R};
+    let today = regional_status_plan_with(&TEXT_SIZES_TODAY).unwrap();
+    let pitch = |p: &oa_display::status_strip::RegionalStatusPlan, r| p.row(r).unwrap().pitch_px();
+    assert_eq!(pitch(&today, R::Mode), 14);
+    assert_eq!(pitch(&today, R::MsawHeading), 14);
+    assert_eq!(pitch(&today, R::Safety(0)), 12);
+    assert_eq!(pitch(&today, R::DataBlockOmitted), 10);
+    assert_eq!(pitch(&today, R::TrackLoss), 10);
+    assert_eq!(pitch(&today, R::Console(0)), 9);
+    let big = TextSizes {
+        strip_mode: 17,
+        strip_alert: 17,
+        strip_safety: 17,
+        strip_notice: 17,
+        ..TEXT_SIZES_TODAY
+    };
+    let plan = regional_status_plan_with(&big).unwrap();
+    assert_eq!(pitch(&plan, R::Mode), 25);
+    assert_eq!(pitch(&plan, R::MsawHeading), 22);
+    assert_eq!(pitch(&plan, R::FinalOverflow), 22);
+    assert_eq!(pitch(&plan, R::Safety(1)), 22);
+    assert_eq!(pitch(&plan, R::DataBlockOmitted), 20);
+    assert_eq!(pitch(&plan, R::TrackLoss), 20);
+    assert_eq!(pitch(&plan, R::Console(1)), 20);
+}
+
+#[test]
+fn the_status_area_rows_and_the_ownership_line_move_with_their_size_by_number() {
+    use oa_display::list::{list_new, ALIGN_RIGHT};
+    use oa_display::ownership::*;
+    use oa_display::project::projection_new;
+    use oa_display::status_area::*;
+    let proj = projection_new(419_786_000, -879_048_000, 30.0, 900, 600, 104).unwrap();
+    let inputs = StatusAreaInputs {
+        utc_seconds_of_day: Some(0),
+        range_nm: 30,
+        altimeter_hundredths: Some(2992),
+        filter_low_hundreds: Some(50),
+        filter_high_hundreds: Some(400),
+        surveillance: SurveillanceState::Normal,
+        unowned_tracks: 0,
+    };
+    for (size, pitch) in [(10u8, 14i32), (17, 22)] {
+        let sizes = TextSizes {
+            status_area: size,
+            ownership: size,
+            ..TEXT_SIZES_TODAY
+        };
+        let mut l = list_new(status_area_caps()).unwrap();
+        build_status_area_with(&mut l, &proj, &inputs, &sizes).unwrap();
+        for k in 0..STATUS_ROWS {
+            assert_eq!(
+                l.texts.y[k],
+                (104 + 8 + pitch * k as i32) * 16,
+                "{size} {k}"
+            );
+        }
+        let line = OwnershipLine::from(OwnershipStatus {
+            callsign: *b"DAL56\0\0\0",
+            current_owner: *b"ZAU12\0\0\0",
+            phase: OwnershipPhase::Current,
+        });
+        let mut l = list_new(ownership_caps()).unwrap();
+        build_ownership_line_with(&mut l, &proj, &line, &sizes).unwrap();
+        let from_bottom = if size == 10 { 42 } else { 50 };
+        assert_eq!(l.texts.y[0], (600 - from_bottom) * 16, "{size}");
+        assert_eq!(l.texts.align[0], ALIGN_RIGHT);
+    }
+}

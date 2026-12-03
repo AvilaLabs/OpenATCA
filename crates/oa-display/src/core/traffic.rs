@@ -247,10 +247,16 @@ const EMERGENCY_DX: i32 = 14;
 const EMERGENCY_DY: i32 = -5;
 /// Text rows beyond the block's: the emergency word.
 const EMERGENCY_LINES: usize = 1;
-const NOTICE_SIZE: u8 = 12;
+pub const NOTICE_SIZE: u8 = 12;
 const NOTICE_X: i32 = 8;
-const NOTICE_FROM_BOTTOM: i32 = 22;
-const NOTICE_PITCH: i32 = 14;
+/// The longest notice, characters: the display-full line with a 10-digit count and a 20-digit
+/// capacity.
+pub(crate) const NOTICE_MAX_CHARS: usize =
+    NOT_DRAWN_HEAD.len() + 10 + NOT_DRAWN_MID.len() + 20 + ")".len();
+const NOT_DRAWN_HEAD: &str = "TARGETS NOT DRAWN: ";
+const NOT_DRAWN_MID: &str = " (DISPLAY FULL AT ";
+pub(crate) const NOTICE_FROM_BOTTOM: i32 = 22;
+pub(crate) const NOTICE_PITCH: i32 = 14;
 /// Notices a frame can carry: targets not drawn, targets malformed.
 const NOTICES: usize = 2;
 /// Block lines: the alert tag, then callsign, altitude, tags, ID and speed, and Mode A.
@@ -1311,6 +1317,8 @@ pub struct BlockMarks<'a> {
     pub leaders: &'a [BlockLeader],
     /// Tracks with one surveillance source, for the symbol's form.
     pub sources: &'a [BlockSource],
+    /// Text size of the notices at the bottom left, pixels; `None` is [`NOTICE_SIZE`].
+    pub notice_px: Option<u8>,
 }
 
 /// What one block is given beyond its target: the extras of [`BlockMarks`] for its address.
@@ -2523,6 +2531,7 @@ fn build_traffic_inner(
         spans.rows.resize(set.lat_e7.len(), 0);
     }
     let policy = marks.policy;
+    let notice_px = marks.notice_px.unwrap_or(NOTICE_SIZE);
     validate_block_policy(set, policy)?;
     let mut stats = TrafficStats {
         refused: set.refused_full,
@@ -2636,21 +2645,36 @@ fn build_traffic_inner(
     let h16 = i32::try_from(i64::from(proj.height) * 16).unwrap_or(i32::MAX);
     if set.refused_full > 0 {
         text_clear(&mut tb);
-        text_push_str(&mut tb, "TARGETS NOT DRAWN: ");
+        text_push_str(&mut tb, NOT_DRAWN_HEAD);
         text_push_dec(&mut tb, u64::from(set.refused_full), 0);
-        text_push_str(&mut tb, " (DISPLAY FULL AT ");
+        text_push_str(&mut tb, NOT_DRAWN_MID);
         text_push_dec(&mut tb, set.capacity as u64, 0);
         text_push_char(&mut tb, b')');
-        notice(l, h16, 0, &tb, &mut stats)?;
+        notice(l, h16, 0, &tb, &mut stats, notice_px)?;
     }
     if set.refused_malformed > 0 {
         text_clear(&mut tb);
         text_push_str(&mut tb, "TARGETS MALFORMED: ");
         text_push_dec(&mut tb, u64::from(set.refused_malformed), 0);
         text_push_str(&mut tb, " (REFUSED)");
-        notice(l, h16, 1, &tb, &mut stats)?;
+        notice(l, h16, 1, &tb, &mut stats, notice_px)?;
     }
     Ok(stats)
+}
+
+/// The distance of notice row `row` (0 is the bottom one) from the frame bottom for notices drawn
+/// at `size`: the distance and the row pitch both follow the size from today's 12 px.
+pub(crate) fn notice_from_bottom(row: i32, size: u8) -> Result<i32, DisplayError> {
+    let follow = |base: i32| {
+        u32::try_from(base)
+            .ok()
+            .and_then(|b| crate::core::profile::follow_size(b, NOTICE_SIZE, size))
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or(DisplayError::BadView(
+                "traffic notice row position overflows",
+            ))
+    };
+    Ok(follow(NOTICE_FROM_BOTTOM)?.saturating_add(row.saturating_mul(follow(NOTICE_PITCH)?)))
 }
 
 /// One notice line, `row` lines above the first, at the bottom left in the alert colour.
@@ -2660,18 +2684,19 @@ fn notice(
     row: i32,
     tb: &TextBuf,
     stats: &mut TrafficStats,
+    size: u8,
 ) -> Result<(), DisplayError> {
     if text_clipped(tb) {
         stats.text_clipped += 1;
     }
     let at_n = (
         px(NOTICE_X),
-        h16.saturating_sub(px(NOTICE_FROM_BOTTOM + row * NOTICE_PITCH)),
+        h16.saturating_sub(px(notice_from_bottom(row, size)?)),
     );
     push_text(
         l,
         at_n,
-        NOTICE_SIZE,
+        size,
         ALIGN_LEFT,
         palette::ALERT,
         LAYER_BLOCK,

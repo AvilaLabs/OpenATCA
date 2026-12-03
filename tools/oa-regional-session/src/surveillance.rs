@@ -290,6 +290,15 @@ pub struct SurveillanceProfile {
     /// Draw the coast list and the status area (OA-DSP-108, OA-DSP-109). Absent (`false`) draws
     /// neither; only the live console profile sets it.
     pub furniture: bool,
+    /// The viewing profile (OA-DSP-016 legibility): pixel pitch in micrometres and viewing distance
+    /// in millimetres, both or neither, checked by `profile_new` at startup. With none, every size
+    /// is today's. With one, the data blocks (and their alert tag row) take the size the profile
+    /// needs; the other rows are not yet scaled by it.
+    pub pitch_um: Option<u16>,
+    pub distance_mm: Option<u16>,
+    /// Display brightness, percent, checked by `brightness_new` at startup. `None` and 100 leave
+    /// every frame byte for byte as it is.
+    pub brightness_pct: Option<u8>,
 }
 
 /// Explicit timing configuration for report confirmation and track retention.
@@ -323,6 +332,9 @@ pub const DEFAULT_SURVEILLANCE_PROFILE: SurveillanceProfile = SurveillanceProfil
     frozen_limit_ns: DEFAULT_FROZEN_LIMIT_NS,
     scope_unit: None,
     furniture: false,
+    pitch_um: None,
+    distance_mm: None,
+    brightness_pct: None,
 };
 const FEED_NAMES: [[u8; 8]; 5] = [
     *b"TRACK\0\0\0",
@@ -1851,7 +1863,88 @@ pub fn surveillance_new_with_profile_and_ca(
     })
 }
 
+/// The traffic style of a session: the unknown-ownership mark where ownership is configured, and
+/// the block size a viewing profile needs. Refused by name when the profile or brightness is bad.
+fn traffic_style_for(profile: SurveillanceProfile) -> Result<TrafficStyle, String> {
+    let base = TrafficStyle {
+        unknown_mark: profile.scope_unit.is_some(),
+        ..DEFAULT_STYLE
+    };
+    match (profile.pitch_um, profile.distance_mm) {
+        (None, None) => Ok(base),
+        (Some(pitch), Some(distance)) => {
+            let viewing = oa_display::core::profile::profile_new(pitch, distance)
+                .map_err(|e| format!("viewing profile refused: {e:?}"))?;
+            oa_display::core::profile::block_style(&viewing, base)
+                .map_err(|e| format!("viewing profile refused: {e:?}"))
+        }
+        _ => Err("viewing profile needs both pitch_um and distance_mm".into()),
+    }
+}
+
+/// The brightness of a session, 100 when none is set.
+fn brightness_for(
+    profile: &SurveillanceProfile,
+) -> Result<oa_display::core::profile::Brightness, String> {
+    match profile.brightness_pct {
+        None => Ok(oa_display::core::profile::BRIGHTNESS_FULL),
+        Some(p) => oa_display::core::profile::brightness_new(p)
+            .map_err(|e| format!("brightness refused: {e:?}")),
+    }
+}
+
+/// Draws the session's brightness into the rasterized frame.
+fn apply_session_brightness(s: &mut Surveillance) -> Result<(), String> {
+    let b = brightness_for(&s.profile)?;
+    oa_display::core::profile::apply_brightness(&s.scope.spec, &mut s.scope.buf, b).map_err(err)
+}
+
+/// Every text row a viewing profile sizes, and whether the session draws it at the profile's size
+/// yet. Set a row to `true` in the same change that wires it; a profile is refused by name while
+/// any row is `false`. The data blocks and their alert tag row follow it through `block_style`.
+const PROFILE_ROWS: [(&str, bool); 14] = [
+    ("data blocks and alert tag row", true),
+    ("traffic notices", false),
+    ("safety banner and labels", false),
+    ("not-provided and data-age notes", false),
+    ("surveillance-lost word", false),
+    ("conflict-alert status line", false),
+    ("map labels", false),
+    ("legend and hidden legend", false),
+    ("ownership line", false),
+    ("status area", false),
+    // The coast list has no size in `TextSizes` yet; it waits for the console branch.
+    ("coast list", false),
+    ("regional strip rows", false),
+    ("alert marker headings", false),
+    ("operator mode and console rows", false),
+];
+
+/// The rows of [`PROFILE_ROWS`] that do not follow a profile yet, in the refusal's wording.
+fn rows_not_following_profile() -> String {
+    let rows: Vec<&str> = PROFILE_ROWS
+        .iter()
+        .filter(|(_, wired)| !wired)
+        .map(|(name, _)| *name)
+        .collect();
+    rows.join(", ")
+}
+
+/// Refuses a viewing profile while some rows would ignore it, so nothing half-applied is accepted.
+fn refuse_unsupported_viewing_profile(profile: &SurveillanceProfile) -> Result<(), String> {
+    let missing = rows_not_following_profile();
+    if (profile.pitch_um.is_some() || profile.distance_mm.is_some()) && !missing.is_empty() {
+        return Err(format!(
+            "viewing profile not supported yet: rows that do not follow it: {missing}"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_surveillance_profile(profile: SurveillanceProfile) -> Result<(), String> {
+    traffic_style_for(profile)?;
+    refuse_unsupported_viewing_profile(&profile)?;
+    brightness_for(&profile)?;
     let frame_stride = profile
         .frame_width
         .checked_mul(4)
@@ -2097,10 +2190,7 @@ fn new_regional_scope(
             max_targets: profile.max_tracks,
             // A block with no ownership entry means "unknown" only when ownership is configured,
             // that is, when the scope is a named position (OA-DSP-104).
-            style: TrafficStyle {
-                unknown_mark: profile.scope_unit.is_some(),
-                ..DEFAULT_STYLE
-            },
+            style: traffic_style_for(profile)?,
             convert: DEFAULT_CONVERT,
         },
         status_plan.top_inset_px(),
@@ -3990,6 +4080,7 @@ fn render_scope_frame(
     append_unplaced_marks(&mut s.scope.list, &counts)?;
     append_data_block_notice(s)?;
     replay_raster(&mut s.scope).map_err(err)?;
+    apply_session_brightness(s)?;
     let warnings = surveillance_current_warnings(s)?;
     let digest = frame_digest(&s.scope.spec, &s.scope.buf).map_err(err)?;
     Ok(ScopeRenderOutput {
@@ -6355,6 +6446,7 @@ fn surveillance_present_controls_inner(
     force_data_blocks(s);
     append_data_block_notice(s)?;
     replay_raster(&mut s.scope).map_err(err)?;
+    apply_session_brightness(s)?;
     let digest = frame_digest(&s.scope.spec, &s.scope.buf).map_err(err)?;
     s.failed = false;
     Ok((digest, final_monitor_stats))
@@ -11758,6 +11850,181 @@ mod tests {
             ));
         }
         Ok(out)
+    }
+
+    /// Digest, pixels and block-layer text sizes of one frame.
+    type ViewFrame = ([u8; 32], Vec<u8>, Vec<u8>);
+
+    /// Three frames of one track under `profile`: the digest, the pixels and the sizes of the
+    /// data-block text rows of each.
+    fn run_view(profile: SurveillanceProfile) -> Result<Vec<ViewFrame>, String> {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let mut s = surveillance_new_with_profile(test_model(), test_config(100.0), profile)?;
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: TrafficBlockDetail::AltitudeOnly,
+                flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: None,
+            })
+        };
+        let mut out = Vec::new();
+        for index in 0..3usize {
+            let time = SECOND_NS * i64::try_from(index + 1).map_err(|_| "step")?;
+            surveillance_begin(&mut s, time)?;
+            let event = position_with(
+                time,
+                0x123456,
+                u64::try_from(index + 1).map_err(|_| "step")?,
+                -870_000_000,
+                10_000,
+                Some(30_000),
+            );
+            surveillance_event(&mut s, &event)?;
+            let frame = surveillance_finish_with_traffic_policy_and_track_period(
+                &mut s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+            )?;
+            let sizes = (0..s.scope.list.texts.x.len())
+                .filter(|&i| s.scope.list.texts.layer.get(i) == Some(&LAYER_BLOCK))
+                .filter_map(|i| s.scope.list.texts.size.get(i).copied())
+                .collect();
+            out.push((frame.frame_sha256, s.scope.buf.clone(), sizes));
+        }
+        Ok(out)
+    }
+
+    fn with_view(f: impl FnOnce(&mut SurveillanceProfile)) -> SurveillanceProfile {
+        let mut p = DEFAULT_SURVEILLANCE_PROFILE;
+        f(&mut p);
+        p
+    }
+
+    // No brightness and 100 percent leave every frame byte for byte as it was; 80 percent dims
+    // every pixel by the module's own rule and changes the digest.
+    #[test]
+    fn absent_and_full_brightness_leave_frames_byte_identical_and_a_dimmer_one_dims_every_pixel(
+    ) -> Result<(), String> {
+        let none = run_view(DEFAULT_SURVEILLANCE_PROFILE)?;
+        let full = run_view(with_view(|p| p.brightness_pct = Some(100)))?;
+        assert_eq!(none, full);
+        let dim = run_view(with_view(|p| p.brightness_pct = Some(80)))?;
+        for (a, b) in none.iter().zip(&dim) {
+            assert_ne!(a.0, b.0);
+            assert_eq!(a.1.len(), b.1.len());
+            for (x, y) in a.1.chunks_exact(4).zip(b.1.chunks_exact(4)) {
+                let was = u32::from_le_bytes(x.try_into().unwrap());
+                let now = u32::from_le_bytes(y.try_into().unwrap());
+                assert_eq!(now, oa_display::core::profile::dim_colour(was, 80));
+            }
+        }
+        Ok(())
+    }
+
+    // The floor of the module's brightness steps holds in the session: 70 is accepted, 65, 72 and
+    // 105 are refused by name at startup.
+    #[test]
+    fn a_brightness_below_the_floor_or_off_a_step_is_refused_at_startup_by_name() {
+        for pct in [70u8, 75, 100] {
+            assert!(
+                surveillance_new_with_profile(
+                    test_model(),
+                    test_config(100.0),
+                    with_view(|p| p.brightness_pct = Some(pct))
+                )
+                .is_ok(),
+                "{pct}"
+            );
+        }
+        for (pct, word) in [
+            (65u8, "BelowFloor(65)"),
+            (72, "NotAStep(72)"),
+            (105, "AboveFull(105)"),
+        ] {
+            let e = surveillance_new_with_profile(
+                test_model(),
+                test_config(100.0),
+                with_view(|p| p.brightness_pct = Some(pct)),
+            )
+            .err()
+            .expect("refused");
+            assert!(e.contains("brightness refused") && e.contains(word), "{e}");
+        }
+    }
+
+    // The refusal names the rows that do not follow a profile, and no row that does.
+    #[test]
+    fn the_viewing_profile_refusal_names_only_the_rows_that_do_not_follow_it() {
+        let named = rows_not_following_profile();
+        assert!(!named.contains("data blocks"), "{named}");
+        for row in ["legend and hidden legend", "coast list", "status area"] {
+            assert!(named.contains(row), "{row}: {named}");
+        }
+        assert!(PROFILE_ROWS.iter().any(|&(_, wired)| wired));
+        assert_eq!(
+            PROFILE_ROWS.iter().filter(|r| !r.1).count(),
+            named.split(", ").count()
+        );
+    }
+
+    // A viewing profile sizes the data blocks; none leaves them at 10 px; a half profile or an
+    // out-of-range one is refused by name.
+    #[test]
+    fn a_viewing_profile_sizes_the_blocks_and_a_bad_one_is_refused_by_name() -> Result<(), String> {
+        let none = run_view(DEFAULT_SURVEILLANCE_PROFILE)?;
+        // The other text on this layer is 12 px; the data block is the 10 px (none) or 17 px row.
+        assert!(none
+            .iter()
+            .skip(1)
+            .all(|f| f.2.contains(&10) && !f.2.contains(&17)));
+        // Until every row follows the profile, a valid one is refused by name.
+        let e = surveillance_new_with_profile(
+            test_model(),
+            test_config(100.0),
+            with_view(|p| {
+                p.pitch_um = Some(250);
+                p.distance_mm = Some(600);
+            }),
+        )
+        .err()
+        .expect("refused");
+        assert!(
+            e.starts_with("viewing profile not supported yet: rows that do not follow it: ")
+                && e.contains("legend")
+                && e.contains("coast list"),
+            "{e}"
+        );
+        let refuse = |p: SurveillanceProfile| {
+            surveillance_new_with_profile(test_model(), test_config(100.0), p)
+                .err()
+                .expect("refused")
+        };
+        let e = refuse(with_view(|p| p.pitch_um = Some(250)));
+        assert!(e.contains("both pitch_um and distance_mm"), "{e}");
+        let e = refuse(with_view(|p| p.distance_mm = Some(600)));
+        assert!(e.contains("both pitch_um and distance_mm"), "{e}");
+        let e = refuse(with_view(|p| {
+            p.pitch_um = Some(49);
+            p.distance_mm = Some(600);
+        }));
+        assert!(
+            e.contains("viewing profile refused") && e.contains("PitchOutOfRange(49)"),
+            "{e}"
+        );
+        let e = refuse(with_view(|p| {
+            p.pitch_um = Some(250);
+            p.distance_mm = Some(299);
+        }));
+        assert!(e.contains("DistanceOutOfRange(299)"), "{e}");
+        Ok(())
     }
 
     // The unknown-ownership mark: only when the scope is a named position (ownership configured)
