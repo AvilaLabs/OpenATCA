@@ -31,6 +31,7 @@ fn options(display: DisplayOptions) -> RegionalSessionOptions {
         review_view: None,
         display,
         route_conform: None,
+        crda: None,
     }
 }
 

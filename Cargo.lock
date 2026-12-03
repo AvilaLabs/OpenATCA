@@ -396,6 +396,7 @@ dependencies = [
  "oa-sealed",
  "oa-sector-plan",
  "oa-sha256",
+ "oa-terminal-aids",
  "oa-tiff",
  "oa-track",
  "oa-track-core",

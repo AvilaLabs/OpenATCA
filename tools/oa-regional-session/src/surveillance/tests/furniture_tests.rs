@@ -250,6 +250,11 @@ fn a_frame_one_pixel_under_the_limit_is_refused_by_name_and_the_limit_itself_sta
     let least_height = top + 8 + 144 + 4 + 140 + 22 + 2;
     assert_eq!(least_height, 600);
     assert_eq!(furniture_min_height_px(layout), 600);
+    // Each list's own end. Coast list: top inset + 8 + 144 + 4 + 10 rows of 14. Status area: top
+    // inset + 8 + 160 (heading, doubt note and 8 rows of 16) + 4 + 6 rows of 14.
+    let top = i32::try_from(top).expect("top");
+    assert_eq!(layout.coast_bottom_px, top + 8 + 144 + 4 + 140);
+    assert_eq!(layout.status_bottom_px, top + 8 + 160 + 4 + 84);
     // Width: one under refuses, naming the notice, the pixels needed and given; the limit starts.
     // The strip itself needs 778 px, so a session is refused for width before the furniture can
     // be; the check of the furniture's own width is made on the check itself.

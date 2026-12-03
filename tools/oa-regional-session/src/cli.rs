@@ -319,6 +319,9 @@ pub struct RegionalSessionOptions {
     pub display: DisplayOptions,
     /// The route conformance settings (OA-FLT-062); `None` leaves the feature off.
     pub route_conform: Option<crate::route_conform::RouteConformSetup>,
+    /// The converging-runway ghost config (OA-DSP-130), read and checked by the caller; `None`
+    /// leaves the feature off and the session as it was, byte for byte.
+    pub crda: Option<crate::crda_session::CrdaConfig>,
 }
 
 /// The frame size and the viewing position of a run (OA-DSP-127). Both absent is today's 800 x 600
@@ -1312,6 +1315,7 @@ pub fn run_session_with_profile_options_and_quarantine_release(
             review_view: None,
             display: Default::default(),
             route_conform: None,
+            crda: None,
         },
         quarantine_release,
     )
@@ -1607,6 +1611,12 @@ fn construct_session_runtime(
             runtime
         }
     };
+    // The ghosts are enabled here, for a live run and for a replay alike; the log's first record
+    // then checks the digest of the file (OA-DSP-130).
+    let mut runtime = runtime;
+    if let Some(config) = &request.options.crda {
+        crate::runtime::regional_enable_crda(&mut runtime, config)?;
+    }
     Ok(RuntimeConstruction {
         runtime,
         cfg,
@@ -1749,6 +1759,16 @@ fn load_session_auxiliary(
     first_render_receipt_ns: i64,
     mut log: Option<&mut FileLog>,
 ) -> Result<SessionAuxiliary, String> {
+    // The digest of the CRDA config is the log's first record, so a replay given another file is
+    // refused by name before anything else is read.
+    if let (Some(config), Some(log)) = (&request.options.crda, log.as_deref_mut()) {
+        log.apply_strict(
+            runtime,
+            &LogInput::CrdaConfig {
+                sha256: config.sha256(),
+            },
+        )?;
+    }
     // The viewing position is set before the first cutoff, through the log when there is one.
     if let Some(position) = request.options.display.position {
         match log.as_deref_mut() {
@@ -1975,6 +1995,9 @@ fn build_session_settings(
             "route_conform\tlimit_mm={} raise_after={} clear_after={} gap_s={} work_cap={}\n",
             setup.limit_mm, setup.raise_after, setup.clear_after, setup.gap_s, setup.work_cap
         ));
+    }
+    if let Some(config) = &options.crda {
+        settings.push_str(&crate::crda_session::CrdaSession::settings_text(config));
     }
     settings.push_str(match safety {
         MsawSource::Disabled => "msaw\tUNAVAILABLE_NOT_CONFIGURED\n",
@@ -2925,6 +2948,7 @@ mod recorded_hour_tests {
                 review_view: None,
                 display: Default::default(),
                 route_conform: None,
+                crda: None,
             };
             let input_event = event(start + second, 1);
             let bytes = crate::recordings::serialize_recorded_events(&[input_event])
@@ -3487,6 +3511,7 @@ mod recorded_hour_tests {
                 review_view: None,
                 display: Default::default(),
                 route_conform: None,
+                crda: None,
             },
             manifest: String::new(),
             frame_count: window.frame_count(),
@@ -3803,6 +3828,7 @@ mod recorded_hour_tests {
                 review_view: None,
                 display: Default::default(),
                 route_conform: None,
+                crda: None,
             },
             None,
         )
@@ -3883,6 +3909,7 @@ mod recorded_hour_tests {
                     review_view: Some(view),
                     display: Default::default(),
                     route_conform: None,
+                    crda: None,
                 },
                 quarantine_release: None,
                 radar: None,
@@ -3981,6 +4008,7 @@ mod recorded_hour_tests {
                 review_view: Some(RegionalReviewView::OrdCentered),
                 display: Default::default(),
                 route_conform: None,
+                crda: None,
             },
             None,
         )
@@ -4090,6 +4118,7 @@ mod recorded_hour_tests {
                 review_view: None,
                 display: Default::default(),
                 route_conform: None,
+                crda: None,
             },
             None,
         )

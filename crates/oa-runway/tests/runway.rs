@@ -9,7 +9,8 @@
 use oa_geo::{wgs84, LatLon};
 use oa_runway::occupy::{frame_coords, is_occupied, occupies, Occupancy};
 use oa_runway::plane::{
-    plane_new, to_local, true_velocity_to_local, Geo, Local, Plane, EXTENT_M, PLANE_ERROR_BOUND_M,
+    plane_new, to_geo, to_local, true_velocity_to_local, Geo, Local, Plane, EXTENT_M,
+    PLANE_ERROR_BOUND_M,
 };
 use oa_runway::runway::*;
 
@@ -492,6 +493,44 @@ fn plane_new_refuses_what_it_cannot_represent() {
     let q = plane_new(52.0, 179.95).unwrap();
     let l = to_local(&q, g(52.0, -179.95)).unwrap();
     assert!(near(l.east_m, 0.1 * 68_500.0, 100.0));
+}
+
+// REQ: OA-DSP-130
+#[test]
+fn to_geo_inverts_to_local_and_refuses_what_to_local_would() {
+    let p = plane_new(41.98, -87.9).unwrap();
+    // The origin is itself, exactly.
+    let origin = to_geo(
+        &p,
+        Local {
+            east_m: 0.0,
+            north_m: 0.0,
+        },
+    )
+    .unwrap();
+    assert_eq!((origin.lat_deg, origin.lon_deg), (41.98, -87.9));
+    // Points over the whole disc come back to within a micrometre.
+    for (east_m, north_m) in [
+        (1_000.0, 0.0),
+        (-3_500.5, 7_250.25),
+        (0.0, -19_999.0),
+        (-14_000.0, -14_000.0),
+        (19_999.0, 0.0),
+    ] {
+        let l = Local { east_m, north_m };
+        let back = to_local(&p, to_geo(&p, l).unwrap()).unwrap();
+        assert!(near(back.east_m, east_m, 1e-6), "{east_m} {north_m}");
+        assert!(near(back.north_m, north_m, 1e-6), "{east_m} {north_m}");
+    }
+    // The disc edge is inside, a hair past it is not, and a non-finite value is refused.
+    let at = |east_m, north_m| to_geo(&p, Local { east_m, north_m });
+    assert!(at(0.0, EXTENT_M).is_some());
+    assert!(at(0.0, EXTENT_M + 1e-6).is_none());
+    assert!(at(-EXTENT_M, 0.0).is_some());
+    assert!(at(14_142.0, 14_142.0).is_some());
+    assert!(at(14_142.0, 14_143.0).is_none());
+    assert!(at(f64::NAN, 0.0).is_none());
+    assert!(at(0.0, f64::INFINITY).is_none());
 }
 
 // REQ: OA-RWY-016

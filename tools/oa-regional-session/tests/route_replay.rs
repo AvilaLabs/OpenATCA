@@ -39,6 +39,7 @@ fn options(route_conform: Option<RouteConformSetup>) -> RegionalSessionOptions {
         review_view: None,
         display: Default::default(),
         route_conform,
+        crda: None,
     }
 }
 

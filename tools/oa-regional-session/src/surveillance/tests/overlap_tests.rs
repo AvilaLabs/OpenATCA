@@ -919,7 +919,8 @@ fn the_furniture_layout_follows_the_coast_list_pitch_and_width() {
         assert_eq!(layout.coast_top_px, base, "{px}");
         assert_eq!(layout.coast_size, px);
         let status = layout.status_top_px + 6 * 14;
-        assert_eq!(layout.bottom_px, (base + 10 * pitch).max(status), "{px}");
+        assert_eq!(layout.coast_bottom_px, base + 10 * pitch, "{px}");
+        assert_eq!(layout.status_bottom_px, status, "{px}");
     }
     assert_eq!(at(10), furniture_layout(150));
     assert!(furniture_min_width_px(at(17)) > furniture_min_width_px(at(10)) - 1);

@@ -112,6 +112,7 @@ fn arguments() -> Result<Arguments, CliError> {
     let mut frame_size = None;
     let mut position = None;
     let mut route = RouteArgs::default();
+    let mut crda = None;
     let mut count = 0;
     while let Some(arg) = args.next() {
         count += 1;
@@ -170,6 +171,20 @@ fn arguments() -> Result<Arguments, CliError> {
                         CliError::Usage
                     },
                 )?);
+            }
+            // The converging-runway ghost config (OA-DSP-130). A replay is given the same file again:
+            // the log holds only its digest, and a different file is refused by name.
+            Some("--crda-config") if execute && crda.is_none() => {
+                let path = args.next().map(PathBuf::from).ok_or(CliError::Usage)?;
+                let bytes = oa_regional_session::cli::read_guarded(
+                    &path,
+                    oa_regional_session::crda_session::MAX_CONFIG_BYTES,
+                )
+                .map_err(CliError::Runtime)?;
+                crda = Some(
+                    oa_regional_session::crda_session::parse_config(&bytes)
+                        .map_err(CliError::Runtime)?,
+                );
             }
             Some("--performance") if execute && performance.is_none() => {
                 performance = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
@@ -401,6 +416,7 @@ fn arguments() -> Result<Arguments, CliError> {
         position,
     };
     options.route_conform = route.setup()?;
+    options.crda = crda;
     Ok(Arguments {
         input,
         output,
@@ -667,6 +683,7 @@ fn session_options_with_warmup_and_view(
         review_view,
         display: oa_regional_session::cli::DisplayOptions::default(),
         route_conform: None,
+        crda: None,
     })
 }
 
