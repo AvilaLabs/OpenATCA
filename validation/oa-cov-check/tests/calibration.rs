@@ -70,6 +70,8 @@ use std::collections::BTreeMap;
 
 #[path = "calibration/alert.rs"]
 mod alert;
+#[path = "calibration/alert_geoms.rs"]
+mod alert_geoms;
 
 const NS: i64 = 1_000_000_000;
 const PERIOD_NS: i64 = 12 * NS;

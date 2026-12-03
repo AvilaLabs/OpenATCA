@@ -27,11 +27,11 @@ use oa_safety::net::{state_table_new, StateTable};
 use oa_track::{O_IDENTITY_UNCONFIRMED, O_UNCERTAIN};
 
 const CPA_NM: [f64; 3] = [0.0, 2.0, 8.0];
-const ANGLES: [f64; 3] = [30.0, 90.0, 180.0];
+pub(super) const ANGLES: [f64; 3] = [30.0, 90.0, 180.0];
 const SRC_NAMES: [&str; 3] = ["radar_only_pair", "adsb_pair", "radar_vs_adsb"];
 const PAIRS_PER_CELL: u64 = 20;
-const TAIL_S: i64 = 30;
-const LATE_S: f64 = 10.0;
+pub(super) const TAIL_S: i64 = 30;
+pub(super) const LATE_S: f64 = 10.0;
 const BOOT_DRAWS: usize = 300;
 /// A vertical rate is known to the session when its sigma is within this, ft/s
 /// (`RATE_KNOWN_MAX_STD_FPS`, crates/oa-track-core/src/params.rs:129).
@@ -98,10 +98,10 @@ fn all_cells() -> Vec<Cell> {
 }
 
 /// Headings, speeds and the position of aircraft 1 relative to aircraft 0 at the closest approach.
-struct Motion {
-    head: [f64; 2],
-    speed: [f64; 2],
-    rc: (f64, f64),
+pub(super) struct Motion {
+    pub(super) head: [f64; 2],
+    pub(super) speed: [f64; 2],
+    pub(super) rc: (f64, f64),
 }
 
 fn vel_of(head: f64, speed: f64) -> (f64, f64) {
@@ -109,7 +109,7 @@ fn vel_of(head: f64, speed: f64) -> (f64, f64) {
     (speed * s, speed * c)
 }
 
-fn draw_motion(rng: &mut Rng, angle: f64, cpa_m: f64) -> Motion {
+pub(super) fn draw_motion(rng: &mut Rng, angle: f64, cpa_m: f64) -> Motion {
     let mut last = None;
     for _ in 0..50 {
         let h1 = 360.0 * rng.unit();
@@ -182,11 +182,13 @@ fn draw_radars(rng: &mut Rng, diff: bool, m: &Motion, t0_rel: f64, tail: f64) ->
     xy
 }
 
-struct Geo {
-    trajs: Vec<Traj>,
-    xy: Vec<(f64, f64)>,
-    tc_s: f64,
-    end_s: i64,
+pub(super) struct Geo {
+    pub(super) trajs: Vec<Traj>,
+    pub(super) xy: Vec<(f64, f64)>,
+    pub(super) tc_s: f64,
+    pub(super) end_s: i64,
+    /// Per aircraft, a window (s) in which every source loses it.
+    pub(super) drops: Vec<Option<(f64, f64)>>,
 }
 
 fn make_geo(seed: u64, cell: &Cell) -> Geo {
@@ -220,6 +222,7 @@ fn make_geo(seed: u64, cell: &Cell) -> Geo {
         xy,
         tc_s,
         end_s: tc_s as i64 + TAIL_S,
+        drops: vec![None; 2],
     }
 }
 
@@ -296,7 +299,7 @@ impl CaRun {
 }
 
 /// The row as the session gives it to conflict alert.
-fn ca_track(r: &OutRow) -> CaTrack {
+pub(super) fn ca_track(r: &OutRow) -> CaTrack {
     let has_alt = r.flags & O_HAS_ALT != 0;
     let rate_ok = has_alt && f64::from(r.vrate_var_fps2).sqrt() <= RATE_KNOWN_MAX_STD_FPS;
     let mut flags = 0;
@@ -333,7 +336,7 @@ fn true_track(frame: &Frame, tj: &Traj, t_s: f64) -> Option<CaTrack> {
         vel_north_mps: tr.vn as f32,
         r95_m: 0.0,
         alt_ft: tr.alt_ft as f32,
-        vrate_fpm: 0.0,
+        vrate_fpm: tr.vr_fpm as f32,
         flags: 0,
         ground: GROUND_UNKNOWN,
     })
@@ -363,17 +366,23 @@ fn both_present(rows: &[CaTrack], t_ns: i64, map: &BTreeMap<u32, Vec<(i64, u32)>
 }
 
 /// The outcome of one pair. Plain data.
-struct PairOut {
-    tc_s: f64,
+pub(super) struct PairOut {
+    pub(super) tc_s: f64,
     /// (start, end) in seconds of every alert between the two aircraft, real tracks and reference.
-    real: Vec<(f64, f64)>,
-    refr: Vec<(f64, f64)>,
+    pub(super) real: Vec<(f64, f64)>,
+    pub(super) refr: Vec<(f64, f64)>,
     /// Alerts between two tracks of one aircraft, and alerts involving a track of neither.
-    self_alerts: u64,
-    other_alerts: u64,
+    pub(super) self_alerts: u64,
+    pub(super) other_alerts: u64,
     /// Seconds from the first tracker row of the later aircraft to the start of the last 120 s.
     age_at_window: f64,
     ref_clipped: bool,
+    /// Every real alert, as conflict alert wrote it.
+    pub(super) real_alerts: Vec<Alert>,
+    /// Every plot given to the tracker: (seconds, scoring label, reported altitude).
+    pub(super) plots: Vec<(f64, u32, f64)>,
+    /// Each second's newest row of each track: (second, aircraft index or none, row).
+    pub(super) trace: Vec<(i64, Option<usize>, OutRow)>,
 }
 
 fn pair_alerts(
@@ -397,11 +406,15 @@ fn pair_alerts(
 
 fn run_pair(cell: &Cell, seed: u64) -> Result<PairOut, String> {
     let g = make_geo(seed, cell);
+    run_geo(&g, &cell.scn(), cell.diff, seed)
+}
+
+/// One pair through the tracker, conflict alert and the reference.
+pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairOut, String> {
     let frame = frame_new(39.0, -98.0);
     let sites = make_sites(&frame, &g.xy, AltMode::Base);
-    let scn = cell.scn();
-    let biases = make_biases(seed, &scn, sites.len(), true);
-    let drops = vec![None; 2];
+    let biases = make_biases(seed, scn, sites.len(), true);
+    let drops = &g.drops;
     let plots: Vec<Vec<RadarPlot>> = sites
         .iter()
         .enumerate()
@@ -411,19 +424,19 @@ fn run_pair(cell: &Cell, seed: u64) -> Result<PairOut, String> {
                 &frame,
                 s,
                 &g.trajs,
-                &drops,
+                drops,
                 &mut rng,
                 AltMode::Base,
                 biases[si],
             );
-            if cell.diff {
+            if diff {
                 v.retain(|p| p.label == ADDR0 + si as u32);
             }
             v
         })
         .collect();
     let adsb = if scn.adsb {
-        adsb_msgs(&frame, &g.trajs, &drops, seed, &scn, AltMode::Base)
+        adsb_msgs(&frame, &g.trajs, drops, seed, scn, AltMode::Base)
     } else {
         Vec::new()
     };
@@ -435,6 +448,7 @@ fn run_pair(cell: &Cell, seed: u64) -> Result<PairOut, String> {
     let (mut real, mut refr) = (CaRun::new()?, CaRun::new()?);
     let (mut next_p, mut next_a, mut seen) = (vec![0usize; plots.len()], 0usize, 0usize);
     let mut ref_from: Option<i64> = None;
+    let mut raw_rows: Vec<(i64, OutRow)> = Vec::new();
     for sec in 1..=g.end_s {
         let until = sec * NS;
         for (si, list) in plots.iter().enumerate() {
@@ -454,6 +468,9 @@ fn run_pair(cell: &Cell, seed: u64) -> Result<PairOut, String> {
         }
         fusion_advance(&mut f, until, &mut out);
         let rows = latest_rows(&out, seen);
+        for r in latest_out_rows(&out, seen) {
+            raw_rows.push((sec, r));
+        }
         seen = out.t_ns.len();
         real.step(until, &rows);
         if ref_from.is_none() && both_present(&rows, until, &label_map(&f)) {
@@ -472,7 +489,8 @@ fn run_pair(cell: &Cell, seed: u64) -> Result<PairOut, String> {
         return Err("output rows lost".into());
     }
     let map = label_map(&f);
-    let (real_pairs, self_alerts, other_alerts) = pair_alerts(&real.finish(), &map);
+    let real_all = real.finish();
+    let (real_pairs, self_alerts, other_alerts) = pair_alerts(&real_all, &map);
     let (ref_pairs, _, _) = pair_alerts(&refr.finish(), &BTreeMap::new());
     let first = first_rows(&out, &map);
     let later = first[0].max(first[1]);
@@ -484,11 +502,28 @@ fn run_pair(cell: &Cell, seed: u64) -> Result<PairOut, String> {
         other_alerts,
         age_at_window: g.tc_s - 120.0 - later,
         ref_clipped: ref_from.is_some_and(|s| s as f64 > g.tc_s - 120.0),
+        real_alerts: real_all,
+        plots: plots
+            .iter()
+            .flatten()
+            .map(|p| (p.time_ns as f64 / 1e9, p.label, f64::from(p.alt_ft)))
+            .collect(),
+        trace: raw_rows
+            .into_iter()
+            .map(|(sec, r)| {
+                let k = label_of(r.addr, r.t_ns, &map).and_then(ac_index);
+                (sec, k, r)
+            })
+            .collect(),
     })
 }
 
 /// The newest row of each track among the rows from index `seen` on.
 fn latest_rows(out: &TrackOutput, seen: usize) -> Vec<CaTrack> {
+    latest_out_rows(out, seen).iter().map(ca_track).collect()
+}
+
+fn latest_out_rows(out: &TrackOutput, seen: usize) -> Vec<OutRow> {
     let mut latest: BTreeMap<u32, usize> = BTreeMap::new();
     for (i, &t) in out.t_ns.iter().enumerate().skip(seen) {
         let e = latest.entry(out.addr[i]).or_insert(i);
@@ -496,10 +531,7 @@ fn latest_rows(out: &TrackOutput, seen: usize) -> Vec<CaTrack> {
             *e = i;
         }
     }
-    latest
-        .values()
-        .map(|&i| ca_track(&out_row(out, i)))
-        .collect()
+    latest.values().map(|&i| out_row(out, i)).collect()
 }
 
 /// Row `i` of the table as a row, as the session reads it.
@@ -541,7 +573,7 @@ fn first_rows(out: &TrackOutput, map: &BTreeMap<u32, Vec<(i64, u32)>>) -> [f64; 
 }
 
 /// Linear-interpolated quantile; NaN for no data.
-fn quant(v: &[f64], q: f64) -> f64 {
+pub(super) fn quant(v: &[f64], q: f64) -> f64 {
     if v.is_empty() {
         return f64::NAN;
     }
@@ -572,7 +604,7 @@ fn ci95(n: usize, f: &dyn Fn(&[usize]) -> f64) -> (f64, f64) {
 }
 
 /// Lead time, seconds before the closest approach, of the first alert that starts by then.
-fn lead(alerts: &[(f64, f64)], tc: f64) -> Option<f64> {
+pub(super) fn lead(alerts: &[(f64, f64)], tc: f64) -> Option<f64> {
     alerts
         .iter()
         .filter(|a| a.0 <= tc + 0.5)
