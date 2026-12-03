@@ -290,6 +290,23 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 
 ## Recorded-day streaming (oa-regional-session)
 
+- **OA-REG-081** A session frame makes a bounded number of allocator calls after warm-up, and the address
+  index of the frame is allocated once. The rows of the frame stamped at its time are gathered into a vector
+  and sorted by address, the live confirmed tracks into another, and the two address lists the frame's
+  accounting reads (live tracks and live tracks with no row) are vectors too; all four are created at the
+  profile's track capacity on the first frame and emptied, not freed, after each frame, in place of the maps
+  and sets built every frame before. Every result is the one the maps gave: the same order (ascending
+  address), the same count of rows a later row replaced, and the same refusals (`current track capacity
+  exhausted`, `tracker live identity budget exceeded`, `inconsistent tracker output columns`, in the order
+  they were met). When more rows are stamped at the frame time than the profile holds tracks, or a column is
+  short, the frame uses the exact map walk it used before, which allocates. The frame's `tracks` and `flags`
+  are returned to the caller and are sized to the rows of the frame, not to the capacity. `validation/
+  oa-session-alloc-check` runs the synthetic scale load (500 aircraft, 40 warm-up seconds, 10 measured) through
+  `regional_step` under a counting allocator whose positive control must pass first, and fails when a measured
+  frame makes more than 14 allocator calls or 8,600,000 requested bytes; it prints the digest of every frame,
+  track and flag, which is the same before and after the change. The check measures calls, not a zero: the
+  frame loop is shell and the vectors the runtime sizes to the profile are still allocated each frame.
+  - **Tests.** `surveillance/tests/frame_index_tests.rs`, and the check's own tests.
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
   a time.
   - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each

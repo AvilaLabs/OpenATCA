@@ -4437,6 +4437,12 @@
       "function": "offline_encounter_and_migration_evaluation",
       "register_clause": "`regional-scale-load --input-response DIR` runs the synthetic scale load with the scope drawn and one command from a fixed list delivered at a seeded instant in each frame interval, through the console's parser and logged inputs, and reports per kind of command the count, the commands not seen (the row text not the expected one, the pixels unchanged, or a tool not drawn), and the median, 95th percentile and maximum of the time from delivery to the changed pixels, split into waiting and computing, with the resolution of the clock. A command not seen exits 1. It states and enforces no response time limit.",
       "rationale": "Measurement tooling: a non-safety assessment. It runs outside any session, changes no product behaviour, and only reports how long the console takes to draw a command's effect; it makes no claim about an FAA response time."
+    },
+    {
+      "id": "OA-REG-081",
+      "function": "offline_encounter_and_migration_evaluation",
+      "register_clause": "The frame's address index (the newest row of each address stamped at the frame time, the live confirmed tracks, and the two address lists the loss accounting reads) is held in sorted vectors created once at the profile's track capacity and emptied after each frame, with the order, the replaced-row count and the refusals the per-frame maps gave; a frame with more rows than the capacity, or a short column, uses the earlier map walk. `validation/oa-session-alloc-check` counts the allocator calls and bytes of each measured frame of the synthetic scale load after warm-up and fails above 14 calls or 8,600,000 bytes at 500 aircraft, printing the digest of every frame, track and flag.",
+      "rationale": "A non-safety assessment of the allocation of the frame's bookkeeping. Frames, tracks, flags, alerts and refusals are byte-identical (the printed digest and the existing digest pins are unchanged), so no net's input or output changes; the check only reports and bounds the allocator calls a frame makes."
     }
   ],
   "unclassified_requirement_policy": {
