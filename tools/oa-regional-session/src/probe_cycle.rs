@@ -617,9 +617,12 @@ pub struct ProbeWorkspace {
     solve_budget: usize,
     solve_budget_limit: usize,
     grid: ProbeGrid,
-    trajectories: Box<[ProbeTrajectory]>,
-    segments: Box<[FlightSegments]>,
-    legs: Box<[RouteLegs]>,
+    // The three tables reserve `capacity` entries at start and write one the first time a
+    // flight's slot is used, so the pages touched follow the flights probed (OA-REG-064). A slot
+    // is the flight's place among the probeable ones, so the tables fill in order.
+    trajectories: Vec<ProbeTrajectory>,
+    segments: Vec<FlightSegments>,
+    legs: Vec<RouteLegs>,
     probeable: Vec<u32>,
     boxes: Vec<FlightBox>,
     now: Vec<FlightNow>,
@@ -642,9 +645,9 @@ impl ProbeWorkspace {
             solve_budget,
             solve_budget_limit: solve_budget,
             grid: ProbeGrid::new(capacity),
-            trajectories: vec![EMPTY_PROBE_TRAJECTORY; capacity].into_boxed_slice(),
-            segments: vec![EMPTY_SEGMENTS; capacity].into_boxed_slice(),
-            legs: vec![EMPTY_ROUTE_LEGS; capacity].into_boxed_slice(),
+            trajectories: Vec::with_capacity(capacity),
+            segments: Vec::with_capacity(capacity),
+            legs: Vec::with_capacity(capacity),
             probeable: Vec::with_capacity(capacity),
             boxes: Vec::with_capacity(capacity),
             now: Vec::with_capacity(capacity),
@@ -702,6 +705,27 @@ fn defer_pair(deferred: &mut [u32], first: usize, second: usize) {
     }
 }
 
+/// Write the tables' entries up to and including `slot`, never more than the reserved capacity,
+/// so nothing is allocated. A slot is at most the number of entries already written.
+fn fill_to(
+    trajectories: &mut Vec<ProbeTrajectory>,
+    segments: &mut Vec<FlightSegments>,
+    legs: &mut Vec<RouteLegs>,
+    slot: usize,
+    capacity: usize,
+) {
+    let end = slot.saturating_add(1).min(capacity);
+    while trajectories.len() < end {
+        trajectories.push(EMPTY_PROBE_TRAJECTORY);
+    }
+    while segments.len() < end {
+        segments.push(EMPTY_SEGMENTS);
+    }
+    while legs.len() < end {
+        legs.push(EMPTY_ROUTE_LEGS);
+    }
+}
+
 /// Sample each flight once into the workspace table and test it against the volumes; list every
 /// flight on its aircraft row, with its reason when it cannot be probed.
 fn sample_flights(
@@ -735,6 +759,7 @@ fn sample_flights(
             row.not_probed = Some(NotProbed::OverCapacity);
             bump(&mut cycle.not_probed.over_capacity);
         } else if let Some(input) = flight.input.as_ref() {
+            fill_to(trajectories, segments, legs, slot, *capacity);
             let sampled = match (trajectories.get_mut(slot), legs.get_mut(slot)) {
                 (Some(out), Some(leg_lengths)) => {
                     sample_active_trajectory_into(input, scratch, out, leg_lengths)
@@ -1124,6 +1149,7 @@ mod tests {
 
     use super::*;
     use crate::conflict_probe::{probe_active_pair, probe_sampled_pair, sample_active_trajectory};
+    use crate::scale_resident::PAGE_BYTES;
     use oa_airspace::core::geom::build_area_e7;
     use oa_ca::probe::ProbeResult;
     use oa_flight::trajectory::*;
@@ -1417,6 +1443,194 @@ mod tests {
             (exact.probed_flights, exact.not_probed.over_capacity),
             (2, 0)
         );
+    }
+
+    /// Resident bytes of the three per-flight tables, page granular.
+    fn tables_resident(workspace: &ProbeWorkspace) -> u64 {
+        let pages = crate::scale_resident::Pagemap::default();
+        let of = |start: usize, capacity: usize, size: usize| {
+            pages.resident_bytes(start, capacity * size)
+        };
+        of(
+            workspace.trajectories.as_ptr() as usize,
+            workspace.trajectories.capacity(),
+            size_of::<ProbeTrajectory>(),
+        ) + of(
+            workspace.segments.as_ptr() as usize,
+            workspace.segments.capacity(),
+            size_of::<FlightSegments>(),
+        ) + of(
+            workspace.legs.as_ptr() as usize,
+            workspace.legs.capacity(),
+            size_of::<RouteLegs>(),
+        )
+    }
+
+    /// A transparent huge page can make one written entry resident as 2 MiB; the bounds below
+    /// allow one such page per table and nothing near the 115 MB the tables used to write.
+    const HUGE_PAGE_SLACK: u64 = 3 * 2 * 1024 * 1024;
+
+    fn spread_flights(count: usize) -> Vec<[RoutePoint; 1]> {
+        (0..count)
+            .map(|n| [point_at(n as i32 * 10_000_000, 200_000_000)])
+            .collect()
+    }
+
+    // The default profile's workspace reserves its tables and writes none of their pages before a
+    // flight is probed (memory is written as it is used).
+    // REQ: OA-REG-064
+    #[test]
+    fn a_default_profile_workspace_writes_no_pages_of_its_flight_tables_at_start() {
+        let capacity = crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE.max_flights;
+        let workspace = ProbeWorkspace::new(capacity, MAX_PROBE_SOLVES_PER_CYCLE);
+        assert_eq!(workspace.trajectories.capacity(), capacity);
+        assert_eq!(workspace.segments.capacity(), capacity);
+        assert_eq!(workspace.legs.capacity(), capacity);
+        assert_eq!(workspace.trajectories.len(), 0);
+        let reserved = capacity
+            * (size_of::<ProbeTrajectory>() + size_of::<FlightSegments>() + size_of::<RouteLegs>());
+        assert!(reserved > 100_000_000);
+        let resident = tables_resident(&workspace);
+        assert!(
+            resident <= HUGE_PAGE_SLACK,
+            "{resident} resident of {reserved} reserved"
+        );
+    }
+
+    // After N flights are probed the tables' resident memory follows N, not the capacity, and the
+    // tables neither move nor grow (no allocation in a step).
+    // REQ: OA-REG-064
+    #[test]
+    fn probed_flights_write_the_tables_in_proportion_and_the_first_probe_allocates_nothing() {
+        let capacity = 8_192;
+        let mut workspace = ProbeWorkspace::new(capacity, 64 * MIN_PAIR_SAMPLES);
+        let before = (
+            workspace.trajectories.as_ptr(),
+            workspace.segments.as_ptr(),
+            workspace.legs.as_ptr(),
+            workspace.trajectories.capacity(),
+            workspace.segments.capacity(),
+            workspace.legs.capacity(),
+        );
+        let count = 40;
+        let points = spread_flights(count);
+        let inputs: Vec<_> = points
+            .iter()
+            .enumerate()
+            .map(|(n, p)| {
+                flight_of(
+                    &Spec {
+                        lat_e7: n as i32 * 10_000_000,
+                        ..spec(n as u32 + 1, 0, 1_000_000)
+                    },
+                    p,
+                )
+            })
+            .collect();
+        let flights: Vec<_> = inputs.iter().map(entry).collect();
+        let cycle = probe_cycle(
+            5,
+            1_000_000,
+            &flights,
+            64 * MIN_PAIR_SAMPLES,
+            NO_VOLUMES,
+            SuaNotLoaded::default(),
+            &mut workspace,
+        );
+        assert_eq!(cycle.probed_flights, count as u32);
+        assert_eq!(workspace.trajectories.len(), count);
+        assert_eq!(workspace.segments.len(), count);
+        assert_eq!(workspace.legs.len(), count);
+        assert_eq!(
+            before,
+            (
+                workspace.trajectories.as_ptr(),
+                workspace.segments.as_ptr(),
+                workspace.legs.as_ptr(),
+                workspace.trajectories.capacity(),
+                workspace.segments.capacity(),
+                workspace.legs.capacity(),
+            )
+        );
+        let used = count
+            * (size_of::<ProbeTrajectory>() + size_of::<FlightSegments>() + size_of::<RouteLegs>());
+        let resident = tables_resident(&workspace);
+        assert!(resident >= used as u64 / 2, "{resident} for {used} written");
+        assert!(
+            resident <= used as u64 + 3 * PAGE_BYTES as u64 + HUGE_PAGE_SLACK,
+            "{resident} resident for {used} written"
+        );
+        // A second cycle with fewer flights keeps what was written and writes nothing new.
+        let again = probe_cycle(
+            6,
+            1_000_000,
+            &flights[..10],
+            64 * MIN_PAIR_SAMPLES,
+            NO_VOLUMES,
+            SuaNotLoaded::default(),
+            &mut workspace,
+        );
+        assert_eq!(again.probed_flights, 10);
+        assert_eq!(workspace.trajectories.len(), count);
+    }
+
+    // Every slot up to the capacity works and one flight more is refused, as with tables written
+    // whole; the tables never grow past the capacity.
+    // REQ: OA-REG-064
+    #[test]
+    fn the_full_capacity_is_probed_and_one_more_is_refused() {
+        let capacity = 24;
+        let points = spread_flights(capacity + 1);
+        let inputs: Vec<_> = points
+            .iter()
+            .enumerate()
+            .map(|(n, p)| {
+                flight_of(
+                    &Spec {
+                        lat_e7: n as i32 * 10_000_000,
+                        ..spec(n as u32 + 1, 0, 1_000_000)
+                    },
+                    p,
+                )
+            })
+            .collect();
+        let flights: Vec<_> = inputs.iter().map(entry).collect();
+        let budget = 64 * MIN_PAIR_SAMPLES;
+        let mut workspace = ProbeWorkspace::new(capacity, budget);
+        let full = probe_cycle(
+            5,
+            1_000_000,
+            &flights[..capacity],
+            budget,
+            NO_VOLUMES,
+            SuaNotLoaded::default(),
+            &mut workspace,
+        );
+        assert_eq!(
+            (full.probed_flights, full.not_probed.over_capacity),
+            (capacity as u32, 0)
+        );
+        assert_eq!(workspace.trajectories.len(), capacity);
+        let over = probe_cycle(
+            6,
+            1_000_000,
+            &flights,
+            budget,
+            NO_VOLUMES,
+            SuaNotLoaded::default(),
+            &mut workspace,
+        );
+        assert_eq!(
+            (over.probed_flights, over.not_probed.over_capacity),
+            (capacity as u32, 1)
+        );
+        assert_eq!(
+            over.aircraft[capacity].not_probed,
+            Some(NotProbed::OverCapacity)
+        );
+        assert_eq!(workspace.trajectories.capacity(), capacity);
+        assert_eq!(workspace.segments.len(), capacity);
+        assert_eq!(workspace.legs.len(), capacity);
     }
 
     // The probe's capacity is the session's own flight-table ceiling.
