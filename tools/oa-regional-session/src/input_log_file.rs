@@ -232,18 +232,6 @@ pub fn replay_lines_from<R: Read>(
     (lines, fault)
 }
 
-/// One line per record from a replay of `bytes`; a faulty record is an error.
-pub fn replay_lines(
-    runtime: &mut RegionalRuntime,
-    side: &mut InputSide,
-    bytes: &[u8],
-) -> Result<Vec<String>, String> {
-    match replay_lines_from(runtime, side, bytes) {
-        (_, Some(fault)) => Err(fault_text(&fault)),
-        (lines, None) => Ok(lines),
-    }
-}
-
 /// The text a refused log is reported with.
 pub fn fault_text(fault: &LogFault) -> String {
     format!("log refused at record {}: {}", fault.record, fault.reason)
@@ -301,16 +289,6 @@ impl<E: BufRead> EvidenceCompare<E> {
         }
         Ok(self.index)
     }
-}
-
-/// Compares a replay with a live run's evidence file. `Err` names the first differing record,
-/// with the frame sequence when that record is a frame.
-pub fn compare_evidence(live: &str, replayed: &[String]) -> Result<(), String> {
-    let mut compare = EvidenceCompare::new(live.as_bytes());
-    for line in replayed {
-        compare.push(line);
-    }
-    compare.finish().map(|_| ())
 }
 
 /// Opens a live evidence file under the same guard and bound as the log it goes with.
