@@ -117,6 +117,8 @@ fn timed_guard_precedes_payload_interpretation_and_output_creation() {
         .arg(&input)
         .arg("--out")
         .arg(&output)
+        .arg("--entry-audit")
+        .arg(output.with_extension("entry-audit"))
         .output_retrying()
         .expect("CLI");
     assert!(!result.status.success());
@@ -153,6 +155,8 @@ fn explicit_synthetic_msaw_evaluates_warning_and_closes_evidence() {
         .arg(&input)
         .arg("--out")
         .arg(&output)
+        .arg("--entry-audit")
+        .arg(output.with_extension("entry-audit"))
         .output_retrying()
         .expect("CLI");
     assert!(
@@ -191,6 +195,8 @@ fn explicit_synthetic_msaw_evaluates_warning_and_closes_evidence() {
         .arg(&input)
         .arg("--out")
         .arg(&refused)
+        .arg("--entry-audit")
+        .arg(refused.with_extension("entry-audit"))
         .output_retrying()
         .expect("refused CLI");
     assert!(!result.status.success());
@@ -249,6 +255,8 @@ fn unmatched_ground_before_first_frame_does_not_veto_admitted_metar() {
         .arg(&input)
         .arg("--out")
         .arg(&output)
+        .arg("--entry-audit")
+        .arg(output.with_extension("entry-audit"))
         .output_retrying()
         .expect("run first-frame weather admission case");
     assert!(
@@ -294,6 +302,8 @@ fn unmatched_ground_before_first_frame_does_not_veto_admitted_metar() {
         .arg(&input)
         .arg("--out")
         .arg(&synthetic_output)
+        .arg("--entry-audit")
+        .arg(synthetic_output.with_extension("entry-audit"))
         .output_retrying()
         .expect("run public synthetic MSAW warning case");
     assert!(
@@ -406,6 +416,8 @@ fn full_synthetic_session_has_closed_identical_evidence_and_valid_images() {
             .arg(&input)
             .arg("--out")
             .arg(&output)
+            .arg("--entry-audit")
+            .arg(output.with_extension("entry-audit"))
             .output_retrying()
             .expect("CLI");
         assert!(
@@ -443,6 +455,8 @@ fn full_synthetic_session_has_closed_identical_evidence_and_valid_images() {
         .arg(&input)
         .arg("--out")
         .arg(&first)
+        .arg("--entry-audit")
+        .arg(first.with_extension("entry-audit"))
         .output_retrying()
         .expect("CLI");
     assert!(!rerun.status.success());
@@ -481,6 +495,8 @@ fn runtime_cli_classifies_more_than_u16_source_only_phases_before_alerting_cutof
         .arg(&input)
         .arg("--out")
         .arg(&output)
+        .arg("--entry-audit")
+        .arg(output.with_extension("entry-audit"))
         .output_retrying()
         .expect("run the regional CLI consumer");
     assert!(
@@ -691,6 +707,8 @@ fn explicit_recorded_peak_profile_is_persisted_and_publishes_bound_frames() {
         .arg(&input)
         .arg("--out")
         .arg(&output)
+        .arg("--entry-audit")
+        .arg(output.with_extension("entry-audit"))
         .output_retrying()
         .expect("run the explicit recorded profile");
     assert!(
@@ -768,6 +786,8 @@ fn unparseable_rows_are_set_aside_and_the_run_continues() {
             .arg(input)
             .arg("--out")
             .arg(root.join(name))
+            .arg("--entry-audit")
+            .arg(root.join(format!("{name}.audit")))
             .output_retrying()
             .expect("CLI");
         assert!(
@@ -814,6 +834,8 @@ fn run_session_text(tag: &str, input: &str) -> std::path::PathBuf {
         .arg(&input_path)
         .arg("--out")
         .arg(root.join("out"))
+        .arg("--entry-audit")
+        .arg(root.join("entry.audit"))
         .output_retrying()
         .expect("CLI");
     assert!(

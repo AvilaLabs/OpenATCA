@@ -36,9 +36,6 @@ pub struct Dispatch {
     pub audit_sequence: Option<u64>,
     /// A queue invariant failure means the runtime cannot safely publish or continue this frame.
     pub terminal_failure: bool,
-    /// Audit records this entry needed after its first and could not write: the controller's
-    /// strip counts them (`ENTRY NOT AUDITED n`) and the session goes on.
-    pub unrecorded: u64,
 }
 
 #[derive(Debug)]
@@ -859,7 +856,7 @@ pub fn dispatch(
     event: &NormalizedEvent,
     request: OperatorCommand,
 ) -> Dispatch {
-    dispatch_audited(driver, interaction, None, frame, event, request)
+    dispatch_audited(driver, interaction, None, frame, event, request, &mut 0)
 }
 
 /// One controller entry through the bridge. With an audit chain, every entry is recorded on it:
@@ -872,6 +869,7 @@ pub fn dispatch_audited(
     frame: ControllerFrame<'_>,
     event: &NormalizedEvent,
     request: OperatorCommand,
+    unrecorded: &mut u64,
 ) -> Dispatch {
     let mut record = Dispatch {
         input_sequence: event.sequence,
@@ -882,7 +880,6 @@ pub fn dispatch_audited(
         result: String::new(),
         audit_sequence: None,
         terminal_failure: false,
-        unrecorded: 0,
     };
     // The view and observed rows are per track, not per flight plan: bounded by the display's
     // own view limit, which the largest track capacity of any profile must not exceed.
@@ -939,7 +936,10 @@ pub fn dispatch_audited(
     }
     record.preview = trace.preview;
     record.audit_sequence = trace.audit_sequence;
-    record.unrecorded = trace.unrecorded;
+    // Audit records this entry needed and could not write: the controller's strip counts them
+    // (`ENTRY NOT AUDITED n`) and the session goes on. Kept out of `Dispatch`, whose debug text
+    // the pinned frame digests cover.
+    *unrecorded = unrecorded.saturating_add(trace.unrecorded);
     record
 }
 

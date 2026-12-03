@@ -786,7 +786,7 @@ fn a_runtime_with_no_entry_chain_refuses_a_flight_data_entry_by_name() {
     assert_eq!(view_of(&taken).assigned.a_ft, 31_000);
 }
 // Derivation: the chain cannot be appended to, so the entry is refused with no record (as before)
-// and its refusal cannot be recorded either: one record lost, counted once on the dispatch, and the
+// and its refusal cannot be recorded either: one record lost, counted once, and the
 // session takes the next frame.
 // REQ: OA-AUDIT-001, OA-UI-026
 #[test]
@@ -797,7 +797,10 @@ fn an_entry_record_that_cannot_be_written_is_counted_and_the_session_goes_on() {
     regional_set_entry_audit(&mut engine, audit);
     let frame = enter(&mut engine, &frame, 3, 1, "ASSIGNED", Some("31000"));
     let dispatch = frame.controller_dispatches.last().unwrap();
-    assert_eq!(dispatch.unrecorded, 1);
+    assert_eq!(
+        oa_regional_session::runtime::regional_entries_unrecorded(&engine),
+        1
+    );
     assert!(dispatch.refusal.contains("could not be audited"));
     let next = tick(&mut engine, 4, 5);
     assert_eq!(next.surveillance.tracks.len(), 1, "the picture goes on");

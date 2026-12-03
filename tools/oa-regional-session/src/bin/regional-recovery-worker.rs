@@ -31,7 +31,9 @@ fn setup() -> Result<WorkerSetup, String> {
         centre_lon_e7: -870_000_000,
         range_nm: 180.0,
     };
-    let runtime = regional_new(model, snapshot_hash, *b"ZAU1", cfg)?;
+    let mut runtime = regional_new(model, snapshot_hash, *b"ZAU1", cfg)?;
+    // A test-only worker that replays the fixture with its entries taken and no chain kept.
+    oa_regional_session::runtime::regional_allow_unaudited_entries_for_test(&mut runtime);
     let mut cursor = session_cursor_new();
     let mut batches = Vec::new();
     let mut rows = FIXTURE.lines();

@@ -132,14 +132,20 @@ fn install(root: &Path) -> PathBuf {
 }
 
 fn run(exe: &Path, args: &[&str], input: &Path, out: &Path) -> std::process::Output {
-    Command::new(exe)
+    let mut command = Command::new(exe);
+    command
         .args(args)
         .arg("--input")
         .arg(input)
         .arg("--out")
-        .arg(out)
-        .output_retrying()
-        .unwrap()
+        .arg(out);
+    if args.first() == Some(&"run") {
+        // The base recording holds controller entries, which a run records on a chain.
+        command
+            .arg("--entry-audit")
+            .arg(out.with_extension("entry-audit"));
+    }
+    command.output_retrying().unwrap()
 }
 
 // REQ: OA-REG-021, OA-REG-065

@@ -2819,6 +2819,7 @@ fn execute(
                     },
                     event,
                     request,
+                    &mut runtime.entries_unrecorded,
                 );
                 if let Some(to) = commands::stale_offer(&runtime.interaction, request) {
                     runtime.stale_offer = Some(StaleOffer {
@@ -2832,9 +2833,6 @@ fn execute(
                         dispatch.refusal
                     ));
                 }
-                runtime.entries_unrecorded = runtime
-                    .entries_unrecorded
-                    .saturating_add(dispatch.unrecorded);
                 controller_dispatches.push(dispatch);
                 flight_operations.push(FlightApplyOutcome {
                     operation: None,
@@ -3578,6 +3576,11 @@ pub fn regional_set_entry_stamp(runtime: &mut RegionalRuntime, stamp: crate::ent
 /// record. Display only: no state, evidence or digest reads it.
 pub fn regional_set_log_stopped(runtime: &mut RegionalRuntime, unlogged: Option<u64>) {
     runtime.log_stopped = unlogged;
+}
+
+/// Entry audit records the chain would not take since the session began; what the strip counts.
+pub fn regional_entries_unrecorded(runtime: &RegionalRuntime) -> u64 {
+    runtime.entries_unrecorded
 }
 
 /// Where the entry chain stands: the position the session expects its log to be at.

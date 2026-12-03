@@ -98,6 +98,8 @@ fn run_fixture(
     text: &str,
     msaw: bool,
 ) -> (String, String) {
+    // The fixture's frames are pinned with its entries taken and no chain kept.
+    oa_regional_session::runtime::regional_allow_unaudited_entries_for_test(&mut runtime);
     if msaw {
         oa_regional_session::runtime::regional_enable_synthetic_msaw(&mut runtime)
             .expect("synthetic MSAW attaches");
@@ -207,6 +209,8 @@ fn cli_frame_lines_digest(name: &str, input_text: &str, extra: &[&str]) -> Strin
         .arg(&input)
         .arg("--out")
         .arg(&output)
+        .arg("--entry-audit")
+        .arg(output.with_extension("entry-audit"))
         .output_retrying()
         .expect("CLI");
     assert!(

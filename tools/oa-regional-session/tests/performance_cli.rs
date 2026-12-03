@@ -38,6 +38,8 @@ fn opt_in_keeps_horizontal_frame_and_publishes_performance_evidence() {
         .arg(&input)
         .arg("--out")
         .arg(&baseline_output)
+        .arg("--entry-audit")
+        .arg(baseline_output.with_extension("entry-audit"))
         .output_retrying()
         .expect("run baseline session");
     assert!(
@@ -54,6 +56,8 @@ fn opt_in_keeps_horizontal_frame_and_publishes_performance_evidence() {
         .arg(&performance)
         .arg("--out")
         .arg(&performance_output)
+        .arg("--entry-audit")
+        .arg(performance_output.with_extension("entry-audit"))
         .output_retrying()
         .expect("run session with explicit performance input");
     assert!(
