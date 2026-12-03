@@ -72,6 +72,7 @@ members = [
     "tools/oa-certification",
     "tools/oa-regional-session",
     "tools/oa-trace",
+    "validation/oa-cov-check",
 ]
 
 [workspace.package]
