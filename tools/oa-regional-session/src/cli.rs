@@ -317,6 +317,8 @@ pub struct RegionalSessionOptions {
     pub recorded_hour: Option<RecordedHourWindow>,
     pub review_view: Option<RegionalReviewView>,
     pub display: DisplayOptions,
+    /// The route conformance settings (OA-FLT-062); `None` leaves the feature off.
+    pub route_conform: Option<crate::route_conform::RouteConformSetup>,
 }
 
 /// The frame size and the viewing position of a run (OA-DSP-127). Both absent is today's 800 x 600
@@ -1309,6 +1311,7 @@ pub fn run_session_with_profile_options_and_quarantine_release(
             recorded_hour: None,
             review_view: None,
             display: Default::default(),
+            route_conform: None,
         },
         quarantine_release,
     )
@@ -1796,7 +1799,7 @@ fn load_session_auxiliary(
                 return Err("MSAW startup evidence exceeds 2 MiB".into());
             }
             safety_data = Some(evidence);
-            match log {
+            match log.as_deref_mut() {
                 Some(log) => {
                     let cutoff_ms = first_render_receipt_ns / 1_000_000;
                     let side = log.side_mut();
@@ -1809,6 +1812,14 @@ fn load_session_auxiliary(
             Some(manifest_sha)
         }
     };
+    if let Some(setup) = request.options.route_conform {
+        match log {
+            Some(log) => {
+                log.apply_strict(runtime, &LogInput::EnableRouteConform(setup))?;
+            }
+            None => crate::runtime::regional_enable_route_conform(runtime, setup)?,
+        }
+    }
     Ok(SessionAuxiliary {
         performance_data,
         safety_data,
@@ -1957,6 +1968,12 @@ fn build_session_settings(
             p.distance_mm,
             p.brightness_pct
                 .map_or_else(|| "none".to_owned(), |b| b.to_string())
+        ));
+    }
+    if let Some(setup) = options.route_conform {
+        settings.push_str(&format!(
+            "route_conform\tlimit_mm={} raise_after={} clear_after={} gap_s={} work_cap={}\n",
+            setup.limit_mm, setup.raise_after, setup.clear_after, setup.gap_s, setup.work_cap
         ));
     }
     settings.push_str(match safety {
@@ -2907,6 +2924,7 @@ mod recorded_hour_tests {
                     .then_some(window),
                 review_view: None,
                 display: Default::default(),
+                route_conform: None,
             };
             let input_event = event(start + second, 1);
             let bytes = crate::recordings::serialize_recorded_events(&[input_event])
@@ -3468,6 +3486,7 @@ mod recorded_hour_tests {
                 recorded_hour: Some(window),
                 review_view: None,
                 display: Default::default(),
+                route_conform: None,
             },
             manifest: String::new(),
             frame_count: window.frame_count(),
@@ -3783,6 +3802,7 @@ mod recorded_hour_tests {
                 recorded_hour: Some(window),
                 review_view: None,
                 display: Default::default(),
+                route_conform: None,
             },
             None,
         )
@@ -3862,6 +3882,7 @@ mod recorded_hour_tests {
                     recorded_hour: None,
                     review_view: Some(view),
                     display: Default::default(),
+                    route_conform: None,
                 },
                 quarantine_release: None,
                 radar: None,
@@ -3959,6 +3980,7 @@ mod recorded_hour_tests {
                 recorded_hour: None,
                 review_view: Some(RegionalReviewView::OrdCentered),
                 display: Default::default(),
+                route_conform: None,
             },
             None,
         )
@@ -4067,6 +4089,7 @@ mod recorded_hour_tests {
                 recorded_hour: Some(window),
                 review_view: None,
                 display: Default::default(),
+                route_conform: None,
             },
             None,
         )

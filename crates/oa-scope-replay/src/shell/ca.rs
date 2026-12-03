@@ -178,6 +178,7 @@ pub fn replay_ca_cycle(r: &Replay, ca: &mut ReplayCa, t_ns: i64) -> u64 {
                         conflict: AlertState::Unacknowledged,
                         terrain: AlertState::None,
                         altitude: AlertState::None,
+                        route: AlertState::None,
                     },
                 );
             }

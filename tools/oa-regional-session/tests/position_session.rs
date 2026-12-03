@@ -30,6 +30,7 @@ fn options(display: DisplayOptions) -> RegionalSessionOptions {
         recorded_hour: None,
         review_view: None,
         display,
+        route_conform: None,
     }
 }
 

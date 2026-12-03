@@ -621,6 +621,7 @@ fn worst_block(px: u8) -> (Vec<(u8, String)>, TrafficStats, usize) {
         conflict: AlertState::Acknowledged,
         terrain: AlertState::Acknowledged,
         altitude: AlertState::Acknowledged,
+        route: AlertState::None,
     }];
     let marks = BlockMarks {
         alerts: &alerts,

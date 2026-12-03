@@ -443,6 +443,10 @@ pub struct Surveillance {
     /// address and never more than the profile's track capacity; an entry goes with its track, so
     /// a slot the tracker reuses starts from nothing.
     alt_conform: BTreeMap<u32, AltConformSlot>,
+    /// The route conformance (OA-FLT-062), present only when the run gave every setting.
+    route_conform: Option<Box<crate::route_conform::RouteConform>>,
+    /// The route conformance lines of the status strip for this frame; empty when not configured.
+    notice_route: Option<crate::route_conform::RouteStatus>,
     /// Aircraft whose first report the tracker holds unconfirmed, drawn as a plain display-only
     /// symbol until the tracker confirms the track or the report ages out. Display only: nothing
     /// here is read by the tracker, conflict alert or terrain warning.
@@ -875,6 +879,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         baro_table_full: source.baro_table_full,
         track_callsigns: source.track_callsigns.clone(),
         alt_conform: source.alt_conform.clone(),
+        route_conform: source.route_conform.clone(),
+        notice_route: source.notice_route.clone(),
         first_reports: source.first_reports.clone(),
         first_reports_enabled: source.first_reports_enabled,
         first_reports_expired: source.first_reports_expired,
@@ -1385,7 +1391,7 @@ struct PreparedFrameRows {
     live_now: BTreeSet<u32>,
 }
 
-struct ProductCycleContext<'a, 'policy> {
+struct ProductCycleContext<'a, 'policy, 'src> {
     time_ns: i64,
     include_surveillance: bool,
     track_health_period_ns: i64,
@@ -1393,6 +1399,8 @@ struct ProductCycleContext<'a, 'policy> {
     ca_rows: &'a [CaTrack],
     msaw_rows: &'a [oa_msaw::MsawTrack],
     policy_for_track: Option<&'a mut TrafficPolicySelector<'policy>>,
+    /// Where the route conformance asks for a track's flight and route; `None` when it is off.
+    route_source: Option<&'a mut (dyn crate::route_conform::RouteSource + 'src)>,
     /// Aircraft the nets did not see this frame: told to both nets as rows lost before them.
     tracks_not_shown: u32,
 }
@@ -1819,6 +1827,8 @@ pub fn surveillance_new_with_profile_and_ca(
         baro_table_full: 0,
         track_callsigns: BTreeMap::new(),
         alt_conform: BTreeMap::new(),
+        route_conform: None,
+        notice_route: None,
         first_reports: BTreeMap::new(),
         first_reports_enabled: true,
         first_reports_expired: 0,
@@ -2557,6 +2567,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_lost_tracks.clear();
     s.notice_refused_inputs = None;
     s.notice_log_stopped = None;
+    s.notice_route = None;
     s.data_blocks_decluttered = 0;
     s.ownership_clipped = false;
     s.priority_text_start = None;
@@ -3314,6 +3325,7 @@ pub(crate) fn surveillance_finish_with_visibility(
         unavailable_reason,
         None,
         SECOND_NS,
+        None,
     )
 }
 
@@ -3323,6 +3335,7 @@ type TrafficPolicySelector<'a> = dyn FnMut(
     ) -> Result<oa_display::core::traffic::TrafficBlockPolicy, String>
     + 'a;
 
+#[cfg(test)]
 pub(crate) fn surveillance_finish_with_traffic_policy_and_track_period(
     s: &mut Surveillance,
     ownership: Option<&OwnershipStatus>,
@@ -3338,7 +3351,52 @@ pub(crate) fn surveillance_finish_with_traffic_policy_and_track_period(
         unavailable_reason,
         Some(policy_for_track),
         track_health_period_ns,
+        None,
     )
+}
+
+/// As [`surveillance_finish_with_traffic_policy_and_track_period`], with the route conformance's
+/// source of flights and routes. With the feature off (`route_source` or the setup absent) this
+/// is the same frame.
+pub(crate) fn surveillance_finish_with_route_conform(
+    s: &mut Surveillance,
+    ownership: Option<&OwnershipStatus>,
+    include_surveillance: bool,
+    unavailable_reason: Option<ProductUnavailableReason>,
+    policy_for_track: &mut TrafficPolicySelector<'_>,
+    track_health_period_ns: i64,
+    route_source: Option<&mut dyn crate::route_conform::RouteSource>,
+) -> Result<SurveillanceFrame, String> {
+    surveillance_finish_with_policy(
+        s,
+        ownership,
+        include_surveillance,
+        unavailable_reason,
+        Some(policy_for_track),
+        track_health_period_ns,
+        route_source,
+    )
+}
+
+/// Turns the route conformance on for this session (OA-FLT-062): the setup is checked against the
+/// profile's track capacity and everything it uses is reserved here. Refused, with the reason, when
+/// the setup is refused or the feature is already on.
+pub(crate) fn surveillance_enable_route_conform(
+    s: &mut Surveillance,
+    setup: crate::route_conform::RouteConformSetup,
+) -> Result<(), String> {
+    if s.route_conform.is_some() {
+        return Err("route conformance is already on".into());
+    }
+    let route = crate::route_conform::RouteConform::new(setup, s.profile.max_tracks)
+        .map_err(|refusal| refusal.text())?;
+    s.route_conform = Some(Box::new(route));
+    Ok(())
+}
+
+/// Whether the route conformance is on.
+pub(crate) fn route_conform_enabled(s: &Surveillance) -> bool {
+    s.route_conform.is_some()
 }
 
 fn prepare_current_frame_rows(
@@ -3635,10 +3693,36 @@ fn altitude_deviation_marks(
                 terrain: AlertState::None,
                 // The decision has no acknowledge input: the tag is solid.
                 altitude: AlertState::Acknowledged,
+                route: AlertState::None,
             });
         }
     }
     marks
+}
+
+/// The `RTE` mark of each track with a route conformance alert (OA-DSP-126), and the strip lines
+/// of the cutoff. Nothing when the feature is off. Without flight policies or a source of routes
+/// there is nothing to judge against: the memory is dropped and no mark is made.
+fn route_deviation_marks(
+    s: &mut Surveillance,
+    tracks: &[ObservedTrack],
+    policies: Option<&[oa_display::core::traffic::TrafficBlockPolicy]>,
+    source: Option<&mut (dyn crate::route_conform::RouteSource + '_)>,
+) -> Vec<BlockAlertMark> {
+    let Some(route) = s.route_conform.as_deref_mut() else {
+        return Vec::new();
+    };
+    match (policies, source) {
+        (Some(policies), Some(source)) => {
+            let marks = route.run(tracks, policies, source);
+            s.notice_route = Some(route.status().clone());
+            marks
+        }
+        _ => {
+            route.clear();
+            Vec::new()
+        }
+    }
 }
 
 /// A suppression whose alert is gone with it: a track lost or the pair parted. Ended here, with
@@ -3662,7 +3746,7 @@ fn end_pairs_without_alert(s: &mut Surveillance, tracks: &[ObservedTrack], time_
 
 fn run_frame_products(
     s: &mut Surveillance,
-    mut context: ProductCycleContext<'_, '_>,
+    mut context: ProductCycleContext<'_, '_, '_>,
 ) -> Result<ProductCycleOutput, String> {
     prune_track_callsigns(s, context.tracks, context.time_ns);
     let traffic_block_policies = if context.include_surveillance {
@@ -3691,13 +3775,19 @@ fn run_frame_products(
     } else {
         None
     };
-    let altitude_marks = match traffic_block_policies.as_deref() {
+    let mut altitude_marks = match traffic_block_policies.as_deref() {
         Some(policies) => altitude_deviation_marks(s, context.tracks, policies),
         None => {
             s.alt_conform.clear();
             Vec::new()
         }
     };
+    altitude_marks.extend(route_deviation_marks(
+        s,
+        context.tracks,
+        traffic_block_policies.as_deref(),
+        context.route_source.as_deref_mut(),
+    ));
     if context.tracks_not_shown > 0 {
         // Rows the tracker lost before they reached the nets: both nets read this cycle as
         // degraded for missing input, with that count (their own lost-input account).
@@ -4245,27 +4335,40 @@ fn push_alert_controls_notice(s: &mut Surveillance) -> Result<(), String> {
 fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
     use oa_display::core::status_strip::StatusStripRow;
     push_alert_controls_notice(s)?;
-    let (data_block, loss) = strip_notice_parts(s)?;
+    let (data_block, mut loss) = strip_notice_parts(s)?;
     if let Some(text) = data_block {
         push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;
     }
     let unaudited = s.ended_controls.audit_unwritten();
+    let max = regional_status_plan_for(&s.sizes)?
+        .row(StatusStripRow::TrackLoss)
+        .ok_or("track-loss notice row is unavailable")?
+        .max_chars();
+    // The route lines lead the row and are fitted to what the lead lines leave, whole names
+    // only, so a route alert is never cut and never the part that gives way.
+    let lead = s
+        .notice_log_stopped
+        .map_or(0, |n| log_stopped_text(n).len() + 3)
+        + if unaudited > 0 {
+            alert_end_not_audited_text(unaudited).len() + 3
+        } else {
+            0
+        };
+    let route = s
+        .notice_route
+        .as_ref()
+        .map(|status| status.lines(max.saturating_sub(lead)))
+        .unwrap_or_default();
+    let routed = !route.is_empty();
+    loss.splice(0..0, route);
     if s.notice_log_stopped.is_some() || unaudited > 0 {
-        let max = regional_status_plan_for(&s.sizes)?
-            .row(StatusStripRow::TrackLoss)
-            .ok_or("track-loss notice row is unavailable")?
-            .max_chars();
         let text = loss_row_with_lead_lines(s, &loss, s.notice_log_stopped, unaudited, max);
         push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
     } else if !loss.is_empty() {
         let mut text = loss.join(" | ");
-        if s.notice_refused_inputs.is_some() {
+        if s.notice_refused_inputs.is_some() || routed {
             // The refused-input line leads the row and the row is cut to its width, so a refusal
             // can never push the frame past its bounds.
-            let max = regional_status_plan_for(&s.sizes)?
-                .row(StatusStripRow::TrackLoss)
-                .ok_or("track-loss notice row is unavailable")?
-                .max_chars();
             text.truncate(max);
         }
         push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
@@ -4630,6 +4733,7 @@ fn surveillance_finish_with_policy(
     unavailable_reason: Option<ProductUnavailableReason>,
     policy_for_track: Option<&mut TrafficPolicySelector<'_>>,
     track_health_period_ns: i64,
+    route_source: Option<&mut dyn crate::route_conform::RouteSource>,
 ) -> Result<SurveillanceFrame, String> {
     let time_ns = finish_frame_preconditions(s, include_surveillance, unavailable_reason)?;
     // From this point the tracker, CA and scope are mutated. Any later error makes this object
@@ -4670,6 +4774,7 @@ fn surveillance_finish_with_policy(
             ca_rows: &ca_rows,
             msaw_rows: &msaw_rows,
             policy_for_track,
+            route_source,
             tracks_not_shown: if include_surveillance {
                 track_loss.tracks_not_shown
             } else {
@@ -8147,6 +8252,229 @@ mod tests {
         assert!(got.iter().all(|r| (r.1 == 1) == r.2), "count and tag agree");
         let last = got.last().ok_or("no frames")?;
         assert_eq!((last.1, last.2), (0, false), "cleared on return: {got:?}");
+        Ok(())
+    }
+
+    /// A source that gives every track the one route, 5 degrees north of the test track's
+    /// latitude (about 555 km off it), or the same latitude when `on_route`.
+    struct TestRoutes {
+        on_route: bool,
+        associated: bool,
+    }
+
+    impl crate::route_conform::RouteSource for TestRoutes {
+        fn associated(&mut self, _: u32) -> bool {
+            self.associated
+        }
+        fn route(
+            &mut self,
+            _: u32,
+            scratch: &mut Vec<oa_route_conform::LatLon>,
+        ) -> crate::route_conform::RouteAssoc {
+            let lat = if self.on_route { 41.0 } else { 46.0 };
+            for lon in [-88.0, -86.0] {
+                if let Ok(point) = oa_route_conform::LatLon::new(lat, lon) {
+                    scratch.push(point);
+                }
+            }
+            crate::route_conform::RouteAssoc::Route { version: 1 }
+        }
+    }
+
+    /// Runs one track through `frames` frames a second apart with the route conformance given by
+    /// `setup` (or off) and `routes`; returns, for each frame, whether an `RTE` tag row and a
+    /// `ROUTE ALERTS` strip line are on the scope, and the text of the strip's route lines.
+    fn run_route_conform(
+        setup: Option<crate::route_conform::RouteConformSetup>,
+        mut routes: TestRoutes,
+        frames: usize,
+    ) -> Result<Vec<(bool, Vec<String>)>, String> {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let mut s = new_surveillance();
+        if let Some(setup) = setup {
+            surveillance_enable_route_conform(&mut s, setup)?;
+        }
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: TrafficBlockDetail::AltitudeOnly,
+                flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: None,
+            })
+        };
+        let mut out = Vec::new();
+        for index in 0..frames {
+            let time = SECOND_NS * i64::try_from(index + 1).map_err(|_| "step")?;
+            surveillance_begin(&mut s, time)?;
+            let event = position_with(
+                time,
+                0x123456,
+                u64::try_from(index + 1).map_err(|_| "step")?,
+                -870_000_000,
+                10_000,
+                Some(20_000),
+            );
+            surveillance_event(&mut s, &event)?;
+            surveillance_finish_with_route_conform(
+                &mut s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+                Some(&mut routes),
+            )?;
+            let rows: Vec<&str> = (0..s.scope.list.texts.layer.len())
+                .map(|row| text_at(&s.scope.list, row))
+                .collect();
+            let tag = rows
+                .iter()
+                .any(|row| row.split(' ').any(|word| word == "RTE"));
+            let lines = rows
+                .iter()
+                .filter(|row| row.starts_with("RTE ") || row.contains("ROUTE CHECK"))
+                .map(|row| (*row).to_owned())
+                .collect();
+            out.push((tag, lines));
+        }
+        Ok(out)
+    }
+
+    fn route_setup(work_cap: u16) -> crate::route_conform::RouteConformSetup {
+        crate::route_conform::RouteConformSetup {
+            limit_mm: 1_000_000,
+            raise_after: 2,
+            clear_after: 2,
+            gap_s: 600,
+            work_cap,
+        }
+    }
+
+    // A flight 555 km off its cleared route shows the tag from the second update, with the alert
+    // count on the strip; a run without the settings shows neither and a flight on its route
+    // shows no tag and no line.
+    // REQ: OA-DSP-126, OA-FLT-062
+    #[test]
+    fn a_route_deviation_shows_the_rte_tag_and_the_status_lines_and_a_run_without_the_settings_shows_neither(
+    ) -> Result<(), String> {
+        let off = TestRoutes {
+            on_route: false,
+            associated: true,
+        };
+        let got = run_route_conform(Some(route_setup(4)), off, 6)?;
+        let tags: Vec<bool> = got.iter().map(|row| row.0).collect();
+        // The tracker confirms the track after a few frames; from then on the tag stays.
+        let first = tags.iter().position(|tag| *tag).ok_or("no tag")?;
+        assert!(first >= 1, "{tags:?}");
+        assert!(tags[first..].iter().all(|tag| *tag), "{tags:?}");
+        assert!(
+            got[first].1.iter().any(|line| line == "RTE 123456"),
+            "{:?}",
+            got[first]
+        );
+        let none = run_route_conform(
+            None,
+            TestRoutes {
+                on_route: false,
+                associated: true,
+            },
+            6,
+        )?;
+        assert!(
+            none.iter().all(|row| !row.0 && row.1.is_empty()),
+            "{none:?}"
+        );
+        let on = run_route_conform(
+            Some(route_setup(4)),
+            TestRoutes {
+                on_route: true,
+                associated: true,
+            },
+            6,
+        )?;
+        assert!(on.iter().all(|row| !row.0), "{on:?}");
+        assert!(on.iter().all(|row| row.1.is_empty()), "{on:?}");
+        // No association: never judged, never a tag.
+        let loose = run_route_conform(
+            Some(route_setup(4)),
+            TestRoutes {
+                on_route: false,
+                associated: false,
+            },
+            6,
+        )?;
+        assert!(loose.iter().all(|row| !row.0), "{loose:?}");
+        Ok(())
+    }
+
+    // At the strip's width the route lines, joined as the row joins them, fit with the longest
+    // names and counts, and what the lead lines leave is respected; no name is cut.
+    // REQ: OA-DSP-126
+    #[test]
+    fn the_route_lines_fit_the_track_loss_row_at_its_width_with_the_longest_names() {
+        let max = regional_status_plan()
+            .unwrap()
+            .row(oa_display::core::status_strip::StatusStripRow::TrackLoss)
+            .unwrap()
+            .max_chars();
+        let status = crate::route_conform::RouteStatus {
+            raised: ["ABCDEFGH", "IJKLMNOP", "QRSTUVWX", "YZ012345", "6789ABCD"]
+                .map(String::from)
+                .to_vec(),
+            changed: vec!["ABCDEFGH".to_owned(), "IJKLMNOP".to_owned()],
+            put_off: 99_999,
+        };
+        let lead = log_stopped_text(999_999).len() + 3;
+        for room in [max, max - lead] {
+            let lines = status.lines(room);
+            assert_eq!(lines.len(), 3);
+            assert!(lines.join(" | ").len() <= room, "{room}: {lines:?}");
+            for name in status.raised.iter().chain(&status.changed) {
+                for line in &lines {
+                    // A name is whole or absent.
+                    assert!(
+                        !line.contains(&name[..name.len() - 1]) || line.contains(name.as_str()),
+                        "{line}"
+                    );
+                }
+            }
+            assert!(lines[0].starts_with("RTE "), "{lines:?}");
+        }
+    }
+
+    // The setup is checked against the profile's track capacity when it is turned on: a gap below
+    // the round-robin period is refused by name and a second turn-on is refused.
+    // REQ: OA-FLT-062
+    #[test]
+    fn the_route_conformance_is_refused_at_startup_by_name_and_turned_on_once() -> Result<(), String>
+    {
+        let mut s = new_surveillance();
+        let tracks = s.profile.max_tracks;
+        let cap = 1;
+        let period = u32::try_from(tracks).map_err(|_| "tracks")?;
+        let short = crate::route_conform::RouteConformSetup {
+            gap_s: period - 1,
+            ..route_setup(cap)
+        };
+        let refusal = surveillance_enable_route_conform(&mut s, short)
+            .err()
+            .ok_or("a gap below the period is refused")?;
+        assert!(refusal.contains("--route-max-gap-s"), "{refusal}");
+        assert!(!route_conform_enabled(&s));
+        let exact = crate::route_conform::RouteConformSetup {
+            gap_s: period,
+            ..route_setup(cap)
+        };
+        surveillance_enable_route_conform(&mut s, exact)?;
+        assert!(route_conform_enabled(&s));
+        let again = surveillance_enable_route_conform(&mut s, exact)
+            .err()
+            .ok_or("a second turn-on is refused")?;
+        assert!(again.contains("already on"), "{again}");
         Ok(())
     }
 
