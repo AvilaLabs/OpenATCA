@@ -1,19 +1,26 @@
 //! The state digest of a frame in the input log's evidence (shell). The lists that grow with
-//! traffic (tracks, their flags, the conflict alerts) are written as fixed-width bytes; the rest of
-//! the frame is its `Debug` text, streamed into the same hash. A domain string and a version byte
+//! traffic (tracks and their flags, controller target rows, flight operation outcomes, the
+//! conflict alerts, suppressed alerts, feeds) are written as fixed-width bytes; the rest of the
+//! frame is its `Debug` text, streamed into the same hash. A domain string and a version byte
 //! start the hash, so it cannot be mistaken for any other digest.
 //!
 //! Each canonical type is taken apart by a pattern with no `..`: a new field does not compile
 //! until it is written here.
 
+use crate::flight::{AdapterRefusal, FlightApplyOutcome};
 use crate::runtime::RegionalFrame;
 use crate::surveillance::ObservedTrack;
 use oa_ca::{Alert, AltLost};
+use oa_display::core::safety::{FeedState, FeedStatus};
+use oa_display::interaction::{FlightIdentity, TargetView};
+use oa_flight::Outcome;
+use oa_safety::inhibit::Suppressed;
+use oa_safety::net::NetId;
 use std::fmt::Write as _;
 
 const DOMAIN: &[u8] = b"openatca.regional-frame-state\0";
 /// Bumped when the canonical form or the choice of canonical lists changes.
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const CHUNK: usize = 8192;
 
 /// A byte sink that feeds a SHA-256 state in blocks. `Debug` text is written to it through
@@ -21,6 +28,8 @@ const CHUNK: usize = 8192;
 pub(crate) struct DigestWriter {
     hash: oa_sha256::Sha256,
     pending: Vec<u8>,
+    /// Bytes written so far.
+    total: u64,
 }
 
 impl DigestWriter {
@@ -28,6 +37,7 @@ impl DigestWriter {
         Self {
             hash: oa_sha256::Sha256::new(),
             pending: Vec::with_capacity(CHUNK),
+            total: 0,
         }
     }
 
@@ -38,6 +48,9 @@ impl DigestWriter {
     }
 
     fn put(&mut self, bytes: &[u8]) {
+        self.total = self
+            .total
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         if bytes.len() >= CHUNK {
             self.drain();
             let _ = self.hash.update(bytes);
@@ -195,6 +208,144 @@ fn altitude_lost(w: &mut DigestWriter, value: &AltLost) {
     w.u8(*ground);
 }
 
+/// A string or byte array: its length, then its bytes.
+fn bytes(w: &mut DigestWriter, value: &[u8]) {
+    w.len(value.len());
+    w.put(value);
+}
+
+/// An optional value: one tag byte, then the payload only when present.
+fn option<T>(w: &mut DigestWriter, value: &Option<T>, write: fn(&mut DigestWriter, &T)) {
+    match value {
+        None => w.u8(0),
+        Some(inner) => {
+            w.u8(1);
+            write(w, inner);
+        }
+    }
+}
+
+fn identity(w: &mut DigestWriter, value: &FlightIdentity) {
+    let FlightIdentity {
+        gufi,
+        aircraft_address,
+        centre,
+        plan_id,
+    } = value;
+    bytes(w, gufi);
+    w.u32(*aircraft_address);
+    bytes(w, centre);
+    bytes(w, plan_id);
+}
+
+fn target_view(w: &mut DigestWriter, value: &TargetView) {
+    let TargetView {
+        address,
+        generation,
+        identity_claims,
+        identity_present,
+        reserved,
+        identity: flight,
+    } = value;
+    w.u32(*address);
+    w.u32(*generation);
+    w.u16(*identity_claims);
+    w.u8(*identity_present);
+    w.u8(*reserved);
+    identity(w, flight);
+}
+
+fn flight_outcome(w: &mut DigestWriter, value: &Outcome) {
+    match value {
+        Outcome::Applied => w.u8(0),
+        Outcome::Unchanged => w.u8(1),
+        Outcome::Refused(reason) => {
+            w.u8(2);
+            w.u8(*reason);
+        }
+    }
+}
+
+fn adapter_refusal(w: &mut DigestWriter, value: &AdapterRefusal) {
+    w.u8(match value {
+        AdapterRefusal::OwnerChangeRequiresTake => 0,
+        AdapterRefusal::AcceptingUnitIsNotOfferedTarget => 1,
+        AdapterRefusal::TakingUnitIsNotOfferedTarget => 2,
+        AdapterRefusal::OfferRequiresCurrentOwner => 3,
+        AdapterRefusal::FailingUnitIsNotOfferingOwner => 4,
+    });
+}
+
+fn flight_apply(w: &mut DigestWriter, value: &FlightApplyOutcome) {
+    let FlightApplyOutcome {
+        operation,
+        adapter_refusal: refusal,
+        ignored_non_flight_event,
+    } = value;
+    option(w, operation, flight_outcome);
+    option(w, refusal, adapter_refusal);
+    w.u8(u8::from(*ignored_non_flight_event));
+}
+
+fn net(w: &mut DigestWriter, value: &NetId) {
+    w.u8(match value {
+        NetId::ConflictAlert => 0,
+        NetId::Msaw => 1,
+        NetId::AreaProximity => 2,
+        NetId::ApproachPath => 3,
+    });
+}
+
+fn suppressed(w: &mut DigestWriter, value: &Suppressed) {
+    let Suppressed {
+        time_ns,
+        alert_start_ns,
+        inhibition_id,
+        addr_a,
+        addr_b,
+        lat_e7,
+        lon_e7,
+        net: net_id,
+        source,
+    } = value;
+    w.i64(*time_ns);
+    w.i64(*alert_start_ns);
+    w.u32(*inhibition_id);
+    w.u32(*addr_a);
+    w.u32(*addr_b);
+    w.i32(*lat_e7);
+    w.i32(*lon_e7);
+    net(w, net_id);
+    w.u8(*source);
+}
+
+fn feed(w: &mut DigestWriter, value: &FeedStatus) {
+    let FeedStatus { name, state } = value;
+    bytes(w, name);
+    match state {
+        FeedState::Live => w.u8(0),
+        FeedState::Slow { age_ms } => {
+            w.u8(1);
+            w.u32(*age_ms);
+        }
+        FeedState::Lost { age_ms } => {
+            w.u8(2);
+            w.u32(*age_ms);
+        }
+        FeedState::NoMessageSeen => w.u8(3),
+        FeedState::RejectedInput { count } => {
+            w.u8(4);
+            w.u64(*count);
+        }
+        FeedState::ClockMismatch => w.u8(5),
+        FeedState::SlowAgeOverflow => w.u8(6),
+        FeedState::LostAgeOverflow => w.u8(7),
+        FeedState::Disconnected => w.u8(8),
+        FeedState::CoverageLimited => w.u8(9),
+        FeedState::InvalidHealth => w.u8(10),
+    }
+}
+
 fn list<T>(w: &mut DigestWriter, items: &[T], write: fn(&mut DigestWriter, &T)) {
     w.len(items.len());
     for item in items {
@@ -202,31 +353,127 @@ fn list<T>(w: &mut DigestWriter, items: &[T], write: fn(&mut DigestWriter, &T)) 
     }
 }
 
-/// The state digest of one frame: the domain and version, the canonical lists in a fixed order
-/// (tracks, flags, open alerts, closed alerts, altitude losses), then the frame's `Debug` text
-/// with those lists emptied. The lists are not in the text, so nothing is counted twice.
-pub(crate) fn state_digest(frame: &RegionalFrame) -> [u8; 32] {
+/// The lists of a frame that are written as bytes, moved out of it for the length of the digest.
+struct Lists {
+    tracks: Vec<ObservedTrack>,
+    flags: Vec<u16>,
+    ca_open: Vec<Alert>,
+    ca_closed: Vec<Alert>,
+    ca_altitude_lost: Vec<AltLost>,
+    ca_suppressed: Vec<Suppressed>,
+    feeds: Vec<FeedStatus>,
+    controller_views: Vec<TargetView>,
+    flight_operations: Vec<FlightApplyOutcome>,
+}
+
+impl Lists {
+    /// Moves the lists out of `frame`, leaving them empty.
+    fn take(frame: &mut RegionalFrame) -> Self {
+        let s = &mut frame.surveillance;
+        Self {
+            tracks: std::mem::take(&mut s.tracks),
+            flags: std::mem::take(&mut s.flags),
+            ca_open: std::mem::take(&mut s.ca_open),
+            ca_closed: std::mem::take(&mut s.ca_closed),
+            ca_altitude_lost: std::mem::take(&mut s.ca_altitude_lost),
+            ca_suppressed: std::mem::take(&mut s.ca_suppressed),
+            feeds: std::mem::take(&mut s.feeds),
+            controller_views: std::mem::take(&mut frame.controller_views),
+            flight_operations: std::mem::take(&mut frame.flight_operations),
+        }
+    }
+
+    /// Puts every list back. The pattern has no `..`: a list added to the struct and not put back
+    /// does not compile.
+    fn restore(self, frame: &mut RegionalFrame) {
+        let Self {
+            tracks,
+            flags,
+            ca_open,
+            ca_closed,
+            ca_altitude_lost,
+            ca_suppressed,
+            feeds,
+            controller_views,
+            flight_operations,
+        } = self;
+        let s = &mut frame.surveillance;
+        s.tracks = tracks;
+        s.flags = flags;
+        s.ca_open = ca_open;
+        s.ca_closed = ca_closed;
+        s.ca_altitude_lost = ca_altitude_lost;
+        s.ca_suppressed = ca_suppressed;
+        s.feeds = feeds;
+        frame.controller_views = controller_views;
+        frame.flight_operations = flight_operations;
+    }
+}
+
+/// The bytes each canonical list contributes, for the cost report.
+#[cfg(test)]
+pub(crate) fn list_bytes(frame: &mut RegionalFrame) -> Vec<(&'static str, u64)> {
+    let lists = Lists::take(frame);
+    let size = |write: &dyn Fn(&mut DigestWriter)| {
+        let mut w = DigestWriter::new();
+        write(&mut w);
+        w.total
+    };
+    let out = vec![
+        ("tracks", size(&|w| list(w, &lists.tracks, track))),
+        (
+            "flags",
+            size(&|w| {
+                w.len(lists.flags.len());
+                for flag in &lists.flags {
+                    w.u16(*flag);
+                }
+            }),
+        ),
+        ("ca_open", size(&|w| list(w, &lists.ca_open, alert))),
+        ("ca_closed", size(&|w| list(w, &lists.ca_closed, alert))),
+        (
+            "ca_suppressed",
+            size(&|w| list(w, &lists.ca_suppressed, suppressed)),
+        ),
+        ("feeds", size(&|w| list(w, &lists.feeds, feed))),
+        (
+            "controller_views",
+            size(&|w| list(w, &lists.controller_views, target_view)),
+        ),
+        (
+            "flight_operations",
+            size(&|w| list(w, &lists.flight_operations, flight_apply)),
+        ),
+    ];
+    lists.restore(frame);
+    out
+}
+
+/// The state digest of one frame: the domain and version, the canonical lists in a fixed order,
+/// then the frame's `Debug` text with those lists emptied. The lists are moved out of the frame
+/// with `mem::take` for the call and put back by `Lists::restore` before it returns; nothing
+/// between the two can return early, so no path leaves a list lost.
+pub(crate) fn state_digest(frame: &mut RegionalFrame) -> [u8; 32] {
+    let lists = Lists::take(frame);
     let mut w = DigestWriter::new();
     w.put(DOMAIN);
     w.u8(VERSION);
-    let surveillance = &frame.surveillance;
-    list(&mut w, &surveillance.tracks, track);
-    w.len(surveillance.flags.len());
-    for flag in &surveillance.flags {
+    list(&mut w, &lists.tracks, track);
+    w.len(lists.flags.len());
+    for flag in &lists.flags {
         w.u16(*flag);
     }
-    list(&mut w, &surveillance.ca_open, alert);
-    list(&mut w, &surveillance.ca_closed, alert);
-    list(&mut w, &surveillance.ca_altitude_lost, altitude_lost);
-    // The rest of the frame as text, from a copy with the canonical lists emptied. The copy holds
-    // the lists' bytes once more for the length of the call, a fraction of the Debug text it saves.
-    let mut rest = frame.clone();
-    rest.surveillance.tracks.clear();
-    rest.surveillance.flags.clear();
-    rest.surveillance.ca_open.clear();
-    rest.surveillance.ca_closed.clear();
-    rest.surveillance.ca_altitude_lost.clear();
-    // The sink never fails.
-    let _ = write!(w, "{rest:?}");
-    w.finish()
+    list(&mut w, &lists.ca_open, alert);
+    list(&mut w, &lists.ca_closed, alert);
+    list(&mut w, &lists.ca_altitude_lost, altitude_lost);
+    list(&mut w, &lists.ca_suppressed, suppressed);
+    list(&mut w, &lists.feeds, feed);
+    list(&mut w, &lists.controller_views, target_view);
+    list(&mut w, &lists.flight_operations, flight_apply);
+    // The rest of the frame as text; the lists above print as empty. The sink never fails.
+    let _ = write!(w, "{:?}", &*frame);
+    let digest = w.finish();
+    lists.restore(frame);
+    digest
 }

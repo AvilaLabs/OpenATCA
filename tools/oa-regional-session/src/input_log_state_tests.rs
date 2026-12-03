@@ -2,7 +2,18 @@
 //! length of those lists, and the rest of the frame as text.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+use crate::flight::{AdapterRefusal, FlightApplyOutcome};
 use crate::input_log_state::state_digest;
+use oa_display::core::safety::{FeedState, FeedStatus};
+use oa_display::interaction::{FlightIdentity, TargetView};
+use oa_flight::Outcome;
+use oa_safety::inhibit::Suppressed;
+use oa_safety::net::NetId;
+
+/// The digest of a copy, so the frame under test is never touched.
+fn digest(frame: &RegionalFrame) -> [u8; 32] {
+    state_digest(&mut frame.clone())
+}
 use crate::runtime::{regional_step, RegionalFrame};
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for};
@@ -28,6 +39,10 @@ fn base() -> RegionalFrame {
     frame.surveillance.ca_open.clear();
     frame.surveillance.ca_closed.clear();
     frame.surveillance.ca_altitude_lost.clear();
+    frame.surveillance.ca_suppressed.clear();
+    frame.surveillance.feeds.clear();
+    frame.controller_views.clear();
+    frame.flight_operations.clear();
     frame
 }
 
@@ -84,6 +99,57 @@ fn lost(n: u8) -> AltLost {
     }
 }
 
+fn ident(n: u8) -> FlightIdentity {
+    FlightIdentity {
+        gufi: [n; 16],
+        aircraft_address: 0xabc000 + u32::from(n),
+        centre: *b"ZAU1",
+        plan_id: [n.wrapping_add(1); 12],
+    }
+}
+
+fn view(n: u8) -> TargetView {
+    TargetView {
+        address: 0xabc000 + u32::from(n),
+        generation: 1 + u32::from(n),
+        identity_claims: 1 + u16::from(n),
+        identity_present: 1,
+        reserved: 0,
+        identity: ident(n),
+    }
+}
+
+fn operation(n: u8) -> FlightApplyOutcome {
+    FlightApplyOutcome {
+        operation: Some(Outcome::Refused(n)),
+        adapter_refusal: Some(AdapterRefusal::OfferRequiresCurrentOwner),
+        ignored_non_flight_event: false,
+    }
+}
+
+fn suppressed(n: u8) -> Suppressed {
+    Suppressed {
+        time_ns: 70 + i64::from(n),
+        alert_start_ns: 60 + i64::from(n),
+        inhibition_id: 5 + u32::from(n),
+        addr_a: 0xabc000 + u32::from(n),
+        addr_b: 0xdef000 + u32::from(n),
+        lat_e7: 410_000_000 + i32::from(n),
+        lon_e7: -870_000_000 + i32::from(n),
+        net: NetId::Msaw,
+        source: 1,
+    }
+}
+
+fn feed(n: u8) -> FeedStatus {
+    FeedStatus {
+        name: [b'A' + n, b'B', 0, 0, 0, 0, 0, 0],
+        state: FeedState::Slow {
+            age_ms: 100 + u32::from(n),
+        },
+    }
+}
+
 /// A frame with two of each list, so a change to the first element is a change inside a list.
 fn full() -> RegionalFrame {
     let mut frame = base();
@@ -93,6 +159,10 @@ fn full() -> RegionalFrame {
     s.ca_open = vec![alert(1), alert(2)];
     s.ca_closed = vec![alert(3), alert(4)];
     s.ca_altitude_lost = vec![lost(1), lost(2)];
+    s.ca_suppressed = vec![suppressed(1), suppressed(2)];
+    s.feeds = vec![feed(1), feed(2)];
+    frame.controller_views = vec![view(1), view(2)];
+    frame.flight_operations = vec![operation(1), operation(2)];
     frame
 }
 
@@ -105,6 +175,19 @@ macro_rules! nudge_int {
     ($($t:ty),+) => { $( impl Nudge for $t { fn nudge(self) -> Self { self ^ 1 } } )+ };
 }
 nudge_int!(u8, u16, u32, i32, i64);
+
+impl Nudge for bool {
+    fn nudge(self) -> Self {
+        !self
+    }
+}
+
+impl<const N: usize> Nudge for [u8; N] {
+    fn nudge(mut self) -> Self {
+        self[0] ^= 1;
+        self
+    }
+}
 
 impl Nudge for f32 {
     fn nudge(self) -> Self {
@@ -121,16 +204,40 @@ macro_rules! every_field_counts {
         }
         let frame = full();
         all_listed(&frame.surveillance.$list[0]);
-        let before = state_digest(&frame);
+        let before = digest(&frame);
         $(
             let mut changed = frame.clone();
             changed.surveillance.$list[0].$field = changed.surveillance.$list[0].$field.nudge();
             assert_ne!(
-                state_digest(&changed),
+                digest(&changed),
                 before,
                 concat!(stringify!($ty), ".", stringify!($field), " is not in the digest")
             );
         )+
+    }};
+}
+
+/// As above for an element reached by `$pick`; `nested` names fields that are not nudged here
+/// (an enum or option, or a struct tested on its own).
+macro_rules! every_field_counts_at {
+    ($ty:ident, $pick:expr, [$($field:ident),* $(,)?] $(, nested [$($nested:ident),+ $(,)?])?) => {{
+        fn all_listed(value: &$ty) {
+            let $ty { $($field: _,)* $($($nested: _,)+)? } = value;
+        }
+        let pick: fn(&mut RegionalFrame) -> &mut $ty = $pick;
+        let mut frame = full();
+        all_listed(pick(&mut frame));
+        let before = digest(&frame);
+        $(
+            let mut changed = frame.clone();
+            let item = pick(&mut changed);
+            item.$field = item.$field.nudge();
+            assert_ne!(
+                digest(&changed),
+                before,
+                concat!(stringify!($ty), ".", stringify!($field), " is not in the digest")
+            );
+        )*
     }};
 }
 
@@ -233,11 +340,11 @@ fn every_field_of_an_altitude_loss_is_in_the_state_digest() {
 #[test]
 fn every_flag_word_is_in_the_state_digest() {
     let frame = full();
-    let before = state_digest(&frame);
+    let before = digest(&frame);
     for index in 0..2 {
         let mut changed = frame.clone();
         changed.surveillance.flags[index] ^= 1;
-        assert_ne!(state_digest(&changed), before, "flag {index}");
+        assert_ne!(digest(&changed), before, "flag {index}");
     }
 }
 
@@ -245,11 +352,11 @@ fn every_flag_word_is_in_the_state_digest() {
 #[test]
 fn order_length_and_the_list_an_element_is_in_are_in_the_state_digest() {
     let frame = full();
-    let before = state_digest(&frame);
-    let digest = |edit: &dyn Fn(&mut RegionalFrame)| {
+    let before = digest(&frame);
+    let edited = |edit: &dyn Fn(&mut RegionalFrame)| {
         let mut changed = frame.clone();
         edit(&mut changed);
-        state_digest(&changed)
+        digest(&changed)
     };
     let mut seen = vec![before];
     let mut differs = |value: [u8; 32], what: &str| {
@@ -257,45 +364,45 @@ fn order_length_and_the_list_an_element_is_in_are_in_the_state_digest() {
         seen.push(value);
     };
     differs(
-        digest(&|f| f.surveillance.tracks.swap(0, 1)),
+        edited(&|f| f.surveillance.tracks.swap(0, 1)),
         "tracks reordered",
     );
     differs(
-        digest(&|f| f.surveillance.tracks.truncate(1)),
+        edited(&|f| f.surveillance.tracks.truncate(1)),
         "tracks shortened",
     );
     differs(
-        digest(&|f| f.surveillance.flags.swap(0, 1)),
+        edited(&|f| f.surveillance.flags.swap(0, 1)),
         "flags reordered",
     );
     differs(
-        digest(&|f| f.surveillance.flags.truncate(1)),
+        edited(&|f| f.surveillance.flags.truncate(1)),
         "flags shortened",
     );
     differs(
-        digest(&|f| f.surveillance.ca_open.swap(0, 1)),
+        edited(&|f| f.surveillance.ca_open.swap(0, 1)),
         "open reordered",
     );
     differs(
-        digest(&|f| f.surveillance.ca_open.truncate(1)),
+        edited(&|f| f.surveillance.ca_open.truncate(1)),
         "open shortened",
     );
     differs(
-        digest(&|f| f.surveillance.ca_closed.swap(0, 1)),
+        edited(&|f| f.surveillance.ca_closed.swap(0, 1)),
         "closed reordered",
     );
     differs(
-        digest(&|f| f.surveillance.ca_altitude_lost.swap(0, 1)),
+        edited(&|f| f.surveillance.ca_altitude_lost.swap(0, 1)),
         "altitude losses reordered",
     );
     differs(
-        digest(&|f| f.surveillance.ca_altitude_lost.truncate(1)),
+        edited(&|f| f.surveillance.ca_altitude_lost.truncate(1)),
         "altitude losses shortened",
     );
     // The last open alert moved to the front of the closed list: the two lists hold the same
     // elements in the same order overall, and still differ.
     differs(
-        digest(&|f| {
+        edited(&|f| {
             let moved = f.surveillance.ca_open.pop().unwrap();
             f.surveillance.ca_closed.insert(0, moved);
         }),
@@ -303,7 +410,7 @@ fn order_length_and_the_list_an_element_is_in_are_in_the_state_digest() {
     );
     // The first closed alert moved to the end of the open list.
     differs(
-        digest(&|f| {
+        edited(&|f| {
             let moved = f.surveillance.ca_closed.remove(0);
             f.surveillance.ca_open.push(moved);
         }),
@@ -315,21 +422,17 @@ fn order_length_and_the_list_an_element_is_in_are_in_the_state_digest() {
 #[test]
 fn the_rest_of_the_frame_is_in_the_state_digest_as_text() {
     let frame = full();
-    let before = state_digest(&frame);
+    let before = digest(&frame);
     let mut changed = frame.clone();
     changed.sequence ^= 1;
-    assert_ne!(state_digest(&changed), before, "sequence");
+    assert_ne!(digest(&changed), before, "sequence");
     let mut changed = frame.clone();
     changed.surveillance.time_ns ^= 1;
-    assert_ne!(state_digest(&changed), before, "surveillance.time_ns");
+    assert_ne!(digest(&changed), before, "surveillance.time_ns");
     let mut changed = frame.clone();
     changed.console_text.push('x');
-    assert_ne!(state_digest(&changed), before, "console_text");
-    assert_eq!(
-        state_digest(&frame.clone()),
-        before,
-        "a copy digests the same"
-    );
+    assert_ne!(digest(&changed), before, "console_text");
+    assert_eq!(digest(&frame), before, "a copy digests the same");
 }
 
 // REQ: OA-REG-006
@@ -337,7 +440,177 @@ fn the_rest_of_the_frame_is_in_the_state_digest_as_text() {
 fn the_state_digest_is_not_the_digest_of_the_debug_text() {
     let frame = full();
     assert_ne!(
-        state_digest(&frame),
+        digest(&frame),
         oa_sha256::sha256(format!("{frame:?}").as_bytes())
     );
+}
+
+// REQ: OA-REG-006
+#[test]
+fn every_field_of_the_new_lists_is_in_the_state_digest() {
+    every_field_counts_at!(
+        TargetView,
+        |f| &mut f.controller_views[0],
+        [
+            address,
+            generation,
+            identity_claims,
+            identity_present,
+            reserved
+        ],
+        nested[identity]
+    );
+    every_field_counts_at!(
+        FlightIdentity,
+        |f| &mut f.controller_views[0].identity,
+        [gufi, aircraft_address, centre, plan_id]
+    );
+    every_field_counts_at!(
+        FlightApplyOutcome,
+        |f| &mut f.flight_operations[0],
+        [ignored_non_flight_event],
+        nested [operation, adapter_refusal]
+    );
+    every_field_counts_at!(
+        Suppressed,
+        |f| &mut f.surveillance.ca_suppressed[0],
+        [
+            time_ns,
+            alert_start_ns,
+            inhibition_id,
+            addr_a,
+            addr_b,
+            lat_e7,
+            lon_e7,
+            source
+        ],
+        nested[net]
+    );
+    every_field_counts_at!(
+        FeedStatus,
+        |f| &mut f.surveillance.feeds[0],
+        [name],
+        nested[state]
+    );
+}
+
+/// Every value in `values` gives a digest no other value gives.
+fn all_distinct<T: Copy>(set: impl Fn(&mut RegionalFrame, T), values: &[T], what: &str) {
+    let mut seen: Vec<[u8; 32]> = Vec::new();
+    for value in values {
+        let mut frame = full();
+        set(&mut frame, *value);
+        let d = digest(&frame);
+        assert!(!seen.contains(&d), "{what}: two values give one digest");
+        seen.push(d);
+    }
+}
+
+// REQ: OA-REG-006
+#[test]
+fn every_enum_variant_and_option_state_is_distinct_in_the_state_digest() {
+    all_distinct(
+        |f, state| f.surveillance.feeds[0].state = state,
+        &[
+            FeedState::Live,
+            FeedState::Slow { age_ms: 0 },
+            FeedState::Slow { age_ms: 1 },
+            FeedState::Lost { age_ms: 0 },
+            FeedState::Lost { age_ms: 1 },
+            FeedState::NoMessageSeen,
+            FeedState::RejectedInput { count: 0 },
+            FeedState::RejectedInput { count: 1 },
+            FeedState::ClockMismatch,
+            FeedState::SlowAgeOverflow,
+            FeedState::LostAgeOverflow,
+            FeedState::Disconnected,
+            FeedState::CoverageLimited,
+            FeedState::InvalidHealth,
+        ],
+        "feed state",
+    );
+    all_distinct(
+        |f, net| f.surveillance.ca_suppressed[0].net = net,
+        &[
+            NetId::ConflictAlert,
+            NetId::Msaw,
+            NetId::AreaProximity,
+            NetId::ApproachPath,
+        ],
+        "net",
+    );
+    all_distinct(
+        |f, operation| f.flight_operations[0].operation = operation,
+        &[
+            None,
+            Some(Outcome::Applied),
+            Some(Outcome::Unchanged),
+            Some(Outcome::Refused(0)),
+            Some(Outcome::Refused(1)),
+        ],
+        "outcome and none",
+    );
+    all_distinct(
+        |f, refusal| f.flight_operations[0].adapter_refusal = refusal,
+        &[
+            None,
+            Some(AdapterRefusal::OwnerChangeRequiresTake),
+            Some(AdapterRefusal::AcceptingUnitIsNotOfferedTarget),
+            Some(AdapterRefusal::TakingUnitIsNotOfferedTarget),
+            Some(AdapterRefusal::OfferRequiresCurrentOwner),
+            Some(AdapterRefusal::FailingUnitIsNotOfferingOwner),
+        ],
+        "adapter refusal and none",
+    );
+}
+
+// REQ: OA-REG-006
+#[test]
+fn order_and_length_of_the_new_lists_are_in_the_state_digest() {
+    let frame = full();
+    let before = digest(&frame);
+    let mut seen = vec![before];
+    let mut check = |edit: &dyn Fn(&mut RegionalFrame), what: &str| {
+        let mut changed = frame.clone();
+        edit(&mut changed);
+        let d = digest(&changed);
+        assert!(!seen.contains(&d), "{what} did not change the digest");
+        seen.push(d);
+    };
+    check(&|f| f.controller_views.swap(0, 1), "views reordered");
+    check(&|f| f.controller_views.truncate(1), "views shortened");
+    check(&|f| f.flight_operations.swap(0, 1), "operations reordered");
+    check(&|f| f.flight_operations.truncate(1), "operations shortened");
+    check(
+        &|f| f.surveillance.ca_suppressed.swap(0, 1),
+        "suppressed reordered",
+    );
+    check(
+        &|f| f.surveillance.ca_suppressed.truncate(1),
+        "suppressed shortened",
+    );
+    check(&|f| f.surveillance.feeds.swap(0, 1), "feeds reordered");
+    check(&|f| f.surveillance.feeds.truncate(1), "feeds shortened");
+}
+
+// REQ: OA-REG-006
+#[test]
+fn the_digest_leaves_the_frame_as_it_found_it() {
+    let mut frame = full();
+    let before = format!("{frame:?}");
+    let lens = (
+        frame.surveillance.tracks.len(),
+        frame.controller_views.len(),
+        frame.flight_operations.len(),
+        frame.surveillance.feeds.len(),
+        frame.surveillance.ca_suppressed.len(),
+    );
+    let first = state_digest(&mut frame);
+    assert_eq!(format!("{frame:?}"), before);
+    assert_eq!(lens.0, frame.surveillance.tracks.len());
+    assert_eq!(lens.1, frame.controller_views.len());
+    assert_eq!(lens.2, frame.flight_operations.len());
+    assert_eq!(lens.3, frame.surveillance.feeds.len());
+    assert_eq!(lens.4, frame.surveillance.ca_suppressed.len());
+    assert_eq!(state_digest(&mut frame), first);
 }

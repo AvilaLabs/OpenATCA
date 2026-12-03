@@ -239,6 +239,7 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
     let mut stages: Vec<Stage> = names.into_iter().map(Stage::new).collect();
     let mut old = Vec::new();
     let (mut open_alerts, mut breakdown) = (0, String::new());
+    let mut list_sizes = Vec::new();
     let (mut total, mut added, mut debug_bytes, mut record_bytes, mut sum) =
         (Vec::new(), Vec::new(), 0, 0, Vec::new());
     for (index, batch) in batches.iter().enumerate() {
@@ -247,9 +248,9 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
             stamp: crate::commands::read_stamp(),
         };
         let before = Instant::now();
-        let applied = log.apply(&mut runtime, &input);
+        let mut applied = log.apply(&mut runtime, &input);
         let whole = before.elapsed().as_secs_f64() * 1000.0;
-        let Some(frame) = applied.frame.as_deref() else {
+        let Some(frame) = applied.frame.as_deref_mut() else {
             continue;
         };
         let at = |stage: &Stage| stage.ms.last().copied().unwrap_or(0.0);
@@ -272,7 +273,7 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
             .time(|| oa_sha256::sha256(format!("{:?}", frame.surveillance.ca_open).as_bytes()));
         stages[8]
             .time(|| writeln!(shadow_evidence, "{index}\t{}", applied.evidence.line()).unwrap());
-        stages[9].time(|| crate::input_log_state::state_digest(frame));
+        stages[9].time(|| crate::input_log_state::state_digest(&mut *frame));
         stages[10].time(|| crate::input_log::pixel_digest(&runtime, frame));
         stages[11].time(|| crate::input_log_state::debug_sha256(frame));
         // The scope's own frame digest is the hash of the pixels after the whole cutoff, with
@@ -284,6 +285,7 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
         open_alerts = open_alerts.max(frame.surveillance.ca_open.len());
         if index + 1 == batches.len() {
             breakdown = debug_breakdown(frame);
+            list_sizes = crate::input_log_state::list_bytes(frame);
         }
         if index >= warmup as usize {
             old.push(stages[..9].iter().map(at).sum::<f64>());

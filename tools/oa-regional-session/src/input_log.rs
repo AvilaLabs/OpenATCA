@@ -858,7 +858,7 @@ pub(crate) fn pixel_digest(runtime: &RegionalRuntime, frame: &RegionalFrame) -> 
     }
 }
 
-fn frame_evidence(runtime: &RegionalRuntime, frame: &RegionalFrame) -> Evidence {
+fn frame_evidence(runtime: &RegionalRuntime, frame: &mut RegionalFrame) -> Evidence {
     let pixels = pixel_digest(runtime, frame);
     Evidence::Frame {
         sequence: frame.sequence,
@@ -899,8 +899,8 @@ fn step_evidence(
     result: Result<Option<RegionalFrame>, String>,
 ) -> Applied {
     match result {
-        Ok(Some(frame)) => Applied {
-            evidence: frame_evidence(runtime, &frame),
+        Ok(Some(mut frame)) => Applied {
+            evidence: frame_evidence(runtime, &mut frame),
             frame: Some(Box::new(frame)),
             outcome: Outcome::None,
         },
