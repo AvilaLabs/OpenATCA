@@ -4434,7 +4434,7 @@
     {
       "id": "OA-REG-080",
       "function": "offline_encounter_and_migration_evaluation",
-      "register_clause": "`regional-scale-load --input-response DIR` runs the synthetic scale load with the scope drawn and one command from a fixed list delivered at a seeded instant in each frame interval, through the console's parser and logged inputs, and reports per kind of command the count, the commands whose pixels never changed, and the median, 95th percentile and maximum of the time from delivery to the changed pixels, split into waiting and computing, with the resolution of the clock. A command not seen exits 1. It states and enforces no response time limit.",
+      "register_clause": "`regional-scale-load --input-response DIR` runs the synthetic scale load with the scope drawn and one command from a fixed list delivered at a seeded instant in each frame interval, through the console's parser and logged inputs, and reports per kind of command the count, the commands not seen (the row text not the expected one, the pixels unchanged, or a tool not drawn), and the median, 95th percentile and maximum of the time from delivery to the changed pixels, split into waiting and computing, with the resolution of the clock. A command not seen exits 1. It states and enforces no response time limit.",
       "rationale": "Measurement tooling: a non-safety assessment. It runs outside any session, changes no product behaviour, and only reports how long the console takes to draw a command's effect; it makes no claim about an FAA response time."
     }
   ],

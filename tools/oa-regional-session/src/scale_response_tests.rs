@@ -10,6 +10,13 @@ fn sample(kind: Kind, wait_ns: u64, compute_ns: u64, seen: bool) -> Sample {
         compute_ns,
         seen,
         shown: "ROW".to_owned(),
+        expected: if seen { "ROW" } else { "OTHER" }.to_owned(),
+        why: if seen {
+            ""
+        } else {
+            "the row said something else"
+        }
+        .to_owned(),
     }
 }
 
@@ -22,6 +29,7 @@ fn report(samples: Vec<Sample>) -> ResponseReport {
         clock_resolution_ns: 1,
         late_cutoffs: 0,
         setup_median_ns: 2_500_000,
+        audit_records: 3,
         samples,
     }
 }
@@ -96,7 +104,14 @@ fn the_text_lists_a_command_not_seen_and_says_so_in_the_result() {
     assert!(ok.ends_with("result\tevery command's pixels were seen"));
     let bad = report(vec![sample(Kind::Refused, 1, 2, false)]).text();
     assert!(bad.contains("not_seen\t1"), "{bad}");
-    assert!(bad.contains("not seen\trefused\tshown \"ROW\""), "{bad}");
+    assert!(
+        bad.contains(
+            "not seen\trefused\tthe row said something else\tshown \"ROW\"\texpected \"OTHER\""
+        ),
+        "{bad}"
+    );
+    assert!(ok.contains("audit_records\t3"));
+    assert!(ok.contains("is for a refused entry"));
     assert!(bad.contains("NOT SEEN"));
 }
 
@@ -134,24 +149,36 @@ fn the_draw_is_the_reference_sequence_and_stays_inside_the_interval() {
 // REQ: OA-REG-080
 #[test]
 fn a_command_is_timed_from_its_delivery_and_one_with_no_pixel_change_is_not_seen() {
+    let row = |changed| {
+        Ok(Observed {
+            shown: "ROW".to_owned(),
+            row_changed: changed,
+            tool_drawn: None,
+        })
+    };
     let late = time_command(
         Kind::Query,
+        "ROW",
         Instant::now() - Duration::from_millis(50),
-        || Ok(("ROW".to_owned(), false)),
+        || row(false),
     )
     .unwrap();
     assert!(late.wait_ns >= 50_000_000, "{late:?}");
     assert!(!late.seen);
     assert_eq!(late.shown, "ROW");
+    assert_eq!(late.why, "the pixels did not change");
     let before = Instant::now();
-    let ahead = time_command(Kind::Audited, before + Duration::from_millis(20), || {
-        Ok(("X".to_owned(), true))
-    })
+    let ahead = time_command(
+        Kind::Audited,
+        "ROW",
+        before + Duration::from_millis(20),
+        || row(true),
+    )
     .unwrap();
     assert!(ahead.seen);
     assert!(before.elapsed() >= Duration::from_millis(20));
     assert_eq!(ahead.total_ns(), ahead.wait_ns + ahead.compute_ns);
-    let failed = time_command(Kind::Query, Instant::now(), || Err("no".to_owned()));
+    let failed = time_command(Kind::Query, "ROW", Instant::now(), || Err("no".to_owned()));
     assert_eq!(failed, Err("no".to_owned()));
 }
 
@@ -230,15 +257,15 @@ fn a_small_run_measures_every_kind_and_sees_every_command_in_the_pixels() {
     assert_eq!(report.samples[0].shown, "HOLDS 0");
     assert_eq!(report.samples[1].shown, "ACTOR must be 1 or 2");
     assert_eq!(report.samples[2].shown, "RBL SET");
-    assert!(
-        report.samples[3].shown.starts_with("CA_SUPPRESS "),
-        "{:?}",
-        report.samples[3]
+    let load = ScaleLoad::new(config(20, 8, 40).run.load).addresses();
+    let pair = format!(
+        "CA_SUPPRESS {:08X} {:08X} REFUSED: no open conflict alert between those tracks",
+        load[0], load[1]
     );
-    assert!(
-        report.samples[3].shown.contains(" ACCEPTED ")
-            || report.samples[3].shown.contains(" REFUSED: ")
-    );
+    assert_eq!(report.samples[3].shown, pair);
+    assert_eq!(report.samples[3].expected, pair);
+    // Both audited commands, though the session refused them, are on the entry audit chain.
+    assert_eq!(report.audit_records, 2);
     for s in report.stats() {
         assert_eq!((s.count, s.not_seen), (2, 0));
     }
@@ -265,4 +292,103 @@ fn a_run_with_no_intervals_no_period_or_one_aircraft_is_refused_with_its_reason(
 fn the_clock_resolution_is_a_positive_number_of_nanoseconds() {
     let r = clock_resolution_ns();
     assert!(r > 0 && r < 1_000_000, "{r}");
+}
+
+fn ok_text(kind: Kind, text: &str, changed: bool, tool: Option<bool>) -> (bool, String) {
+    let observed = Observed {
+        shown: text.to_owned(),
+        row_changed: changed,
+        tool_drawn: tool,
+    };
+    judge(kind, text, &observed)
+}
+
+// Derivation: a command is seen only when all three hold, tested in the order the code asks them:
+// the text equals the expected text exactly (one character more or less is another text), the
+// pixels changed, and for the tool entry alone the tool was drawn; `None` and `Some(false)` both
+// mean it was not.
+// REQ: OA-REG-080
+#[test]
+fn a_command_is_seen_only_with_the_exact_text_changed_pixels_and_for_a_tool_the_tool_drawn() {
+    assert_eq!(
+        ok_text(Kind::Query, "HOLDS 0", true, None),
+        (true, String::new())
+    );
+    assert_eq!(
+        ok_text(Kind::DisplayOnly, "RBL SET", true, Some(true)),
+        (true, String::new())
+    );
+    let said = (false, "the row said something else".to_owned());
+    let same = (false, "the pixels did not change".to_owned());
+    let tool = (false, "the tool was not drawn".to_owned());
+    let wrong = |kind, shown: &str| {
+        judge(
+            kind,
+            "HOLDS 0",
+            &Observed {
+                shown: shown.to_owned(),
+                row_changed: true,
+                tool_drawn: Some(true),
+            },
+        )
+    };
+    assert_eq!(wrong(Kind::Query, "HOLDS 00"), said);
+    assert_eq!(wrong(Kind::Query, "HOLDS "), said);
+    assert_eq!(wrong(Kind::Query, "holds 0"), said);
+    assert_eq!(ok_text(Kind::Query, "HOLDS 0", false, None), same);
+    assert_eq!(ok_text(Kind::Refused, "R", false, None), same);
+    assert_eq!(ok_text(Kind::DisplayOnly, "RBL SET", true, None), tool);
+    assert_eq!(
+        ok_text(Kind::DisplayOnly, "RBL SET", true, Some(false)),
+        tool
+    );
+    // A tool that was not drawn with unchanged pixels is reported for the pixels first.
+    assert_eq!(
+        ok_text(Kind::DisplayOnly, "RBL SET", false, Some(false)),
+        same
+    );
+    // Another kind needs no tool.
+    assert_eq!(
+        ok_text(Kind::Audited, "A", true, Some(false)),
+        (true, String::new())
+    );
+}
+
+// Derivation: 4 intervals take the four kinds once each. With the tool entry not applied the row
+// still says "RBL SET" and the pixels still change (the row), but the tool is missing, so only the
+// display-only command is not seen and the run exits 1; the other three are seen.
+// REQ: OA-REG-080
+#[test]
+fn a_tool_that_is_not_drawn_is_not_seen_through_the_real_console_and_exits_non_zero() {
+    let dir = scratch("tool");
+    let report = measure_with(&config(20, 4, 40), &dir, Fault::ToolNotApplied).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let seen: Vec<bool> = report.samples.iter().map(|s| s.seen).collect();
+    assert_eq!(seen, [true, true, false, true]);
+    assert_eq!(report.samples[2].shown, "RBL SET");
+    assert_eq!(report.samples[2].why, "the tool was not drawn");
+    assert_eq!((report.not_seen(), report.exit_code()), (1, 1));
+    assert!(report
+        .text()
+        .contains("not seen\tdisplay-only\tthe tool was not drawn\tshown \"RBL SET\""));
+}
+
+// Derivation: the query slot is given the refused line, so the real console draws the parser's
+// reason, "ACTOR must be 1 or 2", and not the list; the pixels do change, the text is not the
+// expected "HOLDS 0", so that one command is not seen and is listed with the text it got.
+// REQ: OA-REG-080
+#[test]
+fn an_unexpected_text_is_not_seen_through_the_real_console_and_exits_non_zero() {
+    let dir = scratch("text");
+    let fault = Fault::Line(Kind::Query, "ACTOR 7");
+    let report = measure_with(&config(20, 4, 40), &dir, fault).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let seen: Vec<bool> = report.samples.iter().map(|s| s.seen).collect();
+    assert_eq!(seen, [false, true, true, true]);
+    assert_eq!(report.samples[0].shown, "ACTOR must be 1 or 2");
+    assert_eq!(report.samples[0].expected, "HOLDS 0");
+    assert_eq!((report.not_seen(), report.exit_code()), (1, 1));
+    assert!(report
+        .text()
+        .contains("shown \"ACTOR must be 1 or 2\"\texpected \"HOLDS 0\""));
 }

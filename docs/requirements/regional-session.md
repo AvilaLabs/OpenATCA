@@ -262,15 +262,24 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   file-backed input log and an entry audit chain in the new directory DIR, unpaced for the warm-up and then one
   receipt cutoff per frame interval of wall time (`--period-ms`, 1000 by default). In each interval one command
   is delivered at an instant drawn from `--seed` inside the interval, the four kinds in turn from a fixed list:
-  a query (`HOLDS`), a refused entry (`ACTOR 7`), a display-only entry (`RBL` between the first aircraft and a
+  a query (`HOLDS`), a refused entry (`ACTOR 7`), a display-only entry (`RBL` between an aircraft on the scope and a
   point) and an audited entry (`CA_SUPPRESS` of the second aircraft, which the session records on its audit
   chain whether it accepts or refuses it). Each line is parsed by the console's own parser and applied through
   the same logged inputs the console applies. The clock starts at the delivery instant, not when the session's
   single thread takes the command up, so a command that arrives during the cutoff step counts the rest of the
-  step as waiting. It stops when the scope's pixel buffer differs from the buffer before the command, which is
-  compared byte by byte; the console row before each command is a row no command shows, so a command that
-  draws nothing new is not seen. A command whose pixels do not change is counted as not seen and listed with
-  the row it was given, never dropped, and the run exits 1; so does a run that measured nothing. The hold
+  step as waiting. It stops when the scope's pixel buffer differs from the buffer before the command, which
+  is compared byte by byte; the console row before each command is a row no command shows. A command is
+  seen only when all of these hold: the row text is exactly the expected text of its kind (`HOLDS 0`,
+  `ACTOR must be 1 or 2`, `RBL SET`, and for the audited entry the line `CA_SUPPRESS` of the two aircraft
+  addresses with `REFUSED: no open conflict alert between those tracks`), the pixels changed, and, for the
+  display-only entry, the pixels already differed from the baseline right after the tool's own input,
+  before the console row was redrawn, so that the tool itself is drawn. The audited entry is refused by the
+  session every time on this load, because the two aircraft have no open conflict alert; its figure is for a
+  refused entry that is recorded on the audit chain, and the report says so and gives the chain's record
+  count. Pixels of the console row are not compared with an independent render: the row is drawn over the
+  scope's traffic and furniture, so an expected row would need a second runtime of the same load. A command
+  not seen is counted and listed with its reason, the text it got and the text expected, never dropped, and
+  the run exits 1; so does a run that measured nothing. The hold
   limits come from the caller (there are no defaults). The report gives per kind the count, the commands not
   seen, and over those seen the median, 95th percentile (nearest rank) and maximum of the whole time, and the
   medians of the part spent waiting and the part spent computing (the parts' medians do not add to the

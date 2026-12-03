@@ -85,10 +85,15 @@ pub struct Sample {
     pub wait_ns: u64,
     /// Taking the command up to the changed pixels (or to the end of the check when unchanged).
     pub compute_ns: u64,
-    /// Whether the pixels changed.
+    /// Whether the effect was seen: the row said what it should, its pixels changed, and for a
+    /// tool entry the tool itself was drawn.
     pub seen: bool,
     /// The text the console row was given.
     pub shown: String,
+    /// The text it should have been given.
+    pub expected: String,
+    /// Why the command was not seen; empty when it was.
+    pub why: String,
 }
 
 impl Sample {
@@ -122,6 +127,8 @@ pub struct ResponseReport {
     pub late_cutoffs: u32,
     /// Median nanoseconds of the measurement's own setup before each command.
     pub setup_median_ns: u64,
+    /// Records on the entry audit chain at the end of the run.
+    pub audit_records: u64,
     pub samples: Vec<Sample>,
 }
 
@@ -168,7 +175,8 @@ impl ResponseReport {
         let mut out = format!(
             "input response\tvariant {}\taircraft {}\tintervals {}\tperiod_ms {}\n\
              clock\tInstant\tresolution_ns {}\n\
-             late_cutoffs\t{}\nsetup_median_ms\t{}\nnot_seen\t{}\n\
+             late_cutoffs\t{}\nsetup_median_ms\t{}\naudit_records\t{}\nnot_seen\t{}\n\
+             audited_note\tthe audited entry is refused by the session every time on this load (no open conflict alert between the two aircraft), so its figure is for a refused entry, recorded on the audit chain\n\
              kind\tcount\tnot_seen\tmedian_ms\tp95_ms\tmax_ms\twait_median_ms\tcompute_median_ms",
             self.variant,
             self.aircraft,
@@ -177,6 +185,7 @@ impl ResponseReport {
             self.clock_resolution_ns,
             self.late_cutoffs,
             millis_text(self.setup_median_ns),
+            self.audit_records,
             self.not_seen(),
         );
         for s in self.stats() {
@@ -194,9 +203,11 @@ impl ResponseReport {
         }
         for s in self.samples.iter().filter(|s| !s.seen) {
             out.push_str(&format!(
-                "\nnot seen\t{}\tshown {:?}",
+                "\nnot seen\t{}\t{}\tshown {:?}\texpected {:?}",
                 s.kind.name(),
-                s.shown
+                s.why,
+                s.shown,
+                s.expected
             ));
         }
         out.push_str(if self.exit_code() == 0 {
@@ -239,24 +250,69 @@ fn elapsed_ns(from: Instant, to: Instant) -> u64 {
     u64::try_from(to.saturating_duration_since(from).as_nanos()).unwrap_or(u64::MAX)
 }
 
+/// What the pixels and the row showed after one command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Observed {
+    /// The text the console row was given.
+    pub shown: String,
+    /// Whether the pixel buffer differs from the buffer before the command.
+    pub row_changed: bool,
+    /// For a tool entry, whether the pixels differed from the baseline right after the tool's
+    /// input, before the console row was redrawn; `None` for every other kind.
+    pub tool_drawn: Option<bool>,
+}
+
+/// The row text the console should show for `kind` on this load: the empty list of holds, the
+/// parser's refusal, the tool's label, and the pair suppression with the outcome the session gives
+/// for two aircraft with no open conflict alert, which is a refusal every time.
+pub fn expected_text(kind: Kind, first: u32, other: u32) -> String {
+    match kind {
+        Kind::Query => "HOLDS 0".to_owned(),
+        Kind::Refused => "ACTOR must be 1 or 2".to_owned(),
+        Kind::DisplayOnly => "RBL SET".to_owned(),
+        Kind::Audited => format!(
+            "CA_SUPPRESS {first:08X} {other:08X} REFUSED: no open conflict alert between those tracks"
+        ),
+    }
+}
+
+/// Whether the command was seen, and if not why. The text must be exactly the expected text, the
+/// pixels must have changed, and a tool entry must also have drawn its tool.
+pub fn judge(kind: Kind, expected: &str, observed: &Observed) -> (bool, String) {
+    if observed.shown != expected {
+        return (false, "the row said something else".to_owned());
+    }
+    if !observed.row_changed {
+        return (false, "the pixels did not change".to_owned());
+    }
+    if kind == Kind::DisplayOnly && observed.tool_drawn != Some(true) {
+        return (false, "the tool was not drawn".to_owned());
+    }
+    (true, String::new())
+}
+
 /// Times one command delivered at `delivered`: waits for that instant when it is ahead, then
-/// the time to the thread taking it up is the wait. `act` applies the command and returns the
-/// text it showed and whether the pixels changed; both are inside the compute time.
+/// the time to the thread taking it up is the wait. `act` applies the command and returns what
+/// the row and the pixels showed; it and the judgement are inside the compute time.
 pub fn time_command(
     kind: Kind,
+    expected: &str,
     delivered: Instant,
-    act: impl FnOnce() -> Result<(String, bool), String>,
+    act: impl FnOnce() -> Result<Observed, String>,
 ) -> Result<Sample, String> {
     sleep_until(delivered);
     let taken = Instant::now();
-    let (shown, seen) = act()?;
+    let observed = act()?;
+    let (seen, why) = judge(kind, expected, &observed);
     let done = Instant::now();
     Ok(Sample {
         kind,
         wait_ns: elapsed_ns(delivered, taken),
         compute_ns: elapsed_ns(taken, done),
         seen,
-        shown,
+        shown: observed.shown,
+        expected: expected.to_owned(),
+        why,
     })
 }
 
@@ -301,6 +357,24 @@ struct Console {
     log: FileLog,
     /// The newest frame's time, which the audited entry carries.
     time_ns: i64,
+    /// The pixels before the command being measured.
+    baseline: Vec<u8>,
+    /// Whether the last tool entry changed the pixels before its row was redrawn.
+    tool_drawn: Option<bool>,
+    /// An aircraft on the newest frame's scope, which the tool entry draws to.
+    target: Option<u32>,
+    fault: Fault,
+}
+
+/// A deliberate fault in the measuring path, so a test can drive a command whose effect is missing
+/// through the real console and runtime. A product run uses `Fault::None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    None,
+    /// The tool entry is not applied, but its row is still drawn.
+    ToolNotApplied,
+    /// The line for this kind is replaced by another.
+    Line(Kind, &'static str),
 }
 
 impl Console {
@@ -321,8 +395,18 @@ impl Console {
 
     /// A tool entry: the row says what it did, or why it was refused.
     fn tool(&mut self, command: oa_display::core::ctl_tools::CtlCommand) -> Result<String, String> {
-        match self.input(&LogInput::CtlApply(command)).evidence {
-            Evidence::Control(_) => self.row(&ctl_label(command)),
+        let applied = if self.fault == Fault::ToolNotApplied {
+            Evidence::Control([0; 32])
+        } else {
+            self.input(&LogInput::CtlApply(command)).evidence
+        };
+        match applied {
+            Evidence::Control(_) => {
+                self.tool_drawn = Some(
+                    regional_pixels(&self.runtime).is_ok_and(|p| p != self.baseline.as_slice()),
+                );
+                self.row(&ctl_label(command))
+            }
             Evidence::Refused(reason) => self.row(&reason),
             other => Err(format!("unexpected evidence {}", other.line())),
         }
@@ -383,6 +467,15 @@ impl Console {
 /// of `config.period_ms`, one command in each from the fixed list, with the log and the audit
 /// file in `dir` (a new directory the caller names).
 pub fn measure(config: &ResponseConfig, dir: &Path) -> Result<ResponseReport, String> {
+    measure_with(config, dir, Fault::None)
+}
+
+/// As [`measure`], with `fault` put into the measuring path.
+pub fn measure_with(
+    config: &ResponseConfig,
+    dir: &Path,
+    fault: Fault,
+) -> Result<ResponseReport, String> {
     let run = config.run;
     if run.seconds == 0 || run.seconds > MAX_INTERVALS {
         return Err(format!("intervals must be 1..={MAX_INTERVALS}"));
@@ -415,6 +508,10 @@ pub fn measure(config: &ResponseConfig, dir: &Path) -> Result<ResponseReport, St
         runtime,
         log,
         time_ns: 0,
+        baseline: Vec::new(),
+        tool_drawn: None,
+        target: None,
+        fault,
     };
     let step = |console: &mut Console, second: u32| -> Result<(), String> {
         let stamp = Stamp {
@@ -427,6 +524,7 @@ pub fn measure(config: &ResponseConfig, dir: &Path) -> Result<ResponseReport, St
             .apply_strict(&mut console.runtime, &LogInput::Step { batch, stamp })?;
         if let Some(frame) = applied.frame {
             console.time_ns = frame.surveillance.time_ns;
+            console.target = frame.surveillance.tracks.first().map(|t| t.address);
         }
         Ok(())
     };
@@ -439,7 +537,6 @@ pub fn measure(config: &ResponseConfig, dir: &Path) -> Result<ResponseReport, St
     let mut samples = Vec::new();
     let mut setups = Vec::new();
     let mut late = 0u32;
-    let mut baseline: Vec<u8> = Vec::new();
     let start = Instant::now() + period;
     for k in 0..run.seconds {
         let slot = start + period * k;
@@ -461,20 +558,42 @@ pub fn measure(config: &ResponseConfig, dir: &Path) -> Result<ResponseReport, St
             ))?;
         }
         console.row(&format!("READY {k}"))?;
-        baseline.clear();
-        baseline.extend_from_slice(regional_pixels(&console.runtime)?);
+        console.baseline.clear();
+        let pixels = regional_pixels(&console.runtime)?.to_vec();
+        console.baseline = pixels;
         setups.push(elapsed_ns(before_setup, Instant::now()));
         let delivered = slot + Duration::from_nanos(draw.offset_ns(period_ns));
-        let line = kind.line(first, other);
+        let line = match fault {
+            Fault::Line(faulty, text) if faulty == kind => text.to_owned(),
+            _ if kind == Kind::DisplayOnly => kind.line(
+                console
+                    .target
+                    .ok_or("no aircraft on the scope to draw to")?,
+                other,
+            ),
+            _ => kind.line(first, other),
+        };
+        let expected = expected_text(kind, first, other);
         let console = &mut console;
-        let baseline = &baseline;
-        let sample = time_command(kind, delivered, || {
+        console.tool_drawn = None;
+        let sample = time_command(kind, &expected, delivered, || {
             let shown = console.take(&line, first)?;
-            let changed =
-                regional_pixels(&console.runtime).is_ok_and(|now| now != baseline.as_slice());
-            Ok((shown, changed))
+            let row_changed = regional_pixels(&console.runtime)
+                .is_ok_and(|now| now != console.baseline.as_slice());
+            Ok(Observed {
+                shown,
+                row_changed,
+                tool_drawn: console.tool_drawn,
+            })
         })?;
         samples.push(sample);
+    }
+    let mut audit_records = 0u64;
+    if let Some(checkpoint) = crate::runtime::regional_entry_checkpoint(&console.runtime) {
+        oa_audit_log::shell::read_records(&dir.join(AUDIT_FILE), checkpoint, &mut |_| {
+            audit_records += 1;
+        })
+        .map_err(|error| format!("audit file: {error:?}"))?;
     }
     let summary = console.log.finish();
     if let Some(stop) = &summary.stop {
@@ -492,6 +611,7 @@ pub fn measure(config: &ResponseConfig, dir: &Path) -> Result<ResponseReport, St
         clock_resolution_ns: clock_resolution_ns(),
         late_cutoffs: late,
         setup_median_ns: percentile(&mut setups, 50),
+        audit_records,
         samples,
     })
 }
