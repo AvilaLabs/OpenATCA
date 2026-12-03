@@ -542,9 +542,64 @@ struct Out {
     /// rest, where each radar's plots are of one aircraft and the key joins the radars.
     wj_one_radar: usize,
     wj_cross: usize,
+    wj_unclear: usize,
+    /// Share of the commonest aircraft in each radar's plots (3 or more) on a wrong-join key.
+    purity: Vec<f64>,
     dup_s: i64,
     last_dup_s: Option<i64>,
     joins: u64,
+}
+
+/// How a key fed by plots of two aircraft is mixed.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum WjClass {
+    /// Some radar supplied 3 or more plots of each of two aircraft.
+    OneRadarMixed,
+    /// Each radar with 3 or more plots is at least 90 % one aircraft, and the radars disagree
+    /// about which.
+    CrossRadar,
+    Unclear,
+}
+
+/// Classifies a key from its plot counts by (radar ordinal in the site list, aircraft), and
+/// returns each radar's purity (share of its commonest aircraft; radars with 3 plots or more).
+/// The radars are the ones present on the key, whatever their ordinals.
+fn classify(per: &BTreeMap<(u16, u32), usize>) -> (WjClass, Vec<f64>) {
+    let mut radars: Vec<u16> = per.keys().map(|k| k.0).collect();
+    radars.dedup();
+    let mut mixed = false;
+    let mut pur = Vec::new();
+    let mut top: Vec<u32> = Vec::new();
+    let mut all_pure = true;
+    for r in radars {
+        let counts: Vec<(u32, usize)> = per
+            .iter()
+            .filter(|((rr, _), _)| *rr == r)
+            .map(|((_, l), n)| (*l, *n))
+            .collect();
+        let total: usize = counts.iter().map(|c| c.1).sum();
+        mixed |= counts.iter().filter(|c| c.1 >= 3).count() > 1;
+        if total < 3 {
+            continue;
+        }
+        let (l, n) = counts
+            .iter()
+            .copied()
+            .max_by_key(|c| (c.1, std::cmp::Reverse(c.0)))
+            .unwrap();
+        let p = n as f64 / total as f64;
+        pur.push(p);
+        all_pure &= p >= 0.9;
+        top.push(l);
+    }
+    let class = if mixed {
+        WjClass::OneRadarMixed
+    } else if all_pure && top.len() >= 2 && top.iter().any(|l| *l != top[0]) {
+        WjClass::CrossRadar
+    } else {
+        WjClass::Unclear
+    };
+    (class, pur)
 }
 
 /// A fresh track: its key, forecast position, position at its last plot and that plot's time.
@@ -720,16 +775,12 @@ fn run(paths: &[Vec<Pt>], seen: Seen, err: bool, seed: u64, mode: Mode) -> Out {
             for i in (0..a.key.len()).filter(|&i| a.key[i] == *key) {
                 *per.entry((a.radar[i], a.label[i])).or_default() += 1;
             }
-            let mixed = (0..2u16).any(|r| {
-                per.iter()
-                    .filter(|((rr, _), n)| *rr == r && **n >= 3)
-                    .count()
-                    > 1
-            });
-            if mixed {
-                o.wj_one_radar += 1;
-            } else {
-                o.wj_cross += 1;
+            let (class, pur) = classify(&per);
+            o.purity.extend(pur);
+            match class {
+                WjClass::OneRadarMixed => o.wj_one_radar += 1,
+                WjClass::CrossRadar => o.wj_cross += 1,
+                WjClass::Unclear => o.wj_unclear += 1,
             }
         }
     }
@@ -942,19 +993,28 @@ fn real_encounters_report() {
                 .filter(|b| e.dvert >= **b)
                 .count()];
                 let k = format!(
-                    "{mn}: dist {db}, vert {vb}, {:?}, keys with one radar mixed {}, keys joined across radars {}",
+                    "{mn}: dist {db}, vert {vb}, {:?}, keys: one radar mixed {}, cross-radar {}, unclear {}",
                     shape_of(&ss, e),
                     o.wj_one_radar,
-                    o.wj_cross
+                    o.wj_cross,
+                    o.wj_unclear
                 );
                 *table.entry(k).or_default() += 1;
             }
-            let (one, cross): (usize, usize) = outs
-                .iter()
-                .fold((0, 0), |a, o| (a.0 + o.wj_one_radar, a.1 + o.wj_cross));
+            let sum = |f: fn(&Out) -> usize| outs.iter().map(f).sum::<usize>();
+            let mut pur: Vec<f64> = outs.iter().flat_map(|o| o.purity.iter().copied()).collect();
             text += &format!(
-                "WRONG JOINS both-see-both err0 {mn}: keys where one radar's own plots mix both aircraft {one}, keys where each radar is pure and the key joins them {cross}\n"
+                "WRONG JOINS both-see-both err0 {mn}: one radar mixed {}, cross-radar {}, unclear {}\n",
+                sum(|o| o.wj_one_radar),
+                sum(|o| o.wj_cross),
+                sum(|o| o.wj_unclear)
             );
+            text += &hist(
+                "  purity per radar (share of commonest aircraft)",
+                &[0.0, 0.5, 0.6, 0.7, 0.8, 0.9, 1.001],
+                &pur,
+            );
+            pur.clear();
             for (k, n) in table {
                 text += &format!("  {n} pair(s): {k}\n");
             }
@@ -1144,4 +1204,23 @@ fn the_turn_measure_reads_a_straight_line_as_zero_and_a_turn_as_its_rate() {
 #[test]
 fn a_missing_clip_skips_cleanly() {
     assert!(load("/nonexistent/clip.oaf", 0.0, 1.0).is_none());
+}
+
+// REQ: OA-TRK-323
+#[test]
+fn the_wrong_join_classifier_reads_radars_by_their_ordinals() {
+    let m = |v: &[((u16, u32), usize)]| v.iter().copied().collect::<BTreeMap<_, _>>();
+    // Radar 8 supplies 4 plots of each aircraft: one radar mixed.
+    let (c, _) = classify(&m(&[((8, 0), 4), ((8, 1), 4), ((9, 0), 5)]));
+    assert_eq!(c, WjClass::OneRadarMixed);
+    // Radar 8 is aircraft 0, radar 9 aircraft 1, both pure: cross-radar.
+    let (c, p) = classify(&m(&[((8, 0), 9), ((9, 1), 10)]));
+    assert_eq!(c, WjClass::CrossRadar);
+    assert_eq!(p, [1.0, 1.0]);
+    // Radar 8 is 80 % aircraft 0 (2 plots of the other): neither.
+    let (c, _) = classify(&m(&[((8, 0), 8), ((8, 1), 2), ((9, 1), 10)]));
+    assert_eq!(c, WjClass::Unclear);
+    // Both radars agree on one aircraft: unclear, not a cross-radar join.
+    let (c, _) = classify(&m(&[((8, 0), 9), ((9, 0), 10), ((9, 1), 1)]));
+    assert_eq!(c, WjClass::Unclear);
 }
