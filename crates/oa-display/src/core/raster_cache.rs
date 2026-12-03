@@ -1122,6 +1122,7 @@ mod tests {
     fn the_scratch_is_sized_from_the_caps_and_refuses_what_cannot_be_counted() {
         let s = raster_scratch_new(&caps()).unwrap();
         assert_eq!(s.order.len(), 128 + 256 + 128 + 512 + 128);
+        assert!(std::ptr::eq(raster_scratch_order(&s), &s.order));
         let huge = ListCaps {
             lines: usize::MAX,
             ..caps()
@@ -1136,5 +1137,6 @@ mod tests {
         let c = static_cache_new(&spec).unwrap();
         assert_eq!(static_cache_bytes(&c), 31 * 4 * 17 + 3 * 4 * 17);
         assert_eq!(static_cache_stats(&c), StaticCacheStats::default());
+        assert!(std::ptr::eq(static_cache_background(&c), &c.bg));
     }
 }

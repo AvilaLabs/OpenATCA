@@ -48,6 +48,7 @@ fn ok<T2>(r: Result<T2, Refusal>) -> Result<(), Refusal> {
     r.map(|_| ())
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn config_limits_are_exact_and_checked_in_order() {
     let mk = |w, a| {
@@ -85,11 +86,13 @@ fn config_limits_are_exact_and_checked_in_order() {
     assert_eq!(t.len(), 0);
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn capacity_is_our_own_limit_of_1024() {
     assert_eq!(MAX_HOLDS, 1024);
 }
 
+// REQ: OA-FLT-056
 #[test]
 fn efc_at_entry_time_and_the_limit_ahead_are_exact() {
     let mut t = table();
@@ -130,6 +133,7 @@ fn efc_at_entry_time_and_the_limit_ahead_are_exact() {
     }
 }
 
+// REQ: OA-FLT-057
 #[test]
 fn extreme_times_do_not_overflow() {
     let mut t = table();
@@ -162,6 +166,7 @@ fn extreme_times_do_not_overflow() {
     assert_eq!(out[0].state, DueState::Passed { ns: i64::MAX });
 }
 
+// REQ: OA-FLT-057
 #[test]
 fn due_state_boundaries_are_exact() {
     let mut t = table();
@@ -185,6 +190,7 @@ fn due_state_boundaries_are_exact() {
     assert_eq!(out[0].state, DueState::NoEfc);
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn field_limits_are_exact() {
     let mut t = table();
@@ -226,6 +232,7 @@ fn field_limits_are_exact() {
     assert_eq!(t.get(6).unwrap().record.leg, Leg::DistanceTenthNm(1));
 }
 
+// REQ: OA-FLT-055
 #[test]
 fn enter_stores_everything_and_returns_the_audit_record() {
     let mut t = table();
@@ -278,6 +285,7 @@ fn enter_stores_everything_and_returns_the_audit_record() {
     assert_eq!(t.counts().accepted, 1);
 }
 
+// REQ: OA-FLT-055
 #[test]
 fn amend_replaces_the_whole_record_by_compare_and_set() {
     let mut t = with_one();
@@ -335,6 +343,7 @@ fn amend_replaces_the_whole_record_by_compare_and_set() {
     assert_eq!(t.counts().accepted, 2);
 }
 
+// REQ: OA-FLT-056
 #[test]
 fn revise_and_withdraw_change_only_the_efc() {
     let mut t = with_one();
@@ -373,6 +382,7 @@ fn revise_and_withdraw_change_only_the_efc() {
     );
 }
 
+// REQ: OA-FLT-056
 #[test]
 fn an_efc_is_never_lost_by_omission() {
     let mut t = table();
@@ -393,6 +403,7 @@ fn an_efc_is_never_lost_by_omission() {
     });
 }
 
+// REQ: OA-FLT-056
 #[test]
 fn time_never_goes_back_for_one_hold() {
     let mut t = with_one();
@@ -419,6 +430,7 @@ fn time_never_goes_back_for_one_hold() {
     assert_eq!(ok(t.cancel(1, 4, 1, T + 20)), Ok(()));
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn a_second_enter_is_refused_never_a_replace() {
     let mut t = with_one();
@@ -430,6 +442,7 @@ fn a_second_enter_is_refused_never_a_replace() {
     assert_eq!(t.len(), 1);
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn unknown_flights_are_named() {
     let mut t = with_one();
@@ -444,6 +457,7 @@ fn unknown_flights_are_named() {
     refused_with(&mut t, Refusal::UnknownHold, |t| ok(t.cancel(2, 1, 1, T)));
 }
 
+// REQ: OA-FLT-055
 #[test]
 fn cancel_removes_the_hold_and_returns_it() {
     let mut t = table();
@@ -485,6 +499,7 @@ fn cancel_removes_the_hold_and_returns_it() {
     assert_eq!(out[1].flight, 9);
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn the_1025th_hold_is_refused_by_its_own_name_and_count() {
     let mut t = table();
@@ -513,6 +528,7 @@ fn the_1025th_hold_is_refused_by_its_own_name_and_count() {
     assert_eq!(t.counts().refused(Refusal::TableFull), 2);
 }
 
+// REQ: OA-FLT-057
 #[test]
 fn the_due_list_has_the_stated_order() {
     let mut t = table();
@@ -568,6 +584,7 @@ fn the_due_list_has_the_stated_order() {
     assert_eq!(out.iter().position(|d| d.flight == 10), Some(8));
 }
 
+// REQ: OA-FLT-057
 #[test]
 fn the_due_list_is_never_truncated_and_writes_nothing_when_refused() {
     let mut t = table();
@@ -589,6 +606,7 @@ fn the_due_list_is_never_truncated_and_writes_nothing_when_refused() {
     assert_eq!(table().due_list(T, &mut []), Ok(0));
 }
 
+// REQ: OA-FLT-057
 #[test]
 fn a_now_before_an_entry_is_refused_by_name() {
     let mut t = with_one();
@@ -605,6 +623,7 @@ fn a_now_before_an_entry_is_refused_by_name() {
     });
 }
 
+// REQ: OA-FLT-058
 #[test]
 fn the_stack_is_by_altitude_and_shows_shared_altitudes_without_dropping_any() {
     let mut t = table();
@@ -664,6 +683,7 @@ fn the_stack_is_by_altitude_and_shows_shared_altitudes_without_dropping_any() {
     assert_eq!((out[0].flag, out[1].flag), (Alone, Alone));
 }
 
+// REQ: OA-FLT-058
 #[test]
 fn a_stack_refuses_a_short_slice_and_an_unstated_fix_and_writes_nothing() {
     let mut t = table();
@@ -685,6 +705,7 @@ fn a_stack_refuses_a_short_slice_and_an_unstated_fix_and_writes_nothing() {
     assert_eq!(t.stack(&fix(2), &mut []), Ok(0));
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn every_refusal_has_its_own_counter_and_is_reached() {
     // `VersionExhausted` is reached by the unit test in `table.rs`.
@@ -734,6 +755,7 @@ fn every_refusal_has_its_own_counter_and_is_reached() {
     assert_eq!(t.counts().accepted, 2);
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn checks_run_in_the_documented_order() {
     // The order is the order of REFUSALS. Each case has two faults at once; the earlier wins.
@@ -782,6 +804,7 @@ fn checks_run_in_the_documented_order() {
     assert_eq!(t.enter(&f3, 1, T), Err(Refusal::EfcNotAfterEntry));
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn lost_by_amend_and_full_table_and_lists_come_in_their_place() {
     let mut t = with_one();
@@ -864,6 +887,7 @@ fn lost_by_amend_and_full_table_and_lists_come_in_their_place() {
     assert_eq!(t.stack(&fix(1), &mut []), Err(Refusal::OutputTooShort));
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn every_refusal_leaves_the_table_unchanged_byte_for_byte() {
     // Many holds, then one refusal of every kind, each compared with a clone.
@@ -926,6 +950,7 @@ fn every_refusal_leaves_the_table_unchanged_byte_for_byte() {
     assert!(!c.same_state(&table()));
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn the_table_does_not_depend_on_the_order_of_entry() {
     let mut a = table();
@@ -957,6 +982,7 @@ fn passed_hold() -> HoldTable {
     t
 }
 
+// REQ: OA-FLT-056
 #[test]
 fn an_amend_with_an_unchanged_efc_is_not_checked_against_the_time() {
     // The stored EFC is T + 50; amend at times where it is far ahead, one ahead, now, passed.
@@ -982,6 +1008,7 @@ fn an_amend_with_an_unchanged_efc_is_not_checked_against_the_time() {
     assert_eq!(out[0].altitude_ft, Some(5));
 }
 
+// REQ: OA-FLT-056
 #[test]
 fn an_amend_that_changes_the_efc_is_checked_as_an_enter_is() {
     let mut t = passed_hold();
@@ -1011,6 +1038,7 @@ fn an_amend_that_changes_the_efc_is_checked_as_an_enter_is() {
     );
 }
 
+// REQ: OA-FLT-056
 #[test]
 fn enter_revise_and_withdraw_keep_their_efc_checks() {
     let mut t = passed_hold();
@@ -1025,6 +1053,7 @@ fn enter_revise_and_withdraw_keep_their_efc_checks() {
     assert_eq!(ok(t.withdraw_efc(1, 1, 2, now)), Ok(()));
 }
 
+// REQ: OA-FLT-057
 #[test]
 fn the_noefc_order_is_by_entry_and_an_amend_does_not_reset_it() {
     let mut t = table();
@@ -1048,6 +1077,7 @@ fn the_noefc_order_is_by_entry_and_an_amend_does_not_reset_it() {
     assert_eq!(t.due_list(T + 90, &mut out), Ok(3));
 }
 
+// REQ: OA-FLT-056
 #[test]
 fn entered_fields_never_change_and_changed_fields_follow_every_write() {
     let mut t = with_one(); // entered by 7 at T
@@ -1084,6 +1114,7 @@ fn entered_fields_never_change_and_changed_fields_follow_every_write() {
     );
 }
 
+// REQ: OA-FLT-055
 #[test]
 fn an_enter_after_a_cancel_begins_a_new_hold() {
     let mut t = with_one();
@@ -1107,6 +1138,7 @@ fn reentered() -> HoldTable {
     t
 }
 
+// REQ: OA-FLT-055
 #[test]
 fn a_late_call_with_the_old_hold_s_version_is_refused_on_the_new_hold() {
     let mut t = reentered();
@@ -1134,6 +1166,7 @@ fn a_late_call_with_the_old_hold_s_version_is_refused_on_the_new_hold() {
     assert_eq!(ok(t.cancel(1, 3, 1, T + 10)), Ok(()));
 }
 
+// REQ: OA-FLT-055
 #[test]
 fn versions_rise_across_flights_and_a_refused_write_takes_no_number() {
     let mut t = table();

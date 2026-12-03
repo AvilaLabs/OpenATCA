@@ -445,6 +445,7 @@ mod tests {
 
     // The one refusal that no sequence of operations can reach in a test: the counter cannot be
     // counted to `u64::MAX`, so it is set directly.
+    // REQ: OA-FLT-055
     #[test]
     fn an_exhausted_counter_refuses_every_write_but_a_cancel() {
         let mut t = HoldTable::new(Config {
@@ -504,6 +505,7 @@ mod tests {
         assert_eq!(t.enter(&e(1), 1, 0), Err(Refusal::VersionExhausted));
     }
 
+    // REQ: OA-FLT-054
     #[test]
     fn a_cancel_resets_the_vacated_slot() {
         let mut t = HoldTable::new(Config {

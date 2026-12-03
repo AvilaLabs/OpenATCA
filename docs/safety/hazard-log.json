@@ -1107,7 +1107,14 @@
     "OA-FLT-050",
     "OA-FLT-051",
     "OA-FLT-052",
-    "OA-FLT-053"
+    "OA-FLT-053",
+    "OA-DSP-120",
+    "OA-DSP-121",
+    "OA-FLT-054",
+    "OA-FLT-055",
+    "OA-FLT-056",
+    "OA-FLT-057",
+    "OA-FLT-058"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -5277,7 +5284,8 @@
         "OA-ENC-023",
         "OA-CA-060",
         "OA-RWY-030",
-        "OA-CA-061"
+        "OA-CA-061",
+        "OA-DSP-121"
       ],
       "source_refs": [
         {
@@ -5666,6 +5674,16 @@
           "requirement_id": "OA-CA-061",
           "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
           "test_name": "a_suppression_whose_track_was_lost_is_audited_as_track_lost"
+        },
+        {
+          "requirement_id": "OA-DSP-121",
+          "file": "crates/oa-terminal-aids/tests/in_trail.rs",
+          "test_name": "sweep_of_20000_cases_matches_the_reference"
+        },
+        {
+          "requirement_id": "OA-DSP-121",
+          "file": "crates/oa-terminal-aids/tests/in_trail.rs",
+          "test_name": "full_capacity_is_accepted_and_one_more_is_refused"
         }
       ],
       "proof_refs": [
@@ -9287,7 +9305,12 @@
         "OA-WS-003",
         "OA-REG-071",
         "OA-REG-072",
-        "OA-DSP-118"
+        "OA-DSP-118",
+        "OA-FLT-054",
+        "OA-FLT-055",
+        "OA-FLT-056",
+        "OA-FLT-057",
+        "OA-FLT-058"
       ],
       "source_refs": [
         {
@@ -9665,6 +9688,51 @@
           "requirement_id": "OA-DSP-118",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "a_level_bust_shows_the_alt_tag_and_is_counted_until_the_track_returns"
+        },
+        {
+          "requirement_id": "OA-FLT-054",
+          "file": "crates/oa-hold/tests/limits.rs",
+          "test_name": "a_second_enter_is_refused_never_a_replace"
+        },
+        {
+          "requirement_id": "OA-FLT-054",
+          "file": "crates/oa-hold/tests/limits.rs",
+          "test_name": "every_refusal_leaves_the_table_unchanged_byte_for_byte"
+        },
+        {
+          "requirement_id": "OA-FLT-055",
+          "file": "crates/oa-hold/tests/limits.rs",
+          "test_name": "a_late_call_with_the_old_hold_s_version_is_refused_on_the_new_hold"
+        },
+        {
+          "requirement_id": "OA-FLT-055",
+          "file": "crates/oa-hold/tests/limits.rs",
+          "test_name": "amend_replaces_the_whole_record_by_compare_and_set"
+        },
+        {
+          "requirement_id": "OA-FLT-056",
+          "file": "crates/oa-hold/tests/limits.rs",
+          "test_name": "an_efc_is_never_lost_by_omission"
+        },
+        {
+          "requirement_id": "OA-FLT-056",
+          "file": "crates/oa-hold/tests/limits.rs",
+          "test_name": "an_amend_with_an_unchanged_efc_is_not_checked_against_the_time"
+        },
+        {
+          "requirement_id": "OA-FLT-057",
+          "file": "crates/oa-hold/tests/limits.rs",
+          "test_name": "the_due_list_has_the_stated_order"
+        },
+        {
+          "requirement_id": "OA-FLT-057",
+          "file": "crates/oa-hold/tests/limits.rs",
+          "test_name": "the_due_list_is_never_truncated_and_writes_nothing_when_refused"
+        },
+        {
+          "requirement_id": "OA-FLT-058",
+          "file": "crates/oa-hold/tests/limits.rs",
+          "test_name": "the_stack_is_by_altitude_and_shows_shared_altitudes_without_dropping_any"
         }
       ],
       "proof_refs": []
@@ -9745,7 +9813,8 @@
         "OA-MATH-037",
         "OA-MATH-038",
         "OA-MATH-039",
-        "OA-RWY-014"
+        "OA-RWY-014",
+        "OA-DSP-120"
       ],
       "source_refs": [
         {
@@ -10077,6 +10146,16 @@
           "requirement_id": "OA-RWY-014",
           "file": "crates/oa-runway/src/final_monitor.rs",
           "test_name": "kord_parallel_pair_uses_public_runway_geometry"
+        },
+        {
+          "requirement_id": "OA-DSP-120",
+          "file": "crates/oa-terminal-aids/tests/crda.rs",
+          "test_name": "sweep_of_20000_cases_matches_the_reference"
+        },
+        {
+          "requirement_id": "OA-DSP-120",
+          "file": "crates/oa-terminal-aids/tests/crda.rs",
+          "test_name": "each_condition_alone_gives_no_ghost"
         }
       ],
       "proof_refs": [
@@ -19956,6 +20035,48 @@
       "function": "sector_combine_and_split",
       "hazard_id": "HZ-COORDINATION-001",
       "rationale": "A change that silently left out flights or sectors past a limit would orphan them."
+    },
+    {
+      "id": "OA-DSP-120",
+      "function": "terminal_aids",
+      "hazard_id": "HZ-GEOMETRY-001",
+      "rationale": "A ghost at the wrong place would space an aircraft against a point that is not there."
+    },
+    {
+      "id": "OA-DSP-121",
+      "function": "terminal_aids",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "A pair reported clear while below its required separation, or left out, would hide a loss of separation."
+    },
+    {
+      "id": "OA-FLT-054",
+      "function": "holds_table",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "A hold silently replaced, or accepted with no fix, would lose an aircraft from the list of those told to hold."
+    },
+    {
+      "id": "OA-FLT-055",
+      "function": "holds_table",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "A late change meant for a cancelled hold would change a new hold for the same flight."
+    },
+    {
+      "id": "OA-FLT-056",
+      "function": "holds_table",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "An expect-further-clearance time dropped without a word would leave a holding aircraft with no time to act on."
+    },
+    {
+      "id": "OA-FLT-057",
+      "function": "holds_table",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "A due list that left out a hold, or put a passed time below a later one, would leave a holding aircraft forgotten."
+    },
+    {
+      "id": "OA-FLT-058",
+      "function": "holds_table",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "Two aircraft holding at one fix and altitude, shown as one or not marked, would hide a loss of separation."
     }
   ],
   "unresolved_requirement_assessments": []

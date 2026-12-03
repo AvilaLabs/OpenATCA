@@ -22,6 +22,9 @@ it first.
 
 | Found | Defect | Method | Fix |
 |---|---|---|---|
+| 2026-12-02 | The altitude check and the ownership mark used an assigned altitude, interim altitude or owner that the source had marked in doubt, against OA-FLT-045 | Review (reading the code to write a test for a surviving mutant; mutation testing did not name it) | On `wip/after-next`, in the next train |
+| 2026-12-02 | One radar-only aircraft with two tracks: every plot fits both, so every plot is held and both tracks starve (capacity target 22: 13 plots held in a row) | Scale run (64-radar fusion, synthetic traffic) | Open, variants being measured on `wip/cap-fusion` |
+| 2026-12-02 | A sector change could leave a flight with nobody working it and no flag: one accepted early by a position that then closes, and an open handoff toward a sector that moves | Review (of the new library) | b6f6036, in `wip/fourth` |
 | 2026-12-02 | Two radars confirming one aircraft in the same second each started a track. Not a defect: E7 and OA-TRK-323 keep both and flag them. The capacity test had assumed one track per aircraft | Unit or integration test (the 300-target, 64-radar fusion test) | Test being changed on `wip/cap-fusion` |
 | 2026-12-02 | A full ADS-B queue refused the same 208 aircraft's reports every second | Unit or integration test (the 10,500-target capacity test) | Queue size raised on `wip/cap-fusion`; the spread of losses is open |
 | 2026-12-02 | A failed or full input log stopped the live session | Review (while writing the requirement text) | In progress on `wip/input-log` |

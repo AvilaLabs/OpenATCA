@@ -129,6 +129,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-cov-check"
+version = "0.0.1"
+dependencies = [
+ "oa-ca",
+ "oa-geo",
+ "oa-safety",
+ "oa-sensorsim",
+ "oa-track",
+]
+
+[[package]]
 name = "oa-csv"
 version = "0.0.1"
 
@@ -500,6 +511,13 @@ dependencies = [
 [[package]]
 name = "oa-techops"
 version = "0.0.1"
+
+[[package]]
+name = "oa-terminal-aids"
+version = "0.0.1"
+dependencies = [
+ "oa-math",
+]
 
 [[package]]
 name = "oa-tfms"

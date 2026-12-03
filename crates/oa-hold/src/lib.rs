@@ -345,6 +345,7 @@ impl Counts {
 mod tests {
     use super::*;
 
+    // REQ: OA-FLT-054
     #[test]
     fn counts_saturate_and_each_reason_has_its_own_slot() {
         let mut c = Counts::ZERO;

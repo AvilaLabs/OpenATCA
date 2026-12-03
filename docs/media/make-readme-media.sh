@@ -16,7 +16,7 @@ cd "$root"
 cargo_cmd="${CARGO:-cargo}"
 work="${WORK:-$(mktemp -d)}"
 mkdir -p "$work"
-png_frame="${PNG_FRAME:-10}"   # frame index of the still (2 s a frame from the 300 s start): alert open, both blocks readable
+png_frame="${PNG_FRAME:-16}"   # frame index of the still (2 s a frame from the 300 s start): alert open, both blocks readable
 
 # Where the synthetic clip is centred, the window and the view. Keep in step with the example.
 centre="40.0,-100.0"

@@ -213,6 +213,7 @@ fn note(c: &mut Cov, op: &Op, out: Outcome, m: &Model, t: &mut HoldTable) {
     }
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn twenty_thousand_random_sequences_match_the_reference_model() {
     let mut cov = Cov::default();
@@ -302,6 +303,7 @@ fn universe_ops(m: &Model, t: i64) -> Vec<Op> {
     v
 }
 
+// REQ: OA-FLT-054
 #[test]
 fn every_sequence_of_depth_three_over_two_flights_two_fixes_three_times() {
     fn go(t: &HoldTable, m: &Model, depth: u32, path: &mut Vec<Op>, c: &mut (u64, u64, u64)) {

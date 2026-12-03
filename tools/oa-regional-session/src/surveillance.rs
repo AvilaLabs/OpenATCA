@@ -485,6 +485,11 @@ pub(crate) fn scope_model(s: &Surveillance) -> &Model {
     oa_scope_replay::frame::replay_model(&s.scope)
 }
 
+/// The bytes of one entry of a map by aircraft address: the key and the value, stored apart.
+const fn address_entry_bytes<V>() -> usize {
+    core::mem::size_of::<u32>() + core::mem::size_of::<V>()
+}
+
 /// Reads the size of every buffer of the surveillance, for the scale tool's memory report. Read
 /// only; nothing in the session uses it. The scope's target set, scene index and scratch are
 /// private to their crates and come as address and length only.
@@ -523,35 +528,35 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
     rows.lower_bound(
         RUNTIME,
         "baro_seen map",
-        core::mem::size_of::<u32>() + core::mem::size_of::<BaroEvidence>(),
+        address_entry_bytes::<BaroEvidence>(),
         s.baro_seen.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
     );
     rows.lower_bound(
         RUNTIME,
         "track_callsigns map",
-        core::mem::size_of::<u32>() + core::mem::size_of::<TrackCallsignEvidence>(),
+        address_entry_bytes::<TrackCallsignEvidence>(),
         s.track_callsigns.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
     );
     rows.lower_bound(
         RUNTIME,
         "alt_conform map",
-        core::mem::size_of::<u32>() + core::mem::size_of::<AltConformSlot>(),
+        address_entry_bytes::<AltConformSlot>(),
         s.alt_conform.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
     );
     rows.lower_bound(
         RUNTIME,
         "first_reports map",
-        core::mem::size_of::<u32>() + core::mem::size_of::<FirstReport>(),
+        address_entry_bytes::<FirstReport>(),
         s.first_reports.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
     );
     rows.lower_bound(
         RUNTIME,
         "ground_transitions map",
-        core::mem::size_of::<u32>() + core::mem::size_of::<GroundCausality>(),
+        address_entry_bytes::<GroundCausality>(),
         s.ground_transitions.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
     );
@@ -993,7 +998,7 @@ fn append_first_reports(
         let Some((x, y)) = project(projection, report.lat_e7, report.lon_e7) else {
             continue;
         };
-        if x < rect.0 || x > rect.2 || y < rect.1 || y > rect.3 {
+        if !on_scope(rect, (x, y)) {
             continue;
         }
         let ink = oa_display::core::palette::DIM_TEXT;
@@ -1920,6 +1925,17 @@ fn tracker_config_for_profile(profile: SurveillanceProfile) -> oa_track::Tracker
     tracker_config
 }
 
+/// The lines the scope's list holds beyond the map and traffic: the selected conflict connector, the
+/// plus of every first report, one connector for each open alert, the dashes of the dashed ones and
+/// the rings of the alert markers.
+const fn interaction_lines(profile: &SurveillanceProfile) -> usize {
+    1 + profile.max_tracks * FIRST_REPORT_LINES
+        + profile.max_open_alerts
+        + CA_DASHED_CONNECTORS * CA_DASHES_PER_CONNECTOR
+        + oa_display::core::alert_markers::MAX_ALERT_MARKERS
+            * oa_display::core::alert_markers::ALERT_LINES_PER_MARKER
+}
+
 fn new_regional_scope(
     model: Model,
     cfg: SurveillanceConfig,
@@ -1970,12 +1986,7 @@ fn new_regional_scope(
     let interaction_caps = oa_display::list::ListCaps {
         // One current conflict connector and one label per retained active alert, and the dashes
         // of the doubted connectors that are dashed; MSAW markers add one dashed ring each (shared marker reservation).
-        lines: 1
-            + profile.max_tracks * FIRST_REPORT_LINES
-            + profile.max_open_alerts
-            + CA_DASHED_CONNECTORS * CA_DASHES_PER_CONNECTOR
-            + oa_display::core::alert_markers::MAX_ALERT_MARKERS
-                * oa_display::core::alert_markers::ALERT_LINES_PER_MARKER,
+        lines: interaction_lines(&profile),
         rects: 1,
         // The marker reservation is shared by MSAW and final-monitor. Runtime admission checks
         // their combined maximum against this existing per-profile row and header allowance.
@@ -2738,6 +2749,11 @@ fn scope_rect(projection: &oa_display::core::project::Projection) -> Option<(i32
         i32::try_from(bottom).ok()?,
     );
     (top <= bottom).then_some((0, top, right, bottom))
+}
+
+/// Whether the point is on the scope, its edges included. `rect` is [`scope_rect`]'s.
+fn on_scope((left, top, right, bottom): (i32, i32, i32, i32), (x, y): (i32, i32)) -> bool {
+    (left..=right).contains(&x) && (top..=bottom).contains(&y)
 }
 
 fn segment_intersects_rect(a: (i32, i32), b: (i32, i32), rect: (i32, i32, i32, i32)) -> bool {
@@ -14478,6 +14494,154 @@ mod tests {
             assert_eq!(s.first_reports.len(), 1);
         }
         Ok(())
+    }
+
+    // Only a report that starts a track, or restarts one after an implausible or late second report,
+    // is a first report; only a confirmation drops the one held.
+    // REQ: OA-REG-075
+    #[test]
+    fn a_first_report_is_held_for_a_start_or_restart_and_dropped_on_confirmation() {
+        let at = (410_000_000, -870_000_000);
+        let event = first_report_event(1, 7, true);
+        // Every counter stands at 5 before the report, so an equal counter is not a rise.
+        let before = TrackerStats {
+            started: 5,
+            confirmed: 5,
+            init_implausible: 5,
+            init_window_expired: 5,
+            ..TrackerStats::default()
+        };
+        let raised = |change: fn(&mut TrackerStats)| {
+            let mut after = before;
+            change(&mut after);
+            after
+        };
+        type Rise = fn(&mut TrackerStats);
+        let rises: [(Rise, bool); 5] = [
+            (|_| {}, false),
+            (|a| a.started += 1, true),
+            (|a| a.init_implausible += 1, true),
+            (|a| a.init_window_expired += 1, true),
+            (|a| a.confirmed += 1, false),
+        ];
+        for (index, (change, held)) in rises.into_iter().enumerate() {
+            let mut s = new_surveillance();
+            note_first_report(&mut s, &event, at, &before, &raised(change));
+            assert_eq!(s.first_reports.contains_key(&7), held, "case {index}");
+        }
+        let mut s = new_surveillance();
+        note_first_report(&mut s, &event, at, &before, &raised(|a| a.started += 1));
+        note_first_report(&mut s, &event, at, &before, &before);
+        assert_eq!(s.first_reports.len(), 1, "an ordinary update keeps it");
+        note_first_report(&mut s, &event, at, &before, &raised(|a| a.confirmed += 1));
+        assert!(s.first_reports.is_empty(), "a confirmation drops it");
+    }
+
+    // Turning the symbols on keeps the reports held; turning them off drops them.
+    // REQ: OA-REG-075
+    #[test]
+    fn turning_first_reports_off_drops_them_and_on_keeps_them() -> Result<(), String> {
+        let mut s = new_surveillance();
+        surveillance_begin(&mut s, SECOND_NS)?;
+        surveillance_event(&mut s, &first_report_event(1, 0x0010_0001, false))?;
+        surveillance_set_first_reports(&mut s, true);
+        assert_eq!(s.first_reports.len(), 1);
+        surveillance_set_first_reports(&mut s, false);
+        assert!(s.first_reports.is_empty());
+        Ok(())
+    }
+
+    // A symbol is drawn on every edge of the scope and one unit past none of them.
+    // REQ: OA-REG-075
+    #[test]
+    fn a_first_report_is_on_the_scope_up_to_and_including_each_edge() {
+        let rect = (0, 320, 1_599, 1_279);
+        for point in [
+            (0, 320),
+            (1_599, 1_279),
+            (0, 1_279),
+            (1_599, 320),
+            (800, 800),
+        ] {
+            assert!(on_scope(rect, point), "{point:?}");
+        }
+        for point in [(-1, 800), (1_600, 800), (800, 319), (800, 1_280)] {
+            assert!(!on_scope(rect, point), "{point:?}");
+        }
+    }
+
+    // The scope's list holds two lines for the first report of every track, beside the alert lines.
+    // REQ: OA-REG-075
+    #[test]
+    fn the_scope_reserves_two_lines_for_every_first_report() {
+        let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
+        profile.max_tracks = 10;
+        profile.max_open_alerts = 3;
+        let markers = oa_display::core::alert_markers::MAX_ALERT_MARKERS
+            * oa_display::core::alert_markers::ALERT_LINES_PER_MARKER;
+        assert_eq!(interaction_lines(&profile), 1 + 20 + 3 + 1_024 + markers);
+    }
+
+    #[test]
+    fn a_map_entry_is_its_key_and_its_value() {
+        assert_eq!(address_entry_bytes::<[u8; 24]>(), 28);
+    }
+
+    /// One track of `address` at `altitude_ft`, last measured at `second`, for the altitude check.
+    fn conformance_track(address: u32, second: i64, altitude_ft: i32) -> ObservedTrack {
+        ObservedTrack {
+            state_ns: second * SECOND_NS,
+            newest_source_ns: second * SECOND_NS,
+            address,
+            lat_e7: 0,
+            lon_e7: 0,
+            altitude_ft,
+            vertical_rate_fpm: 0,
+            east_mmps: 0,
+            north_mmps: 0,
+            r95_mm: 0,
+        }
+    }
+
+    fn assigned_policy(address: u32) -> TrafficBlockPolicy {
+        TrafficBlockPolicy {
+            address,
+            detail: TrafficBlockDetail::AltitudeOnly,
+            flight_callsign: None,
+            ground: oa_display::core::traffic::TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
+            assigned_ft: Some(30_000),
+            interim_ft: None,
+            owner_unit: None,
+        }
+    }
+
+    // The decision runs once for each track update: frames that repeat one update neither count it
+    // again nor drop the alert. A full table goes on judging the tracks it holds and takes no other.
+    // REQ: OA-DSP-118
+    #[test]
+    fn a_repeated_update_is_not_judged_twice_and_a_full_table_keeps_its_tracks() {
+        let mut s = new_surveillance();
+        s.profile.max_tracks = 1;
+        let policies = [assigned_policy(1), assigned_policy(2)];
+        let mut marked = |second: i64, altitude_ft: i32| -> Vec<u32> {
+            let tracks = [
+                conformance_track(1, second, altitude_ft),
+                conformance_track(2, second, altitude_ft),
+            ];
+            altitude_deviation_marks(&mut s, &tracks, &policies)
+                .iter()
+                .map(|mark| mark.address)
+                .collect()
+        };
+        assert!(marked(1, 30_000).is_empty());
+        assert!(marked(2, 30_000).is_empty());
+        for _ in 0..3 {
+            assert!(marked(3, 30_500).is_empty(), "one update outside");
+        }
+        for _ in 0..3 {
+            assert_eq!(marked(4, 30_600), [1], "the second update outside");
+        }
     }
 
     // A full table counts the report it cannot hold and never evicts a held aircraft.
