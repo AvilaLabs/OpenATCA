@@ -377,3 +377,19 @@ fn a_zero_length_leg_bound_is_the_point_bound() {
     // The bound is zero beside the leg and for a position on it.
     assert_eq!(leg_bound_m(a, a, p), 0.0);
 }
+
+// Derivation: the longest chord the bound is given for is 1,000 km. At that chord exactly it is
+// still taken, with the foot of a point 10^9 m away abeam the first end at that end, so it is the
+// distance less the bow margin and the slack. One metre longer, it is 0.
+// REQ: OA-FLT-060
+#[test]
+fn the_longest_chord_keeps_its_bound_and_a_longer_one_gives_zero() {
+    let far = [0.0, 1.0e9, 0.0];
+    let start = [0.0, 0.0, 0.0];
+    let s = LEG_LENGTH_FACTOR * BOUND_MAX_CHORD_M;
+    let expect = 1.0e9 - s * s / (4.0 * R_MIN_M) - BOUND_SLACK_M;
+    let at = leg_bound_m(far, start, [BOUND_MAX_CHORD_M, 0.0, 0.0]);
+    assert!((at - expect).abs() < 1e-3, "{at}");
+    let over = leg_bound_m(far, start, [BOUND_MAX_CHORD_M + 1.0, 0.0, 0.0]);
+    assert_eq!(over, 0.0);
+}

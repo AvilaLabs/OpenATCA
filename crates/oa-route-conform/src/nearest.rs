@@ -236,7 +236,7 @@ impl Search<'_> {
         } else if key == 2 * last {
             let leg = self.leg(last - 1)?;
             let g1 = along_m(&self.vertex(last)?, leg.azimuth2_deg);
-            if leg.distance_m > 0.0 && g1 > 0.0 {
+            if is_less(0.0, leg.distance_m) && g1 > 0.0 {
                 return Some(Place::PastEnd);
             }
         }
@@ -246,11 +246,7 @@ impl Search<'_> {
 
 /// Whether `(d, key)` beats `(bd, bkey)`: nearer, or as near and earlier in the route.
 fn beats(d: f64, key: usize, bd: f64, bkey: usize) -> bool {
-    match oa_math::cmp_canon_f64(d, bd) {
-        Ordering::Less => true,
-        Ordering::Equal => key < bkey,
-        Ordering::Greater => false,
-    }
+    oa_math::cmp_canon_f64(d, bd).then(key.cmp(&bkey)).is_lt()
 }
 
 /// The nearest point of the whole polyline `route` to `p`, not only of one leg. `None` when
