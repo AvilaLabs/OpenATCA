@@ -3871,6 +3871,7 @@ pub mod test_support {
         })
     }
 
+    #[allow(clippy::field_reassign_with_default)]
     pub fn sfdps_short_codes_adaptation() -> (RecordedAdaptation, i64) {
         let xml = br#"<ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX" source="AH" system="SLC" timestamp="2030-01-02T03:04:05.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi><flightPlan identifier="FP7"/><flightStatus fdpsFlightStatus="ACTIVE"/><departure><runwayPositionAndTime><runwayTime><actual time="2030-01-02T03:00:00Z"/></runwayTime></runwayPositionAndTime></departure><controllingUnit unitIdentifier="???"/></flight></message><message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX" source="TH" system="SLC" timestamp="2030-01-02T03:04:06.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi><flightPlan identifier="FP7"/><flightStatus fdpsFlightStatus="ACTIVE"/><flightIdentification aircraftIdentification="ABC123"/><aircraftDescription aircraftAddress="ABCDEF"/><controllingUnit unitIdentifier="ZXX" sectorIdentifier="03"/></flight></message></ns5:MessageCollection>"#;
         let receipt_ms = oa_fixm::parse_iso_ms(b"2030-01-02T03:04:07.250Z").unwrap();
@@ -3893,18 +3894,17 @@ pub mod test_support {
             payload: xml.to_vec(),
         };
         let payload_len = u64::try_from(frame.payload.len()).unwrap();
-        let counts = RecordingCounts {
-            total_frames: 1,
-            total_bytes: payload_len,
-            total_decoded_bytes: payload_len,
-            ..RecordingCounts::default()
-        };
+        let mut counts = RecordingCounts::default();
+        counts.total_frames = 1;
+        counts.total_bytes = payload_len;
+        counts.total_decoded_bytes = payload_len;
         (
             adapt_recorded_frames(&[frame], counts, 8, *b"ZAU1").unwrap(),
             receipt_ns,
         )
     }
 
+    #[allow(clippy::field_reassign_with_default)]
     pub fn adapt_no_baro_rows(rows: &[oa_adsb::Row], receipts: &[i64]) -> RecordedAdaptation {
         let frames: Vec<_> = rows
             .iter()
@@ -3927,16 +3927,9 @@ pub mod test_support {
             .iter()
             .map(|frame| u64::try_from(frame.payload.len()).expect("payload length"))
             .sum();
-        adapt_recorded_frames(
-            &frames,
-            RecordingCounts {
-                total_decoded_bytes,
-                ..RecordingCounts::default()
-            },
-            16,
-            *b"ZAU1",
-        )
-        .expect("no-baro rows adapt")
+        let mut counts = RecordingCounts::default();
+        counts.total_decoded_bytes = total_decoded_bytes;
+        adapt_recorded_frames(&frames, counts, 16, *b"ZAU1").expect("no-baro rows adapt")
     }
 }
 
