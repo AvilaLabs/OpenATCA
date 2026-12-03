@@ -14,6 +14,7 @@ use crate::runtime::{
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad, CLUSTER_LAT_E7, CLUSTER_LON_E7};
 use crate::scale_memory::{MemoryReport, MemorySampler};
 use crate::session::ReceiptBatch;
+use crate::stage_clock::{self, STAGE_COUNT};
 use crate::surveillance::SurveillanceConfig;
 use std::time::Instant;
 
@@ -89,6 +90,9 @@ pub struct FrameSample {
     pub wait_ns: u64,
     /// On-CPU nanoseconds of a standalone CA cycle on the same tracks; 0 when not asked for.
     pub ca_reference_ns: u64,
+    /// Nanoseconds of the step in each stage of [`crate::stage_clock::Stage`], in its order; all
+    /// zero when the stage clock is off.
+    pub stage_ns: [u64; STAGE_COUNT],
     /// Peak resident memory of the process so far, KiB (`VmHWM`).
     pub peak_rss_kib: u64,
     pub tracks: u32,
@@ -379,9 +383,11 @@ pub fn measure_step(
 ) -> Result<(FrameSample, RegionalFrame), String> {
     let events = u32::try_from(batch.events.len()).unwrap_or(u32::MAX);
     let (cpu_before, wait_before) = thread_times_ns();
+    stage_clock::begin_step();
     let before = Instant::now();
     let frame = regional_step(runtime, batch)?;
     let step_ns = u64::try_from(before.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let stage_ns = stage_clock::take();
     let (cpu_after, wait_after) = thread_times_ns();
     let sample = FrameSample {
         second,
@@ -390,6 +396,7 @@ pub fn measure_step(
         cpu_ns: cpu_after.saturating_sub(cpu_before),
         wait_ns: wait_after.saturating_sub(wait_before),
         ca_reference_ns: 0,
+        stage_ns,
         peak_rss_kib: peak_rss_kib(),
         tracks: u32::try_from(frame.surveillance.tracks.len()).unwrap_or(u32::MAX),
         tentative: frame.surveillance.tentative_tracks,

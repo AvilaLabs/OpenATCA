@@ -10,8 +10,8 @@
 use std::collections::VecDeque;
 
 use crate::input::{EventKind, Identity, NormalizedEvent, SourceKind};
+use crate::limits::MAX_FRAME_GAP_NS;
 use crate::recordings::EventProvenance;
-use crate::surveillance::MAX_FRAME_GAP_NS;
 
 /// `reason` of every `FEED` row the importers write. `input.rs` carries the reason as a free `u8`
 /// (`EventKind::FeedState`) with no named codes, and the runtime does not read it; the existing

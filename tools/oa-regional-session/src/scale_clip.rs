@@ -901,6 +901,7 @@ mod tests {
             cpu_ns: 0,
             wait_ns: 0,
             ca_reference_ns: 0,
+            stage_ns: [0; crate::stage_clock::STAGE_COUNT],
             peak_rss_kib: 0,
             tracks: 100 + second,
             tentative: 3,

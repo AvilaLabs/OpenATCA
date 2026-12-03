@@ -1,5 +1,5 @@
 {
-  "ceiling_us": 15000000,
-  "ceiling_source": "Whole-step window total (step, wall) of 10,000 aircraft, 60 s, CONUS on GitHub ubuntu-24.04 runners: 3.63 s and 4.54 s median over 5 rounds in two runs of the same code (runs 47044452051 and 47045011700, 2026-12-03), so runners differ by 25% between runs. The ceiling is 3.3x the slower of the two.",
+  "ceiling_us": 28000000,
+  "ceiling_source": "Whole-step window total (step, wall) of 10,000 aircraft, 60 s, CONUS, scope drawn and terrain warning on, on GitHub ubuntu-24.04 runners: 7.63 s and 8.48 s median over 5 rounds in two runs of the same code (run 47124224137, jobs ident-1 and ident-2, 2026-12-03), so runners differ by 11% between runs. The ceiling is 3.3x the slower of the two.",
   "accepted": []
 }

@@ -11,7 +11,7 @@ use std::hash::{BuildHasher, Hash, Hasher};
 /// is unkeyed, so keys chosen to collide could slow a lookup, never change its answer; the keys
 /// are bounded grid cells.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct CellHasher(u64);
+pub struct CellHasher(u64);
 
 const CELL_MUL: u64 = 0x9E37_79B9_7F4A_7C15;
 /// The state of a hasher that has taken no word: not zero, so that a zero word changes it.
@@ -48,7 +48,7 @@ impl Hasher for CellHasher {
 
 /// The [`BuildHasher`] of [`CellHasher`].
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct CellHash;
+pub struct CellHash;
 
 impl BuildHasher for CellHash {
     type Hasher = CellHasher;
@@ -58,10 +58,10 @@ impl BuildHasher for CellHash {
 }
 
 /// A map or set keyed by grid cells.
-pub(crate) type CellMap<K, V> = HashMap<K, V, CellHash>;
-pub(crate) type CellSet<K> = HashSet<K, CellHash>;
+pub type CellMap<K, V> = HashMap<K, V, CellHash>;
+pub type CellSet<K> = HashSet<K, CellHash>;
 
-pub(crate) fn clone_vec<T: Clone>(source: &[T], capacity: usize) -> Result<Vec<T>, String> {
+pub fn clone_vec<T: Clone>(source: &[T], capacity: usize) -> Result<Vec<T>, String> {
     if capacity < source.len() {
         return Err("transaction checkpoint capacity is below its live length".into());
     }
@@ -75,7 +75,7 @@ pub(crate) fn clone_vec<T: Clone>(source: &[T], capacity: usize) -> Result<Vec<T
     Ok(copy)
 }
 
-pub(crate) fn clone_string(source: &str, capacity: usize) -> Result<String, String> {
+pub fn clone_string(source: &str, capacity: usize) -> Result<String, String> {
     if capacity < source.len() {
         return Err("transaction checkpoint string capacity is below its live length".into());
     }
@@ -91,9 +91,7 @@ pub(crate) fn clone_string(source: &str, capacity: usize) -> Result<String, Stri
     Ok(copy)
 }
 
-pub(crate) fn clone_map<K, V: Clone, S>(
-    source: &HashMap<K, V, S>,
-) -> Result<HashMap<K, V, S>, String>
+pub fn clone_map<K, V: Clone, S>(source: &HashMap<K, V, S>) -> Result<HashMap<K, V, S>, String>
 where
     K: Clone + Eq + Hash,
     S: BuildHasher + Default,
@@ -101,7 +99,7 @@ where
     clone_map_with(source, |value| Ok(value.clone()))
 }
 
-pub(crate) fn clone_map_with<K, V, S>(
+pub fn clone_map_with<K, V, S>(
     source: &HashMap<K, V, S>,
     mut clone_value: impl FnMut(&V) -> Result<V, String>,
 ) -> Result<HashMap<K, V, S>, String>
@@ -121,7 +119,7 @@ where
     Ok(copy)
 }
 
-pub(crate) fn clone_set<T, S>(source: &HashSet<T, S>) -> Result<HashSet<T, S>, String>
+pub fn clone_set<T, S>(source: &HashSet<T, S>) -> Result<HashSet<T, S>, String>
 where
     T: Clone + Eq + Hash,
     S: BuildHasher + Default,
