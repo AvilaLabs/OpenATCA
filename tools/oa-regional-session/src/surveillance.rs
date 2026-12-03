@@ -14929,6 +14929,8 @@ mod tests {
         note_first_report(&mut s, &report(1), at, &before, &started);
         assert_eq!(s.first_reports_overflow, 1);
     }
+
+    mod notice_row_tests;
 }
 
 #[cfg(test)]
