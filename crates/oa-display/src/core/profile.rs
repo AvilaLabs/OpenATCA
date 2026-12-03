@@ -190,7 +190,7 @@ pub fn apply_brightness(
         if let Some(visible) = row.get_mut(..width * 4) {
             for p in visible.as_chunks_mut::<4>().0 {
                 let c = dim_colour(u32::from_le_bytes(*p), b.0);
-                *p = c.to_le_bytes();
+                *p = u32::to_le_bytes(c);
             }
         }
     }
