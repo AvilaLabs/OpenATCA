@@ -1337,6 +1337,107 @@ mod tests {
         assert_eq!(oa_safety::inhibit::inhibits_slice(&table).len(), 20);
     }
 
+    // Derivation: one control of each kind is held, a pair (number P) and a group (G) in force
+    // from 1 s to 5 s, a conflict-alert area (A) to 5 s and a terrain area (T) to 5 s. A removal
+    // naming the wrong kind of a number held in force answers the actual kind: the pair's number
+    // as a group is `pair`, the group's as a pair is `group`, the terrain's as an area is
+    // `terrain`, the area's as a terrain is `area`. A removal naming the right kind, or a number
+    // nothing holds, answers `None`. A pair or group is in force while its end is after now: at
+    // 5 s minus 1 ns the wrong kind is still told, at 5 s it is not (the library then says no
+    // such control).
+    // Mutation killed: `>` as `>=` or `<` on the end test, `&&` as `||`, the nets of the two area
+    // arms swapped, or the answers of the pair and group arms swapped.
+    // REQ: OA-CA-060
+    #[test]
+    fn a_removal_of_the_wrong_kind_is_told_the_actual_kind_exactly_while_the_control_is_in_force() {
+        let mut table = Box::new(inhibits_new());
+        let mut policy = inhibit_config_none();
+        policy.max_alert_suppression_ns = Some(10 * S);
+        policy.allow_military_group_suppression = true;
+        policy.max_duration_ns = [Some(10 * S); oa_safety::net::NET_COUNT];
+        policy.max_start_ahead_ns = Some(0);
+        policy.max_extent_e7 = Some(100);
+        let text = AlertControlText {
+            reason: "R",
+            author: "P1",
+        };
+        let pair = oa_safety::inhibit::pair_suppress_create(
+            &mut table,
+            &policy,
+            &PairSuppressRequest {
+                addr_a: 1,
+                addr_b: 2,
+                alert_start_ns: 0,
+                start_ns: S,
+                end_ns: 5 * S,
+                text,
+            },
+            S,
+        )
+        .unwrap();
+        let group = oa_safety::inhibit::group_suppress_create(
+            &mut table,
+            &policy,
+            &GroupSuppressRequest {
+                members: &[3, 4],
+                start_ns: S,
+                end_ns: 5 * S,
+                purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+                text,
+            },
+            S,
+        )
+        .unwrap();
+        let mut areas = Vec::new();
+        for net in [NetId::ConflictAlert, NetId::Msaw] {
+            areas.push(
+                inhibit_create(
+                    &mut table,
+                    &policy,
+                    &InhibitRequest {
+                        net,
+                        vertices: &[(1, 1), (1, 9), (9, 9)],
+                        alt_low_ft: 0,
+                        alt_high_ft: 1,
+                        start_ns: S,
+                        end_ns: 5 * S,
+                        reason: "R",
+                        author: "P1",
+                    },
+                    S,
+                )
+                .unwrap(),
+            );
+        }
+        let (area, terrain) = (areas[0], areas[1]);
+        let ids = [pair, group, area, terrain];
+        assert!(
+            ids.iter()
+                .enumerate()
+                .all(|(i, a)| ids[i + 1..].iter().all(|b| a != b)),
+            "four distinct numbers {ids:?}"
+        );
+        let ask = |kind, id, now| removal_mismatch(&table, kind, id, now);
+        use AlertControlKind::{Area, Group, Pair, Terrain};
+        assert_eq!(ask(Group, pair, 2 * S), Some("pair"));
+        assert_eq!(ask(Pair, group, 2 * S), Some("group"));
+        assert_eq!(ask(Pair, pair, 2 * S), None);
+        assert_eq!(ask(Group, group, 2 * S), None);
+        assert_eq!(ask(Pair, 9_999, 2 * S), None);
+        assert_eq!(ask(Group, 9_999, 2 * S), None);
+        assert_eq!(ask(Terrain, area, 2 * S), Some("area"));
+        assert_eq!(ask(Area, terrain, 2 * S), Some("terrain"));
+        assert_eq!(ask(Area, area, 2 * S), None);
+        assert_eq!(ask(Terrain, terrain, 2 * S), None);
+        assert_eq!(ask(Area, 9_999, 2 * S), None);
+        assert_eq!(ask(Terrain, 9_999, 2 * S), None);
+        // The pair and group arms end with the window; the area arms do not read it.
+        assert_eq!(ask(Group, pair, 5 * S - 1), Some("pair"));
+        assert_eq!(ask(Pair, group, 5 * S - 1), Some("group"));
+        assert_eq!(ask(Group, pair, 5 * S), None);
+        assert_eq!(ask(Pair, group, 5 * S), None);
+    }
+
     // Derivation: the in-force counts are those of the conflict-alert net: a pair control, a group
     // control and an area inhibit give (2, 1); a Msaw inhibit is not counted; after every window
     // ends the counts are zero. The cleaning each cycle removes the ended inhibit and its events.

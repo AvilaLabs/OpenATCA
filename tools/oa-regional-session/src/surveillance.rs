@@ -9721,6 +9721,67 @@ mod tests {
         assert_eq!(rows((3, 3)).len(), 1);
     }
 
+    // Derivation: of six rows (block, block, leader, block, leader, block) with the pass starting
+    // at row 4, the obstacles for every range `[first, end)` from 0 to 6 are row 4 (the one
+    // non-block row from the start) and the rows first up to but not including end, whatever their
+    // layer, and no other. Checked row by row against the rows' own positions, 200 px apart.
+    // Mutation killed: first exclusive, end inclusive, either bound off by one, or the range
+    // dropped for an empty one.
+    #[test]
+    fn the_keep_out_range_is_exactly_the_rows_from_first_up_to_end() {
+        use oa_display::core::list::{list_new, push_text, ListCaps};
+        use oa_display::core::traffic::LAYER_LEADER;
+        let mut list = list_new(ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 6,
+            text_bytes: 64,
+        })
+        .expect("six rows");
+        for (k, layer) in [
+            LAYER_BLOCK,
+            LAYER_BLOCK,
+            LAYER_LEADER,
+            LAYER_BLOCK,
+            LAYER_LEADER,
+            LAYER_BLOCK,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            push_text(
+                &mut list,
+                (i32::try_from(k).unwrap() * 3200, 160),
+                10,
+                0,
+                oa_display::core::palette::TEXT,
+                layer,
+                "ROW",
+            )
+            .expect("row");
+        }
+        for first in 0..=6usize {
+            for end in 0..=6usize {
+                let got: Vec<i32> = collect_priority_text_bounds(&list, 4, (first, end))
+                    .unwrap()
+                    .iter()
+                    .map(|b| (b.x0 + 2) / 200)
+                    .collect();
+                let mut want: Vec<i32> = (0..6usize)
+                    .filter(|&row| row == 4 || (row >= first && row < end))
+                    .map(|row| i32::try_from(row).unwrap())
+                    .collect();
+                want.sort_unstable();
+                let mut got = got;
+                got.sort_unstable();
+                assert_eq!(got, want, "range {first}..{end}");
+            }
+        }
+    }
+
     // Mutation killed: prefilter a 320px fallback label using only the old 160px ring.
     // REQ: OA-REG-019
     #[test]

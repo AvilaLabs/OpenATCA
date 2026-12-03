@@ -282,6 +282,11 @@ pub fn action_limit(line: &str) -> usize {
     }
 }
 
+/// Whether the typed line can take one more byte: it is under its [`action_limit`].
+pub fn line_has_room(line: &str) -> bool {
+    line.len() < action_limit(line)
+}
+
 /// Parse the ASCII command grammar. Empty lines are ignored; every nonempty row is one action.
 pub fn parse_action(line: &str) -> Result<Action, String> {
     let limit = action_limit(line);
@@ -2423,7 +2428,7 @@ pub fn run_device_session(
                                     _ => {
                                         if let Some(ch) = key_ascii(record.event, shift) {
                                             let limit = action_limit(&line);
-                                            if line.len() < limit {
+                                            if line_has_room(&line) {
                                                 line.push(ch);
                                             } else {
                                                 runner.reject_input(
@@ -3670,6 +3675,30 @@ mod entry_console_tests {
         );
         assert_eq!(audit_records(&runner, &output), 1);
         let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: the limit is read from the first word only, and the typed line has room while it
+    // is strictly under it. A line of 127 bytes of another action can take a byte and one of 128
+    // cannot; a control line of 1,023 can and 1,024 cannot; the four control verbs, each alone,
+    // lift the bound and a word that merely starts with one does not.
+    // Mutation killed: `<` as `<=` or `>` in the room test, a verb dropped from the list, or the
+    // bound taken from a later word.
+    #[test]
+    fn a_typed_line_has_room_exactly_below_its_own_limit() {
+        let other = |n: usize| format!("SELECT {}", "A".repeat(n - 7));
+        assert!(line_has_room(&other(127)));
+        assert!(!line_has_room(&other(128)));
+        assert!(!line_has_room(&other(129)));
+        for verb in ["CA_GROUP", "CA_INHIBIT", "TERRAIN_INHIBIT", "CA_REMOVE"] {
+            assert_eq!(action_limit(verb), MAX_CONTROL_ACTION_BYTES, "{verb}");
+            let line = |n: usize| format!("{verb}{}", " ".repeat(n - verb.len()));
+            assert!(line_has_room(&line(1023)), "{verb}");
+            assert!(!line_has_room(&line(1024)), "{verb}");
+            assert!(!line_has_room(&line(1025)), "{verb}");
+            assert_eq!(action_limit(&format!("{verb}S")), MAX_ACTION_BYTES);
+            assert_eq!(action_limit(&format!("X {verb}")), MAX_ACTION_BYTES);
+        }
+        assert!(line_has_room(""));
     }
 
     #[test]
