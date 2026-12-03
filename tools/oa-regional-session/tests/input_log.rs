@@ -822,3 +822,76 @@ fn the_scope_frame_digest_is_the_pixel_hash_after_the_whole_cutoff_with_flights_
         );
     }
 }
+
+// Derivation: the live session's entry chain is in a directory that does not exist, so the
+// entry's record (and its refusal's record) cannot be written: the entry is refused, the step and
+// the session go on. The replay writes its own chain in a directory that exists, so it records the
+// entry and accepts it; it finishes without a fault and differs from the live evidence from that
+// frame on (the entry's frame and the one after it), which is how a disk failure shows in a replay. The failure
+// count is display state and is not in the log.
+// REQ: OA-REG-077, OA-AUDIT-001
+#[test]
+fn a_replay_of_a_session_whose_chain_could_not_be_written_finishes_and_differs_at_the_entry() {
+    let dir = audit_dir("broken-live");
+    let mut session = LoggedSession::new(runtime(), Vec::new(), 10_000, 64 << 20).unwrap();
+    let mut side = InputSide::in_dir(&dir);
+    side.entry_audit_path = Some(dir.join("missing-directory").join("entry.audit"));
+    *session.side_mut() = side;
+    let mut live = vec![
+        session
+            .apply(&LogInput::SetAudit {
+                registry: ENTRY_REGISTRY.to_vec(),
+            })
+            .unwrap()
+            .evidence,
+    ];
+    live.push(session.apply(&start()).unwrap().evidence);
+    let confirmed = session.apply(&confirm()).unwrap();
+    live.push(confirmed.evidence.clone());
+    let frame = confirmed.frame.expect("confirmed frame");
+    let view = *frame
+        .controller_views
+        .iter()
+        .find(|view| view.address == 0xabc101)
+        .unwrap();
+    let entry = session
+        .apply(&batch(
+            3 * SECOND,
+            vec![
+                pos(3 * SECOND, 5, 0xabc101, -869976000),
+                command(3 * SECOND, 10, view.generation, frame.sequence, 1),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(
+        entry
+            .frame
+            .as_ref()
+            .expect("entry frame")
+            .controller_outcome,
+        oa_display::interaction::CommandOutcome::Refused,
+        "no record, no entry"
+    );
+    live.push(entry.evidence);
+    let after = session
+        .apply(&batch(
+            4 * SECOND,
+            vec![pos(4 * SECOND, 6, 0xabc101, -869964000)],
+        ))
+        .unwrap();
+    assert!(after.frame.is_some(), "the session goes on");
+    live.push(after.evidence);
+    let bytes = session.into_log().into_inner();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let replayed = replay_audited(&bytes, "broken-replay").expect("the replay finishes");
+    assert_eq!(replayed.len(), live.len());
+    let differing: Vec<usize> = (0..live.len())
+        .filter(|i| live[*i] != replayed[*i])
+        .collect();
+    assert_eq!(
+        differing,
+        [3, 4],
+        "the frames before the entry match, the entry's and the next differ"
+    );
+}
