@@ -122,8 +122,9 @@ use crate::types::{
 
 mod local;
 pub use local::{
-    fusion_local_stats, fusion_set_local_calibrated, fusion_set_local_registered,
-    fusion_set_local_tracks, CalStats, LocalStats,
+    fusion_local_stats, fusion_set_local_calibrated, fusion_set_local_count,
+    fusion_set_local_registered, fusion_set_local_tracks, CalStats, CountStats, CoverFn,
+    LocalStats,
 };
 use local::{local_bias_cov, local_note_owner, local_note_plot, local_pass, local_withholds};
 

@@ -45,6 +45,8 @@ enum Kind {
     /// Two aircraft `sep_m` apart, the first seen only by the first radar and the second, starting
     /// one scan later, only by the second.
     Pair,
+    /// Two aircraft `sep_m` apart on one course and speed, both seen by both radars.
+    Two,
     /// Two aircraft each seen by one radar, 10 NM apart with a track each, closing to `sep_m` by
     /// 120 s, flying parallel to 270 s, then separating to 10 NM by 390 s (420 s run).
     Converge,
@@ -64,6 +66,8 @@ enum Mode {
     LocalReg(f64),
     /// The calibrated join with this many plots in a window (delta 0.25 NM).
     Cal(usize),
+    /// The counting join with this many scans, coverage known everywhere.
+    Count(u16),
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +143,8 @@ struct Outcome {
     unjoins: u64,
     refused: u64,
     cal: oa_track::fusion::CalStats,
+    count: oa_track::fusion::CountStats,
+    last_uncovered_s: i64,
     /// Keys whose commonest aircraft in 200 to 270 s differs from that in 340 to 420 s.
     swapped_keys: usize,
     /// The rows with the flag bit removed, for byte comparison.
@@ -159,7 +165,10 @@ fn truth(w: &World, c: &Cell, label: u32, t_s: f64) -> (f64, f64, i32) {
             15_000 + 250 * (label - 100) as i32,
         );
     }
-    let north = if label == 1 && c.kind == Kind::Pair {
+    let north = if label == 2 {
+        // The joiner of the counting cells: half a mile north of the first aircraft's line.
+        0.5 * 1852.0
+    } else if label == 1 && matches!(c.kind, Kind::Pair | Kind::Two) {
         c.sep_m
     } else if label == 1 && c.kind == Kind::Converge {
         let far = 10.0 * 1852.0;
@@ -216,6 +225,102 @@ fn neigh() -> u32 {
             .and_then(|v| v.parse().ok())
             .unwrap_or(NEIGH_DEFAULT)
     })
+}
+
+/// What the counting cells do to the plots (all ASSUMPTION models, off unless set): `DET` the
+/// detection probability of every aircraft at every radar, `WEAK` `label,radar,p` one aircraft's
+/// own probability at one radar (0 is a terrain shadow the coverage flag does not know), `GARBLE`
+/// `p,f|r` the chance a radar loses one of two aircraft within 1.64 NM slant range and 3 degrees
+/// (always the second, or at random), `MERGE` one plot between two aircraft within 0.5 degree and
+/// 0.25 NM, `JOIN_AT` the second a third aircraft starts, seen by the first radar only.
+struct Sim {
+    det: f64,
+    weak: Vec<(u32, usize, f64)>,
+    garble: Option<(f64, bool)>,
+    merge: bool,
+    join_at: Option<i64>,
+}
+
+fn sim() -> &'static Sim {
+    static S: std::sync::OnceLock<Sim> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let var = |k: &str| std::env::var(k).ok();
+        Sim {
+            det: var("DET").and_then(|v| v.parse().ok()).unwrap_or(1.0),
+            weak: var("WEAK")
+                .map(|v| {
+                    v.split(';')
+                        .filter_map(|w| {
+                            let p: Vec<&str> = w.split(',').collect();
+                            Some((
+                                p.first()?.parse().ok()?,
+                                p.get(1)?.parse().ok()?,
+                                p.get(2)?.parse().ok()?,
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            garble: var("GARBLE").and_then(|v| {
+                let (p, m) = v.split_once(',')?;
+                Some((p.parse().ok()?, m == "r"))
+            }),
+            merge: var("MERGE").is_some(),
+            join_at: var("JOIN_AT").and_then(|v| v.parse().ok()),
+        }
+    })
+}
+
+/// Applies [`Sim`] to one radar's plots of the two aircraft (labels 0 and 1) and the joiner.
+fn degrade(plots: &mut Vec<RadarPlot>, radar_i: usize, rng: &mut Rng) {
+    let s = sim();
+    if s.det >= 1.0 && s.weak.is_empty() && s.garble.is_none() && !s.merge {
+        return;
+    }
+    let mut by_scan: BTreeMap<i64, Vec<RadarPlot>> = BTreeMap::new();
+    for p in plots.drain(..) {
+        by_scan
+            .entry(p.time_ns - i64::from(p.label) * 10_000_000)
+            .or_default()
+            .push(p);
+    }
+    for (_, mut g) in by_scan {
+        g.retain(|p| {
+            let pd = s
+                .weak
+                .iter()
+                .find(|(l, r, _)| *l == p.label && *r == radar_i)
+                .map_or(s.det, |w| w.2);
+            p.label >= 100 || pd >= 1.0 || rng.unit() < pd
+        });
+        let both = g
+            .iter()
+            .position(|p| p.label == 0)
+            .zip(g.iter().position(|p| p.label == 1));
+        if let Some((a, b)) = both {
+            let (pa, pb) = (g[a], g[b]);
+            let dr = (pa.range_m - pb.range_m).abs();
+            let da = ((pa.az_deg - pb.az_deg + 540.0).rem_euclid(360.0) - 180.0).abs();
+            if let Some((pg, random)) = s.garble {
+                if dr < 1.64 * 1852.0 && da < 3.0 && rng.unit() < pg {
+                    let drop = if random && rng.unit() < 0.5 { 0 } else { 1 };
+                    g.retain(|p| p.label != drop);
+                }
+            }
+            if s.merge && dr < 0.25 * 1852.0 && da < 0.5 {
+                if let (Some(a), Some(b)) = (
+                    g.iter().position(|p| p.label == 0),
+                    g.iter().position(|p| p.label == 1),
+                ) {
+                    g[a].range_m = 0.5 * (pa.range_m + pb.range_m);
+                    g[a].az_deg = pa.az_deg
+                        + 0.5 * ((pb.az_deg - pa.az_deg + 540.0).rem_euclid(360.0) - 180.0);
+                    g.remove(b);
+                }
+            }
+        }
+        plots.extend(g);
+    }
 }
 
 /// Run length of the plain cells, seconds: `END_S` in the environment, else 297.
@@ -352,6 +457,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         Kind::Single | Kind::Turn | Kind::Turn3 | Kind::Climb | Kind::Lone => &[0],
         _ => &[0, 1],
     };
+    let joiner = sim().join_at.is_some() && c.kind == Kind::Single;
     let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
     for (i, (&site, off)) in radars.iter().zip([0i64, NS / 10]).enumerate() {
         for &label in labels {
@@ -384,6 +490,15 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
                 ));
             }
         }
+        if joiner && i == 0 {
+            let from = sim().join_at.unwrap_or(0) * NS;
+            plots[site].extend(
+                plots_of(&w, &c, site, 2, (off, 0), bias[i], &errs[i], &mut rng)
+                    .into_iter()
+                    .filter(|p| p.time_ns >= from),
+            );
+        }
+        degrade(&mut plots[site], i, &mut rng);
         plots[site].sort_by_key(|p| p.time_ns);
     }
     let start_s = if c.kind == Kind::Pair { 10 + 12 } else { 0 };
@@ -408,6 +523,14 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         Mode::Flag => fusion_set_radar_split(&mut f, true, false),
         Mode::Free => fusion_set_radar_split(&mut f, true, true),
         Mode::Local(m) => fusion_set_local_tracks(&mut f, true, m),
+        Mode::Count(n) => {
+            fusion_set_local_tracks(&mut f, true, 0.25 * NM);
+            let gate_nm: f64 = std::env::var("GATE_NM")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3.0);
+            oa_track::fusion::fusion_set_local_count(&mut f, n, gate_nm * NM, |_, _, _, _| true);
+        }
         Mode::Cal(win) => {
             fusion_set_local_tracks(&mut f, true, 0.25 * NM);
             oa_track::fusion::fusion_set_local_calibrated(&mut f, win, 0.25 * NM);
@@ -514,6 +637,9 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
                 o.not_both_at_60 = !ok;
             } else if sec >= COVER_FROM_S {
                 o.uncovered_s += i64::from(!ok);
+                if !ok {
+                    o.last_uncovered_s = sec;
+                }
             }
         }
         if sec >= 40 {
@@ -536,6 +662,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     let ls = fusion_local_stats(&f);
     (o.joins, o.unjoins, o.refused) = (ls.joins, ls.unjoins, ls.refused);
     o.cal = ls.cal;
+    o.count = ls.count;
     let a = fusion_assign_log(&f);
     let mut by_key: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
     for i in 0..a.key.len() {
@@ -1054,7 +1181,7 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         dups.iter().filter_map(|o| o.last_dup_s).sum::<i64>() as f64 / dups.len().max(1) as f64;
     let mut errs: Vec<f64> = outs.iter().flat_map(|o| o.errs.iter().copied()).collect();
     format!(
-        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {} | cal turn {} uncal {} unmeetable {} unresolved {} same {} latched {} refs {}\n",
+        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {} | cal turn {} uncal {} unmeetable {} unresolved {} same {} latched {} refs {} | count counted {} cover {} second {} conflict {} undone {} | hidden-last {}\n",
         dups.len(),
         outs.iter().map(|o| o.wrong_joins).sum::<usize>(),
         outs.iter().map(|o| o.switches).sum::<usize>(),
@@ -1071,6 +1198,12 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         outs.iter().map(|o| o.cal.same_obs).sum::<u64>(),
         outs.iter().map(|o| o.cal.latched).sum::<u64>(),
         outs.iter().map(|o| o.cal.refs_taken).sum::<u64>(),
+        outs.iter().map(|o| o.count.counted).sum::<u64>(),
+        outs.iter().map(|o| o.count.reset_cover).sum::<u64>(),
+        outs.iter().map(|o| o.count.reset_second).sum::<u64>(),
+        outs.iter().map(|o| o.count.reset_conflict).sum::<u64>(),
+        outs.iter().map(|o| o.count.undone).sum::<u64>(),
+        outs.iter().map(|o| o.last_uncovered_s).max().unwrap_or(0),
     )
 }
 
@@ -1110,6 +1243,10 @@ fn local_tracks_report() {
             "climb" => vec![("climb".into(), mk(Kind::Climb, 0.0, false))],
             "crossing" => vec![("crossing".into(), mk(Kind::Crossing, 0.0, false))],
             "crossalt" => vec![("crossalt".into(), mk(Kind::CrossAlt, 0.0, false))],
+            "two" => [0.3, 0.5, 1.0, 1.5]
+                .iter()
+                .map(|m| (format!("two {m} NM"), mk(Kind::Two, m * NM, false)))
+                .collect(),
             "pair" | "converge" | "smooth" => [0.1, 0.2, 0.3, 0.5, 1.0, 1.5]
                 .iter()
                 .map(|m| {
@@ -1143,6 +1280,7 @@ fn local_tracks_report() {
                     "off" => Mode::Off,
                     "free" => Mode::Free,
                     "reg" => Mode::LocalReg(400.0),
+                    v if v.starts_with("count") => Mode::Count(v[5..].parse().unwrap()),
                     v if v.starts_with("cal") => Mode::Cal(v[3..].parse().unwrap()),
                     v => Mode::Local(v.parse().unwrap()),
                 };

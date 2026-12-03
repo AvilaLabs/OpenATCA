@@ -49,6 +49,14 @@ struct LocalTrack {
     pend_key: u32,
     pend_run: u8,
     pend_stamp: u64,
+    /// Joined by counting ([`fusion_set_local_count`]): a second target near ends it.
+    by_count: bool,
+    /// The younger track the count is for, the observations in a row, and the two records'
+    /// plot counts at the last one counted.
+    cnt_key: u32,
+    cnt_run: u16,
+    cnt_a: u32,
+    cnt_b: u32,
 }
 
 impl LocalTrack {
@@ -59,6 +67,11 @@ impl LocalTrack {
             pend_key: NO_ADDR,
             pend_run: 0,
             pend_stamp: 0,
+            by_count: false,
+            cnt_key: NO_ADDR,
+            cnt_run: 0,
+            cnt_a: 0,
+            cnt_b: 0,
         }
     }
 
@@ -85,6 +98,34 @@ pub(super) struct LocalState {
     refused: u64,
     /// The calibrated join, when on ([`fusion_set_local_calibrated`]).
     cal: Option<Box<Cal>>,
+    /// The counting join, when on ([`fusion_set_local_count`]).
+    count: Option<Box<Count>>,
+}
+
+/// Whether a radar is known to see the place `(lat_e7, lon_e7, alt_ft)`.
+pub type CoverFn = fn(radar: usize, lat_e7: i32, lon_e7: i32, alt_ft: i32) -> bool;
+
+/// The counting join's settings and counters.
+struct Count {
+    scans: u16,
+    gate_m: f64,
+    cover: CoverFn,
+    c: CountStats,
+}
+
+/// What the counting join counted. All zero while it is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CountStats {
+    /// Observations counted toward a join.
+    pub counted: u64,
+    /// Counts reset because a radar's coverage was not known at the place.
+    pub reset_cover: u64,
+    /// Counts reset because another target of either radar lay in the gate.
+    pub reset_second: u64,
+    /// Counts reset by a code or altitude conflict.
+    pub reset_conflict: u64,
+    /// Joins undone because a second target of either radar appeared in the gate.
+    pub undone: u64,
 }
 
 /// Window records (one per track and radar, addressed or radar-only) at most.
@@ -165,6 +206,8 @@ pub struct LocalStats {
     pub refused: u64,
     /// The calibrated join's counters.
     pub cal: CalStats,
+    /// The counting join's counters.
+    pub count: CountStats,
 }
 
 /// Turns local tracks on or off (see the module's text). On, it also turns the radars-split
@@ -186,8 +229,28 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
             unjoins: 0,
             refused: 0,
             cal: None,
+            count: None,
         })
     });
+}
+
+/// Turns the counting join on, after [`fusion_set_local_tracks`]. Two local tracks of different
+/// radars, with no code or altitude conflict, join when for `scans` observations in a row (each
+/// with new plots from both) both radars are known by `cover` to see the place, each radar has
+/// exactly the one track in the gate (`gate_m`, around the pair's midpoint) and no other track of
+/// either radar is there. A second track of either radar in the gate afterwards undoes the join.
+/// Position is not evidence. Off unless called; the crate never calls it.
+pub fn fusion_set_local_count(f: &mut Fusion, scans: u16, gate_m: f64, cover: CoverFn) {
+    if let Some(st) = f.local.as_mut() {
+        if scans > 0 && gate_m.is_finite() && gate_m > 0.0 {
+            st.count = Some(Box::new(Count {
+                scans,
+                gate_m,
+                cover,
+                c: CountStats::default(),
+            }));
+        }
+    }
 }
 
 /// Turns the calibrated join on, after [`fusion_set_local_tracks`]: a pair of local tracks of
@@ -607,6 +670,7 @@ pub fn fusion_local_stats(f: &Fusion) -> LocalStats {
             unjoins: s.unjoins,
             refused: s.refused,
             cal: s.cal.as_ref().map_or_else(CalStats::default, |c| c.c),
+            count: s.count.as_ref().map_or_else(CountStats::default, |c| c.c),
         })
 }
 
@@ -691,6 +755,7 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
         }
     }
     st.pts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    count_undo(st);
     let window = if st.cal.is_some() {
         CAL_GATE_M
     } else {
@@ -737,7 +802,7 @@ fn try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_ns: i
     if ea.radars().any(|r| eb.has(r)) {
         return false;
     }
-    if st.cal.is_some() {
+    if st.cal.is_some() && st.count.is_none() {
         return cal_try_pair(f, st, older, younger, now_ns);
     }
     let Some((sa, sb)) = f.split.as_ref().and_then(|s| {
@@ -748,6 +813,9 @@ fn try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_ns: i
     }) else {
         return false;
     };
+    if st.count.is_some() {
+        return count_try_pair(f, st, (older, younger), (sa.seen(), sb.seen()), now_ns);
+    }
     let holds = holds(f, st.join_m, (older, &ea, &sa), (younger, &eb, &sb), now_ns);
     let stamp = u64::from(sa.seen()).saturating_add(u64::from(sb.seen()));
     let Some(e) = st.table.get_mut(&older) else {
@@ -840,7 +908,152 @@ fn join(f: &mut Fusion, st: &mut LocalState, older: u32, younger: u32) {
             *slot = r;
         }
     }
+    ea.by_count = st.count.is_some();
     tracker_end_key(&mut f.tracker, younger);
     st.table.remove(&younger);
     st.joins = st.joins.saturating_add(1);
+}
+
+/// The tracks of the pass (other than `a` and `b`) within `gate_m` of `(x, y)` that have a plot
+/// from a radar in `radars`.
+fn others_in_gate(
+    st: &LocalState,
+    (x, y): (f64, f64),
+    (a, b): (u32, u32),
+    radars: &[u16],
+) -> usize {
+    st.pts
+        .iter()
+        .filter(|(px, py, k)| {
+            *k != a
+                && *k != b
+                && (px - x).hypot(py - y) <= st.count.as_ref().map_or(0.0, |c| c.gate_m)
+                && st
+                    .table
+                    .get(k)
+                    .is_some_and(|e| radars.iter().any(|r| e.has(*r)))
+        })
+        .count()
+}
+
+/// One counting observation of a pair of local tracks; true when it has held for the whole count.
+fn count_try_pair(
+    f: &Fusion,
+    st: &mut LocalState,
+    (older, younger): (u32, u32),
+    (seen_a, seen_b): (u32, u32),
+    now_ns: i64,
+) -> bool {
+    let (Some(&ea), Some(&eb)) = (st.table.get(&older), st.table.get(&younger)) else {
+        return false;
+    };
+    let reset = |st: &mut LocalState, why: u8| {
+        if let Some(e) = st.table.get_mut(&older) {
+            if e.cnt_key == younger {
+                e.cnt_run = 0;
+            }
+        }
+        if let Some(c) = st.count.as_mut() {
+            match why {
+                0 => c.c.reset_conflict = c.c.reset_conflict.saturating_add(1),
+                1 => c.c.reset_cover = c.c.reset_cover.saturating_add(1),
+                _ => c.c.reset_second = c.c.reset_second.saturating_add(1),
+            }
+        }
+        false
+    };
+    if vetoed(f, older, younger, now_ns) {
+        return reset(st, 0);
+    }
+    let (Ok((ra, _, _)), Ok((rb, _, _))) = (
+        tracker_predict_checked(&f.tracker, older, now_ns),
+        tracker_predict_checked(&f.tracker, younger, now_ns),
+    ) else {
+        return false;
+    };
+    let Some(cover) = st.count.as_ref().map(|c| c.cover) else {
+        return false;
+    };
+    let mid = (
+        i32::try_from((i64::from(ra.lat_e7) + i64::from(rb.lat_e7)) / 2).unwrap_or(ra.lat_e7),
+        i32::try_from((i64::from(ra.lon_e7) + i64::from(rb.lon_e7)) / 2).unwrap_or(ra.lon_e7),
+    );
+    let radars: Vec<u16> = ea.radars().chain(eb.radars()).collect();
+    if !radars
+        .iter()
+        .all(|r| cover(usize::from(*r), mid.0, mid.1, ra.alt_ft as i32))
+    {
+        return reset(st, 1);
+    }
+    let pos = |k: u32| st.pts.iter().find(|p| p.2 == k).map(|p| (p.0, p.1));
+    let (Some(pa), Some(pb)) = (pos(older), pos(younger)) else {
+        return false;
+    };
+    let m = (0.5 * (pa.0 + pb.0), 0.5 * (pa.1 + pb.1));
+    if others_in_gate(st, m, (older, younger), &radars) > 0 {
+        return reset(st, 2);
+    }
+    let Some(e) = st.table.get_mut(&older) else {
+        return false;
+    };
+    if e.cnt_key != younger {
+        e.cnt_key = younger;
+        e.cnt_run = 0;
+        e.cnt_a = seen_a;
+        e.cnt_b = seen_b;
+        return false;
+    }
+    if seen_a > e.cnt_a && seen_b > e.cnt_b {
+        e.cnt_a = seen_a;
+        e.cnt_b = seen_b;
+        e.cnt_run = e.cnt_run.saturating_add(1);
+        let run = e.cnt_run;
+        if let Some(c) = st.count.as_mut() {
+            c.c.counted = c.c.counted.saturating_add(1);
+            return run >= c.scans;
+        }
+    }
+    false
+}
+
+/// Undoes joins by counting where another track of the owner's or a joined radar lies in the gate.
+fn count_undo(st: &mut LocalState) {
+    let Some(gate) = st.count.as_ref().map(|c| c.gate_m) else {
+        return;
+    };
+    let keys: Vec<u32> = st
+        .table
+        .iter()
+        .filter(|(_, e)| e.by_count && e.joined.iter().any(|r| *r != NO_RADAR))
+        .map(|(k, _)| *k)
+        .collect();
+    for k in keys {
+        let Some(&e) = st.table.get(&k) else {
+            continue;
+        };
+        let Some((x, y)) = st.pts.iter().find(|p| p.2 == k).map(|p| (p.0, p.1)) else {
+            continue;
+        };
+        let radars: Vec<u16> = e.radars().collect();
+        let second = st.pts.iter().any(|(px, py, k2)| {
+            *k2 != k
+                && (px - x).hypot(py - y) <= gate
+                && st
+                    .table
+                    .get(k2)
+                    .is_some_and(|e2| radars.iter().any(|r| e2.has(*r)))
+        });
+        if second {
+            if let Some(e) = st.table.get_mut(&k) {
+                let n = e.joined.iter().filter(|r| **r != NO_RADAR).count() as u64;
+                e.joined = [NO_RADAR; LOCAL_JOINED];
+                e.by_count = false;
+                e.cnt_run = 0;
+                st.unjoins = st.unjoins.saturating_add(n);
+                if let Some(c) = st.count.as_mut() {
+                    c.c.undone = c.c.undone.saturating_add(n);
+                }
+            }
+        }
+    }
 }
