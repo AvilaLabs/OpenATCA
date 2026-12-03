@@ -13,6 +13,8 @@ workspace = true
 
 # F1: the workspace runtime links below add no external packages. Each import site states the reason for its direct link.
 [dependencies]
+# The input, session-staging and recording files, split out of this crate; re-exported from lib.rs.
+oa-regional-input = { path = "../oa-regional-input" }
 # Authoritative flight operations, stamped clearances and ownership transitions.
 oa-flight = { path = "../../crates/oa-flight" }
 # Actual observed traffic and deterministic issue-time tracker output.
@@ -111,6 +113,8 @@ name = "oa-regional-console"
 path = "src/bin/regional-console.rs"
 
 [dev-dependencies]
+# The recording fixtures the runtime tests here share with the input crate's own tests.
+oa-regional-input = { path = "../oa-regional-input", features = ["test-support"] }
 # The unskipped probe path, the reference the skipping probe is compared with on generated pairs.
 oa-ca = { path = "../../crates/oa-ca", features = ["probe-oracle"] }
 # F1a: construct the WGS84 ellipsoid for the real traffic-renderer declutter regression.

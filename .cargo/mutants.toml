@@ -37,4 +37,6 @@ exclude_re = [
   # stay and are killed.
   '^crates/oa-track/src/core/track_score\.rs:\d+:\d+: replace (< with (<=|==)|<= with <|/ with [%*]) in lat_window$',
 ]
-exclude_globs = ['**/proofs.rs', '**/proofs_wire.rs', '**/proofs/**']
+# The input crate's fixtures for the session crate's tests (feature `test-support`) are test code
+# that the input crate itself compiles only under `cfg(test)`; their own tests judge them.
+exclude_globs = ['**/proofs.rs', '**/proofs_wire.rs', '**/proofs/**', 'tools/oa-regional-input/src/**/test_support.rs']

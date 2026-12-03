@@ -238,7 +238,9 @@ jobs:
           if prior_path.stat().st_size:
               prior_crates, prior_wasm = validate(json.loads(prior_path.read_text()))
               for current, previous in ((expected, prior_crates), (wasm_expected, prior_wasm)):
-                  if any(row[c] > previous.get(name, {}).get(c, 0) for name, row in current.items() for c in codes):
+                  # A crate absent from the prior baseline may only receive functions moved from others (a split).
+                  total = lambda rows, c: sum(r[c] for r in rows.values())
+                  if any(row[c] > previous[name][c] if name in previous else row[c] and total(current, c) > total(previous, c) for name, row in current.items() for c in codes):
                       raise SystemExit("same-change B6 baseline increase refused")
           rows = ["| Crate / target | >150 lines | >7 arguments |", "|---|---:|---:|"]
           rows += [f"| {n} | {r[codes[0]]} | {r[codes[1]]} |" for n, r in counts.items()]

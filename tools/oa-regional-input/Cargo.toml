@@ -1,0 +1,46 @@
+[package]
+name = "oa-regional-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The recording fixtures and fixture writers the session crate's runtime tests share with this
+# crate's own tests.
+test-support = []
+
+# F1: the workspace links below add no external packages. Each import site states the reason.
+[dependencies]
+# Flight operations carried by the normalized input events; import sites: input.rs, recordings.rs.
+oa-flight = { path = "../../crates/oa-flight" }
+# Plain scope inputs carried by the normalized events; import site: input.rs.
+oa-display = { path = "../../crates/oa-display" }
+# Tracker measurement and ADS-B quality cache used while adapting rows; import site: recordings.rs.
+oa-track = { path = "../../crates/oa-track" }
+# Exactly specified rounding before checked fixed-point conversions; import site: recordings.rs.
+oa-ieee = { path = "../../crates/oa-ieee" }
+# Bind inputs and recordings to exact bytes; import sites: recordings.rs, recordings_reader.rs.
+oa-sha256 = { path = "../../crates/oa-sha256" }
+# Check every input path and timestamp before admission; import sites: input.rs, session.rs,
+# recordings_reader.rs.
+oa-sealed = { path = "../../crates/oa-sealed" }
+# OAF bounded frame parsing and gzip inflation; import site: recordings_reader.rs.
+oa-feed = { path = "../../crates/oa-feed" }
+oa-zip = { path = "../../crates/oa-zip" }
+# ADS-B binary payload and FIXM XML source decoder; import sites: recordings.rs.
+oa-adsb = { path = "../../crates/oa-adsb" }
+oa-fixm = { path = "../../crates/oa-fixm" }
+oa-xml = { path = "../../crates/oa-xml" }
+# Source-faithful SFDPS event to operation adapter; import site: recordings.rs.
+oa-flight-sfdps = { path = "../../crates/oa-flight-sfdps" }
+# F1: recorded source rows are classified before normalized events are committed, with bounded
+# per-source manual-handling accounting.
+oa-quarantine = { path = "../../crates/oa-quarantine" }
+
+[package.metadata.openatca]
+class = "shell"

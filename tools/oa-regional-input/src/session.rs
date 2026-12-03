@@ -15,12 +15,12 @@ pub const RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT: usize = 8_192;
 /// One receipt cutoff's selected-input budget. Adapters transport phase candidates without
 /// deciding whether they apply; the runtime classifies them against its live state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CutoffBudget {
+pub struct CutoffBudget {
     limit: usize,
 }
 
 impl CutoffBudget {
-    pub(crate) fn for_profile(limit: usize) -> Result<Self, SessionError> {
+    pub fn for_profile(limit: usize) -> Result<Self, SessionError> {
         if matches!(
             limit,
             MAX_EVENTS_PER_RECEIPT | RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
@@ -31,7 +31,7 @@ impl CutoffBudget {
         }
     }
 
-    pub(crate) fn limit(self) -> usize {
+    pub fn limit(self) -> usize {
         self.limit
     }
 }
@@ -39,7 +39,7 @@ impl CutoffBudget {
 /// Final consumer classification for one cutoff event. Only the runtime can decide whether a
 /// phase candidate changes live-track causality.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CutoffClass {
+pub enum CutoffClass {
     Measurement,
     Clear,
     NonApplicablePhase,
@@ -57,7 +57,7 @@ pub struct CutoffAudit {
 
 /// The runtime's single prepared view of a cutoff. Critical events stay in input order; unused
 /// budget is available to scalar no-op audit accounting, which never assigns transaction IDs.
-pub(crate) struct PreparedCutoff {
+pub struct PreparedCutoff {
     receipt_ns: i64,
     source_clock_regressions: u64,
     budget: CutoffBudget,
@@ -67,11 +67,7 @@ pub(crate) struct PreparedCutoff {
 
 impl PreparedCutoff {
     #[cfg(test)]
-    pub(crate) fn new(
-        receipt_ns: i64,
-        source_clock_regressions: u64,
-        budget: CutoffBudget,
-    ) -> Self {
+    pub fn new(receipt_ns: i64, source_clock_regressions: u64, budget: CutoffBudget) -> Self {
         Self::with_buffer(
             receipt_ns,
             source_clock_regressions,
@@ -82,7 +78,7 @@ impl PreparedCutoff {
 
     /// A cutoff over a buffer the caller keeps between cutoffs: emptied here and
     /// reserved up to the budget's limit, so a buffer already that large allocates nothing.
-    pub(crate) fn with_buffer(
+    pub fn with_buffer(
         receipt_ns: i64,
         source_clock_regressions: u64,
         budget: CutoffBudget,
@@ -99,11 +95,7 @@ impl PreparedCutoff {
         }
     }
 
-    pub(crate) fn push(
-        &mut self,
-        event: NormalizedEvent,
-        class: CutoffClass,
-    ) -> Result<(), SessionError> {
+    pub fn push(&mut self, event: NormalizedEvent, class: CutoffClass) -> Result<(), SessionError> {
         match class {
             CutoffClass::Measurement => {
                 self.audit.measurement_events = self
@@ -131,10 +123,7 @@ impl PreparedCutoff {
         self.push_critical(event)
     }
 
-    pub(crate) fn push_other_critical(
-        &mut self,
-        event: NormalizedEvent,
-    ) -> Result<(), SessionError> {
+    pub fn push_other_critical(&mut self, event: NormalizedEvent) -> Result<(), SessionError> {
         self.push_critical(event)
     }
 
@@ -146,7 +135,7 @@ impl PreparedCutoff {
         Ok(())
     }
 
-    pub(crate) fn finalize_audit(&mut self) -> Result<(), SessionError> {
+    pub fn finalize_audit(&mut self) -> Result<(), SessionError> {
         let unused = self
             .budget
             .limit()
@@ -164,15 +153,15 @@ impl PreparedCutoff {
         Ok(())
     }
 
-    pub(crate) fn retained(&self) -> &[NormalizedEvent] {
+    pub fn retained(&self) -> &[NormalizedEvent] {
         &self.retained
     }
 
-    pub(crate) fn audit(&self) -> CutoffAudit {
+    pub fn audit(&self) -> CutoffAudit {
         self.audit
     }
 
-    pub(crate) fn into_batch(self) -> ReceiptBatch {
+    pub fn into_batch(self) -> ReceiptBatch {
         ReceiptBatch {
             receipt_ns: self.receipt_ns,
             source_clock_regressions: self.source_clock_regressions,
@@ -181,7 +170,7 @@ impl PreparedCutoff {
     }
 }
 
-pub(crate) fn is_phase_candidate(event: &NormalizedEvent) -> bool {
+pub fn is_phase_candidate(event: &NormalizedEvent) -> bool {
     matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown)
 }
 
@@ -273,7 +262,7 @@ pub fn session_cursor_new_with_profile_limits(
     session_cursor_new_with_budget(max_events, budget)
 }
 
-pub(crate) fn session_cursor_new_with_budget(
+pub fn session_cursor_new_with_budget(
     max_events: usize,
     budget: CutoffBudget,
 ) -> Result<SessionCursor, SessionError> {
@@ -468,7 +457,7 @@ pub fn summarize_input_batch_with_limit(
     summarize_input_batch_with_budget(batch, budget)
 }
 
-pub(crate) fn summarize_input_batch_with_budget(
+pub fn summarize_input_batch_with_budget(
     batch: &ReceiptBatch,
     _budget: CutoffBudget,
 ) -> Result<FrameEvidence, SessionError> {

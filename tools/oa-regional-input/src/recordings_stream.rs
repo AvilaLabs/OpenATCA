@@ -1799,48 +1799,25 @@ fn flush_watermarked_groups(
     Ok(())
 }
 
+/// Fixture writers shared with the session crate's runtime tests (feature `test-support`).
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+pub mod test_support;
+
 #[cfg(test)]
 mod tests {
+    use super::test_support::{encoded_frame, temporary_path, write_payload_frame};
     use super::{stream_oaf_segments_in_window, RecordingSource, StreamInput};
     use crate::recordings_reader::RecordedFrame;
     use std::error::Error;
     use std::fs::{self, OpenOptions};
     use std::io::Write;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-
-    fn temporary_path(label: &str) -> Result<PathBuf, Box<dyn Error>> {
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Ok(std::env::temp_dir().join(format!(
-            "oa_h2_oaf_{label}_{}_{}.oaf",
-            std::process::id(),
-            id
-        )))
-    }
-
-    fn encoded_frame(
-        kind: u8,
-        flags: u8,
-        sequence: u64,
-        time_ns: i64,
-        payload: &[u8],
-    ) -> Result<Vec<u8>, Box<dyn Error>> {
-        let mut bytes = vec![0; oa_feed::HEADER_LEN + payload.len() + oa_feed::TRAILER_LEN];
-        let size = oa_feed::encode_frame(
-            &mut bytes,
-            kind,
-            flags,
-            sequence,
-            time_ns,
-            time_ns / 1_000_000,
-            payload,
-        )
-        .ok_or_else(|| std::io::Error::other("synthetic OAF frame encoding failed"))?;
-        bytes.truncate(size);
-        Ok(bytes)
-    }
 
     fn write_frames(path: &PathBuf, times: &[i64]) -> Result<(), Box<dyn Error>> {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
@@ -1872,18 +1849,6 @@ mod tests {
             )?)?;
         }
         file.sync_all()?;
-        Ok(())
-    }
-
-    fn write_payload_frame(
-        path: &PathBuf,
-        kind: oa_feed::Kind,
-        sequence: u64,
-        time_ns: i64,
-        payload: &[u8],
-    ) -> Result<(), Box<dyn Error>> {
-        let bytes = encoded_frame(kind as u8, oa_feed::FLAG_BYTES, sequence, time_ns, payload)?;
-        fs::write(path, bytes)?;
         Ok(())
     }
 
@@ -3576,121 +3541,6 @@ mod tests {
                     .iter()
                     .any(|event| event.source == crate::input::SourceKind::Flight)
         }));
-        Ok(())
-    }
-
-    #[test]
-    fn same_cutoff_sfdps_messages_keep_srcmsg_groups_through_runtime() -> Result<(), Box<dyn Error>>
-    {
-        use super::stream_normalized_events;
-        use crate::session::{flush_receipt_group, push_event, session_cursor_new};
-
-        let path = temporary_path("sfdps_srcmsg_groups")?;
-        let payload = br#"<ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZAU" source="AH" system="SLC" timestamp="2030-01-02T03:04:05.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi><flightPlan identifier="FP7"/><flightStatus fdpsFlightStatus="ACTIVE"/><departure><runwayPositionAndTime><runwayTime><actual time="2030-01-02T03:00:00Z"/></runwayTime></runwayPositionAndTime></departure><controllingUnit unitIdentifier="???"/></flight></message><message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZAU" source="TH" system="SLC" timestamp="2030-01-02T03:04:06.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi><flightPlan identifier="FP7"/><flightStatus fdpsFlightStatus="ACTIVE"/><flightIdentification aircraftIdentification="ABC123"/><aircraftDescription aircraftAddress="ABCDEF"/><controllingUnit unitIdentifier="ZAU" sectorIdentifier="03"/></flight></message></ns5:MessageCollection>"#;
-        let receipt_ms = oa_fixm::parse_iso_ms(b"2030-01-02T03:04:07.250Z")
-            .ok_or_else(|| std::io::Error::other("parse fixture receipt"))?;
-        let receipt_ns = receipt_ms
-            .checked_mul(1_000_000)
-            .ok_or_else(|| std::io::Error::other("fixture receipt overflow"))?;
-        write_payload_frame(&path, oa_feed::Kind::Message, 1, receipt_ns, payload)?;
-        let inputs = [StreamInput {
-            source: RecordingSource::Sfdps,
-            path: path.clone(),
-        }];
-        let mut events = Vec::new();
-        let summary = stream_normalized_events(&inputs, None, *b"ZAU1", |event, _| {
-            events.push(event);
-            Ok(())
-        });
-        let _ = fs::remove_file(&path);
-        let summary = summary?;
-        assert_eq!(summary.normalized_events, events.len() as u64);
-        assert!(!events.is_empty());
-        let first_receipt = events
-            .first()
-            .map(|event| event.receipt_ns)
-            .ok_or_else(|| std::io::Error::other("SFDPS fixture emitted no events"))?;
-        assert!(events.iter().all(|event| event.receipt_ns == first_receipt));
-
-        let mut groups: Vec<(u64, u64, usize)> = Vec::new();
-        for event in &events {
-            let message_id = event
-                .source_message_id
-                .ok_or_else(|| std::io::Error::other("SFDPS operation lacks SRCMSG"))?;
-            if let Some((current_id, _first_sequence, count)) = groups.last_mut() {
-                if *current_id == message_id {
-                    *count += 1;
-                    continue;
-                }
-            }
-            groups.push((message_id, event.sequence, 1));
-        }
-        assert_eq!(groups.len(), 2);
-        assert!(groups.iter().all(|(message_id, first_sequence, count)| {
-            message_id == first_sequence && *count > 1
-        }));
-        let first_group = groups
-            .first()
-            .ok_or_else(|| std::io::Error::other("first SRCMSG group missing"))?;
-        let second_group = groups
-            .get(1)
-            .ok_or_else(|| std::io::Error::other("second SRCMSG group missing"))?;
-        assert_ne!(first_group.0, second_group.0);
-
-        let serialized =
-            crate::recordings::serialize_recorded_events(&events).map_err(|error| {
-                std::io::Error::other(format!("serialize flight events: {error:?}"))
-            })?;
-        let reparsed: Vec<_> = serialized
-            .lines()
-            .skip(1)
-            .map(crate::input::parse_event_line)
-            .collect::<Result<_, _>>()
-            .map_err(|error| std::io::Error::other(format!("parse flight event: {error:?}")))?;
-        assert_eq!(reparsed, events);
-        let mut cursor = session_cursor_new();
-        let mut batches = Vec::new();
-        for event in reparsed {
-            if let Some(batch) = push_event(&mut cursor, event)
-                .map_err(|error| std::io::Error::other(format!("session admission: {error:?}")))?
-            {
-                batches.push(batch);
-            }
-        }
-        if let Some(batch) = flush_receipt_group(&mut cursor)
-            .map_err(|error| std::io::Error::other(format!("session flush: {error:?}")))?
-        {
-            batches.push(batch);
-        }
-        assert_eq!(batches.len(), 1);
-        let batch = batches
-            .first()
-            .ok_or_else(|| std::io::Error::other("normalized session batch missing"))?;
-        assert_eq!(batch.events.len(), events.len());
-
-        let model = crate::cli::synthetic_model()?;
-        let snapshot = oa_airspace::core::snapshot::encode(&model)?;
-        let mut runtime = crate::runtime::regional_new(
-            model,
-            oa_sha256::sha256(&snapshot),
-            *b"ZAU\0",
-            crate::surveillance::SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
-        )
-        .map_err(std::io::Error::other)?;
-        let frame =
-            crate::runtime::regional_step(&mut runtime, batch).map_err(std::io::Error::other)?;
-        assert_eq!(frame.flight_operations.len(), events.len());
-        let first_event = events
-            .first()
-            .ok_or_else(|| std::io::Error::other("flight fixture emitted no events"))?;
-        assert!(frame
-            .flight_data
-            .iter()
-            .any(|view| view.gufi == first_event.identity.flight_gufi));
         Ok(())
     }
 

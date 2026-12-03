@@ -56,13 +56,14 @@ use std::collections::BTreeMap;
 /// anonymous address is tracked under its own key, never equal to an ICAO address.
 const MAX_AIRCRAFT_ADDRESS: u32 = oa_track::MAX_AIRCRAFT_ADDRESS;
 
-pub const SECOND_NS: i64 = 1_000_000_000;
+// The three constants the input crate shares with the surveillance code live there; same values.
+pub use oa_regional_input::limits::{MAX_FRAMES, MAX_FRAME_GAP_NS, SECOND_NS};
+
 /// A ground report expires to GROUND_UNKNOWN this long after its source time, ns: ON_GROUND rests
 /// on one `"ground"` altitude string, so it is not held without a fresh report.
 pub const GROUND_EXPIRY_NS: i64 = 15 * SECOND_NS;
 /// Research envelope: 32 simultaneous aircraft and 512 frames, rather than a facility claim.
 pub const MAX_TRACKS: usize = 32;
-pub const MAX_FRAMES: usize = 512;
 /// Hard offline diagnostic limit; unlike the default profile this counter does not retain frames.
 pub const MAX_OFFLINE_FRAMES: usize = 20_000_000;
 pub const MAX_OFFLINE_BARO_EVIDENCE: usize = 1_000_000;
@@ -84,9 +85,6 @@ pub const MAX_OFFLINE_DRAIN_ROWS: usize = 1 << 20;
 pub const GAP_TICK_ROWS: usize = (MAX_FRAME_GAP_NS / SECOND_NS) as usize;
 /// Update rows one receipt cutoff of the largest offline profile can add to the output table.
 pub const MAX_OFFLINE_RECEIPT_ROWS: usize = crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
-/// A 60-second gap emits at most 32 * 60 ticks plus 256 group updates, under 4096 rows (the default
-/// profile; the offline profiles size their own, see [`MAX_OFFLINE_DRAIN_ROWS`]).
-pub const MAX_FRAME_GAP_NS: i64 = 60 * SECOND_NS;
 pub const MAX_DRAIN_ROWS: usize = 4096;
 
 // Capacities of the big fixed tables, each derived from what a profile admits (cut 3 to 5 of the
