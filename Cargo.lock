@@ -123,7 +123,9 @@ dependencies = [
 name = "oa-cov-check"
 version = "0.0.1"
 dependencies = [
+ "oa-ca",
  "oa-geo",
+ "oa-safety",
  "oa-sensorsim",
  "oa-track",
 ]

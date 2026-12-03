@@ -68,6 +68,8 @@ use oa_track::{
 };
 use std::collections::BTreeMap;
 
+mod alert;
+
 const NS: i64 = 1_000_000_000;
 const PERIOD_NS: i64 = 12 * NS;
 /// Seconds of simulated time per world.

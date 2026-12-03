@@ -15,6 +15,8 @@ workspace = true
 oa-track = { path = "../../crates/oa-track" }
 oa-sensorsim = { path = "../../crates/oa-sensorsim" }
 oa-geo = { path = "../../crates/oa-geo" }
+oa-ca = { path = "../../crates/oa-ca" }
+oa-safety = { path = "../../crates/oa-safety" }
 
 [package.metadata.openatca]
 class = "shell"
