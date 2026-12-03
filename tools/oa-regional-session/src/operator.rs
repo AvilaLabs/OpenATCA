@@ -1047,11 +1047,15 @@ impl SessionRunner {
             Action::CaRestore(id) => self.ca_control(None, id, ordinal, stamp)?,
             Action::CaControl(entry) => self.ca_control_entry(&entry, ordinal, stamp)?,
             Action::Quit => {
+                // Typed at the console, a QUIT that cannot end the session is refused on the
+                // console row and the session goes on; the end-of-session checks stay fatal.
                 if !self.queue.is_empty() {
-                    return Err("QUIT with queued local commands is unresolved".into());
+                    self.refusal(ordinal, "QUIT with queued local commands is unresolved")?;
+                    return Ok(false);
                 }
                 if self.input_loss_unresolved {
-                    return Err("QUIT before evdev resynchronization is incomplete".into());
+                    self.refusal(ordinal, "QUIT before evdev resynchronization is incomplete")?;
+                    return Ok(false);
                 }
                 operator_journal_push(
                     &mut self.journal,
@@ -4015,6 +4019,37 @@ mod entry_console_tests {
         assert!(journal(&runner).contains("UNDO REFUSED: NOTHING TO UNDO"));
 
         assert_eq!(chain_results(&runner, &output), ["ACCEPTED", "UNDONE"]);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: one entry is queued and not yet sent (the queue holds 1), so QUIT is refused:
+    // the session is still running (`action` returns false), the queue is untouched, and the
+    // reason is journaled as a refusal and drawn as the console row's own line, as every other
+    // entry refusal is. With the unresolved input loss flag set the other QUIT reason is shown
+    // the same way.
+    // REQ: OA-DSP-124
+    #[test]
+    fn a_quit_that_cannot_end_the_session_is_refused_on_the_console_row() {
+        let (mut runner, output) = runner("quit-refused");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "SELECT ABC101");
+        run(&mut runner, 0, "ACTOR 1");
+        run(&mut runner, 0, "ASSIGNED 31000");
+        assert_eq!(runner.queue.len(), 1);
+        run(&mut runner, 0, "QUIT");
+        assert_eq!(runner.queue.len(), 1);
+        let text = journal(&runner);
+        assert!(text.contains("REFUSAL\t"));
+        assert!(rows(&text, "CONSOLE")
+            .iter()
+            .any(|row| row.contains("QUIT with queued local commands is unresolved")));
+        runner.queue.clear();
+        runner.input_loss_unresolved = true;
+        run(&mut runner, 0, "QUIT");
+        assert!(rows(&journal(&runner), "CONSOLE")
+            .iter()
+            .any(|row| row.contains("QUIT before evdev resynchronization is incomplete")));
         let _ = fs::remove_dir_all(output);
     }
 
