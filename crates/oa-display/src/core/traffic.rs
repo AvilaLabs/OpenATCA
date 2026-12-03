@@ -1311,6 +1311,8 @@ pub struct BlockMarks<'a> {
     pub leaders: &'a [BlockLeader],
     /// Tracks with one surveillance source, for the symbol's form.
     pub sources: &'a [BlockSource],
+    /// Text size of the notices at the bottom left, pixels; `None` is [`NOTICE_SIZE`].
+    pub notice_px: Option<u8>,
 }
 
 /// What one block is given beyond its target: the extras of [`BlockMarks`] for its address.
@@ -2523,6 +2525,7 @@ fn build_traffic_inner(
         spans.rows.resize(set.lat_e7.len(), 0);
     }
     let policy = marks.policy;
+    let notice_px = marks.notice_px.unwrap_or(NOTICE_SIZE);
     validate_block_policy(set, policy)?;
     let mut stats = TrafficStats {
         refused: set.refused_full,
@@ -2641,14 +2644,14 @@ fn build_traffic_inner(
         text_push_str(&mut tb, " (DISPLAY FULL AT ");
         text_push_dec(&mut tb, set.capacity as u64, 0);
         text_push_char(&mut tb, b')');
-        notice(l, h16, 0, &tb, &mut stats)?;
+        notice(l, h16, 0, &tb, &mut stats, notice_px)?;
     }
     if set.refused_malformed > 0 {
         text_clear(&mut tb);
         text_push_str(&mut tb, "TARGETS MALFORMED: ");
         text_push_dec(&mut tb, u64::from(set.refused_malformed), 0);
         text_push_str(&mut tb, " (REFUSED)");
-        notice(l, h16, 1, &tb, &mut stats)?;
+        notice(l, h16, 1, &tb, &mut stats, notice_px)?;
     }
     Ok(stats)
 }
@@ -2660,6 +2663,7 @@ fn notice(
     row: i32,
     tb: &TextBuf,
     stats: &mut TrafficStats,
+    size: u8,
 ) -> Result<(), DisplayError> {
     if text_clipped(tb) {
         stats.text_clipped += 1;
@@ -2671,7 +2675,7 @@ fn notice(
     push_text(
         l,
         at_n,
-        NOTICE_SIZE,
+        size,
         ALIGN_LEFT,
         palette::ALERT,
         LAYER_BLOCK,
