@@ -14,6 +14,12 @@ use oa_display::project::{projection_new, Projection};
 use oa_display::raster::{frame_len, rasterize, FrameSpec};
 use oa_display::traffic::*;
 
+/// The default style with the unknown-ownership mark on.
+const BASE_STYLE: TrafficStyle = TrafficStyle {
+    unknown_mark: true,
+    ..oa_display::traffic::DEFAULT_STYLE
+};
+
 const ORD: (i32, i32) = (419_786_000, -879_048_000);
 
 fn arcmin(px: u32, pitch_um: u16, dist_mm: u16) -> f64 {
@@ -115,10 +121,7 @@ fn the_default_profile_keeps_every_size_the_scope_draws_today() {
     }
     // 7 px is 16.8 arc minutes and 10 px is 24.07 at the default.
     assert!(arcmin(7, 350, 500) >= 16.0 && arcmin(10, 350, 500) >= 24.0);
-    assert_eq!(
-        block_style(&DEFAULT_PROFILE, DEFAULT_STYLE),
-        Ok(DEFAULT_STYLE)
-    );
+    assert_eq!(block_style(&DEFAULT_PROFILE, BASE_STYLE), Ok(BASE_STYLE));
 }
 
 #[test]
@@ -147,24 +150,22 @@ fn a_size_is_raised_to_the_need_never_lowered_and_refused_above_255() {
 
 #[test]
 fn the_block_style_takes_the_profile_size_up_to_100_and_is_refused_above() {
-    let s = block_style(&prof(250, 600), DEFAULT_STYLE).unwrap();
+    let s = block_style(&prof(250, 600), BASE_STYLE).unwrap();
     assert_eq!(s.block_px, 17);
     assert_eq!(
         TrafficStyle {
             block_px: 17,
-            ..DEFAULT_STYLE
+            ..BASE_STYLE
         },
         s
     );
     // 1000 mm at 70 um is exactly 100 px; at 69 um, 102.
     assert_eq!(
-        block_style(&prof(70, 1000), DEFAULT_STYLE)
-            .unwrap()
-            .block_px,
+        block_style(&prof(70, 1000), BASE_STYLE).unwrap().block_px,
         100
     );
     assert_eq!(
-        block_style(&prof(69, 1000), DEFAULT_STYLE),
+        block_style(&prof(69, 1000), BASE_STYLE),
         Err(ProfileError::TextTooLarge { needed_px: 102 })
     );
     assert_eq!(MAX_BLOCK_PX, 100);
@@ -181,11 +182,11 @@ fn the_traffic_style_accepts_block_sizes_1_to_100_only() {
     ] {
         let st = TrafficStyle {
             block_px: px,
-            ..DEFAULT_STYLE
+            ..BASE_STYLE
         };
         assert_eq!(traffic_caps(4, &st).is_ok(), ok, "block_px {px}");
     }
-    let c = traffic_caps(1, &DEFAULT_STYLE).unwrap();
+    let c = traffic_caps(1, &BASE_STYLE).unwrap();
     assert_eq!(c.text_bytes, 129 + 2 * 96);
 }
 
@@ -306,7 +307,7 @@ fn draw3(st: &TrafficStyle, policy: Option<&[TrafficBlockPolicy]>) -> [Rows; 3] 
 
 #[test]
 fn only_a_block_of_unknown_ownership_carries_the_mark_after_its_callsign() {
-    let b = draw3(&DEFAULT_STYLE, None);
+    let b = draw3(&BASE_STYLE, None);
     assert_eq!(UNKNOWN_OWNER_MARK, b'*');
     assert_eq!(b[0][0].4, "DAL56");
     assert_eq!(b[1][0].4, "UAL12");
@@ -330,9 +331,9 @@ fn only_a_block_of_unknown_ownership_carries_the_mark_after_its_callsign() {
 fn hiding_the_mark_changes_nothing_but_that_one_character() {
     let hidden = TrafficStyle {
         unknown_mark: false,
-        ..DEFAULT_STYLE
+        ..BASE_STYLE
     };
-    let (on, off) = (draw3(&DEFAULT_STYLE, None), draw3(&hidden, None));
+    let (on, off) = (draw3(&BASE_STYLE, None), draw3(&hidden, None));
     for k in 0..3 {
         assert_eq!(on[k].len(), off[k].len());
         for (a, b) in on[k].iter().zip(&off[k]) {
@@ -371,13 +372,13 @@ fn an_altitude_only_block_carries_the_mark_on_its_altitude_line() {
             owner_unit: None,
         })
     };
-    let alt = draw3(&DEFAULT_STYLE, Some(&pol(TrafficBlockDetail::AltitudeOnly)));
+    let alt = draw3(&BASE_STYLE, Some(&pol(TrafficBlockDetail::AltitudeOnly)));
     assert_eq!(alt[2].len(), 1);
     assert!(alt[2][0].4.ends_with('*'), "{:?}", alt[2][0].4);
     assert_eq!(alt[2][0].4.matches('*').count(), 1);
     let hidden = TrafficStyle {
         unknown_mark: false,
-        ..DEFAULT_STYLE
+        ..BASE_STYLE
     };
     let alt_off = draw3(&hidden, Some(&pol(TrafficBlockDetail::AltitudeOnly)));
     assert_eq!(alt[2][0].4.trim_end_matches('*'), alt_off[2][0].4);
@@ -388,7 +389,7 @@ fn block_text_and_pitch_follow_the_style_size() {
     for (px, pitch) in [(10u8, 14i32), (17, 23), (20, 28), (1, 1)] {
         let st = TrafficStyle {
             block_px: px,
-            ..DEFAULT_STYLE
+            ..BASE_STYLE
         };
         let b = draw3(&st, None);
         for rows in &b {

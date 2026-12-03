@@ -804,23 +804,21 @@ fn replayed_frames_are_the_same_in_every_run_and_do_not_depend_on_earlier_frames
     assert_eq!(first[2], GOLDEN, "the replay frame changed");
 }
 
-// The three targets have no ownership entry, so each block carries the unknown-ownership mark and
-// the golden hash moved from `GOLDEN_UNMARKED`. With the mark hidden the old hash returns, so the
-// mark is the only change to the pixels.
-// REQ: OA-DSP-044
+// With the mark on, the three targets (no ownership entry) each carry it and the frame differs
+// from the golden one; with it off (the default) the golden hash is the one pinned above.
 #[test]
 fn the_unknown_ownership_mark_is_the_only_change_to_the_golden_frame() {
     let store = synthetic_store();
-    let hidden = oa_display::traffic::TrafficStyle {
-        unknown_mark: false,
+    let marked_style = oa_display::traffic::TrafficStyle {
+        unknown_mark: true,
         ..oa_display::traffic::DEFAULT_STYLE
     };
-    let mut a = replay_new(model(), &frame_cfg_with(hidden)).unwrap();
-    assert_eq!(hash_at(&mut a, &store, T0 + 22 * S), GOLDEN_UNMARKED);
-    let mut b = replay_new(model(), &frame_cfg()).unwrap();
+    let mut a = replay_new(model(), &frame_cfg()).unwrap();
+    assert_eq!(hash_at(&mut a, &store, T0 + 22 * S), GOLDEN);
+    let mut b = replay_new(model(), &frame_cfg_with(marked_style)).unwrap();
     let marked = hash_at(&mut b, &store, T0 + 22 * S);
-    assert_eq!(marked, GOLDEN);
-    assert_ne!(marked, GOLDEN_UNMARKED);
+    assert_eq!(marked, GOLDEN_MARKED);
+    assert_ne!(marked, GOLDEN);
 }
 
 // The legend without its developer readouts (the HIDDEN row), the renderer-derived pitch and the
@@ -831,8 +829,8 @@ fn the_unknown_ownership_mark_is_the_only_change_to_the_golden_frame() {
 // frame, the same targets and furniture without that row.
 // And again when line 3 of the block became the computer ID and the ground speed in whole knots.
 // And again when the velocity vector went off by default and each block got its leader line.
-const GOLDEN_UNMARKED: &str = "e7905d36b0921df7d60b8eab5a5698aa53a4029adb58ee4c828572914c46c708";
-const GOLDEN: &str = "fa20b8f1314811bc04d876fa3adaf944c712ba5abd222031f8b66b41ea36f56b";
+const GOLDEN: &str = "e7905d36b0921df7d60b8eab5a5698aa53a4029adb58ee4c828572914c46c708";
+const GOLDEN_MARKED: &str = "fa20b8f1314811bc04d876fa3adaf944c712ba5abd222031f8b66b41ea36f56b";
 
 // REQ: OA-DSP-072
 #[test]
