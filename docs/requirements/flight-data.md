@@ -126,4 +126,24 @@
   are planned from what is true then.
 - **OA-FLT-053** The tables hold 128 sectors and 128 positions and one change looks at no more than 4,096 flights. At
   each limit the change is accepted and one past it is refused. These limits are our own, not FAA values.
+- **OA-FLT-054** The holds table keeps at most 1,024 holds (our own limit), one per flight. A hold is the fix, the
+  inbound course (1 to 360), the turn, the leg, an altitude if one was stated and an expect-further-clearance (EFC)
+  time if one was given. A second enter for a flight is refused and never replaces the first. Every fault is refused
+  by its own name and count and changes nothing else. The two time limits come from the caller, with no defaults. This
+  is a library (oa-hold): no product program runs it yet, and it sends nothing and decides no clearance.
+- **OA-FLT-055** Every accepted enter, amendment, EFC revision and EFC withdrawal takes the next number of one counter
+  in the table, and no number is given twice. A change names the version the caller believes is current, so a late
+  change or cancel meant for a cancelled hold is refused on a later hold of the same flight. Each accepted change
+  returns an audit record of the hold before and after, both versions, the principal and the time. When no number is
+  left the four writes are refused, and a cancel, which takes none, still works.
+- **OA-FLT-056** An EFC must be after the time of the write and within the caller's limit ahead, and an amendment may
+  not drop one: only an explicit withdrawal does. An amendment that leaves the EFC as it is is not checked against the
+  time, so a hold whose EFC has passed can still be amended. The time a hold was entered never changes, and time
+  never goes back for one hold.
+- **OA-FLT-057** The due list names every hold once: EFC passed (longest ago first), due within the caller's limit
+  (soonest first), no EFC (earliest entered first), then ahead (soonest first). It is never cut short: a list that
+  does not fit, or a time before a hold's last change, is refused and nothing is written.
+- **OA-FLT-058** The stack at one fix lists its holds by ascending altitude with unstated altitudes last, and marks
+  every hold that shares a stated altitude with another. None is dropped, and a stack that does not fit is refused and
+  nothing is written.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.
