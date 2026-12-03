@@ -301,6 +301,8 @@ pub struct RegionalRuntime {
     interaction: oa_display::interaction::InteractionState,
     /// Chain every controller entry is recorded on before it takes effect; none records nothing.
     entry_audit: Option<crate::alert_control::AlertControlAudit>,
+    /// Test fixtures only: take controller entries with no chain. Product code never sets it.
+    unaudited_entries_ok: bool,
     /// Clock readings the next cutoff's entry records carry; set by the outer edge, never read here.
     entry_stamp: crate::entry_audit::Stamp,
     /// Inputs applied without a record since the input log stopped; the strip says so from the
@@ -2806,6 +2808,7 @@ fn execute(
                         view_sequence: u32::try_from(runtime.frame_sequence)
                             .map_err(|_| "view sequence exhausted")?,
                         stamp: runtime.entry_stamp,
+                        unaudited_ok: runtime.unaudited_entries_ok,
                     },
                     event,
                     request,
@@ -3543,6 +3546,12 @@ pub fn regional_set_entry_audit(
     audit: crate::alert_control::AlertControlAudit,
 ) {
     runtime.entry_audit = Some(audit);
+}
+
+/// Lets a test fixture take controller entries with no entry chain. A runtime without a chain
+/// refuses an operator flight-data entry by name (OA-AUDIT-001); no product path calls this.
+pub fn regional_allow_unaudited_entries_for_test(runtime: &mut RegionalRuntime) {
+    runtime.unaudited_entries_ok = true;
 }
 
 /// Sets the clock readings the next cutoff's entry records carry. The caller reads the clocks

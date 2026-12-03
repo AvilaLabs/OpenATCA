@@ -494,6 +494,7 @@ fn operator_input_is_bounded_by_the_display_view_limit_not_the_flight_table() {
                 observed: &vec![track; observed],
                 view_sequence: 1,
                 stamp: Stamp::default(),
+                unaudited_ok: true,
             },
             &event,
             request,

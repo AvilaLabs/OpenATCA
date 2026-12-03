@@ -42,6 +42,7 @@ fn run_logged_with(
             bytes,
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
         },
         &dir.join("out"),
         &ModelSource::Synthetic,
@@ -159,6 +160,7 @@ fn the_committed_real_excerpt_through_the_cli_replays_from_its_file() {
             bytes: converted.normalized_tsv.as_bytes(),
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
         },
         &dir.join("out"),
         &ModelSource::Synthetic,
@@ -238,6 +240,7 @@ fn the_whole_five_minute_excerpt_through_the_cli_replays_from_its_file() {
             bytes: converted.normalized_tsv.as_bytes(),
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
         },
         &dir.join("out"),
         &ModelSource::Synthetic,
@@ -331,6 +334,7 @@ fn run_free(bytes: &[u8], dir: &std::path::Path) {
             bytes,
             radar: None,
             input_log: None,
+            entry_audit: None,
         },
         &dir.join("out"),
         &ModelSource::Synthetic,
@@ -408,4 +412,65 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&free);
+}
+
+/// A session input that holds one controller entry. The entry is refused (its flight is not
+/// there), which is enough: what the test is about is whether a chain stands behind it.
+fn input_with_a_controller_entry() -> String {
+    let mut text = synthetic_rows();
+    text.push_str("v1\t8000000000\t8000000000\t100\tFLIGHT\t00000000000000000000000000000001\tABC101\tZAU1\tCOMMAND\tPLAN00000001\t1\t1\t1\tASSIGNED\t12000\n");
+    text
+}
+
+fn run_entries(entry_audit: Option<&std::path::Path>, dir: &std::path::Path) -> Result<(), String> {
+    run_session_with_radar(
+        SessionInput {
+            bytes: input_with_a_controller_entry().as_bytes(),
+            radar: None,
+            input_log: None,
+            entry_audit,
+        },
+        &dir.join("out"),
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        None,
+        options(RegionalCliProfile::Default),
+        None,
+    )
+}
+
+// Derivation: the input holds one COMMAND row. With no --entry-audit the program refuses to start
+// and names the option; no output directory is made. With a new chain file the session runs and
+// the refused entry is on the chain (the file exists only once a record is written).
+// REQ: OA-AUDIT-001, OA-REG-077
+#[test]
+fn an_input_with_controller_entries_needs_an_entry_audit_chain_to_start() {
+    let dir = temp("entry-audit-required");
+    let error = run_entries(None, &dir).expect_err("no chain, no start");
+    assert!(error.contains("--entry-audit FILE"), "{error}");
+    assert!(!dir.join("out").exists(), "nothing was started");
+
+    let chain = dir.join("entry.audit");
+    run_entries(Some(&chain), &dir).expect("a chain is configured");
+    assert!(
+        std::fs::metadata(&chain).is_ok_and(|m| m.len() > 0),
+        "the entry is on the chain"
+    );
+    // An input with no entries starts without one.
+    let quiet = temp("entry-audit-not-needed");
+    run_session_with_radar(
+        SessionInput {
+            bytes: synthetic_rows().as_bytes(),
+            radar: None,
+            input_log: None,
+            entry_audit: None,
+        },
+        &quiet.join("out"),
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        None,
+        options(RegionalCliProfile::Default),
+        None,
+    )
+    .expect("no entries, no chain needed");
 }

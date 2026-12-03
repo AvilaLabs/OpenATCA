@@ -33,7 +33,10 @@ fn config() -> SurveillanceConfig {
 fn runtime() -> RegionalRuntime {
     let model = synthetic_model().unwrap();
     let bytes = oa_airspace::core::snapshot::encode(&model).unwrap();
-    regional_new(model, oa_sha256::sha256(&bytes), *b"ZAU1", config()).unwrap()
+    let mut runtime = regional_new(model, oa_sha256::sha256(&bytes), *b"ZAU1", config()).unwrap();
+    // Most tests here take entries without a chain; the audited ones start one through the log.
+    oa_regional_session::runtime::regional_allow_unaudited_entries_for_test(&mut runtime);
+    runtime
 }
 
 fn row(t: i64, seq: u64, source: &str, flight: u128, address: u32, body: &str) -> NormalizedEvent {

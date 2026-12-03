@@ -1351,6 +1351,25 @@ impl SessionBatchSource<'_> {
     }
 }
 
+/// Why a session whose input holds controller entries will not start without a chain.
+const NO_ENTRY_AUDIT_OPTION: &str =
+    "the input holds controller entries but no audit chain is configured; give --entry-audit FILE (a new file) so each entry is recorded before it takes effect";
+
+impl SessionBatchSource<'_> {
+    /// True when a batch carries a controller entry. A recorded-hour stream replays no entries.
+    fn holds_controller_entries(&self) -> bool {
+        match self {
+            Self::Legacy(batches) => batches.as_slice().iter().any(|batch| {
+                batch
+                    .events
+                    .iter()
+                    .any(|event| matches!(event.kind, crate::input::EventKind::Operator(_)))
+            }),
+            Self::RecordedHour(_) => false,
+        }
+    }
+}
+
 impl SessionBatchSource<'_> {
     fn first_actual_or_declared_receipt_ns(
         &self,
@@ -2631,6 +2650,7 @@ pub fn run_session_with_options_and_quarantine_release(
             bytes,
             radar: None,
             input_log: None,
+            entry_audit: None,
         },
         output,
         source,
@@ -2652,6 +2672,10 @@ pub struct SessionInput<'a> {
     pub radar: Option<&'a crate::radar_input::RadarSide>,
     /// Write every input to this new hash-chained log, and the per-record evidence beside it.
     pub input_log: Option<&'a Path>,
+    /// A new file for the controller-entry audit chain (`--entry-audit`). A session whose input
+    /// holds controller entries refuses to start without it, so no entry changes flight data
+    /// unrecorded.
+    pub entry_audit: Option<&'a Path>,
 }
 
 /// As [`run_session_with_options_and_quarantine_release`], with the input's radar split.
@@ -2682,7 +2706,14 @@ pub fn run_session_with_radar(
     let first_render_receipt_ns = admission
         .batches
         .first_actual_or_declared_receipt_ns(&setup.runtime, admission.first_receipt_ns)?;
+    if input.entry_audit.is_none() && admission.batches.holds_controller_entries() {
+        return Err(NO_ENTRY_AUDIT_OPTION.into());
+    }
     let mut log = open_input_log(&request, &setup)?;
+    if let Some(path) = input.entry_audit {
+        oa_sealed::refuse(path)?;
+        crate::operator::start_entry_audit_at(&mut setup.runtime, log.as_mut(), path)?;
+    }
     let auxiliary = load_session_auxiliary(
         &request,
         &mut setup.runtime,

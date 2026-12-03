@@ -259,6 +259,8 @@ pub struct ControllerFrame<'a> {
     pub view_sequence: u32,
     /// The clock readings the entry's audit record carries, read by the caller.
     pub stamp: Stamp,
+    /// Test fixtures only: apply an entry with no chain. Otherwise no chain refuses the entry.
+    pub unaudited_ok: bool,
 }
 
 /// What one dispatch learned, kept for the entry's result and its audit record.
@@ -595,6 +597,10 @@ fn note_entry(
     }
 }
 
+/// Why a runtime with no entry chain refuses a controller entry. The product programs name the
+/// option that gives it one (`--entry-audit FILE` for `run`).
+pub const NO_ENTRY_CHAIN: &str = "no audit chain for this session";
+
 fn apply(
     driver: &mut FlightDriver,
     interaction: &mut ui::InteractionState,
@@ -608,6 +614,7 @@ fn apply(
         views,
         observed,
         view_sequence,
+        unaudited_ok,
         ..
     } = frame;
     if ui::next_intent(interaction).is_some() {
@@ -778,6 +785,9 @@ fn apply(
             Ok(sequence) => trace.audit_sequence = Some(sequence),
             Err(reason) => return queued_refusal(interaction, reason, false),
         }
+    } else if !unaudited_ok {
+        // Nothing can be recorded, so nothing is applied: a refusal before the effect.
+        return queued_refusal(interaction, NO_ENTRY_CHAIN.into(), false);
     }
     let mut authoritative = *event;
     authoritative.kind = EventKind::Flight(operation);

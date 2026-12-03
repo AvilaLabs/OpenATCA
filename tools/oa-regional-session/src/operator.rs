@@ -1823,15 +1823,23 @@ fn console_config() -> crate::surveillance::SurveillanceConfig {
     }
 }
 
-/// Starts the entry chain, through the log when there is one, and returns the side paths the
-/// console applies later inputs with.
 fn start_entry_audit(
     runtime: &mut RegionalRuntime,
     log: Option<&mut FileLog>,
     output: &Path,
 ) -> Result<InputSide, String> {
+    start_entry_audit_at(runtime, log, &output.join(ENTRY_AUDIT_FILE))
+}
+
+/// Starts the entry chain in `file`, through the log when there is one, and returns the side
+/// paths the console applies later inputs with.
+pub(crate) fn start_entry_audit_at(
+    runtime: &mut RegionalRuntime,
+    log: Option<&mut FileLog>,
+    file: &Path,
+) -> Result<InputSide, String> {
     let mut side = InputSide::none();
-    side.entry_audit_path = Some(output.join(ENTRY_AUDIT_FILE));
+    side.entry_audit_path = Some(file.to_path_buf());
     // Every entry is recorded here before it takes effect; the file exists once one is recorded.
     let audit = LogInput::SetAudit {
         registry: crate::entry_audit::local_unit_registry_text().to_vec(),

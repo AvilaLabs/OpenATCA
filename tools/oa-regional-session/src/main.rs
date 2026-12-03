@@ -65,6 +65,8 @@ struct Arguments {
     input_log: Option<PathBuf>,
     /// `replay-log`: compare against this live run's evidence file.
     check_evidence: Option<PathBuf>,
+    /// `run`: a new file for the controller-entry audit chain.
+    entry_audit: Option<PathBuf>,
     replay_log: bool,
 }
 
@@ -88,6 +90,7 @@ fn arguments() -> Result<Arguments, CliError> {
     };
     let mut input_log = None;
     let mut check_evidence = None;
+    let mut entry_audit = None;
     let mut input = None;
     let mut output = None;
     let mut model = None;
@@ -148,6 +151,9 @@ fn arguments() -> Result<Arguments, CliError> {
             }
             Some("--input-log") if execute && input_log.is_none() => {
                 input_log = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
+            }
+            Some("--entry-audit") if execute && !replay_log && entry_audit.is_none() => {
+                entry_audit = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
             }
             Some("--check-evidence") if replay_log && check_evidence.is_none() => {
                 check_evidence = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
@@ -374,6 +380,7 @@ fn arguments() -> Result<Arguments, CliError> {
         quarantine_release,
         input_log,
         check_evidence,
+        entry_audit,
         replay_log,
     })
 }
@@ -844,6 +851,7 @@ fn run() -> Result<(), CliError> {
         quarantine_release,
         input_log,
         check_evidence,
+        entry_audit,
         replay_log,
     } = arguments()?;
     if replay_log {
@@ -863,6 +871,9 @@ fn run() -> Result<(), CliError> {
     if let Some(oa_regional_session::cli::ModelSource::IssuedPackage { root, .. }) = &model {
         oa_sealed::refuse_io(root).map_err(CliError::Io)?;
     }
+    if let Some(path) = &entry_audit {
+        oa_sealed::refuse_io(path).map_err(CliError::Io)?;
+    }
     if let Some(path) = &performance {
         oa_sealed::refuse_io(path).map_err(CliError::Io)?;
     }
@@ -880,6 +891,7 @@ fn run() -> Result<(), CliError> {
                 bytes: &bytes,
                 radar: radar.as_ref(),
                 input_log: input_log.as_deref(),
+                entry_audit: entry_audit.as_deref(),
             },
             &output,
             &source,
@@ -940,7 +952,7 @@ fn run() -> Result<(), CliError> {
 fn main() {
     if let Err(error) = run() {
         let message = match error {
-            CliError::Usage => "usage: oa-regional-session run --input FILE --out NEW_DIR (--snapshot FILE | --synthetic-model | --issued-package DIR --issued-manifest-sha256 PIN --processor-id ID) [--msaw-inputs MANIFEST | --synthetic-msaw] [--performance MANIFEST] [--profile recorded-peak-rendered|recorded-hour-rendered --replay-start-ns NS --replay-end-ns NS [--replay-warmup-start-ns NS]] [--review-view zau|zau-detailed|ord] [--quarantine-release-source flight-data|surveillance --quarantine-release-instance N --quarantine-release-item N --manual-handoff-ref TEXT --audit-registry FILE --audit-registry-sha256 SHA256 --audit-log FILE --audit-count N --audit-tail SHA256 --audit-principal N [--audit-role operate|configure] --audit-time-ns NS]; stage --input FILE --out NEW_DIR".to_owned(),
+            CliError::Usage => "usage: oa-regional-session run --input FILE --out NEW_DIR (--snapshot FILE | --synthetic-model | --issued-package DIR --issued-manifest-sha256 PIN --processor-id ID) [--msaw-inputs MANIFEST | --synthetic-msaw] [--performance MANIFEST] [--entry-audit NEW_FILE] [--profile recorded-peak-rendered|recorded-hour-rendered --replay-start-ns NS --replay-end-ns NS [--replay-warmup-start-ns NS]] [--review-view zau|zau-detailed|ord] [--quarantine-release-source flight-data|surveillance --quarantine-release-instance N --quarantine-release-item N --manual-handoff-ref TEXT --audit-registry FILE --audit-registry-sha256 SHA256 --audit-log FILE --audit-count N --audit-tail SHA256 --audit-principal N [--audit-role operate|configure] --audit-time-ns NS]; stage --input FILE --out NEW_DIR".to_owned(),
             CliError::Io(error) => format!("I/O error: {error}"),
             CliError::InputTooLarge { max_bytes } => format!(
                 "input exceeds the {} MiB profile limit",

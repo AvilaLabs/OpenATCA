@@ -47,6 +47,14 @@ fn runtime() -> RegionalRuntime {
 
 fn ready(with_owner: bool) -> (RegionalRuntime, RegionalFrame) {
     let mut engine = runtime();
+    // These tests are about the entries' effects, not their records; `audited` adds a chain.
+    oa_regional_session::runtime::regional_allow_unaudited_entries_for_test(&mut engine);
+    seeded(engine, with_owner)
+}
+
+/// The fixture flight on `engine`, which has no chain and takes no unaudited entries unless the
+/// caller allowed them.
+fn seeded(mut engine: RegionalRuntime, with_owner: bool) -> (RegionalRuntime, RegionalFrame) {
     let mut events = vec![position(SECOND, 1)];
     let mut seq = 1;
     for body in [
@@ -749,4 +757,31 @@ fn a_pending_take_is_returned_when_it_expires_and_cancel_says_whether_one_was_wa
     assert!(regional_take_cancel(&mut engine));
     assert!(!regional_take_cancel(&mut engine));
     assert_eq!(regional_take_expire(&mut engine, 1_000 + window), None);
+}
+
+// Derivation: a runtime that keeps no entry chain has nowhere to record an entry, so it refuses
+// the entry by name before the flight changes (assigned altitude stays 12000), not after.
+// REQ: OA-AUDIT-001, OA-UI-026
+#[test]
+fn a_runtime_with_no_entry_chain_refuses_a_flight_data_entry_by_name() {
+    let (mut engine, frame) = ready(true);
+    // `ready` lets fixtures take unaudited entries; a product runtime does not.
+    let (mut product, confirmed) = seeded(runtime(), true);
+    let refused = enter(&mut product, &confirmed, 3, 1, "ASSIGNED", Some("31000"));
+    assert_eq!(
+        view_of(&refused).assigned.a_ft,
+        12_000,
+        "no chain, no entry"
+    );
+    assert_eq!(refused.controller_outcome, CommandOutcome::Refused);
+    let dispatch = refused.controller_dispatches.last().unwrap();
+    assert_eq!(
+        dispatch.refusal,
+        oa_regional_session::commands::NO_ENTRY_CHAIN
+    );
+    assert_eq!(dispatch.result, "REFUSED: NO AUDIT CHAIN FOR THIS SESSION");
+    assert_eq!(dispatch.audit_sequence, None);
+    // The fixture runtime, which allows unaudited entries, still takes it.
+    let taken = enter(&mut engine, &frame, 3, 1, "ASSIGNED", Some("31000"));
+    assert_eq!(view_of(&taken).assigned.a_ft, 31_000);
 }
