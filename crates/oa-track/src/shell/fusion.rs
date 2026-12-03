@@ -2607,6 +2607,7 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
             taken.binary_search(&t.key).is_ok() || split_frees(f, t.key, radar),
         );
     }
+    count_freed_plots(f, radar, &tracks, &plots, &anon, &bias);
     // Anonymous plots: converted once if they carry Mode C.
     conv_own.clear();
     for &j in &anon {
@@ -4013,6 +4014,36 @@ fn split_frees(f: &Fusion, key: u32, radar: usize) -> bool {
         .ok()
         .zip(s.table.get(&key))
         .is_some_and(|(r, t)| t.frees(r))
+}
+
+/// Counts into [`SplitStats::freed_plots`] each anonymous plot of this bucket that lies in the
+/// coarse window of a track whose plots of `radar` are left free ([`split_frees`]), and so would
+/// have been offered to it. A plot withheld from several such tracks counts once.
+fn count_freed_plots(
+    f: &mut Fusion,
+    radar: usize,
+    tracks: &[TrackAt],
+    plots: &[RadarPlot],
+    anon: &[usize],
+    bias: &Bias,
+) {
+    if !f.split.as_ref().is_some_and(|s| s.free_plots) {
+        return;
+    }
+    let mut n = 0u64;
+    for &j in anon {
+        let Some(p) = plots.get(j) else { continue };
+        let prho = p.range_m - bias.range_m;
+        let paz = (p.az_deg - bias.az_deg).rem_euclid(360.0);
+        let hit = tracks.iter().any(|t| {
+            split_frees(f, t.key, radar)
+                && coarse_passes(COARSE_M, (prho, paz), (t.rho, t.az, t.ground, t.sigma))
+        });
+        n = n.saturating_add(u64::from(hit));
+    }
+    if let Some(s) = f.split.as_mut() {
+        s.freed_plots = s.freed_plots.saturating_add(n);
+    }
 }
 
 /// Notes the residual of a plot of radar `radar` that the radar-only track `key` is about to
