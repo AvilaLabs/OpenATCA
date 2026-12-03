@@ -11278,7 +11278,9 @@ mod tests {
         // Not owned is green, as an unknown owner is: the owned frame is the one that differs.
         assert_ne!(frames[1].2, plain[1].2);
         assert_ne!(frames[1].2, frames[2].2);
-        assert_eq!(frames[4].2, plain[4].2);
+        // A flight with no owner, with a scope unit configured, carries the unknown mark; with no
+        // scope unit it is the plain frame.
+        assert_ne!(frames[4].2, plain[4].2);
         Ok(())
     }
 
