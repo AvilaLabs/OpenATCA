@@ -46,3 +46,4 @@ it first.
 | 2026-11-20 | The terrain warning's violation time divided 0 by 0 for a descent rate that rounds to nothing | Kani proof (recorded in the code comment at the fix, `oa-msaw/src/calc.rs`) | bf98e26 |
 | 2026-12-03 | The session failed, and its scope with it, when the audit record for the end of a conflict alert suppression could not be written | CI test failure on the merged fifth train, traced by hand | 0d276a7 (OA-CA-061) |
 | 2026-12-03 | A pair suppression entered on the console bypassed the session input log, so a replay would not have had it | Review of the console branch against the input log | a7858f1 (OA-REG-077) |
+| 2026-12-03 | A quarantine acknowledgement could not be logged when the principal registry was over 4,096 bytes, though its parser accepts 64 KiB; the input log would have stopped there | Writing tests for surviving mutants, then read in the code | f52de86 (OA-REG-078) |

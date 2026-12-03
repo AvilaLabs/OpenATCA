@@ -2888,6 +2888,42 @@ mod tests {
         }
     }
 
+    // REQ: OA-TRK-429
+    #[test]
+    fn the_code_conflict_mark_is_set_and_cleared_on_the_rows_of_its_track_only() {
+        // Derivation: one track after one update, ticking each second. The mark adds O_CODE_CONFLICT to a
+        // row that keeps O_TICK; clearing removes it. A key with no track is
+        // refused (false) and changes nothing.
+        let c = cfg(1, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        let first = at(0, 0, 100.0);
+        tracker_update(&mut t, &first, &mut out);
+        // The flags of the track's row at the next whole second.
+        let mut now = first.toa_ns;
+        let mut flags_of = |t: &mut Tracker| {
+            now += S;
+            crate::types::output_clear(&mut out);
+            tracker_advance(t, now, &mut out);
+            let i = out.addr.iter().position(|&a| a == ADDR).unwrap();
+            out.flags[i]
+        };
+        // Rows of a periodic output carry O_TICK, so the mark must add to the flags, not replace.
+        let before = flags_of(&mut t);
+        assert_ne!(before & O_TICK, 0);
+        assert_eq!(before & O_CODE_CONFLICT, 0);
+        assert!(tracker_set_code_conflict(&mut t, ADDR, true));
+        let marked = flags_of(&mut t);
+        assert_ne!(marked & O_CODE_CONFLICT, 0);
+        assert_ne!(marked & O_TICK, 0);
+        assert!(tracker_set_code_conflict(&mut t, ADDR, false));
+        let cleared = flags_of(&mut t);
+        assert_eq!(cleared & O_CODE_CONFLICT, 0);
+        assert_ne!(cleared & O_TICK, 0);
+        assert!(!tracker_set_code_conflict(&mut t, ADDR + 1, true));
+        assert_eq!(flags_of(&mut t) & O_CODE_CONFLICT, 0);
+    }
+
     #[test]
     fn observed_mode_a_updates_conflicts_ages_and_clears_with_track_lifecycle() {
         let mut t = tracker_new(&cfg(2, 0)).unwrap();

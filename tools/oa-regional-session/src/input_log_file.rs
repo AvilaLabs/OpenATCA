@@ -353,3 +353,7 @@ fn differs(record: usize, live: &str, replayed: &str) -> String {
         .unwrap_or_default();
     format!("record {record}{frame} differs\n  live:   {live}\n  replay: {replayed}")
 }
+
+#[cfg(test)]
+#[path = "input_log_file_summary_tests.rs"]
+mod summary_tests;

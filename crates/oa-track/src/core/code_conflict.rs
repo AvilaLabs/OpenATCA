@@ -155,6 +155,10 @@ impl TrackCodes {
             edge: CodeEdge::Same,
             evicted: false,
         };
+        // The number that marks a free slot is no radar.
+        if radar == FREE_RADAR {
+            return none;
+        }
         let Some(period_ms) = u32::try_from(i64::div_euclid(period_ns, MS))
             .ok()
             .filter(|p| *p > 0)
@@ -203,7 +207,7 @@ impl TrackCodes {
                     }
                 }
             }
-            (None, Some(c)) if radar != FREE_RADAR => {
+            (None, Some(c)) => {
                 let at = match self.slots.iter().position(|s| s.radar == FREE_RADAR) {
                     Some(i) => Some(i),
                     None => {
@@ -212,11 +216,8 @@ impl TrackCodes {
                         self.slots
                             .iter()
                             .enumerate()
-                            .fold(None::<(usize, i32, u16)>, |best, (i, s)| match best {
-                                Some((_, t, r)) if (t, r) <= (s.last_ms, s.radar) => best,
-                                _ => Some((i, s.last_ms, s.radar)),
-                            })
-                            .map(|(i, _, _)| i)
+                            .min_by_key(|(_, s)| (s.last_ms, s.radar))
+                            .map(|(i, _)| i)
                     }
                 };
                 if let Some(s) = at.and_then(|i| self.slots.get_mut(i)) {
@@ -245,30 +246,25 @@ impl TrackCodes {
 
     fn judge(&mut self) -> CodeEdge {
         let mut conflict = false;
-        for (i, a) in self.slots.iter().enumerate() {
-            for b in self.slots.iter().skip(i + 1) {
-                if a.radar == FREE_RADAR
-                    || b.radar == FREE_RADAR
-                    || a.run < CODE_RUN_PLOTS
-                    || b.run < CODE_RUN_PLOTS
-                    || a.code == b.code
-                {
+        let mut rest = self.slots.as_slice();
+        while let Some((a, others)) = rest.split_first() {
+            for b in others {
+                // A free slot has no run.
+                if a.run < CODE_RUN_PLOTS || b.run < CODE_RUN_PLOTS || a.code == b.code {
                     continue;
                 }
-                let from = if a.start_ms >= b.start_ms {
-                    a.start_ms
-                } else {
-                    b.start_ms
-                };
-                let to = if a.last_ms <= b.last_ms {
-                    a.last_ms
-                } else {
-                    b.last_ms
-                };
-                let overlap = i64::from(to).saturating_sub(i64::from(from));
+                // The runs overlap by the least of the four differences between an end and a start.
                 let need = i64::from(a.period_ms).saturating_add(i64::from(b.period_ms));
-                conflict |= overlap >= need;
+                let overlapped = [a.last_ms, b.last_ms].iter().all(|end| {
+                    [a.start_ms, b.start_ms]
+                        .iter()
+                        .all(|start| i64::from(*end).saturating_sub(i64::from(*start)) >= need)
+                });
+                if overlapped {
+                    conflict = true;
+                }
             }
+            rest = others;
         }
         if conflict {
             self.calm = 0;
@@ -558,9 +554,34 @@ mod tests {
         assert!(c.observe(14, Some(A), 60_000 * MS, long).evicted);
         assert_eq!(c.radars_held(), 4);
         assert!(c.observe(10, Some(A), 72_000 * MS, long).evicted);
+        // 14 took the slot of 10, then 10 that of 11, the one silent longest by then.
+        assert_eq!(c.slots.map(|s| s.radar), [14, 10, 12, 13]);
         // An unusable plot of a radar with no slot takes none.
         assert!(!c.observe(20, None, 84_000 * MS, long).evicted);
         assert_eq!(c.radars_held(), 4);
+    }
+
+    // REQ: OA-TRK-429
+    // Derivation: 65535 marks a free slot, so no radar has it. With all four slots held, a plot under that number
+    // must take none of them.
+    #[test]
+    fn a_plot_under_the_free_slot_number_takes_no_radars_slot() {
+        let mut c = TrackCodes::new();
+        let long = 100_000 * MS;
+        for (i, radar) in [10u16, 11, 12, 13].into_iter().enumerate() {
+            c.observe(radar, Some(A), i as i64 * 12_000 * MS, long);
+        }
+        let before = c;
+        let o = c.observe(FREE_RADAR, Some(B), 60_000 * MS, long);
+        assert!(!o.evicted);
+        assert_eq!(o.edge, CodeEdge::Same);
+        assert_eq!(c.radars_held(), 4);
+        assert_eq!(c, before);
+        // With every slot free it starts no record either.
+        let mut empty = TrackCodes::new();
+        let o = empty.observe(FREE_RADAR, Some(B), 60_000 * MS, long);
+        assert_eq!(o.edge, CodeEdge::Same);
+        assert_eq!(empty, TrackCodes::new());
     }
 
     // REQ: OA-TRK-429

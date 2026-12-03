@@ -803,7 +803,6 @@ pub enum Outcome {
 /// each give their own paths: the chains are rebuilt from genesis and compared by digest, not
 /// reused, so a replay never writes into the live audit files.
 // A7.2: cold struct, size guard waived; one per session.
-#[derive(Default)]
 pub struct InputSide {
     pub entry_audit_path: Option<PathBuf>,
     pub msaw_manifest: Option<PathBuf>,
@@ -820,7 +819,14 @@ pub struct InputSide {
 impl InputSide {
     /// No audit paths and no MSAW manifest: audit and manifest inputs are refused.
     pub fn none() -> Self {
-        Self::default()
+        Self {
+            entry_audit_path: None,
+            msaw_manifest: None,
+            msaw_loaded: None,
+            quarantine_audit_path: None,
+            quarantine_chain: None,
+            nam_ingress: None,
+        }
     }
 
     /// Audit chains as files `entry.audit` and `quarantine.audit` in `dir`.
@@ -828,9 +834,17 @@ impl InputSide {
         Self {
             entry_audit_path: Some(dir.join("entry.audit")),
             quarantine_audit_path: Some(dir.join("quarantine.audit")),
-            ..Self::default()
+            ..Self::none()
         }
     }
+}
+
+/// True when the rows of a buffer of `pixel_bytes` bytes carry no padding: the stride is the row's
+/// own width and the buffer is exactly the rows.
+pub(crate) fn rows_are_packed(spec: &oa_display::raster::FrameSpec, pixel_bytes: usize) -> bool {
+    let row = u64::from(spec.width).saturating_mul(4);
+    u64::from(spec.stride) == row
+        && (pixel_bytes as u64) == row.saturating_mul(u64::from(spec.height))
 }
 
 /// The SHA-256 of the scope's pixels, or zeros when there are none to publish. The scope already
@@ -841,11 +855,8 @@ pub(crate) fn pixel_digest(runtime: &RegionalRuntime, frame: &RegionalFrame) -> 
     let Ok(pixels) = regional_pixels(runtime) else {
         return [0; 32];
     };
-    let packed = regional_frame_spec(runtime).is_ok_and(|spec| {
-        let row = u64::from(spec.width).saturating_mul(4);
-        u64::from(spec.stride) == row
-            && (pixels.len() as u64) == row.saturating_mul(u64::from(spec.height))
-    });
+    let packed =
+        regional_frame_spec(runtime).is_ok_and(|spec| rows_are_packed(&spec, pixels.len()));
     if packed && frame.surveillance.raster_rendered {
         frame.surveillance.frame_sha256
     } else {
@@ -1496,3 +1507,7 @@ pub fn replay_stream<R: std::io::Read>(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "input_log_session_tests.rs"]
+mod session_tests;

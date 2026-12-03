@@ -552,3 +552,7 @@ pub(crate) fn state_digest(frame: &mut RegionalFrame) -> [u8; 32] {
     lists.restore(frame);
     digest
 }
+
+#[cfg(test)]
+#[path = "input_log_state_chunk_tests.rs"]
+mod chunk_tests;

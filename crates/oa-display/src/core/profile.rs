@@ -99,7 +99,8 @@ pub fn text_px(p: &PositionProfile, class: TextClass, base: u8) -> Result<u8, Pr
     let Ok(need8) = u8::try_from(need) else {
         return Err(ProfileError::TextTooLarge { needed_px: need });
     };
-    Ok(if need8 > base { need8 } else { base })
+    // The larger of the two.
+    Ok(base.saturating_add(need8.saturating_sub(base)))
 }
 
 /// `base` with the data block's text size raised to what the profile needs (data blocks and the
@@ -254,7 +255,8 @@ pub fn dim_colour(xrgb: u32, percent: u8) -> u32 {
         let v = (xrgb >> shift) & 255;
         (v * u32::from(percent) / 100) << shift
     };
-    ch(16) | ch(8) | ch(0)
+    // The channels never share a bit at 100 percent or less.
+    ch(16) + ch(8) + ch(0)
 }
 
 /// The palette at `b`.
