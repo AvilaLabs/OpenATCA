@@ -715,3 +715,6 @@ impl HoldSession {
 fn altitude_text(altitude_ft: Option<i32>) -> String {
     altitude_ft.map_or_else(|| "ALT NONE".into(), |ft| format!("ALT {ft}"))
 }
+
+#[cfg(test)]
+mod seventh_tests;
