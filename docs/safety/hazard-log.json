@@ -10353,6 +10353,51 @@
           "requirement_id": "OA-FLT-061",
           "file": "tools/oa-regional-session/src/hold_console.rs",
           "test_name": "each_fault_in_a_hold_line_is_refused_with_its_reason"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_session_tests.rs",
+          "test_name": "a_judged_deviation_is_raised_through_the_real_store_and_stays_without_an_amendment"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_session_tests.rs",
+          "test_name": "an_amendment_through_the_aircraft_ends_the_alert_on_its_cutoff_and_says_so_once"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_session_tests.rs",
+          "test_name": "an_amendment_that_still_misses_the_aircraft_ends_the_alert_with_its_line_and_raises_it_again"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_session_tests.rs",
+          "test_name": "a_refused_amendment_leaves_the_alert_standing_and_says_why"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_session_tests.rs",
+          "test_name": "an_amendment_for_another_flight_changes_nothing_of_this_flights_alert"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_session_tests.rs",
+          "test_name": "a_logged_judged_deviation_replays_with_the_same_evidence_and_the_alert_on_the_same_cutoffs"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_session_tests.rs",
+          "test_name": "a_replay_with_another_route_setting_is_refused_by_name_and_a_run_with_another_limit_differs"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/tests/route_replay.rs",
+          "test_name": "a_judged_deviation_replays_from_disk_and_the_caller_s_route_settings_are_not_read"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/tests/route_replay.rs",
+          "test_name": "a_replay_checked_against_a_run_with_another_limit_or_none_names_where_it_differs"
         }
       ],
       "proof_refs": []

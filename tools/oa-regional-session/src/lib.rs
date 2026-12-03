@@ -68,6 +68,8 @@ pub mod recordings_reader;
 pub mod recordings_stream;
 pub mod route;
 pub mod route_conform;
+#[cfg(test)]
+mod route_session_tests;
 pub mod runtime;
 pub mod scale_clip;
 pub mod scale_heap;
