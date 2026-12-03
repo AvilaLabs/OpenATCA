@@ -1,6 +1,7 @@
 //! The state of the net: the tables, all allocated when it is made. Core (pure).
 
 use alloc::vec::Vec;
+use oa_safety::groups::{GroupCounts, GroupTable};
 
 use crate::corridor::{corridor_index_new, CorridorIndex};
 use crate::types::{
@@ -37,6 +38,8 @@ pub struct MsawState {
     pub(crate) totals: CycleStats,
     /// Rows lost before reaching the next cycle, told by the caller.
     pub(crate) lost_input: u64,
+    /// The suspected splits given by the caller: one warning per group. Empty by default.
+    pub(crate) groups: GroupTable,
 }
 
 /// Read-only views of the buffers of the net's state, for the memory report of the scale tool.
@@ -89,6 +92,7 @@ pub fn msaw_checkpoint(source: &MsawState) -> Option<MsawState> {
         pending_refused: source.pending_refused,
         totals: source.totals,
         lost_input: source.lost_input,
+        groups: source.groups,
     })
 }
 
@@ -264,7 +268,23 @@ pub fn msaw_new(cfg: &MsawConfig) -> Result<MsawState, &'static str> {
         pending_refused: false,
         totals: CycleStats::default(),
         lost_input: 0,
+        groups: GroupTable::new(),
     })
+}
+
+/// Gives the suspected splits for the coming cycles: `(key, group id)` pairs, the key being a
+/// track's address and the group id the address of the presented track. The tracks of a group
+/// have one warning between them, attributed to the group id (see `msaw_evaluate`). The table
+/// replaces the last one, is empty until given and stays until replaced. Returns the number of
+/// rows refused (table full, key repeated), also in [`msaw_group_counts`]. Never allocates.
+pub fn msaw_set_groups(st: &mut MsawState, pairs: &[(u32, u32)]) -> u64 {
+    st.groups.set(pairs)
+}
+
+/// What the group table did: refusals at the last `msaw_set_groups`, and the keys not among the
+/// planned tracks and the violating tracks folded into a group's warning at the last cycle.
+pub fn msaw_group_counts(st: &MsawState) -> GroupCounts {
+    st.groups.counts()
 }
 
 /// Alerts open now.

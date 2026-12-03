@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 use oa_geo::aeqd::Frame;
+use oa_safety::groups::{GroupCounts, GroupTable};
 
 use crate::grid::{grid_tables, M_PER_DEG_LOW};
 use crate::solve::{
@@ -90,6 +91,9 @@ pub struct CaState {
     /// Rows lost before reaching the next cycle, told by the caller.
     pub(crate) lost_input: u64,
     pub(crate) lost_input_overflow: bool,
+    /// The suspected splits given by the caller: pairs in one group are not evaluated. Empty by
+    /// default.
+    pub(crate) groups: GroupTable,
 }
 
 /// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
@@ -123,6 +127,7 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         totals: state.totals,
         lost_input: state.lost_input,
         lost_input_overflow: state.lost_input_overflow,
+        groups: state.groups,
     })
 }
 
@@ -351,7 +356,23 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
         totals: CycleStats::default(),
         lost_input: 0,
         lost_input_overflow: false,
+        groups: GroupTable::new(),
     })
+}
+
+/// Gives the suspected splits for the coming cycles: `(key, group id)` pairs, the key being a
+/// track's address. Two tracks with one group id are one suspected aircraft and the pair is not
+/// evaluated; every other pair is, unchanged. The table replaces the last one, is empty until
+/// given and stays until replaced. Returns the number of rows refused (table full, key repeated),
+/// also in [`ca_group_counts`]. Never allocates.
+pub fn ca_set_groups(st: &mut CaState, pairs: &[(u32, u32)]) -> u64 {
+    st.groups.set(pairs)
+}
+
+/// What the group table did: refusals at the last `ca_set_groups`, and the keys not among the
+/// tracks and the pairs not evaluated at the last cycle.
+pub fn ca_group_counts(st: &CaState) -> GroupCounts {
+    st.groups.counts()
 }
 
 /// Read-only views of every buffer of the conflict-alert state, for the memory report of the scale

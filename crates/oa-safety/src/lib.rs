@@ -9,6 +9,7 @@
 //!   later than the configured maximum, a reason and an author; it is logged, it expires, and
 //!   every alert it suppresses is recorded (rule 2).
 //! * [`geom`]: the fixed-size polygon an inhibition covers.
+//! * [`groups`]: the table of suspected splits (tracks shown as one target) the nets are given.
 //!
 //! No function allocates: every table is a fixed array whose capacity is a named constant with
 //! its reasoning beside it (C1, C2), and no function panics on any input. Times are signed
@@ -30,5 +31,6 @@ compile_error!(
 );
 
 pub mod geom;
+pub mod groups;
 pub mod inhibit;
 pub mod net;
