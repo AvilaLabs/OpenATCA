@@ -1612,6 +1612,7 @@ impl Drill {
                 use_reserved_status_header: false,
                 traffic_block_policies: None,
                 probe: oa_display::core::safety::ProbeBanner::default(),
+                ca_inhibited: &[],
             }),
             ownership,
         )

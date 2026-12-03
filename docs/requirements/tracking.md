@@ -667,3 +667,27 @@
   geometries produce the same selection and ties use track number. Real-data digests are unchanged where
   no NaN reaches a migrated sort; a sort that does see NaN uses the canonical ordering rather than the NaN
   sign (OA-TRC-260 keeps raw float-order and sign methods out of non-test workspace sources).
+
+### ADS-B position against radar plots (oa-adsb-check)
+
+This check is a library. No product binary runs it yet, and it never removes or changes a report.
+
+- **OA-TRK-425** A reported position is carried to the time of one radar plot by its reported velocity, and the slant
+  range and azimuth the plot's site would measure of it are predicted on WGS-84. The result gives each difference
+  (the azimuth the shorter way round), the bound used and whether the plot is inside it. Each bound is the caller's
+  gate times the root sum square of the radar sigma and the position sigma, plus the site's bias bound. The position
+  sigma is the reported 95 % radius over 2.4477, and in azimuth it is taken over the ground range and is at most pi.
+  Range and azimuth are judged separately.
+- **OA-TRK-426** A value that is missing, not finite or outside its limit is refused with a named reason that has its
+  own saturating count, and records nothing about the aircraft. A missing 95 % radius is refused and never read as
+  zero. The checks run in one fixed order and the first failure is the reason given. A report and a plot further
+  apart in time than the caller's limit (a shorter one without a velocity), or with no height from either, are
+  refused. The numeric limits are our own choices, not FAA values.
+- **OA-TRK-427** An aircraft is suspect when at least the caller's count of its newest results, in a window of at most
+  16, are outside their bound. Only new results clear that verdict, never time: with no result for longer than the
+  caller's limit a suspect is shown as a stale suspect, and any other aircraft as stale. A registered aircraft with
+  no result is unchecked, not in agreement. The listing is in order of address and does not depend on the order in
+  which aircraft were added.
+- **OA-TRK-428** A full table makes room for a new aircraft by replacing the oldest stale entry that is not suspect,
+  or if there is none the oldest stale suspect, which is counted. The lower address goes first in a tie. A suspect
+  that is not stale is never replaced: with nothing else to replace, the new aircraft is refused and counted.

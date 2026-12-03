@@ -1,0 +1,45 @@
+# Defect detection log
+
+Every defect found in OpenATCA's own code or evidence gets one row here, naming the method that
+found it. The log exists to show which verification methods find real defects, so effort goes
+where defects are found. It started on 2 December 2026. Rows before that date are the ones whose
+method is on record; earlier defects without a recorded method are not reconstructed.
+
+Methods are named from this list.
+
+- **Real-data run.** A recorded hour or excerpt of real traffic through the product.
+- **Mutation testing.** A surviving mutant in the CI mutation shards.
+- **Kani proof.** A counterexample from a bounded proof.
+- **Class check.** The core and shell class rules (`oa-trace --test classcheck`).
+- **Trace check.** Requirement, test and hazard links (`oa-trace`, `generate_safety_tables.py`).
+- **Pinned digest.** A frame, pixel or output digest that moved.
+- **Unit or integration test.** A test that failed when the defect was introduced.
+- **Review.** A person or an independent agent reading code, output or a rendered frame against a
+  source.
+
+A defect that one method found and another later confirmed is listed under the method that found
+it first.
+
+| Found | Defect | Method | Fix |
+|---|---|---|---|
+| 2026-12-02 | The altitude check and the ownership mark used an assigned altitude, interim altitude or owner that the source had marked in doubt, against OA-FLT-045 | Review (reading the code to write a test for a surviving mutant; mutation testing did not name it) | On `wip/after-next`, in the next train |
+| 2026-12-02 | One radar-only aircraft with two tracks: every plot fits both, so every plot is held and both tracks starve (capacity target 22: 13 plots held in a row) | Scale run (64-radar fusion, synthetic traffic) | Open, variants being measured on `wip/cap-fusion` |
+| 2026-12-02 | A sector change could leave a flight with nobody working it and no flag: one accepted early by a position that then closes, and an open handoff toward a sector that moves | Review (of the new library) | b6f6036, in `wip/fourth` |
+| 2026-12-02 | Two radars confirming one aircraft in the same second each started a track. Not a defect: E7 and OA-TRK-323 keep both and flag them. The capacity test had assumed one track per aircraft | Unit or integration test (the 300-target, 64-radar fusion test) | Test being changed on `wip/cap-fusion` |
+| 2026-12-02 | A full ADS-B queue refused the same 208 aircraft's reports every second | Unit or integration test (the 10,500-target capacity test) | Queue size raised on `wip/cap-fusion`; the spread of losses is open |
+| 2026-12-02 | A failed or full input log stopped the live session | Review (while writing the requirement text) | In progress on `wip/input-log` |
+| 2026-12-02 | The input log could be written up to 4 GiB but replayed only up to 1 GiB | Review (while writing the requirement text) | In progress on `wip/input-log` |
+| 2026-12-02 | The default regional profile held 32 tracks, far below the 10,000-aircraft target | Review (while sizing the capacity run) | On `wip/cap-10k` (e1a21c3) |
+| 2026-12-02 | The proof suite ran the nightly-tier proofs on every push, because the tier field was not applied there | Review (of the proof workflow) | On `wip/proof-tier` (e693364) |
+| 2026-12-02 | The controller tools, session and tracker tests left 111 mutants alive on the first train run | Mutation testing (17 shards) | In progress |
+| 2026-12-02 | Terrain warning's pressure-setting lookup caches gain entries all session and never evict, so memory grows over a shift (about 25 MiB after one hour) | Real-data run (resident memory attributed by address on the 13 Nov whole-US hour) | In progress |
+| 2026-12-02 | The live regional session drew no CA or LA tags and no assigned-altitude forms; only the stand-alone replay did | Review (while wiring the altitude-deviation tag) | In progress |
+| 2026-12-02 | The ESASSP incorrect-identity limit was coded as 0.01% where ESASSP gives 0.1% | Review (against the source) | 753e174 |
+| 2026-12-02 | The range-and-bearing and separation readouts overprinted each other | Review (rendered test frame) | On `wip/ctl-tools`, in the next train |
+| 2026-12-02 | Two display safety requirements had no hazard verification reference | Trace check (CI safety tables) | 30032ed |
+| 2026-12-02 | Bare float `min` and `max` and a `crate::` path outside the core in the ESASSP scorecard | Class check (CI) | 9ff7f76 |
+| 2026-12-02 | A tracker checkpoint test did not check that the whole measurement ring is restored | Mutation testing (shard 25) | d9e527f |
+| 2026-12-02 | The drawn session refused every frame after second 254 when two aircraft stacked exactly one block row apart | Real-data run (13 Nov whole-US hour) | 44296b2 (OA-DSP-100) |
+| 2026-12-02 | Conflict alert reached its work budget at the national peak; 26 pairs alerted late or not at all | Real-data run (13 Nov whole-US hour) | b9eaedf (OA-CA-010) |
+| 2026-12-02 | The tracker left one aircraft at about 1,620 m/s out of conflict alert, and restarted sparse ADS-B reporters without ever showing them | Real-data run | 20ee485 (OA-TRK-416 to 418) |
+| 2026-11-20 | The terrain warning's violation time divided 0 by 0 for a descent rate that rounds to nothing | Kani proof (recorded in the code comment at the fix, `oa-msaw/src/calc.rs`) | bf98e26 |

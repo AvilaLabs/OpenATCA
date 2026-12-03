@@ -156,6 +156,30 @@ fn plan_found_alone(result: FlightViewResult) -> bool {
     result.claimants == 1 && result.views_written == 1
 }
 
+/// The assigned and interim altitudes the altitude conformance check judges a flight against, feet:
+/// each only as one level. A cleared or never-stated interim altitude leaves the assigned one as
+/// the reference; any other interim form (a block, VFR, at a fix) is authoritative but not one
+/// level, so nothing is judged. Either altitude marked in doubt (OA-FLT-045) leaves nothing sure to
+/// judge against, as it does in the predictor.
+fn conformance_levels(view: &SharedFlightView) -> (Option<i32>, Option<i32>) {
+    if view.in_doubt(oa_flight::DOUBT_ASSIGNED | oa_flight::DOUBT_INTERIM) {
+        return (None, None);
+    }
+    let level = |altitude: &flight::SharedAltitude| {
+        (altitude.form == oa_flight::ALT_SIMPLE).then_some(altitude.a_ft)
+    };
+    match view.interim.form {
+        oa_flight::ALT_NONE | oa_flight::ALT_NIL => (level(&view.assigned), None),
+        oa_flight::ALT_SIMPLE => (level(&view.assigned), level(&view.interim)),
+        _ => (None, None),
+    }
+}
+
+/// The owner the scope may draw as sure: none when it was never stated or is marked in doubt.
+fn stated_owner(view: &SharedFlightView) -> Option<[u8; 8]> {
+    (view.owner_unit != [0; 8] && !view.in_doubt(oa_flight::DOUBT_OWNER)).then_some(view.owner_unit)
+}
+
 /// Whether a flight plan claims the aircraft but the block does not show it, so the block says
 /// so with `FP?` and an aircraft with a plan never looks like one with none (S1). `identity_matched`
 /// is [`flight_identity_matches`] for the plan found, in any plan state.
@@ -558,6 +582,7 @@ impl RegionalRunProfile {
                 ifr_airports_only: false,
                 fixes_to_view_range: false,
                 frozen_limit_ns: surveillance::DEFAULT_FROZEN_LIMIT_NS,
+                scope_unit: None,
             },
             max_flights: 8192,
             max_route_revisions: route::MAX_ROUTE_REVISIONS,
@@ -1813,6 +1838,14 @@ pub(crate) fn regional_ownership_line_for_test(
     surveillance::surveillance_ownership_line_for_test(&runtime.surveillance)
 }
 
+/// The text rows on the scope now, for the console tests.
+#[cfg(test)]
+pub(crate) fn regional_text_rows_for_test(runtime: &RegionalRuntime) -> Vec<String> {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .map(|rows| rows.into_iter().map(|row| row.text).collect())
+        .unwrap_or_default()
+}
+
 /// The ownership line for the flight being followed, from the flight table's record. A flight
 /// that is no longer held reads `NOT IN VIEW` for the rest of the frame it was found gone in, then
 /// the line clears and the flight is no longer followed.
@@ -2096,6 +2129,24 @@ pub fn regional_alert_control(
         });
     }
     surveillance::surveillance_alert_control(&mut runtime.surveillance, audit, command)
+}
+
+/// Takes one conflict-alert control command on the session's own entry chain: the controller
+/// console's path to [`regional_alert_control`]. Refused, unaudited, when the session keeps no
+/// chain.
+pub fn regional_ca_control(
+    runtime: &mut RegionalRuntime,
+    command: &crate::alert_control::AlertControlCommand,
+) -> Result<crate::alert_control::AlertControlReceipt, crate::alert_control::AlertControlRefusal> {
+    let Some(mut audit) = runtime.entry_audit.take() else {
+        return Err(crate::alert_control::AlertControlRefusal {
+            reason: "no audit chain for this session".into(),
+            audited: false,
+        });
+    };
+    let result = regional_alert_control(runtime, &mut audit, command);
+    runtime.entry_audit = Some(audit);
+    result
 }
 
 /// Returns the immutable validated capacities selected at construction.
@@ -2957,6 +3008,7 @@ fn execute(
                     )
                 });
             let view = candidate.filter(|_| identity_corroborated);
+            let conformance_levels = view.map_or((None, None), |row| conformance_levels(&row));
             let detail = traffic_detail_for_current_view(
                 observed,
                 result,
@@ -2985,6 +3037,9 @@ fn execute(
                 // The session sets the ground state when it takes the policy.
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
                 flight_plan_in_doubt: flight_plan_in_doubt(result, identity_matched),
+                assigned_ft: conformance_levels.0,
+                interim_ft: conformance_levels.1,
+                owner_unit: view.and_then(|row| stated_owner(&row)),
             })
         };
         let surveillance = surveillance::surveillance_finish_with_traffic_policy_and_track_period(
@@ -2998,6 +3053,11 @@ fn execute(
         (surveillance, current_flight_views)
     };
     runtime.frame_sequence = next_frame_sequence;
+    // A pair suppression that ran out or lost its alert this cycle goes on the same chain as its
+    // entry and removal.
+    if let Some(audit) = runtime.entry_audit.as_mut() {
+        surveillance::surveillance_audit_ended(&mut runtime.surveillance, audit)?;
+    }
     if surveillance.tracks.len() != current_flight_views.len() {
         return Err("exported tracks and cached flight views are not aligned".into());
     }
@@ -3983,6 +4043,46 @@ mod transaction_tests {
             insert_bit(column, 1, value);
         }
         model
+    }
+
+    // REQ: OA-REG-071, OA-REG-072
+    #[test]
+    fn a_refused_item_names_its_first_reason_in_order_and_a_set_aside_row_keeps_its_row_flag() {
+        use oa_quarantine::{
+            REASON_ALTITUDE_ROUTE_INVALID as ROUTE,
+            REASON_IDENTITY_OR_LOCATION_CONFLICT as CONFLICT, REASON_INPUT_INVALID as INVALID,
+            REASON_RESOURCE_LIMIT as TABLE, REASON_WAYPOINT_NAME_AMBIGUOUS as AMBIGUOUS,
+        };
+        for (reasons, word) in [
+            (0, "INPUT INVALID"),
+            (INVALID, "INPUT INVALID"),
+            (AMBIGUOUS, "AMBIGUOUS FIX"),
+            (ROUTE, "ROUTE REFUSED"),
+            (TABLE, "TABLE FULL"),
+            (CONFLICT, "CONFLICT"),
+            (AMBIGUOUS | ROUTE | TABLE | CONFLICT, "AMBIGUOUS FIX"),
+            (ROUTE | TABLE | CONFLICT, "ROUTE REFUSED"),
+            (TABLE | CONFLICT, "TABLE FULL"),
+            (CONFLICT | INVALID, "CONFLICT"),
+        ] {
+            assert_eq!(refused_reason_word(reasons), word, "{reasons:#x}");
+        }
+        // The row's item is its line with the top bit set (line 0 counts as 1); a line that
+        // already has the top bit keeps it.
+        let item_of = |line: u64| {
+            let mut engine = runtime();
+            regional_refuse_row(&mut engine, line, crate::input::InputError::BadFieldCount)
+                .unwrap();
+            queue_front(&engine.quarantine_queue, InputSource::FlightData)
+                .unwrap()
+                .unwrap()
+                .identity
+                .item_id
+        };
+        assert_eq!(ROW_ITEM_FLAG, 1 << 63);
+        assert_eq!(item_of(7), (1 << 63) | 7);
+        assert_eq!(item_of(0), (1 << 63) | 1);
+        assert_eq!(item_of(u64::MAX), u64::MAX);
     }
 
     fn runtime() -> RegionalRuntime {
@@ -7041,6 +7141,60 @@ mod quick_look_detail_tests {
             doubt: 0,
             reserved_tail: [0; 7],
         }
+    }
+
+    fn altitude(form: u8, a_ft: i32) -> SharedAltitude {
+        SharedAltitude {
+            form,
+            reserved_form: [0; 3],
+            a_ft,
+            b_ft: 0,
+        }
+    }
+
+    // An interim altitude of one level is given with the assigned one; none or a cleared one leaves
+    // the assigned; any other form, or a doubt on either altitude, leaves nothing to judge against.
+    // REQ: OA-DSP-118
+    #[test]
+    fn the_levels_judged_are_single_sure_levels() {
+        let mut v = view();
+        v.assigned = altitude(oa_flight::ALT_SIMPLE, 30_000);
+        assert_eq!(conformance_levels(&v), (Some(30_000), None));
+        v.interim = altitude(oa_flight::ALT_NIL, 0);
+        assert_eq!(conformance_levels(&v), (Some(30_000), None));
+        v.interim = altitude(oa_flight::ALT_SIMPLE, 24_000);
+        assert_eq!(conformance_levels(&v), (Some(30_000), Some(24_000)));
+        for doubt in [oa_flight::DOUBT_ASSIGNED, oa_flight::DOUBT_INTERIM] {
+            let mut doubted = v;
+            doubted.doubt = doubt;
+            assert_eq!(conformance_levels(&doubted), (None, None), "{doubt}");
+        }
+        let mut other_doubt = v;
+        other_doubt.doubt = oa_flight::DOUBT_OWNER;
+        assert_eq!(
+            conformance_levels(&other_doubt),
+            (Some(30_000), Some(24_000))
+        );
+        v.interim = altitude(oa_flight::ALT_VFR, 0);
+        assert_eq!(conformance_levels(&v), (None, None));
+        v.interim = altitude(oa_flight::ALT_NONE, 0);
+        v.assigned = altitude(oa_flight::ALT_VFR, 0);
+        assert_eq!(conformance_levels(&v), (None, None));
+    }
+
+    // The scope is given an owner only when one is stated and not in doubt.
+    // REQ: OA-FLT-045
+    #[test]
+    fn a_doubted_or_unstated_owner_is_not_drawn_as_sure() {
+        let mut v = view();
+        assert_eq!(stated_owner(&v), Some(v.owner_unit));
+        v.doubt = oa_flight::DOUBT_ASSIGNED;
+        assert_eq!(stated_owner(&v), Some(v.owner_unit));
+        v.doubt = oa_flight::DOUBT_OWNER;
+        assert_eq!(stated_owner(&v), None);
+        v.doubt = 0;
+        v.owner_unit = [0; 8];
+        assert_eq!(stated_owner(&v), None);
     }
 
     fn track() -> crate::surveillance::ObservedTrack {

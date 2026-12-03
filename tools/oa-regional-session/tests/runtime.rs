@@ -1559,6 +1559,12 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
         let to = from + text[from..].find(|c: char| !c.is_ascii_digit()).unwrap();
         text.replace_range(i..to, "gw: X");
     }
+    // The first-report counters are new frame fields, not a change of any recorded output: the text
+    // is hashed without them, so the recorded values stand.
+    if let Some(i) = text.find("first_reports: FirstReportStats") {
+        let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
+        text.replace_range(i..to, "");
+    }
     (
         oa_sha256::to_hex(&oa_sha256::sha256(text.as_bytes())),
         oa_sha256::to_hex(&frame.surveillance.frame_sha256),
@@ -1574,8 +1580,22 @@ fn frame_pin(frame: &oa_regional_session::runtime::RegionalFrame) -> (String, St
 // `init_window_extended`; the rendered-frame hashes did not change.
 // Re-pinned for the scope's colour key and data block layout (OA-DSP-040, OA-DSP-085): the rendered
 // frames differ (the frame text prints their hash), the evidence rows do not.
-// Re-pinned for the conflict probe: the safety stats in the frame text gained the probe_lines
-// count; the rendered-frame hashes and the evidence rows did not change.
+// Re-pinned for the altitude deviation count: the frame text prints `altitude_deviation_tracks: 0`
+// in the traffic stats; with that line left out every text hash above is reproduced, and the
+// rendered-frame hashes did not change.
+// Re-pinned for the tags and altitude forms on the live blocks (OA-DSP-101, OA-DSP-103): the text
+// hashes and rendered-frame hashes of the four fixtures with a flight view and an open conflict
+// move; the others (plan_changed's rendered frame, unknown_flight) do not. With the marks left out
+// every earlier value is reproduced.
+// Re-pinned for the duplicate-code track count (`duplicate_code_tracks`, in the traffic statistics) and
+// the beacon bank's refusal count (`beacon_codes_refused`, in the flight driver statistics): both print 0
+// here; with those two lines cut from the text the previous hashes come back, and the rendered-frame
+// hashes did not change.
+// Combined pin of the tag, count and first-report causes above: with the new text fields cut, the symbols
+// off and the session marks off, every hash here is the base value (checked).
+// Re-pinned for the conflict probe: the safety stats in the frame text gained the probe_lines count;
+// with that field hidden every text hash above is reproduced, and the rendered-frame hashes and the
+// evidence rows did not change.
 // REQ: OA-REG-014
 #[test]
 fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
@@ -1644,12 +1664,12 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
         })
         .collect();
     let expected: [&str; 6] = [
-        "baseline d5f791b1c2718e742303a17e0fcfe4b38b981025d22a52abaf8b3939310e91ee fc871ee51ec97fff07d8b868755d25763ad7bdcf712661ad663fbb6b5dd0e4f7",
-        "opt_in 9e2808b2c593781390e9ea7480e09676c98abea53c1011dfbe33329d72eadafa fc871ee51ec97fff07d8b868755d25763ad7bdcf712661ad663fbb6b5dd0e4f7",
-        "mismatched_key f2d207f1243bc3dc841307a1e131f99d8b7363786497d301bc4b1914cd1b508e fc871ee51ec97fff07d8b868755d25763ad7bdcf712661ad663fbb6b5dd0e4f7",
-        "duplicate 0c63441bcd06cdae6cfc9725b8fab85ffe0286e2dec57439d4d1b0716e214018 fc871ee51ec97fff07d8b868755d25763ad7bdcf712661ad663fbb6b5dd0e4f7",
-        "plan_changed a91323fd1b81ad2e47cc605ce1c70a93803b26fab3264b536bba2c16309ed389 418e4a38d80b4328ea6066d39d07a0eb9fe83f3ca929545eb9337ffde648dcb1",
-        "unknown_flight 4909ef3608e965a7c9e0e7224ba8d6888a5966129b0a1b8dd9d8a2c1538ded39 5bc152c23e19baae2e4f75eba2318c95e52de45a2181508ca0b801ccbcf42725",
+        "baseline e781be6f68e29d257c23223cdb4cc40024a3e25a40010fb9968a8d1de924656f dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
+        "opt_in eb4c9c7a11d6cfbf7c9ca9c1b5ebeb52067eb70162fb68552dc76ea6b80fa375 dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
+        "mismatched_key 9af795f203e7233cbe3d9cfd0de1c8554f27e94ad2f34c5aa3f6054a85f5fa78 dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
+        "duplicate 569d81f15cbeae761564beb85937bbb632a21def3e0334018292def445e6ddcf dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
+        "plan_changed cb5d430a1566973fff964dad43e9caa53cc4d0432d27a7a9a5277fd5aecabfc7 dc07c5e72dbfe6973ce9382e3caaa22a78066c63c6f35b2170f51bfb15f28c8b",
+        "unknown_flight e727ed0f4ce31d8c63a21c72e70bf823ac2a3d035285df7075667b7edd8cab39 5bc152c23e19baae2e4f75eba2318c95e52de45a2181508ca0b801ccbcf42725",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
 }
@@ -2089,5 +2109,17 @@ fn unparsed_rows_are_counted_bounded_and_never_stop_the_session() {
     assert_eq!(
         healthy_next.surveillance.frame_sha256,
         next.surveillance.frame_sha256
+    );
+}
+
+// REQ: OA-DSP-117
+#[test]
+fn controller_tools_are_refused_before_the_first_frame() {
+    use oa_display::core::ctl_tools::CtlCommand;
+    use oa_regional_session::runtime::regional_ctl_apply;
+    let mut engine = runtime();
+    assert_eq!(
+        regional_ctl_apply(&mut engine, CtlCommand::Trail(5)),
+        Err("controller tools require a completed regional frame".to_owned())
     );
 }

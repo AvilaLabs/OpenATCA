@@ -23,6 +23,15 @@ pub struct ChartRaster {
 }
 
 impl ChartRaster {
+    /// The size of the chart raster's blocks, for the scale tool's memory report.
+    pub(crate) fn memory_rows(&self, rows: &mut crate::scale_memory::Rows) {
+        rows.map_vecs(
+            crate::scale_memory::RUNTIME,
+            "MSAW chart raster blocks",
+            &self.blocks,
+        );
+    }
+
     pub(crate) fn checkpoint(&self) -> Option<Self> {
         let blocks = crate::checkpoint::clone_map_with(&self.blocks, |values| {
             crate::checkpoint::clone_vec(values, values.capacity())

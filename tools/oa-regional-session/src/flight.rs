@@ -89,6 +89,8 @@ pub struct FlightDriverStats {
     pub failing_unit_mismatches: u64,
     /// Core Removal rows synchronously consumed by the retention-watermark path.
     pub retirements_consumed: u64,
+    /// Live flights the beacon code bank could not give a code (every issuable code held).
+    pub beacon_codes_refused: u64,
 }
 
 /// Complete bounded-flight accounting snapshot, including core log overflow counters.
@@ -115,6 +117,9 @@ pub struct FlightDriver {
     stats: FlightDriverStats,
     last_receipt_ns: Option<i64>,
     capacity: usize,
+    /// The facility's beacon code bank, from the adaptation package; `None` when it ships none,
+    /// and then no code is ever assigned.
+    bank: Option<oa_flight::CodeBank>,
 }
 
 /// Offers every table of the flight table to the start-time memory check.
@@ -129,8 +134,7 @@ pub(crate) fn visit_reserved(
     visit("flights.removals", &mut driver.table.removals);
 }
 
-/// The sizes of the flight table's buffers, for the scale tool's memory report. The table's three
-/// key indexes are private to `oa-flight` and are not counted.
+/// The sizes of the flight table's buffers, for the scale tool's memory report.
 pub(crate) fn memory_rows(driver: &FlightDriver, rows: &mut crate::scale_memory::Rows) {
     use crate::scale_memory::RUNTIME;
     let t = &driver.table;
@@ -139,6 +143,9 @@ pub(crate) fn memory_rows(driver: &FlightDriver, rows: &mut crate::scale_memory:
     rows.vec(RUNTIME, "flight table: refusal log", &t.refusals);
     rows.vec(RUNTIME, "flight table: conflict log", &t.conflicts);
     rows.vec(RUNTIME, "flight table: removal log", &t.removals);
+    for cells in oa_flight::flight_index_cells(t) {
+        rows.vec(RUNTIME, "flight table: key indexes", cells);
+    }
 }
 
 pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, String> {
@@ -157,6 +164,7 @@ pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, St
         stats: driver.stats,
         last_receipt_ns: driver.last_receipt_ns,
         capacity: driver.capacity,
+        bank: driver.bank.clone(),
     })
 }
 
@@ -567,6 +575,7 @@ pub fn flight_driver_new_bounded(
         stats: FlightDriverStats::default(),
         last_receipt_ns: None,
         capacity: config.flight_capacity,
+        bank: None,
     })
 }
 
@@ -612,6 +621,9 @@ pub(crate) fn flight_driver_remove_retired(
     }
     driver.table.removals.clear();
     driver.stats.retirements_consumed = driver.stats.retirements_consumed.saturating_add(1);
+    if let Some(bank) = driver.bank.as_mut() {
+        oa_flight::bank_sync(bank, &driver.table);
+    }
     Ok(Some(removal))
 }
 
@@ -1004,11 +1016,38 @@ fn flight_apply_validated_event(
         op.arr = arr;
     }
     let result = flights_apply(&mut driver.table, &op);
+    assign_beacon_code(driver, &op.key);
     FlightApplyOutcome {
         operation: Some(result),
         adapter_refusal: None,
         ignored_non_flight_event: false,
     }
+}
+
+/// Gives the flight a beacon code when it is live and holds none; a flight that already holds one
+/// keeps it. A bank that cannot give one is counted in [`FlightDriverStats::beacon_codes_refused`].
+/// With no bank loaded nothing happens.
+fn assign_beacon_code(driver: &mut FlightDriver, key: &oa_flight::FlightKey) {
+    let Some(bank) = driver.bank.as_mut() else {
+        return;
+    };
+    if !flight_get(&driver.table, key).is_some_and(|f| flight_is_live(&f)) {
+        return;
+    }
+    if oa_flight::bank_assign(bank, &driver.table, key) == Err(oa_flight::BankRefusal::Exhausted) {
+        driver.stats.beacon_codes_refused = driver.stats.beacon_codes_refused.saturating_add(1);
+    }
+}
+
+/// Loads the facility's beacon code bank (adaptation data). Flights already live are given codes
+/// as they next change; none is given before.
+pub fn flight_driver_set_bank(driver: &mut FlightDriver, bank: oa_flight::CodeBank) {
+    driver.bank = Some(bank);
+}
+
+/// The beacon code bank, when one is loaded.
+pub fn flight_driver_bank(driver: &FlightDriver) -> Option<&oa_flight::CodeBank> {
+    driver.bank.as_ref()
 }
 
 fn record_adapter_refusal(driver: &mut FlightDriver, reason: AdapterRefusal) -> FlightApplyOutcome {
@@ -1452,5 +1491,135 @@ fn view_result(
         status,
         claimants,
         views_written,
+    }
+}
+
+#[cfg(test)]
+mod bank_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use crate::input::Identity;
+
+    fn driver() -> FlightDriver {
+        flight_driver_new(FlightDriverConfig {
+            flight_capacity: 8,
+            refusal_log_capacity: 8,
+            conflict_log_capacity: 8,
+        })
+        .expect("bounded driver config is valid")
+    }
+
+    fn event(
+        gufi: u128,
+        time_ms: i64,
+        sequence: u64,
+        operation: FlightOperation,
+    ) -> NormalizedEvent {
+        NormalizedEvent {
+            source_message_id: None,
+            receipt_ns: time_ms * 1_000_000,
+            input_receipt_ns: time_ms * 1_000_000,
+            source_ns: time_ms * 1_000_000,
+            sequence,
+            source: SourceKind::Flight,
+            identity: Identity {
+                flight_gufi: gufi,
+                aircraft_address: 0x00ab_0000 + u32::try_from(gufi).unwrap_or(0),
+            },
+            centre: *b"ZAU1",
+            kind: EventKind::Flight(operation),
+        }
+    }
+
+    fn activate(driver: &mut FlightDriver, gufi: u128, time_ms: i64) {
+        let plan = FlightOperation::SetPlan {
+            plan_id: *b"PLAN00000001",
+            status: 2,
+        };
+        flight_apply_event(
+            driver,
+            &event(gufi, time_ms, u64::try_from(time_ms).unwrap_or(0), plan),
+        )
+        .expect("whole-millisecond stamps");
+    }
+
+    fn code(driver: &FlightDriver, gufi: u128) -> Option<u16> {
+        let bank = flight_driver_bank(driver)?;
+        oa_flight::bank_code_of(bank, &key_gufi(gufi))
+    }
+
+    // Derivation: with no bank loaded (the default) a live flight is given nothing and nothing is
+    // counted as refused.
+    // REQ: OA-FLT-048
+    #[test]
+    fn no_bank_changes_nothing() {
+        let mut d = driver();
+        activate(&mut d, 1, 1_000);
+        assert!(flight_driver_bank(&d).is_none());
+        assert_eq!(flight_driver_stats(&d).beacon_codes_refused, 0);
+        assert_eq!(flight_driver_len(&d), 1);
+    }
+
+    // Derivation: a bank of two codes (4001, 4002). Flights 1 and 2 go live and each holds a
+    // distinct code from it. A repeat operation on flight 1 leaves its code as it was.
+    // REQ: OA-FLT-048
+    #[test]
+    fn a_live_flight_gets_a_code_and_keeps_it() {
+        let mut d = driver();
+        flight_driver_set_bank(
+            &mut d,
+            oa_flight::bank_parse("RANGE 4001 4002\n").expect("bank"),
+        );
+        activate(&mut d, 1, 1_000);
+        activate(&mut d, 2, 2_000);
+        let (first, second) = (code(&d, 1).expect("code"), code(&d, 2).expect("code"));
+        assert_ne!(first, second);
+        for c in [first, second] {
+            assert!((0o4001..=0o4002).contains(&c), "{c:o}");
+        }
+        flight_apply_event(&mut d, &event(1, 3_000, 3_000, FlightOperation::SetAddress))
+            .expect("whole-millisecond stamps");
+        assert_eq!(code(&d, 1), Some(first));
+        assert_eq!(flight_driver_stats(&d).beacon_codes_refused, 0);
+    }
+
+    // Derivation: the two codes are held, so flight 3 going live is refused and counted once, and
+    // holds none. Flight 1 completes and is retired: its code comes back, the bank is still
+    // consistent, and flight 3's next operation is given that code.
+    // REQ: OA-FLT-048
+    #[test]
+    fn a_retired_flight_returns_its_code_and_an_exhausted_bank_counts_a_refusal() {
+        let mut d = driver();
+        flight_driver_set_bank(
+            &mut d,
+            oa_flight::bank_parse("RANGE 4001 4002\n").expect("bank"),
+        );
+        activate(&mut d, 1, 1_000);
+        activate(&mut d, 2, 2_000);
+        let freed = code(&d, 1).expect("code");
+        activate(&mut d, 3, 3_000);
+        assert_eq!(code(&d, 3), None);
+        assert_eq!(flight_driver_stats(&d).beacon_codes_refused, 1);
+
+        flight_apply_event(&mut d, &event(1, 4_000, 4_000, FlightOperation::Complete))
+            .expect("whole-millisecond stamps");
+        assert_eq!(
+            code(&d, 1),
+            Some(freed),
+            "an ended flight holds its code until it is retired"
+        );
+        let removal = flight_driver_remove_retired(&mut d, &key_gufi(1), 5_000)
+            .expect("retirement is accepted");
+        assert!(removal.is_some());
+        assert_eq!(code(&d, 1), None);
+        let bank = flight_driver_bank(&d).expect("bank");
+        assert_eq!(oa_flight::bank_held(bank), 1);
+        assert!(oa_flight::bank_check(bank));
+
+        flight_apply_event(&mut d, &event(3, 6_000, 6_000, FlightOperation::SetAddress))
+            .expect("whole-millisecond stamps");
+        assert_eq!(code(&d, 3), Some(freed));
+        assert_eq!(flight_driver_stats(&d).beacon_codes_refused, 1);
     }
 }

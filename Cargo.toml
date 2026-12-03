@@ -61,6 +61,10 @@ members = [
     "crates/oa-migration",
     "crates/oa-sealed",
     "crates/oa-time-window",
+    "crates/oa-sector-check",
+    "crates/oa-adsb-check",
+    "crates/oa-sector-plan",
+    "crates/oa-terminal-aids",
     "tools/oa-adapt",
 
     "crates/oa-migration-switch",
@@ -68,6 +72,7 @@ members = [
     "tools/oa-certification",
     "tools/oa-regional-session",
     "tools/oa-trace",
+    "validation/oa-cov-check",
 ]
 
 [workspace.package]

@@ -177,6 +177,7 @@ pub fn replay_ca_cycle(r: &Replay, ca: &mut ReplayCa, t_ns: i64) -> u64 {
                         // The replay has no acknowledge input: an alert is never acknowledged.
                         conflict: AlertState::Unacknowledged,
                         terrain: AlertState::None,
+                        altitude: AlertState::None,
                     },
                 );
             }

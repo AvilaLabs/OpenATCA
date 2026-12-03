@@ -35,7 +35,7 @@ confirmed.
 | Flight data | `oa-flight`, `oa-flight-sfdps` | Plans attach only on an exact address and callsign match with one claimant. A plan held back as ambiguous, unmatched or refused is marked `FP?` on the target. |
 | Conflict alert | `oa-ca` | A session from an issued adaptation package runs on its verified facility preset and refuses to start without one. Snapshot and synthetic sessions run on development settings and show DEVELOPMENT SETTINGS. The preset carries the separation volumes and the limits on operator suppressions and area inhibits; the look-ahead and hysteresis are session values. A suppressed or inhibited conflict is still detected and recorded. No facility preset has yet been issued from FAA values. |
 | Minimum safe altitude warning | `oa-msaw`, regional MSAW provider | Floors come from terrain and obstacles. A minimum IFR altitude chart can be loaded; a track below it is counted and listed, not alerted. Approach corridors are entered by hand, and there are no departure or runway corridors. |
-| Other safety nets | `oa-safety` | Area proximity warning and approach path monitoring are not implemented. Runway monitoring exists only as the `oa-runway` library, which no product binary runs. |
+| Other safety nets | `oa-safety` | Area proximity warning and approach path monitoring are not implemented. The regional session runs the final monitor (`oa-runway`) only when its issued package carries final-monitor data. |
 | Controller display | `oa-display`, `oa-scope-replay` | |
 | Developer library | [`openatca-core`](../crates/openatca-core/README.md) | Experimental offline ADS-B replay API. |
 

@@ -1090,7 +1090,28 @@
     "OA-DSP-114",
     "OA-DSP-115",
     "OA-DSP-116",
-    "OA-DSP-117"
+    "OA-DSP-117",
+    "OA-DSP-118",
+    "OA-DSP-119",
+    "OA-CA-061",
+    "OA-FLT-048",
+    "OA-REG-075",
+    "OA-ASP-079",
+    "OA-ASP-080",
+    "OA-ASP-081",
+    "OA-ASP-082",
+    "OA-ASP-083",
+    "OA-TRK-425",
+    "OA-TRK-426",
+    "OA-TRK-427",
+    "OA-TRK-428",
+    "OA-FLT-049",
+    "OA-FLT-050",
+    "OA-FLT-051",
+    "OA-FLT-052",
+    "OA-FLT-053",
+    "OA-DSP-120",
+    "OA-DSP-121"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -4552,7 +4573,12 @@
         "OA-RTE-010",
         "OA-RTE-011",
         "OA-ADAPT-004",
-        "OA-DEMO-001"
+        "OA-DEMO-001",
+        "OA-ASP-079",
+        "OA-ASP-080",
+        "OA-ASP-081",
+        "OA-ASP-082",
+        "OA-ASP-083"
       ],
       "source_refs": [
         {
@@ -5059,6 +5085,51 @@
           "requirement_id": "OA-DEMO-001",
           "file": "crates/oa-demo-scenario/src/shell/resolve.rs",
           "test_name": "approach_final_stops_at_explicit_map_and_requires_the_marker"
+        },
+        {
+          "requirement_id": "OA-ASP-079",
+          "file": "crates/oa-sector-check/tests/sweep.rs",
+          "test_name": "seeded_sweep_of_random_tilings_and_one_change_each"
+        },
+        {
+          "requirement_id": "OA-ASP-079",
+          "file": "crates/oa-sector-check/tests/tiling.rs",
+          "test_name": "a_gap_and_an_overlap_of_equal_area_do_not_cancel"
+        },
+        {
+          "requirement_id": "OA-ASP-079",
+          "file": "crates/oa-sector-check/tests/tiling.rs",
+          "test_name": "a_one_unit_gap_is_found_at_the_extreme_coordinates"
+        },
+        {
+          "requirement_id": "OA-ASP-080",
+          "file": "crates/oa-sector-check/tests/rings.rs",
+          "test_name": "every_bad_ring_is_named_in_one_run_and_the_boundary_first"
+        },
+        {
+          "requirement_id": "OA-ASP-081",
+          "file": "crates/oa-sector-check/tests/tiling.rs",
+          "test_name": "the_order_of_sectors_in_the_input_changes_nothing"
+        },
+        {
+          "requirement_id": "OA-ASP-081",
+          "file": "crates/oa-sector-check/tests/tiling.rs",
+          "test_name": "near_misses_are_listed_apart_from_the_failure"
+        },
+        {
+          "requirement_id": "OA-ASP-082",
+          "file": "crates/oa-sector-check/tests/limits.rs",
+          "test_name": "pieces_in_a_layer_exactly_at_the_limit_and_one_past"
+        },
+        {
+          "requirement_id": "OA-ASP-082",
+          "file": "crates/oa-sector-check/tests/limits.rs",
+          "test_name": "vertices_in_all"
+        },
+        {
+          "requirement_id": "OA-ASP-083",
+          "file": "crates/oa-sector-check/tests/prefilter.rs",
+          "test_name": "filtered_and_unfiltered_paths_agree_on_seeded_inputs"
         }
       ],
       "proof_refs": []
@@ -5211,7 +5282,9 @@
         "OA-CA-060",
         "OA-RWY-030",
         "OA-REG-073",
-        "OA-REG-074"
+        "OA-REG-074",
+        "OA-CA-061",
+        "OA-DSP-121"
       ],
       "source_refs": [
         {
@@ -5611,9 +5684,24 @@
           "test_name": "the_segment_prefilter_never_clears_a_pair_the_probe_does_not_find_clear"
         },
         {
-          "requirement_id": "OA-REG-074",
-          "file": "tools/oa-regional-session/src/probe_cycle.rs",
-          "test_name": "skipping_segments_never_changes_the_probes_result"
+          "requirement_id": "OA-CA-061",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+          "test_name": "both_data_blocks_of_a_suppressed_pair_carry_the_ci_mark_until_it_expires"
+        },
+        {
+          "requirement_id": "OA-CA-061",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+          "test_name": "a_suppression_whose_track_was_lost_is_audited_as_track_lost"
+        },
+        {
+          "requirement_id": "OA-DSP-121",
+          "file": "crates/oa-terminal-aids/tests/in_trail.rs",
+          "test_name": "sweep_of_20000_cases_matches_the_reference"
+        },
+        {
+          "requirement_id": "OA-DSP-121",
+          "file": "crates/oa-terminal-aids/tests/in_trail.rs",
+          "test_name": "full_capacity_is_accepted_and_one_more_is_refused"
         }
       ],
       "proof_refs": [
@@ -5674,7 +5762,12 @@
         "OA-NAM-032",
         "OA-NAM-033",
         "OA-NAM-034",
-        "OA-NAM-035"
+        "OA-NAM-035",
+        "OA-FLT-049",
+        "OA-FLT-050",
+        "OA-FLT-051",
+        "OA-FLT-052",
+        "OA-FLT-053"
       ],
       "source_refs": [
         {
@@ -5920,6 +6013,61 @@
           "requirement_id": "OA-NAM-035",
           "file": "validation/oa-alloc-check/src/nam_window.rs",
           "test_name": "the_script_reaches_every_state_and_bound_it_claims"
+        },
+        {
+          "requirement_id": "OA-FLT-049",
+          "file": "crates/oa-sector-plan/tests/refusals.rs",
+          "test_name": "refusal_order_is_the_documented_one"
+        },
+        {
+          "requirement_id": "OA-FLT-049",
+          "file": "crates/oa-sector-plan/tests/properties.rs",
+          "test_name": "exhaustive_refusals_change_nothing"
+        },
+        {
+          "requirement_id": "OA-FLT-049",
+          "file": "crates/oa-sector-plan/tests/properties.rs",
+          "test_name": "the_plan_does_not_depend_on_input_order"
+        },
+        {
+          "requirement_id": "OA-FLT-050",
+          "file": "crates/oa-sector-plan/tests/properties.rs",
+          "test_name": "exhaustive_three_sectors_three_positions_one_flight"
+        },
+        {
+          "requirement_id": "OA-FLT-050",
+          "file": "crates/oa-sector-plan/tests/properties.rs",
+          "test_name": "twenty_thousand_random_sequences_against_the_reference_model"
+        },
+        {
+          "requirement_id": "OA-FLT-051",
+          "file": "crates/oa-sector-plan/tests/semantics.rs",
+          "test_name": "both_sides_moved_gives_one_item_with_both_facts"
+        },
+        {
+          "requirement_id": "OA-FLT-051",
+          "file": "crates/oa-sector-plan/tests/semantics.rs",
+          "test_name": "receiving_sector_moved_names_the_new_holder"
+        },
+        {
+          "requirement_id": "OA-FLT-052",
+          "file": "crates/oa-sector-plan/tests/semantics.rs",
+          "test_name": "audit_record_says_what_changed"
+        },
+        {
+          "requirement_id": "OA-FLT-052",
+          "file": "crates/oa-sector-plan/tests/semantics.rs",
+          "test_name": "undo_is_an_ordinary_change_with_a_new_version"
+        },
+        {
+          "requirement_id": "OA-FLT-053",
+          "file": "crates/oa-sector-plan/tests/refusals.rs",
+          "test_name": "flight_count_boundary"
+        },
+        {
+          "requirement_id": "OA-FLT-053",
+          "file": "crates/oa-sector-plan/tests/refusals.rs",
+          "test_name": "target_length_boundary"
         }
       ],
       "proof_refs": []
@@ -8387,7 +8535,8 @@
         "OA-TFMS-027",
         "OA-TFMS-029",
         "OA-TFMS-030",
-        "OA-NAM-039"
+        "OA-NAM-039",
+        "OA-FLT-048"
       ],
       "source_refs": [
         {
@@ -9101,6 +9250,11 @@
           "requirement_id": "OA-TFMS-034",
           "file": "crates/oa-replay/tests/tfms_rules.rs",
           "test_name": "what_the_decoders_were_unsure_of_is_counted_and_published"
+        },
+        {
+          "requirement_id": "OA-FLT-048",
+          "file": "crates/oa-flight/tests/beacon.rs",
+          "test_name": "no_two_flights_hold_one_code_and_special_and_block_codes_are_never_issued"
         }
       ],
       "proof_refs": []
@@ -9168,7 +9322,8 @@
         "OA-WS-002",
         "OA-WS-003",
         "OA-REG-071",
-        "OA-REG-072"
+        "OA-REG-072",
+        "OA-DSP-118"
       ],
       "source_refs": [
         {
@@ -9536,6 +9691,16 @@
           "requirement_id": "OA-REG-072",
           "file": "tools/oa-regional-session/tests/runtime.rs",
           "test_name": "unparsed_rows_are_counted_bounded_and_never_stop_the_session"
+        },
+        {
+          "requirement_id": "OA-DSP-118",
+          "file": "crates/oa-track-core/src/alt_conform.rs",
+          "test_name": "level_then_leaving_alerts_after_the_hold"
+        },
+        {
+          "requirement_id": "OA-DSP-118",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_level_bust_shows_the_alt_tag_and_is_counted_until_the_track_returns"
         }
       ],
       "proof_refs": []
@@ -9616,7 +9781,8 @@
         "OA-MATH-037",
         "OA-MATH-038",
         "OA-MATH-039",
-        "OA-RWY-014"
+        "OA-RWY-014",
+        "OA-DSP-120"
       ],
       "source_refs": [
         {
@@ -9948,6 +10114,16 @@
           "requirement_id": "OA-RWY-014",
           "file": "crates/oa-runway/src/final_monitor.rs",
           "test_name": "kord_parallel_pair_uses_public_runway_geometry"
+        },
+        {
+          "requirement_id": "OA-DSP-120",
+          "file": "crates/oa-terminal-aids/tests/crda.rs",
+          "test_name": "sweep_of_20000_cases_matches_the_reference"
+        },
+        {
+          "requirement_id": "OA-DSP-120",
+          "file": "crates/oa-terminal-aids/tests/crda.rs",
+          "test_name": "each_condition_alone_gives_no_ghost"
         }
       ],
       "proof_refs": [
@@ -10749,7 +10925,8 @@
         "OA-REG-033",
         "OA-TRK-418",
         "OA-TRK-419",
-        "OA-TRK-420"
+        "OA-TRK-420",
+        "OA-DSP-119"
       ],
       "source_refs": [
         {
@@ -11242,6 +11419,11 @@
           "requirement_id": "OA-TRK-420",
           "file": "crates/oa-track/src/shell/fusion/prefilter_tests.rs",
           "test_name": "the_reach_of_a_radar_is_its_farthest_plot_plus_the_registration_limit"
+        },
+        {
+          "requirement_id": "OA-DSP-119",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "two_tracks_on_one_discrete_code_both_carry_dup_and_are_counted"
         }
       ],
       "proof_refs": [
@@ -11307,7 +11489,11 @@
         "OA-TRK-415",
         "OA-REG-065",
         "OA-REG-066",
-        "OA-REG-067"
+        "OA-REG-067",
+        "OA-TRK-425",
+        "OA-TRK-426",
+        "OA-TRK-427",
+        "OA-TRK-428"
       ],
       "source_refs": [
         {
@@ -11680,6 +11866,46 @@
           "requirement_id": "OA-REG-067",
           "file": "tools/oa-regional-session/src/radar_input_tests.rs",
           "test_name": "a_sensor_is_lost_when_its_markers_stop_and_up_again_when_they_resume"
+        },
+        {
+          "requirement_id": "OA-TRK-425",
+          "file": "crates/oa-adsb-check/tests/residual.rs",
+          "test_name": "the_bound_is_gate_times_the_root_sum_square_plus_the_bias"
+        },
+        {
+          "requirement_id": "OA-TRK-425",
+          "file": "crates/oa-adsb-check/tests/residual.rs",
+          "test_name": "a_site_away_from_the_origin_with_height"
+        },
+        {
+          "requirement_id": "OA-TRK-426",
+          "file": "crates/oa-adsb-check/tests/refusals.rs",
+          "test_name": "each_change_alone_gives_its_refusal"
+        },
+        {
+          "requirement_id": "OA-TRK-426",
+          "file": "crates/oa-adsb-check/tests/refusals.rs",
+          "test_name": "a_missing_radius_is_never_zero"
+        },
+        {
+          "requirement_id": "OA-TRK-427",
+          "file": "crates/oa-adsb-check/tests/table.rs",
+          "test_name": "a_stale_suspect_keeps_its_verdict_and_only_results_clear_it"
+        },
+        {
+          "requirement_id": "OA-TRK-427",
+          "file": "crates/oa-adsb-check/tests/table.rs",
+          "test_name": "m_of_n_at_one_below_m_at_m_and_above"
+        },
+        {
+          "requirement_id": "OA-TRK-428",
+          "file": "crates/oa-adsb-check/tests/table.rs",
+          "test_name": "a_live_suspect_is_kept_under_pressure"
+        },
+        {
+          "requirement_id": "OA-TRK-428",
+          "file": "crates/oa-adsb-check/tests/table.rs",
+          "test_name": "a_full_table_gives_way_to_a_clean_stale_entry_then_to_the_oldest_stale_suspect"
         }
       ],
       "proof_refs": [
@@ -11747,7 +11973,8 @@
         "OA-TRK-403",
         "OA-REG-061",
         "OA-TRK-416",
-        "OA-TRK-417"
+        "OA-TRK-417",
+        "OA-REG-075"
       ],
       "source_refs": [
         {
@@ -12045,6 +12272,16 @@
           "requirement_id": "OA-TRK-417",
           "file": "crates/oa-track/tests/plausibility.rs",
           "test_name": "a_large_move_whose_altitude_was_refused_restarts_the_track"
+        },
+        {
+          "requirement_id": "OA-REG-075",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "first_report_symbols_leave_every_alert_output_byte_identical"
+        },
+        {
+          "requirement_id": "OA-REG-075",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "unconfirmed_first_report_expires_counted_and_unshown"
         }
       ],
       "proof_refs": [
@@ -19099,7 +19336,7 @@
       "id": "OA-TRK-354",
       "function": "surveillance_track_state_and_numeric_integrity",
       "hazard_id": "HZ-SURV-STATE-001",
-      "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: What the rule's proofs say, exactly (RT-274). The snapshot taken from the update's own capture equals the track's state taken apart from it in every field (unit test on a track with a wrapped ring; four Kani proofs with the scalars and category, the current filter, the anchor filter and the ring symbolic in turn, each comparing every field). `update_in_order_held`, with `decide` and `filter_apply` stubbed to what the real rejected path does and any distances, given a report that is not applied: the whole track as the transaction capture sees it, its move columns and its snapshot are as before, except the current filter's run of refusals and the counters `jump_rejected` (one more), `moves_decision_rejected` and `moves_old_path_votes` (at most one of them one more), which change as the real rejected path changes them; `moves_old_path_unpredictable` never changes (a refused report decides nothing and is counted as a refusal); no row, no outcome. Nine harnesses over eight groups of columns (the move's own columns and the counters, which two harnesses take; scalar columns; first and confirmation times with the move's first report; state and counts; category; current filter; anchor filter; ring): in each the moved track differs from the snapshot in every group by one fixed value and exactly one group is symbolic, because a proof with every group symbolic at once does not fit the memory budget. Symbolic in all nine: the move's start time, the old-path vote time (or none), the report's time (a 1000 ns window after the newest update) and flags, the stubbed distances. Symbolic in one only: the last-update time and update count; the track's first and confirmation times and the move's first report time and sensor (`mv_first_ns`, `mv_first_sens`; fixed in the others, and not made symbolic there again without a run to show it fits); the state (confirmed or tentative), hit count, ring length and ring head; the category; the current filter (run of refusals below `RESYNC_AFTER`); the anchor filter; in the ring harness only the first ring entry (`ring_m[0]`). Everything else is at one fixed value, including `disagree_until_ns`, `expected_ns` and `newest_update_ns` (checked unchanged at that default only) and the rest of the report. `decide`, `filter_apply` and `filter_miss_m` are stubs. Loops over the ring are bounded by the constant `RING_DEPTH` (12), no unwind bound of the harness's own. Afterwards the snapshot in the pool equals the one taken, field for field, bit for bit; the move's start, first report time and sensor are as before and the hold flag is off. They hold for the default configuration (`resync_consistent_k` 0 and the run of refusals below `RESYNC_AFTER`): the refusal that resynchronises is the integration test of OA-TRK-352. Not covered by any proof (integration tests): a report that is applied or is itself a large move, ticks, forecasts, the late replay and the rows it emits."
+      "rationale": "Engineering safety candidate: this register clause constrains surveillance_track_state_and_numeric_integrity; failure can contribute to the stated hazard. Register clause: What the rule's proofs say, exactly (RT-274). The snapshot taken from the update's own capture equals the track's state taken apart from it in every field (unit test on a track with a wrapped ring; four Kani proofs with the scalars and category, the current filter, the anchor filter and the ring symbolic in turn, each comparing every field). `update_in_order_held`, with `decide` and `filter_apply` stubbed to what the real rejected path does and any distances, given a report that is not applied: the move's own columns and the old-path vote time are as before, except the current filter's run of refusals and the counters `jump_rejected` (one more), `moves_decision_rejected` and `moves_old_path_votes` (at most one of them one more), which change as the real rejected path changes them; `moves_old_path_unpredictable` never changes (a refused report decides nothing and is counted as a refusal); no row, no outcome. One harness (`large-move-decision-rejected`). Symbolic: the move's start time, the old-path vote time (or none), the report's time (a 1000 ns window after the newest update) and flags, the stubbed distances. Everything else is at one fixed value, including `disagree_until_ns`, `expected_ns` and `newest_update_ns`. `decide`, `filter_apply` and `filter_miss_m` are stubs. Tested, not proved: the snapshot in the pool and the track's other columns are unchanged, over 24,000 seeded cases through the real `update_in_order_held`. The proof holds for the default configuration (`resync_consistent_k` 0 and the run of refusals below `RESYNC_AFTER`): the refusal that resynchronises is the integration test of OA-TRK-352. Not covered by any proof (integration tests): a report that is applied or is itself a large move, ticks, forecasts, the late replay and the rows it emits."
     },
     {
       "id": "OA-TRK-355",
@@ -19664,6 +19901,132 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-001",
       "rationale": "Controller tools must never alter alert output or crowd the scope beyond their bounds."
+    },
+    {
+      "id": "OA-DSP-118",
+      "function": "flight_state_updates_and_trajectory_presentation",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "An aircraft leaving its assigned altitude without the controller noticing can enter airspace assigned to another aircraft."
+    },
+    {
+      "id": "OA-DSP-119",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "Two aircraft on one discrete code can be taken for each other, so a clearance or a data block can go to the wrong one."
+    },
+    {
+      "id": "OA-CA-061",
+      "function": "conflict_alert",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "A suppressed conflict alert that is not marked, or that outlasts its alert, can hide a loss of separation from the controller."
+    },
+    {
+      "id": "OA-FLT-048",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "A code given to two flights, or an emergency code issued as an ordinary one, misidentifies aircraft on the scope."
+    },
+    {
+      "id": "OA-REG-075",
+      "function": "surveillance_track_state_and_numeric_integrity",
+      "hazard_id": "HZ-SURV-STATE-001",
+      "rationale": "An unconfirmed report drawn as a track, or read by a safety net, would show or alert on an aircraft that may not be there; leaving it off hides a real one."
+    },
+    {
+      "id": "OA-ASP-079",
+      "function": "adaptation_sector_tiling_check",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "A gap or an overlap between sector volumes leaves airspace that no sector, or two sectors, are adapted to control."
+    },
+    {
+      "id": "OA-ASP-080",
+      "function": "adaptation_sector_tiling_check",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "A faulty ring would make the tiling result meaningless, so it has to be named and fail."
+    },
+    {
+      "id": "OA-ASP-081",
+      "function": "adaptation_sector_tiling_check",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "A finding that moves with the input order, or a failure hidden behind a full list, could let a bad adaptation be accepted."
+    },
+    {
+      "id": "OA-ASP-082",
+      "function": "adaptation_sector_tiling_check",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "An input too large to check must not read as a checked adaptation."
+    },
+    {
+      "id": "OA-ASP-083",
+      "function": "adaptation_sector_tiling_check",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "A range filter that skipped a real crossing or vertex would hide a gap or an overlap."
+    },
+    {
+      "id": "OA-TRK-425",
+      "function": "adsb_position_radar_comparison",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "A wrong prediction or bound would accept a false ADS-B position or mark a true one."
+    },
+    {
+      "id": "OA-TRK-426",
+      "function": "adsb_position_radar_comparison",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "An unknown quality read as a perfect one, or a refused input recorded as agreement, would hide a false position."
+    },
+    {
+      "id": "OA-TRK-427",
+      "function": "adsb_position_radar_comparison",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "A suspect aircraft that cleared with time, or an unchecked one shown as in agreement, would hide a false position."
+    },
+    {
+      "id": "OA-TRK-428",
+      "function": "adsb_position_radar_comparison",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "Dropping a live suspect to make room would remove the warning while the aircraft is still reporting."
+    },
+    {
+      "id": "OA-FLT-049",
+      "function": "sector_combine_and_split",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "A change half applied, or refused for the wrong reason, could leave a sector with two positions or none."
+    },
+    {
+      "id": "OA-FLT-050",
+      "function": "sector_combine_and_split",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "A flight whose owner no longer holds its sector, and is not named, has nobody working it."
+    },
+    {
+      "id": "OA-FLT-051",
+      "function": "sector_combine_and_split",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "A handoff toward a position that no longer holds the sector would never be accepted."
+    },
+    {
+      "id": "OA-FLT-052",
+      "function": "sector_combine_and_split",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "Without the version and the record, a wrong sector change could not be found or put right."
+    },
+    {
+      "id": "OA-FLT-053",
+      "function": "sector_combine_and_split",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "A change that silently left out flights or sectors past a limit would orphan them."
+    },
+    {
+      "id": "OA-DSP-120",
+      "function": "terminal_aids",
+      "hazard_id": "HZ-GEOMETRY-001",
+      "rationale": "A ghost at the wrong place would space an aircraft against a point that is not there."
+    },
+    {
+      "id": "OA-DSP-121",
+      "function": "terminal_aids",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "A pair reported clear while below its required separation, or left out, would hide a loss of separation."
     }
   ],
   "unresolved_requirement_assessments": []

@@ -1123,3 +1123,152 @@ fn with_the_default_resync_a_consistent_run_ends_the_move_by_resynchronising() {
         );
     }
 }
+
+/// A small tracker table for the sweep below (many trackers are built).
+fn sweep_config() -> TrackerConfig {
+    TrackerConfig {
+        max_tracks: 4,
+        out_capacity: 4096,
+        log_capacity: 16,
+        ..move_rule_only()
+    }
+}
+
+/// Bit-exact text of the update rows a track made (floats as bit patterns). The tick rows the
+/// clock makes are left out: a refused report moves the clock, so ticks are made at other times.
+fn rows_text(o: &TrackOutput) -> String {
+    (0..o.t_ns.len())
+        .filter(|&i| o.flags[i] & O_TICK == 0)
+        .map(|i| {
+            format!(
+                "{} {} {} {} {} {} {:?} {:?} {}",
+                o.t_ns[i],
+                o.lat_e7[i],
+                o.lon_e7[i],
+                o.flags[i],
+                o.vel_east_mps[i].to_bits(),
+                o.vel_north_mps[i].to_bits(),
+                o.pos_cov_m2[i].map(f32::to_bits),
+                o.vel_cov_m2s2[i].map(f32::to_bits),
+                o.alt_ft[i].to_bits()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What the move rule's tracker holds of a track, as observed through the public forecast at
+/// three times, as text.
+fn forecast_text(t: &Tracker, at_s: &[f64]) -> String {
+    at_s.iter()
+        .map(|&s| format!("{:?}", tracker_predict(t, ADDR, (s * 1.0e9) as i64)))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+// A report that is not applied to a track with a live move (refused by the gate, so it decides
+// nothing) leaves the move's rollback snapshot as it was: its current filter, anchor filter and
+// ring, and the track columns that the rollback puts back. The snapshot is private, so it is
+// observed by what it restores: the same history with and without the refused reports must give
+// the same track after the rollback (forecasts at several times), the same rows, the same
+// replay of a late report (which reads the restored anchor filter and ring) and the same
+// counters but for the refusals. A fixed seed; every case differs in the history's noise, the
+// forged move's size, side and time, and in the number, times and places of the refused reports.
+// REQ: OA-TRK-354
+#[test]
+fn refused_reports_leave_the_moves_snapshot_unchanged_over_seeded_cases() {
+    const CASES: u64 = 30_000;
+    let cfg = sweep_config();
+    let mut compared = 0u64;
+    for case in 0..CASES {
+        let mut rng = Rng(0x0A7C_A354 ^ case.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let gap = 25.0 + (rng.uniform() * 20.0).floor();
+        let forged_at = 20.0 + gap;
+        let side = if rng.uniform() < 0.5 { -1.0 } else { 1.0 };
+        let offset = side * (2_000.0 + 1_500.0 * rng.uniform());
+        let mut history = genuine(&mut rng, &seconds(0.0, 20.0));
+        history.push(report_of(&mut rng, forged_at, &truth(forged_at, offset)));
+        // One or two reports far from both paths (more would, with the refused vote and the
+        // refused report that decides, reach the run of refusals that resynchronises), each a tenth of a second to a second
+        // after the last (from the first half second on, a report may decide the move).
+        let n_junk = 1 + (rng.uniform() * 2.0) as usize;
+        let mut junk = Vec::new();
+        let mut at = forged_at;
+        for _ in 0..n_junk {
+            at += 0.1 + 0.9 * rng.uniform();
+            let far = 5_000.0 + 45_000.0 * rng.uniform();
+            let far = if rng.uniform() < 0.5 { -far } else { far };
+            let mut m = report_of(&mut rng, at, &truth(at, far));
+            m.sensor = 1 + (rng.uniform() * 3.0) as u16;
+            junk.push(m);
+        }
+        // Genuine reports on the old path, a second apart: the first votes, the second rolls
+        // the move back; more follow. Then a late report between two of them.
+        let first = at + 1.0;
+        let after = genuine(&mut rng, &seconds(first, first + 6.0));
+        let late_at = first + 2.5;
+        let late = report_of(&mut rng, late_at, &truth(late_at, 0.0));
+
+        let mut with = Live::new(&cfg);
+        let mut without = Live::new(&cfg);
+        with.feed(&history);
+        without.feed(&history);
+        assert_eq!(
+            tracker_moves_active(&with.t),
+            1,
+            "case {case} gap {gap} off {offset} {:?}",
+            with.s()
+        );
+        with.feed(&junk);
+        // Each refused report is the refusal it is, and the move stands.
+        let (s, c) = (with.s(), without.s());
+        assert_eq!(tracker_moves_active(&with.t), 1, "case {case}");
+        assert_eq!(
+            s.jump_rejected,
+            c.jump_rejected + n_junk as u64,
+            "case {case}"
+        );
+        assert_eq!(rows_text(&with.out), rows_text(&without.out), "case {case}");
+        with.feed(&after);
+        without.feed(&after);
+        let (s, c) = (with.s(), without.s());
+        // A case whose control is not rolled back (the genuine reports were refused too often
+        // or at the wrong place, and the move ended another way) is not a case of this claim.
+        if c.moves_rolled_back != 1 {
+            continue;
+        }
+        compared += 1;
+        assert_eq!(s.moves_rolled_back, 1, "case {case} {s:?}");
+        // The rolled-back track is the same track.
+        let times = [first + 1.0, first + 6.5, first + 9.0];
+        assert_eq!(
+            forecast_text(&with.t, &times),
+            forecast_text(&without.t, &times),
+            "case {case}"
+        );
+        assert_eq!(rows_text(&with.out), rows_text(&without.out), "case {case}");
+        // A late report replays from the restored anchor filter and ring.
+        with.feed(&[late]);
+        without.feed(&[late]);
+        assert_eq!(rows_text(&with.out), rows_text(&without.out), "case {case}");
+        assert_eq!(
+            forecast_text(&with.t, &times),
+            forecast_text(&without.t, &times),
+            "case {case}"
+        );
+        // Every counter is the same but for what the refused reports are.
+        let (mut s, c) = (with.s(), without.s());
+        assert_eq!(
+            s.jump_rejected,
+            c.jump_rejected + n_junk as u64,
+            "case {case}"
+        );
+        assert!(s.offered >= c.offered + n_junk as u64, "case {case}");
+        s.jump_rejected = c.jump_rejected;
+        s.offered = c.offered;
+        s.moves_decision_rejected = c.moves_decision_rejected;
+        assert_eq!(s, c, "case {case}");
+    }
+    // Most cases roll back, so the claim is checked on at least 20,000 of them.
+    assert!(compared >= 20_000, "{compared} cases compared");
+}

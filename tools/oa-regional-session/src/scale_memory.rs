@@ -12,6 +12,7 @@
 //! node overhead are not exposed), and temporaries a step builds and drops inside itself.
 
 use crate::runtime::{RegionalFrame, RegionalRuntime};
+use crate::scale_heap::Span;
 use crate::scale_resident::{status_kib, Pagemap};
 use oa_airspace::core::model::{BitSet, Model};
 
@@ -62,12 +63,166 @@ pub struct Buf {
 pub struct Rows {
     rows: Vec<MemRow>,
     pages: Pagemap,
+    /// Every buffer read, by address, for the attribution of the mappings (`--heap`).
+    spans: Vec<Span>,
+    /// List each value buffer of a map by address too (`--heap`); the per-frame report only sums
+    /// them, because a map can hold a hundred thousand.
+    deep: bool,
 }
 
 impl Rows {
     /// The rows read so far.
     pub fn rows(&self) -> &[MemRow] {
         &self.rows
+    }
+
+    /// The buffers read so far, by address.
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
+    }
+
+    /// Lists a buffer at `addr` of `bytes` reserved, `resident` of them present.
+    fn span(&mut self, name: &str, addr: usize, bytes: u64, resident: u64) {
+        if bytes > 0 {
+            self.spans.push(Span {
+                name: name.to_string(),
+                addr,
+                bytes,
+                resident,
+            });
+        }
+    }
+
+    /// A buffer seen as a slice whose vector reserved `reserved` elements (a target set column:
+    /// reserved for its capacity, filled as targets arrive).
+    pub fn reserved_slice<T>(
+        &mut self,
+        holder: &'static str,
+        name: &str,
+        v: &[T],
+        reserved: usize,
+    ) {
+        let elem_bytes = core::mem::size_of::<T>();
+        let bytes = reserved.saturating_mul(elem_bytes);
+        let resident = self.pages.resident_bytes(v.as_ptr() as usize, bytes);
+        self.span(name, v.as_ptr() as usize, bytes as u64, resident);
+        let buf = Buf {
+            elem_bytes,
+            capacity: reserved,
+            used: v.len(),
+            len: v.len(),
+            resident,
+        };
+        self.add(holder, name, buf);
+    }
+
+    /// A hash map whose values are vectors: its table (see [`Rows::hash_table`]) and the value
+    /// buffers, summed in the row `name (values)`; with `deep`, each buffer is listed by address.
+    pub fn map_vecs<K, V, S>(
+        &mut self,
+        holder: &'static str,
+        name: &str,
+        map: &std::collections::HashMap<K, Vec<V>, S>,
+    ) {
+        self.hash_map(holder, &format!("{name} (table)"), map);
+        let values = format!("{name} (values)");
+        let size = core::mem::size_of::<V>();
+        let (mut reserved, mut len) = (0usize, 0usize);
+        for v in map.values() {
+            reserved = reserved.saturating_add(v.capacity().saturating_mul(size));
+            len = len.saturating_add(v.len().saturating_mul(size));
+            if self.deep {
+                let bytes = v.capacity().saturating_mul(size);
+                let resident = self.pages.resident_bytes(v.as_ptr() as usize, bytes);
+                self.span(&values, v.as_ptr() as usize, bytes as u64, resident);
+            }
+        }
+        let buf = Buf {
+            elem_bytes: 1,
+            capacity: reserved,
+            used: len,
+            len,
+            resident: 0,
+        };
+        self.add(holder, &values, buf);
+        self.note(
+            holder,
+            &values,
+            "summed over the values; resident bytes not read",
+        );
+    }
+
+    /// A hash map's table (see [`Rows::hash_table`]); with `deep`, its address is taken from the
+    /// lowest entry, which lies within a few entries of the start of the allocation.
+    pub fn hash_map<K, V, S>(
+        &mut self,
+        holder: &'static str,
+        name: &str,
+        map: &std::collections::HashMap<K, V, S>,
+    ) {
+        let first = self.deep.then(|| {
+            map.iter()
+                .map(|(k, v)| (k as *const K as usize).min(v as *const V as usize))
+                .min()
+        });
+        self.hash_table::<K, V>(holder, name, map.capacity(), map.len(), first.flatten());
+    }
+
+    /// A hash set's table (see [`Rows::hash_map`]).
+    pub fn hash_set<K, S>(
+        &mut self,
+        holder: &'static str,
+        name: &str,
+        set: &std::collections::HashSet<K, S>,
+    ) {
+        let first = self
+            .deep
+            .then(|| set.iter().map(|k| k as *const K as usize).min());
+        self.hash_table::<K, ()>(holder, name, set.capacity(), set.len(), first.flatten());
+    }
+
+    /// A hash table's reservation, an estimate: the table allocates a power-of-two number of
+    /// buckets holding `capacity` at 7/8 load (below 8 buckets, one fewer), each the entry and one
+    /// control byte, plus a group of control bytes. `first` is the address of its lowest entry
+    /// when known (the table starts within a few entries below it); with it the table is listed
+    /// by address and its resident bytes read, else neither.
+    pub fn hash_table<K, V>(
+        &mut self,
+        holder: &'static str,
+        name: &str,
+        capacity: usize,
+        len: usize,
+        first: Option<usize>,
+    ) {
+        let entry = core::mem::size_of::<(K, V)>() + 1;
+        let buckets = match capacity {
+            0 => 0,
+            1..=3 => 4,
+            4..=7 => 8,
+            c => (c.saturating_mul(8) / 7).next_power_of_two(),
+        };
+        let bytes = buckets.saturating_mul(entry);
+        let resident = match first {
+            Some(addr) => {
+                let r = self.pages.resident_bytes(addr, bytes);
+                self.span(name, addr, bytes as u64, r);
+                r
+            }
+            None => 0,
+        };
+        let buf = Buf {
+            elem_bytes: entry,
+            capacity: buckets,
+            used: len,
+            len,
+            resident,
+        };
+        self.add(holder, name, buf);
+        self.note(
+            holder,
+            name,
+            "hash table: estimate from capacity, buckets and entry size; the start is taken from the lowest entry",
+        );
     }
 
     /// Adds one buffer to the group `name` of `holder`.
@@ -110,9 +265,9 @@ impl Rows {
     /// A vector with `used` of its elements in use.
     pub fn col<T>(&mut self, holder: &'static str, name: &str, v: &Vec<T>, used: usize) {
         let elem_bytes = core::mem::size_of::<T>();
-        let resident = self
-            .pages
-            .resident_bytes(v.as_ptr() as usize, v.capacity().saturating_mul(elem_bytes));
+        let reserved = v.capacity().saturating_mul(elem_bytes);
+        let resident = self.pages.resident_bytes(v.as_ptr() as usize, reserved);
+        self.span(name, v.as_ptr() as usize, reserved as u64, resident);
         self.add(
             holder,
             name,
@@ -152,6 +307,12 @@ impl Rows {
         let resident = self
             .pages
             .resident_bytes(core::ptr::from_ref(value) as usize, elem_bytes);
+        self.span(
+            name,
+            core::ptr::from_ref(value) as usize,
+            elem_bytes as u64,
+            resident,
+        );
         self.add(
             holder,
             name,
@@ -205,6 +366,7 @@ impl Rows {
         } else {
             0
         };
+        self.span(name, s.as_ptr() as usize, s.capacity() as u64, resident);
         let buf = Buf {
             elem_bytes: 1,
             capacity: s.capacity(),
@@ -236,9 +398,27 @@ pub struct Bytes {
     pub used: u64,
 }
 
+thread_local! {
+    /// While a model's tables are walked for their addresses: the buffers met, `(address,
+    /// reserved bytes)`. `None` otherwise, so the plain walk costs nothing.
+    static MODEL_SINK: core::cell::RefCell<Option<Vec<(usize, u64)>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+fn sink_push(addr: usize, bytes: u64) {
+    MODEL_SINK.with(|s| {
+        if let Some(list) = s.borrow_mut().as_mut() {
+            if bytes > 0 {
+                list.push((addr, bytes));
+            }
+        }
+    });
+}
+
 impl Bytes {
     fn vec<T>(&mut self, v: &Vec<T>) {
         let size = core::mem::size_of::<T>() as u64;
+        sink_push(v.as_ptr() as usize, (v.capacity() as u64) * size);
         self.reserved += (v.capacity() as u64) * size;
         self.used += (v.len() as u64) * size;
     }
@@ -248,6 +428,7 @@ impl Bytes {
     }
 
     fn string(&mut self, s: &String) {
+        sink_push(s.as_ptr() as usize, s.capacity() as u64);
         self.reserved += s.capacity() as u64;
         self.used += s.len() as u64;
     }
@@ -840,6 +1021,40 @@ impl MemorySampler {
     }
 }
 
+impl Rows {
+    /// Lists every buffer of the airspace model by address under `name`, with its resident bytes.
+    fn model(&mut self, name: &str, model: &Model) {
+        MODEL_SINK.with(|s| *s.borrow_mut() = Some(Vec::new()));
+        let _ = model_tables(model);
+        let found = MODEL_SINK
+            .with(|s| s.borrow_mut().take())
+            .unwrap_or_default();
+        for (addr, bytes) in found {
+            let resident = self
+                .pages
+                .resident_bytes(addr, usize::try_from(bytes).unwrap_or(usize::MAX));
+            self.span(name, addr, bytes, resident);
+        }
+    }
+}
+
+/// Every named buffer of the runtime and the frame by address, the airspace models included,
+/// for the attribution of the mappings (`--heap`). Read only.
+pub fn heap_spans(runtime: &RegionalRuntime, frame: Option<&RegionalFrame>) -> Vec<Span> {
+    let mut rows = Rows {
+        deep: true,
+        ..Rows::default()
+    };
+    runtime.memory_rows(&mut rows);
+    if let Some(frame) = frame {
+        frame_rows(frame, &mut rows);
+    }
+    let (own, replay) = runtime.memory_models();
+    rows.model("airspace model (runtime)", own);
+    rows.model("airspace model (scope replay copy in surveillance)", replay);
+    rows.spans
+}
+
 /// The vectors a step hands back in its frame.
 fn frame_rows(frame: &RegionalFrame, rows: &mut Rows) {
     rows.vec(FRAME, "FlightEvidence rows (frame.flights)", &frame.flights);
@@ -1015,6 +1230,6 @@ impl MemoryReport {
                 "msaw_skips_dropped_summed_over_frames\t{sum}\nmsaw_skips_dropped_largest_in_one_cycle\t{per_cycle}\nmsaw_skip_log_longest\t{longest}\n"
             ));
         }
-        out.push_str("# the airspace model walked is the one the scale tool builds (cli::synthetic_model), not a facility's; its size says nothing about a real model's\n# not measured: the scope's target set, scene index and scratch (private to oa-display and oa-scope-replay), the flight table's three key indexes (private to oa-flight), the MSAW floors (hash maps), and the temporaries a step builds and drops inside itself (the per-frame maps, sets and vectors); reserved bytes are what the program asked for, not resident memory, so compare them with VmHWM and not with each other\n");
+        out.push_str("# the airspace model walked is the one the scale tool builds (cli::synthetic_model), not a facility's; its size says nothing about a real model's\n# not measured: the temporaries a step builds and drops inside itself (the per-frame maps, sets and vectors); hash tables are estimated from capacity and entry size; reserved bytes are what the program asked for, not resident memory, so compare them with VmHWM and not with each other\n");
     }
 }

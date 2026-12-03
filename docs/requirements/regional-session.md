@@ -132,6 +132,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Reused buffers.** The step's event buffer and the frame's snapshot, alert and terrain rows
     are kept by the runtime between steps and emptied before reuse, with the same capacities and
     refusals as new ones.
+  - **Pressure-setting lookups.** The terrain warning's two lookup caches hold only the current
+    5 minute bucket, and each reserves room for 65,536 cells at the start, about twice the 31,157 cells of
+    the busiest bucket of the 13 November 2026 whole-US hour. A newer bucket empties a cache. A lookup
+    that does not fit, or that is for an older bucket, is computed and not kept, and is counted; the
+    answer is the same either way.
   - **Evidence.** On the pinned 10,000-aircraft load, peak resident memory fell from 98,700 KiB to
     52,620 KiB on the GitHub runner, with the scale output and every recorded frame digest
     unchanged.
@@ -172,7 +177,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-070** `regional-scale-load --memory` reports, per structure, the reserved capacity and
   the largest use seen at the end of any frame, from each buffer's own capacity and length and
   `size_of`; what it cannot see (another crate's private buffers, hash and tree map overhead,
-  temporaries inside a step) is named in the row and the trailer, never estimated. `--stages`
+  temporaries inside a step) is named in the row and the trailer, never estimated. `--heap` adds
+  resident memory by mapping, and attributes it to the named buffers by address. `--stages`
   prints each stage's time by traffic level. The sampler only reads: a run with it computes the
   same frames as a run without it.
 - **OA-REG-071** One flight plan or message the session cannot use stops nothing else. A route
@@ -206,6 +212,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   separation with a stated margin. A flight whose position or trajectory defeats a prefilter (near a
   pole, across the antimeridian, a box too wide for the index, or a trajectory that does not cover the
   horizon) is probed in full.
+- **OA-REG-075** An aircraft's first report is drawn at once as a plain dim plus with no data block,
+  until the tracker confirms the track.
+  - **Display only.** The symbols are not in the track list. With them on or off, every track, conflict
+    alert and terrain warning output is the same bytes.
+  - **End.** The symbol goes when the aircraft's confirmed track is shown, or 60 s after the report if
+    none comes, which is counted. The 60 s is a placeholder, above the 54 s p99 time to a second
+    report measured on the 13 November 2026 hour.
+  - **Bounds.** The table holds the profile's track capacity. A full table counts the new report and
+    drops no other aircraft's symbol.
 
 ## Recorded-day streaming (oa-regional-session)
 

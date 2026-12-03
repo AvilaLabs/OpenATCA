@@ -60,40 +60,91 @@ pub struct Ellipsoid {
 
 pub(crate) const GL_N: usize = 8;
 
-/// The WGS-84 ellipsoid (a = 6378137 m, f = 1/298.257223563).
+/// Gauss-Legendre nodes and weights of order `GL_N` on [-1, 1], as IEEE-754 bit patterns. They
+/// do not depend on the ellipsoid; the test `gl_constants_match_newton_recomputation` recomputes
+/// them by Newton's method on the Legendre polynomial and compares every bit.
+const GL_X: [f64; GL_N] = [
+    f64::from_bits(0xbfee_bab1_cb0a_cc67),
+    f64::from_bits(0xbfe9_7e4a_b249_f41f),
+    f64::from_bits(0xbfe0_d129_5832_84b4),
+    f64::from_bits(0xbfc7_7ac9_4f3c_7344),
+    f64::from_bits(0x3fc7_7ac9_4f3c_7344),
+    f64::from_bits(0x3fe0_d129_5832_84b4),
+    f64::from_bits(0x3fe9_7e4a_b249_f41f),
+    f64::from_bits(0x3fee_bab1_cb0a_cc67),
+];
+const GL_W: [f64; GL_N] = [
+    f64::from_bits(0x3fb9_ea1d_04ca_036e),
+    f64::from_bits(0x3fcc_76fb_531d_2b95),
+    f64::from_bits(0x3fd4_13c5_0a25_5617),
+    f64::from_bits(0x3fd7_3636_0b19_9343),
+    f64::from_bits(0x3fd7_3636_0b19_9343),
+    f64::from_bits(0x3fd4_13c5_0a25_5617),
+    f64::from_bits(0x3fcc_76fb_531d_2b95),
+    f64::from_bits(0x3fb9_ea1d_04ca_036e),
+];
+
+/// The WGS-84 ellipsoid (a = 6378137 m, f = 1/298.257223563), built at compile time.
+const WGS84: Ellipsoid = build(6_378_137.0, 1.0 / 298.257_223_563);
+
+/// The WGS-84 ellipsoid. A copy of a compile-time constant: no series tables are computed here.
 pub fn wgs84() -> Ellipsoid {
-    match Ellipsoid::new(6_378_137.0, 1.0 / 298.257_223_563) {
-        Ok(e) => e,
-        // The constants above are valid; this arm cannot be reached.
-        Err(_) => unreachable_wgs84(),
-    }
+    WGS84
 }
 
-#[cold]
-fn unreachable_wgs84() -> Ellipsoid {
-    // A sphere of the same radius keeps the function total without a panic path.
-    let mut e = Ellipsoid::sphere_unchecked(6_378_137.0);
-    e.finish_tables();
-    e
+/// `polyval` for const evaluation: Horner's rule from the highest coefficient, the same
+/// operations in the same order.
+const fn polyval_const(mut c: &[f64], x: f64) -> f64 {
+    let mut acc = 0.0;
+    while let [rest @ .., last] = c {
+        acc = acc * x + *last;
+        c = rest;
+    }
+    acc
+}
+
+/// Builds the ellipsoid and its series tables. The arithmetic is the same whether it runs at
+/// compile time (WGS-84) or at run time (`Ellipsoid::new`). E3 / H2: the loops index fixed-size
+/// tables by their own bounds: `j` and `l` walk `coef::A3` and `coef::C3`, which match the
+/// 7-element and 6x7 tables.
+#[allow(clippy::indexing_slicing)]
+const fn build(a: f64, f: f64) -> Ellipsoid {
+    let f1 = 1.0 - f;
+    let e2 = f * (2.0 - f);
+    let n = f / (2.0 - f);
+    let mut a3x = [0.0; 7];
+    let mut j = 0;
+    while j < coef::A3.len() {
+        a3x[j] = polyval_const(coef::A3[j], n);
+        j += 1;
+    }
+    let mut c3x = [[0.0; 7]; 6];
+    let mut l = 0;
+    while l < coef::C3.len() {
+        let mut j = 0;
+        while j < coef::C3[l].len() {
+            c3x[l][j] = polyval_const(coef::C3[l][j], n);
+            j += 1;
+        }
+        l += 1;
+    }
+    Ellipsoid {
+        a,
+        f,
+        f1,
+        e2,
+        ep2: e2 / (f1 * f1),
+        n,
+        b: a * f1,
+        a3x,
+        c3x,
+        gl_x: GL_X,
+        gl_w: GL_W,
+    }
 }
 
 fn polyval(c: &[f64], x: f64) -> f64 {
     c.iter().rev().fold(0.0, |acc, &k| acc * x + k)
-}
-
-/// Legendre polynomial value and derivative of degree `n` at `x`.
-fn legendre(n: usize, x: f64) -> (f64, f64) {
-    let mut p0 = 1.0;
-    let mut p1 = x;
-    for k in 2..=n {
-        let kf = k as f64;
-        let p2 = ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf;
-        p0 = p1;
-        p1 = p2;
-    }
-    let nf = n as f64;
-    let dp = nf * (x * p1 - p0) / (x * x - 1.0);
-    (p1, dp)
 }
 
 pub(crate) fn sq(x: f64) -> f64 {
@@ -303,73 +354,7 @@ impl Ellipsoid {
         if !f.is_finite() || !(0.0..=0.01).contains(&f) {
             return Err(GeoError::BadEllipsoid("flattening must be in [0, 0.01]"));
         }
-        let f1 = 1.0 - f;
-        let e2 = f * (2.0 - f);
-        let mut e = Ellipsoid {
-            a,
-            f,
-            f1,
-            e2,
-            ep2: e2 / sq(f1),
-            n: f / (2.0 - f),
-            b: a * f1,
-            a3x: [0.0; 7],
-            c3x: [[0.0; 7]; 6],
-            gl_x: [0.0; GL_N],
-            gl_w: [0.0; GL_N],
-        };
-        e.finish_tables();
-        Ok(e)
-    }
-
-    fn sphere_unchecked(a: f64) -> Ellipsoid {
-        Ellipsoid {
-            a,
-            f: 0.0,
-            f1: 1.0,
-            e2: 0.0,
-            ep2: 0.0,
-            n: 0.0,
-            b: a,
-            a3x: [0.0; 7],
-            c3x: [[0.0; 7]; 6],
-            gl_x: [0.0; GL_N],
-            gl_w: [0.0; GL_N],
-        }
-    }
-
-    // E3 / H2: the loops index fixed-size tables by the loop's own bounds: `j` and `l` walk
-    // `coef::A3` and `coef::C3`, which match the 7-element and 6x7 tables, and `i` and `m - 1 - i`
-    // lie in 0..GL_N for i < GL_N / 2.
-    #[allow(clippy::indexing_slicing)]
-    fn finish_tables(&mut self) {
-        for (j, row) in coef::A3.iter().enumerate() {
-            self.a3x[j] = polyval(row, self.n);
-        }
-        for (l, rows) in coef::C3.iter().enumerate() {
-            for (j, row) in rows.iter().enumerate() {
-                self.c3x[l][j] = polyval(row, self.n);
-            }
-        }
-        // Gauss-Legendre nodes and weights by Newton's method on P_n.
-        let m = GL_N;
-        for i in 0..m / 2 {
-            let mut x = oa_math::cos(core::f64::consts::PI * (i as f64 + 0.75) / (m as f64 + 0.5));
-            for _ in 0..100 {
-                let (p, dp) = legendre(m, x);
-                let dx = p / dp;
-                x -= dx;
-                if dx.abs() < 1e-16 {
-                    break;
-                }
-            }
-            let (_, dp) = legendre(m, x);
-            let w = 2.0 / ((1.0 - x * x) * dp * dp);
-            self.gl_x[i] = -x;
-            self.gl_x[m - 1 - i] = x;
-            self.gl_w[i] = w;
-            self.gl_w[m - 1 - i] = w;
-        }
+        Ok(build(a, f))
     }
 
     /// Equatorial radius in metres.
@@ -880,8 +865,306 @@ impl Ellipsoid {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod tests {
-    use super::{ang_diff, ang_normalize, ang_round, atan2d, remainder360, sincosd, two_sum};
+    use super::{
+        ang_diff, ang_normalize, ang_round, atan2d, polyval, remainder360, sincosd, sq, two_sum,
+        Ellipsoid, GL_N, GL_W, GL_X,
+    };
+    use crate::coef;
+
+    /// The pre-change Gauss-Legendre value and derivative of degree `n` at `x`.
+    fn old_legendre(n: usize, x: f64) -> (f64, f64) {
+        let mut p0 = 1.0;
+        let mut p1 = x;
+        for k in 2..=n {
+            let kf = k as f64;
+            let p2 = ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf;
+            p0 = p1;
+            p1 = p2;
+        }
+        let nf = n as f64;
+        let dp = nf * (x * p1 - p0) / (x * x - 1.0);
+        (p1, dp)
+    }
+
+    /// The pre-change nodes and weights: Newton's method on P_n from a cosine start.
+    fn old_gl() -> ([f64; GL_N], [f64; GL_N]) {
+        let (mut gl_x, mut gl_w) = ([0.0; GL_N], [0.0; GL_N]);
+        let m = GL_N;
+        for i in 0..m / 2 {
+            let mut x = oa_math::cos(core::f64::consts::PI * (i as f64 + 0.75) / (m as f64 + 0.5));
+            for _ in 0..100 {
+                let (p, dp) = old_legendre(m, x);
+                let dx = p / dp;
+                x -= dx;
+                if dx.abs() < 1e-16 {
+                    break;
+                }
+            }
+            let (_, dp) = old_legendre(m, x);
+            let w = 2.0 / ((1.0 - x * x) * dp * dp);
+            gl_x[i] = -x;
+            gl_x[m - 1 - i] = x;
+            gl_w[i] = w;
+            gl_w[m - 1 - i] = w;
+        }
+        (gl_x, gl_w)
+    }
+
+    /// The pre-change construction of an ellipsoid, without the range checks.
+    fn old_build(a: f64, f: f64) -> Ellipsoid {
+        let f1 = 1.0 - f;
+        let e2 = f * (2.0 - f);
+        let mut e = Ellipsoid {
+            a,
+            f,
+            f1,
+            e2,
+            ep2: e2 / sq(f1),
+            n: f / (2.0 - f),
+            b: a * f1,
+            a3x: [0.0; 7],
+            c3x: [[0.0; 7]; 6],
+            gl_x: [0.0; GL_N],
+            gl_w: [0.0; GL_N],
+        };
+        for (j, row) in coef::A3.iter().enumerate() {
+            e.a3x[j] = polyval(row, e.n);
+        }
+        for (l, rows) in coef::C3.iter().enumerate() {
+            for (j, row) in rows.iter().enumerate() {
+                e.c3x[l][j] = polyval(row, e.n);
+            }
+        }
+        (e.gl_x, e.gl_w) = old_gl();
+        e
+    }
+
+    /// Every bit of the committed nodes and weights equals the Newton recomputation.
+    #[test]
+    fn gl_constants_match_newton_recomputation() {
+        let (x, w) = old_gl();
+        for i in 0..GL_N {
+            assert_eq!(GL_X[i].to_bits(), x[i].to_bits(), "node {i}");
+            assert_eq!(GL_W[i].to_bits(), w[i].to_bits(), "weight {i}");
+        }
+    }
+
+    fn same_ellipsoid(x: &Ellipsoid, y: &Ellipsoid) {
+        let f = |e: &Ellipsoid| {
+            let mut v = std::vec![e.a, e.f, e.f1, e.e2, e.ep2, e.n, e.b];
+            v.extend_from_slice(&e.a3x);
+            v.extend(e.c3x.iter().flatten());
+            v.extend_from_slice(&e.gl_x);
+            v.extend_from_slice(&e.gl_w);
+            v.iter()
+                .map(|q| q.to_bits())
+                .collect::<std::vec::Vec<u64>>()
+        };
+        assert_eq!(f(x), f(y));
+        assert_eq!(f(x).len(), 7 + 7 + 42 + 16);
+    }
+
+    #[test]
+    fn wgs84_equals_the_old_construction_bit_for_bit() {
+        same_ellipsoid(
+            &super::wgs84(),
+            &old_build(6_378_137.0, 1.0 / 298.257_223_563),
+        );
+    }
+
+    /// Splitmix64, for seeded test inputs.
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+        /// Uniform in [0, 1).
+        fn unit(&mut self) -> f64 {
+            (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    #[test]
+    fn new_equals_the_old_construction_for_seeded_inputs() {
+        let mut rng = Rng(0x0a7c_a001);
+        let mut cases = std::vec![
+            (6_378_137.0, 0.0),
+            (6_378_137.0, 0.01),
+            (1.0, 0.0),
+            (6_371_000.0, 0.0)
+        ];
+        for _ in 0..2000 {
+            cases.push((1.0 + rng.unit() * 1.0e7, rng.unit() * 0.01));
+        }
+        for (a, f) in cases {
+            let made = Ellipsoid::new(a, f).unwrap();
+            same_ellipsoid(&made, &old_build(a, f));
+        }
+        assert!(Ellipsoid::new(6_378_137.0, 0.010_000_000_1).is_err());
+        assert!(Ellipsoid::new(0.0, 0.0).is_err());
+    }
+
+    use crate::latlon::LatLon;
+
+    fn pt(lat: f64, lon: f64) -> LatLon {
+        LatLon::new(lat, lon).unwrap()
+    }
+
+    /// Bit pattern of a result, with errors as their text.
+    fn bits<T, const N: usize>(
+        r: Result<T, crate::GeoError>,
+        f: impl Fn(T) -> [f64; N],
+    ) -> std::string::String {
+        match r {
+            Ok(v) => std::format!("{:?}", f(v).map(f64::to_bits)),
+            Err(e) => std::format!("{e:?}"),
+        }
+    }
+
+    /// Everything the public API computes for one pair, as bit patterns.
+    fn digest(e: &Ellipsoid, p: LatLon, q: LatLon, az: f64, d: f64) -> [std::string::String; 5] {
+        [
+            bits(e.inverse(p, q), |r| {
+                [r.distance_m, r.azimuth1_deg, r.azimuth2_deg]
+            }),
+            bits(e.direct(p, az, d), |r| {
+                [r.position.lat(), r.position.lon(), r.azimuth2_deg]
+            }),
+            bits(e.rhumb_inverse(p, q), |r| [r.distance_m, r.course_deg]),
+            bits(e.rhumb_direct(p, az, d), |r| [r.lat(), r.lon()]),
+            bits(e.geodesic_rhumb_separation(p, q, 4), |r| {
+                [r.max_m, r.at_fraction, r.geodesic_m, r.rhumb_m]
+            }),
+        ]
+    }
+
+    #[test]
+    fn results_are_the_same_bits_before_and_after() {
+        let old = old_build(6_378_137.0, 1.0 / 298.257_223_563);
+        let new = super::wgs84();
+        let special = [
+            (90.0, 0.0),
+            (-90.0, 0.0),
+            (90.0, 180.0),
+            (0.0, 180.0),
+            (0.0, -180.0),
+            (0.0, 0.0),
+            (89.999, 10.0),
+            (-89.999, -170.0),
+            (0.5, 179.5),
+            (-0.5, -179.5),
+            (45.0, 45.0),
+        ];
+        let mut rng = Rng(0x0a7c_a002);
+        let random = |rng: &mut Rng| pt(rng.unit() * 180.0 - 90.0, rng.unit() * 360.0 - 180.0);
+        let mut n = 0;
+        for i in 0..20_000usize {
+            let (p, q) = match i % 5 {
+                // Special points against special points, then against random ones.
+                0 => {
+                    let (a, b) = (
+                        special[i / 5 % special.len()],
+                        special[i / 55 % special.len()],
+                    );
+                    (pt(a.0, a.1), pt(b.0, b.1))
+                }
+                1 => {
+                    let a = special[i / 5 % special.len()];
+                    (pt(a.0, a.1), random(&mut rng))
+                }
+                // Equal points.
+                2 => {
+                    let p = random(&mut rng);
+                    (p, p)
+                }
+                // Near antipodal, offset by a tiny amount.
+                3 => {
+                    let p = random(&mut rng);
+                    let (dl, dn) = ((rng.unit() - 0.5) * 1e-3, (rng.unit() - 0.5) * 1e-3);
+                    let lat = oa_math::clamp_f64(-p.lat() + dl, -90.0, 90.0);
+                    let mut lon = p.lon() + 180.0 + dn;
+                    if lon > 180.0 {
+                        lon -= 360.0;
+                    }
+                    (p, pt(lat, oa_math::clamp_f64(lon, -180.0, 180.0)))
+                }
+                _ => (random(&mut rng), random(&mut rng)),
+            };
+            let az = rng.unit() * 720.0 - 360.0;
+            let d = (rng.unit() - 0.1) * 4.0e7;
+            assert_eq!(
+                digest(&old, p, q, az, d),
+                digest(&new, p, q, az, d),
+                "pair {i}"
+            );
+            n += 1;
+        }
+        assert_eq!(n, 20_000);
+    }
+
+    /// Measurement for the run log: release timings, in ns per call, of the construction and of
+    /// the per-item pattern `ellipsoid().solve(..)`, before (old construction) and after.
+    /// Prints only; asserts nothing about time.
+    #[test]
+    fn measure_wgs84_inverse_direct() {
+        use core::hint::black_box;
+        use std::time::Instant;
+        const REPS: u32 = 20_000;
+        let (p, q) = (pt(41.98, -87.9), pt(33.64, -84.43));
+        let ns = |t: Instant| t.elapsed().as_nanos() / u128::from(REPS);
+        let (a, f) = (black_box(6_378_137.0), black_box(1.0 / 298.257_223_563));
+        let mut sink = 0.0;
+        let t = Instant::now();
+        for _ in 0..REPS {
+            sink += black_box(old_build(a, f)).a;
+        }
+        let ctor_before = ns(t);
+        let t = Instant::now();
+        for _ in 0..REPS {
+            sink += black_box(super::wgs84()).a;
+        }
+        let ctor_after = ns(t);
+        let t = Instant::now();
+        for _ in 0..REPS {
+            sink += old_build(a, f).inverse(black_box(p), q).unwrap().distance_m;
+        }
+        let inverse_before = ns(t);
+        let t = Instant::now();
+        for _ in 0..REPS {
+            sink += super::wgs84().inverse(black_box(p), q).unwrap().distance_m;
+        }
+        let inverse_after = ns(t);
+        let t = Instant::now();
+        for _ in 0..REPS {
+            sink += old_build(a, f)
+                .direct(black_box(p), 30.0, 5.0e5)
+                .unwrap()
+                .azimuth2_deg;
+        }
+        let direct_before = ns(t);
+        let t = Instant::now();
+        for _ in 0..REPS {
+            sink += super::wgs84()
+                .direct(black_box(p), 30.0, 5.0e5)
+                .unwrap()
+                .azimuth2_deg;
+        }
+        let direct_after = ns(t);
+        std::println!(
+            "MEASURE ns/call: wgs84() {ctor_before} -> {ctor_after}; wgs84().inverse {inverse_before} -> {inverse_after}; wgs84().direct {direct_before} -> {direct_after} ({sink})"
+        );
+    }
 
     // REQ: OA-GEO-020
     #[test]

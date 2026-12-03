@@ -64,6 +64,16 @@ pub struct StaticCacheStats {
     pub bypassed: u64,
 }
 
+/// The cached background's buffer, read only, for the scale tool's memory report.
+pub fn static_cache_background(c: &StaticCache) -> &Vec<u8> {
+    &c.bg
+}
+
+/// The row order's buffer, read only, for the scale tool's memory report.
+pub fn raster_scratch_order(s: &RasterScratch) -> &Vec<u32> {
+    &s.order
+}
+
 /// Allocates the row order for lists of at most `caps` rows.
 pub fn raster_scratch_new(caps: &ListCaps) -> Result<RasterScratch, RenderError> {
     let rows = [

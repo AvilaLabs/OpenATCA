@@ -33,6 +33,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-adsb-check"
+version = "0.0.1"
+dependencies = [
+ "oa-geo",
+ "oa-ieee",
+ "oa-math",
+]
+
+[[package]]
 name = "oa-adsb-model"
 version = "0.0.1"
 dependencies = [
@@ -116,6 +125,17 @@ dependencies = [
  "oa-sealed",
  "oa-sha256",
  "oa-techops",
+ "oa-track",
+]
+
+[[package]]
+name = "oa-cov-check"
+version = "0.0.1"
+dependencies = [
+ "oa-ca",
+ "oa-geo",
+ "oa-safety",
+ "oa-sensorsim",
  "oa-track",
 ]
 
@@ -371,6 +391,7 @@ dependencies = [
  "oa-sha256",
  "oa-tiff",
  "oa-track",
+ "oa-track-core",
  "oa-truth",
  "oa-xml",
  "oa-zip",
@@ -436,6 +457,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-sector-check"
+version = "0.0.1"
+
+[[package]]
+name = "oa-sector-plan"
+version = "0.0.1"
+
+[[package]]
 name = "oa-sensorsim"
 version = "0.0.1"
 dependencies = [
@@ -478,6 +507,13 @@ dependencies = [
 [[package]]
 name = "oa-techops"
 version = "0.0.1"
+
+[[package]]
+name = "oa-terminal-aids"
+version = "0.0.1"
+dependencies = [
+ "oa-math",
+]
 
 [[package]]
 name = "oa-tfms"

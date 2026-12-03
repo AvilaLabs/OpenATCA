@@ -33,20 +33,24 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // The default, peak, hour and CLI frame digests were re-recorded when a refused input began to
 // draw its REFUSED line on the status strip (the fixture session refuses items, and the frame
 // text prints that line among its warnings); the pixel digests did not change.
-// The four frame digests and the two CLI digests were re-recorded for the conflict probe: the safety
-// stats in the frame text gained the probe_lines count; every pixel digest is unchanged.
-const DEFAULT_FRAMES: &str = "c334e84e9d0a4a432c238aacd653cf4f3b4f2dd09ac0a669407b172338474332";
+// The frame and CLI digests below are the combined pin of the altitude count, tags, duplicate-code count and
+// first-report counters: with those fields cut from the text, the first-report symbols off and the session
+// marks off, each is the value of the base before them (checked); the pixel digests did not change.
+// The four frame digests and the two CLI digests were then re-recorded for the conflict probe: the safety
+// stats in the frame text gained the probe_lines count; with that one field hidden each returns to the
+// value above, and every pixel digest is unchanged.
+const DEFAULT_FRAMES: &str = "f3a9d174d2bd6f3ea7a561071d50f54431abcaa74532d525ce8e6325e38232b3";
 const DEFAULT_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const PEAK_FRAMES: &str = "c334e84e9d0a4a432c238aacd653cf4f3b4f2dd09ac0a669407b172338474332";
+const PEAK_FRAMES: &str = "f3a9d174d2bd6f3ea7a561071d50f54431abcaa74532d525ce8e6325e38232b3";
 const PEAK_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const HOUR_FRAMES: &str = "227eaf30ec44a3ea7560b834aaab4c4c6dd42d6a50c746c4202fa9886535e9e6";
+const HOUR_FRAMES: &str = "84d463971ffb208792e80177d1ffdcb99f5b960530294f8714961de113cc1b8a";
 const HOUR_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
-const MSAW_FRAMES: &str = "f510082ca41eb6953b7bd1466c9e0e04f9a13885ff3b054c0fe2b734c821c1da";
+const MSAW_FRAMES: &str = "1dd4be2afffea77db309d80b513eba16e266c7675a2d0e48e55b69d6bddb4c9e";
 const MSAW_PIXELS: &str = "e802470fa253fc147b2f27fd8a7d58f80ab61ee0f05bdaab4128ac43176876c6";
 const CLI_SESSION_FRAME_LINES: &str =
-    "fff0e75dc580958d83387a6ae361b35a28380463c928b1b3630135b6ad5fdc16";
+    "842b5cd813b173cd60b388fdec3c1dff67e6787ec4b441deae2b57c2a74ff727";
 const CLI_MSAW_FRAME_LINES: &str =
-    "49228dffed19f3c015e5af41db70abe3d8a47579ca379ab4d5af14c04232f6e5";
+    "8e72f9598a9bf2f0d33fd9ff7d4013ed710a6551870fba874887c23c7ef1b816";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -76,6 +80,13 @@ fn frame_text(frame: &impl std::fmt::Debug) -> String {
                 .find(|c: char| !c.is_ascii_digit())
                 .expect("a digit ends");
         text.replace_range(i..to, "gw: X");
+    }
+    // The first-report counters are a new frame field, not a change of any recorded output.
+    if let Some(i) = text.find("first_reports: FirstReportStats") {
+        let to = i + text[i..]
+            .find("ground_transitions_applied: ")
+            .expect("the next field follows");
+        text.replace_range(i..to, "");
     }
     text
 }

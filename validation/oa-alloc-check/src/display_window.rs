@@ -625,6 +625,7 @@ pub(super) fn display_window(inject: bool) -> Result<DisplayEvidence, &'static s
         use_reserved_status_header: false,
         traffic_block_policies: None,
         probe: oa_display::core::safety::ProbeBanner::default(),
+        ca_inhibited: &[],
     };
     let mut frame = TrafficStats::default();
     let mut scene_items = 0u64;

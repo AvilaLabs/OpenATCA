@@ -225,6 +225,7 @@ fn ownership_after_timeout_stays_actionable_beside_frozen_and_degraded_warnings(
         use_reserved_status_header: false,
         traffic_block_policies: None,
         probe: oa_display::core::safety::ProbeBanner::default(),
+        ca_inhibited: &[],
     };
     let store = store_of(&output());
     let baseline = replay_build_with_overlays(
@@ -422,6 +423,7 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             use_reserved_status_header: false,
             traffic_block_policies: None,
             probe: oa_display::core::safety::ProbeBanner::default(),
+            ca_inhibited: &[],
         }),
         None,
     )
@@ -454,6 +456,7 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             use_reserved_status_header: false,
             traffic_block_policies: None,
             probe: oa_display::core::safety::ProbeBanner::default(),
+            ca_inhibited: &[],
         }),
         None,
     )
@@ -489,6 +492,7 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             use_reserved_status_header: false,
             traffic_block_policies: None,
             probe: oa_display::core::safety::ProbeBanner::default(),
+            ca_inhibited: &[],
         }),
         None,
     )
@@ -545,6 +549,9 @@ fn the_block_policy_applies_to_a_frame_built_with_marks() {
         flight_callsign: None,
         ground: TrafficGround::NotReported,
         flight_plan_in_doubt: false,
+        assigned_ft: None,
+        interim_ft: None,
+        owner_unit: None,
     }];
     let safety = |policy| ReplaySafety {
         states: &states,
@@ -555,6 +562,7 @@ fn the_block_policy_applies_to_a_frame_built_with_marks() {
         use_reserved_status_header: false,
         traffic_block_policies: policy,
         probe: oa_display::core::safety::ProbeBanner::default(),
+        ca_inhibited: &[],
     };
     let store = store_of(&output());
     let marks = BlockMarks::default();
@@ -575,4 +583,54 @@ fn the_block_policy_applies_to_a_frame_built_with_marks() {
     };
     assert_eq!(blocks(None), (1, 0));
     assert_eq!(blocks(Some(&policy)), (0, 1));
+}
+
+// An address the safety layer names as inhibited for conflict alert carries the CI tag on its block;
+// with no address, or another aircraft's, the block carries none.
+// REQ: OA-CA-061
+#[test]
+fn an_inhibited_address_is_tagged_on_its_block_and_no_other_is() {
+    use oa_scope_replay::frame::{replay_build_prepared, replay_prepare};
+    let mut replay = replay_new(
+        model(),
+        &ReplayConfig {
+            centre_lat_e7: 419_786_000,
+            centre_lon_e7: -879_048_000,
+            range_nm: 30.0,
+            width: WIDTH,
+            height: HEIGHT,
+            max_targets: 4,
+            style: DEFAULT_STYLE,
+            convert: DEFAULT_CONVERT,
+        },
+    )
+    .unwrap();
+    let (states, inhibits, feeds) = safety_inputs();
+    let store = store_of(&output());
+    let mut tagged = |inhibited: &[u32]| {
+        let t = T0 + S;
+        let convert = replay_prepare(&mut replay, &store, &callsigns(), t);
+        let safety = ReplaySafety {
+            states: &states,
+            inhibits: &inhibits,
+            feeds: &feeds,
+            newest_track_ns: Some(T0),
+            frozen_limit_ns: S,
+            use_reserved_status_header: false,
+            traffic_block_policies: None,
+            probe: oa_display::core::safety::ProbeBanner::default(),
+            ca_inhibited: inhibited,
+        };
+        let info =
+            replay_build_prepared(&mut replay, &convert, t, "T+1S", Some(&safety), None, None)
+                .unwrap();
+        assert_eq!(info.traffic.drawn, 1);
+        replay_raster(&mut replay).unwrap();
+        texts(&replay)
+            .iter()
+            .any(|line| line.split_whitespace().any(|word| word == "CI"))
+    };
+    assert!(!tagged(&[]));
+    assert!(tagged(&[ADDR]));
+    assert!(!tagged(&[ADDR + 1]));
 }

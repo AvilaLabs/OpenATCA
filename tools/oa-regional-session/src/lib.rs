@@ -10,6 +10,7 @@
 
 pub mod alert_control;
 mod block_grid;
+mod block_marks;
 mod ca_onset;
 mod checkpoint;
 pub mod cli;
@@ -41,6 +42,7 @@ pub mod recordings_stream;
 pub mod route;
 pub mod runtime;
 pub mod scale_clip;
+pub mod scale_heap;
 pub mod scale_load;
 pub mod scale_memory;
 pub mod scale_resident;

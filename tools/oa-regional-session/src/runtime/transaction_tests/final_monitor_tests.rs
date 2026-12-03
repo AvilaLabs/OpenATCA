@@ -857,6 +857,12 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
             let to = from + text[from..].find(|c: char| !c.is_ascii_digit()).unwrap();
             text.replace_range(i..to, "gw: X");
         }
+        // The first-report counters are new frame fields, not a change of any recorded output:
+        // the digest is taken without them.
+        while let Some(i) = text.find("first_reports: FirstReportStats") {
+            let to = i + text[i..].find("ground_transitions_applied: ").unwrap();
+            text.replace_range(i..to, "");
+        }
         digest.update(text.as_bytes()).expect("short message");
     }
     oa_sha256::to_hex(&digest.finalize())
@@ -873,8 +879,26 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // frame text.
 // Re-recorded for the data block row order (OA-DSP-040, OA-DSP-085): the 300th frame hash only; the
 // output digest below prints each frame hash, so it moves with it; no track, alert or receipt does.
-// Re-recorded for the conflict probe: the safety stats in the frame text gained the probe_lines
-// count; the 300th frame's hash is unchanged.
+// Re-recorded for the altitude deviation count: the frame text prints `altitude_deviation_tracks: 0`
+// in the traffic stats; with that text left out the old digest is reproduced, and the 300th frame
+// hash is unchanged (the excerpt has no assigned altitude).
+// Re-recorded for the alert tags on the live blocks (OA-DSP-101): the 300th frame hash moves
+// (a0d48ab0... to 35fe03eb...) because the excerpt has open conflict alerts, whose aircraft now
+// carry `CA`; the output digest (bef1108c... to 15b6472d...) takes each frame hash and the tag count
+// in the frame text. With the tags left out both old values are reproduced; no track, alert or
+// receipt moves.
+// Re-recorded for the duplicate-code track count (`duplicate_code_tracks` in the tracker statistics):
+// the digest takes the new counter, zero in every frame here; with that one field cut from the frame
+// text the digest is the previous one, b849f23b...ccaf, on all 300 frames (checked on d9e527f).
+// Re-recorded for the first-report symbols: 92 of the 300 frames draw a symbol, so their frame hashes
+// move (the 300th does not); with the symbols off the digest is the old b849f23b...; with them on,
+// every track, alert, receipt and counter of all 300 frames is identical and only the hashes differ
+// (checked by dumping both runs). The digest is taken without the three new first-report counters.
+// Combined pin of the alert tags, duplicate-code count and first-report symbols: with those fields cut from the
+// frame text, the first-report symbols off and the session marks off, the digest is b849f23b...ccaf and the
+// 300th frame hash a0d48ab0..., those of the base before any of them (checked).
+// Re-recorded for the conflict probe: the safety stats in the frame text gained the probe_lines count;
+// with that field hidden the digest above is reproduced, and the 300th frame's hash is unchanged.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -882,10 +906,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "a0d48ab06220ba8a5c1050edd0c73784d0d4b5484f97ce39664f8f3913c9984b"
+        "35fe03eb7c7f6db71454ad84a93024268fdc308d93ffffd4c0025323e7198bbd"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "475e54d2439e9d20a7b1dedf2489846e86ba56eba6ad455984c4a98382fffa65"
+        "5c032bb58af5f815dd69ca3ebc81c9cda11178204facc6ddc6000377de361149"
     );
 }

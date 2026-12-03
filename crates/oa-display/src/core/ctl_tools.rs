@@ -298,21 +298,22 @@ pub fn min_separation(
     };
     let (va, vb) = (vel(a.2, a.3), vel(b.2, b.3));
     let (vx, vy) = (vb.0 - va.0, vb.1 - va.1);
+    let (t, clamped) = approach_time(rx, ry, vx, vy);
+    let (cx, cy) = (rx + vx * t, ry + vy * t);
+    Some((oa_math::hypot(cx, cy), t, clamped))
+}
+
+/// Seconds from now to the closest approach of a relative position (`rx`, `ry`, metres) moving at
+/// the relative velocity (`vx`, `vy`, m/s), never negative and at most [`MAX_SEP_S`]; the flag says
+/// the cap applied. No relative motion (speed squared at or under 1e-9) reads 0.
+fn approach_time(rx: f64, ry: f64, vx: f64, vy: f64) -> (f64, bool) {
     let vv = vx * vx + vy * vy;
-    let mut t = if vv > 1e-9 {
+    let t = if vv > 1e-9 {
         -(rx * vx + ry * vy) / vv
     } else {
         0.0
     };
-    if t < 0.0 {
-        t = 0.0;
-    }
-    let clamped = t > MAX_SEP_S;
-    if clamped {
-        t = MAX_SEP_S;
-    }
-    let (cx, cy) = (rx + vx * t, ry + vy * t);
-    Some((oa_math::hypot(cx, cy), t, clamped))
+    (oa_math::clamp_f64(t, 0.0, MAX_SEP_S), t > MAX_SEP_S)
 }
 
 fn latlon(p: (i32, i32)) -> Option<LatLon> {
@@ -634,9 +635,16 @@ pub fn append_ctl_tools(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod tests {
     use super::*;
+    use crate::core::list::list_new;
+    use crate::core::project::projection_new;
     use oa_geo::wgs84;
 
     const A: (i32, i32) = (419_786_000, -879_048_000);
@@ -795,5 +803,501 @@ mod tests {
         assert!(!owner_matches(owner, *b"ZAU13\0\0\0"));
         assert!(!owner_matches(owner, [0; 8]));
         assert!(!owner_matches([0; 8], *b"ZAU\0\0\0\0\0"));
+    }
+
+    // REQ: OA-DSP-117
+    #[test]
+    fn the_list_room_is_the_four_lines_four_separations_and_eight_readouts() {
+        let c = ctl_caps();
+        assert_eq!(c.lines, 8);
+        assert_eq!(c.rects, 0);
+        assert_eq!(c.circles, 4);
+        assert_eq!(c.polylines, 0);
+        assert_eq!(c.poly_vertices, 0);
+        assert_eq!(c.texts, 8);
+        // Eight readouts of 32 bytes.
+        assert_eq!(c.text_bytes, 256);
+    }
+
+    // REQ: OA-DSP-117
+    #[test]
+    fn a_tool_of_any_one_kind_alone_makes_the_table_not_empty() {
+        let mut t = CtlTools::default();
+        assert!(ctl_is_empty(&t));
+        ctl_apply(&mut t, CtlCommand::Halo(1, 5)).unwrap();
+        assert!(!ctl_is_empty(&t));
+        let mut t = CtlTools::default();
+        ctl_apply(&mut t, CtlCommand::Sep(1, 2)).unwrap();
+        assert!(!ctl_is_empty(&t));
+        let mut t = CtlTools::default();
+        ctl_apply(&mut t, CtlCommand::Look(*b"ZAU12\0\0\0")).unwrap();
+        assert!(!ctl_is_empty(&t));
+        let mut t = CtlTools::default();
+        ctl_apply(
+            &mut t,
+            CtlCommand::Line(Anchor::Target(1), Anchor::Target(2)),
+        )
+        .unwrap();
+        assert!(!ctl_is_empty(&t));
+    }
+
+    // REQ: OA-DSP-116
+    #[test]
+    fn the_quick_looks_are_the_sectors_asked_for_in_order() {
+        let mut t = CtlTools::default();
+        assert!(ctl_quick(&t).is_empty());
+        ctl_apply(&mut t, CtlCommand::Look(*b"ZAU12\0\0\0")).unwrap();
+        assert_eq!(ctl_quick(&t), &[*b"ZAU12\0\0\0"]);
+        ctl_apply(&mut t, CtlCommand::Look(*b"ZAU13\0\0\0")).unwrap();
+        assert_eq!(ctl_quick(&t), &[*b"ZAU12\0\0\0", *b"ZAU13\0\0\0"]);
+        // A sector named with a first byte of zero is refused.
+        assert!(ctl_apply(&mut t, CtlCommand::Look([0, b'A', 0, 0, 0, 0, 0, 0])).is_err());
+    }
+
+    // REQ: OA-DSP-117
+    #[test]
+    fn a_halo_of_exactly_the_largest_radius_and_of_one_tenth_is_accepted() {
+        let mut t = CtlTools::default();
+        ctl_apply(&mut t, CtlCommand::Halo(1, MAX_HALO_TENTHS)).unwrap();
+        assert_eq!(t.halos, vec![(1, 1000)]);
+        ctl_apply(&mut t, CtlCommand::Halo(2, 1)).unwrap();
+        assert_eq!(t.halos, vec![(1, 1000), (2, 1)]);
+        assert_eq!(
+            ctl_apply(&mut t, CtlCommand::Halo(3, 1001)),
+            Err("HALO radius must be 0.1 to 100 NM")
+        );
+        assert_eq!(
+            ctl_apply(&mut t, CtlCommand::Halo(3, 0)),
+            Err("HALO radius must be 0.1 to 100 NM")
+        );
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn bearings_are_0_to_360_with_west_at_270_and_north_at_zero() {
+        let ell = wgs84();
+        // Due north along one meridian: the azimuth is exactly zero, not 360.
+        let (m, az) = range_bearing(&ell, A, (A.0 + 1_000_000, A.1)).unwrap();
+        assert_eq!(az, 0.0);
+        // 0.1 degree of latitude is 11.1 km.
+        assert!((m - 11_100.0).abs() < 100.0, "{m}");
+        // Due south along the meridian is 180.
+        let (_, az) = range_bearing(&ell, A, (A.0 - 1_000_000, A.1)).unwrap();
+        assert!((az - 180.0).abs() < 1e-9, "{az}");
+        // 10 NM west: the initial azimuth is 270 less half the convergence of the meridians
+        // (10 NM at 42 N spans 0.224 degrees of longitude; half of 0.224 sin 42 is 0.075).
+        let w = ell
+            .direct(latlon(A).unwrap(), 270.0, 10.0 * NM_M)
+            .unwrap()
+            .position;
+        let (_, az) =
+            range_bearing(&ell, A, (to_e7(w.lat()).unwrap(), to_e7(w.lon()).unwrap())).unwrap();
+        assert!((az - 270.0).abs() < 0.2, "{az}");
+        assert!(az > 0.0 && az < 360.0);
+        // South-west is in the third quadrant.
+        let (_, az) = range_bearing(&ell, A, (A.0 - 500_000, A.1 - 500_000)).unwrap();
+        assert!(az > 180.0 && az < 270.0, "{az}");
+        assert_eq!(text_str(&rbl_text(m, 270.4)), "6.0 NM 270T");
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn a_velocity_missing_from_either_target_in_either_field_is_no_separation() {
+        let ell = wgs84();
+        let b = north(5.0);
+        let ok_a = (A.0, A.1, 2000, 0);
+        let ok_b = (b.0, b.1, 4000, 0);
+        assert!(min_separation(&ell, ok_a, ok_b).is_some());
+        assert!(min_separation(&ell, (A.0, A.1, NO_U16, 0), ok_b).is_none());
+        assert!(min_separation(&ell, (A.0, A.1, 2000, NO_U16), ok_b).is_none());
+        assert!(min_separation(&ell, ok_a, (b.0, b.1, NO_U16, 0)).is_none());
+        assert!(min_separation(&ell, ok_a, (b.0, b.1, 4000, NO_U16)).is_none());
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn a_head_on_pass_with_an_offset_reads_the_offset_at_the_time_of_abeam() {
+        let ell = wgs84();
+        // A flies east at 300 kt, B starts 10 NM east and 3 NM north of A and flies west at 300 kt.
+        // They close at 600 kt (10 NM per minute) along the east axis: abeam in 60 s, 3 NM apart.
+        let b_start = ell
+            .direct(latlon(north(3.0)).unwrap(), 90.0, 10.0 * NM_M)
+            .unwrap()
+            .position;
+        let b = (to_e7(b_start.lat()).unwrap(), to_e7(b_start.lon()).unwrap());
+        let (d, t, clamped) =
+            min_separation(&ell, (A.0, A.1, 3000, 900), (b.0, b.1, 3000, 2700)).unwrap();
+        assert!(!clamped);
+        assert!((t - 60.0).abs() < 0.5, "{t}");
+        // The parallel B sits on bends 0.015 NM south over 10 NM.
+        assert!((d / NM_M - 3.0).abs() < 0.05, "{}", d / NM_M);
+        assert_eq!(text_str(&sep_text(Some((d, t, false)))), "MIN 3.0 NM 1:00");
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn a_crossing_track_at_a_slant_reads_the_perpendicular_distance_and_time() {
+        let ell = wgs84();
+        // A stands still. B is 10 NM north and flies south-west (225) at 360 kt (0.1 NM per
+        // second). The closing component is 0.1 * cos 45 NM/s and the miss distance is
+        // 10 sin 45 = 7.071 NM, reached at 10 cos 45 / 0.1 = 70.71 s.
+        let b = north(10.0);
+        let (d, t, clamped) =
+            min_separation(&ell, (A.0, A.1, 0, 0), (b.0, b.1, 3600, 2250)).unwrap();
+        assert!(!clamped);
+        assert!((d / NM_M - 7.0711).abs() < 0.01, "{}", d / NM_M);
+        assert!((t - 70.711).abs() < 0.2, "{t}");
+        // Swapping the roles reverses the relative position and velocity: the same answer.
+        let (d2, t2, _) = min_separation(&ell, (b.0, b.1, 3600, 2250), (A.0, A.1, 0, 0)).unwrap();
+        assert!((d2 / NM_M - 7.0711).abs() < 0.01, "{}", d2 / NM_M);
+        assert!((t2 - 70.711).abs() < 0.2, "{t2}");
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn the_time_to_approach_is_exact_at_the_cap_and_at_zero_motion() {
+        // 3600 m away along the track at 1 m/s: exactly the cap, not over it.
+        assert_eq!(approach_time(0.0, 3600.0, 0.0, -1.0), (3600.0, false));
+        // One metre farther is over it, and is shown as the cap.
+        assert_eq!(approach_time(0.0, 3601.0, 0.0, -1.0), (3600.0, true));
+        assert_eq!(approach_time(0.0, 3599.0, 0.0, -1.0), (3599.0, false));
+        // Moving apart reads now.
+        assert_eq!(approach_time(0.0, 10.0, 0.0, 1.0).0, 0.0);
+        // Relative speed squared of exactly 1e-9 (3.1622776601683795e-5 squared) is no motion;
+        // the position is far enough that motion would give a time, which is not taken.
+        let v = 3.162_277_660_168_379_5e-5_f64;
+        assert_eq!(v * v, 1e-9);
+        assert_eq!(approach_time(0.0, 1.0, 0.0, -v), (0.0, false));
+        // The next float up is motion.
+        let v2 = f64::from_bits(v.to_bits() + 1);
+        assert!(v2 * v2 > 1e-9);
+        assert!(approach_time(0.0, 1.0, 0.0, -v2).0 > 3600.0 - 1.0);
+        // Both axes count: 3-4-5 relative motion, 5 m/s, 100 m away abeam on x.
+        let (t, _) = approach_time(30.0, 40.0, -3.0, -4.0);
+        assert_eq!(t, 10.0);
+        let (t, _) = approach_time(-30.0, -40.0, 3.0, 4.0);
+        assert_eq!(t, 10.0);
+    }
+
+    #[test]
+    fn degrees_convert_to_e7_inside_the_globe_and_refuse_outside() {
+        assert_eq!(to_e7(180.0), Some(1_800_000_000));
+        assert_eq!(to_e7(-180.0), Some(-1_800_000_000));
+        assert_eq!(to_e7(179.999_999_9), Some(1_799_999_999));
+        assert_eq!(to_e7(180.000_000_2), None);
+        assert_eq!(to_e7(-180.000_000_2), None);
+        assert_eq!(to_e7(200.0), None);
+        assert_eq!(to_e7(f64::INFINITY), None);
+        assert_eq!(to_e7(f64::NAN), None);
+        assert_eq!(to_e7(0.0), Some(0));
+        assert_eq!(to_e7(42.5), Some(425_000_000));
+    }
+
+    fn target_at(addr: u32, at: (i32, i32), gs: u16, trk: u16) -> crate::core::traffic::Target {
+        use crate::core::traffic::{Target, IDENT_UNKNOWN, MAX_TRAIL, NO_ALT, NO_IDENT, NO_REACQ};
+        Target {
+            lat_e7: at.0,
+            lon_e7: at.1,
+            track_ddeg: trk,
+            gs_dkt: gs,
+            alt_ft: NO_ALT,
+            addr,
+            ident: NO_IDENT,
+            ident_age_s: u32::MAX,
+            ident_state: IDENT_UNKNOWN,
+            callsign: [0; 8],
+            flags: 0,
+            vrate_fpm: 0,
+            reacq_age_s: NO_REACQ,
+            meas_age_s: 0,
+            r95_m: f32::NAN,
+            trail: [(0, 0); MAX_TRAIL],
+            trail_len: 0,
+        }
+    }
+
+    fn set_of(ts: &[crate::core::traffic::Target]) -> crate::core::traffic::TargetSet {
+        use crate::core::traffic::{targets_new, targets_push};
+        let mut set = targets_new(ts.len()).unwrap();
+        for t in ts {
+            targets_push(&mut set, t).unwrap();
+        }
+        set
+    }
+
+    // REQ: OA-DSP-115
+    #[test]
+    fn a_target_is_found_by_its_own_address_among_others() {
+        use crate::core::traffic::targets_columns;
+        let set = set_of(&[
+            target_at(3, (300_000_000, -870_000_000), 100, 10),
+            target_at(1, (410_000_000, -880_000_000), 200, 20),
+            target_at(2, (420_000_000, -890_000_000), 300, 30),
+        ]);
+        let cols = targets_columns(&set);
+        let proj = projection_new(A.0, A.1, 20.0, 800, 600, 0).unwrap();
+        let ell = wgs84();
+        let f = Frame {
+            proj: &proj,
+            ell: &ell,
+            cols: &cols,
+        };
+        assert_eq!(f.kin(1), Some((410_000_000, -880_000_000, 200, 20)));
+        assert_eq!(f.kin(2), Some((420_000_000, -890_000_000, 300, 30)));
+        assert_eq!(f.kin(3), Some((300_000_000, -870_000_000, 100, 10)));
+        assert_eq!(f.kin(4), None);
+        assert_eq!(f.pos(Anchor::Target(2)), Some((420_000_000, -890_000_000)));
+        assert_eq!(f.pos(Anchor::Target(4)), None);
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn tools_that_cannot_be_drawn_are_counted_lost_each_by_one() {
+        use crate::core::traffic::targets_columns;
+        let b = north(2.0);
+        let set = set_of(&[target_at(1, A, 3000, 0), target_at(2, b, 3000, 1800)]);
+        let proj = projection_new(A.0, A.1, 20.0, 800, 600, 0).unwrap();
+        let mut t = CtlTools::default();
+        for c in [
+            CtlCommand::Line(Anchor::Target(1), Anchor::Target(99)),
+            CtlCommand::Halo(98, 10),
+            CtlCommand::Sep(1, 2),
+            CtlCommand::Sep(1, 97),
+            CtlCommand::Sep(2, 96),
+        ] {
+            ctl_apply(&mut t, c).unwrap();
+        }
+        let mut l = list_new(ctl_caps()).unwrap();
+        let st = append_ctl_tools(&mut l, &proj, &targets_columns(&set), &t).unwrap();
+        assert_eq!(
+            st,
+            CtlStats {
+                lines: 0,
+                halos: 0,
+                seps: 1,
+                lost: 4,
+                crowded: 0
+            }
+        );
+    }
+
+    fn readout_of(mid: (i32, i32)) -> Readouts {
+        let mut r = Readouts {
+            n: 1,
+            mid: [(0, 0); MAX_READOUTS],
+            text: core::array::from_fn(|_| text_new()),
+        };
+        r.mid[0] = mid;
+        text_push_str(&mut r.text[0], "ABCDEF");
+        r
+    }
+
+    // The anchor of one candidate place, written out: side gap 6 px each way, rows 18 px apart in
+    // the order 0, -1, +1, -2, +2, ..., all 1/16 pixel, the text 5 px above the row.
+    fn candidate(mid: (i32, i32), left: bool, k: usize) -> (i32, i32) {
+        let offs = [0, -1, 1, -2, 2, -3, 3, -4, 4];
+        let x = if left { mid.0 + 96 } else { mid.0 - 96 };
+        (x, mid.1 + (offs[k] * 18 - 5) * 16)
+    }
+
+    // A candidate place: left side or not, and the row step.
+    type Place = (bool, usize);
+
+    fn list_with_blockers(blocked: &[Place], mid: (i32, i32)) -> DisplayList {
+        let mut l = list_new(ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 32,
+            text_bytes: 512,
+        })
+        .unwrap();
+        for &(left, k) in blocked {
+            let al = if left { ALIGN_LEFT } else { ALIGN_RIGHT };
+            push_text(
+                &mut l,
+                candidate(mid, left, k),
+                TEXT_SIZE,
+                al,
+                palette::TEXT,
+                LAYER_CTL,
+                "ABCDEF",
+            )
+            .unwrap();
+        }
+        l
+    }
+
+    fn placed_at(l: &DisplayList, i: usize) -> ((i32, i32), u8) {
+        ((l.texts.x[i], l.texts.y[i]), l.texts.align[i])
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn a_readout_takes_the_nearest_free_row_on_the_left_then_the_right() {
+        let mid = (1000, 2000);
+        let all_left: Vec<Place> = (0..9).map(|k| (true, k)).collect();
+        // (blocked places, the place expected, crowded)
+        let cases: Vec<(Vec<Place>, Place, u32)> = vec![
+            (vec![], (true, 0), 0),
+            (vec![(true, 0)], (true, 1), 0),
+            (vec![(true, 0), (true, 1)], (true, 2), 0),
+            (all_left.clone(), (false, 0), 0),
+            (
+                [all_left.clone(), vec![(false, 0), (false, 1)]].concat(),
+                (false, 2),
+                0,
+            ),
+        ];
+        for (blocked, (left, k), crowded) in cases {
+            let mut l = list_with_blockers(&blocked, mid);
+            let n = blocked.len();
+            let c = place_readouts(&mut l, &readout_of(mid), n).unwrap();
+            assert_eq!(c, crowded);
+            assert_eq!(l.texts.x.len(), n + 1);
+            let want_align = if left { ALIGN_LEFT } else { ALIGN_RIGHT };
+            assert_eq!(
+                placed_at(&l, n),
+                (candidate(mid, left, k), want_align),
+                "{blocked:?}"
+            );
+        }
+        // The first coordinates, written as numbers: left of the line's middle by 96, 80 above.
+        let mut l = list_with_blockers(&[], mid);
+        place_readouts(&mut l, &readout_of(mid), 0).unwrap();
+        assert_eq!(placed_at(&l, 0), ((1096, 1920), ALIGN_LEFT));
+        let mut l = list_with_blockers(&all_left, mid);
+        place_readouts(&mut l, &readout_of(mid), 9).unwrap();
+        assert_eq!(placed_at(&l, 9), ((904, 1920), ALIGN_RIGHT));
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn a_readout_with_no_free_row_is_drawn_at_the_midpoint_and_counted() {
+        let mid = (1000, 2000);
+        let all: Vec<Place> = (0..9)
+            .map(|k| (true, k))
+            .chain((0..9).map(|k| (false, k)))
+            .collect();
+        let mut l = list_with_blockers(&all, mid);
+        let c = place_readouts(&mut l, &readout_of(mid), 18).unwrap();
+        assert_eq!(c, 1);
+        assert_eq!(placed_at(&l, 18), ((1096, 1920), ALIGN_LEFT));
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn the_rows_tried_run_nearest_first_alternating_up_and_down() {
+        let got: Vec<i32> = (0..ROW_STEPS).map(row_offset).collect();
+        assert_eq!(got, vec![0, -1, 1, -2, 2, -3, 3, -4, 4]);
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn boxes_that_only_touch_do_not_meet() {
+        let b = |x0, y0, x1, y1| TextBounds { x0, y0, x1, y1 };
+        let base = b(0, 0, 10, 10);
+        assert!(boxes_meet(&base, &b(5, 5, 15, 15)));
+        assert!(boxes_meet(&b(5, 5, 15, 15), &base));
+        // One unit of overlap on each edge in turn.
+        assert!(boxes_meet(&base, &b(9, 0, 20, 10)));
+        assert!(boxes_meet(&base, &b(-9, 0, 1, 10)));
+        assert!(boxes_meet(&base, &b(0, 9, 10, 20)));
+        assert!(boxes_meet(&base, &b(0, -9, 10, 1)));
+        // Edge to edge: no overlap, on each side.
+        assert!(!boxes_meet(&base, &b(10, 0, 20, 10)));
+        assert!(!boxes_meet(&b(10, 0, 20, 10), &base));
+        assert!(!boxes_meet(&base, &b(-10, 0, 0, 10)));
+        assert!(!boxes_meet(&b(-10, 0, 0, 10), &base));
+        assert!(!boxes_meet(&base, &b(0, 10, 10, 20)));
+        assert!(!boxes_meet(&b(0, 10, 10, 20), &base));
+        assert!(!boxes_meet(&base, &b(0, -10, 10, 0)));
+        assert!(!boxes_meet(&b(0, -10, 10, 0), &base));
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn the_readout_of_a_line_waits_at_the_midpoint_of_its_ends() {
+        let mut l = list_new(ctl_caps()).unwrap();
+        let mut out = readout_of((0, 0));
+        out.n = 0;
+        // Odd and unequal ends: each half truncates before the sum.
+        draw_line_text(&mut l, &mut out, (41, 101), (301, 7), text_new()).unwrap();
+        assert_eq!(out.n, 1);
+        assert_eq!(out.mid[0], (20 + 150, 50 + 3));
+        assert_eq!(l.lines.x0.len(), 1);
+        draw_line_text(&mut l, &mut out, (-300, 4), (100, -60), text_new()).unwrap();
+        assert_eq!(out.mid[1], (-150 + 50, 2 - 30));
+        // Each end is halved first, so the sum cannot wrap.
+        draw_line_text(&mut l, &mut out, (i32::MAX, 0), (i32::MAX, 0), text_new()).unwrap();
+        assert_eq!(out.mid[2].0, i32::MAX - 1);
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn a_halo_is_a_true_circle_measured_to_its_east_point() {
+        use crate::core::traffic::targets_columns;
+        // 2 NM across the screen, so a 100 NM ring is far off it and the curve of the parallel
+        // shows in the projected east point.
+        let proj = projection_new(A.0, A.1, 2.0, 800, 600, 0).unwrap();
+        let set = set_of(&[target_at(1, A, 0, 0)]);
+        let cols = targets_columns(&set);
+        let ell = wgs84();
+        let f = Frame {
+            proj: &proj,
+            ell: &ell,
+            cols: &cols,
+        };
+        // Not the centre: a geodesic from the centre of this projection is a straight radial
+        // line, so only an off-centre ring shows the curve.
+        let at = north(30.0);
+        let here = project(&proj, at.0, at.1).unwrap();
+        let metres = 100.0 * NM_M;
+        let east = ell
+            .direct(latlon(at).unwrap(), 90.0, metres)
+            .unwrap()
+            .position;
+        let p = project(
+            &proj,
+            to_e7(east.lat()).unwrap(),
+            to_e7(east.lon()).unwrap(),
+        )
+        .unwrap();
+        let (dx, dy) = (f64::from(p.0 - here.0), f64::from(p.1 - here.1));
+        let want = (dx * dx + dy * dy).sqrt().round() as i32;
+        let r = halo_radius16(&f, here, at, metres).unwrap();
+        assert!((r - want).abs() <= 1, "{r} {want}");
+        // The distance runs over both axes: from a reference point 3000 sixteenths below and
+        // 4000 to the right of the east point it is exactly 5000.
+        let r5 = halo_radius16(&f, (p.0 - 4000, p.1 - 3000), at, metres).unwrap();
+        assert_eq!(r5, 5000);
+        let r10 = halo_radius16(&f, (p.0 + 6000, p.1 + 8000), at, metres).unwrap();
+        assert_eq!(r10, 10_000);
+        // 100 NM at 300 px per 2 NM is 15 000 px (240 000 sixteenths), to a percent.
+        assert!((f64::from(r) / 240_000.0 - 1.0).abs() < 0.01, "{r}");
+    }
+
+    // REQ: OA-DSP-114
+    #[test]
+    fn a_ring_too_large_for_the_screen_numbers_is_not_drawn() {
+        use crate::core::traffic::targets_columns;
+        // 65 536 px square over 0.1 NM: a 100 NM ring is over a billion sixteenths of a pixel,
+        // past 2^28, and is refused although it is a finite number.
+        let proj = projection_new(A.0, A.1, 0.05, 65_536, 65_536, 0).unwrap();
+        let set = set_of(&[target_at(1, A, 0, 0)]);
+        let cols = targets_columns(&set);
+        let ell = wgs84();
+        let f = Frame {
+            proj: &proj,
+            ell: &ell,
+            cols: &cols,
+        };
+        let here = project(&proj, A.0, A.1).unwrap();
+        assert_eq!(halo_radius16(&f, here, A, 100.0 * NM_M), None);
+        // 10 NM is a tenth of that and fits: about 1.05e8.
+        let r = halo_radius16(&f, here, A, 10.0 * NM_M).unwrap();
+        assert!(r > 100_000_000 && r < 110_000_000, "{r}");
     }
 }

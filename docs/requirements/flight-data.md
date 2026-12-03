@@ -92,9 +92,38 @@
   stays but is never used as sure. A valid value clears the mark. The session view carries the marks;
   a workstation entry authorized by the owner or the handoff is refused as `OWNER IN DOUBT` or
   `HANDOFF IN DOUBT`; a clearance in doubt reaches the predictor as unavailable and an owner in doubt
-  as unknown.
+  as unknown. On the scope an owner in doubt is drawn as unknown ownership.
 - **OA-FLT-046** SFDPS messages the decoder could not fit are counted as `not_decoded`; a run with any
   is `INCOMPLETE` in the report and in the audit footer.
 - **OA-FLT-047** A position with no time is counted as `no_position_time`, and one more than 60 s older
   than its message as `position_stale`; neither replaces the held position.
+- **OA-FLT-048** A facility's beacon code bank gives each live flight one discrete code and takes it
+  back when the flight ends or leaves the table.
+  - **Codes.** The bank is adaptation text, up to 64 ranges of four octal digits. A code ending in 00,
+    0000, and every reserved or special code of FAA JO 7110.66H Table A-1 is never issued. Anything
+    else in the text that is not a range is refused by its line.
+  - **Issue.** No two flights hold one code, a flight keeps its code, and a returned code is the last
+    to be reused. A bank with no free code refuses and counts the request.
+  - **Limits.** The flight driver uses a bank only when one is loaded, and no product program loads
+    one yet. The code is held in the bank; it is not sent to the aircraft or another system.
+- **OA-FLT-049** Moving sectors between positions is one change of the whole assignment or none of it. It names the
+  version the caller believes is current, the principal and the time, and gives every registered sector exactly one
+  registered position. A position may hold no sector. Any fault refuses the change by its own name and count,
+  changes nothing else and writes nothing to the caller's plan, and the fault named does not depend on the order of
+  the input. This is a library (oa-sector-plan): no product program runs it yet.
+- **OA-FLT-050** After a change, every owned flight has an owner that holds its control sector (the sector the owner
+  took it for, not the one it is in) once the plan's transfers are applied, or the plan names the flight as needing
+  action. An owner that held the sector and lost it is transferred to the new holder. An owner that holds no sector
+  at all, or never held the control sector, is flagged and not moved. A flight with no owner is never listed, and no
+  flight is listed twice.
+- **OA-FLT-051** An open handoff is never completed, cancelled or changed by the plan. It is listed once, as retained
+  only when the sender holds the control sector and the receiver holds the sector it is being handed into. Otherwise
+  it needs action, and the plan says which side moved and who holds that sector now. A receiver that holds no sector
+  is named before a receiving sector that moved.
+- **OA-FLT-052** Each accepted change gives a new version and an audit record of the versions, principal, time, the
+  sectors moved in order and the counts of transfers, flagged owners and handoffs. The assignment before the last
+  change is kept, and undoing is an ordinary change back to it at the current version. It restores no owner: flights
+  are planned from what is true then.
+- **OA-FLT-053** The tables hold 128 sectors and 128 positions and one change looks at no more than 4,096 flights. At
+  each limit the change is accepted and one past it is refused. These limits are our own, not FAA values.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

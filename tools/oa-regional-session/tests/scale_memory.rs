@@ -91,6 +91,18 @@ fn scale_memory_rows_come_from_size_of_and_the_buffers() {
     assert_eq!(pairs.holder, RUNTIME);
     assert_eq!(pairs.elem_bytes, 16);
     assert!(pairs.reserved_bytes > pairs.peak_used_bytes);
+    // The structures private to other crates are in the report: the flight key indexes (three
+    // power-of-two cell arrays of 4 bytes) and the scope's target set, scene index and scratch.
+    let indexes = row("flight table: key indexes");
+    assert_eq!(indexes.columns, 3);
+    assert_eq!(indexes.elem_bytes, 12);
+    assert!(indexes.reserved_bytes > 0);
+    for name in ["scope target set", "scene index", "scope label scratch"] {
+        assert!(row(name).reserved_bytes > 0, "{name}");
+    }
+    // The raster buffers are empty until a frame is drawn, which this run does not do.
+    row("scope raster row order");
+    row("scope static background cache");
     // A tracker column group reserves its profile capacity and used the slots of 60 tracks.
     let cols = row("tracker per-track columns");
     assert!(cols.columns > 10);
@@ -511,4 +523,32 @@ fn scale_resident_cap_accepts_exactly_the_cap_and_refuses_one_page_more() {
     assert_eq!(map.resident_bytes_capped(start, PAGE_BYTES, 1), PAGE);
     // The default cap is 2^24 pages.
     assert_eq!(map.resident_bytes(start, 10 * PAGE_BYTES), 10 * PAGE);
+}
+
+// REQ: OA-REG-070
+
+#[test]
+fn rows_list_each_buffer_by_address_and_estimate_hash_tables_from_their_capacity() {
+    let mut rows = Rows::default();
+    let a: Vec<u64> = Vec::with_capacity(1024);
+    rows.vec(RUNTIME, "a", &a);
+    let spans = rows.spans();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].addr, a.as_ptr() as usize);
+    assert_eq!(spans[0].bytes, 1024 * 8);
+    let mut map: std::collections::HashMap<u32, Vec<u8>> = std::collections::HashMap::new();
+    for k in 0..100u32 {
+        map.insert(k, vec![0u8; 16]);
+    }
+    rows.map_vecs(RUNTIME, "m", &map);
+    let table = rows.rows().iter().find(|r| r.name == "m (table)").unwrap();
+    // Buckets are a power of two holding the capacity at 7/8 load; the entry is the pair and a
+    // control byte.
+    let buckets = table.reserved_bytes / table.elem_bytes as u64;
+    assert!(buckets.is_power_of_two() && buckets * 7 / 8 >= map.capacity() as u64);
+    assert_eq!(table.used_bytes, 100 * table.elem_bytes as u64);
+    let values = rows.rows().iter().find(|r| r.name == "m (values)").unwrap();
+    assert_eq!(values.reserved_bytes, 100 * 16);
+    // Without `deep` the value buffers are summed, not listed.
+    assert_eq!(rows.spans().len(), 1);
 }

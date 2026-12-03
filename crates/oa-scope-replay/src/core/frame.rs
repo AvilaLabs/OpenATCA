@@ -13,7 +13,7 @@ use crate::core::rows::{
 };
 use oa_airspace::core::model::Model;
 use oa_display::core::coast_list::{build_coast_list, coast_caps, CoastEntry, CoastListStats};
-use oa_display::core::ctl_tools::{ctl_caps, MAX_TRAIL_N};
+use oa_display::core::ctl_tools::ctl_caps;
 use oa_display::core::font::{text_width_units, CAP_HEIGHT};
 use oa_display::core::list::{
     list_clear, list_new, push_rect, push_text, DisplayError, DisplayList, ListCaps, ALIGN_CENTRE,
@@ -194,6 +194,25 @@ pub fn replay_model(r: &Replay) -> &Model {
     &r.model
 }
 
+/// The buffers the replay keeps privately, read only, for the scale tool's memory report: the
+/// scene index, the label scratch, the raster row order and the cached background.
+pub struct ReplayBuffers<'a> {
+    pub index: &'a SceneIndex,
+    pub scratch: &'a Scratch,
+    pub raster_order: &'a Vec<u32>,
+    pub static_background: &'a Vec<u8>,
+}
+
+/// The replay's private buffers.
+pub fn replay_buffers(r: &Replay) -> ReplayBuffers<'_> {
+    ReplayBuffers {
+        index: &r.index,
+        scratch: &r.scratch,
+        raster_order: oa_display::core::raster_cache::raster_scratch_order(&r.raster),
+        static_background: oa_display::core::raster_cache::static_cache_background(&r.static_cache),
+    }
+}
+
 /// Health telemetry supplied by the scope producer as of the frame time. The historical replay
 /// command uses [`replay_build`] because its clip provides traffic observations only.
 #[derive(Clone, Copy, Debug)]
@@ -211,6 +230,9 @@ pub struct ReplaySafety<'a> {
     pub traffic_block_policies: Option<&'a [TrafficBlockPolicy]>,
     /// The conflict probe's state for the banner; none (the default) draws no probe line.
     pub probe: oa_display::core::safety::ProbeBanner,
+    /// Addresses of both aircraft of every pair whose conflict alert a controller suppressed; each
+    /// target carries the `CI` tag. Empty draws nothing new.
+    pub ca_inhibited: &'a [u32],
 }
 
 /// What one frame build drew and left out. A7.2: cold struct (one per frame).
@@ -277,16 +299,13 @@ pub fn replay_new_with_top_inset(
         texts: 3,
         text_bytes: STAMP_BYTES + RAW_BANNER.len() + RAW_NO_POSITION_NOTICE.len(),
     };
-    // Room for the longest trail a controller can ask for (`ctl_tools`), whatever the start-up one.
-    let room_style = TrafficStyle {
-        trail_n: cfg.style.trail_n.max(MAX_TRAIL_N),
-        ..cfg.style
-    };
+    // The traffic rows are sized for the longest trail the display holds (`MAX_TRAIL`), which
+    // covers any trail length a controller can ask for (`ctl_tools`), whatever the start-up one.
     let caps = caps_add(
         &caps_add(
             &scene_caps(&model)?,
             &caps_add(
-                &caps_add(&traffic_caps(cfg.max_targets, &room_style)?, &ctl_caps())?,
+                &caps_add(&traffic_caps(cfg.max_targets, &cfg.style)?, &ctl_caps())?,
                 &caps_add(&safety_caps(), &ownership_caps())?,
             )?,
         )?,
@@ -584,6 +603,13 @@ pub fn replay_build_prepared(
     marks: Option<&BlockMarks<'_>>,
 ) -> Result<FrameInfo, ReplayError> {
     let convert = *convert;
+    if let Some(inhibited) = safety.map(|s| s.ca_inhibited).filter(|a| !a.is_empty()) {
+        oa_display::core::traffic::targets_mark(
+            &mut r.set,
+            inhibited,
+            oa_display::core::traffic::T_CA_INHIBITED,
+        );
+    }
     let scene = build_scene(&mut r.list, &r.model, &r.index, &r.view, &mut r.scratch)?;
     let policy = safety.and_then(|s| s.traffic_block_policies);
     let traffic = if let Some(marks) = marks {

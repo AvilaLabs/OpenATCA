@@ -143,7 +143,7 @@ full block; another position's track is green with a limited block (callsign, al
 tags); a track with no entry (a replay with no sector assignment) is green with the full block and
 counted in `TrafficStats::ownership_unknown_tracks`. Ownership is never colour alone: the limited block
 carries less.
-Every doubt tag is shown at every block detail. Data blocks do not yet avoid one another (LS-401).
+Every doubt tag is shown at every block detail.
 A frame allocates nothing: the data block text is written into a stack buffer, and the list's tables
 are sized once (checked by `validation/oa-alloc-check`).
 

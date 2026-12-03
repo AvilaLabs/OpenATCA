@@ -127,6 +127,13 @@ const ALLOW: &[Allow] = &[
                  tables, never on external input; oa-math reads nothing from outside the program",
     },
     Allow {
+        file: "crates/oa-geo/src/geodesic.rs",
+        needle: "f64::from_bits(0x",
+        reason: "the Gauss-Legendre nodes and weights as committed bit patterns: constants in the \
+                 source, checked bit for bit against their recomputation by a test; nothing is read \
+                 from outside the program",
+    },
+    Allow {
         file: "crates/oa-nasr/src/row.rs",
         needle: "t.parse::<f64>()",
         reason: "the guard arm accepts only a finite value, after the decimal shape check",
