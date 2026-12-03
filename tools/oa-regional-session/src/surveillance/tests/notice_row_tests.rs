@@ -47,3 +47,26 @@ fn a_healthy_session_draws_no_track_loss_row_and_a_loss_alone_is_its_own_text() 
     assert_eq!(rows.len(), before + 1);
     assert!(rows.iter().any(|row| row.text == "TRACKS NOT SHOWN 3"));
 }
+
+// Derivation: with a refused-input line of 80 characters and "TRACKS NOT SHOWN 3" (18) the notices
+// join to 80 + 3 + 18 = 101, over the 96 of the row. With nothing to lead the row, the text is cut
+// to the row's width (96 characters, ending part way through the second notice) and no notice is
+// dropped whole.
+// REQ: OA-DSP-096
+#[test]
+fn a_refusal_row_with_no_lead_line_is_cut_to_width_not_trimmed_by_notice() {
+    let mut s = loss_session(4);
+    loss_frame(&mut s, 1, &[(0, 1)]);
+    let refused = format!("REFUSED {}", "A".repeat(72));
+    assert_eq!(refused.len(), 80);
+    s.notice_refused_inputs = Some(refused.clone());
+    s.notice_tracks_not_shown = 3;
+    append_data_block_notice(&mut s).expect("the row is cut to fit");
+    let rows = surveillance_text_rows(&s).unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.text.starts_with("REFUSED"))
+        .expect("the row is drawn");
+    assert_eq!(row.text, format!("{refused} | TRACKS NOT SHOWN 3")[..96]);
+    assert_eq!(row.text.len(), 96);
+}

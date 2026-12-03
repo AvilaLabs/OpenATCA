@@ -556,3 +556,148 @@ fn an_input_side_starts_empty_and_the_directory_form_names_the_two_chains() {
     );
     assert!(side.msaw_manifest.is_none());
 }
+
+/// A reader that gives its steps in order: an error kind, or bytes. Past its steps it fails the
+/// test, so a read that is retried when it must not be cannot loop.
+struct Steps {
+    steps: std::collections::VecDeque<Result<Vec<u8>, std::io::ErrorKind>>,
+    calls: usize,
+}
+
+impl std::io::Read for Steps {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.calls += 1;
+        match self
+            .steps
+            .pop_front()
+            .expect("read past the steps of the test")
+        {
+            Ok(bytes) => {
+                let n = bytes.len().min(buf.len());
+                buf[..n].copy_from_slice(&bytes[..n]);
+                Ok(n)
+            }
+            Err(kind) => Err(std::io::Error::from(kind)),
+        }
+    }
+}
+
+// An interrupted read is tried again and the bytes after it are read; any other error is
+// reported at once, and not read again.
+// REQ: OA-REG-076
+#[test]
+fn an_interrupted_read_is_retried_and_any_other_error_is_reported() {
+    use std::io::ErrorKind;
+    let mut interrupted = Steps {
+        steps: [
+            Err(ErrorKind::Interrupted),
+            Ok(vec![1, 2]),
+            Err(ErrorKind::Interrupted),
+            Err(ErrorKind::Interrupted),
+            Ok(vec![3, 4]),
+        ]
+        .into(),
+        calls: 0,
+    };
+    let mut buf = [0u8; 4];
+    assert_eq!(super::fill(&mut interrupted, &mut buf).unwrap(), 4);
+    assert_eq!(buf, [1, 2, 3, 4]);
+    assert_eq!(interrupted.calls, 5);
+    for kind in [
+        ErrorKind::Other,
+        ErrorKind::UnexpectedEof,
+        ErrorKind::TimedOut,
+    ] {
+        let mut failing = Steps {
+            steps: [Ok(vec![9]), Err(kind)].into(),
+            calls: 0,
+        };
+        let mut buf = [0u8; 4];
+        let error = super::fill(&mut failing, &mut buf).unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(failing.calls, 2);
+    }
+}
+
+/// A sink that counts its flushes and can refuse one; what it holds is only what a flush moved.
+struct Flushing {
+    pending: Vec<u8>,
+    flushed: Vec<u8>,
+    flushes: usize,
+    fail: bool,
+}
+
+impl Write for Flushing {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.pending.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes += 1;
+        if self.fail {
+            return Err(std::io::Error::other("flush refused"));
+        }
+        self.flushed.append(&mut self.pending);
+        Ok(())
+    }
+}
+
+// The log's flush is the sink's flush: it is called, and its refusal is counted, reported and
+// closes the log. Closing refuses every later record and writes nothing.
+// REQ: OA-REG-078
+#[test]
+fn flush_reaches_the_sink_and_close_refuses_later_records() {
+    let sink = Flushing {
+        pending: Vec::new(),
+        flushed: Vec::new(),
+        flushes: 0,
+        fail: false,
+    };
+    let mut writer = InputLogWriter::new(sink, ADAPTATION, 10, 1 << 20).unwrap();
+    writer.append(&LogInput::Deselect).unwrap();
+    writer.flush().unwrap();
+    let mut sink = writer.into_inner();
+    assert_eq!(
+        sink.flushes, 2,
+        "one flush for the append and one asked for"
+    );
+    assert!(sink.pending.is_empty());
+    assert_eq!(sink.flushed.len(), 117);
+    sink.fail = true;
+    let mut writer = InputLogWriter::new(sink, ADAPTATION, 10, 1 << 20).unwrap();
+    let error = writer.flush().unwrap_err();
+    assert_eq!(error.text(), "input log write failed: flush refused");
+    assert_eq!(writer.failures(), 1);
+    assert!(matches!(
+        writer.append(&LogInput::Deselect),
+        Err(LogWriteError::Closed)
+    ));
+    // close alone: the next record is refused and nothing is written for it.
+    let mut open = InputLogWriter::new(Vec::new(), ADAPTATION, 10, 1 << 20).unwrap();
+    open.close();
+    assert!(matches!(
+        open.append(&LogInput::Deselect),
+        Err(LogWriteError::Closed)
+    ));
+    assert_eq!(open.records(), 0);
+    assert_eq!(open.into_inner().len(), 40);
+}
+
+// Derivation: a log's byte bound counts the 40-byte header and each record's 8 + 1 + 4 + 32 + 32
+// = 77 bytes of frame around its body (a Deselect body is empty), 117 in all; the bound is read off
+// a first log: a bound of exactly the bytes held takes the record, one under refuses it.
+// REQ: OA-REG-078
+#[test]
+fn a_byte_bound_of_exactly_the_log_takes_the_record_and_one_under_refuses_it() {
+    let mut probe = InputLogWriter::new(Vec::new(), ADAPTATION, 10, 1 << 20).unwrap();
+    probe.append(&LogInput::Deselect).unwrap();
+    let exact = u64::try_from(probe.into_inner().len()).unwrap();
+    assert_eq!(exact, 117);
+    let mut at = InputLogWriter::new(Vec::new(), ADAPTATION, 10, exact).unwrap();
+    assert_eq!(at.append(&LogInput::Deselect).unwrap(), 0);
+    let mut under = InputLogWriter::new(Vec::new(), ADAPTATION, 10, exact - 1).unwrap();
+    let error = under.append(&LogInput::Deselect).unwrap_err();
+    assert!(matches!(error, LogWriteError::Full), "{error:?}");
+    assert_eq!(under.records(), 0);
+}
