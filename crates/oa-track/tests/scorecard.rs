@@ -316,6 +316,10 @@ fn adsb_second(truth: &Truth, from_ns: i64, rng: &mut Rng) -> Vec<Measurement> {
 }
 
 /// Runs the tracker over the scene in one mode and returns its published rows.
+/// The vertical-gate study variant the scorecard runs use (0, the design, unless a study test
+/// sets it; those run alone, filtered by name).
+static VGATE_STUDY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 fn run_mode(scene: &Scene, mode: Mode) -> (TrackOutput, RunInfo) {
     let mut tc = fusion_tracker_config(&DEFAULT_CONFIG, &scene.sites);
     tc.out_capacity = 1 << 20;
@@ -323,6 +327,7 @@ fn run_mode(scene: &Scene, mode: Mode) -> (TrackOutput, RunInfo) {
     // GUESS: the generated sites have no registration bias, so the estimator is left off, as in
     // the network-scale tests.
     cfg.registration = false;
+    cfg.vgate_study = VGATE_STUDY.load(std::sync::atomic::Ordering::Relaxed);
     let mut f = fusion_new_network(&cfg, &scene.sites).unwrap();
     let mut out = output_new(1 << 20);
     let mut info = RunInfo::default();
@@ -386,10 +391,17 @@ fn score_scene(
         let (out, info) = run_mode(scene, mode);
         let card = score_tracks(pts, &out, &DEFAULT_PARAMS);
         if print {
-            println!(
+            let text = format!(
                 "{}\n  {info:?}",
                 card.render(&format!("{label}, {}", mode.name()))
             );
+            // The study's cards go to stderr, which the harness does not capture, so a lane run
+            // shows them.
+            if label.starts_with("vgate") {
+                eprintln!("{text}");
+            } else {
+                println!("{text}");
+            }
         }
         cards.push((mode, card, out, info));
     }
@@ -556,3 +568,45 @@ fn scorecard_real_hour() {
     let pts = truth_points(&scene.truth, first, secs, DEFAULT_PARAMS.step_ns);
     score_scene(&scene, &pts, "real hour, 120 sites", true);
 }
+
+/// The vertical-gate study (`FusionConfig::vgate_study`) on the synthetic scorecard worlds: the
+/// 16-site clean scene and the 120-site realistic one, each variant on the same scenes. Run one
+/// at a time through the name filter `scorecard_vgate`: the variant is a process-wide setting.
+fn vgate_scorecard(variant: u8) {
+    VGATE_STUDY.store(variant, std::sync::atomic::Ordering::Relaxed);
+    for (name, scene) in [
+        (
+            "16 sites clean",
+            synthetic_scene(4, 4, 16, 240, MODE_S_ATC302),
+        ),
+        (
+            "120 sites realistic",
+            synthetic_scene(12, 10, 100, 600, REALISTIC_MSSR),
+        ),
+    ] {
+        let pts = truth_points(
+            &scene.truth,
+            scene.start_ns,
+            scene.t_end_s,
+            DEFAULT_PARAMS.step_ns,
+        );
+        eprintln!("== vgate_study {variant}: {name}");
+        score_scene(&scene, &pts, &format!("vgate {variant} {name}"), true);
+    }
+    VGATE_STUDY.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+macro_rules! vgate_card {
+    ($name:ident, $v:expr) => {
+        #[test]
+        #[ignore = "vertical-gate study on the synthetic scorecard worlds: release mode"]
+        fn $name() {
+            vgate_scorecard($v);
+        }
+    };
+}
+vgate_card!(scorecard_vgate_0, 0);
+vgate_card!(scorecard_vgate_1, 1);
+vgate_card!(scorecard_vgate_2, 2);
+vgate_card!(scorecard_vgate_3, 3);
+vgate_card!(scorecard_vgate_4, 4);
