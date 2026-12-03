@@ -4,9 +4,9 @@
 
 use crate::alert_control::{AlertControlCommand, AlertControlKind, AlertControlRequest};
 use crate::holds::{HoldCommand, HoldFields, HoldRequest};
-use crate::sectors::{SectorCommand, SectorRequest};
 use crate::input::InputError;
 use crate::input_log_codec::{decode_key, encode_key, CodecError, Dec, Enc};
+use crate::sectors::{SectorCommand, SectorRequest};
 use oa_audit_core::Role;
 use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
 use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
@@ -469,7 +469,9 @@ pub fn encode_sector_command(enc: &mut Enc, command: &SectorCommand) -> Result<(
             enc.u8(0);
             enc.u64(*version);
             enc.raw(to);
-            enc.u16(u16::try_from(sectors.len()).map_err(|_| CodecError::BadValue("sector count"))?);
+            enc.u16(
+                u16::try_from(sectors.len()).map_err(|_| CodecError::BadValue("sector count"))?,
+            );
             for sector in sectors {
                 enc.raw(sector);
             }

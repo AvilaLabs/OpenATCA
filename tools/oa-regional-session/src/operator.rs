@@ -2532,9 +2532,7 @@ pub fn run_script_session(
 }
 
 /// The sector config the caller named, read through the guard and checked, or none.
-fn load_sector_config(
-    path: Option<&Path>,
-) -> Result<Option<crate::sectors::SectorConfig>, String> {
+fn load_sector_config(path: Option<&Path>) -> Result<Option<crate::sectors::SectorConfig>, String> {
     path.map(|path| {
         let bytes = crate::cli::read_guarded(path, crate::sectors::MAX_CONFIG_BYTES)?;
         crate::sectors::parse_config(&bytes)
@@ -2572,8 +2570,14 @@ pub fn run_script_session_with_sectors(
     let script_bytes = crate::cli::read_guarded(script, MAX_SCRIPT_BYTES)?;
     let script_sha = oa_sha256::sha256(&script_bytes);
     let actions = parse_actions(&script_bytes)?;
-    let (mut runner, model_sha, executable_sha) =
-        init_runner_with_holds(output, model_source, batches, input_log, holds, sectors.as_ref())?;
+    let (mut runner, model_sha, executable_sha) = init_runner_with_holds(
+        output,
+        model_source,
+        batches,
+        input_log,
+        holds,
+        sectors.as_ref(),
+    )?;
     runner.set_aside = set_aside;
     let result = (|| {
         for action in actions {
@@ -2798,8 +2802,14 @@ pub fn run_device_session_with_sectors(
     let input_sha = oa_sha256::sha256(&input_bytes);
     let mut set_aside = SetAsideRows::default();
     let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
-    let (mut runner, model_sha, executable_sha) =
-        init_runner_with_holds(output, model_source, batches, input_log, holds, sectors.as_ref())?;
+    let (mut runner, model_sha, executable_sha) = init_runner_with_holds(
+        output,
+        model_source,
+        batches,
+        input_log,
+        holds,
+        sectors.as_ref(),
+    )?;
     runner.set_aside = set_aside;
     let mut display = oa_display_present::open_kms(drm, tty, connector)
         .map_err(|e| format!("KMS open: {e:?}"))?;

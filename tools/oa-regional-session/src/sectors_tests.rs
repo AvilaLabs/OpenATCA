@@ -99,15 +99,42 @@ fn the_config_file_is_read_strictly_and_every_fault_names_its_line() {
     assert!(s.has_position(&name("POS3")));
     assert!(!s.has_position(&name("POS4")));
     let bad = [
-        ("sector A\nsector A\n", "sector config line 2: sector A is repeated"),
-        ("position P\nposition P\n", "sector config line 2: position P is repeated"),
-        ("sector A\nposition P\nassign A P\nassign A P\n", "sector config line 4: sector A is assigned twice"),
-        ("assign A P\n", "sector config line 1: sector A is not declared"),
-        ("sector A\nassign A P\n", "sector config line 2: position P is not declared"),
-        ("sector a\n", "sector config line 1: a is not one to eight capital letters or digits"),
-        ("sector A\nposition P\nassign A P\nsectors A\n", "sector config line 4: not sector NAME, position NAME or assign SECTOR POSITION"),
-        ("sector A B\n", "sector config line 1: not sector NAME, position NAME or assign SECTOR POSITION"),
-        ("\n\nSECTOR A\n", "sector config line 3: not sector NAME, position NAME or assign SECTOR POSITION"),
+        (
+            "sector A\nsector A\n",
+            "sector config line 2: sector A is repeated",
+        ),
+        (
+            "position P\nposition P\n",
+            "sector config line 2: position P is repeated",
+        ),
+        (
+            "sector A\nposition P\nassign A P\nassign A P\n",
+            "sector config line 4: sector A is assigned twice",
+        ),
+        (
+            "assign A P\n",
+            "sector config line 1: sector A is not declared",
+        ),
+        (
+            "sector A\nassign A P\n",
+            "sector config line 2: position P is not declared",
+        ),
+        (
+            "sector a\n",
+            "sector config line 1: a is not one to eight capital letters or digits",
+        ),
+        (
+            "sector A\nposition P\nassign A P\nsectors A\n",
+            "sector config line 4: not sector NAME, position NAME or assign SECTOR POSITION",
+        ),
+        (
+            "sector A B\n",
+            "sector config line 1: not sector NAME, position NAME or assign SECTOR POSITION",
+        ),
+        (
+            "\n\nSECTOR A\n",
+            "sector config line 3: not sector NAME, position NAME or assign SECTOR POSITION",
+        ),
         ("position P\n", "sector config names no sector"),
         ("sector A\n", "sector config names no position"),
     ];
@@ -153,7 +180,10 @@ fn the_config_file_is_read_strictly_and_every_fault_names_its_line() {
         parse_config(&sized).unwrap_err(),
         "sector config is 65537 bytes, over the 65536 allowed"
     );
-    assert_eq!(parse_config(&[0xff]).unwrap_err(), "sector config is not text");
+    assert_eq!(
+        parse_config(&[0xff]).unwrap_err(),
+        "sector config is not text"
+    );
 }
 
 // Derivation: moving ZAU25 to POS2 leaves ZAU26 with POS1 and ZAU27 with POS2. F0 owns ZAU25 for
@@ -196,7 +226,10 @@ fn the_plan_counts_each_flight_once_and_names_what_changed_for_the_controllers()
     assert_eq!(s.version(), 1);
     assert_eq!(s.held_by(&name("POS1")), vec![name("ZAU25"), name("ZAU26")]);
     // The same facts in the same order give the same lists, however often it is asked.
-    assert_eq!(summary, s.plan_of(&mv(&["ZAU25"], "POS2", 1), &facts).unwrap());
+    assert_eq!(
+        summary,
+        s.plan_of(&mv(&["ZAU25"], "POS2", 1), &facts).unwrap()
+    );
 }
 
 // Derivation: moving both of POS1's sectors to POS3 leaves POS1 with none. F0 and F1 transfer (2
@@ -226,15 +259,27 @@ fn a_move_of_two_sectors_and_an_undo_are_one_change_each() {
         vec![name("F5"), name("F6"), name("F7")]
     );
     let live = session.as_deref().unwrap();
-    assert_eq!(live.held_by(&name("POS3")), vec![name("ZAU25"), name("ZAU26")]);
+    assert_eq!(
+        live.held_by(&name("POS3")),
+        vec![name("ZAU25"), name("ZAU26")]
+    );
     assert!(live.held_by(&name("POS1")).is_empty());
     // Undo is a change of its own, at the version the console saw.
-    let undone = run(&mut session, None, &facts, &mut a, &cmd(11, SectorRequest::Undo { version: 2 }))
-        .unwrap();
+    let undone = run(
+        &mut session,
+        None,
+        &facts,
+        &mut a,
+        &cmd(11, SectorRequest::Undo { version: 2 }),
+    )
+    .unwrap();
     assert_eq!(undone.version, 3);
     assert_eq!(undone.audit_sequence, 2);
     let live = session.as_deref().unwrap();
-    assert_eq!(live.held_by(&name("POS1")), vec![name("ZAU25"), name("ZAU26")]);
+    assert_eq!(
+        live.held_by(&name("POS1")),
+        vec![name("ZAU25"), name("ZAU26")]
+    );
     assert!(live.held_by(&name("POS3")).is_empty());
     // The facts here carry the owner as the source states it, never changed by a move, so the
     // flights of POS3's two sectors are given back.
@@ -248,20 +293,53 @@ fn an_undo_with_nothing_before_it_and_a_stale_version_are_refused_and_audited() 
     let mut a = audit("stale");
     let mut session = session();
     let facts = ten();
-    let nothing = run(&mut session, None, &facts, &mut a, &cmd(10, SectorRequest::Undo { version: 1 }))
-        .unwrap_err();
-    assert_eq!(nothing.reason, "there is no earlier assignment to return to");
+    let nothing = run(
+        &mut session,
+        None,
+        &facts,
+        &mut a,
+        &cmd(10, SectorRequest::Undo { version: 1 }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        nothing.reason,
+        "there is no earlier assignment to return to"
+    );
     assert!(nothing.audited);
-    run(&mut session, None, &facts, &mut a, &cmd(11, mv(&["ZAU27"], "POS1", 1))).unwrap();
+    run(
+        &mut session,
+        None,
+        &facts,
+        &mut a,
+        &cmd(11, mv(&["ZAU27"], "POS1", 1)),
+    )
+    .unwrap();
     // The console saw version 1 and the sectors are at 2 now.
-    let stale = run(&mut session, None, &facts, &mut a, &cmd(12, mv(&["ZAU27"], "POS2", 1)))
-        .unwrap_err();
-    assert_eq!(stale.reason, "the sectors have changed since the version given");
+    let stale = run(
+        &mut session,
+        None,
+        &facts,
+        &mut a,
+        &cmd(12, mv(&["ZAU27"], "POS2", 1)),
+    )
+    .unwrap_err();
+    assert_eq!(
+        stale.reason,
+        "the sectors have changed since the version given"
+    );
     assert!(stale.audited);
-    let stale_undo =
-        run(&mut session, None, &facts, &mut a, &cmd(13, SectorRequest::Undo { version: 1 }))
-            .unwrap_err();
-    assert_eq!(stale_undo.reason, "the sectors have changed since the version given");
+    let stale_undo = run(
+        &mut session,
+        None,
+        &facts,
+        &mut a,
+        &cmd(13, SectorRequest::Undo { version: 1 }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        stale_undo.reason,
+        "the sectors have changed since the version given"
+    );
     assert_eq!(session.as_deref().unwrap().version(), 2);
     assert_eq!(a.checkpoint.count, 4);
 }
@@ -273,11 +351,22 @@ fn a_repeated_an_unknown_sector_and_an_unknown_position_are_refused_by_name() {
     let mut session = session();
     let facts = ten();
     let mut go = |request: SectorRequest| {
-        run(&mut session, None, &facts, &mut a, &cmd(10, request)).unwrap_err().reason
+        run(&mut session, None, &facts, &mut a, &cmd(10, request))
+            .unwrap_err()
+            .reason
     };
-    assert_eq!(go(mv(&["ZAU25", "ZAU26", "ZAU25"], "POS2", 1)), "sector ZAU25 is named twice");
-    assert_eq!(go(mv(&["ZAU99"], "POS2", 1)), "sector ZAU99 is not registered");
-    assert_eq!(go(mv(&["ZAU25"], "POS9", 1)), "the position is not registered");
+    assert_eq!(
+        go(mv(&["ZAU25", "ZAU26", "ZAU25"], "POS2", 1)),
+        "sector ZAU25 is named twice"
+    );
+    assert_eq!(
+        go(mv(&["ZAU99"], "POS2", 1)),
+        "sector ZAU99 is not registered"
+    );
+    assert_eq!(
+        go(mv(&["ZAU25"], "POS9", 1)),
+        "the position is not registered"
+    );
     assert_eq!(session.as_deref().unwrap().version(), 1);
     assert_eq!(a.checkpoint.count, 3);
 }
@@ -293,11 +382,14 @@ fn a_full_flight_table_is_taken_and_one_more_is_refused_with_both_numbers() {
             .map(|i| fact(i as u128 + 1, "F", owned("ZAU26"), HandoffFact::None))
             .collect()
     };
-    let at_limit = s.plan_of(&mv(&["ZAU25"], "POS2", 1), &many(MAX_FLIGHTS)).unwrap();
+    let at_limit = s
+        .plan_of(&mv(&["ZAU25"], "POS2", 1), &many(MAX_FLIGHTS))
+        .unwrap();
     assert_eq!((at_limit.held, at_limit.given), (4096, 4096));
     assert!(at_limit.now_belong.is_empty());
     assert_eq!(
-        s.plan_of(&mv(&["ZAU25"], "POS2", 1), &many(MAX_FLIGHTS + 1)).unwrap_err(),
+        s.plan_of(&mv(&["ZAU25"], "POS2", 1), &many(MAX_FLIGHTS + 1))
+            .unwrap_err(),
         "the flight table holds 4097 flights, over the 4096 a sector change takes"
     );
 }
@@ -308,19 +400,33 @@ fn every_refusal_before_the_plan_is_in_its_order_and_audited_only_when_it_can_be
     let mut a = audit("order");
     let facts = ten();
     let mut none: Option<Box<SectorSession>> = None;
-    let r = run(&mut none, None, &facts, &mut a, &cmd(10, mv(&["ZAU25"], "POS2", 1))).unwrap_err();
+    let r = run(
+        &mut none,
+        None,
+        &facts,
+        &mut a,
+        &cmd(10, mv(&["ZAU25"], "POS2", 1)),
+    )
+    .unwrap_err();
     assert_eq!(r.reason, "sectors not configured");
     assert_eq!(r.reason, NOT_CONFIGURED);
     assert!(r.audited);
     assert!(none.is_none(), "nothing is reserved without a config");
     let mut session = session();
-    let mut go = |c: SectorCommand, clock: Option<i64>| run(&mut session, clock, &facts, &mut a, &c);
+    let mut go =
+        |c: SectorCommand, clock: Option<i64>| run(&mut session, clock, &facts, &mut a, &c);
     let mut zero = cmd(10, SectorRequest::Undo { version: 1 });
     zero.principal = 0;
-    assert_eq!(go(zero, None).unwrap_err().reason, "audit principal and timestamp must be positive");
+    assert_eq!(
+        go(zero, None).unwrap_err().reason,
+        "audit principal and timestamp must be positive"
+    );
     let mut no_time = cmd(10, SectorRequest::Undo { version: 1 });
     no_time.time_ns = 0;
-    assert_eq!(go(no_time, None).unwrap_err().reason, "audit principal and timestamp must be positive");
+    assert_eq!(
+        go(no_time, None).unwrap_err().reason,
+        "audit principal and timestamp must be positive"
+    );
     let mut monitor = cmd(10, SectorRequest::Undo { version: 1 });
     monitor.principal = 2;
     let refused = go(monitor, None).unwrap_err();
@@ -328,7 +434,10 @@ fn every_refusal_before_the_plan_is_in_its_order_and_audited_only_when_it_can_be
     assert!(!refused.audited);
     // Dated 9 s against a clock of 10 s is refused; 10 s is taken.
     let early = go(cmd(9, mv(&["ZAU27"], "POS1", 1)), Some(10 * S)).unwrap_err();
-    assert_eq!(early.reason, "the command is dated before the session clock");
+    assert_eq!(
+        early.reason,
+        "the command is dated before the session clock"
+    );
     assert!(early.audited);
     assert!(go(cmd(10, mv(&["ZAU27"], "POS1", 1)), Some(10 * S)).is_ok());
 }
@@ -339,7 +448,14 @@ fn needs_action_handoffs_stay_listed_until_the_handoff_ends_and_never_by_time() 
     let mut a = audit("watch");
     let mut session = session();
     let facts = ten();
-    run(&mut session, None, &facts, &mut a, &cmd(10, mv(&["ZAU25"], "POS2", 1))).unwrap();
+    run(
+        &mut session,
+        None,
+        &facts,
+        &mut a,
+        &cmd(10, mv(&["ZAU25"], "POS2", 1)),
+    )
+    .unwrap();
     let live = session.as_deref().unwrap();
     let still_open = |open: &[(u128, &str)]| {
         let open: Vec<(u128, SectorId)> = open.iter().map(|(n, to)| (*n, name(to))).collect();
@@ -357,13 +473,27 @@ fn needs_action_handoffs_stay_listed_until_the_handoff_ends_and_never_by_time() 
     assert_eq!(head, "SECTORS V2 3");
     assert_eq!(
         lines,
-        ["NEEDS ACTION F5 F7", "ZAU25 POS2 V2", "ZAU26 POS1 V2", "ZAU27 POS2 V2"]
+        [
+            "NEEDS ACTION F5 F7",
+            "ZAU25 POS2 V2",
+            "ZAU26 POS1 V2",
+            "ZAU27 POS2 V2"
+        ]
     );
     // A later accepted change judges the handoffs again and replaces the list: ZAU27 stays with
     // POS2, so both ends of F5 and F7 hold their sectors.
-    run(&mut session, None, &facts, &mut a, &cmd(11, mv(&["ZAU27"], "POS2", 2))).unwrap();
+    run(
+        &mut session,
+        None,
+        &facts,
+        &mut a,
+        &cmd(11, mv(&["ZAU27"], "POS2", 2)),
+    )
+    .unwrap();
     let live = session.as_deref().unwrap();
-    assert!(live.needs_action(&still_open(&[(5, "ZAU27"), (7, "ZAU25")])).is_empty());
+    assert!(live
+        .needs_action(&still_open(&[(5, "ZAU27"), (7, "ZAU25")]))
+        .is_empty());
 }
 
 // Derivation: up to three idents are named, then `+` and how many are left.
@@ -374,7 +504,10 @@ fn idents_are_named_up_to_three_then_counted() {
     assert_eq!(idents_text(&[]), None);
     assert_eq!(idents_text(&[id(1)]).unwrap(), "A1");
     assert_eq!(idents_text(&[id(1), id(2), id(3)]).unwrap(), "A1 A2 A3");
-    assert_eq!(idents_text(&[id(1), id(2), id(3), id(4)]).unwrap(), "A1 A2 A3 +1");
+    assert_eq!(
+        idents_text(&[id(1), id(2), id(3), id(4)]).unwrap(),
+        "A1 A2 A3 +1"
+    );
     assert_eq!(
         idents_text(&(1..=10).map(id).collect::<Vec<_>>()).unwrap(),
         "A1 A2 A3 +7"
@@ -413,7 +546,9 @@ fn a_sector_command_has_its_exact_bytes_and_round_trips_in_every_form() {
     let scope = LogInput::Sector(SectorCommand {
         principal: 1,
         time_ns: 0,
-        request: SectorRequest::Scope { position: name("POS1") },
+        request: SectorRequest::Scope {
+            position: name("POS1"),
+        },
     });
     let (kind, body) = encode_input(&scope).unwrap();
     assert_eq!((kind, body.len(), body[16]), (26, 25, 2));

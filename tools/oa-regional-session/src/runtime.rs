@@ -2331,7 +2331,9 @@ pub fn regional_sector(
         let Some(sectors) = runtime.sectors.as_deref_mut() else {
             return Err(refusal(NOT_CONFIGURED));
         };
-        sectors.set_scope(*position).map_err(|reason| refusal(&reason))?;
+        sectors
+            .set_scope(*position)
+            .map_err(|reason| refusal(&reason))?;
         return Ok(SectorReceipt {
             version: sectors.version(),
             audit_sequence: 0,
@@ -2372,9 +2374,7 @@ pub fn regional_sector_plan(
 ) -> Result<crate::sectors::ChangeSummary, String> {
     match runtime.sectors.as_deref() {
         None => Err(crate::sectors::NOT_CONFIGURED.to_owned()),
-        Some(sectors) => {
-            sectors.plan_of(request, &flight::flight_sector_facts(&runtime.flights))
-        }
+        Some(sectors) => sectors.plan_of(request, &flight::flight_sector_facts(&runtime.flights)),
     }
 }
 

@@ -170,7 +170,11 @@ pub fn parse_config(bytes: &[u8]) -> Result<SectorConfig, String> {
                     position: p,
                 });
             }
-            _ => return Err(fail("not sector NAME, position NAME or assign SECTOR POSITION".into())),
+            _ => {
+                return Err(fail(
+                    "not sector NAME, position NAME or assign SECTOR POSITION".into(),
+                ))
+            }
         }
     }
     if config.sectors.is_empty() {
@@ -198,7 +202,9 @@ pub enum OwnerFact {
 pub enum HandoffFact {
     None,
     /// Offered or accepted, to this sector as the source states it.
-    Open { to: SectorId },
+    Open {
+        to: SectorId,
+    },
     Doubtful,
 }
 
@@ -636,14 +642,16 @@ fn apply(
     let mut watch = Vec::new();
     for item in items.iter().take(applied.plan_len) {
         match item {
-            PlanItem::Transfer { to, .. } => match summary.now_belong.binary_search_by_key(to, |e| e.0) {
-                Ok(at) => {
-                    if let Some(entry) = summary.now_belong.get_mut(at) {
-                        entry.1 = entry.1.saturating_add(1);
+            PlanItem::Transfer { to, .. } => {
+                match summary.now_belong.binary_search_by_key(to, |e| e.0) {
+                    Ok(at) => {
+                        if let Some(entry) = summary.now_belong.get_mut(at) {
+                            entry.1 = entry.1.saturating_add(1);
+                        }
                     }
+                    Err(at) => summary.now_belong.insert(at, (*to, 1)),
                 }
-                Err(at) => summary.now_belong.insert(at, (*to, 1)),
-            },
+            }
             PlanItem::Handoff {
                 flight,
                 flag: HandoffFlag::NeedsAction,
@@ -811,13 +819,11 @@ pub(crate) fn run(
                 live.state = trial;
             }
             match outcome {
-                Ok(applied) => {
-                    Ok(SectorReceipt {
-                        version: applied.version_after,
-                        audit_sequence: receipt.sequence(),
-                        summary: applied.summary,
-                    })
-                }
+                Ok(applied) => Ok(SectorReceipt {
+                    version: applied.version_after,
+                    audit_sequence: receipt.sequence(),
+                    summary: applied.summary,
+                }),
                 Err(reason) => Err(SectorRefusal {
                     reason,
                     audited: true,

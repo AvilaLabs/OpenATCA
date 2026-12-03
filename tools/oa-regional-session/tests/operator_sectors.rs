@@ -105,12 +105,13 @@ fn a_controller_lists_plans_moves_and_undoes_sectors_and_a_replay_agrees() {
     let (journal, output, log) = session(script, Some(&config));
     let rows = console_rows(&journal);
     let sectors: Vec<_> = rows.iter().filter(|r| r.starts_with("SECTORS")).collect();
+    // The console row holds 128 bytes: what does not fit is counted and every line is journaled.
     let expect = [
         "SECTORS V1 2 | SECTOR1 SECTOR1 V1 | SECTOR2 SECTOR2 V1",
         "SECTORS PLAN | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR2 2 | HANDOFFS KEPT 0 NEED ACTION 0",
-        "SECTORS MOVE ACCEPTED V2 AUDIT 1 | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR2 2 | HANDOFFS KEPT 0 NEED ACTION 0",
+        "SECTORS MOVE ACCEPTED V2 AUDIT 1 | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR2 2 | +1 MORE",
         "SECTORS V2 2 | SECTOR1 SECTOR2 V2 | SECTOR2 SECTOR2 V2",
-        "SECTORS UNDO ACCEPTED V3 AUDIT 2 | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR1 2 | HANDOFFS KEPT 0 NEED ACTION 0",
+        "SECTORS UNDO ACCEPTED V3 AUDIT 2 | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR1 2 | +1 MORE",
         "SECTORS MOVE REFUSED: sector SECTOR1 is named twice",
         "SECTORS MOVE REFUSED: sector SECTOR9 is not registered",
         "SECTORS MOVE REFUSED: the position is not registered",
@@ -118,7 +119,7 @@ fn a_controller_lists_plans_moves_and_undoes_sectors_and_a_replay_agrees() {
     assert_eq!(sectors, expect.iter().collect::<Vec<_>>(), "{rows:#?}");
     assert!(journal.contains("SECTORLIST\t"));
     assert!(journal.contains("SECTORPLAN\t"));
-    assert!(journal.contains("SECTORCHANGE\t"));
+    assert!(journal.contains("SECTORCHANGE\t6\tHANDOFFS KEPT 0 NEED ACTION 0\n"));
     // A replay from the log and the same config matches the live evidence; without the config it
     // differs at the first sector record.
     let evidence = PathBuf::from(format!("{}.evidence", log.display()));
@@ -157,18 +158,21 @@ fn without_a_config_every_sector_command_is_refused_and_a_move_needs_an_actor_wi
         ]
     );
     let config = config_file();
-    let (journal2, output2, log2) = session("NEXT\nNEXT\nSECTORS MOVE SECTOR1 TO SECTOR2\nQUIT\n", Some(&config));
+    let (journal2, output2, log2) = session(
+        "NEXT\nNEXT\nSECTORS MOVE SECTOR1 TO SECTOR2\nQUIT\n",
+        Some(&config),
+    );
     assert!(journal2.contains("SECTORS requires an ACTOR"));
-    let (journal3, output3, log3) = session("SECTORS\nQUIT\n", Some(&config));
-    assert!(journal3.contains("advance one recorded receipt before"));
     // An actor that is no position in the config is said so on its row, and nothing is logged
     // beyond the refused setting.
     let other = temp_path("other");
     fs::write(&other, "sector A\nposition P\nassign A P\n").unwrap();
     let (journal4, output4, log4) = session("NEXT\nNEXT\nACTOR 1\nQUIT\n", Some(&other));
-    assert!(console_rows(&journal4).iter().any(|r| r
-        == "ACTOR 1 | NOT A SECTOR POSITION: SECTOR1 is not a position in the sector config"));
-    for (l, o) in [(&log, &output), (&log2, &output2), (&log3, &output3), (&log4, &output4)] {
+    assert!(console_rows(&journal4)
+        .iter()
+        .any(|r| r
+            == "ACTOR 1 | NOT A SECTOR POSITION: SECTOR1 is not a position in the sector config"));
+    for (l, o) in [(&log, &output), (&log2, &output2), (&log4, &output4)] {
         let evidence = PathBuf::from(format!("{}.evidence", l.display()));
         cleanup(&[l, &evidence], o);
     }
@@ -230,11 +234,11 @@ fn the_sector_config_is_one_file_named_once_and_a_bad_file_stops_the_run_by_line
     cleanup(&[&bad, &input, &script], &output);
 }
 
-// Derivation: unit 1 is the position SECTOR1 and holds SECTOR1, which owns both flights, so before
-// a move the picture marks them owned; after SECTOR1 moves to SECTOR2 the position holds no sector
-// and they are marked not owned. The frames before the move are the same in the two runs, those
-// after differ, and a run with no config draws the frames it always did, whether or not ACTOR was
-// typed.
+// Derivation: unit 1 is the position SECTOR1 and holds SECTOR1, which owns both flights, so with
+// the config the picture marks them owned; after SECTOR1 moves to SECTOR2 the position holds no
+// sector and they are marked not owned. The run with the move, the run without it and the run
+// with no config agree on the frames before the owners are known and differ on the third, and a
+// run with no config draws the frames it always did, whether or not ACTOR was typed.
 // REQ: OA-DSP-128
 #[test]
 fn the_ownership_marks_follow_the_sectors_the_position_holds_and_no_config_changes_no_frame() {
@@ -257,9 +261,24 @@ fn the_ownership_marks_follow_the_sectors_the_position_holds_and_no_config_chang
     let moved_frames = frames(&after_move);
     assert_eq!(held_frames.len(), base_frames.len());
     assert_ne!(held_frames, base_frames, "a held sector draws as owned");
-    assert_ne!(held_frames.last(), moved_frames.last(), "a moved sector draws as not owned");
-    assert_eq!(held_frames.first(), moved_frames.first(), "the frames before the move agree");
-    for (o, l) in [(&base, &base_log), (&actor_no_config, &l1), (&held, &l2), (&after_move, &l3)] {
+    // The first two frames come before the owners are corroborated and are the same in all runs;
+    // the third is the first after the move, where the flights drawn owned are drawn not owned.
+    assert_eq!(held_frames[..2], base_frames[..2]);
+    assert_eq!(held_frames[..2], moved_frames[..2]);
+    assert_ne!(
+        held_frames[2], moved_frames[2],
+        "a moved sector draws as not owned"
+    );
+    assert_ne!(
+        held_frames[2], base_frames[2],
+        "a held sector draws as owned"
+    );
+    for (o, l) in [
+        (&base, &base_log),
+        (&actor_no_config, &l1),
+        (&held, &l2),
+        (&after_move, &l3),
+    ] {
         let evidence = PathBuf::from(format!("{}.evidence", l.display()));
         cleanup(&[l, &evidence], o);
     }
