@@ -492,7 +492,7 @@ fn refused(reason: String) -> Applied {
     applied(Evidence::Refused(reason), Outcome::None)
 }
 
-fn digest_text(value: &dyn core::fmt::Debug) -> String {
+pub(crate) fn digest_text(value: &dyn core::fmt::Debug) -> String {
     oa_sha256::to_hex(&oa_sha256::sha256(format!("{value:?}").as_bytes()))
 }
 
@@ -579,7 +579,7 @@ pub fn apply_nam_receive(
     }
 }
 
-fn chain_text(checkpoint: &oa_audit_core::Checkpoint) -> String {
+pub(crate) fn chain_text(checkpoint: &oa_audit_core::Checkpoint) -> String {
     format!(
         "chain={}:{}",
         checkpoint.count,
