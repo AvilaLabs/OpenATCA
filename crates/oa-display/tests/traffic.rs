@@ -2031,9 +2031,9 @@ fn every_doubt_flag_is_accepted_and_an_unknown_bit_is_refused() {
     let mut t = plain(ORD.0, ORD.1);
     t.flags = T_CS_CONFLICT;
     assert!(targets_push(&mut set, &t).is_ok());
-    // Bit 9 (`FP?`), 12 (`CI`) and 13 (`DUP`) are not a target's own; bits 10 and 11 are the
-    // measurement-age flags; bit 14 is the two-aircraft flag, listed with the doubt tags.
-    for bit in [9, 12, 13, 15] {
+    // Bit 9 (`FP?`) and 13 (`DUP`) are not a target's own; bits 10 and 11 are the measurement-age
+    // flags, bit 12 the conflict-alert inhibit and bit 14 the two-aircraft flag.
+    for bit in [9, 13, 15] {
         t.flags = 1 << bit;
         assert!(targets_push(&mut set, &t).is_err(), "bit {bit}");
     }
