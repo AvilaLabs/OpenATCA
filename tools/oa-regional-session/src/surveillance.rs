@@ -14403,6 +14403,26 @@ mod tests {
         Ok(())
     }
 
+    // A frame that withholds surveillance draws no first-report symbol, though the report is held;
+    // the next frame that shows surveillance draws it.
+    // REQ: OA-REG-075
+    #[test]
+    fn a_frame_that_withholds_surveillance_draws_no_first_report() -> Result<(), String> {
+        let mut s = new_surveillance();
+        for (second, shown) in [(1i64, false), (2, true)] {
+            surveillance_begin(&mut s, second * SECOND_NS)?;
+            if second == 1 {
+                surveillance_event(&mut s, &first_report_event(second, 0x0010_0001, false))?;
+            }
+            let withheld =
+                (!shown).then_some(ProductUnavailableReason::OperatorSelectedFlightDataOnly);
+            let frame = surveillance_finish_with_visibility(&mut s, None, shown, withheld)?;
+            assert_eq!(frame.first_reports.shown, u32::from(shown));
+            assert_eq!(s.first_reports.len(), 1);
+        }
+        Ok(())
+    }
+
     // A full table counts the report it cannot hold and never evicts a held aircraft.
     // REQ: OA-REG-075
     #[test]

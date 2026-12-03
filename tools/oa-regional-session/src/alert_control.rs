@@ -1436,4 +1436,117 @@ mod tests {
         assert_eq!(ended.items().len(), ENDED_CAP);
         assert!(pair_suppressions(&table).is_empty());
     }
+
+    /// One pair control of aircraft 1 and 2 on the alert that started at 1 s, in force from 2 s up
+    /// to 5 s.
+    fn one_suppressed_pair() -> Box<oa_safety::inhibit::InhibitTable> {
+        let mut table = Box::new(inhibits_new());
+        let mut policy = inhibit_config_none();
+        policy.max_alert_suppression_ns = Some(10 * S);
+        oa_safety::inhibit::pair_suppress_create(
+            &mut table,
+            &policy,
+            &PairSuppressRequest {
+                addr_a: 2,
+                addr_b: 1,
+                alert_start_ns: S,
+                start_ns: 2 * S,
+                end_ns: 5 * S,
+                text: AlertControlText {
+                    reason: "R",
+                    author: "P1",
+                },
+            },
+            2 * S,
+        )
+        .unwrap();
+        table
+    }
+
+    fn open_alert(addr_a: u32, addr_b: u32, start_ns: i64) -> oa_ca::Alert {
+        oa_ca::Alert {
+            addr_a,
+            addr_b,
+            start_ns,
+            end_ns: start_ns,
+            peak_ns: start_ns,
+            ttl_first_s: 0.0,
+            ttl_peak_s: 0.0,
+            h_now_peak_m: 0.0,
+            h_miss_peak_m: 0.0,
+            min_h_miss_m: 0.0,
+            min_v_miss_ft: 0.0,
+            h_eff_m: 0.0,
+            v_eff_ft: 0.0,
+            alt_ft: 0.0,
+            lat_e7: 0,
+            lon_e7: 0,
+            ticks_conflict: 1,
+            ticks_current: 1,
+            ticks_unevaluated: 0,
+            flags: 0,
+            ground_either: 0,
+        }
+    }
+
+    // The mark is on both aircraft of the suppressed pair's own alert, in either address order,
+    // only from the control's start up to and not including its end; never for another pair that
+    // shares an aircraft or a start time, nor for a later alert of the same pair.
+    // REQ: OA-CA-061
+    #[test]
+    fn the_ci_mark_is_for_the_suppressed_pairs_own_alert_while_the_control_is_in_force() {
+        let table = one_suppressed_pair();
+        let own = [open_alert(1, 2, S)];
+        assert_eq!(inhibited_addresses(&table, &own, 2 * S), [1, 2]);
+        assert_eq!(
+            inhibited_addresses(&table, &[open_alert(2, 1, S)], 2 * S),
+            [1, 2]
+        );
+        assert_eq!(inhibited_addresses(&table, &own, 5 * S - 1), [1, 2]);
+        for now_ns in [2 * S - 1, 5 * S, 6 * S] {
+            assert!(
+                inhibited_addresses(&table, &own, now_ns).is_empty(),
+                "{now_ns}"
+            );
+        }
+        for other in [
+            open_alert(1, 3, S),
+            open_alert(3, 2, S),
+            open_alert(0, 2, S),
+            open_alert(3, 4, S),
+            open_alert(1, 2, S + 1),
+        ] {
+            assert!(
+                inhibited_addresses(&table, &[other], 2 * S).is_empty(),
+                "{other:?}"
+            );
+        }
+    }
+
+    // A control that has run out, or has not started, is not ended a second time as an alert
+    // closure or a lost track; one in force is, with the reason the tracks give.
+    // REQ: OA-CA-061
+    #[test]
+    fn only_a_control_in_force_is_ended_by_the_close_of_its_alert() {
+        for now_ns in [2 * S - 1, 5 * S, 6 * S] {
+            let mut table = one_suppressed_pair();
+            assert!(end_pairs_without_alert(&mut table, &[], |_| true, now_ns).is_empty());
+            assert_eq!(pair_suppressions(&table)[0].end_ns, 5 * S);
+        }
+        for (alive, reason) in [
+            (3u32, EndReason::AlertClosed),
+            (1, EndReason::TrackLost),
+            (2, EndReason::TrackLost),
+        ] {
+            let mut table = one_suppressed_pair();
+            let id = pair_suppressions(&table)[0].id;
+            // `alive` names the aircraft with no track, 3 being neither of the pair.
+            let lost = end_pairs_without_alert(&mut table, &[], |a| a != alive, 3 * S);
+            assert_eq!(lost, [(id, reason)]);
+            assert_eq!(pair_suppressions(&table)[0].end_ns, 3 * S);
+        }
+        let mut table = one_suppressed_pair();
+        let own = [open_alert(1, 2, S)];
+        assert!(end_pairs_without_alert(&mut table, &own, |_| false, 3 * S).is_empty());
+    }
 }
