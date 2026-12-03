@@ -45,6 +45,7 @@ packages=(
   --package oa-flight
   --package oa-mva
   --package oa-audit-log
+  --package oa-route-conform
 )
 case "$mode" in
   list)

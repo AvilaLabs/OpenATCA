@@ -47,6 +47,7 @@
     "oa-quarantine": {"too_many_lines":0,"too_many_arguments":0},
     "oa-regional-session": {"too_many_lines":17,"too_many_arguments":7},
     "oa-replay": {"too_many_lines":2,"too_many_arguments":0},
+    "oa-route-conform": {"too_many_lines":0,"too_many_arguments":0},
     "oa-runway": {"too_many_lines":0,"too_many_arguments":0},
     "oa-safety": {"too_many_lines":0,"too_many_arguments":0},
     "oa-scope-replay": {"too_many_lines":7,"too_many_arguments":1},

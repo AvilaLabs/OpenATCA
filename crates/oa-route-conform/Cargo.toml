@@ -1,0 +1,18 @@
+[package]
+name = "oa-route-conform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Workspace crates, not outside dependencies (RULESET F1).
+oa-geo = { path = "../oa-geo" }
+oa-math = { path = "../oa-math" }
+
+[package.metadata.openatca]
+class = "core"
