@@ -9,12 +9,13 @@
 use oa_regional_session::scale_clip::{run_clip_report, ClipArgs, ClipConfig};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_recovery;
+use oa_regional_session::scale_response::{self, ResponseConfig};
 use oa_regional_session::scale_run::{report, run, run_with_report, RunConfig};
 use oa_regional_session::scale_stages::stage_table;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--recovery DIR [--keep]] [--recovery-replay LOG] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago]]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago]]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -36,6 +37,13 @@ struct Args {
     keep: bool,
     /// The replay child of `--recovery`: replays this log and prints its result.
     recovery_replay: Option<PathBuf>,
+    /// Measure the time from a command to its pixels, logging into this new directory.
+    input_response: Option<PathBuf>,
+    /// The hold limits the console takes, in whole seconds; the caller gives both.
+    hold_warn_s: Option<i64>,
+    hold_ahead_s: Option<i64>,
+    /// Wall milliseconds between receipt cutoffs of `--input-response`.
+    period_ms: u64,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -63,6 +71,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         recovery: None,
         keep: false,
         recovery_replay: None,
+        input_response: None,
+        hold_warn_s: None,
+        hold_ahead_s: None,
+        period_ms: 1000,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -90,6 +102,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                 out.recovery_replay =
                     Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
             }
+            "--input-response" => {
+                out.input_response =
+                    Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
+            }
+            "--hold-efc-warn-s" => out.hold_warn_s = Some(number(args.next())?),
+            "--hold-max-efc-ahead-s" => out.hold_ahead_s = Some(number(args.next())?),
+            "--period-ms" => out.period_ms = number(args.next())?,
             "--memory" => out.memory = true,
             "--heap" => out.heap = true,
             "--stages" => {
@@ -164,6 +183,64 @@ fn recovery(args: &Args, dir: &Path) -> ExitCode {
     }
 }
 
+/// `--input-response DIR`: the load with a command in each frame interval, and the time from each
+/// command to its pixels.
+fn input_response(args: &Args, dir: &Path) -> ExitCode {
+    let variant = args.variants.first().copied().unwrap_or(LoadVariant::Conus);
+    let (Some(warn), Some(ahead)) = (args.hold_warn_s, args.hold_ahead_s) else {
+        eprintln!("--input-response needs --hold-efc-warn-s and --hold-max-efc-ahead-s: the hold limits come from the caller, there are no defaults");
+        return ExitCode::from(2);
+    };
+    let to_ns = |seconds: i64| seconds.checked_mul(1_000_000_000).unwrap_or(i64::MAX);
+    let config = ResponseConfig {
+        run: RunConfig {
+            load: LoadSpec {
+                seed: args.seed,
+                aircraft: args.aircraft,
+                variant,
+            },
+            seconds: args.seconds,
+            warmup_s: args.warmup_s,
+            render: true,
+            msaw: false,
+            ca_reference: false,
+        },
+        period_ms: args.period_ms,
+        holds: oa_hold::Config {
+            efc_warn_ns: to_ns(warn),
+            max_efc_ahead_ns: to_ns(ahead),
+        },
+    };
+    let made =
+        oa_sealed::refuse(dir).and_then(|()| std::fs::create_dir(dir).map_err(|e| e.to_string()));
+    if let Err(reason) = made {
+        eprintln!("run failed: input-response directory: {reason}");
+        return ExitCode::from(1);
+    }
+    let result = scale_response::measure(&config, dir);
+    if !args.keep {
+        let log = dir.join("session.oalog");
+        for file in [
+            log.clone(),
+            oa_regional_session::input_log_file::evidence_path(&log),
+            dir.join(scale_response::AUDIT_FILE),
+        ] {
+            let _ = std::fs::remove_file(file);
+        }
+        let _ = std::fs::remove_dir(dir);
+    }
+    match result {
+        Ok(report) => {
+            println!("{}", report.text());
+            ExitCode::from(report.exit_code())
+        }
+        Err(message) => {
+            eprintln!("run failed: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
@@ -192,6 +269,9 @@ fn main() -> ExitCode {
     }
     if let Some(dir) = &args.recovery {
         return recovery(&args, dir);
+    }
+    if let Some(dir) = &args.input_response {
+        return input_response(&args, dir);
     }
     if let Some(clip) = &args.clip.clip {
         let config = ClipConfig {
@@ -282,6 +362,34 @@ mod tests {
     fn a_flag_neither_the_run_nor_the_clip_takes_is_refused_with_the_usage() {
         assert_eq!(parse(&["--no-such-flag"]).err(), Some(USAGE.to_string()));
         assert_eq!(parse(&["--seconds"]).err(), Some(USAGE.to_string()));
+    }
+
+    // REQ: OA-REG-080
+    #[test]
+    fn the_input_response_flags_reach_the_arguments_and_the_period_defaults_to_one_second() {
+        let args = parse(&[
+            "--input-response",
+            "d",
+            "--hold-efc-warn-s",
+            "60",
+            "--hold-max-efc-ahead-s",
+            "3600",
+            "--period-ms",
+            "250",
+        ])
+        .unwrap();
+        assert_eq!(
+            args.input_response.as_deref(),
+            Some(std::path::Path::new("d"))
+        );
+        assert_eq!(
+            (args.hold_warn_s, args.hold_ahead_s, args.period_ms),
+            (Some(60), Some(3600), 250)
+        );
+        let none = parse(&[]).unwrap();
+        assert!(none.input_response.is_none());
+        assert_eq!(none.period_ms, 1000);
+        assert_eq!(parse(&["--period-ms"]).err(), Some(USAGE.to_string()));
     }
 
     // REQ: OA-REG-061
