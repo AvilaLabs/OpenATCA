@@ -990,6 +990,21 @@ fn device_actions_enabled(lifecycle: oa_display_present::KmsLifecycle) -> bool {
     lifecycle == oa_display_present::KmsLifecycle::Active
 }
 
+/// Milliseconds the first VT service of a console pass may wait. Only an active display with no
+/// page flip pending waits nothing, because the evdev read that follows paces the pass and the
+/// service call after it still sees a VT signal before any key is dispatched. Every other
+/// lifecycle keeps the 25 ms wait: an inactive console must not spin, and a zero wait with a flip
+/// pending would end the session on a flip that has not completed yet.
+const IDLE_PASS_WAIT_MS: u32 = 25;
+
+fn first_vt_wait_ms(lifecycle: oa_display_present::KmsLifecycle) -> u32 {
+    if lifecycle == oa_display_present::KmsLifecycle::Active {
+        0
+    } else {
+        IDLE_PASS_WAIT_MS
+    }
+}
+
 fn is_idle_input_timeout(error: &oa_display_present::InputDeviceError) -> bool {
     *error == oa_display_present::InputDeviceError::Timeout
 }
@@ -2902,7 +2917,7 @@ pub fn run_device_session_with_sectors(
                     return Err("native console idle limit reached".into());
                 }
                 display
-                    .service_vt(25)
+                    .service_vt(first_vt_wait_ms(display.lifecycle()))
                     .map_err(|e| format!("VT service: {e:?}"))?;
                 if display.must_terminate_owner() {
                     return Err("KMS owner must terminate after a faulted VT transition".into());
@@ -3340,7 +3355,7 @@ fn save_frame(
 
 #[cfg(test)]
 mod native_state_tests {
-    use super::{device_actions_enabled, is_idle_input_timeout, usable_key_edge};
+    use super::{device_actions_enabled, first_vt_wait_ms, is_idle_input_timeout, usable_key_edge};
 
     // REQ: OA-REG-016
     #[test]
@@ -3383,6 +3398,44 @@ mod native_state_tests {
         assert!(!is_idle_input_timeout(
             &oa_display_present::InputDeviceError::Disconnected
         ));
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn first_vt_wait_is_zero_only_for_an_active_display_with_no_flip_pending() {
+        use oa_display_present::KmsLifecycle as L;
+        assert_eq!(first_vt_wait_ms(L::Active), 0);
+        // Every other lifecycle keeps today's 25 ms wait, listed by hand so a new variant is a
+        // compile error here.
+        for lifecycle in [
+            L::Prepared,
+            L::FlipPending,
+            L::ReleasePending,
+            L::ReleasePendingFlip,
+            L::ReleaseAckPending,
+            L::Suspended,
+            L::Acquiring,
+            L::FaultedReleaseAckPending,
+            L::Faulted,
+            L::Closed,
+        ] {
+            match lifecycle {
+                L::Active => unreachable!(),
+                L::Prepared
+                | L::FlipPending
+                | L::ReleasePending
+                | L::ReleasePendingFlip
+                | L::ReleaseAckPending
+                | L::Suspended
+                | L::Acquiring
+                | L::FaultedReleaseAckPending
+                | L::Faulted
+                | L::Closed => assert_eq!(first_vt_wait_ms(lifecycle), 25, "{lifecycle:?}"),
+            }
+        }
+        // The wait never exceeds the 25 ms evdev wait that the pass already spends, so a VT
+        // signal that arrives during the key wait is still seen within 25 ms.
+        assert_eq!(super::IDLE_PASS_WAIT_MS, 25);
     }
 
     // REQ: OA-REG-016
