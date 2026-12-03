@@ -1178,9 +1178,9 @@ fn variant_line(v: u8, n: usize, r: &Run) -> String {
         .map(|s| s.worst_m)
         .fold(0.0, |a: f64, b| if b > a { b } else { a });
     format!(
-        "V{v} {n:>6}: untracked@72s {:>3}, untracked@end {:>3}, swapped keys {}, extras {}, \\
-         worst error {:.0} m, p95@end {:.1} m, refused {refused}, held {}, forced {}, \\
-         CPU/rotation {:.3} s, reserved {:.1} MiB, RSS {:.0} MiB\\n",
+        "V{v} {n:>6}: untracked@72s {:>3}, untracked@end {:>3}, swapped keys {}, extras {}, \
+         worst error {:.0} m, p95@end {:.1} m, refused {refused}, held {}, forced {}, \
+         CPU/rotation {:.3} s, reserved {:.1} MiB, RSS {:.0} MiB\n",
         first.map_or(0, |s| s.n - s.tracked),
         last.map_or(0, |s| s.n - s.tracked),
         r.identity.multi_label_keys,
@@ -1272,7 +1272,7 @@ fn classify_untracked(ts: &[Target], feed: &Feed, d: &Diag, t_s: i64) -> String 
         }
     }
     format!(
-        "at {t_s} s: {} untracked radar-only targets: only holds {holds}; holds and other decisions {holds_other}; no plots {no_plots}; only unassigned {unassigned}; other {other}. not purely held: {}\\n",
+        "at {t_s} s: {} untracked radar-only targets: only holds {holds}; holds and other decisions {holds_other}; no plots {no_plots}; only unassigned {unassigned}; other {other}. not purely held: {}\n",
         un.len(),
         odd.join(" ")
     )
@@ -1292,7 +1292,7 @@ fn stale_track_classification_report() {
         let mut feed = build_feed(&w, &ts, run_s);
         let run = run_world(&w, &ts, &mut feed, run_s, &[], true);
         let d = run.diag.as_ref().unwrap();
-        all += &format!("##### {n} targets\\n");
+        all += &format!("##### {n} targets\n");
         for t in [72, 96, run_s] {
             all += &classify_untracked(&ts, &feed, d, t);
         }

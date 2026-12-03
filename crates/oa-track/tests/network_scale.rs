@@ -758,6 +758,27 @@ fn noisy_start(seed: usize) -> (f64, f64) {
     )
 }
 
+/// Start points scattered over the cell the five radars share, for the seed search of the twins.
+fn scatter_start(seed: usize) -> (f64, f64) {
+    let f = |m: f64| (seed as f64 * m).fract();
+    (
+        35_000.0 + 40_000.0 * f(0.618_034),
+        10_000.0 + 40_000.0 * f(0.381_966),
+    )
+}
+
+/// The first eight seeds (of the first 400) whose single noisy aircraft gets two or more keys:
+/// the twins the defect needs. Key creation does not depend on the hold-release rule.
+fn twin_seeds() -> Vec<usize> {
+    (0..400)
+        .filter(|&s| {
+            let (x, y) = scatter_start(s);
+            internal_gaps(&noisy_run(&[noisy_flight(x, y)]).assign).len() >= 2
+        })
+        .take(8)
+        .collect()
+}
+
 struct Noisy {
     assign: AssignLog,
     held: u64,
@@ -812,8 +833,8 @@ fn hidden_at_end(a: &AssignLog, aircraft: u32) -> usize {
 #[test]
 #[ignore = "red at V0: the twin keys starve for three scans (the defect); run with OA_HOLD_VARIANT"]
 fn starvation_noisy_twins_are_not_starved_of_plots() {
-    for seed in 0..8 {
-        let (x, y) = noisy_start(seed);
+    for seed in twin_seeds() {
+        let (x, y) = scatter_start(seed);
         let r = noisy_run(&[noisy_flight(x, y)]);
         let g = internal_gaps(&r.assign);
         let worst = g.values().map(|v| v.0).fold(0, i64::max);
@@ -840,8 +861,10 @@ fn noisy_variants_report() {
         set_variant(Some(v));
         all += &format!("== V{v}\none aircraft, gaps of each key (s) per seed:\n");
         let (mut worst, mut held, mut forced) = (0i64, 0u64, 0u64);
-        for seed in 0..8 {
-            let (x, y) = noisy_start(seed);
+        let seeds = twin_seeds();
+        all += &format!("seeds with two or more keys (of 400 searched): {seeds:?}\n");
+        for seed in seeds {
+            let (x, y) = scatter_start(seed);
             let r = noisy_run(&[noisy_flight(x, y)]);
             let g = internal_gaps(&r.assign);
             worst = worst.max(g.values().map(|v| v.0).fold(0, i64::max));
