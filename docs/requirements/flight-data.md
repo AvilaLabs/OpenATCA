@@ -103,10 +103,15 @@
     0000, and every reserved or special code of FAA JO 7110.66H Table A-1 is never issued. Anything
     else in the text that is not a range is refused by its line.
   - **Issue.** No two flights hold one code, a flight keeps its code, and a returned code is the last
-    to be reused. A bank with no free code refuses and counts the request. A flight that completes or is
-    cancelled gives its code back in that operation; retirement and sweeps give back any other. A flight that
-    ends and comes back live is given the first free code after the last one issued, not its old one while
-    another is free.
+    to be reused. A bank with no free code refuses and counts the request, and the flight waits. An operation
+    that leaves a flight not live (a completion, or a cancellation of a plan, including by full key) gives its
+    code back in that operation; a SET_PLAN asking for an ended state is refused by the flight table and ends
+    nothing. Retirement and sweeps give back the rest. Every code that comes back goes at once to the waiting
+    flights, in the order they were refused, until none waits or none is free; a waiting flight that has
+    ended is skipped, and nothing is counted as a refusal for it. A flight that ends and comes back live is
+    given the first free code after the last one issued, not its old one while another is free. Nothing
+    happens when no flight waits. The waiting list reserves one 64-byte flight key per flight the table can
+    hold once a bank is loaded, and nothing without one.
   - **Limits.** The flight driver uses a bank only when one is loaded; the regional session and the
     operated console load one from a file (OA-FLT-065). The code is held in the bank; it is not sent to the
     aircraft or another system.
@@ -286,8 +291,8 @@
     only from the first refused code on, because it takes in the flight driver's counters.
   - **Readout.** On the operated console, selecting a flight shows `CODE nnnn` (octal) after the address, or `NO CODE:`
     with the reason, `EVERY ISSUABLE CODE IS HELD` or `NOT GIVEN YET`. While any live flight holds no code because the
-    bank had none to give, the last part of the console row is `NO CODE n FLIGHTS`, n being those flights (not requests),
-    shown once, cut after the text before it and gone when every live flight has a code. On the regional session's
+    bank had none to give, the last part of the console row is `NO CODE n FLIGHT` (`FLIGHTS` unless n is 1), n being those flights (not requests),
+    shown once, the text cut before it (an earlier notice in either form is taken out, and a text that only contains ` | NO CODE` is kept whole), and gone when every live flight has a code. On the regional session's
     track-loss row it is the last part and the first to give way, only when n is above zero. n is a running count of
     the flight driver, not a scan of the table. The request counter stays in the driver's counters and the evidence.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

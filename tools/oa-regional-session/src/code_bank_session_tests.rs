@@ -218,7 +218,7 @@ fn codes_given_in_a_run_are_the_codes_of_its_replay() {
     assert_eq!(seen.len(), 6);
     assert_eq!(
         regional_no_code_notice(&live.runtime).as_deref(),
-        Some("NO CODE 1 FLIGHTS")
+        Some("NO CODE 1 FLIGHT")
     );
     let bytes = live.into_log().into_inner();
     // The replay gives the same codes and the same evidence.
@@ -342,6 +342,82 @@ fn the_notice_ends_the_row_once_and_the_text_is_cut_before_it() {
         "SELECT 1 | NO CODE 3 FLIGHTS"
     );
     assert_eq!(with_notice("ABC", n, 4), " | NO CODE 3 FLIGHTS");
+    // One flight reads in the singular, and both forms are taken out of a text before the new one.
+    assert_eq!(no_code_notice(1).as_deref(), Some("NO CODE 1 FLIGHT"));
+    assert_eq!(no_code_notice(2).as_deref(), Some("NO CODE 2 FLIGHTS"));
+    assert_eq!(
+        with_notice("SELECT 1 | NO CODE 1 FLIGHT", n, 128),
+        "SELECT 1 | NO CODE 3 FLIGHTS"
+    );
+    // An operator text that only contains the lead is whole: no digits, no flights word, or more text after.
+    for kept in [
+        "SELECT x | NO CODE: EVERY ISSUABLE CODE IS HELD",
+        "NOTE | NO CODE 12",
+        "NOTE | NO CODE 5 FLIGHTSX",
+        "NOTE | NO CODE FLIGHT",
+        "NOTE | NO CODE 5 FLIGHT TWO",
+    ] {
+        assert_eq!(
+            with_notice(kept, n, 128),
+            format!("{kept} | NO CODE 3 FLIGHTS"),
+            "{kept}"
+        );
+    }
     assert_eq!(with_notice(&"y".repeat(200), None, 128), "y".repeat(128));
     assert_eq!(with_notice("short", None, 128), "short");
+}
+
+// Derivation: two codes (4001, 4002). Flights 1 and 2 hold them; flights 3 and 4 are refused in that
+// order and wait. Flight 1 ends: its 4001 goes to flight 3, the first refused, in that same cutoff.
+// Flight 2 ends: 4002 goes to flight 4. The replay from the log gives the same codes and evidence.
+// REQ: OA-FLT-065
+#[test]
+fn waiting_flights_are_given_freed_codes_in_refusal_order_and_a_replay_agrees() {
+    let config = parse_bank_file(b"RANGE 4001 4002\n").unwrap();
+    let inputs = vec![
+        LogInput::CodeBank {
+            sha256: config.sha256(),
+        },
+        step(1, &[1, 2], &[]),
+        step(2, &[3, 4], &[]),
+        step(3, &[], &[1]),
+        step(4, &[], &[2]),
+    ];
+    let mut rt = runtime();
+    regional_enable_code_bank(&mut rt, &config).unwrap();
+    let mut live = LoggedSession::new(rt, Vec::new(), 1_000, 1 << 24).unwrap();
+    let dir = std::env::temp_dir().join(format!("oa-code-bank-wait-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    *live.side_mut() = InputSide::in_dir(&dir);
+    let mut evidence = Vec::new();
+    let mut seen = Vec::new();
+    for input in &inputs {
+        evidence.push(live.apply(input).unwrap().evidence);
+        seen.push(
+            (1..=4)
+                .map(|g| code_of(&live.runtime, g))
+                .collect::<Vec<_>>(),
+        );
+    }
+    let full = "NO CODE: EVERY ISSUABLE CODE IS HELD";
+    assert_eq!(seen[2], ["CODE 4001", "CODE 4002", full, full]);
+    assert_eq!(regional_no_code_notice(&live.runtime), None);
+    assert_eq!(seen[3][2], "CODE 4001");
+    assert_eq!(seen[4][3], "CODE 4002");
+    // After step 2 two flights waited; the notice read two flights in the plural.
+    let bytes = live.into_log().into_inner();
+    let mut fresh = runtime();
+    regional_enable_code_bank(&mut fresh, &config).unwrap();
+    let mut side = InputSide::in_dir(&dir);
+    assert_eq!(
+        replay_log_with(&mut fresh, &mut side, &bytes).unwrap(),
+        evidence
+    );
+    for gufi in 1..=4_u128 {
+        assert_eq!(
+            code_of(&fresh, gufi),
+            seen[4][usize::try_from(gufi - 1).unwrap()]
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

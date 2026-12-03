@@ -111,7 +111,7 @@ fn a_run_with_the_bank_is_the_run_without_it_plus_its_digest_record() {
             .collect()
     };
     // From the cutoff that leaves a flight without a code (the third flight, the bank holding
-    // two) the strip carries `NO CODE 1 FLIGHTS` and the state digest takes in the driver's
+    // two) the strip carries `NO CODE 1 FLIGHT` and the state digest takes in the driver's
     // counters, so the frame, pixel and state digests differ; the sequence, alert and entry
     // digests never move, and before that cutoff every record is the same.
     let masked = |lines: &[String]| -> Vec<String> {

@@ -115,7 +115,7 @@ fn args(rest: &[&str]) -> Result<oa_regional_session::operator::ConsoleOptions, 
 
 // Derivation: the bank holds one code, 4001. The first flight of the example (ABC101) is given it
 // and reads CODE 4001. The second (ABC102) finds every code held: each of its four rows asks, and
-// it is one flight, so the row says NO CODE 1 FLIGHTS once, not four requests. Selecting it reads
+// it is one flight, so the row says NO CODE 1 FLIGHT once, not four requests. Selecting it reads
 // NO CODE with the reason. Nothing says a code was sent to anyone.
 // REQ: OA-FLT-065
 #[test]
@@ -126,8 +126,8 @@ fn a_controller_reads_a_flights_code_and_sees_a_refusal_on_the_row() {
     assert_eq!(
         rows,
         [
-            "SELECT 00ABC101 CODE 4001 | NO CODE 1 FLIGHTS",
-            "SELECT 00ABC102 NO CODE: EVERY ISSUABLE CODE IS HELD | NO CODE 1 FLIGHTS"
+            "SELECT 00ABC101 CODE 4001 | NO CODE 1 FLIGHT",
+            "SELECT 00ABC102 NO CODE: EVERY ISSUABLE CODE IS HELD | NO CODE 1 FLIGHT"
         ]
     );
     assert!(

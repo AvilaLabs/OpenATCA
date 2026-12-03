@@ -88,7 +88,27 @@ pub fn code_readout(bank: &CodeBank, key: &FlightKey) -> String {
 
 /// The notice of live flights that hold no code now, when there are any.
 pub fn no_code_notice(flights: usize) -> Option<String> {
-    (flights > 0).then(|| format!("NO CODE {flights} FLIGHTS"))
+    let word = if flights == 1 { "FLIGHT" } else { "FLIGHTS" };
+    (flights > 0).then(|| format!("NO CODE {flights} {word}"))
+}
+
+/// `text` without a trailing ` | NO CODE n FLIGHT` or `... FLIGHTS` (n digits). Text that only
+/// contains ` | NO CODE`, as an operator message may, is left whole.
+fn without_notice(text: &str) -> &str {
+    const LEAD: &str = " | NO CODE ";
+    let Some(at) = text.rfind(LEAD) else {
+        return text;
+    };
+    let tail = text.get(at.saturating_add(LEAD.len())..).unwrap_or("");
+    let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+    let ends = tail
+        .get(digits..)
+        .is_some_and(|rest| rest == " FLIGHT" || rest == " FLIGHTS");
+    if digits > 0 && ends {
+        text.get(..at).unwrap_or(text)
+    } else {
+        text
+    }
 }
 
 /// `text` cut to `width` characters with `notice` as its last part, shown once: a notice already
@@ -98,15 +118,7 @@ pub fn with_notice(text: &str, notice: Option<&str>, width: usize) -> String {
     let Some(notice) = notice else {
         return text.chars().take(width).collect();
     };
-    let mut text = text;
-    if let Some(at) = text.rfind(" | NO CODE ") {
-        if text
-            .get(at..)
-            .is_some_and(|tail| tail.ends_with(" FLIGHTS"))
-        {
-            text = text.get(..at).unwrap_or(text);
-        }
-    }
+    let text = without_notice(text);
     let room = width.saturating_sub(notice.len().saturating_add(3));
     let head: String = text.chars().take(room).collect();
     format!("{head} | {notice}")
