@@ -616,6 +616,17 @@ pub(crate) fn ctl_label(command: CtlCommand) -> String {
     }
 }
 
+/// The console row of an accepted tool entry. A line, ring or readout whose target is not on the
+/// scope is kept and drawn when the target returns, and the row says nothing is drawn now.
+pub(crate) fn ctl_row_text(command: CtlCommand, off_scope: bool) -> String {
+    let label = ctl_label(command);
+    if off_scope {
+        format!("{label}, TARGET NOT ON SCOPE")
+    } else {
+        label
+    }
+}
+
 fn parse_unit(text: &str) -> Result<u32, String> {
     let unit = text
         .parse::<u32>()
@@ -1325,7 +1336,8 @@ impl SessionRunner {
                         oa_sha256::to_hex(&digest)
                     ),
                 )?;
-                self.update_overlay(&ctl_label(command), ordinal, stamp)
+                let off_scope = crate::runtime::regional_ctl_off_scope(&self.runtime, command);
+                self.update_overlay(&ctl_row_text(command, off_scope), ordinal, stamp)
             }
             Err(reason) => self.refusal(ordinal, &reason),
         }
@@ -4097,6 +4109,39 @@ mod entry_console_tests {
         )
         .unwrap_err();
         assert!(error.starts_with("guarded input"), "{error}");
+    }
+
+    // REQ: OA-DSP-117
+    #[test]
+    fn a_tool_row_says_when_a_target_is_not_on_the_scope_and_is_unchanged_when_it_is() {
+        let (mut runner, _output) = runner("ctl-off-scope");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        // 0xFFFFF1 is in no frame of the synthetic session.
+        for (entry, row) in [
+            ("RBL ABC101 ABC102", "RBL SET"),
+            ("RBL ABC101 FFFFF1", "RBL SET, TARGET NOT ON SCOPE"),
+            ("RBL FFFFF1 ABC101", "RBL SET, TARGET NOT ON SCOPE"),
+            ("RBL FFFFF1 41.5,-87.25", "RBL SET, TARGET NOT ON SCOPE"),
+            ("HALO FFFFF1 3", "HALO FFFFF1 3.0 NM, TARGET NOT ON SCOPE"),
+            ("SEP ABC101 FFFFF1", "SEP SET, TARGET NOT ON SCOPE"),
+            ("SEP FFFFF1 ABC102", "SEP SET, TARGET NOT ON SCOPE"),
+            ("HALO ABC101 3", "HALO ABC101 3.0 NM"),
+            ("SEP ABC101 ABC102", "SEP SET"),
+        ] {
+            run(&mut runner, 0, entry);
+            let last = journal(&runner)
+                .lines()
+                .rev()
+                .find(|line| line.starts_with("CONSOLE\t"))
+                .unwrap()
+                .to_owned();
+            assert_eq!(
+                last.rsplit('\t').nth(1).unwrap_or(""),
+                row,
+                "{entry}: {last}"
+            );
+        }
     }
 
     // REQ: OA-DSP-117

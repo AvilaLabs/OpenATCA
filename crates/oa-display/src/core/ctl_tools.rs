@@ -140,6 +140,20 @@ pub fn ctl_is_empty(t: &CtlTools) -> bool {
     t.lines.is_empty() && t.halos.is_empty() && t.seps.is_empty() && t.quick.is_empty()
 }
 
+/// True when an entry names a target that is not in the displayed columns, so the tool is kept
+/// but nothing is drawn for it. A line or readout is off the scope if either target is; a point
+/// is never off the scope. One scan of the address column per named target.
+pub fn ctl_target_off_scope(cmd: CtlCommand, cols: &TargetColumns<'_>) -> bool {
+    let missing = |addr: u32| !cols.addr.contains(&addr);
+    let anchor = |a: Anchor| matches!(a, Anchor::Target(addr) if missing(addr));
+    match cmd {
+        CtlCommand::Line(a, b) => anchor(a) || anchor(b),
+        CtlCommand::Halo(addr, _) => missing(addr),
+        CtlCommand::Sep(a, b) => missing(a) || missing(b),
+        CtlCommand::Trail(_) | CtlCommand::Look(_) | CtlCommand::Clear(_) => false,
+    }
+}
+
 /// The history length the controller set, if any.
 pub fn ctl_trail_n(t: &CtlTools) -> Option<u8> {
     t.trail_n
