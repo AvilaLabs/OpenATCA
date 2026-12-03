@@ -120,6 +120,9 @@ pub struct FlightDriver {
     /// The facility's beacon code bank, from the adaptation package; `None` when it ships none,
     /// and then no code is ever assigned.
     bank: Option<oa_flight::CodeBank>,
+    /// Live flights the bank has refused and that hold no code now, kept so the count is a length
+    /// and not a scan. Empty without a bank; reserved at the table's capacity when one is loaded.
+    unplaced: Vec<oa_flight::FlightKey>,
 }
 
 /// Offers every table of the flight table to the start-time memory check.
@@ -165,6 +168,7 @@ pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, St
         last_receipt_ns: driver.last_receipt_ns,
         capacity: driver.capacity,
         bank: driver.bank.clone(),
+        unplaced: driver.unplaced.clone(),
     })
 }
 
@@ -576,6 +580,7 @@ pub fn flight_driver_new_bounded(
         last_receipt_ns: None,
         capacity: config.flight_capacity,
         bank: None,
+        unplaced: Vec::new(),
     })
 }
 
@@ -623,6 +628,11 @@ pub(crate) fn flight_driver_remove_retired(
     driver.stats.retirements_consumed = driver.stats.retirements_consumed.saturating_add(1);
     if let Some(bank) = driver.bank.as_mut() {
         oa_flight::bank_sync(bank, &driver.table);
+        let table = &driver.table;
+        driver
+            .unplaced
+            .retain(|key| flight_get(table, key).is_some_and(|f| flight_is_live(&f)));
+        give_waiting(driver);
     }
     Ok(Some(removal))
 }
@@ -1025,17 +1035,63 @@ fn flight_apply_validated_event(
 }
 
 /// Gives the flight a beacon code when it is live and holds none; a flight that already holds one
-/// keeps it. A bank that cannot give one is counted in [`FlightDriverStats::beacon_codes_refused`].
-/// With no bank loaded nothing happens.
+/// keeps it. An operation that leaves the flight not live gives its code back in that operation
+/// (only that key is looked up, and only for an ended flight); retirement and sweeps do the same
+/// through `bank_sync`. Every code that comes back goes at once to the flights waiting for one, in
+/// the order they were refused ([`give_waiting`]). A bank that cannot give a code counts the
+/// request in [`FlightDriverStats::beacon_codes_refused`] and the flight waits in `unplaced` until
+/// it holds a code or ends. With no bank loaded nothing happens.
 fn assign_beacon_code(driver: &mut FlightDriver, key: &oa_flight::FlightKey) {
     let Some(bank) = driver.bank.as_mut() else {
         return;
     };
     if !flight_get(&driver.table, key).is_some_and(|f| flight_is_live(&f)) {
+        let held = oa_flight::bank_release(bank, key);
+        if !driver.unplaced.is_empty() {
+            driver.unplaced.retain(|waiting| waiting != key);
+        }
+        if held {
+            give_waiting(driver);
+        }
         return;
     }
-    if oa_flight::bank_assign(bank, &driver.table, key) == Err(oa_flight::BankRefusal::Exhausted) {
-        driver.stats.beacon_codes_refused = driver.stats.beacon_codes_refused.saturating_add(1);
+    match oa_flight::bank_assign(bank, &driver.table, key) {
+        Ok(_) => {
+            if !driver.unplaced.is_empty() {
+                driver.unplaced.retain(|held| held != key);
+            }
+        }
+        Err(oa_flight::BankRefusal::Exhausted) => {
+            driver.stats.beacon_codes_refused = driver.stats.beacon_codes_refused.saturating_add(1);
+            if !driver.unplaced.contains(key) {
+                driver.unplaced.push(*key);
+            }
+        }
+        Err(oa_flight::BankRefusal::NoLiveFlight) => {}
+    }
+}
+
+/// Gives the codes that are free to the waiting flights in the order they were refused, until none
+/// waits or none is free. A waiting flight that is no longer live is dropped from the list. Nothing
+/// is counted as a refusal, and nothing happens when none waits.
+fn give_waiting(driver: &mut FlightDriver) {
+    let Some(bank) = driver.bank.as_mut() else {
+        return;
+    };
+    let mut at = 0;
+    while let Some(key) = driver.unplaced.get(at).copied() {
+        if !flight_get(&driver.table, &key).is_some_and(|f| flight_is_live(&f)) {
+            driver.unplaced.remove(at);
+            continue;
+        }
+        if oa_flight::bank_held(bank) >= oa_flight::bank_size(bank) {
+            return;
+        }
+        if oa_flight::bank_assign(bank, &driver.table, &key).is_ok() {
+            driver.unplaced.remove(at);
+        } else {
+            at = at.saturating_add(1);
+        }
     }
 }
 
@@ -1043,6 +1099,22 @@ fn assign_beacon_code(driver: &mut FlightDriver, key: &oa_flight::FlightKey) {
 /// as they next change; none is given before.
 pub fn flight_driver_set_bank(driver: &mut FlightDriver, bank: oa_flight::CodeBank) {
     driver.bank = Some(bank);
+    driver.unplaced = Vec::with_capacity(driver.capacity);
+}
+
+/// Bytes the list of waiting flights reserves: the table's capacity in keys once a bank is loaded,
+/// nothing before.
+pub fn flight_driver_unplaced_reserved_bytes(driver: &FlightDriver) -> usize {
+    driver
+        .unplaced
+        .capacity()
+        .saturating_mul(core::mem::size_of::<oa_flight::FlightKey>())
+}
+
+/// Live flights that hold no beacon code now because the bank had none to give; zero without a
+/// bank. A length, not a scan.
+pub fn flight_driver_unplaced(driver: &FlightDriver) -> usize {
+    driver.unplaced.len()
 }
 
 /// The beacon code bank, when one is loaded.
@@ -1363,6 +1435,60 @@ pub fn flight_ownership(
     })
 }
 
+/// What the sectors need of every flight in the table, in slot order: the key, the name the data
+/// block shows, the owner and the handoff, read as the ownership line reads them. A freed slot is
+/// left out. One pass over the table; nothing is counted.
+pub fn flight_sector_facts(driver: &FlightDriver) -> Vec<crate::sectors::FlightFact> {
+    use crate::sectors::{FlightFact, HandoffFact, OwnerFact};
+    let table = &driver.table;
+    let mut free = vec![false; table.flights.len()];
+    for slot in &table.free {
+        if let Some(mark) = usize::try_from(*slot).ok().and_then(|at| free.get_mut(at)) {
+            *mark = true;
+        }
+    }
+    table
+        .flights
+        .iter()
+        .zip(free)
+        .filter(|(_, freed)| !freed)
+        .map(|(flight, _)| {
+            let owner_drawn = drawable_unit(&flight.owner);
+            let owner = if flight.owner == [0; 8] && flight.doubt & DOUBT_OWNER == 0 {
+                OwnerFact::Unstated
+            } else if flight.doubt & DOUBT_OWNER != 0 || !owner_drawn {
+                OwnerFact::Doubtful
+            } else {
+                OwnerFact::Stated(flight.owner)
+            };
+            let pending = match flight.ho_state {
+                HO_OFFERED => Some(flight.ho_to),
+                HO_ACCEPTED => Some(flight.ho_to),
+                _ => None,
+            };
+            let handoff = match pending {
+                _ if flight.doubt & DOUBT_HANDOFF != 0 => HandoffFact::Doubtful,
+                Some(to) if !drawable_unit(&to) || to == [0; 8] => HandoffFact::Doubtful,
+                Some(to) => HandoffFact::Open { to },
+                None => HandoffFact::None,
+            };
+            FlightFact {
+                key: flight.key,
+                ident: flight_ident(flight),
+                owner,
+                handoff,
+            }
+        })
+        .collect()
+}
+
+/// The sector the flight's open handoff goes to, or `None` when it has none or the flight is not
+/// held. Without touching any query counter.
+pub fn flight_open_handoff(driver: &FlightDriver, key: &oa_flight::FlightKey) -> Option<[u8; 8]> {
+    let flight = flight_get(&driver.table, key)?;
+    matches!(flight.ho_state, HO_OFFERED | HO_ACCEPTED).then_some(flight.ho_to)
+}
+
 /// Whether the ownership line can draw this unit: uppercase letters and digits, zero padded on
 /// the right. An all-zero unit is not stated, which is a different thing, and also passes.
 fn drawable_unit(unit: &[u8; 8]) -> bool {
@@ -1585,8 +1711,8 @@ mod bank_tests {
     }
 
     // Derivation: the two codes are held, so flight 3 going live is refused and counted once, and
-    // holds none. Flight 1 completes and is retired: its code comes back, the bank is still
-    // consistent, and flight 3's next operation is given that code.
+    // holds none. Flight 1 completes: its code comes back at once and goes to flight 3, which was
+    // waiting; retirement changes nothing and the bank is still consistent.
     // REQ: OA-FLT-048
     #[test]
     fn a_retired_flight_returns_its_code_and_an_exhausted_bank_counts_a_refusal() {
@@ -1606,20 +1732,309 @@ mod bank_tests {
             .expect("whole-millisecond stamps");
         assert_eq!(
             code(&d, 1),
-            Some(freed),
-            "an ended flight holds its code until it is retired"
+            None,
+            "an ended flight gives its code back at once"
         );
+        assert_eq!(
+            code(&d, 3),
+            Some(freed),
+            "and the flight waiting for one is given it"
+        );
+        assert_eq!(flight_driver_unplaced(&d), 0);
+        assert_eq!(flight_driver_stats(&d).beacon_codes_refused, 1);
+        let bank = flight_driver_bank(&d).expect("bank");
+        assert_eq!(oa_flight::bank_held(bank), 2);
+        assert!(oa_flight::bank_check(bank));
         let removal = flight_driver_remove_retired(&mut d, &key_gufi(1), 5_000)
             .expect("retirement is accepted");
         assert!(removal.is_some());
         assert_eq!(code(&d, 1), None);
         let bank = flight_driver_bank(&d).expect("bank");
-        assert_eq!(oa_flight::bank_held(bank), 1);
+        assert_eq!(oa_flight::bank_held(bank), 2);
         assert!(oa_flight::bank_check(bank));
-
         flight_apply_event(&mut d, &event(3, 6_000, 6_000, FlightOperation::SetAddress))
             .expect("whole-millisecond stamps");
         assert_eq!(code(&d, 3), Some(freed));
         assert_eq!(flight_driver_stats(&d).beacon_codes_refused, 1);
+    }
+
+    fn end(d: &mut FlightDriver, gufi: u128, time_ms: i64, operation: FlightOperation) {
+        flight_apply_event(
+            d,
+            &event(
+                gufi,
+                time_ms,
+                u64::try_from(time_ms).unwrap_or(0),
+                operation,
+            ),
+        )
+        .expect("whole-millisecond stamps");
+    }
+
+    fn activate_plan(d: &mut FlightDriver, gufi: u128, time_ms: i64, plan_id: [u8; 12]) {
+        let plan = FlightOperation::SetPlan { plan_id, status: 2 };
+        end(d, gufi, time_ms, plan);
+    }
+
+    // Derivation: a bank of 4001 to 4003. Flights 1 and 2 hold 4001 and 4002. Flight 1 completes
+    // and flight 2 is cancelled: each code is back in the operation that ends the flight, with no
+    // retirement, and the bank holds nothing. A cancelled flight is no longer counted as unplaced.
+    // REQ: OA-FLT-048
+    #[test]
+    fn a_completed_or_cancelled_flight_gives_its_code_back_in_the_same_operation() {
+        let mut d = driver();
+        flight_driver_set_bank(
+            &mut d,
+            oa_flight::bank_parse("RANGE 4001 4003\n").expect("bank"),
+        );
+        activate(&mut d, 1, 1_000);
+        activate(&mut d, 2, 2_000);
+        assert_eq!((code(&d, 1), code(&d, 2)), (Some(0o4001), Some(0o4002)));
+        end(&mut d, 1, 3_000, FlightOperation::Complete);
+        assert_eq!((code(&d, 1), code(&d, 2)), (None, Some(0o4002)));
+        end(&mut d, 2, 4_000, FlightOperation::Cancel);
+        assert_eq!((code(&d, 1), code(&d, 2)), (None, None));
+        let bank = flight_driver_bank(&d).expect("bank");
+        assert_eq!(oa_flight::bank_held(bank), 0);
+        assert_eq!(bank.stats.returned, 2);
+        assert!(oa_flight::bank_check(bank));
+        assert_eq!(flight_driver_unplaced(&d), 0);
+    }
+
+    // Derivation: of 4001 to 4003 flight 1 holds 4001 and ends. It comes back live under a new
+    // plan: the bank's rule is the first free code after the last one issued, 4001, so it is given
+    // 4002 and not its old code, which is the last to be reused.
+    // REQ: OA-FLT-048
+    #[test]
+    fn a_flight_that_ends_and_comes_back_live_is_given_the_next_code_not_its_old_one() {
+        let mut d = driver();
+        flight_driver_set_bank(
+            &mut d,
+            oa_flight::bank_parse("RANGE 4001 4003\n").expect("bank"),
+        );
+        activate(&mut d, 1, 1_000);
+        assert_eq!(code(&d, 1), Some(0o4001));
+        end(&mut d, 1, 2_000, FlightOperation::Complete);
+        assert_eq!(code(&d, 1), None);
+        activate_plan(&mut d, 1, 3_000, *b"PLAN00000009");
+        assert_eq!(code(&d, 1), Some(0o4002));
+    }
+
+    // Derivation: 4 codes, 40 flights, at most 3 live at once (each new flight goes live, then the
+    // flight two before it completes and is retired). Ten times as many flights as codes pass
+    // through; none is refused, none waits for a code, and the bank ends empty and consistent.
+    // A refused flight is counted and waits as unplaced, and leaves the count when it ends.
+    // REQ: OA-FLT-048
+    #[test]
+    fn ten_times_as_many_flights_as_codes_pass_through_with_none_refused() {
+        let mut d = driver();
+        flight_driver_set_bank(
+            &mut d,
+            oa_flight::bank_parse("RANGE 4001 4004\n").expect("bank"),
+        );
+        let mut t = 1_000;
+        for gufi in 1..=40_u128 {
+            t += 1_000;
+            activate(&mut d, gufi, t);
+            assert!(code(&d, gufi).is_some(), "flight {gufi} has a code");
+            if gufi > 2 {
+                let done = gufi - 2;
+                t += 1_000;
+                end(&mut d, done, t, FlightOperation::Complete);
+                flight_driver_remove_retired(&mut d, &key_gufi(done), t)
+                    .expect("retirement is accepted");
+            }
+            assert!(oa_flight::bank_held(flight_driver_bank(&d).expect("bank")) <= 3);
+        }
+        assert_eq!(flight_driver_stats(&d).beacon_codes_refused, 0);
+        assert_eq!(flight_driver_unplaced(&d), 0);
+        assert!(oa_flight::bank_check(flight_driver_bank(&d).expect("bank")));
+    }
+
+    // Derivation: 4001 to 4002 held by flights 1 and 2; flights 3 and 4 are live and refused, so
+    // two flights hold no code. Flight 3 is cancelled: one remains. Flight 1 completes: its code is
+    // free and flight 4, waiting, is given it in that operation, so none remains.
+    // REQ: OA-FLT-048
+    #[test]
+    fn the_flights_without_a_code_are_counted_and_leave_the_count_when_given_one_or_ended() {
+        let mut d = driver();
+        flight_driver_set_bank(
+            &mut d,
+            oa_flight::bank_parse("RANGE 4001 4002\n").expect("bank"),
+        );
+        assert_eq!(flight_driver_unplaced(&d), 0);
+        for (gufi, t) in [(1, 1_000), (2, 2_000), (3, 3_000), (4, 4_000)] {
+            activate(&mut d, gufi, t);
+        }
+        assert_eq!(flight_driver_unplaced(&d), 2);
+        // A second request of the same flight is counted as a request, not as another flight.
+        end(&mut d, 3, 5_000, FlightOperation::SetAddress);
+        assert_eq!(
+            (
+                flight_driver_unplaced(&d),
+                flight_driver_stats(&d).beacon_codes_refused
+            ),
+            (2, 3)
+        );
+        end(&mut d, 3, 6_000, FlightOperation::Cancel);
+        assert_eq!(flight_driver_unplaced(&d), 1);
+        end(&mut d, 1, 7_000, FlightOperation::Complete);
+        // Flight 4 was waiting and is given the freed code when flight 1 ends, not at its next operation.
+        assert_eq!(code(&d, 4), Some(0o4001));
+        assert_eq!(flight_driver_unplaced(&d), 0);
+    }
+
+    // Derivation: of 4001 and 4002 held by flights 1 and 2, flights 3, 4 and 5 are refused in that
+    // order. Flight 3 is cancelled while it waits, so it leaves the line. Flight 1 completes: one code
+    // comes back and goes to flight 4, the first still waiting, not flight 5. Flight 2 completes: flight 5
+    // is given its code. No refusal is counted beyond the three requests.
+    // REQ: OA-FLT-048
+    #[test]
+    fn freed_codes_go_to_the_waiting_flights_in_the_order_they_were_refused() {
+        let mut d = driver();
+        flight_driver_set_bank(
+            &mut d,
+            oa_flight::bank_parse("RANGE 4001 4002\n").expect("bank"),
+        );
+        for (gufi, t) in [(1, 1_000), (2, 2_000), (3, 3_000), (4, 4_000), (5, 5_000)] {
+            activate(&mut d, gufi, t);
+        }
+        assert_eq!(flight_driver_unplaced(&d), 3);
+        assert_eq!(flight_driver_stats(&d).beacon_codes_refused, 3);
+        end(&mut d, 3, 6_000, FlightOperation::Cancel);
+        assert_eq!(flight_driver_unplaced(&d), 2);
+        end(&mut d, 1, 7_000, FlightOperation::Complete);
+        assert_eq!((code(&d, 4), code(&d, 5)), (Some(0o4001), None));
+        assert_eq!(flight_driver_unplaced(&d), 1);
+        end(&mut d, 2, 8_000, FlightOperation::Complete);
+        assert_eq!(code(&d, 5), Some(0o4002));
+        assert_eq!(flight_driver_unplaced(&d), 0);
+        assert_eq!(flight_driver_stats(&d).beacon_codes_refused, 3);
+        assert!(oa_flight::bank_check(flight_driver_bank(&d).expect("bank")));
+    }
+
+    // Derivation: a retirement frees a code through bank_sync and the waiting flight is given it
+    // there too. Flight 1 holds the only code and flight 2 waits. Flight 1 is completed in the table
+    // directly, so the code check never sees it end; the retirement then gives the code to flight 2.
+    // REQ: OA-FLT-048
+    #[test]
+    fn a_retirement_gives_the_codes_it_frees_to_the_waiting_flights() {
+        let mut d = driver();
+        flight_driver_set_bank(
+            &mut d,
+            oa_flight::bank_parse("RANGE 4001 4001\n").expect("bank"),
+        );
+        activate(&mut d, 1, 1_000);
+        activate(&mut d, 2, 2_000);
+        assert_eq!((code(&d, 1), code(&d, 2)), (Some(0o4001), None));
+        let op = oa_flight::op_new(
+            oa_flight::OP_COMPLETE,
+            key_gufi(1),
+            *b"ZAU1",
+            3_000,
+            3_000,
+            9,
+        );
+        flights_apply(&mut d.table, &op);
+        assert_eq!(
+            code(&d, 1),
+            Some(0o4001),
+            "the table alone does not move the bank"
+        );
+        flight_driver_remove_retired(&mut d, &key_gufi(1), 4_000).expect("retired");
+        assert_eq!((code(&d, 1), code(&d, 2)), (None, Some(0o4001)));
+        assert_eq!(flight_driver_unplaced(&d), 0);
+    }
+
+    // Derivation: each operation that leaves a flight not live gives its code back: a completion
+    // from dropped and from departed, a cancellation of an active and of a proposed plan, and a
+    // cancellation by full key; after each the held count falls by one. SET_PLAN asking for an ended
+    // state (4 or 5) is refused by the table as a bad value (apply.rs refuses any state but proposed
+    // or active before a flight is touched), so it cannot end a flight: the code stays. A drop leaves
+    // the flight live and its code too.
+    // REQ: OA-FLT-048
+    #[test]
+    fn every_operation_that_ends_a_flight_gives_its_code_back_and_the_others_do_not() {
+        let mut d = driver();
+        flight_driver_set_bank(
+            &mut d,
+            oa_flight::bank_parse("RANGE 4001 4010\n").expect("bank"),
+        );
+        let held = |d: &FlightDriver| oa_flight::bank_held(flight_driver_bank(d).expect("bank"));
+        for gufi in 1..=4_u128 {
+            activate(&mut d, gufi, 1_000 + i64::try_from(gufi).unwrap_or(0));
+        }
+        activate_plan(&mut d, 5, 1_100, *b"PLAN00000005");
+        assert_eq!(held(&d), 5);
+        end(
+            &mut d,
+            1,
+            2_000,
+            FlightOperation::SetPlan {
+                plan_id: *b"PLAN00000001",
+                status: 4,
+            },
+        );
+        end(
+            &mut d,
+            1,
+            2_001,
+            FlightOperation::SetPlan {
+                plan_id: *b"PLAN00000001",
+                status: 5,
+            },
+        );
+        assert_eq!(
+            flight_driver_report(&d)
+                .refused_by_operation_reason
+                .iter()
+                .sum::<u64>(),
+            2
+        );
+        end(&mut d, 1, 2_002, FlightOperation::Drop);
+        assert!(code(&d, 1).is_some());
+        assert_eq!(held(&d), 5);
+        end(&mut d, 1, 3_000, FlightOperation::Complete);
+        assert_eq!((code(&d, 1), held(&d)), (None, 4));
+        end(&mut d, 2, 3_001, FlightOperation::Depart);
+        end(&mut d, 2, 3_002, FlightOperation::Complete);
+        assert_eq!((code(&d, 2), held(&d)), (None, 3));
+        end(&mut d, 3, 3_003, FlightOperation::Cancel);
+        assert_eq!((code(&d, 3), held(&d)), (None, 2));
+        let by_key = FlightOperation::CancelPlanByKey {
+            key: key_gufi(4),
+            plan_id: *b"PLAN00000004",
+        };
+        end(&mut d, 4, 3_004, by_key);
+        assert_eq!((code(&d, 4), held(&d)), (None, 1));
+        end(
+            &mut d,
+            6,
+            3_005,
+            FlightOperation::SetPlan {
+                plan_id: *b"PLAN00000006",
+                status: 1,
+            },
+        );
+        assert!(code(&d, 6).is_some());
+        end(&mut d, 6, 3_006, FlightOperation::Cancel);
+        assert_eq!((code(&d, 6), held(&d)), (None, 1));
+        assert!(oa_flight::bank_check(flight_driver_bank(&d).expect("bank")));
+    }
+
+    // Derivation: a flight key is 64 bytes and the list
+    // holds one per flight the table can hold (8 here), nothing before a bank is loaded.
+    // REQ: OA-FLT-048
+    #[test]
+    fn the_waiting_list_reserves_one_key_per_flight_of_the_table_and_only_with_a_bank() {
+        let mut d = driver();
+        assert_eq!(flight_driver_unplaced_reserved_bytes(&d), 0);
+        flight_driver_set_bank(
+            &mut d,
+            oa_flight::bank_parse("RANGE 4001 4002\n").expect("bank"),
+        );
+        let key = core::mem::size_of::<oa_flight::FlightKey>();
+        assert_eq!(key, 64);
+        assert_eq!(flight_driver_unplaced_reserved_bytes(&d), 8 * key);
     }
 }

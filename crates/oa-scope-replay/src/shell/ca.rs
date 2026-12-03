@@ -15,7 +15,7 @@ use oa_ca::{
     F_UNCERTAIN, MAX_VOLUMES,
 };
 use oa_display::core::list::ALIGN_RIGHT;
-use oa_display::core::safety::build_ca_status;
+use oa_display::core::safety::{build_ca_status_with, CaStatusPlace};
 use oa_display::traffic::{
     flash_at, targets_columns, AlertState, BlockAlertMark, BlockMarks, TargetColumns, NO_ALT,
     NO_U16, NO_VRATE, T_COAST, T_UNCERTAIN,
@@ -178,6 +178,7 @@ pub fn replay_ca_cycle(r: &Replay, ca: &mut ReplayCa, t_ns: i64) -> u64 {
                         conflict: AlertState::Unacknowledged,
                         terrain: AlertState::None,
                         altitude: AlertState::None,
+                        route: AlertState::None,
                     },
                 );
             }
@@ -205,14 +206,18 @@ pub fn replay_ca_status(
     open: u64,
 ) -> Result<(), ReplayError> {
     let x = (r.cfg.width as i32 - RIGHT_MARGIN_PX).saturating_mul(16);
-    build_ca_status(
+    let place = CaStatusPlace {
+        at: (x, ROW_PX * 16),
+        align: ALIGN_RIGHT,
+    };
+    build_ca_status_with(
         &mut r.list,
         &ca.states,
         &ca.inhibits,
         t_ns,
         open,
-        (x, ROW_PX * 16),
-        ALIGN_RIGHT,
+        place,
+        &r.sizes,
     )?;
     Ok(())
 }

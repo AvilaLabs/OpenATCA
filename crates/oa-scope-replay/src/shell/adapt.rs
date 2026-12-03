@@ -220,13 +220,16 @@ pub fn row_vrate_fpm(o: u16, vrate_fpm: f32, var_fps2: f32) -> i16 {
 }
 
 /// The columns of a tracker output the display needs, as slices; the radius and flag columns are
-/// filled into `buf`.
+/// filled into `buf`. A table made with `output_new_with_meas` gives each row the time of the
+/// newest measurement the tracker applied to its track (OA-TRK-430); any other gives none.
 pub fn row_columns<'a>(out: &'a TrackOutput, buf: &'a mut ColumnBuf) -> RowColumns<'a> {
     row_columns_inner(out, buf, None)
 }
 
-/// As [`row_columns`], with each row's measurement time taken from `index`, so a row shows
-/// `OLD nn` only when its newest measurement really is that old.
+/// As [`row_columns`], with each row's measurement time taken from the tracker's own column when
+/// the table has one, and otherwise from `index` (the newest measurement heard, refused ones
+/// included, so never older than the tracker's view), so a row shows `OLD nn` only when its
+/// newest measurement really is that old.
 pub fn row_columns_with_meas<'a>(
     out: &'a TrackOutput,
     buf: &'a mut ColumnBuf,
@@ -241,7 +244,9 @@ fn row_columns_inner<'a>(
     index: Option<&MeasIndex>,
 ) -> RowColumns<'a> {
     buf.meas_ns.clear();
-    if let Some(index) = index {
+    let own = out.record_meas && out.meas_ns.len() == out.t_ns.len();
+    // The caller's index is read only when the table has no column of its own.
+    if let (false, Some(index)) = (own, index) {
         buf.meas_ns.extend(
             out.addr
                 .iter()
@@ -275,8 +280,13 @@ fn row_columns_inner<'a>(
         alt_ft: &out.alt_ft,
         vrate_fpm: &buf.vrate_fpm,
         flags: &buf.flags,
-        // The tracker's output carries no measurement time; a caller that has one passes an index.
-        meas_ns: index.map(|_| buf.meas_ns.as_slice()),
+        // The tracker's own column when it recorded one (OA-TRK-430); else the caller's index;
+        // else none, which the display shows as `OLD?`.
+        meas_ns: if own {
+            Some(out.meas_ns.as_slice())
+        } else {
+            index.map(|_| buf.meas_ns.as_slice())
+        },
     }
 }
 

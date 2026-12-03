@@ -15,12 +15,24 @@ pub mod ca_console;
 mod ca_onset;
 mod checkpoint;
 pub mod cli;
+pub mod code_bank_session;
+#[cfg(test)]
+mod code_bank_session_tests;
 pub mod commands;
 pub mod conflict_probe;
+pub mod crda_session;
+#[cfg(test)]
+mod crda_session_tests;
 pub mod entry_audit;
 pub mod feed_gap;
 pub mod final_monitor;
 pub mod flight;
+#[cfg(test)]
+mod frame_buffer_tests;
+pub mod hold_console;
+pub mod holds;
+#[cfg(test)]
+mod holds_tests;
 pub mod input;
 pub mod input_log;
 mod input_log_codec;
@@ -63,15 +75,27 @@ pub mod recordings_cli;
 pub mod recordings_reader;
 pub mod recordings_stream;
 pub mod route;
+pub mod route_conform;
+#[cfg(test)]
+mod route_session_tests;
 pub mod runtime;
 pub mod scale_clip;
 pub mod scale_heap;
 pub mod scale_load;
+#[cfg(test)]
+mod scale_measure_tests;
 pub mod scale_memory;
+pub mod scale_recovery;
 pub mod scale_resident;
+pub mod scale_response;
 pub mod scale_run;
 pub mod scale_stages;
+pub mod sector_console;
+pub mod sectors;
+#[cfg(test)]
+mod sectors_tests;
 pub mod session;
+mod strip_row;
 pub mod surveillance;
 pub mod track_counts;
 

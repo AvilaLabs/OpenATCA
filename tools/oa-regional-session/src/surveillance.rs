@@ -5,7 +5,7 @@ use crate::block_grid::{
     BlockGrid, BLOCK_GRID_TEXT_ENTRIES, BLOCK_KIND_LABEL, BLOCK_KIND_PLACED, BLOCK_KIND_PRIORITY,
     BLOCK_KIND_SYMBOL,
 };
-use crate::block_marks::{flash_clock_ns, scene_marks, SceneMarks};
+use crate::block_marks::{flash_clock_ns, held_ownership_marks, scene_marks, SceneMarks};
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
 use crate::track_counts::{
     alert_track_lost_text, tracker_stats_delta, tracks_not_shown_text, LostAlertTrack,
@@ -20,8 +20,9 @@ use oa_ca::{
 use oa_display::core::font::{self, TextBounds};
 use oa_display::core::list::DisplayList;
 use oa_display::core::ownership::{
-    build_ownership_line, ownership_line_fits, OwnershipLine, OwnershipStatus,
+    build_ownership_line_with, ownership_line_fits_with, OwnershipLine, OwnershipStatus,
 };
+use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_display::core::project::{project, Projection};
 use oa_display::core::raster::frame_digest;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
@@ -48,7 +49,7 @@ use oa_track::{
     NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The largest aircraft key: 24 address bits plus the non-ICAO bit 24 (`oa_adsb::NON_ICAO`). An
 /// anonymous address is tracked under its own key, never equal to an ICAO address.
@@ -191,7 +192,6 @@ pub const MAX_PRESENTATION_UPDATES: usize = 8192;
 const MAX_PAIRS: usize = MAX_TRACKS * (MAX_TRACKS - 1) / 2;
 const CA_CONNECTOR_LAYER: u8 = 12;
 const CA_LABEL_LAYER: u8 = 15;
-const CA_LABEL_SIZE: u8 = 10;
 /// Bytes of a CA label: `CA`. Who the pair is, and doubt about it, are in the CA list and the
 /// connector (dashed for doubt), because a label with two identities cannot be kept clear of the
 /// other text of a dense scope.
@@ -206,11 +206,8 @@ const CA_DASHED_CONNECTORS: usize = 64;
 /// Rows of the CA list below its heading. More active pairs than this are counted in the heading
 /// (`CA n (+k NOT LISTED)`), problem pairs first so a pair that cannot be drawn is never the one
 /// left off.
-const CA_LIST_ROWS: usize = 8;
-const CA_LIST_SIZE: u8 = 10;
-/// Row pitch: the height of a size 10 text row, so rows never overlap.
-const CA_LIST_PITCH_PX: i32 = 16;
-const CA_LIST_MARGIN_PX: i32 = 8;
+const CA_LIST_ROWS: usize = oa_display::core::alert_list::ROWS;
+const CA_LIST_MARGIN_PX: i32 = oa_display::core::alert_list::MARGIN_PX;
 /// Bytes of the list heading (`CA 4294967295 (+4294967295 NOT LISTED)` is 38) and of one row
 /// (two eight-character identities, `/`, `?` and ` NO POSITION`).
 const CA_LIST_HEADING_BYTES: usize = 40;
@@ -218,7 +215,7 @@ const CA_LIST_ROW_BYTES: usize = 33;
 /// Bytes of the note `CA DOUBT NOT DASHED 4294967295` under the CA heading.
 const CA_DOUBT_NOTE_BYTES: usize = 32;
 /// Rows of the MSAW list below its heading `LA <n>`, with the same overflow rule as the CA list.
-const MSAW_LIST_ROWS: usize = 8;
+const MSAW_LIST_ROWS: usize = oa_display::core::alert_list::ROWS;
 /// Bytes of the MSAW heading and of one row: an identity of at most eight characters, ` WARNING`
 /// (or ` CAUTION`, ` LOST`), `?` and ` NO POSITION`.
 const MSAW_LIST_HEADING_BYTES: usize = 40;
@@ -403,6 +400,8 @@ pub struct Surveillance {
     /// The frame's row buffers, kept between frames so each frame reuses them instead of
     /// allocating and freeing them; `None` until the first frame, and after a frame that failed.
     frame_scratch: Option<FrameScratch>,
+    /// The frame's address index buffers, kept like `frame_scratch`.
+    frame_index: Option<FrameIndex>,
     overlay_base: Option<OverlayBase>,
     presentation_updates: usize,
     map_labels_yielded: usize,
@@ -410,6 +409,9 @@ pub struct Surveillance {
     data_blocks_decluttered: usize,
     /// The selected flight's ownership line did not fit the frame at the last control redraw.
     ownership_clipped: bool,
+    /// The text sizes every row of the session is drawn at: today's unless a position profile
+    /// was set before the first frame ([`surveillance_set_position`]).
+    sizes: TextSizes,
     /// The selected flight's ownership, set by the runtime before each control redraw; none draws
     /// no line. It is overlay input only: the observed frame and its base never carry it.
     ownership: Option<OwnershipLine>,
@@ -439,6 +441,28 @@ pub struct Surveillance {
     /// address and never more than the profile's track capacity; an entry goes with its track, so
     /// a slot the tracker reuses starts from nothing.
     alt_conform: BTreeMap<u32, AltConformSlot>,
+    /// The frame on which each raised level bust alert was first raised, by address: the order of
+    /// the strip's `ALT` line (longest raised first). Only raised alerts have an entry.
+    alt_raised: BTreeMap<u32, u64>,
+    /// The aircraft named on the strip's `ALT` line this frame, in its order (OA-DSP-118).
+    notice_alt: Vec<String>,
+    /// The route conformance (OA-FLT-062), present only when the run gave every setting.
+    route_conform: Option<Box<crate::route_conform::RouteConform>>,
+    /// The route conformance lines of the status strip for this frame; empty when not configured.
+    notice_route: Option<crate::route_conform::RouteStatus>,
+    /// The holds notice of this cutoff (OA-DSP-125); `None` unless the run has hold limits and a
+    /// hold has a passed EFC or a gone flight, or its list was refused.
+    notice_hold: Option<String>,
+    /// Live flights holding no beacon code, `None` without a bank or when there are none
+    /// (OA-FLT-065); the last part of the track-loss row, and the first to give way.
+    notice_codes: Option<String>,
+    /// The converging-runway ghosts to draw and their status text (OA-DSP-130); `None` unless the
+    /// run gave a CRDA config. Display only: nothing here is read by any safety net.
+    crda: Option<Box<CrdaDraw>>,
+    /// The owner sectors the position of this scope holds (OA-FLT-063); `None` unless the run has
+    /// a sector config and the console has said which position it is. When set, a flight is owned
+    /// if its owner is one of these, instead of the profile's `scope_unit`.
+    scope_sectors: Option<Vec<[u8; 8]>>,
     /// Aircraft whose first report the tracker holds unconfirmed, drawn as a plain display-only
     /// symbol until the tracker confirms the track or the report ages out. Display only: nothing
     /// here is read by the tracker, conflict alert or terrain warning.
@@ -838,12 +862,14 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         completed: source.completed,
         failed: source.failed,
         frame_scratch: None,
+        frame_index: None,
         overlay_base: source.overlay_base,
         presentation_updates: source.presentation_updates,
         map_labels_yielded: source.map_labels_yielded,
         data_blocks_not_placed: source.data_blocks_not_placed,
         data_blocks_decluttered: source.data_blocks_decluttered,
         ownership_clipped: source.ownership_clipped,
+        sizes: source.sizes,
         ownership: source.ownership,
         probe_banner: source.probe_banner,
         priority_text_start: source.priority_text_start,
@@ -870,6 +896,14 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         baro_table_full: source.baro_table_full,
         track_callsigns: source.track_callsigns.clone(),
         alt_conform: source.alt_conform.clone(),
+        alt_raised: source.alt_raised.clone(),
+        notice_alt: source.notice_alt.clone(),
+        route_conform: source.route_conform.clone(),
+        notice_route: source.notice_route.clone(),
+        notice_hold: source.notice_hold.clone(),
+        notice_codes: source.notice_codes.clone(),
+        crda: source.crda.clone(),
+        scope_sectors: source.scope_sectors.clone(),
         first_reports: source.first_reports.clone(),
         first_reports_enabled: source.first_reports_enabled,
         first_reports_expired: source.first_reports_expired,
@@ -990,11 +1024,11 @@ fn note_first_report(
 
 /// Before a frame: drops the first reports whose aircraft the tracker now holds confirmed, and
 /// expires those older than [`FIRST_REPORT_LIFETIME_NS`] (counted).
-fn settle_first_reports(s: &mut Surveillance, time_ns: i64, live: &BTreeSet<u32>) {
+fn settle_first_reports(s: &mut Surveillance, time_ns: i64, live: &[u32]) {
     s.first_reports_shown = 0;
     let mut expired = 0u64;
     s.first_reports.retain(|address, report| {
-        if live.contains(address) {
+        if live.binary_search(address).is_ok() {
             return false;
         }
         let aged = time_ns
@@ -1336,12 +1370,15 @@ pub(crate) struct SurveillanceTextRow {
 }
 
 /// The row buffers of one frame that do not leave the frame, each sized for `max_tracks` rows: the
-/// tracker snapshot, the conflict-alert rows and the terrain-warning rows. Cleared, not freed, at
-/// the end of a frame (OA-TRK-421 style buffer sizing; a full buffer is refused as it was).
+/// tracker snapshot, the conflict-alert rows, the terrain-warning rows and the two address lists
+/// the frame's accounting reads. Cleared, not freed, at the end of a frame (OA-TRK-421 style
+/// buffer sizing; a full buffer is refused as it was).
 struct FrameScratch {
     snapshot: TrackOutput,
     ca_rows: Vec<CaTrack>,
     msaw_rows: Vec<oa_msaw::MsawTrack>,
+    live_without_row: Vec<u32>,
+    live_now: Vec<u32>,
 }
 
 impl FrameScratch {
@@ -1350,6 +1387,8 @@ impl FrameScratch {
             snapshot: output_new(max_tracks),
             ca_rows: Vec::with_capacity(max_tracks),
             msaw_rows: Vec::with_capacity(max_tracks),
+            live_without_row: Vec::with_capacity(max_tracks),
+            live_now: Vec::with_capacity(max_tracks),
         }
     }
 
@@ -1359,6 +1398,41 @@ impl FrameScratch {
         self.snapshot.overflow = 0;
         self.ca_rows.clear();
         self.msaw_rows.clear();
+        self.live_without_row.clear();
+        self.live_now.clear();
+    }
+}
+
+/// One live confirmed track as the frame's index holds it: its address, its place in the tracker's
+/// slot order (so a repeated address resolves to the later one, as a map insert does) and the
+/// time of its newest source.
+#[derive(Clone, Copy)]
+struct LiveRow {
+    address: u32,
+    order: usize,
+    newest_ns: i64,
+}
+
+/// The address-ordered index of a frame: the newest row of each address stamped at the frame
+/// time (address, row index), and the live confirmed tracks. Sorted vectors that keep their room
+/// between frames, in place of the per-frame maps they replaced (RULESET C3); iteration order is
+/// the maps' (ascending address).
+struct FrameIndex {
+    latest: Vec<(u32, usize)>,
+    live: Vec<LiveRow>,
+}
+
+impl FrameIndex {
+    fn new(max_tracks: usize) -> Self {
+        Self {
+            latest: Vec::with_capacity(max_tracks),
+            live: Vec::with_capacity(max_tracks.saturating_add(1)),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.latest.clear();
+        self.live.clear();
     }
 }
 
@@ -1376,11 +1450,11 @@ struct PreparedFrameRows {
     duplicate_rows_replaced: u32,
     /// Live confirmed tracks that had no row stamped at the frame time, by address.
     live_without_row: Vec<u32>,
-    /// Every live confirmed track's address.
-    live_now: BTreeSet<u32>,
+    /// Every live confirmed track's address, ascending.
+    live_now: Vec<u32>,
 }
 
-struct ProductCycleContext<'a, 'policy> {
+struct ProductCycleContext<'a, 'policy, 'src> {
     time_ns: i64,
     include_surveillance: bool,
     track_health_period_ns: i64,
@@ -1388,6 +1462,8 @@ struct ProductCycleContext<'a, 'policy> {
     ca_rows: &'a [CaTrack],
     msaw_rows: &'a [oa_msaw::MsawTrack],
     policy_for_track: Option<&'a mut TrafficPolicySelector<'policy>>,
+    /// Where the route conformance asks for a track's flight and route; `None` when it is off.
+    route_source: Option<&'a mut (dyn crate::route_conform::RouteSource + 'src)>,
     /// Aircraft the nets did not see this frame: told to both nets as rows lost before them.
     tracks_not_shown: u32,
 }
@@ -1545,6 +1621,13 @@ fn err(e: impl std::fmt::Debug) -> String {
 pub(crate) fn regional_status_plan(
 ) -> Result<oa_display::core::status_strip::RegionalStatusPlan, String> {
     oa_display::core::status_strip::regional_status_plan().map_err(err)
+}
+
+/// The strip plan for rows drawn at `sizes`; today's plan at today's sizes.
+pub(crate) fn regional_status_plan_for(
+    sizes: &TextSizes,
+) -> Result<oa_display::core::status_strip::RegionalStatusPlan, String> {
+    oa_display::core::status_strip::regional_status_plan_with(sizes).map_err(err)
 }
 
 /// The longest age, nanoseconds, at which any consumer takes a barometric altitude: MSAW holds a
@@ -1807,6 +1890,14 @@ pub fn surveillance_new_with_profile_and_ca(
         baro_table_full: 0,
         track_callsigns: BTreeMap::new(),
         alt_conform: BTreeMap::new(),
+        alt_raised: BTreeMap::new(),
+        notice_alt: Vec::new(),
+        route_conform: None,
+        notice_route: None,
+        notice_hold: None,
+        notice_codes: None,
+        crda: None,
+        scope_sectors: None,
         first_reports: BTreeMap::new(),
         first_reports_enabled: true,
         first_reports_expired: 0,
@@ -1838,12 +1929,14 @@ pub fn surveillance_new_with_profile_and_ca(
         completed: true,
         failed: false,
         frame_scratch: None,
+        frame_index: None,
         overlay_base: None,
         presentation_updates: 0,
         map_labels_yielded: 0,
         data_blocks_not_placed: 0,
         data_blocks_decluttered: 0,
         ownership_clipped: false,
+        sizes: TEXT_SIZES_TODAY,
         ownership: None,
         probe_banner: oa_display::core::safety::ProbeBanner::default(),
         priority_text_start: None,
@@ -1913,7 +2006,6 @@ const PROFILE_ROWS: [(&str, bool); 14] = [
     ("legend and hidden legend", false),
     ("ownership line", false),
     ("status area", false),
-    // The coast list has no size in `TextSizes` yet; it waits for the console branch.
     ("coast list", false),
     ("regional strip rows", false),
     ("alert marker headings", false),
@@ -2059,6 +2151,8 @@ pub(crate) struct FurnitureLayout {
     pub status_bottom_px: i32,
     /// Characters of the widest coast list row and of the widest status area row.
     pub coast_chars: usize,
+    /// Text size and row pitch of the coast list, pixels.
+    pub coast_size: u8,
     pub status_chars: usize,
 }
 
@@ -2066,18 +2160,39 @@ pub(crate) struct FurnitureLayout {
 /// bounds already clear each other by 2 px, and the operator frame (800 by 600) has no pixel to spare.
 const FURNITURE_GAP_PX: i32 = 4;
 
+/// The pitch the furniture layout stands on if the alert list's pitch cannot be had: `i32::MAX / 64`
+/// (33_554_431), written out so the layout's sums stay inside `i32`. `pitch_px` cannot fail for a
+/// `u8` size, so this is a bound, not a value any input reaches.
+const PITCH_FALLBACK_PX: i32 = 33_554_431;
+
 pub(crate) fn furniture_layout(top_inset_px: u32) -> FurnitureLayout {
+    furniture_layout_with(top_inset_px, &TEXT_SIZES_TODAY)
+}
+
+/// [`furniture_layout`] with the alert lists at `sizes.alert_list`: their pitch follows the size,
+/// so the coast list and the status area stand lower by what the lists grow.
+pub(crate) fn furniture_layout_with(top_inset_px: u32, sizes: &TextSizes) -> FurnitureLayout {
     use oa_display::core::{coast_list as coast, status_area as status};
     let top = i32::try_from(top_inset_px).unwrap_or(i32::MAX);
-    let list_rows = |rows: usize| i32::try_from(rows).unwrap_or(i32::MAX) * CA_LIST_PITCH_PX;
+    let pitch = alert_list_pitch(sizes.alert_list).unwrap_or(PITCH_FALLBACK_PX);
+    let list_rows = |rows: usize| {
+        i32::try_from(rows)
+            .unwrap_or(i32::MAX / 64)
+            .saturating_mul(pitch)
+    };
     // The MSAW list: heading and its rows. The CA list: heading, its doubt note and its rows.
     let msaw_end = top + CA_LIST_MARGIN_PX + list_rows(1 + MSAW_LIST_ROWS);
     let ca_end = top + CA_LIST_MARGIN_PX + list_rows(1 + 1 + CA_LIST_ROWS);
     let coast_top_px = msaw_end + FURNITURE_GAP_PX;
     let status_top_px = ca_end + FURNITURE_GAP_PX;
-    let coast_end = coast_top_px
-        + i32::try_from(coast::COAST_LIST_MAX_DRAWN_ROWS).unwrap_or(i32::MAX)
-            * coast::COAST_LIST_PITCH_PX;
+    let coast_pitch = coast::coast_list_pitch_px(sizes.coast_list)
+        .and_then(|p| i32::try_from(p).ok())
+        .unwrap_or(i32::MAX / 64);
+    let coast_end = coast_top_px.saturating_add(
+        i32::try_from(coast::COAST_LIST_MAX_DRAWN_ROWS)
+            .unwrap_or(i32::MAX / 64)
+            .saturating_mul(coast_pitch),
+    );
     let status_end = status_top_px
         + i32::try_from(status::STATUS_ROWS).unwrap_or(i32::MAX) * status::STATUS_AREA_PITCH_PX;
     FurnitureLayout {
@@ -2086,8 +2201,16 @@ pub(crate) fn furniture_layout(top_inset_px: u32) -> FurnitureLayout {
         coast_bottom_px: coast_end,
         status_bottom_px: status_end,
         coast_chars: coast::COAST_LIST_MAX_CHARS,
+        coast_size: sizes.coast_list,
         status_chars: status::STATUS_AREA_MAX_CHARS,
     }
+}
+
+/// The row pitch of the alert lists at text size `size`: 16 px at 10, growing with the size.
+fn alert_list_pitch(size: u8) -> Result<i32, String> {
+    oa_display::core::alert_list::pitch_px(size)
+        .and_then(|pitch| i32::try_from(pitch).ok())
+        .ok_or_else(|| "alert list row pitch overflows".to_owned())
 }
 
 /// The padded bounds, left and right, of one text row at `size` of `chars` characters.
@@ -2111,7 +2234,7 @@ fn furniture_width_clear(layout: FurnitureLayout, width: i32) -> bool {
     use oa_display::core::list::{ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT};
     let coast = furniture_span_px(
         oa_display::core::coast_list::COAST_LIST_LEFT_PX,
-        oa_display::core::coast_list::COAST_LIST_SIZE,
+        layout.coast_size,
         ALIGN_LEFT,
         layout.coast_chars,
     );
@@ -2314,6 +2437,11 @@ pub fn surveillance_alert_control(
         audit,
         command,
     )
+}
+
+/// The session clock: the time of the last cutoff, or `None` before the first.
+pub(crate) fn surveillance_clock_ns(s: &Surveillance) -> Option<i64> {
+    s.previous_ns
 }
 
 /// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
@@ -2549,6 +2677,13 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_lost_tracks.clear();
     s.notice_refused_inputs = None;
     s.notice_log_stopped = None;
+    s.notice_route = None;
+    s.notice_alt.clear();
+    s.notice_hold = None;
+    s.notice_codes = None;
+    if let Some(crda) = s.crda.as_deref_mut() {
+        crda.clear();
+    }
     s.data_blocks_decluttered = 0;
     s.ownership_clipped = false;
     s.priority_text_start = None;
@@ -2882,6 +3017,106 @@ fn replace_latest_row(
     Ok(replaced)
 }
 
+/// The newest row of each address stamped at the frame time, as `(address, row index)` ascending
+/// by address, written into `latest` (empty, with its room); the number of rows a later row of the
+/// same address replaced. Refused as before: a row the columns do not have, and more addresses
+/// than `max_tracks`. Rows are gathered and sorted in place; only when more rows than `max_tracks`
+/// are stamped at the frame time, or a column is short, is the exact map walk used instead (it
+/// allocates), so that every refusal is the one it always was.
+fn index_current_rows(
+    latest: &mut Vec<(u32, usize)>,
+    frame_output: &TrackOutput,
+    time_ns: i64,
+    max_tracks: usize,
+    hidden: impl Fn(u32) -> bool,
+) -> Result<u32, String> {
+    // C7: no more than MAX_DRAIN_ROWS records are scanned; only the current tick is admitted.
+    let mut in_room = true;
+    for (i, &time) in frame_output.t_ns.iter().enumerate() {
+        if time != time_ns {
+            continue;
+        }
+        let Ok(address) = required(&frame_output.addr, i) else {
+            in_room = false;
+            break;
+        };
+        if hidden(address) {
+            continue;
+        }
+        if latest.len() >= max_tracks {
+            in_room = false;
+            break;
+        }
+        latest.push((address, i));
+    }
+    if !in_room {
+        latest.clear();
+        let mut last = BTreeMap::new();
+        let mut replaced = 0u32;
+        for (i, &time) in frame_output.t_ns.iter().enumerate() {
+            if time == time_ns {
+                let address = required(&frame_output.addr, i)?;
+                if hidden(address) {
+                    continue;
+                }
+                if replace_latest_row(&mut last, address, i, max_tracks)? {
+                    replaced = replaced.saturating_add(1);
+                }
+            }
+        }
+        latest.extend(last);
+        return Ok(replaced);
+    }
+    let rows = latest.len();
+    latest.sort_unstable();
+    // Rows sort by (address, index): of a repeated address the last survives.
+    latest.dedup_by(|later, kept| {
+        let same = later.0 == kept.0;
+        if same {
+            *kept = *later;
+        }
+        same
+    });
+    Ok(u32::try_from(rows - latest.len()).unwrap_or(u32::MAX))
+}
+
+/// The live confirmed tracks as `(address, newest source time)` pairs, ascending by address, in
+/// `live` (empty, with its room). A repeated address keeps its later pair. At most `max_tracks + 1`
+/// pairs are read, so more than `max_tracks` addresses is refused without reading the rest.
+fn index_live_tracks(
+    live: &mut Vec<LiveRow>,
+    tracks: impl Iterator<Item = (u32, i64)>,
+    max_tracks: usize,
+) -> Result<(), String> {
+    live.extend(tracks.take(max_tracks.saturating_add(1)).enumerate().map(
+        |(order, (address, newest_ns))| LiveRow {
+            address,
+            order,
+            newest_ns,
+        },
+    ));
+    live.sort_unstable_by_key(|row| (row.address, row.order));
+    live.dedup_by(|later, kept| {
+        let same = later.address == kept.address;
+        if same {
+            *kept = *later;
+        }
+        same
+    });
+    if live.len() > max_tracks {
+        return Err("tracker live identity budget exceeded".into());
+    }
+    Ok(())
+}
+
+/// Forgets the ground transitions of aircraft that are not live.
+fn prune_ground_to_live(ground: &mut BTreeMap<u32, GroundCausality>, live: &[LiveRow]) {
+    ground.retain(|address, _| {
+        live.binary_search_by_key(address, |row| row.address)
+            .is_ok()
+    });
+}
+
 fn output_row(o: &TrackOutput, i: usize) -> Result<OutRow, String> {
     Ok(OutRow {
         t_ns: required(&o.t_ns, i)?,
@@ -3131,12 +3366,25 @@ fn push_ca_connector(
     Ok(())
 }
 
+#[cfg(test)]
 fn render_ca_overlay(
     list: &mut oa_display::core::list::DisplayList,
     projection: &oa_display::core::project::Projection,
     alerts: &[oa_ca::Alert],
     tracks: &[ObservedTrack],
     states: &mut Vec<CaPairState>,
+) -> Result<CaOverlayStats, String> {
+    render_ca_overlay_with(list, projection, alerts, tracks, states, &TEXT_SIZES_TODAY)
+}
+
+/// [`render_ca_overlay`] with the `CA` label drawn at `sizes.pair_label`.
+fn render_ca_overlay_with(
+    list: &mut oa_display::core::list::DisplayList,
+    projection: &oa_display::core::project::Projection,
+    alerts: &[oa_ca::Alert],
+    tracks: &[ObservedTrack],
+    states: &mut Vec<CaPairState>,
+    sizes: &TextSizes,
 ) -> Result<CaOverlayStats, String> {
     let mut stats = CaOverlayStats {
         pairs_examined: u32::try_from(alerts.len()).map_err(|_| "CA alert count overflow")?,
@@ -3182,12 +3430,12 @@ fn render_ca_overlay(
         let mid_y = ((i64::from(point_a.1) + i64::from(point_b.1)) / 2) as i32;
         let label_x = mid_x.clamp(rect.0, rect.2);
         let label_y = mid_y
-            .saturating_sub(i32::from(CA_LABEL_SIZE / 2) * 16)
+            .saturating_sub(i32::from(sizes.pair_label / 2) * 16)
             .clamp(rect.1, rect.3);
         oa_display::core::list::push_text(
             list,
             (label_x, label_y),
-            CA_LABEL_SIZE,
+            sizes.pair_label,
             oa_display::core::list::ALIGN_CENTRE,
             oa_display::core::palette::ALERT,
             CA_LABEL_LAYER,
@@ -3240,6 +3488,7 @@ fn ca_list_row(alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) -> Str
 /// on the scope, are the ones left off. When `doubt_solid` doubted connectors were drawn solid
 /// because of the dash cap, the row under the heading says `CA DOUBT NOT DASHED <n>`. Nothing is
 /// drawn for no pairs.
+#[cfg(test)]
 fn render_ca_list(
     list: &mut oa_display::core::list::DisplayList,
     projection: &oa_display::core::project::Projection,
@@ -3247,6 +3496,26 @@ fn render_ca_list(
     names: &CaNames,
     doubt_solid: u32,
 ) -> Result<CaListStats, String> {
+    render_ca_list_with(
+        list,
+        projection,
+        pairs,
+        names,
+        doubt_solid,
+        &TEXT_SIZES_TODAY,
+    )
+}
+
+/// [`render_ca_list`] with the rows at `sizes.alert_list` on the pitch that follows it.
+fn render_ca_list_with(
+    list: &mut oa_display::core::list::DisplayList,
+    projection: &oa_display::core::project::Projection,
+    pairs: &[(oa_ca::Alert, CaPairState)],
+    names: &CaNames,
+    doubt_solid: u32,
+    sizes: &TextSizes,
+) -> Result<CaListStats, String> {
+    let pitch = alert_list_pitch(sizes.alert_list)?;
     let total = u32::try_from(pairs.len()).map_err(|_| "CA list pair count overflow")?;
     if pairs.is_empty() {
         return Ok(CaListStats::default());
@@ -3271,11 +3540,11 @@ fn render_ca_list(
             .map(|(alert, state)| ca_list_row(alert, *state, names)),
     );
     for (row, text) in texts.enumerate() {
-        let y = top + i32::try_from(row).map_err(|_| "CA list row")? * CA_LIST_PITCH_PX;
+        let y = top + i32::try_from(row).map_err(|_| "CA list row")? * pitch;
         oa_display::core::list::push_text(
             list,
             (x, y * 16),
-            CA_LIST_SIZE,
+            sizes.alert_list,
             oa_display::core::list::ALIGN_RIGHT,
             oa_display::core::palette::ALERT,
             CA_LABEL_LAYER,
@@ -3306,6 +3575,7 @@ pub(crate) fn surveillance_finish_with_visibility(
         unavailable_reason,
         None,
         SECOND_NS,
+        None,
     )
 }
 
@@ -3315,6 +3585,7 @@ type TrafficPolicySelector<'a> = dyn FnMut(
     ) -> Result<oa_display::core::traffic::TrafficBlockPolicy, String>
     + 'a;
 
+#[cfg(test)]
 pub(crate) fn surveillance_finish_with_traffic_policy_and_track_period(
     s: &mut Surveillance,
     ownership: Option<&OwnershipStatus>,
@@ -3330,7 +3601,52 @@ pub(crate) fn surveillance_finish_with_traffic_policy_and_track_period(
         unavailable_reason,
         Some(policy_for_track),
         track_health_period_ns,
+        None,
     )
+}
+
+/// As [`surveillance_finish_with_traffic_policy_and_track_period`], with the route conformance's
+/// source of flights and routes. With the feature off (`route_source` or the setup absent) this
+/// is the same frame.
+pub(crate) fn surveillance_finish_with_route_conform(
+    s: &mut Surveillance,
+    ownership: Option<&OwnershipStatus>,
+    include_surveillance: bool,
+    unavailable_reason: Option<ProductUnavailableReason>,
+    policy_for_track: &mut TrafficPolicySelector<'_>,
+    track_health_period_ns: i64,
+    route_source: Option<&mut dyn crate::route_conform::RouteSource>,
+) -> Result<SurveillanceFrame, String> {
+    surveillance_finish_with_policy(
+        s,
+        ownership,
+        include_surveillance,
+        unavailable_reason,
+        Some(policy_for_track),
+        track_health_period_ns,
+        route_source,
+    )
+}
+
+/// Turns the route conformance on for this session (OA-FLT-062): the setup is checked against the
+/// profile's track capacity and everything it uses is reserved here. Refused, with the reason, when
+/// the setup is refused or the feature is already on.
+pub(crate) fn surveillance_enable_route_conform(
+    s: &mut Surveillance,
+    setup: crate::route_conform::RouteConformSetup,
+) -> Result<(), String> {
+    if s.route_conform.is_some() {
+        return Err("route conformance is already on".into());
+    }
+    let route = crate::route_conform::RouteConform::new(setup, s.profile.max_tracks)
+        .map_err(|refusal| refusal.text())?;
+    s.route_conform = Some(Box::new(route));
+    Ok(())
+}
+
+/// Whether the route conformance is on.
+pub(crate) fn route_conform_enabled(s: &Surveillance) -> bool {
+    s.route_conform.is_some()
 }
 
 fn prepare_current_frame_rows(
@@ -3354,66 +3670,78 @@ fn prepare_current_frame_rows(
     {
         return Err("tracker output lost work".into());
     }
-    let mut last = BTreeMap::new();
-    let mut duplicate_rows_replaced = 0u32;
-    // C7: no more than MAX_DRAIN_ROWS records are scanned; only the current tick is admitted.
-    for (i, &time) in frame_output.t_ns.iter().enumerate() {
-        if time == time_ns {
-            let address = required(&frame_output.addr, i)?;
-            #[cfg(test)]
-            if s.test_hidden_rows.contains(&address) {
-                continue;
-            }
-            if replace_latest_row(&mut last, address, i, s.profile.max_tracks)? {
-                duplicate_rows_replaced = duplicate_rows_replaced.saturating_add(1);
-            }
-        }
-    }
-    let newest: BTreeMap<_, _> = tracker_live_iter(&s.tracker)
-        .take(s.profile.max_tracks + 1)
-        .collect();
-    if newest.len() > s.profile.max_tracks {
-        return Err("tracker live identity budget exceeded".into());
-    }
-    prune_ground_transitions(&mut s.ground_transitions, &newest);
-    prune_baro_evidence(&mut s.baro_seen, time_ns);
-    // Only rows stamped at the frame time reach the nets: a live confirmed track with none is
-    // counted, never silently absent.
-    let live_without_row: Vec<u32> = newest
-        .keys()
-        .copied()
-        .filter(|address| !last.contains_key(address))
-        .collect();
-    let live_now: BTreeSet<u32> = newest.keys().copied().collect();
     let mut scratch = s
         .frame_scratch
         .take()
         .unwrap_or_else(|| FrameScratch::new(s.profile.max_tracks));
     scratch.clear();
+    let mut index = s
+        .frame_index
+        .take()
+        .unwrap_or_else(|| FrameIndex::new(s.profile.max_tracks));
+    index.clear();
+    #[cfg(test)]
+    let hidden = |address: u32| s.test_hidden_rows.contains(&address);
+    #[cfg(not(test))]
+    let hidden = |_address: u32| false;
+    let duplicate_rows_replaced = index_current_rows(
+        &mut index.latest,
+        frame_output,
+        time_ns,
+        s.profile.max_tracks,
+        hidden,
+    )?;
+    index_live_tracks(
+        &mut index.live,
+        tracker_live_iter(&s.tracker),
+        s.profile.max_tracks,
+    )?;
+    prune_ground_to_live(&mut s.ground_transitions, &index.live);
+    prune_baro_evidence(&mut s.baro_seen, time_ns);
+    // Only rows stamped at the frame time reach the nets: a live confirmed track with none is
+    // counted, never silently absent.
+    let FrameScratch {
+        snapshot,
+        ca_rows,
+        msaw_rows,
+        mut live_without_row,
+        mut live_now,
+    } = scratch;
+    for row in &index.live {
+        live_now.push(row.address);
+        if index
+            .latest
+            .binary_search_by_key(&row.address, |&(address, _)| address)
+            .is_err()
+        {
+            live_without_row.push(row.address);
+        }
+    }
     let mut prepared = PreparedFrameRows {
         live_without_row,
         live_now,
-        snapshot: scratch.snapshot,
-        ca_rows: scratch.ca_rows,
-        tracks: Vec::with_capacity(s.profile.max_tracks),
-        flags: Vec::with_capacity(s.profile.max_tracks),
-        msaw_rows: scratch.msaw_rows,
+        snapshot,
+        ca_rows,
+        tracks: Vec::with_capacity(index.latest.len()),
+        flags: Vec::with_capacity(index.latest.len()),
+        msaw_rows,
         msaw_altitude_source_unknown: 0,
         ca_rate_unknown_rows: 0,
         msaw_rate_unknown_rows: 0,
         duplicate_rows_replaced,
     };
-    for (&address, &index) in &last {
+    for &(address, row_index) in &index.latest {
         append_current_track_row(
             s,
             time_ns,
             frame_output,
-            &newest,
+            &index.live,
             address,
-            index,
+            row_index,
             &mut prepared,
         )?;
     }
+    s.frame_index = Some(index);
     settle_first_reports(s, time_ns, &prepared.live_now);
     Ok(prepared)
 }
@@ -3422,15 +3750,18 @@ fn append_current_track_row(
     s: &Surveillance,
     time_ns: i64,
     frame_output: &TrackOutput,
-    newest: &BTreeMap<u32, i64>,
+    live: &[LiveRow],
     address: u32,
     index: usize,
     prepared: &mut PreparedFrameRows,
 ) -> Result<(), String> {
     let row = output_row(frame_output, index)?;
-    let source_ns = *newest
-        .get(&address)
-        .ok_or("emitted row has no live track")?;
+    let source_ns = live
+        .binary_search_by_key(&address, |row| row.address)
+        .ok()
+        .and_then(|at| live.get(at))
+        .ok_or("emitted row has no live track")?
+        .newest_ns;
     if source_ns > time_ns {
         return Err("tracker snapshot contains future source evidence".into());
     }
@@ -3627,10 +3958,49 @@ fn altitude_deviation_marks(
                 terrain: AlertState::None,
                 // The decision has no acknowledge input: the tag is solid.
                 altitude: AlertState::Acknowledged,
+                route: AlertState::None,
             });
         }
     }
+    // The aircraft the strip names, longest raised first and then by address, whether or not a
+    // block is drawn for them.
+    let alerting: Vec<u32> = marks.iter().map(|mark| mark.address).collect();
+    s.alt_raised.retain(|address, _| alerting.contains(address));
+    for address in &alerting {
+        s.alt_raised.entry(*address).or_insert(s.frames as u64);
+    }
+    let mut order: Vec<(u64, u32)> = s.alt_raised.iter().map(|(a, f)| (*f, *a)).collect();
+    order.sort_unstable();
+    s.notice_alt = order
+        .iter()
+        .map(|&(_, address)| crate::route_conform::ident_of(policies, address))
+        .collect();
     marks
+}
+
+/// The `RTE` mark of each track with a route conformance alert (OA-DSP-126), and the strip lines
+/// of the cutoff. Nothing when the feature is off. Without flight policies or a source of routes
+/// there is nothing to judge against: the memory is dropped and no mark is made.
+fn route_deviation_marks(
+    s: &mut Surveillance,
+    tracks: &[ObservedTrack],
+    policies: Option<&[oa_display::core::traffic::TrafficBlockPolicy]>,
+    source: Option<&mut (dyn crate::route_conform::RouteSource + '_)>,
+) -> Vec<BlockAlertMark> {
+    let Some(route) = s.route_conform.as_deref_mut() else {
+        return Vec::new();
+    };
+    match (policies, source) {
+        (Some(policies), Some(source)) => {
+            let marks = route.run(tracks, policies, source);
+            s.notice_route = Some(route.status().clone());
+            marks
+        }
+        _ => {
+            route.clear();
+            Vec::new()
+        }
+    }
 }
 
 /// A suppression whose alert is gone with it: a track lost or the pair parted. Ended here, with
@@ -3654,13 +4024,13 @@ fn end_pairs_without_alert(s: &mut Surveillance, tracks: &[ObservedTrack], time_
 
 fn run_frame_products(
     s: &mut Surveillance,
-    mut context: ProductCycleContext<'_, '_>,
+    mut context: ProductCycleContext<'_, '_, '_>,
 ) -> Result<ProductCycleOutput, String> {
     prune_track_callsigns(s, context.tracks, context.time_ns);
     let traffic_block_policies = if context.include_surveillance {
         match context.policy_for_track.as_deref_mut() {
             Some(select) => {
-                let mut policies = Vec::with_capacity(s.profile.max_tracks);
+                let mut policies = Vec::with_capacity(context.tracks.len());
                 for track in context.tracks {
                     let evidence = s
                         .track_callsigns
@@ -3683,13 +4053,20 @@ fn run_frame_products(
     } else {
         None
     };
-    let altitude_marks = match traffic_block_policies.as_deref() {
+    let mut altitude_marks = match traffic_block_policies.as_deref() {
         Some(policies) => altitude_deviation_marks(s, context.tracks, policies),
         None => {
             s.alt_conform.clear();
+            s.alt_raised.clear();
             Vec::new()
         }
     };
+    altitude_marks.extend(route_deviation_marks(
+        s,
+        context.tracks,
+        traffic_block_policies.as_deref(),
+        context.route_source.as_deref_mut(),
+    ));
     if context.tracks_not_shown > 0 {
         // Rows the tracker lost before they reached the nets: both nets read this cycle as
         // degraded for missing input, with that count (their own lost-input account).
@@ -3821,12 +4198,13 @@ fn render_ca_overlay_and_list(
         return Ok(None);
     }
     let mut states = Vec::with_capacity(context.ca_presented.len());
-    let stats = render_ca_overlay(
+    let stats = render_ca_overlay_with(
         &mut s.scope.list,
         &s.scope.view.proj,
         context.ca_presented,
         context.tracks,
         &mut states,
+        &s.sizes,
     )?;
     let mut pairs: Vec<_> = context.ca_presented.iter().copied().zip(states).collect();
     pairs.extend(
@@ -3836,12 +4214,13 @@ fn render_ca_overlay_and_list(
             .map(|alert| (*alert, CaPairState::Suppressed)),
     );
     let doubt_solid = ca_doubt_solid(&pairs)?;
-    render_ca_list(
+    render_ca_list_with(
         &mut s.scope.list,
         &s.scope.view.proj,
         &pairs,
         names,
         doubt_solid,
+        &s.sizes,
     )?;
     Ok(Some(stats))
 }
@@ -3899,7 +4278,7 @@ fn build_scope(
     ca_inhibited: &[u32],
 ) -> Result<oa_scope_replay::frame::FrameInfo, String> {
     let convert = replay_prepare(&mut s.scope, store, &Callsigns::default(), context.time_ns);
-    let scene = if context.include_surveillance {
+    let mut scene = if context.include_surveillance {
         scene_marks(
             context.ca_presented,
             context
@@ -3913,6 +4292,10 @@ fn build_scope(
     } else {
         SceneMarks::default()
     };
+    if let (true, Some(held)) = (context.include_surveillance, s.scope_sectors.as_deref()) {
+        scene.ownership =
+            held_ownership_marks(held, context.traffic_block_policies.unwrap_or_default());
+    }
     let marks =
         (!scene.alerts.is_empty() || !scene.assigned.is_empty() || !scene.ownership.is_empty())
             .then(|| BlockMarks {
@@ -4030,13 +4413,14 @@ fn render_scope_frame(
     let names = current_callsigns(s, context.tracks);
     let ca_overlay = render_ca_overlay_and_list(s, &context, &names)?;
     // The data time and its age against the session clock, whether or not surveillance is shown.
-    oa_display::core::safety::build_data_age(
+    oa_display::core::safety::build_data_age_with(
         &mut s.scope.list,
         &s.scope.view.proj,
         (newest_track != i64::MIN).then_some(newest_track),
         context.time_ns,
         s.profile.frozen_limit_ns,
         true,
+        &s.sizes,
     )
     .map_err(err)?;
     // The bounded post-placement window covers CA labels, status lines, and alert markers.
@@ -4115,7 +4499,7 @@ fn current_callsigns(s: &Surveillance, tracks: &[ObservedTrack]) -> CaNames {
 }
 
 fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
-    let inset = regional_status_plan()?.top_inset_px();
+    let inset = regional_status_plan_for(&s.sizes)?.top_inset_px();
     let inset_i32 = i32::try_from(inset).map_err(|_| "status strip inset")?;
     oa_display::list::push_rect(
         &mut s.scope.list,
@@ -4180,7 +4564,7 @@ fn push_strip_notice(
     row: oa_display::core::status_strip::StatusStripRow,
     text: &str,
 ) -> Result<(), String> {
-    let placement = regional_status_plan()?
+    let placement = regional_status_plan_for(&s.sizes)?
         .row(row)
         .ok_or("status notice row is unavailable")?;
     let bounds = placement.bounds_for(text).map_err(err)?;
@@ -4216,7 +4600,7 @@ fn push_alert_controls_notice(s: &mut Surveillance) -> Result<(), String> {
     else {
         return Ok(());
     };
-    let placement = regional_status_plan()?
+    let placement = regional_status_plan_for(&s.sizes)?
         .row(StatusStripRow::Mode)
         .ok_or("status notice row is unavailable")?;
     let width = i32::try_from(s.scope.spec.width).map_err(|_| "frame width")?;
@@ -4234,29 +4618,81 @@ fn push_alert_controls_notice(s: &mut Surveillance) -> Result<(), String> {
 }
 
 fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
+    let unaudited = s.ended_controls.audit_unwritten();
+    append_data_block_notice_with(s, unaudited)
+}
+
+/// [`append_data_block_notice`] with the count of alert ends not on the audit chain given.
+fn append_data_block_notice_with(s: &mut Surveillance, unaudited: u64) -> Result<(), String> {
     use oa_display::core::status_strip::StatusStripRow;
     push_alert_controls_notice(s)?;
-    let (data_block, loss) = strip_notice_parts(s)?;
+    let (data_block, mut loss) = strip_notice_parts(s)?;
     if let Some(text) = data_block {
         push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;
     }
-    let unaudited = s.ended_controls.audit_unwritten();
+    let max = regional_status_plan_for(&s.sizes)?
+        .row(StatusStripRow::TrackLoss)
+        .ok_or("track-loss notice row is unavailable")?
+        .max_chars();
+    let status = s.notice_route.clone().unwrap_or_default();
+    // A raised ALT or RTE line or the holds notice: one rule fits the whole row (strip_row.rs).
+    let crda_text = s.crda.as_deref().and_then(|crda| crda.notice.as_deref());
+    let codes_text = s.notice_codes.as_deref();
+    if !s.notice_alt.is_empty()
+        || !status.raised.is_empty()
+        || s.notice_hold.is_some()
+        || crda_text.is_some()
+        || codes_text.is_some()
+    {
+        let lost = alert_track_lost_text(&s.notice_lost_tracks);
+        let mut lead: Vec<String> = s
+            .notice_log_stopped
+            .map(log_stopped_text)
+            .into_iter()
+            .collect();
+        if unaudited > 0 {
+            lead.push(alert_end_not_audited_text(unaudited));
+        }
+        let text = crate::strip_row::fit_row(
+            &crate::strip_row::RowParts {
+                lead,
+                alt: &s.notice_alt,
+                route: &status,
+                hold: s.notice_hold.as_deref(),
+                // The ghosts' status and then the flights without a code are the last parts and may
+                // always give way.
+                rest: loss
+                    .iter()
+                    .map(|part| (part.clone(), lost.as_deref() == Some(part.as_str())))
+                    .chain(crda_text.map(|text| (text.to_owned(), false)))
+                    .chain(codes_text.map(|text| (text.to_owned(), false)))
+                    .collect(),
+            },
+            max,
+        );
+        return push_strip_notice(s, StatusStripRow::TrackLoss, &text);
+    }
+    // The route lines that may give way (ended, put off) lead the row, fitted to what the lead
+    // lines leave.
+    let lead = s
+        .notice_log_stopped
+        .map_or(0, |n| log_stopped_text(n).len() + 3)
+        + if unaudited > 0 {
+            alert_end_not_audited_text(unaudited).len() + 3
+        } else {
+            0
+        };
+    let route = status.lines(max.saturating_sub(lead));
+    let routed = !route.is_empty();
+    loss.splice(0..0, route);
     if s.notice_log_stopped.is_some() || unaudited > 0 {
-        let max = regional_status_plan()?
-            .row(StatusStripRow::TrackLoss)
-            .ok_or("track-loss notice row is unavailable")?
-            .max_chars();
         let text = loss_row_with_lead_lines(s, &loss, s.notice_log_stopped, unaudited, max);
         push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
     } else if !loss.is_empty() {
         let mut text = loss.join(" | ");
-        if s.notice_refused_inputs.is_some() {
+        if s.notice_refused_inputs.is_some() || routed {
             // The refused-input line leads the row and the row is cut to its width, so a refusal
             // can never push the frame past its bounds.
-            let max = regional_status_plan()?
-                .row(StatusStripRow::TrackLoss)
-                .ok_or("track-loss notice row is unavailable")?
-                .max_chars();
             text.truncate(max);
         }
         push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
@@ -4320,6 +4756,141 @@ fn loss_row_with_lead_lines(
     text
 }
 
+/// Sets the sectors the position of this scope holds, or none (OA-FLT-063).
+pub(crate) fn set_scope_sectors(s: &mut Surveillance, held: Option<Vec<[u8; 8]>>) {
+    s.scope_sectors = held;
+}
+
+/// The ghosts of one frame as the display draws them, and the text for the track-loss row. Room
+/// for [`oa_display::core::crda_ghosts::MAX_GHOSTS`] is reserved once, when the run gives a config.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone)]
+pub(crate) struct CrdaDraw {
+    marks: Vec<(i32, i32, u32)>,
+    /// The status text of the frame without the picture count; `None` shows nothing.
+    status: Option<String>,
+    /// The row's text once the ghosts were drawn: the status and the count outside the picture.
+    notice: Option<String>,
+}
+
+impl CrdaDraw {
+    fn clear(&mut self) {
+        self.marks.clear();
+        self.status = None;
+        self.notice = None;
+    }
+}
+
+/// Reserves the display-list rows of the converging-runway ghosts and the session's own ghost
+/// rows. Called once, before the first frame, and only when the run gives a config; without it
+/// nothing is reserved and no frame byte changes. An analysis-only profile draws nothing and
+/// reserves nothing.
+pub(crate) fn surveillance_enable_crda(s: &mut Surveillance) -> Result<(), String> {
+    use oa_display::core::crda_ghosts::{GHOST_CAPS, MAX_GHOSTS};
+    if s.crda.is_some() {
+        return Err("crda ghosts are already enabled".into());
+    }
+    if s.frames != 0 {
+        return Err("crda ghosts must be enabled before the first frame".into());
+    }
+    if s.profile.render_scope {
+        let caps = oa_display::traffic::caps_add(&s.scope.list.caps, &GHOST_CAPS).map_err(err)?;
+        s.scope.list = oa_display::list::list_new(caps).map_err(err)?;
+        oa_scope_replay::frame::replay_fit_raster_scratch(&mut s.scope).map_err(err)?;
+    }
+    s.crda = Some(Box::new(CrdaDraw {
+        marks: Vec::with_capacity(MAX_GHOSTS),
+        status: None,
+        notice: None,
+    }));
+    Ok(())
+}
+
+/// Sets this cutoff's ghosts and the status text. A run without a CRDA config ignores it. The
+/// label of a ghost is made when it is drawn, from the displayed target of its aircraft.
+pub(crate) fn surveillance_set_crda(s: &mut Surveillance, frame: &crate::crda_session::CrdaFrame) {
+    let Some(crda) = s.crda.as_deref_mut() else {
+        return;
+    };
+    crda.clear();
+    for ghost in &frame.ghosts {
+        crda.marks.push((ghost.lat_e7, ghost.lon_e7, ghost.address));
+    }
+    crda.status = frame.strip_text(0);
+}
+
+/// The identity a ghost shows: line 1 of its aircraft's data block, from the same displayed
+/// target (callsign, and the callsign-conflict flag), so a callsign in doubt shows as the hex
+/// address. An aircraft with no displayed target shows its hex address, never a callsign.
+pub(crate) fn ghost_identity(
+    targets: &oa_display::core::traffic::TargetColumns<'_>,
+    address: u32,
+) -> oa_display::core::text::TextBuf {
+    let (callsign, conflict) = targets
+        .addr
+        .iter()
+        .position(|a| *a == address)
+        .and_then(|i| Some((*targets.callsign.get(i)?, *targets.flags.get(i)?)))
+        .map_or(([0; 8], false), |(callsign, flags)| {
+            (
+                callsign,
+                flags & oa_display::core::traffic::T_CS_CONFLICT != 0,
+            )
+        });
+    let mut label = oa_display::core::text::text_new();
+    oa_display::core::traffic::ident_text(&mut label, &callsign, address, conflict);
+    label
+}
+
+/// Draws the ghosts of this cutoff on the control frame, after the traffic has been placed so
+/// that no block moves for them, and fixes the row's text with the count outside the picture.
+fn append_crda_ghosts(s: &mut Surveillance) -> Result<(), String> {
+    use oa_display::core::crda_ghosts::{append_crda_ghosts, GhostMark, MAX_GHOSTS};
+    let Some(crda) = s.crda.as_deref_mut() else {
+        return Ok(());
+    };
+    let mut marks = [GhostMark {
+        lat_e7: 0,
+        lon_e7: 0,
+        label: "",
+    }; MAX_GHOSTS];
+    let targets = targets_columns(&s.scope.set);
+    let mut labels = [oa_display::core::text::text_new(); MAX_GHOSTS];
+    for (label, (_, _, address)) in labels.iter_mut().zip(&crda.marks) {
+        *label = ghost_identity(&targets, *address);
+    }
+    for ((slot, label), (lat_e7, lon_e7, _)) in marks.iter_mut().zip(&labels).zip(&crda.marks) {
+        *slot = GhostMark {
+            lat_e7: *lat_e7,
+            lon_e7: *lon_e7,
+            label: oa_display::core::text::text_str(label),
+        };
+    }
+    let stats = append_crda_ghosts(
+        &mut s.scope.list,
+        &s.scope.view.proj,
+        marks.get(..crda.marks.len()).unwrap_or(&[]),
+    )
+    .map_err(err)?;
+    crda.notice = match (&crda.status, stats.off_picture) {
+        (Some(text), 0) => Some(text.clone()),
+        (Some(text), n) => Some(format!("{text} OFF PICTURE {n}")),
+        (None, 0) => None,
+        (None, n) => Some(format!("CRDA 0 GHOSTS, 0 NOT DRAWN OFF PICTURE {n}")),
+    };
+    Ok(())
+}
+
+/// Sets the holds notice of this cutoff (drawn on the track-loss row of the strip).
+pub(crate) fn set_hold_notice(s: &mut Surveillance, text: Option<String>) {
+    s.notice_hold = text;
+}
+
+/// Sets the flights-without-a-code notice of this cutoff (OA-FLT-065).
+pub(crate) fn set_code_notice(s: &mut Surveillance, text: Option<String>) {
+    s.notice_codes = text;
+}
+
 /// Sets the line naming the inputs set aside this frame (drawn on the status strip).
 pub(crate) fn set_refused_input_notice(s: &mut Surveillance, text: Option<String>) {
     s.notice_refused_inputs = text;
@@ -4376,12 +4947,25 @@ fn msaw_list_row(entry: &MsawListEntry, names: &CaNames) -> String {
 /// marker cannot be drawn come first, then by severity, so the rows left off when they run out
 /// (`LA <n> (+<k> NOT LISTED)`) are the least severe alerts that show on the scope. Nothing is
 /// drawn for no alerts.
+#[cfg(test)]
 fn render_msaw_list(
     list: &mut oa_display::core::list::DisplayList,
     projection: &oa_display::core::project::Projection,
     entries: &[MsawListEntry],
     names: &CaNames,
 ) -> Result<CaListStats, String> {
+    render_msaw_list_with(list, projection, entries, names, &TEXT_SIZES_TODAY)
+}
+
+/// [`render_msaw_list`] with the rows at `sizes.alert_list` on the pitch that follows it.
+fn render_msaw_list_with(
+    list: &mut oa_display::core::list::DisplayList,
+    projection: &oa_display::core::project::Projection,
+    entries: &[MsawListEntry],
+    names: &CaNames,
+    sizes: &TextSizes,
+) -> Result<CaListStats, String> {
+    let pitch = alert_list_pitch(sizes.alert_list)?;
     use oa_display::core::alert_markers::MarkerState;
     let total = u32::try_from(entries.len()).map_err(|_| "MSAW list alert count overflow")?;
     if entries.is_empty() {
@@ -4411,11 +4995,11 @@ fn render_msaw_list(
             .map(|entry| msaw_list_row(entry, names)),
     );
     for (row, text) in texts.enumerate() {
-        let y = top + i32::try_from(row).map_err(|_| "MSAW list row")? * CA_LIST_PITCH_PX;
+        let y = top + i32::try_from(row).map_err(|_| "MSAW list row")? * pitch;
         oa_display::core::list::push_text(
             list,
             (x, y * 16),
-            CA_LIST_SIZE,
+            sizes.alert_list,
             oa_display::core::list::ALIGN_LEFT,
             oa_display::core::palette::ALERT,
             CA_LABEL_LAYER,
@@ -4486,7 +5070,7 @@ fn append_msaw_markers(
     markers.sort_by_key(|(marker, _)| marker.address);
     entries.sort_by_key(|entry| entry.address);
     let (markers, doubts): (Vec<_>, Vec<_>) = markers.into_iter().unzip();
-    let stats = oa_display::core::alert_markers::append_alert_markers_with_doubt(
+    let stats = oa_display::core::alert_markers::append_alert_markers_with_doubt_with(
         &mut s.scope.list,
         &s.scope.view.proj,
         &markers,
@@ -4496,9 +5080,16 @@ fn append_msaw_markers(
             caution: frame.open_table_refused_caution,
             warning: frame.open_table_refused_warning,
         },
+        &s.sizes,
     )
     .map_err(err)?;
-    render_msaw_list(&mut s.scope.list, &s.scope.view.proj, &entries, names)?;
+    render_msaw_list_with(
+        &mut s.scope.list,
+        &s.scope.view.proj,
+        &entries,
+        names,
+        &s.sizes,
+    )?;
     Ok(Some(stats))
 }
 
@@ -4541,6 +5132,8 @@ pub(crate) fn surveillance_current_warnings(s: &Surveillance) -> Result<Vec<Stri
     let (data_block, loss) = strip_notice_parts(s)?;
     warnings.extend(data_block);
     warnings.extend(loss);
+    warnings.extend(s.notice_hold.iter().cloned());
+    warnings.extend(s.notice_codes.iter().cloned());
     let mut line = oa_display::core::text::text_new();
     let banner = &s.probe_banner;
     if oa_display::core::safety::probe_degraded_line(&mut line, banner) {
@@ -4620,6 +5213,7 @@ fn surveillance_finish_with_policy(
     unavailable_reason: Option<ProductUnavailableReason>,
     policy_for_track: Option<&mut TrafficPolicySelector<'_>>,
     track_health_period_ns: i64,
+    route_source: Option<&mut dyn crate::route_conform::RouteSource>,
 ) -> Result<SurveillanceFrame, String> {
     let time_ns = finish_frame_preconditions(s, include_surveillance, unavailable_reason)?;
     // From this point the tracker, CA and scope are mutated. Any later error makes this object
@@ -4660,6 +5254,7 @@ fn surveillance_finish_with_policy(
             ca_rows: &ca_rows,
             msaw_rows: &msaw_rows,
             policy_for_track,
+            route_source,
             tracks_not_shown: if include_surveillance {
                 track_loss.tracks_not_shown
             } else {
@@ -4734,6 +5329,8 @@ fn surveillance_finish_with_policy(
         snapshot,
         ca_rows,
         msaw_rows,
+        live_without_row,
+        live_now,
     });
     Ok(SurveillanceFrame {
         time_ns,
@@ -4806,7 +5403,7 @@ fn account_frame_loss(
     time_ns: i64,
     include_surveillance: bool,
     live_without_row: &[u32],
-    live_now: &BTreeSet<u32>,
+    live_now: &[u32],
 ) -> FrameLoss {
     let stats = *tracker_stats(&s.tracker);
     let delta = tracker_stats_delta(&stats, &s.loss.stats_prev);
@@ -5563,12 +6160,16 @@ fn refresh_block_groups(
             .y
             .get(start)
             .ok_or("missing block y coordinate")?;
+        // The rows' pitch follows the block's text size (14 px at 10 px).
+        let pitch = oa_display::core::traffic::block_pitch(
+            *list.texts.size.get(start).ok_or("missing block row size")?,
+        );
         for row in start..end {
             let offset = i32::try_from(row - start).map_err(|_| "block row offset")?;
             let expected_y = y
                 .checked_add(
                     offset
-                        .checked_mul(14 * 16)
+                        .checked_mul(pitch * 16)
                         .ok_or("block row pitch overflow")?,
                 )
                 .ok_or("block row y overflow")?;
@@ -6241,6 +6842,14 @@ pub fn surveillance_ctl_apply(
     Ok(())
 }
 
+/// True when a tool entry names a target that is not on the scope this frame.
+pub fn surveillance_ctl_off_scope(
+    s: &Surveillance,
+    cmd: oa_display::core::ctl_tools::CtlCommand,
+) -> bool {
+    oa_display::core::ctl_tools::ctl_target_off_scope(cmd, &targets_columns(&s.scope.set))
+}
+
 /// The history length now in force for the scope's dots.
 pub fn surveillance_trail_n(s: &Surveillance) -> (u8, u8) {
     (s.scope.cfg.style.trail_n, s.scope.cfg.convert.trail_n)
@@ -6334,7 +6943,7 @@ fn surveillance_present_controls_inner(
     if s.failed || !s.completed || s.frames == 0 {
         return Err("control overlay requires a completed frame".into());
     }
-    let status_plan = regional_status_plan()?;
+    let status_plan = regional_status_plan_for(&s.sizes)?;
     let operator_width = status_plan
         .minimum_width_for_operator_rows(mode, console)
         .map_err(err)?;
@@ -6385,9 +6994,9 @@ fn surveillance_present_controls_inner(
     // fit, or whose identifiers the display cannot draw, is left out and counted, never an error.
     s.ownership_clipped = false;
     if let Some(status) = s.ownership {
-        match ownership_line_fits(&s.scope.view.proj, &status) {
+        match ownership_line_fits_with(&s.scope.view.proj, &status, &s.sizes) {
             Ok(true) => {
-                build_ownership_line(&mut s.scope.list, &s.scope.view.proj, &status)
+                build_ownership_line_with(&mut s.scope.list, &s.scope.view.proj, &status, &s.sizes)
                     .map_err(err)?;
             }
             Ok(false) => s.ownership_clipped = true,
@@ -6400,19 +7009,19 @@ fn surveillance_present_controls_inner(
             oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
         )
     {
-        oa_display::core::safety::build_surveillance_lost(&mut s.scope.list, &s.scope.view.proj)
-            .map_err(err)?;
+        append_lost_notice(&mut s.scope.list, &s.scope.view.proj, &s.sizes)?;
     }
     // Appended after the frame's priority-text start, so the final-monitor heading, markers and
     // labels are obstacles to the data blocks placed below, as every other alert text is.
     let final_monitor_stats = if let Some((markers, degraded, marker_budget)) = final_monitor {
         Some(
-            oa_display::core::alert_markers::append_final_monitor_frame_with_budget(
+            oa_display::core::alert_markers::append_final_monitor_frame_with_budget_with(
                 &mut s.scope.list,
                 &s.scope.view.proj,
                 markers,
                 degraded,
                 marker_budget,
+                &s.sizes,
             )
             .map_err(err)?,
         )
@@ -6449,12 +7058,119 @@ fn surveillance_present_controls_inner(
         .ok_or("map label yield count overflow")?;
     #[cfg(test)]
     force_data_blocks(s);
+    append_crda_ghosts(s)?;
     append_data_block_notice(s)?;
     replay_raster(&mut s.scope).map_err(err)?;
     apply_session_brightness(s)?;
     let digest = frame_digest(&s.scope.spec, &s.scope.buf).map_err(err)?;
     s.failed = false;
     Ok((digest, final_monitor_stats))
+}
+
+/// Draws the `SURVEILLANCE LOST` notice centred in the scope, or, when the rows of an alert list
+/// stand where the centred notice would cover them, below the lowest of those rows. The lists
+/// never move. Where the frame has no room below them the notice stays centred, over the rows:
+/// it's never left out and the frame is never refused for it.
+fn append_lost_notice(
+    list: &mut DisplayList,
+    proj: &oa_display::core::project::Projection,
+    sizes: &TextSizes,
+) -> Result<(), String> {
+    let size = sizes.surveillance_lost;
+    let inset = i32::try_from(proj.top_inset).map_err(|_| "scope inset")?;
+    let width = i32::try_from(proj.width).map_err(|_| "scope width")?;
+    let top =
+        (inset + i32::try_from(proj.height).map_err(|_| "scope height")?) / 2 - i32::from(size) / 2;
+    let notice = font::text_block_bounds_px(
+        (width / 2 * 16, top * 16),
+        size,
+        oa_display::core::list::ALIGN_CENTRE,
+        oa_display::core::safety::SURVEILLANCE_LOST_TEXT.len(),
+        1,
+        u32::from(size) + 2,
+    );
+    let list_pitch = alert_list_pitch(sizes.alert_list)?;
+    let first_row_y = (inset + CA_LIST_MARGIN_PX) * 16;
+    let mut clear_top: Option<i32> = None;
+    for row in 0..list.texts.x.len() {
+        // Only the rows of the two alert lists: their size and layer, at their own columns and on
+        // their rows' pitch.
+        let (Some(&x), Some(&y), Some(&row_size), Some(&layer)) = (
+            list.texts.x.get(row),
+            list.texts.y.get(row),
+            list.texts.size.get(row),
+            list.texts.layer.get(row),
+        ) else {
+            continue;
+        };
+        let on_list = row_size == sizes.alert_list
+            && layer == CA_LABEL_LAYER
+            && (x == CA_LIST_MARGIN_PX * 16 || x == (width - CA_LIST_MARGIN_PX) * 16)
+            && (y - first_row_y) % (list_pitch * 16) == 0;
+        if !on_list || text_at(list, row).is_empty() {
+            continue;
+        }
+        let b = text_row_bounds(list, row)?;
+        // The rows' ink is the padded bounds less their 2 px margin.
+        let covered = b.x0 + 2 < notice.x1 - 2
+            && notice.x0 + 2 < b.x1 - 2
+            && b.y0 + 2 < notice.y1 - 2
+            && notice.y0 + 2 < b.y1 - 2;
+        // The notice's padded bounds start 2 px above its anchor.
+        if covered {
+            let below = b.y1 + 2;
+            clear_top = Some(clear_top.map_or(below, |t| t.max(below)));
+        }
+    }
+    oa_display::core::safety::build_surveillance_lost_clear_of(list, proj, sizes, clear_top)
+        .map_err(err)
+}
+
+/// Sets the position profile of a session before its first frame: every row is drawn at the
+/// sizes the profile gives, the data blocks at the size it needs, the frame is held against them
+/// (a row that does not fit refuses it, naming the row and the largest size that would), and the
+/// brightness is the profile's when it gives one. Refused, with nothing changed, after the first
+/// frame (a running session never stops for a size and never changes it), or when a value is out
+/// of range or the frame cannot hold the rows. OA-DSP-127.
+pub fn surveillance_set_position(
+    s: &mut Surveillance,
+    settings: &oa_scope_replay::position::PositionSettings,
+) -> Result<(), String> {
+    use oa_scope_replay::position::{check_position_fit, position_sizes, position_style};
+    if s.frames != 0 || s.presentation_updates != 0 {
+        return Err("position profile refused: the session has already drawn a frame".into());
+    }
+    let sizes = position_sizes(settings)?;
+    let style = position_style(settings, s.scope.cfg.style)?;
+    let plan = regional_status_plan_for(&sizes)?;
+    if s.profile.render_scope {
+        let strip = oa_display::core::status_strip::RegionalStripProfile {
+            max_data_blocks: s.profile.max_tracks,
+            msaw_marker_budget: None,
+            final_monitor_marker_budget: None,
+        };
+        check_position_fit(&sizes, strip, s.profile.frame_width, s.profile.frame_height)?;
+    }
+    let inset = plan.top_inset_px();
+    let layout = furniture_layout_with(inset, &sizes);
+    if s.profile.furniture {
+        furniture_fits(
+            layout,
+            s.profile.max_tracks,
+            s.profile.frame_width,
+            s.profile.frame_height,
+        )?;
+    }
+    if s.profile.render_scope {
+        oa_scope_replay::frame::replay_set_position(&mut s.scope, sizes, style, inset)
+            .map_err(err)?;
+        if s.profile.furniture {
+            s.scope.furniture_tops_px = Some((layout.coast_top_px, layout.status_top_px));
+        }
+    }
+    s.sizes = sizes;
+    s.profile.brightness_pct = settings.brightness_pct;
+    Ok(())
 }
 
 /// Sets the ownership line the next control redraw draws; none removes it.
@@ -6701,8 +7417,8 @@ pub(crate) fn surveillance_symbol_layer_target_lines(s: &Surveillance) -> usize 
         .count()
 }
 
-/// True when both rows are rows of the coast list or the status area, one pitch (14 px) apart in
-/// their 16 px boxes: the one overlap of bounds those two blocks of furniture are drawn with.
+/// True when both rows are rows of the coast list or the status area, one pitch (14 px, or the coast list's
+/// at its size) apart in their padded boxes: the one overlap of bounds those two blocks of furniture are drawn with.
 #[cfg(test)]
 pub(crate) fn same_furniture_pitch(
     s: &Surveillance,
@@ -6711,7 +7427,9 @@ pub(crate) fn same_furniture_pitch(
 ) -> bool {
     let (first, end) = s.scope.furniture_rows;
     let inside = |row: usize| row >= first && row < end;
-    inside(a.row) && inside(b.row) && (a.bounds.y0 - b.bounds.y0).abs() == 14
+    let coast = oa_display::core::coast_list::coast_list_pitch_px(s.sizes.coast_list);
+    let apart = u32::try_from((a.bounds.y0 - b.bounds.y0).abs()).ok();
+    inside(a.row) && inside(b.row) && (apart == Some(14) || apart == coast)
 }
 
 #[cfg(test)]
@@ -6780,7 +7498,10 @@ mod tests {
     use super::*;
     use crate::track_counts::NotShownBasis;
 
+    mod frame_index_tests;
     mod furniture_tests;
+    mod overlap_tests;
+    mod seventh_a_tests;
 
     use oa_airspace::core::model::{self, Model};
     use oa_ca::{ca_cycle, AIRBORNE};
@@ -6923,7 +7644,11 @@ mod tests {
     #[test]
     fn unknown_rate_rows_reach_conflict_alert_and_terrain_warning_as_nan_and_are_counted() {
         let s = surveillance_new(test_model(), test_config(100.0)).expect("surveillance");
-        let newest = BTreeMap::from([(1_u32, 0_i64)]);
+        let newest = [LiveRow {
+            address: 1,
+            order: 0,
+            newest_ns: 0,
+        }];
         for (var, known) in [(180.0_f32, false), (1.0, true)] {
             let row = rate_row(O_HAS_ALT, -600.0, var);
             let mut out = output_new(1);
@@ -6939,7 +7664,7 @@ mod tests {
                 msaw_rate_unknown_rows: 0,
                 duplicate_rows_replaced: 0,
                 live_without_row: Vec::new(),
-                live_now: BTreeSet::new(),
+                live_now: Vec::new(),
             };
             append_current_track_row(&s, 0, &out, &newest, 1, 0, &mut prepared).expect("row");
             append_msaw_track(&s, 0, 1, row, 100.0, &mut prepared).expect("msaw row");
@@ -7000,7 +7725,11 @@ mod tests {
             assert_eq!(tracker_stats(&tracker).resyncs, 1);
             let (row, _, _) = oa_track::tracker_predict(&tracker, 7, resync_s * 1_000_000_000)
                 .expect("the resync's row");
-            let newest = BTreeMap::from([(7_u32, resync_s * 1_000_000_000_i64)]);
+            let newest = [LiveRow {
+                address: 7,
+                order: 0,
+                newest_ns: resync_s * 1_000_000_000_i64,
+            }];
             let mut prepared = PreparedFrameRows {
                 snapshot: output_new(1),
                 ca_rows: Vec::new(),
@@ -7012,7 +7741,7 @@ mod tests {
                 msaw_rate_unknown_rows: 0,
                 duplicate_rows_replaced: 0,
                 live_without_row: Vec::new(),
-                live_now: BTreeSet::new(),
+                live_now: Vec::new(),
             };
             let mut one = output_new(1);
             oa_track::output_push(&mut one, &row);
@@ -8028,6 +8757,373 @@ mod tests {
         let last = got.last().ok_or("no frames")?;
         assert_eq!((last.1, last.2), (0, false), "cleared on return: {got:?}");
         Ok(())
+    }
+
+    /// A source that gives every track the one route, 5 degrees north of the test track's
+    /// latitude (about 555 km off it), or the same latitude when `on_route`.
+    struct TestRoutes {
+        on_route: bool,
+        associated: bool,
+    }
+
+    impl crate::route_conform::RouteSource for TestRoutes {
+        fn associated(&mut self, _: u32) -> bool {
+            self.associated
+        }
+        fn route(
+            &mut self,
+            _: u32,
+            scratch: &mut Vec<oa_route_conform::LatLon>,
+        ) -> crate::route_conform::RouteAssoc {
+            let lat = if self.on_route { 41.0 } else { 46.0 };
+            for lon in [-88.0, -86.0] {
+                if let Ok(point) = oa_route_conform::LatLon::new(lat, lon) {
+                    scratch.push(point);
+                }
+            }
+            crate::route_conform::RouteAssoc::Route { version: 1 }
+        }
+    }
+
+    /// Runs one track through `frames` frames a second apart with the route conformance given by
+    /// `setup` (or off) and `routes`; returns, for each frame, whether an `RTE` tag row and a
+    /// `ROUTE ALERTS` strip line are on the scope, and the text of the strip's route lines.
+    fn run_route_conform(
+        setup: Option<crate::route_conform::RouteConformSetup>,
+        mut routes: TestRoutes,
+        frames: usize,
+    ) -> Result<Vec<(bool, Vec<String>)>, String> {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let mut s = new_surveillance();
+        if let Some(setup) = setup {
+            surveillance_enable_route_conform(&mut s, setup)?;
+        }
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: TrafficBlockDetail::AltitudeOnly,
+                flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: None,
+            })
+        };
+        let mut out = Vec::new();
+        for index in 0..frames {
+            let time = SECOND_NS * i64::try_from(index + 1).map_err(|_| "step")?;
+            surveillance_begin(&mut s, time)?;
+            let event = position_with(
+                time,
+                0x123456,
+                u64::try_from(index + 1).map_err(|_| "step")?,
+                -870_000_000,
+                10_000,
+                Some(20_000),
+            );
+            surveillance_event(&mut s, &event)?;
+            surveillance_finish_with_route_conform(
+                &mut s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+                Some(&mut routes),
+            )?;
+            let rows: Vec<&str> = (0..s.scope.list.texts.layer.len())
+                .map(|row| text_at(&s.scope.list, row))
+                .collect();
+            let tag = rows
+                .iter()
+                .any(|row| row.split(' ').any(|word| word == "RTE"));
+            let lines = rows
+                .iter()
+                .filter(|row| row.starts_with("RTE ") || row.contains("ROUTE CHECK"))
+                .map(|row| (*row).to_owned())
+                .collect();
+            out.push((tag, lines));
+        }
+        Ok(out)
+    }
+
+    fn route_setup(work_cap: u16) -> crate::route_conform::RouteConformSetup {
+        crate::route_conform::RouteConformSetup {
+            limit_mm: 1_000_000,
+            raise_after: 2,
+            clear_after: 2,
+            gap_s: 600,
+            work_cap,
+        }
+    }
+
+    // A flight 555 km off its cleared route shows the tag from the second update, with the alert
+    // count on the strip; a run without the settings shows neither and a flight on its route
+    // shows no tag and no line.
+    // REQ: OA-DSP-126, OA-FLT-062
+    #[test]
+    fn a_route_deviation_shows_the_rte_tag_and_the_status_lines_and_a_run_without_the_settings_shows_neither(
+    ) -> Result<(), String> {
+        let off = TestRoutes {
+            on_route: false,
+            associated: true,
+        };
+        let got = run_route_conform(Some(route_setup(4)), off, 6)?;
+        let tags: Vec<bool> = got.iter().map(|row| row.0).collect();
+        // The tracker confirms the track after a few frames; from then on the tag stays.
+        let first = tags.iter().position(|tag| *tag).ok_or("no tag")?;
+        assert!(first >= 1, "{tags:?}");
+        assert!(tags[first..].iter().all(|tag| *tag), "{tags:?}");
+        assert!(
+            got[first].1.iter().any(|line| line == "RTE 123456"),
+            "{:?}",
+            got[first]
+        );
+        let none = run_route_conform(
+            None,
+            TestRoutes {
+                on_route: false,
+                associated: true,
+            },
+            6,
+        )?;
+        assert!(
+            none.iter().all(|row| !row.0 && row.1.is_empty()),
+            "{none:?}"
+        );
+        let on = run_route_conform(
+            Some(route_setup(4)),
+            TestRoutes {
+                on_route: true,
+                associated: true,
+            },
+            6,
+        )?;
+        assert!(on.iter().all(|row| !row.0), "{on:?}");
+        assert!(on.iter().all(|row| row.1.is_empty()), "{on:?}");
+        // No association: never judged, never a tag.
+        let loose = run_route_conform(
+            Some(route_setup(4)),
+            TestRoutes {
+                on_route: false,
+                associated: false,
+            },
+            6,
+        )?;
+        assert!(loose.iter().all(|row| !row.0), "{loose:?}");
+        Ok(())
+    }
+
+    // At the strip's width the route lines, joined as the row joins them, fit with the longest
+    // names and counts, and what the lead lines leave is respected; no name is cut.
+    // REQ: OA-DSP-126
+    #[test]
+    fn the_route_lines_fit_the_track_loss_row_at_its_width_with_the_longest_names() {
+        let max = regional_status_plan()
+            .unwrap()
+            .row(oa_display::core::status_strip::StatusStripRow::TrackLoss)
+            .unwrap()
+            .max_chars();
+        let status = crate::route_conform::RouteStatus {
+            raised: ["ABCDEFGH", "IJKLMNOP", "QRSTUVWX", "YZ012345", "6789ABCD"]
+                .map(String::from)
+                .to_vec(),
+            changed: vec!["ABCDEFGH".to_owned(), "IJKLMNOP".to_owned()],
+            put_off: 99_999,
+        };
+        let lead = log_stopped_text(999_999).len() + 3;
+        for room in [max, max - lead] {
+            let lines = status.lines(room);
+            assert_eq!(lines.len(), 3);
+            assert!(lines.join(" | ").len() <= room, "{room}: {lines:?}");
+            for name in status.raised.iter().chain(&status.changed) {
+                for line in &lines {
+                    // A name is whole or absent.
+                    assert!(
+                        !line.contains(&name[..name.len() - 1]) || line.contains(name.as_str()),
+                        "{line}"
+                    );
+                }
+            }
+            assert!(lines[0].starts_with("RTE "), "{lines:?}");
+        }
+    }
+
+    // The setup is checked against the profile's track capacity when it is turned on: a gap below
+    // the round-robin period is refused by name and a second turn-on is refused.
+    // REQ: OA-FLT-062
+    #[test]
+    fn the_route_conformance_is_refused_at_startup_by_name_and_turned_on_once() -> Result<(), String>
+    {
+        let mut s = new_surveillance();
+        let tracks = s.profile.max_tracks;
+        let cap = 1;
+        let period = u32::try_from(tracks).map_err(|_| "tracks")?;
+        let short = crate::route_conform::RouteConformSetup {
+            gap_s: period - 1,
+            ..route_setup(cap)
+        };
+        let refusal = surveillance_enable_route_conform(&mut s, short)
+            .err()
+            .ok_or("a gap below the period is refused")?;
+        assert!(refusal.contains("--route-max-gap-s"), "{refusal}");
+        assert!(!route_conform_enabled(&s));
+        let exact = crate::route_conform::RouteConformSetup {
+            gap_s: period,
+            ..route_setup(cap)
+        };
+        surveillance_enable_route_conform(&mut s, exact)?;
+        assert!(route_conform_enabled(&s));
+        let again = surveillance_enable_route_conform(&mut s, exact)
+            .err()
+            .ok_or("a second turn-on is refused")?;
+        assert!(again.contains("already on"), "{again}");
+        Ok(())
+    }
+
+    /// Runs the level bust track of [`run_alt_conform`] at longitude `lon_e7` and returns, for each
+    /// frame, whether the tag row `ALT` alone is on the scope and the strip lines that start `ALT `.
+    fn run_alt_strip(lon_e7: i32, steps: &[i32]) -> Result<Vec<(bool, Vec<String>)>, String> {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let mut s = new_surveillance();
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: TrafficBlockDetail::AltitudeOnly,
+                flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
+                assigned_ft: Some(30_000),
+                interim_ft: None,
+                owner_unit: None,
+            })
+        };
+        let mut out = Vec::new();
+        let mut previous = steps.first().copied().unwrap_or(0);
+        for (index, &altitude) in steps.iter().enumerate() {
+            let time = SECOND_NS * i64::try_from(index + 1).map_err(|_| "step")?;
+            surveillance_begin(&mut s, time)?;
+            let mut event = position_with(
+                time,
+                0x123456,
+                u64::try_from(index + 1).map_err(|_| "step")?,
+                lon_e7,
+                10_000,
+                Some(altitude),
+            );
+            if let EventKind::Position {
+                vertical_rate_fpm, ..
+            } = &mut event.kind
+            {
+                *vertical_rate_fpm = Some((altitude - previous) * 60);
+            }
+            previous = altitude;
+            surveillance_event(&mut s, &event)?;
+            surveillance_finish_with_traffic_policy_and_track_period(
+                &mut s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+            )?;
+            let rows: Vec<&str> = (0..s.scope.list.texts.layer.len())
+                .map(|row| text_at(&s.scope.list, row))
+                .collect();
+            let lines = rows
+                .iter()
+                .filter(|row| row.starts_with("ALT "))
+                .map(|row| (*row).to_owned())
+                .collect();
+            out.push((rows.contains(&"ALT"), lines));
+        }
+        Ok(out)
+    }
+
+    // The level bust alert names its aircraft on the track-loss row from the frame it is raised
+    // until the track returns, with the block drawn and with none drawn (a track off the map),
+    // and a frame without the alert has no such line.
+    // REQ: OA-DSP-118
+    #[test]
+    fn a_level_bust_names_its_aircraft_on_the_strip_with_or_without_a_block() -> Result<(), String>
+    {
+        let mut steps = vec![30_000; 5];
+        steps.extend([30_100, 30_200, 30_300, 30_400, 30_400, 30_400]);
+        steps.extend([30_300, 30_200, 30_100, 30_000, 30_000, 30_000]);
+        let drawn = run_alt_strip(-870_000_000, &steps)?;
+        let first = drawn.iter().position(|row| row.0).ok_or("no tag")?;
+        let last = drawn.iter().rposition(|row| row.0).ok_or("no tag")?;
+        for (index, row) in drawn.iter().enumerate() {
+            let on = (first..=last).contains(&index);
+            assert_eq!(row.0, on, "{index}");
+            let want: Vec<String> = on.then(|| "ALT 123456".to_owned()).into_iter().collect();
+            assert_eq!(row.1, want, "{index}");
+        }
+        // Off the map no block is drawn, so no tag row; the strip still names the aircraft, in the
+        // same frames.
+        let hidden = run_alt_strip(1_000_000_000, &steps)?;
+        assert!(hidden.iter().all(|row| !row.0), "{hidden:?}");
+        let named: Vec<bool> = hidden.iter().map(|row| !row.1.is_empty()).collect();
+        let shown: Vec<bool> = drawn.iter().map(|row| !row.1.is_empty()).collect();
+        assert_eq!(named, shown);
+        // Level all the way: never a line.
+        let level = run_alt_strip(-870_000_000, &[30_000; 8])?;
+        assert!(level.iter().all(|row| !row.0 && row.1.is_empty()));
+        Ok(())
+    }
+
+    // The row's exact text for 1, 3, 4 and 5 aircraft, beside the route lines, behind a lead
+    // line and at the row's width: whole names only, the put-off count whole, ALT before RTE.
+    // REQ: OA-DSP-118, OA-DSP-126
+    #[test]
+    fn the_alt_line_is_exact_before_the_rte_line_and_fits_the_row() {
+        let names = |n: usize| -> Vec<String> {
+            ["UAL12", "AAL345", "DAL8", "SWA9", "N123AB"]
+                .iter()
+                .take(n)
+                .map(|name| (*name).to_owned())
+                .collect()
+        };
+        let none = crate::route_conform::RouteStatus::default();
+        let lines = |n: usize, room: usize| none.lines_with(&names(n), room);
+        assert!(lines(0, 96).is_empty());
+        assert_eq!(lines(1, 96), ["ALT UAL12"]);
+        assert_eq!(lines(3, 96), ["ALT UAL12 AAL345 DAL8"]);
+        assert_eq!(lines(4, 96), ["ALT UAL12 AAL345 DAL8 +1"]);
+        assert_eq!(lines(5, 96), ["ALT UAL12 AAL345 DAL8 +2"]);
+        // Whole names at the edge.
+        assert_eq!(lines(3, 21), ["ALT UAL12 AAL345 DAL8"]);
+        assert_eq!(lines(3, 20), ["ALT UAL12 AAL345 +1"]);
+        assert_eq!(lines(3, 11), ["ALT +3"]);
+        // Beside route alerts, ALT first; the put-off count is whole.
+        let both = crate::route_conform::RouteStatus {
+            raised: names(2),
+            changed: vec!["DAL8".to_owned()],
+            put_off: 12,
+        };
+        assert_eq!(
+            both.lines_with(&names(5), 200),
+            [
+                "ALT UAL12 AAL345 DAL8 +2",
+                "RTE UAL12 AAL345",
+                "RTE ENDED DAL8 ROUTE CHANGED",
+                "ROUTE CHECK 12 PUT OFF"
+            ]
+        );
+        let max = regional_status_plan()
+            .unwrap()
+            .row(oa_display::core::status_strip::StatusStripRow::TrackLoss)
+            .unwrap()
+            .max_chars();
+        let lead = log_stopped_text(999_999).len() + 3;
+        for room in [max, max - lead] {
+            let row = both.lines_with(&names(5), room);
+            assert_eq!(row.len(), 4, "{room}: {row:?}");
+            assert!(row.join(" | ").len() <= room, "{room}: {row:?}");
+            assert!(row[0].starts_with("ALT "), "{row:?}");
+            assert_eq!(row[3], "ROUTE CHECK 12 PUT OFF");
+        }
     }
 
     // A new assignment clears the tag at once: the track that was high is judged anew against it.
@@ -9410,7 +10506,7 @@ mod tests {
             msaw_rate_unknown_rows: 0,
             duplicate_rows_replaced: 0,
             live_without_row: Vec::new(),
-            live_now: BTreeSet::new(),
+            live_now: Vec::new(),
         };
         append_msaw_track(&s, 10 * SECOND_NS, 1, row, 100.0, &mut prepared).expect("msaw row");
         prepared.msaw_rows[0]
@@ -12044,6 +13140,87 @@ mod tests {
             p.distance_mm = Some(299);
         }));
         assert!(e.contains("DistanceOutOfRange(299)"), "{e}");
+        Ok(())
+    }
+
+    // A position profile set before the first frame sizes every row and the blocks and is held
+    // against the frame; a bad one, or one after a frame, is refused with nothing changed.
+    // REQ: OA-DSP-127
+    #[test]
+    fn a_position_profile_is_applied_before_the_first_frame_and_refused_by_name_otherwise(
+    ) -> Result<(), String> {
+        use oa_scope_replay::position::{check_position_fit, position_sizes, PositionSettings};
+        // The session's own 800 x 600 frame is under the legend strip's width at today's sizes, so
+        // the profile is applied on a 1920 x 1080 frame.
+        let big = SurveillanceProfile {
+            frame_width: 1920,
+            frame_height: 1080,
+            ..DEFAULT_SURVEILLANCE_PROFILE
+        };
+        let new = || surveillance_new_with_profile(test_model(), test_config(100.0), big);
+        let at = |pitch_um, distance_mm, brightness_pct| PositionSettings {
+            pitch_um,
+            distance_mm,
+            brightness_pct,
+        };
+        // The reference position keeps the block size and sets the brightness.
+        let mut s = new()?;
+        surveillance_set_position(&mut s, &at(350, 500, Some(80)))?;
+        assert_eq!((s.sizes.block, s.scope.cfg.style.block_px), (10, 10));
+        assert_eq!(s.profile.brightness_pct, Some(80));
+        // 17 px blocks: applied when the frame holds the rows, else refused with the library's text.
+        let mut s = new()?;
+        let wide = at(250, 600, None);
+        let sizes = position_sizes(&wide)?;
+        let strip = oa_display::core::status_strip::RegionalStripProfile {
+            max_data_blocks: s.profile.max_tracks,
+            msaw_marker_budget: None,
+            final_monitor_marker_budget: None,
+        };
+        let fit = check_position_fit(&sizes, strip, s.profile.frame_width, s.profile.frame_height);
+        assert_eq!(fit, Ok(()));
+        surveillance_set_position(&mut s, &wide)?;
+        assert_eq!(
+            (
+                s.sizes.block,
+                s.scope.cfg.style.block_px,
+                s.scope.sizes.block
+            ),
+            (17, 17, 17)
+        );
+        assert_eq!(
+            s.scope.view.proj.top_inset,
+            regional_status_plan_for(&sizes)?.top_inset_px()
+        );
+        // A value out of range is refused by name and nothing changes.
+        let mut s = new()?;
+        let e = surveillance_set_position(&mut s, &at(49, 600, None)).unwrap_err();
+        assert!(e.contains("PitchOutOfRange(49)"), "{e}");
+        let e = surveillance_set_position(&mut s, &at(250, 600, Some(65))).unwrap_err();
+        assert!(e.contains("BelowFloor(65)"), "{e}");
+        assert_eq!(
+            (s.sizes, s.profile.brightness_pct),
+            (TEXT_SIZES_TODAY, None)
+        );
+        // The default 800 x 600 frame is refused for any profile, naming the row.
+        let mut small = surveillance_new_with_profile(
+            test_model(),
+            test_config(100.0),
+            DEFAULT_SURVEILLANCE_PROFILE,
+        )?;
+        let e = surveillance_set_position(&mut small, &at(350, 500, None)).unwrap_err();
+        assert!(
+            e.contains("the legend strip needs 912 x 104 px and the frame is 800 x 600 px"),
+            "{e}"
+        );
+        assert_eq!(small.sizes, TEXT_SIZES_TODAY);
+        // After a frame it is refused with its reason, and the session is as it was.
+        s.frames = 1;
+        let e = surveillance_set_position(&mut s, &at(350, 500, None)).unwrap_err();
+        assert_eq!(
+            e,
+            "position profile refused: the session has already drawn a frame"
+        );
         Ok(())
     }
 

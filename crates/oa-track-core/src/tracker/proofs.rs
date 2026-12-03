@@ -14,6 +14,7 @@
 
 use super::*;
 use crate::hfilter::{HFilter, HModel};
+use crate::types::output_push;
 use crate::vfilter::{VFilter, VModel};
 
 const PROOF_ADDR: u32 = 0x00ab_c123;
@@ -655,6 +656,7 @@ fn assert_output_txn_eq(a: &OutputTxn, b: &OutputTxn) {
     same &= a.lens[16] == b.lens[16];
     same &= a.lens[17] == b.lens[17];
     same &= a.lens[18] == b.lens[18];
+    same &= a.meas_len == b.meas_len;
     assert!(same);
 }
 

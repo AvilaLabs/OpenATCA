@@ -535,7 +535,7 @@ fn nam_with_variations() -> LogInput {
     LogInput::NamReceive(message)
 }
 
-// REQ: OA-REG-076
+// REQ: OA-REG-076, OA-FLT-061, OA-FLT-063
 #[test]
 fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
     let identity = identity();
@@ -570,6 +570,16 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
         LogInput::EnableSyntheticMsaw,
         command(1, 7, pair_suppress(10)),
         LogInput::EnableMsaw { cutoff_ms: -4 },
+        LogInput::SetPosition {
+            pitch_um: 250,
+            distance_mm: 600,
+            brightness_pct: Some(80),
+        },
+        LogInput::SetPosition {
+            pitch_um: 50,
+            distance_mm: 2000,
+            brightness_pct: None,
+        },
         LogInput::QuarantineAck(Box::new(QuarantineAck {
             identity: oa_quarantine::InputIdentity {
                 source: oa_quarantine::InputSource::FlightData,
@@ -581,6 +591,32 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
             manual_handoff_ref: "manual-case-51".to_owned(),
             registry: ALERT_REGISTRY.to_vec(),
         })),
+        LogInput::Hold(crate::holds::HoldCommand {
+            principal: 1,
+            time_ns: 25 * S,
+            request: crate::holds::HoldRequest::Cancel {
+                flight: oa_flight::key_gufi(7),
+                version: 2,
+            },
+        }),
+        LogInput::Sector(crate::sectors::SectorCommand {
+            principal: 1,
+            time_ns: 26 * S,
+            request: crate::sectors::SectorRequest::Move {
+                sectors: vec![*b"ZAU25\0\0\0", *b"ZAU26\0\0\0"],
+                to: *b"POS2\0\0\0\0",
+                version: 3,
+            },
+        }),
+        LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
+            limit_mm: u32::MAX,
+            raise_after: 255,
+            clear_after: 1,
+            gap_s: u32::MAX,
+            work_cap: u16::MAX,
+        }),
+        LogInput::CrdaConfig { sha256: [0xA7; 32] },
+        LogInput::CodeBank { sha256: [0xA8; 32] },
         LogInput::Step {
             batch: step(30),
             stamp: crate::entry_audit::Stamp {
@@ -727,4 +763,26 @@ fn audit_and_manifest_inputs_without_a_path_are_refused_not_dropped() {
         );
     }
     assert_eq!(session.log().records(), 3);
+}
+
+// The position profile record is tag 25, and a brightness byte without its flag is refused.
+// REQ: OA-DSP-127
+#[test]
+fn the_position_record_is_tag_25_and_a_stray_brightness_byte_is_refused() {
+    let with = LogInput::SetPosition {
+        pitch_um: 250,
+        distance_mm: 600,
+        brightness_pct: Some(80),
+    };
+    let (kind, body) = crate::input_log::encode_input(&with).unwrap();
+    assert_eq!((kind, body.as_slice()), (25, &[250, 0, 88, 2, 1, 80][..]));
+    let without = LogInput::SetPosition {
+        pitch_um: 250,
+        distance_mm: 600,
+        brightness_pct: None,
+    };
+    let (kind, body) = crate::input_log::encode_input(&without).unwrap();
+    assert_eq!((kind, body.as_slice()), (25, &[250, 0, 88, 2, 0, 0][..]));
+    let stray = [250, 0, 88, 2, 0, 80];
+    assert!(crate::input_log::decode_input(25, &stray).is_err());
 }

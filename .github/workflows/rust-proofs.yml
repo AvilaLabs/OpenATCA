@@ -1,7 +1,8 @@
 name: Rust assurance
 on:
   push:
-    branches: [main, 'train/**']
+    # Work branches too: proof code that no longer compiles is found there, not on the train.
+    branches: [main, 'train/**', 'wip/**']
   pull_request:
   schedule:
     - cron: "17 5 * * *"
@@ -62,7 +63,7 @@ jobs:
           case "$EVENT" in
             push)
               base="$PUSH_BEFORE"
-              if [[ "$GITHUB_REF" == refs/heads/train/* ]] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+              if [[ "$GITHUB_REF" == refs/heads/train/* || "$GITHUB_REF" == refs/heads/wip/* ]] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
                 base="$(git merge-base "$GITHUB_SHA" origin/main)"
               fi
               echo "changed_from=$base" >> "$GITHUB_OUTPUT"

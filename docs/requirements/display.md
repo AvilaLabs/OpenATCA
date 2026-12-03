@@ -895,7 +895,10 @@ frame of their feed has been fed (as the ADS-B table is).
   doubt tag `OLD` with its age in whole seconds, shown `99+` from 100 s. A target whose measurement
   time is missing, later than the frame time, or not computable carries `OLD?`. The age is measured
   from the last measurement applied to the track, never from the predicted state time. Neither
-  mark changes conflict alert evaluation or track retirement.
+  mark changes conflict alert evaluation or track retirement. The stand-alone replay takes the time
+  from the tracker's own output column (OA-TRK-430), so a report the tracker refused never makes a
+  track look fresher; a row with no such time shows `OLD?`, and the newest measurement heard from the
+  address stands in only for a table that has no column.
 - **OA-DSP-100** Each target's data block rows are the rows the traffic build wrote for that target,
   recorded while it draws them, never found by screen position. Targets at any spacing, including
   exactly one block row apart in a column, keep their own rows through declutter, and a frame with
@@ -1002,7 +1005,7 @@ frame of their feed has been fed (as the ADS-B table is).
   `HALO`, `SEP`, `TRAIL`, `LOOK`, `CLEAR`) and held in bounded tables: 4 lines, 4 halos (one per
   target), 4 separation readouts (one per pair) and 2 quick looks. A full table or a bad value is
   refused with its reason and changes nothing; a repeated entry adds nothing; each entry is
-  journaled. A tool whose target is off the scope is kept and counted as lost. The tools draw in
+  journaled. A tool whose target is off the scope is kept and counted as lost. The console row of such an entry adds ", TARGET NOT ON SCOPE" (either end of a line or readout); the row for targets on the scope is unchanged. The tools draw in
   their own layer from palette colours and never read or change alert output; with no tool active
   the frame is the same pixels.
 - **OA-DSP-118** An aircraft that was level at its assigned altitude, or at its interim altitude when
@@ -1017,6 +1020,19 @@ frame of their feed has been fed (as the ADS-B table is).
     text. Only an aircraft with a corroborated flight view is judged, and not while its assigned or
     interim altitude is in doubt (OA-FLT-045). Tagged blocks are counted
     (`altitude_deviation_tracks`). The tag is display only and reaches no alert decision.
+  - **Row rule.** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
+    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
+    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+    step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
+    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
+    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the three goes through the old code unchanged.
+  - **Strip.** Whenever the alert is raised, the track-loss row also names the aircraft, up to 3 by the ident the data
+    block uses and then `+n`: `ALT UAL12 AAL345 DAL8 +2`. Longest raised first, then by address. It is drawn whether or
+    not a block is drawn, so an aircraft whose block is not drawn is still named. It stands before the route line
+    (OA-DSP-126), is cut at whole names to what the row and any lead line leave, and leaves the put-off count whole. It
+    goes when the alert does. A frame without a raised alert is as before.
 - **OA-DSP-119** Two or more tracks of one frame with the same discrete Mode A code, each observed
   within 30 s, carry `DUP` and are counted (`duplicate_code_tracks`), on the map area or off it.
   - **Not duplicates.** Codes ending in 00, and 1200, 1202, 1203, 1255, 1277, 7500, 7600 and 7700,
@@ -1025,7 +1041,8 @@ frame of their feed has been fed (as the ADS-B table is).
     association, and a frame without a duplicate is the same as before the mark existed.
 - **OA-DSP-120** A converging-runway ghost is the point on the other approach at the aircraft's own distance back
   along the course and its own signed lateral offset (right of the course is positive), plus the stagger distance
-  when that mode is chosen. This is a library (oa-terminal-aids): no product program draws it yet.
+  when that mode is chosen. This is a library (oa-terminal-aids): the regional session runs it on each frame when the
+  run gives a CRDA config (OA-FLT-064, OA-DSP-130), which draws it.
   - **Region.** There is a ghost only when the aircraft is inside its own approach's region, both edges included.
     Otherwise there is none. The ghost is not tested against the other region.
   - **Refusals.** A value that is not finite or is out of range is refused by its own name and counted, never
@@ -1045,14 +1062,163 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Fit.** Each row kind states the width and height it needs, a frame one pixel under either is refused, and the
     refusal names the first such row with what it needs and has. At today's sizes and at 17 px a frame exactly at the
     limits holds every placed row unclipped and apart.
-  - **Limits.** The session scales the data blocks and refuses a profile at startup while other rows do not follow it,
-    naming them. The session does not call the frame check yet. The free-standing safety banner states no need.
+  - **Limits.** The free-standing safety banner states no need. The session takes the profile through OA-DSP-127; the
+    older per-profile fields of the session still refuse a profile while rows do not follow it, naming them.
 - **OA-DSP-123** Display brightness is a session setting from 70 to 100 percent in steps of 5. A value below the floor,
   above full or off a step is refused at startup by name. Absent and 100 leave every frame byte for byte as it is. At
   70 the weakest safety text keeps 3.15:1 against the dimmed background.
+- **OA-DSP-124** Status text gives way to an alert. The `SURVEILLANCE LOST` notice is drawn centred, or, when a row of a
+  conflict or terrain alert list stands where it would be drawn, below the lowest such row. The lists never move.
+  - **Small frames.** Where there is no room below the rows the notice stays centred over them. It is never left out, and
+    a frame is never refused for it.
+  - **Refused entries.** A QUIT the console cannot honour is refused on the console row with its reason, and the session
+    goes on.
+  - **Check.** Tests list every overlap of text, boxes and alert rings of different owners in worst-case frames from
+    778 x 600 to 1920 x 1080. No other text covers an alert in them.
+  - **Open.** A data block can be drawn over the stamp line, and an alert mark can stand under an alert list row. The
+    first needs a change to two pinned pictures, so it waits for the owner.
+- **OA-DSP-125** The strip says when a hold needs the controller: on the track-loss row, after the `ALT` and `RTE` lines, in the
+  alert colour. The notice is read once per frame cutoff, at the cutoff's session clock, by one copy of the table and
+  one sort of at most 1,024 holds, and not at all while the table is empty.
+  - **When it shows.** Only when the run gave the hold limits and the table holds at least one hold and an EFC has
+    passed (the clock is at or after it), or a flight with a hold has left the flight table, or the library refused
+    the list. Otherwise there is no row. Holds that are due or ahead give none: they are in `HOLDS` only, which also
+    shows the row `HOLDS n EFC PASSED p DUE d [FLIGHT GONE g]` on the console row.
+  - **Text.** `EFC PASSED p` and `HOLD FLIGHT GONE g`, only the parts that apply, joined by a space. A refused list is
+    `HOLD LIST NOT SHOWN: ` and the reason, and the session goes on.
+  - **Cut.** The row holds 96 characters shared with the other notices. **The row rule** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
+    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
+    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+    step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
+    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
+    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the three goes through the old code unchanged.
+    The holds notice stands before the other notices. A frame with no holds notice is cut as it always was.
+  - **Unchanged.** Without the limits, with no hold, or with holds none of which has passed or gone, every frame is
+    byte for byte what it was. No row or byte reservation is added.
+- **OA-DSP-126** An aircraft whose route conformance alert is raised (OA-FLT-062) carries a solid red `RTE` on its data
+  block, after `ALT`, beside `CA` and `LA` and never in place of them. It is drawn only when an alert is raised, so a
+  frame without one is the same pixels as before.
+  - **Status.** Whenever a route alert is raised, the track-loss row names the aircraft, up to 3 by the ident the data
+    block uses (the callsign, else the address) and then `+n` for the rest: `RTE UAL12 AAL345 DAL8 +2`. Longest raised
+    first, then by address. It is drawn whether or not a block is drawn, so a hidden or unplaced block cannot hide an
+    alert. Its place on the row follows the row rule. When an alert ends because
+    the route was amended, the next cutoff's row says `RTE ENDED UAL12 ROUTE CHANGED`, once. When flights were put off,
+    `ROUTE CHECK 40 PUT OFF` follows. With the feature off, or nothing to say, the row is as before.
+  - **Row rule.** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
+    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
+    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+    step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
+    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
+    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the three goes through the old code unchanged.
+  - **Limits.** The text `RTE` is our own choice. The tag is display only and reaches no alert decision.
+- **OA-DSP-127** The regional session and the scope replay take an optional position profile (`--position-profile FILE`: lines
+  `pitch_um`, `distance_mm` and `brightness_pct`, the first two required). Without one every frame, log and digest is
+  today's byte for byte.
+  - **File.** At most 512 bytes and 16 lines. A line that is not `key value`, an unknown key, a repeated key or a value that
+    is not a plain decimal number of its type is refused with its line number. Ranges are those of the viewing profile and
+    the brightness steps, refused by name.
+  - **Startup check.** Before the first frame the frame's real size is held against the sizes the profile gives. A frame
+    that cannot hold a row is refused, naming the row, what it needs, what the frame has and the largest data block size
+    that would fit, or saying that not even today's sizes fit. A session that has drawn a frame refuses a profile with its
+    reason and goes on; a running session never stops for a size.
+  - **Reach.** The sizes reach the data blocks and their notices, the strip rows and notices, the safety lines, the lost
+    notice, the legend and map labels, the ownership line, the status area, the final-monitor and terrain markers and the
+    conflict-alert status line, and the data block row pitch. Rows with no size in the library (the
+    stamp line, the raw display and the controller-tool and interaction rows) stay at today's sizes and are named here.
+  - **Log.** The session's input log carries the profile as record 25, once before the first cutoff, so a replay gives the
+    same frames.
+  - **Command line.** `--position-profile FILE` and `--frame-size WxH` (the session's own 800 x 600 frame when absent).
+    A profile on a frame that cannot hold its rows is refused before the first frame. The position is applied through
+    the log record when the run has a log; a replay takes it from the log and is given the same `--frame-size`.
+  - **Open.** Only the stamp line stays at today's size; the alert lists, the pair label and the coast list follow the profile (OA-DSP-129).
+- **OA-DSP-128** On a scope with a sector config (OA-FLT-063) and a position named by `ACTOR`, a flight whose owner
+  sector the position holds is drawn owned and one with another owner not owned, read at each frame cutoff, so a
+  move shows from the next frame. The position is the actor unit's name (`SECTOR1`, `SECTOR2`).
+  - **No position.** An `ACTOR` that is no position in the config clears the position, so the marks are those of
+    no scope and not the previous actor's. A position that holds no sector owns nothing: every flight with an owner
+    is drawn not owned, which is not the same as no scope.
+  - **Unchanged.** Without a sector config, or before `ACTOR`, the ownership marks are the ones the profile gave
+    (none on the console), byte for byte; no frame, row or byte reservation is added.
+  - **Needs action.** The handoffs a change leaves needing action are listed by ident in `SECTORS` and in the plan, not on
+    the status strip: every row of the strip is reserved for another use, and a new one would move the plan and its
+    byte reservation, so there is no strip line for them.
+  - **Open.** The unknown-ownership mark of the traffic style is set when the picture is built and is not turned on
+    by a sector config; a flight with no owner is drawn as it was.
+- **OA-DSP-129** The rows and headings of the conflict-alert list and the terrain-alert list, and the `CA` label of a
+  conflict pair, are drawn at the size a position profile gives them, the same arc-minute rule as the data blocks; with no
+  profile they are 10 px and nothing moves. The rows of the coast list follow the profile in the same way.
+  - **Pitch.** The row pitch is 16 px at 10 px and grows by 7/6 px for each pixel of size (19 at 13, 24 at 17). Margins
+    and the eight rows of each list stay. The coast list and status area stand 4 px under the last line of the lists, and
+    the lost-surveillance notice below the lowest row.
+  - **Coast list.** The heading, up to eight entries and the `+n MORE` row are drawn at the size a profile gives the
+    data blocks (10 px with none). The row pitch is 14 px at 10 px and grows by 7/6 px per pixel of size (17 at 13,
+    22 at 17). The furniture layout stands the status area and sets the least frame height and width from that pitch
+    and from the width of the longest row (14 characters) at the size, so the list is never cut by the frame or
+    overlapped by an alert list, the notice, the stamp line or the status area. Entries and their order do not change
+    with the size.
+  - **Fit.** The frame check has a row kind for the alert lists, both full (the conflict list's heading, note and eight rows;
+    the terrain list's heading and eight rows), with its width (two columns of 38 characters) and height. The coast
+    list, full (ten rows), has a row kind of its own, last in the check, with its width (8 px and 14 characters) and the
+    bottom of its tenth row under the strip. A frame that cannot hold them is refused at startup, naming the row, instead of a list being cut at run time. At today's sizes the
+    800 x 600 frame holds the lists; the frame as a whole still fails first on the legend strip, as before.
+  - **Same rows.** The same alerts are listed in the same order at every size; nothing is dropped or cut for the size.
+  - **Open.** Only the stamp line stays at 12 px.
 
 ## Controller interaction (oa-display)
 
+- **OA-DSP-130** The regional session finds the converging-runway ghosts of each frame (OA-DSP-120) only when the run
+  gives a CRDA config (OA-FLT-064). Without one nothing is evaluated or reserved and no byte of a frame, log or digest
+  moves. The geometry, the limits and the stagger are our own; no FAA value or rule is claimed.
+  - **What is a ghost.** A position on the other approach of the pair, for an aircraft inside an approach's region. It
+    is not an aircraft: it has no data block, track number, selection target, alert or place in any list of aircraft,
+    and no safety net is given it. Tests assert that the other rows of a run are the same with and without the config.
+  - **Which positions.** Each aircraft the tracker reports on the frame, in the plane about the midpoint of the pair's
+    two reference points; an aircraft with no plane there is outside both regions and is not counted.
+  - **Altitude.** An aircraft is inside an approach's region only between that approach's `floor_ft` and
+    `ceiling_ft`, both included, of the frame's pressure altitude (uncorrected). One foot outside either is outside
+    the region: no ghost and no count, as for distance. An aircraft inside by position whose frame has no altitude has
+    no ghost and is counted `NO ALTITUDE`.
+  - **No ghost.** An aircraft whose track is coasting, uncertain (which includes a report under the 91.227 bar), has
+    a position jump no second report has confirmed, or is contradicted by a radar gets no ghost, because a ghost of a
+    position nobody trusts would show a runway conflict nobody can check. A track with no flag on the frame is also not
+    given one. Other flags (a tick row, an altitude, an unconfirmed identity, a reacquired track) do not stop it.
+  - **Counted by name.** Every ghost not kept is counted by its reason in the status row `CRDA n GHOSTS, m NOT DRAWN`
+    followed by each reason that has a count (` COASTING 2`): `COASTING`, `UNCERTAIN`, `MOVE UNCONFIRMED`,
+    `RADAR DISAGREES`, `FLAGS UNKNOWN`, `NO ALTITUDE`, `NOT PLACED`, `OVER CAPACITY`, and the library's twelve refusals by name
+    (`POSITION NOT FINITE` and the rest). A frame with no tracker product gives `CRDA NO TRACK PRODUCT, NO GHOSTS`.
+  - **Capacity.** At most 32 ghosts a frame (our own choice), the lowest keys kept (the aircraft address, then the pair,
+    then the approach the ghost is on) whatever the order of the tracks; the rest are `OVER CAPACITY`. The session
+    reserves 32 ghost rows of 16 bytes and 8 pairs of about 150 bytes when the config is given, and the work of a frame
+    is at most 16 library calls for each track and 32 row moves for each kept ghost, with no allocation.
+  - **Symbol.** `oa_display::crda_ghosts::append_crda_ghosts` draws each ghost as an open diamond (a closed one-pixel
+    polyline 6 pixels from the centre to each point) and the tag `GHOST` and the aircraft's identity, the first line
+    of its data block, cut to 8 characters with a final `*` when longer, 10 pixels right of the centre, in the fix
+    colour (not the alert colour and not the aircraft colour) on the layer of the history trails: above the map, below
+    leaders, symbols and data blocks. It draws no block, leader, trail, halo, selection, probe row or alert mark. At
+    most 32 are drawn, in the order given; one whose centre has no place on the projection or is outside the picture
+    is not drawn and is counted `OFF PICTURE`, and those past 32 are counted. It reserves 32 polylines, 160 vertices,
+    32 texts and 448 text bytes, allocates nothing, and the caller reserves them only when a config is given.
+  - **In the frame.** With the config the regional session draws the ghosts on the control frame, after the traffic
+    has been placed, so no data block, alert, probe row or list moves for them; the reservation of the 32 ghosts'
+    rows is made when the config is given and not otherwise, and a run without it draws the frames it always drew.
+    The identity beside the ghost is line 1 of the aircraft's data block, from the same displayed target: its
+    callsign, but the hex address when the callsign is in doubt (two heard for one address), and the hex address when
+    the aircraft has no displayed target. The order is the ghosts' key order, so a frame is the same whatever order
+    the tracks came in. Tests assert that every row of the frame report except the frame digest is equal with and
+    without the config, that the pixels that differ are the ghost, its tag and the status row, and that a replay
+    draws the same frames.
+  - **Status row.** The row's text is for trouble only, because red is for alerts only: the status text, with
+    ` OFF PICTURE n` for the ghosts outside the picture, is shown only when a ghost was not drawn (stopped, refused or
+    over capacity), a ghost kept is outside the picture, or the tracks were unavailable. When every ghost is drawn the
+    ghosts are the status and the row shows nothing, as it does with no aircraft in any region. When shown it is the
+    last and lowest priority part of the track-loss row (fitted with the lost alert, `ALT`, `RTE` and the holds
+    notice, which it never pushes out): it is dropped first for room and `+N MORE NOTICES` says so. It is drawn in the
+    status strip's colour for that row. A ghost can be up to 20 km from its aircraft, so an aircraft at the picture's
+    edge can have a ghost outside it; a test stages that.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

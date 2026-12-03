@@ -114,6 +114,21 @@ pub struct RunResult {
     pub last_warning: String,
 }
 
+/// The processor's name from the text of `/proc/cpuinfo`: the `model name` line where there is one,
+/// and on ARM, whose kernel writes none, the implementer and part codes.
+pub fn cpu_name(cpuinfo: &str) -> Option<String> {
+    let field = |key: &str| {
+        cpuinfo.lines().find_map(|l| {
+            let (name, value) = l.split_once(':')?;
+            (name.trim_end() == key).then(|| value.trim().to_owned())
+        })
+    };
+    field("model name").or_else(|| {
+        let (maker, part) = (field("CPU implementer")?, field("CPU part")?);
+        Some(format!("ARM implementer {maker} part {part}"))
+    })
+}
+
 /// On-CPU and run-queue-wait nanoseconds of the calling thread so far, `(0, 0)` where unreadable.
 pub fn thread_times_ns() -> (u64, u64) {
     // seal-allow: a /proc file of this thread's CPU time for the measurement; never an input

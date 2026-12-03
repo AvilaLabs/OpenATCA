@@ -316,6 +316,25 @@ pub struct RegionalSessionOptions {
     pub profile: RegionalCliProfile,
     pub recorded_hour: Option<RecordedHourWindow>,
     pub review_view: Option<RegionalReviewView>,
+    pub display: DisplayOptions,
+    /// The route conformance settings (OA-FLT-062); `None` leaves the feature off.
+    pub route_conform: Option<crate::route_conform::RouteConformSetup>,
+    /// The converging-runway ghost config (OA-DSP-130), read and checked by the caller; `None`
+    /// leaves the feature off and the session as it was, byte for byte.
+    pub crda: Option<crate::crda_session::CrdaConfig>,
+    /// The facility's beacon code bank file (OA-FLT-065), read and checked by the caller; `None`
+    /// leaves the feature off and the session as it was, byte for byte.
+    pub code_bank: Option<crate::code_bank_session::CodeBankConfig>,
+}
+
+/// The frame size and the viewing position of a run (OA-DSP-127). Both absent is today's 800 x 600
+/// frame at today's sizes. The position is logged as record 25 when the run has an input log, so
+/// a replay takes it from the log; the frame size is an option of the replay as well.
+// A7.2: cold command-line configuration, size guard waived.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisplayOptions {
+    pub frame_size: Option<(u32, u32)>,
+    pub position: Option<oa_scope_replay::position::PositionSettings>,
 }
 
 pub const fn regional_cli_profile_id(profile: RegionalCliProfile) -> &'static str {
@@ -1297,6 +1316,10 @@ pub fn run_session_with_profile_options_and_quarantine_release(
             profile: selected_profile,
             recorded_hour: None,
             review_view: None,
+            display: Default::default(),
+            route_conform: None,
+            crda: None,
+            code_bank: None,
         },
         quarantine_release,
     )
@@ -1458,6 +1481,10 @@ fn session_profile_and_config(
         profile.surveillance.ifr_airports_only = view.ifr_airports_only();
         profile.surveillance.fixes_to_view_range = view.fixes_to_view_range();
     }
+    if let Some((width, height)) = request.options.display.frame_size {
+        profile.surveillance.frame_width = width;
+        profile.surveillance.frame_height = height;
+    }
     if request.options.review_view.is_some() {
         profile.surveillance.frame_width = crate::surveillance::REVIEW_FRAME_WIDTH;
         profile.surveillance.frame_height = crate::surveillance::REVIEW_FRAME_HEIGHT;
@@ -1588,6 +1615,15 @@ fn construct_session_runtime(
             runtime
         }
     };
+    // The ghosts are enabled here, for a live run and for a replay alike; the log's first record
+    // then checks the digest of the file (OA-DSP-130).
+    let mut runtime = runtime;
+    if let Some(config) = &request.options.crda {
+        crate::runtime::regional_enable_crda(&mut runtime, config)?;
+    }
+    if let Some(config) = &request.options.code_bank {
+        crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
+    }
     Ok(RuntimeConstruction {
         runtime,
         cfg,
@@ -1730,6 +1766,41 @@ fn load_session_auxiliary(
     first_render_receipt_ns: i64,
     mut log: Option<&mut FileLog>,
 ) -> Result<SessionAuxiliary, String> {
+    // The digest of the CRDA config is the log's first record, so a replay given another file is
+    // refused by name before anything else is read.
+    if let (Some(config), Some(log)) = (&request.options.crda, log.as_deref_mut()) {
+        log.apply_strict(
+            runtime,
+            &LogInput::CrdaConfig {
+                sha256: config.sha256(),
+            },
+        )?;
+    }
+    // The code bank's digest follows, still before any flight is seen (OA-FLT-065).
+    if let (Some(config), Some(log)) = (&request.options.code_bank, log.as_deref_mut()) {
+        log.apply_strict(
+            runtime,
+            &LogInput::CodeBank {
+                sha256: config.sha256(),
+            },
+        )?;
+    }
+    // The viewing position is set before the first cutoff, through the log when there is one.
+    if let Some(position) = request.options.display.position {
+        match log.as_deref_mut() {
+            Some(log) => {
+                log.apply_strict(
+                    runtime,
+                    &LogInput::SetPosition {
+                        pitch_um: position.pitch_um,
+                        distance_mm: position.distance_mm,
+                        brightness_pct: position.brightness_pct,
+                    },
+                )?;
+            }
+            None => crate::runtime::regional_set_position(runtime, &position)?,
+        }
+    }
     let performance_data = request
         .performance
         .map(crate::performance::load_performance)
@@ -1764,7 +1835,7 @@ fn load_session_auxiliary(
                 return Err("MSAW startup evidence exceeds 2 MiB".into());
             }
             safety_data = Some(evidence);
-            match log {
+            match log.as_deref_mut() {
                 Some(log) => {
                     let cutoff_ms = first_render_receipt_ns / 1_000_000;
                     let side = log.side_mut();
@@ -1777,6 +1848,14 @@ fn load_session_auxiliary(
             Some(manifest_sha)
         }
     };
+    if let Some(setup) = request.options.route_conform {
+        match log {
+            Some(log) => {
+                log.apply_strict(runtime, &LogInput::EnableRouteConform(setup))?;
+            }
+            None => crate::runtime::regional_enable_route_conform(runtime, setup)?,
+        }
+    }
     Ok(SessionAuxiliary {
         performance_data,
         safety_data,
@@ -1915,6 +1994,30 @@ fn build_session_settings(
     }
     settings.push_str("traffic_block_policy\tzau-correlated-blocks-v1\n");
     settings.push_str(&review_view_settings(options.review_view, cfg, profile));
+    if let Some((width, height)) = options.display.frame_size {
+        settings.push_str(&format!("frame_size\t{width}x{height}\n"));
+    }
+    if let Some(p) = options.display.position {
+        settings.push_str(&format!(
+            "position_profile\tpitch_um={} distance_mm={} brightness_pct={}\n",
+            p.pitch_um,
+            p.distance_mm,
+            p.brightness_pct
+                .map_or_else(|| "none".to_owned(), |b| b.to_string())
+        ));
+    }
+    if let Some(setup) = options.route_conform {
+        settings.push_str(&format!(
+            "route_conform\tlimit_mm={} raise_after={} clear_after={} gap_s={} work_cap={}\n",
+            setup.limit_mm, setup.raise_after, setup.clear_after, setup.gap_s, setup.work_cap
+        ));
+    }
+    if let Some(config) = &options.crda {
+        settings.push_str(&crate::crda_session::CrdaSession::settings_text(config));
+    }
+    if let Some(config) = &options.code_bank {
+        settings.push_str(&crate::code_bank_session::settings_text(config));
+    }
     settings.push_str(match safety {
         MsawSource::Disabled => "msaw\tUNAVAILABLE_NOT_CONFIGURED\n",
         MsawSource::Synthetic => "msaw\tPUBLIC_SYNTHETIC_FLOOR_WEATHER\n",
@@ -2862,6 +2965,10 @@ mod recorded_hour_tests {
                 recorded_hour: (profile == RegionalCliProfile::RecordedHourRendered)
                     .then_some(window),
                 review_view: None,
+                display: Default::default(),
+                route_conform: None,
+                crda: None,
+                code_bank: None,
             };
             let input_event = event(start + second, 1);
             let bytes = crate::recordings::serialize_recorded_events(&[input_event])
@@ -3422,6 +3529,10 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::RecordedHourRendered,
                 recorded_hour: Some(window),
                 review_view: None,
+                display: Default::default(),
+                route_conform: None,
+                crda: None,
+                code_bank: None,
             },
             manifest: String::new(),
             frame_count: window.frame_count(),
@@ -3736,6 +3847,10 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::RecordedHourRendered,
                 recorded_hour: Some(window),
                 review_view: None,
+                display: Default::default(),
+                route_conform: None,
+                crda: None,
+                code_bank: None,
             },
             None,
         )
@@ -3814,6 +3929,10 @@ mod recorded_hour_tests {
                     profile,
                     recorded_hour: None,
                     review_view: Some(view),
+                    display: Default::default(),
+                    route_conform: None,
+                    crda: None,
+                    code_bank: None,
                 },
                 quarantine_release: None,
                 radar: None,
@@ -3910,6 +4029,10 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::Default,
                 recorded_hour: None,
                 review_view: Some(RegionalReviewView::OrdCentered),
+                display: Default::default(),
+                route_conform: None,
+                crda: None,
+                code_bank: None,
             },
             None,
         )
@@ -4017,6 +4140,10 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::RecordedHourRendered,
                 recorded_hour: Some(window),
                 review_view: None,
+                display: Default::default(),
+                route_conform: None,
+                crda: None,
+                code_bank: None,
             },
             None,
         )

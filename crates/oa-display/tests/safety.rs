@@ -1667,6 +1667,31 @@ fn surveillance_lost_is_drawn_large_and_centred_in_the_scope_area() {
     );
 }
 
+// Derivation: the word is 24 px high, so in a 600 px frame the last line it fits at is 576. One pixel lower, or with no
+// line given, it's centred: the scope area runs from 104 to 600, its middle is 352, less half of 24 is 340.
+// REQ: OA-DSP-124
+#[test]
+fn the_lost_notice_goes_where_it_is_asked_while_it_fits_and_is_centred_otherwise() {
+    let sizes = oa_display::core::profile::TEXT_SIZES_TODAY;
+    for (asked, top) in [
+        (None, 340),
+        (Some(500), 500),
+        (Some(576), 576),
+        (Some(577), 340),
+        (Some(i32::MAX), 340),
+    ] {
+        let mut l = list_new(safety_caps()).unwrap();
+        oa_display::core::safety::build_surveillance_lost_clear_of(&mut l, &proj(), &sizes, asked)
+            .unwrap();
+        assert_eq!(texts(&l), ["SURVEILLANCE LOST"]);
+        assert_eq!(
+            (l.texts.x[0], l.texts.y[0]),
+            (400 * 16, top * 16),
+            "{asked:?}"
+        );
+    }
+}
+
 // Mutation killed: refuse a text that fits, or draw one wider than the frame.
 // REQ: OA-DSP-094
 #[test]

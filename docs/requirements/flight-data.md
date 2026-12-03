@@ -103,14 +103,23 @@
     0000, and every reserved or special code of FAA JO 7110.66H Table A-1 is never issued. Anything
     else in the text that is not a range is refused by its line.
   - **Issue.** No two flights hold one code, a flight keeps its code, and a returned code is the last
-    to be reused. A bank with no free code refuses and counts the request.
-  - **Limits.** The flight driver uses a bank only when one is loaded, and no product program loads
-    one yet. The code is held in the bank; it is not sent to the aircraft or another system.
+    to be reused. A bank with no free code refuses and counts the request, and the flight waits. An operation
+    that leaves a flight not live (a completion, or a cancellation of a plan, including by full key) gives its
+    code back in that operation; a SET_PLAN asking for an ended state is refused by the flight table and ends
+    nothing. Retirement and sweeps give back the rest. Every code that comes back goes at once to the waiting
+    flights, in the order they were refused, until none waits or none is free; a waiting flight that has
+    ended is skipped, and nothing is counted as a refusal for it. A flight that ends and comes back live is
+    given the first free code after the last one issued, not its old one while another is free. Nothing
+    happens when no flight waits. The waiting list reserves one 64-byte flight key per flight the table can
+    hold once a bank is loaded, and nothing without one.
+  - **Limits.** The flight driver uses a bank only when one is loaded; the regional session and the
+    operated console load one from a file (OA-FLT-065). The code is held in the bank; it is not sent to the
+    aircraft or another system.
 - **OA-FLT-049** Moving sectors between positions is one change of the whole assignment or none of it. It names the
   version the caller believes is current, the principal and the time, and gives every registered sector exactly one
   registered position. A position may hold no sector. Any fault refuses the change by its own name and count,
   changes nothing else and writes nothing to the caller's plan, and the fault named does not depend on the order of
-  the input. This is a library (oa-sector-plan): no product program runs it yet.
+  the input. This is a library (oa-sector-plan): the operated console runs it (OA-FLT-063).
 - **OA-FLT-050** After a change, every owned flight has an owner that holds its control sector (the sector the owner
   took it for, not the one it is in) once the plan's transfers are applied, or the plan names the flight as needing
   action. An owner that held the sector and lost it is transferred to the new holder. An owner that holds no sector
@@ -130,7 +139,7 @@
   inbound course (1 to 360), the turn, the leg, an altitude if one was stated and an expect-further-clearance (EFC)
   time if one was given. A second enter for a flight is refused and never replaces the first. Every fault is refused
   by its own name and count and changes nothing else. The two time limits come from the caller, with no defaults. This
-  is a library (oa-hold): no product program runs it yet, and it sends nothing and decides no clearance.
+  is a library (oa-hold): the operated console runs it (OA-FLT-061), and it sends nothing and decides no clearance.
 - **OA-FLT-055** Every accepted enter, amendment, EFC revision and EFC withdrawal takes the next number of one counter
   in the table, and no number is given twice. A change names the version the caller believes is current, so a late
   change or cancel meant for a cancelled hold is refused on a later hold of the same flight. Each accepted change
@@ -156,11 +165,134 @@
     of them ends a raised alert. A new route version ends it and says so.
   - **No alert is not on route.** The result without an alert says nothing about being on the route. The measured
     state is given beside it.
-  - **Limits.** 128 route points; a longer route is refused by name and counted. No product program runs this yet.
+  - **Limits.** 128 route points; a longer route is refused by name and counted. The regional session runs it when the run gives every setting (OA-FLT-062).
 - **OA-FLT-060** The distance to a route is the geodesic distance to its nearest point, over every leg. Legs are left
   out by a proven lower bound and the answer is bit for bit the one of the full search. Offsets to 1,000 km are
   within 5 cm of a dense-sampling reference and never below it.
   - **Past 1,000 km** the distance may read high and is an upper bound only.
   - **Work.** The geodesic solutions are counted and bounded. A position far from its route, or ringed by it, needs
     many more than one near it, so a caller with many aircraft must bound its own cycle.
+- **OA-FLT-061** The operated console takes holds on the library of OA-FLT-054 to OA-FLT-058 (`oa-regional-session`
+  console): `HOLD FIX=.. CRS=.. TURN=R|L LEG=..S|..NM [ALT=..] [EFC=HHMM]` for the selected flight, `HOLD AMEND ..`,
+  `HOLD EFC HHMM`, `HOLD NOEFC`, `HOLD CANCEL`, `HOLDS` and `HOLDS FIX=..`. The session logic is in `holds.rs`.
+  - **Limits from the caller.** The two time limits are the run options `--hold-efc-warn-s` and
+    `--hold-max-efc-ahead-s`, both or neither, checked at startup. There is no default and no FAA value here. Without
+    them no table is made and every `HOLD` command is refused with `hold limits not configured`.
+  - **Audit.** Every hold command, accepted or refused, is appended to the entry audit chain with its principal and
+    time before it takes effect, and the copy of the table is kept only when the append succeeds. With no chain the
+    command is refused and says so. A principal the registry does not allow, or a time that is not positive, is
+    refused without a record, because there is no role or no time to record.
+  - **Log.** The command is one input of the session input log (record kind 23), so a replay with the same limits
+    gives the same evidence. A replay without the limits differs at the first hold record.
+  - **Flights.** The library names a flight by a number. The session keeps a fixed table of 1,024 from the full
+    flight key to a number taken from one counter that is never given twice in the session. A flight that is not in
+    the flight table cannot be entered. A hold whose flight later leaves the flight table is not dropped: it stays in
+    the list, marked `FLIGHT GONE`, until the controller cancels it.
+  - **Selection and time.** An entry or change acts on the selected flight only while the selection is still the one
+    bound identity at its address in the current view; an unselected, stale or ambiguous flight is refused with its
+    reason and never guessed. The command is dated by the session clock, never the wall clock. `HHMM` is a time of
+    day on that clock, and the next such time strictly ahead of it is taken. The version a change names is the one
+    the table has when it is typed.
+  - **Console words.** The console row states the refusal reason as the session gave it, word for word.
+  - **Memory and work.** About 160 KiB is reserved, in one box, only when the limits are given. A command copies
+    all of it and does one scan of at most 1,024 numbers and one library call. A list or a stack copies the library
+    table (80 KiB) and one list of at most 1,024 lines of 64 bytes, once per command and never per frame, and sorts
+    at most 1,024 holds.
+  - **Limits.** The batch `run` program takes no controller entries and so no hold options.
+- **OA-FLT-062** The regional session judges each aircraft against its cleared route only when the run gives every
+  setting: `--route-limit-m`, `--route-raise-after`, `--route-clear-after`, `--route-max-gap-s` and `--route-work-cap`.
+  All five or none; a part is refused at startup naming what is missing, and with none nothing is reserved and no frame
+  byte moves. No value has a default.
+  - **Association.** A track belongs to a flight only through the corroborated flight view the level bust alert uses.
+    Never by callsign text, never by position. A track with no flight, a flight with no route or a doubtful one, and a
+    position or radius the library refuses are not judged, each with the library's reason, counted by reason. None of
+    them raises an alert or ends one. The radius is the track's own estimate.
+  - **Work.** At most the work cap of flights are judged in one cutoff, the one longest without a judgement first and
+    then by address, so a flight put off is first in line next time: with the cap at 1 and 3 flights each is judged
+    every third cutoff. The number put off is shown on the status strip (`ROUTE CHECK 40 PUT OFF`, OA-DSP-126). A track with no
+    flight needs no search and does not use the cap.
+  - **Gap.** A judged update follows the flight's last by up to one round-robin period, the most tracks the profile
+    holds over the cap, in seconds. A gap setting below that period is refused at startup by name.
+  - **Log.** The settings are logged as input record 24 before the first step, so a replay judges the same flights.
+  - **Limits.** The library offers no precomputation for an unchanged route, so each judgement searches the route
+    again. The session reserves a table entry and a candidate entry for each track the profile holds and one scratch of
+    256 route points; a route over 128 points is refused by the library and counted.
+- **OA-FLT-063** The operated console takes sector moves on the library of OA-FLT-049 to OA-FLT-053
+  (`oa-regional-session`, `sectors.rs`) only when the run gives `--sector-config FILE`. Without it every sector command
+  is refused `sectors not configured`, nothing is reserved and no byte of a frame, log or digest moves.
+  - **Config.** Strict text of at most 65,536 bytes, read through the guard: `sector NAME`, `position NAME` and `assign
+    SECTOR POSITION`, sectors and positions declared before they are assigned, at most 128 of each. A name is one to eight
+    capital letters or digits. Blank lines and lines starting `#` are skipped; any other line, a repeated sector,
+    position or assignment, a name not declared and a sector left without a position refuse the run, naming the line.
+    No name, sector or position has a default.
+  - **Commands.** `SECTORS` lists each sector with its position and the version, with the handoffs needing action.
+    `SECTORS MOVE a,b TO p` moves any number of sectors in one change, all or nothing. `SECTORS UNDO` is the library's
+    previous assignment, a change of its own. `SECTORS PLAN MOVE a,b TO p` shows the plan and changes nothing. A move
+    or undo names the version the console saw and is refused when the sectors have changed since. A repeated sector,
+    an unregistered sector and an unregistered position are refused by name. The most sectors one move names is 128.
+  - **Ownership.** The flight table's owner is the controlling unit and sector as the source states it, and no sector
+    move changes it. A flight's position is the holder of its owner sector, so a move changes only which position
+    holds a sector. The plan's transfers are shown as what changed for the controllers (`NOW POS2 12`: these flights
+    now belong to POS2), never written back as ownership. An open handoff is given with the sectors the source states.
+  - **Flights.** Each flight held is counted once: given to the library, outside (its owner, or the sector its
+    handoff goes to, is not a registered sector, as in another facility), without an owner, or doubtful (the source
+    called its owner or handoff unknown, or the owner is not a name the display can draw). The four counts add up to
+    the flights held. More than 4,096 flights is refused with both numbers and nothing is cut.
+  - **Needs action.** A handoff the plan flags as needing action is named by ident, three and then `+n`, in the
+    `SECTORS` listing and the plan, until the handoff ends, the flight leaves the table or the next accepted change
+    judges it again. No time clears it.
+  - **Audit.** Every move and undo is a controller entry on the session's entry chain with its principal and time,
+    accepted or refused, and is recorded before it takes effect. With no audit chain it is refused, saying so. The
+    list and the plan are queries and are not recorded. Which position this console is (the position named as the
+    actor unit) is set at `ACTOR`, logged and not audited, as the picture's setting and not an entry. An actor that is
+    no position in the config, or no local unit, is logged as a scope of none and the console row says why.
+  - **Log.** Input record 26 carries the command (a move, an undo, the scope or the config digest), so a replay with
+    the same config file gives the same evidence. The first sector record is the SHA-256 of the config file the run
+    was given; a replay given another file is refused at that record naming both digests, and a replay given none is
+    refused `sectors not configured`. Without `--sector-config` no byte is logged.
+  - **Faults.** Nothing a controller types, a stale version, a full flight table, or a failed audit write ends the
+    session or withholds a frame: each is a refusal shown on the console row with its reason, and a failed audit write
+    changes nothing. A failed log write stops the log as it does for every input (holds too): the move, already audited,
+    is applied, counted as not logged and the strip says so.
+  - **Limits.** Reserved when the config is given: the plan (about 2.5 KiB) and 4,096 remembered handoffs of about 80
+    bytes. A command copies both, allocates at most 4,096 flight facts and plan items once for that command, and
+    does one pass over the flight table and the library's one sort of at most 4,096 flights.
+- **OA-FLT-064** The regional session takes the converging-runway ghost config (OA-DSP-130) from `--crda-config FILE`
+  on `run` and on `replay-log`, and runs no ghost without it. The geometry and limits are our own, not FAA values.
+  - **Config.** Strict text of at most 4,096 bytes, read through the guard, of at most 8 pairs. A pair is the line `pair`,
+    one line `mode tie` or `mode stagger METRES` (1 to 20,000), and two lines `approach NAME lat_e7=N lon_e7=N
+    course_mdeg=N length_m=N half_width_m=N floor_ft=N ceiling_ft=N`, the keys in that order. Every number is a whole number with no sign
+    but a minus: latitude within 80 degrees and longitude within 180 in 1e-7 degree, the course in thousandths of a
+    degree TRUE (not magnetic) from 0 to 359,999, the length 1 to 20,000 m, the half-width 1 to 20,000 m. The floor and ceiling are feet from -2,000 to 60,000, the floor below
+    the ceiling, and are compared with the altitude the frame holds for the aircraft, which is pressure altitude
+    (1013.25 hPa) uncorrected: the frame holds no corrected altitude. Blank lines
+    and lines starting `#` are skipped. Every other line, a repeated, missing, misplaced or out-of-range line, a
+    repeated approach name, a ninth pair and a file with no pair are refused naming the line (a pair missing a part
+    names its `pair` line). Nothing has a default: the file states every number.
+  - **Fit.** Each region must lie within the 20 km local plane about the midpoint of its pair's two reference points;
+    one that does not is refused at startup, naming the pair and the approach.
+  - **Log.** Input record 27 is the SHA-256 of the file, the first record of a logged run with the option. A replay is
+    given the same file again; another file is refused at that record naming both digests, and a replay given none is
+    refused naming the digest the log was written under. Without the option no byte is logged and the run settings
+    gain no line; with it they name the digest and each pair as stated.
+- **OA-FLT-065** The regional session (`run`, `replay-log`) and the operated console load the facility's beacon code
+  bank (OA-FLT-048) from `--code-bank FILE`, and give no code without it. The bank only assigns a code to a live flight:
+  association, identity, tracks, alerts and every safety net are as they are without it. Nothing is sent to an aircraft
+  or another system, and no text says so.
+  - **File.** The bank text of OA-FLT-048, at most 2,048 bytes, read once through the guard. A missing file, one over
+    the limit, one that is not text, a line that is not blank, a `#` comment or `RANGE lo hi`, a code that is not four
+    octal digits, a reversed range, a 65th range and a bank with no code that can be issued stop the start. The reason
+    names the line where there is one. A bank is never partly loaded.
+  - **Log.** Input record 28 is the SHA-256 of the file, logged before any flight is seen. A replay is given the same
+    file again; another file is refused at that record naming both digests, and a replay given none is refused naming
+    the digest the log was written under. Codes are given in the order the flights go live, so the same log gives the
+    same codes. Without the option no byte is logged, the run settings gain no line and no frame, log or digest moves.
+    With it the frame, pixel, alert and entry digests are those of the run without it; the state digest differs
+    only from the first refused code on, because it takes in the flight driver's counters.
+  - **Readout.** On the operated console, selecting a flight shows `CODE nnnn` (octal) after the address, or `NO CODE:`
+    with the reason, `EVERY ISSUABLE CODE IS HELD` or `NOT GIVEN YET`. While any live flight holds no code because the
+    bank had none to give, the last part of the console row is `NO CODE n FLIGHT` (`FLIGHTS` unless n is 1), n being those flights (not requests),
+    shown once, the text cut before it (an earlier notice in either form is taken out, and a text that only contains ` | NO CODE` is kept whole), and gone when every live flight has a code. On the regional session's
+    track-loss row it is the last part and the first to give way, only when n is above zero. n is a running count of
+    the flight driver, not a scan of the table. The request counter stays in the driver's counters and the evidence.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

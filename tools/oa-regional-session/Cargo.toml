@@ -19,6 +19,8 @@ oa-flight = { path = "../../crates/oa-flight" }
 oa-track = { path = "../../crates/oa-track" }
 # The altitude conformance (level bust) decision and its per-track memory.
 oa-track-core = { path = "../../crates/oa-track-core" }
+# The route conformance decision (OA-FLT-059) and its per-track memory.
+oa-route-conform = { path = "../../crates/oa-route-conform" }
 # Shared deterministic route trajectory calculation; existing study remains independent.
 # Actual short-term alerts remain based on observed traffic, independent of route intent.
 oa-ca = { path = "../../crates/oa-ca" }
@@ -43,6 +45,8 @@ oa-sealed = { path = "../../crates/oa-sealed" }
 oa-msaw = { path = "../../crates/oa-msaw" }
 # Parallel-final monitor core, its adaptation format and its tangent-plane geometry.
 oa-runway = { path = "../../crates/oa-runway" }
+# The converging-runway ghost geometry.
+oa-terminal-aids = { path = "../../crates/oa-terminal-aids" }
 # Existing MSAW configuration and METAR parser.
 oa-awc = { path = "../../crates/oa-awc" }
 # Existing obstacle, terrain, numeric and chart parsers used by the regional MSAW providers.
@@ -74,6 +78,11 @@ oa-nam = { path = "../../crates/oa-nam" }
 oa-audit-log = { path = "../../crates/oa-audit-log" }
 # F1a: the regional shell constructs the core audit intent and checkpoint values.
 oa-audit-core = { path = "../../crates/oa-audit-core" }
+# The table of holds and its due list and stack; import site: holds.rs.
+oa-hold = { path = "../../crates/oa-hold" }
+# The plan of combining and splitting sectors, and the position that holds each; import site:
+# sectors.rs.
+oa-sector-plan = { path = "../../crates/oa-sector-plan" }
 # R3: the radar importer reads per-site CAT048 files and writes each record as its own block;
 # import sites: radar_input.rs, bin/regional-recording-import.rs.
 oa-asterix = { path = "../../crates/oa-asterix" }

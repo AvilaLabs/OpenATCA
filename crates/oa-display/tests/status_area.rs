@@ -162,3 +162,20 @@ fn the_rows_at_a_given_top_are_the_plain_rows_moved_to_it() {
     }
     assert_eq!(draw(Some(301)).texts.y[0] - moved.texts.y[0], 16);
 }
+
+// REQ: OA-DSP-122
+#[test]
+fn the_rows_at_a_given_top_and_size_start_there_at_that_size() {
+    use oa_display::profile::{TextSizes, TEXT_SIZES_TODAY};
+    let proj = projection_new(419_786_000, -879_048_000, 30.0, 800, 600, 104).unwrap();
+    let sizes = TextSizes {
+        status_area: 17,
+        ..TEXT_SIZES_TODAY
+    };
+    let mut l = list_new(status_area_caps()).unwrap();
+    build_status_area_at_with(&mut l, &proj, &inputs(), 300, &sizes).unwrap();
+    assert_eq!(l.texts.size, [17; STATUS_ROWS]);
+    let mut one_lower = list_new(status_area_caps()).unwrap();
+    build_status_area_at_with(&mut one_lower, &proj, &inputs(), 301, &sizes).unwrap();
+    assert_eq!(one_lower.texts.y[0] - l.texts.y[0], 16);
+}

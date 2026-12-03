@@ -9,6 +9,7 @@
 //!     [--max-targets <n>] [--warmup-s <n>] [--hashes-only] [--overwrite] [--allow-loss]
 //!     [--raw-only --raw-receipt recorded|archive-reconstructed]
 //!     [--raw-witness-out <file>|--verify-raw-witness <file>] [--resume-raw-publication]
+//!     [--position-profile <file>]
 //! ```
 //!
 //! Frame `i` shows the tracker state at `start + i * step`, for `i` from 0 while the time is
@@ -51,8 +52,12 @@
 //! resume an exact completed PPM prefix with `--resume-raw-publication` and a verified prior
 //! witness; it recomputes from the beginning and stores no process or tracker checkpoint.
 
-use crate::adapt::{callsigns_from_reports, meas_index, row_columns_with_meas, ColumnBuf};
+use crate::adapt::{callsigns_from_reports, row_columns, ColumnBuf};
 use crate::ca::{replay_ca_cycle, replay_ca_marks, replay_ca_new, replay_ca_status};
+use crate::core::position::{
+    check_position_fit, parse_position_profile, position_sizes, position_style, PositionSettings,
+    MAX_POSITION_PROFILE_BYTES,
+};
 use crate::frame::{
     replay_build_prepared, replay_new, replay_prepare, replay_raster, ReplayConfig, ReplayError,
 };
@@ -65,6 +70,8 @@ use crate::rows::{
 use crate::store::{store_add, store_finish};
 use oa_adsb::{decode_payload_lenient, reports_clear, reports_len, Reports};
 use oa_display::cli::{parse_centre, parse_size};
+use oa_display::core::profile::{apply_brightness, brightness_new, TEXT_SIZES_TODAY};
+use oa_display::core::status_strip::RegionalStripProfile;
 use oa_display::project::{MAX_RANGE_NM, MIN_RANGE_NM};
 use oa_display::raster::frame_digest;
 use oa_display::traffic::{
@@ -75,7 +82,7 @@ use oa_sha256::to_hex;
 use oa_track::adsb::{adsb_measurements, AdsbStats, LIVE_ADSB_CONFIG};
 use oa_track::scoring::{interval_stats, scoring_config};
 use oa_track::{
-    output_clear, output_len, output_new, tracker_advance, tracker_new, tracker_stats,
+    output_clear, output_len, output_new_with_meas, tracker_advance, tracker_new, tracker_stats,
     tracker_update, DEFAULT_CONFIG, REFUSE_KINDS, REFUSE_NAMES,
 };
 use std::fmt;
@@ -135,7 +142,8 @@ const USAGE: &str = "usage: oa-scope-replay --snapshot <file> --adsb <clip.oaf> 
 [--leader-dir <N|NE|E|SE|S|SW|W|NW|C>] [--leader-len <0-3>] [--trail-n <n>] \
 [--trail-step-s <n>] [--reacq-s <n>] [--max-targets <n>] [--warmup-s <n>] [--hashes-only] \
 [--overwrite] [--allow-loss] [--diagnostics] [--raw-only --raw-receipt recorded|archive-reconstructed]
-[--raw-witness-out <file>|--verify-raw-witness <file>] [--resume-raw-publication]";
+[--raw-witness-out <file>|--verify-raw-witness <file>] [--resume-raw-publication] \
+[--position-profile <file>]";
 
 // A7.2: cold struct, size guard waived (errors are rare).
 #[derive(Debug)]
@@ -203,6 +211,9 @@ pub struct ReplayArgs {
     pub raw_witness: Option<RawWitnessAction>,
     /// Resume publishing a recomputed raw-only output prefix verified against a witness.
     pub resume_raw_publication: bool,
+    /// The viewing position (`--position-profile FILE`): text sizes follow it and the frame is
+    /// checked against them at startup. `None` draws today's frames byte for byte.
+    pub position: Option<PositionSettings>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,6 +349,7 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
     let mut diagnostics = false;
     let mut raw_receipt = None;
     let mut raw_witness = None;
+    let mut position = None;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || {
@@ -408,6 +420,11 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
                 set_once(&mut max_targets, flag, n as usize)?;
             }
             "--warmup-s" => set_once(&mut warmup, flag, parse_seconds(flag, value()?)?)?,
+            "--position-profile" => set_once(
+                &mut position,
+                flag,
+                read_position_profile(&PathBuf::from(value()?))?,
+            )?,
             "--hashes-only" => hashes_only = true,
             "--overwrite" => overwrite = true,
             "--allow-loss" => allow_loss = true,
@@ -470,6 +487,11 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
     if raw_witness.is_some() && diagnostics {
         return Err(CliError::Usage(
             "--diagnostics changes the pixels and cannot be combined with a raw witness".into(),
+        ));
+    }
+    if position.is_some() && raw_only {
+        return Err(CliError::Usage(
+            "--position-profile changes the pixels and the raw display is not sized by it".into(),
         ));
     }
     if raw_witness.is_some() && !raw_only {
@@ -563,7 +585,29 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
         raw_receipt,
         raw_witness,
         resume_raw_publication,
+        position,
     })
+}
+
+/// Reads and parses a position profile file, bounded and through the sealed reader.
+pub fn read_position_profile(path: &std::path::Path) -> Result<PositionSettings, CliError> {
+    use std::io::Read;
+    let (file, len) = oa_sealed::open_regular(path)
+        .map_err(|e| failed(&format!("read {}", path.display()), e))?;
+    let max = MAX_POSITION_PROFILE_BYTES as u64;
+    if len > max {
+        return Err(CliError::Usage(format!(
+            "{} is {len} bytes; a position profile holds at most {max}",
+            path.display()
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| failed(&format!("read {}", path.display()), e))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| CliError::Usage(format!("{} is not text", path.display())))?;
+    parse_position_profile(text).map_err(CliError::Usage)
 }
 
 /// A usage error from the display crate's parsers, passed on as it is.
@@ -764,17 +808,13 @@ pub fn track_window_counted(
         None => DEFAULT_CONFIG,
     };
     let mut t = tracker_new(&cfg).map_err(|e| failed("tracker", e))?;
-    let mut scratch = output_new(cfg.out_capacity);
+    // The table records the time of the newest measurement applied to each track (OA-TRK-430).
+    let mut scratch = output_new_with_meas(cfg.out_capacity);
     let mut store = RowStore::default();
     let mut colbuf = ColumnBuf::default();
-    let meas_at = meas_index(&meas);
     let mut keep = |store: &mut RowStore, out: &oa_track::TrackOutput| -> Result<(), CliError> {
-        let st = store_add(
-            store,
-            &row_columns_with_meas(out, &mut colbuf, &meas_at),
-            keep_from_ns,
-        )
-        .map_err(|e| failed("tracker rows", e))?;
+        let st = store_add(store, &row_columns(out, &mut colbuf), keep_from_ns)
+            .map_err(|e| failed("tracker rows", e))?;
         store_stats_add(&mut sum.store, &st);
         Ok(())
     };
@@ -1101,6 +1141,21 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     let (store, calls, tr) = tracked?;
     let track_time = t0.elapsed();
 
+    // The viewing position: sizes, the data block size and the frame check, before any frame.
+    let (style, sizes, brightness) = match &a.position {
+        None => (a.style, TEXT_SIZES_TODAY, None),
+        Some(position) => {
+            let sizes = position_sizes(position).map_err(CliError::Usage)?;
+            let strip = RegionalStripProfile {
+                max_data_blocks: a.max_targets,
+                msaw_marker_budget: None,
+                final_monitor_marker_budget: None,
+            };
+            check_position_fit(&sizes, strip, a.width, a.height).map_err(CliError::Usage)?;
+            let style = position_style(position, a.style).map_err(CliError::Usage)?;
+            (style, sizes, position.brightness_pct)
+        }
+    };
     let cfg = ReplayConfig {
         centre_lat_e7: a.centre_lat_e7,
         centre_lon_e7: a.centre_lon_e7,
@@ -1108,10 +1163,11 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         width: a.width,
         height: a.height,
         max_targets: a.max_targets,
-        style: a.style,
+        style,
         convert: a.convert,
     };
     let mut r = replay_new(model, &cfg)?;
+    r.sizes = sizes;
     r.view.diagnostics = a.diagnostics;
     // The net's last report may stand for ten steps before the line reads unavailable.
     let mut ca = replay_ca_new(a.max_targets.max(1), a.step_ns.saturating_mul(10))
@@ -1168,6 +1224,10 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         ca_frames_open += u64::from(open > 0);
         let t2 = Instant::now();
         replay_raster(&mut r)?;
+        if let Some(percent) = brightness {
+            let b = brightness_new(percent).map_err(|e| failed("brightness", format!("{e:?}")))?;
+            apply_brightness(&r.spec, &mut r.buf, b).map_err(|e| failed("brightness", e))?;
+        }
         let t3 = Instant::now();
         let digest = frame_digest(&r.spec, &r.buf).map_err(|e| failed("hash", e))?;
         let t4 = Instant::now();

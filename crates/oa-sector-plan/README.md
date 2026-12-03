@@ -2,8 +2,8 @@
 
 The pure core of combining and splitting sectors (tracker row w4-18). It is a core crate
 (`no_std`, no `unsafe`, no float, no clock, no I/O, no allocation after construction), classes B1
-and B7 of `docs/RULESET.md`. A library only: nothing calls it yet, and it holds no flight, writes
-no audit log and never touches a handoff.
+and B7 of `docs/RULESET.md`. A library: the operated console runs it (`oa-regional-session`, OA-FLT-063); it holds no
+flight, writes no audit log and never touches a handoff.
 
 - `SectorPlan` holds a fixed set of basic sectors, a fixed set of positions and one configuration
   that gives every sector to exactly one position (a position may hold none). Sectors and

@@ -83,6 +83,10 @@ pub enum Action {
     /// A group suppression, an area or terrain inhibit, or the removal of one, by a named principal
     /// in a named role with a reason (OA-CA-060).
     CaControl(crate::ca_console::ControlEntry),
+    /// A hold entry for the selected flight, or a list of the holds (OA-FLT-061).
+    Hold(crate::hold_console::HoldAction),
+    /// A sector list, plan, move or undo (OA-FLT-063).
+    Sectors(crate::sector_console::SectorAction),
     Quit,
 }
 
@@ -147,6 +151,19 @@ pub struct ConsoleOptions {
     pub mode: ConsoleMode,
     /// Write every input to this new hash-chained log, and the evidence beside it.
     pub input_log: Option<PathBuf>,
+    /// The caller's hold limits; both or neither, so no hold command is taken without them.
+    pub holds: Option<oa_hold::Config>,
+    /// The caller's sector config file (OA-FLT-063); without it every sector command is refused.
+    pub sector_config: Option<PathBuf>,
+    /// The facility's beacon code bank file (OA-FLT-065); without it no flight is given a code.
+    pub code_bank: Option<PathBuf>,
+}
+
+/// The optional files a console run is given, by path (A7.2: cold shell configuration).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConsoleFiles<'a> {
+    pub sector_config: Option<&'a Path>,
+    pub code_bank: Option<&'a Path>,
 }
 
 /// A7.2: cold explicit device configuration, checked before device access.
@@ -170,11 +187,10 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let mut input_log = None;
     let mut replay_log = None;
     let mut check_evidence = None;
-    let mut drm = None;
-    let mut tty = None;
-    let mut connector = None;
-    let mut input_device = None;
+    let (mut drm, mut tty, mut connector, mut input_device) = (None, None, None, None);
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
+    let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
+    let mut code_bank = None;
     let mut index = 0usize;
     while index < args.len() {
         let key = args.get(index).ok_or("missing option")?.as_str();
@@ -234,19 +250,24 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--input-device" if input_device.is_none() => {
                 input_device = Some(value(&mut index)?.to_owned())
             }
-            "--idle" => {
-                let text = value(&mut index)?;
-                idle = text
-                    .parse::<u64>()
-                    .map_err(|_| "idle limit must be seconds")?;
-                if idle == 0 || idle > NATIVE_IDLE_LIMIT_SECONDS {
-                    return Err("idle limit must be 1..=300 seconds".into());
-                }
+            "--hold-efc-warn-s" if hold_warn_ns.is_none() => {
+                hold_warn_ns = Some(hold_seconds_ns(key, value(&mut index)?)?);
             }
+            "--hold-max-efc-ahead-s" if hold_ahead_ns.is_none() => {
+                hold_ahead_ns = Some(hold_seconds_ns(key, value(&mut index)?)?);
+            }
+            "--sector-config" if sector_config.is_none() => {
+                sector_config = Some(PathBuf::from(value(&mut index)?))
+            }
+            "--code-bank" if code_bank.is_none() => {
+                code_bank = Some(PathBuf::from(value(&mut index)?))
+            }
+            "--idle" => idle = parse_idle(value(&mut index)?)?,
             _ => return Err(format!("unknown, duplicated or misplaced option: {key}")),
         }
         index += 1;
     }
+    let holds = hold_limits(hold_warn_ns, hold_ahead_ns)?;
     let replaying = replay_log.is_some();
     if replaying
         && (input.is_some()
@@ -297,7 +318,51 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         model,
         mode,
         input_log,
+        holds,
+        sector_config,
+        code_bank,
     })
+}
+
+/// The native idle limit in seconds, 1 to 300.
+fn parse_idle(text: &str) -> Result<u64, String> {
+    let idle = text
+        .parse::<u64>()
+        .map_err(|_| "idle limit must be seconds")?;
+    if idle == 0 || idle > NATIVE_IDLE_LIMIT_SECONDS {
+        return Err("idle limit must be 1..=300 seconds".into());
+    }
+    Ok(idle)
+}
+
+/// The hold limits, both or neither, checked by the library's own rules.
+fn hold_limits(
+    warn_ns: Option<i64>,
+    ahead_ns: Option<i64>,
+) -> Result<Option<oa_hold::Config>, String> {
+    match (warn_ns, ahead_ns) {
+        (None, None) => Ok(None),
+        (Some(efc_warn_ns), Some(max_efc_ahead_ns)) => {
+            let config = oa_hold::Config {
+                efc_warn_ns,
+                max_efc_ahead_ns,
+            };
+            oa_hold::HoldTable::new(config)
+                .map_err(|error| crate::holds::config_error_text(error).to_owned())?;
+            Ok(Some(config))
+        }
+        _ => Err(
+            "--hold-efc-warn-s and --hold-max-efc-ahead-s are given together or not at all".into(),
+        ),
+    }
+}
+
+/// Whole seconds of a hold limit, as nanoseconds. The library checks the range.
+fn hold_seconds_ns(key: &str, text: &str) -> Result<i64, String> {
+    text.parse::<i64>()
+        .ok()
+        .and_then(|seconds| seconds.checked_mul(1_000_000_000))
+        .ok_or_else(|| format!("{key} requires a whole number of seconds"))
 }
 
 /// The model source the options name: the explicit one, or the issued package with its
@@ -364,6 +429,12 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     let fields: Vec<_> = line.split_ascii_whitespace().collect();
     if let Some(parsed) = crate::ca_console::parse_control(&fields) {
         return parsed.map(Action::CaControl);
+    }
+    if let Some(parsed) = crate::hold_console::parse_hold(&fields) {
+        return parsed.map(Action::Hold);
+    }
+    if let Some(parsed) = crate::sector_console::parse_sectors(&fields) {
+        return parsed.map(Action::Sectors);
     }
     match fields.as_slice() {
         ["NEXT"] => Ok(Action::Next),
@@ -529,8 +600,24 @@ fn parse_unit_name(text: &str) -> Result<[u8; 8], String> {
     Ok(name)
 }
 
+/// The console row's name of a hold entry.
+fn hold_label(request: &crate::holds::HoldRequest) -> String {
+    use crate::holds::HoldRequest;
+    match request {
+        HoldRequest::Enter { fields, .. } => {
+            format!("HOLD {}", crate::holds::fix_text(&fields.fix))
+        }
+        HoldRequest::Amend { fields, .. } => {
+            format!("HOLD AMEND {}", crate::holds::fix_text(&fields.fix))
+        }
+        HoldRequest::ReviseEfc { .. } => "HOLD EFC".into(),
+        HoldRequest::WithdrawEfc { .. } => "HOLD NOEFC".into(),
+        HoldRequest::Cancel { .. } => "HOLD CANCEL".into(),
+    }
+}
+
 /// The console row for an accepted tool entry.
-fn ctl_label(command: CtlCommand) -> String {
+pub(crate) fn ctl_label(command: CtlCommand) -> String {
     match command {
         CtlCommand::Line(..) => "RBL SET".to_owned(),
         CtlCommand::Halo(address, tenths) => {
@@ -543,6 +630,17 @@ fn ctl_label(command: CtlCommand) -> String {
             String::from_utf8_lossy(name.split(|&b| b == 0).next().unwrap_or(&[]))
         ),
         CtlCommand::Clear(_) => "CLEARED".to_owned(),
+    }
+}
+
+/// The console row of an accepted tool entry. A line, ring or readout whose target is not on the
+/// scope is kept and drawn when the target returns, and the row says nothing is drawn now.
+pub(crate) fn ctl_row_text(command: CtlCommand, off_scope: bool) -> String {
+    let label = ctl_label(command);
+    if off_scope {
+        format!("{label}, TARGET NOT ON SCOPE")
+    } else {
+        label
     }
 }
 
@@ -920,6 +1018,62 @@ fn device_actions_enabled(lifecycle: oa_display_present::KmsLifecycle) -> bool {
     lifecycle == oa_display_present::KmsLifecycle::Active
 }
 
+/// Milliseconds the first VT service of a console pass may wait. Only an active display with no
+/// page flip pending waits nothing, because the evdev read that follows paces the pass and the
+/// service call after it still sees a VT signal before any key is dispatched. Every other
+/// lifecycle keeps the 25 ms wait: an inactive console must not spin, and a zero wait with a flip
+/// pending would end the session on a flip that has not completed yet.
+const IDLE_PASS_WAIT_MS: u32 = 25;
+
+fn first_vt_wait_ms(lifecycle: oa_display_present::KmsLifecycle) -> u32 {
+    if lifecycle == oa_display_present::KmsLifecycle::Active {
+        0
+    } else {
+        IDLE_PASS_WAIT_MS
+    }
+}
+
+/// Records the active loop may handle before it presents, so a key's MSC, KEY and SYN records
+/// share one present and a steady stream still shows the picture at least this often.
+const MAX_RECORDS_PER_PRESENT: u32 = 8;
+
+/// How long the key read waits. With records handled since the last present the picture is
+/// stale, so the read only looks at what is already queued and a timeout then presents at once.
+fn key_read_wait_ms(records_since_present: u32) -> u32 {
+    if records_since_present == 0 {
+        IDLE_PASS_WAIT_MS
+    } else {
+        0
+    }
+}
+
+/// Present when nothing more is queued (the read timed out) or when this many records have been
+/// handled since the last present. A VT release is still seen before every record is dispatched.
+fn present_now(read_timed_out: bool, records_since_present: u32) -> bool {
+    read_timed_out || records_since_present >= MAX_RECORDS_PER_PRESENT
+}
+
+/// The polls charged to a native session, against [`MAX_NATIVE_POLLS`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct NativePolls(u32);
+
+impl NativePolls {
+    fn charge(&mut self) {
+        self.0 = self.0.saturating_add(1);
+    }
+
+    fn exhausted(&self) -> bool {
+        self.0 >= MAX_NATIVE_POLLS
+    }
+}
+
+/// Only an active pass whose read timed out after the full wait is charged to `MAX_NATIVE_POLLS`.
+/// Such a pass spent at least `IDLE_PASS_WAIT_MS` in poll, so the budget cannot be reached before
+/// `MAX_NATIVE_SESSION_SECONDS` ends the session. Record passes are bounded by that limit alone.
+fn poll_is_charged(read_timed_out: bool, waited_ms: u32) -> bool {
+    read_timed_out && waited_ms >= IDLE_PASS_WAIT_MS
+}
+
 fn is_idle_input_timeout(error: &oa_display_present::InputDeviceError) -> bool {
     *error == oa_display_present::InputDeviceError::Timeout
 }
@@ -1029,6 +1183,7 @@ impl SessionRunner {
             Action::Select(address) => self.select(address, ordinal)?,
             Action::Actor(unit) => {
                 self.actor = Some(unit);
+                let note = self.sector_scope(unit);
                 operator_journal_push(
                     &mut self.journal,
                     format!(
@@ -1036,7 +1191,7 @@ impl SessionRunner {
                         stamp.wall_ms, stamp.monotonic_ns
                     ),
                 )?;
-                self.update_overlay(&format!("ACTOR {unit}"), ordinal, stamp)?;
+                self.update_overlay(&format!("ACTOR {unit}{note}"), ordinal, stamp)?;
             }
             Action::Intent(intent) => self.queue_intent(intent, ordinal, stamp)?,
             Action::Preview(intent) => self.preview_entry(intent, ordinal, stamp)?,
@@ -1046,12 +1201,18 @@ impl SessionRunner {
             Action::CaSuppress(other) => self.ca_control(Some(other), 0, ordinal, stamp)?,
             Action::CaRestore(id) => self.ca_control(None, id, ordinal, stamp)?,
             Action::CaControl(entry) => self.ca_control_entry(&entry, ordinal, stamp)?,
+            Action::Hold(hold) => self.hold(hold, ordinal, stamp)?,
+            Action::Sectors(action) => self.sectors(action, ordinal, stamp)?,
             Action::Quit => {
+                // Typed at the console, a QUIT that cannot end the session is refused on the
+                // console row and the session goes on; the end-of-session checks stay fatal.
                 if !self.queue.is_empty() {
-                    return Err("QUIT with queued local commands is unresolved".into());
+                    self.refusal(ordinal, "QUIT with queued local commands is unresolved")?;
+                    return Ok(false);
                 }
                 if self.input_loss_unresolved {
-                    return Err("QUIT before evdev resynchronization is incomplete".into());
+                    self.refusal(ordinal, "QUIT before evdev resynchronization is incomplete")?;
+                    return Ok(false);
                 }
                 operator_journal_push(
                     &mut self.journal,
@@ -1206,7 +1367,8 @@ impl SessionRunner {
                         oa_sha256::to_hex(&digest)
                     ),
                 )?;
-                self.update_overlay(&ctl_label(command), ordinal, stamp)
+                let off_scope = crate::runtime::regional_ctl_off_scope(&self.runtime, command);
+                self.update_overlay(&ctl_row_text(command, off_scope), ordinal, stamp)
             }
             Err(reason) => self.refusal(ordinal, &reason),
         }
@@ -1321,6 +1483,377 @@ impl SessionRunner {
         self.update_overlay(&line, ordinal, stamp)
     }
 
+    /// The full key of the selected flight, only while the selection is still the one bound
+    /// identity at its address in the current view. Never guessed: no selection, a stale one and
+    /// an ambiguous address each refuse with their reason.
+    fn selected_flight_key(&self) -> Result<oa_flight::FlightKey, String> {
+        let frame = self
+            .current_frame
+            .as_ref()
+            .ok_or("HOLD requires a completed current frame")?;
+        let selected = self.selected.ok_or("HOLD requires a selected flight")?;
+        let view_sequence = u32::try_from(frame.sequence).map_err(|_| "view sequence overflow")?;
+        let current = selected_target(
+            &frame.controller_views,
+            selected.view.address,
+            view_sequence,
+        )
+        .map_err(|reason| format!("HOLD selection is not current: {reason}"))?;
+        if current.identity != selected.identity {
+            return Err("HOLD selection is not the flight now at that address".into());
+        }
+        Ok(oa_flight::key_gufi(u128::from_be_bytes(
+            current.identity.gufi,
+        )))
+    }
+
+    /// A hold command. An entry or change acts on the selected flight as the actor unit, is dated
+    /// by the session clock of the current frame, and is audited with the log's record of it; a
+    /// refusal says why on the console row. A time of day is the next such time after that clock.
+    fn hold(
+        &mut self,
+        action: crate::hold_console::HoldAction,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        use crate::hold_console::HoldAction;
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, "HOLD requires a completed current frame");
+        };
+        let now_ns = frame.surveillance.time_ns;
+        match action {
+            HoldAction::List => return self.hold_list(now_ns, ordinal, stamp),
+            HoldAction::Stack(fix) => return self.hold_stack(&fix, ordinal, stamp),
+            _ => {}
+        }
+        let Some(unit) = self.actor else {
+            return self.refusal(ordinal, "HOLD requires an ACTOR");
+        };
+        let key = match self.selected_flight_key() {
+            Ok(key) => key,
+            Err(reason) => return self.refusal(ordinal, &reason),
+        };
+        let command = match self.hold_command(action, key, u64::from(unit), now_ns) {
+            Ok(command) => command,
+            Err(reason) => return self.refusal(ordinal, &reason),
+        };
+        let text = hold_label(&command.request);
+        let applied = self.input(&LogInput::Hold(command))?;
+        let Outcome::Hold(outcome) = applied.outcome else {
+            return Err(format!("unexpected evidence {}", applied.evidence.line()));
+        };
+        let line = match *outcome {
+            Ok(receipt) => format!(
+                "{text} ACCEPTED V{} AUDIT {}",
+                receipt.version, receipt.audit_sequence
+            ),
+            Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+        };
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "HOLD\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
+    }
+
+    /// The command for `action`: the version named is the one the table has now, and a time of
+    /// day is resolved against the session clock `now_ns`.
+    fn hold_command(
+        &self,
+        action: crate::hold_console::HoldAction,
+        flight: oa_flight::FlightKey,
+        principal: u64,
+        now_ns: i64,
+    ) -> Result<crate::holds::HoldCommand, String> {
+        use crate::hold_console::{ConsoleFields, HhMm, HoldAction};
+        use crate::holds::{next_time_of_day, HoldCommand, HoldFields, HoldRequest};
+        let at = |time: HhMm| {
+            next_time_of_day(now_ns, time.hour, time.minute)
+                .ok_or_else(|| "the time of day does not exist".to_owned())
+        };
+        let fields = |f: ConsoleFields| -> Result<HoldFields, String> {
+            Ok(HoldFields {
+                fix: f.fix,
+                course_deg: f.course_deg,
+                turn: f.turn,
+                leg: f.leg,
+                altitude_ft: f.altitude_ft,
+                efc: match f.efc {
+                    Some(time) => oa_hold::Efc::At(at(time)?),
+                    None => oa_hold::Efc::NotStated,
+                },
+            })
+        };
+        let version = crate::runtime::regional_hold_version(&self.runtime, &flight);
+        let request = match action {
+            HoldAction::Enter(f) => HoldRequest::Enter {
+                flight,
+                fields: fields(f)?,
+            },
+            HoldAction::Amend(f) => HoldRequest::Amend {
+                flight,
+                version,
+                fields: fields(f)?,
+            },
+            HoldAction::Efc(time) => HoldRequest::ReviseEfc {
+                flight,
+                version,
+                efc_ns: at(time)?,
+            },
+            HoldAction::NoEfc => HoldRequest::WithdrawEfc { flight, version },
+            HoldAction::Cancel => HoldRequest::Cancel { flight, version },
+            HoldAction::List | HoldAction::Stack(_) => {
+                return Err("a list is not an entry".into());
+            }
+        };
+        Ok(HoldCommand {
+            principal,
+            time_ns: now_ns,
+            request,
+        })
+    }
+
+    /// `HOLDS`: the due list, evaluated once at the session clock. A refusal from the library is
+    /// shown as `HOLD LIST NOT SHOWN` with its reason, and the session goes on.
+    fn hold_list(&mut self, now_ns: i64, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
+        match crate::runtime::regional_hold_list(&self.runtime, now_ns) {
+            Ok(None) => self.refusal(ordinal, crate::holds::NOT_CONFIGURED),
+            Ok(Some(list)) => {
+                let head = list.row().unwrap_or_else(|| "HOLDS 0".to_owned());
+                self.show_hold_lines(&head, &list.lines, "HOLDLIST", ordinal, stamp)
+            }
+            Err(reason) => self.refusal(ordinal, &format!("HOLD LIST NOT SHOWN: {reason}")),
+        }
+    }
+
+    /// `HOLDS FIX=name`: the stack at one fix.
+    fn hold_stack(
+        &mut self,
+        fix: &oa_hold::FixId,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        match crate::runtime::regional_hold_stack(&self.runtime, fix) {
+            Ok(lines) => {
+                let head = format!("HOLDS {} {}", crate::holds::fix_text(fix), lines.len());
+                self.show_hold_lines(&head, &lines, "HOLDSTACK", ordinal, stamp)
+            }
+            Err(reason) => self.refusal(ordinal, &format!("HOLD LIST NOT SHOWN: {reason}")),
+        }
+    }
+
+    /// Journals every line in full and shows the head and as many lines as the console row holds;
+    /// the rest are counted on the row.
+    fn show_hold_lines(
+        &mut self,
+        head: &str,
+        lines: &[String],
+        tag: &str,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        for line in lines {
+            operator_journal_push(&mut self.journal, format!("{tag}\t{ordinal}\t{line}\n"))?;
+        }
+        let mut shown = head.to_owned();
+        let mut hidden = 0usize;
+        for line in lines {
+            // Leave room for the count of the lines left out.
+            if hidden == 0 && shown.len() + 3 + line.len() + 10 <= MAX_ACTION_BYTES {
+                shown.push_str(" | ");
+                shown.push_str(line);
+            } else {
+                hidden += 1;
+            }
+        }
+        if hidden > 0 {
+            shown.push_str(&format!(" | +{hidden} MORE"));
+        }
+        self.update_overlay(&shown, ordinal, stamp)
+    }
+
+    /// Tells a session that has sectors which position this console is: the position named as the
+    /// actor unit. A unit that is no position in the config, or no local unit, clears the scope
+    /// (a scope of none is what is logged, so a replay does the same), the picture goes back to
+    /// its unchanged marks, and the console row says why. With no sectors nothing is logged and
+    /// nothing changes. Never an error: a failure of the input is a note on the row.
+    fn sector_scope(&mut self, unit: u32) -> String {
+        let local = usize::try_from(unit)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|at| crate::commands::UNITS.get(at))
+            .copied();
+        let position = match (
+            local,
+            local.and_then(|p| crate::runtime::regional_sector_position_known(&self.runtime, &p)),
+        ) {
+            (_, None) => return String::new(),
+            (Some(position), Some(true)) => Some(position),
+            (None, Some(_)) => {
+                self.log_scope(unit, None);
+                return " | NOT A SECTOR POSITION: the ACTOR is not a local unit".into();
+            }
+            (Some(position), Some(false)) => {
+                self.log_scope(unit, None);
+                return format!(
+                    " | NOT A SECTOR POSITION: {} is not a position in the sector config",
+                    crate::sectors::name_text(&position)
+                );
+            }
+        };
+        self.log_scope(unit, position)
+            .map_or_else(String::new, |reason| format!(" | SCOPE REFUSED: {reason}"))
+    }
+
+    /// Logs the digest of the sector config once at the start, so a replay given another file is
+    /// refused by name at the first record. Nothing without sectors: no byte is logged.
+    fn log_sector_config(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_sector_config_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        let command = crate::sectors::SectorCommand {
+            principal: 0,
+            time_ns: 0,
+            request: crate::sectors::SectorRequest::Config { sha256 },
+        };
+        match self.input(&LogInput::Sector(command))?.outcome {
+            Outcome::Sector(outcome) => outcome.map(|_| ()).map_err(|refusal| refusal.reason),
+            _ => Err("unexpected evidence for the sector config".into()),
+        }
+    }
+
+    /// Logs the digest of the code bank file once at the start, before any flight is seen, so a
+    /// replay given another file or none is refused by name. Nothing without a bank: no byte.
+    fn log_code_bank(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_code_bank_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        self.strict(&LogInput::CodeBank { sha256 }).map(|_| ())
+    }
+
+    /// Logs and applies one scope setting; the reason when the session refused it.
+    fn log_scope(&mut self, unit: u32, position: Option<[u8; 8]>) -> Option<String> {
+        let command = crate::sectors::SectorCommand {
+            principal: u64::from(unit),
+            time_ns: self
+                .current_frame
+                .as_ref()
+                .map_or(0, |frame| frame.surveillance.time_ns),
+            request: crate::sectors::SectorRequest::Scope { position },
+        };
+        let applied = self.input(&LogInput::Sector(command)).ok()?;
+        match applied.outcome {
+            Outcome::Sector(outcome) => outcome.err().map(|refusal| refusal.reason),
+            _ => Some("unexpected evidence".into()),
+        }
+    }
+
+    /// A sector command. A move or undo acts as the actor unit, is dated by the session clock of
+    /// the current frame and is audited with the log's record of it; a refusal says why on the
+    /// console row. The version named is the one the console sees now.
+    fn sectors(
+        &mut self,
+        action: crate::sector_console::SectorAction,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        use crate::sector_console::SectorAction;
+        use crate::sectors::{SectorCommand, SectorRequest};
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, "SECTORS requires a completed current frame");
+        };
+        let now_ns = frame.surveillance.time_ns;
+        let version = crate::runtime::regional_sector_version(&self.runtime);
+        let (text, request) = match action {
+            SectorAction::List => return self.sector_list(ordinal, stamp),
+            SectorAction::Plan { sectors, to } => {
+                let request = SectorRequest::Move {
+                    sectors: sectors.as_slice().to_vec(),
+                    to,
+                    version,
+                };
+                return self.sector_plan(&request, ordinal, stamp);
+            }
+            SectorAction::Move { sectors, to } => (
+                "SECTORS MOVE",
+                SectorRequest::Move {
+                    sectors: sectors.as_slice().to_vec(),
+                    to,
+                    version,
+                },
+            ),
+            SectorAction::Undo => ("SECTORS UNDO", SectorRequest::Undo { version }),
+        };
+        let Some(unit) = self.actor else {
+            return self.refusal(ordinal, "SECTORS requires an ACTOR");
+        };
+        let command = SectorCommand {
+            principal: u64::from(unit),
+            time_ns: now_ns,
+            request,
+        };
+        let applied = self.input(&LogInput::Sector(command))?;
+        let Outcome::Sector(outcome) = applied.outcome else {
+            let line = format!("{text} REFUSED: unexpected evidence");
+            return self.update_overlay(&line, ordinal, stamp);
+        };
+        match *outcome {
+            Ok(receipt) => {
+                let line = format!(
+                    "{text} ACCEPTED V{} AUDIT {}",
+                    receipt.version, receipt.audit_sequence
+                );
+                operator_journal_push(
+                    &mut self.journal,
+                    format!(
+                        "SECTORS\t{ordinal}\t{}\t{}\t{line}\n",
+                        stamp.wall_ms, stamp.monotonic_ns
+                    ),
+                )?;
+                let lines = receipt.summary.lines();
+                self.show_hold_lines(&line, &lines, "SECTORCHANGE", ordinal, stamp)
+            }
+            Err(refusal) => {
+                let line = format!("{text} REFUSED: {}", refusal.reason);
+                operator_journal_push(
+                    &mut self.journal,
+                    format!(
+                        "SECTORS\t{ordinal}\t{}\t{}\t{line}\n",
+                        stamp.wall_ms, stamp.monotonic_ns
+                    ),
+                )?;
+                self.update_overlay(&line, ordinal, stamp)
+            }
+        }
+    }
+
+    /// `SECTORS`: each sector with its position, and the handoffs needing action.
+    fn sector_list(&mut self, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
+        match crate::runtime::regional_sector_list(&self.runtime) {
+            Ok((head, lines)) => self.show_hold_lines(&head, &lines, "SECTORLIST", ordinal, stamp),
+            Err(reason) => self.refusal(ordinal, &reason),
+        }
+    }
+
+    /// `SECTORS PLAN MOVE ...`: what the move would do, changing nothing.
+    fn sector_plan(
+        &mut self,
+        request: &crate::sectors::SectorRequest,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        match crate::runtime::regional_sector_plan(&self.runtime, request) {
+            Ok(summary) => {
+                let lines = summary.lines();
+                self.show_hold_lines("SECTORS PLAN", &lines, "SECTORPLAN", ordinal, stamp)
+            }
+            Err(reason) => self.refusal(ordinal, &format!("SECTORS PLAN REFUSED: {reason}")),
+        }
+    }
+
     fn select(&mut self, address: u32, ordinal: u64) -> Result<(), String> {
         let Some(frame) = &self.current_frame else {
             return self.refusal(ordinal, "SELECT requires a completed current frame");
@@ -1357,7 +1890,7 @@ impl SessionRunner {
                     ),
                 )?;
                 self.update_overlay(
-                    &format!("SELECT {address:08X}"),
+                    &self.select_readout(address),
                     ordinal,
                     clock_stamp(self.wall_start)?,
                 )?;
@@ -1368,6 +1901,20 @@ impl SessionRunner {
             }
         }
         Ok(())
+    }
+
+    /// The selection's row text: the address, then the flight's beacon code when a bank is loaded
+    /// (`CODE nnnn`, or `NO CODE` and why). Without a bank the text is the address alone.
+    fn select_readout(&self, address: u32) -> String {
+        let text = format!("SELECT {address:08X}");
+        let code = self
+            .selected_flight_key()
+            .ok()
+            .and_then(|key| crate::runtime::regional_code_readout(&self.runtime, &key));
+        match code {
+            Some(code) => format!("{text} {code}"),
+            None => text,
+        }
     }
 
     fn queue_intent(
@@ -1667,7 +2214,8 @@ impl SessionRunner {
         } else {
             format!("{note} | {}", shown.join(" | "))
         };
-        line.chars()
+        let cut: String = line
+            .chars()
             .take(MAX_ACTION_BYTES)
             .map(|c| {
                 if c.is_ascii_graphic() || c == ' ' {
@@ -1676,7 +2224,13 @@ impl SessionRunner {
                     '?'
                 }
             })
-            .collect()
+            .collect();
+        match crate::runtime::regional_no_code_notice(&self.runtime) {
+            Some(notice) => {
+                crate::code_bank_session::with_notice(&cut, Some(&notice), MAX_ACTION_BYTES)
+            }
+            None => cut,
+        }
     }
 
     fn refusal(&mut self, ordinal: u64, reason: &str) -> Result<(), String> {
@@ -1702,9 +2256,11 @@ impl SessionRunner {
         stamp: ClockStamp,
     ) -> Result<(), String> {
         self.reserve_presentation_update()?;
-        let safe = text
+        // The notice of flights holding no code ends every row while there are any, shown once;
+        // a long text is cut before it. Without a bank there is none.
+        let notice = crate::runtime::regional_no_code_notice(&self.runtime);
+        let sanitized = text
             .chars()
-            .take(128)
             .map(|c| {
                 if c.is_ascii_graphic() || c == ' ' {
                     c
@@ -1713,6 +2269,7 @@ impl SessionRunner {
                 }
             })
             .collect::<String>();
+        let safe = crate::code_bank_session::with_notice(&sanitized, notice.as_deref(), 128);
         let digest = self.control(&LogInput::Console(safe.clone()))??;
         operator_journal_push(
             &mut self.journal,
@@ -1848,11 +2405,25 @@ fn start_entry_audit(
     Ok(side)
 }
 
+#[cfg(test)]
 fn init_runner(
     output: &Path,
     model_source: &crate::cli::ModelSource,
     batches: Vec<RecordedBatch>,
     input_log: Option<&Path>,
+) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
+    init_runner_with_holds(output, model_source, batches, input_log, None, None, None)
+}
+
+/// As [`init_runner`], with the caller's hold limits when it gave them.
+fn init_runner_with_holds(
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    batches: Vec<RecordedBatch>,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    sectors: Option<&crate::sectors::SectorConfig>,
+    code_bank: Option<&crate::code_bank_session::CodeBankConfig>,
 ) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
     oa_sealed::refuse(output)?;
     let cfg = console_config();
@@ -1957,40 +2528,48 @@ fn init_runner(
     write_new(&output.join("settings.tsv"), settings.as_bytes())?;
     let start = Instant::now();
     let mut runtime = runtime;
+    if let Some(config) = holds {
+        crate::runtime::regional_enable_holds(&mut runtime, config)?;
+    }
+    if let Some(config) = sectors {
+        crate::runtime::regional_enable_sectors(&mut runtime, config)?;
+    }
+    if let Some(config) = code_bank {
+        crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
+    }
     crate::runtime::regional_print_start_memory(&mut runtime);
     let mut log = input_log
         .map(|path| FileLog::create(path, model_sha))
         .transpose()?;
     let side = start_entry_audit(&mut runtime, log.as_mut(), output)?;
-    Ok((
-        SessionRunner {
-            runtime,
-            local_activation,
-            processor_report,
-            batches,
-            next_batch: 0,
-            set_aside: SetAsideRows::default(),
-            next_sequence: [0; 5],
-            next_action: 0,
-            selected: None,
-            actor: None,
-            queue: Vec::with_capacity(MAX_OPERATOR_QUEUE),
-            last_entry: None,
-            recent_results: Vec::new(),
-            current_frame: None,
-            journal: operator_journal_new(),
-            frame_manifest: Vec::with_capacity(MAX_FRAMES),
-            output: output.to_path_buf(),
-            settings_sha256,
-            console_redraws: 0,
-            wall_start: start,
-            input_loss_unresolved: false,
-            log,
-            side,
-        },
-        model_sha,
-        executable_sha,
-    ))
+    let mut runner = SessionRunner {
+        runtime,
+        local_activation,
+        processor_report,
+        batches,
+        next_batch: 0,
+        set_aside: SetAsideRows::default(),
+        next_sequence: [0; 5],
+        next_action: 0,
+        selected: None,
+        actor: None,
+        queue: Vec::with_capacity(MAX_OPERATOR_QUEUE),
+        last_entry: None,
+        recent_results: Vec::new(),
+        current_frame: None,
+        journal: operator_journal_new(),
+        frame_manifest: Vec::with_capacity(MAX_FRAMES),
+        output: output.to_path_buf(),
+        settings_sha256,
+        console_redraws: 0,
+        wall_start: start,
+        input_loss_unresolved: false,
+        log,
+        side,
+    };
+    runner.log_sector_config()?;
+    runner.log_code_bank()?;
+    Ok((runner, model_sha, executable_sha))
 }
 
 fn close_output(
@@ -2102,6 +2681,78 @@ pub fn run_script_session(
     script: &Path,
     input_log: Option<&Path>,
 ) -> Result<(), String> {
+    run_script_session_with_holds(input, output, model_source, script, input_log, None)
+}
+
+/// The sector config the caller named, read through the guard and checked, or none.
+fn load_sector_config(path: Option<&Path>) -> Result<Option<crate::sectors::SectorConfig>, String> {
+    path.map(|path| {
+        let bytes = crate::cli::read_guarded(path, crate::sectors::MAX_CONFIG_BYTES)?;
+        crate::sectors::parse_config(&bytes)
+    })
+    .transpose()
+}
+
+/// The code bank file the caller named, read once through the guard and checked, or none.
+fn load_code_bank(
+    path: Option<&Path>,
+) -> Result<Option<crate::code_bank_session::CodeBankConfig>, String> {
+    path.map(|path| {
+        let bytes = crate::cli::read_guarded(path, crate::code_bank_session::MAX_BANK_BYTES)?;
+        crate::code_bank_session::parse_bank_file(&bytes)
+    })
+    .transpose()
+}
+
+/// As [`run_script_session`], with the caller's hold limits when it gave them.
+pub fn run_script_session_with_holds(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    script: &Path,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+) -> Result<(), String> {
+    run_script_session_with_sectors(input, output, model_source, script, input_log, holds, None)
+}
+
+/// As [`run_script_session_with_holds`], with the caller's sector config file when it gave one.
+pub fn run_script_session_with_sectors(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    script: &Path,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    sector_config: Option<&Path>,
+) -> Result<(), String> {
+    let files = ConsoleFiles {
+        sector_config,
+        code_bank: None,
+    };
+    run_script_session_with_files(
+        input,
+        output,
+        model_source,
+        script,
+        input_log,
+        holds,
+        &files,
+    )
+}
+
+/// As [`run_script_session_with_sectors`], with the sector config and code bank files it gave.
+pub fn run_script_session_with_files(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    script: &Path,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    files: &ConsoleFiles<'_>,
+) -> Result<(), String> {
+    let sectors = load_sector_config(files.sector_config)?;
+    let code_bank = load_code_bank(files.code_bank)?;
     let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
     let input_sha = oa_sha256::sha256(&input_bytes);
     let mut set_aside = SetAsideRows::default();
@@ -2109,8 +2760,15 @@ pub fn run_script_session(
     let script_bytes = crate::cli::read_guarded(script, MAX_SCRIPT_BYTES)?;
     let script_sha = oa_sha256::sha256(&script_bytes);
     let actions = parse_actions(&script_bytes)?;
-    let (mut runner, model_sha, executable_sha) =
-        init_runner(output, model_source, batches, input_log)?;
+    let (mut runner, model_sha, executable_sha) = init_runner_with_holds(
+        output,
+        model_source,
+        batches,
+        input_log,
+        holds,
+        sectors.as_ref(),
+        code_bank.as_ref(),
+    )?;
     runner.set_aside = set_aside;
     let result = (|| {
         for action in actions {
@@ -2295,6 +2953,58 @@ pub fn run_device_session(
     device: &NativeConsoleConfig<'_>,
     input_log: Option<&Path>,
 ) -> Result<(), String> {
+    run_device_session_with_holds(input, output, model_source, device, input_log, None)
+}
+
+/// As [`run_device_session`], with the caller's hold limits when it gave them.
+pub fn run_device_session_with_holds(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    device: &NativeConsoleConfig<'_>,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+) -> Result<(), String> {
+    run_device_session_with_sectors(input, output, model_source, device, input_log, holds, None)
+}
+
+/// As [`run_device_session_with_holds`], with the caller's sector config file when it gave one.
+pub fn run_device_session_with_sectors(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    device: &NativeConsoleConfig<'_>,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    sector_config: Option<&Path>,
+) -> Result<(), String> {
+    let files = ConsoleFiles {
+        sector_config,
+        code_bank: None,
+    };
+    run_device_session_with_files(
+        input,
+        output,
+        model_source,
+        device,
+        input_log,
+        holds,
+        &files,
+    )
+}
+
+/// As [`run_device_session_with_sectors`], with the sector config and code bank files it gave.
+pub fn run_device_session_with_files(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    device: &NativeConsoleConfig<'_>,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    files: &ConsoleFiles<'_>,
+) -> Result<(), String> {
+    let sectors = load_sector_config(files.sector_config)?;
+    let code_bank = load_code_bank(files.code_bank)?;
     let NativeConsoleConfig {
         drm,
         tty,
@@ -2309,8 +3019,15 @@ pub fn run_device_session(
     let input_sha = oa_sha256::sha256(&input_bytes);
     let mut set_aside = SetAsideRows::default();
     let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
-    let (mut runner, model_sha, executable_sha) =
-        init_runner(output, model_source, batches, input_log)?;
+    let (mut runner, model_sha, executable_sha) = init_runner_with_holds(
+        output,
+        model_source,
+        batches,
+        input_log,
+        holds,
+        sectors.as_ref(),
+        code_bank.as_ref(),
+    )?;
     runner.set_aside = set_aside;
     let mut display = oa_display_present::open_kms(drm, tty, connector)
         .map_err(|e| format!("KMS open: {e:?}"))?;
@@ -2360,26 +3077,28 @@ pub fn run_device_session(
         let mut quit = false;
         let mut was_active = true;
         let mut inactive_discarded = 0u32;
-        let mut native_polls = 0u32;
+        let mut native_polls = NativePolls::default();
+        let mut records_since_present = 0u32;
         let result = (|| {
             while !quit {
-                if native_polls >= MAX_NATIVE_POLLS
+                if native_polls.exhausted()
                     || start.elapsed().as_secs() >= MAX_NATIVE_SESSION_SECONDS
                 {
                     return Err("native console session work or duration budget exhausted".into());
                 }
-                native_polls += 1;
                 if last_input.elapsed().as_secs() >= idle_limit_seconds {
                     return Err("native console idle limit reached".into());
                 }
                 display
-                    .service_vt(25)
+                    .service_vt(first_vt_wait_ms(display.lifecycle()))
                     .map_err(|e| format!("VT service: {e:?}"))?;
                 if display.must_terminate_owner() {
                     return Err("KMS owner must terminate after a faulted VT transition".into());
                 }
                 let active = device_actions_enabled(display.lifecycle());
                 if !active {
+                    // An inactive pass always waited on the signal fd, so it is charged as before.
+                    native_polls.charge();
                     if was_active {
                         let discarded_commands = runner.queue.len();
                         let pending_bytes = line.len();
@@ -2451,7 +3170,8 @@ pub fn run_device_session(
                     runner.update_overlay("VT REACQUIRED; READY", runner.next_action, stamp)?;
                     continue;
                 }
-                let input_poll = evdev.read_record(25);
+                let read_wait_ms = key_read_wait_ms(records_since_present);
+                let input_poll = evdev.read_record(read_wait_ms);
                 display
                     .service_vt(0)
                     .map_err(|e| format!("VT service before input dispatch: {e:?}"))?;
@@ -2462,6 +3182,13 @@ pub fn run_device_session(
                             .ok_or("inactive input discard counter overflow")?;
                     }
                     continue;
+                }
+                let timed_out = matches!(&input_poll, Err(error) if is_idle_input_timeout(error));
+                if poll_is_charged(timed_out, read_wait_ms) {
+                    native_polls.charge();
+                }
+                if input_poll.is_ok() {
+                    records_since_present = records_since_present.saturating_add(1);
                 }
                 match input_poll {
                     Err(error) if is_idle_input_timeout(&error) => {}
@@ -2620,8 +3347,11 @@ pub fn run_device_session(
                         oa_display_present::InputRecordKind::SyncReport => {}
                     },
                 }
-                if runner.current_frame.is_some() {
-                    present_native(&mut display, &runner.runtime, &mut pixels, width, height)?;
+                if present_now(timed_out, records_since_present) {
+                    records_since_present = 0;
+                    if runner.current_frame.is_some() {
+                        present_native(&mut display, &runner.runtime, &mut pixels, width, height)?;
+                    }
                 }
             }
             if runner.current_frame.is_none() {
@@ -2663,7 +3393,28 @@ pub fn run_device_session(
 
 /// Rebuilds the console's runtime from `model_source` the way a session does, without writing
 /// anything, so a log of the session can be replayed against it.
-fn replay_runtime(model_source: &crate::cli::ModelSource) -> Result<RegionalRuntime, String> {
+fn replay_runtime(
+    model_source: &crate::cli::ModelSource,
+    holds: Option<oa_hold::Config>,
+    sectors: Option<&crate::sectors::SectorConfig>,
+    code_bank: Option<&crate::code_bank_session::CodeBankConfig>,
+) -> Result<RegionalRuntime, String> {
+    let mut runtime = replay_runtime_unheld(model_source)?;
+    if let Some(config) = holds {
+        crate::runtime::regional_enable_holds(&mut runtime, config)?;
+    }
+    if let Some(config) = sectors {
+        crate::runtime::regional_enable_sectors(&mut runtime, config)?;
+    }
+    if let Some(config) = code_bank {
+        crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
+    }
+    Ok(runtime)
+}
+
+fn replay_runtime_unheld(
+    model_source: &crate::cli::ModelSource,
+) -> Result<RegionalRuntime, String> {
     let cfg = console_config();
     if let crate::cli::ModelSource::IssuedPackage {
         root,
@@ -2695,7 +3446,49 @@ pub fn replay_input_log(
     model_source: &crate::cli::ModelSource,
     check: Option<&Path>,
 ) -> Result<String, String> {
-    let runtime = replay_runtime(model_source)?;
+    replay_input_log_with_holds(log, model_source, check, None)
+}
+
+/// As [`replay_input_log`], with the hold limits the live run was given. A log with hold entries
+/// replayed without them differs at the first such record.
+pub fn replay_input_log_with_holds(
+    log: &Path,
+    model_source: &crate::cli::ModelSource,
+    check: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+) -> Result<String, String> {
+    replay_input_log_with_sectors(log, model_source, check, holds, None)
+}
+
+/// As [`replay_input_log_with_holds`], with the sector config file the live run was given. A log
+/// with sector entries replayed without it differs at the first such record.
+pub fn replay_input_log_with_sectors(
+    log: &Path,
+    model_source: &crate::cli::ModelSource,
+    check: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    sector_config: Option<&Path>,
+) -> Result<String, String> {
+    let files = ConsoleFiles {
+        sector_config,
+        code_bank: None,
+    };
+    replay_input_log_with_files(log, model_source, check, holds, &files)
+}
+
+/// As [`replay_input_log_with_sectors`], with the sector config and code bank files the live run
+/// was given. A log written under a bank replayed without it, or with another file, is refused by
+/// name at its record.
+pub fn replay_input_log_with_files(
+    log: &Path,
+    model_source: &crate::cli::ModelSource,
+    check: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    files: &ConsoleFiles<'_>,
+) -> Result<String, String> {
+    let sectors = load_sector_config(files.sector_config)?;
+    let code_bank = load_code_bank(files.code_bank)?;
+    let runtime = replay_runtime(model_source, holds, sectors.as_ref(), code_bank.as_ref())?;
     crate::cli::replay_runtime_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
 }
 
@@ -2770,7 +3563,11 @@ fn save_frame(
 
 #[cfg(test)]
 mod native_state_tests {
-    use super::{device_actions_enabled, is_idle_input_timeout, usable_key_edge};
+    use super::{
+        device_actions_enabled, first_vt_wait_ms, is_idle_input_timeout, key_read_wait_ms,
+        poll_is_charged, present_now, usable_key_edge, MAX_NATIVE_POLLS,
+        MAX_NATIVE_SESSION_SECONDS, MAX_RECORDS_PER_PRESENT,
+    };
 
     // REQ: OA-REG-016
     #[test]
@@ -2817,6 +3614,80 @@ mod native_state_tests {
 
     // REQ: OA-REG-016
     #[test]
+    fn first_vt_wait_is_zero_only_for_an_active_display_with_no_flip_pending() {
+        use oa_display_present::KmsLifecycle as L;
+        assert_eq!(first_vt_wait_ms(L::Active), 0);
+        // Every other lifecycle keeps today's 25 ms wait, listed by hand so a new variant is a
+        // compile error here.
+        for lifecycle in [
+            L::Prepared,
+            L::FlipPending,
+            L::ReleasePending,
+            L::ReleasePendingFlip,
+            L::ReleaseAckPending,
+            L::Suspended,
+            L::Acquiring,
+            L::FaultedReleaseAckPending,
+            L::Faulted,
+            L::Closed,
+        ] {
+            match lifecycle {
+                L::Active => unreachable!(),
+                L::Prepared
+                | L::FlipPending
+                | L::ReleasePending
+                | L::ReleasePendingFlip
+                | L::ReleaseAckPending
+                | L::Suspended
+                | L::Acquiring
+                | L::FaultedReleaseAckPending
+                | L::Faulted
+                | L::Closed => assert_eq!(first_vt_wait_ms(lifecycle), 25, "{lifecycle:?}"),
+            }
+        }
+        // The wait never exceeds the 25 ms evdev wait that the pass already spends, so a VT
+        // signal that arrives during the key wait is still seen within 25 ms.
+        assert_eq!(super::IDLE_PASS_WAIT_MS, 25);
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn the_picture_is_presented_when_the_queue_is_empty_or_after_eight_records() {
+        assert_eq!(MAX_RECORDS_PER_PRESENT, 8);
+        // Nothing queued: present, whatever was handled.
+        for handled in [0, 1, 7, 8, 9] {
+            assert!(present_now(true, handled), "{handled}");
+        }
+        // Records still queued: present only from the eighth record on.
+        for handled in 0..8 {
+            assert!(!present_now(false, handled), "{handled}");
+        }
+        assert!(present_now(false, 8));
+        assert!(present_now(false, 9));
+        assert!(present_now(false, u32::MAX));
+        // Nothing handled: wait the full 25 ms; anything handled: look at the queue only.
+        assert_eq!(key_read_wait_ms(0), 25);
+        assert_eq!(key_read_wait_ms(1), 0);
+        assert_eq!(key_read_wait_ms(8), 0);
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn only_a_full_wait_that_timed_out_is_charged_to_the_poll_budget() {
+        assert!(poll_is_charged(true, 25));
+        assert!(!poll_is_charged(true, 24));
+        assert!(!poll_is_charged(true, 0));
+        assert!(!poll_is_charged(false, 25));
+        assert!(!poll_is_charged(false, 0));
+        // Derivation: a charged pass spends at least 25 ms in poll, so a session that is all
+        // charged passes ends at 1800 s / 25 ms = 72,000 charges, under the 100,000 budget.
+        let most_charges = MAX_NATIVE_SESSION_SECONDS * 1000 / 25;
+        assert_eq!(most_charges, 72_000);
+        assert!(most_charges < u64::from(MAX_NATIVE_POLLS));
+    }
+
+    // REQ: OA-REG-016
+    #[test]
     fn only_the_active_vt_accepts_global_input_actions() {
         assert!(device_actions_enabled(
             oa_display_present::KmsLifecycle::Active
@@ -2832,6 +3703,10 @@ mod native_state_tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "operator_log_limit_tests.rs"]
+mod log_limit_tests;
 
 #[cfg(test)]
 mod entry_console_tests {
@@ -3390,6 +4265,39 @@ mod entry_console_tests {
         )
         .unwrap_err();
         assert!(error.starts_with("guarded input"), "{error}");
+    }
+
+    // REQ: OA-DSP-117
+    #[test]
+    fn a_tool_row_says_when_a_target_is_not_on_the_scope_and_is_unchanged_when_it_is() {
+        let (mut runner, _output) = runner("ctl-off-scope");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        // 0xFFFFF1 is in no frame of the synthetic session.
+        for (entry, row) in [
+            ("RBL ABC101 ABC102", "RBL SET"),
+            ("RBL ABC101 FFFFF1", "RBL SET, TARGET NOT ON SCOPE"),
+            ("RBL FFFFF1 ABC101", "RBL SET, TARGET NOT ON SCOPE"),
+            ("RBL FFFFF1 41.5,-87.25", "RBL SET, TARGET NOT ON SCOPE"),
+            ("HALO FFFFF1 3", "HALO FFFFF1 3.0 NM, TARGET NOT ON SCOPE"),
+            ("SEP ABC101 FFFFF1", "SEP SET, TARGET NOT ON SCOPE"),
+            ("SEP FFFFF1 ABC102", "SEP SET, TARGET NOT ON SCOPE"),
+            ("HALO ABC101 3", "HALO ABC101 3.0 NM"),
+            ("SEP ABC101 ABC102", "SEP SET"),
+        ] {
+            run(&mut runner, 0, entry);
+            let last = journal(&runner)
+                .lines()
+                .rev()
+                .find(|line| line.starts_with("CONSOLE\t"))
+                .unwrap()
+                .to_owned();
+            assert_eq!(
+                last.rsplit('\t').nth(1).unwrap_or(""),
+                row,
+                "{entry}: {last}"
+            );
+        }
     }
 
     // REQ: OA-DSP-117
@@ -4018,6 +4926,37 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(output);
     }
 
+    // Derivation: one entry is queued and not yet sent (the queue holds 1), so QUIT is refused:
+    // the session is still running (`action` returns false), the queue is untouched, and the
+    // reason is journaled as a refusal and drawn as the console row's own line, as every other
+    // entry refusal is. With the unresolved input loss flag set the other QUIT reason is shown
+    // the same way.
+    // REQ: OA-DSP-124
+    #[test]
+    fn a_quit_that_cannot_end_the_session_is_refused_on_the_console_row() {
+        let (mut runner, output) = runner("quit-refused");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "SELECT ABC101");
+        run(&mut runner, 0, "ACTOR 1");
+        run(&mut runner, 0, "ASSIGNED 31000");
+        assert_eq!(runner.queue.len(), 1);
+        run(&mut runner, 0, "QUIT");
+        assert_eq!(runner.queue.len(), 1);
+        let text = journal(&runner);
+        assert!(text.contains("REFUSAL\t"));
+        assert!(rows(&text, "CONSOLE")
+            .iter()
+            .any(|row| row.contains("QUIT with queued local commands is unresolved")));
+        runner.queue.clear();
+        runner.input_loss_unresolved = true;
+        run(&mut runner, 0, "QUIT");
+        assert!(rows(&journal(&runner), "CONSOLE")
+            .iter()
+            .any(|row| row.contains("QUIT before evdev resynchronization is incomplete")));
+        let _ = fs::remove_dir_all(output);
+    }
+
     // REQ: OA-UI-022, OA-UI-026
     #[test]
     fn console_take_needs_a_second_entry_and_expires_after_five_seconds() {
@@ -4212,3 +5151,7 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(output);
     }
 }
+
+#[cfg(test)]
+#[path = "operator_seventh_tests.rs"]
+mod seventh_tests;

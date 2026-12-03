@@ -174,6 +174,17 @@ pub fn build_status_area_with(
     build_status_area_placed(l, proj, inputs, top, sizes)
 }
 
+/// [`build_status_area_at`] with the rows drawn at `sizes.status_area`.
+pub fn build_status_area_at_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    inputs: &StatusAreaInputs,
+    top_px: i32,
+    sizes: &TextSizes,
+) -> Result<(), DisplayError> {
+    build_status_area_placed(l, proj, inputs, top_px, sizes)
+}
+
 /// The rows at `sizes.status_area` from `top_px` pixels below the top of the frame.
 fn build_status_area_placed(
     l: &mut DisplayList,

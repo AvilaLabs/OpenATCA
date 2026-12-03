@@ -96,6 +96,72 @@ struct CurrentFlightView {
     identity_corroborated: bool,
 }
 
+/// The buffers one cutoff fills and no result keeps: the flight views of one address query, the
+/// per-track flight views, the controller views being built and the index `current_views` sorts.
+/// Each is sized as it always was (the query buffer to the flight capacity, which the flight
+/// adapter reads, the others to the track capacity) and emptied, not freed, between cutoffs.
+struct RuntimeFrameBuffers {
+    flight_views: Vec<SharedFlightView>,
+    current: Vec<CurrentFlightView>,
+    target_views: Vec<oa_display::interaction::TargetView>,
+    by_address: Vec<(u32, u32)>,
+}
+
+impl RuntimeFrameBuffers {
+    fn new(profile: &RegionalRunProfile) -> Self {
+        Self {
+            flight_views: Vec::with_capacity(profile.max_flights),
+            current: Vec::with_capacity(profile.surveillance.max_tracks),
+            target_views: Vec::with_capacity(profile.surveillance.max_tracks),
+            by_address: Vec::with_capacity(profile.surveillance.max_tracks),
+        }
+    }
+
+    /// Empties what the cutoff appends to without clearing first: the per-track flight views. The
+    /// other three are emptied by the function that fills each (`flight_views_for_address`,
+    /// `current_views_into`), so a second clear here would be dead code.
+    fn clear(&mut self) {
+        self.current.clear();
+    }
+}
+
+/// The route conformance's view of the cutoff: which flight each track belongs to (the
+/// corroborated flight view of the cutoff) and the route store.
+struct RuntimeRoutes<'a> {
+    views: &'a std::cell::RefCell<Vec<CurrentFlightView>>,
+    store: &'a route::RouteStore,
+    cutoff_ms: i64,
+}
+
+impl RuntimeRoutes<'_> {
+    fn view(&self, address: u32) -> Option<SharedFlightView> {
+        let views = self.views.borrow();
+        let at = views
+            .binary_search_by_key(&address, |row| row.address)
+            .ok()?;
+        views.get(at).and_then(|row| row.view)
+    }
+}
+
+impl crate::route_conform::RouteSource for RuntimeRoutes<'_> {
+    fn associated(&mut self, address: u32) -> bool {
+        self.view(address).is_some()
+    }
+
+    fn route(
+        &mut self,
+        address: u32,
+        scratch: &mut Vec<oa_route_conform::LatLon>,
+    ) -> crate::route_conform::RouteAssoc {
+        match self.view(address) {
+            Some(view) => {
+                crate::route_conform::lookup_route(self.store, &view, self.cutoff_ms, scratch)
+            }
+            None => crate::route_conform::RouteAssoc::NoRoute,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct KnownFlight {
     key: oa_flight::FlightKey,
@@ -303,11 +369,28 @@ pub struct RegionalRuntime {
     entry_audit: Option<crate::alert_control::AlertControlAudit>,
     /// Clock readings the next cutoff's entry records carry; set by the outer edge, never read here.
     entry_stamp: crate::entry_audit::Stamp,
+    /// The table of holds; present only when the run gave both limits (OA-FLT-061).
+    holds: Option<Box<crate::holds::HoldSession>>,
+    /// The sectors and which position holds each; present only when the run gave a sector config
+    /// (OA-FLT-063).
+    sectors: Option<Box<crate::sectors::SectorSession>>,
+    /// The converging-runway ghosts; present only when the run gave a CRDA config (OA-DSP-130).
+    crda: Option<Box<crate::crda_session::CrdaSession>>,
+    /// The digest of the beacon code bank file the run loaded (OA-FLT-065); `None` when it gave
+    /// none, and then no code is assigned and nothing is logged.
+    code_bank_sha256: Option<[u8; 32]>,
     /// Inputs applied without a record since the input log stopped; the strip says so from the
     /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
     log_stopped: Option<u64>,
     views: Vec<oa_display::interaction::TargetView>,
     observed: Vec<crate::surveillance::ObservedTrack>,
+    /// The per-cutoff buffers, kept between cutoffs (RULESET C3); created by the first cutoff,
+    /// taken for the cutoff and emptied before use, so a cutoff that ends in an error drops them
+    /// and the next builds new ones. Not a table of the runtime: no memory row, no checkpoint.
+    frame_buffers: Option<Box<RuntimeFrameBuffers>>,
+    /// Test only: the next cutoff's controller views are refused, after the buffers are taken.
+    #[cfg(test)]
+    test_fail_view_build: bool,
     next_generation: u32,
     console_text: String,
     profile: RegionalRunProfile,
@@ -505,9 +588,16 @@ impl RegionalRuntime {
                 }
             }),
             entry_stamp: self.entry_stamp,
+            holds: self.holds.clone(),
+            sectors: self.sectors.clone(),
+            crda: self.crda.clone(),
+            code_bank_sha256: self.code_bank_sha256,
             log_stopped: self.log_stopped,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
+            frame_buffers: None,
+            #[cfg(test)]
+            test_fail_view_build: false,
             next_generation: self.next_generation,
             console_text: crate::checkpoint::clone_string(
                 &self.console_text,
@@ -2165,6 +2255,290 @@ pub fn regional_ca_control(
     result
 }
 
+/// Gives the session its table of holds on the caller's two limits. Without this every hold
+/// command is refused, and nothing is reserved. A second call is refused.
+pub fn regional_enable_holds(
+    runtime: &mut RegionalRuntime,
+    config: oa_hold::Config,
+) -> Result<(), String> {
+    if runtime.holds.is_some() {
+        return Err("hold limits are already set".into());
+    }
+    runtime.holds = Some(crate::holds::HoldSession::new(config)?);
+    Ok(())
+}
+
+/// What the flight table says of one key: the name its data block shows, or `None` when it holds
+/// no such flight.
+fn hold_flight_lookup(
+    flights: &FlightDriver,
+) -> impl Fn(&oa_flight::FlightKey) -> Option<[u8; 8]> + '_ {
+    move |key| flight::flight_ownership(flights, *key).map(|record| record.ident)
+}
+
+/// Takes one hold command on the session's own entry chain, audited before it takes effect.
+/// Refused, unaudited, when the session keeps no chain. See [`crate::holds`].
+pub fn regional_hold(
+    runtime: &mut RegionalRuntime,
+    command: &crate::holds::HoldCommand,
+) -> Result<crate::holds::HoldReceipt, crate::holds::HoldRefusal> {
+    if runtime.failed {
+        return Err(crate::holds::HoldRefusal {
+            reason: "session failed; reconstruct before a hold entry".into(),
+            audited: false,
+        });
+    }
+    let Some(mut audit) = runtime.entry_audit.take() else {
+        return Err(crate::holds::HoldRefusal {
+            reason: "no audit chain for this session".into(),
+            audited: false,
+        });
+    };
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let lookup = hold_flight_lookup(&runtime.flights);
+    let result = crate::holds::run(&mut runtime.holds, clock, &lookup, &mut audit, command);
+    runtime.entry_audit = Some(audit);
+    result
+}
+
+/// The version the flight's hold has now, 0 when it has none or the session has no table.
+pub fn regional_hold_version(runtime: &RegionalRuntime, key: &oa_flight::FlightKey) -> u64 {
+    runtime
+        .holds
+        .as_ref()
+        .map_or(0, |holds| holds.version_of(key))
+}
+
+/// The due list at `now_ns`. `Ok(None)` when the session has no table, so nothing is shown.
+pub fn regional_hold_list(
+    runtime: &RegionalRuntime,
+    now_ns: i64,
+) -> Result<Option<crate::holds::HoldList>, String> {
+    let lookup = hold_flight_lookup(&runtime.flights);
+    match runtime.holds.as_deref() {
+        None => Ok(None),
+        Some(holds) => holds.list(now_ns, &lookup).map(Some),
+    }
+}
+
+/// The holds at one fix, lowest altitude first. Refused with its reason when there is no table.
+pub fn regional_hold_stack(
+    runtime: &RegionalRuntime,
+    fix: &oa_hold::FixId,
+) -> Result<Vec<String>, String> {
+    let lookup = hold_flight_lookup(&runtime.flights);
+    match runtime.holds.as_deref() {
+        None => Err(crate::holds::NOT_CONFIGURED.to_owned()),
+        Some(holds) => holds.stack(fix, &lookup),
+    }
+}
+
+/// Gives the session its sectors from the caller's config. Without this every sector command is
+/// refused, and nothing is reserved. A second call is refused.
+pub fn regional_enable_sectors(
+    runtime: &mut RegionalRuntime,
+    config: &crate::sectors::SectorConfig,
+) -> Result<(), String> {
+    if runtime.sectors.is_some() {
+        return Err("sector config is already set".into());
+    }
+    runtime.sectors = Some(crate::sectors::SectorSession::new(config)?);
+    Ok(())
+}
+
+/// Whether the session has sectors and `position` is one the config registers; `None` without
+/// sectors.
+pub fn regional_sector_position_known(
+    runtime: &RegionalRuntime,
+    position: &[u8; 8],
+) -> Option<bool> {
+    runtime
+        .sectors
+        .as_deref()
+        .map(|sectors| sectors.has_position(position))
+}
+
+/// Gives the session its converging-runway ghosts from the caller's config (OA-DSP-130). Without
+/// this nothing is evaluated or reserved. A second call is refused, and so is a pair whose region
+/// does not fit its local plane.
+pub fn regional_enable_crda(
+    runtime: &mut RegionalRuntime,
+    config: &crate::crda_session::CrdaConfig,
+) -> Result<(), String> {
+    if runtime.crda.is_some() {
+        return Err("crda config is already set".into());
+    }
+    let session = crate::crda_session::CrdaSession::new(config)?;
+    surveillance::surveillance_enable_crda(&mut runtime.surveillance)?;
+    runtime.crda = Some(session);
+    Ok(())
+}
+
+/// The digest of the CRDA config the session runs under, `None` without one.
+pub fn regional_crda_config_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    runtime.crda.as_deref().map(|c| c.config_sha256())
+}
+
+/// Loads the facility's beacon code bank before any flight is seen (OA-FLT-065).
+pub fn regional_enable_code_bank(
+    runtime: &mut RegionalRuntime,
+    config: &crate::code_bank_session::CodeBankConfig,
+) -> Result<(), String> {
+    if runtime.code_bank_sha256.is_some() {
+        return Err("code bank is already set".into());
+    }
+    flight::flight_driver_set_bank(&mut runtime.flights, config.bank()?);
+    runtime.code_bank_sha256 = Some(config.sha256());
+    Ok(())
+}
+
+/// The digest of the code bank file, `None` when the run loaded none.
+pub fn regional_code_bank_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    runtime.code_bank_sha256
+}
+
+/// Checks the digest of the code bank file a log was written under against this session's. A
+/// session with none, or another file, refuses and names both.
+pub(crate) fn regional_check_code_bank(
+    runtime: &RegionalRuntime,
+    logged: &[u8; 32],
+) -> Result<(), String> {
+    match runtime.code_bank_sha256 {
+        Some(own) if own == *logged => Ok(()),
+        Some(own) => Err(format!(
+            "the log was written under code bank {} and this session was given {}",
+            oa_sha256::to_hex(logged),
+            oa_sha256::to_hex(&own)
+        )),
+        None => Err(format!(
+            "the log was written under code bank {} and this session was given none",
+            oa_sha256::to_hex(logged)
+        )),
+    }
+}
+
+/// The code of one flight as the controller reads it, `None` without a bank.
+pub fn regional_code_readout(
+    runtime: &RegionalRuntime,
+    key: &oa_flight::FlightKey,
+) -> Option<String> {
+    flight::flight_driver_bank(&runtime.flights)
+        .map(|bank| crate::code_bank_session::code_readout(bank, key))
+}
+
+/// The notice of live flights that hold no beacon code now, `None` without a bank or when every
+/// live flight has one. The count is the driver's running length, not a scan.
+pub fn regional_no_code_notice(runtime: &RegionalRuntime) -> Option<String> {
+    flight::flight_driver_bank(&runtime.flights)?;
+    crate::code_bank_session::no_code_notice(flight::flight_driver_unplaced(&runtime.flights))
+}
+
+/// The last frame's ghosts and their counts, `None` when the run gave no CRDA config.
+pub fn regional_crda_frame(runtime: &RegionalRuntime) -> Option<&crate::crda_session::CrdaFrame> {
+    runtime.crda.as_deref().map(|c| c.frame())
+}
+
+/// Checks the digest of the CRDA config a log was written under against this session's. A session
+/// with none refuses, naming that.
+pub(crate) fn regional_check_crda_config(
+    runtime: &RegionalRuntime,
+    logged: &[u8; 32],
+) -> Result<(), String> {
+    match runtime.crda.as_deref() {
+        Some(crda) => crda.check_config(logged),
+        None => Err(format!(
+            "the log was written under crda config {} and this session was given none",
+            oa_sha256::to_hex(logged)
+        )),
+    }
+}
+
+/// The digest of the sector config the session runs under, `None` without sectors.
+pub fn regional_sector_config_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    runtime.sectors.as_deref().map(|s| s.config_sha256())
+}
+
+/// Whether the session has sectors.
+pub fn regional_has_sectors(runtime: &RegionalRuntime) -> bool {
+    runtime.sectors.is_some()
+}
+
+/// What the flight table says of one key's open handoff: the sector it goes to.
+fn sector_handoff_lookup(
+    flights: &FlightDriver,
+) -> impl Fn(&oa_flight::FlightKey) -> Option<[u8; 8]> + '_ {
+    move |key| flight::flight_open_handoff(flights, key)
+}
+
+/// Takes one sector command. A move or undo is taken on the session's own entry chain, audited
+/// before it takes effect, and refused, unaudited, when the session keeps no chain. A scope
+/// setting is the picture's and is not audited. See [`crate::sectors`].
+pub fn regional_sector(
+    runtime: &mut RegionalRuntime,
+    command: &crate::sectors::SectorCommand,
+) -> Result<crate::sectors::SectorReceipt, crate::sectors::SectorRefusal> {
+    use crate::sectors::{SectorReceipt, SectorRefusal, SectorRequest, NOT_CONFIGURED};
+    let refusal = |reason: &str| SectorRefusal {
+        reason: reason.to_owned(),
+        audited: false,
+    };
+    if runtime.failed {
+        return Err(refusal("session failed; reconstruct before a sector entry"));
+    }
+    if let SectorRequest::Scope { .. } | SectorRequest::Config { .. } = &command.request {
+        let Some(sectors) = runtime.sectors.as_deref_mut() else {
+            return Err(refusal(NOT_CONFIGURED));
+        };
+        match &command.request {
+            SectorRequest::Scope { position } => sectors.set_scope(*position),
+            SectorRequest::Config { sha256 } => sectors.check_config(sha256),
+            SectorRequest::Move { .. } | SectorRequest::Undo { .. } => Ok(()),
+        }
+        .map_err(|reason| refusal(&reason))?;
+        return Ok(SectorReceipt {
+            version: sectors.version(),
+            audit_sequence: 0,
+            summary: crate::sectors::ChangeSummary::default(),
+        });
+    }
+    let Some(mut audit) = runtime.entry_audit.take() else {
+        return Err(refusal("no audit chain for this session"));
+    };
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let facts = flight::flight_sector_facts(&runtime.flights);
+    let result = crate::sectors::run(&mut runtime.sectors, clock, &facts, &mut audit, command);
+    runtime.entry_audit = Some(audit);
+    result
+}
+
+/// The version the sectors have now, 0 when the session has none.
+pub fn regional_sector_version(runtime: &RegionalRuntime) -> u64 {
+    runtime
+        .sectors
+        .as_ref()
+        .map_or(0, |sectors| sectors.version())
+}
+
+/// The listing of the sectors: head and lines, or the reason there are none.
+pub fn regional_sector_list(runtime: &RegionalRuntime) -> Result<(String, Vec<String>), String> {
+    let lookup = sector_handoff_lookup(&runtime.flights);
+    match runtime.sectors.as_deref() {
+        None => Err(crate::sectors::NOT_CONFIGURED.to_owned()),
+        Some(sectors) => Ok(sectors.list(&lookup)),
+    }
+}
+
+/// What a move or undo would do, changing nothing, or the reason it would be refused.
+pub fn regional_sector_plan(
+    runtime: &RegionalRuntime,
+    request: &crate::sectors::SectorRequest,
+) -> Result<crate::sectors::ChangeSummary, String> {
+    match runtime.sectors.as_deref() {
+        None => Err(crate::sectors::NOT_CONFIGURED.to_owned()),
+        Some(sectors) => sectors.plan_of(request, &flight::flight_sector_facts(&runtime.flights)),
+    }
+}
+
 /// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
 #[cfg(test)]
 pub(crate) fn regional_terrain_limit_for_test(runtime: &mut RegionalRuntime, limit_ns: i64) {
@@ -2489,9 +2863,16 @@ fn regional_new_with_source_identity_and_checkpoint(
         interaction: oa_display::interaction::interaction_new(),
         entry_audit: None,
         entry_stamp: crate::entry_audit::Stamp::default(),
+        holds: None,
+        sectors: None,
+        crda: None,
+        code_bank_sha256: None,
         log_stopped: None,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
+        frame_buffers: None,
+        #[cfg(test)]
+        test_fail_view_build: false,
         next_generation: 0,
         console_text: String::with_capacity(MAX_OPERATOR_CONSOLE_BYTES),
         profile,
@@ -2971,6 +3352,20 @@ fn execute(
     runtime.pending_row_first = None;
     runtime.pending_row_count = 0;
     surveillance::set_log_stopped_notice(&mut runtime.surveillance, runtime.log_stopped);
+    // The holds notice is read once per cutoff, at the session clock of the cutoff.
+    let hold_notice = runtime.holds.as_deref().and_then(|holds| {
+        holds.cutoff_notice(batch.receipt_ns, &hold_flight_lookup(&runtime.flights))
+    });
+    surveillance::set_hold_notice(&mut runtime.surveillance, hold_notice);
+    let code_notice = regional_no_code_notice(runtime);
+    surveillance::set_code_notice(&mut runtime.surveillance, code_notice);
+    // What counts as owned on the scope follows the sectors this console's position holds, read
+    // at the cutoff. With no sector config or no position the picture is the unchanged one.
+    let held_sectors = runtime
+        .sectors
+        .as_deref()
+        .and_then(|sectors| sectors.scope().map(|position| sectors.held_by(&position)));
+    surveillance::set_scope_sectors(&mut runtime.surveillance, held_sectors);
     // The ownership line is drawn for the explicitly selected flight only, with the control
     // redraw (`present_runtime_controls`), so the frame finish takes none. Per-flight snapshots
     // below preserve every owner; no arbitrary 'first' flight is promoted to selection.
@@ -2995,9 +3390,14 @@ fn execute(
         AutomationDegradation::None => None,
     };
     let flight_cutoff_ms = route::receipt_cutoff_ms(batch.receipt_ns)?;
-    let (mut surveillance, current_flight_views) = {
-        let mut views = Vec::with_capacity(runtime.profile.max_flights);
-        let mut current_flight_views = Vec::with_capacity(runtime.profile.surveillance.max_tracks);
+    let mut buffers = runtime
+        .frame_buffers
+        .take()
+        .unwrap_or_else(|| Box::new(RuntimeFrameBuffers::new(&runtime.profile)));
+    buffers.clear();
+    let (mut surveillance, current_flight_views, views) = {
+        let mut views = std::mem::take(&mut buffers.flight_views);
+        let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));
         let runtime_centre = runtime.centre;
         let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
         let flight_driver = &mut runtime.flights;
@@ -3058,7 +3458,7 @@ fn execute(
                         })
                     }),
             );
-            current_flight_views.push(CurrentFlightView {
+            current_flight_views.borrow_mut().push(CurrentFlightView {
                 address: observed.address,
                 result,
                 view,
@@ -3078,15 +3478,24 @@ fn execute(
                 owner_unit: view.and_then(|row| stated_owner(&row)),
             })
         };
-        let surveillance = surveillance::surveillance_finish_with_traffic_policy_and_track_period(
+        // The route conformance asks the same corroborated flight views the level bust alert
+        // reads, and nothing else, which flight a track belongs to.
+        let mut route_source = RuntimeRoutes {
+            views: &current_flight_views,
+            store: &runtime.routes,
+            cutoff_ms: flight_cutoff_ms,
+        };
+        let route_on = surveillance::route_conform_enabled(&runtime.surveillance);
+        let surveillance = surveillance::surveillance_finish_with_route_conform(
             &mut runtime.surveillance,
             None,
             automation.effective == EffectiveAutomationMode::Surveillance,
             unavailable_reason,
             &mut select_traffic_detail,
             track_health_period_ns,
+            route_on.then_some(&mut route_source as &mut dyn crate::route_conform::RouteSource),
         )?;
-        (surveillance, current_flight_views)
+        (surveillance, current_flight_views.into_inner(), views)
     };
     runtime.frame_sequence = next_frame_sequence;
     // A pair suppression that ran out or lost its alert this cycle goes on the same chain as its
@@ -3235,12 +3644,26 @@ fn execute(
         }
         flights.push(row);
     }
-    runtime.views = commands::current_views(
+    // The controller views are built in the spare buffer and swapped in only when they are whole:
+    // a refusal leaves the views of the last frame, as it did, and the spare is dropped with the
+    // buffers.
+    #[cfg(test)]
+    if runtime.test_fail_view_build {
+        runtime.test_fail_view_build = false;
+        return Err("test fault: controller views refused".into());
+    }
+    commands::current_views_into(
         &runtime.views,
         &flights,
         &mut runtime.next_generation,
         runtime.profile.surveillance.max_tracks,
+        &mut buffers.by_address,
+        &mut buffers.target_views,
     )?;
+    std::mem::swap(&mut runtime.views, &mut buffers.target_views);
+    buffers.flight_views = views;
+    buffers.current = current_flight_views;
+    runtime.frame_buffers = Some(buffers);
     runtime.observed.clone_from(&surveillance.tracks);
     if runtime.known_flights.len() > MAX_FLIGHT_DATA_VIEW_WORK {
         return Err("flight-data view work budget exceeded before frame assembly".into());
@@ -3282,6 +3705,10 @@ fn execute(
         u32::try_from(flight_data.iter().filter(|view| view.address > 0).count())
             .unwrap_or(u32::MAX);
     runtime.final_monitor_display = runtime.final_monitor.evaluate(&surveillance);
+    if let Some(crda) = runtime.crda.as_deref_mut() {
+        crda.evaluate(&surveillance);
+        surveillance::surveillance_set_crda(&mut runtime.surveillance, crda.frame());
+    }
     let conflict_probe = {
         let mut workspace = runtime
             .probe_workspace
@@ -3709,6 +4136,14 @@ pub fn regional_ctl_apply(
     present_runtime_controls(runtime)
 }
 
+/// True when a tool entry names a target that is not on the scope this frame.
+pub fn regional_ctl_off_scope(
+    runtime: &RegionalRuntime,
+    cmd: oa_display::core::ctl_tools::CtlCommand,
+) -> bool {
+    surveillance::surveillance_ctl_off_scope(&runtime.surveillance, cmd)
+}
+
 /// The history length in force for the scope's dots: drawn, and converted.
 pub fn regional_trail_n(runtime: &RegionalRuntime) -> (u8, u8) {
     surveillance::surveillance_trail_n(&runtime.surveillance)
@@ -3782,6 +4217,18 @@ pub fn regional_enable_msaw(
     regional_attach_msaw(runtime, service)
 }
 
+/// Sets the position profile before the first cutoff: the text sizes of every row, the data block
+/// size, the brightness, and the startup check of the frame against them (OA-DSP-127). Refused
+/// with its reason after the first frame, or when the frame cannot hold the rows.
+pub fn regional_set_position(
+    runtime: &mut RegionalRuntime,
+    settings: &oa_scope_replay::position::PositionSettings,
+) -> Result<(), String> {
+    surveillance::surveillance_set_position(&mut runtime.surveillance, settings)?;
+    runtime.profile.surveillance.brightness_pct = settings.brightness_pct;
+    Ok(())
+}
+
 /// Attaches the synthetic-terrain service with its open-alert table sized to the profile's
 /// composed allowance (a drawn scope holds one marker row per alert): an alert past the table is
 /// refused, counted and read as degraded, so the service attaches at any track capacity.
@@ -3793,6 +4240,15 @@ pub fn regional_enable_synthetic_msaw(runtime: &mut RegionalRuntime) -> Result<(
         runtime.profile.surveillance.max_frames,
     )?;
     regional_attach_msaw(runtime, service)
+}
+
+/// Turns the route conformance on (OA-FLT-062, OA-DSP-126). Refused by name when the setup is
+/// refused for this profile or the feature is already on; the session goes on without it.
+pub fn regional_enable_route_conform(
+    runtime: &mut RegionalRuntime,
+    setup: crate::route_conform::RouteConformSetup,
+) -> Result<(), String> {
+    surveillance::surveillance_enable_route_conform(&mut runtime.surveillance, setup)
 }
 
 fn available_msaw_marker_rows(runtime: &RegionalRuntime) -> Result<usize, String> {
@@ -3852,6 +4308,7 @@ mod transaction_tests {
     mod block_overflow_tests;
     mod final_monitor_tests;
     mod flight_doubt_tests;
+    mod frame_buffer_runtime_tests;
     mod measurement_age_tests;
     mod overflow_pixels;
     mod step_refusal_tests;
@@ -7146,7 +7603,7 @@ mod memory_guard_tests {
 
 #[cfg(test)]
 mod quick_look_detail_tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
     use super::*;
     use crate::flight::{EffectiveClearance, SharedAltitude};
@@ -7197,6 +7654,216 @@ mod quick_look_detail_tests {
             doubt: 0,
             reserved_tail: [0; 7],
         }
+    }
+
+    fn stored_route(
+        view: &SharedFlightView,
+        source_ms: i64,
+        text: u8,
+        points: &[(i32, i32)],
+    ) -> route::RouteRevision {
+        use oa_airspace::core::route::{empty_converted_route, RouteFailure, RouteReport};
+        let mut converted = empty_converted_route();
+        for (at, (lat, lon)) in points.iter().enumerate() {
+            converted.lat_e7[at] = *lat;
+            converted.lon_e7[at] = *lon;
+        }
+        converted.len = points.len() as u16;
+        route::RouteRevision {
+            evidence: oa_flight::trajectory::RevisionEvidence {
+                source_ms,
+                available_ms: source_ms,
+                message_id: 1,
+                payload_sha256: [text; 32],
+                key: route::flight_key(view),
+                reserved: [0; 4],
+            },
+            text_sha256: [text; 32],
+            report: RouteReport {
+                failure: RouteFailure::None,
+                offered: 0,
+                resolved: 0,
+                unsupported: 0,
+                refused: 0,
+                unexamined: 0,
+                work_used: 0,
+                work_limit: oa_airspace::core::route::MAX_ROUTE_WORK,
+            },
+            converted,
+        }
+    }
+
+    const EQUATOR: [(i32, i32); 2] = [(0, 0), (0, 10_000_000)];
+
+    fn looked_up(
+        store: &route::RouteStore,
+        view: &SharedFlightView,
+        at_ms: i64,
+    ) -> (usize, crate::route_conform::RouteAssoc) {
+        let mut scratch = Vec::new();
+        let assoc = crate::route_conform::lookup_route(store, view, at_ms, &mut scratch);
+        (scratch.len(), assoc)
+    }
+
+    // The route store gives the cleared route, or says why it does not: found with its number,
+    // none, a refused amendment fence, a failed conversion, reclaimed history, two disagreeing
+    // revisions of one source time, and a point that is not a position.
+    // REQ: OA-FLT-062
+    #[test]
+    fn the_lookup_finds_a_route_and_names_every_way_it_does_not() {
+        use crate::route_conform::RouteAssoc;
+        let v = view();
+        let mut store = route::route_store_new([0; 32]);
+        assert_eq!(looked_up(&store, &v, 100), (0, RouteAssoc::NoRoute));
+        route::route_commit_stage(
+            &mut store,
+            route::RouteStage::Revision(stored_route(&v, 10, 7, &EQUATOR)),
+        );
+        let (len, found) = looked_up(&store, &v, 100);
+        assert_eq!(
+            (len, found),
+            (
+                2,
+                RouteAssoc::Route {
+                    version: 0x0707_0707_0707_0707
+                }
+            )
+        );
+        // Not yet available at its own cutoff.
+        assert_eq!(looked_up(&store, &v, 9), (0, RouteAssoc::NoRoute));
+        // Another flight's route is not this one's.
+        let mut other = v;
+        other.plan_id = *b"PLAN00000002";
+        assert_eq!(looked_up(&store, &other, 100), (0, RouteAssoc::NoRoute));
+        // The newest wins; its number differs.
+        route::route_commit_stage(
+            &mut store,
+            route::RouteStage::Revision(stored_route(&v, 20, 9, &EQUATOR)),
+        );
+        assert_eq!(
+            looked_up(&store, &v, 100).1,
+            RouteAssoc::Route {
+                version: 0x0909_0909_0909_0909
+            }
+        );
+        assert_eq!(
+            looked_up(&store, &v, 15).1,
+            RouteAssoc::Route {
+                version: 0x0707_0707_0707_0707
+            }
+        );
+        // Two different routes of one source time: doubtful.
+        route::route_commit_stage(
+            &mut store,
+            route::RouteStage::Revision(stored_route(&v, 20, 3, &EQUATOR)),
+        );
+        assert_eq!(looked_up(&store, &v, 100).1, RouteAssoc::Doubtful);
+        // A refusal that fences the revision.
+        let mut fenced = route::route_store_new([0; 32]);
+        route::route_commit_stage(
+            &mut fenced,
+            route::RouteStage::Revision(stored_route(&v, 10, 7, &EQUATOR)),
+        );
+        fenced.route_refusals.push(route::RouteRefusalFence {
+            key: route::flight_key(&v),
+            source_ms: Some(10),
+            available_ms: 12,
+            message_id: 2,
+            attempted_text_sha256: [2; 32],
+            reason: oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
+        });
+        assert_eq!(
+            looked_up(&fenced, &v, 11).1,
+            RouteAssoc::Route {
+                version: 0x0707_0707_0707_0707
+            }
+        );
+        assert_eq!(looked_up(&fenced, &v, 12).1, RouteAssoc::Doubtful);
+        // A failed conversion.
+        let mut failed = route::route_store_new([0; 32]);
+        let mut bad = stored_route(&v, 10, 7, &EQUATOR);
+        bad.report.failure = oa_airspace::core::route::RouteFailure::InvalidInput;
+        route::route_commit_stage(&mut failed, route::RouteStage::Revision(bad));
+        assert_eq!(looked_up(&failed, &v, 100).1, RouteAssoc::Doubtful);
+        // A point that is not a position.
+        let mut off_globe = route::route_store_new([0; 32]);
+        route::route_commit_stage(
+            &mut off_globe,
+            route::RouteStage::Revision(stored_route(&v, 10, 7, &[(0, 0), (950_000_000, 0)])),
+        );
+        let (len, assoc) = looked_up(&off_globe, &v, 100);
+        assert_eq!((len, assoc), (0, RouteAssoc::Doubtful));
+    }
+
+    // A store that reuses the current route by key forgets the old one: a cutoff inside the
+    // reclaimed interval is doubtful, not answered from the newer route.
+    // REQ: OA-FLT-062
+    #[test]
+    fn a_reclaimed_history_is_doubtful() {
+        use crate::route_conform::RouteAssoc;
+        let v = view();
+        let mut store = route::route_store_new_with_capacity([0; 32], 2, true);
+        for (source_ms, text) in [(10, 7), (20, 9)] {
+            route::route_commit_stage(
+                &mut store,
+                route::RouteStage::Revision(stored_route(&v, source_ms, text, &EQUATOR)),
+            );
+        }
+        assert_eq!(looked_up(&store, &v, 15).1, RouteAssoc::Doubtful);
+        assert_eq!(
+            looked_up(&store, &v, 20).1,
+            RouteAssoc::Route {
+                version: 0x0909_0909_0909_0909
+            }
+        );
+    }
+
+    // The runtime's source answers only from the corroborated view of the cutoff: a track with no
+    // view has no flight, and one with a view gets that flight's route.
+    // REQ: OA-FLT-062
+    #[test]
+    fn the_runtime_source_follows_the_corroborated_view_and_nothing_else() {
+        use crate::route_conform::{RouteAssoc, RouteSource};
+        let v = view();
+        let mut store = route::route_store_new([0; 32]);
+        route::route_commit_stage(
+            &mut store,
+            route::RouteStage::Revision(stored_route(&v, 10, 7, &EQUATOR)),
+        );
+        let result = FlightViewResult {
+            status: FlightViewStatus::Found,
+            claimants: 1,
+            views_written: 1,
+        };
+        let row = |address, view| CurrentFlightView {
+            address,
+            result,
+            view,
+            identity_corroborated: view.is_some(),
+        };
+        let views = std::cell::RefCell::new(vec![
+            row(1, None),
+            row(v.address, Some(v)),
+            row(0xFFFFFF, None),
+        ]);
+        let mut source = RuntimeRoutes {
+            views: &views,
+            store: &store,
+            cutoff_ms: 100,
+        };
+        let mut scratch = Vec::new();
+        assert!(!source.associated(1));
+        assert!(source.associated(v.address));
+        assert!(!source.associated(2), "an unknown address has no flight");
+        assert_eq!(source.route(1, &mut scratch), RouteAssoc::NoRoute);
+        assert!(scratch.is_empty());
+        assert_eq!(
+            source.route(v.address, &mut scratch),
+            RouteAssoc::Route {
+                version: 0x0707_0707_0707_0707
+            }
+        );
+        assert_eq!(scratch.len(), 2);
     }
 
     fn altitude(form: u8, a_ft: i32) -> SharedAltitude {

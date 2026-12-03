@@ -3,11 +3,14 @@
 //! [`crate::input_log_codec`]: lossless, bounds-checked, unknown tags refused.
 
 use crate::alert_control::{AlertControlCommand, AlertControlKind, AlertControlRequest};
+use crate::holds::{HoldCommand, HoldFields, HoldRequest};
 use crate::input::InputError;
-use crate::input_log_codec::{CodecError, Dec, Enc};
+use crate::input_log_codec::{decode_key, encode_key, CodecError, Dec, Enc};
+use crate::sectors::{SectorCommand, SectorRequest};
 use oa_audit_core::Role;
 use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
 use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
+use oa_hold::{Efc, Leg, Turn};
 use oa_safety::inhibit::GroupSuppressPurpose;
 
 /// Most members or vertices one alert-control command may carry in the log.
@@ -303,6 +306,230 @@ pub fn decode_alert_command(dec: &mut Dec<'_>) -> Result<AlertControlCommand, Co
         reason,
         role: role_from(dec.u8()?)?,
         request: decode_request(dec)?,
+    })
+}
+
+fn encode_hold_fields(enc: &mut Enc, fields: &HoldFields) {
+    enc.raw(&fields.fix);
+    enc.u16(fields.course_deg);
+    enc.u8(match fields.turn {
+        Turn::Right => 0,
+        Turn::Left => 1,
+    });
+    match fields.leg {
+        Leg::TimeS(seconds) => {
+            enc.u8(0);
+            enc.u16(seconds);
+        }
+        Leg::DistanceTenthNm(tenths) => {
+            enc.u8(1);
+            enc.u16(tenths);
+        }
+    }
+    enc.bool(fields.altitude_ft.is_some());
+    enc.i32(fields.altitude_ft.unwrap_or(0));
+    match fields.efc {
+        Efc::NotStated => {
+            enc.u8(0);
+            enc.i64(0);
+        }
+        Efc::At(ns) => {
+            enc.u8(1);
+            enc.i64(ns);
+        }
+    }
+}
+
+fn decode_hold_fields(dec: &mut Dec<'_>) -> Result<HoldFields, CodecError> {
+    let fix = dec.arr()?;
+    let course_deg = dec.u16()?;
+    let turn = match dec.u8()? {
+        0 => Turn::Right,
+        1 => Turn::Left,
+        tag => return Err(CodecError::UnknownTag("hold turn", tag)),
+    };
+    let leg = match dec.u8()? {
+        0 => Leg::TimeS(dec.u16()?),
+        1 => Leg::DistanceTenthNm(dec.u16()?),
+        tag => return Err(CodecError::UnknownTag("hold leg", tag)),
+    };
+    let stated = dec.bool()?;
+    let feet = dec.i32()?;
+    if !stated && feet != 0 {
+        return Err(CodecError::BadValue("hold altitude"));
+    }
+    let efc = match dec.u8()? {
+        0 if dec.i64()? == 0 => Efc::NotStated,
+        0 => return Err(CodecError::BadValue("hold efc")),
+        1 => Efc::At(dec.i64()?),
+        tag => return Err(CodecError::UnknownTag("hold efc", tag)),
+    };
+    Ok(HoldFields {
+        fix,
+        course_deg,
+        turn,
+        leg,
+        altitude_ft: stated.then_some(feet),
+        efc,
+    })
+}
+
+pub fn encode_hold_command(enc: &mut Enc, command: &HoldCommand) {
+    enc.u64(command.principal);
+    enc.i64(command.time_ns);
+    match &command.request {
+        HoldRequest::Enter { flight, fields } => {
+            enc.u8(0);
+            encode_key(enc, flight);
+            encode_hold_fields(enc, fields);
+        }
+        HoldRequest::Amend {
+            flight,
+            version,
+            fields,
+        } => {
+            enc.u8(1);
+            encode_key(enc, flight);
+            enc.u64(*version);
+            encode_hold_fields(enc, fields);
+        }
+        HoldRequest::ReviseEfc {
+            flight,
+            version,
+            efc_ns,
+        } => {
+            enc.u8(2);
+            encode_key(enc, flight);
+            enc.u64(*version);
+            enc.i64(*efc_ns);
+        }
+        HoldRequest::WithdrawEfc { flight, version } => {
+            enc.u8(3);
+            encode_key(enc, flight);
+            enc.u64(*version);
+        }
+        HoldRequest::Cancel { flight, version } => {
+            enc.u8(4);
+            encode_key(enc, flight);
+            enc.u64(*version);
+        }
+    }
+}
+
+pub fn decode_hold_command(dec: &mut Dec<'_>) -> Result<HoldCommand, CodecError> {
+    let principal = dec.u64()?;
+    let time_ns = dec.i64()?;
+    let request = match dec.u8()? {
+        0 => HoldRequest::Enter {
+            flight: decode_key(dec)?,
+            fields: decode_hold_fields(dec)?,
+        },
+        1 => HoldRequest::Amend {
+            flight: decode_key(dec)?,
+            version: dec.u64()?,
+            fields: decode_hold_fields(dec)?,
+        },
+        2 => HoldRequest::ReviseEfc {
+            flight: decode_key(dec)?,
+            version: dec.u64()?,
+            efc_ns: dec.i64()?,
+        },
+        3 => HoldRequest::WithdrawEfc {
+            flight: decode_key(dec)?,
+            version: dec.u64()?,
+        },
+        4 => HoldRequest::Cancel {
+            flight: decode_key(dec)?,
+            version: dec.u64()?,
+        },
+        tag => return Err(CodecError::UnknownTag("hold request", tag)),
+    };
+    Ok(HoldCommand {
+        principal,
+        time_ns,
+        request,
+    })
+}
+
+/// Most sectors one move may carry in the log: the library's own limit.
+const MAX_LOG_MOVE_SECTORS: usize = oa_sector_plan::MAX_SECTORS;
+
+pub fn encode_sector_command(enc: &mut Enc, command: &SectorCommand) -> Result<(), CodecError> {
+    enc.u64(command.principal);
+    enc.i64(command.time_ns);
+    match &command.request {
+        SectorRequest::Move {
+            sectors,
+            to,
+            version,
+        } => {
+            if sectors.len() > MAX_LOG_MOVE_SECTORS {
+                return Err(CodecError::BadValue("sector count"));
+            }
+            enc.u8(0);
+            enc.u64(*version);
+            enc.raw(to);
+            enc.u16(
+                u16::try_from(sectors.len()).map_err(|_| CodecError::BadValue("sector count"))?,
+            );
+            for sector in sectors {
+                enc.raw(sector);
+            }
+        }
+        SectorRequest::Undo { version } => {
+            enc.u8(1);
+            enc.u64(*version);
+        }
+        SectorRequest::Scope {
+            position: Some(position),
+        } => {
+            enc.u8(2);
+            enc.raw(position);
+        }
+        SectorRequest::Scope { position: None } => enc.u8(3),
+        SectorRequest::Config { sha256 } => {
+            enc.u8(4);
+            enc.raw(sha256);
+        }
+    }
+    Ok(())
+}
+
+pub fn decode_sector_command(dec: &mut Dec<'_>) -> Result<SectorCommand, CodecError> {
+    let principal = dec.u64()?;
+    let time_ns = dec.i64()?;
+    let request = match dec.u8()? {
+        0 => {
+            let version = dec.u64()?;
+            let to = dec.arr()?;
+            let count = usize::from(dec.u16()?);
+            if count > MAX_LOG_MOVE_SECTORS {
+                return Err(CodecError::BadValue("sector count"));
+            }
+            let mut sectors = Vec::with_capacity(count);
+            for _ in 0..count {
+                sectors.push(dec.arr()?);
+            }
+            SectorRequest::Move {
+                sectors,
+                to,
+                version,
+            }
+        }
+        1 => SectorRequest::Undo {
+            version: dec.u64()?,
+        },
+        2 => SectorRequest::Scope {
+            position: Some(dec.arr()?),
+        },
+        3 => SectorRequest::Scope { position: None },
+        4 => SectorRequest::Config { sha256: dec.arr()? },
+        tag => return Err(CodecError::UnknownTag("sector request", tag)),
+    };
+    Ok(SectorCommand {
+        principal,
+        time_ns,
+        request,
     })
 }
 

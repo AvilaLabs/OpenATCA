@@ -15,14 +15,16 @@ use crate::alert_control::{
     AlertControlAudit, AlertControlCommand, AlertControlReceipt, AlertControlRefusal,
 };
 use crate::entry_audit::Stamp;
+use crate::holds::{HoldCommand, HoldReceipt, HoldRefusal};
 use crate::input::InputError;
 use crate::input_log_codec::{
     decode_batch, decode_identity, decode_stamp, encode_batch, encode_identity, encode_stamp,
     CodecError, Dec, Enc,
 };
 use crate::input_log_codec_ext::{
-    decode_alert_command, decode_ctl, decode_envelopes, decode_input_error, encode_alert_command,
-    encode_ctl, encode_envelopes, encode_input_error,
+    decode_alert_command, decode_ctl, decode_envelopes, decode_hold_command, decode_input_error,
+    decode_sector_command, encode_alert_command, encode_ctl, encode_envelopes, encode_hold_command,
+    encode_input_error, encode_sector_command,
 };
 use crate::input_log_more::{
     apply_ack, apply_entry, apply_nam_local, apply_nam_peer, apply_nam_receive, decode_ack,
@@ -46,6 +48,7 @@ use crate::runtime::{
     regional_take_confirm, regional_take_expire, QuarantineMaintenanceReceipt, RegionalFrame,
     RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
 };
+use crate::sectors::{SectorCommand, SectorReceipt, SectorRefusal};
 use crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
 use crate::ReceiptBatch;
 use oa_display::core::ctl_tools::CtlCommand;
@@ -66,7 +69,7 @@ const RECORD_HEAD_BYTES: usize = 8 + 1 + 4;
 /// Largest record body: a recorded-hour cutoff is 8,192 events of under 600 bytes each.
 pub const MAX_RECORD_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Console text is at most 128 bytes (runtime bound); the log refuses more.
-const MAX_CONSOLE_BYTES: usize = 128;
+pub(crate) const MAX_CONSOLE_BYTES: usize = 128;
 
 /// One input the session consumes, in the form it is logged.
 // A7.2: cold enum, size guard waived; one per record.
@@ -142,6 +145,32 @@ pub enum LogInput {
     NamReceive(Box<NamReceive>),
     /// A manual quarantine handoff by a named principal.
     QuarantineAck(Box<QuarantineAck>),
+    /// The position profile of the run (tag 25): pixel pitch, viewing distance and brightness.
+    /// It changes the pixels, so a replay of a run that had one must have it, logged once before
+    /// the first cutoff (OA-DSP-127).
+    SetPosition {
+        pitch_um: u16,
+        distance_mm: u16,
+        brightness_pct: Option<u8>,
+    },
+    /// One controller entry on the table of holds, audited on the entry chain.
+    Hold(HoldCommand),
+    /// Turns the route conformance on with the run's settings (OA-FLT-062), logged once before
+    /// the first step so a replay judges the same flights.
+    EnableRouteConform(crate::route_conform::RouteConformSetup),
+    /// One controller entry on the sectors, or the setting of which position this console is
+    /// (OA-FLT-063).
+    Sector(SectorCommand),
+    /// The SHA-256 of the CRDA config file the run was given (OA-DSP-130), logged first so a
+    /// replay given another file is refused by name.
+    CrdaConfig {
+        sha256: [u8; 32],
+    },
+    /// The SHA-256 of the beacon code bank file the run was given (OA-FLT-065), logged before any
+    /// flight so a replay given another file, or none, is refused by name.
+    CodeBank {
+        sha256: [u8; 32],
+    },
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -267,11 +296,47 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             encode_ack(enc, ack)?;
             22
         }
+        LogInput::SetPosition {
+            pitch_um,
+            distance_mm,
+            brightness_pct,
+        } => {
+            enc.u16(*pitch_um);
+            enc.u16(*distance_mm);
+            enc.bool(brightness_pct.is_some());
+            enc.u8(brightness_pct.unwrap_or(0));
+            25
+        }
+        LogInput::Hold(command) => {
+            encode_hold_command(enc, command);
+            23
+        }
+        // Tag 23 is the hold's.
+        LogInput::EnableRouteConform(setup) => {
+            enc.u32(setup.limit_mm);
+            enc.u8(setup.raise_after);
+            enc.u8(setup.clear_after);
+            enc.u32(setup.gap_s);
+            enc.u16(setup.work_cap);
+            24
+        }
+        LogInput::Sector(command) => {
+            encode_sector_command(enc, command)?;
+            26
+        }
+        LogInput::CrdaConfig { sha256 } => {
+            enc.raw(sha256);
+            27
+        }
+        LogInput::CodeBank { sha256 } => {
+            enc.raw(sha256);
+            28
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
 
-fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError> {
+pub(crate) fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError> {
     let mut dec = Dec::new(body);
     let input = match kind {
         1 => LogInput::Step {
@@ -349,6 +414,30 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         }
         21 => LogInput::NamReceive(Box::new(decode_nam_receive(dec)?)),
         22 => LogInput::QuarantineAck(Box::new(decode_ack(dec)?)),
+        25 => {
+            let (pitch_um, distance_mm) = (dec.u16()?, dec.u16()?);
+            let has_brightness = dec.bool()?;
+            let percent = dec.u8()?;
+            if !has_brightness && percent != 0 {
+                return Err(CodecError::BadValue("brightness"));
+            }
+            LogInput::SetPosition {
+                pitch_um,
+                distance_mm,
+                brightness_pct: has_brightness.then_some(percent),
+            }
+        }
+        23 => LogInput::Hold(decode_hold_command(dec)?),
+        26 => LogInput::Sector(decode_sector_command(dec)?),
+        27 => LogInput::CrdaConfig { sha256: dec.arr()? },
+        28 => LogInput::CodeBank { sha256: dec.arr()? },
+        24 => LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
+            limit_mm: dec.u32()?,
+            raise_after: dec.u8()?,
+            clear_after: dec.u8()?,
+            gap_s: dec.u32()?,
+            work_cap: dec.u16()?,
+        }),
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
 }
@@ -796,6 +885,10 @@ pub enum Outcome {
     Ack(QuarantineMaintenanceReceipt),
     /// The receipt or the refusal of a console alert control.
     AlertControl(Box<Result<AlertControlReceipt, AlertControlRefusal>>),
+    /// The receipt or the refusal of a hold entry.
+    Hold(Box<Result<HoldReceipt, HoldRefusal>>),
+    /// The receipt or the refusal of a sector entry.
+    Sector(Box<Result<SectorReceipt, SectorRefusal>>),
 }
 
 /// State an input needs beside the runtime: where the audit chains live, the alert chain (the
@@ -969,6 +1062,35 @@ pub fn apply_with(
         LogInput::NamLocal { event, now_ms } => apply_nam_local(side, event, *now_ms),
         LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
         LogInput::QuarantineAck(ack) => apply_ack(runtime, side, ack),
+        LogInput::SetPosition {
+            pitch_um,
+            distance_mm,
+            brightness_pct,
+        } => done_evidence(
+            crate::runtime::regional_set_position(
+                runtime,
+                &oa_scope_replay::position::PositionSettings {
+                    pitch_um: *pitch_um,
+                    distance_mm: *distance_mm,
+                    brightness_pct: *brightness_pct,
+                },
+            )
+            .map(|()| format!("position profile {pitch_um} um {distance_mm} mm")),
+        ),
+        LogInput::Hold(command) => apply_hold(runtime, command),
+        LogInput::Sector(command) => apply_sector(runtime, command),
+        LogInput::CrdaConfig { sha256 } => done_evidence(
+            crate::runtime::regional_check_crda_config(runtime, sha256)
+                .map(|()| format!("crda config {}", oa_sha256::to_hex(sha256))),
+        ),
+        LogInput::CodeBank { sha256 } => done_evidence(
+            crate::runtime::regional_check_code_bank(runtime, sha256)
+                .map(|()| format!("code bank {}", oa_sha256::to_hex(sha256))),
+        ),
+        LogInput::EnableRouteConform(setup) => done_evidence(
+            crate::runtime::regional_enable_route_conform(runtime, *setup)
+                .map(|()| "route conformance on".into()),
+        ),
         other => apply_controller(runtime, other),
     }
 }
@@ -1046,6 +1168,45 @@ fn apply_alert_control(runtime: &mut RegionalRuntime, command: &AlertControlComm
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
     let mut applied = done_evidence(alert_control_evidence(&result, &chain));
     applied.outcome = Outcome::AlertControl(Box::new(result));
+    applied
+}
+
+/// A hold entry: the runtime's own entry chain audits it, and the evidence carries the chain
+/// position, as for an alert control, so a replay that audits differently differs at that record.
+fn apply_hold(runtime: &mut RegionalRuntime, command: &HoldCommand) -> Applied {
+    let result = crate::runtime::regional_hold(runtime, command);
+    let chain =
+        regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
+    let evidence = match &result {
+        Ok(receipt) => Ok(format!("accepted {receipt:?} {chain}")),
+        Err(refusal) => Err(format!(
+            "{} audited={} {chain}",
+            refusal.reason, refusal.audited
+        )),
+    };
+    let mut applied = done_evidence(evidence);
+    applied.outcome = Outcome::Hold(Box::new(result));
+    applied
+}
+
+/// A sector entry: the runtime's own entry chain audits it, and the evidence carries the chain
+/// position, as for a hold.
+fn apply_sector(runtime: &mut RegionalRuntime, command: &SectorCommand) -> Applied {
+    let result = crate::runtime::regional_sector(runtime, command);
+    let chain =
+        regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
+    let evidence = match &result {
+        Ok(receipt) => Ok(format!(
+            "accepted version={} audit={} {chain}",
+            receipt.version, receipt.audit_sequence
+        )),
+        Err(refusal) => Err(format!(
+            "{} audited={} {chain}",
+            refusal.reason, refusal.audited
+        )),
+    };
+    let mut applied = done_evidence(evidence);
+    applied.outcome = Outcome::Sector(Box::new(result));
     applied
 }
 

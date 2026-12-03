@@ -378,13 +378,13 @@ impl TrackLossState {
     }
 
     /// Reads the tracker's log of ended tracks for the drops since the last frame and decides
-    /// which were of tracks in an alert. `live_now` are the live confirmed addresses, `label_of`
+    /// which were of tracks in an alert. `live_now` are the live confirmed addresses, ascending, `label_of`
     /// names an aircraft. Returns `(tracks_dropped, alerting_track_dropped)`.
     pub fn drops(
         &mut self,
         stats: &TrackerStats,
         log: &oa_track::TrackLog,
-        live_now: &BTreeSet<u32>,
+        live_now: &[u32],
         time_ns: i64,
         label_of: &dyn Fn(u32) -> String,
     ) -> (u32, u32) {
@@ -410,7 +410,8 @@ impl TrackLossState {
         let unlogged = dropped_total.saturating_sub(logged_drops) > 0 && log_lost;
         let mut alerting = 0u32;
         for address in &self.alerting_prev {
-            let dropped = logged.contains(address) || (unlogged && !live_now.contains(address));
+            let dropped =
+                logged.contains(address) || (unlogged && live_now.binary_search(address).is_err());
             if dropped {
                 alerting = alerting.saturating_add(1);
                 self.lost.retain(|held| held.address != *address);
@@ -674,7 +675,7 @@ mod tests {
             ],
             0,
         );
-        let live = BTreeSet::new();
+        let live: [u32; 0] = [];
         assert_eq!(
             state.drops(&ended(2, 1), &log, &live, 70 * SECOND_NS, &label),
             (2, 1)
@@ -684,7 +685,7 @@ mod tests {
         let mut state = TrackLossState::default();
         state.finish_frame(&TrackerStats::default(), vec![5, 6]);
         let full = log_of(&[], 1);
-        let live = BTreeSet::from([5u32]);
+        let live = [5u32];
         assert_eq!(
             state.drops(&ended(1, 0), &full, &live, 70 * SECOND_NS, &label),
             (1, 1)
@@ -703,7 +704,7 @@ mod tests {
         let label = |address: u32| format!("A{address}");
         let mut state = TrackLossState::default();
         state.finish_frame(&TrackerStats::default(), vec![5, 6]);
-        let live = BTreeSet::new();
+        let live: [u32; 0] = [];
         let first = log_of(&[(5, END_DROPPED), (6, END_DROPPED)], 0);
         assert_eq!(
             state.drops(&ended(2, 0), &first, &live, 70 * SECOND_NS, &label),

@@ -795,6 +795,19 @@ pub fn build_surveillance_lost_with(
     proj: &Projection,
     sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
+    build_surveillance_lost_clear_of(l, proj, sizes, None)
+}
+
+/// [`build_surveillance_lost_with`] with the word's top `clear_top_px` pixels from the top of the
+/// frame: a caller whose rows the centred word would cover moves it below them. With none, or
+/// where the word doesn't fit below that line, it's centred as before: it's never left out, and
+/// a small frame never costs the controller the picture.
+pub fn build_surveillance_lost_clear_of(
+    l: &mut DisplayList,
+    proj: &Projection,
+    sizes: &TextSizes,
+    clear_top_px: Option<i32>,
+) -> Result<(), DisplayError> {
     let size = sizes.surveillance_lost;
     let width_px = i64::from(text_width_units(SURVEILLANCE_LOST_TEXT.len())) * i64::from(size)
         / i64::from(CAP_HEIGHT);
@@ -806,12 +819,14 @@ pub fn build_surveillance_lost_with(
     let centre_x = i32::try_from(proj.width / 2).unwrap_or(i32::MAX);
     let centre_y =
         i32::try_from((u64::from(proj.top_inset) + u64::from(proj.height)) / 2).unwrap_or(i32::MAX);
+    let centred_top = centre_y.saturating_sub(i32::from(size) / 2);
+    let top = match clear_top_px {
+        Some(t) if i64::from(t) + i64::from(size) <= i64::from(proj.height) => t,
+        _ => centred_top,
+    };
     push_text(
         l,
-        (
-            px(centre_x),
-            px(centre_y).saturating_sub(px(i32::from(size) / 2)),
-        ),
+        (px(centre_x), px(top)),
         size,
         ALIGN_CENTRE,
         palette::ALERT,

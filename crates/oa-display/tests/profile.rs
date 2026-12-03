@@ -621,6 +621,7 @@ fn worst_block(px: u8) -> (Vec<(u8, String)>, TrafficStats, usize) {
         conflict: AlertState::Acknowledged,
         terrain: AlertState::Acknowledged,
         altitude: AlertState::Acknowledged,
+        route: AlertState::None,
     }];
     let marks = BlockMarks {
         alerts: &alerts,
@@ -882,4 +883,54 @@ fn the_status_area_rows_and_the_ownership_line_move_with_their_size_by_number() 
         assert_eq!(l.texts.y[0], (600 - from_bottom) * 16, "{size}");
         assert_eq!(l.texts.align[0], ALIGN_RIGHT);
     }
+}
+
+// Derivation: the alert lists and the pair label are quick-read text like the data blocks, so a
+// profile gives them the data block's size, and none gives today's 10 and 10.
+// REQ: OA-DSP-129
+#[test]
+fn the_alert_lists_and_the_pair_label_follow_the_profile_like_the_data_blocks() {
+    let today = text_sizes(None).unwrap();
+    assert_eq!((today.alert_list, today.pair_label), (10, 10));
+    assert_eq!(today, TEXT_SIZES_TODAY);
+    for (pitch, distance, px) in [
+        (350u16, 500u16, 10u8),
+        (250, 600, 17),
+        (250, 800, 23),
+        (300, 700, 17),
+    ] {
+        let p = profile_new(pitch, distance).unwrap();
+        let sizes = text_sizes(Some(&p)).unwrap();
+        assert_eq!(
+            (sizes.alert_list, sizes.pair_label, sizes.block),
+            (px, px, px),
+            "{pitch} {distance}"
+        );
+    }
+    use oa_display::alert_list::pitch_px;
+    assert_eq!(
+        (pitch_px(10), pitch_px(13), pitch_px(17)),
+        (Some(16), Some(19), Some(24))
+    );
+}
+
+// Derivation: the coast list is quick-read text like the data blocks, so a profile gives it the
+// data block's size, none gives today's 10, and its pitch is 14 at 10 px and grows by 7/6 px a step.
+// REQ: OA-DSP-129
+#[test]
+fn the_coast_list_follows_the_profile_like_the_data_blocks() {
+    assert_eq!(text_sizes(None).unwrap().coast_list, 10);
+    for (pitch, distance, px) in [(350u16, 500u16, 10u8), (250, 600, 17), (250, 800, 23)] {
+        let p = profile_new(pitch, distance).unwrap();
+        assert_eq!(text_sizes(Some(&p)).unwrap().coast_list, px);
+    }
+    use oa_display::coast_list::coast_list_pitch_px;
+    assert_eq!(
+        (
+            coast_list_pitch_px(10),
+            coast_list_pitch_px(13),
+            coast_list_pitch_px(17)
+        ),
+        (Some(14), Some(17), Some(22))
+    );
 }
