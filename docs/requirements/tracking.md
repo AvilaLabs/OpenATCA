@@ -771,7 +771,9 @@ This check is a library. No product binary runs it yet, and it never removes or 
     candidate can form. No other gate or assignment changes. Both switches are off by default and with them off the
     output is byte-identical to the build without the detector.
   - **Counts.** `fusion_split_stats` counts onsets, evicted radar slots, tracks left without a record (at most
-    4,096 are followed) and freed plots.
+    4,096 are followed) and freed plots: each plot of a radar's bucket that lies inside the coarse window of a track whose
+    plots of that radar are left free, counted once however many such tracks it lies in. Off, or with `free_plots` unset,
+    that count stays 0.
   - **Limits.** The repository gives no figure for the bias registration leaves, so the 50 m and 0.05 degree
     figures are the test's. Two aircraft too close for the radars' plot noise and bias are not seen (seen from
     radars 226 NM away, nothing under about 1 NM); the report in `crates/oa-track/tests/radar_split.rs` gives the
