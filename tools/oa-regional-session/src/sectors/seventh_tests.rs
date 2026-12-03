@@ -9,7 +9,7 @@ fn id(text: &str) -> SectorId {
     name
 }
 
-// REQ: OA-FLT-062
+// REQ: OA-FLT-063
 #[test]
 fn the_audit_text_of_every_sector_command_names_its_operation() {
     let requests = [
@@ -40,7 +40,7 @@ fn the_audit_text_of_every_sector_command_names_its_operation() {
     }
 }
 
-// REQ: OA-FLT-062
+// REQ: OA-FLT-063
 #[test]
 fn the_change_lines_say_owner_action_only_when_an_owner_needs_it() {
     let mut summary = ChangeSummary {

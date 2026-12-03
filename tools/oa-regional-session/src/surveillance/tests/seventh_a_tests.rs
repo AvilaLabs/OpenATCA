@@ -193,10 +193,22 @@ fn a_row_that_only_touches_the_notice_does_not_move_it() {
         notice_top(&[(8, 76, LIST_SIZE, LIST_LAYER, 10)], 130, 24),
         CENTRED
     );
-    // Row 4 stands at 28 + 64 = 92, where the notice's ink ends: not covered.
+}
+
+// Derivation: on a scope 162 high the notice's top is (20 + 162) / 2 - 12 = 79 and its ink ends at
+// 79 + 29 = 108. Row 5 stands at 28 + 80 = 108, where the ink ends: not covered. Were it covered
+// the notice would go to 108 + 12 + 2 + 2 = 124 and fit (124 + 24 = 148 is within 162).
+// REQ: OA-DSP-094
+#[test]
+fn a_row_that_starts_where_the_notice_ends_does_not_move_it() {
     assert_eq!(
-        notice_top(&[(8, 92, LIST_SIZE, LIST_LAYER, 11)], 130, 24),
-        CENTRED
+        notice_top(&[(8, 108, LIST_SIZE, LIST_LAYER, 11)], 162, 24),
+        79
+    );
+    // Row 4 is one list row higher, 16 px, and covered: the notice goes below it, to 92 + 16.
+    assert_eq!(
+        notice_top(&[(8, 92, LIST_SIZE, LIST_LAYER, 11)], 162, 24),
+        108
     );
 }
 
