@@ -256,6 +256,28 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   thousandths and prints truncated to milliseconds; a replay of 0 ns prints its speed as unknown with that
   reason. The file was just written, so the operating system's page cache is warm unless the caller drops it.
   No checkpoint is used and no time limit is enforced: the tool reports a number.
+- **OA-REG-080** `regional-scale-load --input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N
+  [--period-ms N] [--keep]` measures the time from a command being delivered to the pixels that show it. It runs
+  the synthetic scale load (no recording, no FAA data) through the real runtime with the scope drawn, a
+  file-backed input log and an entry audit chain in the new directory DIR, unpaced for the warm-up and then one
+  receipt cutoff per frame interval of wall time (`--period-ms`, 1000 by default). In each interval one command
+  is delivered at an instant drawn from `--seed` inside the interval, the four kinds in turn from a fixed list:
+  a query (`HOLDS`), a refused entry (`ACTOR 7`), a display-only entry (`RBL` between the first aircraft and a
+  point) and an audited entry (`CA_SUPPRESS` of the second aircraft, which the session records on its audit
+  chain whether it accepts or refuses it). Each line is parsed by the console's own parser and applied through
+  the same logged inputs the console applies. The clock starts at the delivery instant, not when the session's
+  single thread takes the command up, so a command that arrives during the cutoff step counts the rest of the
+  step as waiting. It stops when the scope's pixel buffer differs from the buffer before the command, which is
+  compared byte by byte; the console row before each command is a row no command shows, so a command that
+  draws nothing new is not seen. A command whose pixels do not change is counted as not seen and listed with
+  the row it was given, never dropped, and the run exits 1; so does a run that measured nothing. The hold
+  limits come from the caller (there are no defaults). The report gives per kind the count, the commands not
+  seen, and over those seen the median, 95th percentile (nearest rank) and maximum of the whole time, and the
+  medians of the part spent waiting and the part spent computing (the parts' medians do not add to the
+  whole's), the cutoffs that started late, the median cost of the measurement's own setup, and the
+  resolution of the clock (`Instant`, the smallest step seen). Not measured here: a key waiting for the
+  device loop's own poll, the display's presentation, queued flight entries that wait for the next cutoff, and
+  the console's 32-track profile. No response time limit is stated or enforced; the tool reports numbers.
 
 ## Recorded-day streaming (oa-regional-session)
 

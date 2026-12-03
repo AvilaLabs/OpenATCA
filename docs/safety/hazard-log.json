@@ -4430,6 +4430,12 @@
       "function": "offline_encounter_and_migration_evaluation",
       "register_clause": "`regional-scale-load --recovery DIR` runs the synthetic scale load with a file-backed input log, replays the log from the file on a new runtime with the session's own replay (a kept log can be replayed in a fresh process of the binary), and reports session seconds, records, log bytes, live and replay wall times, replay speed in session seconds per wall second, the time to the first published frame and whether every evidence line, frame digests included, equalled the live run's. A mismatch exits 1. It writes only into the directory it is given, uses no checkpoint and enforces no time limit.",
       "rationale": "Measurement tooling: it runs outside any session, changes no product behaviour or log byte, and only reports how long a replay takes; the replay it times is the one the session already has."
+    },
+    {
+      "id": "OA-REG-080",
+      "function": "offline_encounter_and_migration_evaluation",
+      "register_clause": "`regional-scale-load --input-response DIR` runs the synthetic scale load with the scope drawn and one command from a fixed list delivered at a seeded instant in each frame interval, through the console's parser and logged inputs, and reports per kind of command the count, the commands whose pixels never changed, and the median, 95th percentile and maximum of the time from delivery to the changed pixels, split into waiting and computing, with the resolution of the clock. A command not seen exits 1. It states and enforces no response time limit.",
+      "rationale": "Measurement tooling: a non-safety assessment. It runs outside any session, changes no product behaviour, and only reports how long the console takes to draw a command's effect; it makes no claim about an FAA response time."
     }
   ],
   "unclassified_requirement_policy": {

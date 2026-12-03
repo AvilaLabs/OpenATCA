@@ -600,7 +600,7 @@ fn hold_label(request: &crate::holds::HoldRequest) -> String {
 }
 
 /// The console row for an accepted tool entry.
-fn ctl_label(command: CtlCommand) -> String {
+pub(crate) fn ctl_label(command: CtlCommand) -> String {
     match command {
         CtlCommand::Line(..) => "RBL SET".to_owned(),
         CtlCommand::Halo(address, tenths) => {
