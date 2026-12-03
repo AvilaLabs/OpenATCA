@@ -1982,6 +1982,9 @@ fn new_regional_scope(
         oa_scope_replay::frame::replay_release_static_cache(&mut scope).map_err(err)?;
         return Ok(scope);
     }
+    // The regional scope draws the coast list and the status area (OA-DSP-108, OA-DSP-109) through
+    // the replay's own functions. Their rows were reserved with the replay's lists above.
+    scope.furniture = true;
     let (family_text_rows, family_text_bytes) = alert_family_text_reservation()?;
     let interaction_caps = oa_display::list::ListCaps {
         // One current conflict connector and one label per retained active alert, and the dashes
