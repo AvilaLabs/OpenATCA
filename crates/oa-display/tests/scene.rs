@@ -2538,3 +2538,13 @@ mod text_sizes {
         assert_eq!(first(&SEVENTEEN), 131);
     }
 }
+
+// REQ: OA-DSP-054
+#[test]
+fn a_view_keeps_what_lies_within_64_pixels_of_the_screen() {
+    let view = view_new(ORD.0, ORD.1, 20.0, 1920, 1080).unwrap();
+    let box_at = |px: i32| oa_display::project::view_bbox(&view.proj, px);
+    assert!(view.bbox.is_some());
+    assert_eq!(view.bbox, box_at(64));
+    assert_ne!(view.bbox, box_at(63));
+}
