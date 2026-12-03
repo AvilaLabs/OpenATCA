@@ -299,7 +299,7 @@ impl CaRun {
 }
 
 /// The row as the session gives it to conflict alert.
-fn ca_track(r: &OutRow) -> CaTrack {
+pub(super) fn ca_track(r: &OutRow) -> CaTrack {
     let has_alt = r.flags & O_HAS_ALT != 0;
     let rate_ok = has_alt && f64::from(r.vrate_var_fps2).sqrt() <= RATE_KNOWN_MAX_STD_FPS;
     let mut flags = 0;
@@ -377,6 +377,12 @@ pub(super) struct PairOut {
     /// Seconds from the first tracker row of the later aircraft to the start of the last 120 s.
     age_at_window: f64,
     ref_clipped: bool,
+    /// Every real alert, as conflict alert wrote it.
+    pub(super) real_alerts: Vec<Alert>,
+    /// Every plot given to the tracker: (seconds, scoring label, reported altitude).
+    pub(super) plots: Vec<(f64, u32, f64)>,
+    /// Each second's newest row of each track: (second, aircraft index or none, row).
+    pub(super) trace: Vec<(i64, Option<usize>, OutRow)>,
 }
 
 fn pair_alerts(
@@ -442,6 +448,7 @@ pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairO
     let (mut real, mut refr) = (CaRun::new()?, CaRun::new()?);
     let (mut next_p, mut next_a, mut seen) = (vec![0usize; plots.len()], 0usize, 0usize);
     let mut ref_from: Option<i64> = None;
+    let mut raw_rows: Vec<(i64, OutRow)> = Vec::new();
     for sec in 1..=g.end_s {
         let until = sec * NS;
         for (si, list) in plots.iter().enumerate() {
@@ -461,6 +468,9 @@ pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairO
         }
         fusion_advance(&mut f, until, &mut out);
         let rows = latest_rows(&out, seen);
+        for r in latest_out_rows(&out, seen) {
+            raw_rows.push((sec, r));
+        }
         seen = out.t_ns.len();
         real.step(until, &rows);
         if ref_from.is_none() && both_present(&rows, until, &label_map(&f)) {
@@ -479,7 +489,8 @@ pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairO
         return Err("output rows lost".into());
     }
     let map = label_map(&f);
-    let (real_pairs, self_alerts, other_alerts) = pair_alerts(&real.finish(), &map);
+    let real_all = real.finish();
+    let (real_pairs, self_alerts, other_alerts) = pair_alerts(&real_all, &map);
     let (ref_pairs, _, _) = pair_alerts(&refr.finish(), &BTreeMap::new());
     let first = first_rows(&out, &map);
     let later = first[0].max(first[1]);
@@ -491,11 +502,28 @@ pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairO
         other_alerts,
         age_at_window: g.tc_s - 120.0 - later,
         ref_clipped: ref_from.is_some_and(|s| s as f64 > g.tc_s - 120.0),
+        real_alerts: real_all,
+        plots: plots
+            .iter()
+            .flatten()
+            .map(|p| (p.time_ns as f64 / 1e9, p.label, f64::from(p.alt_ft)))
+            .collect(),
+        trace: raw_rows
+            .into_iter()
+            .map(|(sec, r)| {
+                let k = label_of(r.addr, r.t_ns, &map).and_then(ac_index);
+                (sec, k, r)
+            })
+            .collect(),
     })
 }
 
 /// The newest row of each track among the rows from index `seen` on.
 fn latest_rows(out: &TrackOutput, seen: usize) -> Vec<CaTrack> {
+    latest_out_rows(out, seen).iter().map(ca_track).collect()
+}
+
+fn latest_out_rows(out: &TrackOutput, seen: usize) -> Vec<OutRow> {
     let mut latest: BTreeMap<u32, usize> = BTreeMap::new();
     for (i, &t) in out.t_ns.iter().enumerate().skip(seen) {
         let e = latest.entry(out.addr[i]).or_insert(i);
@@ -503,10 +531,7 @@ fn latest_rows(out: &TrackOutput, seen: usize) -> Vec<CaTrack> {
             *e = i;
         }
     }
-    latest
-        .values()
-        .map(|&i| ca_track(&out_row(out, i)))
-        .collect()
+    latest.values().map(|&i| out_row(out, i)).collect()
 }
 
 /// Row `i` of the table as a row, as the session reads it.

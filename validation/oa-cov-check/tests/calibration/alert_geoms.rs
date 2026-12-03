@@ -228,6 +228,8 @@ struct Case {
     vi: usize,
     src: usize,
     new: bool,
+    /// Radars seeing both aircraft, scans 4 s apart (`make_sites`).
+    radars: usize,
 }
 
 impl Case {
@@ -238,13 +240,13 @@ impl Case {
             self.var.name,
             SRC[self.src],
             if self.new { "new" } else { "settled" }
-        )
+        ) + if self.radars == 2 { " 2radars" } else { "" }
     }
     fn scn(&self) -> Scn {
         Scn {
             name: "geom",
             id: 60 + self.src as u64,
-            radars: 1,
+            radars: self.radars,
             adsb: self.src > 0,
             mixed: self.src == 2,
             paired: false,
@@ -264,6 +266,7 @@ fn cases_of(f: Fam) -> Vec<Case> {
                     vi,
                     src,
                     new,
+                    radars: 1,
                 });
             }
         }
@@ -273,7 +276,11 @@ fn cases_of(f: Fam) -> Vec<Case> {
 
 fn seed_of(f: Fam, c: &Case, k: u64) -> u64 {
     let fi = FAMS.iter().position(|&x| x == f).unwrap_or(0) as u64;
-    1_000_000 * (fi + 1) + 10_000 * c.vi as u64 + 1_000 * (2 * c.src as u64 + u64::from(c.new)) + k
+    1_000_000 * (fi + 1)
+        + 500_000 * (c.radars as u64 - 1)
+        + 10_000 * c.vi as u64
+        + 1_000 * (2 * c.src as u64 + u64::from(c.new))
+        + k
 }
 
 // ---------------------------------------------------------------- geometry
@@ -426,12 +433,20 @@ fn radars_ok(trajs: &[Traj], xy: &[(f64, f64)], lo: f64, hi: f64) -> bool {
     true
 }
 
-fn draw_xy(rng: &mut Rng, trajs: &[Traj], lo: f64, hi: f64) -> Vec<(f64, f64)> {
+fn draw_xy(rng: &mut Rng, trajs: &[Traj], lo: f64, hi: f64, n: usize) -> Vec<(f64, f64)> {
     let mut xy = Vec::new();
     for _ in 0..200 {
         let (b, r) = (360.0 * rng.unit(), 40_000.0 + 60_000.0 * rng.unit());
         let (s, c) = b.to_radians().sin_cos();
         xy = vec![(r * s, r * c)];
+        if n == 2 {
+            let (b2, r2) = (
+                b + 60.0 + 240.0 * rng.unit(),
+                40_000.0 + 60_000.0 * rng.unit(),
+            );
+            let (s2, c2) = b2.to_radians().sin_cos();
+            xy.push((r2 * s2, r2 * c2));
+        }
         if radars_ok(trajs, &xy, lo, hi) {
             break;
         }
@@ -476,7 +491,7 @@ fn build(c: &Case, seed: u64, k: u64) -> Built {
     b.alt_ft += at(&a, th).alt_ft + vsign * c.var.v_ft - at(&b, th).alt_ft;
     let sp = sep(&a, &b, tc0 - 150.0, tc0 + WINDOW_AFTER_S, GRID_S);
     let trajs = vec![a, b];
-    let xy = draw_xy(&mut rng, &trajs, t0, tc0 + (TAIL_S as f64));
+    let xy = draw_xy(&mut rng, &trajs, t0, tc0 + (TAIL_S as f64), c.radars);
     let drops = vec![
         None,
         c.var.drop.map(|(back, len)| (tc0 - back - len, tc0 - back)),
@@ -546,8 +561,13 @@ fn run_case(c: &Case, k: u64) -> Result<Rec, String> {
 }
 
 fn run_family(f: Fam, seeds: u64) -> Vec<Rec> {
+    run_family_r(f, seeds, 1)
+}
+
+fn run_family_r(f: Fam, seeds: u64, radars: usize) -> Vec<Rec> {
     let mut v = Vec::new();
-    for c in cases_of(f) {
+    for mut c in cases_of(f) {
+        c.radars = radars;
         for k in 0..seeds {
             v.push(run_case(&c, k).unwrap_or_else(|e| panic!("{e}")));
         }
@@ -624,7 +644,7 @@ fn row(recs: &[&Rec]) -> String {
 
 const HEAD: &str = "family/source/age                          pairs  viol  w_true w_track  missed miss_rw late_med/worst | clear both_alert true_only trk_only  alerts dur_med dur_max";
 
-fn report_family(f: Fam, recs: &[Rec]) -> String {
+fn report_family(f: Fam, tag: &str, recs: &[Rec]) -> String {
     let mut s = String::new();
     for (src, sname) in SRC.iter().enumerate() {
         for new in [false, true] {
@@ -635,7 +655,7 @@ fn report_family(f: Fam, recs: &[Rec]) -> String {
             s += &format!(
                 "{:<42}{}\n",
                 format!(
-                    "{} {} {}",
+                    "{}{tag} {} {}",
                     f.name(),
                     sname,
                     if new { "new" } else { "settled" }
@@ -692,8 +712,19 @@ fn alert_geometry_report() {
     for f in FAMS {
         let recs = run_family(f, SEEDS_REPORT);
         edge.extend(recs.iter().filter(|r| r.at_run_end()).map(|r| r.seed));
-        s += &report_family(f, &recs);
+        s += &report_family(f, "", &recs);
         fails += &failing(&recs);
+    }
+    s += "== turn and climb_descent again, each aircraft seen by two radars with scans 4 s apart ==\n";
+    for f in [Fam::Turn, Fam::Climb] {
+        let recs = run_family_r(f, SEEDS_REPORT, 2);
+        s += &report_family(f, " 2radars", &recs);
+        let bad = recs.iter().filter(|r| r.gate_fails()).count();
+        s += &format!(
+            "  {} 2radars gate failures: {bad} of {}\n",
+            f.name(),
+            recs.iter().filter(|r| r.viol).count()
+        );
     }
     s += &format!(
         "pairs whose closest approach is within 2 s of the end of the run (still closing; judged on the run): {} seeds {edge:?}\n",
@@ -791,3 +822,6 @@ fn min_separation_matches_design() {
         }
     }
 }
+
+#[path = "alert_geoms_cause.rs"]
+mod cause;
