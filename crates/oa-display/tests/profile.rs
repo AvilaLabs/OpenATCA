@@ -591,3 +591,77 @@ fn a_frame_that_does_not_fit_its_buffer_is_refused_and_left_alone() {
     };
     assert!(apply_brightness(&bad, &mut zero, BRIGHTNESS_FULL).is_err());
 }
+
+// ---- Worst-case block ------------------------------------------------------------------------
+
+/// One target with the longest callsign, every doubt tag, a Mode A line with the longest age, all
+/// three alert tags and no ownership entry: the block with the mark at its fullest.
+fn worst_block(px: u8) -> (Vec<(u8, String)>, TrafficStats, usize) {
+    let mut t = plain(ORD.0, ORD.1, 0x1FF_FFFF, "ABCDEFGH");
+    t.flags = T_COAST
+        | T_UNCERTAIN
+        | T_RADAR_DISAGREES
+        | T_MOVE_UNCONFIRMED
+        | T_IDENTITY_UNCONFIRMED
+        | T_LOW_QUALITY
+        | T_GROUND_UNKNOWN
+        | T_MEASUREMENT_OLD;
+    t.r95_m = f32::NAN;
+    t.reacq_age_s = 0;
+    t.alt_ft = -1_200_000;
+    t.gs_dkt = NO_U16 - 1;
+    t.meas_age_s = MEAS_AGE_99_PLUS;
+    t.ident = 0o7777;
+    t.ident_state = IDENT_OBSERVED;
+    t.ident_age_s = u32::MAX - 1;
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &t).unwrap();
+    let alerts = [BlockAlertMark {
+        address: 0x1FF_FFFF,
+        conflict: AlertState::Acknowledged,
+        terrain: AlertState::Acknowledged,
+        altitude: AlertState::Acknowledged,
+    }];
+    let marks = BlockMarks {
+        alerts: &alerts,
+        ..BlockMarks::default()
+    };
+    let st = TrafficStyle {
+        block_px: px,
+        ..BASE_STYLE
+    };
+    let mut l = list_new(traffic_caps(1, &st).unwrap()).unwrap();
+    let mut spans = block_spans_new(1);
+    let stats = build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &st,
+        &mut spans,
+        &marks,
+    )
+    .unwrap();
+    let rows = (0..l.texts.x.len())
+        .map(|i| {
+            let (s, n) = (l.texts.start[i] as usize, l.texts.len[i] as usize);
+            (l.texts.size[i], l.text[s..s + n].to_string())
+        })
+        .collect();
+    (rows, stats, l.text.len())
+}
+
+#[test]
+fn the_fullest_block_with_the_mark_is_never_clipped_at_10_and_17_px() {
+    for px in [10u8, 17] {
+        let (rows, stats, bytes) = worst_block(px);
+        assert_eq!(stats.text_clipped, 0, "px {px}");
+        assert_eq!(stats.alert_tags, 1);
+        assert!(bytes <= 129, "{bytes} bytes at {px}");
+        assert!(rows.iter().all(|r| r.0 == px));
+        assert_eq!(rows[0].1, "CA LA ALT");
+        assert_eq!(rows[1].1, "ABCDEFGH*");
+        // The longest row is the tags row; the mark made the callsign row 9 characters.
+        assert!(rows.len() >= 5, "{rows:?}");
+    }
+}

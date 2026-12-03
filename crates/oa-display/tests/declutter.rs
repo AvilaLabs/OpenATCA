@@ -184,3 +184,34 @@ fn a_lone_target_takes_the_east() {
         }]
     );
 }
+
+// At the 17 px block of a 250 um, 600 mm position the box is 102 by 102, and the declutter picks
+// what the plain model picks with those boxes at every offset; with the 10 px boxes the answer
+// differs somewhere, so the style's size is what it used.
+#[test]
+fn at_17_px_the_declutter_uses_the_larger_boxes() {
+    let mut differs = false;
+    for len in 0..=3u8 {
+        let style = TrafficStyle {
+            leader_len: len,
+            block_px: 17,
+            ..DEFAULT_STYLE
+        };
+        let big = |dir| block_box_px(dir, len, 17);
+        let old = |dir| block_box(dir, len);
+        for dy in -150..=150 {
+            for dx in -150..=150 {
+                let centres = [(400, 400, 1), (400 + dx, 400 + dy, 2)];
+                let got = run(&centres, &style);
+                let want = model(&centres, &big);
+                assert_eq!(
+                    (got[0].dir, got[1].dir),
+                    (want[0], want[1]),
+                    "len {len} offset ({dx}, {dy})"
+                );
+                differs |= want != model(&centres, &old);
+            }
+        }
+    }
+    assert!(differs);
+}
