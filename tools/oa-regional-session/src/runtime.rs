@@ -162,7 +162,7 @@ fn plan_found_alone(result: FlightViewResult) -> bool {
 /// level, so nothing is judged. Either altitude marked in doubt (OA-FLT-045) leaves nothing sure to
 /// judge against, as it does in the predictor.
 fn conformance_levels(view: &SharedFlightView) -> (Option<i32>, Option<i32>) {
-    if view.in_doubt(oa_flight::DOUBT_ASSIGNED | oa_flight::DOUBT_INTERIM) {
+    if view.in_doubt(oa_flight::DOUBT_ASSIGNED) || view.in_doubt(oa_flight::DOUBT_INTERIM) {
         return (None, None);
     }
     let level = |altitude: &flight::SharedAltitude| {

@@ -64,6 +64,7 @@ members = [
     "crates/oa-sector-check",
     "crates/oa-adsb-check",
     "crates/oa-sector-plan",
+    "crates/oa-hold",
     "crates/oa-terminal-aids",
     "tools/oa-adapt",
 

@@ -625,3 +625,20 @@ fn arguments_are_strict_about_hex_duplicates_empty_values_and_unknown_flags() {
         );
     }
 }
+
+/// The SHA-256 of the fixture snapshot that `build` writes.
+const FIXTURE_SNAPSHOT_SHA256: &str =
+    "d93ae57034764ac2c2e21fa677b5e92072315a70416847ced32af477db63d6b2";
+
+#[test]
+fn the_fixture_snapshot_bytes_are_the_pinned_bytes_and_the_library_bytes() {
+    let s = Scratch::new("pinned");
+    let (np, cp, _, _) = write_archives(&s);
+    let out = s.path("pinned.snap");
+    run(&build_args(&np, &cp, &out, &[]), &mut Vec::new()).expect("build");
+    let written = std::fs::read(&out).expect("snapshot");
+    // The bytes the library gives for the same inputs, without the command.
+    let library = oa_airspace::snapshot::encode(&fixture_build().model).expect("encode");
+    assert_eq!(written, library);
+    assert_eq!(to_hex(&sha256(&written)), FIXTURE_SNAPSHOT_SHA256);
+}

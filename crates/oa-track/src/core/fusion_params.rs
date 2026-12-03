@@ -190,11 +190,15 @@ pub const NETWORK_RADAR_PLOTS_MAX: usize = 512;
 /// map prunes at half full and so needs twice that, 2,048 slots.
 pub const NETWORK_PLOT_SCAN_SLOTS: usize = 2_048;
 /// Inputs of each kind (addressed, plots) waiting for their bucket at once in the network
-/// profile, 8,192. Measured on the real 13 Nov 2026 hour over the generated 543-site grid
+/// profile, 16,384. Plots, measured on the real 13 Nov 2026 hour over the generated 543-site grid
 /// (`hour.clip`, 150 s, one call a second): at most 3,049 plots waited at once (869 at 120 sites),
-/// so 2 x 3,049 = 6,098, rounded up to the power of two 8,192. Inputs beyond it are refused and
-/// counted (`pending_overflow`). It also sizes the ready lists and the bucket events.
-pub const NETWORK_PENDING_MAX: usize = 8_192;
+/// so 2 x 3,049 = 6,098, which 8,192 covered. Addressed (ADS-B) inputs wait for the whole 1 s
+/// bucket, so the queue must hold one report a second from every track the profile can hold: the
+/// largest offline profile's 12,288 tracks, rounded up to the power of two 16,384. The mixed
+/// 10,500-target, 64-radar test offered 8,400 ADS-B reports a second and 8,192 refused 208 of them
+/// every second (2 Dec 2026). Inputs beyond it are refused and counted (`pending_overflow`). It
+/// also sizes the ready lists and the bucket events.
+pub const NETWORK_PENDING_MAX: usize = 16_384;
 /// Gated pairs one source forms in one bucket in the network profile, 256. The same run: the most
 /// pairs any one source formed in one 1 s bucket was 83 (81 at 120 sites; at most 52 plots), so
 /// 2 x 83 = 166, rounded up to the power of two 256. Pairs beyond it are not formed and the

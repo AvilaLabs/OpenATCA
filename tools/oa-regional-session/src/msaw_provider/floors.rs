@@ -1899,6 +1899,49 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         );
     }
 
+    /// The memory report names every table of the provider, with the bytes in use of the ones
+    /// this test fills.
+    #[test]
+    fn the_memory_report_lists_every_table_of_the_floors() {
+        let mut ix = ObstacleIndex::from_points(std::iter::once((300_000_000, -880_000_000, 900)));
+        ix.coverage = Some([(0, 0)].into_iter().collect());
+        let mut f = Floors::new(None, Some(ix), Some(Model::default()));
+        f.set_areas(vec![(Area::Circle(10.0, 10.0, 500.0), 1000)]);
+        f.airports = Vec::with_capacity(3);
+        let mut rows = crate::scale_memory::Rows::default();
+        f.memory_rows(&mut rows);
+        let names: Vec<&str> = rows.rows().iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "MSAW coarse terrain blocks (table)",
+                "MSAW coarse terrain blocks (values)",
+                "MSAW obstacle cells (table)",
+                "MSAW obstacle cells (values)",
+                "MSAW obstacle coverage set",
+                "MSAW chart raster blocks (table)",
+                "MSAW chart raster blocks (values)",
+                "MSAW area grid",
+                "MSAW airport areas",
+                "MSAW clearance areas",
+            ]
+        );
+        let used = |name: &str| {
+            let row = rows.rows().iter().find(|r| r.name == name).unwrap();
+            assert_eq!(row.holder, crate::scale_memory::RUNTIME);
+            (row.columns, row.used_bytes, row.reserved_bytes)
+        };
+        let point = core::mem::size_of::<(i32, i32, i32, u32, u16)>() as u64;
+        assert_eq!(used("MSAW obstacle cells (values)").1, point);
+        let areas = core::mem::size_of::<(Area, i32)>() as u64;
+        assert_eq!(used("MSAW clearance areas").1, areas);
+        let (columns, in_use, _) = used("MSAW area grid");
+        assert_eq!(columns, 3);
+        assert!(in_use > 0);
+        assert_eq!(used("MSAW airport areas").1, 0);
+        assert!(used("MSAW airport areas").2 > 0);
+    }
+
     fn floors_with(areas: Vec<(Area, i32)>) -> Floors {
         let mut f = Floors::new(None, None, None);
         f.set_areas(areas);

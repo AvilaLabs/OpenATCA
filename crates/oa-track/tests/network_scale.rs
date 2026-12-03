@@ -20,15 +20,15 @@ use network_world::*;
 use oa_track::fusion::{
     fusion_advance, fusion_assign_log, fusion_config, fusion_finish, fusion_network_owned_bytes,
     fusion_new_network, fusion_plots_for_sensor, fusion_stats, fusion_tracker,
-    fusion_tracker_config, fusion_tracker_stats,
+    fusion_tracker_config, fusion_tracker_stats, AssignLog, FusionStats,
 };
 use oa_track::fusion_params::{
     BUCKET_EVENTS_MAX, MAX_BUCKET_PLOTS, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
     MAX_RADAR_NETWORK_UNITS, NETWORK_BUCKET_EVENTS_MAX, NETWORK_PENDING_MAX,
     NETWORK_RADAR_PLOTS_MAX,
 };
-use oa_track::radar::{RadarPlot, RadarSite, NONE_CODE};
-use oa_track::{output_new, tracker_live, DEFAULT_CONFIG, NO_ADDR};
+use oa_track::radar::{polar_of, radar_geom, RadarPlot, RadarSite, FT_M, NONE_CODE};
+use oa_track::{output_new, tracker_live, TrackOutput, DEFAULT_CONFIG, NO_ADDR};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
@@ -430,4 +430,471 @@ fn memory_and_time_per_rotation_on_the_real_hour() {
     for n in sizes.split(',') {
         measure_real(n.parse().unwrap(), seconds);
     }
+}
+
+/// An aircraft for the two-unit tests: radar `a` (site 7, unit 0) and radar `b` (site 8, unit 1)
+/// each see it or not, with their own Mode A code, and `b` sees it at its own height.
+#[derive(Clone, Copy)]
+struct Craft {
+    fl: Flight,
+    seen_a: bool,
+    seen_b: bool,
+    code_a: u16,
+    code_b: u16,
+    alt_b_ft: i32,
+}
+
+fn craft(fl: Flight) -> Craft {
+    Craft {
+        fl,
+        seen_a: true,
+        seen_b: true,
+        code_a: NONE_CODE,
+        code_b: NONE_CODE,
+        alt_b_ft: fl.alt_ft,
+    }
+}
+
+/// A flight over the middle of sites 7 and 8, 40 km north of them, at 60 m/s east, 20,000 ft.
+fn mid_flight(w: &World, north_m: f64) -> Flight {
+    Flight {
+        x0: (w.xy[7].0 + w.xy[8].0) / 2.0,
+        y0: w.xy[7].1 + 40_000.0 + north_m,
+        vx: 60.0,
+        vy: 0.0,
+        alt_ft: 20_000,
+        t0_s: 0.0,
+        t1_s: 100.0,
+    }
+}
+
+struct TwoUnitRun {
+    live: Vec<(u32, i64)>,
+    assign: AssignLog,
+    stats: FusionStats,
+    out: TrackOutput,
+}
+
+/// Noiseless plots of `fl` from site `si` at `t_ns`.
+fn plot_at(
+    w: &World,
+    si: usize,
+    fl: &Flight,
+    t_ns: i64,
+    alt_ft: i32,
+    code: u16,
+    label: u32,
+) -> RadarPlot {
+    let (x, y) = fl.at(t_ns as f64 / 1e9);
+    let (lat, lon) = oa_geo::aeqd::unproject(&w.frame, x, y).unwrap();
+    let h = f64::from(alt_ft) * FT_M;
+    let (rho, az) = polar_of(&radar_geom(&w.sites[si]), lat, lon, h);
+    RadarPlot {
+        time_ns: t_ns,
+        range_m: rho,
+        az_deg: az,
+        alt_ft,
+        addr: NO_ADDR,
+        label,
+        mode_a: code,
+    }
+}
+
+/// The aircraft seen by sites 7 and 8 (units 0 and 1) every 12 s from 10 s, site 8 `b_offset_ns`
+/// later, and nothing else, run to `t_end_s`.
+fn two_unit_run(crafts: &[Craft], b_offset_ns: i64, t_end_s: i64) -> TwoUnitRun {
+    two_unit_scans(crafts, b_offset_ns, t_end_s, 4)
+}
+
+/// [`two_unit_run`] with `scans` radar scans of each site instead of four.
+fn two_unit_scans(crafts: &[Craft], b_offset_ns: i64, t_end_s: i64, scans: i64) -> TwoUnitRun {
+    let w = world(16, 8);
+    let (a, b) = (7usize, 8usize);
+    assert_ne!(unit_of(a), unit_of(b));
+    let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
+    for k in 0..scans {
+        for (i, c) in crafts.iter().enumerate() {
+            let t = (10 + 12 * k) * NS + i as i64 * 10_000_000;
+            if c.seen_a {
+                plots[a].push(plot_at(&w, a, &c.fl, t, c.fl.alt_ft, c.code_a, i as u32));
+            }
+            if c.seen_b {
+                let tb = t + b_offset_ns;
+                plots[b].push(plot_at(&w, b, &c.fl, tb, c.alt_b_ft, c.code_b, i as u32));
+            }
+        }
+    }
+    let mut f = network_fusion(&w.sites, true, 4096);
+    let mut out = big_output();
+    drive(&mut f, &w, &plots, t_end_s, &mut out);
+    TwoUnitRun {
+        live: tracker_live(fusion_tracker(&f)),
+        assign: fusion_assign_log(&f).clone(),
+        stats: *fusion_stats(&f),
+        out,
+    }
+}
+
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+fn two_unit_same_bucket_confirmation_keeps_both_hypotheses() {
+    // RULESET E7: identity needs a full identifier; when it cannot be settled both candidates
+    // are kept, and showing an aircraft twice is better than hiding one. Both are source-local
+    // keys, not an aircraft address.
+    let w = world(16, 8);
+    let r = two_unit_run(&[craft(mid_flight(&w, 0.0))], NS / 10, 60);
+    assert_eq!(r.live.len(), 2, "hypotheses of one aircraft: {:?}", r.live);
+    assert!(
+        r.live.iter().all(|l| l.0 >= oa_track::RADAR_KEY_BASE),
+        "{:?}",
+        r.live
+    );
+}
+
+/// The same aircraft with the second radar two seconds later: its third plot falls in a later
+/// bucket and is associated with the first radar's track, so there is one track.
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+fn two_unit_later_bucket_confirmation_is_associated_with_the_first_track() {
+    let w = world(16, 8);
+    let r = two_unit_run(&[craft(mid_flight(&w, 0.0))], 2 * NS, 60);
+    assert_eq!(r.live.len(), 1, "tracks of one aircraft: {:?}", r.live);
+}
+
+/// Two real aircraft 3 km apart at one height, anonymous, radar A seeing only the first and radar
+/// B only the second, both confirming in the bucket of 34 s: both have tracks at 47 s, one scan of
+/// radar B (46.1 s) after the confirmation.
+// REQ: OA-TRK-053, OA-TRK-419
+#[test]
+fn two_unit_close_aircraft_each_seen_by_one_radar_both_keep_tracks() {
+    let w = world(16, 8);
+    let mut first = craft(mid_flight(&w, 0.0));
+    first.seen_b = false;
+    let mut second = craft(mid_flight(&w, 3_000.0));
+    second.seen_a = false;
+    let r = two_unit_run(&[first, second], NS / 10, 47);
+    assert_eq!(
+        r.live.len(),
+        2,
+        "tracks at 47 s: {:?} {:?}",
+        r.live,
+        r.stats
+    );
+}
+
+/// The same pair with both radars seeing both.
+// REQ: OA-TRK-053, OA-TRK-419
+#[test]
+fn two_unit_close_aircraft_each_seen_by_both_radars_each_keep_a_track() {
+    let w = world(16, 8);
+    let crafts = [craft(mid_flight(&w, 0.0)), craft(mid_flight(&w, 3_000.0))];
+    let r = two_unit_run(&crafts, NS / 10, 60);
+    // Both radars start cold on both aircraft: two to four source hypotheses (RULESET E7 keeps
+    // them), never fewer than one per aircraft.
+    let n = r.live.len();
+    assert_eq!(
+        n.clamp(2, 4),
+        n,
+        "tracks at 60 s: {:?} {:?}",
+        r.live,
+        r.stats
+    );
+}
+
+/// Two aircraft at one height crossing at one point at 34 s on opposite headings, A seeing one and
+/// B the other: both have tracks.
+// REQ: OA-TRK-053, OA-TRK-419
+#[test]
+fn two_unit_opposite_headings_crossing_at_one_point_keep_both_tracks() {
+    let w = world(16, 8);
+    let mut east = craft(mid_flight(&w, 0.0));
+    east.seen_b = false;
+    east.fl.x0 -= 60.0 * 34.0;
+    let mut west = craft(mid_flight(&w, 0.0));
+    west.seen_a = false;
+    west.fl.vx = -60.0;
+    west.fl.x0 += 60.0 * 34.1;
+    let r = two_unit_run(&[east, west], NS / 10, 47);
+    assert_eq!(r.live.len(), 2, "{:?}", r.live);
+}
+
+/// The run is a pure function of its input: twice gives equal rows, tracks and counters.
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+fn two_unit_run_replays_identically() {
+    let w = world(16, 8);
+    let crafts = [craft(mid_flight(&w, 0.0)), craft(mid_flight(&w, 3_000.0))];
+    let (x, y) = (
+        two_unit_run(&crafts, NS / 10, 60),
+        two_unit_run(&crafts, NS / 10, 60),
+    );
+    assert_eq!(x.live, y.live);
+    assert_eq!(x.stats, y.stats);
+    assert_eq!(x.out, y.out);
+}
+
+/// A flight like [`mid_flight`] that lasts the long runs below.
+fn long_flight(w: &World, north_m: f64) -> Flight {
+    Flight {
+        t1_s: 400.0,
+        ..mid_flight(w, north_m)
+    }
+}
+
+/// Per key: the longest time between two plots applied to it, the targets (scoring labels) whose
+/// plots it took and how many plots it took, from the assignment log. `end_ns` closes the last gap.
+fn key_gaps(r: &TwoUnitRun, end_ns: i64) -> BTreeMap<u32, (i64, BTreeSet<u32>, usize)> {
+    let mut out: BTreeMap<u32, (i64, BTreeSet<u32>, usize, i64)> = BTreeMap::new();
+    for i in 0..r.assign.key.len() {
+        let e = out
+            .entry(r.assign.key[i])
+            .or_insert((0, BTreeSet::new(), 0, r.assign.t_ns[i]));
+        e.0 = e.0.max(r.assign.t_ns[i] - e.3);
+        e.3 = r.assign.t_ns[i];
+        e.1.insert(r.assign.label[i]);
+        e.2 += 1;
+    }
+    out.into_iter()
+        .map(|(k, e)| (k, (e.0.max(end_ns - e.3), e.1, e.2)))
+        .collect()
+}
+
+const FIVE_MINUTES_S: i64 = 300;
+/// A track fed by one radar every 12 s and by the other too may go this long between plots: two
+/// scans of one radar and a second of margin.
+const TWIN_GAP_MAX_NS: i64 = 25 * NS;
+
+/// One radar-only aircraft confirmed in the same bucket by radars of two units: two keys. Over
+/// five minutes neither may go longer than two scans without a plot while both radars keep
+/// reporting it.
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit: a duplicate radar-only track starves; the noiseless repro has no alternating key, one twin takes every plot (gap 35.9 s, ghost 265.9 s); see the noisy test"]
+fn starvation_twins_of_one_aircraft_are_not_starved_of_plots() {
+    let w = world(16, 8);
+    let r = two_unit_scans(&[craft(long_flight(&w, 0.0))], NS / 10, FIVE_MINUTES_S, 24);
+    let gaps = key_gaps(&r, FIVE_MINUTES_S * NS);
+    let text: Vec<String> = gaps
+        .iter()
+        .map(|(k, g)| {
+            format!(
+                "key {k}: longest gap {:.1} s over {} plots",
+                g.0 as f64 / 1e9,
+                g.2
+            )
+        })
+        .collect();
+    assert_eq!(gaps.len(), 2, "two keys: {text:?}");
+    assert!(
+        gaps.values().all(|g| g.0 <= TWIN_GAP_MAX_NS),
+        "longest gap without a plot, limit {} s: {text:?}",
+        TWIN_GAP_MAX_NS / NS
+    );
+}
+
+/// Two real aircraft 100 m and 300 m apart, each seen by both radars, anonymous: every key keeps
+/// plots of one aircraft only, each aircraft keeps a key, and no key is starved. This is the
+/// guard against a rule that takes every plot.
+// REQ: OA-TRK-076, OA-TRK-175
+#[test]
+#[ignore = "known limit: at 100 m a key takes plots of both aircraft (cross-assignment at close range, separate from the starvation)"]
+fn starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
+    for gap_m in [100.0, 300.0] {
+        let w = world(16, 8);
+        let crafts = [craft(long_flight(&w, 0.0)), craft(long_flight(&w, gap_m))];
+        let r = two_unit_scans(&crafts, NS / 10, FIVE_MINUTES_S, 24);
+        let gaps = key_gaps(&r, FIVE_MINUTES_S * NS);
+        let text: Vec<String> = gaps
+            .iter()
+            .map(|(k, g)| {
+                format!(
+                    "key {k}: gap {:.1} s, targets {:?}, {} plots",
+                    g.0 as f64 / 1e9,
+                    g.1,
+                    g.2
+                )
+            })
+            .collect();
+        assert!(
+            gaps.values().all(|g| g.1.len() == 1),
+            "a key took plots of both aircraft at {gap_m} m: {text:?}"
+        );
+        for label in 0..2u32 {
+            assert!(
+                gaps.values().any(|g| g.1.contains(&label) && g.2 > 8),
+                "aircraft {label} lost its tracks at {gap_m} m: {text:?}"
+            );
+        }
+        assert!(
+            gaps.values().all(|g| g.0 <= TWIN_GAP_MAX_NS),
+            "longest gap without a plot at {gap_m} m, limit {} s: {text:?}",
+            TWIN_GAP_MAX_NS / NS
+        );
+    }
+}
+
+/// End of the noisy runs, s; the flights live from 20 s to this.
+const NOISY_END_S: i64 = 320;
+
+/// A radar-only aircraft at 20,000 ft flying east at 60 m/s from (`x`, `y`) in the 64-site grid:
+/// near (45, 20) km five sites see it, staggered over the 12 s rotation by their epochs.
+fn noisy_flight(x: f64, y: f64) -> Flight {
+    Flight {
+        x0: x,
+        y0: y,
+        vx: 60.0,
+        vy: 0.0,
+        alt_ft: 20_000,
+        t0_s: 20.0,
+        t1_s: NOISY_END_S as f64,
+    }
+}
+
+/// The eight fixed start points (seeds) of the noisy runs.
+fn noisy_start(seed: usize) -> (f64, f64) {
+    (
+        45_000.0 + 1_300.0 * seed as f64,
+        20_000.0 + 900.0 * seed as f64,
+    )
+}
+
+/// Start points scattered over the cell the five radars share, for the seed search of the twins.
+fn scatter_start(seed: usize) -> (f64, f64) {
+    let f = |m: f64| (seed as f64 * m).fract();
+    (
+        35_000.0 + 40_000.0 * f(0.618_034),
+        10_000.0 + 40_000.0 * f(0.381_966),
+    )
+}
+
+/// The first eight seeds (of the first 400) whose single noisy aircraft gets two or more keys:
+/// the twins the defect needs. Key creation does not depend on the hold-release rule.
+fn twin_seeds() -> Vec<usize> {
+    (0..400)
+        .filter(|&s| {
+            let (x, y) = scatter_start(s);
+            internal_gaps(&noisy_run(&[noisy_flight(x, y)]).assign).len() >= 2
+        })
+        .take(8)
+        .collect()
+}
+
+struct Noisy {
+    assign: AssignLog,
+    held: u64,
+    forced: u64,
+}
+
+/// The flights over the 64-site grid with the shared seeded plot noise, to the end of the run.
+fn noisy_run(flights: &[Flight]) -> Noisy {
+    let w = world(64, 8);
+    let mut f = network_fusion(&w.sites, true, 4096);
+    let (plots, _) = world_plots(&w, flights, &|_, _| false);
+    let mut out = big_output();
+    drive(&mut f, &w, &plots, NOISY_END_S, &mut out);
+    let stats = fusion_stats(&f);
+    Noisy {
+        assign: fusion_assign_log(&f).clone(),
+        held: stats.held,
+        forced: stats.held_forced,
+    }
+}
+
+/// Per key: the longest time between two plots it took (not counting the time after its last),
+/// the targets whose plots it took and how many.
+fn internal_gaps(a: &AssignLog) -> BTreeMap<u32, (i64, BTreeSet<u32>, usize)> {
+    let mut rows: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
+    for i in 0..a.key.len() {
+        rows.entry(a.key[i])
+            .or_default()
+            .push((a.t_ns[i], a.label[i]));
+    }
+    rows.into_iter()
+        .map(|(k, mut r)| {
+            r.sort_unstable();
+            let gap = r.windows(2).map(|w| w[1].0 - w[0].0).fold(0, i64::max);
+            (k, (gap, r.iter().map(|x| x.1).collect(), r.len()))
+        })
+        .collect()
+}
+
+/// Aircraft that took no plot in the last 36 s of the run.
+fn hidden_at_end(a: &AssignLog, aircraft: u32) -> usize {
+    (0..aircraft)
+        .filter(|&l| {
+            !(0..a.key.len()).any(|i| a.label[i] == l && a.t_ns[i] > (NOISY_END_S - 36) * NS)
+        })
+        .count()
+}
+
+/// One aircraft seen by five staggered radars with noise: neither twin key may go longer than two
+/// scans between plots while the radars keep reporting it.
+#[test]
+#[ignore = "known limit: a duplicate radar-only track starves, one twin key goes up to 60 s without a plot (the hold, see assoc_finish)"]
+fn starvation_noisy_twins_are_not_starved_of_plots() {
+    for seed in twin_seeds() {
+        let (x, y) = scatter_start(seed);
+        let r = noisy_run(&[noisy_flight(x, y)]);
+        let g = internal_gaps(&r.assign);
+        let worst = g.values().map(|v| v.0).fold(0, i64::max);
+        assert!(
+            worst <= TWIN_GAP_MAX_NS,
+            "seed {seed}: {} keys, longest gap {:.1} s, limit {} s",
+            g.len(),
+            worst as f64 / 1e9,
+            TWIN_GAP_MAX_NS / NS
+        );
+    }
+}
+
+/// The noisy twin and pair runs: per seed the keys and their longest gaps for one aircraft; for
+/// two aircraft 100 m, 300 m and 1 NM apart at one height the hidden aircraft, swapped keys,
+/// longest gap, held and forced plots over 8 seeds. Always fails, to print.
+#[test]
+#[ignore = "report-only: the noisy twin and pair runs, always fails to print"]
+fn noisy_twin_and_pair_report() {
+    let mut all = String::new();
+    {
+        all += "one aircraft, gaps of each key (s) per seed:\n";
+        let (mut worst, mut held, mut forced) = (0i64, 0u64, 0u64);
+        let seeds = twin_seeds();
+        all += &format!("seeds with two or more keys (of 400 searched): {seeds:?}\n");
+        for seed in seeds {
+            let (x, y) = scatter_start(seed);
+            let r = noisy_run(&[noisy_flight(x, y)]);
+            let g = internal_gaps(&r.assign);
+            worst = worst.max(g.values().map(|v| v.0).fold(0, i64::max));
+            held += r.held;
+            forced += r.forced;
+            let each: Vec<String> = g
+                .values()
+                .map(|v| format!("{:.0}({})", v.0 as f64 / 1e9, v.2))
+                .collect();
+            all += &format!("  seed {seed}: {} keys: {}\n", g.len(), each.join(" "));
+        }
+        all += &format!(
+            "  longest {:.1} s, held {held}, forced {forced}\n",
+            worst as f64 / 1e9
+        );
+        for gap_m in [100.0, 300.0, 1852.0] {
+            let (mut hidden, mut swaps, mut worst, mut held, mut forced, mut keys) =
+                (0usize, 0usize, 0i64, 0u64, 0u64, 0usize);
+            for seed in 0..8 {
+                let (x, y) = noisy_start(seed);
+                let r = noisy_run(&[noisy_flight(x, y), noisy_flight(x, y + gap_m)]);
+                let g = internal_gaps(&r.assign);
+                hidden += hidden_at_end(&r.assign, 2);
+                swaps += g.values().filter(|v| v.1.len() > 1).count();
+                worst = worst.max(g.values().map(|v| v.0).fold(0, i64::max));
+                held += r.held;
+                forced += r.forced;
+                keys += g.len();
+            }
+            all += &format!(
+                "two aircraft {gap_m:.0} m apart: hidden {hidden} of 16, swapped keys {swaps}, longest gap {:.1} s, keys {keys}, held {held}, forced {forced}\n",
+                worst as f64 / 1e9
+            );
+        }
+    }
+    panic!("{all}");
 }

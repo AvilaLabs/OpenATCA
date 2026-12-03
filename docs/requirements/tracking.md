@@ -150,8 +150,10 @@
   prefilter.
 - **OA-TRK-421** The network profile's per-source buffers are sized from the busiest real hour
   (13 Nov 2026 over the 543-site grid), at twice the measured peak rounded up to a power of two:
-  512 plots per source per scan, 1,024 live aircraft per source, 8,192 pending inputs and 256 gated
-  pairs per source per bucket. Registration history keeps 10,080 samples, a full day plus a margin.
+  512 plots per source per scan, 1,024 live aircraft per source and 256 gated pairs per source per
+  bucket. Pending inputs are the exception: 16,384, because addressed reports wait for the whole
+  second, and 8,192 refused 208 reports a second in a synthetic test of 10,500 aircraft and 64
+  radars. Registration history keeps 10,080 samples, a full day plus a margin.
   An input over any of these caps is refused and counted per source, and the pending and pair peaks
   are published, so a busier hour shows before it overflows.
 - **OA-TRK-422** The track scorecard compares published track rows with true flight paths every 6 s
@@ -549,6 +551,10 @@
 - **OA-TRK-175** The run of plots held for ambiguity is kept per track and radar, so each of several
   overlapping radars holds its own plots before one is applied on the assignment's evidence; a full table
   drops the entry touched longest ago (the lowest key among those) and counts it.
+  Known limit, measured on synthetic traffic with 64 radars: a radar-only aircraft that has two
+  tracks can have its plots held until one track starves. At 10,500 targets 25 were untracked at
+  72 s and 5 at the end, and one starved track took another aircraft's plot and ended 14.5 km off.
+  The tests that show it are kept and ignored, with no bound loosened.
 - **OA-TRK-176** A track is marked (a flag on its output rows) while a Mode S plot of its address has
   fallen outside the wide gate of its position within the last three scans of a radar, and the mark is
   counted; the position, the filter and the assignment are not changed. An ADS-B track 5 km from where two
