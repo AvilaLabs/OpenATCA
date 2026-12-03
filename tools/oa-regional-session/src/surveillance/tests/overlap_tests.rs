@@ -1,0 +1,431 @@
+//! Nothing the scope writes or draws covers a conflict alert or a terrain alert: not a row of
+//! their lists, not their tag on a data block, not their marks, not the lost-surveillance notice.
+//! A frame is built whole (the display list before pixels), every pair of text, box and mark items
+//! of different owners is tested for overlap of their ink, and each overlap with an alert is a
+//! failure.
+use super::furniture_tests::session_at;
+use super::*;
+use oa_display::core::alert_markers::FinalMonitorMarker;
+use oa_display::core::palette;
+
+/// The sizes the session accepts with the furniture on: the strip's own floor, the operator frame,
+/// and three larger ones.
+const SIZES: [(u32, u32); 5] = [
+    (778, 600),
+    (800, 600),
+    (1280, 1024),
+    (1600, 1200),
+    (1920, 1080),
+];
+
+/// One text, box or mark of a frame, with the rectangle its ink may fall in, in pixels.
+#[derive(Clone, Debug)]
+struct Ink {
+    owner: String,
+    text: String,
+    rect: (i32, i32, i32, i32),
+    layer: u8,
+    alert: bool,
+}
+
+fn inset(b: oa_display::core::font::TextBounds) -> (i32, i32, i32, i32) {
+    // The padded bounds are the ink with a two-pixel margin on each side.
+    (b.x0 + 2, b.y0 + 2, b.x1 - 2, b.y1 - 2)
+}
+
+/// Every text, rect and alert mark circle of `list`. `owners` names row ranges of the text table;
+/// other rows are owned by their layer, and the stamp and the lost-surveillance notice by name.
+fn ink_items(list: &DisplayList, owners: &[(&str, std::ops::Range<usize>)]) -> Vec<Ink> {
+    let mut items = Vec::new();
+    for row in 0..list.texts.x.len() {
+        let text = text_at(list, row).to_owned();
+        if text.is_empty() {
+            continue;
+        }
+        let layer = list.texts.layer[row];
+        let owner = owners
+            .iter()
+            .find(|(_, range)| range.contains(&row))
+            .map(|(name, _)| (*name).to_owned())
+            .unwrap_or_else(|| {
+                if text.contains("CURRENT POSITIONS") {
+                    "stamp".to_owned()
+                } else if text == "SURVEILLANCE LOST" {
+                    "lost notice".to_owned()
+                } else if layer == oa_display::core::traffic::LAYER_BLOCK {
+                    "data block".to_owned()
+                } else {
+                    format!("layer {layer}")
+                }
+            });
+        let alert = list.texts.colour[row] == palette::ALERT
+            || text == "CA"
+            || text == "LA"
+            || text == "SURVEILLANCE LOST";
+        items.push(Ink {
+            owner,
+            text,
+            rect: inset(text_row_bounds(list, row).expect("row bounds")),
+            layer,
+            alert,
+        });
+    }
+    for i in 0..list.rects.x0.len() {
+        let (x0, x1) = (list.rects.x0[i], list.rects.x1[i]);
+        let (y0, y1) = (list.rects.y0[i], list.rects.y1[i]);
+        items.push(Ink {
+            owner: format!("box layer {}", list.rects.layer[i]),
+            text: "(box)".to_owned(),
+            rect: (
+                x0.min(x1).div_euclid(16),
+                y0.min(y1).div_euclid(16),
+                (x0.max(x1) + 15).div_euclid(16),
+                (y0.max(y1) + 15).div_euclid(16),
+            ),
+            layer: list.rects.layer[i],
+            alert: false,
+        });
+    }
+    for i in 0..list.circles.x.len() {
+        if list.circles.layer[i] != 13 {
+            continue;
+        }
+        let (x, y, r) = (list.circles.x[i], list.circles.y[i], list.circles.r[i]);
+        items.push(Ink {
+            owner: "alert mark".to_owned(),
+            text: "(ring)".to_owned(),
+            rect: (
+                (x - r).div_euclid(16),
+                (y - r).div_euclid(16),
+                (x + r + 15).div_euclid(16),
+                (y + r + 15).div_euclid(16),
+            ),
+            layer: 13,
+            alert: true,
+        });
+    }
+    items
+}
+
+/// Every pair of items of different owners whose ink rectangles overlap.
+fn ink_overlaps(items: &[Ink]) -> Vec<(Ink, Ink)> {
+    let mut out = Vec::new();
+    for i in 0..items.len() {
+        for j in i + 1..items.len() {
+            let (a, b) = (&items[i], &items[j]);
+            let apart = a.rect.2 <= b.rect.0
+                || b.rect.2 <= a.rect.0
+                || a.rect.3 <= b.rect.1
+                || b.rect.3 <= a.rect.1;
+            if a.owner != b.owner && !apart {
+                out.push((a.clone(), b.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// How an overlapping pair is judged: `Covered` when an alert has the other item at its own layer
+/// or above it, so the alert is hidden or cut; `Under` when the alert is drawn over text of
+/// another owner (the alert stays whole, the text below is marked); `None` for a box under an
+/// alert, or an alert's own marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Covered,
+    Under,
+    None,
+}
+
+fn judge(a: &Ink, b: &Ink) -> Verdict {
+    let mark = |x: &Ink| x.text == "(ring)";
+    let boxed = |x: &Ink| x.text == "(box)";
+    if !a.alert && !b.alert {
+        return Verdict::None;
+    }
+    if (mark(a) && b.alert) || (mark(b) && a.alert) {
+        return Verdict::None;
+    }
+    let (alert, other) = if a.alert && !(b.alert && !a.alert) {
+        if b.alert {
+            return Verdict::Covered;
+        }
+        (a, b)
+    } else {
+        (b, a)
+    };
+    if boxed(other) || mark(other) {
+        return if other.layer >= alert.layer {
+            Verdict::Covered
+        } else {
+            Verdict::None
+        };
+    }
+    if other.layer >= alert.layer {
+        Verdict::Covered
+    } else {
+        Verdict::Under
+    }
+}
+
+fn own_mark_under_list(a: &Ink, b: &Ink) -> bool {
+    let list = |x: &Ink| x.owner == "CA list" || x.owner == "LA list";
+    let mark = |x: &Ink| (x.text == "CA" && x.layer == 15) || (x.layer == 13 && x.alert);
+    (list(a) && mark(b)) || (list(b) && mark(a))
+}
+
+fn describe(a: &Ink, b: &Ink) -> String {
+    format!(
+        "{} {:?} {:?} L{} overlaps {} {:?} {:?} L{}",
+        a.owner, a.text, a.rect, a.layer, b.owner, b.text, b.rect, b.layer
+    )
+}
+
+/// A full frame of `w` by `h`: a conflicting pair at the pixel `at`, both lists at their largest,
+/// the lost-surveillance notice, every strip notice, the probe's banner lines, three
+/// approach-monitor markers, the coast list and status area, and the stamp.
+fn worst_scene(w: u32, h: u32, at: (i32, i32), extra: &[(i32, i32)]) -> Vec<Ink> {
+    let mut s = session_at(w, h).expect("a frame that holds the furniture");
+    surveillance_set_probe_banner(
+        &mut s,
+        oa_display::core::safety::ProbeBanner {
+            pairs_not_evaluated: 999_999,
+            sua_not_loaded: 999_999,
+        },
+    );
+    let proj = s.scope.view.proj;
+    let (lat, lon) = oa_display::core::project::unproject(&proj, at.0 * 16, at.1 * 16)
+        .expect("a point on the scope");
+    let mut aircraft = vec![(0x123456, (lat, lon)), (0x123457, (lat, lon))];
+    for (i, spot) in extra.iter().enumerate() {
+        let point = oa_display::core::project::unproject(&proj, spot.0 * 16, spot.1 * 16)
+            .expect("a point on the scope");
+        aircraft.push((0x300 + u32::try_from(i).unwrap(), point));
+    }
+    for time in [SECOND_NS, 2 * SECOND_NS] {
+        surveillance_begin(&mut s, time).expect("begin");
+        for &(address, (lat, lon)) in &aircraft {
+            let mut event = position(time, time, address, u64::try_from(time).unwrap());
+            if let EventKind::Position {
+                latitude_e7,
+                longitude_e7,
+                ..
+            } = &mut event.kind
+            {
+                *latitude_e7 = lat;
+                *longitude_e7 = lon;
+            }
+            event.identity.flight_gufi = u128::from(address);
+            surveillance_event(&mut s, &event).expect("admitted");
+        }
+        surveillance_finish(&mut s, None).expect("frame");
+    }
+    // The pair's own list rows are replaced by the lists at their largest, drawn next.
+    for row in 0..s.scope.list.texts.x.len() {
+        let on_list_grid = s.scope.list.texts.size[row] == CA_LIST_SIZE
+            && s.scope.list.texts.layer[row] == CA_LABEL_LAYER
+            && (s.scope.list.texts.x[row] == 8 * 16
+                || s.scope.list.texts.x[row] == (i32::try_from(w).unwrap() - 8) * 16);
+        if on_list_grid {
+            s.scope.list.texts.len[row] = 0;
+        }
+    }
+    // Both alert lists at their largest, in the rows the frame draws them in.
+    let (_, alert, _) = pair_session();
+    let names = CaNames::new();
+    let pairs = vec![(alert, CaPairState::NoPosition); 12];
+    // The overlay base is where the control redraw starts over: it keeps these rows.
+    s.overlay_base = None;
+    let ca0 = s.scope.list.texts.x.len();
+    render_ca_list(&mut s.scope.list, &proj, &pairs, &names, 3).expect("CA list");
+    let ca1 = s.scope.list.texts.x.len();
+    let entries: Vec<MsawListEntry> = (0..12)
+        .map(|i| entry(0x100 + i, MarkerState::Warning, true, MsawPlace::NoPosition))
+        .collect();
+    render_msaw_list(&mut s.scope.list, &proj, &entries, &names).expect("MSAW list");
+    let la1 = s.scope.list.texts.x.len();
+    set_log_stopped_notice(&mut s, Some(9_999_999));
+    set_refused_input_notice(&mut s, Some("REFUSED ABCDEF12 BAD GEOMETRY +90".to_owned()));
+    s.notice_tracks_not_shown = 123;
+    s.notice_lost_tracks = vec![LostAlertTrack {
+        address: 1,
+        label: "UAL1".to_owned(),
+        lost_ns: SECOND_NS,
+    }];
+    s.data_blocks_decluttered = 77;
+    surveillance_force_data_blocks_for_test(&mut s, 55);
+    let mark = oa_display::core::project::unproject(
+        &proj,
+        i32::try_from(w / 2).unwrap() * 16,
+        i32::try_from(h - 100).unwrap() * 16,
+    )
+    .expect("a point on the scope");
+    let markers: Vec<FinalMonitorMarker> = (0..3)
+        .map(|i| FinalMonitorMarker {
+            address: 0x200 + i,
+            lat_e7: mark.0,
+            lon_e7: mark.1,
+            severity: 1,
+            position_known: 1,
+            reserved: [0; 2],
+        })
+        .collect();
+    let lost = oa_display::core::status_strip::regional_operator_mode_label(
+        oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
+    );
+    let interaction = oa_display::interaction::interaction_new();
+    surveillance_present_controls_with_final_monitor_budget(
+        &mut s,
+        &interaction,
+        lost,
+        "",
+        &markers,
+        false,
+        8,
+    )
+    .expect("controls");
+    ink_items(
+        &s.scope.list,
+        &[("CA list", ca0..ca1), ("LA list", ca1..la1)],
+    )
+}
+
+/// Spots of the pair, as fractions of the frame, over the corners, the centre where the notice
+/// stands, the lists' columns and the foot.
+fn spots(w: u32, h: u32) -> Vec<(i32, i32)> {
+    let (w, h) = (i32::try_from(w).unwrap(), i32::try_from(h).unwrap());
+    vec![
+        (w / 2, h / 2),
+        (w / 2, h - 40),
+        (60, h / 3),
+        (w - 120, h / 3),
+        (w - 60, h - 30),
+        (60, h - 30),
+        (w / 2, 150),
+    ]
+}
+
+// Derivation: every size the session accepts is built whole with the worst content, and each
+// overlap of ink between an alert (alert colour, the CA and LA tags, the notice, alert marks) and
+// anything of another owner is listed. The list is printed whole; the assertion is that no
+// overlap with an alert remains.
+// REQ: OA-DSP-124
+#[test]
+fn nothing_covers_an_alert_in_the_worst_frames() {
+    let mut failures = Vec::new();
+    let mut others = Vec::new();
+    let mut alert_on_alert = Vec::new();
+    for (w, h) in SIZES {
+        for at in spots(w, h) {
+            let items = worst_scene(w, h, at, &[]);
+            for (a, b) in ink_overlaps(&items) {
+                let line = format!("{w}x{h} at {at:?}: {}", describe(&a, &b));
+                match judge(&a, &b) {
+                    // An alert's own mark (the pair's `CA` label at the connector's middle, a
+                    // marker's label) under a row of an alert list: two alerts, neither of which
+                    // may move, so the overlap is listed for the owner and not asserted.
+                    Verdict::Covered if own_mark_under_list(&a, &b) => alert_on_alert.push(line),
+                    Verdict::Covered => failures.push(line),
+                    Verdict::Under => others.push(line),
+                    Verdict::None => {}
+                }
+            }
+        }
+    }
+    failures.sort();
+    failures.dedup();
+    others.sort();
+    others.dedup();
+    alert_on_alert.sort();
+    alert_on_alert.dedup();
+    eprintln!(
+        "ALERT MARK UNDER AN ALERT LIST ROW ({}):\n{}",
+        alert_on_alert.len(),
+        alert_on_alert.join("\n")
+    );
+    eprintln!("OTHER OVERLAPS ({}):\n{}", others.len(), others.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "ALERT OVERLAPS ({}):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+// Derivation: a row of 24 aircraft stands along the stamp line (the foot of the frame, 22 px up)
+// from the middle to the right edge, with a conflicting pair among them. The stamp's ink is the
+// rectangle the row of text takes and every data block is another owner; no block's ink may meet
+// it, and none meets an alert tag.
+// REQ: OA-DSP-124
+#[test]
+fn no_data_block_is_drawn_over_the_stamp_line() {
+    let mut found = Vec::new();
+    for (w, h) in SIZES {
+        let (wi, hi) = (i32::try_from(w).unwrap(), i32::try_from(h).unwrap());
+        let extra: Vec<(i32, i32)> = (0..24)
+            .map(|i| (wi / 2 + 12 * i, hi - 22 + (i % 3) * 4))
+            .collect();
+        let items = worst_scene(w, h, (wi - 60, hi - 30), &extra);
+        for (a, b) in ink_overlaps(&items) {
+            // The aircraft symbols (boxes of layer 9) stand on the line by their positions.
+            let symbol = |x: &Ink| x.text == "(box)" && x.layer == 9;
+            if (a.owner == "stamp" || b.owner == "stamp") && !symbol(&a) && !symbol(&b) {
+                found.push(format!("{w}x{h}: {}", describe(&a, &b)));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    assert!(
+        found.is_empty(),
+        "OVER THE STAMP ({}):\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+/// The top of the lost-surveillance notice's row after the CA list is drawn with `pairs` pairs on
+/// a frame `w` by `h`.
+fn lost_notice_top(w: u32, h: u32, pairs: usize) -> i32 {
+    let s = session_at(w, h).expect("session");
+    let proj = s.scope.view.proj;
+    let mut list = oa_display::core::list::list_new(oa_display::core::list::ListCaps {
+        lines: 0,
+        rects: 0,
+        circles: 0,
+        polylines: 0,
+        poly_vertices: 0,
+        texts: 40,
+        text_bytes: 2048,
+    })
+    .expect("list");
+    let (_, alert, _) = pair_session();
+    let names = CaNames::new();
+    let ca_pairs = vec![(alert, CaPairState::NoPosition); pairs];
+    render_ca_list(&mut list, &proj, &ca_pairs, &names, 3).expect("CA list");
+    append_lost_notice(&mut list, &proj).expect("notice");
+    let row = (0..list.texts.x.len())
+        .find(|&row| text_at(&list, row) == "SURVEILLANCE LOST")
+        .expect("the notice is drawn");
+    assert_eq!(list.texts.x[row], i32::try_from(w / 2).unwrap() * 16);
+    list.texts.y[row].div_euclid(16)
+}
+
+// Derivation: the strip takes 280 px, so the notice is centred at (280 + 600) / 2 = 440 and its
+// top is 440 - 12 = 428. The CA list's rows stand 16 px apart from 280 + 8 = 288 (heading, doubt
+// note, then the pairs), so its row k has its ink from 288 + 16k to 298 + 16k, 2 px more in the
+// padded bounds each way. With 7 pairs the last row is k = 8, its ink ends at 428 and the notice's
+// ink starts at 428: they touch, no overlap, and the notice stays at 428. With 8 pairs the last
+// row is k = 9, ink 432 to 444 (padded to 446); the notice moves to the padded end plus 2, 448,
+// which leaves its padded top (446) on the row's padded bottom.
+// Mutation killed: leave the notice centred over a full list; move it for a list it clears; move
+// it by a different amount than the rows' padded bottom.
+// REQ: OA-DSP-124
+#[test]
+fn the_lost_notice_moves_below_a_full_alert_list_and_stays_centred_for_a_shorter_one() {
+    assert_eq!(lost_notice_top(800, 600, 0), 428);
+    assert_eq!(lost_notice_top(800, 600, 7), 428);
+    assert_eq!(lost_notice_top(800, 600, 8), 448);
+    assert_eq!(lost_notice_top(778, 600, 8), 448);
+    // A frame as wide and tall as 1920 by 1080 has the notice well clear of the list's column.
+    assert_eq!(lost_notice_top(1920, 1080, 8), (280 + 1080) / 2 - 12);
+}

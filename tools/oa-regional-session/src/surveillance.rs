@@ -5649,6 +5649,17 @@ fn collect_priority_text_bounds(
     start: usize,
     keep_out: (usize, usize),
 ) -> Result<Vec<TextBounds>, String> {
+    collect_priority_text_bounds_with_stamp(list, start, keep_out, None)
+}
+
+/// [`collect_priority_text_bounds`] with the stamp line's row, found at `stamp_y16` (its top, in
+/// sixteenths, right-aligned at the stamp's size on the block layer), kept clear as well.
+fn collect_priority_text_bounds_with_stamp(
+    list: &DisplayList,
+    start: usize,
+    keep_out: (usize, usize),
+    stamp_y16: Option<i32>,
+) -> Result<Vec<TextBounds>, String> {
     if list.texts.x.len() > 100_000
         || start > list.texts.x.len()
         || !display_list_columns_consistent(list)
@@ -5662,7 +5673,11 @@ fn collect_priority_text_bounds(
             .layer
             .get(row)
             .ok_or("missing priority text layer")?;
-        let furniture = row >= keep_out.0 && row < keep_out.1;
+        let stamp = layer == LAYER_BLOCK
+            && stamp_y16 == list.texts.y.get(row).copied()
+            && list.texts.align.get(row) == Some(&oa_display::core::list::ALIGN_RIGHT)
+            && list.texts.size.get(row) == Some(&oa_scope_replay::frame::STAMP_SIZE);
+        let furniture = (row >= keep_out.0 && row < keep_out.1) || stamp;
         if text_at(list, row).is_empty()
             || map_text_layer(layer)
             || (layer == LAYER_BLOCK && !furniture)
@@ -6059,8 +6074,17 @@ fn declutter_blocks(
     } else {
         refresh_block_groups(list, cached_groups)?
     };
-    let priority_obstacles =
-        collect_priority_text_bounds(list, pass.obstacle_start.unwrap_or(0), pass.keep_out)?;
+    // The stamp line stands on the block layer, so it is named by where the replay draws it.
+    let stamp_y16 = i32::try_from(projection.height)
+        .ok()
+        .and_then(|height| height.checked_sub(oa_scope_replay::frame::STAMP_FROM_BOTTOM_PX))
+        .and_then(|y| y.checked_mul(16));
+    let priority_obstacles = collect_priority_text_bounds_with_stamp(
+        list,
+        pass.obstacle_start.unwrap_or(0),
+        pass.keep_out,
+        stamp_y16,
+    )?;
     let mut map_rows = collect_map_text_rows(list)?;
     let symbols: Vec<_> = groups.iter().map(|group| group.center).collect();
     let symbol_boxes: Vec<_> = symbols.iter().map(|&at| symbol_bounds(at)).collect();
@@ -6395,8 +6419,7 @@ fn surveillance_present_controls_inner(
             oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
         )
     {
-        oa_display::core::safety::build_surveillance_lost(&mut s.scope.list, &s.scope.view.proj)
-            .map_err(err)?;
+        append_lost_notice(&mut s.scope.list, &s.scope.view.proj)?;
     }
     // Appended after the frame's priority-text start, so the final-monitor heading, markers and
     // labels are obstacles to the data blocks placed below, as every other alert text is.
@@ -6450,6 +6473,59 @@ fn surveillance_present_controls_inner(
     let digest = frame_digest(&s.scope.spec, &s.scope.buf).map_err(err)?;
     s.failed = false;
     Ok((digest, final_monitor_stats))
+}
+
+/// Draws the `SURVEILLANCE LOST` notice centred in the scope, or, when the rows of an alert list
+/// stand where the centred notice would cover them, below the lowest of those rows. The lists
+/// never move; a notice that cannot fit below them is an error, not a covered alert.
+fn append_lost_notice(
+    list: &mut DisplayList,
+    proj: &oa_display::core::project::Projection,
+) -> Result<(), String> {
+    let size = oa_display::core::safety::SURVEILLANCE_LOST_SIZE;
+    let inset = i32::try_from(proj.top_inset).map_err(|_| "scope inset")?;
+    let width = i32::try_from(proj.width).map_err(|_| "scope width")?;
+    let top =
+        (inset + i32::try_from(proj.height).map_err(|_| "scope height")?) / 2 - i32::from(size) / 2;
+    let notice = font::text_block_bounds_px(
+        (width / 2 * 16, top * 16),
+        size,
+        oa_display::core::list::ALIGN_CENTRE,
+        oa_display::core::safety::SURVEILLANCE_LOST_TEXT.len(),
+        1,
+        u32::from(size) + 2,
+    );
+    let first_row_y = (inset + CA_LIST_MARGIN_PX) * 16;
+    let mut least_top = i32::MIN;
+    for row in 0..list.texts.x.len() {
+        // Only the rows of the two alert lists: their size and layer, at their own columns and on
+        // their rows' pitch.
+        let x = list.texts.x[row];
+        let on_list = list.texts.size[row] == CA_LIST_SIZE
+            && list.texts.layer[row] == CA_LABEL_LAYER
+            && (x == CA_LIST_MARGIN_PX * 16 || x == (width - CA_LIST_MARGIN_PX) * 16)
+            && (list.texts.y[row] - first_row_y) % (CA_LIST_PITCH_PX * 16) == 0;
+        if !on_list || text_at(list, row).is_empty() {
+            continue;
+        }
+        let b = text_row_bounds(list, row)?;
+        // The rows' ink is the padded bounds less their 2 px margin.
+        let covered = b.x0 + 2 < notice.x1 - 2
+            && notice.x0 + 2 < b.x1 - 2
+            && b.y0 + 2 < notice.y1 - 2
+            && notice.y0 + 2 < b.y1 - 2;
+        // The notice's padded bounds start 2 px above its anchor.
+        if covered && b.y1 + 2 > least_top {
+            least_top = b.y1 + 2;
+        }
+    }
+    oa_display::core::safety::build_surveillance_lost_clear_of(
+        list,
+        proj,
+        &oa_display::core::profile::TEXT_SIZES_TODAY,
+        least_top,
+    )
+    .map_err(err)
 }
 
 /// Sets the ownership line the next control redraw draws; none removes it.
@@ -6776,6 +6852,7 @@ mod tests {
     use crate::track_counts::NotShownBasis;
 
     mod furniture_tests;
+    mod overlap_tests;
 
     use oa_airspace::core::model::{self, Model};
     use oa_ca::{ca_cycle, AIRBORNE};

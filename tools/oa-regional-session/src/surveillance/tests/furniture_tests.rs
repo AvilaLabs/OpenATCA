@@ -20,7 +20,7 @@ fn furniture_profile(width: u32, height: u32) -> SurveillanceProfile {
     }
 }
 
-fn session_at(width: u32, height: u32) -> Result<Surveillance, String> {
+pub(super) fn session_at(width: u32, height: u32) -> Result<Surveillance, String> {
     surveillance_new_with_profile(
         test_model(),
         test_config(100.0),
@@ -107,7 +107,7 @@ fn draw_all(s: &Surveillance, pairs: usize, alerts: usize) -> Drawn {
     };
     build_status_area_at(&mut list, proj, &inputs, layout.status_top_px).expect("status");
     let a4 = list.texts.x.len();
-    oa_display::core::safety::build_surveillance_lost(&mut list, proj).expect("notice");
+    append_lost_notice(&mut list, proj).expect("notice");
     let stamp_y =
         (i32::try_from(proj.height).unwrap() - oa_scope_replay::frame::STAMP_FROM_BOTTOM_PX) * 16;
     let stamp_x = (i32::try_from(proj.width).unwrap() - 8) * 16;
@@ -167,12 +167,8 @@ fn the_furniture_stands_clear_of_every_other_row_with_every_list_full() {
                 let same_list = [d.coast, d.status]
                     .iter()
                     .any(|&r| in_list(i, r) && in_list(j, r));
-                // The lost-surveillance notice over the alert lists is a finding of its own, not
-                // of the furniture: it is checked against the furniture and the stamp only.
-                let notice_over_alerts = (i == d.status.1 || j == d.status.1)
-                    && (in_list(i, (d.ca.0, d.la.1)) || in_list(j, (d.ca.0, d.la.1)));
                 assert!(
-                    same_list || notice_over_alerts || disjoint(rows[i], rows[j]),
+                    same_list || disjoint(rows[i], rows[j]),
                     "{width}x{height}: {:?} {:?} overlaps {:?} {:?}",
                     text_at(&d.list, i),
                     rows[i],

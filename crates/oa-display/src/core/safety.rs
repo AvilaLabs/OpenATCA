@@ -795,6 +795,19 @@ pub fn build_surveillance_lost_with(
     proj: &Projection,
     sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
+    build_surveillance_lost_clear_of(l, proj, sizes, i32::MIN)
+}
+
+/// [`build_surveillance_lost_with`] with the word's top no higher than `least_top_px` pixels from
+/// the top of the frame: a caller that has drawn rows the centred word would cover moves it below
+/// them. A `least_top_px` at or above the centred position is the only thing that moves it, so a
+/// frame with nothing in the way is drawn as before.
+pub fn build_surveillance_lost_clear_of(
+    l: &mut DisplayList,
+    proj: &Projection,
+    sizes: &TextSizes,
+    least_top_px: i32,
+) -> Result<(), DisplayError> {
     let size = sizes.surveillance_lost;
     let width_px = i64::from(text_width_units(SURVEILLANCE_LOST_TEXT.len())) * i64::from(size)
         / i64::from(CAP_HEIGHT);
@@ -806,12 +819,20 @@ pub fn build_surveillance_lost_with(
     let centre_x = i32::try_from(proj.width / 2).unwrap_or(i32::MAX);
     let centre_y =
         i32::try_from((u64::from(proj.top_inset) + u64::from(proj.height)) / 2).unwrap_or(i32::MAX);
+    let centred_top = centre_y.saturating_sub(i32::from(size) / 2);
+    let top = if least_top_px > centred_top {
+        least_top_px
+    } else {
+        centred_top
+    };
+    if i64::from(top) + i64::from(size) > i64::from(proj.height) {
+        return Err(DisplayError::BadView(
+            "surveillance lost text does not fit below the alert lists",
+        ));
+    }
     push_text(
         l,
-        (
-            px(centre_x),
-            px(centre_y).saturating_sub(px(i32::from(size) / 2)),
-        ),
+        (px(centre_x), px(top)),
         size,
         ALIGN_CENTRE,
         palette::ALERT,

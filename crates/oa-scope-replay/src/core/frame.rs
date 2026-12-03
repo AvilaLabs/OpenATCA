@@ -52,7 +52,8 @@ use oa_safety::net::StateTable;
 use std::fmt;
 
 /// The frame's own text: current valid position candidates and actually drawn targets, bottom right.
-const STAMP_SIZE: u8 = 12;
+/// The stamp line's text size.
+pub const STAMP_SIZE: u8 = 12;
 const STAMP_RIGHT_PX: i32 = 8;
 /// Pixels from the bottom of the frame to the top of the stamp line, the footer.
 pub const STAMP_FROM_BOTTOM_PX: i32 = 22;
