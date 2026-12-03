@@ -13,6 +13,7 @@ pub mod fusion_params;
 pub mod output_hash;
 pub mod params;
 pub mod radar;
+pub mod radar_split;
 pub mod registration;
 pub mod scoring;
 pub mod track_score;

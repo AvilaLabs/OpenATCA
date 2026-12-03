@@ -99,6 +99,7 @@ use crate::radar::{
     site_check, Bias, Converted, RadarError, RadarGeom, RadarPlot, RadarSite, FT_M, NONE_ALT,
     NONE_CODE, NO_BIAS,
 };
+use crate::radar_split::{SplitEdge, TrackSplit, SPLIT_RECORDS_MAX};
 use crate::registration::{
     reg_bias, reg_new_with, reg_offer, reg_predict, reg_residual, reg_sample, RegSample, RegState,
     Residual,
@@ -109,8 +110,8 @@ use crate::shell::tracker::{
     check_advance_time, tracker_advance, tracker_flush, tracker_has_key, tracker_is_confirmed,
     tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_predict_checked,
     tracker_predict_for_association, tracker_predict_for_association_if_altitude,
-    tracker_set_code_conflict, tracker_set_expected_interval, tracker_stats, tracker_update,
-    Tracker,
+    tracker_set_code_conflict, tracker_set_expected_interval, tracker_set_radars_split,
+    tracker_stats, tracker_update, Tracker,
 };
 use crate::types::{
     output_clear, output_new, output_push, Measurement, OutRow, PredictError, TrackError,
@@ -928,6 +929,10 @@ pub struct Fusion {
     /// `code_conflict_table_full` and reads as unchecked ([`fusion_code_check`]).
     codes: FixedMap<u32, TrackCodes>,
     codes_max: usize,
+    /// The radars-split detector ([`crate::radar_split`]): `None` until a caller turns it on with
+    /// [`fusion_set_radar_split`], and then it costs one fixed table and one prediction per applied
+    /// plot of a radar-only track. Nothing in the default configuration turns it on.
+    split: Option<SplitState>,
     /// Per (key, radar): the time of that radar's newest plot the track took. A radar gives one
     /// plot per aircraft per scan, so a candidate of that radar whose latest plot is in a scan the
     /// track already took a plot in is another aircraft, not the track's; and the radars whose
@@ -1157,6 +1162,7 @@ fn fusion_new_profile(
         hold_run_max: MAX_ASSOC_TRACKS,
         codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
         codes_max: CODE_RECORDS_MAX,
+        split: None,
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
@@ -2596,7 +2602,10 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
     skip.clear();
     for t in &tracks {
         // `tracks` and `skip` are made with the same capacity.
-        push_within(&mut skip, taken.binary_search(&t.key).is_ok());
+        push_within(
+            &mut skip,
+            taken.binary_search(&t.key).is_ok() || split_frees(f, t.key, radar),
+        );
     }
     // Anonymous plots: converted once if they carry Mode C.
     conv_own.clear();
@@ -3840,6 +3849,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             let (Some(&dj), Some(&p)) = (rs.dec.get(j), rs.plots.get(j)) else {
                 continue;
             };
+            note_plot_residual(f, dj.key, e.radar, &dj.m);
             tracker_update(&mut f.tracker, &dj.m, out);
             log_assign(f, p.time_ns, dj.key, p.label, e.radar as u16, dj.how);
             note_plot_scan(f, dj.key, e.radar, p.time_ns);
@@ -3928,6 +3938,133 @@ pub fn fusion_code_check(f: &Fusion, key: u32) -> CodeCheck {
         None => CodeCheck::Unchecked,
         Some(c) if c.is_active() => CodeCheck::Conflict,
         Some(_) => CodeCheck::Clear,
+    }
+}
+
+/// The radars-split detector's table and counters. A7.2: cold, one per fusion, only when on.
+struct SplitState {
+    table: FixedMap<u32, TrackSplit>,
+    /// Leave the plots of the later radar of a split track free ([`fusion_set_radar_split`]).
+    free_plots: bool,
+    onsets: u64,
+    evicted: u64,
+    table_full: u64,
+    freed_plots: u64,
+}
+
+/// What the radars-split detector has counted. All zero while it is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SplitStats {
+    /// Raises of [`crate::types::O_RADARS_SPLIT`] (counts raises, not rows).
+    pub onsets: u64,
+    /// A radar's record on a track taken over by a fifth radar (a possible missed onset).
+    pub slot_evicted: u64,
+    /// Plots of radar-only tracks that got no record because the table held
+    /// [`SPLIT_RECORDS_MAX`] records of live tracks.
+    pub table_full: u64,
+    /// Plots left free by [`fusion_set_radar_split`]'s `free_plots`.
+    pub freed_plots: u64,
+}
+
+/// Turns the radars-split detector ([`crate::radar_split`]) on or off. On, it raises
+/// [`crate::types::O_RADARS_SPLIT`] on a radar-only track whose radars' plots lie apart, and
+/// changes nothing else. With `free_plots` as well, the plots of the later radar of a flagged
+/// track are not offered to that track in association and stay free, so that radar's own
+/// candidate can form; no other gate or assignment changes. Both are off by default and nothing
+/// in the crate turns them on. Off, the detector's table is dropped and the output is as if it
+/// never existed. Call before any plot is fed.
+pub fn fusion_set_radar_split(f: &mut Fusion, on: bool, free_plots: bool) {
+    f.split = on.then(|| SplitState {
+        table: FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2)),
+        free_plots,
+        onsets: 0,
+        evicted: 0,
+        table_full: 0,
+        freed_plots: 0,
+    });
+}
+
+/// The radars-split detector's counters.
+pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
+    f.split
+        .as_ref()
+        .map_or_else(SplitStats::default, |s| SplitStats {
+            onsets: s.onsets,
+            slot_evicted: s.evicted,
+            table_full: s.table_full,
+            freed_plots: s.freed_plots,
+        })
+}
+
+/// The statistic the detector's threshold is compared with for the track `key` (the least pair
+/// statistic of the last observations, [`TrackSplit::stat_run`]), or `None` when the detector is
+/// off or the track has no record. For measurement; no decision reads it.
+pub fn fusion_split_stat(f: &Fusion, key: u32) -> Option<f64> {
+    f.split.as_ref()?.table.get(&key).map(TrackSplit::stat_run)
+}
+
+/// Whether the plots of `radar` are left free of the track `key` (the detector is on with
+/// `free_plots`, the track's flag is up and `radar` is the later of its disagreeing pair).
+fn split_frees(f: &Fusion, key: u32, radar: usize) -> bool {
+    let Some(s) = f.split.as_ref().filter(|s| s.free_plots) else {
+        return false;
+    };
+    u16::try_from(radar)
+        .ok()
+        .zip(s.table.get(&key))
+        .is_some_and(|(r, t)| t.frees(r))
+}
+
+/// Notes the residual of a plot of radar `radar` that the radar-only track `key` is about to
+/// take: the plot's position minus the track's predicted position at the plot's time, in metres
+/// east and north, with the plot's covariance. Reads the tracker and changes only the detector.
+fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement) {
+    if key < KEY_RADAR_BASE || key == NO_ADDR || f.split.is_none() {
+        return;
+    }
+    let Some(period_ns) = f.sites.get(radar).map(|s| s.period_ns) else {
+        return;
+    };
+    let Ok((row, _, _)) = tracker_predict_checked(&f.tracker, key, m.toa_ns) else {
+        return;
+    };
+    let frame = frame_new(f64::from(row.lat_e7) / 1.0e7, f64::from(row.lon_e7) / 1.0e7);
+    let (e, n) = project(
+        &frame,
+        f64::from(m.lat_e7) / 1.0e7,
+        f64::from(m.lon_e7) / 1.0e7,
+    );
+    let cov = cov_f64(m.pos_cov_m2);
+    let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
+    let Some(st) = f.split.as_mut() else {
+        return;
+    };
+    if !st.table.contains_key(&key) {
+        if st.table.len() >= SPLIT_RECORDS_MAX {
+            let tracker = &f.tracker;
+            st.table.retain(|k, _| tracker_has_key(tracker, *k));
+        }
+        if st.table.len() >= SPLIT_RECORDS_MAX || !st.table.insert(key, TrackSplit::new()) {
+            st.table_full = st.table_full.saturating_add(1);
+            return;
+        }
+    }
+    let Some(entry) = st.table.get_mut(&key) else {
+        return;
+    };
+    let obs = entry.observe(radar16, m.toa_ns, period_ns, [e, n], cov);
+    if obs.evicted {
+        st.evicted = st.evicted.saturating_add(1);
+    }
+    match obs.edge {
+        SplitEdge::Raised => {
+            st.onsets = st.onsets.saturating_add(1);
+            tracker_set_radars_split(&mut f.tracker, key, true);
+        }
+        SplitEdge::Cleared => {
+            tracker_set_radars_split(&mut f.tracker, key, false);
+        }
+        SplitEdge::Same => {}
     }
 }
 
