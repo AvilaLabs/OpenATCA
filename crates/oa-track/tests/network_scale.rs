@@ -20,7 +20,7 @@ use network_world::*;
 use oa_track::fusion::{
     fusion_advance, fusion_assign_log, fusion_config, fusion_finish, fusion_network_owned_bytes,
     fusion_new_network, fusion_plots_for_sensor, fusion_stats, fusion_tracker,
-    fusion_tracker_config, fusion_tracker_stats, FusionStats,
+    fusion_tracker_config, fusion_tracker_stats, AssignLog, FusionStats,
 };
 use oa_track::fusion_params::{
     BUCKET_EVENTS_MAX, MAX_BUCKET_PLOTS, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
@@ -470,6 +470,7 @@ fn mid_flight(w: &World, north_m: f64) -> Flight {
 
 struct TwoUnitRun {
     live: Vec<(u32, i64)>,
+    assign: AssignLog,
     stats: FusionStats,
     out: TrackOutput,
 }
@@ -502,11 +503,16 @@ fn plot_at(
 /// The aircraft seen by sites 7 and 8 (units 0 and 1) every 12 s from 10 s, site 8 `b_offset_ns`
 /// later, and nothing else, run to `t_end_s`.
 fn two_unit_run(crafts: &[Craft], b_offset_ns: i64, t_end_s: i64) -> TwoUnitRun {
+    two_unit_scans(crafts, b_offset_ns, t_end_s, 4)
+}
+
+/// [`two_unit_run`] with `scans` radar scans of each site instead of four.
+fn two_unit_scans(crafts: &[Craft], b_offset_ns: i64, t_end_s: i64, scans: i64) -> TwoUnitRun {
     let w = world(16, 8);
     let (a, b) = (7usize, 8usize);
     assert_ne!(unit_of(a), unit_of(b));
     let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
-    for k in 0..4i64 {
+    for k in 0..scans {
         for (i, c) in crafts.iter().enumerate() {
             let t = (10 + 12 * k) * NS + i as i64 * 10_000_000;
             if c.seen_a {
@@ -523,6 +529,7 @@ fn two_unit_run(crafts: &[Craft], b_offset_ns: i64, t_end_s: i64) -> TwoUnitRun 
     drive(&mut f, &w, &plots, t_end_s, &mut out);
     TwoUnitRun {
         live: tracker_live(fusion_tracker(&f)),
+        assign: fusion_assign_log(&f).clone(),
         stats: *fusion_stats(&f),
         out,
     }
@@ -624,4 +631,104 @@ fn two_unit_run_replays_identically() {
     assert_eq!(x.live, y.live);
     assert_eq!(x.stats, y.stats);
     assert_eq!(x.out, y.out);
+}
+
+/// A flight like [`mid_flight`] that lasts the long runs below.
+fn long_flight(w: &World, north_m: f64) -> Flight {
+    Flight {
+        t1_s: 400.0,
+        ..mid_flight(w, north_m)
+    }
+}
+
+/// Per key: the longest time between two plots applied to it, the targets (scoring labels) whose
+/// plots it took and how many plots it took, from the assignment log. `end_ns` closes the last gap.
+fn key_gaps(r: &TwoUnitRun, end_ns: i64) -> BTreeMap<u32, (i64, BTreeSet<u32>, usize)> {
+    let mut out: BTreeMap<u32, (i64, BTreeSet<u32>, usize, i64)> = BTreeMap::new();
+    for i in 0..r.assign.key.len() {
+        let e = out
+            .entry(r.assign.key[i])
+            .or_insert((0, BTreeSet::new(), 0, r.assign.t_ns[i]));
+        e.0 = e.0.max(r.assign.t_ns[i] - e.3);
+        e.3 = r.assign.t_ns[i];
+        e.1.insert(r.assign.label[i]);
+        e.2 += 1;
+    }
+    out.into_iter()
+        .map(|(k, e)| (k, (e.0.max(end_ns - e.3), e.1, e.2)))
+        .collect()
+}
+
+const FIVE_MINUTES_S: i64 = 300;
+/// A track fed by one radar every 12 s and by the other too may go this long between plots: two
+/// scans of one radar and a second of margin.
+const TWIN_GAP_MAX_NS: i64 = 25 * NS;
+
+/// One radar-only aircraft confirmed in the same bucket by radars of two units: two keys. Over
+/// five minutes neither may go longer than two scans without a plot while both radars keep
+/// reporting it.
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+fn starvation_twins_of_one_aircraft_are_not_starved_of_plots() {
+    let w = world(16, 8);
+    let r = two_unit_scans(&[craft(long_flight(&w, 0.0))], NS / 10, FIVE_MINUTES_S, 24);
+    let gaps = key_gaps(&r, FIVE_MINUTES_S * NS);
+    let text: Vec<String> = gaps
+        .iter()
+        .map(|(k, g)| {
+            format!(
+                "key {k}: longest gap {:.1} s over {} plots",
+                g.0 as f64 / 1e9,
+                g.2
+            )
+        })
+        .collect();
+    assert_eq!(gaps.len(), 2, "two keys: {text:?}");
+    assert!(
+        gaps.values().all(|g| g.0 <= TWIN_GAP_MAX_NS),
+        "longest gap without a plot, limit {} s: {text:?} {:?}",
+        TWIN_GAP_MAX_NS / NS,
+        r.stats
+    );
+}
+
+/// Two real aircraft 100 m and 300 m apart, each seen by both radars, anonymous: every key keeps
+/// plots of one aircraft only, each aircraft keeps a key, and no key is starved. This is the
+/// guard against a rule that takes every plot.
+// REQ: OA-TRK-076, OA-TRK-175
+#[test]
+fn starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
+    for gap_m in [100.0, 300.0] {
+        let w = world(16, 8);
+        let crafts = [craft(long_flight(&w, 0.0)), craft(long_flight(&w, gap_m))];
+        let r = two_unit_scans(&crafts, NS / 10, FIVE_MINUTES_S, 24);
+        let gaps = key_gaps(&r, FIVE_MINUTES_S * NS);
+        let text: Vec<String> = gaps
+            .iter()
+            .map(|(k, g)| {
+                format!(
+                    "key {k}: gap {:.1} s, targets {:?}, {} plots",
+                    g.0 as f64 / 1e9,
+                    g.1,
+                    g.2
+                )
+            })
+            .collect();
+        assert!(
+            gaps.values().all(|g| g.1.len() == 1),
+            "a key took plots of both aircraft at {gap_m} m: {text:?}"
+        );
+        for label in 0..2u32 {
+            assert!(
+                gaps.values().any(|g| g.1.contains(&label) && g.2 > 8),
+                "aircraft {label} lost its tracks at {gap_m} m: {text:?}"
+            );
+        }
+        assert!(
+            gaps.values().all(|g| g.0 <= TWIN_GAP_MAX_NS),
+            "longest gap without a plot at {gap_m} m, limit {} s: {text:?} {:?}",
+            TWIN_GAP_MAX_NS / NS,
+            r.stats
+        );
+    }
 }

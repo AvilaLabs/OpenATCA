@@ -35,7 +35,7 @@ use oa_track::fusion::{
     fusion_adsb, fusion_advance, fusion_assign_log, fusion_config, fusion_forensics,
     fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor, fusion_stats,
     fusion_tracker, fusion_tracker_config, fusion_tracker_stats, AssignLog, AssocForensics, Fusion,
-    FusionStats,
+    FusionStats, FORENSIC_APPLIED, FORENSIC_HELD, FORENSIC_REFUSED, FORENSIC_UNASSIGNED,
 };
 use oa_track::radar::RadarPlot;
 use oa_track::DEFAULT_CONFIG;
@@ -714,13 +714,12 @@ fn report(n: usize, run_s: i64, a: &Audit, r: &Run) -> String {
     );
     for sn in &r.snaps {
         s += &format!(
-            "snapshot t={} s: tracked {}/{} ({:.2}%; missing {}, bound {}), error p50 {:.1} m, p95 {:.1} m, worst {:.1} m\n",
+            "snapshot t={} s: tracked {}/{} ({:.2}%; missing {}, bound 0), error p50 {:.1} m, p95 {:.1} m, worst {:.1} m\n",
             sn.t_s,
             sn.tracked,
             sn.n,
             100.0 * sn.tracked as f64 / sn.n as f64,
             sn.n - sn.tracked,
-            missing_bound(n),
             sn.p50_m,
             sn.p95_m,
             sn.worst_m
@@ -758,17 +757,16 @@ fn assert_run(n: usize, a: &Audit, r: &Run, text: &str) {
         id.extra <= extra_bound(n),
         "extra hypotheses over the measured bound\n{text}"
     );
-    assert!(
-        id.multi_label_keys <= swap_bound(n),
-        "keys on more than one target (swap), measured bound {}\n{text}",
-        swap_bound(n)
+    assert_eq!(
+        id.multi_label_keys, 0,
+        "keys on more than one target (swap)\n{text}"
     );
     for sn in &r.snaps {
-        assert!(
-            sn.n - sn.tracked <= missing_bound(n),
-            "untracked at t={} s over the measured bound {}\n{text}",
-            sn.t_s,
-            missing_bound(n)
+        assert_eq!(
+            sn.tracked, sn.n,
+            "untracked at t={} s
+{text}",
+            sn.t_s
         );
         assert!(sn.p50_m <= P50_MAX_M, "p50 at t={} s\n{text}", sn.t_s);
         assert!(sn.p95_m <= P95_MAX_M, "p95 at t={} s\n{text}", sn.t_s);
@@ -788,25 +786,6 @@ fn run_case_with(n: usize, run_s: i64, snaps: &[i64], diag: bool) -> (Audit, Run
     (audit, run)
 }
 
-/// The most targets without a fresh track at any snapshot (the 72 s one, 36 s after the first
-/// radar-only confirmations), measured with the product configuration. Each is a radar-only
-/// target whose newest track stopped updating (age printed in the report).
-fn missing_bound(n: usize) -> usize {
-    match n {
-        300 => 2,
-        1_000 => 4,
-        5_000 => 13,
-        10_500 => 25,
-        _ => panic!("no measured bound for {n} targets"),
-    }
-}
-
-/// Keys that took plots of two targets: none at 300 to 5,000; one at 10,500 (a swap, worst
-/// position error 14.5 km, reported first in the findings).
-fn swap_bound(n: usize) -> usize {
-    usize::from(n == 10_500)
-}
-
 /// The most extra source hypotheses a run may leave, as measured on 2 Dec 2026 with the product
 /// configuration (the seed is fixed, so the figure is exact). RULESET E7 keeps them: where two
 /// radars start cold on one aircraft, identity cannot be settled, both candidates are kept and the
@@ -824,6 +803,7 @@ fn extra_bound(n: usize) -> usize {
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
+#[ignore = "red: 2 of 300 targets untracked at 72 s, bound 0"]
 fn a_small_mixed_world_keeps_a_track_per_target_with_64_radars() {
     let n = 300;
     let (audit, run) = run_case(n, 120, &[72, 96, 120]);
@@ -834,7 +814,7 @@ fn a_small_mixed_world_keeps_a_track_per_target_with_64_radars() {
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-#[ignore = "1,000 targets and 64 radars, release mode, run by dispatch"]
+#[ignore = "red: 4 of 1,000 untracked at 72 s, bound 0"]
 fn capacity_1000_targets_with_64_radars() {
     let (audit, run) = run_case(1_000, 120, &[72, 96, 120]);
     assert_run(1_000, &audit, &run, &report(1_000, 120, &audit, &run));
@@ -842,7 +822,7 @@ fn capacity_1000_targets_with_64_radars() {
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-#[ignore = "5,000 targets and 64 radars, release mode, run by dispatch"]
+#[ignore = "red: 13 of 5,000 untracked at 72 s, bound 0"]
 fn capacity_5000_targets_with_64_radars() {
     let (audit, run) = run_case(5_000, 120, &[72, 96, 120]);
     assert_run(5_000, &audit, &run, &report(5_000, 120, &audit, &run));
@@ -850,7 +830,7 @@ fn capacity_5000_targets_with_64_radars() {
 
 // REQ: OA-TRK-291, OA-TRK-419
 #[test]
-#[ignore = "10,500 targets and 64 radars: minutes and gigabytes, release mode, run by dispatch"]
+#[ignore = "red: 25 of 10,500 untracked at 72 s and one swapped key (14.5 km), bound 0"]
 fn full_capacity_10500_targets_with_64_radars() {
     let (audit, run) = run_case(10_500, 180, &[72, 120, 180]);
     assert_run(10_500, &audit, &run, &report(10_500, 180, &audit, &run));
@@ -980,4 +960,205 @@ fn window_rows(d: &Diag, label: u32, t1: i64, t2: i64, k1: u32, k2: u32) -> Stri
         );
     }
     s + "  (action 1 applied, 2 held, 3 unassigned, 4 refused, 5 mismatch, 6 deferred, 7 init)\n"
+}
+
+/// Starvation evidence for the given radar-only targets: for each of the target's keys, the
+/// applied updates, the gaps longer than a rotation between them and what the radars did in each
+/// gap (plots that existed, decisions logged, held, forced), and the plot rows of the window.
+fn starvation_report(
+    w: &World,
+    ts: &[Target],
+    feed: &Feed,
+    d: &Diag,
+    targets: &[usize],
+    from_s: i64,
+    to_s: i64,
+) -> String {
+    let _ = w;
+    let mut s = String::new();
+    for &ti in targets {
+        let Some(label) = feed.radar_target.iter().position(|&x| x == ti) else {
+            continue;
+        };
+        let label = label as u32;
+        let mut keys: Vec<u32> = Vec::new();
+        for i in 0..d.assign.key.len() {
+            if d.assign.label[i] == label && !keys.contains(&d.assign.key[i]) {
+                keys.push(d.assign.key[i]);
+            }
+        }
+        s += &format!("== target {ti} ({:?}, {} ft), flight {label}, keys {keys:?}, window {from_s}..{to_s} s\n", ts[ti].kind, ts[ti].flight.alt_ft);
+        let plots_total: Vec<i64> = feed
+            .plots
+            .iter()
+            .flatten()
+            .filter(|p| p.label == label)
+            .map(|p| p.time_ns)
+            .collect();
+        for &k in &keys {
+            let mut applied: Vec<(i64, u16, u8)> = (0..d.assign.key.len())
+                .filter(|&i| d.assign.key[i] == k && d.assign.label[i] == label)
+                .map(|i| (d.assign.t_ns[i], d.assign.radar[i], d.assign.how[i]))
+                .collect();
+            applied.sort_by_key(|a| a.0);
+            let times: Vec<String> = applied
+                .iter()
+                .filter(|a| a.0 >= from_s * NS && a.0 <= to_s * NS)
+                .map(|a| format!("{:.1}s r{} how{}", a.0 as f64 / 1e9, a.1, a.2))
+                .collect();
+            s += &format!("  key {k}: applied in window: {}\n", times.join("; "));
+            // gaps between consecutive applied updates, from the last one before the window on
+            let mut prev: Option<i64> = applied
+                .iter()
+                .map(|a| a.0)
+                .filter(|&t| t < from_s * NS)
+                .last();
+            let ends: Vec<i64> = applied
+                .iter()
+                .map(|a| a.0)
+                .filter(|&t| t >= from_s * NS && t <= to_s * NS)
+                .chain(std::iter::once(to_s * NS))
+                .collect();
+            for t1 in ends {
+                let Some(t0) = prev else {
+                    prev = Some(t1);
+                    continue;
+                };
+                prev = Some(t1);
+                if t1 - t0 <= PERIOD_NS {
+                    continue;
+                }
+                let (
+                    mut held,
+                    mut forced_n,
+                    mut applied_n,
+                    mut unassigned,
+                    mut refused,
+                    mut other,
+                    mut other_key,
+                ) = (0, 0, 0, 0, 0, 0, 0);
+                let mut max_run = 0u8;
+                for i in 0..d.forensics.t_ns.len() {
+                    let t = d.forensics.t_ns[i];
+                    if d.forensics.label[i] != label || t <= t0 || t >= t1 {
+                        continue;
+                    }
+                    if d.forensics.selected_key[i] != k {
+                        other_key += 1;
+                        continue;
+                    }
+                    max_run = max_run.max(d.forensics.hold_run[i]);
+                    match d.forensics.action[i] {
+                        FORENSIC_HELD => held += 1,
+                        FORENSIC_APPLIED if d.forensics.forced[i] => forced_n += 1,
+                        FORENSIC_APPLIED => applied_n += 1,
+                        FORENSIC_UNASSIGNED => unassigned += 1,
+                        FORENSIC_REFUSED => refused += 1,
+                        _ => other += 1,
+                    }
+                }
+                let plots = plots_total.iter().filter(|&&t| t > t0 && t < t1).count();
+                s += &format!(
+                    "    gap {:.1}..{:.1} s ({:.1} s): plots of the flight {plots}; decisions for this key: held {held} (max hold_run {max_run}), forced {forced_n}, applied {applied_n}, unassigned {unassigned}, refused {refused}, other {other}; decisions for the other key {other_key}\n",
+                    t0 as f64 / 1e9,
+                    t1 as f64 / 1e9,
+                    (t1 - t0) as f64 / 1e9
+                );
+            }
+        }
+        s += "  plot decisions in the window (time, radar, action 1 applied 2 held 3 unassigned 4 refused, selected key, alternate key, hold_run, forced):\n";
+        for i in 0..d.forensics.t_ns.len() {
+            let t = d.forensics.t_ns[i];
+            if d.forensics.label[i] == label && t >= from_s * NS && t <= to_s * NS {
+                s += &format!(
+                    "    {:.2}s r{} a{} sel {} alt {} run {} forced {}\n",
+                    t as f64 / 1e9,
+                    d.forensics.radar[i],
+                    d.forensics.action[i],
+                    d.forensics.selected_key[i],
+                    d.forensics.alternate_key[i],
+                    d.forensics.hold_run[i],
+                    d.forensics.forced[i]
+                );
+            }
+        }
+        // the first second a key's track is more than 1 km from the aircraft
+        for &k in &keys {
+            let off = d.trail.iter().find(|x| {
+                x.1 == k && {
+                    let (tx, ty) = ts[ti].flight.at(x.0 as f64 / 1e9);
+                    (x.2 - tx).hypot(x.3 - ty) > 1000.0
+                }
+            });
+            if let Some(o) = off {
+                s += &format!("  key {k} first 1 km off its aircraft at {:.0} s; plots applied to it in the 3 s before:", o.0 as f64 / 1e9);
+                for i in 0..d.assign.key.len() {
+                    if d.assign.key[i] == k
+                        && d.assign.t_ns[i] > o.0 - 3 * NS
+                        && d.assign.t_ns[i] <= o.0
+                    {
+                        s += &format!(
+                            " [{:.2}s r{} label {}]",
+                            d.assign.t_ns[i] as f64 / 1e9,
+                            d.assign.radar[i],
+                            d.assign.label[i]
+                        );
+                    }
+                }
+                s += "\n";
+            }
+        }
+    }
+    s
+}
+
+/// The radar-only targets with no fresh key at `t_s`: all their keys last applied over a
+/// freshness period earlier.
+fn untracked_radar_only(ts: &[Target], feed: &Feed, d: &Diag, t_s: i64) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (fi, &ti) in feed.radar_target.iter().enumerate() {
+        if ts[ti].kind != Kind::RadarOnly {
+            continue;
+        }
+        let mut seen = false;
+        let mut fresh = false;
+        for i in 0..d.assign.key.len() {
+            if d.assign.label[i] == fi as u32 && d.assign.t_ns[i] <= t_s * NS {
+                seen = true;
+                fresh |= t_s * NS - d.assign.t_ns[i] <= FRESH_NS;
+            }
+        }
+        if seen && !fresh {
+            out.push(ti);
+        }
+    }
+    out
+}
+
+/// Part A of the starvation diagnosis: the 300 and 10,500 runs, target 932 and three untracked
+/// targets each. Always fails, to print.
+// REQ: OA-TRK-291
+#[test]
+#[ignore = "report-only: starvation evidence at 300 and 10,500 targets, always fails to print"]
+fn starvation_evidence_at_300_and_10500_targets() {
+    let mut all = String::new();
+    for (n, run_s, picks) in [
+        (300usize, 120i64, Vec::<usize>::new()),
+        (10_500, 180, vec![932]),
+    ] {
+        let w = world(SITES, COLS);
+        let ts = build_targets(n, 0xC0FFEE);
+        let mut feed = build_feed(&w, &ts, run_s);
+        let run = run_world(&w, &ts, &mut feed, run_s, &[], true);
+        let d = run.diag.as_ref().unwrap();
+        let un = untracked_radar_only(&ts, &feed, d, 72);
+        all += &format!("##### {n} targets: {} radar-only targets with no fresh key at 72 s: {:?}; forensic rows {}\n", un.len(), &un[..un.len().min(40)], d.forensics.t_ns.len());
+        let mut chosen = picks.clone();
+        chosen.extend(un.iter().take(if n == 300 { 3 } else { 3 }));
+        all += &starvation_report(&w, &ts, &feed, d, &chosen, 12, 72);
+        if n == 10_500 {
+            all += &starvation_report(&w, &ts, &feed, d, &[932], 72, 180);
+        }
+    }
+    panic!("{all}");
 }
