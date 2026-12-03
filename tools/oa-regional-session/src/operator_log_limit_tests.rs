@@ -7,6 +7,34 @@ use super::*;
 
 /// The synthetic session with a new input log at `log`, advanced five frames.
 fn logged_runner(name: &str, log: &Path) -> (SessionRunner, PathBuf) {
+    logged_runner_with(name, log, false)
+}
+
+/// The facility preset that lets the session accept a control command.
+const ACCEPTING_PRESET: &str = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=120000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=60000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
+
+/// A runtime on the synthetic model that takes the facility preset above, as the live run and
+/// the replay both build it.
+fn accepting_runtime() -> crate::runtime::RegionalRuntime {
+    let (model, model_sha, _) = load_model(&crate::cli::ModelSource::Synthetic).unwrap();
+    crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
+        model,
+        model_sha,
+        *b"ZAU1",
+        crate::surveillance::SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm: 180.0,
+        },
+        crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
+        ACCEPTING_PRESET.as_bytes(),
+    )
+    .unwrap()
+}
+
+/// As [`logged_runner`]; with `accepting` the runtime takes the preset and a logged entry audit registry
+/// with principals 1 and 51 (operate) and 53 (configure), so a control command can be accepted.
+fn logged_runner_with(name: &str, log: &Path, accepting: bool) -> (SessionRunner, PathBuf) {
     let source = String::from_utf8(
         oa_sealed::read(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
@@ -37,6 +65,18 @@ fn logged_runner(name: &str, log: &Path) -> (SessionRunner, PathBuf) {
         Some(log),
     )
     .unwrap();
+    if accepting {
+        runner.runtime = accepting_runtime();
+        // The registry goes through the log, as the console's own does, so a replay takes it
+        // from the log.
+        let registry =
+            b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n51\toperate\n52\tmonitor\n53\tconfigure\n";
+        let audit = LogInput::SetAudit {
+            registry: registry.to_vec(),
+        };
+        let log = runner.log.as_mut().unwrap();
+        log.apply_strict(&mut runner.runtime, &audit).unwrap();
+    }
     for _ in 0..5 {
         run_line(&mut runner, "NEXT");
     }
@@ -126,6 +166,61 @@ fn a_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_the_same_ev
     let replayed = replay_input_log(
         &log,
         &crate::cli::ModelSource::Synthetic,
+        Some(&crate::input_log_file::evidence_path(&log)),
+    );
+    assert_eq!(
+        replayed,
+        Ok(format!(
+            "replay matches live evidence: {} records",
+            summary.records
+        ))
+    );
+    let _ = fs::remove_dir_all(output);
+}
+
+// Derivation: with the facility preset and an audit chain, principal 1 (operate) suppresses the
+// pair ABC101,ABC102 for 60 s (a line of 128 bytes), principal 53 (configure) inhibits the square
+// (129 bytes) and removes group 1 (1,024 bytes), each padded with white space after the verb; the
+// console journal says ACCEPTED for each, so an accepted command is logged in a record of its own
+// as the refused ones are. The log does not
+// stop, and a replay on a runtime built the same way equals the live evidence.
+// REQ: OA-REG-078
+#[test]
+fn an_accepted_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_the_same_evidence() {
+    let log = std::env::temp_dir().join(format!("oa-log-limit-ok-{}.oalog", std::process::id()));
+    let (mut runner, output) = logged_runner_with("ok", &log, true);
+    let accepted = [
+        (
+            "CA_GROUP",
+            "1 operate 60 ABC101,ABC102 EXERCISE".to_owned(),
+            128,
+        ),
+        (
+            "CA_INHIBIT",
+            format!("53 configure 60 0 60000 {SQUARE} EXERCISE"),
+            129,
+        ),
+        (
+            "CA_REMOVE",
+            "53 configure group 1 EXERCISE".to_owned(),
+            1024,
+        ),
+    ];
+    for (n, (verb, tail, size)) in accepted.into_iter().enumerate() {
+        let line = padded(verb, &tail, size);
+        run_line(&mut runner, &line);
+        let rows = journal_rows(&runner, "CA_CONTROL");
+        assert_eq!(rows.len(), n + 1);
+        let outcome = rows.last().unwrap().rsplit('\t').next().unwrap().to_owned();
+        assert!(outcome.contains(" ACCEPTED "), "{size}: {outcome}");
+    }
+    let summary = runner.log.take().unwrap().finish();
+    assert_eq!(summary.stop, None, "the log did not stop");
+    assert_eq!(summary.unlogged, 0);
+    let replayed = crate::cli::replay_runtime_log(
+        accepting_runtime(),
+        &log,
+        &crate::cli::MsawSource::Disabled,
         Some(&crate::input_log_file::evidence_path(&log)),
     );
     assert_eq!(

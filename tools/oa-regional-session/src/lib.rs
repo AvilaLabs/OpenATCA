@@ -77,6 +77,8 @@ pub mod runtime;
 pub mod scale_clip;
 pub mod scale_heap;
 pub mod scale_load;
+#[cfg(test)]
+mod scale_measure_tests;
 pub mod scale_memory;
 pub mod scale_recovery;
 pub mod scale_resident;
