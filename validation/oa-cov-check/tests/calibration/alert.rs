@@ -25,12 +25,10 @@ use oa_ca::{
 };
 use oa_safety::net::{state_table_new, StateTable};
 use oa_track::{O_IDENTITY_UNCONFIRMED, O_UNCERTAIN};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
-/// Measurement switches of the report tests (set before a run, read in `run_geo`): the prototype
-/// altitude rule's k (0 off) and whether the association forensics are collected. Neither changes
-/// a decision when off.
-pub(super) static ALT_K: AtomicU8 = AtomicU8::new(0);
+/// Measurement switch of the report tests (set before a run, read in `run_geo`): whether the
+/// association forensics are collected. It changes no decision.
 pub(super) static FORENSICS: AtomicBool = AtomicBool::new(false);
 
 /// One plot's association record: (seconds, label, action, selected key, cost, plot altitude).
@@ -455,11 +453,7 @@ pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairO
     } else {
         Vec::new()
     };
-    let base = oa_track::TrackerConfig {
-        alt_resync_consistent_k: ALT_K.load(AtomicOrdering::Relaxed),
-        ..DEFAULT_CONFIG
-    };
-    let mut cfg = fusion_config(fusion_tracker_config(&base, &sites));
+    let mut cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
     cfg.association_forensics = FORENSICS.load(AtomicOrdering::Relaxed);
     cfg.log_assign = true;
     cfg.registration = true;

@@ -417,7 +417,7 @@ fn alert_cause_report() {
 
 // ---------------------------------------------------------------- fused-run plot causes
 
-use super::alert::{ALT_K, FORENSICS};
+use super::alert::FORENSICS;
 use std::sync::atomic::Ordering as AtOrd;
 
 fn action_name(a: u8) -> &'static str {
@@ -532,7 +532,6 @@ fn plot_causes(r: &Rec) -> (String, BTreeMap<String, usize>) {
 #[ignore = "report: run with --ignored --nocapture"]
 fn fused_plot_cause_report() {
     FORENSICS.store(true, AtOrd::Relaxed);
-    ALT_K.store(0, AtOrd::Relaxed);
     let mut recs: Vec<Rec> = Vec::new();
     for seed in [2_040_002_u64, 2_070_003, 2_031_003, 2_070_000, 2_071_002] {
         let (c, k) = case_of_seed(seed).expect("seed");
@@ -573,44 +572,4 @@ fn fused_plot_cause_report() {
         s += &format!("  {v:>4}  {k}\n");
     }
     println!("{s}");
-}
-
-#[test]
-#[ignore = "report: run with --ignored --nocapture"]
-fn alt_rule_comparison_report() {
-    for k in [0u8, 2, 3] {
-        ALT_K.store(k, AtOrd::Relaxed);
-        let mut s = format!("######## alt_resync_consistent_k = {k} ########\n{HEAD}\n");
-        for (f, radars) in [
-            (Fam::Climb, 1),
-            (Fam::Climb, 2),
-            (Fam::Turn, 1),
-            (Fam::Vertical, 1),
-        ] {
-            let recs = run_family_r(f, SEEDS_REPORT, radars);
-            let tag = if radars == 2 { " 2radars" } else { "" };
-            s += &report_family(f, tag, &recs);
-            let over = recs
-                .iter()
-                .filter(|r| r.viol)
-                .filter_map(Rec::lateness)
-                .filter(|&l| l > LATE_S)
-                .count();
-            let late: Vec<f64> = recs
-                .iter()
-                .filter(|r| r.viol)
-                .filter_map(Rec::lateness)
-                .collect();
-            s += &format!(
-                "  {}{tag}: pairs over {LATE_S:.0} s late {over} of {} judged; gate failures {}; median lateness {}, worst {}\n",
-                f.name(),
-                late.len(),
-                recs.iter().filter(|r| r.gate_fails()).count(),
-                q(&late, 0.5),
-                q(&late, 1.0)
-            );
-        }
-        println!("{s}");
-    }
-    ALT_K.store(0, AtOrd::Relaxed);
 }

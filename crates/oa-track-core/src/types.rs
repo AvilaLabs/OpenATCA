@@ -190,10 +190,6 @@ pub struct TrackerConfig {
     /// position), besides the `RESYNC_AFTER` rule. 0 is off; otherwise 2 to `RESYNC_AFTER`.
     /// The default is 2 (OA-TRK-414).
     pub resync_consistent_k: u8,
-    /// Restart the altitude filter after this many consecutive altitudes the gate refused that
-    /// agree with one vertical motion (see `filter::alt_run_step`). 0 is off, the default;
-    /// otherwise 2 to `RESYNC_AFTER`. Prototype, not turned on anywhere.
-    pub alt_resync_consistent_k: u8,
     /// Large-move rule (RT-239): a report that passes the position gate but lies farther than
     /// this, metres, from the track's predicted position is applied but marked unconfirmed until
     /// the next report decides ([`crate::params::CONFIRM_MOVE_M`]). Positive and finite; a value of 0 is
@@ -261,7 +257,6 @@ pub const DEFAULT_CONFIG: TrackerConfig = TrackerConfig {
     vel_gate_chi2: crate::params::VEL_GATE_CHI2,
     gate_manoeuvre_mps2: crate::params::GATE_MANOEUVRE_MPS2,
     resync_consistent_k: 2,
-    alt_resync_consistent_k: 0,
     confirm_move_m: crate::params::CONFIRM_MOVE_M,
     confirm_agree_m: crate::params::CONFIRM_AGREE_M,
     confirm_window_ns: crate::params::CONFIRM_WINDOW_NS,
@@ -338,11 +333,6 @@ pub fn check_config(c: &TrackerConfig) -> Result<(), TrackError> {
         && !(2..=crate::params::RESYNC_AFTER).contains(&c.resync_consistent_k)
     {
         return bad("resync_consistent_k");
-    }
-    if c.alt_resync_consistent_k != 0
-        && !(2..=crate::params::RESYNC_AFTER).contains(&c.alt_resync_consistent_k)
-    {
-        return bad("alt_resync_consistent_k");
     }
     if !c.confirm_move_m.is_finite() || c.confirm_move_m <= 0.0 {
         return bad("confirm_move_m");

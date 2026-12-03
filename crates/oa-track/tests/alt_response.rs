@@ -303,23 +303,6 @@ fn altitude_response_report() {
     println!("{}", report(&DEFAULT_CONFIG));
 }
 
-/// The report with the prototype rule at `k` (0 is the default).
-pub fn config_k(k: u8) -> TrackerConfig {
-    TrackerConfig {
-        alt_resync_consistent_k: k,
-        ..DEFAULT_CONFIG
-    }
-}
-
-#[test]
-#[ignore = "report: run with --ignored --nocapture"]
-fn altitude_response_report_with_rule() {
-    for k in [2, 3] {
-        println!("######## alt_resync_consistent_k = {k} ########");
-        println!("{}", report(&config_k(k)));
-    }
-}
-
 // ---------------------------------------------------------------- garbled altitudes
 
 /// Truth of the garble runs: the aircraft swings east and west (so a long run stays near the
@@ -451,12 +434,11 @@ pub fn garble_run(cfg: &TrackerConfig, cell: Cell, n: usize, runs: u64, seed0: u
 #[ignore = "report: run with --ignored --nocapture"]
 fn garble_report() {
     println!(
-        "{:<13}{:>5}{:>8}{:>5}{:>3} | {:>7}{:>8}{:>9}{:>10}{:>9}{:>9}{:>9}{:>9}",
+        "{:<13}{:>5}{:>8}{:>5} | {:>7}{:>8}{:>9}{:>10}{:>9}{:>9}{:>9}{:>9}",
         "source",
         "scan",
         "profile",
         "p%",
-        "k",
         "plots",
         "garbled",
         "wrongRS",
@@ -473,99 +455,38 @@ fn garble_report() {
     ] {
         for climbing in [false, true] {
             for p in [0.0, 0.01, 0.05] {
-                for k in [0, 2, 3] {
-                    let g = garble_run(
-                        &config_k(k),
-                        Cell {
-                            src,
-                            scan_s: scan,
-                            climbing,
-                            p,
-                        },
-                        n,
-                        runs,
-                        77,
-                    );
-                    println!(
-                        "{:<13}{:>5.0}{:>8}{:>5.0}{:>3} | {:>7}{:>8}{:>9}{:>10.0}{:>9.0}{:>9}{:>9.1}{:>9}",
-                        src.name(),
-                        scan,
-                        if climbing { "climb" } else { "level" },
-                        p * 100.0,
-                        k,
-                        g.plots,
-                        g.garbled,
-                        g.wrong_restarts,
-                        g.longest_wrong_s,
-                        g.peak_err_ft,
-                        g.plots_over_1000,
-                        (g.sum_sq_err / g.plots.max(1) as f64).sqrt(),
-                        if climbing {
-                            "-".to_string()
-                        } else {
-                            format!("{}/{}", g.false_rate_rows, g.rows)
-                        }
-                    );
-                }
+                let g = garble_run(
+                    &DEFAULT_CONFIG,
+                    Cell {
+                        src,
+                        scan_s: scan,
+                        climbing,
+                        p,
+                    },
+                    n,
+                    runs,
+                    77,
+                );
+                println!(
+                    "{:<13}{:>5.0}{:>8}{:>5.0} | {:>7}{:>8}{:>9}{:>10.0}{:>9.0}{:>9}{:>9.1}{:>9}",
+                    src.name(),
+                    scan,
+                    if climbing { "climb" } else { "level" },
+                    p * 100.0,
+                    g.plots,
+                    g.garbled,
+                    g.wrong_restarts,
+                    g.longest_wrong_s,
+                    g.peak_err_ft,
+                    g.plots_over_1000,
+                    (g.sum_sq_err / g.plots.max(1) as f64).sqrt(),
+                    if climbing {
+                        "-".to_string()
+                    } else {
+                        format!("{}/{}", g.false_rate_rows, g.rows)
+                    }
+                );
             }
         }
     }
-}
-
-/// Chooses between agreement tolerances: on the seed set named by `ALT_SEEDS` (A or B), how many
-/// of 80 clean 3,000 ft/min radar climbs (12 s scans) restart on the second refused altitude
-/// (follow at 24 s or earlier), and the wrong restarts in 100 runs (200,000 plots) of level
-/// radar flight at 12 s with 5% garbled altitudes, with `k` of 2.
-#[test]
-#[ignore = "report: run with --ignored --nocapture"]
-fn tolerance_choice_report() {
-    let set = std::env::var("ALT_SEEDS").unwrap_or_else(|_| "A".into());
-    let base: u64 = if set == "A" { 1_000 } else { 900_000 };
-    let cfg = config_k(2);
-    let (mut fast, mut total) = (0, 0);
-    for seed in 0..40 {
-        for sign in [1.0, -1.0] {
-            let ms = make(Src::Radar, sign * 3_000.0, 60.0, 12.0, base + seed);
-            let rows = trace(&cfg, Src::Radar, &ms, 60.0);
-            let sm = summarise(&rows, ALT0_FT + 13.0 * ((base + seed) % 7) as f64);
-            total += 1;
-            if sm.follow_s.is_some_and(|s| s <= 24.0) {
-                fast += 1;
-            }
-        }
-    }
-    let g = garble_run(
-        &cfg,
-        Cell {
-            src: Src::Radar,
-            scan_s: 12.0,
-            climbing: false,
-            p: 0.05,
-        },
-        2_000,
-        100,
-        base,
-    );
-    let g0 = garble_run(
-        &config_k(0),
-        Cell {
-            src: Src::Radar,
-            scan_s: 12.0,
-            climbing: false,
-            p: 0.05,
-        },
-        2_000,
-        100,
-        base,
-    );
-    println!(
-        "seeds {set}: 3000 fpm restarted by 24 s: {fast}/{total}; level 5% garble, wrong restarts k=2 {} (off {}), plots over 1000 ft {} (off {}), rms {:.1} (off {:.1}), garbled {}",
-        g.wrong_restarts,
-        g0.wrong_restarts,
-        g.plots_over_1000,
-        g0.plots_over_1000,
-        (g.sum_sq_err / g.plots as f64).sqrt(),
-        (g0.sum_sq_err / g0.plots as f64).sqrt(),
-        g.garbled
-    );
 }
