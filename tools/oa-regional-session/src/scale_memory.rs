@@ -1038,13 +1038,18 @@ impl Rows {
     }
 }
 
+/// An empty sample that lists every value buffer of a map by address too.
+fn deep_rows() -> Rows {
+    Rows {
+        deep: true,
+        ..Rows::default()
+    }
+}
+
 /// Every named buffer of the runtime and the frame by address, the airspace models included,
 /// for the attribution of the mappings (`--heap`). Read only.
 pub fn heap_spans(runtime: &RegionalRuntime, frame: Option<&RegionalFrame>) -> Vec<Span> {
-    let mut rows = Rows {
-        deep: true,
-        ..Rows::default()
-    };
+    let mut rows = deep_rows();
     runtime.memory_rows(&mut rows);
     if let Some(frame) = frame {
         frame_rows(frame, &mut rows);
@@ -1231,5 +1236,158 @@ impl MemoryReport {
             ));
         }
         out.push_str("# the airspace model walked is the one the scale tool builds (cli::synthetic_model), not a facility's; its size says nothing about a real model's\n# not measured: the temporaries a step builds and drops inside itself (the per-frame maps, sets and vectors); hash tables are estimated from capacity and entry size; reserved bytes are what the program asked for, not resident memory, so compare them with VmHWM and not with each other\n");
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use super::*;
+    use crate::scale_load::LoadVariant;
+    use crate::scale_run::{centre_for, new_runtime, profile_for};
+
+    // REQ: OA-REG-070
+    #[test]
+    fn a_span_of_no_bytes_is_not_listed() {
+        let mut rows = Rows::default();
+        rows.span("none", 4096, 0, 0);
+        assert!(rows.spans().is_empty());
+        rows.span("one", 4096, 1, 0);
+        assert_eq!(rows.spans().len(), 1);
+        assert_eq!(rows.spans()[0].name, "one");
+        assert_eq!((rows.spans()[0].addr, rows.spans()[0].bytes), (4096, 1));
+    }
+
+    fn table_row(capacity: usize, len: usize) -> MemRow {
+        let mut rows = Rows::default();
+        rows.hash_table::<u64, u64>(RUNTIME, "t", capacity, len, None);
+        assert_eq!(rows.rows().len(), 1);
+        rows.rows()[0].clone()
+    }
+
+    // REQ: OA-REG-070
+    #[test]
+    fn a_hash_table_is_estimated_as_buckets_of_entry_and_control_byte() {
+        // The entry is the 16-byte pair and one control byte.
+        let t = table_row(100, 50);
+        assert_eq!(t.elem_bytes, 17);
+        assert_eq!(t.capacity, Some(128));
+        assert_eq!(t.reserved_bytes, 128 * 17);
+        assert_eq!(t.peak_used_bytes, 50 * 17);
+        assert_eq!(t.resident_bytes, 0);
+        // Capacity 112 fills 128 buckets at 7/8, one more needs 256.
+        assert_eq!(table_row(112, 0).capacity, Some(128));
+        assert_eq!(table_row(113, 0).capacity, Some(256));
+        assert_eq!(table_row(7, 0).capacity, Some(8));
+        assert_eq!(table_row(4, 0).capacity, Some(8));
+        assert_eq!(table_row(3, 0).capacity, Some(4));
+        assert_eq!(table_row(1, 0).capacity, Some(4));
+        assert_eq!(table_row(0, 0).capacity, Some(0));
+        assert_eq!(table_row(0, 0).reserved_bytes, 0);
+        assert_eq!(table_row(8, 0).capacity, Some(16));
+    }
+
+    // REQ: OA-REG-070
+    #[test]
+    fn a_hash_set_has_a_row_and_lists_its_table_only_when_deep() {
+        let mut set: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        for k in 0..100u64 {
+            set.insert(k);
+        }
+        let mut shallow = Rows::default();
+        shallow.hash_set(RUNTIME, "s", &set);
+        assert_eq!(shallow.rows().len(), 1);
+        let row = &shallow.rows()[0];
+        assert_eq!((row.holder, row.name.as_str()), (RUNTIME, "s"));
+        // A set's entry is the 8-byte key and a control byte.
+        assert_eq!(row.elem_bytes, 9);
+        assert_eq!(row.peak_used_bytes, 100 * 9);
+        assert_eq!(set.capacity(), 112);
+        assert_eq!(row.capacity, Some(128));
+        assert!(shallow.spans().is_empty());
+        let mut deep = deep_rows();
+        deep.hash_set(RUNTIME, "s", &set);
+        assert_eq!(deep.spans().len(), 1);
+        let lowest = set.iter().map(|k| k as *const u64 as usize).min().unwrap();
+        assert_eq!(deep.spans()[0].addr, lowest);
+        assert_eq!(deep.spans()[0].bytes, 128 * 9);
+    }
+
+    fn sink_list(run: impl FnOnce()) -> Vec<(usize, u64)> {
+        MODEL_SINK.with(|s| *s.borrow_mut() = Some(Vec::new()));
+        run();
+        MODEL_SINK
+            .with(|s| s.borrow_mut().take())
+            .unwrap_or_default()
+    }
+
+    // REQ: OA-REG-070
+    #[test]
+    fn the_sink_keeps_buffers_of_bytes_and_drops_empty_ones() {
+        let found = sink_list(|| {
+            sink_push(64, 0);
+            sink_push(128, 1);
+        });
+        assert_eq!(found, vec![(128, 1)]);
+        // With no sink open, a push is dropped.
+        sink_push(256, 8);
+        assert!(MODEL_SINK.with(|s| s.borrow().is_none()));
+    }
+
+    // REQ: OA-REG-070
+    #[test]
+    fn a_vector_reaches_the_sink_by_address_and_capacity_times_element_size() {
+        let v: Vec<u64> = Vec::with_capacity(10);
+        let empty: Vec<u64> = Vec::new();
+        let mut bytes = Bytes::default();
+        let found = sink_list(|| {
+            bytes.vec(&v);
+            bytes.vec(&empty);
+        });
+        assert_eq!(found, vec![(v.as_ptr() as usize, 80)]);
+        assert_eq!((bytes.reserved, bytes.used), (80, 0));
+    }
+
+    // REQ: OA-REG-070
+    #[test]
+    fn the_deep_sample_lists_the_map_value_buffers() {
+        assert!(deep_rows().deep);
+        assert!(!Rows::default().deep);
+    }
+
+    // REQ: OA-REG-070
+    #[test]
+    fn the_heap_spans_name_the_runtime_buffers_and_both_airspace_models() {
+        let runtime =
+            new_runtime(centre_for(LoadVariant::Conus), profile_for(false), false).unwrap();
+        let spans = heap_spans(&runtime, None);
+        assert!(!spans.is_empty());
+        let named = |name: &str| spans.iter().filter(|s| s.name == name).count();
+        assert!(named("airspace model (runtime)") > 0);
+        assert!(named("airspace model (scope replay copy in surveillance)") > 0);
+        assert!(spans
+            .iter()
+            .any(|s| s.name == "runtime.views (target views)"));
+        assert!(spans.iter().all(|s| s.bytes > 0));
+    }
+
+    // REQ: OA-REG-070
+    #[test]
+    fn a_model_lists_its_buffers_with_their_resident_bytes() {
+        let runtime =
+            new_runtime(centre_for(LoadVariant::Conus), profile_for(false), false).unwrap();
+        let (own, _) = runtime.memory_models();
+        let mut rows = Rows::default();
+        rows.model("m", own);
+        assert!(!rows.spans().is_empty());
+        assert!(rows.spans().iter().all(|s| s.name == "m" && s.bytes > 0));
+        assert!(rows.spans().iter().any(|s| s.resident > 0));
+        // The sink is closed again.
+        assert!(MODEL_SINK.with(|s| s.borrow().is_none()));
     }
 }
