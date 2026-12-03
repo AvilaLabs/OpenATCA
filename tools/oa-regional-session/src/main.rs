@@ -869,16 +869,26 @@ fn parse_input_with_profile_limits(
     max_events: usize,
     max_events_per_receipt: usize,
 ) -> Result<Vec<FrameEvidence>, CliError> {
-    parse_input_counted(bytes, max_events, max_events_per_receipt, &mut 0)
+    parse_input_counted(
+        bytes,
+        max_events,
+        max_events_per_receipt,
+        &mut 0,
+        &mut oa_regional_session::operator::SetAsideRows::default(),
+    )
 }
 
 /// As the profile parse, adding to `altitude_out_of_range` each position whose altitude was
-/// outside the bounds and was dropped (the position is kept).
+/// outside the bounds and was dropped (the position is kept). A row whose content does not parse
+/// is set aside in `aside` by line and kind, as OA-REG-072 does for a run, and the parse goes on;
+/// the header, the encoding, a sealed or source-after-receipt time, a row past the size bound and
+/// the order of the rows that do parse still stop it.
 fn parse_input_counted(
     bytes: &[u8],
     max_events: usize,
     max_events_per_receipt: usize,
     altitude_out_of_range: &mut u64,
+    aside: &mut oa_regional_session::operator::SetAsideRows,
 ) -> Result<Vec<FrameEvidence>, CliError> {
     let text = std::str::from_utf8(bytes).map_err(|_| CliError::InvalidUtf8)?;
     let mut lines = text.split('\n');
@@ -898,12 +908,8 @@ fn parse_input_counted(
         }
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         if line.len() > MAX_EVENT_LINE_BYTES {
-            let accounting = row_failure_accounting(&cursor, lines)?;
-            return Err(CliError::BadLine {
-                line: line_number,
-                error: InputError::RowTooLong,
-                accounting,
-            });
+            set_aside_row(aside, line_number, evidence.len(), InputError::RowTooLong);
+            continue;
         }
         if cursor_total(&cursor)
             >= u64::try_from(max_events).map_err(|_| CliError::TooManyEvents)?
@@ -921,13 +927,17 @@ fn parse_input_counted(
                     altitude_out_of_range.saturating_add(u64::from(out_of_range));
                 event
             }
-            Err(error) => {
+            Err(error @ (InputError::SealedTimestamp | InputError::SourceAfterReceipt)) => {
                 let accounting = row_failure_accounting(&cursor, lines)?;
                 return Err(CliError::BadLine {
                     line: line_number,
                     error,
                     accounting,
                 });
+            }
+            Err(error) => {
+                set_aside_row(aside, line_number, evidence.len(), error);
+                continue;
             }
         };
         let completed = match push_event(&mut cursor, event) {
@@ -987,6 +997,25 @@ fn parse_input_counted(
     Ok(evidence)
 }
 
+/// Keeps a row that did not parse by line and kind (never its text): the first
+/// `MAX_REJECTED_ROWS` are listed, the rest only counted.
+fn set_aside_row(
+    aside: &mut oa_regional_session::operator::SetAsideRows,
+    line_number: usize,
+    closed_groups: usize,
+    kind: InputError,
+) {
+    if aside.rows.len() < oa_regional_session::runtime::MAX_REJECTED_ROWS {
+        let line = u64::try_from(line_number).unwrap_or(u64::MAX);
+        aside.rows.push((
+            oa_regional_session::runtime::RejectedRow { line, kind },
+            closed_groups,
+        ));
+    } else {
+        aside.unlisted = aside.unlisted.saturating_add(1);
+    }
+}
+
 fn cursor_total(cursor: &oa_regional_session::SessionCursor) -> u64 {
     session_total_events(cursor)
 }
@@ -995,6 +1024,7 @@ fn write_report(
     path: &Path,
     frames: &[FrameEvidence],
     altitude_out_of_range: u64,
+    aside: &oa_regional_session::operator::SetAsideRows,
 ) -> Result<(), CliError> {
     oa_sealed::refuse_io(path).map_err(CliError::Io)?;
     if path.exists() {
@@ -1024,6 +1054,16 @@ fn write_report(
     )
     .map_err(CliError::Io)?;
     writeln!(file, "altitude_out_of_range\t{altitude_out_of_range}").map_err(CliError::Io)?;
+    // Written only when a row was set aside, so a clean input's report is unchanged.
+    let set_aside = u64::try_from(aside.rows.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(aside.unlisted);
+    if set_aside > 0 {
+        writeln!(file, "rows_set_aside\t{set_aside}").map_err(CliError::Io)?;
+        for (row, _) in &aside.rows {
+            writeln!(file, "row_set_aside\t{}\t{:?}", row.line, row.kind).map_err(CliError::Io)?;
+        }
+    }
     writeln!(file, "subsystem_execution\tNOT_IMPLEMENTED").map_err(CliError::Io)?;
     writeln!(file, "receipt_ns\tinput_events\tsurveillance\tflight\troute\tweather\tadaptation\tsource_clock_regressions").map_err(CliError::Io)?;
     for frame in frames {
@@ -1127,6 +1167,7 @@ fn run() -> Result<(), CliError> {
                 }
             };
             let mut altitude_out_of_range = 0;
+            let mut aside = oa_regional_session::operator::SetAsideRows::default();
             let frames = parse_input_counted(
                 radar
                     .as_ref()
@@ -1134,8 +1175,9 @@ fn run() -> Result<(), CliError> {
                 max_events,
                 max_events_per_receipt,
                 &mut altitude_out_of_range,
+                &mut aside,
             )?;
-            write_report(&output, &frames, altitude_out_of_range)?;
+            write_report(&output, &frames, altitude_out_of_range, &aside)?;
             if let Some(side) = &radar {
                 let path = output.join("radar-input.tsv");
                 oa_sealed::refuse_io(&path).map_err(CliError::Io)?;
@@ -1620,6 +1662,7 @@ mod tests {
             MAX_RECORDED_PROFILE_EVENTS,
             MAX_EVENTS_PER_RECEIPT,
             &mut counted,
+            &mut oa_regional_session::operator::SetAsideRows::default(),
         )
         .expect("rows admitted");
         assert_eq!(counted, 2);
@@ -1712,12 +1755,16 @@ mod tests {
     }
 
     #[test]
-    fn malformed_row_counts_the_refusal_and_unexamined_suffix() {
+    fn a_source_after_receipt_row_counts_the_refusal_and_unexamined_suffix() {
         let first = ROW.replace("{sequence}", "1");
         let last = ROW.replace("{sequence}", "2");
-        let input = format!("OA-RS\t1\n{first}\nbad\n{last}\n");
+        let late = first.replace("\t1000\t900\t", "\t900\t1000\t");
+        let input = format!("OA-RS\t1\n{first}\n{late}\n{last}\n");
         assert_eq!(
-            bad_line_accounting(parse_input(input.as_bytes()), InputError::BadFieldCount),
+            bad_line_accounting(
+                parse_input(input.as_bytes()),
+                InputError::SourceAfterReceipt
+            ),
             RowAccounting {
                 admitted: 1,
                 refused: 1,
@@ -1725,6 +1772,79 @@ mod tests {
                 denominator: 3,
             }
         );
+    }
+
+    fn staged_rows(
+        text: &str,
+    ) -> (
+        Vec<FrameEvidence>,
+        oa_regional_session::operator::SetAsideRows,
+    ) {
+        let mut aside = oa_regional_session::operator::SetAsideRows::default();
+        let frames = super::parse_input_counted(
+            text.as_bytes(),
+            MAX_RECORDED_PROFILE_EVENTS,
+            MAX_EVENTS_PER_RECEIPT,
+            &mut 0,
+            &mut aside,
+        )
+        .expect("the stage goes on");
+        (frames, aside)
+    }
+
+    // Mutation killed: stopping the stage at a row that does not parse, a wrong line number, a
+    // row that changes a frame, the listed bound off by one.
+    // REQ: OA-REG-072
+    #[test]
+    fn a_bad_row_is_set_aside_by_line_and_the_staged_frames_are_alike() {
+        let good: Vec<String> = (1..=5)
+            .map(|n| {
+                ROW.replace("1000", &(n * 1000).to_string())
+                    .replace("{sequence}", &n.to_string())
+            })
+            .collect();
+        let clean = format!("OA-RS\t1\n{}\n", good.join("\n"));
+        let (clean_frames, clean_aside) = staged_rows(&clean);
+        assert!(clean_aside.rows.is_empty() && clean_aside.unlisted == 0);
+        let faults = [
+            ("bad".to_owned(), InputError::BadFieldCount),
+            (good[0].replacen("v1", "v9", 1), InputError::BadVersion),
+            (
+                good[0].replacen("\t900\t", "\tx\t", 1),
+                InputError::InvalidInteger,
+            ),
+            (
+                "x".repeat(oa_regional_session::MAX_EVENT_LINE_BYTES + 1),
+                InputError::RowTooLong,
+            ),
+        ];
+        for (fault, expected) in &faults {
+            for at in [0, 2, good.len()] {
+                let mut lines = good.clone();
+                lines.insert(at, fault.clone());
+                let text = format!("OA-RS\t1\n{}\n", lines.join("\n"));
+                let (frames, aside) = staged_rows(&text);
+                assert_eq!(aside.unlisted, 0);
+                assert_eq!(aside.rows.len(), 1);
+                assert_eq!(aside.rows[0].0.line, (at + 2) as u64);
+                assert_eq!(aside.rows[0].0.kind, *expected);
+                assert_eq!(frames, clean_frames);
+            }
+        }
+        let bound = oa_regional_session::runtime::MAX_REJECTED_ROWS;
+        for bad in [bound - 1, bound, bound + 1] {
+            let text = format!(
+                "OA-RS\t1\n{}\n{}{}\n",
+                good[0],
+                "bad\n".repeat(bad),
+                good[1..].join("\n")
+            );
+            let (frames, aside) = staged_rows(&text);
+            assert_eq!(aside.rows.len(), bad.min(bound));
+            assert_eq!(aside.unlisted, (bad - bad.min(bound)) as u64);
+            assert_eq!(aside.rows[0].0.line, 3);
+            assert_eq!(frames, clean_frames);
+        }
     }
 
     #[test]
