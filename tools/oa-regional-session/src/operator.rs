@@ -3635,6 +3635,43 @@ mod entry_console_tests {
         assert_eq!(action_limit(""), MAX_ACTION_BYTES);
     }
 
+    // Derivation: a legal group command padded with white space to exactly 1,024 bytes (256 more
+    // than the 768 of `MAX_EVENT_LINE_BYTES`, the bound of the recorded-event reader) goes from the
+    // script bytes through `parse_actions` (the script reader, which bounds each line by
+    // `action_limit`) and `SessionRunner::action` to the audited alert-control table, and is
+    // accepted; the typed-line buffer of the native console bounds a line by the same
+    // `action_limit`. No control line is read as an event row, so the event reader, which would
+    // refuse the same bytes as too long, is not between the console and the session.
+    // REQ: OA-DSP-117
+    #[test]
+    fn a_1024_byte_control_line_passes_the_script_reader_and_reaches_the_audited_table() {
+        let (mut runner, output) = control_runner("ca-control-1024");
+        let head = "CA_GROUP 51 operate 60 ABC101,ABC102 EXERCISE";
+        let line = format!(
+            "CA_GROUP{}51 operate 60 ABC101,ABC102 EXERCISE",
+            " ".repeat(1024 - head.len() + 1)
+        );
+        assert_eq!(line.len(), 1024);
+        assert!(line.len() > MAX_EVENT_LINE_BYTES);
+        assert_eq!(
+            crate::parse_event_line(&line).err(),
+            Some(crate::input::InputError::RowTooLong),
+            "the event reader would refuse these bytes"
+        );
+        let actions = parse_actions(format!("{line}\nNEXT\n").as_bytes()).expect("script reader");
+        assert_eq!(actions.len(), 2);
+        for (at, action) in actions.into_iter().enumerate() {
+            assert!(!runner.action(action, stamp(at as u64)).unwrap());
+        }
+        let text = journal(&runner);
+        assert!(
+            text.contains("CA_GROUP P51 ACCEPTED"),
+            "the padded line was accepted: {text}"
+        );
+        assert_eq!(audit_records(&runner, &output), 1);
+        let _ = fs::remove_dir_all(output);
+    }
+
     #[test]
     fn the_control_verbs_reach_the_action_grammar_and_nothing_else_does() {
         let parsed = parse_action("CA_GROUP 51 operate 60 ABC101,ABC102 EXERCISE");
