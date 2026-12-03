@@ -57,7 +57,11 @@ case "$mode" in
     cargo mutants "${packages[@]}" --in-diff "$out/safety-source.diff" --list
     ;;
   shard)
-    cargo mutants "${packages[@]}" --in-diff "$out/safety-source.diff" \
+    # Round-robin, not the default consecutive ranges: the session crate's mutants take minutes
+    # each and sit together in the list, so ranges gave 19 shards of 2 to 16 minutes and 21 of 45
+    # to 120, and one was killed at the job's two-hour limit (ci 47067156246). Every mutant is
+    # still tested exactly once.
+    cargo mutants "${packages[@]}" --in-diff "$out/safety-source.diff" --sharding round-robin \
       --shard "${2:?shard index}/${3:?shard count}" --output "$out"
     ;;
   *)
