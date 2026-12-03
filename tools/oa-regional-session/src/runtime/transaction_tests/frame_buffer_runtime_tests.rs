@@ -1,3 +1,4 @@
+#![allow(clippy::indexing_slicing, clippy::type_complexity)]
 //! The buffers a cutoff holds between cutoffs never show a row of an earlier or a refused cutoff
 //! (OA-REG-081). A runtime rebuilt from a checkpoint has no held buffers, so the same batch run on
 //! it is the reference for what a cutoff must show.

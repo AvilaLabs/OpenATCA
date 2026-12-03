@@ -3334,7 +3334,7 @@ fn execute(
         .take()
         .unwrap_or_else(|| Box::new(RuntimeFrameBuffers::new(&runtime.profile)));
     buffers.clear();
-    let (mut surveillance, current_flight_views, mut views) = {
+    let (mut surveillance, current_flight_views, views) = {
         let mut views = std::mem::take(&mut buffers.flight_views);
         let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));
         let runtime_centre = runtime.centre;

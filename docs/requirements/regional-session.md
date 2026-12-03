@@ -293,7 +293,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-081** A session frame makes a bounded number of allocator calls after warm-up, and the address
   index of the frame and the buffers the runtime fills each cutoff (the flight views of a query, the per-track
   flight views, the controller views being built and their sort index) are allocated once, held between cutoffs,
-  emptied before use, and dropped with an error so that no row of an earlier or refused cutoff can be read. The rows of the frame stamped at its time are gathered into a vector
+  emptied before use, and dropped with an error so that no row of an earlier or refused cutoff can be read (a refusal inside a cutoff also fails the session, OA-REG-018, so no later cutoff runs on what a refused one held). The rows of the frame stamped at its time are gathered into a vector
   and sorted by address, the live confirmed tracks into another, and the two address lists the frame's
   accounting reads (live tracks and live tracks with no row) are vectors too; all four are created at the
   profile's track capacity on the first frame and emptied, not freed, after each frame, in place of the maps
