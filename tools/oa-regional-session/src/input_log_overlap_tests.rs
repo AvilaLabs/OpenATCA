@@ -37,7 +37,8 @@ impl Write for Gate {
 impl Durable for Gate {
     fn make_durable(&mut self) -> std::io::Result<()> {
         let _ = self.entered.send(());
-        match self.release.recv() {
+        // A limit, so a test whose assertion fails before it releases the sync fails and never hangs.
+        match self.release.recv_timeout(Duration::from_secs(30)) {
             Ok(Err(why)) => Err(std::io::Error::other(why)),
             Ok(Ok(())) | Err(_) => Ok(()),
         }
