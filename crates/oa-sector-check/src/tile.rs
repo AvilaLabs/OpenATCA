@@ -149,15 +149,15 @@ fn crossings(edges: &[Edge], layer: Layer, filtered: bool, sink: &mut Sink<'_>) 
         return;
     }
     let mut sorted: Vec<(usize, Edge)> = edges.iter().copied().enumerate().collect();
-    sorted.sort_unstable_by_key(|(_, e)| e.from.lon.min(e.to.lon));
+    sorted.sort_unstable_by_key(|(_, e)| i32::min(e.from.lon, e.to.lon));
     for (a, (i, e1)) in sorted.iter().enumerate() {
-        let hi = e1.from.lon.max(e1.to.lon);
-        let lat = e1.from.lat.min(e1.to.lat)..=e1.from.lat.max(e1.to.lat);
+        let hi = i32::max(e1.from.lon, e1.to.lon);
+        let lat = i32::min(e1.from.lat, e1.to.lat)..=i32::max(e1.from.lat, e1.to.lat);
         for (j, e2) in sorted.iter().skip(a + 1) {
-            if e2.from.lon.min(e2.to.lon) > hi {
+            if i32::min(e2.from.lon, e2.to.lon) > hi {
                 break;
             }
-            let lat2 = e2.from.lat.min(e2.to.lat)..=e2.from.lat.max(e2.to.lat);
+            let lat2 = i32::min(e2.from.lat, e2.to.lat)..=i32::max(e2.from.lat, e2.to.lat);
             if lat.start() > lat2.end() || lat2.start() > lat.end() {
                 continue;
             }
@@ -202,9 +202,9 @@ fn split(edges: &[Edge], active: &[&Work<'_>], filtered: bool) -> Result<Vec<Pie
     let mut on: Vec<(i128, Point)> = Vec::new();
     for e in edges {
         on.clear();
-        let lon_lo = e.from.lon.min(e.to.lon);
-        let lon_hi = e.from.lon.max(e.to.lon);
-        let lat_box = e.from.lat.min(e.to.lat)..=e.from.lat.max(e.to.lat);
+        let lon_lo = i32::min(e.from.lon, e.to.lon);
+        let lon_hi = i32::max(e.from.lon, e.to.lon);
+        let lat_box = i32::min(e.from.lat, e.to.lat)..=i32::max(e.from.lat, e.to.lat);
         let scan: &[Point] = if filtered {
             let s = by_lon.partition_point(|p| p.lon < lon_lo);
             let t = by_lon.partition_point(|p| p.lon <= lon_hi);

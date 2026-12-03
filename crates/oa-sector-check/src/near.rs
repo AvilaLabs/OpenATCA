@@ -60,8 +60,8 @@ pub(crate) fn near_misses(
 fn in_grown_box(s: Point, t: Point, p: Point, d: i64) -> bool {
     let lon = i64::from(p.lon);
     let lat = i64::from(p.lat);
-    lon >= i64::from(s.lon.min(t.lon)) - d
-        && lon <= i64::from(s.lon.max(t.lon)) + d
-        && lat >= i64::from(s.lat.min(t.lat)) - d
-        && lat <= i64::from(s.lat.max(t.lat)) + d
+    lon >= i64::from(i32::min(s.lon, t.lon)) - d
+        && lon <= i64::from(i32::max(s.lon, t.lon)) + d
+        && lat >= i64::from(i32::min(s.lat, t.lat)) - d
+        && lat <= i64::from(i32::max(s.lat, t.lat)) + d
 }
