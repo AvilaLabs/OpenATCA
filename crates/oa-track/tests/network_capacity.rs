@@ -2339,6 +2339,93 @@ fn hidden_close_pair_with_different_discrete_codes_raises_the_flag_on_the_surviv
 
 // REQ: OA-TRK-323
 #[test]
+fn near_pair_flag_is_up_wherever_the_second_aircraft_is_hidden() {
+    // Radars 8 and 9, the pair 45 and 34 NM away, 0.5 NM apart: the second aircraft is hidden in
+    // some runs and not in others. Where it is hidden the flag must be up on the surviving key
+    // within five scans of its start; where it is not, nothing is required but nothing wrong
+    // with the codes of two keys may be flagged.
+    let mut table = String::new();
+    let mut hidden_runs = 0;
+    for delay in [1i64, 5] {
+        for seed in [1u64, 2, 3] {
+            let r = pair_code_run(
+                (8, 9),
+                0.5 * 1852.0,
+                delay,
+                true,
+                &[0, 1],
+                seed,
+                &by_label(CODE_B),
+            );
+            let hidden = r.live.len() == 1;
+            let start = (10 + 12 * delay) * NS;
+            let when = r.first_flag.map(|(t, k)| ((t - start) / NS, k));
+            table += &format!(
+                "delay {delay} seed {seed}: live keys {}, flag {:?}, onsets {}, flagged rows {}\n",
+                r.live.len(),
+                when,
+                r.stats.code_conflict_onsets,
+                r.flagged_rows
+            );
+            if hidden {
+                hidden_runs += 1;
+                let (t, key) = r
+                    .first_flag
+                    .unwrap_or_else(|| panic!("hidden, no flag\n{table}"));
+                assert_eq!(key, r.live[0], "{table}");
+                assert!(t >= start && t <= start + 5 * PERIOD_NS, "{table}");
+            }
+        }
+    }
+    println!("{table}hidden runs {hidden_runs} of 6");
+    // The same pair with the same code in both: nothing is flagged whether hidden or not.
+    for seed in [1u64, 2, 3] {
+        let r = pair_code_run(
+            (8, 9),
+            0.5 * 1852.0,
+            1,
+            true,
+            &[0, 1],
+            seed,
+            &by_label(CODE_A),
+        );
+        assert_eq!(r.flagged_rows, 0);
+        let r = pair_code_run(
+            (8, 9),
+            0.5 * 1852.0,
+            1,
+            true,
+            &[0, 1],
+            seed,
+            &by_label(0o1200),
+        );
+        assert_eq!(r.flagged_rows, 0);
+    }
+}
+
+// REQ: OA-TRK-323
+#[test]
+fn the_code_conflict_table_costs_under_a_megabyte_at_any_track_capacity() {
+    use oa_track::code_conflict::{TrackCodes, CODE_RECORDS_MAX};
+    let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    let w = world(16, 8);
+    let slots = (2 * CODE_RECORDS_MAX).next_power_of_two();
+    let table = slots * std::mem::size_of::<Option<(u32, TrackCodes)>>();
+    let small = fusion_network_owned_bytes(&network_fusion(&w.sites, true, 4096));
+    let big = fusion_network_owned_bytes(&network_fusion(&w.sites, true, 12_288));
+    println!(
+        "record {} B, table {} slots, {} B; owned bytes at 4,096 tracks {small}, at 12,288 tracks {big}",
+        std::mem::size_of::<TrackCodes>(),
+        slots,
+        table
+    );
+    assert!(table <= 1 << 20, "{table}");
+    // The table does not grow with the track capacity: the difference is the tracker's own.
+    assert!(big > small);
+}
+
+// REQ: OA-TRK-323
+#[test]
 fn hidden_close_pair_without_two_different_discrete_codes_raises_nothing() {
     use oa_track::radar::NONE_CODE;
     // The stated limit: the same code, the VFR code, an invalid code and no code on the second
