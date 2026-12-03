@@ -1240,12 +1240,8 @@ frame of their feed has been fed (as the ADS-B table is).
     scope today; the mapping is in place and tested so that it shows when fusion feeds a scope.
   - **Limits.** The text `2AC?` is our own choice, a placeholder like `DUP`: no FAA document gives a display text
     for it.
-  - **Open.** The text allowance per target (`BYTES_PER_TARGET`, 129 bytes, pinned by the capacity test in
-    `tests/profile.rs`) was filled to 128 by the worst block of every tag at once; `2AC?` and its space add 5 bytes,
-    so a block with every tag and a full Mode A line can need 132 or 133. The widest blocks the tests draw (the
-    profile test's fullest block, the 55-byte tag line) fit; the allowance has not been raised here because that
-    moves a size pin. It must be raised, to 134, with that test, before `CS?`, `CI`, `DUP`, `FP?` and `OLD 99+`
-    can all show with `2AC?` on one block.
+  - **Text allowance.** `BYTES_PER_TARGET` is 134 bytes (it was 129), for a worst block of 133 with every tag and a
+    full Mode A line. The capacity test in `tests/profile.rs` pins the total for one target (326 bytes).
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

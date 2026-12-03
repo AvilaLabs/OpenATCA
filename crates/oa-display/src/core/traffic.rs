@@ -270,12 +270,10 @@ const NOTICES: usize = 2;
 pub const MAX_BLOCK_LINES: usize = 6;
 /// Text bytes one target can need: the alert tag row at most 9 (`CA LA ALT`), line 1 at most 8 (a
 /// callsign) or 7 (a hex address), line 2 at most 11 (`999+` and a 3-byte arrow and `999+`), line 3
-/// at most 8 (`K7M 999+`), the tag line at most 65 (`CST OLD 99+ UNC CS? RADAR? MOV? ID? FP? LQ
-/// GND? CI DUP R95? REACQ`), the Mode A line at most 27 (`MODE A 7777 AGE 4294967295s`); 128 in all, 128
+/// at most 8 (`K7M 999+`), the tag line at most 70 (`CST OLD 99+ UNC CS? RADAR? MOV? ID? 2AC? FP? LQ
+/// GND? CI DUP R95? REACQ`), the Mode A line at most 27 (`MODE A 7777 AGE 4294967295s`); 133 in all, 134
 /// allowed.
-// `2AC?` adds 5 bytes to the worst case above (133 with every tag); the allowance is not raised
-// here, see OA-DSP-131.
-const BYTES_PER_TARGET: usize = 129;
+const BYTES_PER_TARGET: usize = 134;
 const NOTICE_BYTES: usize = 96;
 
 const fn px(n: i32) -> i32 {

@@ -187,7 +187,7 @@ fn the_traffic_style_accepts_block_sizes_1_to_100_only() {
         assert_eq!(traffic_caps(4, &st).is_ok(), ok, "block_px {px}");
     }
     let c = traffic_caps(1, &BASE_STYLE).unwrap();
-    assert_eq!(c.text_bytes, 129 + 2 * 96);
+    assert_eq!(c.text_bytes, 134 + 2 * 96);
 }
 
 #[test]
