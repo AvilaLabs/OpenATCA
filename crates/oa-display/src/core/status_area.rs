@@ -135,14 +135,36 @@ pub fn build_status_area(
     proj: &Projection,
     inputs: &StatusAreaInputs,
 ) -> Result<(), DisplayError> {
+    let top = i32::try_from(proj.top_inset)
+        .unwrap_or(i32::MAX)
+        .saturating_add(TOP_PX);
+    build_status_area_at(l, proj, inputs, top)
+}
+
+/// Pixels from one row to the next.
+pub const STATUS_AREA_PITCH_PX: i32 = PITCH_PX;
+/// Pixels from the right edge to the rows' right end.
+pub const STATUS_AREA_RIGHT_PX: i32 = RIGHT_PX;
+/// Characters of the longest row with at most 99,999 tracks: `FILTER 123-456` (14); `UNOWNED 99999`
+/// is 13.
+pub const STATUS_AREA_MAX_CHARS: usize = 14;
+/// The most tracks a frame with the area can have, for the row widths above.
+pub const STATUS_AREA_MAX_TRACKS: usize = 99_999;
+/// The size of the row text.
+pub const STATUS_AREA_SIZE: u8 = SIZE;
+
+/// As [`build_status_area`], with the first row's top at `top_px` pixels from the top of the frame.
+pub fn build_status_area_at(
+    l: &mut DisplayList,
+    proj: &Projection,
+    inputs: &StatusAreaInputs,
+    top_px: i32,
+) -> Result<(), DisplayError> {
     let x = i32::try_from(proj.width)
         .unwrap_or(i32::MAX)
         .saturating_sub(RIGHT_PX)
         .saturating_mul(16);
-    let mut y = i32::try_from(proj.top_inset)
-        .unwrap_or(i32::MAX)
-        .saturating_add(TOP_PX)
-        .saturating_mul(16);
+    let mut y = top_px.saturating_mul(16);
     for (k, row) in status_area_rows(inputs).iter().enumerate() {
         if text_clipped(row) {
             return Err(DisplayError::BadView(

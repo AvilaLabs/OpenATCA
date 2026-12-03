@@ -1942,6 +1942,135 @@ const fn interaction_lines(profile: &SurveillanceProfile) -> usize {
             * oa_display::core::alert_markers::ALERT_LINES_PER_MARKER
 }
 
+/// Where the coast list and the status area stand when they are drawn, and what they need of the
+/// frame. The coast list stands below the MSAW list's reserved area and the status area below the
+/// CA list's, each from that list's own maximum rows and not its current ones, so nothing moves
+/// when an alert appears. The alert lists never move or shrink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FurnitureLayout {
+    /// Top of the coast list's first row, pixels from the top of the frame.
+    pub coast_top_px: i32,
+    /// Top of the status area's first row.
+    pub status_top_px: i32,
+    /// Bottom of the lower of the two at their maximum rows.
+    pub bottom_px: i32,
+    /// Characters of the widest coast list row and of the widest status area row.
+    pub coast_chars: usize,
+    pub status_chars: usize,
+}
+
+/// Pixels between the reserved area of an alert list and the furniture below it. The rows' padded
+/// bounds already clear each other by 2 px, and the operator frame (800 by 600) has no pixel to spare.
+const FURNITURE_GAP_PX: i32 = 4;
+
+pub(crate) fn furniture_layout(top_inset_px: u32) -> FurnitureLayout {
+    use oa_display::core::{coast_list as coast, status_area as status};
+    let top = i32::try_from(top_inset_px).unwrap_or(i32::MAX);
+    let list_rows = |rows: usize| i32::try_from(rows).unwrap_or(i32::MAX) * CA_LIST_PITCH_PX;
+    // The MSAW list: heading and its rows. The CA list: heading, its doubt note and its rows.
+    let msaw_end = top + CA_LIST_MARGIN_PX + list_rows(1 + MSAW_LIST_ROWS);
+    let ca_end = top + CA_LIST_MARGIN_PX + list_rows(1 + 1 + CA_LIST_ROWS);
+    let coast_top_px = msaw_end + FURNITURE_GAP_PX;
+    let status_top_px = ca_end + FURNITURE_GAP_PX;
+    let coast_end = coast_top_px
+        + i32::try_from(coast::COAST_LIST_MAX_DRAWN_ROWS).unwrap_or(i32::MAX)
+            * coast::COAST_LIST_PITCH_PX;
+    let status_end = status_top_px
+        + i32::try_from(status::STATUS_ROWS).unwrap_or(i32::MAX) * status::STATUS_AREA_PITCH_PX;
+    FurnitureLayout {
+        coast_top_px,
+        status_top_px,
+        bottom_px: coast_end.max(status_end),
+        coast_chars: coast::COAST_LIST_MAX_CHARS,
+        status_chars: status::STATUS_AREA_MAX_CHARS,
+    }
+}
+
+/// The padded bounds, left and right, of one text row at `size` of `chars` characters.
+fn furniture_span_px(x_px: i32, size: u8, align: u8, chars: usize) -> (i32, i32) {
+    let b = oa_display::core::font::text_block_bounds_px(
+        (x_px.saturating_mul(16), 0),
+        size,
+        align,
+        chars,
+        1,
+        u32::from(size) + 2,
+    );
+    (b.x0, b.x1)
+}
+
+/// Whether a frame `width` wide has the coast list (at the left), the status area (at the right)
+/// and the `SURVEILLANCE LOST` notice centred between them, by the padded bounds the rendered rows
+/// are checked with, all clear of one another.
+fn furniture_width_clear(layout: FurnitureLayout, width: i32) -> bool {
+    use oa_display::core::list::{ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT};
+    let coast = furniture_span_px(
+        oa_display::core::coast_list::COAST_LIST_LEFT_PX,
+        oa_display::core::coast_list::COAST_LIST_SIZE,
+        ALIGN_LEFT,
+        layout.coast_chars,
+    );
+    let status = furniture_span_px(
+        width - oa_display::core::status_area::STATUS_AREA_RIGHT_PX,
+        oa_display::core::status_area::STATUS_AREA_SIZE,
+        ALIGN_RIGHT,
+        layout.status_chars,
+    );
+    let notice = furniture_span_px(
+        width / 2,
+        oa_display::core::safety::SURVEILLANCE_LOST_SIZE,
+        ALIGN_CENTRE,
+        oa_display::core::safety::SURVEILLANCE_LOST_TEXT.len(),
+    );
+    coast.1 <= notice.0 && notice.1 <= status.0 && coast.1 <= status.0
+}
+
+/// The least frame width at which the furniture stands clear (see `furniture_width_clear`). A
+/// width is clear from some width on, so the first clear width is the least.
+pub(crate) fn furniture_min_width_px(layout: FurnitureLayout) -> i32 {
+    (0..=MAX_FURNITURE_WIDTH_PX)
+        .find(|&w| furniture_width_clear(layout, w))
+        .unwrap_or(i32::MAX)
+}
+
+/// The widest frame the furniture is sized against; a wider one only has more room.
+const MAX_FURNITURE_WIDTH_PX: i32 = 8_192;
+
+/// The least frame height that holds the furniture above the footer line: the stamp's padded
+/// bounds start 2 px above its anchor.
+pub(crate) fn furniture_min_height_px(layout: FurnitureLayout) -> i32 {
+    layout.bottom_px + oa_scope_replay::frame::STAMP_FROM_BOTTOM_PX + 2
+}
+
+/// Refuses a frame that cannot hold the furniture clear of the alert lists, the notice, the strip
+/// and the footer, naming what does not fit, the pixels it needs and the pixels the frame gives.
+pub(crate) fn furniture_fits(
+    layout: FurnitureLayout,
+    tracks: usize,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let most = oa_display::core::status_area::STATUS_AREA_MAX_TRACKS;
+    if tracks > most {
+        return Err(format!(
+            "the coast list and status area do not fit {tracks} tracks: their rows are sized for {most}"
+        ));
+    }
+    let need_width = furniture_min_width_px(layout);
+    if i64::from(width) < i64::from(need_width) {
+        return Err(format!(
+            "the coast list and status area do not fit the frame width: they need {need_width} px to stand clear of each other and of the SURVEILLANCE LOST notice, the frame gives {width} px"
+        ));
+    }
+    let need_height = furniture_min_height_px(layout);
+    if i64::from(height) < i64::from(need_height) {
+        return Err(format!(
+            "the coast list and status area do not fit the frame height: they need {need_height} px to stand below the alert lists and above the footer, the frame gives {height} px"
+        ));
+    }
+    Ok(())
+}
+
 fn new_regional_scope(
     model: Model,
     cfg: SurveillanceConfig,
@@ -1991,6 +2120,16 @@ fn new_regional_scope(
     // The regional scope draws the coast list and the status area (OA-DSP-108, OA-DSP-109) through
     // the replay's own functions. Their rows were reserved with the replay's lists above.
     scope.furniture = profile.furniture;
+    if profile.furniture {
+        let layout = furniture_layout(status_plan.top_inset_px());
+        furniture_fits(
+            layout,
+            profile.max_tracks,
+            profile.frame_width,
+            profile.frame_height,
+        )?;
+        scope.furniture_tops_px = Some((layout.coast_top_px, layout.status_top_px));
+    }
     // Under the data blocks, so an alert tag over a row of the furniture stays on top.
     scope.furniture_layer = oa_display::core::traffic::LAYER_LEADER;
     let (family_text_rows, family_text_bytes) = alert_family_text_reservation()?;
@@ -6441,6 +6580,8 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use crate::track_counts::NotShownBasis;
+
+
     use oa_airspace::core::model::{self, Model};
     use oa_ca::{ca_cycle, AIRBORNE};
     use oa_display::core::alert_markers::MarkerState;
