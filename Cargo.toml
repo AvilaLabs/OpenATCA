@@ -61,6 +61,7 @@ members = [
     "crates/oa-migration",
     "crates/oa-sealed",
     "crates/oa-time-window",
+    "crates/oa-sector-plan",
     "tools/oa-adapt",
 
     "crates/oa-migration-switch",
