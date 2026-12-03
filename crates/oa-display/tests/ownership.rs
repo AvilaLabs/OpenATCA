@@ -359,3 +359,33 @@ fn the_line_at_a_given_size_fits_exactly_when_it_clears_the_margin_at_that_size(
     assert_eq!(a.texts.x, b.texts.x);
     assert_eq!(a.texts.y, b.texts.y);
 }
+
+#[test]
+fn the_status_forms_with_a_size_equal_the_line_forms_with_it() {
+    use oa_display::ownership::{build_ownership_status_with, ownership_status_fits_with};
+    use oa_display::profile::{TextSizes, TEXT_SIZES_TODAY};
+    let status = status(OwnershipPhase::Current, "ZAU12");
+    let line = OwnershipLine::from(status);
+    for size in [10u8, 17] {
+        let sizes = TextSizes {
+            ownership: size,
+            ..TEXT_SIZES_TODAY
+        };
+        for width in [200u32, 400, 600] {
+            let proj = at_width(width);
+            assert_eq!(
+                ownership_status_fits_with(&proj, &status, &sizes),
+                oa_display::ownership::ownership_line_fits_with(&proj, &line, &sizes)
+            );
+        }
+        let proj = at_width(600);
+        let (mut a, mut b) = (
+            list_new(ownership_caps()).unwrap(),
+            list_new(ownership_caps()).unwrap(),
+        );
+        build_ownership_status_with(&mut a, &proj, &status, &sizes).unwrap();
+        oa_display::ownership::build_ownership_line_with(&mut b, &proj, &line, &sizes).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.texts.size, [size]);
+    }
+}

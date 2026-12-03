@@ -113,6 +113,15 @@ pub fn ownership_status_fits(
     ownership_line_fits(proj, &OwnershipLine::from(*status))
 }
 
+/// [`ownership_status_fits`] with the line drawn at `sizes.ownership`.
+pub fn ownership_status_fits_with(
+    proj: &Projection,
+    status: &OwnershipStatus,
+    sizes: &TextSizes,
+) -> Result<bool, DisplayError> {
+    ownership_line_fits_with(proj, &OwnershipLine::from(*status), sizes)
+}
+
 /// [`ownership_status_fits`] for any line.
 pub fn ownership_line_fits(proj: &Projection, line: &OwnershipLine) -> Result<bool, DisplayError> {
     ownership_line_fits_with(proj, line, &TEXT_SIZES_TODAY)
@@ -291,6 +300,16 @@ pub fn build_ownership_status(
     status: &OwnershipStatus,
 ) -> Result<(), DisplayError> {
     build_ownership_line(l, proj, &OwnershipLine::from(*status))
+}
+
+/// [`build_ownership_status`] with the line drawn at `sizes.ownership`.
+pub fn build_ownership_status_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    status: &OwnershipStatus,
+    sizes: &TextSizes,
+) -> Result<(), DisplayError> {
+    build_ownership_line_with(l, proj, &OwnershipLine::from(*status), sizes)
 }
 
 /// [`build_ownership_status`] for any line.
