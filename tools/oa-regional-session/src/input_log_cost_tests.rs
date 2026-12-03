@@ -5,7 +5,7 @@
 //! harness does not capture; a debug run only checks the measurement itself at a small size.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use crate::input_log::LogInput;
+use crate::input_log::{Durable, LogInput, SessionLog};
 use crate::input_log_file::FileLog;
 use crate::runtime::{regional_adaptation_sha256, regional_step};
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
@@ -652,5 +652,185 @@ fn the_reused_pixel_digest_equals_the_digest_of_the_pixels_on_real_frames() {
         let hashed = oa_sha256::sha256(pixels);
         assert_eq!(frame.surveillance.frame_sha256, hashed, "second {second}");
         assert_eq!(crate::input_log::pixel_digest(&runtime, &frame), hashed);
+    }
+}
+
+/// The log's file with its own write and fsync timed, the two added into `lap` (write, fsync) for
+/// the call being measured. The session writes through it exactly as it writes to a plain file.
+struct TimedFile {
+    file: std::fs::File,
+    lap: std::rc::Rc<std::cell::Cell<[f64; 2]>>,
+}
+
+impl TimedFile {
+    fn add(&self, slot: usize, since: Instant) {
+        let mut lap = self.lap.get();
+        lap[slot] += since.elapsed().as_secs_f64() * 1000.0;
+        self.lap.set(lap);
+    }
+}
+
+impl Write for TimedFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let since = Instant::now();
+        let written = self.file.write(buf);
+        self.add(0, since);
+        written
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let since = Instant::now();
+        let flushed = self.file.flush();
+        self.add(0, since);
+        flushed
+    }
+}
+
+impl Durable for TimedFile {
+    fn make_durable(&mut self) -> std::io::Result<()> {
+        let since = Instant::now();
+        let made = self.file.sync_data();
+        self.add(1, since);
+        made
+    }
+}
+
+/// One measured frame of a long run: the frame without the log, with it, and the real log's own
+/// write and fsync inside the logged frame.
+struct Slow {
+    second: u32,
+    bare_ms: f64,
+    logged_ms: f64,
+    write_ms: f64,
+    sync_ms: f64,
+}
+
+fn spread(values: &[f64]) -> String {
+    let (p50, p99) = percentiles(values.to_vec());
+    let worst = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    format!("p50 {p50:.2}  p99 {p99:.2}  worst {worst:.2} ms")
+}
+
+/// A long run on a fresh log: the real log's own write and fsync are timed in every measured
+/// frame, the frame without the log is stepped beside it (alternating order), and the report says
+/// when the slow frames came. Batches are made one second at a time, so memory stays small.
+fn slow_disk_run(aircraft: usize, warmup: u32, frames: u32, label: &str) -> String {
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft,
+        variant: LoadVariant::Conus,
+    });
+    let view = centre_for(LoadVariant::Conus);
+    let dir = std::env::temp_dir().join(format!("oa-log-slow-{}-{label}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("slow.oalog");
+    let lap = std::rc::Rc::new(std::cell::Cell::new([0.0; 2]));
+    let mut bare = new_runtime(view, profile_for(true), false).unwrap();
+    let mut runtime = new_runtime(view, profile_for(true), false).unwrap();
+    let sink = TimedFile {
+        file: std::fs::File::create(&path).unwrap(),
+        lap: lap.clone(),
+    };
+    let mut session =
+        SessionLog::durable(regional_adaptation_sha256(&runtime), sink, 1 << 24, 1 << 32).unwrap();
+    let mut rows: Vec<Slow> = Vec::new();
+    for second in 1..=warmup + frames {
+        let batch = load.batch(second).unwrap();
+        let input = LogInput::Step {
+            batch: batch.clone(),
+            stamp: crate::commands::read_stamp(),
+        };
+        let (mut bare_ms, mut logged_ms) = (0.0, 0.0);
+        for pass in 0..2 {
+            let before = Instant::now();
+            if (pass == 0) == (second % 2 == 0) {
+                regional_step(&mut bare, &batch).unwrap();
+                bare_ms = before.elapsed().as_secs_f64() * 1000.0;
+            } else {
+                lap.set([0.0; 2]);
+                session.apply_live(&mut runtime, &input);
+                logged_ms = before.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
+        if second > warmup {
+            let [write_ms, sync_ms] = lap.get();
+            rows.push(Slow {
+                second,
+                bare_ms,
+                logged_ms,
+                write_ms,
+                sync_ms,
+            });
+        }
+    }
+    assert!(session.stop().is_none(), "the log stopped during the run");
+    let log_bytes = std::fs::metadata(&path).unwrap().len();
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
+    let column = |f: &dyn Fn(&Slow) -> f64| rows.iter().map(f).collect::<Vec<f64>>();
+    let added = column(&|r| r.logged_ms - r.bare_ms);
+    let bare_ms = column(&|r| r.bare_ms);
+    let (added50, _) = percentiles(added.clone());
+    let (bare50, _) = percentiles(bare_ms.clone());
+    let over = |limit: f64| -> Vec<u32> {
+        rows.iter()
+            .filter(|r| r.logged_ms - r.bare_ms > limit)
+            .map(|r| r.second)
+            .collect()
+    };
+    let (over20, over100) = (over(20.0), over(100.0));
+    let mut out = format!(
+        "slow disk run {label}: {aircraft} aircraft, {} measured frames (seconds {}..={}), log {:.0} MB written\n  frame without the log {}\n  added {} ; added p50 is {:.1}% of the bare frame p50 ({added50:.2} of {bare50:.1} ms)\n  real log write {}\n  real log fsync {}\n",
+        rows.len(),
+        warmup + 1,
+        warmup + frames,
+        log_bytes as f64 / 1_048_576.0,
+        spread(&bare_ms),
+        spread(&added),
+        100.0 * added50 / bare50,
+        spread(&column(&|r| r.write_ms)),
+        spread(&column(&|r| r.sync_ms)),
+    );
+    out.push_str(&format!(
+        "  frames over 20 ms added: {} at seconds {:?}\n  frames over 100 ms added: {} at seconds {:?}\n  real fsync over 20 ms: {} frames, over 100 ms: {} frames\n",
+        over20.len(),
+        over20,
+        over100.len(),
+        over100,
+        rows.iter().filter(|r| r.sync_ms > 20.0).count(),
+        rows.iter().filter(|r| r.sync_ms > 100.0).count(),
+    ));
+    if let (Some(first), Some(last)) = (over20.first(), over20.last()) {
+        let gaps: Vec<u32> = over20.windows(2).map(|w| w[1] - w[0]).collect();
+        out.push_str(&format!(
+            "  measured frames before the first over-20 ms frame: {}, after the last: {}; gaps in frames between over-20 ms frames: {:?}\n",
+            first - warmup - 1,
+            warmup + frames - last,
+            gaps
+        ));
+    } else {
+        out.push_str("  no frame over 20 ms added\n");
+    }
+    let step = bare50;
+    out.push_str(&format!(
+        "  a 200 ms fsync is {:.2} bare frame times ({step:.1} ms) and 0.20 of a one-second tick; the logged frame p50 is {:.1} ms of a 1000 ms tick\n",
+        200.0 / step,
+        percentiles(column(&|r| r.logged_ms)).0
+    ));
+    out
+}
+
+// Release only: the lane workflow with `release` and the filter `input_log_`.
+// REQ: OA-REG-006
+#[test]
+fn input_log_slow_disk_runs_at_ten_thousand_aircraft() {
+    if cfg!(debug_assertions) {
+        assert!(slow_disk_run(60, 2, 6, "debug").contains("slow disk run debug"));
+        return;
+    }
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for run in ["first", "second"] {
+        let _ = writeln!(std::io::stderr(), "{}", slow_disk_run(10_000, 12, 600, run));
     }
 }
