@@ -62,7 +62,11 @@ case "$mode" in
     # one shard lost their runner after about 80 minutes (ci 47043704419); the cause was not seen,
     # because a lost runner keeps no log.
     ulimit -v $((12 * 1024 * 1024))
-    cargo mutants "${packages[@]}" --in-diff "$out/safety-source.diff" \
+    # Round-robin, not the default consecutive ranges: the session crate's mutants take minutes
+    # each and sit together in the list, so ranges gave 19 shards of 2 to 16 minutes and 21 of 45
+    # to 120, and one was killed at the job's two-hour limit (ci 47067156246). Every mutant is
+    # still tested exactly once.
+    cargo mutants "${packages[@]}" --in-diff "$out/safety-source.diff" --sharding round-robin \
       --shard "${2:?shard index}/${3:?shard count}" --output "$out"
     ;;
   *)

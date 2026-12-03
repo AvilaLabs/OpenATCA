@@ -49,7 +49,7 @@ use oa_track::{
     NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The largest aircraft key: 24 address bits plus the non-ICAO bit 24 (`oa_adsb::NON_ICAO`). An
 /// anonymous address is tracked under its own key, never equal to an ICAO address.
@@ -400,6 +400,8 @@ pub struct Surveillance {
     /// The frame's row buffers, kept between frames so each frame reuses them instead of
     /// allocating and freeing them; `None` until the first frame, and after a frame that failed.
     frame_scratch: Option<FrameScratch>,
+    /// The frame's address index buffers, kept like `frame_scratch`.
+    frame_index: Option<FrameIndex>,
     overlay_base: Option<OverlayBase>,
     presentation_updates: usize,
     map_labels_yielded: usize,
@@ -857,6 +859,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         completed: source.completed,
         failed: source.failed,
         frame_scratch: None,
+        frame_index: None,
         overlay_base: source.overlay_base,
         presentation_updates: source.presentation_updates,
         map_labels_yielded: source.map_labels_yielded,
@@ -1017,11 +1020,11 @@ fn note_first_report(
 
 /// Before a frame: drops the first reports whose aircraft the tracker now holds confirmed, and
 /// expires those older than [`FIRST_REPORT_LIFETIME_NS`] (counted).
-fn settle_first_reports(s: &mut Surveillance, time_ns: i64, live: &BTreeSet<u32>) {
+fn settle_first_reports(s: &mut Surveillance, time_ns: i64, live: &[u32]) {
     s.first_reports_shown = 0;
     let mut expired = 0u64;
     s.first_reports.retain(|address, report| {
-        if live.contains(address) {
+        if live.binary_search(address).is_ok() {
             return false;
         }
         let aged = time_ns
@@ -1363,12 +1366,15 @@ pub(crate) struct SurveillanceTextRow {
 }
 
 /// The row buffers of one frame that do not leave the frame, each sized for `max_tracks` rows: the
-/// tracker snapshot, the conflict-alert rows and the terrain-warning rows. Cleared, not freed, at
-/// the end of a frame (OA-TRK-421 style buffer sizing; a full buffer is refused as it was).
+/// tracker snapshot, the conflict-alert rows, the terrain-warning rows and the two address lists
+/// the frame's accounting reads. Cleared, not freed, at the end of a frame (OA-TRK-421 style
+/// buffer sizing; a full buffer is refused as it was).
 struct FrameScratch {
     snapshot: TrackOutput,
     ca_rows: Vec<CaTrack>,
     msaw_rows: Vec<oa_msaw::MsawTrack>,
+    live_without_row: Vec<u32>,
+    live_now: Vec<u32>,
 }
 
 impl FrameScratch {
@@ -1377,6 +1383,8 @@ impl FrameScratch {
             snapshot: output_new(max_tracks),
             ca_rows: Vec::with_capacity(max_tracks),
             msaw_rows: Vec::with_capacity(max_tracks),
+            live_without_row: Vec::with_capacity(max_tracks),
+            live_now: Vec::with_capacity(max_tracks),
         }
     }
 
@@ -1386,6 +1394,41 @@ impl FrameScratch {
         self.snapshot.overflow = 0;
         self.ca_rows.clear();
         self.msaw_rows.clear();
+        self.live_without_row.clear();
+        self.live_now.clear();
+    }
+}
+
+/// One live confirmed track as the frame's index holds it: its address, its place in the tracker's
+/// slot order (so a repeated address resolves to the later one, as a map insert does) and the
+/// time of its newest source.
+#[derive(Clone, Copy)]
+struct LiveRow {
+    address: u32,
+    order: usize,
+    newest_ns: i64,
+}
+
+/// The address-ordered index of a frame: the newest row of each address stamped at the frame
+/// time (address, row index), and the live confirmed tracks. Sorted vectors that keep their room
+/// between frames, in place of the per-frame maps they replaced (RULESET C3); iteration order is
+/// the maps' (ascending address).
+struct FrameIndex {
+    latest: Vec<(u32, usize)>,
+    live: Vec<LiveRow>,
+}
+
+impl FrameIndex {
+    fn new(max_tracks: usize) -> Self {
+        Self {
+            latest: Vec::with_capacity(max_tracks),
+            live: Vec::with_capacity(max_tracks.saturating_add(1)),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.latest.clear();
+        self.live.clear();
     }
 }
 
@@ -1403,8 +1446,8 @@ struct PreparedFrameRows {
     duplicate_rows_replaced: u32,
     /// Live confirmed tracks that had no row stamped at the frame time, by address.
     live_without_row: Vec<u32>,
-    /// Every live confirmed track's address.
-    live_now: BTreeSet<u32>,
+    /// Every live confirmed track's address, ascending.
+    live_now: Vec<u32>,
 }
 
 struct ProductCycleContext<'a, 'policy, 'src> {
@@ -1881,6 +1924,7 @@ pub fn surveillance_new_with_profile_and_ca(
         completed: true,
         failed: false,
         frame_scratch: None,
+        frame_index: None,
         overlay_base: None,
         presentation_updates: 0,
         map_labels_yielded: 0,
@@ -2961,6 +3005,106 @@ fn replace_latest_row(
     Ok(replaced)
 }
 
+/// The newest row of each address stamped at the frame time, as `(address, row index)` ascending
+/// by address, written into `latest` (empty, with its room); the number of rows a later row of the
+/// same address replaced. Refused as before: a row the columns do not have, and more addresses
+/// than `max_tracks`. Rows are gathered and sorted in place; only when more rows than `max_tracks`
+/// are stamped at the frame time, or a column is short, is the exact map walk used instead (it
+/// allocates), so that every refusal is the one it always was.
+fn index_current_rows(
+    latest: &mut Vec<(u32, usize)>,
+    frame_output: &TrackOutput,
+    time_ns: i64,
+    max_tracks: usize,
+    hidden: impl Fn(u32) -> bool,
+) -> Result<u32, String> {
+    // C7: no more than MAX_DRAIN_ROWS records are scanned; only the current tick is admitted.
+    let mut in_room = true;
+    for (i, &time) in frame_output.t_ns.iter().enumerate() {
+        if time != time_ns {
+            continue;
+        }
+        let Ok(address) = required(&frame_output.addr, i) else {
+            in_room = false;
+            break;
+        };
+        if hidden(address) {
+            continue;
+        }
+        if latest.len() >= max_tracks {
+            in_room = false;
+            break;
+        }
+        latest.push((address, i));
+    }
+    if !in_room {
+        latest.clear();
+        let mut last = BTreeMap::new();
+        let mut replaced = 0u32;
+        for (i, &time) in frame_output.t_ns.iter().enumerate() {
+            if time == time_ns {
+                let address = required(&frame_output.addr, i)?;
+                if hidden(address) {
+                    continue;
+                }
+                if replace_latest_row(&mut last, address, i, max_tracks)? {
+                    replaced = replaced.saturating_add(1);
+                }
+            }
+        }
+        latest.extend(last);
+        return Ok(replaced);
+    }
+    let rows = latest.len();
+    latest.sort_unstable();
+    // Rows sort by (address, index): of a repeated address the last survives.
+    latest.dedup_by(|later, kept| {
+        let same = later.0 == kept.0;
+        if same {
+            *kept = *later;
+        }
+        same
+    });
+    Ok(u32::try_from(rows - latest.len()).unwrap_or(u32::MAX))
+}
+
+/// The live confirmed tracks as `(address, newest source time)` pairs, ascending by address, in
+/// `live` (empty, with its room). A repeated address keeps its later pair. At most `max_tracks + 1`
+/// pairs are read, so more than `max_tracks` addresses is refused without reading the rest.
+fn index_live_tracks(
+    live: &mut Vec<LiveRow>,
+    tracks: impl Iterator<Item = (u32, i64)>,
+    max_tracks: usize,
+) -> Result<(), String> {
+    live.extend(tracks.take(max_tracks.saturating_add(1)).enumerate().map(
+        |(order, (address, newest_ns))| LiveRow {
+            address,
+            order,
+            newest_ns,
+        },
+    ));
+    live.sort_unstable_by_key(|row| (row.address, row.order));
+    live.dedup_by(|later, kept| {
+        let same = later.address == kept.address;
+        if same {
+            *kept = *later;
+        }
+        same
+    });
+    if live.len() > max_tracks {
+        return Err("tracker live identity budget exceeded".into());
+    }
+    Ok(())
+}
+
+/// Forgets the ground transitions of aircraft that are not live.
+fn prune_ground_to_live(ground: &mut BTreeMap<u32, GroundCausality>, live: &[LiveRow]) {
+    ground.retain(|address, _| {
+        live.binary_search_by_key(address, |row| row.address)
+            .is_ok()
+    });
+}
+
 fn output_row(o: &TrackOutput, i: usize) -> Result<OutRow, String> {
     Ok(OutRow {
         t_ns: required(&o.t_ns, i)?,
@@ -3514,66 +3658,78 @@ fn prepare_current_frame_rows(
     {
         return Err("tracker output lost work".into());
     }
-    let mut last = BTreeMap::new();
-    let mut duplicate_rows_replaced = 0u32;
-    // C7: no more than MAX_DRAIN_ROWS records are scanned; only the current tick is admitted.
-    for (i, &time) in frame_output.t_ns.iter().enumerate() {
-        if time == time_ns {
-            let address = required(&frame_output.addr, i)?;
-            #[cfg(test)]
-            if s.test_hidden_rows.contains(&address) {
-                continue;
-            }
-            if replace_latest_row(&mut last, address, i, s.profile.max_tracks)? {
-                duplicate_rows_replaced = duplicate_rows_replaced.saturating_add(1);
-            }
-        }
-    }
-    let newest: BTreeMap<_, _> = tracker_live_iter(&s.tracker)
-        .take(s.profile.max_tracks + 1)
-        .collect();
-    if newest.len() > s.profile.max_tracks {
-        return Err("tracker live identity budget exceeded".into());
-    }
-    prune_ground_transitions(&mut s.ground_transitions, &newest);
-    prune_baro_evidence(&mut s.baro_seen, time_ns);
-    // Only rows stamped at the frame time reach the nets: a live confirmed track with none is
-    // counted, never silently absent.
-    let live_without_row: Vec<u32> = newest
-        .keys()
-        .copied()
-        .filter(|address| !last.contains_key(address))
-        .collect();
-    let live_now: BTreeSet<u32> = newest.keys().copied().collect();
     let mut scratch = s
         .frame_scratch
         .take()
         .unwrap_or_else(|| FrameScratch::new(s.profile.max_tracks));
     scratch.clear();
+    let mut index = s
+        .frame_index
+        .take()
+        .unwrap_or_else(|| FrameIndex::new(s.profile.max_tracks));
+    index.clear();
+    #[cfg(test)]
+    let hidden = |address: u32| s.test_hidden_rows.contains(&address);
+    #[cfg(not(test))]
+    let hidden = |_address: u32| false;
+    let duplicate_rows_replaced = index_current_rows(
+        &mut index.latest,
+        frame_output,
+        time_ns,
+        s.profile.max_tracks,
+        hidden,
+    )?;
+    index_live_tracks(
+        &mut index.live,
+        tracker_live_iter(&s.tracker),
+        s.profile.max_tracks,
+    )?;
+    prune_ground_to_live(&mut s.ground_transitions, &index.live);
+    prune_baro_evidence(&mut s.baro_seen, time_ns);
+    // Only rows stamped at the frame time reach the nets: a live confirmed track with none is
+    // counted, never silently absent.
+    let FrameScratch {
+        snapshot,
+        ca_rows,
+        msaw_rows,
+        mut live_without_row,
+        mut live_now,
+    } = scratch;
+    for row in &index.live {
+        live_now.push(row.address);
+        if index
+            .latest
+            .binary_search_by_key(&row.address, |&(address, _)| address)
+            .is_err()
+        {
+            live_without_row.push(row.address);
+        }
+    }
     let mut prepared = PreparedFrameRows {
         live_without_row,
         live_now,
-        snapshot: scratch.snapshot,
-        ca_rows: scratch.ca_rows,
-        tracks: Vec::with_capacity(s.profile.max_tracks),
-        flags: Vec::with_capacity(s.profile.max_tracks),
-        msaw_rows: scratch.msaw_rows,
+        snapshot,
+        ca_rows,
+        tracks: Vec::with_capacity(index.latest.len()),
+        flags: Vec::with_capacity(index.latest.len()),
+        msaw_rows,
         msaw_altitude_source_unknown: 0,
         ca_rate_unknown_rows: 0,
         msaw_rate_unknown_rows: 0,
         duplicate_rows_replaced,
     };
-    for (&address, &index) in &last {
+    for &(address, row_index) in &index.latest {
         append_current_track_row(
             s,
             time_ns,
             frame_output,
-            &newest,
+            &index.live,
             address,
-            index,
+            row_index,
             &mut prepared,
         )?;
     }
+    s.frame_index = Some(index);
     settle_first_reports(s, time_ns, &prepared.live_now);
     Ok(prepared)
 }
@@ -3582,15 +3738,18 @@ fn append_current_track_row(
     s: &Surveillance,
     time_ns: i64,
     frame_output: &TrackOutput,
-    newest: &BTreeMap<u32, i64>,
+    live: &[LiveRow],
     address: u32,
     index: usize,
     prepared: &mut PreparedFrameRows,
 ) -> Result<(), String> {
     let row = output_row(frame_output, index)?;
-    let source_ns = *newest
-        .get(&address)
-        .ok_or("emitted row has no live track")?;
+    let source_ns = live
+        .binary_search_by_key(&address, |row| row.address)
+        .ok()
+        .and_then(|at| live.get(at))
+        .ok_or("emitted row has no live track")?
+        .newest_ns;
     if source_ns > time_ns {
         return Err("tracker snapshot contains future source evidence".into());
     }
@@ -5132,6 +5291,8 @@ fn surveillance_finish_with_policy(
         snapshot,
         ca_rows,
         msaw_rows,
+        live_without_row,
+        live_now,
     });
     Ok(SurveillanceFrame {
         time_ns,
@@ -5204,7 +5365,7 @@ fn account_frame_loss(
     time_ns: i64,
     include_surveillance: bool,
     live_without_row: &[u32],
-    live_now: &BTreeSet<u32>,
+    live_now: &[u32],
 ) -> FrameLoss {
     let stats = *tracker_stats(&s.tracker);
     let delta = tracker_stats_delta(&stats, &s.loss.stats_prev);
@@ -7299,6 +7460,7 @@ mod tests {
     use super::*;
     use crate::track_counts::NotShownBasis;
 
+    mod frame_index_tests;
     mod furniture_tests;
     mod overlap_tests;
 
@@ -7443,7 +7605,11 @@ mod tests {
     #[test]
     fn unknown_rate_rows_reach_conflict_alert_and_terrain_warning_as_nan_and_are_counted() {
         let s = surveillance_new(test_model(), test_config(100.0)).expect("surveillance");
-        let newest = BTreeMap::from([(1_u32, 0_i64)]);
+        let newest = [LiveRow {
+            address: 1,
+            order: 0,
+            newest_ns: 0,
+        }];
         for (var, known) in [(180.0_f32, false), (1.0, true)] {
             let row = rate_row(O_HAS_ALT, -600.0, var);
             let mut out = output_new(1);
@@ -7459,7 +7625,7 @@ mod tests {
                 msaw_rate_unknown_rows: 0,
                 duplicate_rows_replaced: 0,
                 live_without_row: Vec::new(),
-                live_now: BTreeSet::new(),
+                live_now: Vec::new(),
             };
             append_current_track_row(&s, 0, &out, &newest, 1, 0, &mut prepared).expect("row");
             append_msaw_track(&s, 0, 1, row, 100.0, &mut prepared).expect("msaw row");
@@ -7520,7 +7686,11 @@ mod tests {
             assert_eq!(tracker_stats(&tracker).resyncs, 1);
             let (row, _, _) = oa_track::tracker_predict(&tracker, 7, resync_s * 1_000_000_000)
                 .expect("the resync's row");
-            let newest = BTreeMap::from([(7_u32, resync_s * 1_000_000_000_i64)]);
+            let newest = [LiveRow {
+                address: 7,
+                order: 0,
+                newest_ns: resync_s * 1_000_000_000_i64,
+            }];
             let mut prepared = PreparedFrameRows {
                 snapshot: output_new(1),
                 ca_rows: Vec::new(),
@@ -7532,7 +7702,7 @@ mod tests {
                 msaw_rate_unknown_rows: 0,
                 duplicate_rows_replaced: 0,
                 live_without_row: Vec::new(),
-                live_now: BTreeSet::new(),
+                live_now: Vec::new(),
             };
             let mut one = output_new(1);
             oa_track::output_push(&mut one, &row);
@@ -10297,7 +10467,7 @@ mod tests {
             msaw_rate_unknown_rows: 0,
             duplicate_rows_replaced: 0,
             live_without_row: Vec::new(),
-            live_now: BTreeSet::new(),
+            live_now: Vec::new(),
         };
         append_msaw_track(&s, 10 * SECOND_NS, 1, row, 100.0, &mut prepared).expect("msaw row");
         prepared.msaw_rows[0]
