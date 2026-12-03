@@ -262,15 +262,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--code-bank" if code_bank.is_none() => {
                 code_bank = Some(PathBuf::from(value(&mut index)?))
             }
-            "--idle" => {
-                let text = value(&mut index)?;
-                idle = text
-                    .parse::<u64>()
-                    .map_err(|_| "idle limit must be seconds")?;
-                if idle == 0 || idle > NATIVE_IDLE_LIMIT_SECONDS {
-                    return Err("idle limit must be 1..=300 seconds".into());
-                }
-            }
+            "--idle" => idle = parse_idle(value(&mut index)?)?,
             _ => return Err(format!("unknown, duplicated or misplaced option: {key}")),
         }
         index += 1;
@@ -330,6 +322,17 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         sector_config,
         code_bank,
     })
+}
+
+/// The native idle limit in seconds, 1 to 300.
+fn parse_idle(text: &str) -> Result<u64, String> {
+    let idle = text
+        .parse::<u64>()
+        .map_err(|_| "idle limit must be seconds")?;
+    if idle == 0 || idle > NATIVE_IDLE_LIMIT_SECONDS {
+        return Err("idle limit must be 1..=300 seconds".into());
+    }
+    Ok(idle)
 }
 
 /// The hold limits, both or neither, checked by the library's own rules.
