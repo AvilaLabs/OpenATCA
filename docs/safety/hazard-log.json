@@ -1139,7 +1139,8 @@
     "OA-FLT-064",
     "OA-DSP-130",
     "OA-FLT-065",
-    "OA-DSP-131"
+    "OA-DSP-131",
+    "OA-TRK-431"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -11777,7 +11778,8 @@
         "OA-TRK-420",
         "OA-DSP-119",
         "OA-TRK-429",
-        "OA-DSP-131"
+        "OA-DSP-131",
+        "OA-TRK-431"
       ],
       "source_refs": [
         {
@@ -12315,6 +12317,36 @@
           "requirement_id": "OA-DSP-131",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "a_code_conflict_row_shows_the_two_aircraft_tag_on_the_session_scope"
+        },
+        {
+          "requirement_id": "OA-TRK-431",
+          "file": "crates/oa-track/src/core/radar_split.rs",
+          "test_name": "two_radars_with_the_same_residual_never_raise"
+        },
+        {
+          "requirement_id": "OA-TRK-431",
+          "file": "crates/oa-track/src/core/radar_split.rs",
+          "test_name": "a_pair_900_m_apart_raises_once_both_have_six_plots_and_three_observations"
+        },
+        {
+          "requirement_id": "OA-TRK-431",
+          "file": "crates/oa-track/src/core/radar_split.rs",
+          "test_name": "the_bias_term_is_added_once_and_is_not_divided_by_the_plot_count"
+        },
+        {
+          "requirement_id": "OA-TRK-431",
+          "file": "crates/oa-track/src/core/radar_split.rs",
+          "test_name": "a_plot_after_a_turn_is_held_out_of_the_means"
+        },
+        {
+          "requirement_id": "OA-TRK-431",
+          "file": "crates/oa-track/tests/radar_split.rs",
+          "test_name": "the_detector_off_and_on_give_the_same_rows_but_for_its_flag"
+        },
+        {
+          "requirement_id": "OA-TRK-431",
+          "file": "crates/oa-track/tests/radar_split.rs",
+          "test_name": "a_single_aircraft_without_bias_raises_no_flag"
         }
       ],
       "proof_refs": [
@@ -21086,6 +21118,12 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "Two radars reporting different codes on one track can mean two aircraft drawn as one; the tag says so on the data block, in the block's ink, without changing the track or hiding any alert."
+    },
+    {
+      "id": "OA-TRK-431",
+      "function": "radar_only_split_flag",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "Two aircraft joined into one radar-only track show as one when the plots of two radars lie persistently apart; the flag shows it without changing the track, and the off-by-default switch that frees the later radar's plots can make a second track for one aircraft if the flag is false."
     }
   ],
   "unresolved_requirement_assessments": []

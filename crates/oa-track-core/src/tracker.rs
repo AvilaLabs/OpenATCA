@@ -888,7 +888,11 @@ pub fn tracker_set_code_conflict(t: &mut Tracker, key: u32, on: bool) -> bool {
         return false;
     };
     let held = col(&t.code_conflict, slot, 0) & !MARK_CODE;
-    put(&mut t.code_conflict, slot, held | u8::from(on) * MARK_CODE);
+    put(
+        &mut t.code_conflict,
+        slot,
+        held | (u8::from(on) * MARK_CODE),
+    );
     true
 }
 
@@ -900,7 +904,11 @@ pub fn tracker_set_radars_split(t: &mut Tracker, key: u32, on: bool) -> bool {
         return false;
     };
     let held = col(&t.code_conflict, slot, 0) & !MARK_SPLIT;
-    put(&mut t.code_conflict, slot, held | u8::from(on) * MARK_SPLIT);
+    put(
+        &mut t.code_conflict,
+        slot,
+        held | (u8::from(on) * MARK_SPLIT),
+    );
     true
 }
 

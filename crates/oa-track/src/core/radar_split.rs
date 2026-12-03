@@ -184,8 +184,8 @@ fn pair_stat(a: &RadarMean, b: &RadarMean, with_bias: bool) -> (f64, f64) {
         a.cov[2] / na + b.cov[2] / nb,
     ];
     if with_bias {
-        for (k, v) in c.iter_mut().enumerate() {
-            *v += a.bias[k] + b.bias[k];
+        for (v, (x, y)) in c.iter_mut().zip(a.bias.iter().zip(b.bias.iter())) {
+            *v += x + y;
         }
     }
     let det = c[0] * c[2] - c[1] * c[1];
@@ -327,7 +327,7 @@ impl TrackSplit {
             // A turn the filter lags in: this radar's track heading moved since its last plot.
             let turning = match (s.heading, heading) {
                 (Some(h0), Some(h1)) => {
-                    let d = (h1 - h0 + 540.0).rem_euclid(360.0) - 180.0;
+                    let d = oa_math::rem_euclid(h1 - h0 + 540.0, 360.0) - 180.0;
                     d.abs() > self_hold
                 }
                 _ => false,
@@ -478,6 +478,7 @@ mod tests {
         edges
     }
 
+    // REQ: OA-TRK-431
     #[test]
     fn two_radars_with_the_same_residual_never_raise() {
         let mut t = TrackSplit::new();
@@ -485,6 +486,7 @@ mod tests {
         assert_eq!(t.stat_run(), 0.0);
     }
 
+    // REQ: OA-TRK-431
     #[test]
     fn a_pair_900_m_apart_raises_once_both_have_six_plots_and_three_observations() {
         // 900 m apart with 100 m sigma and 6 plots each: 900^2 / (2 * 10^4 / 6) = 243 > 100.
@@ -499,6 +501,7 @@ mod tests {
         assert!(!t.frees(1));
     }
 
+    // REQ: OA-TRK-431
     #[test]
     fn the_bias_term_is_added_once_and_is_not_divided_by_the_plot_count() {
         let mk = |x: f64, n: u8| RadarMean {
@@ -525,6 +528,7 @@ mod tests {
         assert!((e[2] - b[0]).abs() < 1e-6);
     }
 
+    // REQ: OA-TRK-431
     #[test]
     fn a_plot_after_a_turn_is_held_out_of_the_means() {
         let mut t = TrackSplit::new();
@@ -539,6 +543,7 @@ mod tests {
         assert_eq!(t.slots[0].n, 4);
     }
 
+    // REQ: OA-TRK-431
     #[test]
     fn the_flag_clears_after_three_calm_observations_and_a_silent_radar_clears_it_at_once() {
         let mut t = TrackSplit::new();
@@ -576,6 +581,7 @@ mod tests {
         assert!(!t.frees(2));
     }
 
+    // REQ: OA-TRK-431
     #[test]
     fn bad_input_is_ignored_and_a_fifth_radar_takes_the_silent_one() {
         let mut t = TrackSplit::new();
@@ -613,6 +619,7 @@ mod tests {
         assert_eq!(t.radars_held(), 4);
     }
 
+    // REQ: OA-TRK-431
     #[test]
     fn the_statistic_is_the_difference_over_the_summed_mean_covariance() {
         let mk = |x: f64, n: u8| RadarMean {
