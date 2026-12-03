@@ -145,14 +145,11 @@ fn judge(a: &Ink, b: &Ink) -> Verdict {
     if (mark(a) && b.alert) || (mark(b) && a.alert) {
         return Verdict::None;
     }
-    let (alert, other) = if a.alert && !(b.alert && !a.alert) {
-        if b.alert {
-            return Verdict::Covered;
-        }
-        (a, b)
-    } else {
-        (b, a)
-    };
+    // Two alerts overlap whatever the layers; otherwise the alert is the one that is.
+    if a.alert && b.alert {
+        return Verdict::Covered;
+    }
+    let (alert, other) = if a.alert { (a, b) } else { (b, a) };
     if boxed(other) || mark(other) {
         return if other.layer >= alert.layer {
             Verdict::Covered

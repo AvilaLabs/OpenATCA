@@ -5644,6 +5644,7 @@ fn collect_map_text_rows(list: &DisplayList) -> Result<Vec<(usize, TextBounds)>,
     Ok(map_rows)
 }
 
+#[cfg(test)]
 fn collect_priority_text_bounds(
     list: &DisplayList,
     start: usize,
@@ -6500,11 +6501,18 @@ fn append_lost_notice(
     for row in 0..list.texts.x.len() {
         // Only the rows of the two alert lists: their size and layer, at their own columns and on
         // their rows' pitch.
-        let x = list.texts.x[row];
-        let on_list = list.texts.size[row] == CA_LIST_SIZE
-            && list.texts.layer[row] == CA_LABEL_LAYER
+        let (Some(&x), Some(&y), Some(&row_size), Some(&layer)) = (
+            list.texts.x.get(row),
+            list.texts.y.get(row),
+            list.texts.size.get(row),
+            list.texts.layer.get(row),
+        ) else {
+            continue;
+        };
+        let on_list = row_size == CA_LIST_SIZE
+            && layer == CA_LABEL_LAYER
             && (x == CA_LIST_MARGIN_PX * 16 || x == (width - CA_LIST_MARGIN_PX) * 16)
-            && (list.texts.y[row] - first_row_y) % (CA_LIST_PITCH_PX * 16) == 0;
+            && (y - first_row_y) % (CA_LIST_PITCH_PX * 16) == 0;
         if !on_list || text_at(list, row).is_empty() {
             continue;
         }
