@@ -96,7 +96,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-061** The `scale_tracks` profile holds 12,288 simultaneous tracks. On the pinned
   10,000-aircraft load, every frame keeps all 10,000 tracks with every loss and refusal count at
   zero, and a 60 s receipt gap at that load is accepted. Drawing the scope at this load is not
-  covered.
+  covered. The default run profile, and the operated console profile built on it, carry the same
+  track table (12,288), with the drain rows, alert and candidate tables, conflict-alert work budget,
+  flight table (8,192), receipt cutoff limit (8,192 events) and event total sized to match. They keep
+  the 512-frame retention and the drawn scope. They reserve about 121 MiB where the former 32-track
+  default reserved about 13 MiB, and the console writes all of it at start (OA-REG-063). The
+  operated console has no option to choose a smaller profile.
 - **OA-REG-062** In a recorded hour the session keeps, for each conflict alert, the first frame time at
   which each candidate presentation rule would have shown it: the conflict held for 0, 3, 6, 12 or 24 s;
   a time to loss of 30 s or less; loss current; or doubt (rate unknown, a cycle kept alive unevaluated, or
@@ -287,7 +292,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   whole's), the cutoffs that started late, the median cost of the measurement's own setup, and the
   resolution of the clock (`Instant`, the smallest step seen). Not measured here: a key waiting for the
   device loop's own poll, the display's presentation, queued flight entries that wait for the next cutoff, and
-  the console's 32-track profile. No response time limit is stated or enforced; the tool reports numbers.
+  the console's own profile (12,288 tracks, memory written at start). No response time limit is stated or enforced; the tool reports numbers.
   Input response is also measured at 5,000 and 10,000 synthetic aircraft, in release tests run on GitHub
   runners.
 

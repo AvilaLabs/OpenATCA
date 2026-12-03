@@ -30,7 +30,7 @@ it first.
 | 2026-12-02 | A full ADS-B queue refused the same 208 aircraft's reports every second | Unit or integration test (the 10,500-target capacity test) | Queue size raised on `wip/cap-fusion`; the spread of losses is open |
 | 2026-12-02 | A failed or full input log stopped the live session | Review (while writing the requirement text) | In progress on `wip/input-log` |
 | 2026-12-02 | The input log could be written up to 4 GiB but replayed only up to 1 GiB | Review (while writing the requirement text) | In progress on `wip/input-log` |
-| 2026-12-02 | The default regional profile held 32 tracks, far below the 10,000-aircraft target | Review (while sizing the capacity run) | On `wip/cap-10k` (e1a21c3) |
+| 2026-12-02 | The default regional profile held 32 tracks, far below the 10,000-aircraft target | Review (while sizing the capacity run) | In progress on `wip/cap-default` (from `wip/cap-10k`, e1a21c3) |
 | 2026-12-02 | The proof suite ran the nightly-tier proofs on every push, because the tier field was not applied there | Review (of the proof workflow) | On `wip/proof-tier` (e693364) |
 | 2026-12-02 | The controller tools, session and tracker tests left 111 mutants alive on the first train run | Mutation testing (17 shards) | In progress |
 | 2026-12-02 | Terrain warning's pressure-setting lookup caches gain entries all session and never evict, so memory grows over a shift (about 25 MiB after one hour) | Real-data run (resident memory attributed by address on the 13 Nov whole-US hour) | In progress |
