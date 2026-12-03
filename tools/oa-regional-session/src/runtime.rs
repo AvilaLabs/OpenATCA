@@ -562,6 +562,7 @@ impl RegionalRunProfile {
                 fixes_to_view_range: false,
                 frozen_limit_ns: surveillance::DEFAULT_FROZEN_LIMIT_NS,
                 scope_unit: None,
+                furniture: false,
             },
             max_flights: 8192,
             max_route_revisions: route::MAX_ROUTE_REVISIONS,
@@ -659,8 +660,13 @@ pub const DEFAULT_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile 
     prefault_at_start: false,
 };
 
-/// The profile of the operated console: the default capacities with the start-time prefault on.
+/// The profile of the operated console: the default capacities with the start-time prefault on and
+/// the coast list and status area drawn. No other profile draws them.
 pub const OPERATOR_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile {
+    surveillance: surveillance::SurveillanceProfile {
+        furniture: true,
+        ..surveillance::DEFAULT_SURVEILLANCE_PROFILE
+    },
     prefault_at_start: true,
     ..DEFAULT_REGIONAL_RUN_PROFILE
 };
@@ -2111,12 +2117,6 @@ pub fn regional_ca_control(
     let result = regional_alert_control(runtime, &mut audit, command);
     runtime.entry_audit = Some(audit);
     result
-}
-
-/// Draws no coast list or status area, for a test about something the furniture would only crowd.
-#[cfg(test)]
-pub(crate) fn regional_furniture_off_for_test(runtime: &mut RegionalRuntime) {
-    surveillance::surveillance_furniture_off_for_test(&mut runtime.surveillance);
 }
 
 /// Gives the session a terrain-inhibit duration limit, which no issued preset carries.

@@ -779,10 +779,6 @@ fn final_monitor_text_is_an_obstacle_to_data_blocks_and_unplaced_blocks_are_coun
     };
     let mut runtime = issued_runtime_in_view(&kord_model(), ADAPTATION, profile, view)
         .expect("the KORD pair starts on the compact canvas");
-    // Open finding: the status area stands on the conflict-alert list at the top right and the coast
-    // list on the low-altitude list at the top left (and, on a compact canvas, on the footer), so
-    // this scene is checked without the furniture until the layout of the two is decided.
-    crate::runtime::regional_furniture_off_for_test(&mut runtime);
     // Eleven parked aircraft on a 4 by 3 grid, 55 by 70 m apart, between the 27R course and the
     // NTZ where the blunder ends: in the corridor, out of the NTZ, standing still.
     let parked: Vec<Track> = (0..11)

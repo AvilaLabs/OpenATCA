@@ -827,9 +827,6 @@ fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
     assert!(mode_right < notice_left, "{mode_right} {notice_left}");
 
     let mut f = fixture_with(Some(PRESET), 778, 600);
-    // The scene stands tracks and alert labels where the furniture is drawn; this test is about the
-    // strip, and the furniture's layer under alert text has its own test.
-    crate::runtime::regional_furniture_off_for_test(&mut f.runtime);
     warm(&mut f.runtime);
     control(&mut f, &command(51, 5, pair_request(1, 30)));
     control(&mut f, &command(51, 5, area_request(30)));

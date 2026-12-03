@@ -287,6 +287,9 @@ pub struct SurveillanceProfile {
     /// corroborated flight owned by this unit draws as owned (white, full block), another unit's as
     /// not owned (green, limited block); `None` draws no ownership.
     pub scope_unit: Option<[u8; 8]>,
+    /// Draw the coast list and the status area (OA-DSP-108, OA-DSP-109). Absent (`false`) draws
+    /// neither; only the live console profile sets it.
+    pub furniture: bool,
 }
 
 /// Explicit timing configuration for report confirmation and track retention.
@@ -319,6 +322,7 @@ pub const DEFAULT_SURVEILLANCE_PROFILE: SurveillanceProfile = SurveillanceProfil
     fixes_to_view_range: false,
     frozen_limit_ns: DEFAULT_FROZEN_LIMIT_NS,
     scope_unit: None,
+    furniture: false,
 };
 const FEED_NAMES: [[u8; 8]; 5] = [
     *b"TRACK\0\0\0",
@@ -1986,7 +1990,7 @@ fn new_regional_scope(
     }
     // The regional scope draws the coast list and the status area (OA-DSP-108, OA-DSP-109) through
     // the replay's own functions. Their rows were reserved with the replay's lists above.
-    scope.furniture = true;
+    scope.furniture = profile.furniture;
     // Under the data blocks, so an alert tag over a row of the furniture stays on top.
     scope.furniture_layer = oa_display::core::traffic::LAYER_LEADER;
     let (family_text_rows, family_text_bytes) = alert_family_text_reservation()?;
@@ -2062,12 +2066,6 @@ pub fn surveillance_alert_control(
         audit,
         command,
     )
-}
-
-/// Draws no coast list or status area, for a test about something the furniture would only crowd.
-#[cfg(test)]
-pub(crate) fn surveillance_furniture_off_for_test(s: &mut Surveillance) {
-    s.scope.furniture = false;
 }
 
 /// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
@@ -7602,8 +7600,6 @@ mod tests {
     fn run_alt_conform(steps: &[(i32, Option<i32>)]) -> Result<Vec<(i32, u32, bool)>, String> {
         use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
         let mut s = new_surveillance();
-        // These tests read the block layer and the word `ALT`; the status area has its own tests.
-        s.scope.furniture = false;
         let assigned = std::cell::Cell::new(None);
         let mut selector = |track: &ObservedTrack, _| {
             Ok(TrafficBlockPolicy {
@@ -7743,8 +7739,6 @@ mod tests {
     fn a_no_altitude_track_renders_its_symbol_without_a_data_block() -> Result<(), String> {
         use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
         let mut s = new_surveillance();
-        // The block layer is counted below; the furniture shares it and is tested elsewhere.
-        s.scope.furniture = false;
         // 0x123456 has no altitude and no flight view: SymbolOnly. 0x123457 has 20,000 ft:
         // AltitudeOnly. Both at the same point, so their blocks would overlap if both existed.
         let mut selector = |track: &ObservedTrack, _| {

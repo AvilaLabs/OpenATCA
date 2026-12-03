@@ -130,10 +130,6 @@ fn the_composed_scope_draws_one_tracks_not_shown_row_on_the_track_loss_row_and_i
 /// approach path are not configured) and the data age are drawn by the session itself.
 fn every_notice_runtime(width: u32, height: u32) -> RegionalRuntime {
     let mut runtime = two_track_runtime(width, height);
-    // Open finding: the status area stands on the conflict-alert list at the top right and the coast
-    // list on the low-altitude list at the top left (and, on a compact canvas, on the footer), so
-    // this scene is checked without the furniture until the layout of the two is decided.
-    crate::runtime::regional_furniture_off_for_test(&mut runtime);
     surveillance::surveillance_force_data_blocks_for_test(&mut runtime.surveillance, 4096);
     for scan in 1_i64..=62 {
         let ks: &[u32] = if scan <= 2 { &[0, 1, 2] } else { &[1, 2] };
