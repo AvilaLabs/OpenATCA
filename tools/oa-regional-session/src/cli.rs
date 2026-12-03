@@ -3109,7 +3109,7 @@ mod recorded_hour_tests {
         let start = 1_800_000_000_000_000_000i64;
         assert_eq!(
             regional_cli_runtime_profile(RegionalCliProfile::Default).max_events_per_receipt,
-            MAX_EVENTS_PER_RECEIPT
+            RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
         );
         assert_eq!(
             regional_cli_runtime_profile(RegionalCliProfile::RecordedPeakRendered)

@@ -484,6 +484,40 @@ fn initial_flight_source_rows() -> u64 {
     .expect("bounded synthetic flight and route rows")
 }
 
+/// The quarantine item identity stride is the default profile's receipt cutoff limit.
+fn receipt_item_stride() -> u64 {
+    u64::try_from(oa_regional_session::runtime::DEFAULT_REGIONAL_RUN_PROFILE.max_events_per_receipt)
+        .unwrap()
+}
+
+/// The historic default profile (32 tracks, 32 flights, 256 events per receipt), for the tests
+/// that assert the 256-event receipt edge.
+fn small_edge_runtime() -> oa_regional_session::runtime::RegionalRuntime {
+    let model = synthetic_model().unwrap();
+    let bytes = oa_airspace::core::snapshot::encode(&model).unwrap();
+    oa_regional_session::regional_new_with_profile(
+        model,
+        oa_sha256::sha256(&bytes),
+        *b"ZAU1",
+        SurveillanceConfig {
+            centre_lat_e7: 410000000,
+            centre_lon_e7: -870000000,
+            range_nm: 180.0,
+        },
+        oa_regional_session::RegionalRunProfile {
+            surveillance: oa_regional_session::surveillance::DEFAULT_SURVEILLANCE_PROFILE,
+            max_flights: oa_regional_session::flight::MAX_DRIVER_FLIGHTS,
+            max_route_revisions: oa_regional_session::route::MAX_ROUTE_REVISIONS,
+            reclaim_current_route_by_key: false,
+            max_flight_log_entries: oa_regional_session::flight::MAX_DRIVER_LOG_ENTRIES,
+            max_total_events: oa_regional_session::session::MAX_SESSION_EVENTS,
+            max_events_per_receipt: MAX_EVENTS_PER_RECEIPT,
+            prefault_at_start: false,
+        },
+    )
+    .unwrap()
+}
+
 fn runtime() -> oa_regional_session::runtime::RegionalRuntime {
     runtime_with_model(synthetic_model().unwrap())
 }
@@ -828,7 +862,7 @@ fn la2014_extreme_altitude_survives_malformed_route_quarantine() {
         oa_quarantine::InputSource::FlightData
     );
     assert_eq!(refused.identity.source_instance, 1);
-    assert_eq!(refused.identity.item_id, 3_u64 << 8);
+    assert_eq!(refused.identity.item_id, 3 * receipt_item_stride());
     assert_eq!(
         refused.reasons.0,
         oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID
@@ -942,7 +976,10 @@ fn ambiguous_route_is_quarantined_and_following_healthy_item_commits() {
         frame.quarantine.records[0].reasons.0,
         oa_quarantine::REASON_WAYPOINT_NAME_AMBIGUOUS
     );
-    assert_eq!(frame.quarantine.records[0].identity.item_id, 3_u64 << 8);
+    assert_eq!(
+        frame.quarantine.records[0].identity.item_id,
+        3 * receipt_item_stride()
+    );
     assert_eq!(frame.quarantine.source_stats[0].queued, 1);
     assert_eq!(frame.quarantine.source_stats[1].accepted, 5);
     assert_eq!(frame.quarantine.source_stats[1].queued, 0);
@@ -1004,7 +1041,10 @@ fn staged_flight_adapter_refusal_does_not_advance_or_block_following_operation()
     .expect("a staged adapter refusal must permit a following valid operation");
 
     assert_eq!(frame.quarantine.records.len(), 1);
-    assert_eq!(frame.quarantine.records[0].identity.item_id, 3_u64 << 8);
+    assert_eq!(
+        frame.quarantine.records[0].identity.item_id,
+        3 * receipt_item_stride()
+    );
     assert_eq!(
         frame.quarantine.records[0].reasons.0,
         oa_quarantine::REASON_INPUT_INVALID
@@ -1118,9 +1158,9 @@ fn route_plan_mismatch_refuses_old_route_and_failed_frame_rolls_back_for_continu
 // REQ: OA-REG-019
 #[test]
 fn default_runtime_refuses_overfull_critical_cutoff_and_keeps_valid_continuation() {
-    let mut engine = runtime();
+    let mut engine = small_edge_runtime();
     confirmed(&mut engine);
-    let mut independent = runtime();
+    let mut independent = small_edge_runtime();
     confirmed(&mut independent);
     let overfull = ReceiptBatch {
         receipt_ns: 3 * SECOND,

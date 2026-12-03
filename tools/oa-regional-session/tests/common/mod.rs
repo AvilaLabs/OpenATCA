@@ -29,3 +29,19 @@ impl RunCopiedBinary for Command {
         }
     }
 }
+
+/// The historic default run profile (32 tracks, 32 flights, 256 events per receipt), for the
+/// tests that assert a capacity edge or compare against output recorded on that default.
+#[allow(dead_code)]
+pub fn small_edge_profile() -> oa_regional_session::RegionalRunProfile {
+    oa_regional_session::RegionalRunProfile {
+        surveillance: oa_regional_session::surveillance::DEFAULT_SURVEILLANCE_PROFILE,
+        max_flights: oa_regional_session::flight::MAX_DRIVER_FLIGHTS,
+        max_route_revisions: oa_regional_session::route::MAX_ROUTE_REVISIONS,
+        reclaim_current_route_by_key: false,
+        max_flight_log_entries: oa_regional_session::flight::MAX_DRIVER_LOG_ENTRIES,
+        max_total_events: oa_regional_session::session::MAX_SESSION_EVENTS,
+        max_events_per_receipt: oa_regional_session::session::MAX_EVENTS_PER_RECEIPT,
+        prefault_at_start: false,
+    }
+}

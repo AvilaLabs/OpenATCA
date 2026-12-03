@@ -69,8 +69,13 @@ fn operator(second: i64, sequence: u64, source: SourceKind) -> NormalizedEvent {
     event
 }
 
+/// These tests assert the 256-event receipt group edge, so they run on the small edge profile.
+fn runtime() -> RegionalRuntime {
+    runtime_with_profile_and_centre(SMALL_EDGE_TEST_PROFILE, *b"ZAU1")
+}
+
 fn analysis_only() -> RegionalRuntime {
-    let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
+    let mut profile = SMALL_EDGE_TEST_PROFILE;
     profile.surveillance.render_scope = false;
     runtime_with_profile_and_centre(profile, *b"ZAU1")
 }

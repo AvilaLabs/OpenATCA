@@ -1198,10 +1198,11 @@ mod tests {
         assert_eq!(frame.failure_kind, None);
     }
 
+    /// The bridge tests assert 32-row and 256-event edges, so they run on the small edge profile.
     fn regional(service: RegionalMsaw) -> crate::runtime::RegionalRuntime {
         let model = crate::cli::synthetic_model().unwrap();
         let sha = oa_sha256::sha256(&oa_airspace::core::snapshot::encode(&model).unwrap());
-        let mut runtime = crate::runtime::regional_new(
+        let mut runtime = crate::runtime::regional_new_with_profile(
             model,
             sha,
             *b"ZAU1",
@@ -1210,6 +1211,7 @@ mod tests {
                 centre_lon_e7: -870_000_000,
                 range_nm: 180.0,
             },
+            crate::runtime::SMALL_EDGE_TEST_PROFILE,
         )
         .unwrap();
         crate::runtime::regional_attach_msaw(&mut runtime, service).unwrap();

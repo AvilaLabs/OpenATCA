@@ -770,6 +770,20 @@ impl RegionalRunProfile {
     }
 }
 
+/// The historic default (32 tracks, 32 flights, 256 events per receipt), kept so the tests that
+/// assert a capacity edge, a refusal at the next row or an overflow keep testing a small edge.
+#[cfg(test)]
+pub const SMALL_EDGE_TEST_PROFILE: RegionalRunProfile = RegionalRunProfile {
+    surveillance: surveillance::DEFAULT_SURVEILLANCE_PROFILE,
+    max_flights: MAX_DRIVER_FLIGHTS,
+    max_route_revisions: route::MAX_ROUTE_REVISIONS,
+    reclaim_current_route_by_key: false,
+    max_flight_log_entries: MAX_DRIVER_LOG_ENTRIES,
+    max_total_events: crate::session::MAX_SESSION_EVENTS,
+    max_events_per_receipt: MAX_EVENTS_PER_RECEIPT,
+    prefault_at_start: false,
+};
+
 /// The default session carries the J1c load: the track table of [`RegionalRunProfile::scale_tracks`]
 /// (12,288, 1.23 times 10,000) with every table that hangs off it sized the same way (the output
 /// rows of one frame, the alert tables, the candidate-pair table, the conflict-alert work budget,
@@ -803,7 +817,7 @@ pub const DEFAULT_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile 
 pub const OPERATOR_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile {
     surveillance: surveillance::SurveillanceProfile {
         furniture: true,
-        ..surveillance::DEFAULT_SURVEILLANCE_PROFILE
+        ..DEFAULT_REGIONAL_RUN_PROFILE.surveillance
     },
     prefault_at_start: true,
     ..DEFAULT_REGIONAL_RUN_PROFILE
@@ -6146,7 +6160,7 @@ mod transaction_tests {
     // REQ: OA-RPL-037
     #[test]
     fn unmatched_phase_cutoff_over_u16_evidence_limit_is_source_only_and_does_not_poison() {
-        let mut engine = runtime();
+        let mut engine = try_runtime_with_profile(SMALL_EDGE_TEST_PROFILE).unwrap();
         let receipt_ns = 1_800_000_000_000_000_000;
         let before_sequence = engine.frame_sequence;
         let events = (1..=u64::from(u16::MAX) + 1)
@@ -6197,7 +6211,7 @@ mod transaction_tests {
             candidate_count - audit_capacity
         );
 
-        let mut compatibility = runtime();
+        let mut compatibility = try_runtime_with_profile(SMALL_EDGE_TEST_PROFILE).unwrap();
         let totals_before = regional_phase_candidate_totals(&compatibility);
         let audit_before = regional_last_cutoff_audit(&compatibility);
         assert!(regional_step(&mut compatibility, &batch).is_err());
@@ -6638,7 +6652,7 @@ mod transaction_tests {
     // REQ: OA-REG-019, OA-DSP-078
     #[test]
     fn msaw_family_fits_the_profile_edge_and_refuses_the_next_row() {
-        let mut edge_profile = DEFAULT_REGIONAL_RUN_PROFILE;
+        let mut edge_profile = SMALL_EDGE_TEST_PROFILE;
         edge_profile.surveillance.max_tracks = 32;
         edge_profile.surveillance.frame_width = 800;
         let mut edge_runtime = try_runtime_with_profile(edge_profile)
@@ -6701,7 +6715,7 @@ mod transaction_tests {
     // REQ: OA-REG-019, OA-DSP-078
     #[test]
     fn runtime_msaw_overflow_is_visible_audited_and_does_not_block_next_frame() {
-        let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
+        let mut profile = SMALL_EDGE_TEST_PROFILE;
         profile.surveillance.max_tracks = 32;
         let mut runtime = try_runtime_with_profile(profile).expect("32-row profile");
         let service = crate::msaw_bridge::regional_msaw_synthetic_for_profile(

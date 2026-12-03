@@ -39,7 +39,14 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // The four frame digests and the two CLI digests were then re-recorded for the conflict probe: the safety
 // stats in the frame text gained the probe_lines count; with that one field hidden each returns to the
 // value above, and every pixel digest is unchanged.
+//
+// The default profile is now the 12,288-track profile. The digests below were recorded on the
+// 32-track profile; the `SMALL_*` rows pin them on `small_edge_profile`, which is that profile.
+// The rows for the default profile stay at the old values until the re-recording is decided.
 const DEFAULT_FRAMES: &str = "f3a9d174d2bd6f3ea7a561071d50f54431abcaa74532d525ce8e6325e38232b3";
+const SMALL_DEFAULT_FRAMES: &str =
+    "f3a9d174d2bd6f3ea7a561071d50f54431abcaa74532d525ce8e6325e38232b3";
+const SMALL_MSAW_FRAMES: &str = "1dd4be2afffea77db309d80b513eba16e266c7675a2d0e48e55b69d6bddb4c9e";
 const DEFAULT_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
 const PEAK_FRAMES: &str = "f3a9d174d2bd6f3ea7a561071d50f54431abcaa74532d525ce8e6325e38232b3";
 const PEAK_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
@@ -177,6 +184,26 @@ fn synthetic_msaw_fixture_outputs_equal_the_copying_step() {
     let runtime = regional_new(model, sha, *b"ZAU1", config()).expect("runtime");
     let (frames, pixels) = run_fixture(runtime, MSAW_SESSION, true);
     assert_eq!(frames, MSAW_FRAMES);
+    assert_eq!(pixels, MSAW_PIXELS);
+}
+
+// REQ: OA-REG-018
+#[test]
+fn small_edge_profile_fixture_outputs_equal_the_copying_step() {
+    let (model, sha) = model_and_sha();
+    let runtime =
+        regional_new_with_profile(model, sha, *b"ZAU1", config(), common::small_edge_profile())
+            .expect("runtime");
+    let (frames, pixels) = run_fixture(runtime, SESSION, false);
+    assert_eq!(frames, SMALL_DEFAULT_FRAMES);
+    assert_eq!(pixels, DEFAULT_PIXELS);
+
+    let (model, sha) = model_and_sha();
+    let runtime =
+        regional_new_with_profile(model, sha, *b"ZAU1", config(), common::small_edge_profile())
+            .expect("runtime");
+    let (frames, pixels) = run_fixture(runtime, MSAW_SESSION, true);
+    assert_eq!(frames, SMALL_MSAW_FRAMES);
     assert_eq!(pixels, MSAW_PIXELS);
 }
 

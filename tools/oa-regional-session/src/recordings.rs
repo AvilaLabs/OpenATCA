@@ -3908,7 +3908,7 @@ mod tests {
         let normalized = serialize_recorded_events(events).expect("normalized events serialize");
         let model = crate::cli::synthetic_model().expect("synthetic replay model");
         let snapshot = oa_airspace::core::snapshot::encode(&model).expect("snapshot encodes");
-        let mut runtime = crate::runtime::regional_new(
+        let mut runtime = crate::runtime::regional_new_with_profile(
             model,
             oa_sha256::sha256(&snapshot),
             *b"ZAU1",
@@ -3917,6 +3917,7 @@ mod tests {
                 centre_lon_e7: -870_000_000,
                 range_nm: 180.0,
             },
+            crate::runtime::SMALL_EDGE_TEST_PROFILE,
         )
         .expect("runtime accepts synthetic replay model");
         let mut cursor = crate::session::session_cursor_new();

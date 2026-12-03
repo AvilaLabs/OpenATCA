@@ -11,12 +11,15 @@ use oa_regional_session::input_log::{
     LogReader, LogWriteError, LoggedSession,
 };
 use oa_regional_session::runtime::{
-    regional_adaptation_sha256, regional_new, regional_new_with_profile, RegionalRuntime,
+    regional_adaptation_sha256, regional_new_with_profile, RegionalRuntime,
 };
 use oa_regional_session::surveillance::SurveillanceConfig;
 use oa_regional_session::{
     parse_event_line, NormalizedEvent, ReceiptBatch, RegionalRunProfile, MAX_EVENTS_PER_RECEIPT,
 };
+
+#[allow(dead_code)]
+mod common;
 
 const SECOND: i64 = 1_000_000_000;
 const ROUTE: &str = "FIX:FIXA:K1:1:- DCT:FIXB:K1:1:-";
@@ -33,7 +36,14 @@ fn config() -> SurveillanceConfig {
 fn runtime() -> RegionalRuntime {
     let model = synthetic_model().unwrap();
     let bytes = oa_airspace::core::snapshot::encode(&model).unwrap();
-    regional_new(model, oa_sha256::sha256(&bytes), *b"ZAU1", config()).unwrap()
+    regional_new_with_profile(
+        model,
+        oa_sha256::sha256(&bytes),
+        *b"ZAU1",
+        config(),
+        common::small_edge_profile(),
+    )
+    .unwrap()
 }
 
 fn row(t: i64, seq: u64, source: &str, flight: u128, address: u32, body: &str) -> NormalizedEvent {
