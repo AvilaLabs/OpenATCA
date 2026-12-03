@@ -883,6 +883,9 @@ pub struct Fusion {
     /// Separate tracks per radar joined on evidence ([`local`]): `None` until a caller turns it on
     /// with [`fusion_set_local_tracks`]. Nothing in the default configuration turns it on.
     local: Option<Box<local::LocalState>>,
+    /// Adds the log of the determinant ratio of the plot-plus-track covariance to the plot's
+    /// own, to the cost of a pair ([`fusion_set_assoc_logdet`]). Off unless a caller turns it on.
+    assoc_logdet: bool,
     /// Per (key, radar): the time of that radar's newest plot the track took. A radar gives one
     /// plot per aircraft per scan, so a candidate of that radar whose latest plot is in a scan the
     /// track already took a plot in is another aircraft, not the track's; and the radars whose
@@ -1108,6 +1111,7 @@ fn fusion_new_profile(
         codes_max: CODE_RECORDS_MAX,
         split: None,
         local: None,
+        assoc_logdet: false,
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
@@ -2760,7 +2764,12 @@ fn assoc_plot(
             let cost = if rescued {
                 RESCUED_COST_FRACTION * GATE_TOTAL_CHI2
             } else {
-                (pc.dh + pc.dv).min(RESCUED_COST_FRACTION * GATE_TOTAL_CHI2)
+                let extra = if f.assoc_logdet {
+                    logdet_term(cov_f64(row.pos_cov_m2), cov_f64(conv.m.pos_cov_m2))
+                } else {
+                    0.0
+                };
+                (pc.dh + pc.dv + extra).min(RESCUED_COST_FRACTION * GATE_TOTAL_CHI2)
             };
             ra.pairs.push(Pair {
                 track: ti as u32,
@@ -2773,6 +2782,27 @@ fn assoc_plot(
     f.cand_buf = cand;
     ra.work += spent;
     spent
+}
+
+/// The log of the determinant of the track's forecast plus the plot's covariance over that of the
+/// plot alone, never below 0: what a plain chi-square leaves out, so that a track with a wide
+/// forecast does not look closer to a plot than one with a tight forecast at the same offset.
+fn logdet_term(track: [f64; 3], plot: [f64; 3]) -> f64 {
+    let ds =
+        (track[0] + plot[0]) * (track[2] + plot[2]) - (track[1] + plot[1]) * (track[1] + plot[1]);
+    let dz = plot[0] * plot[2] - plot[1] * plot[1];
+    if ds > 0.0 && dz > 0.0 {
+        oa_math::ln(ds / dz).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Turns the log-determinant term of the association cost on or off. Off by default and nothing
+/// in the crate turns it on; off, the costs, and so every output, are as they were. Call before
+/// any plot is fed.
+pub fn fusion_set_assoc_logdet(f: &mut Fusion, on: bool) {
+    f.assoc_logdet = on;
 }
 
 fn rank_assoc_candidates(
@@ -5204,6 +5234,31 @@ mod tests {
             + (f.scratch.vrate_var_fps2.capacity() * core::mem::size_of::<f32>()) as u64
             + (f.scratch.t_ns.capacity() * core::mem::size_of::<i64>()) as u64;
         assert!(owned >= floor, "{owned} < {floor}");
+    }
+
+    // REQ: OA-TRK-323
+    #[test]
+    fn the_logdet_term_is_zero_for_a_tight_track_and_grows_with_the_forecast() {
+        let plot = [100.0 * 100.0, 0.0, 100.0 * 100.0];
+        // A track as tight as nothing adds almost nothing; one as wide as the plot adds ln 4.
+        assert!(logdet_term([1.0, 0.0, 1.0], plot) < 1e-3);
+        let t = logdet_term(plot, plot);
+        assert!((t - 4.0f64.ln()).abs() < 1e-9, "{t}");
+        // Wider adds more; a covariance that is not positive adds nothing.
+        assert!(logdet_term([1e6, 0.0, 1e6], plot) > t);
+        assert_eq!(logdet_term(plot, [0.0, 0.0, 0.0]), 0.0);
+        assert_eq!(logdet_term([f64::NAN; 3], plot), 0.0);
+    }
+
+    // REQ: OA-TRK-323
+    #[test]
+    fn the_logdet_switch_is_off_by_default_and_set_by_its_setter() {
+        let mut f = make_fusion(|_| {});
+        assert!(!f.assoc_logdet);
+        fusion_set_assoc_logdet(&mut f, true);
+        assert!(f.assoc_logdet);
+        fusion_set_assoc_logdet(&mut f, false);
+        assert!(!f.assoc_logdet);
     }
 
     // REQ: OA-TRK-332

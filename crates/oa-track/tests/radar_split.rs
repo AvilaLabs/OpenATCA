@@ -64,6 +64,9 @@ enum Mode {
     LocalReg(f64),
     /// The calibrated join with this many plots in a window (delta 0.25 NM).
     Cal(usize),
+    /// The log-determinant term of the association cost, with local tracks at this distance
+    /// (0 for none).
+    LogDet(f64),
 }
 
 #[derive(Clone, Copy)]
@@ -141,8 +144,52 @@ struct Outcome {
     cal: oa_track::fusion::CalStats,
     /// Keys whose commonest aircraft in 200 to 270 s differs from that in 340 to 420 s.
     swapped_keys: usize,
+    /// Plots in runs of one or two of an aircraft other than the key's commonest.
+    stray_plots: usize,
+    /// Wrong joins (as `wrong_joins`) that ended on another aircraft than they began on, for
+    /// three plots or more.
+    stayed_keys: usize,
     /// The rows with the flag bit removed, for byte comparison.
     rows: Vec<(i64, u32, i32, i32, u16)>,
+    /// Diagnosis runs only: one record per plot.
+    events: Vec<Ev>,
+    /// Diagnosis runs only: the plots' assignments, `(t_ns, key, label, radar)`.
+    assigns: Vec<(i64, u32, u32, u16)>,
+}
+
+/// A live track as forecast to a plot's time before the plot reaches the tracker (diagnosis).
+#[derive(Clone, Default)]
+struct Cand {
+    key: u32,
+    /// The plot less the forecast position, east and north, metres.
+    d: (f64, f64),
+    /// The forecast position covariance (east, east-north, north), m2.
+    cov: [f64; 3],
+    /// Plain Mahalanobis distance squared of that offset against the forecast covariance alone.
+    chi2: f64,
+}
+
+/// What happened to one plot (diagnosis): its forensics row and the tracks near it.
+#[derive(Clone, Default)]
+struct Ev {
+    t_ns: i64,
+    radar: usize,
+    label: u32,
+    action: u8,
+    sel: u32,
+    sel_cost: f64,
+    alt: u32,
+    alt_cost: f64,
+    ambiguous: bool,
+    hold_run: u8,
+    forced: bool,
+    /// The plot's own aircraft: distance from the plot to it, and between the two aircraft, m.
+    plot_err_m: f64,
+    sep_m: f64,
+    /// Cross-range and range sigma of the radar at the plot, m.
+    sigma_cross_m: f64,
+    sigma_range_m: f64,
+    cands: Vec<Cand>,
 }
 
 /// An aircraft's east-north position and altitude (ft) at `t_s` seconds.
@@ -305,6 +352,13 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
 /// [`run`], optionally keeping a per-second trace of a Converge run.
 #[allow(clippy::too_many_lines)]
 fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
+    run_full(c, seed, mode, trace, false)
+}
+
+/// [`run_with`] with the diagnosis switch: association forensics on, and each plot's neighbouring
+/// tracks forecast to its time kept in `events`. It changes no decision.
+#[allow(clippy::too_many_lines)]
+fn run_full(c: Cell, seed: u64, mode: Mode, trace: bool, diag: bool) -> Outcome {
     let mut w = world(16, 8);
     let mut rng = Rng::from_seed(seed);
     let radars = [c.pair.0, c.pair.1];
@@ -392,13 +446,14 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     } else {
         end_s_env().map_or(300, |e| e + 3)
     };
-    let mut f = if c.reg {
+    let mut f = if c.reg || diag {
         let mut tc = oa_track::fusion::fusion_tracker_config(&oa_track::DEFAULT_CONFIG, &w.sites);
         tc.out_capacity = 1 << 18;
         tc.max_tracks = 4096;
         let mut cfg = oa_track::fusion::fusion_config(tc);
-        cfg.registration = true;
+        cfg.registration = c.reg;
         cfg.log_assign = true;
+        cfg.association_forensics = diag;
         oa_track::fusion::fusion_new_network(&cfg, &w.sites).unwrap()
     } else {
         network_fusion(&w.sites, true, 4096)
@@ -408,6 +463,10 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         Mode::Flag => fusion_set_radar_split(&mut f, true, false),
         Mode::Free => fusion_set_radar_split(&mut f, true, true),
         Mode::Local(m) => fusion_set_local_tracks(&mut f, true, m),
+        Mode::LogDet(m) => {
+            oa_track::fusion::fusion_set_assoc_logdet(&mut f, true);
+            fusion_set_local_tracks(&mut f, m > 0.0, m);
+        }
         Mode::Cal(win) => {
             fusion_set_local_tracks(&mut f, true, 0.25 * NM);
             oa_track::fusion::fusion_set_local_calibrated(&mut f, win, 0.25 * NM);
@@ -423,12 +482,18 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         aircraft: labels.len(),
         ..Outcome::default()
     };
+    let mut pending: Vec<Ev> = Vec::new();
     for sec in 1..=run_s {
         let until = sec * NS;
         for (si, list) in plots.iter().enumerate() {
             let mut to = next[si];
             while to < list.len() && list[to].time_ns < until {
                 to += 1;
+            }
+            if diag {
+                for p in &list[next[si]..to] {
+                    pending.push(snapshot(&w, &c, &f, si, p, &errs, &radars));
+                }
             }
             if to > next[si] {
                 assert!(fusion_plots_for_sensor(
@@ -470,6 +535,36 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             }
         }
         fusion_advance(&mut f, until, &mut out);
+        if diag {
+            let fo = oa_track::fusion::fusion_forensics(&f);
+            for i in 0..fo.t_ns.len() {
+                let at = pending.iter().position(|e| {
+                    e.t_ns == fo.t_ns[i]
+                        && e.label == fo.label[i]
+                        && e.radar == usize::from(fo.radar[i])
+                });
+                let mut e = at.map_or_else(
+                    || Ev {
+                        t_ns: fo.t_ns[i],
+                        label: fo.label[i],
+                        radar: usize::from(fo.radar[i]),
+                        ..Ev::default()
+                    },
+                    |a| pending.swap_remove(a),
+                );
+                e.action = fo.action[i];
+                e.sel = fo.selected_key[i];
+                e.sel_cost = fo.selected_cost[i];
+                e.alt = fo.alternate_key[i];
+                e.alt_cost = fo.alternate_cost[i];
+                e.ambiguous = fo.ambiguous[i];
+                e.hold_run = fo.hold_run[i];
+                e.forced = fo.forced[i];
+                o.events.push(e);
+            }
+            oa_track::fusion::fusion_clear_forensics(&mut f);
+            pending.clear();
+        }
         if c.reg && [60, 120, 180, 300].contains(&sec) {
             for (i, &r) in radars.iter().enumerate() {
                 if let Some((st, _)) = oa_track::fusion::fusion_registration(&f, r) {
@@ -537,6 +632,12 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     (o.joins, o.unjoins, o.refused) = (ls.joins, ls.unjoins, ls.refused);
     o.cal = ls.cal;
     let a = fusion_assign_log(&f);
+    if diag {
+        for i in 0..a.key.len() {
+            o.assigns
+                .push((a.t_ns[i], a.key[i], a.label[i], a.radar[i]));
+        }
+    }
     let mut by_key: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
     for i in 0..a.key.len() {
         by_key
@@ -553,6 +654,28 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         o.mixed_keys += usize::from(count.len() > 1);
         o.wrong_joins += usize::from(count.values().filter(|n| **n >= 3).count() > 1);
         let top = count.values().copied().max().unwrap_or(0);
+        {
+            let home = count
+                .iter()
+                .max_by_key(|&(l, n)| (*n, std::cmp::Reverse(*l)))
+                .map_or(0, |(l, _)| *l);
+            let mut runs: Vec<(u32, usize)> = Vec::new();
+            for (_, l) in v.iter() {
+                match runs.last_mut() {
+                    Some(r) if r.0 == *l => r.1 += 1,
+                    _ => runs.push((*l, 1)),
+                }
+            }
+            o.stray_plots += runs
+                .iter()
+                .filter(|r| r.0 != home && r.1 <= 2)
+                .map(|r| r.1)
+                .sum::<usize>();
+            if count.values().filter(|n| **n >= 3).count() > 1 {
+                let (first, last) = (runs[0].0, runs[runs.len() - 1]);
+                o.stayed_keys += usize::from(last.0 != first && last.1 >= 3);
+            }
+        }
         o.wrong_plots += v.len() - top;
         o.switches += v.windows(2).filter(|p| p[0].1 != p[1].1).count();
         let dominant = |lo: i64, hi: i64| {
@@ -570,6 +693,71 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         }
     }
     o
+}
+
+/// The live tracks near a plot, forecast to its time, and what the plot's own aircraft and the
+/// other one are doing (diagnosis).
+fn snapshot(
+    w: &World,
+    c: &Cell,
+    f: &Fusion,
+    si: usize,
+    p: &RadarPlot,
+    errs: &[Errs],
+    radars: &[usize],
+) -> Ev {
+    let ri = radars.iter().position(|&r| r == si).unwrap_or(0);
+    let g = oa_track::radar::radar_geom(&w.sites[si]);
+    let h = f64::from(p.alt_ft) * oa_track::radar::FT_M;
+    let mut e = Ev {
+        t_ns: p.time_ns,
+        radar: si,
+        label: p.label,
+        ..Ev::default()
+    };
+    let Ok(geo) = oa_track::radar::polar_to_geodetic(&g, p.range_m, p.az_deg, h) else {
+        return e;
+    };
+    let pp = project(&w.frame, geo.lat_deg, geo.lon_deg);
+    let t_s = (p.time_ns - errs[ri].clock_ns) as f64 / 1e9;
+    let (a, b) = (truth(w, c, 0, t_s), truth(w, c, 1, t_s));
+    let own = if p.label == 0 { a } else { b };
+    e.plot_err_m = ((pp.0 - own.0).powi(2) + (pp.1 - own.1).powi(2)).sqrt();
+    e.sep_m = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+    e.sigma_range_m = errs[ri].sigma_range_m;
+    e.sigma_cross_m = p.range_m * errs[ri].sigma_az_deg.to_radians();
+    for (k, _) in tracker_live(fusion_tracker(f)) {
+        let Some((row, _, _)) = tracker_predict(fusion_tracker(f), k, p.time_ns) else {
+            continue;
+        };
+        let q = project(
+            &w.frame,
+            f64::from(row.lat_e7) / 1e7,
+            f64::from(row.lon_e7) / 1e7,
+        );
+        let d = (pp.0 - q.0, pp.1 - q.1);
+        if d.0.hypot(d.1) > 8000.0 {
+            continue;
+        }
+        let cv = [
+            f64::from(row.pos_cov_m2[0]),
+            f64::from(row.pos_cov_m2[1]),
+            f64::from(row.pos_cov_m2[2]),
+        ];
+        let det = cv[0] * cv[2] - cv[1] * cv[1];
+        let chi2 = if det > 0.0 {
+            (cv[2] * d.0 * d.0 - 2.0 * cv[1] * d.0 * d.1 + cv[0] * d.1 * d.1) / det
+        } else {
+            f64::NAN
+        };
+        e.cands.push(Cand {
+            key: k,
+            d,
+            cov: cv,
+            chi2,
+        });
+    }
+    e
 }
 
 /// Aircraft flown in a cell of this kind.
@@ -1054,7 +1242,7 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         dups.iter().filter_map(|o| o.last_dup_s).sum::<i64>() as f64 / dups.len().max(1) as f64;
     let mut errs: Vec<f64> = outs.iter().flat_map(|o| o.errs.iter().copied()).collect();
     format!(
-        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {} | cal turn {} uncal {} unmeetable {} unresolved {} same {} latched {} refs {}\n",
+        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {} | cal turn {} uncal {} unmeetable {} unresolved {} same {} latched {} refs {} | stray plots {} stayed keys {}\n",
         dups.len(),
         outs.iter().map(|o| o.wrong_joins).sum::<usize>(),
         outs.iter().map(|o| o.switches).sum::<usize>(),
@@ -1071,6 +1259,8 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         outs.iter().map(|o| o.cal.same_obs).sum::<u64>(),
         outs.iter().map(|o| o.cal.latched).sum::<u64>(),
         outs.iter().map(|o| o.cal.refs_taken).sum::<u64>(),
+        outs.iter().map(|o| o.stray_plots).sum::<usize>(),
+        outs.iter().map(|o| o.stayed_keys).sum::<usize>(),
     )
 }
 
@@ -1143,6 +1333,8 @@ fn local_tracks_report() {
                     "off" => Mode::Off,
                     "free" => Mode::Free,
                     "reg" => Mode::LocalReg(400.0),
+                    "ld" => Mode::LogDet(0.0),
+                    "400ld" => Mode::LogDet(400.0),
                     v if v.starts_with("cal") => Mode::Cal(v[3..].parse().unwrap()),
                     v => Mode::Local(v.parse().unwrap()),
                 };
@@ -1265,4 +1457,206 @@ fn registration_report() {
         }
     }
     panic!("\n{text}");
+}
+
+/// Per wrong crossing run: the assignment history around the first wrong plot of each key, and
+/// the causes counted. `SET` (1 held out), `ERR`, `GEOM`, `REG` as for the local-tracks report,
+/// `JOIN` the join distance in metres (0 for off), `VERBOSE=1` to print every history. Report only.
+// REQ: OA-TRK-323
+#[test]
+#[ignore = "report: always fails to print"]
+#[allow(clippy::too_many_lines)]
+fn crossing_mix_diagnosis() {
+    let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+    let set: u64 = var("SET", "1").parse().unwrap();
+    let join: f64 = var("JOIN", "400").parse().unwrap();
+    let verbose = var("VERBOSE", "0") != "0";
+    let verbose_all = var("VERBOSE", "0") == "2";
+    let mut by_radar: BTreeMap<(u16, char), usize> = BTreeMap::new();
+    let mode = if join > 0.0 {
+        Mode::Local(join)
+    } else {
+        Mode::Off
+    };
+    let pair = if var("GEOM", "far") == "far" {
+        (7usize, 8usize)
+    } else {
+        near()
+    };
+    let c = Cell {
+        kind: Kind::Crossing,
+        pair,
+        sep_m: 0.0,
+        bias: 0.0,
+        err: var("ERR", "1") == "1",
+        smooth: false,
+        code: 0,
+        reg: var("REG", "1") == "1",
+    };
+    let mut text = String::new();
+    let mut causes: BTreeMap<String, usize> = BTreeMap::new();
+    let (mut wrong_keys, mut stayed, mut stray_keys, mut stray_plots, mut runs_wrong) =
+        (0, 0, 0, 0, 0);
+    let (mut stray_only_runs, mut stayed_runs) = (0, 0);
+    for seed in seeds(set) {
+        let o = run_full(c, seed, mode, false, true);
+        let mut by_key: BTreeMap<u32, Vec<(i64, u32, u16)>> = BTreeMap::new();
+        for &(t, k, l, r) in &o.assigns {
+            by_key.entry(k).or_default().push((t, l, r));
+        }
+        let mut home: BTreeMap<u32, u32> = BTreeMap::new();
+        for (k, v) in &mut by_key {
+            v.sort_unstable();
+            let mut n: BTreeMap<u32, usize> = BTreeMap::new();
+            for x in v.iter() {
+                *n.entry(x.1).or_default() += 1;
+            }
+            home.insert(
+                *k,
+                n.into_iter()
+                    .max_by_key(|&(l, m)| (m, std::cmp::Reverse(l)))
+                    .map_or(0, |x| x.0),
+            );
+        }
+        let (mut run_stayed, mut run_wrong) = (false, false);
+        for (k, v) in &by_key {
+            let mut n: BTreeMap<u32, usize> = BTreeMap::new();
+            for x in v {
+                *n.entry(x.1).or_default() += 1;
+            }
+            let is_wrong = n.values().filter(|m| **m >= 3).count() > 1;
+            // Plots in a run of at most two of a label other than the key's commonest one.
+            let h = home[k];
+            let labels: Vec<u32> = v.iter().map(|x| x.1).collect();
+            let mut i = 0;
+            let mut runs: Vec<(u32, usize)> = Vec::new();
+            while i < labels.len() {
+                let mut j = i;
+                while j < labels.len() && labels[j] == labels[i] {
+                    j += 1;
+                }
+                runs.push((labels[i], j - i));
+                i = j;
+            }
+            let short_other: usize = runs
+                .iter()
+                .filter(|r| r.0 != h && r.1 <= 2)
+                .map(|r| r.1)
+                .sum();
+            stray_plots += short_other;
+            if !is_wrong {
+                continue;
+            }
+            wrong_keys += 1;
+            run_wrong = true;
+            // The key ends on a label other than the one it began with, for three plots or more.
+            let first = labels[0];
+            let last_run = runs.last().copied().unwrap_or((first, 0));
+            let kept = last_run.0 != first && last_run.1 >= 3;
+            stayed += usize::from(kept);
+            stray_keys += usize::from(!kept);
+            run_stayed |= kept;
+            // First plot after the key's first run whose label differs from it.
+            let Some(fw) = labels.iter().position(|&l| l != first) else {
+                continue;
+            };
+            let (t_w, l_w, r_w) = v[fw];
+            let ev = o
+                .events
+                .iter()
+                .find(|e| e.t_ns == t_w && e.label == l_w && e.radar == usize::from(r_w));
+            let other = 1 - l_w;
+            let other_ev = o
+                .events
+                .iter()
+                .filter(|e| e.label == other && e.radar == usize::from(r_w))
+                .min_by_key(|e| (e.t_ns - t_w).abs());
+            let Some(e) = ev else { continue };
+            let sig = e.sigma_cross_m.max(e.sigma_range_m);
+            let own_trk = e
+                .cands
+                .iter()
+                .filter(|cd| home.get(&cd.key) == Some(&l_w) && cd.key != *k)
+                .min_by(|a, b| a.chi2.total_cmp(&b.chi2));
+            let chosen = e.cands.iter().find(|cd| cd.key == *k);
+            let other_present = other_ev.is_some_and(|x| (x.t_ns - t_w).abs() < 6 * NS);
+            let cause = if e.sep_m < 2.0 * sig {
+                "A separation under twice the radar's own plot sigma (cannot be told apart)"
+                    .to_string()
+            } else if e.forced {
+                "B hold ran out (forced plot)".to_string()
+            } else if own_trk.is_none() {
+                "C aircraft's own track not near (absent, lost or not yet formed)".to_string()
+            } else if let (Some(ot), Some(ch)) = (own_trk, chosen) {
+                if ot.chi2 < ch.chi2 {
+                    "D own track had the lower chi-square, plot went elsewhere (solver or cost cap)"
+                        .to_string()
+                } else {
+                    "E own track had the higher chi-square (noise, separation over the resolution)"
+                        .to_string()
+                }
+            } else {
+                "F chosen track not in the snapshot".to_string()
+            };
+            *causes.entry(cause.clone()).or_default() += 1;
+            text += &format!(
+                "seed {seed} key {k:x} radar {r_w} first wrong plot t={:.1}s label {l_w} (key began on {first}, commonest {h}) runs {runs:?} stayed {kept}\n   cause: {cause}\n   sep {:.0} m, sigma cross {:.0} range {:.0}, plot error {:.0} m, other aircraft's plot in this scan: {} ({}), action {} ambiguous {} hold_run {} forced {} sel {:x} cost {:.2} alt {:x} cost {:.2}\n",
+                t_w as f64 / 1e9, e.sep_m, e.sigma_cross_m, e.sigma_range_m, e.plot_err_m,
+                other_present, other_ev.map_or(-1, |x| x.action as i32),
+                e.action, e.ambiguous, e.hold_run, e.forced, e.sel & 0xffff, e.sel_cost, e.alt & 0xffff, e.alt_cost
+            );
+            *by_radar
+                .entry((r_w, cause.chars().next().unwrap_or('?')))
+                .or_default() += 1;
+            if verbose && (verbose_all || !cause.starts_with('A')) {
+                let mut near_evs: Vec<&Ev> = o
+                    .events
+                    .iter()
+                    .filter(|x| {
+                        x.label < 100
+                            && x.radar == usize::from(r_w)
+                            && (x.t_ns - t_w).abs() <= 30 * NS
+                    })
+                    .collect();
+                near_evs.sort_by_key(|x| x.t_ns);
+                for x in near_evs {
+                    text += &format!(
+                        "     t={:.1} label {} act {} sel {:x} c {:.1} alt {:x} c {:.1} amb {} hr {} forced {} sep {:.0} perr {:.0} |",
+                        x.t_ns as f64 / 1e9, x.label, x.action, x.sel & 0xffff, x.sel_cost, x.alt & 0xffff, x.alt_cost, x.ambiguous, x.hold_run, x.forced, x.sep_m, x.plot_err_m
+                    );
+                    for cd in x
+                        .cands
+                        .iter()
+                        .filter(|cd| home.get(&cd.key).is_some_and(|h| *h < 100))
+                    {
+                        text += &format!(
+                            " [{:x} home {} d ({:.0},{:.0}) sig ({:.0},{:.0}) chi2 {:.1}]",
+                            cd.key & 0xffff,
+                            home.get(&cd.key).copied().map_or(-1, |h| h as i64),
+                            cd.d.0,
+                            cd.d.1,
+                            cd.cov[0].sqrt(),
+                            cd.cov[2].sqrt(),
+                            cd.chi2
+                        );
+                    }
+                    text += "\n";
+                }
+            }
+        }
+        runs_wrong += usize::from(run_wrong);
+        stayed_runs += usize::from(run_stayed);
+        stray_only_runs += usize::from(run_wrong && !run_stayed);
+    }
+    let mut sum = String::new();
+    for (k, v) in &causes {
+        sum += &format!("{v:>4}  {k}\n");
+    }
+    for ((r, k), v) in &by_radar {
+        sum += &format!("radar {r} cause {k}: {v}\n");
+    }
+    panic!(
+        "\nset {set} err {} reg {} join {join} {}\nwrong keys (test's count) {wrong_keys}: ended on the other aircraft {stayed}, did not {stray_keys}; runs with any wrong key {runs_wrong} (stayed {stayed_runs}, stray only {stray_only_runs}); stray plots (runs of 1-2 plots of the other label) over all keys {stray_plots}\n{sum}\n{text}",
+        u8::from(c.err), u8::from(c.reg), if pair == (7, 8) { "far" } else { "near" }
+    );
 }
