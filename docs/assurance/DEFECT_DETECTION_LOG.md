@@ -59,3 +59,5 @@ it first.
 | 2026-12-03 | The stand-alone replay showed the age of the newest report heard, including ones the tracker refused, so an aircraft could look fresher than it was | Review (of the replay's measurement index) | 320c2c9 (OA-TRK-430) |
 | 2026-12-03 | The native console waited up to 25 ms on the VT signal before each input record and presented after every one, so one key press took several passes | Review (reading the device loop for the response time measurement) | 153dd2f, ad23d98 (OA-REG-016) |
 | 2026-12-03 | A range line, ring or separation tool on an aircraft that is not on the scope answered SET and drew nothing | Unit or integration test (the response time measurement's stricter check) | 97ca2ad (OA-DSP-117) |
+| 2026-12-03 | A flight's beacon code came back only when its table slot was reclaimed, which happens when the table is full, against OA-FLT-048; a test asserted the wrong behaviour. No program loaded a bank yet | Review (of the code bank wiring) | c6ce49a, 00ca9d6 |
+| 2026-12-03 | A flight refused a beacon code could stay without one while codes were free, until its own next operation | Review (of the code bank wiring) | 00ca9d6 |
