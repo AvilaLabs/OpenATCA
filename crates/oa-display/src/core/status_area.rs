@@ -17,7 +17,7 @@
 
 use crate::core::list::{push_text, DisplayError, DisplayList, ListCaps, ALIGN_RIGHT};
 use crate::core::palette;
-use crate::core::profile::{TextSizes, TEXT_SIZES_TODAY};
+use crate::core::profile::{follow_size, TextSizes, TEXT_SIZES_TODAY};
 use crate::core::project::Projection;
 use crate::core::text::{
     text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str, TextBuf,
@@ -154,6 +154,9 @@ pub fn build_status_area_with(
         .unwrap_or(i32::MAX)
         .saturating_add(TOP_PX)
         .saturating_mul(16);
+    let pitch = follow_size(PITCH_PX as u32, SIZE, sizes.status_area)
+        .and_then(|p| i32::try_from(p).ok())
+        .ok_or(DisplayError::BadView("status area row pitch overflows"))?;
     for (k, row) in status_area_rows(inputs).iter().enumerate() {
         if text_clipped(row) {
             return Err(DisplayError::BadView(
@@ -174,7 +177,7 @@ pub fn build_status_area_with(
             LAYER_BLOCK,
             text_str(row),
         )?;
-        y = y.saturating_add(PITCH_PX * 16);
+        y = y.saturating_add(pitch * 16);
     }
     Ok(())
 }

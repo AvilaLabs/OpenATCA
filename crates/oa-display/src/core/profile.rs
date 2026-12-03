@@ -151,6 +151,14 @@ pub struct TextSizes {
     pub strip_notice: u8,
 }
 
+/// A pitch or an anchor offset that follows its text size: `base + (size - base_size) * 7 / 6`
+/// whole pixels, the line pitch of the 14 px row at size 10 grown by 7/6 px per size step. It is
+/// `base` at `base_size`, and a size under `base_size` never shrinks it. `None` on overflow.
+pub fn follow_size(base: u32, base_size: u8, size: u8) -> Option<u32> {
+    let steps = u32::from(size.saturating_sub(base_size));
+    base.checked_add(steps.checked_mul(7)? / 6)
+}
+
 /// Today's sizes: each constant, in the module that draws it. What `text_sizes(None)` returns.
 pub const TEXT_SIZES_TODAY: TextSizes = TextSizes {
     block: crate::core::traffic::BLOCK_SIZE,

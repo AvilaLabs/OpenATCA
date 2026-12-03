@@ -6,7 +6,7 @@
 use crate::core::font::{text_width_units, CAP_HEIGHT};
 use crate::core::list::{push_text, DisplayError, DisplayList, ListCaps, ALIGN_RIGHT};
 use crate::core::palette;
-use crate::core::profile::{TextSizes, TEXT_SIZES_TODAY};
+use crate::core::profile::{follow_size, TextSizes, TEXT_SIZES_TODAY};
 use crate::core::project::Projection;
 use crate::core::text::{text_clipped, text_new, text_push_char, text_push_str, text_str, TextBuf};
 
@@ -21,6 +21,14 @@ pub const LAYER_OWNERSHIP: u8 = 13;
 pub const STATUS_SIZE: u8 = 10;
 const RIGHT_PAD_PX: i32 = 8;
 const STATUS_TEXT_FROM_BOTTOM_PX: i32 = 42;
+
+/// The distance of the line's top from the frame bottom at `size`: 42 px at today's size, and
+/// larger text starts higher by [`follow_size`], so its bottom edge stays where today's is.
+fn from_bottom_px(size: u8) -> Result<i32, DisplayError> {
+    follow_size(STATUS_TEXT_FROM_BOTTOM_PX as u32, STATUS_SIZE, size)
+        .and_then(|p| i32::try_from(p).ok())
+        .ok_or(DisplayError::BadView("ownership row anchor overflows"))
+}
 
 /// The transfer state that belongs to a flight, with its current owner supplied separately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +142,7 @@ pub fn ownership_line_fits_with(
     sizes: &TextSizes,
 ) -> Result<bool, DisplayError> {
     check_identifiers(line)?;
-    if i64::from(proj.height) - i64::from(STATUS_TEXT_FROM_BOTTOM_PX)
+    if i64::from(proj.height) - i64::from(from_bottom_px(sizes.ownership)?)
         < i64::from(proj.top_inset) + 8
     {
         return Ok(false);
@@ -329,7 +337,7 @@ pub fn build_ownership_line_with(
     sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
     check_identifiers(line)?;
-    if i64::from(proj.height) - i64::from(STATUS_TEXT_FROM_BOTTOM_PX)
+    if i64::from(proj.height) - i64::from(from_bottom_px(sizes.ownership)?)
         < i64::from(proj.top_inset) + 8
     {
         return Err(DisplayError::BadView(
@@ -356,7 +364,7 @@ pub fn build_ownership_line_with(
         .saturating_sub(RIGHT_PAD_PX * 16);
     let text_y = i32::try_from(proj.height)
         .unwrap_or(i32::MAX)
-        .saturating_sub(STATUS_TEXT_FROM_BOTTOM_PX)
+        .saturating_sub(from_bottom_px(sizes.ownership)?)
         .saturating_mul(16);
     push_text(
         l,

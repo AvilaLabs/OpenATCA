@@ -8,7 +8,7 @@ use crate::core::font::{text_block_bounds_px, TextBounds};
 use crate::core::interaction::preflight_text_room;
 use crate::core::list::{push_text, DisplayError, DisplayList, ALIGN_LEFT};
 use crate::core::palette;
-use crate::core::profile::{TextSizes, TEXT_SIZES_TODAY};
+use crate::core::profile::{follow_size, TextSizes, TEXT_SIZES_TODAY};
 use crate::core::text::{
     text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str, TextBuf,
 };
@@ -307,21 +307,25 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
 
 /// As [`regional_status_plan`], with the strip's four row sizes taken from `sizes`.
 pub fn regional_status_plan_with(sizes: &TextSizes) -> Result<RegionalStatusPlan, DisplayError> {
+    let pitch = |base: u32, base_size: u8, size: u8| {
+        follow_size(base, base_size, size)
+            .ok_or(DisplayError::BadView("status strip row pitch overflows"))
+    };
     let mode_style = RowStyle {
         size: sizes.strip_mode,
-        pitch_px: STRIP_ROW_PITCH_PX,
+        pitch_px: pitch(STRIP_ROW_PITCH_PX, MODE_ROW_SIZE, sizes.strip_mode)?,
         colour: palette::TEXT,
         max_chars: MODE_ROW_MAX_CHARS,
     };
     let alert_style = RowStyle {
         size: sizes.strip_alert,
-        pitch_px: STRIP_ROW_PITCH_PX,
+        pitch_px: pitch(STRIP_ROW_PITCH_PX, ALERT_ROW_SIZE, sizes.strip_alert)?,
         colour: palette::ALERT,
         max_chars: HEADING_ROW_MAX_CHARS,
     };
     let safety_style = RowStyle {
         size: sizes.strip_safety,
-        pitch_px: SAFETY_ROW_PITCH_PX,
+        pitch_px: pitch(SAFETY_ROW_PITCH_PX, SAFETY_ROW_SIZE, sizes.strip_safety)?,
         colour: palette::ALERT,
         max_chars: SAFETY_ROW_MAX_CHARS,
     };
@@ -331,12 +335,16 @@ pub fn regional_status_plan_with(sizes: &TextSizes) -> Result<RegionalStatusPlan
     };
     let notice_style = RowStyle {
         size: sizes.strip_notice,
-        pitch_px: NOTICE_ROW_PITCH_PX,
+        pitch_px: pitch(
+            NOTICE_ROW_PITCH_PX,
+            DATA_BLOCK_NOTICE_SIZE,
+            sizes.strip_notice,
+        )?,
         colour: palette::ALERT,
         max_chars: DATA_BLOCK_NOTICE_MAX_CHARS,
     };
     let console_style = RowStyle {
-        pitch_px: CONSOLE_ROW_PITCH_PX,
+        pitch_px: pitch(CONSOLE_ROW_PITCH_PX, MODE_ROW_SIZE, sizes.strip_mode)?,
         ..mode_style
     };
     let track_loss_style = RowStyle {
