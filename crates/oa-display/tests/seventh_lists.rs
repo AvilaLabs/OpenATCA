@@ -45,14 +45,9 @@ fn build_coast_list_at_draws_the_rows_and_counts_them() {
     // Heading plus the one row.
     assert_eq!(l.texts.x.len(), 2);
     let mut l2 = list_new(coast_caps()).unwrap();
-    let st2 = build_coast_list_at_with(
-        &mut l2,
-        &[e],
-        0,
-        50,
-        &oa_display::profile::TEXT_SIZES_TODAY,
-    )
-    .unwrap();
+    let st2 =
+        build_coast_list_at_with(&mut l2, &[e], 0, 50, &oa_display::profile::TEXT_SIZES_TODAY)
+            .unwrap();
     assert_eq!(st, st2);
     assert_eq!(l.texts.y, l2.texts.y);
 }

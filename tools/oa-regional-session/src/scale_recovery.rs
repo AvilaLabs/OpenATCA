@@ -149,6 +149,14 @@ pub fn speed_milli(session_seconds: u32, wall_ns: u64) -> Option<u128> {
         .then(|| u128::from(session_seconds) * u128::from(SECOND_NS) * 1000 / u128::from(wall_ns))
 }
 
+/// The clocks the log gives cutoff `second`: whole seconds, so `second` s in both.
+pub(crate) fn second_stamp(second: u32) -> Stamp {
+    Stamp {
+        wall_ms: i64::from(second) * 1000,
+        monotonic_ns: u64::from(second) * SECOND_NS,
+    }
+}
+
 /// Runs the load for `config.warmup_s + config.seconds` cutoffs through a runtime with a new
 /// input log at `log` (and its evidence file beside it). A log that stops is an error.
 pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
@@ -158,10 +166,7 @@ pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
     let mut live_ns = 0u64;
     for second in 1..=config.warmup_s + config.seconds {
         let batch = load.batch(second)?;
-        let stamp = Stamp {
-            wall_ms: i64::from(second) * 1000,
-            monotonic_ns: u64::from(second) * SECOND_NS,
-        };
+        let stamp = second_stamp(second);
         let before = Instant::now();
         file.apply_strict(&mut runtime, &LogInput::Step { batch, stamp })?;
         live_ns = live_ns.saturating_add(elapsed_ns(before));
@@ -333,3 +338,7 @@ fn first_frame(log: &Path, dir: &Path, spawn: &mut dyn Spawn) -> Result<(u64, St
 #[cfg(test)]
 #[path = "scale_recovery_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "scale_recovery_seventh_tests.rs"]
+mod seventh_tests;

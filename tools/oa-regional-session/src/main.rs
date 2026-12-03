@@ -78,7 +78,13 @@ struct ReplayArgs {
 }
 
 fn arguments() -> Result<Arguments, CliError> {
-    let mut args = env::args_os().skip(1);
+    arguments_from(env::args_os().skip(1))
+}
+
+/// The arguments after the program name.
+fn arguments_from(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<Arguments, CliError> {
     let command = args.next().ok_or(CliError::Usage)?;
     let replay_log = command.to_str() == Some("replay-log");
     let execute = match command.to_str() {
@@ -114,12 +120,9 @@ fn arguments() -> Result<Arguments, CliError> {
     let mut route = RouteArgs::default();
     let mut crda = None;
     let mut code_bank = None;
-    let mut count = 0;
+    // No count of arguments is kept: every flag is taken once (a repeat falls to the refusal arm),
+    // and there are fewer than 64 flags, so the loop ends within 64 turns on its own.
     while let Some(arg) = args.next() {
-        count += 1;
-        if count > 64 {
-            return Err(CliError::Usage);
-        }
         match arg.to_str() {
             Some("--input") if input.is_none() => input = args.next().map(PathBuf::from),
             Some("--out") if output.is_none() => output = args.next().map(PathBuf::from),
@@ -1788,3 +1791,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "main_seventh_tests.rs"]
+mod seventh_tests;

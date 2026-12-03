@@ -11,7 +11,6 @@
 //! (RULESET B6); no limit is enforced.
 
 use crate::alert_control::{AlertControlCommand, AlertControlRequest, CA_SUPPRESS_NS};
-use crate::entry_audit::Stamp;
 use crate::input_log::{Evidence, LogInput, Outcome};
 use crate::input_log_file::FileLog;
 use crate::operator::{ctl_label, parse_action, Action};
@@ -23,7 +22,6 @@ use crate::scale_run::{centre_for, new_runtime, percentile, profile_for, RunConf
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const SECOND_NS: u64 = 1_000_000_000;
 /// The console row holds this many printable bytes.
 const ROW_BYTES: usize = 128;
 /// The most intervals a run takes: each uses at most 4 of the profile's 8,192 console redraws.
@@ -424,7 +422,7 @@ impl Console {
                     .ok_or("the session has no table of holds")?;
                 let mut shown = list.row().unwrap_or_else(|| "HOLDS 0".to_owned());
                 for text in &list.lines {
-                    if shown.len() + 3 + text.len() + 10 <= ROW_BYTES {
+                    if fits_list_row(shown.len(), text.len()) {
                         shown.push_str(" | ");
                         shown.push_str(text);
                     }
@@ -514,10 +512,7 @@ pub fn measure_with(
         fault,
     };
     let step = |console: &mut Console, second: u32| -> Result<(), String> {
-        let stamp = Stamp {
-            wall_ms: i64::from(second) * 1000,
-            monotonic_ns: u64::from(second) * SECOND_NS,
-        };
+        let stamp = crate::scale_recovery::second_stamp(second);
         let batch = load.batch(second)?;
         let applied = console
             .log
@@ -541,7 +536,7 @@ pub fn measure_with(
     for k in 0..run.seconds {
         let slot = start + period * k;
         sleep_until(slot);
-        if Instant::now().saturating_duration_since(slot) > period / 10 {
+        if is_late(Instant::now().saturating_duration_since(slot), period) {
             late += 1;
         }
         step(&mut console, run.warmup_s + 1 + k)?;
@@ -562,7 +557,7 @@ pub fn measure_with(
         let pixels = regional_pixels(&console.runtime)?.to_vec();
         console.baseline = pixels;
         setups.push(elapsed_ns(before_setup, Instant::now()));
-        let delivered = slot + Duration::from_nanos(draw.offset_ns(period_ns));
+        let delivered = delivered_at(slot, draw.offset_ns(period_ns));
         let line = match fault {
             Fault::Line(faulty, text) if faulty == kind => text.to_owned(),
             _ if kind == Kind::DisplayOnly => kind.line(
@@ -616,6 +611,26 @@ pub fn measure_with(
     })
 }
 
+/// Whether one more hold text, after `shown` bytes of the row, still fits the row: a separator
+/// of 3 bytes before it and 10 bytes kept free after it.
+fn fits_list_row(shown: usize, text: usize) -> bool {
+    shown + 3 + text + 10 <= ROW_BYTES
+}
+
+/// A cutoff is late when it began over a tenth of the period after its slot.
+fn is_late(lag: Duration, period: Duration) -> bool {
+    lag > period / 10
+}
+
+/// The moment the command of the slot is delivered: `offset_ns` after the slot begins.
+fn delivered_at(slot: Instant, offset_ns: u64) -> Instant {
+    slot + Duration::from_nanos(offset_ns)
+}
+
 #[cfg(test)]
 #[path = "scale_response_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "scale_response_seventh_tests.rs"]
+mod seventh_tests;

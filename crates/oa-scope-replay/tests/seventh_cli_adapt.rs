@@ -65,7 +65,10 @@ fn a_profile_value_is_plain_decimal_digits_only() {
     for bad in ["+250", "-1", "2 50", "0x10", "25a", "", " 250"] {
         let text = format!("pitch_um {bad}\ndistance_mm 600\n");
         let e = parse_position_profile(&text).unwrap_err();
-        assert_eq!(e, "position profile line 1: bad value for pitch_um", "{bad:?}");
+        assert_eq!(
+            e, "position profile line 1: bad value for pitch_um",
+            "{bad:?}"
+        );
     }
     assert_eq!(
         parse_position_profile("pitch_um 250\ndistance_mm 600\n")
