@@ -239,7 +239,7 @@ fn wls(pts: &[(f64, f64, f64)], degree: usize) -> Option<(f64, f64, f64, usize)>
     }
     let (a, b, c, var_a) = if degree == 1 {
         let det = s0 * s2 - s1 * s1;
-        if !(det > 0.0) {
+        if det.is_nan() || det <= 0.0 {
             return None;
         }
         (
@@ -250,7 +250,7 @@ fn wls(pts: &[(f64, f64, f64)], degree: usize) -> Option<(f64, f64, f64, usize)>
         )
     } else {
         let det = s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s3 * s2) + s2 * (s1 * s3 - s2 * s2);
-        if !(det.abs() > 0.0) {
+        if det.is_nan() || det.abs() <= 0.0 {
             return None;
         }
         let da = r0 * (s2 * s4 - s3 * s3) - s1 * (r1 * s4 - s3 * r2) + s2 * (r1 * s3 - s2 * r2);
