@@ -255,7 +255,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   `seal-allow` that is not added here, and its report says so. Speed is exact integer arithmetic in
   thousandths and prints truncated to milliseconds; a replay of 0 ns prints its speed as unknown with that
   reason. The file was just written, so the operating system's page cache is warm unless the caller drops it.
-  No checkpoint is used and no time limit is enforced: the tool reports a number.
+  No checkpoint is used and no time limit is enforced: the tool reports a number. Recovery is also measured at 5,000 and 10,000 synthetic aircraft, in release tests run
+  on GitHub runners.
 - **OA-REG-080** `regional-scale-load --input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N
   [--period-ms N] [--keep]` measures the time from a command being delivered to the pixels that show it. It runs
   the synthetic scale load (no recording, no FAA data) through the real runtime with the scope drawn, a
@@ -287,6 +288,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   resolution of the clock (`Instant`, the smallest step seen). Not measured here: a key waiting for the
   device loop's own poll, the display's presentation, queued flight entries that wait for the next cutoff, and
   the console's 32-track profile. No response time limit is stated or enforced; the tool reports numbers.
+  Input response is also measured at 5,000 and 10,000 synthetic aircraft, in release tests run on GitHub
+  runners.
 
 ## Recorded-day streaming (oa-regional-session)
 
