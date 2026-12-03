@@ -50,6 +50,7 @@ packages=(
   --package oa-sector-check
   --package oa-adsb-check
   --package oa-terminal-aids
+  --package oa-route-conform
 )
 case "$mode" in
   list)
