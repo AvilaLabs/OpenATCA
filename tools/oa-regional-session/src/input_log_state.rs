@@ -48,6 +48,7 @@ impl DigestWriter {
         self.pending.clear();
     }
 
+    #[inline]
     fn put(&mut self, bytes: &[u8]) {
         self.total = self
             .total
@@ -287,10 +288,11 @@ fn identity(w: &mut DigestWriter, value: &FlightIdentity) {
         centre,
         plan_id,
     } = value;
-    bytes(w, gufi);
+    // Fixed-size arrays: their length is their type, so no length is written.
+    w.put(gufi);
     w.u32(*aircraft_address);
-    bytes(w, centre);
-    bytes(w, plan_id);
+    w.put(centre);
+    w.put(plan_id);
 }
 
 fn target_view(w: &mut DigestWriter, value: &TargetView) {
@@ -376,7 +378,7 @@ fn suppressed(w: &mut DigestWriter, value: &Suppressed) {
 
 fn feed(w: &mut DigestWriter, value: &FeedStatus) {
     let FeedStatus { name, state } = value;
-    bytes(w, name);
+    w.put(name);
     match state {
         FeedState::Live => w.u8(0),
         FeedState::Slow { age_ms } => {
@@ -504,6 +506,15 @@ pub(crate) fn list_bytes(frame: &mut RegionalFrame) -> Vec<(&'static str, u64)> 
         (
             "flight_operations",
             size(&|w| list(w, &lists.flight_operations, flight_apply)),
+        ),
+        (
+            "flights",
+            size(&|w| {
+                w.len(lists.flights.len());
+                for row in &lists.flights {
+                    flight_row(w, row, vertical.get(row.vertical_profile));
+                }
+            }),
         ),
     ];
     lists.restore(frame);
