@@ -99,7 +99,7 @@ use crate::radar::{
     site_check, Bias, Converted, RadarError, RadarGeom, RadarPlot, RadarSite, FT_M, NONE_ALT,
     NONE_CODE, NO_BIAS,
 };
-use crate::radar_split::{bias_cov, SplitEdge, TrackSplit, SPLIT_RECORDS_MAX};
+use crate::radar_split::{bias_cov, SplitEdge, SplitPlot, TrackSplit, SPLIT_RECORDS_MAX};
 use crate::registration::{
     reg_bias, reg_new_with, reg_offer, reg_predict, reg_residual, reg_sample, RegSample, RegState,
     Residual,
@@ -3751,8 +3751,6 @@ struct SplitState {
     table: FixedMap<u32, TrackSplit>,
     /// Leave the plots of the later radar of a split track free ([`fusion_set_radar_split`]).
     free_plots: bool,
-    /// The heading change that holds a plot out of the means ([`crate::radar_split::SPLIT_HOLD_DEG`]).
-    hold_deg: f64,
     onsets: u64,
     evicted: u64,
     table_full: u64,
@@ -3784,20 +3782,11 @@ pub fn fusion_set_radar_split(f: &mut Fusion, on: bool, free_plots: bool) {
     f.split = on.then(|| SplitState {
         table: FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2)),
         free_plots,
-        hold_deg: crate::radar_split::SPLIT_HOLD_DEG,
         onsets: 0,
         evicted: 0,
         table_full: 0,
         freed_plots: 0,
     });
-}
-
-/// Sets the heading change, degrees, above which a plot is held out of the radars-split means
-/// (infinite for never). A measurement knob; call after [`fusion_set_radar_split`].
-pub fn fusion_set_radar_split_hold(f: &mut Fusion, deg: f64) {
-    if let Some(s) = f.split.as_mut() {
-        s.hold_deg = deg;
-    }
 }
 
 /// The radars-split detector's counters.
@@ -3817,15 +3806,6 @@ pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
 /// off or the track has no record. For measurement; no decision reads it.
 pub fn fusion_split_stat(f: &Fusion, key: u32) -> Option<f64> {
     f.split.as_ref()?.table.get(&key).map(TrackSplit::stat_run)
-}
-
-/// [`fusion_split_stat`] of the first version of the statistic (no bias term, a 100 m floor).
-pub fn fusion_split_stat_old(f: &Fusion, key: u32) -> Option<f64> {
-    f.split
-        .as_ref()?
-        .table
-        .get(&key)
-        .map(TrackSplit::stat_old_run)
 }
 
 /// Whether the plots of `radar` are left free of the track `key` (the detector is on with
@@ -3850,20 +3830,6 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
     let Some(period_ns) = f.sites.get(radar).map(|s| s.period_ns) else {
         return;
     };
-    let Ok((row, _, _)) = tracker_predict_checked(&f.tracker, key, m.toa_ns) else {
-        return;
-    };
-    let frame = frame_new(f64::from(row.lat_e7) / 1.0e7, f64::from(row.lon_e7) / 1.0e7);
-    let (e, n) = project(
-        &frame,
-        f64::from(m.lat_e7) / 1.0e7,
-        f64::from(m.lon_e7) / 1.0e7,
-    );
-    let cov = cov_f64(m.pos_cov_m2);
-    let bias = bias_cov(p.range_m, p.az_deg);
-    let (ve, vn) = (f64::from(row.vel_east_mps), f64::from(row.vel_north_mps));
-    let heading = (oa_math::hypot(ve, vn) > 1.0)
-        .then(|| oa_math::rem_euclid(oa_math::atan2(ve, vn).to_degrees(), 360.0));
     let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
     let Some(st) = f.split.as_mut() else {
         return;
@@ -3873,9 +3839,7 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
             let tracker = &f.tracker;
             st.table.retain(|k, _| tracker_has_key(tracker, *k));
         }
-        let mut fresh = TrackSplit::new();
-        fresh.set_hold_deg(st.hold_deg);
-        if st.table.len() >= SPLIT_RECORDS_MAX || !st.table.insert(key, fresh) {
+        if st.table.len() >= SPLIT_RECORDS_MAX || !st.table.insert(key, TrackSplit::new()) {
             st.table_full = st.table_full.saturating_add(1);
             return;
         }
@@ -3883,7 +3847,21 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
     let Some(entry) = st.table.get_mut(&key) else {
         return;
     };
-    let obs = entry.observe(radar16, m.toa_ns, period_ns, [e, n], [cov, bias], heading);
+    let origin = *entry.origin_e7().get_or_insert((m.lat_e7, m.lon_e7));
+    entry.set_origin_e7(origin);
+    let frame = frame_new(f64::from(origin.0) / 1.0e7, f64::from(origin.1) / 1.0e7);
+    let (east_m, north_m) = project(
+        &frame,
+        f64::from(m.lat_e7) / 1.0e7,
+        f64::from(m.lon_e7) / 1.0e7,
+    );
+    let plot = SplitPlot {
+        east_m,
+        north_m,
+        cov: cov_f64(m.pos_cov_m2),
+        bias: bias_cov(p.range_m, p.az_deg),
+    };
+    let obs = entry.observe(radar16, m.toa_ns, period_ns, &plot);
     if obs.evicted {
         st.evicted = st.evicted.saturating_add(1);
     }
