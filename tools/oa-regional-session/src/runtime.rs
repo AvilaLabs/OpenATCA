@@ -5984,10 +5984,8 @@ mod transaction_tests {
     fn recorded_profile_is_separate_and_stays_within_predeclared_bounds() {
         let default = DEFAULT_REGIONAL_RUN_PROFILE;
         // The default carries the J1c load: 10,000 simultaneous tracks fit with headroom.
-        assert_eq!(
-            default.surveillance.max_tracks,
-            surveillance::MAX_OFFLINE_TRACKS
-        );
+        // Literal values: an expectation read from the code under test would not catch a wrong one.
+        assert_eq!(default.surveillance.max_tracks, 12_288);
         assert!(default.surveillance.max_tracks > 10_000);
         let mut scale = RegionalRunProfile::scale_tracks_rendered().surveillance;
         scale.max_frames = surveillance::MAX_FRAMES;
@@ -5998,14 +5996,8 @@ mod transaction_tests {
             surveillance::TrackerTimingProfile::DefaultV1
         );
         assert_eq!(default.max_flights, 8192);
-        assert_eq!(
-            default.max_total_events,
-            crate::session::MAX_RECORDED_PROFILE_EVENTS
-        );
-        assert_eq!(
-            default.max_events_per_receipt,
-            RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT
-        );
+        assert_eq!(default.max_total_events, 10_000_000);
+        assert_eq!(default.max_events_per_receipt, 8192);
 
         let recorded = RegionalRunProfile::recorded_peak();
         assert_eq!(

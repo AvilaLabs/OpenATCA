@@ -484,12 +484,6 @@ fn initial_flight_source_rows() -> u64 {
     .expect("bounded synthetic flight and route rows")
 }
 
-/// The quarantine item identity stride is the default profile's receipt cutoff limit.
-fn receipt_item_stride() -> u64 {
-    u64::try_from(oa_regional_session::runtime::DEFAULT_REGIONAL_RUN_PROFILE.max_events_per_receipt)
-        .unwrap()
-}
-
 /// The historic default profile (32 tracks, 32 flights, 256 events per receipt), for the tests
 /// that assert the 256-event receipt edge.
 fn small_edge_runtime() -> oa_regional_session::runtime::RegionalRuntime {
@@ -862,7 +856,8 @@ fn la2014_extreme_altitude_survives_malformed_route_quarantine() {
         oa_quarantine::InputSource::FlightData
     );
     assert_eq!(refused.identity.source_instance, 1);
-    assert_eq!(refused.identity.item_id, 3 * receipt_item_stride());
+    // The item id is the cutoff number times the default receipt limit, 8,192, written out here and not read from the profile.
+    assert_eq!(refused.identity.item_id, 3 * 8192);
     assert_eq!(
         refused.reasons.0,
         oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID
@@ -976,10 +971,7 @@ fn ambiguous_route_is_quarantined_and_following_healthy_item_commits() {
         frame.quarantine.records[0].reasons.0,
         oa_quarantine::REASON_WAYPOINT_NAME_AMBIGUOUS
     );
-    assert_eq!(
-        frame.quarantine.records[0].identity.item_id,
-        3 * receipt_item_stride()
-    );
+    assert_eq!(frame.quarantine.records[0].identity.item_id, 3 * 8192);
     assert_eq!(frame.quarantine.source_stats[0].queued, 1);
     assert_eq!(frame.quarantine.source_stats[1].accepted, 5);
     assert_eq!(frame.quarantine.source_stats[1].queued, 0);
@@ -1041,10 +1033,7 @@ fn staged_flight_adapter_refusal_does_not_advance_or_block_following_operation()
     .expect("a staged adapter refusal must permit a following valid operation");
 
     assert_eq!(frame.quarantine.records.len(), 1);
-    assert_eq!(
-        frame.quarantine.records[0].identity.item_id,
-        3 * receipt_item_stride()
-    );
+    assert_eq!(frame.quarantine.records[0].identity.item_id, 3 * 8192);
     assert_eq!(
         frame.quarantine.records[0].reasons.0,
         oa_quarantine::REASON_INPUT_INVALID
