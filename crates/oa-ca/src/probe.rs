@@ -470,8 +470,10 @@ struct Known {
 
 impl Known {
     fn note(&mut self, miss_m: f64, index: usize) {
-        if miss_m < self.miss_m || (miss_m == self.miss_m && index < self.index) {
+        if miss_m < self.miss_m {
             *self = Known { miss_m, index };
+        } else if miss_m == self.miss_m {
+            self.index = usize::min(self.index, index);
         }
     }
 
