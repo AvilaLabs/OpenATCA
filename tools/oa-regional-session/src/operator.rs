@@ -3293,6 +3293,11 @@ mod entry_console_tests {
         );
         assert_eq!(parse_action("CA_RESTORE 7"), Ok(Action::CaRestore(7)));
         assert!(parse_action("CA_SUPPRESS 0").is_err());
+        assert_eq!(
+            parse_action("CA_SUPPRESS 01ffffff"),
+            Ok(Action::CaSuppress(0x01ff_ffff))
+        );
+        assert!(parse_action("CA_SUPPRESS 02000000").is_err());
         assert!(parse_action("CA_SUPPRESS zz").is_err());
         assert!(parse_action("CA_RESTORE -1").is_err());
         assert_eq!(parse_action("ENTER"), Ok(Action::Enter));

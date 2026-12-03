@@ -92,7 +92,7 @@
   stays but is never used as sure. A valid value clears the mark. The session view carries the marks;
   a workstation entry authorized by the owner or the handoff is refused as `OWNER IN DOUBT` or
   `HANDOFF IN DOUBT`; a clearance in doubt reaches the predictor as unavailable and an owner in doubt
-  as unknown.
+  as unknown. On the scope an owner in doubt is drawn as unknown ownership.
 - **OA-FLT-046** SFDPS messages the decoder could not fit are counted as `not_decoded`; a run with any
   is `INCOMPLETE` in the report and in the audit footer.
 - **OA-FLT-047** A position with no time is counted as `no_position_time`, and one more than 60 s older
