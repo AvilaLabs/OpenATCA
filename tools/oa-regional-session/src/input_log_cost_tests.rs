@@ -25,6 +25,59 @@ struct Cost {
     free_ms: (f64, f64),
     logged_ms: (f64, f64),
     added_ms: (f64, f64),
+    /// The worst frames by added time, with what else happened in them (empty at small sizes).
+    worst: String,
+}
+
+/// This thread's page faults and involuntary context switches, from /proc (no dependency).
+#[derive(Clone, Copy, Default)]
+struct Os {
+    minor: u64,
+    major: u64,
+    involuntary: u64,
+}
+
+impl Os {
+    fn read() -> Self {
+        let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap_or_default();
+        // After the command name in parentheses: state is field 3, minflt 10, majflt 12.
+        let rest: Vec<&str> = stat
+            .rsplit_once(')')
+            .map_or("", |p| p.1)
+            .split_whitespace()
+            .collect();
+        let field = |n: usize| rest.get(n - 3).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let status = std::fs::read_to_string("/proc/thread-self/status").unwrap_or_default();
+        let involuntary = status
+            .lines()
+            .find_map(|l| l.strip_prefix("nonvoluntary_ctxt_switches:"))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        Self {
+            minor: field(10),
+            major: field(12),
+            involuntary,
+        }
+    }
+
+    fn since(self, before: Self) -> Self {
+        Self {
+            minor: self.minor - before.minor,
+            major: self.major - before.major,
+            involuntary: self.involuntary - before.involuntary,
+        }
+    }
+}
+
+/// One measured frame: both passes, the OS counters of each, and the log's stages repeated on a
+/// shadow file for the same frame (encode, record hash, write, fsync, state digest, evidence).
+struct Frame {
+    index: usize,
+    bare_ms: f64,
+    logged_ms: f64,
+    bare_os: Os,
+    logged_os: Os,
+    stages_ms: [f64; 6],
 }
 
 fn percentiles(mut values: Vec<f64>) -> (f64, f64) {
@@ -53,26 +106,73 @@ fn measure(aircraft: usize, warmup: u32, frames: u32) -> Cost {
     let mut runtime = new_runtime(view, profile_for(true), false).unwrap();
     let mut log = FileLog::create(&path, regional_adaptation_sha256(&runtime)).unwrap();
     let (mut free, mut logged) = (Vec::new(), Vec::new());
+    let mut shadow = std::fs::File::create(dir.join("shadow")).unwrap();
+    let mut shadow_evidence =
+        std::io::BufWriter::new(std::fs::File::create(dir.join("shadow.ev")).unwrap());
+    let mut frames_seen: Vec<Frame> = Vec::new();
     for (index, batch) in batches.iter().enumerate() {
         let input = LogInput::Step {
             batch: batch.clone(),
             stamp: crate::commands::read_stamp(),
         };
         let (mut bare_ms, mut logged_ms) = (0.0, 0.0);
+        let (mut bare_os, mut logged_os) = (Os::default(), Os::default());
+        let mut applied = None;
         for pass in 0..2 {
+            let os_before = Os::read();
+            let before = Instant::now();
             if (pass == 0) == (index % 2 == 0) {
-                let before = Instant::now();
                 regional_step(&mut bare, batch).unwrap();
                 bare_ms = before.elapsed().as_secs_f64() * 1000.0;
+                bare_os = Os::read().since(os_before);
             } else {
-                let before = Instant::now();
-                log.apply(&mut runtime, &input);
+                applied = Some(log.apply(&mut runtime, &input));
                 logged_ms = before.elapsed().as_secs_f64() * 1000.0;
+                logged_os = Os::read().since(os_before);
             }
         }
         if index >= warmup as usize {
             free.push(bare_ms);
             logged.push(logged_ms);
+            let mut stages_ms = [0.0; 6];
+            if let Some(Some(frame)) = applied.as_mut().map(|a| a.frame.as_deref_mut()) {
+                let mut lap = |slot: usize, work: &mut dyn FnMut()| {
+                    let t = Instant::now();
+                    work();
+                    stages_ms[slot] = t.elapsed().as_secs_f64() * 1000.0;
+                };
+                let mut record = Vec::new();
+                lap(0, &mut || {
+                    record = crate::input_log::encode_input(&input).unwrap().1
+                });
+                record.extend_from_slice(&[0; 32]);
+                let mut digest = [0; 32];
+                lap(1, &mut || digest = oa_sha256::sha256(&record));
+                record.extend_from_slice(&digest);
+                lap(2, &mut || {
+                    shadow.write_all(&record).unwrap();
+                    shadow.flush().unwrap();
+                });
+                lap(3, &mut || shadow.sync_data().unwrap());
+                lap(4, &mut || {
+                    let _ = crate::input_log_state::state_digest(&mut *frame);
+                });
+                let line = applied
+                    .as_ref()
+                    .map(|a| a.evidence.line())
+                    .unwrap_or_default();
+                lap(5, &mut || {
+                    writeln!(shadow_evidence, "{index}\t{line}").unwrap()
+                });
+            }
+            frames_seen.push(Frame {
+                index,
+                bare_ms,
+                logged_ms,
+                bare_os,
+                logged_os,
+                stages_ms,
+            });
         }
     }
     drop(bare);
@@ -92,7 +192,60 @@ fn measure(aircraft: usize, warmup: u32, frames: u32) -> Cost {
         free_ms: percentiles(free),
         logged_ms: percentiles(logged),
         added_ms: percentiles(added),
+        worst: if aircraft >= 10_000 {
+            worst_frames(&frames_seen)
+        } else {
+            String::new()
+        },
     }
+}
+
+/// The 20 frames that cost most, each with its counters, and how the frames that cost more than
+/// 20 ms split by what else was true of them.
+fn worst_frames(frames: &[Frame]) -> String {
+    let added = |f: &Frame| f.logged_ms - f.bare_ms;
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let bare_median = median(frames.iter().map(|f| f.bare_ms).collect());
+    let minor_median = median(frames.iter().map(|f| f.logged_os.minor as f64).collect());
+    let mut order: Vec<&Frame> = frames.iter().collect();
+    order.sort_by(|a, b| added(b).total_cmp(&added(a)));
+    let mut out = format!(
+        "  worst frames by added ms (bare median {bare_median:.1} ms, logged-pass minor faults median {minor_median:.0}); stages = encode, record sha, write, fsync, state digest, evidence line (shadow, same frame)\n"
+    );
+    for f in order.iter().take(20) {
+        out.push_str(&format!(
+            "    frame {:>3} added {:>7.2} logged {:>7.2} bare {:>7.2} | logged pass: minflt {:>5} majflt {} invol {} | bare pass: minflt {:>5} majflt {} invol {} | stages {:.2?}\n",
+            f.index, added(f), f.logged_ms, f.bare_ms, f.logged_os.minor, f.logged_os.major,
+            f.logged_os.involuntary, f.bare_os.minor, f.bare_os.major, f.bare_os.involuntary,
+            f.stages_ms
+        ));
+    }
+    let slow: Vec<&Frame> = frames.iter().filter(|f| added(f) > 20.0).collect();
+    let count = |test: &dyn Fn(&Frame) -> bool| slow.iter().filter(|f| test(f)).count();
+    out.push_str(&format!(
+        "  frames over 20 ms added: {} of {}; of them: bare pass over 1.3x its median {}, logged pass invol switches > 0 {}, bare pass invol > 0 {}, logged pass major faults > 0 {}, logged pass minor faults over 2x median {}, shadow fsync over 5 ms {}, shadow state digest over 2x its median {}, logged over bare by > 20 ms with logged pass invol = 0 and bare pass invol = 0 {}\n",
+        slow.len(),
+        frames.len(),
+        count(&|f| f.bare_ms > 1.3 * bare_median),
+        count(&|f| f.logged_os.involuntary > 0),
+        count(&|f| f.bare_os.involuntary > 0),
+        count(&|f| f.logged_os.major > 0),
+        count(&|f| f.logged_os.minor as f64 > 2.0 * minor_median),
+        count(&|f| f.stages_ms[3] > 5.0),
+        count(&|f| f.stages_ms[4] > 2.0 * median(frames.iter().map(|g| g.stages_ms[4]).collect())),
+        count(&|f| f.logged_os.involuntary == 0 && f.bare_os.involuntary == 0),
+    ));
+    let total_invol: u64 = frames
+        .iter()
+        .map(|f| f.logged_os.involuntary + f.bare_os.involuntary)
+        .sum();
+    out.push_str(&format!(
+        "  involuntary switches over all measured frames: {total_invol}\n"
+    ));
+    out
 }
 
 fn report(cost: &Cost) -> String {
@@ -134,7 +287,12 @@ fn input_log_cost_at_one_thousand_and_ten_thousand_aircraft() {
         for repeat in 1..=3 {
             let cost = measure(aircraft, 12, 60);
             added.push(cost.added_ms);
-            let _ = writeln!(std::io::stderr(), "repeat {repeat}: {}", report(&cost));
+            let _ = writeln!(
+                std::io::stderr(),
+                "repeat {repeat}: {}\n{}",
+                report(&cost),
+                cost.worst
+            );
         }
         let p50s: Vec<f64> = added.iter().map(|a| a.0).collect();
         let p99s: Vec<f64> = added.iter().map(|a| a.1).collect();
