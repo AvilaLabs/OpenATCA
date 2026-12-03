@@ -24,9 +24,13 @@ MEDIAN_RATIO = 1.25
 ROUND_RATIO = 1.10
 MIN_SHARE = 0.05
 MID_SHARE = 0.01
-WIDE_MEDIAN_RATIO = 1.50
+WIDE_MEDIAN_RATIO = 1.40
 WIDE_ROUND_RATIO = 1.20
-WIDE_SOURCE = "PROVISIONAL"
+# Two runs of identical code (runs 47124224137, jobs ident-1 and ident-2, 2026-12-03, 5 paired rounds
+# each, head and base built from one commit): in the 1% to 5% stages (prepare rows 2.8%, raster
+# 2.5%, digest 3.7%) the largest median ratio was 1.042 and the largest single round 1.056. The
+# limits are 9.5 times the median excess and 3.6 times the round excess seen.
+WIDE_SOURCE = "run 47124224137"
 WHOLE_STEP = "step, wall"
 COLUMN = "total_us"
 BASE_BUILD_FAILED = "base-build-failed"
