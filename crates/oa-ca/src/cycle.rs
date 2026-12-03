@@ -1228,6 +1228,7 @@ mod stage_timing_tests {
     const S: i64 = 1_000_000_000;
 
     #[test]
+    #[ignore = "timing harness, run in release"]
     fn stage_timing_of_one_cycle_at_ten_thousand_tracks() {
         if cfg!(debug_assertions) {
             return;

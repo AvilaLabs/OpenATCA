@@ -1,7 +1,7 @@
-//! Stage timing of one cycle at 10,000 tracks, for the lane's release run: the report, with the
-//! oa-ca one the lane wrote to the temp directory before it, is the failure text of that run, and a
-//! debug run does nothing. The floor lookup here is a constant, so
-//! its time is the cost of the call and not of any terrain data.
+//! Stage timing of one cycle at 10,000 tracks. Ignored unless asked for, in a release build: it
+//! always fails, because its failure text is the report (with the oa-ca one, if that test wrote
+//! its file to the temp directory first). The floor lookup here is a constant, so its time is the
+//! cost of the call and not of any terrain data.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use oa_msaw::*;
@@ -50,6 +50,7 @@ fn floor() -> FloorSample {
 }
 
 #[test]
+#[ignore = "timing harness, run in release"]
 fn stage_timing_of_one_cycle_at_ten_thousand_tracks() {
     if cfg!(debug_assertions) {
         return;
