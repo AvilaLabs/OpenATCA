@@ -119,10 +119,9 @@ fn state_of(mem: &AltConformMem) -> AltConform {
         AltConform::Deviation
     } else if !mem.armed {
         AltConform::Converging
-    } else if mem.off_run > 0
-        || !mem.has_last
-        || mem.last_alt_ft.abs_diff(mem.reference_ft) > ALT_CONFORM_TOLERANCE_FT
-    {
+    } else if mem.last_alt_ft.abs_diff(mem.reference_ft) > ALT_CONFORM_TOLERANCE_FT {
+        // An armed track has a last altitude, and its off-altitude run is above zero only while
+        // that altitude is outside the tolerance.
         AltConform::Departing
     } else {
         AltConform::Level
@@ -161,6 +160,16 @@ mod tests {
         assert_eq!(run(&mut m, &[10_050], a, None), AltConform::Level);
         assert_eq!(run(&mut m, &[10_400], a, None), AltConform::Departing);
         assert_eq!(run(&mut m, &[10_600], a, None), AltConform::Deviation);
+        // The deviation is the one state that alerts.
+        assert!(AltConform::Deviation.is_alert());
+        for quiet in [
+            AltConform::NoReference,
+            AltConform::Converging,
+            AltConform::Level,
+            AltConform::Departing,
+        ] {
+            assert!(!quiet.is_alert(), "{quiet:?}");
+        }
     }
 
     // REQ: OA-DSP-118
@@ -268,6 +277,14 @@ mod tests {
         let mut m = AltConformMem::default();
         run(&mut m, &[10_000, 10_000], a, None);
         assert_eq!(altitude_conform(&mut m, None, a, None), AltConform::Level);
+        // Off the altitude for one update, then moving back toward it but still outside: departing,
+        // and a missing altitude keeps that state.
+        assert_eq!(run(&mut m, &[10_800], a, None), AltConform::Departing);
+        assert_eq!(run(&mut m, &[10_500], a, None), AltConform::Departing);
+        assert_eq!(
+            altitude_conform(&mut m, None, a, None),
+            AltConform::Departing
+        );
     }
 
     // REQ: OA-DSP-118
