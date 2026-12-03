@@ -11,7 +11,8 @@
 //! 2. the parts that may give way dropped, last first, with `+N MORE NOTICES` as the last text,
 //!    `N` being exactly the parts dropped;
 //! 3. whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
-//! 4. the row cut at its end.
+//! 4. the lost-alert line, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order,
+//!    cut at the row's end, so the cut falls on the log lines first.
 
 use crate::route_conform::{names_line, RouteStatus, NAMES_SHOWN};
 
@@ -82,10 +83,36 @@ pub(crate) fn fit_row(parts: &RowParts<'_>, max: usize) -> String {
             break;
         }
     }
-    // Step 4: the end.
     let mut text = joined(&kept, dropped, alt_shown, rte_shown);
-    text.truncate(max);
+    if text.len() > max {
+        // Step 4: the lost alert, ALT and RTE first, then the holds notice, the count and the log lines, cut
+        // at the row's end, so the cut falls on what is least urgent.
+        text = last_resort(parts, dropped);
+        text.truncate(max);
+    }
     text
+}
+
+/// The parts that are never dropped, most urgent first, each at its shortest.
+fn last_resort(parts: &RowParts<'_>, dropped: usize) -> String {
+    let mut out: Vec<String> = parts
+        .rest
+        .iter()
+        .filter(|(_, keep)| *keep)
+        .map(|(text, _)| text.clone())
+        .collect();
+    if !parts.alt.is_empty() {
+        out.push(names_line("ALT", parts.alt, 0, ""));
+    }
+    if !parts.route.raised.is_empty() {
+        out.push(names_line("RTE", &parts.route.raised, 0, ""));
+    }
+    out.extend(parts.hold.map(str::to_owned));
+    if dropped > 0 {
+        out.push(format!("+{dropped} MORE NOTICES"));
+    }
+    out.extend(parts.lead.iter().cloned());
+    out.join(" | ")
 }
 
 /// The parts in order, with `alt_shown` and `rte_shown` names on the two lines.

@@ -268,14 +268,17 @@ fn each_step_of_the_row_rule_starts_at_its_exact_width() {
         stages[9],
         "ALT +4 | RTE +2 | EFC PASSED 1 | LOST ALERT TRACK | +4 MORE NOTICES"
     );
+    // Below the last stage the most urgent parts stand first and the cut falls on the end.
+    let cut = "LOST ALERT TRACK | ALT +4 | RTE +2 | EFC PASSED 1 | +4 MORE NOTICES";
+    assert_eq!(cut.len(), stages[9].len());
     // At its own length a stage is the row; one character less gives the first later stage that
-    // fits, and nothing fits below the last, which is cut at the end.
+    // fits, and nothing fits below the last.
     let want = |max: usize| {
         stages
             .iter()
             .find(|stage| stage.len() <= max)
             .cloned()
-            .unwrap_or_else(|| stages[9][..max].to_owned())
+            .unwrap_or_else(|| cut[..max].to_owned())
     };
     for stage in &stages {
         for max in [stage.len(), stage.len() - 1] {
@@ -284,12 +287,8 @@ fn each_step_of_the_row_rule_starts_at_its_exact_width() {
     }
     assert_eq!(crate::strip_row::fit_row(&parts, 168), stages[0]);
     assert_eq!(crate::strip_row::fit_row(&parts, 1000), stages[0]);
-    // Below the last stage the end is cut, as today.
     let last = stages[9].len();
-    assert_eq!(
-        crate::strip_row::fit_row(&parts, last - 1),
-        stages[9][..last - 1]
-    );
+    assert_eq!(crate::strip_row::fit_row(&parts, last - 1), cut[..last - 1]);
     // The count says exactly how many were dropped, step by step.
     for (stage, dropped) in stages.iter().zip([0, 1, 2, 3, 4, 4, 4, 4, 4, 4]) {
         assert_eq!(stage.contains("MORE NOTICES"), dropped > 0);
@@ -351,4 +350,35 @@ fn alt_rte_the_holds_notice_and_a_lost_alert_all_stay_at_the_rows_width() {
         assert!(row.ends_with("+4 MORE NOTICES"), "{row}");
         assert!(!row.contains("TRACKS NOT SHOWN") && !row.contains("DECLUTTER"));
     }
+}
+
+// REQ: OA-DSP-118, OA-DSP-125, OA-DSP-126
+#[test]
+fn a_row_too_long_at_its_shortest_cuts_the_log_lines_and_never_the_lost_alert() {
+    let alt = names(&["UAL12"]);
+    let route = crate::route_conform::RouteStatus {
+        raised: names(&["DAL8"]),
+        ..Default::default()
+    };
+    let parts = crate::strip_row::RowParts {
+        lead: vec![
+            log_stopped_text(99_999_999),
+            alert_end_not_audited_text(99_999_999),
+        ],
+        alt: &alt,
+        route: &route,
+        hold: Some("EFC PASSED 1024 HOLD FLIGHT GONE 1024"),
+        rest: vec![("ALERT TRACK LOST UAL12 +3".to_owned(), true)],
+    };
+    let whole =
+        "ALERT TRACK LOST UAL12 +3 | ALT +1 | RTE +1 | EFC PASSED 1024 HOLD FLIGHT GONE 1024 \
+                 | INPUT LOG STOPPED 99999999 | ALERT END NOT AUDITED 99999999";
+    assert_eq!(whole.len(), 145);
+    assert_eq!(crate::strip_row::fit_row(&parts, 96), whole[..96]);
+    assert_eq!(crate::strip_row::fit_row(&parts, 144), whole[..144]);
+    assert_eq!(
+        crate::strip_row::fit_row(&parts, 145),
+        "INPUT LOG STOPPED 99999999 | ALERT END NOT AUDITED 99999999 | ALT +1 | RTE +1 | EFC \
+         PASSED 1024 HOLD FLIGHT GONE 1024 | ALERT TRACK LOST UAL12 +3"
+    );
 }

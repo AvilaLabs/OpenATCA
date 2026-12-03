@@ -1023,7 +1023,8 @@ frame of their feed has been fed (as the ADS-B table is).
     log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
     step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
     `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
-    last, the row cut at its end as today. A row with none of the three goes through the old code unchanged.
+    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the three goes through the old code unchanged.
   - **Strip.** Whenever the alert is raised, the track-loss row also names the aircraft, up to 3 by the ident the data
     block uses and then `+n`: `ALT UAL12 AAL345 DAL8 +2`. Longest raised first, then by address. It is drawn whether or
     not a block is drawn, so an aircraft whose block is not drawn is still named. It stands before the route line
@@ -1087,7 +1088,8 @@ frame of their feed has been fed (as the ADS-B table is).
     log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
     step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
     `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
-    last, the row cut at its end as today. A row with none of the three goes through the old code unchanged.
+    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the three goes through the old code unchanged.
     The holds notice stands before the other notices. A frame with no holds notice is cut as it always was.
   - **Unchanged.** Without the limits, with no hold, or with holds none of which has passed or gone, every frame is
     byte for byte what it was. No row or byte reservation is added.
@@ -1106,7 +1108,8 @@ frame of their feed has been fed (as the ADS-B table is).
     log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
     step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
     `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
-    last, the row cut at its end as today. A row with none of the three goes through the old code unchanged.
+    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the three goes through the old code unchanged.
   - **Limits.** The text `RTE` is our own choice. The tag is display only and reaches no alert decision.
 - **OA-DSP-127** The regional session and the scope replay take an optional position profile (`--position-profile FILE`: lines
   `pitch_um`, `distance_mm` and `brightness_pct`, the first two required). Without one every frame, log and digest is
