@@ -1270,18 +1270,14 @@ mod tests {
         // A file one byte off its pin is refused, whichever byte moved.
         for index in [0, bytes.len() / 2, bytes.len() - 1] {
             let mut changed = bytes.to_vec();
-            changed[index] ^= 1;
+            *changed.get_mut(index).expect("index in range") ^= 1;
             std::fs::write(&path, &changed).expect("rewrite synthetic registry");
-            match read_pinned_registry_text(&path, pin) {
-                Err(CliError::Runtime(message)) => assert_eq!(
-                    message,
-                    "quarantine principal registry changed after it was pinned"
-                ),
-                other => panic!(
-                    "a changed registry must be refused, got {:?}",
-                    other.is_ok()
-                ),
-            }
+            let refused = read_pinned_registry_text(&path, pin);
+            assert!(
+                matches!(&refused, Err(CliError::Runtime(message))
+                    if message == "quarantine principal registry changed after it was pinned"),
+                "a changed registry must be refused"
+            );
         }
         // The pin of the empty file does not admit this file either.
         std::fs::write(&path, bytes).expect("restore synthetic registry");

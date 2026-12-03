@@ -18,9 +18,34 @@ fn dup(option: &str) -> String {
     format!("unknown, duplicated or misplaced option: {option}")
 }
 
+#[derive(Default)]
+struct Table {
+    cases: Vec<(Vec<String>, Result<(), String>)>,
+}
+
+impl Table {
+    fn add(&mut self, args: Vec<String>, expect: Result<(), &str>) {
+        self.cases.push((args, expect.map_err(str::to_owned)));
+    }
+
+    fn check(self) {
+        for (args, expected) in self.cases {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            assert_eq!(parse(&refs), expected, "arguments {refs:?}");
+        }
+    }
+}
+
+fn cat(parts: &[&[&str]]) -> Vec<String> {
+    parts
+        .iter()
+        .flat_map(|p| p.iter().map(|s| (*s).to_owned()))
+        .collect()
+}
+
 // REQ: OA-REG-077
 #[test]
-fn every_option_alone_doubled_and_in_each_forbidden_or_incomplete_combination() {
+fn every_option_accepted_alone_and_refused_doubled_or_without_its_value() {
     let run = ["--input", "i", "--out", "o", "--synthetic-model"];
     let device = [
         "--drm",
@@ -32,16 +57,8 @@ fn every_option_alone_doubled_and_in_each_forbidden_or_incomplete_combination() 
         "--input-device",
         "e",
     ];
-    let cat = |parts: &[&[&str]]| -> Vec<String> {
-        parts
-            .iter()
-            .flat_map(|p| p.iter().map(|s| (*s).to_owned()))
-            .collect()
-    };
-    let mut cases: Vec<(Vec<String>, Result<(), String>)> = Vec::new();
-    let mut add = |args: Vec<String>, expect: Result<(), &str>| {
-        cases.push((args, expect.map_err(str::to_owned)));
-    };
+    let mut table = Table::default();
+    let mut add = |args: Vec<String>, expect: Result<(), &str>| table.add(args, expect);
 
     // Accepted shapes.
     add(cat(&[&run, &["--script", "s"]]), Ok(()));
@@ -102,6 +119,16 @@ fn every_option_alone_doubled_and_in_each_forbidden_or_incomplete_combination() 
         ]),
         Ok(()),
     );
+
+    table.check();
+}
+
+// REQ: OA-REG-077
+#[test]
+fn every_option_given_twice_is_refused_as_duplicated() {
+    let run = ["--input", "i", "--out", "o", "--synthetic-model"];
+    let mut table = Table::default();
+    let mut add = |args: Vec<String>, expect: Result<(), &str>| table.add(args, expect);
 
     // Each option doubled, same value and different value.
     let doubles: [(&str, &[&str]); 6] = [
@@ -226,6 +253,15 @@ fn every_option_alone_doubled_and_in_each_forbidden_or_incomplete_combination() 
         Err(&dup("--bogus")),
     );
 
+    table.check();
+}
+
+// REQ: OA-REG-077
+#[test]
+fn every_option_that_takes_a_value_refuses_the_line_ending_before_it() {
+    let mut table = Table::default();
+    let mut add = |args: Vec<String>, expect: Result<(), &str>| table.add(args, expect);
+
     // A value-taking option at the end of the line.
     for name in [
         "--input",
@@ -249,6 +285,26 @@ fn every_option_alone_doubled_and_in_each_forbidden_or_incomplete_combination() 
             Err(&format!("{name} requires a value")),
         );
     }
+
+    table.check();
+}
+
+// REQ: OA-REG-077
+#[test]
+fn replay_and_script_exclude_the_options_they_do_not_take_and_partners_are_required() {
+    let run = ["--input", "i", "--out", "o", "--synthetic-model"];
+    let device = [
+        "--drm",
+        "d",
+        "--tty",
+        "t",
+        "--connector",
+        "3",
+        "--input-device",
+        "e",
+    ];
+    let mut table = Table::default();
+    let mut add = |args: Vec<String>, expect: Result<(), &str>| table.add(args, expect);
 
     // A replay takes only a model source and the evidence file.
     for forbidden in [
@@ -367,6 +423,15 @@ fn every_option_alone_doubled_and_in_each_forbidden_or_incomplete_combination() 
         Ok(()),
     );
 
+    table.check();
+}
+
+// REQ: OA-REG-077
+#[test]
+fn the_issued_package_needs_its_whole_trio_and_excludes_every_other_model_source() {
+    let mut table = Table::default();
+    let mut add = |args: Vec<String>, expect: Result<(), &str>| table.add(args, expect);
+
     // The issued package: each field alone, in pairs, with a second model source, and with a
     // zero processor.
     let io = ["--input", "i", "--out", "o", "--script", "s"];
@@ -416,10 +481,7 @@ fn every_option_alone_doubled_and_in_each_forbidden_or_incomplete_combination() 
         Err("processor ID must be a positive integer"),
     );
 
-    for (args, expected) in cases {
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        assert_eq!(parse(&refs), expected, "arguments {refs:?}");
-    }
+    table.check();
 }
 
 // REQ: OA-REG-077
@@ -454,25 +516,19 @@ fn parsed_options_carry_each_value_to_its_place() {
         options.input_log.as_deref().and_then(|p| p.to_str()),
         Some("l")
     );
-    match options.mode {
+    let device = match options.mode {
         ConsoleMode::Device {
             drm,
             tty,
             connector,
             input_device,
             idle_limit_seconds,
-        } => {
-            assert_eq!(
-                (
-                    drm.as_str(),
-                    tty.as_str(),
-                    connector,
-                    input_device.as_str(),
-                    idle_limit_seconds
-                ),
-                ("d", "t", 16, "e", 9)
-            );
-        }
-        _ => panic!("device mode expected"),
-    }
+        } => Some((drm, tty, connector, input_device, idle_limit_seconds)),
+        _ => None,
+    };
+    assert_eq!(
+        device,
+        Some(("d".into(), "t".into(), 16, "e".into(), 9)),
+        "the device options reach the device mode"
+    );
 }
