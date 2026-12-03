@@ -2,7 +2,12 @@
 //! audit failure is a refusal that changes nothing, and the log failure stops the log (as it does
 //! for every input, holds included) while the move, already audited, is applied and counted as not
 //! logged.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::input_log::LogInput;
