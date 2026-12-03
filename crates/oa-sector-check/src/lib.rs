@@ -389,3 +389,101 @@ fn duplicate_ids(rings: &[Work<'_>], sink: &mut Sink<'_>) {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod work_tests {
+    use super::*;
+    use alloc::vec;
+
+    fn p(lon: i32, lat: i32) -> Point {
+        Point { lat, lon }
+    }
+
+    fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<Point> {
+        vec![p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)]
+    }
+
+    /// The counts of what reached the exact tests, for one layer.
+    fn tested(
+        boundary: &[Point],
+        sectors: &[(u32, Vec<Point>)],
+        near: u32,
+        filtered: bool,
+    ) -> sink::Tested {
+        let vols: Vec<[Volume<'_>; 1]> = sectors
+            .iter()
+            .map(|(_, r)| {
+                [Volume {
+                    ring: r,
+                    floor_ft: 0,
+                    ceiling_ft: 1000,
+                }]
+            })
+            .collect();
+        let secs: Vec<Sector<'_>> = sectors
+            .iter()
+            .zip(vols.iter())
+            .map(|((id, _), v)| Sector {
+                id: *id,
+                volumes: v,
+            })
+            .collect();
+        let input = Input {
+            boundary: Volume {
+                ring: boundary,
+                floor_ft: 0,
+                ceiling_ft: 1000,
+            },
+            sectors: &secs,
+        };
+        let mut out = vec![Finding::FILLER; 64];
+        let mut sink = Sink::new(&mut out);
+        assert_eq!(run(&input, near, filtered, &mut sink), Ok(true));
+        sink.tested
+    }
+
+    fn t(crossings: usize, splits: usize, near: usize) -> sink::Tested {
+        sink::Tested {
+            crossings,
+            splits,
+            near,
+        }
+    }
+
+    // REQ: OA-ASP-082
+    #[test]
+    fn touching_squares_reach_the_exact_tests_in_the_pinned_numbers() {
+        // 12 edges give 66 pairs; 6 distinct vertices give 72 edge and vertex tests. Pairs and
+        // vertices that touch at the end of a longitude or latitude range must still be tested.
+        let b = rect(0, 0, 20, 10);
+        let s = vec![(1, rect(0, 0, 10, 10)), (2, rect(10, 0, 20, 10))];
+        assert_eq!(tested(&b, &s, 3, false), t(66, 72, 32));
+        assert_eq!(tested(&b, &s, 3, true), t(37, 26, 0));
+    }
+
+    // REQ: OA-ASP-082
+    #[test]
+    fn a_gap_corner_to_corner_reaches_the_near_test_at_the_range_ends() {
+        // The corner (10, 10) is at the lower end of the longitude and latitude range of the
+        // other square's box grown by 2, and the corner (12, 12) at the upper end of the first's.
+        let b = rect(0, 0, 30, 22);
+        let s = vec![(1, rect(0, 0, 10, 10)), (2, rect(12, 12, 30, 22))];
+        assert_eq!(tested(&b, &s, 2, false), t(66, 120, 64));
+        assert_eq!(tested(&b, &s, 2, true), t(24, 28, 4));
+    }
+
+    // REQ: OA-ASP-082
+    #[test]
+    fn a_gap_beside_reaches_the_near_test_at_the_longitude_ends() {
+        let b = rect(0, 0, 30, 10);
+        let s = vec![(1, rect(0, 0, 10, 10)), (2, rect(12, 0, 30, 10))];
+        assert_eq!(tested(&b, &s, 2, false), t(66, 96, 48));
+        assert_eq!(tested(&b, &s, 2, true), t(30, 28, 8));
+    }
+}

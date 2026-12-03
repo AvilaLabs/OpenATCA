@@ -1,6 +1,8 @@
 //! The bit history of one aircraft's results: bit 0 is the newest, a set bit is a result outside
 //! its bound, and only the newest `window` bits count.
 
+use core::cmp::Ordering;
+
 /// The most results a window holds, the width of the history.
 pub const MAX_WINDOW: u8 = 16;
 
@@ -19,7 +21,7 @@ pub fn mask(window: u8) -> u16 {
 
 /// The history after one more result; the oldest bit drops off the top.
 pub fn push(bits: u16, outside: bool) -> u16 {
-    (bits << 1) | u16::from(outside)
+    (bits << 1).wrapping_add(u16::from(outside))
 }
 
 /// The results outside their bound among the newest `window`.
@@ -39,10 +41,9 @@ pub fn grow(held: u8) -> u8 {
 /// The results that count: those held, up to the window.
 pub fn counted(held: u8, window: u8) -> u8 {
     let w = clamp_window(window);
-    if held < w {
-        held
-    } else {
-        w
+    match held.cmp(&w) {
+        Ordering::Less => held,
+        _ => w,
     }
 }
 

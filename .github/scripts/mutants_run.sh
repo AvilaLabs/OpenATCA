@@ -45,6 +45,11 @@ packages=(
   --package oa-flight
   --package oa-mva
   --package oa-audit-log
+  --package oa-hold
+  --package oa-sector-plan
+  --package oa-sector-check
+  --package oa-adsb-check
+  --package oa-terminal-aids
 )
 case "$mode" in
   list)

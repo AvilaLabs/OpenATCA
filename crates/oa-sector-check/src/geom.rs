@@ -124,3 +124,45 @@ pub(crate) fn within(a: Point, b: Point, p: Point, limit2: u128) -> bool {
     let len2 = len2.unsigned_abs();
     cross * cross <= limit2 * len2
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn p(lon: i32, lat: i32) -> Point {
+        Point { lat, lon }
+    }
+
+    // REQ: OA-ASP-082
+    #[test]
+    fn a_segment_end_on_the_other_segment_touches_from_each_of_the_four_ends() {
+        let (a, b) = (p(0, 0), p(10, 0));
+        // Each end of one segment lies on the interior of the other, and nothing else meets.
+        assert!(segments_touch(a, b, p(5, 0), p(5, 5)));
+        assert!(segments_touch(a, b, p(5, 5), p(5, 0)));
+        assert!(segments_touch(p(5, 0), p(5, 5), a, b));
+        assert!(segments_touch(p(5, 5), p(5, 0), a, b));
+        assert!(!segments_touch(a, b, p(5, 1), p(5, 5)));
+    }
+
+    // REQ: OA-ASP-082
+    #[test]
+    fn a_path_folds_back_only_over_itself() {
+        let (a, b) = (p(0, 0), p(10, 0));
+        assert!(folds_back(a, b, p(4, 0)));
+        assert!(!folds_back(a, b, p(20, 0)));
+        assert!(!folds_back(a, b, b));
+        assert!(!folds_back(a, a, p(3, 0)));
+        assert!(!folds_back(a, b, p(4, 1)));
+    }
+
+    // REQ: OA-ASP-082
+    #[test]
+    fn within_compares_the_perpendicular_distance_exactly() {
+        let (a, b) = (p(0, 0), p(10, 0));
+        assert!(within(a, b, p(5, 3), 9));
+        assert!(!within(a, b, p(5, 4), 9));
+        assert!(!within(a, b, p(5, 3), 8));
+    }
+}

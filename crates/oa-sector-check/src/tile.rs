@@ -1,6 +1,7 @@
 //! The layer check: split edges, cancellation, crossings.
 
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 
 use crate::geom::{dot, edge, ix, proper_cross, strictly_inside};
 use crate::near::near_misses;
@@ -107,9 +108,9 @@ fn check_layer(
         .collect();
     let edges = directed_edges(&active);
     crossings(&edges, layer, filtered, sink);
-    let mut pieces = split(&edges, &active, filtered)?;
+    let mut pieces = split(&edges, &active, filtered, sink)?;
     cancel(&mut pieces, layer, sink);
-    if near_miss > 0 {
+    if near_miss != 0 {
         near_misses(&active, layer, near_miss, filtered, sink);
     }
     Ok(())
@@ -161,16 +162,16 @@ fn crossings(edges: &[Edge], layer: Layer, filtered: bool, sink: &mut Sink<'_>) 
             if lat.start() > lat2.end() || lat2.start() > lat.end() {
                 continue;
             }
-            if i < j {
-                report_crossing(e1, e2, layer, sink);
-            } else {
-                report_crossing(e2, e1, layer, sink);
+            match i.cmp(j) {
+                Ordering::Less => report_crossing(e1, e2, layer, sink),
+                _ => report_crossing(e2, e1, layer, sink),
             }
         }
     }
 }
 
 fn report_crossing(e1: &Edge, e2: &Edge, layer: Layer, sink: &mut Sink<'_>) {
+    sink.tested.crossings += 1;
     if e1.owner != e2.owner && proper_cross(e1.from, e1.to, e2.from, e2.to) {
         sink.push(Finding::Crossing {
             layer,
@@ -187,7 +188,12 @@ fn report_crossing(e1: &Edge, e2: &Edge, layer: Layer, sink: &mut Sink<'_>) {
 }
 
 /// Splits every edge at every vertex of an active ring that lies strictly inside it.
-fn split(edges: &[Edge], active: &[&Work<'_>], filtered: bool) -> Result<Vec<Piece>, Refusal> {
+fn split(
+    edges: &[Edge],
+    active: &[&Work<'_>],
+    filtered: bool,
+    sink: &mut Sink<'_>,
+) -> Result<Vec<Piece>, Refusal> {
     let mut pts: Vec<Point> = Vec::new();
     for w in active {
         pts.extend(w.pts.iter().copied());
@@ -213,7 +219,11 @@ fn split(edges: &[Edge], active: &[&Work<'_>], filtered: bool) -> Result<Vec<Pie
             &pts
         };
         for p in scan {
-            if (!filtered || lat_box.contains(&p.lat)) && strictly_inside(e.from, e.to, *p) {
+            if filtered && !lat_box.contains(&p.lat) {
+                continue;
+            }
+            sink.tested.splits += 1;
+            if strictly_inside(e.from, e.to, *p) {
                 on.push((dot(e.from, e.to, *p), *p));
             }
         }
@@ -236,14 +246,8 @@ fn split(edges: &[Edge], active: &[&Work<'_>], filtered: bool) -> Result<Vec<Pie
 /// ones, are unmatched, and each pair of neighbours among them is a repeated edge.
 fn cancel(pieces: &mut [Piece], layer: Layer, sink: &mut Sink<'_>) {
     pieces.sort_unstable();
-    let mut start = 0;
-    while let Some(rest) = pieces.get(start..) {
-        let Some(first) = rest.first() else { break };
-        let len = rest
-            .iter()
-            .take_while(|p| p.lo == first.lo && p.hi == first.hi)
-            .count();
-        let group = rest.get(..len).unwrap_or(&[]);
+    // `chunk_by` always advances, so no group boundary can make this loop stand still
+    for group in pieces.chunk_by(|a, b| a.lo == b.lo && a.hi == b.hi) {
         let mid = group.partition_point(|p| !p.up);
         let (down, up) = group.split_at(mid);
         repeated(down, layer, sink);
@@ -251,7 +255,6 @@ fn cancel(pieces: &mut [Piece], layer: Layer, sink: &mut Sink<'_>) {
         let matched = down.len().min(up.len());
         unmatched(down.get(matched..).unwrap_or(&[]), layer, sink);
         unmatched(up.get(matched..).unwrap_or(&[]), layer, sink);
-        start += len;
     }
 }
 

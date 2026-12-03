@@ -36,6 +36,7 @@ pub(crate) fn near_misses(
                     if filtered && !in_grown_box(s, t, *p, i64::from(distance)) {
                         continue;
                     }
+                    sink.tested.near += 1;
                     if within(s, t, *p, limit2) {
                         hits.push(EdgeRef {
                             owner: b.owner,

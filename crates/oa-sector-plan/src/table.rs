@@ -485,3 +485,73 @@ fn note_moves(view: &View<'_>, audit: &mut AuditRecord) {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use super::*;
+
+    fn base() -> SectorPlan {
+        let mut p = SectorPlan::new(7);
+        p.add_sector(*b"S1\0\0\0\0\0\0").unwrap();
+        p.add_sector(*b"S2\0\0\0\0\0\0").unwrap();
+        p.add_position(*b"P1\0\0\0\0\0\0").unwrap();
+        p.add_position(*b"P2\0\0\0\0\0\0").unwrap();
+        p
+    }
+
+    // REQ: OA-FLT-049
+    #[test]
+    fn insert_sorted_refuses_a_full_array_and_a_position_past_the_end() {
+        let mut arr = [[0u8; 8]; 2];
+        assert!(!insert_sorted(&mut arr, 2, 0, [9; 8]));
+        assert!(!insert_sorted(&mut arr, 2, 2, [9; 8]));
+        assert_eq!(arr, [[0u8; 8]; 2]);
+        assert!(!insert_sorted(&mut arr, 1, 2, [9; 8]));
+        assert_eq!(arr, [[0u8; 8]; 2]);
+        assert!(insert_sorted(&mut arr, 1, 1, [9; 8]));
+        assert_eq!(arr[1], [9; 8]);
+    }
+
+    // REQ: OA-FLT-049
+    #[test]
+    fn same_state_compares_every_field_but_the_counts() {
+        let a = base();
+        assert!(a.same_state(&a.clone()));
+        let mut c = a.clone();
+        c.counts.note(Refusal::NotConfigured);
+        assert!(a.same_state(&c));
+        let mut c = a.clone();
+        c.sectors[0][7] = 1;
+        assert!(!a.same_state(&c));
+        let mut c = a.clone();
+        c.n_sectors = 1;
+        assert!(!a.same_state(&c));
+        let mut c = a.clone();
+        c.positions[0][7] = 1;
+        assert!(!a.same_state(&c));
+        let mut c = a.clone();
+        c.n_positions = 1;
+        assert!(!a.same_state(&c));
+        let mut c = a.clone();
+        c.holder[0] = 1;
+        assert!(!a.same_state(&c));
+        let mut c = a.clone();
+        c.previous[0] = 1;
+        assert!(!a.same_state(&c));
+        let mut c = a.clone();
+        c.has_previous = true;
+        assert!(!a.same_state(&c));
+        let mut c = a.clone();
+        c.configured = true;
+        assert!(!a.same_state(&c));
+        let mut c = a.clone();
+        c.version = 8;
+        assert!(!a.same_state(&c));
+    }
+}

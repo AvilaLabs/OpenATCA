@@ -64,7 +64,7 @@ pub(crate) fn check_ring(w: &mut Work<'_>, sink: &mut Sink<'_>) -> bool {
         sink.push(Finding::ZeroArea { owner });
         return true;
     }
-    w.ccw = twice_area > 0;
+    w.ccw = twice_area.is_positive();
     self_intersections(w, sink) || faulted
 }
 
