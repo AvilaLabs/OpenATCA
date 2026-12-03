@@ -51,6 +51,11 @@ use std::sync::Mutex;
 static HEAVY: Mutex<()> = Mutex::new(());
 /// Set by the shadow-scan test: every fusion built while it is set checks its shadow scans.
 static SHADOW_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The radars-split detector for the report below: 0 off, 1 flagging, 2 flagging and freeing.
+static SPLIT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Live track-scans and those with the statistic over its threshold, from the warm-up on.
+static SPLIT_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SPLIT_OVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 const SITES: usize = 64;
 const COLS: usize = 8;
@@ -525,7 +530,12 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fus
     cfg.registration = false;
     cfg.log_assign = true;
     cfg.association_forensics = forensics;
-    fusion_new_network(&cfg, sites).unwrap()
+    let mut f = fusion_new_network(&cfg, sites).unwrap();
+    let mode = SPLIT_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    if mode > 0 {
+        oa_track::fusion::fusion_set_radar_split(&mut f, true, mode == 2);
+    }
+    f
 }
 
 /// Runs the world through the network profile for `run_s` seconds in quarter-second steps,
@@ -579,6 +589,14 @@ fn run_world(
             }
         }
         timing.seconds += i64::from(step_cpu_sum > 0);
+        if timed_scan(sec) && SPLIT_MODE.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            for (k, _) in tracker_live(fusion_tracker(&f)) {
+                SPLIT_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let over = oa_track::fusion::fusion_split_stat(&f, k)
+                    .is_some_and(|v| v > oa_track::radar_split::SPLIT_RAISE_CHI2);
+                SPLIT_OVER.fetch_add(u64::from(over), std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         if diag {
             record_trail(&f, w, (sec + 1) * NS, &mut trail);
         }
@@ -2184,5 +2202,35 @@ fn close_pair_each_seen_by_one_radar_report() {
             }
         }
     }
+    panic!("{all}");
+}
+
+fn timed_scan(sec: i64) -> bool {
+    sec >= WARM_UP_S
+}
+
+/// The 300-target, 64-radar mixed world with the radars-split detector off, flagging and freeing:
+/// the false-flag rate per 1,000 live track-scans from the warm-up on, and the world's own
+/// scorecard text for each. The world's duplicates are real (two radars start on one aircraft), so
+/// a flagged track here may be two tracks of a pair and not a false flag. Report only.
+// REQ: OA-TRK-323, OA-TRK-431
+#[test]
+#[ignore = "report-only: 64-radar mixed world with the detector off, flagging and freeing, always fails to print"]
+fn radar_split_mixed_world_report() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut all = String::new();
+    for (mode, name) in [(0u8, "off"), (1, "flag"), (2, "free")] {
+        SPLIT_MODE.store(mode, Relaxed);
+        SPLIT_SCANS.store(0, Relaxed);
+        SPLIT_OVER.store(0, Relaxed);
+        let (audit, run) = run_case(300, 120, &[72, 96, 120]);
+        let (scans, over) = (SPLIT_SCANS.load(Relaxed), SPLIT_OVER.load(Relaxed));
+        all += &format!(
+            "=== detector {name}: statistic over its threshold on {over} of {scans} track-scans = {:.2} per 1000\n{}\n",
+            1000.0 * over as f64 / scans.max(1) as f64,
+            report(300, 120, &audit, &run)
+        );
+    }
+    SPLIT_MODE.store(0, Relaxed);
     panic!("{all}");
 }

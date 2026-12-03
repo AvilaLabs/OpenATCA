@@ -18,7 +18,8 @@ use oa_geo::aeqd::unproject;
 use oa_sensorsim::prng::Rng;
 use oa_track::fusion::{
     fusion_advance, fusion_assign_log, fusion_plots_for_sensor, fusion_set_radar_split,
-    fusion_split_stat, fusion_split_stats, fusion_tracker, Fusion,
+    fusion_set_radar_split_hold, fusion_split_stat, fusion_split_stat_old, fusion_split_stats,
+    fusion_tracker, Fusion,
 };
 use oa_track::radar::RadarPlot;
 use oa_track::{output_clear, tracker_live, O_RADARS_SPLIT};
@@ -47,6 +48,8 @@ enum Mode {
     Off,
     Flag,
     Free,
+    /// Flagging, with the turn hold off.
+    NoHold,
 }
 
 #[derive(Clone, Copy)]
@@ -61,7 +64,7 @@ struct Cell {
 }
 
 /// Thresholds the report counts the statistic against.
-const TS: [f64; 5] = [9.0, 25.0, 50.0, 100.0, 400.0];
+const TS: [f64; 5] = [13.8, 18.4, 30.0, 50.0, 100.0];
 
 #[derive(Default, Clone)]
 struct Outcome {
@@ -71,6 +74,8 @@ struct Outcome {
     aircraft: usize,
     /// First row second after the second aircraft's start with the flag, relative to its start.
     flag_after_s: Option<i64>,
+    /// The same for the first version of the statistic above 100 (no bias term, 100 m floor).
+    old_after_s: Option<i64>,
     /// First second the statistic of any track was above each threshold, relative to the start.
     stat_after_s: [Option<i64>; 5],
     /// Track-scans (live tracks at each second from 40 s) and those with the flag up.
@@ -131,8 +136,7 @@ fn plots_of(
     c: &Cell,
     site: usize,
     label: u32,
-    offset_ns: i64,
-    delay: i64,
+    (offset_ns, delay): (i64, i64),
     bias: (f64, f64),
     rng: &mut Rng,
 ) -> Vec<RadarPlot> {
@@ -182,7 +186,15 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
                 continue;
             }
             let delay = i64::from(label == 1 && c.kind == Kind::Pair);
-            plots[site].extend(plots_of(&w, &c, site, label, off, delay, bias[i], &mut rng));
+            plots[site].extend(plots_of(
+                &w,
+                &c,
+                site,
+                label,
+                (off, delay),
+                bias[i],
+                &mut rng,
+            ));
         }
         plots[site].sort_by_key(|p| p.time_ns);
     }
@@ -192,6 +204,10 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
         Mode::Off => {}
         Mode::Flag => fusion_set_radar_split(&mut f, true, false),
         Mode::Free => fusion_set_radar_split(&mut f, true, true),
+        Mode::NoHold => {
+            fusion_set_radar_split(&mut f, true, false);
+            fusion_set_radar_split_hold(&mut f, f64::INFINITY);
+        }
     }
     let mut out = big_output();
     let mut next = vec![0usize; plots.len()];
@@ -235,6 +251,12 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
         if sec >= 40 {
             for (k, _) in tracker_live(fusion_tracker(&f)) {
                 o.track_scans += 1;
+                if fusion_split_stat_old(&f, k).unwrap_or(0.0) > 100.0
+                    && o.old_after_s.is_none()
+                    && sec >= start_s
+                {
+                    o.old_after_s = Some(sec - start_s);
+                }
                 let s = fusion_split_stat(&f, k).unwrap_or(0.0);
                 for (i, t) in TS.iter().enumerate() {
                     if s > *t {
@@ -302,12 +324,14 @@ fn line(name: &str, c: Cell, mode: Mode) -> String {
     let fl: usize = outs.iter().map(|o| o.flagged_rows).sum();
     let rows: usize = outs.iter().map(|o| o.total_rows).sum();
     let mut text = format!(
-        "{name}: {n} runs; hidden aircraft {hidden}/{n} runs; extra tracks {extra} over {n} runs; mixed keys {} wrong plots {} switches {}; flag up in {}/{n} runs ({}); flagged output rows {fl}/{rows} = {:.2} per 1000; freed plots {}",
+        "{name}: {n} runs; hidden aircraft {hidden}/{n} runs; extra tracks {extra} over {n} runs; mixed keys {} wrong plots {} switches {}; flag up in {}/{n} runs ({}); first version above 100 in {}/{n} runs ({}); flagged output rows {fl}/{rows} = {:.2} per 1000; freed plots {}",
         outs.iter().map(|o| o.mixed_keys).sum::<usize>(),
         outs.iter().map(|o| o.wrong_plots).sum::<usize>(),
         outs.iter().map(|o| o.switches).sum::<usize>(),
         outs.iter().filter(|o| o.flag_after_s.is_some()).count(),
         mean_opt(&outs.iter().map(|o| o.flag_after_s).collect::<Vec<_>>()),
+        outs.iter().filter(|o| o.old_after_s.is_some()).count(),
+        mean_opt(&outs.iter().map(|o| o.old_after_s).collect::<Vec<_>>()),
         1000.0 * fl as f64 / rows.max(1) as f64,
         outs.iter().map(|o| o.freed_plots).sum::<u64>(),
     );
@@ -331,13 +355,13 @@ fn radar_split_report() {
     let mut all = String::new();
     let mut cells: Vec<(String, Cell)> = Vec::new();
     for (gname, pair) in [("far (7,8)", (7usize, 8usize)), ("near (8,9)", near())] {
-        for nm in [0.3f64, 0.5, 1.0, 1.5] {
+        for m in [100.0f64, 200.0, 300.0, 0.3 * NM, 0.5 * NM, NM, 1.5 * NM] {
             cells.push((
-                format!("pair {gname} {nm} NM"),
+                format!("pair {gname} {m:.0} m"),
                 Cell {
                     kind: Kind::Pair,
                     pair,
-                    sep_m: nm * NM,
+                    sep_m: m,
                     bias: 0.0,
                 },
             ));
@@ -362,7 +386,11 @@ fn radar_split_report() {
         }
     }
     for (name, c) in &cells {
-        for (m, mname) in [(Mode::Flag, "flag"), (Mode::Free, "free")] {
+        for (m, mname) in [
+            (Mode::NoHold, "nohold"),
+            (Mode::Flag, "flag"),
+            (Mode::Free, "free"),
+        ] {
             all += &line(&format!("[{mname}] {name}"), *c, m);
             all += "\n";
         }
