@@ -113,6 +113,7 @@ fn arguments() -> Result<Arguments, CliError> {
     let mut position = None;
     let mut route = RouteArgs::default();
     let mut crda = None;
+    let mut code_bank = None;
     let mut count = 0;
     while let Some(arg) = args.next() {
         count += 1;
@@ -183,6 +184,20 @@ fn arguments() -> Result<Arguments, CliError> {
                 .map_err(CliError::Runtime)?;
                 crda = Some(
                     oa_regional_session::crda_session::parse_config(&bytes)
+                        .map_err(CliError::Runtime)?,
+                );
+            }
+            // The facility's beacon code bank (OA-FLT-065). A refusal names its line and stops the
+            // start; a replay is given the same file again and another is refused by name.
+            Some("--code-bank") if execute && code_bank.is_none() => {
+                let path = args.next().map(PathBuf::from).ok_or(CliError::Usage)?;
+                let bytes = oa_regional_session::cli::read_guarded(
+                    &path,
+                    oa_regional_session::code_bank_session::MAX_BANK_BYTES,
+                )
+                .map_err(CliError::Runtime)?;
+                code_bank = Some(
+                    oa_regional_session::code_bank_session::parse_bank_file(&bytes)
                         .map_err(CliError::Runtime)?,
                 );
             }
@@ -417,6 +432,7 @@ fn arguments() -> Result<Arguments, CliError> {
     };
     options.route_conform = route.setup()?;
     options.crda = crda;
+    options.code_bank = code_bank;
     Ok(Arguments {
         input,
         output,
@@ -684,6 +700,7 @@ fn session_options_with_warmup_and_view(
         display: oa_regional_session::cli::DisplayOptions::default(),
         route_conform: None,
         crda: None,
+        code_bank: None,
     })
 }
 

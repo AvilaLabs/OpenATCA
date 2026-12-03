@@ -166,6 +166,11 @@ pub enum LogInput {
     CrdaConfig {
         sha256: [u8; 32],
     },
+    /// The SHA-256 of the beacon code bank file the run was given (OA-FLT-065), logged before any
+    /// flight so a replay given another file, or none, is refused by name.
+    CodeBank {
+        sha256: [u8; 32],
+    },
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -323,6 +328,10 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.raw(sha256);
             27
         }
+        LogInput::CodeBank { sha256 } => {
+            enc.raw(sha256);
+            28
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -421,6 +430,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         23 => LogInput::Hold(decode_hold_command(dec)?),
         26 => LogInput::Sector(decode_sector_command(dec)?),
         27 => LogInput::CrdaConfig { sha256: dec.arr()? },
+        28 => LogInput::CodeBank { sha256: dec.arr()? },
         24 => LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
             limit_mm: dec.u32()?,
             raise_after: dec.u8()?,
@@ -1072,6 +1082,10 @@ pub fn apply_with(
         LogInput::CrdaConfig { sha256 } => done_evidence(
             crate::runtime::regional_check_crda_config(runtime, sha256)
                 .map(|()| format!("crda config {}", oa_sha256::to_hex(sha256))),
+        ),
+        LogInput::CodeBank { sha256 } => done_evidence(
+            crate::runtime::regional_check_code_bank(runtime, sha256)
+                .map(|()| format!("code bank {}", oa_sha256::to_hex(sha256))),
         ),
         LogInput::EnableRouteConform(setup) => done_evidence(
             crate::runtime::regional_enable_route_conform(runtime, *setup)

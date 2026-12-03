@@ -347,6 +347,9 @@ pub struct RegionalRuntime {
     sectors: Option<Box<crate::sectors::SectorSession>>,
     /// The converging-runway ghosts; present only when the run gave a CRDA config (OA-DSP-130).
     crda: Option<Box<crate::crda_session::CrdaSession>>,
+    /// The digest of the beacon code bank file the run loaded (OA-FLT-065); `None` when it gave
+    /// none, and then no code is assigned and nothing is logged.
+    code_bank_sha256: Option<[u8; 32]>,
     /// Inputs applied without a record since the input log stopped; the strip says so from the
     /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
     log_stopped: Option<u64>,
@@ -552,6 +555,7 @@ impl RegionalRuntime {
             holds: self.holds.clone(),
             sectors: self.sectors.clone(),
             crda: self.crda.clone(),
+            code_bank_sha256: self.code_bank_sha256,
             log_stopped: self.log_stopped,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
@@ -2334,6 +2338,61 @@ pub fn regional_crda_config_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]
     runtime.crda.as_deref().map(|c| c.config_sha256())
 }
 
+/// Loads the facility's beacon code bank before any flight is seen (OA-FLT-065).
+pub fn regional_enable_code_bank(
+    runtime: &mut RegionalRuntime,
+    config: &crate::code_bank_session::CodeBankConfig,
+) -> Result<(), String> {
+    if runtime.code_bank_sha256.is_some() {
+        return Err("code bank is already set".into());
+    }
+    flight::flight_driver_set_bank(&mut runtime.flights, config.bank()?);
+    runtime.code_bank_sha256 = Some(config.sha256());
+    Ok(())
+}
+
+/// The digest of the code bank file, `None` when the run loaded none.
+pub fn regional_code_bank_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    runtime.code_bank_sha256
+}
+
+/// Checks the digest of the code bank file a log was written under against this session's. A
+/// session with none, or another file, refuses and names both.
+pub(crate) fn regional_check_code_bank(
+    runtime: &RegionalRuntime,
+    logged: &[u8; 32],
+) -> Result<(), String> {
+    match runtime.code_bank_sha256 {
+        Some(own) if own == *logged => Ok(()),
+        Some(own) => Err(format!(
+            "the log was written under code bank {} and this session was given {}",
+            oa_sha256::to_hex(logged),
+            oa_sha256::to_hex(&own)
+        )),
+        None => Err(format!(
+            "the log was written under code bank {} and this session was given none",
+            oa_sha256::to_hex(logged)
+        )),
+    }
+}
+
+/// The code of one flight as the controller reads it, `None` without a bank.
+pub fn regional_code_readout(
+    runtime: &RegionalRuntime,
+    key: &oa_flight::FlightKey,
+) -> Option<String> {
+    flight::flight_driver_bank(&runtime.flights)
+        .map(|bank| crate::code_bank_session::code_readout(bank, key))
+}
+
+/// The notice that flights went without a code, `None` without a bank or a refusal.
+pub fn regional_code_refused_notice(runtime: &RegionalRuntime) -> Option<String> {
+    flight::flight_driver_bank(&runtime.flights)?;
+    crate::code_bank_session::refused_notice(
+        flight::flight_driver_stats(&runtime.flights).beacon_codes_refused,
+    )
+}
+
 /// The last frame's ghosts and their counts, `None` when the run gave no CRDA config.
 pub fn regional_crda_frame(runtime: &RegionalRuntime) -> Option<&crate::crda_session::CrdaFrame> {
     runtime.crda.as_deref().map(|c| c.frame())
@@ -2767,6 +2826,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         holds: None,
         sectors: None,
         crda: None,
+        code_bank_sha256: None,
         log_stopped: None,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),

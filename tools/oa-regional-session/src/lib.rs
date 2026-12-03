@@ -15,6 +15,9 @@ pub mod ca_console;
 mod ca_onset;
 mod checkpoint;
 pub mod cli;
+pub mod code_bank_session;
+#[cfg(test)]
+mod code_bank_session_tests;
 pub mod commands;
 pub mod conflict_probe;
 pub mod crda_session;

@@ -616,6 +616,7 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
             work_cap: u16::MAX,
         }),
         LogInput::CrdaConfig { sha256: [0xA7; 32] },
+        LogInput::CodeBank { sha256: [0xA8; 32] },
         LogInput::Step {
             batch: step(30),
             stamp: crate::entry_audit::Stamp {

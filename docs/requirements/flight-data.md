@@ -104,8 +104,9 @@
     else in the text that is not a range is refused by its line.
   - **Issue.** No two flights hold one code, a flight keeps its code, and a returned code is the last
     to be reused. A bank with no free code refuses and counts the request.
-  - **Limits.** The flight driver uses a bank only when one is loaded, and no product program loads
-    one yet. The code is held in the bank; it is not sent to the aircraft or another system.
+  - **Limits.** The flight driver uses a bank only when one is loaded; the regional session and the
+    operated console load one from a file (OA-FLT-065). The code is held in the bank; it is not sent to the
+    aircraft or another system.
 - **OA-FLT-049** Moving sectors between positions is one change of the whole assignment or none of it. It names the
   version the caller believes is current, the principal and the time, and gives every registered sector exactly one
   registered position. A position may hold no sector. Any fault refuses the change by its own name and count,
@@ -264,4 +265,22 @@
     given the same file again; another file is refused at that record naming both digests, and a replay given none is
     refused naming the digest the log was written under. Without the option no byte is logged and the run settings
     gain no line; with it they name the digest and each pair as stated.
+- **OA-FLT-065** The regional session (`run`, `replay-log`) and the operated console load the facility's beacon code
+  bank (OA-FLT-048) from `--code-bank FILE`, and give no code without it. The bank only assigns a code to a live flight:
+  association, identity, tracks, alerts and every safety net are as they are without it. Nothing is sent to an aircraft
+  or another system, and no text says so.
+  - **File.** The bank text of OA-FLT-048, at most 2,048 bytes, read once through the guard. A missing file, one over
+    the limit, one that is not text, a line that is not blank, a `#` comment or `RANGE lo hi`, a code that is not four
+    octal digits, a reversed range, a 65th range and a bank with no code that can be issued stop the start. The reason
+    names the line where there is one. A bank is never partly loaded.
+  - **Log.** Input record 28 is the SHA-256 of the file, logged before any flight is seen. A replay is given the same
+    file again; another file is refused at that record naming both digests, and a replay given none is refused naming
+    the digest the log was written under. Codes are given in the order the flights go live, so the same log gives the
+    same codes. Without the option no byte is logged, the run settings gain no line and no frame, log or digest moves.
+    With it the frame, pixel, alert and entry digests are those of the run without it; the state digest differs
+    only from the first refused code on, because it takes in the flight driver's counters.
+  - **Readout.** On the operated console, selecting a flight shows `CODE nnnn` (octal) after the address, or `NO CODE:`
+    with the reason, `EVERY ISSUABLE CODE IS HELD` or `NOT GIVEN YET`. While any flight has been refused a code the
+    console row carries `CODES REFUSED n`, n being the number of requests the bank refused. The regional session has no controller readout; its count of refused codes
+    is in the flight driver's counters.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

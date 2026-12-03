@@ -1137,7 +1137,8 @@
     "OA-DSP-129",
     "OA-TRK-430",
     "OA-FLT-064",
-    "OA-DSP-130"
+    "OA-DSP-130",
+    "OA-FLT-065"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -7354,7 +7355,8 @@
         "OA-DSP-129",
         "OA-TRK-430",
         "OA-FLT-064",
-        "OA-DSP-130"
+        "OA-DSP-130",
+        "OA-FLT-065"
       ],
       "source_refs": [
         {
@@ -7647,6 +7649,21 @@
           "requirement_id": "OA-DSP-130",
           "file": "tools/oa-regional-session/tests/crda_session.rs",
           "test_name": "a_run_with_the_config_has_the_frames_of_a_run_without_it_and_logs_the_digest_first"
+        },
+        {
+          "requirement_id": "OA-FLT-065",
+          "file": "tools/oa-regional-session/src/code_bank_session_tests.rs",
+          "test_name": "a_bank_file_is_refused_with_its_reason_and_its_line"
+        },
+        {
+          "requirement_id": "OA-FLT-065",
+          "file": "tools/oa-regional-session/src/code_bank_session_tests.rs",
+          "test_name": "codes_given_in_a_run_are_the_codes_of_its_replay"
+        },
+        {
+          "requirement_id": "OA-FLT-065",
+          "file": "tools/oa-regional-session/tests/operator_code_bank.rs",
+          "test_name": "a_controller_reads_a_flights_code_and_sees_a_refusal_on_the_row"
         }
       ],
       "proof_refs": []
@@ -20953,6 +20970,12 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "A ghost of an untrusted position, a ghost taken for an aircraft, or a ghost left out without a count would show a runway conflict nobody can check or hide one that exists."
+    },
+    {
+      "id": "OA-FLT-065",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "A code bank read loosely or replayed under another file, a code shown for a flight that does not hold it, or a refusal to give a code left unseen would show a controller a wrong or missing beacon code."
     }
   ],
   "unresolved_requirement_assessments": []

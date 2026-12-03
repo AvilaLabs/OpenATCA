@@ -649,7 +649,7 @@ fn the_config_digest_record_is_tag_27_and_a_replay_with_another_file_is_refused_
     let mut longer = bytes.clone();
     longer.push(0);
     assert!(decode(27, &longer).is_err());
-    assert!(decode(28, &bytes).is_err());
+    assert!(decode(29, &bytes).is_err());
 }
 
 fn runtime() -> crate::runtime::RegionalRuntime {

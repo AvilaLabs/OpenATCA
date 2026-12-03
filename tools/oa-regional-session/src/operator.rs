@@ -155,6 +155,15 @@ pub struct ConsoleOptions {
     pub holds: Option<oa_hold::Config>,
     /// The caller's sector config file (OA-FLT-063); without it every sector command is refused.
     pub sector_config: Option<PathBuf>,
+    /// The facility's beacon code bank file (OA-FLT-065); without it no flight is given a code.
+    pub code_bank: Option<PathBuf>,
+}
+
+/// The optional files a console run is given, by path (A7.2: cold shell configuration).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConsoleFiles<'a> {
+    pub sector_config: Option<&'a Path>,
+    pub code_bank: Option<&'a Path>,
 }
 
 /// A7.2: cold explicit device configuration, checked before device access.
@@ -181,6 +190,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut drm, mut tty, mut connector, mut input_device) = (None, None, None, None);
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
     let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
+    let mut code_bank = None;
     let mut index = 0usize;
     while index < args.len() {
         let key = args.get(index).ok_or("missing option")?.as_str();
@@ -249,6 +259,9 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--sector-config" if sector_config.is_none() => {
                 sector_config = Some(PathBuf::from(value(&mut index)?))
             }
+            "--code-bank" if code_bank.is_none() => {
+                code_bank = Some(PathBuf::from(value(&mut index)?))
+            }
             "--idle" => {
                 let text = value(&mut index)?;
                 idle = text
@@ -315,6 +328,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         input_log,
         holds,
         sector_config,
+        code_bank,
     })
 }
 
@@ -1694,6 +1708,15 @@ impl SessionRunner {
         }
     }
 
+    /// Logs the digest of the code bank file once at the start, before any flight is seen, so a
+    /// replay given another file or none is refused by name. Nothing without a bank: no byte.
+    fn log_code_bank(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_code_bank_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        self.strict(&LogInput::CodeBank { sha256 }).map(|_| ())
+    }
+
     /// Logs and applies one scope setting; the reason when the session refused it.
     fn log_scope(&mut self, unit: u32, position: Option<[u8; 8]>) -> Option<String> {
         let command = crate::sectors::SectorCommand {
@@ -1850,7 +1873,7 @@ impl SessionRunner {
                     ),
                 )?;
                 self.update_overlay(
-                    &format!("SELECT {address:08X}"),
+                    &self.select_readout(address),
                     ordinal,
                     clock_stamp(self.wall_start)?,
                 )?;
@@ -1861,6 +1884,20 @@ impl SessionRunner {
             }
         }
         Ok(())
+    }
+
+    /// The selection's row text: the address, then the flight's beacon code when a bank is loaded
+    /// (`CODE nnnn`, or `NO CODE` and why). Without a bank the text is the address alone.
+    fn select_readout(&self, address: u32) -> String {
+        let text = format!("SELECT {address:08X}");
+        let code = self
+            .selected_flight_key()
+            .ok()
+            .and_then(|key| crate::runtime::regional_code_readout(&self.runtime, &key));
+        match code {
+            Some(code) => format!("{text} {code}"),
+            None => text,
+        }
     }
 
     fn queue_intent(
@@ -2148,6 +2185,12 @@ impl SessionRunner {
 
     /// The console row: the frame note, then the entries' own results still inside their 5 s.
     fn with_results(&self, note: String) -> String {
+        // Flights the bank could not give a code are on the row for as long as the count is above
+        // zero; without a bank there is no such text.
+        let note = match crate::runtime::regional_code_refused_notice(&self.runtime) {
+            Some(refused) => format!("{note} | {refused}"),
+            None => note,
+        };
         let shown: Vec<&str> = self
             .recent_results
             .iter()
@@ -2195,9 +2238,14 @@ impl SessionRunner {
         stamp: ClockStamp,
     ) -> Result<(), String> {
         self.reserve_presentation_update()?;
+        // The count of flights refused a code ends every row while it is above zero, so a long
+        // text is cut before it, never the notice. Without a bank there is none.
+        let notice = crate::runtime::regional_code_refused_notice(&self.runtime);
+        let room =
+            128usize.saturating_sub(notice.as_ref().map_or(0, |n| n.len().saturating_add(3)));
         let safe = text
             .chars()
-            .take(128)
+            .take(room)
             .map(|c| {
                 if c.is_ascii_graphic() || c == ' ' {
                     c
@@ -2206,6 +2254,10 @@ impl SessionRunner {
                 }
             })
             .collect::<String>();
+        let safe = match notice {
+            Some(notice) => format!("{safe} | {notice}"),
+            None => safe,
+        };
         let digest = self.control(&LogInput::Console(safe.clone()))??;
         operator_journal_push(
             &mut self.journal,
@@ -2348,7 +2400,7 @@ fn init_runner(
     batches: Vec<RecordedBatch>,
     input_log: Option<&Path>,
 ) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
-    init_runner_with_holds(output, model_source, batches, input_log, None, None)
+    init_runner_with_holds(output, model_source, batches, input_log, None, None, None)
 }
 
 /// As [`init_runner`], with the caller's hold limits when it gave them.
@@ -2359,6 +2411,7 @@ fn init_runner_with_holds(
     input_log: Option<&Path>,
     holds: Option<oa_hold::Config>,
     sectors: Option<&crate::sectors::SectorConfig>,
+    code_bank: Option<&crate::code_bank_session::CodeBankConfig>,
 ) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
     oa_sealed::refuse(output)?;
     let cfg = console_config();
@@ -2469,6 +2522,9 @@ fn init_runner_with_holds(
     if let Some(config) = sectors {
         crate::runtime::regional_enable_sectors(&mut runtime, config)?;
     }
+    if let Some(config) = code_bank {
+        crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
+    }
     crate::runtime::regional_print_start_memory(&mut runtime);
     let mut log = input_log
         .map(|path| FileLog::create(path, model_sha))
@@ -2500,6 +2556,7 @@ fn init_runner_with_holds(
         side,
     };
     runner.log_sector_config()?;
+    runner.log_code_bank()?;
     Ok((runner, model_sha, executable_sha))
 }
 
@@ -2624,6 +2681,17 @@ fn load_sector_config(path: Option<&Path>) -> Result<Option<crate::sectors::Sect
     .transpose()
 }
 
+/// The code bank file the caller named, read once through the guard and checked, or none.
+fn load_code_bank(
+    path: Option<&Path>,
+) -> Result<Option<crate::code_bank_session::CodeBankConfig>, String> {
+    path.map(|path| {
+        let bytes = crate::cli::read_guarded(path, crate::code_bank_session::MAX_BANK_BYTES)?;
+        crate::code_bank_session::parse_bank_file(&bytes)
+    })
+    .transpose()
+}
+
 /// As [`run_script_session`], with the caller's hold limits when it gave them.
 pub fn run_script_session_with_holds(
     input: &Path,
@@ -2646,7 +2714,33 @@ pub fn run_script_session_with_sectors(
     holds: Option<oa_hold::Config>,
     sector_config: Option<&Path>,
 ) -> Result<(), String> {
-    let sectors = load_sector_config(sector_config)?;
+    let files = ConsoleFiles {
+        sector_config,
+        code_bank: None,
+    };
+    run_script_session_with_files(
+        input,
+        output,
+        model_source,
+        script,
+        input_log,
+        holds,
+        &files,
+    )
+}
+
+/// As [`run_script_session_with_sectors`], with the sector config and code bank files it gave.
+pub fn run_script_session_with_files(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    script: &Path,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    files: &ConsoleFiles<'_>,
+) -> Result<(), String> {
+    let sectors = load_sector_config(files.sector_config)?;
+    let code_bank = load_code_bank(files.code_bank)?;
     let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
     let input_sha = oa_sha256::sha256(&input_bytes);
     let mut set_aside = SetAsideRows::default();
@@ -2661,6 +2755,7 @@ pub fn run_script_session_with_sectors(
         input_log,
         holds,
         sectors.as_ref(),
+        code_bank.as_ref(),
     )?;
     runner.set_aside = set_aside;
     let result = (|| {
@@ -2871,7 +2966,33 @@ pub fn run_device_session_with_sectors(
     holds: Option<oa_hold::Config>,
     sector_config: Option<&Path>,
 ) -> Result<(), String> {
-    let sectors = load_sector_config(sector_config)?;
+    let files = ConsoleFiles {
+        sector_config,
+        code_bank: None,
+    };
+    run_device_session_with_files(
+        input,
+        output,
+        model_source,
+        device,
+        input_log,
+        holds,
+        &files,
+    )
+}
+
+/// As [`run_device_session_with_sectors`], with the sector config and code bank files it gave.
+pub fn run_device_session_with_files(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    device: &NativeConsoleConfig<'_>,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    files: &ConsoleFiles<'_>,
+) -> Result<(), String> {
+    let sectors = load_sector_config(files.sector_config)?;
+    let code_bank = load_code_bank(files.code_bank)?;
     let NativeConsoleConfig {
         drm,
         tty,
@@ -2893,6 +3014,7 @@ pub fn run_device_session_with_sectors(
         input_log,
         holds,
         sectors.as_ref(),
+        code_bank.as_ref(),
     )?;
     runner.set_aside = set_aside;
     let mut display = oa_display_present::open_kms(drm, tty, connector)
@@ -3263,6 +3385,7 @@ fn replay_runtime(
     model_source: &crate::cli::ModelSource,
     holds: Option<oa_hold::Config>,
     sectors: Option<&crate::sectors::SectorConfig>,
+    code_bank: Option<&crate::code_bank_session::CodeBankConfig>,
 ) -> Result<RegionalRuntime, String> {
     let mut runtime = replay_runtime_unheld(model_source)?;
     if let Some(config) = holds {
@@ -3270,6 +3393,9 @@ fn replay_runtime(
     }
     if let Some(config) = sectors {
         crate::runtime::regional_enable_sectors(&mut runtime, config)?;
+    }
+    if let Some(config) = code_bank {
+        crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
     }
     Ok(runtime)
 }
@@ -3331,8 +3457,26 @@ pub fn replay_input_log_with_sectors(
     holds: Option<oa_hold::Config>,
     sector_config: Option<&Path>,
 ) -> Result<String, String> {
-    let sectors = load_sector_config(sector_config)?;
-    let runtime = replay_runtime(model_source, holds, sectors.as_ref())?;
+    let files = ConsoleFiles {
+        sector_config,
+        code_bank: None,
+    };
+    replay_input_log_with_files(log, model_source, check, holds, &files)
+}
+
+/// As [`replay_input_log_with_sectors`], with the sector config and code bank files the live run
+/// was given. A log written under a bank replayed without it, or with another file, is refused by
+/// name at its record.
+pub fn replay_input_log_with_files(
+    log: &Path,
+    model_source: &crate::cli::ModelSource,
+    check: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    files: &ConsoleFiles<'_>,
+) -> Result<String, String> {
+    let sectors = load_sector_config(files.sector_config)?;
+    let code_bank = load_code_bank(files.code_bank)?;
+    let runtime = replay_runtime(model_source, holds, sectors.as_ref(), code_bank.as_ref())?;
     crate::cli::replay_runtime_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
 }
 

@@ -4,26 +4,30 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result =
-        oa_regional_session::operator::parse_args(&args).and_then(|options| match options.mode {
+    let result = oa_regional_session::operator::parse_args(&args).and_then(|options| {
+        let files = oa_regional_session::operator::ConsoleFiles {
+            sector_config: options.sector_config.as_deref(),
+            code_bank: options.code_bank.as_deref(),
+        };
+        match options.mode {
             oa_regional_session::operator::ConsoleMode::Script(script) => {
-                oa_regional_session::operator::run_script_session_with_sectors(
+                oa_regional_session::operator::run_script_session_with_files(
                     &options.input,
                     &options.output,
                     &options.model,
                     &script,
                     options.input_log.as_deref(),
                     options.holds,
-                    options.sector_config.as_deref(),
+                    &files,
                 )
             }
             oa_regional_session::operator::ConsoleMode::Replay { log, check } => {
-                oa_regional_session::operator::replay_input_log_with_sectors(
+                oa_regional_session::operator::replay_input_log_with_files(
                     &log,
                     &options.model,
                     check.as_deref(),
                     options.holds,
-                    options.sector_config.as_deref(),
+                    &files,
                 )
                 .map(|lines| println!("{lines}"))
             }
@@ -33,7 +37,7 @@ fn main() {
                 connector,
                 input_device,
                 idle_limit_seconds,
-            } => oa_regional_session::operator::run_device_session_with_sectors(
+            } => oa_regional_session::operator::run_device_session_with_files(
                 &options.input,
                 &options.output,
                 &options.model,
@@ -46,9 +50,10 @@ fn main() {
                 },
                 options.input_log.as_deref(),
                 options.holds,
-                options.sector_config.as_deref(),
+                &files,
             ),
-        });
+        }
+    });
     if let Err(error) = result {
         eprintln!("oa-regional-console: {error}");
         std::process::exit(2);

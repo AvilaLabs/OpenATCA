@@ -322,6 +322,9 @@ pub struct RegionalSessionOptions {
     /// The converging-runway ghost config (OA-DSP-130), read and checked by the caller; `None`
     /// leaves the feature off and the session as it was, byte for byte.
     pub crda: Option<crate::crda_session::CrdaConfig>,
+    /// The facility's beacon code bank file (OA-FLT-065), read and checked by the caller; `None`
+    /// leaves the feature off and the session as it was, byte for byte.
+    pub code_bank: Option<crate::code_bank_session::CodeBankConfig>,
 }
 
 /// The frame size and the viewing position of a run (OA-DSP-127). Both absent is today's 800 x 600
@@ -1316,6 +1319,7 @@ pub fn run_session_with_profile_options_and_quarantine_release(
             display: Default::default(),
             route_conform: None,
             crda: None,
+            code_bank: None,
         },
         quarantine_release,
     )
@@ -1617,6 +1621,9 @@ fn construct_session_runtime(
     if let Some(config) = &request.options.crda {
         crate::runtime::regional_enable_crda(&mut runtime, config)?;
     }
+    if let Some(config) = &request.options.code_bank {
+        crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
+    }
     Ok(RuntimeConstruction {
         runtime,
         cfg,
@@ -1765,6 +1772,15 @@ fn load_session_auxiliary(
         log.apply_strict(
             runtime,
             &LogInput::CrdaConfig {
+                sha256: config.sha256(),
+            },
+        )?;
+    }
+    // The code bank's digest follows, still before any flight is seen (OA-FLT-065).
+    if let (Some(config), Some(log)) = (&request.options.code_bank, log.as_deref_mut()) {
+        log.apply_strict(
+            runtime,
+            &LogInput::CodeBank {
                 sha256: config.sha256(),
             },
         )?;
@@ -1998,6 +2014,9 @@ fn build_session_settings(
     }
     if let Some(config) = &options.crda {
         settings.push_str(&crate::crda_session::CrdaSession::settings_text(config));
+    }
+    if let Some(config) = &options.code_bank {
+        settings.push_str(&crate::code_bank_session::settings_text(config));
     }
     settings.push_str(match safety {
         MsawSource::Disabled => "msaw\tUNAVAILABLE_NOT_CONFIGURED\n",
@@ -2949,6 +2968,7 @@ mod recorded_hour_tests {
                 display: Default::default(),
                 route_conform: None,
                 crda: None,
+                code_bank: None,
             };
             let input_event = event(start + second, 1);
             let bytes = crate::recordings::serialize_recorded_events(&[input_event])
@@ -3512,6 +3532,7 @@ mod recorded_hour_tests {
                 display: Default::default(),
                 route_conform: None,
                 crda: None,
+                code_bank: None,
             },
             manifest: String::new(),
             frame_count: window.frame_count(),
@@ -3829,6 +3850,7 @@ mod recorded_hour_tests {
                 display: Default::default(),
                 route_conform: None,
                 crda: None,
+                code_bank: None,
             },
             None,
         )
@@ -3910,6 +3932,7 @@ mod recorded_hour_tests {
                     display: Default::default(),
                     route_conform: None,
                     crda: None,
+                    code_bank: None,
                 },
                 quarantine_release: None,
                 radar: None,
@@ -4009,6 +4032,7 @@ mod recorded_hour_tests {
                 display: Default::default(),
                 route_conform: None,
                 crda: None,
+                code_bank: None,
             },
             None,
         )
@@ -4119,6 +4143,7 @@ mod recorded_hour_tests {
                 display: Default::default(),
                 route_conform: None,
                 crda: None,
+                code_bank: None,
             },
             None,
         )
