@@ -12,7 +12,7 @@
 use super::{
     encode_input, overlap_is_safe, pixel_digest, rows_are_packed, Durable, InputLogWriter,
     InputSide, LogInput, LogWriteError, LoggedSession, SessionLog, StreamReader,
-    MAX_RECORD_BODY_BYTES, RECORD_FRAME_BYTES,
+    MAX_RECORD_BODY_BYTES,
 };
 use crate::runtime::{regional_adaptation_sha256, regional_step, RegionalRuntime};
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
@@ -428,7 +428,6 @@ fn a_body_of_exactly_the_bound_is_written_and_one_byte_more_closes_the_log() {
     assert!(fresh.append(&over).is_err());
     assert_eq!(fresh.records(), 0);
     assert_eq!(fresh.failures(), 1);
-    assert!(RECORD_FRAME_BYTES > 0);
 }
 
 fn registry_log(len: usize) -> Vec<u8> {
