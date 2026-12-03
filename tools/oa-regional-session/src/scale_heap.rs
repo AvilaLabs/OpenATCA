@@ -162,6 +162,15 @@ pub struct HeapSampler {
 /// Growth in `VmRSS` that earns a new snapshot, KiB (a snapshot reads every mapping).
 const STEP_KIB: u64 = 512;
 
+/// Whether a process of `rss` KiB earns a snapshot when the one kept is `best` KiB (`None`
+/// before the first): the first always, then each growth of [`STEP_KIB`] or more.
+fn snapshot_due(best: Option<u64>, rss: u64) -> bool {
+    match best {
+        None => true,
+        Some(floor) => rss >= floor.saturating_add(STEP_KIB),
+    }
+}
+
 impl HeapSampler {
     pub fn new() -> Self {
         Self::default()
@@ -172,8 +181,7 @@ impl HeapSampler {
     pub fn sample(&mut self, spans: impl FnOnce() -> Vec<Span>) {
         self.frames += 1;
         let rss = crate::scale_resident::status_kib("VmRSS");
-        let floor = self.best.as_ref().map_or(0, |b| b.vm_rss_kib);
-        if self.best.is_none() || rss >= floor.saturating_add(STEP_KIB) {
+        if snapshot_due(self.best.as_ref().map(|b| b.vm_rss_kib), rss) {
             self.best = Some(Snapshot {
                 label: "peak".to_string(),
                 frame: self.frames,
@@ -194,31 +202,35 @@ impl HeapSampler {
             mappings: read_mappings(),
             spans,
         };
-        let mut out = String::from(
-            "# resident memory by mapping kind, KiB (--heap; /proc/self/smaps)\npoint\tframe\tvm_rss\tkind\tmappings\trss\tanonymous\n",
-        );
-        for snap in self.best.iter().chain(std::iter::once(&end)) {
-            out.push_str(&table(snap));
-        }
-        out.push_str(
-            "# anonymous mappings of 1 MiB resident or more at the end: size_kib rss_kib\n",
-        );
-        for m in end
-            .mappings
-            .iter()
-            .filter(|m| kind(&m.name) == "anonymous mmap" && m.rss_kib >= 1024)
-        {
-            out.push_str(&format!("anon\t{}\t{}\n", m.size_kib, m.rss_kib));
-        }
-        out.push_str("# named buffers by mapping (the heap and each anonymous mapping of 1 MiB resident or more): bytes are the buffers' reservations inside the mapping (hash maps: capacity x entry size, an estimate); resident is page granular from the pagemap; unclaimed = mapping size less the named bytes, resident unclaimed = mapping rss less the named resident bytes\n");
-        out.push_str(
-            "point\tmapping\tstart\tsize_kib\trss_kib\tname\tbuffers\tbytes\tresident_bytes\n",
-        );
-        for snap in self.best.iter().chain(std::iter::once(&end)) {
-            out.push_str(&attribution(snap));
-        }
-        out
+        report(self.best.as_ref(), &end)
     }
+}
+
+/// Whether a mapping is an anonymous one of 1 MiB resident or more, which the report lists.
+fn is_large_anonymous(m: &Mapping) -> bool {
+    kind(&m.name) == "anonymous mmap" && m.rss_kib >= 1024
+}
+
+/// The report text for the peak snapshot (if one was kept) and the end of the run.
+fn report(best: Option<&Snapshot>, end: &Snapshot) -> String {
+    let mut out = String::from(
+        "# resident memory by mapping kind, KiB (--heap; /proc/self/smaps)\npoint\tframe\tvm_rss\tkind\tmappings\trss\tanonymous\n",
+    );
+    for snap in best.into_iter().chain(std::iter::once(end)) {
+        out.push_str(&table(snap));
+    }
+    out.push_str("# anonymous mappings of 1 MiB resident or more at the end: size_kib rss_kib\n");
+    for m in end.mappings.iter().filter(|m| is_large_anonymous(m)) {
+        out.push_str(&format!("anon\t{}\t{}\n", m.size_kib, m.rss_kib));
+    }
+    out.push_str("# named buffers by mapping (the heap and each anonymous mapping of 1 MiB resident or more): bytes are the buffers' reservations inside the mapping (hash maps: capacity x entry size, an estimate); resident is page granular from the pagemap; unclaimed = mapping size less the named bytes, resident unclaimed = mapping rss less the named resident bytes\n");
+    out.push_str(
+        "point\tmapping\tstart\tsize_kib\trss_kib\tname\tbuffers\tbytes\tresident_bytes\n",
+    );
+    for snap in best.into_iter().chain(std::iter::once(end)) {
+        out.push_str(&attribution(snap));
+    }
+    out
 }
 
 /// The attribution rows of one snapshot.
@@ -389,5 +401,143 @@ Anonymous:             0 kB
         assert!(text.contains("peak\t1\t"));
         assert!(text.contains("end of run\t1\t"));
         assert!(text.contains("\theap (brk)\t"));
+    }
+
+    fn mapping(name: &str, start: usize, size: u64, rss: u64, anon: u64) -> Mapping {
+        Mapping {
+            name: name.to_string(),
+            start,
+            end: start + 4096,
+            size_kib: size,
+            rss_kib: rss,
+            anonymous_kib: anon,
+        }
+    }
+
+    #[test]
+    fn heap_stack_and_other_bracketed_names_have_their_own_kinds() {
+        assert_eq!(kind("[heap]"), "heap (brk)");
+        assert_eq!(kind("[stack]"), "stack");
+        assert_eq!(kind("[vdso]"), "kernel pages");
+        assert_eq!(kind("[vvar]"), "kernel pages");
+        assert_eq!(kind(""), "anonymous mmap");
+        assert_eq!(kind("/usr/lib/libc.so.6"), "file backed");
+        assert_eq!(kind("libc[1]"), "file backed");
+    }
+
+    #[test]
+    fn lines_that_are_not_headers_start_no_mapping() {
+        let text = "\
+55d0-55e0 rw-p 00000000 00:00 0 [heap]
+Size: 8 kB
+zz-zz 1 2 3
+beef 1 2 3
+ab-cd: 7 kB
+VmFlags: rd wr
+Rss: 4 kB
+";
+        let m = parse_smaps(text);
+        assert_eq!(m.len(), 1);
+        assert_eq!((m[0].size_kib, m[0].rss_kib), (8, 4));
+        assert_eq!(m[0].name, "[heap]");
+    }
+
+    #[test]
+    fn the_process_has_mappings_with_resident_pages() {
+        let m = read_mappings();
+        assert!(m.iter().any(|m| m.rss_kib > 0));
+        assert!(m.iter().any(|m| kind(&m.name) == "stack"));
+    }
+
+    #[test]
+    fn a_snapshot_is_due_for_the_first_sample_and_each_step_of_growth() {
+        assert!(snapshot_due(None, 0));
+        assert!(snapshot_due(Some(1000), 1000 + STEP_KIB));
+        assert!(snapshot_due(Some(1000), 5000));
+        assert!(!snapshot_due(Some(1000), 1000 + STEP_KIB - 1));
+        assert!(!snapshot_due(Some(1000), 1000));
+        assert!(!snapshot_due(Some(1000), 0));
+        assert!(snapshot_due(Some(u64::MAX), u64::MAX));
+    }
+
+    fn table_snapshot() -> Snapshot {
+        Snapshot {
+            label: "peak".to_string(),
+            frame: 3,
+            vm_rss_kib: 9000,
+            mappings: vec![
+                mapping("[heap]", 0x1000, 5000, 4000, 3000),
+                mapping("", 0x2000, 100, 10, 10),
+                mapping("", 0x3000, 4096, 2048, 2048),
+                mapping("/lib/a.so", 0x4000, 800, 700, 5),
+                mapping("/lib/b.so", 0x5000, 80, 70, 1),
+                mapping("[stack]", 0x6000, 132, 100, 100),
+                mapping("[vdso]", 0x7000, 8, 4, 0),
+            ],
+            spans: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_table_counts_and_sums_each_kind_of_mapping_alone() {
+        let text = table(&table_snapshot());
+        assert_eq!(
+            text,
+            "peak\t3\t9000\theap (brk)\t1\t4000\t3000\n\
+             peak\t3\t9000\tanonymous mmap\t2\t2058\t2058\n\
+             peak\t3\t9000\tfile backed\t2\t770\t6\n\
+             peak\t3\t9000\tstack\t1\t100\t100\n\
+             peak\t3\t9000\tkernel pages\t1\t4\t0\n"
+        );
+    }
+
+    #[test]
+    fn the_attribution_lists_the_heap_and_large_anonymous_mappings_only() {
+        let mut snap = table_snapshot();
+        snap.mappings.push(mapping("", 0x8000, 2048, 1023, 1023));
+        snap.mappings
+            .push(mapping("[heap]", 0x9000, 2048, 1023, 1023));
+        snap.mappings
+            .push(mapping("[heap]", 0xa000, 2048, 1024, 1024));
+        snap.spans = vec![Span {
+            name: "x".to_string(),
+            addr: 0x1000,
+            bytes: 1024,
+            resident: 512,
+        }];
+        let text = attribution(&snap);
+        assert_eq!(
+            text,
+            "peak\theap\t1000\t5000\t4000\tx\t1\t1024\t512\n\
+             peak\theap\t1000\t5000\t4000\tunclaimed\t0\t5118976\t4095488\n\
+             peak\tanon\t3000\t4096\t2048\tunclaimed\t0\t4194304\t2097152\n\
+             peak\theap\ta000\t2048\t1024\tunclaimed\t0\t2097152\t1048576\n"
+        );
+    }
+
+    #[test]
+    fn large_anonymous_means_anonymous_and_a_mebibyte_resident() {
+        assert!(is_large_anonymous(&mapping("", 0, 2048, 1024, 0)));
+        assert!(!is_large_anonymous(&mapping("", 0, 2048, 1023, 0)));
+        assert!(!is_large_anonymous(&mapping("[heap]", 0, 2048, 5000, 0)));
+        assert!(!is_large_anonymous(&mapping("/lib/a.so", 0, 2048, 5000, 0)));
+    }
+
+    #[test]
+    fn the_report_lists_the_peak_and_the_end_and_the_large_anonymous_mappings_once() {
+        let peak = table_snapshot();
+        let mut end = table_snapshot();
+        end.label = "end of run".to_string();
+        end.frame = 4;
+        let with_peak = report(Some(&peak), &end);
+        let without = report(None, &end);
+        assert_eq!(with_peak.matches("\npeak\t3\t9000\t").count(), 5);
+        assert_eq!(with_peak.matches("\nend of run\t4\t9000\t").count(), 5);
+        assert_eq!(without.matches("\npeak\t").count(), 0);
+        assert_eq!(without.matches("\nend of run\t4\t9000\t").count(), 5);
+        assert_eq!(with_peak.matches("\nanon\t4096\t2048\n").count(), 1);
+        assert_eq!(with_peak.matches("\nanon\t").count(), 1);
+        assert_eq!(with_peak.matches("\tunclaimed\t").count(), 4);
+        assert_eq!(without.matches("\tunclaimed\t").count(), 2);
     }
 }
