@@ -7645,6 +7645,76 @@
         },
         {
           "requirement_id": "OA-DSP-130",
+          "file": "tools/oa-regional-session/src/crda_session_tests.rs",
+          "test_name": "the_altitude_limits_are_inclusive_and_outside_them_is_not_counted"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "crates/oa-display/src/core/crda_ghosts.rs",
+          "test_name": "one_ghost_is_a_closed_diamond_and_a_tag_and_nothing_else"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "crates/oa-display/src/core/crda_ghosts.rs",
+          "test_name": "the_identity_is_cut_with_a_mark_never_dropped"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "crates/oa-display/src/core/crda_ghosts.rs",
+          "test_name": "the_colour_is_not_the_alert_colour_nor_an_aircraft_colour"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "crates/oa-display/src/core/crda_ghosts.rs",
+          "test_name": "a_ghost_off_the_picture_is_counted_and_32_are_drawn_and_the_33rd_counted"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "crates/oa-display/src/core/crda_ghosts.rs",
+          "test_name": "the_picture_edges_are_inclusive"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "tools/oa-regional-session/tests/crda_session.rs",
+          "test_name": "a_ghost_is_drawn_and_nothing_else_of_the_frame_changes"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "tools/oa-regional-session/tests/crda_session.rs",
+          "test_name": "the_altitude_limits_decide_the_ghost_at_the_foot"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "tools/oa-regional-session/tests/crda_session.rs",
+          "test_name": "the_ghost_is_gone_when_the_aircraft_leaves"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "tools/oa-regional-session/tests/crda_session.rs",
+          "test_name": "a_replay_draws_the_same_frames_with_a_ghost"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "tools/oa-regional-session/tests/crda_session.rs",
+          "test_name": "a_ghost_off_the_picture_is_counted_when_its_aircraft_is_on_it"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "tools/oa-regional-session/src/crda_session_tests.rs",
+          "test_name": "the_ghost_identity_is_the_data_blocks_and_a_callsign_in_doubt_is_the_hex_address"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "tools/oa-regional-session/src/crda_session_tests.rs",
+          "test_name": "the_strip_text_is_for_trouble_only"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
+          "file": "tools/oa-regional-session/src/crda_session_tests.rs",
+          "test_name": "the_ghost_text_gives_way_to_every_other_part_of_the_row"
+        },
+        {
+          "requirement_id": "OA-DSP-130",
           "file": "tools/oa-regional-session/tests/crda_session.rs",
           "test_name": "a_run_with_the_config_has_the_frames_of_a_run_without_it_and_logs_the_digest_first"
         }
