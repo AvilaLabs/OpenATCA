@@ -44,6 +44,8 @@ enum Kind {
     /// Two aircraft each seen by one radar, 10 NM apart with a track each, closing to `sep_m` by
     /// 120 s, flying parallel to 270 s, then separating to 10 NM by 390 s (420 s run).
     Converge,
+    /// The first aircraft of `Converge` alone, seen by the first radar only (a control).
+    Lone,
 }
 
 /// What the detector is asked to do.
@@ -91,7 +93,8 @@ struct Outcome {
     wrong_plots: usize,
     switches: usize,
     freed_plots: u64,
-    /// Converge only: seconds from 70 s with fewer than two live tracks each within 1 NM of its own
+    trace: String,
+    /// Lone and Converge only: seconds from [`COVER_FROM_S`] with fewer than two live tracks each within 1 NM of its own
     /// aircraft, and runs that did not have both at 60 s.
     uncovered_s: i64,
     not_both_at_60: bool,
@@ -157,7 +160,11 @@ fn plots_of(
     rng: &mut Rng,
 ) -> Vec<RadarPlot> {
     let g = oa_track::radar::radar_geom(&w.sites[site]);
-    (delay..if c.kind == Kind::Converge { 34 } else { 24 })
+    (delay..if matches!(c.kind, Kind::Converge | Kind::Lone) {
+        34
+    } else {
+        24
+    })
         .map(|k| {
             let t_ns = (10 + 12 * k) * NS + offset_ns + i64::from(label) * 10_000_000;
             let (x, y, alt) = truth(w, c, label, t_ns as f64 / 1e9);
@@ -179,6 +186,11 @@ fn plots_of(
 
 /// One 300 s run of the cell with this seed.
 fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
+    run_with(c, seed, mode, false)
+}
+
+/// [`run`], optionally keeping a per-second trace of a Converge run.
+fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     let w = world(16, 8);
     let mut rng = Rng::from_seed(seed);
     let radars = [c.pair.0, c.pair.1];
@@ -192,13 +204,13 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
         })
         .collect();
     let labels: &[u32] = match c.kind {
-        Kind::Single | Kind::Turn | Kind::Turn3 | Kind::Climb => &[0],
+        Kind::Single | Kind::Turn | Kind::Turn3 | Kind::Climb | Kind::Lone => &[0],
         _ => &[0, 1],
     };
     let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
     for (i, (&site, off)) in radars.iter().zip([0i64, NS / 10]).enumerate() {
         for &label in labels {
-            if matches!(c.kind, Kind::Pair | Kind::Converge) && label as usize != i {
+            if matches!(c.kind, Kind::Pair | Kind::Converge | Kind::Lone) && label as usize != i {
                 continue;
             }
             let delay = i64::from(label == 1 && c.kind == Kind::Pair);
@@ -215,7 +227,11 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
         plots[site].sort_by_key(|p| p.time_ns);
     }
     let start_s = if c.kind == Kind::Pair { 10 + 12 } else { 0 };
-    let run_s = if c.kind == Kind::Converge { 420 } else { 300 };
+    let run_s = if matches!(c.kind, Kind::Converge | Kind::Lone) {
+        420
+    } else {
+        300
+    };
     let mut f = network_fusion(&w.sites, true, 4096);
     match mode {
         Mode::Off => {}
@@ -261,33 +277,15 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
             ));
         }
         output_clear(&mut out);
-        if c.kind == Kind::Converge && sec >= 60 {
-            let pos: Vec<(f64, f64)> = tracker_live(fusion_tracker(&f))
-                .into_iter()
-                .filter_map(|(k, _)| {
-                    let (row, _, _) = tracker_predict(fusion_tracker(&f), k, until)?;
-                    Some(project(
-                        &w.frame,
-                        f64::from(row.lat_e7) / 1e7,
-                        f64::from(row.lon_e7) / 1e7,
-                    ))
-                })
-                .collect();
-            let t = sec as f64;
-            let (a, b) = (truth(&w, &c, 0, t), truth(&w, &c, 1, t));
-            let d = |p: (f64, f64), q: (f64, f64, i32)| {
-                ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt()
-            };
-            let mut ok = false;
-            for (i, &pa) in pos.iter().enumerate() {
-                for (j, &pb) in pos.iter().enumerate() {
-                    ok |= i != j && d(pa, a) <= NM && d(pb, b) <= NM;
-                }
+        if matches!(c.kind, Kind::Converge | Kind::Lone) && sec >= 60 {
+            if trace {
+                o.trace += &format!("{sec}:");
             }
+            let ok = covered(&w, &c, &f, sec, &mut o.trace, trace);
             if sec == 60 {
                 o.not_both_at_60 = !ok;
-            } else if sec >= 70 && !ok {
-                o.uncovered_s += 1;
+            } else if sec >= COVER_FROM_S {
+                o.uncovered_s += i64::from(!ok);
             }
         }
         if sec >= 40 {
@@ -340,6 +338,64 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
         }
     }
     o
+}
+
+/// The first second counted. Before about 120 s the harness's tracks are fed at long and uneven
+/// gaps (a Single aircraft seen by two radars went 48 s between plots on a track, with a duplicate track alongside),
+/// so the controls are not zero there; from here on they are.
+const COVER_FROM_S: i64 = 130;
+
+/// A track last fed longer ago than this (three scans) no longer counts as following anything.
+const STALE_S: i64 = 36;
+
+/// Whether each aircraft of the cell has a live track of its own at second `sec` (one track for
+/// each of the one or two aircraft, none serving two): fed within [`STALE_S`] and, at the time of
+/// its last plot, within 1 NM of that aircraft. The track is taken where it was at its last plot
+/// and not forecast to the second: the plots reach the tracker a scan late and the filter's
+/// extrapolation over that time errs by up to 2 km, which has nothing to do with whether the
+/// track follows the aircraft. A track that has stopped being fed coasts away and fails the age.
+/// Appends each track's distances and the age of its last plot to `trace` if asked.
+fn covered(w: &World, c: &Cell, f: &Fusion, sec: i64, trace: &mut String, keep: bool) -> bool {
+    let until = sec * NS;
+    let n = if c.kind == Kind::Lone { 1 } else { 2 };
+    let d = |p: (f64, f64), q: (f64, f64, i32)| ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
+    // Per live track, its distance to each aircraft at its last plot, if fed lately.
+    let mut dist: Vec<[f64; 2]> = Vec::new();
+    for (k, _) in tracker_live(fusion_tracker(f)) {
+        let Some((_, _, last)) = tracker_predict(fusion_tracker(f), k, until) else {
+            continue;
+        };
+        let Some((row, _, _)) = tracker_predict(fusion_tracker(f), k, last) else {
+            continue;
+        };
+        let p = project(
+            &w.frame,
+            f64::from(row.lat_e7) / 1e7,
+            f64::from(row.lon_e7) / 1e7,
+        );
+        let t = last as f64 / 1e9;
+        let (a, b) = (truth(w, c, 0, t), truth(w, c, 1, t));
+        let age = (until - last) / NS;
+        let got = [d(p, a), if n == 2 { d(p, b) } else { f64::INFINITY }];
+        if keep {
+            *trace += &format!(" [key {k} a{:.0} b{:.0} age {age}]", got[0], got[1]);
+        }
+        if age <= STALE_S {
+            dist.push(got);
+        }
+    }
+    if keep {
+        *trace += "\n";
+    }
+    if n == 1 {
+        dist.iter().any(|x| x[0] <= NM)
+    } else {
+        dist.iter().enumerate().any(|(i, x)| {
+            dist.iter()
+                .enumerate()
+                .any(|(j, y)| i != j && x[0] <= NM && y[1] <= NM)
+        })
+    }
 }
 
 const NM: f64 = 1852.0;
@@ -488,7 +544,7 @@ fn a_single_aircraft_without_bias_raises_no_flag() {
 fn _unused(_: &Fusion) {}
 
 /// Two radar-only aircraft that close from 10 NM to 0.3, 0.5 and 1 NM, fly parallel for 150 s and
-/// separate again, each seen by one radar (`Kind::Converge`), 200 seeds, flag-only and freeing,
+/// separate again, each seen by one radar (`Kind::Converge`), 200 seeds, detector off and freeing,
 /// near and far radars. Report only.
 // REQ: OA-TRK-323, OA-TRK-431
 #[test]
@@ -503,7 +559,7 @@ fn radar_split_converge_report() {
                 sep_m: m,
                 bias: 0.0,
             };
-            for (mode, mname) in [(Mode::Flag, "flag"), (Mode::Free, "free")] {
+            for (mode, mname) in [(Mode::Off, "off"), (Mode::Free, "free")] {
                 let outs: Vec<Outcome> = seeds(0).map(|s| run(c, s, mode)).collect();
                 let n = outs.len();
                 let lost = outs.iter().filter(|o| o.uncovered_s > 0).count();
@@ -524,4 +580,84 @@ fn radar_split_converge_report() {
         }
     }
     panic!("{all}");
+}
+
+/// One Converge run second by second: each live track's distance to each aircraft, metres.
+/// Report only.
+#[test]
+#[ignore = "diagnostic"]
+fn converge_trace() {
+    let seed: u64 = std::env::var("SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let m: f64 = std::env::var("SEP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(NM);
+    let kind = if std::env::var("SINGLE").is_ok() {
+        Kind::Lone
+    } else {
+        Kind::Converge
+    };
+    let c = Cell {
+        kind,
+        pair: near(),
+        sep_m: m,
+        bias: 0.0,
+    };
+    let mode = if std::env::var("FREE").is_ok() {
+        Mode::Free
+    } else {
+        Mode::Off
+    };
+    let o = run_with(c, seed, mode, true);
+    panic!("{}", o.trace);
+}
+
+/// Seconds without a track of its own, from [`COVER_FROM_S`], of the control cells: one aircraft alone (`Kind::Lone`), and
+/// two 5 NM apart (the converge cell with a 5 NM closest approach), for 200 seeds each.
+// REQ: OA-TRK-431
+#[test]
+fn the_cover_metric_is_zero_for_one_aircraft_alone_and_for_two_5_nm_apart() {
+    for (kind, sep_m) in [(Kind::Lone, 0.0), (Kind::Converge, 5.0 * NM)] {
+        let c = Cell {
+            kind,
+            pair: near(),
+            sep_m,
+            bias: 0.0,
+        };
+        for seed in seeds(0) {
+            for mode in [Mode::Off, Mode::Flag, Mode::Free] {
+                let o = run(c, seed, mode);
+                assert_eq!(o.uncovered_s, 0, "seed {seed}");
+                assert!(!o.not_both_at_60, "seed {seed}");
+            }
+        }
+    }
+}
+
+/// Freeing counts the plots it leaves out of association: exact counts in a small run where it
+/// happens, and none with the detector off or flagging only.
+// REQ: OA-TRK-431
+#[test]
+fn freed_plots_counts_the_plots_freeing_leaves_out_and_is_zero_otherwise() {
+    let c = Cell {
+        kind: Kind::Converge,
+        pair: near(),
+        sep_m: 0.3 * NM,
+        bias: 0.0,
+    };
+    let freed: Vec<u64> = (1..=3)
+        .map(|seed| run(c, seed, Mode::Free).freed_plots)
+        .collect();
+    assert_eq!(freed, [4, 4, 5]);
+    for seed in 1..=3 {
+        assert_eq!(run(c, seed, Mode::Off).freed_plots, 0, "off, seed {seed}");
+        assert_eq!(
+            run(c, seed, Mode::Flag).freed_plots,
+            0,
+            "flag only, seed {seed}"
+        );
+    }
 }
