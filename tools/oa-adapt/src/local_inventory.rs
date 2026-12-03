@@ -297,7 +297,11 @@ mod tests {
 
     /// An issued version-one package at `root`, made by the issue path over a legacy base that is
     /// removed again; startup refuses a package without an issue record.
-    fn issued_package(root: &PathBuf, snapshot: &[u8], change_ref: &str) -> oa_sha256::Digest {
+    fn issued_package(
+        root: &std::path::Path,
+        snapshot: &[u8],
+        change_ref: &str,
+    ) -> oa_sha256::Digest {
         let base = fresh_root("issued-base");
         let base_pin = write_new_package(&base, snapshot, "legacy", "ZAU", change_ref)
             .expect("synthetic legacy base");
