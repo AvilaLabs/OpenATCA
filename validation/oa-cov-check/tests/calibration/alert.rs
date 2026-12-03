@@ -586,7 +586,7 @@ fn frac(p: &[&PairOut], f: &dyn Fn(&PairOut) -> bool) -> f64 {
     if p.is_empty() {
         return f64::NAN;
     }
-    p.iter().filter(|x| f(&***x)).count() as f64 / p.len() as f64
+    p.iter().filter(|x| f(x)).count() as f64 / p.len() as f64
 }
 
 fn real_lead(x: &PairOut) -> Option<f64> {
