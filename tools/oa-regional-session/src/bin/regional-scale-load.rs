@@ -252,12 +252,7 @@ fn main() -> ExitCode {
     // seal-allow: a /proc file naming the host CPU for the measurement record; never an input
     let cpu = std::fs::read_to_string("/proc/cpuinfo")
         .ok()
-        .and_then(|text| {
-            text.lines().find_map(|l| {
-                l.strip_prefix("model name")
-                    .map(|r| r.trim_start_matches([' ', '\t', ':']).to_string())
-            })
-        })
+        .and_then(|text| oa_regional_session::scale_run::cpu_name(&text))
         .unwrap_or_default();
     let cores = std::thread::available_parallelism().map_or(0, usize::from);
     println!("machine: {cpu}, {cores} logical cores, single-threaded run");

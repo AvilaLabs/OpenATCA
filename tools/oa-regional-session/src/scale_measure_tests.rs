@@ -21,12 +21,8 @@ fn machine() -> String {
     let cpu = text("/proc/cpuinfo").map_or_else(
         |why| format!("unknown ({why})"),
         |t| {
-            t.lines()
-                .find_map(|l| {
-                    l.strip_prefix("model name")
-                        .map(|r| r.trim_start_matches([' ', '\t', ':']).to_owned())
-                })
-                .unwrap_or_else(|| "unknown (no model name line)".to_owned())
+            crate::scale_run::cpu_name(&t)
+                .unwrap_or_else(|| "unknown (no processor name)".to_owned())
         },
     );
     let ram_kb = text("/proc/meminfo").map_or_else(
@@ -157,6 +153,21 @@ fn measure_both(
     let response = scale_response::measure(&config, &dir).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     (recovery, response)
+}
+
+// Derivation: the two texts are the first lines x86 and ARM kernels write; ARM writes no model name.
+// REQ: OA-REG-079
+#[test]
+fn the_processor_name_is_read_on_x86_and_on_arm() {
+    use crate::scale_run::cpu_name;
+    let x86 = "processor\t: 0\nmodel\t\t: 1\nmodel name\t: Example CPU 9: 2.0GHz\n";
+    assert_eq!(cpu_name(x86).as_deref(), Some("Example CPU 9: 2.0GHz"));
+    let arm = "processor\t: 0\nCPU implementer\t: 0x41\nCPU part\t: 0xd49\n";
+    assert_eq!(
+        cpu_name(arm).as_deref(),
+        Some("ARM implementer 0x41 part 0xd49")
+    );
+    assert_eq!(cpu_name("processor\t: 0\nCPU part\t: 0xd49\n"), None);
 }
 
 // Derivation: 50 aircraft for 2 s of warm-up and 3 s measured are 5 logged cutoffs, so 5 records
