@@ -461,20 +461,61 @@ struct RecordedHourInputCounts {
     display_events: u64,
 }
 
+/// Whether a row that did not parse is set aside (its content is invalid) or stops the run (it
+/// breaks the log's own time guards), as in the ordinary reader.
+fn row_set_aside(error: crate::input::InputError) -> Result<crate::input::InputError, String> {
+    match error {
+        crate::input::InputError::SealedTimestamp
+        | crate::input::InputError::SourceAfterReceipt => Err(format!("input: {error:?}")),
+        kind => Ok(kind),
+    }
+}
+
+/// The recorded-hour frame a row set aside after the event received at `receipt_ns` is shown on:
+/// the frame that event closes, as the ordinary reader shows it with the receipt group before it.
+fn set_aside_frame(window: RecordedHourWindow, receipt_ns: Option<i64>) -> usize {
+    let Some(receipt_ns) = receipt_ns else {
+        return 0;
+    };
+    let ticks = (receipt_ns - window.replay_start_ns()) / crate::surveillance::SECOND_NS;
+    usize::try_from(ticks.saturating_sub(1)).unwrap_or(0)
+}
+
 fn validate_recorded_hour_input(
     text: &str,
     window: RecordedHourWindow,
     max_events: usize,
     budget: CutoffBudget,
+    aside: &mut crate::operator::SetAsideRows,
 ) -> Result<RecordedHourInputCounts, String> {
     let mut cursor = session_cursor_new_with_budget(max_events, budget)
         .map_err(|error| format!("session profile event capacity: {error:?}"))?;
     let mut counts = RecordedHourInputCounts::default();
-    for row in text.lines().skip(1).filter(|line| !line.is_empty()) {
-        let event = parse_event_line(row).map_err(|error| format!("input: {error:?}"))?;
+    let mut last_receipt_ns = None;
+    for (index, row) in text.lines().enumerate().skip(1) {
+        if row.is_empty() {
+            continue;
+        }
+        let event = match parse_event_line(row) {
+            Ok(event) => event,
+            Err(error) => {
+                let kind = row_set_aside(error)?;
+                if aside.rows.len() < crate::runtime::MAX_REJECTED_ROWS {
+                    let line = u64::try_from(index + 1).unwrap_or(u64::MAX);
+                    let before = set_aside_frame(window, last_receipt_ns);
+                    aside
+                        .rows
+                        .push((crate::runtime::RejectedRow { line, kind }, before));
+                } else {
+                    aside.unlisted = aside.unlisted.saturating_add(1);
+                }
+                continue;
+            }
+        };
         if !recorded_hour_cutoff_admitted(event.receipt_ns, window) {
             continue;
         }
+        last_receipt_ns = Some(event.receipt_ns);
         let offset = event.receipt_ns - window.start_ns;
         if offset % crate::surveillance::SECOND_NS != 0 {
             return Err("recorded-hour input receipt is not on a one-second frame boundary".into());
@@ -557,8 +598,15 @@ impl<'a> RecordedHourTickStream<'a> {
             match self.rows.next() {
                 Some("") => continue,
                 Some(row) => {
-                    let event =
-                        parse_event_line(row).map_err(|error| format!("input: {error:?}"))?;
+                    // The preflight set aside every row that does not parse; the same rows are
+                    // passed over here, and only the log's own guards stop the stream.
+                    let event = match parse_event_line(row) {
+                        Ok(event) => event,
+                        Err(error) => {
+                            row_set_aside(error)?;
+                            continue;
+                        }
+                    };
                     if !recorded_hour_cutoff_admitted(event.receipt_ns, self.window) {
                         continue;
                     }
@@ -1682,8 +1730,16 @@ fn admit_session_input<'a>(
     let mut rejected_unlisted = 0_u64;
     let (batches, frame_count, admitted_event_total, warmup_event_total, first_receipt_ns) =
         if let Some(window) = request.options.recorded_hour {
-            let counts =
-                validate_recorded_hour_input(text, window, profile.max_total_events, budget)?;
+            let mut aside = crate::operator::SetAsideRows::default();
+            let counts = validate_recorded_hour_input(
+                text,
+                window,
+                profile.max_total_events,
+                budget,
+                &mut aside,
+            )?;
+            rejected_rows = aside.rows;
+            rejected_unlisted = aside.unlisted;
             let batches =
                 RecordedHourTickStream::new(text, window, profile.max_total_events, budget)?;
             (
@@ -3765,6 +3821,7 @@ mod recorded_hour_tests {
             regional_cli_runtime_profile(RegionalCliProfile::RecordedHourRendered).max_total_events,
             CutoffBudget::for_profile(RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)
                 .expect("recorded-hour cutoff budget"),
+            &mut crate::operator::SetAsideRows::default(),
         )
         .expect("full warmup and display preflight");
         let expected_warmup_events = plan_events
@@ -4222,6 +4279,153 @@ mod recorded_hour_tests {
             crate::surveillance::RECORDED_HOUR_DROP_AFTER_NS
         )));
         std::fs::remove_dir_all(output).expect("remove synthetic output tree");
+    }
+
+    const BAD_LINE_START: i64 = 1_800_000_000_000_000_000;
+
+    fn bad_line_window() -> RecordedHourWindow {
+        let end = BAD_LINE_START + 6 * crate::surveillance::SECOND_NS;
+        RecordedHourWindow::new(BAD_LINE_START, end).expect("short aligned replay")
+    }
+
+    /// Five good rows at seconds 1, 2, 4, 5 and 6 of the window, as the lines of one input.
+    fn bad_line_good_rows() -> Vec<String> {
+        let second = crate::surveillance::SECOND_NS;
+        let events = [1, 2, 4, 5, 6]
+            .iter()
+            .zip(1u64..)
+            .map(|(&at, sequence)| event(BAD_LINE_START + at * second, sequence))
+            .collect::<Vec<_>>();
+        let text = crate::recordings::serialize_recorded_events(&events).expect("good rows");
+        text.lines().skip(1).map(str::to_owned).collect()
+    }
+
+    /// The input with `bad` inserted before good row `at` (`rows.len()` for after the last).
+    fn bad_line_input(rows: &[String], bad: Option<(&str, usize)>) -> String {
+        let mut text = String::from("OA-RS\t1\n");
+        for (index, row) in rows.iter().enumerate() {
+            if let Some((line, at)) = bad {
+                if at == index {
+                    text.push_str(line);
+                    text.push('\n');
+                }
+            }
+            text.push_str(row);
+            text.push('\n');
+        }
+        if let Some((line, at)) = bad {
+            if at == rows.len() {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        text
+    }
+
+    /// Preflights then streams `text`: the set-aside rows and every frame of the stream.
+    fn bad_line_run(
+        text: &str,
+    ) -> Result<(crate::operator::SetAsideRows, Vec<ReceiptBatch>), String> {
+        let window = bad_line_window();
+        let max_events =
+            regional_cli_runtime_profile(RegionalCliProfile::RecordedHourRendered).max_total_events;
+        let budget = CutoffBudget::for_profile(RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)
+            .expect("recorded-hour cutoff budget");
+        let mut aside = crate::operator::SetAsideRows::default();
+        validate_recorded_hour_input(text, window, max_events, budget, &mut aside)?;
+        let mut stream = RecordedHourTickStream::new(text, window, max_events, budget)?;
+        let mut frames = Vec::new();
+        while let Some(batch) = stream.next_batch()? {
+            frames.push(batch);
+        }
+        Ok((aside, frames))
+    }
+
+    // Mutation killed: stopping the recorded-hour read at a row that does not parse, losing or
+    // double counting it, keeping the wrong line number, or letting its absence change a frame.
+    // REQ: OA-REG-072
+    #[test]
+    fn a_bad_row_in_a_recorded_hour_is_set_aside_by_line_and_every_frame_is_alike() {
+        use crate::input::InputError;
+        let rows = bad_line_good_rows();
+        let (clean_aside, clean_frames) =
+            bad_line_run(&bad_line_input(&rows, None)).expect("clean input");
+        assert!(clean_aside.rows.is_empty() && clean_aside.unlisted == 0);
+        assert_eq!(clean_frames.len(), 6);
+        let first_row = rows.first().expect("first good row").clone();
+        let wrong_number = first_row.replacen("\t", "\tx\t", 1);
+        let faults: [(String, InputError); 4] = [
+            ("v1\t1".to_owned(), InputError::BadFieldCount),
+            (wrong_number, InputError::InvalidInteger),
+            (first_row.replacen("v1", "v9", 1), InputError::BadVersion),
+            (
+                "x".repeat(crate::input::MAX_EVENT_LINE_BYTES + 1),
+                InputError::RowTooLong,
+            ),
+        ];
+        for (fault, expected) in &faults {
+            assert_eq!(&parse_event_line(fault).expect_err("a fault"), expected);
+            // First line (before row 0), middle (before row 2), last line (after row 4).
+            for at in [0, 2, rows.len()] {
+                let (aside, frames) = bad_line_run(&bad_line_input(&rows, Some((fault, at))))
+                    .expect("the run goes on");
+                let line = (at + 2) as u64;
+                assert_eq!(aside.unlisted, 0);
+                // Shown on the frame of the good row before it (the first frame when none).
+                let frame_of_before = [0, 0, 1, 3, 4, 5].get(at).copied().expect("position");
+                let [(row, closed)] = aside.rows.as_slice() else {
+                    panic!("exactly one row set aside");
+                };
+                assert_eq!(
+                    (row.line, row.kind, *closed),
+                    (line, *expected, frame_of_before)
+                );
+                assert_eq!(frames, clean_frames);
+            }
+        }
+    }
+
+    // Mutation killed: the listed bound off by one, or a row past it dropped instead of counted.
+    // REQ: OA-REG-072
+    #[test]
+    fn set_aside_rows_in_a_recorded_hour_stop_listing_at_the_bound_and_are_counted_beyond_it() {
+        let rows = bad_line_good_rows();
+        let (_, clean_frames) = bad_line_run(&bad_line_input(&rows, None)).expect("clean input");
+        let bound = crate::runtime::MAX_REJECTED_ROWS;
+        for bad in [bound - 1, bound, bound + 1, bound + 2] {
+            let mut text = bad_line_input(rows.get(..2).expect("head"), None);
+            for _ in 0..bad {
+                text.push_str("bad\n");
+            }
+            text.push_str(
+                bad_line_input(rows.get(2..).expect("tail"), None)
+                    .get("OA-RS\t1\n".len()..)
+                    .expect("tail rows"),
+            );
+            let (aside, frames) = bad_line_run(&text).expect("the run goes on");
+            assert_eq!(aside.rows.len(), bad.min(bound));
+            assert_eq!(aside.unlisted, (bad - bad.min(bound)) as u64);
+            let lines: Vec<u64> = aside.rows.iter().map(|(row, _)| row.line).collect();
+            assert_eq!(lines, (4..4 + bad.min(bound) as u64).collect::<Vec<_>>());
+            assert_eq!(frames, clean_frames);
+        }
+    }
+
+    // Mutation killed: setting aside a row that breaks the log's own time guard.
+    // REQ: OA-REG-072
+    #[test]
+    fn a_sealed_or_source_after_receipt_row_in_a_recorded_hour_still_stops_the_run() {
+        let rows = bad_line_good_rows();
+        // Source time one second after the receipt, in the fields the row carries them.
+        let second = crate::surveillance::SECOND_NS;
+        let receipt = BAD_LINE_START + 2 * second;
+        let late = rows.get(1).expect("second row").replace(
+            &format!("\t{}\t{}\t", receipt, receipt),
+            &format!("\t{}\t{}\t", receipt, receipt + second),
+        );
+        assert_ne!(Some(&late), rows.get(1));
+        let err = bad_line_run(&bad_line_input(&rows, Some((&late, 2)))).expect_err("stops");
+        assert!(err.contains("SourceAfterReceipt"), "{err}");
     }
 }
 
