@@ -114,3 +114,27 @@ fn the_area_is_at_the_same_place_in_every_state_and_only_a_failure_is_in_the_ale
         .collect();
     assert_eq!(alert, [4]);
 }
+
+#[test]
+fn the_rows_are_drawn_at_the_size_given_and_today_is_the_no_argument_form() {
+    use oa_display::profile::{TextSizes, TEXT_SIZES_TODAY};
+    let proj = projection_new(419_786_000, -879_048_000, 30.0, 800, 600, 104).unwrap();
+    let draw = |sizes: Option<&TextSizes>| {
+        let mut l = list_new(status_area_caps()).unwrap();
+        match sizes {
+            Some(s) => build_status_area_with(&mut l, &proj, &inputs(), s).unwrap(),
+            None => build_status_area(&mut l, &proj, &inputs()).unwrap(),
+        }
+        l
+    };
+    let none = draw(None);
+    let today = draw(Some(&TEXT_SIZES_TODAY));
+    assert_eq!(none.texts.size, [10; STATUS_ROWS]);
+    assert_eq!(none.texts.size, today.texts.size);
+    assert_eq!(none.texts.y, today.texts.y);
+    let big = draw(Some(&TextSizes {
+        status_area: 17,
+        ..TEXT_SIZES_TODAY
+    }));
+    assert_eq!(big.texts.size, [17; STATUS_ROWS]);
+}

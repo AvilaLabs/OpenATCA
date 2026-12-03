@@ -17,6 +17,7 @@
 
 use crate::core::list::{push_text, DisplayError, DisplayList, ListCaps, ALIGN_RIGHT};
 use crate::core::palette;
+use crate::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use crate::core::project::Projection;
 use crate::core::text::{
     text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str, TextBuf,
@@ -135,6 +136,16 @@ pub fn build_status_area(
     proj: &Projection,
     inputs: &StatusAreaInputs,
 ) -> Result<(), DisplayError> {
+    build_status_area_with(l, proj, inputs, &TEXT_SIZES_TODAY)
+}
+
+/// [`build_status_area`] with the rows drawn at `sizes.status_area`.
+pub fn build_status_area_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    inputs: &StatusAreaInputs,
+    sizes: &TextSizes,
+) -> Result<(), DisplayError> {
     let x = i32::try_from(proj.width)
         .unwrap_or(i32::MAX)
         .saturating_sub(RIGHT_PX)
@@ -157,7 +168,7 @@ pub fn build_status_area(
         push_text(
             l,
             (x, y),
-            SIZE,
+            sizes.status_area,
             ALIGN_RIGHT,
             colour,
             LAYER_BLOCK,
