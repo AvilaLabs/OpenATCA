@@ -21,9 +21,10 @@ use oa_safety::geom::Vertex;
 use oa_safety::inhibit::{
     alert_control_expire, alert_control_remove, alert_controls_in_force, events_take,
     group_suppress_create, group_suppressions, inhibit_create, inhibit_remove, inhibits_in_force,
-    pair_suppress_create, pair_suppressions, AlertControlText, Event as InhibitEvent, EventKind,
-    GroupSuppressPurpose, GroupSuppressRequest, InhibitConfig, InhibitError, InhibitRequest,
-    InhibitTable, PairSuppressRequest, RemoveError, AUTHOR_BYTES, EVENT_CAP, GROUP_TRACK_CAP,
+    inhibits_slice, pair_suppress_create, pair_suppressions, AlertControlText,
+    Event as InhibitEvent, EventKind, GroupSuppressPurpose, GroupSuppressRequest, InhibitConfig,
+    InhibitError, InhibitRequest, InhibitTable, PairSuppressRequest, RemoveError, AUTHOR_BYTES,
+    EVENT_CAP, GROUP_TRACK_CAP,
 };
 use oa_safety::net::NetId;
 use std::fmt::Write as _;
@@ -818,6 +819,12 @@ fn apply(
             )
         }
         AlertControlRequest::Remove { kind, id } => {
+            if let Some(actual) = removal_mismatch(trial, *kind, *id, now_ns) {
+                return Err(format!(
+                    "control {id} is a {actual} control, not a {} control",
+                    kind.word()
+                ));
+            }
             let result = match kind {
                 AlertControlKind::Area | AlertControlKind::Terrain => {
                     inhibit_remove(trial, *id, author, now_ns)
@@ -838,6 +845,34 @@ fn apply(
                 Err(RemoveError::BadAuthor) => Err("a principal is required".to_owned()),
             }
         }
+    }
+}
+
+/// The kind of control `id` really is when it is not the `kind` the command names, so a removal
+/// never ends another net's control. `None` when it is the named kind, or when no control of that
+/// number is held at all (the library then reports it as not found).
+fn removal_mismatch(
+    table: &InhibitTable,
+    kind: AlertControlKind,
+    id: u32,
+    now_ns: i64,
+) -> Option<&'static str> {
+    let pair = pair_suppressions(table)
+        .iter()
+        .any(|c| c.id == id && c.end_ns > now_ns);
+    let group = group_suppressions(table)
+        .iter()
+        .any(|c| c.id == id && c.end_ns > now_ns);
+    let area_net = inhibits_slice(table)
+        .iter()
+        .find(|i| i.id == id)
+        .map(|i| i.net);
+    match kind {
+        AlertControlKind::Pair if !pair && group => Some("group"),
+        AlertControlKind::Group if !group && pair => Some("pair"),
+        AlertControlKind::Area if area_net == Some(NetId::Msaw) => Some("terrain"),
+        AlertControlKind::Terrain if area_net == Some(NetId::ConflictAlert) => Some("area"),
+        _ => None,
     }
 }
 
