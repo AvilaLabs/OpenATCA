@@ -1661,12 +1661,12 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
         })
         .collect();
     let expected: [&str; 6] = [
-        "baseline 130975b36a0a462a10fc50200a38630ed2a2b8b9be368bbdee1983f0c6dbe3b7 dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "opt_in 9222510b41ecc2ac2d852e30e39535cb4c2c16295450d516d7acf11b41450f9f dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "mismatched_key fcc703d5ac3700d96747784918da0fc9a2e45c8f8461382c6b52f8b88aeba008 dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "duplicate fd903113e0ce7d475f99b395d03f8e2fee83aa02261ba2153602ef52e66cad5f dcedd2dd2ab7facacaa8292aef1a138d35aeea60da141b9c1a36265a15b74612",
-        "plan_changed 0827b5e6c8331f1991413b92f0a6abe5bfe0cc2637728b5c54d730c237372925 dc07c5e72dbfe6973ce9382e3caaa22a78066c63c6f35b2170f51bfb15f28c8b",
-        "unknown_flight 2ab0e9a6433a571e08a276c58da96e4cda72f172584bffc374965091af8ed95b 5bc152c23e19baae2e4f75eba2318c95e52de45a2181508ca0b801ccbcf42725",
+        "baseline b55c020df8c357a52ee2b295aceeaa20ae3e58fe575d9aed440f4152e8e52abc cdb859cce6c84d31f3723c76170d5ee18da9592edc80c453953f84a298efa65b",
+        "opt_in 5f8131ec6f4debacdd744d38e101db960ebb448eb9b271d8b2b4c1d64789c0c9 cdb859cce6c84d31f3723c76170d5ee18da9592edc80c453953f84a298efa65b",
+        "mismatched_key 6e3da00ade4d9fbb512f4fe35ea0be4c2bf736098e7f89c9b3e688e5efb10bd3 cdb859cce6c84d31f3723c76170d5ee18da9592edc80c453953f84a298efa65b",
+        "duplicate 8ec5258aa21401c39c75b9e6df25dfd3872928ec52f6114b2a6c87d201b35e70 cdb859cce6c84d31f3723c76170d5ee18da9592edc80c453953f84a298efa65b",
+        "plan_changed 7e570db74c7c72e1b1fb150d19ddcdd963cc02c35d2f4a75827a1121f2d44883 fb308a1b602bf0229ed684e5fd5a101c4a8aa1bc7780f3d4df17a73cf976094f",
+        "unknown_flight d1d4968f3d2c98d2069c579ed5fc4c4d32820f064b4e68e5f1a006f5d7d9bc82 38487a05aa100aa39f84848ad18066809f3ad7e9713aa615a1b5dfa9be761c03",
     ];
     assert_eq!(actual, expected, "{actual:#?}");
 }

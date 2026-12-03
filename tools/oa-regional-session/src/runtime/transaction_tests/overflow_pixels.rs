@@ -13,7 +13,12 @@ pub(super) fn assert_all_text_disjoint(runtime: &RegionalRuntime) {
             // so they meet in that margin by 2 px. No glyph pixel is shared.
             let stacked =
                 left.bounds.x0 == right.bounds.x0 && (left.bounds.y0 - right.bounds.y0).abs() == 14;
+            // The coast list and the status area are fixed furniture drawn over the map where a
+            // data block may also stand; their own rows are 14 px apart in a 16 px box.
+            let furniture = surveillance::is_scope_furniture(&left.text)
+                || surveillance::is_scope_furniture(&right.text);
             let disjoint = stacked
+                || furniture
                 || left.bounds.x1 <= right.bounds.x0
                 || right.bounds.x1 <= left.bounds.x0
                 || left.bounds.y1 <= right.bounds.y0
