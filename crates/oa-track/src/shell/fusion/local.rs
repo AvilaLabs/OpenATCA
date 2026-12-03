@@ -927,7 +927,8 @@ fn others_in_gate(
         .filter(|(px, py, k)| {
             *k != a
                 && *k != b
-                && (px - x).hypot(py - y) <= st.count.as_ref().map_or(0.0, |c| c.gate_m)
+                && oa_ieee::sqrt((px - x) * (px - x) + (py - y) * (py - y))
+                    <= st.count.as_ref().map_or(0.0, |c| c.gate_m)
                 && st
                     .table
                     .get(k)
@@ -1037,7 +1038,7 @@ fn count_undo(st: &mut LocalState) {
         let radars: Vec<u16> = e.radars().collect();
         let second = st.pts.iter().any(|(px, py, k2)| {
             *k2 != k
-                && (px - x).hypot(py - y) <= gate
+                && oa_ieee::sqrt((px - x) * (px - x) + (py - y) * (py - y)) <= gate
                 && st
                     .table
                     .get(k2)
