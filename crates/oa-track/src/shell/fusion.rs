@@ -68,6 +68,7 @@ use crate::coarse::{
     point_grid_query_budgeted, sort_unique_indices_budgeted, sort_values_budgeted, PointGrid,
     PointGridBuildResult, PointGridQueryResult, SortUniqueResult,
 };
+use crate::code_conflict::{code_is_discrete, CodeEdge, TrackCodes, CODE_RECORDS_MAX};
 use crate::core::coarse_polar::{
     polar_build, polar_new, polar_query, PolarBuildResult, PolarIndex, PolarQueryResult,
     PolarQuerySpec,
@@ -108,7 +109,8 @@ use crate::shell::tracker::{
     check_advance_time, tracker_advance, tracker_flush, tracker_has_key, tracker_is_confirmed,
     tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_predict_checked,
     tracker_predict_for_association, tracker_predict_for_association_if_altitude,
-    tracker_set_expected_interval, tracker_stats, tracker_update, Tracker,
+    tracker_set_code_conflict, tracker_set_expected_interval, tracker_stats, tracker_update,
+    Tracker,
 };
 use crate::types::{
     output_clear, output_new, output_push, Measurement, OutRow, PredictError, TrackError,
@@ -333,6 +335,15 @@ pub struct FusionStats {
     /// [`crate::types::O_RADAR_DISAGREES`] flag; a subset of `hard_mismatch` (a track that is not live has no
     /// flag to raise).
     pub radar_disagree: u64,
+    /// Onsets of [`crate::types::O_CODE_CONFLICT`]: two radars' stable discrete Mode 3/A codes
+    /// disagree on one radar-only track ([`crate::code_conflict`]). Counts raises, not rows.
+    pub code_conflict_onsets: u64,
+    /// A radar's code record on a track taken over by a fifth radar (a possible missed onset).
+    pub code_conflict_slot_evicted: u64,
+    /// Plots of radar-only tracks with a discrete code whose track had no code record and got none,
+    /// because the table held [`CODE_RECORDS_MAX`] records of live tracks. Such a track is
+    /// unchecked, not clear ([`fusion_code_check`]).
+    pub code_conflict_table_full: u64,
     /// Hard-constraint plots left out because the track took a better plot in the bucket (a
     /// track takes at most one plot per radar bucket).
     pub hard_extra: u64,
@@ -849,6 +860,13 @@ pub struct Fusion {
     hold_run: FixedMap<(u32, u16), HoldRun>,
     /// Entries of `hold_run` kept at most (a field so a test can lower it).
     hold_run_max: usize,
+    /// Per radar-only track: each radar's run of Mode 3/A codes on the plots the track took, for
+    /// the code-conflict flag ([`crate::code_conflict`]). At most [`CODE_RECORDS_MAX`] records
+    /// whatever the track capacity (about 0.8 MB); records of ended tracks are dropped when the
+    /// table is at that bound, and a track left without one is counted in
+    /// `code_conflict_table_full` and reads as unchecked ([`fusion_code_check`]).
+    codes: FixedMap<u32, TrackCodes>,
+    codes_max: usize,
     /// Per (key, radar): the time of that radar's newest plot the track took. A radar gives one
     /// plot per aircraft per scan, so a candidate of that radar whose latest plot is in a scan the
     /// track already took a plot in is another aircraft, not the track's; and the radars whose
@@ -1070,6 +1088,8 @@ fn fusion_new_profile(
         init_wide_max: INIT_WIDE_MAX,
         hold_run: FixedMap::new(KEY_TABLE_SLOTS),
         hold_run_max: MAX_ASSOC_TRACKS,
+        codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
+        codes_max: CODE_RECORDS_MAX,
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
@@ -1177,6 +1197,9 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     let (hold_addr, hold_slots) = fixed_map_buffer(&f.hold_run);
     let _ = hold_addr;
     add::<Option<((u32, u16), HoldRun)>>(&mut total, hold_slots);
+    let (codes_addr, codes_slots) = fixed_map_buffer(&f.codes);
+    let _ = codes_addr;
+    add::<Option<(u32, TrackCodes)>>(&mut total, codes_slots);
     add::<FixedMap<(u32, u16), i64>>(&mut total, f.plot_scan.capacity());
     add::<Option<((u32, u16), i64)>>(
         &mut total,
@@ -1337,6 +1360,7 @@ pub fn fusion_buffers(f: &Fusion) -> Vec<(usize, usize)> {
         of(&f.cands),
         of(&f.tracks),
         fixed_map_buffer(&f.hold_run),
+        fixed_map_buffer(&f.codes),
         point_grid_buffer(&f.init_grid),
         point_grid_radix_buffer(&f.init_grid),
         fixed_map_buffer(&f.keyinfo),
@@ -3625,6 +3649,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             log_assign(f, p.time_ns, dj.key, p.label, e.radar as u16, dj.how);
             note_plot_scan(f, dj.key, e.radar, p.time_ns);
             refresh_expected(f, dj.key, p.time_ns);
+            note_plot_code(f, dj.key, e.radar, &p);
         }
     }
     f.evs = evs;
@@ -3684,6 +3709,76 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                 *slot = rs;
             }
         }
+    }
+}
+
+/// Whether a radar-only track's Mode 3/A codes are being checked ([`crate::code_conflict`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeCheck {
+    /// No record: the track has had no plot with a discrete code applied since it began, or its
+    /// record was refused for want of room (`code_conflict_table_full` counts that) or dropped.
+    /// Nothing is known about its codes, and the absence of [`crate::types::O_CODE_CONFLICT`]
+    /// on its rows says nothing.
+    Unchecked,
+    /// A record exists and no pair of radars disagrees.
+    Clear,
+    /// The flag is raised.
+    Conflict,
+}
+
+/// What the code-conflict check knows of the track `key`. Only [`CodeCheck::Clear`] and
+/// [`CodeCheck::Conflict`] mean the track was looked at.
+pub fn fusion_code_check(f: &Fusion, key: u32) -> CodeCheck {
+    match f.codes.get(&key) {
+        None => CodeCheck::Unchecked,
+        Some(c) if c.is_active() => CodeCheck::Conflict,
+        Some(_) => CodeCheck::Clear,
+    }
+}
+
+/// Notes the Mode 3/A code of a plot of radar `radar` that the radar-only track `key` took, and
+/// raises or clears the track's [`crate::types::O_CODE_CONFLICT`] mark on the detector's say.
+/// Reads only the plot's code and time and the radar's scan period; it changes nothing the
+/// association, the gates or the filters use.
+fn note_plot_code(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
+    if key < KEY_RADAR_BASE || key == NO_ADDR {
+        return;
+    }
+    let Some(period_ns) = f.sites.get(radar).map(|s| s.period_ns) else {
+        return;
+    };
+    let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
+    let code = (p.mode_a != NONE_CODE).then_some(p.mode_a);
+    if !f.codes.contains_key(&key) {
+        // A track with no record only needs one for a code that could count.
+        if !code.is_some_and(code_is_discrete) {
+            return;
+        }
+        if f.codes.len() >= f.codes_max {
+            let tracker = &f.tracker;
+            f.codes.retain(|k, _| tracker_has_key(tracker, *k));
+        }
+        if f.codes.len() >= f.codes_max || !f.codes.insert(key, TrackCodes::new()) {
+            f.stats.code_conflict_table_full = f.stats.code_conflict_table_full.saturating_add(1);
+            return;
+        }
+    }
+    let Some(entry) = f.codes.get_mut(&key) else {
+        return;
+    };
+    let obs = entry.observe(radar16, code, p.time_ns, period_ns);
+    if obs.evicted {
+        f.stats.code_conflict_slot_evicted = f.stats.code_conflict_slot_evicted.saturating_add(1);
+    }
+    match obs.edge {
+        CodeEdge::Raised => {
+            f.stats.code_conflict_onsets = f.stats.code_conflict_onsets.saturating_add(1);
+            tracker_set_code_conflict(&mut f.tracker, key, true);
+        }
+        CodeEdge::Cleared => {
+            tracker_set_code_conflict(&mut f.tracker, key, false);
+        }
+        CodeEdge::Same => {}
     }
 }
 
@@ -9174,6 +9269,7 @@ mod tests {
             f.hold_run.slots.as_ptr() as usize,
             f.hold_run.slots.capacity(),
         ));
+        want.push((f.codes.slots.as_ptr() as usize, f.codes.slots.capacity()));
         want.push((
             f.init_grid.keys.as_ptr() as usize,
             f.init_grid.keys.capacity(),

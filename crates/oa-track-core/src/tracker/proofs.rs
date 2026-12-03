@@ -908,6 +908,7 @@ fn observe_track_fields_directly(t: &Tracker, slot: usize) -> TrackTxn {
         confirmed_ns: t.confirmed_ns[slot],
         last_ns: t.last_ns[slot],
         disagree_until_ns: t.disagree_until_ns[slot],
+        code_conflict: t.code_conflict[slot],
         expected_ns: t.expected_ns[slot],
         newest_update_ns: t.newest_update_ns,
         cat: t.cat[slot],
