@@ -14459,7 +14459,8 @@ mod tests {
             change(&mut after);
             after
         };
-        let rises: [(fn(&mut TrackerStats), bool); 5] = [
+        type Rise = fn(&mut TrackerStats);
+        let rises: [(Rise, bool); 5] = [
             (|_| {}, false),
             (|a| a.started += 1, true),
             (|a| a.init_implausible += 1, true),
