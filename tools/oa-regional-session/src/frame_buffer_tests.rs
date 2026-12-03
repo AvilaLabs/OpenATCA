@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used)]
 //! The per-cutoff buffers the runtime keeps between cutoffs show no row of an earlier cutoff, also
 //! after a refused cutoff (OA-REG-081).
 use crate::commands::{current_views, current_views_into};

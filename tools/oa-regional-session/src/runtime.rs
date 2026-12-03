@@ -3325,9 +3325,9 @@ fn execute(
         .take()
         .unwrap_or_else(|| Box::new(RuntimeFrameBuffers::new(&runtime.profile)));
     buffers.clear();
-    let mut views = std::mem::take(&mut buffers.flight_views);
-    let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));
-    let mut surveillance = {
+    let (mut surveillance, current_flight_views, mut views) = {
+        let mut views = std::mem::take(&mut buffers.flight_views);
+        let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));
         let runtime_centre = runtime.centre;
         let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
         let flight_driver = &mut runtime.flights;
@@ -3425,9 +3425,8 @@ fn execute(
             track_health_period_ns,
             route_on.then_some(&mut route_source as &mut dyn crate::route_conform::RouteSource),
         )?;
-        surveillance
+        (surveillance, current_flight_views.into_inner(), views)
     };
-    let current_flight_views = current_flight_views.into_inner();
     runtime.frame_sequence = next_frame_sequence;
     // A pair suppression that ran out or lost its alert this cycle goes on the same chain as its
     // entry and removal. A record that cannot be written stays pending and is tried again next
@@ -3587,6 +3586,7 @@ fn execute(
         &mut buffers.target_views,
     )?;
     std::mem::swap(&mut runtime.views, &mut buffers.target_views);
+    views.clear();
     buffers.flight_views = views;
     buffers.current = current_flight_views;
     runtime.frame_buffers = Some(buffers);
