@@ -1800,6 +1800,19 @@ fn legend_format_full(_: std::fmt::Error) -> DisplayError {
 
 /// One legend text. When it runs past the right edge of the screen it is marked there with a
 /// bar in the text colour (the alert colour is for unplaced data) and counted in `legend_cut`, so a narrow screen never cuts it silently.
+/// One legend text at the legend size of `sizes`.
+fn legend_text(
+    l: &mut DisplayList,
+    st: &mut SceneStats,
+    width16: i32,
+    at: (i32, i32),
+    colour: u8,
+    sizes: &TextSizes,
+    text: &str,
+) -> Result<(), DisplayError> {
+    legend_text_size(l, st, width16, at, colour, sizes.legend, text)
+}
+
 fn legend_text_size(
     l: &mut DisplayList,
     st: &mut SceneStats,
@@ -1882,15 +1895,7 @@ fn legend(
         put_nm(&mut t, ring_step_nm(p)).map_err(legend_format_full)?;
         write!(t, " NM").map_err(legend_format_full)?;
     }
-    legend_text_size(
-        l,
-        st,
-        width16,
-        (x, y),
-        palette::TEXT,
-        sizes.legend,
-        label_str(&t),
-    )?;
+    legend_text(l, st, width16, (x, y), palette::TEXT, sizes, label_str(&t))?;
     y += pitch;
 
     // The boundary key: own facility two pixels, neighbours dimmer.
@@ -1907,7 +1912,7 @@ fn legend(
         } else {
             write!(k, "{name}").map_err(legend_format_full)?;
         }
-        legend_text_size(l, st, width16, (kx, y), colour, sizes.legend, label_str(&k))?;
+        legend_text(l, st, width16, (kx, y), colour, sizes, label_str(&k))?;
         kx = kx
             .saturating_add(legend_width16_size(k.len, sizes.legend))
             .saturating_add(legend_width16_size(2, sizes.legend));
@@ -1925,7 +1930,7 @@ fn legend(
         ("RED ALERT ONLY", palette::TEXT),
         ("DASHED LOW BOUNDARY", palette::DIM_TEXT),
     ] {
-        legend_text_size(l, st, width16, (kx, y), colour, sizes.legend, name)?;
+        legend_text(l, st, width16, (kx, y), colour, sizes, name)?;
         kx = kx
             .saturating_add(legend_width16_size(name.len(), sizes.legend))
             .saturating_add(legend_width16_size(2, sizes.legend));
@@ -1937,15 +1942,7 @@ fn legend(
         let mut t = label();
         write!(t, "{} LEGS END AT BORDER CROSSINGS", st.legs_at_border)
             .map_err(legend_format_full)?;
-        legend_text_size(
-            l,
-            st,
-            width16,
-            (nx, y),
-            palette::TEXT,
-            sizes.legend,
-            label_str(&t),
-        )?;
+        legend_text(l, st, width16, (nx, y), palette::TEXT, sizes, label_str(&t))?;
         nx = nx
             .saturating_add(legend_width16_size(t.len, sizes.legend))
             .saturating_add(legend_width16_size(3, sizes.legend));
@@ -1954,15 +1951,7 @@ fn legend(
     if v.diagnostics && (st.labels, st.labels_dropped) != (0, 0) {
         let mut t = label();
         write!(t, "LABELS DROPPED: {}", st.labels_dropped).map_err(legend_format_full)?;
-        legend_text_size(
-            l,
-            st,
-            width16,
-            (nx, y),
-            palette::TEXT,
-            sizes.legend,
-            label_str(&t),
-        )?;
+        legend_text(l, st, width16, (nx, y), palette::TEXT, sizes, label_str(&t))?;
         nx = nx
             .saturating_add(legend_width16_size(t.len, sizes.legend))
             .saturating_add(legend_width16_size(3, sizes.legend));
@@ -1976,13 +1965,13 @@ fn legend(
             st.points_unplaced, st.legs_unplaced, st.edges_unplaced
         )
         .map_err(legend_format_full)?;
-        legend_text_size(
+        legend_text(
             l,
             st,
             width16,
             (nx, y),
             palette::ALERT,
-            sizes.legend,
+            sizes,
             label_str(&t),
         )?;
     }
