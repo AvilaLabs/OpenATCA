@@ -667,19 +667,21 @@ fn quarantine_text_and_registry_bounds_are_exact() {
         put(ack(InputSource::Adaptation, vec![], &"r".repeat(4097))),
         text_err
     );
-    assert_eq!(
-        put(ack(InputSource::Adaptation, vec![1; 4097], "")),
-        text_err
-    );
-    // The registry check against the 64 KiB parser bound is behind the 4096-byte text bound, so
-    // up to 65536 bytes it is the text bound that refuses, and past it the registry bound.
-    assert_eq!(
-        put(ack(InputSource::Adaptation, vec![1; 65_536], "")),
-        text_err
-    );
+    // Derivation: the registry's bound is the 64 KiB of its own parser, so 4,097 bytes, over a
+    // text's bound, and 65,536 are kept, and 65,537 are refused.
+    for len in [4097, 65_536] {
+        let registry = vec![1u8; len];
+        check(
+            &ack(InputSource::Adaptation, registry.clone(), ""),
+            &ack_bytes(3, b"", &registry),
+            enc_ack,
+            decode_ack,
+        );
+    }
+    let registry_err = CodecError::BadValue("registry length");
     assert_eq!(
         put(ack(InputSource::Adaptation, vec![1; 65_537], "")),
-        Err(CodecError::BadValue("registry length"))
+        Err(registry_err.clone())
     );
     let head = B::default().u8(1).u16(1).u64(1).u64(1).u64(1);
     refuses(
@@ -690,13 +692,9 @@ fn quarantine_text_and_registry_bounds_are_exact() {
     let head = B::default().u8(1).u16(1).u64(1).u64(1).u64(1);
     refuses(&head.u32(4096).done(), decode_ack, CodecError::Truncated);
     let head = B::default().u8(1).u16(1).u64(1).u64(1).u64(1).u32(0);
-    refuses(
-        &head.u32(4097).done(),
-        decode_ack,
-        CodecError::BadValue("text length"),
-    );
+    refuses(&head.u32(65_537).done(), decode_ack, registry_err);
     let head = B::default().u8(1).u16(1).u64(1).u64(1).u64(1).u32(0);
-    refuses(&head.u32(4096).done(), decode_ack, CodecError::Truncated);
+    refuses(&head.u32(65_536).done(), decode_ack, CodecError::Truncated);
 }
 
 // REQ: OA-REG-078
