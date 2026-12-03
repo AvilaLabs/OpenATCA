@@ -18,6 +18,10 @@ on:
         description: Build and test in release mode
         type: boolean
         default: false
+      ignored:
+        description: Also run the tests marked #[ignore] that match the filter
+        type: boolean
+        default: false
       clippy:
         description: Also run clippy on the same packages (the workspace's deny-level lints fail it; warn-level lints are reported, as CI's baseline gate decides those)
         type: boolean
@@ -50,6 +54,7 @@ jobs:
           CRATES: ${{ inputs.crates }}
           FILTER: ${{ inputs.filter }}
           RELEASE: ${{ inputs.release }}
+          IGNORED: ${{ inputs.ignored }}
         run: |
           set -euo pipefail
           args=(--locked)
@@ -59,10 +64,12 @@ jobs:
             [[ "$c" =~ ^[a-z0-9_-]+$ ]] || { echo "bad package name: $c"; exit 2; }
             pkgs+=(-p "$c")
           done
+          extra=()
+          [[ "$IGNORED" == true ]] && extra+=(--include-ignored)
           if [[ -n "$FILTER" ]]; then
-            cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "$FILTER"
+            cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "${extra[@]}" "$FILTER"
           else
-            cargo +1.89.0 test "${args[@]}" "${pkgs[@]}"
+            cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "${extra[@]}"
           fi
       - name: Clippy on the named packages
         if: inputs.clippy
