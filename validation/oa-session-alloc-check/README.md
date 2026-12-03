@@ -35,13 +35,16 @@ for a bad argument or a refused run. CI runs the line above in the allocation jo
 
 ## The numbers, and what they are not
 
-At 500 aircraft, after 40 warm-up seconds, every measured frame makes exactly **14** allocator calls
-(the scene is deterministic, so the limit is the measured value with no margin). The bytes of a frame
-differ by about 1.6 KB between frames (display text sizes), so the byte ceiling, 8,600,000, is the
-largest measured value (8,544,672) rounded up by 0.6 %. At 5,000 aircraft the count is 22.
+At 500 aircraft, after 40 warm-up seconds, every measured frame makes exactly **10** allocator calls
+(the scene is deterministic, so the limit is the measured value with no margin) and 156,040 to
+157,680 requested bytes. The byte ceiling, 158,500, is the largest measured value rounded up by 0.5 %;
+the bytes differ by about 1.6 KB between frames (display text sizes). At 5,000 aircraft the count is
+18 (17 in one frame) and the bytes about 1.6 MB. Before the buffers were held between frames the
+counts were 188 (500 aircraft) and 1,622 (5,000), and the bytes 9.18 MB and 10.8 MB.
 
-This is not a C1 pass: the frame loop is shell and still allocates. The 14 calls are the frame's
-returned `tracks` and `flags` (the caller owns them), the runtime's per-frame `views`,
-current-flight-view, observed-track and traffic-policy vectors (each sized to the profile's 12,288
-tracks or flights, which is almost all of the bytes), and a few small display and product vectors.
-The check holds the count where it is and fails when it rises; removing the rest is later work.
+This is not a C1 pass: the frame loop is shell and still allocates. The 10 calls, traced to lines with a
+backtrace, are the vectors the frame hands to its caller or keeps as its result, each sized to the rows
+of the frame: `tracks` and `flags` (surveillance.rs, prepare_current_frame_rows), the traffic policies
+(run_frame_products), the flight evidence rows (runtime.rs, `flights`), the controller views copy in the
+frame (`runtime.views.clone()`), and a few small, varying display and product vectors. The check holds
+the count where it is and fails when it rises.

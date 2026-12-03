@@ -4010,7 +4010,7 @@ fn run_frame_products(
     let traffic_block_policies = if context.include_surveillance {
         match context.policy_for_track.as_deref_mut() {
             Some(select) => {
-                let mut policies = Vec::with_capacity(s.profile.max_tracks);
+                let mut policies = Vec::with_capacity(context.tracks.len());
                 for track in context.tracks {
                     let evidence = s
                         .track_callsigns

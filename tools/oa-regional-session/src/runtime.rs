@@ -96,6 +96,35 @@ struct CurrentFlightView {
     identity_corroborated: bool,
 }
 
+/// The buffers one cutoff fills and no result keeps: the flight views of one address query, the
+/// per-track flight views, the controller views being built and the index `current_views` sorts.
+/// Each is sized as it always was (the query buffer to the flight capacity, which the flight
+/// adapter reads, the others to the track capacity) and emptied, not freed, between cutoffs.
+struct RuntimeFrameBuffers {
+    flight_views: Vec<SharedFlightView>,
+    current: Vec<CurrentFlightView>,
+    target_views: Vec<oa_display::interaction::TargetView>,
+    by_address: Vec<(u32, u32)>,
+}
+
+impl RuntimeFrameBuffers {
+    fn new(profile: &RegionalRunProfile) -> Self {
+        Self {
+            flight_views: Vec::with_capacity(profile.max_flights),
+            current: Vec::with_capacity(profile.surveillance.max_tracks),
+            target_views: Vec::with_capacity(profile.surveillance.max_tracks),
+            by_address: Vec::with_capacity(profile.surveillance.max_tracks),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.flight_views.clear();
+        self.current.clear();
+        self.target_views.clear();
+        self.by_address.clear();
+    }
+}
+
 /// The route conformance's view of the cutoff: which flight each track belongs to (the
 /// corroborated flight view of the cutoff) and the route store.
 struct RuntimeRoutes<'a> {
@@ -352,6 +381,10 @@ pub struct RegionalRuntime {
     log_stopped: Option<u64>,
     views: Vec<oa_display::interaction::TargetView>,
     observed: Vec<crate::surveillance::ObservedTrack>,
+    /// The per-cutoff buffers, kept between cutoffs (RULESET C3); created by the first cutoff,
+    /// taken for the cutoff and emptied before use, so a cutoff that ends in an error drops them
+    /// and the next builds new ones. Not a table of the runtime: no memory row, no checkpoint.
+    frame_buffers: Option<Box<RuntimeFrameBuffers>>,
     next_generation: u32,
     console_text: String,
     profile: RegionalRunProfile,
@@ -555,6 +588,7 @@ impl RegionalRuntime {
             log_stopped: self.log_stopped,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
+            frame_buffers: None,
             next_generation: self.next_generation,
             console_text: crate::checkpoint::clone_string(
                 &self.console_text,
@@ -2770,6 +2804,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         log_stopped: None,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
+        frame_buffers: None,
         next_generation: 0,
         console_text: String::with_capacity(MAX_OPERATOR_CONSOLE_BYTES),
         profile,
@@ -3285,10 +3320,14 @@ fn execute(
         AutomationDegradation::None => None,
     };
     let flight_cutoff_ms = route::receipt_cutoff_ms(batch.receipt_ns)?;
-    let (mut surveillance, current_flight_views) = {
-        let mut views = Vec::with_capacity(runtime.profile.max_flights);
-        let current_flight_views =
-            std::cell::RefCell::new(Vec::with_capacity(runtime.profile.surveillance.max_tracks));
+    let mut buffers = runtime
+        .frame_buffers
+        .take()
+        .unwrap_or_else(|| Box::new(RuntimeFrameBuffers::new(&runtime.profile)));
+    buffers.clear();
+    let mut views = std::mem::take(&mut buffers.flight_views);
+    let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));
+    let mut surveillance = {
         let runtime_centre = runtime.centre;
         let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
         let flight_driver = &mut runtime.flights;
@@ -3386,8 +3425,9 @@ fn execute(
             track_health_period_ns,
             route_on.then_some(&mut route_source as &mut dyn crate::route_conform::RouteSource),
         )?;
-        (surveillance, current_flight_views.into_inner())
+        surveillance
     };
+    let current_flight_views = current_flight_views.into_inner();
     runtime.frame_sequence = next_frame_sequence;
     // A pair suppression that ran out or lost its alert this cycle goes on the same chain as its
     // entry and removal. A record that cannot be written stays pending and is tried again next
@@ -3535,12 +3575,21 @@ fn execute(
         }
         flights.push(row);
     }
-    runtime.views = commands::current_views(
+    // The controller views are built in the spare buffer and swapped in only when they are whole:
+    // a refusal leaves the views of the last frame, as it did, and the spare is dropped with the
+    // buffers.
+    commands::current_views_into(
         &runtime.views,
         &flights,
         &mut runtime.next_generation,
         runtime.profile.surveillance.max_tracks,
+        &mut buffers.by_address,
+        &mut buffers.target_views,
     )?;
+    std::mem::swap(&mut runtime.views, &mut buffers.target_views);
+    buffers.flight_views = views;
+    buffers.current = current_flight_views;
+    runtime.frame_buffers = Some(buffers);
     runtime.observed.clone_from(&surveillance.tracks);
     if runtime.known_flights.len() > MAX_FLIGHT_DATA_VIEW_WORK {
         return Err("flight-data view work budget exceeded before frame assembly".into());
