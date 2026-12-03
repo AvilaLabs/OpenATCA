@@ -4612,7 +4612,7 @@
         {
           "kind": "ci_job",
           "path": ".github/workflows/ci.yml",
-          "job": "check",
+          "job": "test",
           "step": "Test"
         }
       ],

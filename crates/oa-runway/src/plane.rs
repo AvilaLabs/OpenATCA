@@ -158,7 +158,12 @@ pub fn to_local(p: &Plane, g: Geo) -> Option<Local> {
 /// plane's own extent. `None` for a non-finite input or a point whose distance from the origin
 /// exceeds [`EXTENT_M`], so a position it gives is one [`to_local`] would accept.
 pub fn to_geo(p: &Plane, l: Local) -> Option<Geo> {
-    if !(l.east_m.is_finite() && l.north_m.is_finite()) {
+    // The range below also refuses a non-finite input. The guards stay as the first thing said,
+    // one per coordinate.
+    if !l.east_m.is_finite() {
+        return None;
+    }
+    if !l.north_m.is_finite() {
         return None;
     }
     if !(0.0..=EXTENT_M * EXTENT_M).contains(&(l.east_m * l.east_m + l.north_m * l.north_m)) {
@@ -172,7 +177,13 @@ pub fn to_geo(p: &Plane, l: Local) -> Option<Geo> {
         lat_deg: p.lat0_deg + dlat,
         lon_deg: p.lon0_deg + dlon,
     };
-    (geo.lat_deg.is_finite() && geo.lon_deg.is_finite()).then_some(geo)
+    if !geo.lat_deg.is_finite() {
+        return None;
+    }
+    if !geo.lon_deg.is_finite() {
+        return None;
+    }
+    Some(geo)
 }
 
 /// Map true east/north ground velocity at `g` to the airport plane's coordinate derivative.

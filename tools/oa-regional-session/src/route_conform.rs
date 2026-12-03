@@ -266,14 +266,14 @@ pub struct RouteStatus {
 /// `prefix`, up to [`NAMES_SHOWN`] of `names` and `+n` for the rest, then `suffix`, with as many
 /// whole names as fit in `room` characters (none, if need be). A name is never cut.
 pub(crate) fn fit_names(prefix: &str, names: &[String], suffix: &str, room: usize) -> String {
-    let mut shown = names.len().min(NAMES_SHOWN);
-    loop {
+    // Most names first, one fewer each time; with none shown the line is given as it is.
+    for shown in (1..=names.len().min(NAMES_SHOWN)).rev() {
         let text = names_line(prefix, names, shown, suffix);
-        if text.len() <= room || shown == 0 {
+        if text.len() <= room {
             return text;
         }
-        shown -= 1;
     }
+    names_line(prefix, names, 0, suffix)
 }
 
 /// `prefix`, the first `shown` of `names` and `+n` for the rest, then `suffix`. The one way a
@@ -1105,3 +1105,7 @@ mod tests {
         assert_eq!(c.status().lines(80), ["RTE UAL12"]);
     }
 }
+
+#[cfg(test)]
+#[path = "route_conform_seventh_tests.rs"]
+mod seventh_tests;

@@ -14,6 +14,7 @@
 
 use super::*;
 use crate::hfilter::{HFilter, HModel};
+use crate::types::output_push;
 use crate::vfilter::{VFilter, VModel};
 
 const PROOF_ADDR: u32 = 0x00ab_c123;

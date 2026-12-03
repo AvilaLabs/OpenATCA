@@ -2158,6 +2158,11 @@ pub(crate) struct FurnitureLayout {
 /// bounds already clear each other by 2 px, and the operator frame (800 by 600) has no pixel to spare.
 const FURNITURE_GAP_PX: i32 = 4;
 
+/// The pitch the furniture layout stands on if the alert list's pitch cannot be had: `i32::MAX / 64`
+/// (33_554_431), written out so the layout's sums stay inside `i32`. `pitch_px` cannot fail for a
+/// `u8` size, so this is a bound, not a value any input reaches.
+const PITCH_FALLBACK_PX: i32 = 33_554_431;
+
 pub(crate) fn furniture_layout(top_inset_px: u32) -> FurnitureLayout {
     furniture_layout_with(top_inset_px, &TEXT_SIZES_TODAY)
 }
@@ -2167,7 +2172,7 @@ pub(crate) fn furniture_layout(top_inset_px: u32) -> FurnitureLayout {
 pub(crate) fn furniture_layout_with(top_inset_px: u32, sizes: &TextSizes) -> FurnitureLayout {
     use oa_display::core::{coast_list as coast, status_area as status};
     let top = i32::try_from(top_inset_px).unwrap_or(i32::MAX);
-    let pitch = alert_list_pitch(sizes.alert_list).unwrap_or(i32::MAX / 64);
+    let pitch = alert_list_pitch(sizes.alert_list).unwrap_or(PITCH_FALLBACK_PX);
     let list_rows = |rows: usize| {
         i32::try_from(rows)
             .unwrap_or(i32::MAX / 64)
@@ -4611,13 +4616,18 @@ fn push_alert_controls_notice(s: &mut Surveillance) -> Result<(), String> {
 }
 
 fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
+    let unaudited = s.ended_controls.audit_unwritten();
+    append_data_block_notice_with(s, unaudited)
+}
+
+/// [`append_data_block_notice`] with the count of alert ends not on the audit chain given.
+fn append_data_block_notice_with(s: &mut Surveillance, unaudited: u64) -> Result<(), String> {
     use oa_display::core::status_strip::StatusStripRow;
     push_alert_controls_notice(s)?;
     let (data_block, mut loss) = strip_notice_parts(s)?;
     if let Some(text) = data_block {
         push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;
     }
-    let unaudited = s.ended_controls.audit_unwritten();
     let max = regional_status_plan_for(&s.sizes)?
         .row(StatusStripRow::TrackLoss)
         .ok_or("track-loss notice row is unavailable")?
@@ -7489,6 +7499,7 @@ mod tests {
     mod frame_index_tests;
     mod furniture_tests;
     mod overlap_tests;
+    mod seventh_a_tests;
 
     use oa_airspace::core::model::{self, Model};
     use oa_ca::{ca_cycle, AIRBORNE};

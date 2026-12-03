@@ -855,3 +855,7 @@ impl CrdaSession {
         text
     }
 }
+
+#[cfg(test)]
+#[path = "crda_session_seventh_tests.rs"]
+mod seventh_tests;
