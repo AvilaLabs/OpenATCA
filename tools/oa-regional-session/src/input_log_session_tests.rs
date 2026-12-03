@@ -345,12 +345,7 @@ fn the_file_sink_calls_the_real_sync() {
     let mut file = std::fs::File::create(dir.join("log")).unwrap();
     file.write_all(b"x").unwrap();
     <std::fs::File as Durable>::make_durable(&mut file).unwrap();
-    let null = || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/null")
-            .unwrap()
-    };
+    let null = || std::fs::File::create("/dev/null").unwrap();
     let mut null_file = null();
     assert!(<std::fs::File as Durable>::make_durable(&mut null_file).is_err());
     for overlapped in [false, true] {
@@ -382,7 +377,7 @@ fn the_file_sink_calls_the_real_sync() {
     session.apply_live(&mut runtime, &step(1));
     assert!(session.stop().is_none());
     assert_eq!(session.log().syncs(), 1);
-    let bytes = std::fs::read(&path).unwrap();
+    let bytes = oa_sealed::read(&path).unwrap();
     let mut reader =
         StreamReader::new(bytes.as_slice(), &regional_adaptation_sha256(&runtime)).unwrap();
     assert!(reader.next_record().unwrap().is_some());
