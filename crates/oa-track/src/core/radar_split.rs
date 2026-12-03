@@ -829,4 +829,35 @@ mod tests {
             t.stat_run()
         );
     }
+
+    // REQ: OA-TRK-323
+    #[test]
+    fn cross_fit_compares_two_tracks_records_across_their_frames() {
+        // Radar 1 on one record, radar 2 on another with its own origin and time base, one path
+        // for both: the fits agree; the second record's path 600 m north: they are 600 m apart.
+        let rec = |radar: u16, base: i64, org: (f64, f64), north: f64| {
+            let mut t = TrackSplit::new();
+            for i in 0..10 {
+                let at = (
+                    1200.0 * i as f64 + 100.0 * f64::from(radar) - org.0,
+                    north - org.1,
+                );
+                t.observe(radar, base + i * P, P, &plot(at.0, at.1));
+            }
+            t
+        };
+        let a = rec(1, 0, (0.0, 0.0), 0.0);
+        let same = rec(2, 1000 * MS, (5000.0, -300.0), 0.0);
+        let near = cross_fit(&a, 1, &same, 2, (5000.0, -300.0)).unwrap();
+        assert!(near.dist_m < 150.0, "{}", near.dist_m);
+        assert!(
+            near.sigma_m > 20.0 && near.chi2 < SPLIT_RAISE_CHI2,
+            "{near:?}"
+        );
+        let apart = rec(2, 1000 * MS, (5000.0, -300.0), 600.0);
+        let far = cross_fit(&a, 1, &apart, 2, (5000.0, -300.0)).unwrap();
+        assert!((far.dist_m - 600.0).abs() < 150.0, "{}", far.dist_m);
+        // A radar the record does not hold gives no evidence.
+        assert!(cross_fit(&a, 3, &same, 2, (0.0, 0.0)).is_none());
+    }
 }

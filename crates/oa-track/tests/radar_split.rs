@@ -39,6 +39,9 @@ enum Kind {
     /// Two aircraft on crossing courses (the second flies north-east and meets the first at 150 s),
     /// both seen by both radars.
     Crossing,
+    /// `Crossing` with the second aircraft 2,000 ft above the first (the shape of the DOT OIG
+    /// AV-2012-179 figure: two aircraft crossing at different altitudes).
+    CrossAlt,
     /// Two aircraft `sep_m` apart, the first seen only by the first radar and the second, starting
     /// one scan later, only by the second.
     Pair,
@@ -160,10 +163,15 @@ fn truth(w: &World, c: &Cell, label: u32, t_s: f64) -> (f64, f64, i32) {
             }
         }
         (Kind::Climb, _) => (x0 + v * t_s, y0, 20_000 + (t_s * 27.0) as i32),
-        (Kind::Crossing, 1) => {
+        (Kind::Crossing | Kind::CrossAlt, 1) => {
             // Meets the first aircraft's position at 150 s, flying at 45 degrees to it.
             let s = v * (t_s - 150.0);
-            (x0 + v * 150.0 + s * 0.707, y0 + s * 0.707, 20_000)
+            let alt = if c.kind == Kind::CrossAlt {
+                22_000
+            } else {
+                20_000
+            };
+            (x0 + v * 150.0 + s * 0.707, y0 + s * 0.707, alt)
         }
         _ => (x0 + v * t_s, y0 + north, 20_000),
     }
@@ -193,6 +201,7 @@ const NO_ERRS: Errs = Errs {
 
 /// The radar's plots of aircraft `label`, every `period_s` from 10 s plus `offset_ns`, `delay` scans
 /// later for a delayed aircraft, to 300 s, with the radar's noise and bias.
+#[allow(clippy::too_many_arguments)]
 fn plots_of(
     w: &World,
     c: &Cell,
@@ -237,6 +246,7 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
 }
 
 /// [`run`], optionally keeping a per-second trace of a Converge run.
+#[allow(clippy::too_many_lines)]
 fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     let mut w = world(16, 8);
     let mut rng = Rng::from_seed(seed);
@@ -846,13 +856,14 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
     let n = outs.len();
     let hidden = outs.iter().filter(|o| o.uncovered_s > 0).count();
     let secs: i64 = outs.iter().map(|o| o.uncovered_s).sum();
+    let extra = outs.iter().filter(|o| o.live > o.aircraft).count();
     let dups: Vec<&Outcome> = outs.iter().filter(|o| o.dup_s > 0).collect();
     let dup_secs: i64 = dups.iter().map(|o| o.dup_s).sum();
     let join_t =
         dups.iter().filter_map(|o| o.last_dup_s).sum::<i64>() as f64 / dups.len().max(1) as f64;
     let mut errs: Vec<f64> = outs.iter().flat_map(|o| o.errs.iter().copied()).collect();
     format!(
-        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {}\n",
+        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {}\n",
         dups.len(),
         outs.iter().map(|o| o.wrong_joins).sum::<usize>(),
         outs.iter().map(|o| o.switches).sum::<usize>(),
@@ -897,6 +908,7 @@ fn local_tracks_report() {
             "turn" => vec![("turn".into(), mk(Kind::Turn, 0.0, false))],
             "climb" => vec![("climb".into(), mk(Kind::Climb, 0.0, false))],
             "crossing" => vec![("crossing".into(), mk(Kind::Crossing, 0.0, false))],
+            "crossalt" => vec![("crossalt".into(), mk(Kind::CrossAlt, 0.0, false))],
             "pair" | "converge" | "smooth" => [0.3, 0.5, 1.0, 1.5]
                 .iter()
                 .map(|m| {
@@ -931,4 +943,51 @@ fn local_tracks_report() {
         }
     }
     panic!("\n{all}");
+}
+
+// REQ: OA-TRK-323
+#[test]
+fn local_tracks_join_one_aircraft_and_keep_two_apart() {
+    let c = |kind, sep_m| Cell {
+        kind,
+        pair: near(),
+        sep_m,
+        bias: 0.0,
+        err: false,
+        smooth: false,
+    };
+    // One aircraft seen by two radars: a track each at first, then one.
+    let joined: u64 = (1..=5)
+        .map(|s| run(c(Kind::Single, 0.0), s, Mode::Local(400.0)).joins)
+        .sum();
+    assert!(joined >= 4, "{joined}");
+    // Two aircraft 1 NM apart, one radar each: never one track.
+    for seed in 1..=5 {
+        let o = run(c(Kind::Pair, NM), seed, Mode::Local(200.0));
+        assert_eq!(o.joins, 0, "seed {seed}");
+        assert_eq!(o.live, 2, "seed {seed}");
+    }
+    // Two aircraft crossing at different altitudes: neither vanishes, no third track.
+    for seed in 1..=5 {
+        let o = run(c(Kind::CrossAlt, 0.0), seed, Mode::Local(400.0));
+        assert_eq!(o.uncovered_s, 0, "seed {seed}");
+        assert!(o.live <= 2, "seed {seed}");
+    }
+}
+
+// REQ: OA-TRK-323
+#[test]
+fn local_tracks_off_is_the_detector_off() {
+    for kind in [Kind::Single, Kind::Pair, Kind::Crossing] {
+        let c = Cell {
+            kind,
+            pair: near(),
+            sep_m: 0.5 * NM,
+            bias: 1.0,
+            err: false,
+            smooth: false,
+        };
+        let off = run(c, 3, Mode::Off);
+        assert_eq!((off.joins, off.unjoins, off.refused), (0, 0, 0));
+    }
 }

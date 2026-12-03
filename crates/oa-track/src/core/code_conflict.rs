@@ -609,4 +609,24 @@ mod tests {
         c.observe(1, Some(A), 0, 999_999);
         assert_eq!(c.radars_held(), 0);
     }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn a_stable_discrete_code_is_held_after_three_plots_of_one_radar() {
+        let mut t = TrackCodes::new();
+        let p = 12_000 * MS;
+        assert_eq!(t.stable_code(), None);
+        for i in 0..2 {
+            t.observe(1, Some(0o4321), i * p, p);
+        }
+        assert_eq!(t.stable_code(), None);
+        t.observe(1, Some(0o4321), 2 * p, p);
+        assert_eq!(t.stable_code(), Some(0o4321));
+        // 1200 is never held.
+        let mut v = TrackCodes::new();
+        for i in 0..5 {
+            v.observe(1, Some(0o1200), i * p, p);
+        }
+        assert_eq!(v.stable_code(), None);
+    }
 }
