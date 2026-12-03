@@ -425,6 +425,7 @@ pub struct InputLogWriter<W: Write> {
     max_bytes: u64,
     failures: u64,
     syncs: u64,
+    sync_fallbacks: u64,
     closed: bool,
 }
 
@@ -448,6 +449,7 @@ impl<W: Write> InputLogWriter<W> {
             max_bytes,
             failures: 0,
             syncs: 0,
+            sync_fallbacks: 0,
             closed: false,
         })
     }
@@ -547,6 +549,12 @@ impl<W: Write> InputLogWriter<W> {
     /// How many times the log was made durable.
     pub fn syncs(&self) -> u64 {
         self.syncs
+    }
+
+    /// How many cutoffs synced on the caller's thread because no worker thread could be made. Not
+    /// part of the evidence line (its format is fixed); read it from the log.
+    pub fn sync_fallbacks(&self) -> u64 {
+        self.sync_fallbacks
     }
 
     pub fn records(&self) -> u64 {
@@ -1179,6 +1187,19 @@ impl<W: Write> SessionLog<W> {
     where
         W: Send,
     {
+        self.apply_live_with(runtime, input, false)
+    }
+
+    /// [`SessionLog::apply_live`] with the refusal of the worker thread made on request.
+    pub(crate) fn apply_live_with(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        input: &LogInput,
+        refuse_worker: bool,
+    ) -> Applied
+    where
+        W: Send,
+    {
         let overlapped = match self.durable {
             Some(make_durable)
                 if self.stop.is_none()
@@ -1201,26 +1222,61 @@ impl<W: Write> SessionLog<W> {
             });
             return apply_with(runtime, &mut self.side, input);
         }
-        self.overlapped(make_durable, |side| apply_with(runtime, side, input))
+        self.overlapped(make_durable, refuse_worker, |side| {
+            apply_with(runtime, side, input)
+        })
     }
 
     /// Runs `step` on this thread while `make_durable` runs on a scoped worker, and joins the
     /// worker before anything is returned. A failed sync is recorded exactly as the sequential
     /// form records it (the log closed, logging stopped at the records held); a panic in the step
-    /// still joins the worker and records its outcome, then continues unwinding.
+    /// still joins the worker and records its outcome, then continues unwinding. If the system
+    /// refuses a worker thread the sync runs here, before the step, as the sequential form does,
+    /// and the fallback is counted on the log. `refuse_worker` makes that refusal on request, so a
+    /// test reaches the fallback without exhausting the system; the live session passes false.
     pub(crate) fn overlapped<T>(
         &mut self,
         make_durable: fn(&mut W) -> std::io::Result<()>,
+        refuse_worker: bool,
         step: impl FnOnce(&mut InputSide) -> T,
     ) -> T
     where
         W: Send,
     {
         let Self { log, side, .. } = self;
+        // The writer is shared by reference so the caller's thread can still use it when the
+        // worker could not be made; only one side ever holds the lock.
+        let writer = std::sync::Mutex::new(log);
+        let sync = || {
+            let mut guard = writer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.sync_with(make_durable)
+        };
         let (outcome, synced) = std::thread::scope(|scope| {
-            let worker = scope.spawn(|| log.sync_with(make_durable));
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(side)));
-            (outcome, worker.join())
+            let spawned = if refuse_worker {
+                Err(std::io::Error::other("worker thread refused"))
+            } else {
+                std::thread::Builder::new().spawn_scoped(scope, sync)
+            };
+            match spawned {
+                Ok(worker) => {
+                    let outcome =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(side)));
+                    (outcome, worker.join())
+                }
+                Err(_) => {
+                    let synced = sync();
+                    let mut guard = writer
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.sync_fallbacks = guard.sync_fallbacks.saturating_add(1);
+                    drop(guard);
+                    let outcome =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(side)));
+                    (outcome, Ok(synced))
+                }
+            }
         });
         let failure = match synced {
             Ok(Ok(())) => None,

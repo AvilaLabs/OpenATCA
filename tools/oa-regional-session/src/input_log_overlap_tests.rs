@@ -200,7 +200,7 @@ fn a_panic_in_the_step_joins_the_worker_and_records_the_sync() {
             .unwrap();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             gate.session
-                .overlapped::<()>(<Gate as Durable>::make_durable, |_side| {
+                .overlapped::<()>(<Gate as Durable>::make_durable, false, |_side| {
                     panic!("step failed")
                 })
         }));
@@ -252,4 +252,199 @@ fn only_a_step_with_nothing_to_audit_is_overlapped() {
         &runtime,
         &LogInput::Deselect
     ));
+}
+
+// The worker thread is refused: the sync runs on this thread before the step, and is counted.
+#[test]
+fn a_refused_worker_syncs_before_the_step() {
+    let runtime = runtime();
+    let mut gate = gated(&runtime);
+    gate.release.send(Ok(())).unwrap();
+    let mut synced_before_step = false;
+    gate.session
+        .overlapped::<()>(<Gate as Durable>::make_durable, true, |_side| {
+            synced_before_step = gate.entered.try_recv().is_ok();
+        });
+    assert!(synced_before_step, "the step ran before the sync");
+    assert!(gate.session.stop().is_none());
+    assert_eq!(gate.session.log().syncs(), 1);
+    assert_eq!(gate.session.log().sync_fallbacks(), 1);
+    // A worker that was made is not a fallback.
+    gate.release.send(Ok(())).unwrap();
+    gate.session
+        .overlapped::<()>(<Gate as Durable>::make_durable, false, |_side| {});
+    assert_eq!(gate.session.log().sync_fallbacks(), 1);
+    assert_eq!(gate.session.log().syncs(), 2);
+}
+
+// Refusing the worker for every cutoff gives the bytes, evidence, frames and pixels of the
+// sequential form, and counts each cutoff as a fallback.
+#[test]
+fn a_refused_worker_gives_the_bytes_evidence_and_frames_of_the_sequential_form() {
+    let inputs = steps(10);
+    let mut results = Vec::new();
+    for refuse in [None, Some(true)] {
+        let mut runtime = runtime();
+        let mut session = SessionLog::durable(
+            regional_adaptation_sha256(&runtime),
+            Vec::new(),
+            100,
+            1 << 26,
+        )
+        .unwrap();
+        let seen: Vec<_> = inputs
+            .iter()
+            .map(|input| {
+                let applied = match refuse {
+                    None => session.apply_live_sequential(&mut runtime, input),
+                    Some(refuse) => session.apply_live_with(&mut runtime, input, refuse),
+                };
+                (
+                    applied.evidence.line(),
+                    format!("{:?}", applied.frame),
+                    crate::runtime::regional_pixels(&runtime)
+                        .ok()
+                        .map(<[u8]>::to_vec),
+                )
+            })
+            .collect();
+        let log = session.into_log();
+        let (tail, syncs, fallbacks) = (log.tail(), log.syncs(), log.sync_fallbacks());
+        results.push((seen, tail, syncs, log.into_inner(), fallbacks));
+    }
+    assert_eq!((results[0].4, results[1].4), (0, 10));
+    results[1].4 = 0;
+    assert_eq!(results[0], results[1]);
+    assert_eq!(results[0].2, 10);
+}
+
+// What a failed sync does to `unlogged`, in each form: the record reached the log, so the input
+// that met the failure is not counted; each later input is. The three forms agree on all of it.
+#[test]
+fn a_failed_sync_counts_the_same_in_every_form() {
+    let inputs = steps(3);
+    let mut seen = Vec::new();
+    for form in ["sequential", "overlapped", "refused worker"] {
+        let mut runtime = runtime();
+        let mut gate = gated(&runtime);
+        gate.release.send(Err("disk gone".into())).unwrap();
+        let mut counts = Vec::new();
+        let mut frames = Vec::new();
+        for input in &inputs {
+            let applied = match form {
+                "sequential" => gate.session.apply_live_sequential(&mut runtime, input),
+                "overlapped" => gate.session.apply_live_with(&mut runtime, input, false),
+                _ => gate.session.apply_live_with(&mut runtime, input, true),
+            };
+            frames.push((applied.evidence.line(), format!("{:?}", applied.frame)));
+            counts.push(gate.session.unlogged());
+        }
+        let log = gate.session.log();
+        let stop = gate.session.stop().cloned().expect("logging stopped");
+        assert!(stop.reason.contains("disk gone"), "{form}: {}", stop.reason);
+        assert_eq!(stop.records, 1, "{form}");
+        assert_eq!(counts, [0, 1, 2], "{form}");
+        assert_eq!((log.failures(), log.syncs()), (1, 0), "{form}");
+        assert!(
+            frames.iter().all(|row| row.1.starts_with("Some(")),
+            "{form}"
+        );
+        seen.push((frames, counts, stop, log.sync_fallbacks()));
+    }
+    assert_eq!((seen[0].3, seen[1].3, seen[2].3), (0, 0, 1));
+    seen.iter_mut().for_each(|row| row.3 = 0);
+    assert_eq!(seen[0], seen[1]);
+    assert_eq!(seen[0], seen[2]);
+}
+
+/// A runtime that keeps the entry audit file in `dir`, and a first step whose batch holds an
+/// operator request (a command pattern of the operator tests: a registry of principal 51).
+fn audited(dir: &std::path::Path) -> (RegionalRuntime, LogInput, std::path::PathBuf) {
+    let mut runtime = runtime();
+    let path = dir.join("entry-audit.log");
+    crate::runtime::regional_set_entry_audit(
+        &mut runtime,
+        crate::alert_control::AlertControlAudit {
+            audit_log: path.clone(),
+            checkpoint: oa_audit_core::genesis(),
+            registry: oa_audit_core::parse_principal_registry(
+                b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n51\toperate\n",
+            )
+            .unwrap(),
+        },
+    );
+    let LogInput::Step { mut batch, stamp } = steps(1).remove(0) else {
+        unreachable!("steps builds steps")
+    };
+    let mut event = batch.events[0];
+    event.kind = crate::input::EventKind::Operator(crate::input::OperatorCommand {
+        plan_id: *b"PLAN00000001",
+        target_generation: 0,
+        view_sequence: 0,
+        actor_unit: 51,
+        intent: oa_display::interaction::Intent::ClearInterimAltitude,
+    });
+    event.source = crate::input::SourceKind::Flight;
+    batch.events.push(event);
+    (runtime, LogInput::Step { batch, stamp }, path)
+}
+
+// The audited case: a step whose batch holds an operator request, with the entry audit on, is not
+// overlapped. It syncs first on the caller's thread, so nothing of the step (and no audit file)
+// exists while the sync is held, and the result is that of the sequential form.
+#[test]
+fn an_audited_step_syncs_first_and_is_never_overlapped() {
+    let dir = std::env::temp_dir().join(format!("oa-overlap-audited-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut runtime, input, path) = audited(&dir);
+    assert!(!crate::input_log::overlap_is_safe(&runtime, &input));
+    let mut gate = gated(&runtime);
+    let released = AtomicBool::new(false);
+    let overlapped = std::thread::scope(|scope| {
+        let call = scope.spawn(|| {
+            let applied = gate.session.apply_live(&mut runtime, &input);
+            released.store(true, Ordering::SeqCst);
+            format!("{:?}", applied.frame)
+        });
+        gate.entered
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the sync started");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!released.load(Ordering::SeqCst), "left before the sync");
+        assert!(
+            !path.exists(),
+            "the audit file exists while the sync is held"
+        );
+        gate.release.send(Ok(())).unwrap();
+        call.join().unwrap()
+    });
+    assert_eq!(gate.session.log().sync_fallbacks(), 0);
+    assert_eq!(gate.session.log().syncs(), 1);
+    assert!(
+        path.exists(),
+        "the refusal is on the audit chain once released"
+    );
+    let seq_dir = dir.join("sequential");
+    std::fs::create_dir_all(&seq_dir).unwrap();
+    let (mut runtime_seq, input_seq, seq_path) = audited(&seq_dir);
+    let mut session = SessionLog::durable(
+        regional_adaptation_sha256(&runtime_seq),
+        Vec::new(),
+        100,
+        1 << 26,
+    )
+    .unwrap();
+    let sequential = format!(
+        "{:?}",
+        session
+            .apply_live_sequential(&mut runtime_seq, &input_seq)
+            .frame
+    );
+    assert_eq!(overlapped, sequential);
+    assert_eq!(
+        std::fs::read(&path).unwrap().len(),
+        std::fs::read(&seq_path).unwrap().len(),
+        "the same audit records"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
