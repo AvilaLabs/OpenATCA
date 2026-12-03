@@ -839,7 +839,7 @@ fn noisy_variants_report() {
     for v in 0..=2u8 {
         set_variant(Some(v));
         all += &format!("== V{v}\none aircraft, gaps of each key (s) per seed:\n");
-        let (mut worst, mut held, mut forced) = (0, 0, 0);
+        let (mut worst, mut held, mut forced) = (0i64, 0u64, 0u64);
         for seed in 0..8 {
             let (x, y) = noisy_start(seed);
             let r = noisy_run(&[noisy_flight(x, y)]);
@@ -859,7 +859,7 @@ fn noisy_variants_report() {
         );
         for gap_m in [100.0, 300.0, 1852.0] {
             let (mut hidden, mut swaps, mut worst, mut held, mut forced, mut keys) =
-                (0, 0, 0, 0, 0, 0);
+                (0usize, 0usize, 0i64, 0u64, 0u64, 0usize);
             for seed in 0..8 {
                 let (x, y) = noisy_start(seed);
                 let r = noisy_run(&[noisy_flight(x, y), noisy_flight(x, y + gap_m)]);
