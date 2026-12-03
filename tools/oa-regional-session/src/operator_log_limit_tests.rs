@@ -7,8 +7,11 @@ use super::*;
 
 /// The synthetic session with a new input log at `log`, advanced five frames.
 fn logged_runner(name: &str, log: &Path) -> (SessionRunner, PathBuf) {
-    let source = fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+    let source = String::from_utf8(
+        oa_sealed::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        )
+        .unwrap(),
     )
     .unwrap();
     let recording: String = source
