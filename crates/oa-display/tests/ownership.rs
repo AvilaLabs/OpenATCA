@@ -6,7 +6,7 @@
     clippy::indexing_slicing
 )]
 
-use oa_display::list::{list_new, DisplayList, ALIGN_RIGHT};
+use oa_display::list::{list_new, DisplayError, DisplayList, ALIGN_RIGHT};
 use oa_display::ownership::{
     build_ownership_line, build_ownership_status, ownership_caps, ownership_line_fits,
     ownership_status_fits, HandoffField, OwnerField, OwnershipLine, OwnershipPhase,
@@ -390,4 +390,33 @@ fn the_status_forms_with_a_size_equal_the_line_forms_with_it() {
         assert_eq!(a, b);
         assert_eq!(a.texts.size, [size]);
     }
+}
+
+// REQ: OA-DSP-122
+#[test]
+fn a_frame_one_pixel_too_short_for_the_row_is_refused_by_name() {
+    let line = OwnershipLine::from(status(OwnershipPhase::Current, "ZAU12"));
+    // Where the row stands above the bottom edge, read from a frame that has room.
+    let build = |height: u32| {
+        let proj = projection_new(
+            419_786_000,
+            -879_048_000,
+            20.0,
+            600,
+            height,
+            LEGEND_STRIP_PX,
+        )
+        .unwrap();
+        let mut l = list_new(ownership_caps()).unwrap();
+        build_ownership_line(&mut l, &proj, &line).map(|()| l.texts.y[0])
+    };
+    let from_bottom = 400 - build(400).unwrap() / 16;
+    let least = LEGEND_STRIP_PX + 8 + u32::try_from(from_bottom).unwrap();
+    assert!(build(least).is_ok());
+    assert_eq!(
+        build(least - 1),
+        Err(DisplayError::BadView(
+            "frame leaves no room for ownership status row"
+        ))
+    );
 }

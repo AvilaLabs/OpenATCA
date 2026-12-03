@@ -159,6 +159,7 @@ fn a_track_with_no_callsign_or_two_is_named_by_its_address() {
 fn the_capacity_holds_the_longest_list() {
     let caps = coast_caps();
     assert_eq!(caps.texts, MAX_COAST_ROWS + 2);
+    assert_eq!(COAST_LIST_MAX_DRAWN_ROWS, caps.texts);
     // Every row at its longest: eight characters of callsign and a long time.
     let entries: Vec<CoastEntry> = (0..20).map(|k| entry("ABCDEFGH", k, Some(299))).collect();
     let (rows, st) = draw(&entries);
