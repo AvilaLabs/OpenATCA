@@ -868,8 +868,6 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
     oa_sha256::to_hex(&digest.finalize())
 }
 
-// Re-recorded for the coast list and the status area drawn on the console (OA-DSP-108, OA-DSP-109):
-// with them off, the two digests below are the values recorded before them (checked).
 // Recorded on origin/main c929299 (the table capacities not yet sized from the profile): the 300
 // frames of the real excerpt, with the sizes of the big fixed tables cut, are byte-identical in
 // every safety output. Re-recorded with the OLD measurement-age row (OA-DSP-099): tracks, alerts and
@@ -906,10 +904,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "0dd62316ac2629a985785cda29ce588efe9779c645ca3e68b1afea3b5214b3c0"
+        "35fe03eb7c7f6db71454ad84a93024268fdc308d93ffffd4c0025323e7198bbd"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "90cad64ea8fb0ff6b7cbb2f3b834f79cc906f9e70a262a562bec923af1fcb16c"
+        "f6e89b48e2ca3103d7c6e44cddde107ba3faa24157137d8abc63729ae86ff6e4"
     );
 }

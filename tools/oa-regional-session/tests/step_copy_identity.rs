@@ -35,21 +35,19 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // text prints that line among its warnings); the pixel digests did not change.
 // The frame and CLI digests below are the combined pin of the altitude count, tags, duplicate-code count and
 // first-report counters: with those fields cut from the text, the first-report symbols off and the session
-// marks off, each is the value of the base before them (checked). The coast list and the status area
-// (OA-DSP-108, OA-DSP-109) are drawn on every frame since: with them off every digest below is the
-// value recorded before them (checked), so the new values are those texts and nothing else.
-const DEFAULT_FRAMES: &str = "7602a84b372f4f929536fe24a21d431c29de864d327081f0c7883e632a94cb5c";
-const DEFAULT_PIXELS: &str = "90bf8b5d6d17d280b31a76aed61f086f89ed087696ce404b8638a8a83b1e8eb5";
-const PEAK_FRAMES: &str = "7602a84b372f4f929536fe24a21d431c29de864d327081f0c7883e632a94cb5c";
-const PEAK_PIXELS: &str = "90bf8b5d6d17d280b31a76aed61f086f89ed087696ce404b8638a8a83b1e8eb5";
-const HOUR_FRAMES: &str = "9433c14446f962a538ae8cc814bc2ca8c111aa7b188a28d4a1946e1e62c6aafa";
-const HOUR_PIXELS: &str = "90bf8b5d6d17d280b31a76aed61f086f89ed087696ce404b8638a8a83b1e8eb5";
-const MSAW_FRAMES: &str = "3da4a16ca02d271983826ed2d4ac3604bfbae698ad9f47fae50f2cbe655e5d01";
-const MSAW_PIXELS: &str = "9e287f1b8991f417c7bcf0dd8b202728eb055381510248256736baf7880bb101";
+// marks off, each is the value of the base before them (checked); the pixel digests did not change.
+const DEFAULT_FRAMES: &str = "751c323699485fe31bc36ceb1809a53e4f267caa9a91f7508b2e6a286cefd42f";
+const DEFAULT_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
+const PEAK_FRAMES: &str = "751c323699485fe31bc36ceb1809a53e4f267caa9a91f7508b2e6a286cefd42f";
+const PEAK_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
+const HOUR_FRAMES: &str = "1c2c4e83b53086f193b75cef329076e12b930dd358bf0248baabedc361254400";
+const HOUR_PIXELS: &str = "1ac2463ddd4d0d6c66124a95cb4e56db4124298c3facd233ee3cd00552d0b27a";
+const MSAW_FRAMES: &str = "53ec3b8e9a787b505d0e0be0566c8a92afd436a1eeb0c5db12eef48dd6ee58f2";
+const MSAW_PIXELS: &str = "e802470fa253fc147b2f27fd8a7d58f80ab61ee0f05bdaab4128ac43176876c6";
 const CLI_SESSION_FRAME_LINES: &str =
-    "542ff2e648f5789db211e886f7294d11a66e9c167fb99f8ca2f8635419b08d90";
+    "f56746e0eb20a8a0187f831855cda910fbb588ac87aa7e2533767cdb86cab13c";
 const CLI_MSAW_FRAME_LINES: &str =
-    "f7c22ccc385575a911ff9c4a5cc8add654bb7c529f9e960f2a510f50a8739be3";
+    "6cf2f2c3ef4f47f3efea5cede005824e79a88cf4f5f2c2164d6479d4c83cda32";
 
 static CLI_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
