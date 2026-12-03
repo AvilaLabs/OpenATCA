@@ -1,0 +1,73 @@
+name: mutants-new
+# TEMPORARY. Full mutation run of five crates; deleted before this branch is merged.
+on:
+  push:
+    branches: ['wip/mutants-new']
+permissions:
+  contents: read
+env:
+  MUTANTS_PER_SHARD: 40
+  MUTANTS_MAX_SHARDS: 20
+  PKGS: --package oa-hold --package oa-sector-plan --package oa-sector-check --package oa-adsb-check --package oa-terminal-aids
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      n: ${{ steps.plan.outputs.n }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install product Rust toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Install pinned mutation runner
+        run: cargo +1.89.0 install --locked cargo-mutants --version 27.1.0
+      - name: Verify mutation runner
+        run: cargo mutants --version | grep -Fx 'cargo-mutants 27.1.0'
+      - name: Count mutants and size the shards
+        id: plan
+        run: |
+          set -euo pipefail
+          cargo mutants $PKGS --list > "$RUNNER_TEMP/mutants.list"
+          for p in oa-hold oa-sector-plan oa-sector-check oa-adsb-check oa-terminal-aids; do
+            echo "$p $(grep -c "^crates/$p/" "$RUNNER_TEMP/mutants.list" || true)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          count="$(grep -c . "$RUNNER_TEMP/mutants.list" || true)"
+          n=$(( (count + MUTANTS_PER_SHARD - 1) / MUTANTS_PER_SHARD ))
+          if (( n > MUTANTS_MAX_SHARDS )); then n=$MUTANTS_MAX_SHARDS; fi
+          shards="$(python3 -c 'import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))' "$n")"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "n=$n" >> "$GITHUB_OUTPUT"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "Mutants: $count; shards: $n" | tee -a "$GITHUB_STEP_SUMMARY"
+  mutants:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Install product Rust toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Install pinned mutation runner
+        run: cargo +1.89.0 install --locked cargo-mutants --version 27.1.0
+      - name: Verify mutation runner
+        run: cargo mutants --version | grep -Fx 'cargo-mutants 27.1.0'
+      - name: Run mutations
+        run: |
+          cargo mutants $PKGS --shard "${{ matrix.shard }}/${{ needs.plan.outputs.n }}" --output "$RUNNER_TEMP"
+      - name: Keep the mutation results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mutants.out/
+          if-no-files-found: ignore
+          retention-days: 14
