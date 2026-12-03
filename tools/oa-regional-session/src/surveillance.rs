@@ -2054,8 +2054,9 @@ pub(crate) struct FurnitureLayout {
     pub coast_top_px: i32,
     /// Top of the status area's first row.
     pub status_top_px: i32,
-    /// Bottom of the lower of the two at their maximum rows.
-    pub bottom_px: i32,
+    /// Bottom of each at its maximum rows.
+    pub coast_bottom_px: i32,
+    pub status_bottom_px: i32,
     /// Characters of the widest coast list row and of the widest status area row.
     pub coast_chars: usize,
     pub status_chars: usize,
@@ -2082,7 +2083,8 @@ pub(crate) fn furniture_layout(top_inset_px: u32) -> FurnitureLayout {
     FurnitureLayout {
         coast_top_px,
         status_top_px,
-        bottom_px: coast_end.max(status_end),
+        coast_bottom_px: coast_end,
+        status_bottom_px: status_end,
         coast_chars: coast::COAST_LIST_MAX_CHARS,
         status_chars: status::STATUS_AREA_MAX_CHARS,
     }
@@ -2141,7 +2143,9 @@ const MAX_FURNITURE_WIDTH_PX: i32 = 8_192;
 /// The least frame height that holds the furniture above the footer line: the stamp's padded
 /// bounds start 2 px above its anchor.
 pub(crate) fn furniture_min_height_px(layout: FurnitureLayout) -> i32 {
-    layout.bottom_px + oa_scope_replay::frame::STAMP_FROM_BOTTOM_PX + 2
+    layout.coast_bottom_px.max(layout.status_bottom_px)
+        + oa_scope_replay::frame::STAMP_FROM_BOTTOM_PX
+        + 2
 }
 
 /// Refuses a frame that cannot hold the furniture clear of the alert lists, the notice, the strip
@@ -12014,6 +12018,14 @@ mod tests {
                 .err()
                 .expect("refused")
         };
+        // The profile check itself refuses either value alone, whatever is checked before it.
+        for only in [
+            with_view(|p| p.pitch_um = Some(250)),
+            with_view(|p| p.distance_mm = Some(500)),
+        ] {
+            let e = refuse_unsupported_viewing_profile(&only).err();
+            assert!(e.is_some_and(|e| e.contains("not supported yet")));
+        }
         let e = refuse(with_view(|p| p.pitch_um = Some(250)));
         assert!(e.contains("both pitch_um and distance_mm"), "{e}");
         let e = refuse(with_view(|p| p.distance_mm = Some(600)));
