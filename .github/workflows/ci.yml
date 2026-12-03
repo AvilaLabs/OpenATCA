@@ -607,7 +607,7 @@ jobs:
   # synthetic scale load is built for the head and for its merge base with main (on main, the first
   # parent) and run alternately on this one runner, so the runner's speed cancels in the ratios.
   time-budgets:
-    if: ${{ !startsWith(github.ref, 'refs/heads/wip/') }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/wip/') || github.ref == 'refs/heads/wip/time-budgets' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -640,6 +640,8 @@ jobs:
           else
             base_sha="$(git merge-base origin/main HEAD || true)"
           fi
+          # TEMPORARY noise measurement: identical code on both sides.
+          [[ "$GITHUB_REF" == refs/heads/wip/time-budgets ]] && base_sha="$head_sha"
           echo "$base_sha" > "$out/base-commit"
           build() { cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load && cp target/release/regional-scale-load "$1"; }
           build "$out/head-bin" || { echo "head build failed"; exit 1; }
