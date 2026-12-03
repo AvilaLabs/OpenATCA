@@ -272,7 +272,10 @@ fn eval_recs(a: &WinRec, b: &WinRec) -> Option<(WinEval, WinEval, (f64, f64))> {
     let tc = 0.5 * (lo + hi);
     let ea = a.fit.eval(tc)?;
     let mut eb = b.fit.eval(tc - dt)?;
-    let frame = frame_new(f64::from(a.origin_e7.0) / 1.0e7, f64::from(a.origin_e7.1) / 1.0e7);
+    let frame = frame_new(
+        f64::from(a.origin_e7.0) / 1.0e7,
+        f64::from(a.origin_e7.1) / 1.0e7,
+    );
     let shift = project(
         &frame,
         f64::from(b.origin_e7.0) / 1.0e7,
@@ -284,7 +287,10 @@ fn eval_recs(a: &WinRec, b: &WinRec) -> Option<(WinEval, WinEval, (f64, f64))> {
 
 fn site_xy(f: &Fusion, a: &WinRec, radar: u16) -> Option<[f64; 2]> {
     let s = f.sites.get(usize::from(radar))?;
-    let frame = frame_new(f64::from(a.origin_e7.0) / 1.0e7, f64::from(a.origin_e7.1) / 1.0e7);
+    let frame = frame_new(
+        f64::from(a.origin_e7.0) / 1.0e7,
+        f64::from(a.origin_e7.1) / 1.0e7,
+    );
     let (x, y) = project(&frame, s.lat_deg, s.lon_deg);
     Some([x, y])
 }
@@ -300,7 +306,11 @@ fn pair_view(
     (ra, a): (u16, &WinRec),
     (rb, b): (u16, &WinRec),
 ) -> Option<(u32, crate::pair_cal::PairObs, bool, u32)> {
-    let ((ri, x), (rj, y)) = if ra < rb { ((ra, a), (rb, b)) } else { ((rb, b), (ra, a)) };
+    let ((ri, x), (rj, y)) = if ra < rb {
+        ((ra, a), (rb, b))
+    } else {
+        ((rb, b), (ra, a))
+    };
     let (ei, ej, _) = eval_recs(x, y)?;
     let o = pair_obs(&ei, &ej, site_xy(f, x, ri)?, site_xy(f, x, rj)?)?;
     Some((
@@ -319,9 +329,8 @@ fn cal_pass(f: &Fusion, st: &mut LocalState, now_ns: i64) {
     };
     let tracker = &f.tracker;
     cal.recs.retain(|(k, _), _| tracker_has_key(tracker, *k));
-    cal.verdicts.retain(|v| {
-        tracker_has_key(tracker, v.older) && tracker_has_key(tracker, v.younger)
-    });
+    cal.verdicts
+        .retain(|v| tracker_has_key(tracker, v.older) && tracker_has_key(tracker, v.younger));
     cal.scratch.clear();
     for ((k, r), rec) in cal.recs.iter() {
         if *k < KEY_RADAR_BASE && rec.fit.len() >= WIN_MIN_PLOTS {
@@ -435,14 +444,19 @@ fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_n
     }
     let stamp_now = {
         let a = cal.recs.get(&(older, ea.owner)).map_or(0, |r| r.fit.total);
-        let b = cal.recs.get(&(younger, eb.owner)).map_or(0, |r| r.fit.total);
+        let b = cal
+            .recs
+            .get(&(younger, eb.owner))
+            .map_or(0, |r| r.fit.total);
         a.saturating_add(b)
     };
     // A new observation is one whose plots are all new since the last counted one.
-    let (same_run, same_stamp) = st
-        .table
-        .get(&older)
-        .map_or((0, 0), |e| (if e.pend_key == younger { e.pend_run } else { 0 }, e.pend_stamp));
+    let (same_run, same_stamp) = st.table.get(&older).map_or((0, 0), |e| {
+        (
+            if e.pend_key == younger { e.pend_run } else { 0 },
+            e.pend_stamp,
+        )
+    });
     let d_stamp = vi.map_or(0, |i| cal.verdicts[i].stamp);
     let d_run = vi.map_or(0, |i| cal.verdicts[i].run);
     let fresh_same = same_run == 0 || stamp_now >= same_stamp.saturating_add(2 * wnd);
@@ -466,7 +480,13 @@ fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_n
                 v.latched |= latched;
             }
             None if run > 0 && cal.verdicts.len() < CAL_VERDICTS_MAX => {
-                cal.verdicts.push(Verdict { older, younger, run, stamp, latched });
+                cal.verdicts.push(Verdict {
+                    older,
+                    younger,
+                    run,
+                    stamp,
+                    latched,
+                });
                 if latched {
                     cal.c.latched = cal.c.latched.saturating_add(1);
                 }
@@ -495,7 +515,10 @@ fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_n
         CalSay::Same => {
             set_dist(cal, 0);
             if e.pend_key != younger {
-                if e.pend_run > 0 && e.pend_key != NO_ADDR && tracker_has_key(&f.tracker, e.pend_key) {
+                if e.pend_run > 0
+                    && e.pend_key != NO_ADDR
+                    && tracker_has_key(&f.tracker, e.pend_key)
+                {
                     return false;
                 }
                 e.pend_key = younger;
@@ -662,7 +685,11 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
         }
     }
     st.pts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    let window = if st.cal.is_some() { CAL_GATE_M } else { 2.0 * st.join_m };
+    let window = if st.cal.is_some() {
+        CAL_GATE_M
+    } else {
+        2.0 * st.join_m
+    };
     let mut tests = 0usize;
     let mut joins: Vec<(u32, u32)> = Vec::new();
     'scan: for i in 0..st.pts.len() {

@@ -144,7 +144,10 @@ impl WinFit {
     /// First and last plot time held.
     pub fn span(&self) -> Option<(f64, f64)> {
         match (self.old.n > 0, self.cur.n > 0) {
-            (true, true) => Some((self.old.tmin.min(self.cur.tmin), self.old.tmax.max(self.cur.tmax))),
+            (true, true) => Some((
+                self.old.tmin.min(self.cur.tmin),
+                self.old.tmax.max(self.cur.tmax),
+            )),
             (true, false) => Some((self.old.tmin, self.old.tmax)),
             (false, true) => Some((self.cur.tmin, self.cur.tmax)),
             _ => None,
@@ -309,7 +312,8 @@ impl PairCal {
                 .min_by_key(|(_, (a, t))| if *a == u32::MAX { i64::MIN } else { *t })
                 .map_or(0, |(i, _)| i),
         };
-        if self.refs[slot].0 == addr && now_ns.saturating_sub(self.refs[slot].1) < CAL_REF_PERIOD_NS {
+        if self.refs[slot].0 == addr && now_ns.saturating_sub(self.refs[slot].1) < CAL_REF_PERIOD_NS
+        {
             return false;
         }
         if self.last_ns != i64::MIN {
@@ -377,18 +381,17 @@ impl PairCal {
             }
         }
         let th: [f64; 5] = core::array::from_fn(|p| m[p][5] / m[p][p]);
-        let hl: [[f64; 5]; 2] = core::array::from_fn(|r| core::array::from_fn(|p| m[p][6 + r] / m[p][p]));
+        let hl: [[f64; 5]; 2] =
+            core::array::from_fn(|r| core::array::from_fn(|p| m[p][6 + r] / m[p][p]));
         let ss = self.yy - (0..5).map(|p| self.eta[p] * th[p]).sum::<f64>();
         let s2 = (ss / (2.0 * self.weight - 5.0)).max(S2_FLOOR);
         let pred = |r: usize| (0..5).map(|p| o.a[r][p] * th[p]).sum::<f64>();
         let e = [o.d[0] - pred(0), o.d[1] - pred(1)];
         let hh = |r: usize, q: usize| (0..5).map(|p| o.a[q][p] * hl[r][p]).sum::<f64>();
-        let s = [
-            s2 * (hh(0, 0) + 1.0),
-            s2 * hh(0, 1),
-            s2 * (hh(1, 1) + 1.0),
-        ];
-        s.iter().all(|v| v.is_finite()).then_some(Predicted { e, s, s2 })
+        let s = [s2 * (hh(0, 0) + 1.0), s2 * hh(0, 1), s2 * (hh(1, 1) + 1.0)];
+        s.iter()
+            .all(|v| v.is_finite())
+            .then_some(Predicted { e, s, s2 })
     }
 }
 
@@ -412,7 +415,9 @@ mod tests {
     use super::*;
 
     fn lcg(s: &mut u64) -> f64 {
-        *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((*s >> 11) as f64) / ((1u64 << 53) as f64)
     }
 
@@ -442,7 +447,10 @@ mod tests {
         let mut s = 7u64;
         let (ri, rj) = ([-100_000.0, 0.0], [0.0, -120_000.0]);
         for k in 0..60u32 {
-            let pos = [(lcg(&mut s) - 0.5) * 20_000.0, (lcg(&mut s) - 0.5) * 20_000.0];
+            let pos = [
+                (lcg(&mut s) - 0.5) * 20_000.0,
+                (lcg(&mut s) - 0.5) * 20_000.0,
+            ];
             let vel = [100.0 + 100.0 * lcg(&mut s), -80.0 * lcg(&mut s)];
             let mk = |p: [f64; 2], n: f64| WinEval {
                 pos: [p[0] + n, p[1] - n],
@@ -456,14 +464,21 @@ mod tests {
             let mut o = pair_obs(&ei, &ej, ri, rj).unwrap();
             let truth = [30.0, -20.0, 1.5, 4.0e-4 * 1.0e5, -2.0e-4 * 1.0e5];
             for r in 0..2 {
-                o.d[r] = (0..5).map(|p| o.a[r][p] * truth[p]).sum::<f64>() + (lcg(&mut s) - 0.5) * 20.0;
+                o.d[r] =
+                    (0..5).map(|p| o.a[r][p] * truth[p]).sum::<f64>() + (lcg(&mut s) - 0.5) * 20.0;
             }
             cal.update(i64::from(k) * 30_000_000_000, 0x100 + k, &o);
         }
         let now = 59 * 30_000_000_000;
         assert!(cal.calibrated(now));
         let pos = [1000.0, 2000.0];
-        let e = WinEval { pos, vel: [150.0, -20.0], cov: [1.0, 0.0, 1.0], n: 25, straight: true };
+        let e = WinEval {
+            pos,
+            vel: [150.0, -20.0],
+            cov: [1.0, 0.0, 1.0],
+            n: 25,
+            straight: true,
+        };
         let mut o = pair_obs(&e, &e, ri, rj).unwrap();
         let truth = [30.0, -20.0, 1.5, 4.0e-4 * 1.0e5, -2.0e-4 * 1.0e5];
         for r in 0..2 {
@@ -477,7 +492,13 @@ mod tests {
     #[test]
     fn fewer_than_twelve_addresses_is_not_calibrated() {
         let mut cal = PairCal::new();
-        let e = WinEval { pos: [0.0, 5000.0], vel: [100.0, 0.0], cov: [1.0, 0.0, 1.0], n: 25, straight: true };
+        let e = WinEval {
+            pos: [0.0, 5000.0],
+            vel: [100.0, 0.0],
+            cov: [1.0, 0.0, 1.0],
+            n: 25,
+            straight: true,
+        };
         let o = pair_obs(&e, &e, [-1e5, 0.0], [0.0, -1e5]).unwrap();
         for k in 0..11u32 {
             cal.update(i64::from(k) * 30_000_000_000, k, &o);

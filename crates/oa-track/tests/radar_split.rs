@@ -62,6 +62,8 @@ enum Mode {
     Local(f64),
     /// [`Mode::Local`] with the registration filter's covariance for a registered radar.
     LocalReg(f64),
+    /// The calibrated join with this many plots in a window (delta 0.25 NM).
+    Cal(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -136,6 +138,7 @@ struct Outcome {
     joins: u64,
     unjoins: u64,
     refused: u64,
+    cal: oa_track::fusion::CalStats,
     /// Keys whose commonest aircraft in 200 to 270 s differs from that in 340 to 420 s.
     swapped_keys: usize,
     /// The rows with the flag bit removed, for byte comparison.
@@ -202,7 +205,24 @@ fn truth(w: &World, c: &Cell, label: u32, t_s: f64) -> (f64, f64, i32) {
 }
 
 /// ADS-B neighbours of a registration cell and the first of their addresses.
-const NEIGH: u32 = 20;
+const NEIGH_DEFAULT: u32 = 20;
+
+/// The neighbours (references) of a registration cell: `NEIGH` in the environment, 20 if unset.
+fn neigh() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("NEIGH")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(NEIGH_DEFAULT)
+    })
+}
+
+/// Run length of the plain cells, seconds: `END_S` in the environment, else 297.
+fn end_s_env() -> Option<i64> {
+    static N: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("END_S").ok().and_then(|v| v.parse().ok()))
+}
 const NEIGH_ADDR: u32 = 0x00A1_0000;
 
 /// What one radar does wrong beyond the world's noise (ATC-302 cells): the noise it draws with,
@@ -244,7 +264,7 @@ fn plots_of(
     let end_s = if matches!(c.kind, Kind::Converge | Kind::Lone) {
         409
     } else {
-        297
+        end_s_env().unwrap_or(297)
     };
     (delay..)
         .map(|k| (10 + e.period_s * k) * NS + offset_ns + i64::from(label) * 10_000_000)
@@ -351,7 +371,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             ));
         }
         if c.reg {
-            for k in 0..NEIGH {
+            for k in 0..neigh() {
                 plots[site].extend(plots_of(
                     &w,
                     &c,
@@ -370,7 +390,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     let run_s = if matches!(c.kind, Kind::Converge | Kind::Lone) {
         420
     } else {
-        300
+        end_s_env().map_or(300, |e| e + 3)
     };
     let mut f = if c.reg {
         let mut tc = oa_track::fusion::fusion_tracker_config(&oa_track::DEFAULT_CONFIG, &w.sites);
@@ -388,6 +408,10 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         Mode::Flag => fusion_set_radar_split(&mut f, true, false),
         Mode::Free => fusion_set_radar_split(&mut f, true, true),
         Mode::Local(m) => fusion_set_local_tracks(&mut f, true, m),
+        Mode::Cal(win) => {
+            fusion_set_local_tracks(&mut f, true, 0.25 * NM);
+            oa_track::fusion::fusion_set_local_calibrated(&mut f, win, 0.25 * NM);
+        }
         Mode::LocalReg(m) => {
             fusion_set_local_tracks(&mut f, true, m);
             fusion_set_local_registered(&mut f, true);
@@ -416,7 +440,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             next[si] = to;
         }
         if c.reg {
-            for k in 0..NEIGH {
+            for k in 0..neigh() {
                 let toa = until - NS / 2;
                 let (x, y, alt) = truth(&w, &c, 100 + k, toa as f64 / 1e9);
                 let (lat, lon) =
@@ -511,6 +535,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     o.freed_plots = fusion_split_stats(&f).freed_plots;
     let ls = fusion_local_stats(&f);
     (o.joins, o.unjoins, o.refused) = (ls.joins, ls.unjoins, ls.refused);
+    o.cal = ls.cal;
     let a = fusion_assign_log(&f);
     let mut by_key: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
     for i in 0..a.key.len() {
@@ -1029,7 +1054,7 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         dups.iter().filter_map(|o| o.last_dup_s).sum::<i64>() as f64 / dups.len().max(1) as f64;
     let mut errs: Vec<f64> = outs.iter().flat_map(|o| o.errs.iter().copied()).collect();
     format!(
-        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {}\n",
+        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {} | cal turn {} uncal {} unmeetable {} unresolved {} same {} latched {} refs {}\n",
         dups.len(),
         outs.iter().map(|o| o.wrong_joins).sum::<usize>(),
         outs.iter().map(|o| o.switches).sum::<usize>(),
@@ -1039,6 +1064,13 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         outs.iter().map(|o| o.joins).sum::<u64>(),
         outs.iter().map(|o| o.unjoins).sum::<u64>(),
         outs.iter().map(|o| o.refused).sum::<u64>(),
+        outs.iter().map(|o| o.cal.turn_refused).sum::<u64>(),
+        outs.iter().map(|o| o.cal.uncal_refused).sum::<u64>(),
+        outs.iter().map(|o| o.cal.unmeetable).sum::<u64>(),
+        outs.iter().map(|o| o.cal.unresolved).sum::<u64>(),
+        outs.iter().map(|o| o.cal.same_obs).sum::<u64>(),
+        outs.iter().map(|o| o.cal.latched).sum::<u64>(),
+        outs.iter().map(|o| o.cal.refs_taken).sum::<u64>(),
     )
 }
 
@@ -1078,7 +1110,7 @@ fn local_tracks_report() {
             "climb" => vec![("climb".into(), mk(Kind::Climb, 0.0, false))],
             "crossing" => vec![("crossing".into(), mk(Kind::Crossing, 0.0, false))],
             "crossalt" => vec![("crossalt".into(), mk(Kind::CrossAlt, 0.0, false))],
-            "pair" | "converge" | "smooth" => [0.3, 0.5, 1.0, 1.5]
+            "pair" | "converge" | "smooth" => [0.1, 0.2, 0.3, 0.5, 1.0, 1.5]
                 .iter()
                 .map(|m| {
                     let kind = if kname == "pair" {
@@ -1111,6 +1143,7 @@ fn local_tracks_report() {
                     "off" => Mode::Off,
                     "free" => Mode::Free,
                     "reg" => Mode::LocalReg(400.0),
+                    v if v.starts_with("cal") => Mode::Cal(v[3..].parse().unwrap()),
                     v => Mode::Local(v.parse().unwrap()),
                 };
                 all += &local_line(
