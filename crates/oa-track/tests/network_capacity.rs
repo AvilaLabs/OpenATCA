@@ -2124,7 +2124,19 @@ fn radar_split_mixed_world_report() {
     panic!("{all}");
 }
 
-/// The 300-target 64-radar world with 20 planted close pairs (10 at 0.5 NM and 10 at 1 NM, one
+/// How far north of its radar a planted pair flies. A plot's cross-beam error grows with range, and
+/// a pair is only hidden (the second aircraft's first plot lands in the first's gate) where that
+/// error is large against the separation: at 45 NM (the old 40 km north of a radar 61 km from the
+/// midline) none of 20 pairs 0.5 or 1 NM apart ended on one key, while the pair at 226 NM, where
+/// the error is 584 m, is hidden at 1 NM. The world's radars reach 150 km, so the pairs fly where
+/// both radars of the pair are about 125 km away.
+const PLANTED_NORTH_M: f64 = 110_000.0;
+
+/// How far apart a planted pair flies, 0.3 NM. At the range above, 8 of the 10 pairs 0.3 NM apart
+/// and none of the 10 pairs 0.5 NM apart ended on one key with the detector off.
+const PLANTED_SEP_M: f64 = 0.3 * 1852.0;
+
+/// The 300-target 64-radar world with 20 planted close pairs (0.3 NM apart, one
 /// altitude above the others, each aircraft seen by one radar only, the two by different radars
 /// of the pair of neighbours whose line they fly over). Returns the world's report text for the
 /// detector mode, the planted pairs whose two aircraft ended on one key (hidden), and over the
@@ -2141,9 +2153,9 @@ fn planted_pairs_run(mode: u8) -> String {
     for k in 0..20usize {
         let (row, col) = (k % 8, (k / 8) * 2 + 1);
         let s = row * COLS + col;
-        let sep = if k % 2 == 0 { 0.5 * 1852.0 } else { 1852.0 };
+        let sep = PLANTED_SEP_M;
         let x0 = (w.xy[s].0 + w.xy[s + 1].0) / 2.0 - 13_000.0;
-        let y0 = w.xy[s].1 + 40_000.0;
+        let y0 = w.xy[s].1 + PLANTED_NORTH_M;
         for (j, north) in [0.0, sep].into_iter().enumerate() {
             ts.push(Target {
                 kind: Kind::RadarOnly,
@@ -2235,6 +2247,18 @@ fn planted_pairs_run(mode: u8) -> String {
         .iter()
         .filter(|&&(x, y)| top(x).is_some() && top(x) == top(y))
         .count();
+    let mut table = String::new();
+    for (k, &(x, y)) in labels_of_planted.iter().enumerate() {
+        let (ka, kb) = (keep[2 * k].1, keep[2 * k + 1].1);
+        let plots_of = |l: u32| a.label.iter().filter(|&&v| v == l).count();
+        table += &format!(
+            "  pair {k}: radars {ka} and {kb}; plots {} and {}; commonest keys {:?} and {:?}\n",
+            plots_of(x),
+            plots_of(y),
+            top(x),
+            top(y)
+        );
+    }
     let (mut wrong, mut switches) = (0usize, 0usize);
     for v in by_key.values_mut() {
         v.sort_unstable();
@@ -2247,7 +2271,7 @@ fn planted_pairs_run(mode: u8) -> String {
     }
     SPLIT_MODE.store(0, Relaxed);
     format!(
-        "detector mode {mode} (the report's own target count and bound are the 300-target world's; 340 targets flown): planted pairs on one key {hidden}/20; plots on a key not its commonest aircraft's {wrong}; label changes within a key {switches}; statistic over its threshold {over}/{scans} track-scans\n{}",
+        "detector mode {mode} (the report's own target count and bound are the 300-target world's; 340 targets flown): planted pairs on one key {hidden}/20; plots on a key not its commonest aircraft's {wrong}; label changes within a key {switches}; statistic over its threshold {over}/{scans} track-scans\n{table}{}",
         report(300, 240, &audit, &run)
     )
 }
