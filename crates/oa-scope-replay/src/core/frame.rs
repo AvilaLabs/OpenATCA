@@ -146,6 +146,12 @@ pub struct Replay {
     /// Whether the replay draws the coast list and the status area. An application that reserves
     /// extra top rows ([`replay_new_with_top_inset`]) owns that furniture and gets neither.
     pub furniture: bool,
+    /// The text rows `[first, end)` the last frame's coast list and status area occupy; `(0, 0)`
+    /// when none were drawn. A caller that places data blocks keeps them clear of these rows.
+    pub furniture_rows: (usize, usize),
+    /// The layer the furniture is drawn on: the data block layer, or a lower one so that a block's
+    /// alert tag drawn over it stays on top.
+    pub furniture_layer: u8,
     pub view: View,
     model: Model,
     index: SceneIndex,
@@ -177,6 +183,8 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         coast: Vec::with_capacity(source.cfg.max_targets),
         coast_omitted: source.coast_omitted,
         furniture: source.furniture,
+        furniture_rows: source.furniture_rows,
+        furniture_layer: source.furniture_layer,
         view: source.view,
         model: source.model.clone(),
         index: source.index.clone(),
@@ -330,6 +338,8 @@ pub fn replay_new_with_top_inset(
         coast: Vec::with_capacity(cfg.max_targets),
         coast_omitted: 0,
         furniture: top_inset == LEGEND_STRIP_PX,
+        furniture_rows: (0, 0),
+        furniture_layer: oa_display::core::traffic::LAYER_BLOCK,
         view,
         model,
         index,
@@ -654,13 +664,23 @@ pub fn replay_build_prepared(
     } else {
         None
     };
+    r.furniture_rows = (0, 0);
     let coast = if r.furniture {
+        let first_row = r.list.texts.x.len();
         let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast, r.coast_omitted)?;
         build_status_area(
             &mut r.list,
             &r.view.proj,
             &status_inputs(r.cfg.range_nm, t_ns, safety_stats.as_ref(), &traffic),
         )?;
+        let end_row = r.list.texts.x.len();
+        r.furniture_rows = (first_row, end_row);
+        if let Some(layers) = r.list.texts.layer.get_mut(first_row..end_row) {
+            layers.fill(r.furniture_layer);
+            // The raster draws only the layers a list says it uses.
+            let bit = 1u16.checked_shl(u32::from(r.furniture_layer)).unwrap_or(0);
+            r.list.layers_used |= bit;
+        }
         coast
     } else {
         CoastListStats::default()

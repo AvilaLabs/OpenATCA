@@ -514,7 +514,7 @@ fn dimensioned_runtime(
     profile.surveillance.frame_height = frame_height;
     let model = synthetic_model().expect("public synthetic adaptation");
     let snapshot = oa_airspace::core::snapshot::encode(&model).expect("encode synthetic model");
-    regional_new_with_profile(
+    let mut runtime = regional_new_with_profile(
         model,
         oa_sha256::sha256(&snapshot),
         centre,
@@ -525,7 +525,11 @@ fn dimensioned_runtime(
         },
         profile,
     )
-    .expect("bounded dimensioned runtime")
+    .expect("bounded dimensioned runtime");
+    // These scenes exhaust the placer on a compact canvas, with a symbol in the corner where the
+    // coast list stands. They test the placer's own rules; the furniture has its own tests.
+    crate::runtime::regional_furniture_off_for_test(&mut runtime);
+    runtime
 }
 
 /// Four scans of one confirmed track `N123AB` at the view centre with its flight plan. A tagged

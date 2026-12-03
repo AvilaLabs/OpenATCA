@@ -827,6 +827,9 @@ fn the_strip_notice_fits_its_row_beside_the_mode_label_at_the_minimum_width() {
     assert!(mode_right < notice_left, "{mode_right} {notice_left}");
 
     let mut f = fixture_with(Some(PRESET), 778, 600);
+    // The scene stands tracks and alert labels where the furniture is drawn; this test is about the
+    // strip, and the furniture's layer under alert text has its own test.
+    crate::runtime::regional_furniture_off_for_test(&mut f.runtime);
     warm(&mut f.runtime);
     control(&mut f, &command(51, 5, pair_request(1, 30)));
     control(&mut f, &command(51, 5, area_request(30)));
@@ -1333,4 +1336,60 @@ fn a_claimed_role_must_be_the_role_the_registry_holds() {
     assert!(monitor.reason.contains("RoleDenied"), "{}", monitor.reason);
     assert!(!monitor.audited);
     assert_eq!(records(&f).len(), before);
+}
+
+// Derivation: at 5 s four controls are made, a pair suppression, a group suppression, a terrain
+// inhibit and a conflict-alert area inhibit, so each kind of removal has a control of another kind
+// to hit. A removal that names a number held by the other kind of its table (pair for group,
+// group for pair, terrain for area, area for terrain) is refused with the actual kind, audited as
+// refused under the kind it named, and ends nothing: the strip counts and the terrain line are
+// as before. The same four numbers with their own kinds are then removed.
+#[test]
+fn a_removal_names_the_kind_of_the_control_it_ends() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    crate::runtime::regional_terrain_limit_for_test(&mut f.runtime, 120 * S);
+    let pair = control(&mut f, &command(51, 5, pair_request(0, 60))).id;
+    let group = control(&mut f, &command(51, 5, group_request(60))).id;
+    let terrain = control(&mut f, &command(51, 5, terrain_request(60))).id;
+    let area = control(&mut f, &command(51, 5, area_request(60))).id;
+    let remove = |kind, id| AlertControlRequest::Remove { kind, id };
+    let before = records(&f).len();
+    let wrong = [
+        (AlertControlKind::Group, pair, "pair", "group"),
+        (AlertControlKind::Pair, group, "group", "pair"),
+        (AlertControlKind::Area, terrain, "terrain", "area"),
+        (AlertControlKind::Terrain, area, "area", "terrain"),
+    ];
+    for (n, (named, id, actual, word)) in wrong.into_iter().enumerate() {
+        let refused = refusal(&mut f, &command(53, 6, remove(named, id)));
+        assert_eq!(
+            refused.reason,
+            format!("control {id} is a {actual} control, not a {word} control")
+        );
+        assert!(refused.audited);
+        let log = records(&f);
+        assert_eq!(log.len(), before + n + 1);
+        let text = details(log.last().unwrap());
+        assert!(
+            text.contains(&format!("kind\t{word}\n")) && text.contains("result\trefused\n"),
+            "{text}"
+        );
+    }
+    let frame = step(&mut f.runtime, 7);
+    assert!(!has_pair(&frame, 0), "the area still hides pair 0");
+    assert_eq!(
+        strip_texts(&f.runtime),
+        ["CA SUPPRESSIONS 2 INHIBITS 1 ENDED 0"]
+    );
+    assert_eq!(msaw_rows(&f.runtime).len(), 2, "the terrain inhibit stands");
+    for (kind, id) in [
+        (AlertControlKind::Pair, pair),
+        (AlertControlKind::Group, group),
+        (AlertControlKind::Terrain, terrain),
+        (AlertControlKind::Area, area),
+    ] {
+        let removed = control(&mut f, &command(53, 7, remove(kind, id)));
+        assert!(removed.removed && removed.id == id && removed.kind == kind);
+    }
 }

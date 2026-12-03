@@ -1306,6 +1306,8 @@ pub(crate) struct OverlayPrimitiveCounts {
 #[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SurveillanceTextRow {
+    /// The row's index in the display list's text table.
+    pub row: usize,
     pub text: String,
     pub bounds: TextBounds,
 }
@@ -1985,6 +1987,8 @@ fn new_regional_scope(
     // The regional scope draws the coast list and the status area (OA-DSP-108, OA-DSP-109) through
     // the replay's own functions. Their rows were reserved with the replay's lists above.
     scope.furniture = true;
+    // Under the data blocks, so an alert tag over a row of the furniture stays on top.
+    scope.furniture_layer = oa_display::core::traffic::LAYER_LEADER;
     let (family_text_rows, family_text_bytes) = alert_family_text_reservation()?;
     let interaction_caps = oa_display::list::ListCaps {
         // One current conflict connector and one label per retained active alert, and the dashes
@@ -2058,6 +2062,12 @@ pub fn surveillance_alert_control(
         audit,
         command,
     )
+}
+
+/// Draws no coast list or status area, for a test about something the furniture would only crowd.
+#[cfg(test)]
+pub(crate) fn surveillance_furniture_off_for_test(s: &mut Surveillance) {
+    s.scope.furniture = false;
 }
 
 /// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
@@ -3757,6 +3767,7 @@ fn render_scope_frame(
             symbol_only: &s.symbol_only_targets,
             spans: &s.scope.spans,
             obstacle_start: None,
+            keep_out: s.scope.furniture_rows,
         },
         &mut s.traffic_blocks,
         &mut counts,
@@ -3794,6 +3805,7 @@ fn render_scope_frame(
                 symbol_only: &s.symbol_only_targets,
                 spans: &s.scope.spans,
                 obstacle_start: Some(appended_text_start),
+                keep_out: s.scope.furniture_rows,
             },
             &mut s.traffic_blocks,
             &mut counts,
@@ -5314,6 +5326,7 @@ fn collect_map_text_rows(list: &DisplayList) -> Result<Vec<(usize, TextBounds)>,
 fn collect_priority_text_bounds(
     list: &DisplayList,
     start: usize,
+    keep_out: (usize, usize),
 ) -> Result<Vec<TextBounds>, String> {
     if list.texts.x.len() > 100_000
         || start > list.texts.x.len()
@@ -5328,10 +5341,12 @@ fn collect_priority_text_bounds(
             .layer
             .get(row)
             .ok_or("missing priority text layer")?;
+        let furniture = row >= keep_out.0 && row < keep_out.1;
         if text_at(list, row).is_empty()
             || map_text_layer(layer)
-            || layer == LAYER_BLOCK
+            || (layer == LAYER_BLOCK && !furniture)
             || (row < start
+                && !furniture
                 && layer != oa_display::core::safety::LAYER_INHIBITION_CAPTION
                 && layer != LAYER_EMERGENCY)
         {
@@ -5612,6 +5627,9 @@ struct BlockPass<'a> {
     /// Where the traffic build put each target's block rows.
     spans: &'a BlockSpans,
     obstacle_start: Option<usize>,
+    /// The text rows `[first, end)` of the coast list and the status area: fixed furniture that a
+    /// block keeps clear of, though they share the block layer.
+    keep_out: (usize, usize),
 }
 
 /// The block rows of a list the old way, by the position a block starts at and the one-row pitch.
@@ -5662,6 +5680,31 @@ fn declutter_scope_blocks(
     obstacle_start: Option<usize>,
     counts: &mut BlockCounts,
 ) -> Result<usize, String> {
+    declutter_scope_blocks_keeping_out(
+        list,
+        projection,
+        targets,
+        symbol_only,
+        cached_groups,
+        obstacle_start,
+        (0, 0),
+        counts,
+    )
+}
+
+/// [`declutter_scope_blocks`] with the text rows `[first, end)` of the furniture kept clear.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn declutter_scope_blocks_keeping_out(
+    list: &mut DisplayList,
+    projection: &Projection,
+    targets: &oa_display::core::traffic::TargetColumns<'_>,
+    symbol_only: &[u32],
+    cached_groups: &mut Vec<BlockGroup>,
+    obstacle_start: Option<usize>,
+    keep_out: (usize, usize),
+    counts: &mut BlockCounts,
+) -> Result<usize, String> {
     let mut grid = BlockGrid::new(
         targets.addr.len(),
         projection.width,
@@ -5677,6 +5720,7 @@ fn declutter_scope_blocks(
             symbol_only,
             spans: &spans,
             obstacle_start,
+            keep_out,
         },
         cached_groups,
         counts,
@@ -5697,7 +5741,8 @@ fn declutter_blocks(
     } else {
         refresh_block_groups(list, cached_groups)?
     };
-    let priority_obstacles = collect_priority_text_bounds(list, pass.obstacle_start.unwrap_or(0))?;
+    let priority_obstacles =
+        collect_priority_text_bounds(list, pass.obstacle_start.unwrap_or(0), pass.keep_out)?;
     let mut map_rows = collect_map_text_rows(list)?;
     let symbols: Vec<_> = groups.iter().map(|group| group.center).collect();
     let symbol_boxes: Vec<_> = symbols.iter().map(|&at| symbol_bounds(at)).collect();
@@ -6054,6 +6099,7 @@ fn surveillance_present_controls_inner(
             symbol_only: &s.symbol_only_targets,
             spans: &s.scope.spans,
             obstacle_start: Some(priority_text_start),
+            keep_out: s.scope.furniture_rows,
         },
         &mut s.traffic_blocks,
         &mut counts,
@@ -6322,21 +6368,17 @@ pub(crate) fn surveillance_symbol_layer_target_lines(s: &Surveillance) -> usize 
         .count()
 }
 
-/// A row of the coast list or the status area (OA-DSP-108, OA-DSP-109).
+/// True when both rows are rows of the coast list or the status area, one pitch (14 px) apart in
+/// their 16 px boxes: the one overlap of bounds those two blocks of furniture are drawn with.
 #[cfg(test)]
-pub(crate) fn is_scope_furniture(text: &str) -> bool {
-    let time = text == "---- --"
-        || (text.len() == 7
-            && text.bytes().enumerate().all(|(i, b)| {
-                if i == 4 {
-                    b == b' '
-                } else {
-                    b.is_ascii_digit()
-                }
-            }));
-    time || ["COAST ", "RNG ", "ALTIM ", "FILTER ", "SURV ", "UNOWNED "]
-        .iter()
-        .any(|prefix| text.starts_with(prefix))
+pub(crate) fn same_furniture_pitch(
+    s: &Surveillance,
+    a: &SurveillanceTextRow,
+    b: &SurveillanceTextRow,
+) -> bool {
+    let (first, end) = s.scope.furniture_rows;
+    let inside = |row: usize| row >= first && row < end;
+    inside(a.row) && inside(b.row) && (a.bounds.y0 - b.bounds.y0).abs() == 14
 }
 
 #[cfg(test)]
@@ -6361,6 +6403,7 @@ pub(crate) fn surveillance_text_rows(s: &Surveillance) -> Result<Vec<Surveillanc
         }
         let size = *list.texts.size.get(row).ok_or("missing text size")?;
         rows.push(SurveillanceTextRow {
+            row,
             text: text.to_owned(),
             bounds: font::text_block_bounds_px(
                 (
@@ -7562,6 +7605,8 @@ mod tests {
     fn run_alt_conform(steps: &[(i32, Option<i32>)]) -> Result<Vec<(i32, u32, bool)>, String> {
         use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
         let mut s = new_surveillance();
+        // These tests read the block layer and the word `ALT`; the status area has its own tests.
+        s.scope.furniture = false;
         let assigned = std::cell::Cell::new(None);
         let mut selector = |track: &ObservedTrack, _| {
             Ok(TrafficBlockPolicy {
@@ -7701,6 +7746,8 @@ mod tests {
     fn a_no_altitude_track_renders_its_symbol_without_a_data_block() -> Result<(), String> {
         use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
         let mut s = new_surveillance();
+        // The block layer is counted below; the furniture shares it and is tested elsewhere.
+        s.scope.furniture = false;
         // 0x123456 has no altitude and no flight view: SymbolOnly. 0x123457 has 20,000 ft:
         // AltitudeOnly. Both at the same point, so their blocks would overlap if both existed.
         let mut selector = |track: &ObservedTrack, _| {
@@ -9379,6 +9426,167 @@ mod tests {
         assert_eq!(overlap_area(first_final, second_final), 0);
         assert_eq!(overlap_area(first_final, warning), 0);
         assert_eq!(overlap_area(second_final, warning), 0);
+    }
+
+    // Derivation: one target at the view centre draws its block beside the symbol. A row of the
+    // furniture, on the block layer as the replay draws it, is put exactly on that block. Told
+    // where the furniture is, the pass moves the block clear of it (no overlap, still placed);
+    // told nothing, the same pass leaves the block on the row, so the keep-out is what moved it.
+    // A row of the same layer outside the range is no obstacle: a block does not yield to a block.
+    #[test]
+    fn a_block_keeps_clear_of_the_furniture_rows_it_is_told_of() {
+        use oa_display::core::list::{list_new, push_text};
+        use oa_display::core::project::projection_new;
+        use oa_display::core::traffic::{
+            build_traffic, targets_new, targets_push, traffic_caps, Target, IDENT_OBSERVED,
+            MAX_TRAIL, NO_REACQ, NO_U16,
+        };
+        let projection = projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 104)
+            .expect("synthetic 180 NM view");
+        let mut targets = targets_new(1).expect("one target slot");
+        targets_push(
+            &mut targets,
+            &Target {
+                lat_e7: 410_000_000,
+                lon_e7: -870_000_000,
+                alt_ft: 20_000,
+                addr: 0x123456,
+                ident_age_s: 0,
+                r95_m: f32::NAN,
+                trail: [(0, 0); MAX_TRAIL],
+                callsign: *b"UAL1\0\0\0\0",
+                track_ddeg: NO_U16,
+                gs_dkt: NO_U16,
+                reacq_age_s: NO_REACQ,
+                meas_age_s: 0,
+                ident: 0,
+                flags: 0,
+                vrate_fpm: 0,
+                trail_len: 0,
+                ident_state: IDENT_OBSERVED,
+            },
+        )
+        .expect("well-formed target");
+        // Where the pass leaves the block with no furniture at all, then with a furniture row put
+        // exactly there.
+        let run = |at: Option<(i32, i32)>, keep_out: Option<(usize, usize)>| {
+            let mut caps = traffic_caps(1, &DEFAULT_STYLE).expect("caps");
+            caps.texts += 2;
+            caps.text_bytes += 32;
+            let mut list = list_new(caps).expect("list");
+            build_traffic(
+                &mut list,
+                &projection,
+                &oa_geo::wgs84(),
+                &targets,
+                &DEFAULT_STYLE,
+            )
+            .expect("traffic");
+            let block_rows = list.texts.x.len();
+            if let Some(at) = at {
+                push_text(
+                    &mut list,
+                    at,
+                    10,
+                    0,
+                    oa_display::core::palette::TEXT,
+                    LAYER_BLOCK,
+                    "COAST 0",
+                )
+                .expect("furniture row");
+            }
+            let mut counts = BlockCounts::default();
+            declutter_scope_blocks_keeping_out(
+                &mut list,
+                &projection,
+                &targets_columns(&targets),
+                &[],
+                &mut Vec::new(),
+                None,
+                keep_out.unwrap_or((0, 0)),
+                &mut counts,
+            )
+            .expect("declutter");
+            let block = block_bounds(&list, 0, block_rows).expect("the block survives");
+            let overlap = at.map_or(0, |_| {
+                let furniture = text_row_bounds(&list, block_rows).expect("furniture bounds");
+                overlap_area(block, furniture)
+            });
+            (
+                (list.texts.x[0], list.texts.y[0]),
+                overlap,
+                counts.not_placed,
+                block_rows,
+            )
+        };
+        let (rest, _, _, rows_after_block) = run(None, None);
+        let (_, overlap, _, _) = run(Some(rest), None);
+        assert!(
+            overlap > 0,
+            "without the keep-out the block stays on the row"
+        );
+        // The furniture row is the one after the block's rows.
+        let (moved, overlap, not_placed, _) =
+            run(Some(rest), Some((rows_after_block, rows_after_block + 1)));
+        assert_eq!((overlap, not_placed), (0, 0));
+        assert_ne!(moved, rest, "the block moved off the row");
+        // A range that does not hold the row is no keep-out.
+        let (_, overlap, _, _) = run(
+            Some(rest),
+            Some((rows_after_block + 1, rows_after_block + 2)),
+        );
+        assert!(overlap > 0, "a row outside the range is no obstacle");
+    }
+
+    // Derivation: the priority obstacles are the non-map text rows from the start row on, never
+    // block-layer rows and, before the start, only the inhibition caption and the emergency word.
+    // The furniture range adds its rows whatever their layer and position: a block-layer row inside
+    // the range and a leader-layer row before the start are both obstacles, and the rows next to
+    // them (one before the range, one at its end) are not.
+    #[test]
+    fn the_furniture_range_adds_exactly_its_rows_to_the_priority_obstacles() {
+        use oa_display::core::list::{list_new, push_text, ListCaps};
+        use oa_display::core::traffic::LAYER_LEADER;
+        let mut list = list_new(ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 6,
+            text_bytes: 64,
+        })
+        .expect("six rows");
+        for (k, layer) in [
+            LAYER_BLOCK,
+            LAYER_BLOCK,
+            LAYER_LEADER,
+            LAYER_BLOCK,
+            LAYER_LEADER,
+            LAYER_BLOCK,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            push_text(
+                &mut list,
+                (i32::try_from(k).unwrap() * 3200, 160),
+                10,
+                0,
+                oa_display::core::palette::TEXT,
+                layer,
+                "ROW",
+            )
+            .expect("row");
+        }
+        let rows = |keep_out| collect_priority_text_bounds(&list, 4, keep_out).unwrap();
+        // Start 4: rows 4 (leader) is an obstacle by position; 5 is a block row.
+        assert_eq!(rows((0, 0)).len(), 1);
+        // Range rows 1..4: row 1 (block), 2 (leader, before the start) and 3 (block) join row 4.
+        assert_eq!(rows((1, 4)).len(), 4);
+        // The end is exclusive and the first is inclusive.
+        assert_eq!(rows((2, 3)).len(), 2);
+        assert_eq!(rows((3, 3)).len(), 1);
     }
 
     // Mutation killed: prefilter a 320px fallback label using only the old 160px ring.
@@ -12107,7 +12315,7 @@ mod tests {
         }
         for (i, a) in rows.iter().enumerate() {
             for b in &rows[i + 1..] {
-                if is_scope_furniture(&a.text) || is_scope_furniture(&b.text) {
+                if same_furniture_pitch(&s, a, b) {
                     continue;
                 }
                 let apart = a.bounds.x1 <= b.bounds.x0
@@ -12441,6 +12649,7 @@ mod tests {
                     symbol_only: &blockless,
                     spans: &spans,
                     obstacle_start: None,
+                    keep_out: (0, 0),
                 },
                 &mut kept,
                 &mut BlockCounts::default(),
@@ -13647,6 +13856,7 @@ mod tests {
                     symbol_only: &[],
                     spans: &spans,
                     obstacle_start,
+                    keep_out: (0, 0),
                 },
                 &mut groups,
                 &mut counts,

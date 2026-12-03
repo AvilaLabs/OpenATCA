@@ -2113,6 +2113,12 @@ pub fn regional_ca_control(
     result
 }
 
+/// Draws no coast list or status area, for a test about something the furniture would only crowd.
+#[cfg(test)]
+pub(crate) fn regional_furniture_off_for_test(runtime: &mut RegionalRuntime) {
+    surveillance::surveillance_furniture_off_for_test(&mut runtime.surveillance);
+}
+
 /// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
 #[cfg(test)]
 pub(crate) fn regional_terrain_limit_for_test(runtime: &mut RegionalRuntime, limit_ns: i64) {
