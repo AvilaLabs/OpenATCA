@@ -1993,7 +1993,7 @@ pub fn surveillance_alert_control(
 pub(crate) fn surveillance_audit_ended(
     s: &mut Surveillance,
     audit: &mut crate::alert_control::AlertControlAudit,
-) -> Result<u32, String> {
+) -> Result<(), String> {
     crate::alert_control::audit_ended(&mut s.ended_controls, audit)
 }
 

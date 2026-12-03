@@ -843,13 +843,12 @@ fn audit_event(
 
 /// Appends the audit record of every pair suppression that ended without a command (ran out, or
 /// lost its alert) and is not yet on the chain, to the same chain as its entry and removal, under
-/// the principal that entered it and dated at its end. Returns how many it recorded. A record that
-/// cannot be appended stays pending, and the error says why.
+/// the principal that entered it and dated at its end. A record that cannot be appended stays
+/// pending, and the error says why.
 pub(crate) fn audit_ended(
     ended: &mut EndedControls,
     audit: &mut AlertControlAudit,
-) -> Result<u32, String> {
-    let mut recorded = 0u32;
+) -> Result<(), String> {
     for control in ended.items.iter_mut().take(ended.len) {
         let Some(end) = control.audit else { continue };
         let role = oa_audit_core::authorize_principal(
@@ -889,9 +888,8 @@ pub(crate) fn audit_ended(
                 .map_err(|error| format!("alert control end audit append: {error:?}"))?;
         audit.checkpoint = checkpoint;
         control.audit = None;
-        recorded += 1;
     }
-    Ok(recorded)
+    Ok(())
 }
 
 /// Runs one command against the session's table. `open` are the open conflict alerts, `clock_ns`
@@ -1548,5 +1546,17 @@ mod tests {
         let mut table = one_suppressed_pair();
         let own = [open_alert(1, 2, S)];
         assert!(end_pairs_without_alert(&mut table, &own, |_| false, 3 * S).is_empty());
+        // Another pair that shares an aircraft, or a later alert of the same pair, does not keep it.
+        for other in [
+            open_alert(1, 3, S),
+            open_alert(0, 2, S),
+            open_alert(3, 4, S),
+            open_alert(1, 2, S + 1),
+        ] {
+            let mut table = one_suppressed_pair();
+            let id = pair_suppressions(&table)[0].id;
+            let lost = end_pairs_without_alert(&mut table, &[other], |_| true, 3 * S);
+            assert_eq!(lost, [(id, EndReason::AlertClosed)]);
+        }
     }
 }
