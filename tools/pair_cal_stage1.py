@@ -160,7 +160,57 @@ def trial_set(rng, R, n, K, inj, N):
     s = np.sqrt((res ** 2).sum(1) / (2 * K - 5))          # per-axis post-fit scatter
     pred = np.einsum("nij,nj->ni", A[:, K], th)
     e = D[:, K] - pred
-    return s, e
+    Ht = A[:, K]
+    s2 = (s ** 2)[:, None, None]
+    S = np.einsum("nij,njk,nlk->nil", Ht, np.linalg.inv(AtA), Ht) * s2 + s2 * np.eye(2)
+    return s, e, S
+
+
+def join_report(N, seed):
+    rng = np.random.default_rng(seed)
+    print(f"\njoin test on the fit, {N} trials, one window, U = |e| + 3 sqrt(lmax S) < delta; singles joined (want 1) and pairs joined at separation s (want 0), pairs share the velocity")
+    print("R   n  K | scenario                  | delta     | single | pair .1  .2  .3  .5  1.0  1.5 NM")
+    seps = (0.1, 0.2, 0.3, 0.5, 1.0, 1.5)
+    for R in (40, 226):
+        for n in (25, 8):
+            for K in (20, 6, 0):
+                for name, d in [SCEN[0], SCEN[9], SCEN[10]]:
+                    inj = dict(BASE); inj.update(d)
+                    if K > 0:
+                        _, e, S = trial_set(rng, R, n, K, inj, N)
+                    else:
+                        e, S = k0(rng, R, n, inj, N)
+                    lam = np.linalg.eigvalsh(S)[:, -1]
+                    sp = np.sqrt((R * SAZ) ** 2 + SR ** 2) * np.sqrt(2)   # one plot of each radar, worst axis
+                    for dname, delta in (("0.25 fixed", 0.25), (f"d_ij {max(0.25, sp):.2f}", max(0.25, sp))):
+                        def pj(sep):
+                            t = rng.uniform(0, 2 * np.pi, N)
+                            e2 = e + sep * unit(t)
+                            u = np.linalg.norm(e2, axis=1) + 3 * np.sqrt(lam)
+                            return np.mean(u < delta)
+                        row = " ".join(f"{pj(x):.3f}" for x in seps)
+                        print(f"{R:3d} {n:2d} {K:2d} | {name:25s} | {dname:9s} | {pj(0.0):.3f}  | {row}")
+
+
+def k0(rng, R, n, inj, N):
+    """no references: D of a single tested aircraft against zero, S = fit noise + design-time bias."""
+    rads = np.stack([-R * unit(np.zeros(N)), -R * unit(np.full(N, CROSS))], 1)
+    b = [dict(az=rng.uniform(-1, 1, N) * AZ_BIAS, site=SITE * unit(rng.uniform(0, 2 * np.pi, N)),
+              clk=rng.uniform(-CLK, CLK, N), ph=rng.uniform(0, 2 * np.pi, N),
+              dsg=rng.choice([-1.0, 1.0], N), eps=rng.choice([-1.0, 1.0], N) * inj["rscale"]) for _ in range(2)]
+    p = np.zeros((N, 1, 2))
+    sp = rng.uniform(250, 480, (N, 1)) / 3600.0
+    v = sp[..., None] * unit(rng.uniform(0, 2 * np.pi, (N, 1)))
+    z = np.zeros((N, 1)); alt = rng.uniform(5000, 40000, (N, 1))
+    f = [observe(rng, rads[:, i], b[i], p, v, n, None, alt, z + inj["alt"], inj, z)[0] for i in range(2)]
+    e = (f[0] - f[1])[:, 0]
+    S = np.zeros((2, 2))
+    for i in range(2):
+        u = unit(np.array([0.0, CROSS][i])); w = np.array([-u[1], u[0]])
+        S += (np.outer(u, u) * SR ** 2 + np.outer(w, w) * (R * SAZ) ** 2) / n
+        S += np.outer(w, w) * (R * AZ_BIAS) ** 2 / 3
+    S += np.eye(2) * (SITE ** 2 + (CLK / 3600 * 480) ** 2 / 3)
+    return e, np.broadcast_to(S, (N, 2, 2))
 
 
 def main():
@@ -177,7 +227,7 @@ def main():
             for K in (20, 6):
                 for name, d in SCEN:
                     inj = dict(BASE); inj.update(d)
-                    s, e = trial_set(rng, R, n, K, inj, N)
+                    s, e, _ = trial_set(rng, R, n, K, inj, N)
                     srms = np.sqrt(np.mean(s ** 2))
                     erms = np.sqrt(np.mean(e ** 2))
                     p95 = np.percentile(np.linalg.norm(e, axis=1), 95)
@@ -188,4 +238,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 3 and sys.argv[3] == "join":
+        join_report(int(sys.argv[1]), int(sys.argv[2]))
+    else:
+        main()
