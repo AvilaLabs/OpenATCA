@@ -11,7 +11,7 @@ use crate::input_log::LogInput;
 use crate::surveillance::ObservedTrack;
 use oa_runway::plane::{plane_new, to_geo, to_local, Geo, Local};
 use oa_terminal_aids::crda::REFUSALS;
-use oa_track_core::{O_COAST, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_UNCERTAIN};
+use oa_track_core::{NONE_I32, O_COAST, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_UNCERTAIN};
 
 /// Pair 1 is a crossing pair, tie: 28R flies west (270 degrees true) 10 km long and 500 m either
 /// side; 33 flies 330 degrees 8 km long and 400 m either side, from a point about 1.1 km north.
@@ -20,13 +20,13 @@ const GOOD: &str = "\
 # a crossing pair and a staggered pair; the courses are degrees TRUE in thousandths
 pair
 mode tie
-approach 28R lat_e7=419500000 lon_e7=-879000000 course_mdeg=270000 length_m=10000 half_width_m=500
-approach 33 lat_e7=419600000 lon_e7=-879000000 course_mdeg=330000 length_m=8000 half_width_m=400
+approach 28R lat_e7=419500000 lon_e7=-879000000 course_mdeg=270000 length_m=10000 half_width_m=500 floor_ft=-2000 ceiling_ft=60000
+approach 33 lat_e7=419600000 lon_e7=-879000000 course_mdeg=330000 length_m=8000 half_width_m=400 floor_ft=-2000 ceiling_ft=60000
 
 pair
 mode stagger 300
-approach 09 lat_e7=400000000 lon_e7=-1000000000 course_mdeg=90000 length_m=5000 half_width_m=300
-approach 18 lat_e7=400100000 lon_e7=-1000000000 course_mdeg=0 length_m=5000 half_width_m=300
+approach 09 lat_e7=400000000 lon_e7=-1000000000 course_mdeg=90000 length_m=5000 half_width_m=300 floor_ft=-2000 ceiling_ft=60000
+approach 18 lat_e7=400100000 lon_e7=-1000000000 course_mdeg=0 length_m=5000 half_width_m=300 floor_ft=-2000 ceiling_ft=60000
 ";
 
 fn config() -> CrdaConfig {
@@ -66,7 +66,9 @@ fn the_config_is_read_exactly_and_its_digest_is_the_files() {
         "crda_config_sha256\t{}\ncrda_pairs\t2\ncrda_pair_1\tmode tie | 28R lat_e7=419500000 ",
         oa_sha256::to_hex(&c.sha256())
     )));
-    assert!(text.contains("course_mdeg=270000 (true) length_m=10000 half_width_m=500"));
+    assert!(text.contains(
+        "course_mdeg=270000 (true) length_m=10000 half_width_m=500 floor_ft=-2000 ceiling_ft=60000 (pressure altitude)"
+    ));
     assert!(text.contains("crda_pair_2\tmode stagger 300 m | 09 "));
 }
 
@@ -76,9 +78,9 @@ fn the_config_is_read_exactly_and_its_digest_is_the_files() {
 // REQ: OA-FLT-064
 #[test]
 fn every_kind_of_bad_line_is_refused_with_its_number() {
-    let a = "approach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5";
-    let b = "approach B lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5";
-    let c = "approach C lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5";
+    let a = "approach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000";
+    let b = "approach B lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000";
+    let c = "approach C lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000";
     let cases: Vec<(String, &str)> = vec![
         (format!("pair\nmode tie\n{a}\n{b}\nrunway 5\n"), "line 5: not pair"),
         (format!("pair\nmode tie\nmode tie\n{a}\n{b}\n"), "line 3: the pair's mode is repeated"),
@@ -105,11 +107,19 @@ fn every_kind_of_bad_line_is_refused_with_its_number() {
         ("pair\nmode tie\napproach A lon_e7=2\n".to_owned(), "line 3: expected lat_e7=NUMBER, found lon_e7=2"),
         ("pair\nmode tie\napproach A lat_e7=1 lat_e7=1\n".to_owned(), "line 3: expected lon_e7=NUMBER, found lat_e7=1"),
         ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4\n".to_owned(), "line 3: half_width_m= is missing"),
+        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5\n".to_owned(), "line 3: floor_ft= is missing"),
+        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=0\n".to_owned(), "line 3: ceiling_ft= is missing"),
+        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 ceiling_ft=9 floor_ft=0\n".to_owned(), "line 3: expected floor_ft=NUMBER, found ceiling_ft=9"),
+        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=100 ceiling_ft=100\n".to_owned(), "line 3: floor_ft=100 is not below ceiling_ft=100"),
+        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=101 ceiling_ft=100\n".to_owned(), "line 3: floor_ft=101 is not below ceiling_ft=100"),
+        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2001 ceiling_ft=100\n".to_owned(), "line 3: floor_ft=-2001 is outside -2000 to 60000"),
+        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=0 ceiling_ft=60001\n".to_owned(), "line 3: ceiling_ft=60001 is outside -2000 to 60000"),
+        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=+1 ceiling_ft=60000\n".to_owned(), "line 3: floor_ft=+1 is not a whole number"),
         (format!("pair\nmode tie\n{a} extra=1\n"), "line 3: approach has more than"),
-        ("pair\nmode tie\napproach A lat_e7=+1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5\n".to_owned(), "line 3: lat_e7=+1 is not a whole number"),
-        ("pair\nmode tie\napproach A lat_e7=1.5 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5\n".to_owned(), "line 3: lat_e7=1.5 is not a whole number"),
-        ("pair\nmode tie\napproach A lat_e7= lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5\n".to_owned(), "line 3: lat_e7= is not a whole number"),
-        ("pair\nmode tie\napproach A lat_e7=99999999999 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5\n".to_owned(), "line 3: lat_e7=99999999999 is outside"),
+        ("pair\nmode tie\napproach A lat_e7=+1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000\n".to_owned(), "line 3: lat_e7=+1 is not a whole number"),
+        ("pair\nmode tie\napproach A lat_e7=1.5 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000\n".to_owned(), "line 3: lat_e7=1.5 is not a whole number"),
+        ("pair\nmode tie\napproach A lat_e7= lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000\n".to_owned(), "line 3: lat_e7= is not a whole number"),
+        ("pair\nmode tie\napproach A lat_e7=99999999999 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000\n".to_owned(), "line 3: lat_e7=99999999999 is outside"),
         (String::new(), "crda config names no pair"),
         ("# nothing\n\n".to_owned(), "crda config names no pair"),
     ];
@@ -132,7 +142,7 @@ fn every_kind_of_bad_line_is_refused_with_its_number() {
 fn every_number_is_refused_one_past_its_limit_and_accepted_at_it() {
     let line = |lat: i64, lon: i64, course: i64, length: i64, half: i64| {
         format!(
-            "pair\nmode tie\napproach A lat_e7={lat} lon_e7={lon} course_mdeg={course} length_m={length} half_width_m={half}\napproach B lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1\n"
+            "pair\nmode tie\napproach A lat_e7={lat} lon_e7={lon} course_mdeg={course} length_m={length} half_width_m={half} floor_ft=-2000 ceiling_ft=60000\napproach B lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1 floor_ft=-2000 ceiling_ft=60000\n"
         )
     };
     let ok = |lat, lon, course, length, half| {
@@ -175,7 +185,7 @@ fn every_number_is_refused_one_past_its_limit_and_accepted_at_it() {
     }
     // The stagger.
     let stagger = |m: u32| {
-        parse_config(format!("pair\nmode stagger {m}\napproach A lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1\napproach B lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1\n").as_bytes())
+        parse_config(format!("pair\nmode stagger {m}\napproach A lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1 floor_ft=-2000 ceiling_ft=60000\napproach B lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1 floor_ft=-2000 ceiling_ft=60000\n").as_bytes())
     };
     assert!(stagger(1).is_ok() && stagger(20_000).is_ok());
     assert!(stagger(0).is_err() && stagger(20_001).is_err());
@@ -187,7 +197,7 @@ fn every_number_is_refused_one_past_its_limit_and_accepted_at_it() {
 fn the_file_and_the_pair_count_are_bounded() {
     let pair = |n: usize| {
         format!(
-            "pair\nmode tie\napproach A{n} lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1\napproach B{n} lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1\n"
+            "pair\nmode tie\napproach A{n} lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1 floor_ft=-2000 ceiling_ft=60000\napproach B{n} lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1 floor_ft=-2000 ceiling_ft=60000\n"
         )
     };
     let many = |count: usize| (0..count).map(pair).collect::<String>();
@@ -592,6 +602,7 @@ fn the_status_row_names_every_reason_with_its_count() {
             "MOVE UNCONFIRMED",
             "RADAR DISAGREES",
             "FLAGS UNKNOWN",
+            "NO ALTITUDE",
             "NOT PLACED"
         ]
     );
@@ -727,7 +738,7 @@ fn the_runtime_holds_the_config_once_and_checks_the_logged_digest() {
 fn a_number_is_digits_with_one_optional_minus_and_at_most_eleven() {
     let at = |value: &str| {
         parse_config(
-            format!("pair\nmode tie\napproach A lat_e7={value} lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1\napproach B lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1\n").as_bytes(),
+            format!("pair\nmode tie\napproach A lat_e7={value} lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1 floor_ft=-2000 ceiling_ft=60000\napproach B lat_e7=0 lon_e7=0 course_mdeg=0 length_m=1 half_width_m=1 floor_ft=-2000 ceiling_ft=60000\n").as_bytes(),
         )
     };
     assert!(at("-0").is_ok() && at("00000000000").is_ok());
@@ -764,4 +775,222 @@ fn ghosts_with_one_key_keep_their_arrival_order_and_a_full_frame_keeps_the_held_
     let frame = run(&mut s, &tracks, &[0; 33]);
     assert_eq!((frame.ghosts.len(), frame.over_capacity), (32, 1));
     assert_eq!(frame.ghosts[31], held);
+}
+
+/// The good config with the first approach limited to 1,000 to 3,000 ft and the second to
+/// 500 to 2,500 ft.
+fn limited() -> Box<CrdaSession> {
+    let text = GOOD
+        .replacen(
+            "half_width_m=500 floor_ft=-2000 ceiling_ft=60000",
+            "half_width_m=500 floor_ft=1000 ceiling_ft=3000",
+            1,
+        )
+        .replacen(
+            "half_width_m=400 floor_ft=-2000 ceiling_ft=60000",
+            "half_width_m=400 floor_ft=500 ceiling_ft=2500",
+            1,
+        );
+    CrdaSession::new(&parse_config(text.as_bytes()).unwrap()).unwrap()
+}
+
+// The altitude is the frame's own (pressure altitude, uncorrected). At the limit the aircraft is
+// inside, one foot outside it is outside the region: no ghost and no count. Each approach has its
+// own limits. An aircraft inside with no altitude is stopped and counted by name.
+// REQ: OA-DSP-130
+// REQ: OA-FLT-064
+#[test]
+fn the_altitude_limits_are_inclusive_and_outside_them_is_not_counted() {
+    let o = oracle(0);
+    let mut s = limited();
+    let at = |address: u32, which: usize, altitude_ft: i32| ObservedTrack {
+        altitude_ft,
+        ..o.track(address, which, 4_000.0, 0.0)
+    };
+    for (which, floor, ceiling) in [(0usize, 1_000, 3_000), (1, 500, 2_500)] {
+        for (altitude, kept) in [
+            (floor - 1, false),
+            (floor, true),
+            (ceiling, true),
+            (ceiling + 1, false),
+        ] {
+            let frame = run(&mut s, &[at(1, which, altitude)], &[0]);
+            assert_eq!(frame.ghosts.len(), usize::from(kept), "{which} {altitude}");
+            assert_eq!(frame.not_drawn(), 0, "{which} {altitude}");
+            assert_eq!(
+                frame.status_text(),
+                format!("CRDA {} GHOSTS, 0 NOT DRAWN", u8::from(kept))
+            );
+        }
+    }
+    // Outside the limits, even a coasting track is not counted: it is outside the region.
+    let frame = run(&mut s, &[at(1, 0, 3_001)], &[O_COAST]);
+    assert_eq!(frame.not_drawn(), 0);
+    // No altitude: inside by position, so stopped and counted.
+    let frame = run(&mut s, &[at(1, 0, NONE_I32)], &[0]);
+    assert!(frame.ghosts.is_empty());
+    assert_eq!(frame.not_drawn(), 1);
+    assert_eq!(
+        frame.status_text(),
+        "CRDA 0 GHOSTS, 1 NOT DRAWN NO ALTITUDE 1"
+    );
+    // No altitude outside the region by position is still not a count.
+    let far = ObservedTrack {
+        altitude_ft: NONE_I32,
+        ..o.track(2, 0, 10_500.0, 0.0)
+    };
+    assert_eq!(run(&mut s, &[far], &[0]).not_drawn(), 0);
+}
+
+// The row's text is for trouble only (red is for alerts): nothing while every ghost is drawn or
+// no aircraft is in any region; text when a ghost was not drawn, was off the picture, or the
+// tracks were unavailable.
+// REQ: OA-DSP-130
+#[test]
+fn the_strip_text_is_for_trouble_only() {
+    let mut f = CrdaFrame::new();
+    assert_eq!(f.strip_text(0), None);
+    assert_eq!(
+        f.strip_text(2).as_deref(),
+        Some("CRDA 0 GHOSTS, 0 NOT DRAWN OFF PICTURE 2")
+    );
+    f.stopped[0] = 1;
+    assert_eq!(
+        f.strip_text(0).as_deref(),
+        Some("CRDA 0 GHOSTS, 1 NOT DRAWN COASTING 1")
+    );
+    f.stopped[0] = 0;
+    f.over_capacity = 1;
+    assert!(f.strip_text(0).is_some());
+    f.over_capacity = 0;
+    f.ghosts.push(CrdaGhost {
+        address: 1,
+        pair: 0,
+        on_approach: 1,
+        lat_e7: 0,
+        lon_e7: 0,
+    });
+    // Every ghost drawn: the ghosts are the status and the row shows nothing.
+    assert_eq!(f.strip_text(0), None);
+    assert_eq!(
+        f.strip_text(1).as_deref(),
+        Some("CRDA 1 GHOSTS, 0 NOT DRAWN OFF PICTURE 1")
+    );
+    f.ghosts.clear();
+    f.tracks_unavailable = true;
+    assert_eq!(
+        f.strip_text(0).as_deref(),
+        Some("CRDA NO TRACK PRODUCT, NO GHOSTS")
+    );
+}
+
+// The ghosts' text is the lowest priority on the track-loss row: it comes last, it is the first to
+// be dropped for room and then `+1 MORE NOTICES` says so, and it never pushes out the lost-alert
+// line, ALT, RTE or the holds notice.
+// REQ: OA-DSP-130
+#[test]
+fn the_ghost_text_gives_way_to_every_other_part_of_the_row() {
+    use crate::route_conform::RouteStatus;
+    use crate::strip_row::{fit_row, RowParts};
+    let crda = "CRDA 2 GHOSTS, 0 NOT DRAWN".to_owned();
+    let alt = vec!["UAL1".to_owned()];
+    let route = RouteStatus {
+        raised: vec!["DAL2".to_owned()],
+        ..RouteStatus::default()
+    };
+    let row = |max: usize| {
+        fit_row(
+            &RowParts {
+                lead: Vec::new(),
+                alt: &alt,
+                route: &route,
+                hold: Some("HOLDS 1"),
+                rest: vec![("LOST UAL9".to_owned(), true), (crda.clone(), false)],
+            },
+            max,
+        )
+    };
+    let full = row(200);
+    assert_eq!(
+        full,
+        "ALT UAL1 | RTE DAL2 | HOLDS 1 | LOST UAL9 | CRDA 2 GHOSTS, 0 NOT DRAWN"
+    );
+    // One character short of everything: the ghost text goes, the rest stays whole.
+    let short = row(full.len() - 1);
+    assert_eq!(
+        short,
+        "ALT UAL1 | RTE DAL2 | HOLDS 1 | LOST UAL9 | +1 MORE NOTICES"
+    );
+    // Alone on the row it is shown as it is, and dropped when there is no room for it.
+    let alone = |max: usize| {
+        fit_row(
+            &RowParts {
+                lead: Vec::new(),
+                alt: &[],
+                route: &RouteStatus::default(),
+                hold: None,
+                rest: vec![(crda.clone(), false)],
+            },
+            max,
+        )
+    };
+    assert_eq!(alone(crda.len()), crda);
+    assert_eq!(alone(crda.len() - 1), "+1 MORE NOTICES");
+}
+
+// The ghost shows line 1 of its aircraft's data block, from the same displayed target: the
+// callsign, but the hex address when the target says the callsign is in doubt (E7), and the hex
+// address for an aircraft with no displayed target.
+// REQ: OA-DSP-130
+#[test]
+fn the_ghost_identity_is_the_data_blocks_and_a_callsign_in_doubt_is_the_hex_address() {
+    use crate::surveillance::ghost_identity;
+    use oa_display::core::text::text_str;
+    use oa_display::core::traffic::{
+        targets_columns, targets_new, targets_push, Target, MAX_TRAIL, NO_ALT, NO_REACQ, NO_U16,
+        NO_VRATE, T_CS_CONFLICT, T_UNCERTAIN,
+    };
+    let target = |addr: u32, callsign: &[u8; 8], flags: u16| Target {
+        lat_e7: 0,
+        lon_e7: 0,
+        alt_ft: NO_ALT,
+        addr,
+        ident_age_s: u32::MAX,
+        r95_m: f32::NAN,
+        trail: [(0, 0); MAX_TRAIL],
+        callsign: *callsign,
+        track_ddeg: NO_U16,
+        gs_dkt: NO_U16,
+        reacq_age_s: NO_REACQ,
+        ident: oa_display::core::traffic::NO_IDENT,
+        flags,
+        vrate_fpm: NO_VRATE,
+        trail_len: 0,
+        ident_state: 0,
+        meas_age_s: 0,
+    };
+    let mut set = targets_new(4).unwrap();
+    targets_push(&mut set, &target(0xABC101, b"UAL123\0\0", 0)).unwrap();
+    targets_push(&mut set, &target(0xABC102, b"UAL456\0\0", T_CS_CONFLICT)).unwrap();
+    targets_push(&mut set, &target(0xABC103, b"UAL789\0\0", T_UNCERTAIN)).unwrap();
+    targets_push(&mut set, &target(0xABC104, &[0; 8], 0)).unwrap();
+    let cols = targets_columns(&set);
+    let id = |addr: u32| text_str(&ghost_identity(&cols, addr)).to_owned();
+    assert_eq!(id(0xABC101), "UAL123");
+    assert_eq!(
+        id(0xABC102),
+        "ABC102",
+        "a callsign in doubt is the hex address"
+    );
+    assert_eq!(
+        id(0xABC103),
+        "UAL789",
+        "other flags do not change the identity"
+    );
+    assert_eq!(id(0xABC104), "ABC104");
+    assert_eq!(
+        id(0xABC999),
+        "ABC999",
+        "no displayed target: the hex address"
+    );
 }

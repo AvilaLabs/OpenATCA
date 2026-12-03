@@ -21,7 +21,7 @@ use oa_runway::plane::{plane_new, to_geo, to_local, Geo, Local, Plane, EXTENT_M}
 use oa_terminal_aids::crda::{
     self, Approach, Mode, Outcome, Point, Refusal, RefusalCounts, REFUSALS,
 };
-use oa_track_core::{to_e7, O_COAST, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_UNCERTAIN};
+use oa_track_core::{to_e7, NONE_I32, O_COAST, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_UNCERTAIN};
 
 /// The most pairs a config holds. Our own choice.
 pub const MAX_PAIRS: usize = 8;
@@ -41,6 +41,10 @@ pub const MAX_STAGGER_M: u32 = 20_000;
 const MAX_LAT_E7: i64 = 800_000_000;
 const MAX_LON_E7: i64 = 1_800_000_000;
 const COURSE_LIMIT_MDEG: i64 = 360_000;
+/// The altitude limits a config may state, feet.
+pub const MIN_LIMIT_FT: i64 = -2_000;
+/// The highest altitude limit a config may state, feet.
+pub const MAX_LIMIT_FT: i64 = 60_000;
 
 /// One approach as the file states it.
 // A7.2: cold struct, size guard waived; at most 16 per run.
@@ -53,6 +57,10 @@ pub struct ApproachSpec {
     pub course_mdeg: u32,
     pub length_m: u32,
     pub half_width_m: u32,
+    /// The lowest pressure altitude, feet, at which an aircraft is inside the region.
+    pub floor_ft: i32,
+    /// The highest pressure altitude, feet, at which an aircraft is inside the region.
+    pub ceiling_ft: i32,
 }
 
 /// How a pair adapts the ghost's distance.
@@ -136,9 +144,18 @@ fn approach_line(fields: &[&str]) -> Result<ApproachSpec, String> {
     let course = value(4, "course_mdeg", 0, COURSE_LIMIT_MDEG - 1)?;
     let length = value(5, "length_m", 1, i64::from(MAX_LENGTH_M))?;
     let half_width = value(6, "half_width_m", 1, i64::from(MAX_HALF_WIDTH_M))?;
-    if fields.len() > 7 {
+    let floor = value(7, "floor_ft", MIN_LIMIT_FT, MAX_LIMIT_FT)?;
+    let ceiling = value(8, "ceiling_ft", MIN_LIMIT_FT, MAX_LIMIT_FT)?;
+    if floor >= ceiling {
+        return Err(format!(
+            "floor_ft={floor} is not below ceiling_ft={ceiling}"
+        ));
+    }
+    if fields.len() > 9 {
         return Err(
-            "approach has more than lat_e7 lon_e7 course_mdeg length_m half_width_m".into(),
+            "approach has more than lat_e7 lon_e7 course_mdeg length_m half_width_m \
+                    floor_ft ceiling_ft"
+                .into(),
         );
     }
     Ok(ApproachSpec {
@@ -148,6 +165,8 @@ fn approach_line(fields: &[&str]) -> Result<ApproachSpec, String> {
         course_mdeg: u32::try_from(course).map_err(|_| "course width")?,
         length_m: u32::try_from(length).map_err(|_| "length width")?,
         half_width_m: u32::try_from(half_width).map_err(|_| "half width")?,
+        floor_ft: i32::try_from(floor).map_err(|_| "floor width")?,
+        ceiling_ft: i32::try_from(ceiling).map_err(|_| "ceiling width")?,
     })
 }
 
@@ -201,8 +220,10 @@ impl Open {
 
 /// Reads a CRDA config. Blank lines and lines starting `#` are skipped. A pair is a line `pair`,
 /// one line `mode tie` or `mode stagger METRES`, and two lines
-/// `approach NAME lat_e7=N lon_e7=N course_mdeg=N length_m=N half_width_m=N`, in that order of
-/// keys. The course is degrees TRUE in thousandths. A repeated line, a missing one, an unknown
+/// `approach NAME lat_e7=N lon_e7=N course_mdeg=N length_m=N half_width_m=N floor_ft=N
+/// ceiling_ft=N`, in that order of keys. The course is degrees TRUE in thousandths. The floor and
+/// ceiling are feet of the frame's own altitude, which is pressure altitude (1013.25 hPa),
+/// uncorrected: the frame holds no corrected altitude. A repeated line, a missing one, an unknown
 /// one, a repeated approach name, more than [`MAX_PAIRS`] pairs and a file over
 /// [`MAX_CONFIG_BYTES`] are refused with the line number, and a file with no pair is refused.
 pub fn parse_config(bytes: &[u8]) -> Result<CrdaConfig, String> {
@@ -221,6 +242,8 @@ pub fn parse_config(bytes: &[u8]) -> Result<CrdaConfig, String> {
             course_mdeg: 0,
             length_m: 1,
             half_width_m: 1,
+            floor_ft: 0,
+            ceiling_ft: 1,
         }; 2],
         mode: PairMode::Tie,
     };
@@ -294,7 +317,7 @@ pub fn parse_config(bytes: &[u8]) -> Result<CrdaConfig, String> {
             _ => {
                 return Err(fail(
                     "not pair, mode tie, mode stagger METRES or approach NAME lat_e7=N lon_e7=N \
-                     course_mdeg=N length_m=N half_width_m=N"
+                     course_mdeg=N length_m=N half_width_m=N floor_ft=N ceiling_ft=N"
                         .into(),
                 ))
             }
@@ -325,17 +348,21 @@ pub enum Stopped {
     RadarDisagrees,
     /// The frame has no flag for the track, so nothing can say its position is good.
     FlagsUnknown,
+    /// The aircraft is inside the region on the map but the frame has no altitude for it, so the
+    /// altitude limits cannot say whether it is inside.
+    NoAltitude,
     /// The ghost's position has no plane or does not fit the coordinates the session keeps.
     NotPlaced,
 }
 
 /// Every [`Stopped`], in the order of [`CrdaFrame::stopped`] and of the status row.
-pub const STOPPED: [Stopped; 6] = [
+pub const STOPPED: [Stopped; 7] = [
     Stopped::Coasting,
     Stopped::Uncertain,
     Stopped::MoveUnconfirmed,
     Stopped::RadarDisagrees,
     Stopped::FlagsUnknown,
+    Stopped::NoAltitude,
     Stopped::NotPlaced,
 ];
 
@@ -346,7 +373,8 @@ fn stopped_index(why: Stopped) -> usize {
         Stopped::MoveUnconfirmed => 2,
         Stopped::RadarDisagrees => 3,
         Stopped::FlagsUnknown => 4,
-        Stopped::NotPlaced => 5,
+        Stopped::NoAltitude => 5,
+        Stopped::NotPlaced => 6,
     }
 }
 
@@ -358,6 +386,7 @@ pub fn stopped_name(why: Stopped) -> &'static str {
         Stopped::MoveUnconfirmed => "MOVE UNCONFIRMED",
         Stopped::RadarDisagrees => "RADAR DISAGREES",
         Stopped::FlagsUnknown => "FLAGS UNKNOWN",
+        Stopped::NoAltitude => "NO ALTITUDE",
         Stopped::NotPlaced => "NOT PLACED",
     }
 }
@@ -446,7 +475,7 @@ impl Clone for CrdaFrame {
 }
 
 impl CrdaFrame {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             ghosts: Vec::with_capacity(MAX_GHOSTS),
             stopped: [0; STOPPED.len()],
@@ -462,6 +491,22 @@ impl CrdaFrame {
         self.over_capacity = 0;
         self.counts = RefusalCounts::default();
         self.tracks_unavailable = false;
+    }
+
+    /// The text for the track-loss row, only when something is wrong: a ghost was not drawn (stopped,
+    /// refused or over capacity), a ghost kept was outside the picture, or the tracks were
+    /// unavailable. It is [`Self::status_text`] and, for ghosts outside the picture, ` OFF PICTURE
+    /// n`. `None` otherwise: when every ghost is drawn the ghosts are the status, and the row (red
+    /// is for alerts only) shows nothing.
+    pub fn strip_text(&self, off_picture: u32) -> Option<String> {
+        if !self.tracks_unavailable && self.not_drawn() == 0 && off_picture == 0 {
+            return None;
+        }
+        let mut text = self.status_text();
+        if off_picture > 0 {
+            text.push_str(&format!(" OFF PICTURE {off_picture}"));
+        }
+        Some(text)
     }
 
     /// How many ghosts were not kept, for any reason.
@@ -537,6 +582,8 @@ impl CrdaFrame {
 struct PairGeometry {
     plane: Plane,
     approaches: [Approach; 2],
+    /// Each approach's floor and ceiling, feet.
+    limits: [(i32, i32); 2],
     mode: Mode,
 }
 
@@ -625,6 +672,10 @@ fn geometry(index: usize, pair: &PairSpec) -> Result<PairGeometry, String> {
     Ok(PairGeometry {
         plane,
         approaches: built,
+        limits: [
+            (first.floor_ft, first.ceiling_ft),
+            (second.floor_ft, second.ceiling_ft),
+        ],
         mode: match pair.mode {
             PairMode::Tie => Mode::Tie,
             PairMode::Stagger { distance_m } => Mode::Stagger {
@@ -727,6 +778,18 @@ impl CrdaSession {
                     let Some(Outcome::Ghost(ghost)) = outcome else {
                         continue;
                     };
+                    // The altitude is the frame's own, pressure altitude, uncorrected. Outside
+                    // the limits the aircraft is outside the region: no ghost and no count.
+                    let Some(&(floor_ft, ceiling_ft)) = pair.limits.get(own) else {
+                        continue;
+                    };
+                    if track.altitude_ft == NONE_I32 {
+                        self.frame.stop(Stopped::NoAltitude);
+                        continue;
+                    }
+                    if track.altitude_ft < floor_ft || track.altitude_ft > ceiling_ft {
+                        continue;
+                    }
                     let Some(flags) = flags else {
                         self.frame.stop(Stopped::FlagsUnknown);
                         continue;
@@ -776,13 +839,15 @@ impl CrdaSession {
             text.push_str(&format!("crda_pair_{}\tmode {mode}", index + 1));
             for a in &pair.approaches {
                 text.push_str(&format!(
-                    " | {} lat_e7={} lon_e7={} course_mdeg={} (true) length_m={} half_width_m={}",
+                    " | {} lat_e7={} lon_e7={} course_mdeg={} (true) length_m={} half_width_m={} floor_ft={} ceiling_ft={} (pressure altitude)",
                     name_text(&a.name),
                     a.lat_e7,
                     a.lon_e7,
                     a.course_mdeg,
                     a.length_m,
-                    a.half_width_m
+                    a.half_width_m,
+                    a.floor_ft,
+                    a.ceiling_ft
                 ));
             }
             text.push('\n');
