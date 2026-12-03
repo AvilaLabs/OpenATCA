@@ -316,8 +316,19 @@ pub struct RegionalSessionOptions {
     pub profile: RegionalCliProfile,
     pub recorded_hour: Option<RecordedHourWindow>,
     pub review_view: Option<RegionalReviewView>,
+    pub display: DisplayOptions,
     /// The route conformance settings (OA-FLT-062); `None` leaves the feature off.
     pub route_conform: Option<crate::route_conform::RouteConformSetup>,
+}
+
+/// The frame size and the viewing position of a run (OA-DSP-127). Both absent is today's 800 x 600
+/// frame at today's sizes. The position is logged as record 25 when the run has an input log, so
+/// a replay takes it from the log; the frame size is an option of the replay as well.
+// A7.2: cold command-line configuration, size guard waived.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisplayOptions {
+    pub frame_size: Option<(u32, u32)>,
+    pub position: Option<oa_scope_replay::position::PositionSettings>,
 }
 
 pub const fn regional_cli_profile_id(profile: RegionalCliProfile) -> &'static str {
@@ -1299,6 +1310,7 @@ pub fn run_session_with_profile_options_and_quarantine_release(
             profile: selected_profile,
             recorded_hour: None,
             review_view: None,
+            display: Default::default(),
             route_conform: None,
         },
         quarantine_release,
@@ -1460,6 +1472,10 @@ fn session_profile_and_config(
         profile.surveillance.map_layers = view.map_layers();
         profile.surveillance.ifr_airports_only = view.ifr_airports_only();
         profile.surveillance.fixes_to_view_range = view.fixes_to_view_range();
+    }
+    if let Some((width, height)) = request.options.display.frame_size {
+        profile.surveillance.frame_width = width;
+        profile.surveillance.frame_height = height;
     }
     if request.options.review_view.is_some() {
         profile.surveillance.frame_width = crate::surveillance::REVIEW_FRAME_WIDTH;
@@ -1733,6 +1749,22 @@ fn load_session_auxiliary(
     first_render_receipt_ns: i64,
     mut log: Option<&mut FileLog>,
 ) -> Result<SessionAuxiliary, String> {
+    // The viewing position is set before the first cutoff, through the log when there is one.
+    if let Some(position) = request.options.display.position {
+        match log.as_deref_mut() {
+            Some(log) => {
+                log.apply_strict(
+                    runtime,
+                    &LogInput::SetPosition {
+                        pitch_um: position.pitch_um,
+                        distance_mm: position.distance_mm,
+                        brightness_pct: position.brightness_pct,
+                    },
+                )?;
+            }
+            None => crate::runtime::regional_set_position(runtime, &position)?,
+        }
+    }
     let performance_data = request
         .performance
         .map(crate::performance::load_performance)
@@ -1926,6 +1958,18 @@ fn build_session_settings(
     }
     settings.push_str("traffic_block_policy\tzau-correlated-blocks-v1\n");
     settings.push_str(&review_view_settings(options.review_view, cfg, profile));
+    if let Some((width, height)) = options.display.frame_size {
+        settings.push_str(&format!("frame_size\t{width}x{height}\n"));
+    }
+    if let Some(p) = options.display.position {
+        settings.push_str(&format!(
+            "position_profile\tpitch_um={} distance_mm={} brightness_pct={}\n",
+            p.pitch_um,
+            p.distance_mm,
+            p.brightness_pct
+                .map_or_else(|| "none".to_owned(), |b| b.to_string())
+        ));
+    }
     if let Some(setup) = options.route_conform {
         settings.push_str(&format!(
             "route_conform\tlimit_mm={} raise_after={} clear_after={} gap_s={} work_cap={}\n",
@@ -2879,6 +2923,7 @@ mod recorded_hour_tests {
                 recorded_hour: (profile == RegionalCliProfile::RecordedHourRendered)
                     .then_some(window),
                 review_view: None,
+                display: Default::default(),
                 route_conform: None,
             };
             let input_event = event(start + second, 1);
@@ -3440,6 +3485,7 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::RecordedHourRendered,
                 recorded_hour: Some(window),
                 review_view: None,
+                display: Default::default(),
                 route_conform: None,
             },
             manifest: String::new(),
@@ -3755,6 +3801,7 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::RecordedHourRendered,
                 recorded_hour: Some(window),
                 review_view: None,
+                display: Default::default(),
                 route_conform: None,
             },
             None,
@@ -3834,6 +3881,7 @@ mod recorded_hour_tests {
                     profile,
                     recorded_hour: None,
                     review_view: Some(view),
+                    display: Default::default(),
                     route_conform: None,
                 },
                 quarantine_release: None,
@@ -3931,6 +3979,7 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::Default,
                 recorded_hour: None,
                 review_view: Some(RegionalReviewView::OrdCentered),
+                display: Default::default(),
                 route_conform: None,
             },
             None,
@@ -4039,6 +4088,7 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::RecordedHourRendered,
                 recorded_hour: Some(window),
                 review_view: None,
+                display: Default::default(),
                 route_conform: None,
             },
             None,

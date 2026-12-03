@@ -13,6 +13,7 @@
 
 use crate::core::list::{push_text, DisplayError, DisplayList, ListCaps, ALIGN_LEFT};
 use crate::core::palette;
+use crate::core::profile::{follow_size, TextSizes, TEXT_SIZES_TODAY};
 use crate::core::project::Projection;
 use crate::core::text::{
     text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str, TextBuf,
@@ -100,16 +101,29 @@ pub fn build_coast_list(
     entries: &[CoastEntry],
     omitted: u32,
 ) -> Result<CoastListStats, DisplayError> {
+    build_coast_list_with(l, proj, entries, omitted, &TEXT_SIZES_TODAY)
+}
+
+/// [`build_coast_list`] with the rows drawn at `sizes.coast_list`, their pitch following the size.
+pub fn build_coast_list_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    entries: &[CoastEntry],
+    omitted: u32,
+    sizes: &TextSizes,
+) -> Result<CoastListStats, DisplayError> {
     let top = i32::try_from(proj.top_inset)
         .unwrap_or(i32::MAX)
         .saturating_add(TOP_PX);
-    build_coast_list_at(l, entries, omitted, top)
+    build_coast_list_at_with(l, entries, omitted, top, sizes)
 }
 
 /// Rows the list can draw: the heading, [`MAX_COAST_ROWS`] entries and the overflow row.
 pub const COAST_LIST_MAX_DRAWN_ROWS: usize = MAX_COAST_ROWS + 2;
 /// Pixels from one row to the next.
 pub const COAST_LIST_PITCH_PX: i32 = PITCH_PX;
+/// Pixels from the top of the map area to the first row of a list placed under the strip.
+pub const COAST_LIST_TOP_PX: i32 = TOP_PX;
 /// Pixels from the left edge to the rows.
 pub const COAST_LIST_LEFT_PX: i32 = LEFT_PX;
 /// Characters of the longest row with at most 99,999 tracks: an entry is at most eight characters,
@@ -119,6 +133,12 @@ pub const COAST_LIST_MAX_CHARS: usize = 14;
 /// The size of the row text.
 pub const COAST_LIST_SIZE: u8 = SIZE;
 
+/// Pixels from one row to the next at text size `size`: [`COAST_LIST_PITCH_PX`] grown by 7/6 px per
+/// size step over [`COAST_LIST_SIZE`] ([`follow_size`]). `None` on overflow.
+pub fn coast_list_pitch_px(size: u8) -> Option<u32> {
+    follow_size(PITCH_PX.unsigned_abs(), SIZE, size)
+}
+
 /// As [`build_coast_list`], with the first row's top at `top_px` pixels from the top of the frame.
 pub fn build_coast_list_at(
     l: &mut DisplayList,
@@ -126,6 +146,21 @@ pub fn build_coast_list_at(
     omitted: u32,
     top_px: i32,
 ) -> Result<CoastListStats, DisplayError> {
+    build_coast_list_at_with(l, entries, omitted, top_px, &TEXT_SIZES_TODAY)
+}
+
+/// [`build_coast_list_at`] with the rows drawn at `sizes.coast_list`.
+pub fn build_coast_list_at_with(
+    l: &mut DisplayList,
+    entries: &[CoastEntry],
+    omitted: u32,
+    top_px: i32,
+    sizes: &TextSizes,
+) -> Result<CoastListStats, DisplayError> {
+    let size = sizes.coast_list;
+    let pitch = coast_list_pitch_px(size)
+        .and_then(|p| i32::try_from(p).ok())
+        .ok_or(DisplayError::BadView("coast list row pitch overflows"))?;
     let mut stats = CoastListStats {
         listed: omitted,
         ..CoastListStats::default()
@@ -159,13 +194,13 @@ pub fn build_coast_list_at(
         let r = push_text(
             l,
             (x, *y),
-            SIZE,
+            size,
             ALIGN_LEFT,
             palette::TEXT,
             LAYER_BLOCK,
             text_str(text),
         );
-        *y = y.saturating_add(PITCH_PX * 16);
+        *y = y.saturating_add(pitch.saturating_mul(16));
         r
     };
     let mut t = text_new();

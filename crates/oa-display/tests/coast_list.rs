@@ -159,6 +159,7 @@ fn a_track_with_no_callsign_or_two_is_named_by_its_address() {
 fn the_capacity_holds_the_longest_list() {
     let caps = coast_caps();
     assert_eq!(caps.texts, MAX_COAST_ROWS + 2);
+    assert_eq!(COAST_LIST_MAX_DRAWN_ROWS, caps.texts);
     // Every row at its longest: eight characters of callsign and a long time.
     let entries: Vec<CoastEntry> = (0..20).map(|k| entry("ABCDEFGH", k, Some(299))).collect();
     let (rows, st) = draw(&entries);
@@ -216,4 +217,35 @@ fn the_capacity_is_the_heading_the_rows_and_the_overflow_row() {
     let caps = coast_caps();
     assert_eq!(caps.texts, 10);
     assert_eq!(caps.text_bytes, 240);
+}
+
+// Derivation: at size 17 the rows are 22 px apart (14 + 7 * 7 / 6), the first 104 + 8 px under the
+// top, each drawn at 17; at size 10 and with the no-size form they are today's 14 px apart.
+// REQ: OA-DSP-129
+#[test]
+fn the_rows_are_drawn_at_the_size_given_on_the_pitch_that_follows_it() {
+    use oa_display::profile::{TextSizes, TEXT_SIZES_TODAY};
+    let entries: Vec<CoastEntry> = (0..3).map(|i| entry("ABC1", 0xA000 + i, Some(i))).collect();
+    let proj = projection_new(ORD.0, ORD.1, 30.0, 800, 600, 104).unwrap();
+    let draw_at = |sizes: Option<&TextSizes>| {
+        let mut l = list_new(coast_caps()).unwrap();
+        match sizes {
+            Some(s) => build_coast_list_with(&mut l, &proj, &entries, 0, s).unwrap(),
+            None => build_coast_list(&mut l, &proj, &entries, 0).unwrap(),
+        };
+        l
+    };
+    let none = draw_at(None);
+    let today = draw_at(Some(&TEXT_SIZES_TODAY));
+    assert_eq!(none.texts.y, today.texts.y);
+    assert_eq!(none.texts.size, [10; 4]);
+    assert_eq!(none.texts.y, [112 * 16, 126 * 16, 140 * 16, 154 * 16]);
+    let big = draw_at(Some(&TextSizes {
+        coast_list: 17,
+        ..TEXT_SIZES_TODAY
+    }));
+    assert_eq!(big.texts.size, [17; 4]);
+    assert_eq!(big.texts.y, [112 * 16, 134 * 16, 156 * 16, 178 * 16]);
+    assert_eq!(coast_list_pitch_px(10), Some(14));
+    assert_eq!(coast_list_pitch_px(17), Some(22));
 }

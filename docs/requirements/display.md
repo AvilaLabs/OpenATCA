@@ -1017,6 +1017,19 @@ frame of their feed has been fed (as the ADS-B table is).
     text. Only an aircraft with a corroborated flight view is judged, and not while its assigned or
     interim altitude is in doubt (OA-FLT-045). Tagged blocks are counted
     (`altitude_deviation_tracks`). The tag is display only and reaches no alert decision.
+  - **Row rule.** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
+    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
+    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+    step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
+    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
+    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the three goes through the old code unchanged.
+  - **Strip.** Whenever the alert is raised, the track-loss row also names the aircraft, up to 3 by the ident the data
+    block uses and then `+n`: `ALT UAL12 AAL345 DAL8 +2`. Longest raised first, then by address. It is drawn whether or
+    not a block is drawn, so an aircraft whose block is not drawn is still named. It stands before the route line
+    (OA-DSP-126), is cut at whole names to what the row and any lead line leave, and leaves the put-off count whole. It
+    goes when the alert does. A frame without a raised alert is as before.
 - **OA-DSP-119** Two or more tracks of one frame with the same discrete Mode A code, each observed
   within 30 s, carry `DUP` and are counted (`duplicate_code_tracks`), on the map area or off it.
   - **Not duplicates.** Codes ending in 00, and 1200, 1202, 1203, 1255, 1277, 7500, 7600 and 7700,
@@ -1045,8 +1058,8 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Fit.** Each row kind states the width and height it needs, a frame one pixel under either is refused, and the
     refusal names the first such row with what it needs and has. At today's sizes and at 17 px a frame exactly at the
     limits holds every placed row unclipped and apart.
-  - **Limits.** The session scales the data blocks and refuses a profile at startup while other rows do not follow it,
-    naming them. The session does not call the frame check yet. The free-standing safety banner states no need.
+  - **Limits.** The free-standing safety banner states no need. The session takes the profile through OA-DSP-127; the
+    older per-profile fields of the session still refuse a profile while rows do not follow it, naming them.
 - **OA-DSP-123** Display brightness is a session setting from 70 to 100 percent in steps of 5. A value below the floor,
   above full or off a step is refused at startup by name. Absent and 100 leave every frame byte for byte as it is. At
   70 the weakest safety text keeps 3.15:1 against the dimmed background.
@@ -1060,7 +1073,7 @@ frame of their feed has been fed (as the ADS-B table is).
     778 x 600 to 1920 x 1080. No other text covers an alert in them.
   - **Open.** A data block can be drawn over the stamp line, and an alert mark can stand under an alert list row. The
     first needs a change to two pinned pictures, so it waits for the owner.
-- **OA-DSP-125** The strip says when a hold needs the controller: on the track-loss row, after the route lines, in the
+- **OA-DSP-125** The strip says when a hold needs the controller: on the track-loss row, after the `ALT` and `RTE` lines, in the
   alert colour. The notice is read once per frame cutoff, at the cutoff's session clock, by one copy of the table and
   one sort of at most 1,024 holds, and not at all while the table is empty.
   - **When it shows.** Only when the run gave the hold limits and the table holds at least one hold and an EFC has
@@ -1069,20 +1082,55 @@ frame of their feed has been fed (as the ADS-B table is).
     shows the row `HOLDS n EFC PASSED p DUE d [FLIGHT GONE g]` on the console row.
   - **Text.** `EFC PASSED p` and `HOLD FLIGHT GONE g`, only the parts that apply, joined by a space. A refused list is
     `HOLD LIST NOT SHOWN: ` and the reason, and the session goes on.
-  - **Cut.** The row holds 96 characters shared with the other notices. When they are over it, the last notices
-    that are not the holds notice, a lost alert track or a log line give way, and the row ends `+N MORE NOTICES`
-    with the number given up. A frame with no holds notice is cut as it always was.
+  - **Cut.** The row holds 96 characters shared with the other notices. **The row rule** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
+    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
+    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+    step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
+    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
+    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the three goes through the old code unchanged.
+    The holds notice stands before the other notices. A frame with no holds notice is cut as it always was.
   - **Unchanged.** Without the limits, with no hold, or with holds none of which has passed or gone, every frame is
     byte for byte what it was. No row or byte reservation is added.
 - **OA-DSP-126** An aircraft whose route conformance alert is raised (OA-FLT-062) carries a solid red `RTE` on its data
   block, after `ALT`, beside `CA` and `LA` and never in place of them. It is drawn only when an alert is raised, so a
   frame without one is the same pixels as before.
-  - **Status.** With the feature on, the track-loss row names the alerts raised (`ROUTE ALERTS 2`) and, when any flight
-    was put off, how many (`ROUTE CHECK 40 PUT OFF`). With it off the row is as before. A row too long is cut to its width.
-  - **Open.** The scope has no place for an alert of this kind apart from the data block (the alert lists hold only
-    conflict and terrain alerts). An aircraft whose block is not drawn shows the alert only in the count. A list for it
-    waits for the owner.
+  - **Status.** Whenever a route alert is raised, the track-loss row names the aircraft, up to 3 by the ident the data
+    block uses (the callsign, else the address) and then `+n` for the rest: `RTE UAL12 AAL345 DAL8 +2`. Longest raised
+    first, then by address. It is drawn whether or not a block is drawn, so a hidden or unplaced block cannot hide an
+    alert. Its place on the row follows the row rule. When an alert ends because
+    the route was amended, the next cutoff's row says `RTE ENDED UAL12 ROUTE CHANGED`, once. When flights were put off,
+    `ROUTE CHECK 40 PUT OFF` follows. With the feature off, or nothing to say, the row is as before.
+  - **Row rule.** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
+    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
+    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+    step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
+    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
+    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the three goes through the old code unchanged.
   - **Limits.** The text `RTE` is our own choice. The tag is display only and reaches no alert decision.
+- **OA-DSP-127** The regional session and the scope replay take an optional position profile (`--position-profile FILE`: lines
+  `pitch_um`, `distance_mm` and `brightness_pct`, the first two required). Without one every frame, log and digest is
+  today's byte for byte.
+  - **File.** At most 512 bytes and 16 lines. A line that is not `key value`, an unknown key, a repeated key or a value that
+    is not a plain decimal number of its type is refused with its line number. Ranges are those of the viewing profile and
+    the brightness steps, refused by name.
+  - **Startup check.** Before the first frame the frame's real size is held against the sizes the profile gives. A frame
+    that cannot hold a row is refused, naming the row, what it needs, what the frame has and the largest data block size
+    that would fit, or saying that not even today's sizes fit. A session that has drawn a frame refuses a profile with its
+    reason and goes on; a running session never stops for a size.
+  - **Reach.** The sizes reach the data blocks and their notices, the strip rows and notices, the safety lines, the lost
+    notice, the legend and map labels, the ownership line, the status area, the final-monitor and terrain markers and the
+    conflict-alert status line, and the data block row pitch. Rows with no size in the library (the
+    stamp line, the raw display and the controller-tool and interaction rows) stay at today's sizes and are named here.
+  - **Log.** The session's input log carries the profile as record 25, once before the first cutoff, so a replay gives the
+    same frames.
+  - **Command line.** `--position-profile FILE` and `--frame-size WxH` (the session's own 800 x 600 frame when absent).
+    A profile on a frame that cannot hold its rows is refused before the first frame. The position is applied through
+    the log record when the run has a log; a replay takes it from the log and is given the same `--frame-size`.
+  - **Open.** Only the stamp line stays at today's size; the alert lists, the pair label and the coast list follow the profile (OA-DSP-129).
 - **OA-DSP-128** On a scope with a sector config (OA-FLT-063) and a position named by `ACTOR`, a flight whose owner
   sector the position holds is drawn owned and one with another owner not owned, read at each frame cutoff, so a
   move shows from the next frame. The position is the actor unit's name (`SECTOR1`, `SECTOR2`).
@@ -1096,6 +1144,25 @@ frame of their feed has been fed (as the ADS-B table is).
     byte reservation, so there is no strip line for them.
   - **Open.** The unknown-ownership mark of the traffic style is set when the picture is built and is not turned on
     by a sector config; a flight with no owner is drawn as it was.
+- **OA-DSP-129** The rows and headings of the conflict-alert list and the terrain-alert list, and the `CA` label of a
+  conflict pair, are drawn at the size a position profile gives them, the same arc-minute rule as the data blocks; with no
+  profile they are 10 px and nothing moves. The rows of the coast list follow the profile in the same way.
+  - **Pitch.** The row pitch is 16 px at 10 px and grows by 7/6 px for each pixel of size (19 at 13, 24 at 17). Margins
+    and the eight rows of each list stay. The coast list and status area stand 4 px under the last line of the lists, and
+    the lost-surveillance notice below the lowest row.
+  - **Coast list.** The heading, up to eight entries and the `+n MORE` row are drawn at the size a profile gives the
+    data blocks (10 px with none). The row pitch is 14 px at 10 px and grows by 7/6 px per pixel of size (17 at 13,
+    22 at 17). The furniture layout stands the status area and sets the least frame height and width from that pitch
+    and from the width of the longest row (14 characters) at the size, so the list is never cut by the frame or
+    overlapped by an alert list, the notice, the stamp line or the status area. Entries and their order do not change
+    with the size.
+  - **Fit.** The frame check has a row kind for the alert lists, both full (the conflict list's heading, note and eight rows;
+    the terrain list's heading and eight rows), with its width (two columns of 38 characters) and height. The coast
+    list, full (ten rows), has a row kind of its own, last in the check, with its width (8 px and 14 characters) and the
+    bottom of its tenth row under the strip. A frame that cannot hold them is refused at startup, naming the row, instead of a list being cut at run time. At today's sizes the
+    800 x 600 frame holds the lists; the frame as a whole still fails first on the legend strip, as before.
+  - **Same rows.** The same alerts are listed in the same order at every size; nothing is dropped or cut for the size.
+  - **Open.** Only the stamp line stays at 12 px.
 
 ## Controller interaction (oa-display)
 

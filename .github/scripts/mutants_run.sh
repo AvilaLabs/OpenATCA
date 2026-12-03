@@ -57,6 +57,11 @@ case "$mode" in
     cargo mutants "${packages[@]}" --in-diff "$out/safety-source.diff" --list
     ;;
   shard)
+    # A mutant that allocates without end aborts (and is caught) at 12 GB of address space per
+    # process instead of taking the 16 GB runner down with the whole shard's results. Two runs of
+    # one shard lost their runner after about 80 minutes (ci 47043704419); the cause was not seen,
+    # because a lost runner keeps no log.
+    ulimit -v $((12 * 1024 * 1024))
     cargo mutants "${packages[@]}" --in-diff "$out/safety-source.diff" \
       --shard "${2:?shard index}/${3:?shard count}" --output "$out"
     ;;

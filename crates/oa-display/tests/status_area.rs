@@ -139,3 +139,26 @@ fn the_rows_are_drawn_at_the_size_given_and_today_is_the_no_argument_form() {
     }));
     assert_eq!(big.texts.size, [17; STATUS_ROWS]);
 }
+
+// REQ: OA-DSP-122
+#[test]
+fn the_rows_at_a_given_top_are_the_plain_rows_moved_to_it() {
+    let proj = projection_new(419_786_000, -879_048_000, 30.0, 800, 600, 104).unwrap();
+    let draw = |top: Option<i32>| {
+        let mut l = list_new(status_area_caps()).unwrap();
+        match top {
+            Some(t) => build_status_area_at(&mut l, &proj, &inputs(), t).unwrap(),
+            None => build_status_area(&mut l, &proj, &inputs()).unwrap(),
+        }
+        l
+    };
+    let plain = draw(None);
+    assert_eq!(plain.texts.y.len(), STATUS_ROWS);
+    let moved = draw(Some(300));
+    assert_eq!(moved.texts.x, plain.texts.x);
+    let first = plain.texts.y[0];
+    for (a, b) in moved.texts.y.iter().zip(&plain.texts.y) {
+        assert_eq!(a - moved.texts.y[0], b - first);
+    }
+    assert_eq!(draw(Some(301)).texts.y[0] - moved.texts.y[0], 16);
+}

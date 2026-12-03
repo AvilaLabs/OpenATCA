@@ -200,7 +200,7 @@
     them raises an alert or ends one. The radius is the track's own estimate.
   - **Work.** At most the work cap of flights are judged in one cutoff, the one longest without a judgement first and
     then by address, so a flight put off is first in line next time: with the cap at 1 and 3 flights each is judged
-    every third cutoff. The number put off is shown on the status strip (`ROUTE CHECK 40 PUT OFF`). A track with no
+    every third cutoff. The number put off is shown on the status strip (`ROUTE CHECK 40 PUT OFF`, OA-DSP-126). A track with no
     flight needs no search and does not use the cap.
   - **Gap.** A judged update follows the flight's last by up to one round-robin period, the most tracks the profile
     holds over the cap, in seconds. A gap setting below that period is refused at startup by name.

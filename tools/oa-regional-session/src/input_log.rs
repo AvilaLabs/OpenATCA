@@ -145,6 +145,14 @@ pub enum LogInput {
     NamReceive(Box<NamReceive>),
     /// A manual quarantine handoff by a named principal.
     QuarantineAck(Box<QuarantineAck>),
+    /// The position profile of the run (tag 25): pixel pitch, viewing distance and brightness.
+    /// It changes the pixels, so a replay of a run that had one must have it, logged once before
+    /// the first cutoff (OA-DSP-127).
+    SetPosition {
+        pitch_um: u16,
+        distance_mm: u16,
+        brightness_pct: Option<u8>,
+    },
     /// One controller entry on the table of holds, audited on the entry chain.
     Hold(HoldCommand),
     /// Turns the route conformance on with the run's settings (OA-FLT-062), logged once before
@@ -278,6 +286,17 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             encode_ack(enc, ack)?;
             22
         }
+        LogInput::SetPosition {
+            pitch_um,
+            distance_mm,
+            brightness_pct,
+        } => {
+            enc.u16(*pitch_um);
+            enc.u16(*distance_mm);
+            enc.bool(brightness_pct.is_some());
+            enc.u8(brightness_pct.unwrap_or(0));
+            25
+        }
         LogInput::Hold(command) => {
             encode_hold_command(enc, command);
             23
@@ -377,6 +396,19 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         }
         21 => LogInput::NamReceive(Box::new(decode_nam_receive(dec)?)),
         22 => LogInput::QuarantineAck(Box::new(decode_ack(dec)?)),
+        25 => {
+            let (pitch_um, distance_mm) = (dec.u16()?, dec.u16()?);
+            let has_brightness = dec.bool()?;
+            let percent = dec.u8()?;
+            if !has_brightness && percent != 0 {
+                return Err(CodecError::BadValue("brightness"));
+            }
+            LogInput::SetPosition {
+                pitch_um,
+                distance_mm,
+                brightness_pct: has_brightness.then_some(percent),
+            }
+        }
         23 => LogInput::Hold(decode_hold_command(dec)?),
         26 => LogInput::Sector(decode_sector_command(dec)?),
         24 => LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
@@ -1010,6 +1042,21 @@ pub fn apply_with(
         LogInput::NamLocal { event, now_ms } => apply_nam_local(side, event, *now_ms),
         LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
         LogInput::QuarantineAck(ack) => apply_ack(runtime, side, ack),
+        LogInput::SetPosition {
+            pitch_um,
+            distance_mm,
+            brightness_pct,
+        } => done_evidence(
+            crate::runtime::regional_set_position(
+                runtime,
+                &oa_scope_replay::position::PositionSettings {
+                    pitch_um: *pitch_um,
+                    distance_mm: *distance_mm,
+                    brightness_pct: *brightness_pct,
+                },
+            )
+            .map(|()| format!("position profile {pitch_um} um {distance_mm} mm")),
+        ),
         LogInput::Hold(command) => apply_hold(runtime, command),
         LogInput::Sector(command) => apply_sector(runtime, command),
         LogInput::EnableRouteConform(setup) => done_evidence(

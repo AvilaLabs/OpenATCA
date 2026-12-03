@@ -107,7 +107,7 @@ fn draw_all(s: &Surveillance, pairs: usize, alerts: usize) -> Drawn {
     };
     build_status_area_at(&mut list, proj, &inputs, layout.status_top_px).expect("status");
     let a4 = list.texts.x.len();
-    append_lost_notice(&mut list, proj).expect("notice");
+    append_lost_notice(&mut list, proj, &TEXT_SIZES_TODAY).expect("notice");
     let stamp_y =
         (i32::try_from(proj.height).unwrap() - oa_scope_replay::frame::STAMP_FROM_BOTTOM_PX) * 16;
     let stamp_x = (i32::try_from(proj.width).unwrap() - 8) * 16;

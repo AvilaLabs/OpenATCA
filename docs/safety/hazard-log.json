@@ -1132,7 +1132,9 @@
     "OA-FLT-062",
     "OA-DSP-126",
     "OA-FLT-063",
-    "OA-DSP-128"
+    "OA-DSP-128",
+    "OA-DSP-127",
+    "OA-DSP-129"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -7326,7 +7328,9 @@
         "OA-DSP-124",
         "OA-DSP-125",
         "OA-DSP-126",
-        "OA-DSP-128"
+        "OA-DSP-128",
+        "OA-DSP-127",
+        "OA-DSP-129"
       ],
       "source_refs": [
         {
@@ -7434,6 +7438,151 @@
           "requirement_id": "OA-DSP-128",
           "file": "tools/oa-regional-session/src/sectors_tests.rs",
           "test_name": "a_scope_is_set_cleared_and_never_kept_by_a_refused_setting"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "a_profile_file_gives_its_three_values_and_comments_are_skipped"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "every_unknown_repeated_or_bad_line_is_refused_with_its_line_number"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "the_file_is_bounded_in_bytes_and_in_lines"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "ranges_are_checked_by_name_and_sizes_follow_the_profile"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "a_frame_that_cannot_hold_the_rows_is_refused_with_the_row_and_the_largest_size_that_fits"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "the_800_by_600_frame_does_not_hold_even_todays_sizes_and_1920_by_1080_holds_17_px"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_position_profile_is_applied_before_the_first_frame_and_refused_by_name_otherwise"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/src/input_log_tests.rs",
+          "test_name": "the_position_record_is_tag_25_and_a_stray_brightness_byte_is_refused"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "with_10_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "with_17_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "the_same_alerts_are_listed_and_decided_at_10_px_and_at_17_px"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/tests/position_session.rs",
+          "test_name": "a_position_profile_is_logged_as_a_record_and_replays_from_the_log_alone"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/tests/position_session.rs",
+          "test_name": "a_profile_changes_the_pixels_and_no_profile_is_todays_frames"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/tests/position_session.rs",
+          "test_name": "a_profile_on_the_default_frame_is_refused_by_name_and_no_profile_still_runs"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "the_route_lines_fit_the_track_loss_row_at_its_width_with_the_longest_names"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "an_amended_route_ends_the_alert_and_says_so_for_one_cutoff"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "the_status_names_the_aircraft_longest_raised_first_then_by_address"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "the_alert_list_rows_stand_at_the_exact_pitch_and_top_for_10_13_and_17_px"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "the_alert_lists_hold_the_same_rows_in_the_same_order_at_every_size"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/fit.rs",
+          "test_name": "the_alert_lists_need_two_full_columns_and_ten_lines_and_a_frame_one_pixel_under_either_is_refused"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/fit.rs",
+          "test_name": "the_alert_lists_fit_the_800_by_600_frame_at_todays_sizes"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/profile.rs",
+          "test_name": "the_alert_lists_and_the_pair_label_follow_the_profile_like_the_data_blocks"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/surveillance/tests/notice_row_tests.rs",
+          "test_name": "each_step_of_the_row_rule_starts_at_its_exact_width"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/surveillance/tests/notice_row_tests.rs",
+          "test_name": "alt_rte_the_holds_notice_and_a_lost_alert_all_stay_at_the_rows_width"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "the_coast_list_holds_the_same_entries_in_the_same_order_at_10_13_and_17_px"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "the_furniture_layout_follows_the_coast_list_pitch_and_width"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/fit.rs",
+          "test_name": "the_coast_list_needs_ten_rows_and_a_frame_one_pixel_under_either_limit_is_refused"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/profile.rs",
+          "test_name": "the_coast_list_follows_the_profile_like_the_data_blocks"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/coast_list.rs",
+          "test_name": "the_rows_are_drawn_at_the_size_given_on_the_pitch_that_follows_it"
         }
       ],
       "proof_refs": []
@@ -10078,6 +10227,46 @@
           "test_name": "a_changed_route_restarts_and_reports_the_end"
         },
         {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "with_a_cap_of_one_and_three_flights_each_is_judged_every_third_cutoff"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "the_flights_judged_in_a_cutoff_are_exactly_the_cap_and_the_rest_are_counted"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "a_setup_is_refused_by_name_and_the_gap_boundary_is_exact"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "an_update_that_is_not_judged_never_ends_an_alert"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/runtime.rs",
+          "test_name": "the_lookup_finds_a_route_and_names_every_way_it_does_not"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/tests/input_log_session.rs",
+          "test_name": "the_route_settings_are_logged_and_replay_with_identical_evidence_and_are_absent_without"
+        },
+        {
+          "requirement_id": "OA-DSP-118",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_level_bust_names_its_aircraft_on_the_strip_with_or_without_a_block"
+        },
+        {
+          "requirement_id": "OA-DSP-118",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "the_alt_line_is_exact_before_the_rte_line_and_fits_the_row"
+        },
+        {
           "requirement_id": "OA-FLT-061",
           "file": "tools/oa-regional-session/src/holds_tests.rs",
           "test_name": "a_command_before_the_session_clock_is_refused_and_one_at_it_is_taken"
@@ -10136,26 +10325,6 @@
           "requirement_id": "OA-FLT-061",
           "file": "tools/oa-regional-session/src/hold_console.rs",
           "test_name": "each_fault_in_a_hold_line_is_refused_with_its_reason"
-        },
-        {
-          "requirement_id": "OA-FLT-062",
-          "file": "tools/oa-regional-session/src/route_conform.rs",
-          "test_name": "with_a_cap_of_one_and_three_flights_each_is_judged_every_third_cutoff"
-        },
-        {
-          "requirement_id": "OA-FLT-062",
-          "file": "tools/oa-regional-session/src/route_conform.rs",
-          "test_name": "the_flights_judged_in_a_cutoff_are_exactly_the_cap_and_the_rest_are_counted"
-        },
-        {
-          "requirement_id": "OA-FLT-062",
-          "file": "tools/oa-regional-session/src/route_conform.rs",
-          "test_name": "a_setup_is_refused_by_name_and_the_gap_boundary_is_exact"
-        },
-        {
-          "requirement_id": "OA-FLT-062",
-          "file": "tools/oa-regional-session/src/route_conform.rs",
-          "test_name": "an_update_that_is_not_judged_never_ends_an_alert"
         }
       ],
       "proof_refs": []
@@ -20645,6 +20814,18 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "An ownership mark that does not follow the sectors a position holds would show a controller another position's flight as theirs, or theirs as not."
+    },
+    {
+      "id": "OA-DSP-127",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "A position profile that the session does not apply, or applies to a frame too small for it, leaves text too small for the viewing distance or cuts a row."
+    },
+    {
+      "id": "OA-DSP-129",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "Alert list rows left at 10 px under a profile that asks for larger text, or a list cut by a frame too small for it, hides the alert it names."
     }
   ],
   "unresolved_requirement_assessments": []
