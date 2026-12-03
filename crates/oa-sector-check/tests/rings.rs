@@ -27,6 +27,7 @@ fn ring_only(c: &Case, expected: &[Finding]) {
     assert!(!r.tiling_checked);
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn fewer_than_three_vertices() {
     ring_only(
@@ -39,12 +40,14 @@ fn fewer_than_three_vertices() {
     );
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn three_vertices_are_enough() {
     let c = with_bad_ring(vec![pt(0, 0), pt(5, 0), pt(0, 5)]);
     assert!(c.run(0, 64).0.tiling_checked);
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn repeated_consecutive_vertex_names_the_first_of_the_pair() {
     ring_only(
@@ -56,6 +59,7 @@ fn repeated_consecutive_vertex_names_the_first_of_the_pair() {
     );
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn last_vertex_equal_to_the_first_is_a_repeat() {
     ring_only(
@@ -67,6 +71,7 @@ fn last_vertex_equal_to_the_first_is_a_repeat() {
     );
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn zero_area() {
     ring_only(
@@ -75,6 +80,7 @@ fn zero_area() {
     );
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn crossing_edges_of_one_ring() {
     // a bowtie with unequal lobes: edges 0 and 2 cross
@@ -88,6 +94,7 @@ fn crossing_edges_of_one_ring() {
     );
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn a_vertex_touching_a_far_edge_and_a_fold_back() {
     // vertex 3 (5,0) lies on edge 0, and edge 3 runs back along it
@@ -108,6 +115,7 @@ fn a_vertex_touching_a_far_edge_and_a_fold_back() {
     );
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn two_separate_edges_that_touch_end_to_end_at_a_pinch() {
     // a ring that visits (5,5) twice: edges 1 and 4 meet there, as do 2 and 4, 1 and 5, 2 and 5
@@ -129,6 +137,7 @@ fn two_separate_edges_that_touch_end_to_end_at_a_pinch() {
     assert_eq!(f, vec![pair(1, 4), pair(1, 5), pair(2, 4), pair(2, 5)]);
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn floor_not_below_ceiling_in_a_volume_and_in_the_boundary() {
     for (floor, ceiling) in [(500, 500), (501, 500)] {
@@ -151,6 +160,7 @@ fn floor_not_below_ceiling_in_a_volume_and_in_the_boundary() {
     assert_pass(&c);
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn every_bad_ring_is_named_in_one_run_and_the_boundary_first() {
     let c = Case {
@@ -181,6 +191,7 @@ fn every_bad_ring_is_named_in_one_run_and_the_boundary_first() {
     assert_eq!(r.blocking, 4);
 }
 
+// REQ: OA-ASP-082
 #[test]
 fn coordinates_at_the_range_are_accepted_and_one_past_is_refused() {
     let edge = rect(-MAX_LON / 2, -MAX_LAT, MAX_LON / 2, MAX_LAT);
@@ -206,6 +217,7 @@ fn coordinates_at_the_range_are_accepted_and_one_past_is_refused() {
     bad(rect(i32::MIN, 0, 10, 10), 0);
 }
 
+// REQ: OA-ASP-082
 #[test]
 fn an_edge_over_half_a_turn_of_longitude_is_the_antimeridian() {
     // exactly 180 degrees is allowed

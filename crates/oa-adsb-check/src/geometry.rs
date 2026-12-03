@@ -148,6 +148,7 @@ pub fn predict(site: Geodetic, target: Geodetic, east_north_m: (f64, f64)) -> Pr
 mod tests {
     use super::*;
 
+    // REQ: OA-TRK-425
     #[test]
     fn azimuth_quadrants() {
         let half_pi = core::f64::consts::FRAC_PI_2;
@@ -157,6 +158,7 @@ mod tests {
         assert!((azimuth(-1.0, 0.0) - 3.0 * half_pi).abs() < 1e-14);
     }
 
+    // REQ: OA-TRK-425
     #[test]
     fn a_tiny_negative_angle_never_gives_two_pi() {
         // atan2(-1e-300, 1.0) is -1e-300; adding 2*pi rounds to exactly 2*pi.

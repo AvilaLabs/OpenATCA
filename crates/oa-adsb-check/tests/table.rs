@@ -76,6 +76,7 @@ fn addresses<const N: usize>(t: &CheckTable<N>) -> Vec<u32> {
         .collect()
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn the_good_and_bad_plots_are_what_they_say() {
     let mut t = CheckTable::<2>::new();
@@ -84,6 +85,7 @@ fn the_good_and_bad_plots_are_what_they_say() {
     assert!(!bad.range_inside && bad.azimuth_inside);
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn m_of_n_at_one_below_m_at_m_and_above() {
     let c = config(); // 3 of 5
@@ -93,12 +95,14 @@ fn m_of_n_at_one_below_m_at_m_and_above() {
     assert_eq!(run_seq("GGGGGG", &c), expect_states("AAAAAA"));
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn the_window_slides_over_results_that_are_not_consecutive() {
     let c = config();
     assert_eq!(run_seq("GBGBGBG", &c), expect_states("AAAAASA"));
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn recovery_from_suspect_needs_the_bad_results_to_leave_the_window() {
     let c = config();
@@ -107,6 +111,7 @@ fn recovery_from_suspect_needs_the_bad_results_to_leave_the_window() {
     assert_eq!(run_seq("BBBGGGBBB", &c), expect_states("AASSSAAAS"));
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn a_window_of_sixteen_forgets_the_seventeenth_oldest_result() {
     let c = cfg(16, 1);
@@ -121,6 +126,7 @@ fn a_window_of_sixteen_forgets_the_seventeenth_oldest_result() {
     assert_eq!(run_seq(&seq, &c)[16], State::Agrees); // and now it has left
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn sixteen_of_sixteen() {
     let c = cfg(16, 16);
@@ -135,12 +141,14 @@ fn sixteen_of_sixteen() {
     assert_eq!(*run_seq(&seq, &c).last().unwrap(), State::Agrees);
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn a_window_of_one() {
     let c = cfg(1, 1);
     assert_eq!(run_seq("BGBBG", &c), expect_states("SASSA"));
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn the_listing_carries_the_counts_of_the_window() {
     let c = config();
@@ -170,6 +178,7 @@ fn the_listing_carries_the_counts_of_the_window() {
     assert_eq!((e.outside_in_window, e.results_in_window), (0, 1));
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn registered_means_unchecked_until_a_result_arrives() {
     let c = config();
@@ -201,6 +210,7 @@ fn registered_means_unchecked_until_a_result_arrives() {
     assert_eq!(t.state(5, T0 + 10 * SEC, &c), Some(State::Agrees));
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn register_refuses_and_counts() {
     let c = config();
@@ -221,6 +231,7 @@ fn register_refuses_and_counts() {
     assert_eq!(t.counts().accepted, 0);
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn stale_from_the_first_nanosecond_past_the_limit() {
     let c = config(); // stale after 60 s
@@ -240,6 +251,7 @@ fn stale_from_the_first_nanosecond_past_the_limit() {
     assert_eq!(t.state(7, T0 + 100 * SEC, &c), Some(State::Agrees));
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn a_stale_suspect_keeps_its_verdict_and_only_results_clear_it() {
     let c = config();
@@ -265,6 +277,7 @@ fn a_stale_suspect_keeps_its_verdict_and_only_results_clear_it() {
     assert_eq!(t.state(7, later + 61 * SEC, &c), Some(State::Stale));
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn an_older_plot_does_not_move_the_last_time_back() {
     let c = config();
@@ -276,6 +289,7 @@ fn an_older_plot_does_not_move_the_last_time_back() {
     assert_eq!(t.list(T0, &c).entries()[0].last_ns, T0 + 12 * SEC);
 }
 
+// REQ: OA-TRK-428
 #[test]
 fn a_full_table_refuses_a_new_address_and_counts_it() {
     let c = config();
@@ -300,6 +314,7 @@ fn a_full_table_refuses_a_new_address_and_counts_it() {
     assert_eq!(zero.counts().count(Refusal::TableFull), 2);
 }
 
+// REQ: OA-TRK-428
 #[test]
 fn the_oldest_stale_entry_is_replaced_and_the_lower_address_wins_a_tie() {
     let c = config();
@@ -335,6 +350,7 @@ fn the_oldest_stale_entry_is_replaced_and_the_lower_address_wins_a_tie() {
     assert_eq!(addresses(&t), [5, 10, 30]);
 }
 
+// REQ: OA-TRK-428
 #[test]
 fn a_replaced_entry_starts_clean() {
     let c = config();
@@ -365,6 +381,7 @@ fn suspect<const N: usize>(t: &mut CheckTable<N>, addr: u32, time: u64, c: &Conf
     }
 }
 
+// REQ: OA-TRK-428
 #[test]
 fn a_full_table_gives_way_to_a_clean_stale_entry_then_to_the_oldest_stale_suspect() {
     // Changed from the earlier "a suspect is never replaced even when stale": a stale suspect
@@ -395,6 +412,7 @@ fn a_full_table_gives_way_to_a_clean_stale_entry_then_to_the_oldest_stale_suspec
     assert_eq!(t.counts().dropped_suspects, 2);
 }
 
+// REQ: OA-TRK-428
 #[test]
 fn the_oldest_stale_suspect_goes_first_and_a_live_suspect_stays() {
     let c = config();
@@ -420,6 +438,7 @@ fn the_oldest_stale_suspect_goes_first_and_a_live_suspect_stays() {
     assert_eq!(t.counts().dropped_suspects, 2);
 }
 
+// REQ: OA-TRK-428
 #[test]
 fn a_live_suspect_is_kept_under_pressure() {
     let c = config();
@@ -440,6 +459,7 @@ fn a_live_suspect_is_kept_under_pressure() {
     }
 }
 
+// REQ: OA-TRK-428
 #[test]
 fn a_new_aircraft_always_gets_a_slot_once_a_stale_one_exists() {
     // 1 000 addresses, one every 61 s, each made suspect: far more than the 8 slots.
@@ -470,6 +490,7 @@ fn a_new_aircraft_always_gets_a_slot_once_a_stale_one_exists() {
     assert_eq!(t.state(1_999, now, &c), Some(State::Suspect));
 }
 
+// REQ: OA-TRK-428
 #[test]
 fn a_suspect_that_recovers_may_be_replaced_once_stale() {
     let c = config();
@@ -517,6 +538,7 @@ fn feed(order: &[usize]) -> Listing<8> {
     t.list(T0 + 6 * SEC, &c)
 }
 
+// REQ: OA-TRK-427
 #[test]
 fn the_listing_does_not_depend_on_the_order_of_the_calls() {
     // Six results for each of eight aircraft; the order of the calls is the only thing that varies.
@@ -546,6 +568,7 @@ fn the_listing_does_not_depend_on_the_order_of_the_calls() {
     }
 }
 
+// REQ: OA-TRK-428
 #[test]
 fn the_replacement_choice_does_not_depend_on_the_order_of_the_calls() {
     // Four stale entries in a table of four, then a new address: the same one goes either way.

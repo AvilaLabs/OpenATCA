@@ -56,6 +56,7 @@ pub fn counted(held: u8, window: u8) -> u8 {
 mod tests {
     use super::*;
 
+    // REQ: OA-TRK-427
     #[test]
     fn masks() {
         assert_eq!(mask(1), 0b1);
@@ -67,6 +68,7 @@ mod tests {
         assert_eq!(mask(255), 0xFFFF);
     }
 
+    // REQ: OA-TRK-427
     #[test]
     fn push_drops_the_oldest_of_sixteen() {
         let mut bits = push(0, true);
@@ -81,6 +83,7 @@ mod tests {
         assert_eq!(outside_count(bits, 16), 0);
     }
 
+    // REQ: OA-TRK-427
     #[test]
     fn outside_count_only_looks_at_the_window() {
         assert_eq!(outside_count(0b1010_1010, 4), 2);
@@ -89,6 +92,7 @@ mod tests {
         assert_eq!(outside_count(0b1010_1011, 1), 1);
     }
 
+    // REQ: OA-TRK-427
     #[test]
     fn held_results_grow_to_sixteen_and_count_up_to_the_window() {
         assert_eq!(grow(0), 1);

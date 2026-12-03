@@ -901,6 +901,7 @@ impl<const N: usize> CheckTable<N> {
 mod tests {
     use super::*;
 
+    // REQ: OA-TRK-426
     #[test]
     fn refusal_slots_are_distinct_and_in_order() {
         for (i, r) in REFUSALS.iter().enumerate() {
@@ -908,12 +909,14 @@ mod tests {
         }
     }
 
+    // REQ: OA-TRK-425
     #[test]
     fn the_radius_constant_is_sqrt_minus_two_ln_005() {
         let exact = oa_ieee::sqrt(-2.0 * oa_math::ln(0.05));
         assert!((RADIUS_95_PER_SIGMA - exact).abs() < 1e-15);
     }
 
+    // REQ: OA-TRK-426
     #[test]
     fn counts_saturate() {
         let mut c = RefusalCounts::ZERO;
@@ -935,6 +938,7 @@ mod tests {
         assert_eq!(c.count(Refusal::ConfigWindowOutOfRange), 0);
     }
 
+    // REQ: OA-TRK-425
     #[test]
     fn azimuth_wraps_at_pi_exactly() {
         assert_eq!(wrap_azimuth(PI), PI);
@@ -945,6 +949,7 @@ mod tests {
         assert_eq!(wrap_azimuth(-0.25), -0.25);
     }
 
+    // REQ: OA-TRK-425
     #[test]
     fn the_position_term_is_capped_at_pi() {
         assert_eq!(azimuth_position_term(1.0, 4.0), 0.25);
@@ -956,6 +961,7 @@ mod tests {
         assert_eq!(azimuth_position_term(1.0, f64::MIN_POSITIVE), PI);
     }
 
+    // REQ: OA-TRK-425
     #[test]
     fn signed_age_has_the_sign_of_plot_less_report() {
         assert_eq!(signed_age_s(1_000_000_000, 6_000_000_000), 5.0);
@@ -998,6 +1004,7 @@ mod tests {
         (report, plot, config)
     }
 
+    // REQ: OA-TRK-426
     #[test]
     fn the_counts_of_a_table_saturate_on_every_path() {
         let (report, plot, config) = sample();
@@ -1054,6 +1061,7 @@ mod tests {
         Err(live.len())
     }
 
+    // REQ: OA-TRK-427
     #[test]
     fn binary_search_agrees_with_a_scan_over_random_inserts_replacements_and_lookups() {
         let (report, plot, config) = sample();
@@ -1095,6 +1103,7 @@ mod tests {
         assert!(replacements > 100, "{replacements} replacements");
     }
 
+    // REQ: OA-TRK-427
     #[test]
     fn list_into_fills_a_callers_slice_in_address_order() {
         let (report, plot, config) = sample();

@@ -93,11 +93,13 @@ fn chain() -> Vec<(Refusal, Mutator)> {
     ]
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn the_base_input_is_accepted() {
     assert!(res(&base()).is_ok());
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn the_chain_lists_every_refusal_but_the_table_one_in_order() {
     let reasons: Vec<Refusal> = chain().iter().map(|(r, _)| *r).collect();
@@ -106,6 +108,7 @@ fn the_chain_lists_every_refusal_but_the_table_one_in_order() {
     assert_eq!(REFUSALS[REFUSAL_COUNT - 1], Refusal::TableFull);
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn each_change_alone_gives_its_refusal() {
     for (reason, change) in chain() {
@@ -115,6 +118,7 @@ fn each_change_alone_gives_its_refusal() {
     }
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn of_two_faults_the_earlier_in_the_order_is_reported() {
     let steps = chain();
@@ -129,6 +133,7 @@ fn of_two_faults_the_earlier_in_the_order_is_reported() {
     }
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn fields_of_one_group_are_checked_in_struct_order() {
     // Latitude out of range comes before longitude not finite.
@@ -359,6 +364,7 @@ fn plot_fields() -> Vec<Field> {
     ]
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn every_float_field_at_its_limits_and_the_next_float_beyond() {
     for (n, f) in fields().iter().enumerate() {
@@ -391,6 +397,7 @@ fn every_float_field_at_its_limits_and_the_next_float_beyond() {
     }
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn a_negative_zero_radius_and_sigma_are_zero() {
     let mut i = base();
@@ -401,6 +408,7 @@ fn a_negative_zero_radius_and_sigma_are_zero() {
     assert_eq!(res(&i), Err(Refusal::SigmaOutOfRange));
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn integer_limits() {
     let try_with = |change: fn(&mut In)| {
@@ -447,6 +455,7 @@ fn integer_limits() {
     );
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn the_age_limits_to_the_nanosecond_in_both_directions() {
     for later in [true, false] {
@@ -474,6 +483,7 @@ fn the_age_limits_to_the_nanosecond_in_both_directions() {
     }
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn a_height_from_either_source_is_enough() {
     let mut i = base();
@@ -486,6 +496,7 @@ fn a_height_from_either_source_is_enough() {
     assert!(res(&i).is_ok());
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn a_missing_radius_is_never_zero() {
     let mut i = base();
@@ -493,6 +504,7 @@ fn a_missing_radius_is_never_zero() {
     assert_eq!(res(&i), Err(Refusal::RadiusMissing));
 }
 
+// REQ: OA-TRK-426
 #[test]
 fn each_refusal_is_counted_on_its_own_slot_and_nothing_is_recorded() {
     for (reason, change) in chain() {

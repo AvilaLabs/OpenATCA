@@ -389,6 +389,32 @@
 - **OA-ASP-078** The calendar helper refuses impossible dates: year 1 to 9999, month 1 to 12, a day that exists
   in the month; `airac_cycle` returns `None` for them.
 
+### Sector volume check (oa-sector-check)
+
+This check is a library. No product binary runs it yet, and it has been run only on generated sectors.
+
+- **OA-ASP-079** A set of sector volumes passes only when, in every altitude layer between two consecutive distinct
+  floors or ceilings, it covers the facility's boundary exactly once. The test is exact integer arithmetic on
+  coordinates in 1e-7 degrees and altitudes in feet (floor inclusive, ceiling exclusive), with edges straight in
+  latitude and longitude. Every edge, split at every vertex on it, must cancel against an opposite edge. A gap or an
+  overlap one unit wide fails at any coordinate in range, a one-foot gap in altitude fails in that layer, and a gap
+  and an overlap of equal area do not hide each other. Volumes of one sector that overlap fail like those of two.
+- **OA-ASP-080** Each ring is checked before the layers: at least three vertices, no vertex repeated in a row,
+  nonzero area, no self-crossing or self-touching (a hole reached by a slit is one), floor below ceiling, and no
+  two sectors with one id. Every faulty ring is named in one run, and while any ring is faulty the layers are not
+  checked and the verdict is a failure.
+- **OA-ASP-081** The findings name the layer, the points and the owners, in one fixed order that does not depend on
+  the order of the sectors in the input. The caller's list holds the first findings in that order and the rest are
+  counted. A vertex within the caller's distance of another volume without lying on it is a near miss, counted apart,
+  and does not fail the check.
+- **OA-ASP-082** An input past any limit (128 sectors, 512 volumes, 512 vertices in a ring, 8,192 vertices in all,
+  32 altitudes, 65,536 pieces in a layer, 1,024 listed findings, one degree of near-miss distance, the range of
+  latitude and longitude, an edge over half a turn of longitude) is left unchecked with the limit named. It is never
+  a pass. The input exactly at the limit is checked.
+- **OA-ASP-083** Skipping edge pairs and vertices whose coordinate ranges cannot meet changes no finding, count or
+  order: over seeded inputs of overlapping shapes and of tilings with a moved vertex, the report and list equal those
+  of the check that tests every pair.
+
 ## Adaptation package integrity and activation
 
 - **OA-ADAPT-001** An adaptation package manifest is canonical, versioned and bounded. Its exact bytes have a

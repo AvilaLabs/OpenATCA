@@ -243,6 +243,7 @@ fn named_sectors(findings: &[Finding]) -> Vec<u32> {
     ids
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn seeded_sweep_of_random_tilings_and_one_change_each() {
     let mut moved = 0;

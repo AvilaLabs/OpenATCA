@@ -15,6 +15,7 @@ fn square() -> Vec<oa_sector_check::Point> {
     rect(0, 0, 10, 10)
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn square_split_in_two_passes() {
     assert_pass(&case(
@@ -23,6 +24,7 @@ fn square_split_in_two_passes() {
     ));
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn square_split_in_four_passes_in_either_orientation() {
     let quarters = vec![
@@ -51,6 +53,7 @@ fn square_split_in_four_passes_in_either_orientation() {
     assert_pass(&case(boundary, flipped));
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn t_junction_passes() {
     // sector 1's right edge has the vertex (5,5) of sectors 2 and 3 in its middle
@@ -64,6 +67,7 @@ fn t_junction_passes() {
     ));
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn l_shaped_sector_passes() {
     let l = vec![
@@ -77,6 +81,7 @@ fn l_shaped_sector_passes() {
     assert_pass(&case(square(), vec![one(1, l), one(2, rect(5, 5, 10, 10))]));
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn sector_with_two_volumes_at_different_altitudes_passes() {
     let c = Case {
@@ -92,6 +97,7 @@ fn sector_with_two_volumes_at_different_altitudes_passes() {
     assert_pass(&c);
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn stacked_layers_with_different_splits_pass() {
     let c = Case {
@@ -106,6 +112,7 @@ fn stacked_layers_with_different_splits_pass() {
     assert_pass(&c);
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn one_unit_gap_sliver_fails_with_its_four_edges() {
     let c = case(
@@ -123,6 +130,7 @@ fn one_unit_gap_sliver_fails_with_its_four_edges() {
     );
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn one_unit_overlap_fails_with_the_repeated_edges() {
     let c = case(
@@ -142,6 +150,7 @@ fn one_unit_overlap_fails_with_the_repeated_edges() {
     );
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn missing_sector_leaves_its_half_unmatched() {
     let c = case(square(), vec![one(1, rect(0, 0, 5, 10))]);
@@ -156,6 +165,7 @@ fn missing_sector_leaves_its_half_unmatched() {
     );
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn duplicated_sector_is_an_overlap_on_every_edge() {
     let c = case(square(), vec![one(1, square()), one(2, square())]);
@@ -174,6 +184,7 @@ fn duplicated_sector_is_an_overlap_on_every_edge() {
     );
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn duplicated_sector_id_is_named() {
     let c = case(square(), vec![one(3, square()), one(3, square())]);
@@ -193,6 +204,7 @@ fn duplicated_sector_id_is_named() {
     );
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn sector_outside_the_boundary_is_unmatched() {
     let c = case(
@@ -210,6 +222,7 @@ fn sector_outside_the_boundary_is_unmatched() {
     );
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn floor_gap_of_one_foot_leaves_the_boundary_unmatched_in_that_layer() {
     let c = Case {
@@ -234,6 +247,7 @@ fn floor_gap_of_one_foot_leaves_the_boundary_unmatched_in_that_layer() {
     );
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn crossed_edges_are_reported_with_both_owners() {
     // sector 2 pokes out of the top-right corner of sector 1 and of the boundary
@@ -269,6 +283,7 @@ fn crossed_edges_are_reported_with_both_owners() {
     );
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn hole_left_in_the_middle_is_named_by_the_four_edges_round_it() {
     let c = case(
@@ -291,6 +306,7 @@ fn hole_left_in_the_middle_is_named_by_the_four_edges_round_it() {
     );
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn a_gap_and_an_overlap_of_equal_area_do_not_cancel() {
     // overlap x 4..6 and gap x 8..10, each 2 x 10 = 20 square units
@@ -315,6 +331,7 @@ fn a_gap_and_an_overlap_of_equal_area_do_not_cancel() {
     );
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn a_boundary_with_no_sectors_is_all_unmatched() {
     let c = case(square(), vec![]);
@@ -339,6 +356,7 @@ fn sliver(xa: i32, xb: i32, y0: i32, y1: i32) -> Vec<Finding> {
     ]
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn a_one_unit_gap_is_found_at_the_extreme_coordinates() {
     let lat = 900_000_000;
@@ -361,6 +379,7 @@ fn a_one_unit_gap_is_found_at_the_extreme_coordinates() {
     ));
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn extreme_half_globe_tiles_pass() {
     // 180 degrees of longitude and 180 of latitude in one boundary: the edge spans exactly the
@@ -383,6 +402,7 @@ fn extreme_half_globe_tiles_pass() {
     ));
 }
 
+// REQ: OA-ASP-081
 #[test]
 fn near_misses_are_listed_apart_from_the_failure() {
     let c = case(
@@ -418,6 +438,7 @@ fn near_misses_are_listed_apart_from_the_failure() {
     assert_eq!(c.run(0, 64).0.near_misses, 0);
 }
 
+// REQ: OA-ASP-081
 #[test]
 fn a_distance_below_the_gap_finds_no_near_miss_and_the_gap_itself_is_the_limit() {
     let c = case(
@@ -429,6 +450,7 @@ fn a_distance_below_the_gap_finds_no_near_miss_and_the_gap_itself_is_the_limit()
     assert_eq!(c.run(2, 64).0.near_misses, 8);
 }
 
+// REQ: OA-ASP-081
 #[test]
 fn a_thin_sector_passes_and_its_neighbours_are_near_misses() {
     let c = case(
@@ -446,6 +468,7 @@ fn a_thin_sector_passes_and_its_neighbours_are_near_misses() {
     assert_eq!(c.run(0, 64).0.near_misses, 0);
 }
 
+// REQ: OA-ASP-081
 #[test]
 fn a_vertex_on_another_ring_is_never_a_near_miss() {
     // T-junction: the vertex (5,5) lies on sector 1's edge, 0 away
@@ -462,6 +485,7 @@ fn a_vertex_on_another_ring_is_never_a_near_miss() {
     assert_eq!(f, vec![]);
 }
 
+// REQ: OA-ASP-081
 #[test]
 fn the_order_of_sectors_in_the_input_changes_nothing() {
     let sectors = vec![
@@ -501,6 +525,7 @@ fn the_order_of_sectors_in_the_input_changes_nothing() {
     assert_eq!(seen, 24);
 }
 
+// REQ: OA-ASP-081
 #[test]
 fn a_short_list_keeps_the_first_findings_in_order_and_counts_the_rest() {
     let c = case(
@@ -525,6 +550,7 @@ fn a_short_list_keeps_the_first_findings_in_order_and_counts_the_rest() {
     }
 }
 
+// REQ: OA-ASP-081
 #[test]
 fn overflowing_near_misses_are_counted_not_dropped() {
     let c = case(
@@ -542,6 +568,7 @@ fn overflowing_near_misses_are_counted_not_dropped() {
     assert_eq!(r.verdict, Verdict::Pass);
 }
 
+// REQ: OA-ASP-081
 #[test]
 fn a_failure_sorts_before_a_near_miss_when_the_list_is_short() {
     let c = case(
@@ -557,6 +584,7 @@ fn a_failure_sorts_before_a_near_miss_when_the_list_is_short() {
     );
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn volumes_of_one_sector_that_overlap_fail_like_two_sectors() {
     // the same overlap as between two sectors, here between volumes 0 and 1 of sector 1
@@ -584,6 +612,7 @@ fn volumes_of_one_sector_that_overlap_fail_like_two_sectors() {
     );
 }
 
+// REQ: OA-ASP-080
 #[test]
 fn a_hole_cut_into_a_volume_by_a_slit_is_a_self_intersection() {
     // a volume ring has no hole; one drawn with a slit to the hole runs over its own slit
@@ -611,6 +640,7 @@ fn a_hole_cut_into_a_volume_by_a_slit_is_a_self_intersection() {
     }));
 }
 
+// REQ: OA-ASP-079
 #[test]
 fn a_hole_filled_by_an_inner_ring_inside_a_volume_is_an_overlap() {
     // an outer volume and an inner one that is meant to be its hole: the inner ring is covered

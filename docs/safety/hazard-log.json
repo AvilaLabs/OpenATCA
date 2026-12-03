@@ -1093,7 +1093,16 @@
     "OA-DSP-119",
     "OA-CA-061",
     "OA-FLT-048",
-    "OA-REG-075"
+    "OA-REG-075",
+    "OA-ASP-079",
+    "OA-ASP-080",
+    "OA-ASP-081",
+    "OA-ASP-082",
+    "OA-ASP-083",
+    "OA-TRK-425",
+    "OA-TRK-426",
+    "OA-TRK-427",
+    "OA-TRK-428"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -4555,7 +4564,12 @@
         "OA-RTE-010",
         "OA-RTE-011",
         "OA-ADAPT-004",
-        "OA-DEMO-001"
+        "OA-DEMO-001",
+        "OA-ASP-079",
+        "OA-ASP-080",
+        "OA-ASP-081",
+        "OA-ASP-082",
+        "OA-ASP-083"
       ],
       "source_refs": [
         {
@@ -5062,6 +5076,51 @@
           "requirement_id": "OA-DEMO-001",
           "file": "crates/oa-demo-scenario/src/shell/resolve.rs",
           "test_name": "approach_final_stops_at_explicit_map_and_requires_the_marker"
+        },
+        {
+          "requirement_id": "OA-ASP-079",
+          "file": "crates/oa-sector-check/tests/sweep.rs",
+          "test_name": "seeded_sweep_of_random_tilings_and_one_change_each"
+        },
+        {
+          "requirement_id": "OA-ASP-079",
+          "file": "crates/oa-sector-check/tests/tiling.rs",
+          "test_name": "a_gap_and_an_overlap_of_equal_area_do_not_cancel"
+        },
+        {
+          "requirement_id": "OA-ASP-079",
+          "file": "crates/oa-sector-check/tests/tiling.rs",
+          "test_name": "a_one_unit_gap_is_found_at_the_extreme_coordinates"
+        },
+        {
+          "requirement_id": "OA-ASP-080",
+          "file": "crates/oa-sector-check/tests/rings.rs",
+          "test_name": "every_bad_ring_is_named_in_one_run_and_the_boundary_first"
+        },
+        {
+          "requirement_id": "OA-ASP-081",
+          "file": "crates/oa-sector-check/tests/tiling.rs",
+          "test_name": "the_order_of_sectors_in_the_input_changes_nothing"
+        },
+        {
+          "requirement_id": "OA-ASP-081",
+          "file": "crates/oa-sector-check/tests/tiling.rs",
+          "test_name": "near_misses_are_listed_apart_from_the_failure"
+        },
+        {
+          "requirement_id": "OA-ASP-082",
+          "file": "crates/oa-sector-check/tests/limits.rs",
+          "test_name": "pieces_in_a_layer_exactly_at_the_limit_and_one_past"
+        },
+        {
+          "requirement_id": "OA-ASP-082",
+          "file": "crates/oa-sector-check/tests/limits.rs",
+          "test_name": "vertices_in_all"
+        },
+        {
+          "requirement_id": "OA-ASP-083",
+          "file": "crates/oa-sector-check/tests/prefilter.rs",
+          "test_name": "filtered_and_unfiltered_paths_agree_on_seeded_inputs"
         }
       ],
       "proof_refs": []
@@ -11318,7 +11377,11 @@
         "OA-TRK-415",
         "OA-REG-065",
         "OA-REG-066",
-        "OA-REG-067"
+        "OA-REG-067",
+        "OA-TRK-425",
+        "OA-TRK-426",
+        "OA-TRK-427",
+        "OA-TRK-428"
       ],
       "source_refs": [
         {
@@ -11691,6 +11754,46 @@
           "requirement_id": "OA-REG-067",
           "file": "tools/oa-regional-session/src/radar_input_tests.rs",
           "test_name": "a_sensor_is_lost_when_its_markers_stop_and_up_again_when_they_resume"
+        },
+        {
+          "requirement_id": "OA-TRK-425",
+          "file": "crates/oa-adsb-check/tests/residual.rs",
+          "test_name": "the_bound_is_gate_times_the_root_sum_square_plus_the_bias"
+        },
+        {
+          "requirement_id": "OA-TRK-425",
+          "file": "crates/oa-adsb-check/tests/residual.rs",
+          "test_name": "a_site_away_from_the_origin_with_height"
+        },
+        {
+          "requirement_id": "OA-TRK-426",
+          "file": "crates/oa-adsb-check/tests/refusals.rs",
+          "test_name": "each_change_alone_gives_its_refusal"
+        },
+        {
+          "requirement_id": "OA-TRK-426",
+          "file": "crates/oa-adsb-check/tests/refusals.rs",
+          "test_name": "a_missing_radius_is_never_zero"
+        },
+        {
+          "requirement_id": "OA-TRK-427",
+          "file": "crates/oa-adsb-check/tests/table.rs",
+          "test_name": "a_stale_suspect_keeps_its_verdict_and_only_results_clear_it"
+        },
+        {
+          "requirement_id": "OA-TRK-427",
+          "file": "crates/oa-adsb-check/tests/table.rs",
+          "test_name": "m_of_n_at_one_below_m_at_m_and_above"
+        },
+        {
+          "requirement_id": "OA-TRK-428",
+          "file": "crates/oa-adsb-check/tests/table.rs",
+          "test_name": "a_live_suspect_is_kept_under_pressure"
+        },
+        {
+          "requirement_id": "OA-TRK-428",
+          "file": "crates/oa-adsb-check/tests/table.rs",
+          "test_name": "a_full_table_gives_way_to_a_clean_stale_entry_then_to_the_oldest_stale_suspect"
         }
       ],
       "proof_refs": [
@@ -19704,6 +19807,60 @@
       "function": "surveillance_track_state_and_numeric_integrity",
       "hazard_id": "HZ-SURV-STATE-001",
       "rationale": "An unconfirmed report drawn as a track, or read by a safety net, would show or alert on an aircraft that may not be there; leaving it off hides a real one."
+    },
+    {
+      "id": "OA-ASP-079",
+      "function": "adaptation_sector_tiling_check",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "A gap or an overlap between sector volumes leaves airspace that no sector, or two sectors, are adapted to control."
+    },
+    {
+      "id": "OA-ASP-080",
+      "function": "adaptation_sector_tiling_check",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "A faulty ring would make the tiling result meaningless, so it has to be named and fail."
+    },
+    {
+      "id": "OA-ASP-081",
+      "function": "adaptation_sector_tiling_check",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "A finding that moves with the input order, or a failure hidden behind a full list, could let a bad adaptation be accepted."
+    },
+    {
+      "id": "OA-ASP-082",
+      "function": "adaptation_sector_tiling_check",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "An input too large to check must not read as a checked adaptation."
+    },
+    {
+      "id": "OA-ASP-083",
+      "function": "adaptation_sector_tiling_check",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "A range filter that skipped a real crossing or vertex would hide a gap or an overlap."
+    },
+    {
+      "id": "OA-TRK-425",
+      "function": "adsb_position_radar_comparison",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "A wrong prediction or bound would accept a false ADS-B position or mark a true one."
+    },
+    {
+      "id": "OA-TRK-426",
+      "function": "adsb_position_radar_comparison",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "An unknown quality read as a perfect one, or a refused input recorded as agreement, would hide a false position."
+    },
+    {
+      "id": "OA-TRK-427",
+      "function": "adsb_position_radar_comparison",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "A suspect aircraft that cleared with time, or an unchecked one shown as in agreement, would hide a false position."
+    },
+    {
+      "id": "OA-TRK-428",
+      "function": "adsb_position_radar_comparison",
+      "hazard_id": "HZ-SURV-INPUT-001",
+      "rationale": "Dropping a live suspect to make room would remove the warning while the aircraft is still reporting."
     }
   ],
   "unresolved_requirement_assessments": []

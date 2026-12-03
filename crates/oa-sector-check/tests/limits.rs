@@ -63,6 +63,7 @@ fn long_ring(n: usize, x0: usize, y0: i32) -> Vec<Point> {
     ring
 }
 
+// REQ: OA-ASP-082
 #[test]
 fn sectors() {
     assert_eq!(MAX_SECTORS, 128);
@@ -73,6 +74,7 @@ fn sectors() {
     );
 }
 
+// REQ: OA-ASP-082
 #[test]
 fn volumes() {
     assert_eq!(MAX_VOLUMES, 512);
@@ -86,6 +88,7 @@ fn volumes() {
     assert_eq!(refusal(&grid(&counts), 0, 8), None);
 }
 
+// REQ: OA-ASP-082
 #[test]
 fn ring_vertices() {
     assert_eq!(MAX_RING_VERTICES, 512);
@@ -111,6 +114,7 @@ fn ring_vertices() {
     );
 }
 
+// REQ: OA-ASP-082
 #[test]
 fn vertices_in_all() {
     assert_eq!(MAX_VERTICES, 8192);
@@ -133,6 +137,7 @@ fn vertices_in_all() {
     assert_eq!(refusal(&at(509), 0, 8), Some(Refusal::TooManyVertices));
 }
 
+// REQ: OA-ASP-082
 #[test]
 fn altitudes() {
     assert_eq!(MAX_ALTITUDES, 32);
@@ -154,6 +159,7 @@ fn altitudes() {
     assert_eq!(refusal(&at(31), 0, 8), Some(Refusal::TooManyAltitudes));
 }
 
+// REQ: OA-ASP-082
 #[test]
 fn list_length() {
     assert_eq!(MAX_LIST, 1024);
@@ -162,6 +168,7 @@ fn list_length() {
     assert_eq!(refusal(&c, 0, MAX_LIST + 1), Some(Refusal::ListTooLong));
 }
 
+// REQ: OA-ASP-082
 #[test]
 fn near_miss_distance() {
     assert_eq!(MAX_NEAR_MISS, 10_000_000);
@@ -259,6 +266,7 @@ fn pieces_exact(target: usize) -> Case {
     }
 }
 
+// REQ: OA-ASP-082
 #[test]
 fn pieces_in_a_layer_exactly_at_the_limit_and_one_past() {
     assert_eq!(MAX_PIECES, 65_536);

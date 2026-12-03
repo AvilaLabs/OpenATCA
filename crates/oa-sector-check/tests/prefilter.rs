@@ -93,6 +93,7 @@ fn random_case(rng: &mut Rng) -> Case {
     }
 }
 
+// REQ: OA-ASP-083
 #[test]
 fn filtered_and_unfiltered_paths_agree_on_seeded_inputs() {
     let (mut crossings, mut unmatched, mut near, mut passes, mut overflowed) = (0, 0, 0, 0, 0);

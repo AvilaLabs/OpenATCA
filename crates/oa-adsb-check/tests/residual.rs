@@ -17,6 +17,7 @@ fn run(r: &Report, p: &Plot, c: &Config) -> Residual {
     residual(r, p, c).unwrap()
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn due_north_of_the_site() {
     let r = run(&report_north(), &plot_north(), &config());
@@ -27,6 +28,7 @@ fn due_north_of_the_site() {
     assert!(r.range_inside && r.azimuth_inside && r.inside());
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn due_east_of_the_site_at_sea_level() {
     // On the equator the chord to a point 1 deg of longitude east is 2 a sin(0.5 deg).
@@ -48,6 +50,7 @@ fn due_east_of_the_site_at_sea_level() {
     assert!(r.inside());
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn a_site_away_from_the_origin_with_height() {
     let rep = Report {
@@ -76,6 +79,7 @@ fn a_site_away_from_the_origin_with_height() {
     assert!((r0.predicted_range_m - r.predicted_range_m).abs() > 10.0);
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn the_report_altitude_wins_over_the_plot_height_and_the_plot_height_fills_in() {
     let mut plot = plot_north();
@@ -93,6 +97,7 @@ fn the_report_altitude_wins_over_the_plot_height_and_the_plot_height_fills_in() 
     assert_near(r.predicted_range_m, 111029.92480912466, RANGE_TOL);
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn azimuth_across_the_zero_wrap_takes_the_short_way() {
     // Predicted just east of north (0.010066 rad); the plot is just west of north.
@@ -117,6 +122,7 @@ fn azimuth_across_the_zero_wrap_takes_the_short_way() {
     assert_near(r.azimuth_diff_rad, 0.002 + (TAU - NW_AZIMUTH), 1e-10);
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn one_nautical_mile_off_in_range_only() {
     for sign in [1.0, -1.0] {
@@ -131,6 +137,7 @@ fn one_nautical_mile_off_in_range_only() {
     }
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn one_nautical_mile_off_in_azimuth_only() {
     let delta = 1852.0 / NORTH_GROUND;
@@ -160,6 +167,7 @@ fn moving(east_mps: f64, north_mps: f64) -> Report {
     }
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn velocity_carries_the_position_over_five_seconds() {
     let mut plot = plot_north();
@@ -182,6 +190,7 @@ fn velocity_carries_the_position_over_five_seconds() {
     assert_near(r.predicted_range_m, NORTH_RANGE, RANGE_TOL);
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn a_plot_before_the_report_carries_backwards() {
     let mut plot = plot_north();
@@ -191,6 +200,7 @@ fn a_plot_before_the_report_carries_backwards() {
     assert_near(r.predicted_range_m, CARRY_EAST_RANGE, RANGE_TOL);
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn the_north_component_of_velocity_moves_the_position_north() {
     let mut plot = plot_north();
@@ -208,6 +218,7 @@ fn the_north_component_of_velocity_moves_the_position_north() {
     );
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn a_target_over_the_site_has_an_azimuth_bound_of_about_pi_per_gate() {
     let rep = Report {
@@ -227,6 +238,7 @@ fn a_target_over_the_site_has_an_azimuth_bound_of_about_pi_per_gate() {
     assert!(r.azimuth_inside);
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn the_bound_is_gate_times_the_root_sum_square_plus_the_bias() {
     // sigma 3 and a position sigma of exactly 4 give 5; gate 2 gives 10; the bias adds 0.5.
@@ -259,6 +271,7 @@ fn the_bound_is_gate_times_the_root_sum_square_plus_the_bias() {
     assert!((r.azimuth_bound_rad - expected).abs() <= 1e-9 * expected);
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn the_ninety_five_percent_radius_converts_to_one_sigma() {
     assert_eq!(position_sigma_m(RADIUS_95_PER_SIGMA), 1.0);
@@ -281,6 +294,7 @@ fn first(rep: &Report, plot: &Plot) -> Residual {
     run(rep, plot, &config())
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn the_range_comparison_at_its_exact_limit_and_one_float_either_side() {
     // Position sigma 4, range sigma 3: the root sum square is 5, the gate is 1, so the bound is
@@ -309,6 +323,7 @@ fn the_range_comparison_at_its_exact_limit_and_one_float_either_side() {
     }
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn the_azimuth_comparison_at_its_exact_limit_and_one_float_either_side() {
     // A 1e-6 m radius makes the position term vanish, so the bound is the sigma plus the bias.
@@ -344,6 +359,7 @@ fn the_azimuth_comparison_at_its_exact_limit_and_one_float_either_side() {
     }
 }
 
+// REQ: OA-TRK-425
 #[test]
 fn the_two_comparisons_are_independent() {
     let delta = 1852.0 / NORTH_GROUND;
