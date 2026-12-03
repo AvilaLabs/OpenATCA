@@ -18,8 +18,7 @@ use oa_geo::aeqd::unproject;
 use oa_sensorsim::prng::Rng;
 use oa_track::fusion::{
     fusion_advance, fusion_assign_log, fusion_plots_for_sensor, fusion_set_radar_split,
-    fusion_set_radar_split_hold, fusion_split_stat, fusion_split_stat_old, fusion_split_stats,
-    fusion_tracker, Fusion,
+    fusion_split_stat, fusion_split_stats, fusion_tracker, Fusion,
 };
 use oa_track::radar::RadarPlot;
 use oa_track::{output_clear, tracker_live, O_RADARS_SPLIT};
@@ -32,6 +31,8 @@ enum Kind {
     Single,
     /// One aircraft turning 90 degrees at 1.5 degrees a second from 100 s, seen by both radars.
     Turn,
+    /// The same turn at 3 degrees a second.
+    Turn3,
     /// One aircraft climbing 8,000 ft over the run, seen by both radars.
     Climb,
     /// Two aircraft on crossing courses (the second flies north-east and meets the first at 150 s),
@@ -48,8 +49,6 @@ enum Mode {
     Off,
     Flag,
     Free,
-    /// Flagging, with the turn hold off.
-    NoHold,
 }
 
 #[derive(Clone, Copy)]
@@ -74,8 +73,6 @@ struct Outcome {
     aircraft: usize,
     /// First row second after the second aircraft's start with the flag, relative to its start.
     flag_after_s: Option<i64>,
-    /// The same for the first version of the statistic above 100 (no bias term, 100 m floor).
-    old_after_s: Option<i64>,
     /// First second the statistic of any track was above each threshold, relative to the start.
     stat_after_s: [Option<i64>; 5],
     /// Track-scans (live tracks at each second from 40 s) and those with the flag up.
@@ -106,9 +103,10 @@ fn truth(w: &World, c: &Cell, label: u32, t_s: f64) -> (f64, f64, i32) {
         0.0
     };
     match (c.kind, label) {
-        (Kind::Turn, _) => {
-            let (t0, rate) = (100.0, 1.5f64.to_radians());
-            let t1 = t0 + 60.0;
+        (Kind::Turn | Kind::Turn3, _) => {
+            let deg = if c.kind == Kind::Turn { 1.5 } else { 3.0 };
+            let (t0, rate) = (100.0, f64::to_radians(deg));
+            let t1 = t0 + 90.0 / deg;
             let r = v / rate;
             if t_s <= t0 {
                 (x0 + v * t_s, y0, 20_000)
@@ -176,7 +174,7 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
         })
         .collect();
     let labels: &[u32] = match c.kind {
-        Kind::Single | Kind::Turn | Kind::Climb => &[0],
+        Kind::Single | Kind::Turn | Kind::Turn3 | Kind::Climb => &[0],
         _ => &[0, 1],
     };
     let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
@@ -204,10 +202,6 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
         Mode::Off => {}
         Mode::Flag => fusion_set_radar_split(&mut f, true, false),
         Mode::Free => fusion_set_radar_split(&mut f, true, true),
-        Mode::NoHold => {
-            fusion_set_radar_split(&mut f, true, false);
-            fusion_set_radar_split_hold(&mut f, f64::INFINITY);
-        }
     }
     let mut out = big_output();
     let mut next = vec![0usize; plots.len()];
@@ -251,12 +245,6 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
         if sec >= 40 {
             for (k, _) in tracker_live(fusion_tracker(&f)) {
                 o.track_scans += 1;
-                if fusion_split_stat_old(&f, k).unwrap_or(0.0) > 100.0
-                    && o.old_after_s.is_none()
-                    && sec >= start_s
-                {
-                    o.old_after_s = Some(sec - start_s);
-                }
                 let s = fusion_split_stat(&f, k).unwrap_or(0.0);
                 for (i, t) in TS.iter().enumerate() {
                     if s > *t {
@@ -300,8 +288,8 @@ fn near() -> (usize, usize) {
 }
 
 /// The seeds of a cheap cell.
-fn seeds() -> std::ops::RangeInclusive<u64> {
-    1..=200
+fn seeds(set: u64) -> std::ops::RangeInclusive<u64> {
+    1 + 1000 * set..=200 + 1000 * set
 }
 
 fn mean_opt(v: &[Option<i64>]) -> String {
@@ -315,8 +303,8 @@ fn mean_opt(v: &[Option<i64>]) -> String {
     )
 }
 
-fn line(name: &str, c: Cell, mode: Mode) -> String {
-    let outs: Vec<Outcome> = seeds().map(|s| run(c, s, mode)).collect();
+fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
+    let outs: Vec<Outcome> = seeds(set).map(|s| run(c, s, mode)).collect();
     let n = outs.len();
     let hidden = outs.iter().filter(|o| o.live < o.aircraft).count();
     let extra: usize = outs.iter().map(|o| o.live.saturating_sub(o.aircraft)).sum();
@@ -324,14 +312,12 @@ fn line(name: &str, c: Cell, mode: Mode) -> String {
     let fl: usize = outs.iter().map(|o| o.flagged_rows).sum();
     let rows: usize = outs.iter().map(|o| o.total_rows).sum();
     let mut text = format!(
-        "{name}: {n} runs; hidden aircraft {hidden}/{n} runs; extra tracks {extra} over {n} runs; mixed keys {} wrong plots {} switches {}; flag up in {}/{n} runs ({}); first version above 100 in {}/{n} runs ({}); flagged output rows {fl}/{rows} = {:.2} per 1000; freed plots {}",
+        "{name}: {n} runs; hidden aircraft {hidden}/{n} runs; extra tracks {extra} over {n} runs; mixed keys {} wrong plots {} switches {}; flag up in {}/{n} runs ({}); flagged output rows {fl}/{rows} = {:.2} per 1000; freed plots {}",
         outs.iter().map(|o| o.mixed_keys).sum::<usize>(),
         outs.iter().map(|o| o.wrong_plots).sum::<usize>(),
         outs.iter().map(|o| o.switches).sum::<usize>(),
         outs.iter().filter(|o| o.flag_after_s.is_some()).count(),
         mean_opt(&outs.iter().map(|o| o.flag_after_s).collect::<Vec<_>>()),
-        outs.iter().filter(|o| o.old_after_s.is_some()).count(),
-        mean_opt(&outs.iter().map(|o| o.old_after_s).collect::<Vec<_>>()),
         1000.0 * fl as f64 / rows.max(1) as f64,
         outs.iter().map(|o| o.freed_plots).sum::<u64>(),
     );
@@ -370,6 +356,7 @@ fn radar_split_report() {
             for (kname, kind) in [
                 ("single", Kind::Single),
                 ("turn", Kind::Turn),
+                ("turn3", Kind::Turn3),
                 ("climb", Kind::Climb),
                 ("crossing", Kind::Crossing),
             ] {
@@ -385,14 +372,13 @@ fn radar_split_report() {
             }
         }
     }
-    for (name, c) in &cells {
-        for (m, mname) in [
-            (Mode::NoHold, "nohold"),
-            (Mode::Flag, "flag"),
-            (Mode::Free, "free"),
-        ] {
-            all += &line(&format!("[{mname}] {name}"), *c, m);
-            all += "\n";
+    // Set 0 is the seeds 1 to 200 the build was looked at with; set 1 is 1001 to 1200, run once.
+    for set in [0u64, 1] {
+        for (name, c) in &cells {
+            for (m, mname) in [(Mode::Flag, "flag"), (Mode::Free, "free")] {
+                all += &line(&format!("[{mname} set{set}] {name}"), *c, m, set);
+                all += "\n";
+            }
         }
     }
     panic!("{all}");

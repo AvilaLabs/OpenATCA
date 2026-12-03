@@ -12321,22 +12321,22 @@
         {
           "requirement_id": "OA-TRK-431",
           "file": "crates/oa-track/src/core/radar_split.rs",
-          "test_name": "two_radars_with_the_same_residual_never_raise"
+          "test_name": "two_radars_on_one_path_never_raise"
         },
         {
           "requirement_id": "OA-TRK-431",
           "file": "crates/oa-track/src/core/radar_split.rs",
-          "test_name": "a_pair_900_m_apart_raises_once_both_have_six_plots_and_three_observations"
+          "test_name": "two_radars_on_paths_900_m_apart_raise_after_three_observations"
         },
         {
           "requirement_id": "OA-TRK-431",
           "file": "crates/oa-track/src/core/radar_split.rs",
-          "test_name": "the_bias_term_is_added_once_and_is_not_divided_by_the_plot_count"
+          "test_name": "the_bias_term_is_by_range_and_azimuth_and_not_divided_by_the_plot_count"
         },
         {
           "requirement_id": "OA-TRK-431",
           "file": "crates/oa-track/src/core/radar_split.rs",
-          "test_name": "a_plot_after_a_turn_is_held_out_of_the_means"
+          "test_name": "a_turn_seen_by_both_radars_is_one_curve_and_raises_nothing"
         },
         {
           "requirement_id": "OA-TRK-431",
