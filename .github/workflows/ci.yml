@@ -87,8 +87,9 @@ jobs:
           echo "n=$n" >> "$GITHUB_OUTPUT"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
           echo "Mutants in the diff: $count; shards: $n (at most $MUTANTS_PER_SHARD each before the cap of $MUTANTS_MAX_SHARDS)" | tee -a "$GITHUB_STEP_SUMMARY"
-  # Mutation testing of every changed product line, split across as many runners as the change
-  # needs. Each shard builds its own baseline. Skipped, not failed, when nothing changed.
+  # Mutation testing of every changed line in the crates that block a landing (the list is in
+  # mutants_run.sh), split across as many runners as the change needs. The session crate and the
+  # replay tool are mutated after landing by mutants-follow-up.yml. Each shard builds its own baseline. Skipped, not failed, when nothing changed.
   safety-mutations:
     needs: mutants-plan
     if: needs.mutants-plan.outputs.count != '0'

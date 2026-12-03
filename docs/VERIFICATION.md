@@ -18,7 +18,7 @@ for its stated source, bounds, inputs and tools.
 | Kani bounded proofs | A property for every input within the harness's bounds, assumptions and stubs | Anything beyond the bound, or code a stub replaces |
 | Creusot | The contract of `mono_split`, the replay clock helper, under the pinned solver model | The caller, the clock policy or generated machine code |
 | Miri | No undefined behaviour on three named executions | Other executions |
-| Mutation testing | Changed safety-related code is constrained by tests | Unchanged code, and crates outside the mutation list |
+| Mutation testing | Changed safety-related code is constrained by tests | Unchanged code, and crates outside the mutation list. Survivors in the session crate and the replay tool do not stop a landing |
 | Fuzzing | No crash or hang on byte-level decoders over the fuzzed inputs | Semantic correctness |
 | Counting allocator | No allocation after initialization on the named routes | Routes not run |
 | Cross-architecture replay | Bit-identical tracker output on x86-64 and aarch64 | Other platforms |

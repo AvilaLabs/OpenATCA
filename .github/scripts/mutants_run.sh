@@ -4,6 +4,11 @@
 # planned count is exactly the set the shards test.
 #   mutants_run.sh list            prints one mutant per line, no build
 #   mutants_run.sh shard K N       tests shard K of N, results under $RUNNER_TEMP
+# MUTANTS_SET picks the packages. `blocking` (the default) is the code that tracks aircraft, decides
+# alerts, judges routes and runways, reads inputs and draws the scope; a survivor there stops a
+# landing. `follow-up` is the session crate and the replay tool; they are mutated after landing by
+# mutants-follow-up.yml, and a survivor there is listed and fixed as its own work
+# (docs/assurance/SOFTWARE_VERIFICATION_PLAN.md, section 4).
 set -euo pipefail
 mode="${1:?mode: list | shard K N}"
 if [[ -z "${BASE_OVERRIDE:-}" ]]; then
@@ -26,32 +31,41 @@ fi
 out="${RUNNER_TEMP:?}"
 git diff --binary "$base" HEAD -- '*.rs' > "$out/safety-source.diff"
 git diff "$base" HEAD -- .cargo/mutants.toml >&2
-packages=(
-  --package oa-asterix
-  --package oa-ca
-  --package oa-display
-  --package oa-feed
-  --package oa-migration-switch
-  --package oa-msaw
-  --package oa-runway
-  --package oa-safety
-  --package oa-sealed
-  --package oa-track
-  --package oa-track-core
-  --package oa-adapt
-  --package oa-regional-session
-  --package oa-scope-replay
-  --package oa-airspace
-  --package oa-flight
-  --package oa-mva
-  --package oa-audit-log
-  --package oa-hold
-  --package oa-sector-plan
-  --package oa-sector-check
-  --package oa-adsb-check
-  --package oa-terminal-aids
-  --package oa-route-conform
-)
+case "${MUTANTS_SET:-blocking}" in
+  blocking)
+    packages=(
+      --package oa-asterix
+      --package oa-ca
+      --package oa-display
+      --package oa-feed
+      --package oa-migration-switch
+      --package oa-msaw
+      --package oa-runway
+      --package oa-safety
+      --package oa-sealed
+      --package oa-track
+      --package oa-track-core
+      --package oa-adapt
+      --package oa-airspace
+      --package oa-flight
+      --package oa-mva
+      --package oa-audit-log
+      --package oa-hold
+      --package oa-sector-plan
+      --package oa-sector-check
+      --package oa-adsb-check
+      --package oa-terminal-aids
+      --package oa-route-conform
+    )
+    ;;
+  follow-up)
+    packages=(--package oa-regional-session --package oa-scope-replay)
+    ;;
+  *)
+    echo "unknown MUTANTS_SET: $MUTANTS_SET" >&2
+    exit 1
+    ;;
+esac
 case "$mode" in
   list)
     cargo mutants "${packages[@]}" --in-diff "$out/safety-source.diff" --list
