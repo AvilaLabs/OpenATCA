@@ -1267,13 +1267,17 @@ struct TrackTxn {
     hits: u8,
     ring_len: u8,
     ring_head: u8,
+    /// The code-conflict mark ([`O_CODE_CONFLICT`]): a restart inside the update clears it, so a
+    /// refused update must put it back.
+    code_conflict: u8,
 }
 // Budget: two 664-byte filters, twelve 72-byte measurements, 488-byte statistics (328 before
 // the eighteen large-move counters of RT-239), six 8-byte times, 8-byte category, 4-byte update
 // count and four byte fields.
 // A7.1: +16 bytes carry a source Mode 3/A range-refusal counter and same-time conflict counter.
+// +8 bytes (one byte and its padding) carry the code-conflict mark.
 // One bounded stack checkpoint; no track key changes during an update or its replay.
-const _: () = assert!(core::mem::size_of::<TrackTxn>() == 2768);
+const _: () = assert!(core::mem::size_of::<TrackTxn>() == 2776);
 
 /// The pool entry of a move with no snapshot.
 const NO_SNAP: u32 = u32::MAX;
@@ -1516,6 +1520,7 @@ fn track_txn(t: &Tracker, slot: usize) -> TrackTxn {
         confirmed_ns: col(&t.confirmed_ns, slot, i64::MIN),
         last_ns: col(&t.last_ns, slot, 0),
         disagree_until_ns: col(&t.disagree_until_ns, slot, i64::MIN),
+        code_conflict: col(&t.code_conflict, slot, 0),
         expected_ns: col(&t.expected_ns, slot, 0),
         updates: col(&t.updates, slot, 0),
         hits: col(&t.hits, slot, 0),
@@ -1538,6 +1543,7 @@ fn restore_track_columns(t: &mut Tracker, slot: usize, snapshot: &TrackTxn) {
     put(&mut t.confirmed_ns, slot, snapshot.confirmed_ns);
     put(&mut t.last_ns, slot, snapshot.last_ns);
     put(&mut t.disagree_until_ns, slot, snapshot.disagree_until_ns);
+    put(&mut t.code_conflict, slot, snapshot.code_conflict);
     put(&mut t.expected_ns, slot, snapshot.expected_ns);
     put(&mut t.updates, slot, snapshot.updates);
     put(&mut t.hits, slot, snapshot.hits);
@@ -2862,6 +2868,23 @@ mod tests {
             addr: ADDR,
             sensor: 1,
             ..blank_measurement()
+        }
+    }
+
+    #[test]
+    fn a_refused_update_puts_the_code_conflict_mark_back_as_it_was() {
+        for before in [0u8, 1] {
+            let mut t = tracker_new(&cfg(2, 0)).unwrap();
+            let first = at(0, 0, 100.0);
+            assert!(track_begin(&mut t, 0, &first));
+            put(&mut t.code_conflict, 0, before);
+            let transaction = track_txn(&t, 0);
+            // A restart inside an update clears the mark; a refusal must undo that.
+            put(&mut t.code_conflict, 0, 1 - before);
+            assert!(track_begin(&mut t, 0, &at(100, 0, 100.0)));
+            assert_eq!(col(&t.code_conflict, 0, 9), 0);
+            restore_track_txn(&mut t, 0, transaction);
+            assert_eq!(col(&t.code_conflict, 0, 9), before);
         }
     }
 
@@ -4568,6 +4591,7 @@ mod tests {
         let before_cols = (
             col(&t.disagree_until_ns, slot, 0),
             col(&t.expected_ns, slot, 0),
+            col(&t.code_conflict, slot, 0),
         );
         let before_out_text = bits_text(&out);
 
@@ -4584,7 +4608,8 @@ mod tests {
         assert_eq!(
             (
                 col(&t.disagree_until_ns, slot, 0),
-                col(&t.expected_ns, slot, 0)
+                col(&t.expected_ns, slot, 0),
+                col(&t.code_conflict, slot, 0)
             ),
             before_cols
         );
@@ -4641,6 +4666,7 @@ mod tests {
             format!("confirmed_ns {}", col(&t.confirmed_ns, slot, 0)),
             format!("last_ns {}", col(&t.last_ns, slot, 0)),
             format!("disagree_until_ns {}", col(&t.disagree_until_ns, slot, 0)),
+            format!("code_conflict {}", col(&t.code_conflict, slot, 0)),
             format!("expected_ns {}", col(&t.expected_ns, slot, 0)),
             format!("cat {:?}", col(&t.cat, slot, CategoryState::default())),
             format!("updates {}", col(&t.updates, slot, 0)),
