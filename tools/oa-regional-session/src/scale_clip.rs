@@ -293,6 +293,16 @@ fn progress_due(progress: bool, index: u32) -> bool {
     progress && index % 10 == 0
 }
 
+/// Whether the frame `index` of the window is the first.
+fn is_first_frame(index: u32) -> bool {
+    index == 0
+}
+
+/// Whether the frame `index` of the window is the last of the `warmup_s` seconds of warm-up.
+fn ends_warmup(index: u32, warmup_s: u32) -> bool {
+    i64::from(index) + 1 == i64::from(warmup_s)
+}
+
 struct Stepper<'a> {
     config: &'a ClipConfig,
     runtime: RegionalRuntime,
@@ -343,10 +353,10 @@ impl Stepper<'_> {
         }
         if let Some(sampler) = self.sampler.as_mut() {
             sampler.sample(&self.runtime, &frame);
-            if index == 0 {
+            if is_first_frame(index) {
                 sampler.stage("after the first frame");
             }
-            if i64::from(index) + 1 == i64::from(self.config.warmup_s) {
+            if ends_warmup(index, self.config.warmup_s) {
                 sampler.stage("end of warm-up");
             }
         }
@@ -740,6 +750,32 @@ mod tests {
         }
         ticker.finish(&mut step)?;
         Ok(steps)
+    }
+
+    // REQ: OA-REG-070
+    #[test]
+    fn the_first_frame_is_index_zero_only() {
+        assert!(is_first_frame(0));
+        assert!(!is_first_frame(1));
+        assert!(!is_first_frame(u32::MAX));
+    }
+
+    // REQ: OA-REG-070
+    #[test]
+    fn warm_up_ends_on_the_frame_before_the_warm_up_second_count() {
+        assert!(ends_warmup(0, 1));
+        assert!(ends_warmup(1, 2));
+        assert!(ends_warmup(2, 3));
+        assert!(ends_warmup(9, 10));
+        assert!(!ends_warmup(2, 2));
+        assert!(!ends_warmup(3, 2));
+        assert!(!ends_warmup(0, 2));
+        assert!(!ends_warmup(1, 1));
+        assert!(!ends_warmup(0, 0));
+        assert!(!ends_warmup(1, 0));
+        // The largest index does not overflow.
+        assert!(!ends_warmup(u32::MAX, u32::MAX));
+        assert!(ends_warmup(u32::MAX - 1, u32::MAX));
     }
 
     // REQ: OA-REG-069
