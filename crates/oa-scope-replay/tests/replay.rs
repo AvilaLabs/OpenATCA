@@ -4024,3 +4024,49 @@ fn a_coasting_track_is_listed_up_to_and_including_the_stale_time() {
     assert_eq!(list(T0 + DEFAULT_CONVERT.stale_ns), 1);
     assert_eq!(list(T0 + DEFAULT_CONVERT.stale_ns + 1), 0);
 }
+
+// REQ: OA-DSP-099
+#[test]
+fn a_clip_run_ages_a_track_from_its_last_applied_report_not_from_a_refused_one() {
+    let dir = tmp("meas_time_clip");
+    // One parked aircraft reporting once a second for ten seconds, then three reports 111 km
+    // north that the tracker refuses (fewer than the five that make it start again).
+    let mut bytes = Vec::new();
+    for k in 0..13i64 {
+        let mut row: Row = ROW_EMPTY;
+        row.time_ns = T0 + k * S;
+        row.icao = 0xA00001;
+        row.lat_e7 = ORD.0 + if k < 10 { 0 } else { 1_000_000 };
+        row.lon_e7 = ORD.1;
+        row.nic = 8;
+        row.nac_p = 10;
+        row.sil = 3;
+        row.version = 2;
+        let mut r = Reports::default();
+        reports_push(&mut r, &row);
+        let mut payload = Vec::new();
+        encode_payload(&mut payload, &r, 0, 1).unwrap();
+        let mut buf = vec![0u8; oa_feed::MAX_FRAME_LEN];
+        let n = oa_feed::encode_frame(
+            &mut buf,
+            1,
+            oa_feed::FLAG_BYTES,
+            k as u64,
+            T0 + k * S,
+            (T0 + k * S) / 1_000_000,
+            &payload,
+        )
+        .unwrap();
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    let clip = dir.join("clip.oaf");
+    std::fs::write(&clip, bytes).unwrap();
+    let (store, _, tr) = cli::track_window(&clip, T0 - S, T0 + 20 * S, T0 + 60 * S, 0).unwrap();
+    assert_eq!(tr.jump_rejected, 3);
+    // The last report applied was at second 9; the refused ones at 10 to 12 do not count.
+    let age_marks = T_MEASUREMENT_OLD | T_MEASUREMENT_AGE_UNKNOWN;
+    let under = marked_at(&store, T0 + 9 * S + 30 * S - 1_000_000);
+    assert_eq!((under.0 & age_marks, under.1), (0, 0));
+    let over = marked_at(&store, T0 + 42 * S);
+    assert_eq!((over.0 & age_marks, over.1), (T_MEASUREMENT_OLD, 33));
+}

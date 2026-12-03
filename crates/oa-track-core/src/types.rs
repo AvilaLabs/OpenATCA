@@ -495,6 +495,13 @@ pub struct TrackOutput {
     pub mu_v: Vec<[f32; 2]>,
     /// The `O_*` flags ([`O_COAST`], [`O_HAS_ALT`], [`O_TICK`], [`O_RADAR_DISAGREES`], ...).
     pub flags: Vec<u16>,
+    /// Whether `meas_ns` is filled; set only by [`output_new_with_meas`], so a table made by
+    /// [`output_new`] reserves, fills and checkpoints nothing for it.
+    pub record_meas: bool,
+    /// Per row, the time (Unix ns) of the newest measurement the tracker APPLIED to the track at
+    /// the moment the row was written (OA-TRK-430); 0 when none is known. A measurement the tracker refused is never in it. Empty unless
+    /// `record_meas`; then one entry per row. It is not part of the output digest.
+    pub meas_ns: Vec<i64>,
 }
 
 /// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
@@ -523,6 +530,12 @@ pub fn output_checkpoint(source: &TrackOutput) -> Option<TrackOutput> {
         mu_h: crate::checkpoint_vec(&source.mu_h, source.capacity)?,
         mu_v: crate::checkpoint_vec(&source.mu_v, source.capacity)?,
         flags: crate::checkpoint_vec(&source.flags, source.capacity)?,
+        record_meas: source.record_meas,
+        meas_ns: if source.record_meas {
+            crate::checkpoint_vec(&source.meas_ns, source.capacity)?
+        } else {
+            Vec::new()
+        },
     })
 }
 
@@ -580,7 +593,18 @@ pub fn output_new(capacity: usize) -> TrackOutput {
         mu_h: Vec::with_capacity(capacity),
         mu_v: Vec::with_capacity(capacity),
         flags: Vec::with_capacity(capacity),
+        record_meas: false,
+        meas_ns: Vec::new(),
     }
+}
+
+/// As [`output_new`], and every row also carries the time of the newest measurement applied to
+/// its track (`meas_ns`, OA-TRK-430): one more column of `capacity` times, allocated here once.
+pub fn output_new_with_meas(capacity: usize) -> TrackOutput {
+    let mut o = output_new(capacity);
+    o.record_meas = true;
+    o.meas_ns = Vec::with_capacity(capacity);
+    o
 }
 
 /// Rows in the table.
@@ -609,6 +633,7 @@ pub fn output_clear(o: &mut TrackOutput) {
     o.mu_h.clear();
     o.mu_v.clear();
     o.flags.clear();
+    o.meas_ns.clear();
 }
 
 /// Append one row to a [`TrackOutput`], or count one overflow when its row capacity is full.
@@ -619,6 +644,12 @@ pub fn output_clear(o: &mut TrackOutput) {
 /// the column lengths have remained aligned through `output_new`, `output_push` and
 /// [`output_clear`].
 pub fn output_push(o: &mut TrackOutput, r: &OutRow) {
+    output_push_meas(o, r, 0);
+}
+
+/// As [`output_push`], with the time of the newest measurement applied to the row's track, kept
+/// when the table records it (`record_meas`); 0 is unknown.
+pub fn output_push_meas(o: &mut TrackOutput, r: &OutRow, meas_ns: i64) {
     if o.keep_from_ns.is_some_and(|from| r.t_ns < from) {
         o.skipped = o.skipped.saturating_add(1);
         return;
@@ -646,6 +677,9 @@ pub fn output_push(o: &mut TrackOutput, r: &OutRow) {
     o.mu_h.push(r.mu_h);
     o.mu_v.push(r.mu_v);
     o.flags.push(r.flags);
+    if o.record_meas {
+        o.meas_ns.push(meas_ns);
+    }
 }
 
 /// One finished track (or one flushed at the end of the input), struct-of-arrays, bounded like
@@ -903,6 +937,40 @@ mod checkpoint_tests {
         log.last_ns.push(time);
         log.updates.push(1);
         log.reason.push(END_FLUSHED);
+    }
+
+    // REQ: OA-TRK-430
+    #[test]
+    fn the_measurement_time_column_is_filled_only_when_asked_and_stays_aligned() {
+        // Off: nothing reserved, nothing pushed, nothing checkpointed.
+        let mut off = output_new(2);
+        output_push_meas(&mut off, &output_row(1_000, 1), 900);
+        assert!(!off.record_meas && off.meas_ns.is_empty() && off.meas_ns.capacity() == 0);
+        assert!(
+            output_checkpoint(&off)
+                .expect("checkpoint")
+                .meas_ns
+                .capacity()
+                == 0
+        );
+
+        // On: one entry per row, 0 from a plain push, the given time from push_meas.
+        let mut on = output_new_with_meas(2);
+        assert!(on.record_meas && on.meas_ns.capacity() >= 2);
+        output_push(&mut on, &output_row(1_000, 1));
+        output_push_meas(&mut on, &output_row(2_000, 1), 1_500);
+        assert_eq!(on.meas_ns, vec![0, 1_500]);
+        // A full table counts the overflow and adds no time.
+        output_push_meas(&mut on, &output_row(3_000, 1), 2_500);
+        assert_eq!((on.overflow, on.meas_ns.len(), on.t_ns.len()), (1, 2, 2));
+        let copy = output_checkpoint(&on).expect("checkpoint");
+        assert_eq!(copy, on);
+        output_clear(&mut on);
+        assert!(on.meas_ns.is_empty() && on.record_meas);
+        // A row older than the keep time is skipped with its time.
+        on.keep_from_ns = Some(5_000);
+        output_push_meas(&mut on, &output_row(4_000, 1), 3_000);
+        assert_eq!((on.skipped, on.meas_ns.len(), on.t_ns.len()), (1, 0, 0));
     }
 
     // Mutation: return None/default from output_checkpoint.
