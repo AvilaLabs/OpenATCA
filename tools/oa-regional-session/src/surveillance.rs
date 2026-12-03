@@ -16348,6 +16348,69 @@ mod tests {
         assert_eq!(session.meas_age_s, [0, 45, MEAS_AGE_99_PLUS, 0, 0]);
     }
 
+    // A row with the tracker's code-conflict flag (512, above the low byte) reaches the session's
+    // scope as the two-aircraft tag on its own row, and a row without it does not. The session does
+    // not run radar fusion yet, so no live row carries the flag today; the mapping is in place.
+    // REQ: OA-DSP-131
+    #[test]
+    fn a_code_conflict_row_shows_the_two_aircraft_tag_on_the_session_scope() {
+        const S: i64 = 1_000_000_000;
+        let now = 1_000 * S;
+        let mut snapshot = output_new(8);
+        let mut tracks = Vec::new();
+        for (k, &(address, flags)) in
+            (0..).zip(&[(0x20_u32, 0_u16), (0x21, oa_track::O_CODE_CONFLICT)])
+        {
+            let mut row = rate_row(O_HAS_ALT | flags, 0.0, 1.0);
+            row.t_ns = now;
+            row.addr = address;
+            row.lat_e7 = 410_000_000 + 2_000_000 * k;
+            row.lon_e7 = -870_000_000;
+            oa_track::output_push(&mut snapshot, &row);
+            tracks.push(ObservedTrack {
+                state_ns: now,
+                newest_source_ns: now - S,
+                address,
+                lat_e7: row.lat_e7,
+                lon_e7: row.lon_e7,
+                altitude_ft: 5_000,
+                vertical_rate_fpm: 0,
+                east_mmps: 0,
+                north_mmps: 0,
+                r95_mm: 10_000,
+            });
+        }
+        let mut s = new_surveillance();
+        render_scope_frame(
+            &mut s,
+            ScopeRenderContext {
+                time_ns: now,
+                include_surveillance: true,
+                ownership: None,
+                snapshot: &snapshot,
+                tracks: &tracks,
+                ca_presented: &[],
+                ca_suppressed_open: &[],
+                feeds: &[],
+                traffic_block_policies: None,
+                altitude_marks: &[],
+                msaw: None,
+            },
+        )
+        .expect("scope frame");
+        let shown = targets_columns(&s.scope.set);
+        assert_eq!(shown.addr, [0x20, 0x21]);
+        assert_eq!(
+            shown.flags[0] & oa_display::core::traffic::T_TWO_AIRCRAFT,
+            0
+        );
+        assert_eq!(
+            shown.flags[1] & oa_display::core::traffic::T_TWO_AIRCRAFT,
+            oa_display::core::traffic::T_TWO_AIRCRAFT
+        );
+        assert_eq!(rows_equal(&s, "2AC?"), 1);
+    }
+
     /// The text of every data-block row of the scope list.
     fn scope_block_rows(s: &Surveillance) -> Vec<String> {
         (0..s.scope.list.texts.layer.len())

@@ -16,7 +16,7 @@ use oa_display::traffic::{
     targets_clear, targets_columns, targets_len, targets_new, targets_refused, MEAS_AGE_99_PLUS,
     NO_ALT, NO_REACQ, NO_U16, NO_VRATE, T_COAST, T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED,
     T_LOW_QUALITY, T_MEASUREMENT_AGE_UNKNOWN, T_MEASUREMENT_OLD, T_MOVE_UNCONFIRMED,
-    T_RADAR_DISAGREES, T_UNCERTAIN,
+    T_RADAR_DISAGREES, T_TWO_AIRCRAFT, T_UNCERTAIN,
 };
 use oa_scope_replay::adapt::{callsigns_from_reports, row_columns, ColumnBuf};
 use oa_scope_replay::adapt::{row_flags, row_vrate_fpm};
@@ -31,8 +31,8 @@ use oa_scope_replay::rows::*;
 use oa_scope_replay::store::*;
 use oa_sha256::to_hex;
 use oa_track::{
-    output_new, TrackOutput, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
-    O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN,
+    output_new, TrackOutput, O_COAST, O_CODE_CONFLICT, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
+    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN,
 };
 
 const ORD: (i32, i32) = (419_786_000, -879_048_000);
@@ -1485,7 +1485,7 @@ struct Cols {
     r95: Vec<f64>,
     alt: Vec<f32>,
     vrate: Vec<i16>,
-    flags: Vec<u8>,
+    flags: Vec<u16>,
 }
 
 fn cols(n: usize) -> Cols {
@@ -3417,8 +3417,10 @@ fn a_conflict_that_includes_an_emergency_code_reaches_the_target_as_that_code() 
 
 // Every doubt the tracker flags reaches the display target as its own flag, none dropped and none
 // turned into another: coast 1, radar disagreement 8, identity unconfirmed 16, uncertain 32,
-// move unconfirmed 128 and low quality 256 (the one that does not fit a byte).
+// move unconfirmed 128, low quality 256 (the one that does not fit a byte) and the code conflict
+// 512, which is the first row bit above the low byte and shows as the two-aircraft tag.
 // REQ: OA-DSP-085
+// REQ: OA-DSP-131
 #[test]
 fn every_tracker_doubt_flag_reaches_the_target_as_its_own_flag() {
     let pairs = [
@@ -3432,8 +3434,11 @@ fn every_tracker_doubt_flag_reaches_the_target_as_its_own_flag() {
         (O_UNCERTAIN, RF_UNCERTAIN, T_UNCERTAIN),
         (O_MOVE_UNCONFIRMED, RF_MOVE_UNCONFIRMED, T_MOVE_UNCONFIRMED),
         (O_LOW_QUALITY, RF_LOW_QUALITY, T_LOW_QUALITY),
+        (O_CODE_CONFLICT, RF_CODE_CONFLICT, T_TWO_AIRCRAFT),
     ];
     assert_eq!(O_LOW_QUALITY, 256, "the flag that needs more than a byte");
+    assert_eq!(O_CODE_CONFLICT, 512);
+    assert_eq!(RF_CODE_CONFLICT, 256, "above the low byte of a row");
     let mut o = output_new(8);
     for (k, (tracker, row, _)) in pairs.iter().enumerate() {
         assert_eq!(row_flags(*tracker), *row, "{tracker}");
@@ -3448,7 +3453,7 @@ fn every_tracker_doubt_flag_reaches_the_target_as_its_own_flag() {
             O_TICK | tracker,
         );
     }
-    // Together they are the six row bits, and the tick and altitude bits are not doubts.
+    // Together they are the seven row bits, and the tick and altitude bits are not doubts.
     let every = pairs
         .iter()
         .fold(0u16, |bits, (tracker, _, _)| bits | tracker);
@@ -3460,12 +3465,13 @@ fn every_tracker_doubt_flag_reaches_the_target_as_its_own_flag() {
             | RF_UNCERTAIN
             | RF_MOVE_UNCONFIRMED
             | RF_LOW_QUALITY
+            | RF_CODE_CONFLICT
             | RF_HAS_ALT
     );
     assert_eq!(row_flags(O_TICK), 0);
-    // The row bits are six different bits of a byte.
-    let bits = pairs.iter().fold(0u8, |bits, (_, row, _)| bits | row);
-    assert_eq!(bits.count_ones(), 6);
+    // The row bits are seven different bits of a 16-bit field.
+    let bits = pairs.iter().fold(0u16, |bits, (_, row, _)| bits | row);
+    assert_eq!(bits.count_ones(), 7);
 
     let store = store_of(&o);
     let mut set = targets_new(8).unwrap();
@@ -3477,7 +3483,7 @@ fn every_tracker_doubt_flag_reaches_the_target_as_its_own_flag() {
         &proj(),
         &mut set,
     );
-    assert_eq!(st.added, 6);
+    assert_eq!(st.added, 7);
     // Address order is the order pushed: one target for each doubt, with that flag alone.
     let shown = targets_columns(&set);
     let expected: Vec<u16> = pairs.iter().map(|(_, _, target)| *target).collect();

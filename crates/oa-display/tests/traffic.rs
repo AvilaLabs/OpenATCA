@@ -1031,6 +1031,49 @@ fn radar_disagreement_is_a_visible_tag_without_changing_the_track_symbol() {
     );
 }
 
+// The two-aircraft tag is its own word after `ID?` and before `FP?`, beside the other tags and in
+// the block's ink, never the alert colour; the alert tag row and the callsign are untouched.
+// REQ: OA-DSP-131
+#[test]
+fn two_aircraft_is_a_tag_after_id_and_never_red() {
+    assert_eq!(T_TWO_AIRCRAFT, 16384);
+    assert_eq!(tags(T_TWO_AIRCRAFT, false, false), "2AC?");
+    assert_eq!(
+        tags(
+            T_COAST | T_RADAR_DISAGREES | T_IDENTITY_UNCONFIRMED | T_TWO_AIRCRAFT | T_LOW_QUALITY,
+            false,
+            false
+        ),
+        "CST RADAR? ID? 2AC? LQ"
+    );
+    assert_eq!(
+        tags(
+            T_IDENTITY_UNCONFIRMED | T_TWO_AIRCRAFT | T_FLIGHT_PLAN_DOUBT | T_CA_INHIBITED,
+            false,
+            false
+        ),
+        "ID? 2AC? FP? CI"
+    );
+    // Without the bit the line is as it was.
+    assert_eq!(
+        tags(T_IDENTITY_UNCONFIRMED | T_LOW_QUALITY, false, false),
+        "ID? LQ"
+    );
+    // Drawn: its own tag row, between the altitude and the computer ID line, in the colour of the
+    // callsign row.
+    let mut t = measured(1);
+    t.flags = T_TWO_AIRCRAFT;
+    let (l, st) = draw(&[t], &DEFAULT_STYLE);
+    let rows = texts_of(&l);
+    assert_eq!(rows[2].0, "2AC?");
+    assert_eq!(rows[2].2, rows[0].2);
+    assert_ne!(rows[2].2, pal::ALERT);
+    assert_eq!(st.text_clipped, 0);
+    // It is a doubt tag: a symbol-only block shows it, and it is no callsign conflict.
+    assert!(doubt_tags_present(T_TWO_AIRCRAFT));
+    assert_eq!(T_TWO_AIRCRAFT & T_CS_CONFLICT, 0);
+}
+
 // REQ: OA-DSP-046
 #[test]
 fn a_track_outside_the_circle_is_counted_not_silently_left_without_a_leader() {
@@ -1566,15 +1609,16 @@ fn the_trend_follows_the_altitude_on_the_block() {
     assert!(block_lines(&l).is_empty());
 }
 
-// The eight tags a controller reads as doubt about the track, each with the flag that raises it.
+// The nine tags a controller reads as doubt about the track, each with the flag that raises it.
 // The expected tag lines are the tags themselves: with a known radius and no reacquisition,
 // `tags_text` writes exactly one word for one flag.
-const DOUBT_TAGS: [(u16, &str); 8] = [
+const DOUBT_TAGS: [(u16, &str); 9] = [
     (T_COAST, "CST"),
     (T_UNCERTAIN, "UNC"),
     (T_RADAR_DISAGREES, "RADAR?"),
     (T_MOVE_UNCONFIRMED, "MOV?"),
     (T_IDENTITY_UNCONFIRMED, "ID?"),
+    (T_TWO_AIRCRAFT, "2AC?"),
     (T_LOW_QUALITY, "LQ"),
     (T_ON_GROUND, "GND"),
     (T_GROUND_UNKNOWN, "GND?"),
@@ -1611,9 +1655,9 @@ fn every_doubt_flag_is_shown_at_every_block_level() {
         );
         assert_eq!(block_lines(&l), [tag], "symbol-only {tag}");
     }
-    // All eight at once, in the order of `tags_text`.
+    // All nine at once, in the order of `tags_text`.
     let all = DOUBT_TAGS.iter().fold(0, |flags, (flag, _)| flags | flag);
-    let line = "CST UNC RADAR? MOV? ID? LQ GND GND?";
+    let line = "CST UNC RADAR? MOV? ID? 2AC? LQ GND GND?";
     let mut t = measured(1);
     t.flags = all;
     let (l, _) = draw_with_policy(
@@ -1815,41 +1859,44 @@ fn a_tag_line_is_only_tags() {
         | T_RADAR_DISAGREES
         | T_MOVE_UNCONFIRMED
         | T_IDENTITY_UNCONFIRMED
+        | T_TWO_AIRCRAFT
         | T_LOW_QUALITY
         | T_ON_GROUND
         | T_GROUND_UNKNOWN;
     assert!(is_tag_line(&tags(all | T_FLIGHT_PLAN_DOUBT, true, true)));
     assert_eq!(
         tags(all | T_FLIGHT_PLAN_DOUBT, true, true),
-        "CST UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ"
+        "CST UNC CS? RADAR? MOV? ID? 2AC? FP? LQ GND GND? R95? REACQ"
     );
-    // Without the flight plan bit the line is as it was.
+    // Without the flight plan bit the line is as it was, with the new tag.
     assert_eq!(
         tags(all, true, true),
-        "CST UNC CS? RADAR? MOV? ID? LQ GND GND? R95? REACQ"
+        "CST UNC CS? RADAR? MOV? ID? 2AC? LQ GND GND? R95? REACQ"
     );
+    assert!(is_tag_line("2AC?") && !is_tag_line("2AC") && !is_tag_line("2AC? 2AC?x"));
 }
 
 // The longest tag line is line 3 of a full block with every tag: `FP?` joins the order right after
-// `ID?`. `GND` and `GND?` never show together (a policy replaces both ground bits with one), so
-// the maximum is 50 bytes: the 46 of the other tags and ` FP?`. The text allowance per
-// target (128 bytes) holds it: 8 + 11 + 50 + 27 = 96.
+// `ID?` (and `2AC?` joins right after `ID?`). `GND` and `GND?` never show together (a policy
+// replaces both ground bits with one), so the maximum is 55 bytes: the 51 of the other tags and
+// ` FP?`. The text allowance per target (129 bytes) holds it: 8 + 11 + 55 + 27 = 101.
 // REQ: OA-DSP-085
 // REQ: OA-DSP-098
 #[test]
-fn the_longest_tag_line_is_fifty_bytes() {
+fn the_longest_tag_line_is_fifty_five_bytes() {
     let every = T_COAST
         | T_UNCERTAIN
         | T_CS_CONFLICT
         | T_RADAR_DISAGREES
         | T_MOVE_UNCONFIRMED
         | T_IDENTITY_UNCONFIRMED
+        | T_TWO_AIRCRAFT
         | T_FLIGHT_PLAN_DOUBT
         | T_LOW_QUALITY
         | T_GROUND_UNKNOWN;
     let line = tags(every, true, true);
-    assert_eq!(line.len(), 50, "{line}");
-    assert_eq!(tags(every & !T_FLIGHT_PLAN_DOUBT, true, true).len(), 46);
+    assert_eq!(line.len(), 55, "{line}");
+    assert_eq!(tags(every & !T_FLIGHT_PLAN_DOUBT, true, true).len(), 51);
     // A full block carrying it is drawn whole: no text is clipped.
     let mut t = measured(1);
     t.flags = every & !T_FLIGHT_PLAN_DOUBT;
@@ -1862,7 +1909,7 @@ fn the_longest_tag_line_is_fifty_bytes() {
         true,
     );
     assert_eq!(st.text_clipped, 0);
-    assert!(block_lines(&l).iter().any(|row| row.len() == 50));
+    assert!(block_lines(&l).iter().any(|row| row.len() == 55));
 }
 
 // `policy_flags` is `effective_flags` and the doubt bit, set whether or not it already is.
@@ -1970,8 +2017,8 @@ fn the_short_line_is_empty_exactly_when_no_doubt_is_active() {
     assert_eq!(text_str(&b), "");
 }
 
-// The flags a target may carry are the nine of this module (bits 1 to 256) and the two
-// measurement-age flags; the other bits above them are refused.
+// The flags a target may carry are the nine of this module (bits 1 to 256), the two
+// measurement-age flags and the two-aircraft flag; the other bits above them are refused.
 // REQ: OA-DSP-085
 #[test]
 fn every_doubt_flag_is_accepted_and_an_unknown_bit_is_refused() {
@@ -1984,8 +2031,9 @@ fn every_doubt_flag_is_accepted_and_an_unknown_bit_is_refused() {
     let mut t = plain(ORD.0, ORD.1);
     t.flags = T_CS_CONFLICT;
     assert!(targets_push(&mut set, &t).is_ok());
-    // Bit 9 (`FP?`) is the policy's; bits 10 and 11 are the measurement-age flags.
-    for bit in [9, 13, 14, 15] {
+    // Bit 9 (`FP?`) and 13 (`DUP`) are not a target's own; bits 10 and 11 are the measurement-age
+    // flags, bit 12 the conflict-alert inhibit and bit 14 the two-aircraft flag.
+    for bit in [9, 13, 15] {
         t.flags = 1 << bit;
         assert!(targets_push(&mut set, &t).is_err(), "bit {bit}");
     }
@@ -2124,7 +2172,7 @@ fn accepted(t: &Target) -> bool {
 #[test]
 fn the_known_and_doubt_flag_sets_hold_exactly_their_bits() {
     let mut t = measured(1);
-    // The known set: bits 0 to 8 and 10, 11 (a target alone never carries 9).
+    // The known set: bits 0 to 8, 10, 11 and 14 (a target alone never carries 9, 12 or 13).
     let known = [
         T_COAST,
         T_UNCERTAIN,
@@ -2138,6 +2186,7 @@ fn the_known_and_doubt_flag_sets_hold_exactly_their_bits() {
         T_MEASUREMENT_OLD,
         T_MEASUREMENT_AGE_UNKNOWN,
         T_CA_INHIBITED,
+        T_TWO_AIRCRAFT,
     ];
     t.meas_age_s = MEAS_OLD_S;
     for bit in 0..16 {
@@ -2148,20 +2197,20 @@ fn the_known_and_doubt_flag_sets_hold_exactly_their_bits() {
     t.flags = known.iter().fold(0, |a, f| a | f) & !T_MEASUREMENT_AGE_UNKNOWN;
     assert!(accepted(&t));
     // The doubt set: every flag but the callsign conflict, the policy's `FP?` included.
-    assert_eq!(DOUBT_FLAGS, 0x3FFB);
+    assert_eq!(DOUBT_FLAGS, 0x7FFB);
     for bit in 0..16 {
         assert_eq!(
             doubt_tags_present(1 << bit),
-            (1u16 << bit) & 0x3FFB != 0,
+            (1u16 << bit) & 0x7FFB != 0,
             "bit {bit}"
         );
-        assert_eq!(DOUBT_FLAGS & (1 << bit) != 0, (1u16 << bit) & 0x3FFB != 0);
+        assert_eq!(DOUBT_FLAGS & (1 << bit) != 0, (1u16 << bit) & 0x7FFB != 0);
     }
     let mut b = text_new();
     doubt_tags_text(&mut b, !0, MEAS_OLD_S, false);
     assert_eq!(
         text_str(&b),
-        "CST OLD 30 OLD? UNC RADAR? MOV? ID? FP? LQ GND GND? CI DUP"
+        "CST OLD 30 OLD? UNC RADAR? MOV? ID? 2AC? FP? LQ GND GND? CI DUP"
     );
 }
 

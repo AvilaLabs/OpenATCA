@@ -32,7 +32,7 @@ use oa_display::core::traffic::{
     IDENT_OBSERVED, IDENT_UNKNOWN, MAX_REACQ_AGE_S, MAX_TRAIL, MEAS_AGE_99_PLUS, MEAS_OLD_S,
     NO_ALT, NO_IDENT, NO_IDENT_NS, NO_REACQ, NO_U16, T_COAST, T_CS_CONFLICT,
     T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MEASUREMENT_AGE_UNKNOWN, T_MEASUREMENT_OLD,
-    T_MOVE_UNCONFIRMED, T_RADAR_DISAGREES, T_UNCERTAIN,
+    T_MOVE_UNCONFIRMED, T_RADAR_DISAGREES, T_TWO_AIRCRAFT, T_UNCERTAIN,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -43,21 +43,24 @@ const MPS_TO_KT: f64 = 1.0 / 0.514_444_444_444;
 const MIN_TRACK_KT: f64 = 1.0;
 
 /// [`RowColumns::flags`] and [`Row::flags`]: the track is coasting.
-pub const RF_COAST: u8 = 1;
+pub const RF_COAST: u16 = 1;
 /// The row has an altitude.
-pub const RF_HAS_ALT: u8 = 2;
+pub const RF_HAS_ALT: u16 = 2;
 /// The row is one at which the track was reacquired.
-pub const RF_REACQUIRED: u8 = 4;
+pub const RF_REACQUIRED: u16 = 4;
 /// The position is uncertain.
-pub const RF_UNCERTAIN: u8 = 8;
+pub const RF_UNCERTAIN: u16 = 8;
 /// A radar plot contradicted the track's address association; the track position was not changed.
-pub const RF_RADAR_DISAGREES: u8 = 16;
+pub const RF_RADAR_DISAGREES: u16 = 16;
 /// The track's last move is not yet confirmed by a second report.
-pub const RF_MOVE_UNCONFIRMED: u8 = 32;
+pub const RF_MOVE_UNCONFIRMED: u16 = 32;
 /// The track's key is a radar handle without a confirmed aircraft address.
-pub const RF_IDENTITY_UNCONFIRMED: u8 = 64;
+pub const RF_IDENTITY_UNCONFIRMED: u16 = 64;
 /// The latest report applied to the track fails the 14 CFR 91.227 quality bar.
-pub const RF_LOW_QUALITY: u8 = 128;
+pub const RF_LOW_QUALITY: u16 = 128;
+/// Two radars report different codes on this radar-only track (the tracker's `O_CODE_CONFLICT`);
+/// the display shows the tag `2AC?`. The first flag above the low byte.
+pub const RF_CODE_CONFLICT: u16 = 256;
 
 /// Most distinct addresses the store holds. Analysis: the tracker holds at most 4096 tracks at a
 /// time (`DEFAULT_CONFIG.max_tracks`); a clip window of up to a day can see every address in the
@@ -143,7 +146,7 @@ pub struct RowColumns<'a> {
     /// Vertical rate, feet per minute, or `NO_VRATE` (see `oa_display::core::traffic`) when the tracker does not stand behind one.
     pub vrate_fpm: &'a [i16],
     /// `RF_*` bits.
-    pub flags: &'a [u8],
+    pub flags: &'a [u16],
     /// Unix ns of the newest measurement applied to the track, or 0 when there is none. `None`
     /// when the input has no such column: every row then has an unknown measurement age.
     pub meas_ns: Option<&'a [i64]>,
@@ -201,7 +204,7 @@ pub struct Row {
     /// Vertical rate, feet per minute, or `NO_VRATE`.
     pub vrate_fpm: i16,
     /// `RF_*` bits.
-    pub flags: u8,
+    pub flags: u16,
     pub ident_conflict: u8,
 }
 const _: () = assert!(core::mem::size_of::<Row>() == 48);
@@ -223,7 +226,7 @@ pub(crate) struct AddrRows {
     pub(crate) gs_dkt: Vec<u16>,
     pub(crate) track_ddeg: Vec<u16>,
     pub(crate) vrate_fpm: Vec<i16>,
-    pub(crate) flags: Vec<u8>,
+    pub(crate) flags: Vec<u16>,
     /// The times of the rows flagged `RF_REACQUIRED`, in time order once finished: the newest one
     /// at or before a time is found by binary search (C7).
     pub(crate) reacq_t: Vec<i64>,
@@ -526,6 +529,7 @@ fn target_of(
         (RF_RADAR_DISAGREES, T_RADAR_DISAGREES),
         (RF_MOVE_UNCONFIRMED, T_MOVE_UNCONFIRMED),
         (RF_IDENTITY_UNCONFIRMED, T_IDENTITY_UNCONFIRMED),
+        (RF_CODE_CONFLICT, T_TWO_AIRCRAFT),
         (RF_LOW_QUALITY, T_LOW_QUALITY),
     ] {
         if row.flags & from != 0 {

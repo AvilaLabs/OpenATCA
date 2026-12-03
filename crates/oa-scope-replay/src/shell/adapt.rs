@@ -4,8 +4,9 @@
 //! `O_*` bits to the core's `RF_*` bits), with no decision in it.
 
 use crate::core::rows::{
-    CallsignStats, Callsigns, RowColumns, RowsError, RF_COAST, RF_HAS_ALT, RF_IDENTITY_UNCONFIRMED,
-    RF_LOW_QUALITY, RF_MOVE_UNCONFIRMED, RF_RADAR_DISAGREES, RF_REACQUIRED, RF_UNCERTAIN,
+    CallsignStats, Callsigns, RowColumns, RowsError, RF_COAST, RF_CODE_CONFLICT, RF_HAS_ALT,
+    RF_IDENTITY_UNCONFIRMED, RF_LOW_QUALITY, RF_MOVE_UNCONFIRMED, RF_RADAR_DISAGREES,
+    RF_REACQUIRED, RF_UNCERTAIN,
 };
 use crate::store::callsigns_build;
 use oa_adsb::Reports;
@@ -15,8 +16,8 @@ use oa_feed::health::{FeedHealth, STATE_CONNECTED, STATE_DISCONNECTED, STATE_UNK
 use oa_track::fusion::FusionStats;
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
-    r95_m_of, TrackOutput, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
-    O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED, O_UNCERTAIN,
+    r95_m_of, TrackOutput, O_COAST, O_CODE_CONFLICT, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
+    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED, O_UNCERTAIN,
 };
 
 /// Caller-supplied feed freshness limits. The slow threshold is inclusive for `Slow`; the lost
@@ -148,7 +149,7 @@ pub fn radar_work_notice(previous: &FusionStats, current: &FusionStats) -> Optio
 pub struct ColumnBuf {
     r95_m: Vec<f64>,
     vrate_fpm: Vec<i16>,
-    flags: Vec<u8>,
+    flags: Vec<u16>,
     meas_ns: Vec<i64>,
 }
 
@@ -182,7 +183,7 @@ pub fn meas_time_of(index: &MeasIndex, addr: u32, t_ns: i64) -> i64 {
 }
 
 /// The `RF_*` bits of the tracker's `O_*` bits.
-pub fn row_flags(o: u16) -> u8 {
+pub fn row_flags(o: u16) -> u16 {
     let mut f = 0;
     for (from, to) in [
         (O_COAST, RF_COAST),
@@ -192,6 +193,7 @@ pub fn row_flags(o: u16) -> u8 {
         (O_RADAR_DISAGREES, RF_RADAR_DISAGREES),
         (O_MOVE_UNCONFIRMED, RF_MOVE_UNCONFIRMED),
         (O_IDENTITY_UNCONFIRMED, RF_IDENTITY_UNCONFIRMED),
+        (O_CODE_CONFLICT, RF_CODE_CONFLICT),
         (O_LOW_QUALITY, RF_LOW_QUALITY),
     ] {
         if o & from != 0 {

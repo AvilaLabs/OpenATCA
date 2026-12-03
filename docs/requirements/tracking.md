@@ -717,7 +717,8 @@ This check is a library. No product binary runs it yet, and it never removes or 
     from a clear one.
   - **Limits.** Codes ending in 00, 1200, and absent, garbled or invalid codes never count, so the flag can't
     see two aircraft on the same code or with no code (OA-TRK-323). The flag is above the low byte, so the
-    canonical row, the output digest and spill files don't hold it, and no scope draws it yet.
+    canonical row, the output digest and spill files don't hold it. The scopes draw it as the tag `2AC?`
+    (OA-DSP-131); no row with it reaches a scope yet, as fusion feeds none.
 - **OA-TRK-430** A tracker output table made with `output_new_with_meas` carries one more column, `meas_ns`, with one
   entry per row: the time of the newest measurement the tracker applied to the track when it wrote the row, taken
   from the track's own last-update time. A measurement the tracker refused (position gate, plausibility, a failed
