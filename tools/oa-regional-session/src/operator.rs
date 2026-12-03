@@ -24,6 +24,16 @@ pub const MAX_RECORDING_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SCRIPT_BYTES: usize = 64 * 1024;
 pub const MAX_SCRIPT_ACTIONS: usize = 4096;
 pub const MAX_ACTION_BYTES: usize = 128;
+/// The longest line of a conflict-alert control command (`crate::ca_console`), in bytes.
+///
+/// Derivation, longest legal form of each verb with its widest fields: `TERRAIN_INHIBIT ` 16, a
+/// principal of 20 digits and a space 21, `configure ` 10, seconds of 10 digits 11, two altitudes
+/// of 11 characters (`-2147483648`) and a space each 24, 32 vertices of `-90.0000000,-180.0000000`
+/// (24) joined by 31 slashes 799 with a space 800, and a reason of 32: 16, 21, 10, 11, 24, 800 and
+/// 32 make 914. `CA_GROUP` is shorter: 9, 21, 10, 11, (64 addresses of 7 hex digits and 63
+/// commas = 511), 1 and 32 make 595. 1,024 holds both with room for extra white space; every other
+/// action keeps [`MAX_ACTION_BYTES`].
+pub const MAX_CONTROL_ACTION_BYTES: usize = 1024;
 pub const MAX_OPERATOR_QUEUE: usize = 8;
 /// How long an entry's own result stays on the console row, in recorded nanoseconds.
 const RESULT_SHOW_NS: i64 = 5_000_000_000;
@@ -261,13 +271,27 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     })
 }
 
+/// The most bytes a line may hold: [`MAX_CONTROL_ACTION_BYTES`] when it starts with a control verb
+/// (`CA_GROUP`, `CA_INHIBIT`, `TERRAIN_INHIBIT`, `CA_REMOVE`), else [`MAX_ACTION_BYTES`].
+pub fn action_limit(line: &str) -> usize {
+    let verb = line.split_ascii_whitespace().next().unwrap_or("");
+    if ["CA_GROUP", "CA_INHIBIT", "TERRAIN_INHIBIT", "CA_REMOVE"].contains(&verb) {
+        MAX_CONTROL_ACTION_BYTES
+    } else {
+        MAX_ACTION_BYTES
+    }
+}
+
 /// Parse the ASCII command grammar. Empty lines are ignored; every nonempty row is one action.
 pub fn parse_action(line: &str) -> Result<Action, String> {
-    if line.len() > MAX_ACTION_BYTES
+    let limit = action_limit(line);
+    if line.len() > limit
         || !line.is_ascii()
         || line.bytes().any(|b| b.is_ascii_control() && b != b'\t')
     {
-        return Err("action must be at most 128 printable ASCII bytes".into());
+        return Err(format!(
+            "action must be at most {limit} printable ASCII bytes"
+        ));
     }
     let fields: Vec<_> = line.split_ascii_whitespace().collect();
     if let Some(parsed) = crate::ca_console::parse_control(&fields) {
@@ -2398,11 +2422,14 @@ pub fn run_device_session(
                                     }
                                     _ => {
                                         if let Some(ch) = key_ascii(record.event, shift) {
-                                            if line.len() < MAX_ACTION_BYTES {
+                                            let limit = action_limit(&line);
+                                            if line.len() < limit {
                                                 line.push(ch);
                                             } else {
                                                 runner.reject_input(
-                                                    "command line exceeds 128 ASCII bytes",
+                                                    &format!(
+                                                        "command line exceeds {limit} ASCII bytes"
+                                                    ),
                                                     clock_stamp(start)?,
                                                 )?;
                                                 line.clear();
@@ -3324,13 +3351,13 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(output);
     }
 
-    /// A runner on the conflict rows with a facility preset that allows a 60 s suppression, military
+    /// A runner on the conflict rows with a facility preset that allows a 120 s suppression, military
     /// group suppression and a 60 s area inhibit up to 5 degrees across, and a registry of principal
     /// 51 (operate), 52 (monitor) and 53 (configure). Test values, not facility minima.
     fn control_runner(name: &str) -> (SessionRunner, PathBuf) {
         let (mut runner, output) = runner_with_rows(name, 5_000_000_000, &conflict_rows());
         let (model, model_sha, _) = load_model(&crate::cli::ModelSource::Synthetic).unwrap();
-        let preset = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=60000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
+        let preset = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=120000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=60000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
         runner.runtime = crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
             model,
             model_sha,
@@ -3350,7 +3377,7 @@ mod entry_console_tests {
                 audit_log: output.join(ENTRY_AUDIT_FILE),
                 checkpoint: oa_audit_core::genesis(),
                 registry: oa_audit_core::parse_principal_registry(
-                    b"OACERT-LOCAL-PRINCIPALS-V1\n51\toperate\n52\tmonitor\n53\tconfigure\n",
+                    b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n51\toperate\n52\tmonitor\n53\tconfigure\n",
                 )
                 .unwrap(),
             },
@@ -3404,7 +3431,7 @@ mod entry_console_tests {
             ("CA_GROUP 0 operate 60 ABC101,ABC102 EXERCISE", "audit principal and timestamp must be positive"),
             ("CA_GROUP 51 configure 60 ABC101,ABC102 EXERCISE", "the principal's role is Operate, not the Configure claimed"),
             ("CA_GROUP 53 operate 60 ABC101,ABC102 EXERCISE", "the principal's role is Configure, not the Operate claimed"),
-            ("CA_GROUP 51 operate 61 ABC101,ABC102 EXERCISE", "the duration exceeds the facility maximum suppression"),
+            ("CA_GROUP 51 operate 121 ABC101,ABC102 EXERCISE", "the duration exceeds the facility maximum suppression"),
             ("CA_GROUP 51 operate 60 ABC101 EXERCISE", "a group needs two to 64 tracks"),
             ("CA_INHIBIT 53 configure 60 0 60000 30.0,-88.0/42.0,-88.0/42.0,-86.0 EXERCISE", "the area exceeds the facility extent limit"),
             ("CA_INHIBIT 53 configure 61 0 60000 40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0 EXERCISE", "the duration exceeds the facility maximum"),
@@ -3508,6 +3535,104 @@ mod entry_console_tests {
         let _ = area;
         assert_eq!(audit_records(&runner, &output), 5);
         let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: the actor, unit 1, suppresses the pair with ABC102 (principal 1 is `operate`),
+    // which marks both blocks `CI`. Principal 53 then names the number as a group and is refused
+    // with the actual kind, audited, and both blocks keep the mark; naming it as a pair ends it and
+    // the marks go at the next frame. The chain holds the suppression, the refusal and the
+    // removal, 3 records.
+    #[test]
+    fn a_console_removal_of_a_pair_names_its_kind() {
+        let (mut runner, output) = control_runner("ca-control-pair");
+        run(&mut runner, 0, "SELECT ABC101");
+        run(&mut runner, 0, "ACTOR 1");
+        run(&mut runner, 0, "CA_SUPPRESS ABC102");
+        let outcome = last_control(&runner);
+        let id: u32 = outcome
+            .strip_prefix("CA_SUPPRESS 00ABC101 00ABC102 ACCEPTED ")
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(u32::MAX);
+        assert_ne!(id, u32::MAX, "{outcome}");
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(ci_blocks(&runner), 2);
+        run(
+            &mut runner,
+            0,
+            &format!("CA_REMOVE 53 configure group {id} WRONG KIND"),
+        );
+        assert!(
+            last_control(&runner).ends_with(&format!(
+                "REFUSED: control {id} is a pair control, not a group control"
+            )),
+            "{}",
+            last_control(&runner)
+        );
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(ci_blocks(&runner), 2, "the refused removal ended nothing");
+        run(
+            &mut runner,
+            0,
+            &format!("CA_REMOVE 53 configure pair {id} DONE"),
+        );
+        assert!(
+            last_control(&runner)
+                .starts_with(&format!("CA_REMOVE pair {id} P53 ACCEPTED {id} AUDIT")),
+            "{}",
+            last_control(&runner)
+        );
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(ci_blocks(&runner), 0);
+        assert_eq!(audit_records(&runner, &output), 3);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: a control line is bounded by `MAX_CONTROL_ACTION_BYTES`, every other line by 128.
+    // The longest legal group (64 addresses of 7 digits, a 20 digit principal, `configure`, a 10
+    // digit duration and a 32 character reason) is 595 bytes and the longest legal polygon
+    // command (32 vertices, extreme altitudes) is 914; both parse. White space pads a legal line
+    // to exactly 1,024, which parses, and one byte more is refused with the bound named. The
+    // control verb only lifts the bound as the first word.
+    #[test]
+    fn a_control_line_has_its_own_bound_and_other_lines_keep_128() {
+        let reason = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+        let addresses = vec!["1ffffff"; 64].join(",");
+        let group =
+            format!("CA_GROUP 18446744073709551615 configure 4294967295 {addresses} {reason}");
+        assert_eq!(group.len(), 595);
+        assert!(matches!(parse_action(&group), Ok(Action::CaControl(_))));
+        let vertices = vec!["-90.0000000,-180.0000000"; 32].join("/");
+        let polygon = format!(
+            "TERRAIN_INHIBIT 18446744073709551615 configure 4294967295 -2147483648 -2147483648 {vertices} {reason}"
+        );
+        assert_eq!(polygon.len(), 914);
+        assert!(matches!(parse_action(&polygon), Ok(Action::CaControl(_))));
+        let padded = |n: usize| {
+            format!(
+                "{}{}",
+                polygon.replacen(" ", &" ".repeat(1 + n - polygon.len()), 1),
+                ""
+            )
+        };
+        assert_eq!(padded(1024).len(), 1024);
+        assert!(parse_action(&padded(1024)).is_ok());
+        assert_eq!(
+            parse_action(&padded(1025)),
+            Err("action must be at most 1024 printable ASCII bytes".to_owned())
+        );
+        let other = |n: usize| format!("SELECT ABC101{}", " ".repeat(n - 13));
+        assert!(parse_action(&other(128)).is_ok());
+        assert_eq!(
+            parse_action(&other(129)),
+            Err("action must be at most 128 printable ASCII bytes".to_owned())
+        );
+        let later_word = format!("NEXT {}", &group);
+        assert!(parse_action(&later_word).is_err());
+        assert_eq!(action_limit(&later_word), MAX_ACTION_BYTES);
+        assert_eq!(action_limit("  CA_REMOVE 1"), MAX_CONTROL_ACTION_BYTES);
+        assert_eq!(action_limit("CA_REMOVES 1"), MAX_ACTION_BYTES);
+        assert_eq!(action_limit(""), MAX_ACTION_BYTES);
     }
 
     #[test]
