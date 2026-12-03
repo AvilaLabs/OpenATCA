@@ -484,6 +484,42 @@ jobs:
         run: rm -rf target/debug/examples target/release/examples
       - name: Test
         run: cargo +1.89.0 test $(python3 .github/scripts/test_shard.py "${{ matrix.leg }}") --no-fail-fast --release --locked
+  # Peak memory of the 10,000-aircraft synthetic scale load must stay under a fixed limit, so a change cannot
+  # quietly grow it back (row w2-10). main 8609dc0 measured 53,096 KiB on this runner (memory measure run
+  # 47175547743, 3 Dec 2026); the limit is that plus about 5%. Synthetic data only.
+  memory-limit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MEMORY_LIMIT_KIB: 56000
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Peak memory at 10,000 aircraft is under the limit
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v target/release/regional-scale-load --variant conus --aircraft 10000 --seconds 600 \
+            > "$RUNNER_TEMP/scale.out" 2> "$RUNNER_TEMP/scale.err"
+          hwm=$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/scale.err" | awk '{print $NF}')
+          printf 'peak resident %s KiB, limit %s KiB\n' "$hwm" "$MEMORY_LIMIT_KIB" | tee -a "$GITHUB_STEP_SUMMARY"
+          if (( hwm > MEMORY_LIMIT_KIB )); then
+            echo "::error::peak resident ${hwm} KiB is over the ${MEMORY_LIMIT_KIB} KiB limit (row w2-10)"
+            exit 1
+          fi
   # The requirements register (docs/requirements/) promises results are the same bits on every IEEE-754 machine (oa-math). The
   # golden-digest tests run here on a second architecture (aarch64) to prove it.
   arm:
