@@ -1404,3 +1404,27 @@ fn registration_report() {
     }
     panic!("\n{text}");
 }
+
+// REQ: OA-TRK-323
+#[test]
+fn the_counting_join_counts_nothing_when_off_and_never_joins_two_seen_aircraft() {
+    let c = |kind| Cell {
+        kind,
+        pair: near(),
+        sep_m: 0.5 * NM,
+        bias: 0.0,
+        err: false,
+        smooth: false,
+        code: 0,
+        reg: false,
+    };
+    let off = run(c(Kind::Single), 3, Mode::Local(400.0));
+    assert_eq!(off.count, oa_track::fusion::CountStats::default());
+    // Two aircraft each seen by both radars all the time: each radar holds two tracks in the
+    // gate, so the count never starts and nothing joins.
+    for seed in 1..=3 {
+        let o = run(c(Kind::Two), seed, Mode::Count(8));
+        assert_eq!(o.joins, 0, "seed {seed}");
+        assert!(o.count.reset_second > 0, "seed {seed}");
+    }
+}
