@@ -69,7 +69,7 @@ const RECORD_HEAD_BYTES: usize = 8 + 1 + 4;
 /// Largest record body: a recorded-hour cutoff is 8,192 events of under 600 bytes each.
 pub const MAX_RECORD_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Console text is at most 128 bytes (runtime bound); the log refuses more.
-const MAX_CONSOLE_BYTES: usize = 128;
+pub(crate) const MAX_CONSOLE_BYTES: usize = 128;
 
 /// One input the session consumes, in the form it is logged.
 // A7.2: cold enum, size guard waived; one per record.

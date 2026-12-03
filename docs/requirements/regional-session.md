@@ -240,6 +240,22 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   (run 47027385324): the log added a median of 5.8 to 5.9 ms to a frame and at most 95 ms, with a sync of up to
   232 ms beside it. A sync longer than the step still delays the frame by the difference. One runner and one
   kind of disk; not measured on a physical disk.
+- **OA-REG-079** `regional-scale-load --recovery DIR` measures how long a session takes to rebuild itself from
+  its input log. It runs the synthetic scale load (no recording, no FAA data) for the warm-up and the measured
+  seconds, one logged receipt cutoff per second, with a file-backed input log and its evidence file in the new
+  directory DIR, then builds a new runtime and replays the log from the file on disk with the session's own
+  replay (`OA-REG-077`); a second replay covers only the log up to the first published frame. It prints the
+  session seconds, the records, the log bytes, the live wall time (the cutoffs applied with the log's syncs,
+  batch generation left out), the wall time of the replay with its runtime setup and replay times apart, the
+  replay speed as session seconds per wall second of that whole replay, the wall time to the first frame, and
+  whether every evidence line, frame digests included, equalled the live run's. A mismatch or a log that stops
+  exits 1, and the log and its evidence stay in DIR; a match removes them unless `--keep` is given.
+  `--recovery-replay LOG` replays a kept log in a fresh process of the same binary, which is the figure for a
+  restart; `--recovery` itself replays in the live run's process, because starting a child process needs a
+  `seal-allow` that is not added here, and its report says so. Speed is exact integer arithmetic in
+  thousandths and prints truncated to milliseconds; a replay of 0 ns prints its speed as unknown with that
+  reason. The file was just written, so the operating system's page cache is warm unless the caller drops it.
+  No checkpoint is used and no time limit is enforced: the tool reports a number.
 
 ## Recorded-day streaming (oa-regional-session)
 

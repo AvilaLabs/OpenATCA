@@ -4424,6 +4424,12 @@
       "function": "synthetic_truth_and_offline_scoring",
       "register_clause": "The scorecard prints an ESASSP block after its existing lines, each metric with its limit from EUROCONTROL-SPEC-0147 Ed 1.3 Vol 1 Tables 3 and 4 and a pass or fail. The expected update period is the scoring step (6 s). It reports position RMS per flight against 300 and 500 m and the recommended 210 and 350 m (R4), passing only when every tracked flight meets the limit; probability of update per flight against 97% (R2); the share of positions after a gap over 3 periods against 0.5% (R3), a hole in the truth not counting as a gap; falsely confirmed tracks with at least 3 reports that never claim a truth flight, per hour, near a true track within 9 NM against 1 per hour and within 7 NM against 2 per hour (R20), with those away and those with fewer reports counted apart; incorrect identity against 0.1% (R15), comparing Mode A always and the address only for an aircraft-address key; and identity change delay against 15 s and 24 s (R13), a change never shown failing. Swaps and duplicate tracks are printed from the scorecard's own counts with a target of 0. No flight is excluded for being short, and R2's data-age condition is not applied; both are stated in the block's header.",
       "rationale": "The scorecard measures tracking quality offline against a published standard. It reads output rows and truth only and changes nothing the tracker or the safety nets produce."
+    },
+    {
+      "id": "OA-REG-079",
+      "function": "offline_encounter_and_migration_evaluation",
+      "register_clause": "`regional-scale-load --recovery DIR` runs the synthetic scale load with a file-backed input log, replays the log from the file on a new runtime with the session's own replay (a kept log can be replayed in a fresh process of the binary), and reports session seconds, records, log bytes, live and replay wall times, replay speed in session seconds per wall second, the time to the first published frame and whether every evidence line, frame digests included, equalled the live run's. A mismatch exits 1. It writes only into the directory it is given, uses no checkpoint and enforces no time limit.",
+      "rationale": "Measurement tooling: it runs outside any session, changes no product behaviour or log byte, and only reports how long a replay takes; the replay it times is the one the session already has."
     }
   ],
   "unclassified_requirement_policy": {

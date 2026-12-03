@@ -3404,6 +3404,10 @@ mod native_state_tests {
 }
 
 #[cfg(test)]
+#[path = "operator_log_limit_tests.rs"]
+mod log_limit_tests;
+
+#[cfg(test)]
 mod entry_console_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
