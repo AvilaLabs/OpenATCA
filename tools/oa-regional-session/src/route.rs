@@ -1262,7 +1262,8 @@ pub struct ClearanceEvidence {
 pub fn clearance_evidence(view: &SharedFlightView) -> ClearanceEvidence {
     ClearanceEvidence {
         clearance: clearance_value(view),
-        in_doubt: view.in_doubt(oa_flight::DOUBT_ASSIGNED | oa_flight::DOUBT_INTERIM),
+        in_doubt: view.in_doubt(oa_flight::DOUBT_ASSIGNED)
+            || view.in_doubt(oa_flight::DOUBT_INTERIM),
     }
 }
 
