@@ -79,9 +79,9 @@ use crate::types::{
     check_config, ident_conflict_level, log_new, output_push, Measurement, OutRow, PredictError,
     TrackError, TrackLog, TrackOutput, TrackerConfig, TrackerStats, END_DROPPED, END_FLUSHED,
     END_TENTATIVE, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_COAST,
-    O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED,
-    O_TICK, O_UNCERTAIN, RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION,
-    REF_POS_COV, REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
+    O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES,
+    O_REACQUIRED, O_TICK, O_UNCERTAIN, RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS,
+    REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
 };
 use crate::vfilter::{VFilter, VModel};
 
@@ -130,6 +130,9 @@ pub struct Tracker {
     last_ns: Vec<i64>,
     /// Rows of the track up to this time carry [`O_RADAR_DISAGREES`]; `i64::MIN` for none.
     disagree_until_ns: Vec<i64>,
+    /// Non-zero while the fusion layer says two radars' Mode 3/A codes disagree on the track:
+    /// its rows carry [`O_CODE_CONFLICT`].
+    code_conflict: Vec<u8>,
     /// The track's own expected update interval; 0 for the configuration's (the fusion layer sets
     /// it from the scan periods of the radars that update the track).
     expected_ns: Vec<i64>,
@@ -210,6 +213,7 @@ pub fn tracker_checkpoint(t: &Tracker) -> Option<Tracker> {
         confirmed_ns: crate::checkpoint_vec(&t.confirmed_ns, t.confirmed_ns.len())?,
         last_ns: crate::checkpoint_vec(&t.last_ns, t.last_ns.len())?,
         disagree_until_ns: crate::checkpoint_vec(&t.disagree_until_ns, t.disagree_until_ns.len())?,
+        code_conflict: crate::checkpoint_vec(&t.code_conflict, t.code_conflict.len())?,
         expected_ns: crate::checkpoint_vec(&t.expected_ns, t.expected_ns.len())?,
         updates: crate::checkpoint_vec(&t.updates, t.updates.len())?,
         hits: crate::checkpoint_vec(&t.hits, t.hits.len())?,
@@ -325,6 +329,7 @@ pub fn tracker_new(cfg: &TrackerConfig) -> Result<Tracker, TrackError> {
         confirmed_ns: vec![i64::MIN; n],
         last_ns: vec![0; n],
         disagree_until_ns: vec![i64::MIN; n],
+        code_conflict: vec![0; n],
         expected_ns: vec![0; n],
         updates: vec![0; n],
         hits: vec![0; n],
@@ -414,6 +419,7 @@ pub struct TrackerBuffers<'a> {
     pub confirmed_ns: &'a Vec<i64>,
     pub last_ns: &'a Vec<i64>,
     pub disagree_until_ns: &'a Vec<i64>,
+    pub code_conflict: &'a Vec<u8>,
     pub expected_ns: &'a Vec<i64>,
     pub updates: &'a Vec<u32>,
     pub hits: &'a Vec<u8>,
@@ -452,6 +458,7 @@ pub fn tracker_buffers(t: &Tracker) -> TrackerBuffers<'_> {
         confirmed_ns: &t.confirmed_ns,
         last_ns: &t.last_ns,
         disagree_until_ns: &t.disagree_until_ns,
+        code_conflict: &t.code_conflict,
         expected_ns: &t.expected_ns,
         updates: &t.updates,
         hits: &t.hits,
@@ -480,7 +487,7 @@ pub fn tracker_buffers(t: &Tracker) -> TrackerBuffers<'_> {
 /// is provided by the separate counting-allocator gate. Test-only because allocator-selected
 /// capacities are not a pure algorithm output (RULESET B8).
 #[cfg(test)]
-fn tracker_buffer_capacities(t: &Tracker) -> [usize; 36] {
+fn tracker_buffer_capacities(t: &Tracker) -> [usize; 37] {
     [
         t.held.capacity(),
         t.key.capacity(),
@@ -492,6 +499,7 @@ fn tracker_buffer_capacities(t: &Tracker) -> [usize; 36] {
         t.confirmed_ns.capacity(),
         t.last_ns.capacity(),
         t.disagree_until_ns.capacity(),
+        t.code_conflict.capacity(),
         t.expected_ns.capacity(),
         t.updates.capacity(),
         t.hits.capacity(),
@@ -534,6 +542,7 @@ fn tracker_payload_bytes_theoretical(t: &Tracker) -> usize {
         + t.confirmed_ns.len() * core::mem::size_of::<i64>()
         + t.last_ns.len() * core::mem::size_of::<i64>()
         + t.disagree_until_ns.len() * core::mem::size_of::<i64>()
+        + t.code_conflict.len() * core::mem::size_of::<u8>()
         + t.expected_ns.len() * core::mem::size_of::<i64>()
         + t.updates.len() * core::mem::size_of::<u32>()
         + t.hits.len() * core::mem::size_of::<u8>()
@@ -866,6 +875,17 @@ pub fn tracker_note_radar_disagreement(t: &mut Tracker, key: u32, until_ns: i64)
     true
 }
 
+/// Sets or clears the code-conflict mark of the track of `key`: while set, its rows carry
+/// [`O_CODE_CONFLICT`]. Nothing else about the track changes. Returns whether there is such a
+/// track.
+pub fn tracker_set_code_conflict(t: &mut Tracker, key: u32, on: bool) -> bool {
+    let Some(slot) = lookup(t, key) else {
+        return false;
+    };
+    put(&mut t.code_conflict, slot, u8::from(on));
+    true
+}
+
 /// The newest update time any track has had (`i64::MIN` before any): at least that of the newest
 /// live track, and equal to it until the track that had it ends.
 pub fn tracker_newest_update_ns(t: &Tracker) -> i64 {
@@ -909,6 +929,7 @@ fn track_begin(t: &mut Tracker, slot: usize, m: &Measurement) -> bool {
     put(&mut t.hits, slot, 1);
     put(&mut t.confirmed_ns, slot, i64::MIN);
     put(&mut t.disagree_until_ns, slot, i64::MIN);
+    put(&mut t.code_conflict, slot, 0);
     put(&mut t.expected_ns, slot, 0);
     put(&mut t.state, slot, TENTATIVE);
     maybe_confirm(t, slot, m.toa_ns);
@@ -1026,6 +1047,9 @@ fn emit_kind(
     }
     if at_ns <= col(&t.disagree_until_ns, slot, i64::MIN) {
         row.flags |= O_RADAR_DISAGREES;
+    }
+    if col(&t.code_conflict, slot, 0) != 0 {
+        row.flags |= O_CODE_CONFLICT;
     }
     output_push(out, &row);
 }
@@ -3091,7 +3115,7 @@ mod tests {
         assert!(t.log.overflow > 0);
         assert!(t.stats.capacity_refused > 0);
         assert!(t.stats.refiltered > 0);
-        assert_eq!(before.len(), 36);
+        assert_eq!(before.len(), 37);
         assert_eq!(before, tracker_buffer_capacities(&t));
     }
 

@@ -434,6 +434,11 @@ pub const O_MOVE_UNCONFIRMED: u16 = 128;
 /// not ADS-B. The track is real and shown; the row also carries [`O_UNCERTAIN`]. The flag clears
 /// with the next applied report that passes the bar.
 pub const O_LOW_QUALITY: u16 = 256;
+/// Two radars each report a stable, different discrete Mode 3/A code on plots applied to this
+/// radar-only track (see `oa_track::code_conflict`): the track may be two aircraft joined into
+/// one. Nothing about the track's position or state changes; a display must show it. Like
+/// [`O_LOW_QUALITY`] it lies above the low byte that the canonical row and the output digest hold.
+pub const O_CODE_CONFLICT: u16 = 512;
 
 /// Output rows, struct-of-arrays (A3), bounded: a push past the capacity is counted in
 /// `overflow` and the row is lost (C2). The consumer calls [`crate::output_clear`] after reading.

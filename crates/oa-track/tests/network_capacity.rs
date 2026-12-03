@@ -42,7 +42,7 @@ use oa_track::radar::RadarPlot;
 use oa_track::DEFAULT_CONFIG;
 use oa_track::{
     output_clear, to_e7, tracker_live, tracker_predict, Measurement, TrackerStats, NONE_I32,
-    NO_IDENT, O_IDENTITY_UNCONFIRMED, RADAR_KEY_BASE,
+    NO_IDENT, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, RADAR_KEY_BASE,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -1974,6 +1974,7 @@ fn twin_track_staggered_entry_report() {
 /// 10 s plus `offset_ns` and `delay_scans` scans later, until 300 s, with the world's noise.
 fn pair_plots(
     w: &World,
+    pair: (usize, usize),
     site: usize,
     label: u32,
     north_m: f64,
@@ -1986,7 +1987,7 @@ fn pair_plots(
     (delay_scans..24)
         .map(|k| {
             let t_ns = (10 + 12 * k) * NS + offset_ns + i64::from(label) * 10_000_000;
-            let (x, y) = pair_truth(w, north_m, t_ns);
+            let (x, y) = pair_truth(w, pair, north_m, t_ns);
             let (lat, lon) = unproject(&w.frame, x, y).unwrap();
             let (rho, az) = oa_track::radar::polar_of(&g, lat, lon, h);
             RadarPlot {
@@ -2002,10 +2003,10 @@ fn pair_plots(
         .collect()
 }
 
-fn pair_truth(w: &World, north_m: f64, t_ns: i64) -> (f64, f64) {
+fn pair_truth(w: &World, pair: (usize, usize), north_m: f64, t_ns: i64) -> (f64, f64) {
     (
-        (w.xy[7].0 + w.xy[8].0) / 2.0 + 120.0 * t_ns as f64 / 1e9,
-        w.xy[7].1 + 40_000.0 + north_m,
+        (w.xy[pair.0].0 + w.xy[pair.1].0) / 2.0 + 120.0 * t_ns as f64 / 1e9,
+        w.xy[pair.0].1 + 40_000.0 + north_m,
     )
 }
 
@@ -2020,19 +2021,32 @@ fn pair_run(
     split: bool,
     seed: u64,
 ) -> (usize, usize, usize, f64, usize, String) {
+    pair_run_at((7, 8), sep_m, delay_scans, split, seed)
+}
+
+/// [`pair_run`] for the two radars `pair` (the pair flies 40 km north of the first, midway
+/// between the two in east-west position).
+fn pair_run_at(
+    pair: (usize, usize),
+    sep_m: f64,
+    delay_scans: i64,
+    split: bool,
+    seed: u64,
+) -> (usize, usize, usize, f64, usize, String) {
     let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
     let w = world(16, 8);
     let mut rng = Rng::from_seed(seed);
     let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
     let north = [0.0, sep_m];
-    for (site, off) in [(7usize, 0i64), (8, NS / 10)] {
+    for (site, off) in [(pair.0, 0i64), (pair.1, NS / 10)] {
         for label in 0..2u32 {
-            if split && label as usize != site - 7 {
+            if split && label as usize != site - pair.0 {
                 continue;
             }
             let delay = if label == 1 { delay_scans } else { 0 };
             plots[site].extend(pair_plots(
                 &w,
+                pair,
                 site,
                 label,
                 north[label as usize],
@@ -2081,7 +2095,7 @@ fn pair_run(
                 })
                 .collect();
             let d = |p: (f64, f64), n: f64| {
-                let t = pair_truth(&w, n, until);
+                let t = pair_truth(&w, pair, n, until);
                 ((p.0 - t.0).powi(2) + (p.1 - t.1).powi(2)).sqrt()
             };
             scans += 1;
@@ -2114,6 +2128,311 @@ fn pair_run(
         st.cand_started, st.cand_confirmed, st.cand_expired, st.held, st.held_forced, st.unassigned
     );
     (live.len(), scans, failing, worst, mixed, text)
+}
+
+/// Geometry of the hidden pair: the range of each aircraft from both radars, the plot's sigma
+/// along and across the beam, and the track's own sigma after 100 s of one radar's plots; then the
+/// hidden-pair outcome by separation, for the radar pair 7 and 8 (far) and 8 and 9 (near).
+/// Report only: prints with `--nocapture`.
+// REQ: OA-TRK-323
+#[test]
+#[ignore = "report"]
+fn close_pair_geometry_report() {
+    for pair in [(7usize, 8usize), (8, 9)] {
+        let w = world(16, 8);
+        let (x, y) = pair_truth(&w, pair, 0.0, 100 * NS);
+        let h = 20_000.0 * oa_track::radar::FT_M;
+        let mut line = format!("pair {pair:?}:");
+        for site in [pair.0, pair.1] {
+            let g = oa_track::radar::radar_geom(&w.sites[site]);
+            let (lat, lon) = unproject(&w.frame, x, y).unwrap();
+            let (rho, _) = oa_track::radar::polar_of(&g, lat, lon, h);
+            let across = rho * SIGMA_AZ_DEG.to_radians();
+            line += &format!(
+                " radar {site} range {:.0} m ({:.1} NM) plot sigma along beam {:.0} m across beam {:.0} m;",
+                rho,
+                rho / 1852.0,
+                SIGMA_RANGE_M,
+                across
+            );
+        }
+        // Track sigma after 100 s of the first radar's plots of aircraft 1 alone.
+        let mut rng = Rng::from_seed(1);
+        let mut plots = pair_plots(&w, pair, pair.0, 0, 0.0, 0, 0, &mut rng);
+        plots.retain(|p| p.time_ns < 100 * NS);
+        let mut f = network_fusion(&w.sites, true, 4096);
+        let mut out = big_output();
+        assert!(fusion_plots_for_sensor(
+            &mut f,
+            w.sites[pair.0].sensor,
+            &plots
+        ));
+        fusion_advance(&mut f, 100 * NS, &mut out);
+        for (k, _) in tracker_live(fusion_tracker(&f)) {
+            let (row, _, _) = tracker_predict(fusion_tracker(&f), k, 100 * NS).unwrap();
+            line += &format!(
+                " track sigma east {:.0} m north {:.0} m",
+                f64::from(row.pos_cov_m2[0]).sqrt(),
+                f64::from(row.pos_cov_m2[2]).sqrt()
+            );
+        }
+        println!("{line}");
+        for delay in [1i64, 5] {
+            for nm in [0.5f64, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0] {
+                let mut cells = String::new();
+                for seed in [1u64, 2, 3] {
+                    let r = pair_run_at(pair, nm * 1852.0, delay, true, seed);
+                    cells += &format!(" [keys {} bad scans {}/{}]", r.0, r.2, r.1);
+                }
+                println!("pair {pair:?} delay {delay} sep {nm} NM:{cells}");
+            }
+        }
+    }
+}
+
+/// What one run of the pair with Mode 3/A codes saw. `first_flag_ns` is the time of the first row
+/// that carried [`O_CODE_CONFLICT`] (any key), with its key; `flagged_rows` counts such rows;
+/// `rows` is every (time, key, position, flags without that bit) row, for byte comparison.
+struct CodeRun {
+    live: Vec<u32>,
+    first_flag: Option<(i64, u32)>,
+    flagged_rows: usize,
+    rows: Vec<(i64, u32, i32, i32, u16)>,
+    stats: FusionStats,
+}
+
+/// The pair run of [`pair_run_at`] with a Mode 3/A code on every plot: `labels` are the aircraft
+/// flying (each the label of its plots), `split` makes radar `pair.0` see only label 0 and
+/// radar `pair.1` only label 1, and `code(site, label, plot_index, time_ns)` is the plot's code
+/// ([`oa_track::radar::NONE_CODE`] for none). 300 s, one second at a time.
+fn pair_code_run(
+    pair: (usize, usize),
+    sep_m: f64,
+    delay_scans: i64,
+    split: bool,
+    labels: &[u32],
+    seed: u64,
+    code: &dyn Fn(usize, u32, usize, i64) -> u16,
+) -> CodeRun {
+    let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    let w = world(16, 8);
+    let mut rng = Rng::from_seed(seed);
+    let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
+    let north = [0.0, sep_m];
+    for (site, off) in [(pair.0, 0i64), (pair.1, NS / 10)] {
+        for &label in labels {
+            if split && label as usize != site - pair.0 {
+                continue;
+            }
+            let delay = if label == 1 { delay_scans } else { 0 };
+            let mut own = pair_plots(
+                &w,
+                pair,
+                site,
+                label,
+                north[label as usize],
+                off,
+                delay,
+                &mut rng,
+            );
+            for (i, p) in own.iter_mut().enumerate() {
+                p.mode_a = code(site, label, i, p.time_ns);
+            }
+            plots[site].extend(own);
+        }
+        plots[site].sort_by_key(|p| p.time_ns);
+    }
+    let mut f = network_fusion(&w.sites, true, 4096);
+    let mut out = big_output();
+    let mut next = vec![0usize; plots.len()];
+    let mut run = CodeRun {
+        live: Vec::new(),
+        first_flag: None,
+        flagged_rows: 0,
+        rows: Vec::new(),
+        stats: FusionStats::default(),
+    };
+    for sec in 1..=300i64 {
+        let until = sec * NS;
+        for (si, list) in plots.iter().enumerate() {
+            let mut to = next[si];
+            while to < list.len() && list[to].time_ns < until {
+                to += 1;
+            }
+            if to > next[si] {
+                assert!(fusion_plots_for_sensor(
+                    &mut f,
+                    w.sites[si].sensor,
+                    &list[next[si]..to]
+                ));
+            }
+            next[si] = to;
+        }
+        fusion_advance(&mut f, until, &mut out);
+        for i in 0..out.addr.len() {
+            let flags = out.flags[i];
+            if flags & O_CODE_CONFLICT != 0 {
+                run.flagged_rows += 1;
+                run.first_flag.get_or_insert((out.t_ns[i], out.addr[i]));
+            }
+            run.rows.push((
+                out.t_ns[i],
+                out.addr[i],
+                out.lat_e7[i],
+                out.lon_e7[i],
+                flags & !O_CODE_CONFLICT,
+            ));
+        }
+        output_clear(&mut out);
+    }
+    run.live = tracker_live(fusion_tracker(&f))
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    run.stats = *fusion_stats(&f);
+    run
+}
+
+const CODE_A: u16 = 0o4321;
+const CODE_B: u16 = 0o2345;
+
+/// Codes by aircraft: label 0 squawks `CODE_A`, label 1 squawks `b`.
+fn by_label(b: u16) -> impl Fn(usize, u32, usize, i64) -> u16 {
+    move |_, label, _, _| if label == 0 { CODE_A } else { b }
+}
+
+// REQ: OA-TRK-323
+#[test]
+fn hidden_close_pair_with_different_discrete_codes_raises_the_flag_on_the_surviving_key() {
+    for delay in [1i64, 5] {
+        for nm in [0.5f64, 1.0] {
+            for seed in [1u64, 2, 3] {
+                let r = pair_code_run(
+                    (7, 8),
+                    nm * 1852.0,
+                    delay,
+                    true,
+                    &[0, 1],
+                    seed,
+                    &by_label(CODE_B),
+                );
+                let why = format!("delay {delay}, {nm} NM, seed {seed}");
+                // The stated limit: the second aircraft has no track of its own.
+                assert_eq!(r.live.len(), 1, "{why}: {:?}", r.stats);
+                let (t, key) = r.first_flag.expect(&why);
+                assert_eq!(key, r.live[0], "{why}");
+                // Radar 8's first plot of aircraft 2 is at 10 s plus the delay's scans, and it
+                // takes three of them; the flag is up within five scans of the start.
+                let start = (10 + 12 * delay) * NS;
+                assert!(t >= start, "{why}: {t}");
+                assert!(
+                    t <= start + 5 * PERIOD_NS,
+                    "{why}: {} s after the start",
+                    (t - start) / NS
+                );
+                assert_eq!(r.stats.code_conflict_onsets, 1, "{why}");
+                assert!(r.flagged_rows > 10, "{why}: {}", r.flagged_rows);
+            }
+        }
+    }
+}
+
+// REQ: OA-TRK-323
+#[test]
+fn hidden_close_pair_without_two_different_discrete_codes_raises_nothing() {
+    use oa_track::radar::NONE_CODE;
+    // The stated limit: the same code, the VFR code, an invalid code and no code on the second
+    // aircraft are all invisible to the detector (the pair is still hidden).
+    for (name, b) in [
+        ("same code", CODE_A),
+        ("1200", 0o1200),
+        ("invalid", 0o10001),
+        ("no code", NONE_CODE),
+        ("non-discrete", 0o4400),
+    ] {
+        let r = pair_code_run((7, 8), 1852.0, 1, true, &[0, 1], 1, &by_label(b));
+        assert_eq!(r.live.len(), 1, "{name}");
+        assert_eq!(r.flagged_rows, 0, "{name}");
+        assert_eq!(r.stats.code_conflict_onsets, 0, "{name}");
+    }
+    // Aircraft 1 with no code and aircraft 2 with a discrete one is also invisible.
+    let none_a =
+        |_: usize, label: u32, _: usize, _: i64| if label == 0 { NONE_CODE } else { CODE_B };
+    let r = pair_code_run((7, 8), 1852.0, 1, true, &[0, 1], 1, &none_a);
+    assert_eq!(r.live.len(), 1);
+    assert_eq!(r.stats.code_conflict_onsets, 0);
+}
+
+// REQ: OA-TRK-323
+#[test]
+fn one_aircraft_seen_by_two_radars_that_changes_its_code_raises_nothing() {
+    // The controller's change reaches radar 7 at 130 s and radar 8 up to a scan later.
+    for lag_s in [0i64, 1, 6, 11] {
+        for seed in [1u64, 2] {
+            let change = move |site: usize, _: u32, _: usize, t: i64| {
+                let at = (130 + if site == 8 { lag_s } else { 0 }) * NS;
+                if t < at {
+                    CODE_A
+                } else {
+                    CODE_B
+                }
+            };
+            let r = pair_code_run((7, 8), 0.0, 0, false, &[0], seed, &change);
+            assert_eq!(r.stats.code_conflict_onsets, 0, "lag {lag_s} seed {seed}");
+            assert_eq!(r.flagged_rows, 0, "lag {lag_s} seed {seed}");
+            assert!(!r.live.is_empty());
+        }
+    }
+}
+
+// REQ: OA-TRK-323
+#[test]
+fn a_garbled_or_wrong_code_from_one_radar_raises_nothing_until_it_lasts_three_plots() {
+    use oa_track::radar::NONE_CODE;
+    let seen = |bad: std::ops::Range<usize>, value: u16| {
+        move |site: usize, _: u32, i: usize, _: i64| {
+            if site == 8 && bad.contains(&i) {
+                value
+            } else {
+                CODE_A
+            }
+        }
+    };
+    // One garbled plot (no code), one wrong code, two wrong codes in a row: no flag.
+    for (name, bad, value) in [
+        ("garbled", 10..11, NONE_CODE),
+        ("garbled, three", 10..13, NONE_CODE),
+        ("wrong once", 10..11, 0o7654),
+        ("wrong twice", 10..12, 0o7654),
+    ] {
+        let r = pair_code_run((7, 8), 0.0, 0, false, &[0], 1, &seen(bad, value));
+        assert_eq!(r.stats.code_conflict_onsets, 0, "{name}");
+        assert_eq!(r.flagged_rows, 0, "{name}");
+    }
+    // Three wrong codes in a row from one radar is a stable, different code, and is shown.
+    let r = pair_code_run((7, 8), 0.0, 0, false, &[0], 1, &seen(10..13, 0o7654));
+    assert_eq!(r.stats.code_conflict_onsets, 1);
+    assert!(r.flagged_rows > 0);
+}
+
+// REQ: OA-TRK-323
+#[test]
+fn the_code_conflict_flag_changes_no_other_row_value() {
+    use oa_track::radar::NONE_CODE;
+    let none = |_: usize, _: u32, _: usize, _: i64| NONE_CODE;
+    let plain = pair_code_run((7, 8), 1852.0, 1, true, &[0, 1], 2, &none);
+    let coded = pair_code_run((7, 8), 1852.0, 1, true, &[0, 1], 2, &by_label(CODE_B));
+    assert_eq!(plain.flagged_rows, 0);
+    assert!(coded.flagged_rows > 0);
+    // Same rows at the same times, positions and every other flag. The row's code column is
+    // not compared: only the flags, times and positions are.
+    assert_eq!(plain.rows, coded.rows);
+    assert_eq!(plain.live, coded.live);
+    let (a, b) = (plain.stats, coded.stats);
+    assert_eq!(
+        (a.applied_assoc, a.held, a.unassigned, a.cand_confirmed),
+        (b.applied_assoc, b.held, b.unassigned, b.cand_confirmed)
+    );
 }
 
 /// Report only: two real radar-only aircraft on parallel tracks at one altitude, 0.5, 1, 2, 3 and
