@@ -36,15 +36,15 @@ fn due_key(d: &Due) -> (u8, i64, u64) {
 }
 
 /// Writes every hold once into `out` and returns how many. Refuses, writing nothing, when `now_ns`
-/// is before a hold's entry or `out` is short.
+/// is before a hold's last change or `out` is short.
 pub(crate) fn write_due(
     holds: &[Hold],
     now_ns: i64,
     warn_ns: i64,
     out: &mut [Due],
 ) -> Result<usize, Refusal> {
-    if holds.iter().any(|h| now_ns < h.record.entered_ns) {
-        return Err(Refusal::NowBeforeEntry);
+    if holds.iter().any(|h| now_ns < h.record.changed_ns) {
+        return Err(Refusal::NowBeforeLastChange);
     }
     if out.len() < holds.len() {
         return Err(Refusal::OutputTooShort);

@@ -31,6 +31,8 @@ const BLANK: Hold = Hold {
         efc: Efc::NotStated,
         entered_by: 0,
         entered_ns: 0,
+        changed_by: 0,
+        changed_ns: 0,
     },
     version: 0,
 };
@@ -46,6 +48,8 @@ fn record_of(e: &HoldEntry, principal: u64, time_ns: i64) -> HoldRecord {
         efc: e.efc,
         entered_by: principal,
         entered_ns: time_ns,
+        changed_by: principal,
+        changed_ns: time_ns,
     }
 }
 
@@ -137,7 +141,7 @@ impl HoldTable {
     }
 
     /// The field checks of an entry, in the order of [`Refusal`]. `prior` is the EFC of the hold
-    /// being amended.
+    /// being amended; an EFC equal to it is kept without further checks.
     fn check_entry(&self, e: &HoldEntry, time_ns: i64, prior: Option<Efc>) -> Result<(), Refusal> {
         if e.fix == [0; 8] {
             return Err(Refusal::FixNotStated);
@@ -150,6 +154,11 @@ impl HoldTable {
         }
         if matches!(prior, Some(Efc::At(_))) && e.efc == Efc::NotStated {
             return Err(Refusal::EfcLostByAmend);
+        }
+        // An amendment that keeps the stored EFC is not checked against the time, so a hold
+        // whose EFC has passed can still be amended.
+        if prior == Some(e.efc) {
+            return Ok(());
         }
         self.check_efc(e.efc, time_ns)
     }
@@ -171,7 +180,7 @@ impl HoldTable {
         if next && h.version == u64::MAX {
             return Err(Refusal::VersionExhausted);
         }
-        if time_ns < h.record.entered_ns {
+        if time_ns < h.record.changed_ns {
             return Err(Refusal::TimeWentBack);
         }
         Ok((ix, h))
@@ -245,7 +254,11 @@ impl HoldTable {
     ) -> Result<AuditRecord, Refusal> {
         let (ix, old) = self.locate(e.flight, expected_version, time_ns, true)?;
         self.check_entry(e, time_ns, Some(old.record.efc))?;
-        let record = record_of(e, principal, time_ns);
+        let record = HoldRecord {
+            entered_by: old.record.entered_by,
+            entered_ns: old.record.entered_ns,
+            ..record_of(e, principal, time_ns)
+        };
         Ok(self.replace(ix, old, record, AuditOp::Amend))
     }
 
@@ -275,8 +288,8 @@ impl HoldTable {
         self.check_efc(Efc::At(efc_ns), time_ns)?;
         let record = HoldRecord {
             efc: Efc::At(efc_ns),
-            entered_by: principal,
-            entered_ns: time_ns,
+            changed_by: principal,
+            changed_ns: time_ns,
             ..old.record
         };
         Ok(self.replace(ix, old, record, AuditOp::ReviseEfc))
@@ -307,8 +320,8 @@ impl HoldTable {
         }
         let record = HoldRecord {
             efc: Efc::NotStated,
-            entered_by: principal,
-            entered_ns: time_ns,
+            changed_by: principal,
+            changed_ns: time_ns,
             ..old.record
         };
         Ok(self.replace(ix, old, record, AuditOp::WithdrawEfc))
@@ -376,14 +389,14 @@ impl HoldTable {
             after: Some(record),
             version_before: old.version,
             version_after: next,
-            principal: record.entered_by,
-            time_ns: record.entered_ns,
+            principal: record.changed_by,
+            time_ns: record.changed_ns,
         }
     }
 
     /// Every hold once in `out[..n]`, in the order passed (longest first), due (soonest first), no
     /// EFC (earliest entered first), ahead (soonest first); ties by flight handle. Returns `n`.
-    /// Refuses, writing nothing, when `now_ns` is before a hold's `entered_ns` or `out` is
+    /// Refuses, writing nothing, when `now_ns` is before a hold's last change or `out` is
     /// shorter than the table. Never truncates.
     pub fn due_list(&mut self, now_ns: i64, out: &mut [Due]) -> Result<usize, Refusal> {
         let warn = self.config.efc_warn_ns;

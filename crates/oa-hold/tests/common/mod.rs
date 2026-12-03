@@ -74,6 +74,8 @@ fn rec(e: &HoldEntry, by: u64, at: i64) -> HoldRecord {
         efc: e.efc,
         entered_by: by,
         entered_ns: at,
+        changed_by: by,
+        changed_ns: at,
     }
 }
 
@@ -112,6 +114,10 @@ impl Model {
                 return Err(Refusal::EfcLostByAmend);
             }
         }
+        // An amendment that states the EFC the hold already has is not checked against time.
+        if prior == Some(e.efc) {
+            return Ok(());
+        }
         Self::efc_ok(e.efc, t)
     }
 
@@ -125,7 +131,7 @@ impl Model {
         if bumps && *v == u64::MAX {
             return Err(Refusal::VersionExhausted);
         }
-        if t < r.entered_ns {
+        if t < r.changed_ns {
             return Err(Refusal::TimeWentBack);
         }
         Ok(i)
@@ -181,15 +187,18 @@ impl Model {
             Op::Amend(e, ver, by, t) => {
                 let i = self.existing(e.flight, *ver, *t, true)?;
                 Self::fields_ok(e, *t, Some(self.holds[i].0.efc))?;
-                Ok(self.put(i, rec(e, *by, *t), AuditOp::Amend, *by, *t))
+                let mut r = rec(e, *by, *t);
+                r.entered_by = self.holds[i].0.entered_by;
+                r.entered_ns = self.holds[i].0.entered_ns;
+                Ok(self.put(i, r, AuditOp::Amend, *by, *t))
             }
             Op::Revise(f, ver, efc, by, t) => {
                 let i = self.existing(*f, *ver, *t, true)?;
                 Self::efc_ok(Efc::At(*efc), *t)?;
                 let mut r = self.holds[i].0;
                 r.efc = Efc::At(*efc);
-                r.entered_by = *by;
-                r.entered_ns = *t;
+                r.changed_by = *by;
+                r.changed_ns = *t;
                 Ok(self.put(i, r, AuditOp::ReviseEfc, *by, *t))
             }
             Op::Withdraw(f, ver, by, t) => {
@@ -199,8 +208,8 @@ impl Model {
                 }
                 let mut r = self.holds[i].0;
                 r.efc = Efc::NotStated;
-                r.entered_by = *by;
-                r.entered_ns = *t;
+                r.changed_by = *by;
+                r.changed_ns = *t;
                 Ok(self.put(i, r, AuditOp::WithdrawEfc, *by, *t))
             }
             Op::Cancel(f, ver, by, t) => {
@@ -242,8 +251,8 @@ impl Model {
     }
 
     pub fn due(&self, now: i64) -> Result<Vec<Due>, Refusal> {
-        if self.holds.iter().any(|h| h.0.entered_ns > now) {
-            return Err(Refusal::NowBeforeEntry);
+        if self.holds.iter().any(|h| h.0.changed_ns > now) {
+            return Err(Refusal::NowBeforeLastChange);
         }
         let mut v: Vec<Due> = self
             .holds

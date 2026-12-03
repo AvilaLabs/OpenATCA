@@ -102,7 +102,8 @@ pub struct HoldEntry {
 }
 
 /// One hold as the table keeps it. `entered_by` and `entered_ns` are the principal and time of
-/// the operation that wrote this record last (an amendment replaces the whole record).
+/// the `enter` and never change, so they say when the hold began. `changed_by` and `changed_ns`
+/// are those of the last accepted write; they equal the entry at first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived
 pub struct HoldRecord {
@@ -115,6 +116,8 @@ pub struct HoldRecord {
     pub efc: Efc,
     pub entered_by: u64,
     pub entered_ns: i64,
+    pub changed_by: u64,
+    pub changed_ns: i64,
 }
 
 /// A record with its version. A new hold is at version 1; each accepted amendment, EFC revision
@@ -229,7 +232,7 @@ pub enum Refusal {
     StaleVersion,
     /// The hold's version is `u64::MAX`, so no later version exists (not checked for cancel).
     VersionExhausted,
-    /// The time is before the hold's `entered_ns`.
+    /// The time is before the hold's `changed_ns`.
     TimeWentBack,
     /// Withdraw: the hold has no EFC to withdraw.
     NothingToWithdraw,
@@ -243,14 +246,15 @@ pub enum Refusal {
     LegZero,
     /// Amend: the hold has an EFC and the new record states none. Use `withdraw_efc`.
     EfcLostByAmend,
-    /// The EFC is at or before the time of the operation.
+    /// The EFC is at or before the time of the operation. An amendment that leaves the EFC as it
+    /// is is not checked for this or for `EfcTooFarAhead`.
     EfcNotAfterEntry,
     /// The EFC is further ahead of the time of the operation than `max_efc_ahead_ns`.
     EfcTooFarAhead,
     /// Enter: the table already holds [`MAX_HOLDS`] holds.
     TableFull,
-    /// `due_list`: now is before some hold's `entered_ns`.
-    NowBeforeEntry,
+    /// `due_list`: now is before some hold's `changed_ns` (which is never before its `entered_ns`).
+    NowBeforeLastChange,
     /// `due_list` or `stack`: the slice is shorter than the list. Nothing was written.
     OutputTooShort,
 }
@@ -273,7 +277,7 @@ pub const REFUSALS: [Refusal; REFUSAL_COUNT] = [
     Refusal::EfcNotAfterEntry,
     Refusal::EfcTooFarAhead,
     Refusal::TableFull,
-    Refusal::NowBeforeEntry,
+    Refusal::NowBeforeLastChange,
     Refusal::OutputTooShort,
 ];
 
@@ -294,7 +298,7 @@ impl Refusal {
             Refusal::EfcNotAfterEntry => 10,
             Refusal::EfcTooFarAhead => 11,
             Refusal::TableFull => 12,
-            Refusal::NowBeforeEntry => 13,
+            Refusal::NowBeforeLastChange => 13,
             Refusal::OutputTooShort => 14,
         }
     }

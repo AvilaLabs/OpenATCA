@@ -15,7 +15,7 @@ clearance; it records what the controller entered and says what is due.
 - `enter`, `amend`, `revise_efc`, `withdraw_efc` and `cancel` take a principal and a time and
   return an `AuditRecord`, or refuse by name and change nothing but that reason's count. Changes
   to an existing hold name the version the caller believes is current. A second enter for a
-  flight is refused. An amendment that would drop a stated EFC is refused; `withdraw_efc` is the
+  flight is refused. `entered_*` are set by `enter` only; `changed_*` follow every accepted write. An amendment that keeps the stored EFC is not checked against the time, so a passed hold can be amended; a changed EFC is checked as in enter. An amendment that would drop a stated EFC is refused; `withdraw_efc` is the
   explicit way.
 - `due_list` writes every hold once, in the order passed (longest first), due, no EFC (earliest
   entered first), ahead. `stack` writes the holds at one fix by ascending altitude, with a flag

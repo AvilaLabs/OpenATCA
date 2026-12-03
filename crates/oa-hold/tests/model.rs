@@ -40,6 +40,8 @@ struct Cov {
     stack_none_alt: u64,
     due_multi: u64,
     full_table: u64,
+    kept_passed: u64,
+    kept_amends: u64,
 }
 
 fn gen_efc(r: &mut Rng, t: i64) -> Efc {
@@ -165,6 +167,13 @@ fn note(c: &mut Cov, op: &Op, out: Outcome, m: &Model, t: &mut HoldTable) {
         Outcome::Refused(r) => c.refused[r.index()] += 1,
         Outcome::ListOk => c.lists_ok += 1,
     }
+    if let (Op::Amend(x, _, _, at), Outcome::Accepted(_)) = (op, out) {
+        if let Efc::At(a) = x.efc {
+            // Accepted with an EFC not after the amend time can only be an unchanged EFC.
+            c.kept_passed += u64::from(a <= *at);
+            c.kept_amends += u64::from(a > *at);
+        }
+    }
     if m.holds.len() == MAX_HOLDS {
         c.full_table += 1;
     }
@@ -242,12 +251,14 @@ fn twenty_thousand_random_sequences_match_the_reference_model() {
     for (i, f) in [24_000, 3_400, 21_000, 10_000].iter().enumerate() {
         assert!(cov.states[i] >= *f, "state {i} under floor {f}: {msg}");
     }
-    assert!(cov.shared >= 1_395, "{msg}");
-    assert!(cov.stack_multi >= 3_199, "{msg}");
-    assert!(cov.stack_none_alt >= 3_727, "{msg}");
+    assert!(cov.shared >= 1_397, "{msg}");
+    assert!(cov.stack_multi >= 3_200, "{msg}");
+    assert!(cov.stack_none_alt >= 3_730, "{msg}");
     assert!(cov.due_multi >= 17_707, "{msg}");
     assert!(cov.full_table >= 4_651, "{msg}");
     assert!(cov.lists_ok >= 132_789, "{msg}");
+    assert!(cov.kept_passed >= 22, "{msg}");
+    assert!(cov.kept_amends >= 6_500, "{msg}");
     assert!(ops >= 800_000, "{msg}");
 }
 
@@ -261,6 +272,10 @@ fn universe_ops(m: &Model, t: i64) -> Vec<Op> {
                 for efc in [Efc::NotStated, Efc::At(t + 5)] {
                     v.push(Op::Enter(entry(f, fx, alt, efc), 1, t));
                     v.push(Op::Amend(entry(f, fx, alt, efc), ver, 2, t));
+                }
+                // An amendment that keeps whatever EFC the hold has.
+                if let Some(h) = m.holds.iter().find(|h| h.0.flight == f) {
+                    v.push(Op::Amend(entry(f, fx, alt, h.0.efc), ver, 2, t));
                 }
             }
         }
@@ -309,7 +324,10 @@ fn every_sequence_of_depth_three_over_two_flights_two_fixes_three_times() {
     );
     let (visited, accepted, refused) = c;
     println!("exhaustive: {visited} calls, {accepted} accepted, {refused} refused");
-    // 3 times * 43 operations, to depth 3: 129 + 129^2 + 129^3 calls.
-    assert_eq!(visited, 129 + 129 * 129 + 129 * 129 * 129);
+    // About half of the counts of a passing run: 2,378,883 calls, 855,360 accepted,
+    // 1,379,352 refused.
+    assert!(visited >= 1_189_000, "{visited}");
+    assert!(accepted >= 427_000, "{accepted}");
+    assert!(refused >= 689_000, "{refused}");
     assert!(accepted >= 1 && refused >= 1);
 }

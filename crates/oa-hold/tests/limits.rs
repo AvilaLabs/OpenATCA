@@ -147,7 +147,10 @@ fn extreme_times_do_not_overflow() {
     );
     let mut out = [Due::BLANK; 2];
     // Now at the very bottom of the range is before the entry; at the top it is passed.
-    assert_eq!(t.due_list(i64::MIN, &mut out), Err(Refusal::NowBeforeEntry));
+    assert_eq!(
+        t.due_list(i64::MIN, &mut out),
+        Err(Refusal::NowBeforeLastChange)
+    );
     assert_eq!(t.due_list(i64::MAX - 5, &mut out), Ok(1));
     assert_eq!(out[0].state, DueState::Due { ns: 5 });
     assert_eq!(t.due_list(i64::MAX, &mut out), Ok(1));
@@ -246,6 +249,8 @@ fn enter_stores_everything_and_returns_the_audit_record() {
         efc: Efc::At(T + 60),
         entered_by: 5,
         entered_ns: T,
+        changed_by: 5,
+        changed_ns: T,
     };
     assert_eq!(
         a,
@@ -301,8 +306,10 @@ fn amend_replaces_the_whole_record_by_compare_and_set() {
         leg: Leg::TimeS(90),
         altitude_ft: None,
         efc: Efc::At(T + 50),
-        entered_by: 8,
-        entered_ns: T + 5,
+        entered_by: 7,
+        entered_ns: T,
+        changed_by: 8,
+        changed_ns: T + 5,
     };
     assert_eq!(
         a,
@@ -335,8 +342,8 @@ fn revise_and_withdraw_change_only_the_efc() {
     let a = t.revise_efc(1, 1, T + 40, 9, T + 3).unwrap();
     let mut want = before;
     want.efc = Efc::At(T + 40);
-    want.entered_by = 9;
-    want.entered_ns = T + 3;
+    want.changed_by = 9;
+    want.changed_ns = T + 3;
     assert_eq!(a.op, AuditOp::ReviseEfc);
     assert_eq!((a.before, a.after), (Some(before), Some(want)));
     assert_eq!((a.version_before, a.version_after), (1, 2));
@@ -351,8 +358,8 @@ fn revise_and_withdraw_change_only_the_efc() {
     let b = t.withdraw_efc(1, 2, 4, T + 6).unwrap();
     let mut gone = want;
     gone.efc = Efc::NotStated;
-    gone.entered_by = 4;
-    gone.entered_ns = T + 6;
+    gone.changed_by = 4;
+    gone.changed_ns = T + 6;
     assert_eq!(b.op, AuditOp::WithdrawEfc);
     assert_eq!((b.before, b.after), (Some(want), Some(gone)));
     assert_eq!((b.version_before, b.version_after), (2, 3));
@@ -587,13 +594,13 @@ fn a_now_before_an_entry_is_refused_by_name() {
     let mut t = with_one();
     t.enter(&e(2, Efc::NotStated), 1, T + 10).unwrap();
     let mut out = [Due::BLANK; 2];
-    refused_with(&mut t, Refusal::NowBeforeEntry, |t| {
+    refused_with(&mut t, Refusal::NowBeforeLastChange, |t| {
         ok(t.due_list(T + 9, &mut out))
     });
     assert_eq!(out, [Due::BLANK; 2]);
     assert_eq!(t.due_list(T + 10, &mut out), Ok(2));
     // Before the older hold's entry too: any hold is enough.
-    refused_with(&mut t, Refusal::NowBeforeEntry, |t| {
+    refused_with(&mut t, Refusal::NowBeforeLastChange, |t| {
         ok(t.due_list(T - 1, &mut out))
     });
 }
@@ -714,7 +721,7 @@ fn every_refusal_has_its_own_counter_and_is_reached() {
     let _ = t.enter(&e(2, Efc::At(T + AHEAD + 1)), 1, T); // EfcTooFarAhead
     t.revise_efc(1, 1, T + 5, 1, T).unwrap();
     let _ = t.amend(&e(1, Efc::NotStated), 2, 1, T); // EfcLostByAmend
-    let _ = t.due_list(T - 1, &mut [Due::BLANK; 1]); // NowBeforeEntry
+    let _ = t.due_list(T - 1, &mut [Due::BLANK; 1]); // NowBeforeLastChange
     let _ = t.due_list(T, &mut []); // OutputTooShort
     for r in REFUSALS {
         let want = if r == Refusal::HoldAlreadyExists {
@@ -848,7 +855,10 @@ fn lost_by_amend_and_full_table_and_lists_come_in_their_place() {
         Err(Refusal::TableFull)
     );
     // Lists: now before an entry wins over a short slice, and over nothing else to check.
-    assert_eq!(t.due_list(T - 1, &mut []), Err(Refusal::NowBeforeEntry));
+    assert_eq!(
+        t.due_list(T - 1, &mut []),
+        Err(Refusal::NowBeforeLastChange)
+    );
     assert_eq!(t.due_list(T, &mut []), Err(Refusal::OutputTooShort));
     assert_eq!(t.stack(&[0; 8], &mut []), Err(Refusal::FixNotStated));
     assert_eq!(t.stack(&fix(1), &mut []), Err(Refusal::OutputTooShort));
@@ -888,7 +898,7 @@ fn every_refusal_leaves_the_table_unchanged_byte_for_byte() {
     refused_with(&mut t, Refusal::EfcTooFarAhead, |t| {
         ok(t.revise_efc(4, 1, T + 500, 1, T))
     });
-    refused_with(&mut t, Refusal::NowBeforeEntry, |t| {
+    refused_with(&mut t, Refusal::NowBeforeLastChange, |t| {
         ok(t.due_list(T - 1, &mut [Due::BLANK; 30]))
     });
     refused_with(&mut t, Refusal::OutputTooShort, |t| {
@@ -925,4 +935,150 @@ fn the_table_does_not_depend_on_the_order_of_entry() {
         b.enter(&e(f, Efc::NotStated), 1, T).unwrap();
     }
     assert!(a.same_state(&b));
+}
+
+/// A hold entered at `T` by 7 with an EFC at `T + 50`, then passed: now is `T + 80`.
+fn passed_hold() -> HoldTable {
+    let mut t = table();
+    t.enter(&e(1, Efc::At(T + 50)), 7, T).unwrap();
+    t
+}
+
+#[test]
+fn an_amend_with_an_unchanged_efc_is_not_checked_against_the_time() {
+    // The stored EFC is T + 50; amend at times where it is far ahead, one ahead, now, passed.
+    let stored = Efc::At(T + 50);
+    let mut t = passed_hold();
+    let mut v = 1;
+    for at in [T + 49, T + 50, T + 51, T + 80, T + 5000] {
+        let a = t
+            .amend(&entry(1, 1, Some(v as i32), stored), v, 2, at)
+            .unwrap();
+        assert_eq!(a.after.unwrap().efc, stored, "amend at {at}");
+        v += 1;
+    }
+    // More than the maximum ahead of the amend time: the stored EFC was valid when entered.
+    let mut far = HoldTable::new(config()).unwrap();
+    far.enter(&e(1, Efc::At(T + AHEAD)), 7, T).unwrap();
+    let a = far.amend(&e(1, Efc::At(T + AHEAD)), 1, 2, T).unwrap();
+    assert_eq!(a.version_after, 2);
+    // A hold whose EFC passed keeps its place as Passed after an amend of the altitude.
+    let mut out = [Due::BLANK; 1];
+    assert_eq!(t.due_list(T + 5000, &mut out), Ok(1));
+    assert_eq!(out[0].state, DueState::Passed { ns: 4950 });
+    assert_eq!(out[0].altitude_ft, Some(5));
+}
+
+#[test]
+fn an_amend_that_changes_the_efc_is_checked_as_an_enter_is() {
+    let mut t = passed_hold();
+    let now = T + 80;
+    let at_now = e(1, Efc::At(now));
+    refused_with(&mut t, Refusal::EfcNotAfterEntry, |t| {
+        ok(t.amend(&at_now, 1, 2, now))
+    });
+    let before = e(1, Efc::At(now - 1));
+    refused_with(&mut t, Refusal::EfcNotAfterEntry, |t| {
+        ok(t.amend(&before, 1, 2, now))
+    });
+    let far = e(1, Efc::At(now + AHEAD + 1));
+    refused_with(&mut t, Refusal::EfcTooFarAhead, |t| {
+        ok(t.amend(&far, 1, 2, now))
+    });
+    // Dropping the EFC is still refused, passed or not.
+    let none = e(1, Efc::NotStated);
+    refused_with(&mut t, Refusal::EfcLostByAmend, |t| {
+        ok(t.amend(&none, 1, 2, now))
+    });
+    let a = t.amend(&e(1, Efc::At(now + 1)), 1, 2, now).unwrap();
+    assert_eq!(a.after.unwrap().efc, Efc::At(now + 1));
+    assert_eq!(
+        ok(t.amend(&e(1, Efc::At(now + 1 + AHEAD)), 2, 2, now + 1)),
+        Ok(())
+    );
+}
+
+#[test]
+fn enter_revise_and_withdraw_keep_their_efc_checks() {
+    let mut t = passed_hold();
+    let now = T + 80;
+    // A revision to the stored value is still a revision, and is checked.
+    refused_with(&mut t, Refusal::EfcNotAfterEntry, |t| {
+        ok(t.revise_efc(1, 1, T + 50, 2, now))
+    });
+    refused_with(&mut t, Refusal::EfcNotAfterEntry, |t| {
+        ok(t.enter(&e(2, Efc::At(now)), 2, now))
+    });
+    assert_eq!(ok(t.withdraw_efc(1, 1, 2, now)), Ok(()));
+}
+
+#[test]
+fn the_noefc_order_is_by_entry_and_an_amend_does_not_reset_it() {
+    let mut t = table();
+    t.enter(&e(1, Efc::NotStated), 1, T).unwrap();
+    t.enter(&e(2, Efc::NotStated), 1, T + 10).unwrap();
+    t.enter(&e(3, Efc::NotStated), 1, T + 5).unwrap();
+    let mut out = [Due::BLANK; 3];
+    t.due_list(T + 100, &mut out).unwrap();
+    let order = |o: &[Due; 3]| o.iter().map(|d| d.flight).collect::<Vec<_>>();
+    assert_eq!(order(&out), vec![1, 3, 2]);
+    // Amending the first, much later, leaves it first and its entry time as it was.
+    t.amend(&entry(1, 2, Some(9000), Efc::NotStated), 1, 4, T + 90)
+        .unwrap();
+    t.due_list(T + 100, &mut out).unwrap();
+    assert_eq!(order(&out), vec![1, 3, 2]);
+    assert_eq!(out[0].entered_ns, T);
+    // The refusal for a now before the last change uses the change time.
+    refused_with(&mut t, Refusal::NowBeforeLastChange, |t| {
+        ok(t.due_list(T + 89, &mut [Due::BLANK; 3]))
+    });
+    assert_eq!(t.due_list(T + 90, &mut out), Ok(3));
+}
+
+#[test]
+fn entered_fields_never_change_and_changed_fields_follow_every_write() {
+    let mut t = with_one(); // entered by 7 at T
+    let check = |t: &HoldTable, by: u64, at: i64| {
+        let r = t.get(1).unwrap().record;
+        assert_eq!((r.entered_by, r.entered_ns), (7, T));
+        assert_eq!((r.changed_by, r.changed_ns), (by, at));
+    };
+    check(&t, 7, T);
+    t.amend(&entry(1, 2, None, Efc::NotStated), 1, 8, T + 10)
+        .unwrap();
+    check(&t, 8, T + 10);
+    t.revise_efc(1, 2, T + 40, 9, T + 20).unwrap();
+    check(&t, 9, T + 20);
+    t.withdraw_efc(1, 3, 6, T + 30).unwrap();
+    check(&t, 6, T + 30);
+    // Time is checked against the last change, not the entry.
+    refused_with(&mut t, Refusal::TimeWentBack, |t| {
+        ok(t.amend(&e(1, Efc::NotStated), 4, 1, T + 29))
+    });
+    assert_eq!(ok(t.amend(&e(1, Efc::NotStated), 4, 1, T + 30)), Ok(()));
+    // A refusal changes neither.
+    check(&t, 1, T + 30);
+    // The audit record carries both, before and after.
+    let a = t.revise_efc(1, 5, T + 60, 3, T + 31).unwrap();
+    let (b, f) = (a.before.unwrap(), a.after.unwrap());
+    assert_eq!(
+        (b.entered_by, b.entered_ns, b.changed_by, b.changed_ns),
+        (7, T, 1, T + 30)
+    );
+    assert_eq!(
+        (f.entered_by, f.entered_ns, f.changed_by, f.changed_ns),
+        (7, T, 3, T + 31)
+    );
+}
+
+#[test]
+fn an_enter_after_a_cancel_begins_a_new_hold() {
+    let mut t = with_one();
+    t.amend(&e(1, Efc::NotStated), 1, 8, T + 10).unwrap();
+    t.cancel(1, 2, 8, T + 20).unwrap();
+    t.enter(&e(1, Efc::NotStated), 5, T + 30).unwrap();
+    let h = t.get(1).unwrap();
+    assert_eq!(h.version, 1);
+    assert_eq!((h.record.entered_by, h.record.entered_ns), (5, T + 30));
+    assert_eq!((h.record.changed_by, h.record.changed_ns), (5, T + 30));
 }
