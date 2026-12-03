@@ -9513,7 +9513,7 @@ mod tests {
     // REQ: OA-TRK-175
     #[test]
     #[ignore = "report-only sweep of the hold-release rules over close pairs: always fails to print the table"]
-    fn diag_sweep_hidden_aircraft_by_rule_report() {
+    fn diag_sweep_hidden_aircraft_by_rule_variants_report() {
         let gaps = [100.0, 300.0, 1_852.0, 3_000.0, 5_556.0];
         let heights: [(&str, (Option<i32>, Option<i32>)); 3] = [
             ("same", (Some(22_000), Some(22_000))),

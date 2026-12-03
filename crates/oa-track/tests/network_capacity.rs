@@ -455,9 +455,10 @@ fn identity_audit(f: &Fusion, ts: &[Target], feed: &Feed, t_ns: i64) -> Identity
             !(k >= RADAR_KEY_BASE && flagged && one_target)
         })
         .count();
-    let target_of = |k: u32| {
+    let target_of = |k: u32| -> Option<usize> {
         let l = labels_of.get(&k)?;
-        (l.len() == 1).then(|| feed.radar_target[*l.iter().next()? as usize])
+        let label = *l.iter().next()?;
+        (l.len() == 1).then(|| feed.radar_target[label as usize])
     };
     let extra_targets: Vec<usize> = extras.iter().filter_map(|&k| target_of(k)).collect();
     let extra_twin_of_live = extra_targets
