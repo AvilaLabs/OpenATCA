@@ -1714,7 +1714,7 @@ fn ci_str(ci: Option<(f64, f64)>, scale: f64) -> String {
 fn report_r95(st: &Store) -> String {
     let mut s = String::from("== straight and level for the whole window, 30 and 60 s ahead: stated r95 against the radius holding 95% of the errors (NM) ==\n  stated = mean and median of the r95 the variant states; honest = 95th percentile of the error with a 95% interval resampling tracks; k = 95th percentile of error / stated r95\n");
     for (v, variant) in VARIANTS.iter().enumerate() {
-        for h in 0..2usize {
+        for (h, hz) in HORIZONS.iter().enumerate().take(2) {
             for (src, sname) in [(1usize, "radar_only"), (2, "adsb_fed")] {
                 for (rg, rname) in ["close_lt40km", "mid_40_150km", "long_ge150km", "range_na"]
                     .iter()
@@ -1726,7 +1726,7 @@ fn report_r95(st: &Store) -> String {
                             st.r95.get(&(v, h, src, rg, settled)).unwrap_or(&e);
                         let lab = format!(
                             "  {variant} +{}s {sname:<10} {rname:<13} settled={settled}",
-                            HORIZONS[h]
+                            hz
                         );
                         if d.is_empty() {
                             s += &format!("{lab} samples=0\n");
@@ -1768,11 +1768,11 @@ fn report_r95(st: &Store) -> String {
 
 fn report_pairs(st: &Store) -> String {
     let mut s = String::from("== pairs of radar-only aircraft seen by the same radars, conflict-alert-style straight line (NM) ==\n  sum_r95 = r95 of the two tracks added, as conflict alert adds them; rel_honest = 95th percentile of the error of the relative position; own_honest = 95th percentile of the single-aircraft error; intervals resample pairs by aircraft pair\n");
-    for h in 0..2usize {
+    for (h, hz) in HORIZONS.iter().enumerate().take(2) {
         for settled in 0..2usize {
             let e = Vec::new();
             let d: &Vec<PairSample> = st.pairs.get(&(h, settled)).unwrap_or(&e);
-            let lab = format!("  +{}s settled={settled}", HORIZONS[h]);
+            let lab = format!("  +{hz}s settled={settled}");
             if d.is_empty() {
                 s += &format!("{lab} samples=0\n");
                 continue;
