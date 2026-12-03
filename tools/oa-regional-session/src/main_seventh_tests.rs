@@ -143,11 +143,11 @@ fn a_repeated_route_value_is_refused() {
 // REQ: OA-FLT-062
 #[test]
 fn the_route_options_belong_to_a_run_alone() {
-    let run = |extra: &[&str]| {
+    fn run<'a>(extra: &[&'a str]) -> Vec<&'a str> {
         let mut v = vec!["run", "--input", "a", "--out", "b", "--snapshot", "s"];
         v.extend_from_slice(extra);
         v
-    };
+    }
     let ok = parsed(&run(&ROUTE)).expect("a run takes the route options");
     assert_eq!(
         ok.options.route_conform.map(|s| s.limit_mm),
@@ -167,12 +167,11 @@ fn the_route_options_belong_to_a_run_alone() {
 // REQ: OA-FLT-062
 #[test]
 fn a_repeated_option_is_refused_and_the_first_stands_otherwise() {
-    let base = ["stage", "--input", "a", "--out", "b"];
-    let with = |extra: &[&str]| {
-        let mut v = base.to_vec();
+    fn with<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+        let mut v = vec!["stage", "--input", "a", "--out", "b"];
         v.extend_from_slice(extra);
         v
-    };
+    }
     let ok = parsed(&with(&["--frame-size", "800x600"])).expect("one");
     assert_eq!(ok.options.display.frame_size, Some((800, 600)));
     assert!(usage(&with(&[
