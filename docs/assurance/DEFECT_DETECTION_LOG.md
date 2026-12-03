@@ -47,3 +47,4 @@ it first.
 | 2026-12-03 | The session failed, and its scope with it, when the audit record for the end of a conflict alert suppression could not be written | CI test failure on the merged fifth train, traced by hand | 0d276a7 (OA-CA-061) |
 | 2026-12-03 | A pair suppression entered on the console bypassed the session input log, so a replay would not have had it | Review of the console branch against the input log | a7858f1 (OA-REG-077) |
 | 2026-12-03 | A quarantine acknowledgement could not be logged when the principal registry was over 4,096 bytes, though its parser accepts 64 KiB; the input log would have stopped there | Writing tests for surviving mutants, then read in the code | f52de86 (OA-REG-078) |
+| 2026-12-03 | A level bust alert left no trace of which aircraft when its data block was not drawn | Review (of the route conformance lane) | 4b33d50 (OA-DSP-118) |
