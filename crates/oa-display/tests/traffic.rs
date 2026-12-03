@@ -3179,15 +3179,7 @@ fn the_declutter_over_targets_equals_the_declutter_over_their_pixel_centres() {
     ];
     let (set, p) = crowd(&spots);
     let (mut scratch, mut by_map) = scratch_and_out(spots.len());
-    declutter_leaders(
-        &p,
-        &set,
-        &PLAIN_STYLE,
-        &[],
-        &[],
-        &mut scratch,
-        &mut by_map,
-    );
+    declutter_leaders(&p, &set, &PLAIN_STYLE, &[], &[], &mut scratch, &mut by_map);
     let c = centre();
     let centres: Vec<(i32, i32, u32)> = spots
         .iter()
@@ -3247,15 +3239,7 @@ fn a_block_keeps_its_direction_from_frame_to_frame_while_it_is_clear() {
     // preference order would now say.
     let (moved, _) = crowd(&[(0, 0), (44, 6)]);
     let mut pure = Vec::new();
-    declutter_leaders(
-        &p,
-        &moved,
-        &PLAIN_STYLE,
-        &[],
-        &[],
-        &mut scratch,
-        &mut pure,
-    );
+    declutter_leaders(&p, &moved, &PLAIN_STYLE, &[], &[], &mut scratch, &mut pure);
     let mut kept = Vec::new();
     declutter_leaders(
         &p,
@@ -3297,15 +3281,7 @@ fn a_leader_the_controller_set_is_kept_and_others_work_round_it() {
         dir: LeaderDir::E,
         len: 3,
     }];
-    declutter_leaders(
-        &p,
-        &set,
-        &PLAIN_STYLE,
-        &fixed,
-        &[],
-        &mut scratch,
-        &mut out,
-    );
+    declutter_leaders(&p, &set, &PLAIN_STYLE, &fixed, &[], &mut scratch, &mut out);
     assert_eq!(out[0], fixed[0]);
     assert_ne!(out[1].dir, LeaderDir::E, "2 avoids the fixed block");
 }

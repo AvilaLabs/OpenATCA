@@ -18,8 +18,9 @@ use oa_display::core::{
     raster::{frame_len, render, FrameSpec, RenderError},
     traffic::{
         caps_add, targets_clear, targets_new, targets_push, traffic_caps, Target, TargetSet,
-        TrafficError, TrafficStyle, DEFAULT_STYLE, IDENT_UNKNOWN, MAX_TRAIL, NO_ALT, NO_IDENT, NO_REACQ,
-        NO_VRATE, T_COAST, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MOVE_UNCONFIRMED, T_UNCERTAIN,
+        TrafficError, TrafficStyle, DEFAULT_STYLE, IDENT_UNKNOWN, MAX_TRAIL, NO_ALT, NO_IDENT,
+        NO_REACQ, NO_VRATE, T_COAST, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MOVE_UNCONFIRMED,
+        T_UNCERTAIN,
     },
     workstation::{build_r_side, r_side_overlay_caps, RSideFrame},
 };
