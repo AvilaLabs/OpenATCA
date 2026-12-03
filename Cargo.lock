@@ -522,6 +522,7 @@ version = "0.0.1"
 name = "oa-stdds"
 version = "0.0.1"
 dependencies = [
+ "oa-adsb",
  "oa-feed",
  "oa-sealed",
  "oa-time-window",

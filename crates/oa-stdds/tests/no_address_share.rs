@@ -72,6 +72,8 @@ struct Acc {
     frames_origin: HashMap<[u8; 8], (f64, f64)>,
     rec_types: Vec<[u8; 8]>,
     recs: Vec<Rec>,
+    /// Frames received outside `[from, to)` (Unix ns) are skipped unparsed.
+    window_ns: Option<(i64, i64)>,
 }
 
 fn hash8(c: &[u8; 8]) -> u32 {
@@ -203,6 +205,12 @@ fn read_file(path: &std::path::Path, acc: &mut Acc, parser: &mut Parser) {
                     acc.frames += 1;
                     if oa_sealed::in_sealed_window(fr.recv_unix_ns) {
                         acc.sealed_frames += 1;
+                        continue;
+                    }
+                    if acc
+                        .window_ns
+                        .is_some_and(|(a, b)| fr.recv_unix_ns < a || fr.recv_unix_ns >= b)
+                    {
                         continue;
                     }
                     if fr.kind == FrameKind::Message {
@@ -663,4 +671,445 @@ fn a_missing_stdds_directory_variable_skips_the_report() {
     if std::env::var("RE_STDDS_DIR").is_err() {
         no_address_share_report();
     }
+}
+
+// ---------------------------------------------------------------- cross-check against ADS-B
+
+/// One airborne track segment of a facility, with what the matcher found.
+#[derive(Clone, Copy)]
+struct Sg {
+    fac: u16,
+    lo: usize,
+    hi: usize,
+    /// The segment's address, if any record carried a valid one.
+    addr: u32,
+    /// Airborne seconds with a record.
+    secs: u64,
+    band: usize,
+    /// 0 discrete, 1 code 1200, 2 none.
+    code: usize,
+    /// Matched (3 or more samples) any ADS-B aircraft, at no shift and at the 10 minute shift.
+    any: [bool; 2],
+    /// Matched the segment's own address at no shift.
+    own: bool,
+}
+
+fn band_of(alt: i32) -> usize {
+    match alt {
+        ..=2999 => 0,
+        3000..=9999 => 1,
+        10000..=17999 => 2,
+        _ => 3,
+    }
+}
+
+/// The cross-check of the no-address tracks against the recorded ADS-B of the same day. Needs
+/// `RE_STDDS_DIR` (the `.oaf.gz` directory), `RE_ADSB_DIR` (the day archive directory with the two
+/// tar parts `*.tar.aa` and `*.tar.ab`), and `OPENATCA_DATA`. `RE_DAY_UNIX_S` is the day's 00:00 UTC
+/// (default 2026-11-24), `RE_WIN_FROM_S` and `RE_WIN_TO_S` the window in seconds of that day.
+// REQ: OA-STD-001
+#[test]
+#[ignore = "report: needs RE_STDDS_DIR, RE_ADSB_DIR and OPENATCA_DATA"]
+#[allow(clippy::needless_range_loop)]
+#[allow(clippy::too_many_lines)]
+fn address_crosscheck_report() {
+    let (Ok(dir), Ok(adir)) = (std::env::var("RE_STDDS_DIR"), std::env::var("RE_ADSB_DIR")) else {
+        println!("RE_STDDS_DIR or RE_ADSB_DIR is not set: skipped");
+        return;
+    };
+    let var = |k: &str, d: i64| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let day = var("RE_DAY_UNIX_S", 1_795_478_400);
+    let (w0, w1) = (
+        day + var("RE_WIN_FROM_S", 7200),
+        day + var("RE_WIN_TO_S", 14400),
+    );
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.to_string_lossy().ends_with(".oaf.gz"))
+        .collect();
+    files.sort();
+    let mut parser = Parser::new(XmlLimits::default()).unwrap();
+    let mut acc = Acc {
+        window_ns: Some((w0 * 1_000_000_000, w1 * 1_000_000_000)),
+        ..Acc::default()
+    };
+    for f in &files {
+        read_file(f, &mut acc, &mut parser);
+    }
+    let mut recs = std::mem::take(&mut acc.recs);
+    recs.sort_by(|a, b| {
+        (a.fac, a.track)
+            .cmp(&(b.fac, b.track))
+            .then(a.t.total_cmp(&b.t))
+    });
+    let mut out = format!(
+        "WINDOW {} s of day, TAIS files {}, records kept in it {}, facilities with records {}\n",
+        w1 - w0,
+        acc.files,
+        recs.len(),
+        acc.facs.len()
+    );
+    // Segments and per-facility no-address share of airborne track-seconds.
+    let mut segs: Vec<Sg> = Vec::new();
+    let mut per_fac: BTreeMap<u16, (u64, u64)> = BTreeMap::new();
+    let mut i = 0;
+    while i < recs.len() {
+        let mut j = i + 1;
+        while j < recs.len()
+            && recs[j].fac == recs[i].fac
+            && recs[j].track == recs[i].track
+            && recs[j].t - recs[j - 1].t <= 120.0
+        {
+            j += 1;
+        }
+        let air: Vec<&Rec> = recs[i..j].iter().filter(|r| r.alt > AIRBORNE_FT).collect();
+        let addr = recs[i..j]
+            .iter()
+            .rev()
+            .find(|r| r.addr_state == 0)
+            .map_or(NO_ADDR, |r| r.addr);
+        let mut secs = 0u64;
+        let mut last = i64::MIN;
+        for r in &air {
+            let s = r.t.floor() as i64;
+            if s != last {
+                secs += 1;
+                last = s;
+                let e = per_fac.entry(r.fac).or_default();
+                e.0 += 1;
+                e.1 += u64::from(r.addr_state != 0);
+            }
+        }
+        if air.len() >= 3 && air[air.len() - 1].t - air[0].t >= 60.0 {
+            let mean = air.iter().map(|r| i64::from(r.alt)).sum::<i64>() / air.len() as i64;
+            let code = if air.iter().any(|r| r.code == 2) {
+                0
+            } else if air.iter().any(|r| r.code == 1) {
+                1
+            } else {
+                2
+            };
+            segs.push(Sg {
+                fac: recs[i].fac,
+                lo: i,
+                hi: j,
+                addr,
+                secs,
+                band: band_of(mean as i32),
+                code,
+                any: [false; 2],
+                own: false,
+            });
+        }
+        i = j;
+    }
+    // Ten facilities spread over the no-address share range.
+    let mut facs: Vec<(f64, u16)> = per_fac
+        .iter()
+        .filter(|(_, c)| c.0 >= 3000)
+        .map(|(f, c)| (c.1 as f64 / c.0 as f64, *f))
+        .collect();
+    facs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let n_pick = 10.min(facs.len());
+    let pick: Vec<(f64, u16)> = (0..n_pick)
+        .map(|k| facs[k * (facs.len() - 1) / (n_pick - 1).max(1)])
+        .collect();
+    out += &format!(
+        "FACILITIES eligible (3000 or more airborne track-seconds in the window) {}; picked {} with no-address shares (%) {:?}\n",
+        facs.len(),
+        pick.len(),
+        pick.iter().map(|p| (p.0 * 1000.0).round() / 10.0).collect::<Vec<_>>()
+    );
+    let origins: Vec<(f64, f64)> = pick
+        .iter()
+        .map(|p| acc.frames_origin[&acc.facs[p.1 as usize]])
+        .collect();
+    let (la0, la1) = origins
+        .iter()
+        .fold((90.0f64, -90.0f64), |a, o| (a.0.min(o.0), a.1.max(o.0)));
+    let (lo0, lo1) = origins
+        .iter()
+        .fold((180.0f64, -180.0f64), |a, o| (a.0.min(o.1), a.1.max(o.1)));
+    let e7 = |d: f64| (d * 1e7) as i32;
+    let filter = oa_adsb::Filter {
+        lat_min_e7: e7(la0 - 3.5),
+        lat_max_e7: e7(la1 + 3.5),
+        lon_min_e7: e7(lo0 - 5.0),
+        lon_max_e7: e7(lo1 + 5.0),
+        from_ns: (w0 - 700) * 1_000_000_000,
+        to_ns: (w1 + 700) * 1_000_000_000,
+    };
+    let mut parts = Vec::new();
+    for suffix in ["aa", "ab"] {
+        let p = std::fs::read_dir(&adir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.to_string_lossy().ends_with(&format!(".tar.{suffix}")))
+            .expect("archive part");
+        parts.push(std::io::BufReader::with_capacity(
+            1 << 20,
+            oa_sealed::open(&p).unwrap(),
+        ));
+    }
+    let mut held = oa_adsb::Reports::default();
+    let mut sealed = 0u64;
+    let res = oa_adsb::scan_archive_counted(
+        parts,
+        &filter,
+        &mut |r: &oa_adsb::Reports| -> Result<(), String> {
+            oa_adsb::reports_extend(&mut held, r);
+            Ok(())
+        },
+        &mut sealed,
+    );
+    assert!(res.is_ok(), "archive scan failed");
+    out += &format!(
+        "ADS-B archive rows kept in the box and window {} (rows in a sealed window {sealed}); scan {}\n",
+        oa_adsb::reports_len(&held),
+        match res.as_ref().map(|r| &r.end) {
+            Ok(oa_adsb::ScanEnd::Complete) => "complete",
+            _ => "ended early",
+        }
+    );
+    // Per aircraft series (lat, lon in degrees as f64 pairs kept in Series later per facility).
+    let mut by_icao: BTreeMap<u32, Vec<(f64, f64, f64, i32)>> = BTreeMap::new();
+    for k in 0..oa_adsb::reports_len(&held) {
+        let alt = held.baro_alt_ft[k];
+        if alt == oa_adsb::NONE_I32 || held.flags[k] & oa_adsb::F_GROUND != 0 {
+            continue;
+        }
+        by_icao.entry(held.icao[k]).or_default().push((
+            held.time_ns[k] as f64 / 1e9,
+            f64::from(held.lat_e7[k]) * 1e-7,
+            f64::from(held.lon_e7[k]) * 1e-7,
+            alt,
+        ));
+    }
+    drop(held);
+    out += &format!("ADS-B aircraft in the box {}\n", by_icao.len());
+    // Per facility matching.
+    let (mut pairs_tot, mut pairs_unm, mut pairs_both, mut pairs_unknown) =
+        (0u64, 0u64, 0u64, 0u64);
+    let mut unmatched_set = std::collections::BTreeSet::new();
+    for (pi, &(_, fac)) in pick.iter().enumerate() {
+        let (la, lo) = origins[pi];
+        let k = la.to_radians().cos() * 111_320.0;
+        let cand: Vec<(u32, Series)> = by_icao
+            .iter()
+            .filter_map(|(ic, v)| {
+                let s: Series = v
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.0,
+                            ((p.2 - lo) * k) as f32,
+                            ((p.1 - la) * 110_574.0) as f32,
+                            p.3,
+                        )
+                    })
+                    .collect();
+                let near = s
+                    .iter()
+                    .any(|p| f64::from(p.1).hypot(f64::from(p.2)) < 250_000.0);
+                (near && s.len() >= 3).then_some((*ic & 0x00FF_FFFF, s))
+            })
+            .map(|(ic, mut s)| {
+                s.sort_by(|a, b| a.0.total_cmp(&b.0));
+                (ic, s)
+            })
+            .collect();
+        for si in 0..segs.len() {
+            if segs[si].fac != fac {
+                continue;
+            }
+            let sg = segs[si];
+            for (shift_i, shift) in [0.0f64, 600.0].iter().enumerate() {
+                let mut counts = vec![0u32; cand.len()];
+                let mut last_s = i64::MIN;
+                for r in recs[sg.lo..sg.hi].iter().filter(|r| r.alt > AIRBORNE_FT) {
+                    let sec = (r.t / 3.0).floor() as i64; // samples at least 3 s apart
+                    if sec == last_s {
+                        continue;
+                    }
+                    last_s = sec;
+                    for (ci, (_, s)) in cand.iter().enumerate() {
+                        if let Some(p) = interp(s, r.t + shift) {
+                            if (p.0 - f64::from(r.x)).hypot(p.1 - f64::from(r.y)) <= NM
+                                && (p.2 - f64::from(r.alt)).abs() <= 300.0
+                            {
+                                counts[ci] += 1;
+                            }
+                        }
+                    }
+                }
+                segs[si].any[shift_i] = counts.iter().any(|c| *c >= 3);
+                if shift_i == 0 && sg.addr != NO_ADDR {
+                    segs[si].own = cand
+                        .iter()
+                        .zip(&counts)
+                        .any(|((ic, _), c)| *ic == (sg.addr & 0x00FF_FFFF) && *c >= 3);
+                }
+            }
+        }
+        // Close pairs of this facility in the window.
+        let mut list: Vec<(usize, Series)> = Vec::new();
+        let mut j = 0;
+        while j < recs.len() {
+            if recs[j].fac != fac {
+                j += 1;
+                continue;
+            }
+            let mut e = j + 1;
+            while e < recs.len()
+                && recs[e].fac == fac
+                && recs[e].track == recs[j].track
+                && recs[e].t - recs[e - 1].t <= 120.0
+            {
+                e += 1;
+            }
+            let s: Series = recs[j..e]
+                .iter()
+                .filter(|r| r.alt > AIRBORNE_FT)
+                .map(|r| (r.t, r.x, r.y, r.alt))
+                .collect();
+            if s.len() >= 3 {
+                list.push((j, s));
+            }
+            j = e;
+        }
+        let series: Vec<Series> = list.iter().map(|(_, s)| s.clone()).collect();
+        let mut seen: HashMap<(usize, usize), f64> = HashMap::new();
+        for (a, b, t0, t1) in find_pairs(&series, NM, 500.0, 30.0) {
+            let (ja, jb) = (list[a].0, list[b].0);
+            let end = |j: usize| {
+                let mut e = j + 1;
+                while e < recs.len()
+                    && recs[e].fac == fac
+                    && recs[e].track == recs[j].track
+                    && recs[e].t - recs[e - 1].t <= 120.0
+                {
+                    e += 1;
+                }
+                e
+            };
+            if same_aircraft(
+                &recs[ja..end(ja)],
+                &recs[jb..end(jb)],
+                &series[a],
+                &series[b],
+                (t0, t1),
+            ) {
+                continue;
+            }
+            if seen.get(&(a, b)).is_some_and(|t| (t0 - t).abs() < 300.0) {
+                continue;
+            }
+            seen.insert((a, b), t0);
+            pairs_tot += 1;
+            let st = |j: usize| segs.iter().position(|s| s.fac == fac && s.lo == j);
+            let unm = |j: usize| st(j).map(|x| segs[x].addr == NO_ADDR && !segs[x].any[0]);
+            match (unm(ja), unm(jb)) {
+                (Some(x), Some(y)) => {
+                    pairs_unm += u64::from(x || y);
+                    pairs_both += u64::from(x && y);
+                }
+                (Some(x), None) | (None, Some(x)) => {
+                    pairs_unknown += 1;
+                    pairs_unm += u64::from(x);
+                }
+                (None, None) => pairs_unknown += 1,
+            }
+        }
+        for s in segs
+            .iter()
+            .filter(|s| s.fac == fac && s.addr == NO_ADDR && !s.any[0])
+        {
+            unmatched_set.insert((s.fac, s.lo));
+        }
+    }
+    // Tables, over the picked facilities.
+    let in_pick = |s: &&Sg| pick.iter().any(|p| p.1 == s.fac);
+    let sel: Vec<&Sg> = segs.iter().filter(in_pick).collect();
+    let (with, without): (Vec<&Sg>, Vec<&Sg>) = sel.iter().partition(|s| s.addr != NO_ADDR);
+    let rate = |v: &[&Sg], f: &dyn Fn(&Sg) -> bool| {
+        let n = v.len() as f64;
+        v.iter().filter(|s| f(s)).count() as f64 / n.max(1.0)
+    };
+    out += &format!(
+        "SEGMENTS (airborne, 60 s or more) in the picked facilities {}: with an address {}, without {}\n",
+        sel.len(),
+        with.len(),
+        without.len()
+    );
+    out += &format!(
+        "MATCHER hit rate on tracks WITH an address: finds that same address {:.1} %; finds any aircraft {:.1} %\n",
+        100.0 * rate(&with, &|s| s.own),
+        100.0 * rate(&with, &|s| s.any[0])
+    );
+    out += &format!(
+        "NO-ADDRESS tracks: matched {:.1} % (n {}); chance (times shifted 10 minutes) {:.1} %\n",
+        100.0 * rate(&without, &|s| s.any[0]),
+        without.len(),
+        100.0 * rate(&without, &|s| s.any[1])
+    );
+    let (mut lower, mut upper, mut total_secs) = (0.0f64, 0.0f64, 0u64);
+    for (bi, bn) in [
+        "under 3,000",
+        "3,000-10,000",
+        "10,000-18,000",
+        "above 18,000",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let w: Vec<&Sg> = without.iter().copied().filter(|s| s.band == bi).collect();
+        let a: Vec<&Sg> = with.iter().copied().filter(|s| s.band == bi).collect();
+        let (h, m, c) = (
+            rate(&a, &|s| s.own),
+            rate(&w, &|s| s.any[0]),
+            rate(&w, &|s| s.any[1]),
+        );
+        let net = (m - c).max(0.0);
+        let secs_w: u64 = w.iter().map(|s| s.secs).sum();
+        let secs_all: u64 = sel.iter().filter(|s| s.band == bi).map(|s| s.secs).sum();
+        total_secs += secs_all;
+        let lo_b = if h > 0.0 {
+            (1.0 - net / h).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let hi_b = 1.0 - net;
+        lower += lo_b * secs_w as f64;
+        upper += hi_b * secs_w as f64;
+        out += &format!(
+            "  band {bn}: with-address {} (own-address hit {:.1} %), no-address {} (matched {:.1} %, chance {:.1} %), no-address share of track-seconds {:.1} %, unmatched after correction {:.1} to {:.1} % of no-address\n",
+            a.len(), 100.0 * h, w.len(), 100.0 * m, 100.0 * c,
+            100.0 * secs_w as f64 / secs_all.max(1) as f64, 100.0 * lo_b, 100.0 * hi_b
+        );
+    }
+    for (ci, cn) in ["discrete code", "code 1200", "no code"].iter().enumerate() {
+        let w: Vec<&Sg> = without.iter().copied().filter(|s| s.code == ci).collect();
+        out += &format!(
+            "  code class {cn}: no-address {} matched {:.1} %, chance {:.1} %\n",
+            w.len(),
+            100.0 * rate(&w, &|s| s.any[0]),
+            100.0 * rate(&w, &|s| s.any[1])
+        );
+    }
+    out += &format!(
+        "UNMATCHED AFTER CORRECTION, share of airborne track-seconds (segments of 60 s or more): {:.1} % to {:.1} % (lower: unmatched no-address time scaled by the own-address hit rate per band, minus chance; upper: matcher assumed perfect)\n",
+        100.0 * lower / total_secs.max(1) as f64,
+        100.0 * upper / total_secs.max(1) as f64
+    );
+    out += &format!(
+        "PAIRS (1 NM, 500 ft, 30 s, same facility) in the picked facilities {pairs_tot}: with at least one aircraft in the unmatched no-address set {pairs_unm}, both in it {pairs_both}; pairs with an aircraft too short to classify {pairs_unknown}; unmatched no-address segments {}\n",
+        unmatched_set.len()
+    );
+    println!("\n{out}");
 }

@@ -20,6 +20,8 @@ oa-feed = { path = "../oa-feed" }
 oa-sealed = { path = "../oa-sealed" }
 # Workspace crate (gzip reader for recorded `.oaf.gz` days), used by the recorded-day report only.
 oa-zip = { path = "../oa-zip" }
+# Workspace crate (the recorded ADS-B day archive), used by the cross-check report only.
+oa-adsb = { path = "../oa-adsb" }
 
 [package.metadata.openatca]
 class = "shell"
