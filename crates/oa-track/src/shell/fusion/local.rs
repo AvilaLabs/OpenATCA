@@ -266,7 +266,7 @@ fn eval_recs(a: &WinRec, b: &WinRec) -> Option<(WinEval, WinEval, (f64, f64))> {
     let (la, ha) = a.fit.span()?;
     let (lb, hb) = b.fit.span()?;
     let (lo, hi) = (la.max(lb + dt), ha.min(hb + dt));
-    if !(hi > lo) {
+    if hi.is_nan() || hi <= lo {
         return None;
     }
     let tc = 0.5 * (lo + hi);
@@ -358,11 +358,11 @@ fn cal_pass(f: &Fusion, st: &mut LocalState, now_ns: i64) {
                 if !straight {
                     continue;
                 }
-                if !cal.pairs.contains_key(&pk) {
-                    if cal.pairs.len() >= CAL_PAIRS_MAX || !cal.pairs.insert(pk, PairCal::new()) {
-                        cal.c.pair_refused = cal.c.pair_refused.saturating_add(1);
-                        continue;
-                    }
+                if !cal.pairs.contains_key(&pk)
+                    && (cal.pairs.len() >= CAL_PAIRS_MAX || !cal.pairs.insert(pk, PairCal::new()))
+                {
+                    cal.c.pair_refused = cal.c.pair_refused.saturating_add(1);
+                    continue;
                 }
                 if let Some(p) = cal.pairs.get_mut(&pk) {
                     if p.update(now_ns, ka, &o) {

@@ -188,7 +188,7 @@ impl WinFit {
         let n = f64::from(s.n);
         let tbar = s.st / n;
         let stt = s.stt - s.st * s.st / n;
-        if !(stt > 1.0e-6) {
+        if stt.is_nan() || stt <= 1.0e-6 {
             return None;
         }
         let sxt = s.stx - s.st * s.sx / n;
@@ -357,18 +357,16 @@ impl PairCal {
         }
         // Solve (info + ridge) [theta | H'] = [eta | rows].
         let mut m = [[0.0f64; 8]; 5];
-        for p in 0..5 {
-            for q in 0..5 {
-                m[p][q] = self.info[p][q];
-            }
-            m[p][p] += 1.0e-6;
-            m[p][5] = self.eta[p];
-            m[p][6] = o.a[0][p];
-            m[p][7] = o.a[1][p];
+        for (p, row) in m.iter_mut().enumerate() {
+            row[..5].copy_from_slice(&self.info[p]);
+            row[p] += 1.0e-6;
+            row[5] = self.eta[p];
+            row[6] = o.a[0][p];
+            row[7] = o.a[1][p];
         }
         for c in 0..5 {
             let piv = (c..5).max_by(|&a, &b| m[a][c].abs().total_cmp(&m[b][c].abs()))?;
-            if !(m[piv][c].abs() > 1.0e-12) {
+            if m[piv][c].abs().is_nan() || m[piv][c].abs() <= 1.0e-12 {
                 return None;
             }
             m.swap(c, piv);
