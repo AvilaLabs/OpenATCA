@@ -36,5 +36,8 @@ exclude_re = [
   # upper edge to `<`) leaves every claim as it was. The mutants that narrow or empty the window
   # stay and are killed.
   '^crates/oa-track/src/core/track_score\.rs:\d+:\d+: replace (< with (<=|==)|<= with <|/ with [%*]) in lat_window$',
+  # The input crate's fixtures for the session crate's tests (feature `test-support`) are test code
+  # that the input crate itself compiles only under `cfg(test)`; their own tests judge them.
+  '^tools/oa-regional-input/src/[a-z_]+\.rs:\d+:\d+: .*\btest_support::',
 ]
 exclude_globs = ['**/proofs.rs', '**/proofs_wire.rs', '**/proofs/**']
