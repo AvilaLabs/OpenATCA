@@ -189,6 +189,10 @@ pub struct FusionConfig {
     pub association_diagnostics: bool,
     /// Write the bounded, decision-inert association-forensics sidecar.
     pub association_forensics: bool,
+    /// Study option for the vertical gate's allowance for a change of climb rate (see
+    /// [`VGate`]); 0 is the design, 1 to 4 are the variants under study. Any other value is
+    /// refused at construction.
+    pub vgate_study: u8,
 }
 
 /// The design's values on a tracker configuration.
@@ -207,6 +211,7 @@ pub fn fusion_config(tracker: TrackerConfig) -> FusionConfig {
         init_diagnostics: false,
         association_diagnostics: false,
         association_forensics: false,
+        vgate_study: 0,
     }
 }
 
@@ -741,6 +746,10 @@ struct Decision {
 struct PairInfo {
     m: Measurement,
     row: OutRow,
+    /// Inside the gate only by a study variant's wider allowance (never set by the design).
+    study_only: bool,
+    /// With `study_only`: the plot's code differs from the track's last code.
+    code_differs: bool,
 }
 
 /// One radar's lists in the association of a bucket (see the capacities in `fusion_params.rs`):
@@ -963,6 +972,9 @@ fn fusion_new_profile(
     }
     if cfg.bucket_ns <= 0 || cfg.bucket_ns > 10 * NS_PER_S {
         return Err(FusionError::BadConfig("bucket_ns"));
+    }
+    if cfg.vgate_study > VGATE_STUDY_MAX {
+        return Err(FusionError::BadConfig("vgate_study"));
     }
     if cfg.init_m == 0 || cfg.init_n < cfg.init_m || cfg.init_n > 4 {
         return Err(FusionError::BadConfig("init_m or init_n"));
@@ -1669,6 +1681,44 @@ fn d2_horizontal_offset(x: f64, y: f64, p: [f64; 3], z_cov: [f64; 3]) -> f64 {
     (s[2] * x * x - 2.0 * s[1] * x * y + s[0] * y * y) / det
 }
 
+/// The largest `vgate_study` value.
+const VGATE_STUDY_MAX: u8 = 4;
+/// Seconds the study variants let the vertical allowance grow for.
+const VGATE_STUDY_DT_S: f64 = 12.5;
+/// The allowance of variant 4, ft/min.
+const VGATE_STUDY_FPM: f64 = 1000.0;
+
+/// The vertical gate's allowance for a change of climb rate: its size (ft/min) and the seconds
+/// since the last update it grows for. Study variants only; the design is [`VGate::PLAIN`].
+/// A7.2: transient.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct VGate {
+    onset_fpm: f64,
+    cap_s: f64,
+}
+
+impl VGate {
+    const PLAIN: VGate = VGate {
+        onset_fpm: GATE_VRATE_SIGMA_FPM,
+        cap_s: GATE_MANEUVER_MAX_DT_S,
+    };
+
+    /// The allowance of `vgate_study` (validated at construction; any other value is the design).
+    fn of(study: u8) -> VGate {
+        match study {
+            1..=3 => VGate {
+                onset_fpm: GATE_VRATE_SIGMA_FPM,
+                cap_s: VGATE_STUDY_DT_S,
+            },
+            4 => VGate {
+                onset_fpm: VGATE_STUDY_FPM,
+                cap_s: VGATE_STUDY_DT_S,
+            },
+            _ => VGate::PLAIN,
+        }
+    }
+}
+
 /// Squared normalised altitude difference, where the plot and the row both have an altitude;
 /// `onset_fpm` is the allowance for a change of climb rate since the last update (0 for the
 /// cost, [`GATE_VRATE_SIGMA_FPM`] for the gate).
@@ -1679,11 +1729,30 @@ fn d2_vertical(
     since_update_ns: i64,
     onset_fpm: f64,
 ) -> f64 {
+    d2_vertical_capped(
+        row,
+        plot,
+        quant_ft,
+        since_update_ns,
+        onset_fpm,
+        GATE_MANEUVER_MAX_DT_S,
+    )
+}
+
+fn d2_vertical_capped(
+    row: &OutRow,
+    plot: &RadarPlot,
+    quant_ft: u16,
+    since_update_ns: i64,
+    onset_fpm: f64,
+    cap_s: f64,
+) -> f64 {
     let alt = (plot.alt_ft != NONE_ALT).then(|| f64::from(plot.alt_ft));
-    d2_vertical_alt(row, alt, quant_ft, since_update_ns, onset_fpm)
+    d2_vertical_alt_capped(row, alt, quant_ft, since_update_ns, onset_fpm, cap_s)
 }
 
 /// The same for an altitude in feet, if there is one.
+#[cfg(test)]
 fn d2_vertical_alt(
     row: &OutRow,
     alt_ft: Option<f64>,
@@ -1691,20 +1760,40 @@ fn d2_vertical_alt(
     since_update_ns: i64,
     onset_fpm: f64,
 ) -> f64 {
+    d2_vertical_alt_capped(
+        row,
+        alt_ft,
+        quant_ft,
+        since_update_ns,
+        onset_fpm,
+        GATE_MANEUVER_MAX_DT_S,
+    )
+}
+
+fn d2_vertical_alt_capped(
+    row: &OutRow,
+    alt_ft: Option<f64>,
+    quant_ft: u16,
+    since_update_ns: i64,
+    onset_fpm: f64,
+    cap_s: f64,
+) -> f64 {
     let Some(alt_ft) = alt_ft else { return 0.0 };
     if row.flags & O_HAS_ALT == 0 {
         return 0.0;
     }
-    d2_vertical_values(
+    d2_vertical_values_capped(
         row.alt_ft,
         row.alt_var_ft2,
         alt_ft,
         quant_ft,
         since_update_ns,
         onset_fpm,
+        cap_s,
     )
 }
 
+#[cfg(test)]
 fn d2_vertical_values(
     track_altitude_ft: f32,
     track_variance_ft2: f32,
@@ -1713,8 +1802,29 @@ fn d2_vertical_values(
     since_update_ns: i64,
     onset_fpm: f64,
 ) -> f64 {
+    d2_vertical_values_capped(
+        track_altitude_ft,
+        track_variance_ft2,
+        alt_ft,
+        quant_ft,
+        since_update_ns,
+        onset_fpm,
+        GATE_MANEUVER_MAX_DT_S,
+    )
+}
+
+/// The vertical distance with the allowance growing for `cap_s` seconds since the last update.
+fn d2_vertical_values_capped(
+    track_altitude_ft: f32,
+    track_variance_ft2: f32,
+    alt_ft: f64,
+    quant_ft: u16,
+    since_update_ns: i64,
+    onset_fpm: f64,
+    cap_s: f64,
+) -> f64 {
     let q = f64::from(quant_ft);
-    let dt_min = since_update_ns.clamp(0, (GATE_MANEUVER_MAX_DT_S * NS_PER_S as f64) as i64) as f64
+    let dt_min = since_update_ns.clamp(0, (cap_s * NS_PER_S as f64) as i64) as f64
         / (60.0 * NS_PER_S as f64);
     let onset = onset_fpm * dt_min;
     let var = f64::from(track_variance_ft2).max(0.0)
@@ -1889,6 +1999,8 @@ struct PairCost {
     /// The same with the allowance for a change of climb rate, which the gate (not the cost)
     /// uses.
     dv_gate: f64,
+    /// The same with the design's allowance (equal to `dv_gate` unless a study variant is on).
+    dv_plain: f64,
 }
 
 fn pair_cost(
@@ -1897,6 +2009,17 @@ fn pair_cost(
     plot: &RadarPlot,
     quant_ft: u16,
     last_ns: i64,
+) -> PairCost {
+    pair_cost_vg(row, conv, plot, quant_ft, last_ns, VGate::PLAIN)
+}
+
+fn pair_cost_vg(
+    row: &OutRow,
+    conv: &Converted,
+    plot: &RadarPlot,
+    quant_ft: u16,
+    last_ns: i64,
+    vg: VGate,
 ) -> PairCost {
     let dt_s = (plot.time_ns.saturating_sub(last_ns).max(0) as f64) / NS_PER_S as f64;
     let man_dt = dt_s.min(GATE_MANEUVER_MAX_DT_S);
@@ -1920,12 +2043,18 @@ fn pair_cost(
     };
     let since = plot.time_ns.saturating_sub(last_ns);
     let dv = d2_vertical(row, plot, quant_ft, since, 0.0);
-    let dv_gate = d2_vertical(row, plot, quant_ft, since, GATE_VRATE_SIGMA_FPM);
+    let dv_plain = d2_vertical(row, plot, quant_ft, since, GATE_VRATE_SIGMA_FPM);
+    let dv_gate = if vg == VGate::PLAIN {
+        dv_plain
+    } else {
+        d2_vertical_capped(row, plot, quant_ft, since, vg.onset_fpm, vg.cap_s)
+    };
     PairCost {
         dh,
         dh_gate,
         dv,
         dv_gate,
+        dv_plain,
     }
 }
 
@@ -2623,6 +2752,7 @@ fn assoc_plot(
         ra.coarse_visits = ra.coarse_visits.saturating_add(visits as u64);
     }
     let mut spent = visits;
+    let vg = VGate::of(f.cfg.vgate_study);
     for &ti in &cand {
         let ti = ti as usize;
         let (Some(t), false) = (ra.tracks.get(ti), ra.skip.get(ti).copied().unwrap_or(false))
@@ -2647,13 +2777,14 @@ fn assoc_plot(
                 t.key,
                 p.time_ns,
                 |altitude, variance, last| {
-                    let cost = d2_vertical_values(
+                    let cost = d2_vertical_values_capped(
                         altitude,
                         variance,
                         f64::from(p.alt_ft),
                         s.alt_quantum_ft,
                         p.time_ns.saturating_sub(last),
-                        GATE_VRATE_SIGMA_FPM,
+                        vg.onset_fpm,
+                        vg.cap_s,
                     );
                     cost.partial_cmp(&GATE_V_CHI2) != Some(core::cmp::Ordering::Greater)
                 },
@@ -2698,7 +2829,7 @@ fn assoc_plot(
         if f.cfg.association_diagnostics {
             ra.exact_checks = ra.exact_checks.saturating_add(1);
         }
-        let pc = pair_cost(&row, &conv, p, s.alt_quantum_ft, last_ns);
+        let pc = pair_cost_vg(&row, &conv, p, s.alt_quantum_ft, last_ns, vg);
         if pc.dh_gate <= GATE_H_CHI2
             && pc.dv_gate <= GATE_V_CHI2
             && pc.dh_gate + pc.dv_gate <= GATE_TOTAL_CHI2
@@ -2719,7 +2850,15 @@ fn assoc_plot(
                 plot: a as u32,
                 cost,
             });
-            ra.infos.push(PairInfo { m, row });
+            let study_only = pc.dv_gate != pc.dv_plain
+                && (pc.dv_plain > GATE_V_CHI2 || pc.dh_gate + pc.dv_plain > GATE_TOTAL_CHI2);
+            let code_differs = study_only && conv.m.ident != row.ident;
+            ra.infos.push(PairInfo {
+                m,
+                row,
+                study_only,
+                code_differs,
+            });
         }
     }
     f.cand_buf = cand;
@@ -2773,6 +2912,35 @@ fn rank_assoc_candidates(
     // Distance is the high portion of the key. The low portion is the track index.
     cand.extend(ranked.iter().take(visits).map(|&key| key as u32));
     true
+}
+
+/// Variants 2 to 4 of the vertical-gate study: a pair inside the gate only by the wider allowance
+/// is kept only when it is unambiguous (no other pair of its plot and none of its track in this
+/// scan, counting the wider-allowance pairs) and, for variant 3, the plot's code equals the
+/// track's last code (both none counts as equal). Variant 1 and the design keep every pair.
+fn study_drop_ambiguous(study: u8, pairs: &mut Vec<Pair>, infos: &mut Vec<PairInfo>) {
+    if !(2..=VGATE_STUDY_MAX).contains(&study) {
+        return;
+    }
+    let n = pairs.len().min(infos.len());
+    let mut write = 0;
+    for read in 0..n {
+        let (Some(&pr), Some(&info)) = (pairs.get(read), infos.get(read)) else {
+            break;
+        };
+        let crowded = pairs
+            .iter()
+            .enumerate()
+            .any(|(j, q)| j != read && (q.track == pr.track || q.plot == pr.plot));
+        let drop = info.study_only && (crowded || (study == 3 && info.code_differs));
+        if !drop {
+            pairs.swap(write, read);
+            infos.swap(write, read);
+            write += 1;
+        }
+    }
+    pairs.truncate(write);
+    infos.truncate(write);
 }
 
 /// The third part of one radar's association: the assignment of the gated pairs, and the
@@ -2841,6 +3009,7 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         pairs.rotate_left(w.min(np));
         infos.rotate_left(w.min(ni));
     }
+    study_drop_ambiguous(f.cfg.vgate_study, &mut pairs, &mut infos);
     let n_anon = anon.len();
     let completed_gates = next.min(n_anon).saturating_sub(usize::from(last_cut_short));
     // A plot that was never reached, or whose gates were cut short, cannot supply evidence
@@ -6987,6 +7156,171 @@ mod tests {
             let pc = pair_cost(&row, &c, &p, 100, last);
             assert!(!pc.dh.is_nan() && !pc.dv.is_nan());
         }
+    }
+
+    fn study_row() -> OutRow {
+        OutRow {
+            t_ns: 0,
+            addr: 1,
+            ident: 0o1234,
+            ident_ns: 0,
+            ident_conflict: 0,
+            lat_e7: 0,
+            lon_e7: 0,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            pos_cov_m2: [100.0, 0.0, 100.0],
+            vel_cov_m2s2: [1.0, 0.0, 1.0],
+            turn_rate_rps: 0.0,
+            alt_ft: 20_000.0,
+            alt_var_ft2: 1_600.0,
+            vrate_fpm: 0.0,
+            vrate_var_fps2: 0.0,
+            mu_h: [1.0, 0.0],
+            mu_v: [1.0, 0.0],
+            flags: O_HAS_ALT,
+        }
+    }
+
+    // REQ: OA-TRK-309
+    #[test]
+    fn the_study_option_defaults_to_the_design_and_refuses_unknown_values() {
+        let tc = fusion_tracker_config(&DEFAULT_CONFIG, &[SITE]);
+        let mut c = fusion_config(tc);
+        assert_eq!(c.vgate_study, 0);
+        assert_eq!(VGate::of(0), VGate::PLAIN);
+        for v in 0..=VGATE_STUDY_MAX {
+            c.vgate_study = v;
+            assert!(fusion_new(&c, &[SITE]).is_ok(), "{v}");
+        }
+        for v in [VGATE_STUDY_MAX + 1, 5, 255] {
+            c.vgate_study = v;
+            assert!(
+                matches!(
+                    fusion_new(&c, &[SITE]),
+                    Err(FusionError::BadConfig("vgate_study"))
+                ),
+                "{v}"
+            );
+        }
+        // Variants 1 to 3 widen the time, 4 also the size; none is the design.
+        assert_eq!(VGate::of(1), VGate::of(3));
+        assert!(VGate::of(1).cap_s > VGate::PLAIN.cap_s);
+        assert!(VGate::of(4).onset_fpm > VGate::of(1).onset_fpm);
+    }
+
+    // REQ: OA-TRK-309
+    #[test]
+    fn the_pre_gate_and_the_pair_cost_agree_on_the_vertical_gate_for_every_variant() {
+        let row = study_row();
+        let (g, bias) = (radar_geom(&SITE), NO_BIAS);
+        let mut widened = 0;
+        for study in 0..=VGATE_STUDY_MAX {
+            let vg = VGate::of(study);
+            for since_s in [0.5, 4.8, 6.0, 9.0, 12.0, 12.5, 30.0] {
+                let since = (since_s * NS_PER_S as f64) as i64;
+                for alt in [
+                    19_000, 19_900, 20_000, 20_300, 20_600, 21_000, 21_600, 23_000,
+                ] {
+                    let plot = RadarPlot {
+                        time_ns: 100 * NS_PER_S,
+                        range_m: 30_000.0,
+                        az_deg: 10.0,
+                        alt_ft: alt,
+                        addr: NO_ADDR,
+                        label: 0,
+                        mode_a: NONE_CODE,
+                    };
+                    let c = plot_convert(&g, &SITE, &plot, &bias, None, 1).unwrap();
+                    let last = plot.time_ns - since;
+                    let pre = d2_vertical_values_capped(
+                        row.alt_ft,
+                        row.alt_var_ft2,
+                        f64::from(alt),
+                        SITE.alt_quantum_ft,
+                        plot.time_ns - last,
+                        vg.onset_fpm,
+                        vg.cap_s,
+                    );
+                    let pc = pair_cost_vg(&row, &c, &plot, SITE.alt_quantum_ft, last, vg);
+                    assert_eq!(
+                        pre.to_bits(),
+                        pc.dv_gate.to_bits(),
+                        "{study} {since_s} {alt}"
+                    );
+                    // A wider allowance never narrows the gate, and the design's is the plain one.
+                    assert!(pc.dv_gate <= pc.dv_plain, "{study} {since_s} {alt}");
+                    if study == 0 {
+                        assert_eq!(pc.dv_gate.to_bits(), pc.dv_plain.to_bits());
+                    }
+                    if pc.dv_gate <= GATE_V_CHI2 && pc.dv_plain > GATE_V_CHI2 {
+                        widened += 1;
+                    }
+                }
+            }
+        }
+        assert!(widened > 0);
+    }
+
+    // REQ: OA-TRK-323
+    #[test]
+    fn the_study_filter_keeps_only_unambiguous_pairs_and_matching_codes() {
+        let row = study_row();
+        let m = adsb_fix(1, 0);
+        let mk = |track: u32, plot: u32, study_only: bool, code_differs: bool| {
+            (
+                Pair {
+                    track,
+                    plot,
+                    cost: 1.0,
+                },
+                PairInfo {
+                    m,
+                    row,
+                    study_only,
+                    code_differs,
+                },
+            )
+        };
+        let run = |study: u8, list: &[(Pair, PairInfo)]| {
+            let mut pairs: Vec<Pair> = list.iter().map(|x| x.0).collect();
+            let mut infos: Vec<PairInfo> = list.iter().map(|x| x.1).collect();
+            study_drop_ambiguous(study, &mut pairs, &mut infos);
+            assert_eq!(pairs.len(), infos.len());
+            pairs.iter().map(|p| (p.track, p.plot)).collect::<Vec<_>>()
+        };
+        // Alone: kept by every variant. Same plot as a plain pair, or same track: dropped by 2-4.
+        let alone = [mk(0, 0, true, false), mk(1, 1, false, false)];
+        for s in 0..=4 {
+            assert_eq!(run(s, &alone), vec![(0, 0), (1, 1)], "{s}");
+        }
+        let same_plot = [mk(0, 0, true, false), mk(1, 0, false, false)];
+        let same_track = [mk(0, 0, true, false), mk(0, 1, false, false)];
+        for list in [&same_plot, &same_track] {
+            assert_eq!(run(0, list).len(), 2);
+            assert_eq!(run(1, list).len(), 2);
+            for s in 2..=4 {
+                assert_eq!(run(s, list), vec![(list[1].0.track, list[1].0.plot)], "{s}");
+            }
+        }
+        // Two pairs that only the wider allowance admits are each other's competition.
+        let both = [mk(0, 0, true, false), mk(1, 0, true, false)];
+        assert!(run(2, &both).is_empty());
+        // A different code drops the pair only in variant 3.
+        let coded = [mk(0, 0, true, true), mk(1, 1, false, false)];
+        for s in [0, 1, 2, 4] {
+            assert_eq!(run(s, &coded).len(), 2, "{s}");
+        }
+        assert_eq!(run(3, &coded), vec![(1, 1)]);
+        // The order of the pairs kept is unchanged.
+        let order = [
+            mk(0, 0, true, false),
+            mk(1, 1, false, false),
+            mk(2, 2, true, false),
+            mk(3, 2, false, false),
+            mk(4, 4, false, false),
+        ];
+        assert_eq!(run(2, &order), vec![(0, 0), (1, 1), (3, 2), (4, 4)]);
     }
 
     // REQ: OA-TRK-309
