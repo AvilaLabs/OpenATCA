@@ -830,6 +830,29 @@ fn hidden_at_end(a: &AssignLog, aircraft: u32) -> usize {
         .count()
 }
 
+/// The forensics sidecar only records: the denial rules (2 and 3) assign the same plots, hold
+/// the same and force the same with it on and off, on twin seeds 2 and 5.
+// REQ: OA-TRK-175
+#[test]
+fn forensics_do_not_change_what_the_denial_rules_do() {
+    for rule in [2, 3] {
+        for seed in [2, 5] {
+            let (x, y) = scatter_start(seed);
+            set_variant(Some(rule));
+            set_forensics(false);
+            let off = noisy_run(&[noisy_flight(x, y)]);
+            set_forensics(true);
+            let on = noisy_run(&[noisy_flight(x, y)]);
+            set_forensics(false);
+            set_variant(None);
+            assert!(!off.assign.key.is_empty(), "rule {rule} seed {seed}");
+            assert_eq!(off.assign, on.assign, "rule {rule} seed {seed}");
+            assert_eq!(off.held, on.held, "rule {rule} seed {seed}");
+            assert_eq!(off.forced, on.forced, "rule {rule} seed {seed}");
+        }
+    }
+}
+
 /// One aircraft seen by five staggered radars with noise: neither twin key may go longer than two
 /// scans between plots while the radars keep reporting it. Red with the hold as it is (V0).
 // REQ: OA-TRK-175, OA-TRK-291
