@@ -941,7 +941,7 @@ fn append_first_reports(
         let Some((x, y)) = project(projection, report.lat_e7, report.lon_e7) else {
             continue;
         };
-        if x < rect.0 || x > rect.2 || y < rect.1 || y > rect.3 {
+        if !on_scope(rect, (x, y)) {
             continue;
         }
         let ink = oa_display::core::palette::DIM_TEXT;
@@ -2692,6 +2692,11 @@ fn scope_rect(projection: &oa_display::core::project::Projection) -> Option<(i32
         i32::try_from(bottom).ok()?,
     );
     (top <= bottom).then_some((0, top, right, bottom))
+}
+
+/// Whether the point is on the scope, its edges included. `rect` is [`scope_rect`]'s.
+fn on_scope((left, top, right, bottom): (i32, i32, i32, i32), (x, y): (i32, i32)) -> bool {
+    (left..=right).contains(&x) && (top..=bottom).contains(&y)
 }
 
 fn segment_intersects_rect(a: (i32, i32), b: (i32, i32), rect: (i32, i32, i32, i32)) -> bool {
@@ -14486,6 +14491,25 @@ mod tests {
         surveillance_set_first_reports(&mut s, false);
         assert!(s.first_reports.is_empty());
         Ok(())
+    }
+
+    // A symbol is drawn on every edge of the scope and one unit past none of them.
+    // REQ: OA-REG-075
+    #[test]
+    fn a_first_report_is_on_the_scope_up_to_and_including_each_edge() {
+        let rect = (0, 320, 1_599, 1_279);
+        for point in [
+            (0, 320),
+            (1_599, 1_279),
+            (0, 1_279),
+            (1_599, 320),
+            (800, 800),
+        ] {
+            assert!(on_scope(rect, point), "{point:?}");
+        }
+        for point in [(-1, 800), (1_600, 800), (800, 319), (800, 1_280)] {
+            assert!(!on_scope(rect, point), "{point:?}");
+        }
     }
 
     // The scope's list holds two lines for the first report of every track, beside the alert lines.
