@@ -44,7 +44,7 @@ impl Lcg {
             .wrapping_add(1_442_695_040_888_963_407);
         (self.0 >> 11) as f64 / (1u64 << 53) as f64
     }
-    pub(crate) fn below(&mut self, n: u64) -> u64 {
+    fn below(&mut self, n: u64) -> u64 {
         ((self.next() * n as f64) as u64).min(n - 1)
     }
     pub(crate) fn range(&mut self, lo: f64, hi: f64) -> f64 {
@@ -86,7 +86,7 @@ pub(crate) fn config() -> CaConfig {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Kind {
+enum Kind {
     Hubs,
     Spread,
     Edges,
@@ -159,7 +159,7 @@ pub(crate) fn track(g: &mut Lcg, lat: f64, lon: f64, addr: u32, fast: bool) -> C
 }
 
 /// The first rows of a scenario.
-pub(crate) fn make_rows(g: &mut Lcg, kind: Kind, st: &CaState) -> Vec<CaTrack> {
+fn make_rows(g: &mut Lcg, kind: Kind, st: &CaState) -> Vec<CaTrack> {
     let mut rows = Vec::new();
     let mut next_addr = 1u32;
     let mut add = |rows: &mut Vec<CaTrack>, g: &mut Lcg, lat: f64, lon: f64| {

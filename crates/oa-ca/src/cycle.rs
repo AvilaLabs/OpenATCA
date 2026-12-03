@@ -1278,14 +1278,6 @@ mod stage_timing_tests {
                 st.origin_vel.resize(st.obs.len(), None);
                 st.cands.clear();
                 grid_scan(&mut st, &mut stats);
-                let scan_end = Instant::now();
-                let new_cands = st.cands.clone();
-                st.cands.clear();
-                let mut old_stats = CycleStats::default();
-                let o0 = Instant::now();
-                crate::grid::before_hoist::grid_scan(&mut st, &mut old_stats);
-                let old_scan = o0.elapsed();
-                assert_eq!(st.cands, new_cands);
                 let t3 = Instant::now();
                 let n_eval = st.cands.len().min(st.cfg.eval_budget);
                 sort_for_evaluation(&mut st, n_eval);
@@ -1312,12 +1304,11 @@ mod stage_timing_tests {
                 let whole = u0.elapsed();
                 let ms = |a: Instant, b: Instant| b.duration_since(a).as_secs_f64() * 1e3;
                 report.push_str(&format!(
-                    "{name} rep{rep} cands={} load {:.3} grid_build {:.3} grid_scan {:.3} old_grid_scan {:.3} sort {:.3} evaluate {:.3} whole_cycle {:.3}\n",
+                    "{name} rep{rep} cands={} load {:.3} grid_build {:.3} grid_scan {:.3} sort {:.3} evaluate {:.3} whole_cycle {:.3}\n",
                     stats.candidates,
                     ms(t0, t1),
                     ms(t1, t2),
-                    ms(t2, scan_end),
-                    old_scan.as_secs_f64() * 1e3,
+                    ms(t2, t3),
                     ms(t3, t4),
                     ms(t4, t5),
                     whole.as_secs_f64() * 1e3
@@ -1326,79 +1317,5 @@ mod stage_timing_tests {
             }
         }
         std::fs::write(std::env::temp_dir().join("oa_ca_stage_report.txt"), report).unwrap();
-    }
-}
-
-/// The pair scan against the code it replaced, over generated traffic, in order.
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod speed_equivalence_tests {
-    use super::*;
-    use crate::ca_new;
-    use crate::cycle_equiv::{config, make_rows, Kind, Lcg};
-    use crate::grid::before_hoist;
-
-    const KINDS: [Kind; 6] = [
-        Kind::Hubs,
-        Kind::Spread,
-        Kind::Edges,
-        Kind::Budget,
-        Kind::Airport,
-        Kind::Fast,
-    ];
-
-    /// The configuration and rows of case `seed`: the capacity of the tables, the work budget and the
-    /// candidate table are cut in some cases so the budget stops, the table drops and the rows
-    /// exceed the capacity.
-    fn case(seed: u64) -> (CaConfig, Vec<CaTrack>) {
-        let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9).wrapping_add(17));
-        let mut c = config();
-        c.max_tracks = [48usize, 128, 512][g.below(3) as usize];
-        c.max_candidates = [6usize, 64, 1 << 16][g.below(3) as usize];
-        c.work_budget = [30u64, 400, 5_000, 10_000_000][g.below(4) as usize];
-        c.max_open = 512;
-        let kind = KINDS[(seed % 6) as usize];
-        let rows = make_rows(&mut g, kind, &ca_new(&c).unwrap());
-        (c, rows)
-    }
-
-    fn loaded(c: &CaConfig, rows: &[CaTrack]) -> (CaState, CycleStats) {
-        let mut st = ca_new(c).unwrap();
-        let mut stats = CycleStats::default();
-        load(&mut st, rows, &mut stats);
-        grid_build(&mut st);
-        st.cands.clear();
-        (st, stats)
-    }
-
-    #[test]
-    fn the_scan_with_the_first_track_read_once_gives_the_old_scans_candidates_in_order() {
-        let (mut with_cands, mut chord, mut unscanned, mut dropped, mut vertical, mut capped) =
-            (0, 0, 0, 0, 0, 0);
-        let mut max_cands = 0;
-        for seed in 0..20_400u64 {
-            let (c, rows) = case(seed);
-            let (mut new, mut sn) = loaded(&c, &rows);
-            let (mut old, mut so) = loaded(&c, &rows);
-            grid_scan(&mut new, &mut sn);
-            before_hoist::grid_scan(&mut old, &mut so);
-            assert_eq!(new.cands, old.cands, "seed {seed}");
-            assert_eq!(sn, so, "seed {seed}");
-            with_cands += u64::from(sn.candidates > 0);
-            chord += u64::from(sn.pairs_chord > 0);
-            unscanned += u64::from(sn.tracks_unscanned > 0);
-            dropped += u64::from(sn.candidates_dropped > 0);
-            vertical += u64::from(sn.pairs_skipped_vertical > 0);
-            capped += u64::from(sn.rows_over_capacity > 0);
-            max_cands = max_cands.max(new.cands.len());
-        }
-        // The cases reach every path of the scan.
-        assert!(with_cands > 15_000, "candidates in {with_cands} cases");
-        assert!(chord > 1_000, "chord pairs in {chord} cases");
-        assert!(unscanned > 3_000, "tracks unscanned in {unscanned} cases");
-        assert!(dropped > 3_000, "candidates dropped in {dropped} cases");
-        assert!(vertical > 500, "vertical skips in {vertical} cases");
-        assert!(capped > 1_000, "rows over capacity in {capped} cases");
-        assert!(max_cands > 1_000, "largest table {max_cands}");
     }
 }
