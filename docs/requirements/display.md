@@ -1045,8 +1045,8 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Fit.** Each row kind states the width and height it needs, a frame one pixel under either is refused, and the
     refusal names the first such row with what it needs and has. At today's sizes and at 17 px a frame exactly at the
     limits holds every placed row unclipped and apart.
-  - **Limits.** The session scales the data blocks and refuses a profile at startup while other rows do not follow it,
-    naming them. The session does not call the frame check yet. The free-standing safety banner states no need.
+  - **Limits.** The free-standing safety banner states no need. The session takes the profile through OA-DSP-127; the
+    older per-profile fields of the session still refuse a profile while rows do not follow it, naming them.
 - **OA-DSP-123** Display brightness is a session setting from 70 to 100 percent in steps of 5. A value below the floor,
   above full or off a step is refused at startup by name. Absent and 100 leave every frame byte for byte as it is. At
   70 the weakest safety text keeps 3.15:1 against the dimmed background.
@@ -1071,6 +1071,26 @@ frame of their feed has been fed (as the ADS-B table is).
     the route was amended, the next cutoff's row says `RTE ENDED UAL12 ROUTE CHANGED`, once. When flights were put off,
     `ROUTE CHECK 40 PUT OFF` follows. With the feature off, or nothing to say, the row is as before.
   - **Limits.** The text `RTE` is our own choice. The tag is display only and reaches no alert decision.
+- **OA-DSP-127** The regional session and the scope replay take an optional position profile (`--position-profile FILE`: lines
+  `pitch_um`, `distance_mm` and `brightness_pct`, the first two required). Without one every frame, log and digest is
+  today's byte for byte.
+  - **File.** At most 512 bytes and 16 lines. A line that is not `key value`, an unknown key, a repeated key or a value that
+    is not a plain decimal number of its type is refused with its line number. Ranges are those of the viewing profile and
+    the brightness steps, refused by name.
+  - **Startup check.** Before the first frame the frame's real size is held against the sizes the profile gives. A frame
+    that cannot hold a row is refused, naming the row, what it needs, what the frame has and the largest data block size
+    that would fit, or saying that not even today's sizes fit. A session that has drawn a frame refuses a profile with its
+    reason and goes on; a running session never stops for a size.
+  - **Reach.** The sizes reach the data blocks and their notices, the strip rows and notices, the safety lines, the lost
+    notice, the legend and map labels, the ownership line, the status area, the final-monitor and terrain markers and the
+    conflict-alert status line, and the data block row pitch. Rows with no size in the library (the two alert lists, the pair label, the coast list, the
+    stamp line, the raw display and the controller-tool and interaction rows) stay at today's sizes and are named here.
+  - **Log.** The session's input log carries the profile as record 25, once before the first cutoff, so a replay gives the
+    same frames.
+  - **Command line.** `--position-profile FILE` and `--frame-size WxH` (the session's own 800 x 600 frame when absent).
+    A profile on a frame that cannot hold its rows is refused before the first frame. The position is applied through
+    the log record when the run has a log; a replay takes it from the log and is given the same `--frame-size`.
+  - **Open.** The two alert lists, the pair label and the stamp line stay at today's sizes.
 
 ## Controller interaction (oa-display)
 

@@ -1127,6 +1127,7 @@
     "OA-DSP-122",
     "OA-DSP-123",
     "OA-DSP-124",
+    "OA-DSP-127",
     "OA-FLT-062",
     "OA-DSP-126"
   ],
@@ -7219,6 +7220,7 @@
         "OA-DSP-122",
         "OA-DSP-123",
         "OA-DSP-124",
+        "OA-DSP-127",
         "OA-DSP-126"
       ],
       "source_refs": [
@@ -7262,6 +7264,76 @@
           "requirement_id": "OA-DSP-124",
           "file": "crates/oa-display/tests/safety.rs",
           "test_name": "the_lost_notice_goes_where_it_is_asked_while_it_fits_and_is_centred_otherwise"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "a_profile_file_gives_its_three_values_and_comments_are_skipped"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "every_unknown_repeated_or_bad_line_is_refused_with_its_line_number"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "the_file_is_bounded_in_bytes_and_in_lines"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "ranges_are_checked_by_name_and_sizes_follow_the_profile"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "a_frame_that_cannot_hold_the_rows_is_refused_with_the_row_and_the_largest_size_that_fits"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "crates/oa-scope-replay/tests/position.rs",
+          "test_name": "the_800_by_600_frame_does_not_hold_even_todays_sizes_and_1920_by_1080_holds_17_px"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_position_profile_is_applied_before_the_first_frame_and_refused_by_name_otherwise"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/src/input_log_tests.rs",
+          "test_name": "the_position_record_is_tag_25_and_a_stray_brightness_byte_is_refused"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "with_10_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "with_17_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "the_same_alerts_are_listed_and_decided_at_10_px_and_at_17_px"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/tests/position_session.rs",
+          "test_name": "a_position_profile_is_logged_as_a_record_and_replays_from_the_log_alone"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/tests/position_session.rs",
+          "test_name": "a_profile_changes_the_pixels_and_no_profile_is_todays_frames"
+        },
+        {
+          "requirement_id": "OA-DSP-127",
+          "file": "tools/oa-regional-session/tests/position_session.rs",
+          "test_name": "a_profile_on_the_default_frame_is_refused_by_name_and_no_profile_still_runs"
         },
         {
           "requirement_id": "OA-DSP-126",
@@ -20411,6 +20483,12 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "A status notice drawn over an alert row hides the aircraft the alert is about."
+    },
+    {
+      "id": "OA-DSP-127",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "A position profile that the session does not apply, or applies to a frame too small for it, leaves text too small for the viewing distance or cuts a row."
     },
     {
       "id": "OA-FLT-062",

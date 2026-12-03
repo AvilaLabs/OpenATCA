@@ -109,6 +109,8 @@ fn arguments() -> Result<Arguments, CliError> {
     let mut audit_principal = None;
     let mut audit_role = None;
     let mut audit_time_ns = None;
+    let mut frame_size = None;
+    let mut position = None;
     let mut route = RouteArgs::default();
     let mut count = 0;
     while let Some(arg) = args.next() {
@@ -152,6 +154,22 @@ fn arguments() -> Result<Arguments, CliError> {
             }
             Some("--check-evidence") if replay_log && check_evidence.is_none() => {
                 check_evidence = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
+            }
+            Some("--frame-size") if frame_size.is_none() => {
+                let value = args
+                    .next()
+                    .and_then(|value| value.into_string().ok())
+                    .ok_or(CliError::Usage)?;
+                frame_size = Some(parse_frame_size(&value)?);
+            }
+            Some("--position-profile") if execute && position.is_none() => {
+                let path = args.next().map(PathBuf::from).ok_or(CliError::Usage)?;
+                position = Some(oa_scope_replay::cli::read_position_profile(&path).map_err(
+                    |error| {
+                        eprintln!("position profile refused: {error}");
+                        CliError::Usage
+                    },
+                )?);
             }
             Some("--performance") if execute && performance.is_none() => {
                 performance = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
@@ -378,6 +396,10 @@ fn arguments() -> Result<Arguments, CliError> {
         replay.warmup_start_ns,
         replay.review_view,
     )?;
+    options.display = oa_regional_session::cli::DisplayOptions {
+        frame_size,
+        position,
+    };
     options.route_conform = route.setup()?;
     Ok(Arguments {
         input,
@@ -610,8 +632,24 @@ fn session_options_with_warmup_and_view(
         profile,
         recorded_hour,
         review_view,
+        display: oa_regional_session::cli::DisplayOptions::default(),
         route_conform: None,
     })
+}
+
+/// `WxH` in whole pixels, each from 1 to 16384; the session's own frame checks bound the rest.
+fn parse_frame_size(text: &str) -> Result<(u32, u32), CliError> {
+    let (width, height) = text.split_once('x').ok_or(CliError::Usage)?;
+    let plain = |part: &str| {
+        (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+            .filter(|value| (1..=16_384).contains(value))
+    };
+    Ok((
+        plain(width).ok_or(CliError::Usage)?,
+        plain(height).ok_or(CliError::Usage)?,
+    ))
 }
 
 fn input_byte_limit(profile: oa_regional_session::cli::RegionalCliProfile) -> u64 {
@@ -1156,11 +1194,11 @@ mod tests {
     }
 
     use super::{
-        input_byte_limit, load_quarantine_principal_registry, parse_cli_profile, parse_input,
-        parse_input_with_limit, parse_input_with_profile_limits, read_bounded_bytes, read_input,
-        read_pinned_registry_text, session_options, session_options_with_warmup, CliError,
-        FrameEvidence, InputError, RowAccounting, MAX_EVENTS_PER_RECEIPT, MAX_INPUT_BYTES,
-        MAX_RECORDED_HOUR_INPUT_BYTES, MAX_RECORDED_PROFILE_EVENTS,
+        input_byte_limit, load_quarantine_principal_registry, parse_cli_profile, parse_frame_size,
+        parse_input, parse_input_with_limit, parse_input_with_profile_limits, read_bounded_bytes,
+        read_input, read_pinned_registry_text, session_options, session_options_with_warmup,
+        CliError, FrameEvidence, InputError, RowAccounting, MAX_EVENTS_PER_RECEIPT,
+        MAX_INPUT_BYTES, MAX_RECORDED_HOUR_INPUT_BYTES, MAX_RECORDED_PROFILE_EVENTS,
         RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
     };
     use oa_regional_session::cli::RegionalCliProfile;
@@ -1658,5 +1696,28 @@ mod tests {
                 .input_events as usize,
             MAX_EVENTS_PER_RECEIPT + 2
         );
+    }
+
+    // REQ: OA-DSP-127
+    #[test]
+    fn a_frame_size_is_two_plain_numbers_from_1_to_16384() {
+        let ok = |text: &str| parse_frame_size(text).ok();
+        assert_eq!(ok("1920x1080"), Some((1920, 1080)));
+        assert_eq!(ok("1x16384"), Some((1, 16_384)));
+        for bad in [
+            "0x600",
+            "800x0",
+            "16385x600",
+            "800x16385",
+            "800",
+            "x600",
+            "800x",
+            "+800x600",
+            "8 00x600",
+            "800x600x1",
+            "-1x5",
+        ] {
+            assert_eq!(ok(bad), None, "{bad}");
+        }
     }
 }

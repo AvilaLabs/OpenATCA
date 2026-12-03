@@ -24,6 +24,7 @@ fn options() -> RegionalSessionOptions {
         profile: RegionalCliProfile::Default,
         recorded_hour: None,
         review_view: None,
+        display: Default::default(),
         route_conform: None,
     }
 }

@@ -20,8 +20,9 @@ use oa_ca::{
 use oa_display::core::font::{self, TextBounds};
 use oa_display::core::list::DisplayList;
 use oa_display::core::ownership::{
-    build_ownership_line, ownership_line_fits, OwnershipLine, OwnershipStatus,
+    build_ownership_line_with, ownership_line_fits_with, OwnershipLine, OwnershipStatus,
 };
+use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_display::core::project::{project, Projection};
 use oa_display::core::raster::frame_digest;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
@@ -410,6 +411,9 @@ pub struct Surveillance {
     data_blocks_decluttered: usize,
     /// The selected flight's ownership line did not fit the frame at the last control redraw.
     ownership_clipped: bool,
+    /// The text sizes every row of the session is drawn at: today's unless a position profile
+    /// was set before the first frame ([`surveillance_set_position`]).
+    sizes: TextSizes,
     /// The selected flight's ownership, set by the runtime before each control redraw; none draws
     /// no line. It is overlay input only: the observed frame and its base never carry it.
     ownership: Option<OwnershipLine>,
@@ -848,6 +852,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         data_blocks_not_placed: source.data_blocks_not_placed,
         data_blocks_decluttered: source.data_blocks_decluttered,
         ownership_clipped: source.ownership_clipped,
+        sizes: source.sizes,
         ownership: source.ownership,
         probe_banner: source.probe_banner,
         priority_text_start: source.priority_text_start,
@@ -1555,6 +1560,13 @@ pub(crate) fn regional_status_plan(
     oa_display::core::status_strip::regional_status_plan().map_err(err)
 }
 
+/// The strip plan for rows drawn at `sizes`; today's plan at today's sizes.
+pub(crate) fn regional_status_plan_for(
+    sizes: &TextSizes,
+) -> Result<oa_display::core::status_strip::RegionalStatusPlan, String> {
+    oa_display::core::status_strip::regional_status_plan_with(sizes).map_err(err)
+}
+
 /// The longest age, nanoseconds, at which any consumer takes a barometric altitude: MSAW holds a
 /// stale altitude to `stale_hold_s`, which its configuration check bounds by `MAX_LOOK_AHEAD_S`.
 /// Older evidence is of no use, so it is dropped.
@@ -1854,6 +1866,7 @@ pub fn surveillance_new_with_profile_and_ca(
         data_blocks_not_placed: 0,
         data_blocks_decluttered: 0,
         ownership_clipped: false,
+        sizes: TEXT_SIZES_TODAY,
         ownership: None,
         probe_banner: oa_display::core::safety::ProbeBanner::default(),
         priority_text_start: None,
@@ -4115,13 +4128,14 @@ fn render_scope_frame(
     let names = current_callsigns(s, context.tracks);
     let ca_overlay = render_ca_overlay_and_list(s, &context, &names)?;
     // The data time and its age against the session clock, whether or not surveillance is shown.
-    oa_display::core::safety::build_data_age(
+    oa_display::core::safety::build_data_age_with(
         &mut s.scope.list,
         &s.scope.view.proj,
         (newest_track != i64::MIN).then_some(newest_track),
         context.time_ns,
         s.profile.frozen_limit_ns,
         true,
+        &s.sizes,
     )
     .map_err(err)?;
     // The bounded post-placement window covers CA labels, status lines, and alert markers.
@@ -4200,7 +4214,7 @@ fn current_callsigns(s: &Surveillance, tracks: &[ObservedTrack]) -> CaNames {
 }
 
 fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
-    let inset = regional_status_plan()?.top_inset_px();
+    let inset = regional_status_plan_for(&s.sizes)?.top_inset_px();
     let inset_i32 = i32::try_from(inset).map_err(|_| "status strip inset")?;
     oa_display::list::push_rect(
         &mut s.scope.list,
@@ -4265,7 +4279,7 @@ fn push_strip_notice(
     row: oa_display::core::status_strip::StatusStripRow,
     text: &str,
 ) -> Result<(), String> {
-    let placement = regional_status_plan()?
+    let placement = regional_status_plan_for(&s.sizes)?
         .row(row)
         .ok_or("status notice row is unavailable")?;
     let bounds = placement.bounds_for(text).map_err(err)?;
@@ -4301,7 +4315,7 @@ fn push_alert_controls_notice(s: &mut Surveillance) -> Result<(), String> {
     else {
         return Ok(());
     };
-    let placement = regional_status_plan()?
+    let placement = regional_status_plan_for(&s.sizes)?
         .row(StatusStripRow::Mode)
         .ok_or("status notice row is unavailable")?;
     let width = i32::try_from(s.scope.spec.width).map_err(|_| "frame width")?;
@@ -4326,7 +4340,7 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;
     }
     let unaudited = s.ended_controls.audit_unwritten();
-    let max = regional_status_plan()?
+    let max = regional_status_plan_for(&s.sizes)?
         .row(StatusStripRow::TrackLoss)
         .ok_or("track-loss notice row is unavailable")?
         .max_chars();
@@ -4584,7 +4598,7 @@ fn append_msaw_markers(
     markers.sort_by_key(|(marker, _)| marker.address);
     entries.sort_by_key(|entry| entry.address);
     let (markers, doubts): (Vec<_>, Vec<_>) = markers.into_iter().unzip();
-    let stats = oa_display::core::alert_markers::append_alert_markers_with_doubt(
+    let stats = oa_display::core::alert_markers::append_alert_markers_with_doubt_with(
         &mut s.scope.list,
         &s.scope.view.proj,
         &markers,
@@ -4594,6 +4608,7 @@ fn append_msaw_markers(
             caution: frame.open_table_refused_caution,
             warning: frame.open_table_refused_warning,
         },
+        &s.sizes,
     )
     .map_err(err)?;
     render_msaw_list(&mut s.scope.list, &s.scope.view.proj, &entries, names)?;
@@ -5663,12 +5678,16 @@ fn refresh_block_groups(
             .y
             .get(start)
             .ok_or("missing block y coordinate")?;
+        // The rows' pitch follows the block's text size (14 px at 10 px).
+        let pitch = oa_display::core::traffic::block_pitch(
+            *list.texts.size.get(start).ok_or("missing block row size")?,
+        );
         for row in start..end {
             let offset = i32::try_from(row - start).map_err(|_| "block row offset")?;
             let expected_y = y
                 .checked_add(
                     offset
-                        .checked_mul(14 * 16)
+                        .checked_mul(pitch * 16)
                         .ok_or("block row pitch overflow")?,
                 )
                 .ok_or("block row y overflow")?;
@@ -6434,7 +6453,7 @@ fn surveillance_present_controls_inner(
     if s.failed || !s.completed || s.frames == 0 {
         return Err("control overlay requires a completed frame".into());
     }
-    let status_plan = regional_status_plan()?;
+    let status_plan = regional_status_plan_for(&s.sizes)?;
     let operator_width = status_plan
         .minimum_width_for_operator_rows(mode, console)
         .map_err(err)?;
@@ -6485,9 +6504,9 @@ fn surveillance_present_controls_inner(
     // fit, or whose identifiers the display cannot draw, is left out and counted, never an error.
     s.ownership_clipped = false;
     if let Some(status) = s.ownership {
-        match ownership_line_fits(&s.scope.view.proj, &status) {
+        match ownership_line_fits_with(&s.scope.view.proj, &status, &s.sizes) {
             Ok(true) => {
-                build_ownership_line(&mut s.scope.list, &s.scope.view.proj, &status)
+                build_ownership_line_with(&mut s.scope.list, &s.scope.view.proj, &status, &s.sizes)
                     .map_err(err)?;
             }
             Ok(false) => s.ownership_clipped = true,
@@ -6500,18 +6519,19 @@ fn surveillance_present_controls_inner(
             oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
         )
     {
-        append_lost_notice(&mut s.scope.list, &s.scope.view.proj)?;
+        append_lost_notice(&mut s.scope.list, &s.scope.view.proj, &s.sizes)?;
     }
     // Appended after the frame's priority-text start, so the final-monitor heading, markers and
     // labels are obstacles to the data blocks placed below, as every other alert text is.
     let final_monitor_stats = if let Some((markers, degraded, marker_budget)) = final_monitor {
         Some(
-            oa_display::core::alert_markers::append_final_monitor_frame_with_budget(
+            oa_display::core::alert_markers::append_final_monitor_frame_with_budget_with(
                 &mut s.scope.list,
                 &s.scope.view.proj,
                 markers,
                 degraded,
                 marker_budget,
+                &s.sizes,
             )
             .map_err(err)?,
         )
@@ -6563,8 +6583,9 @@ fn surveillance_present_controls_inner(
 fn append_lost_notice(
     list: &mut DisplayList,
     proj: &oa_display::core::project::Projection,
+    sizes: &TextSizes,
 ) -> Result<(), String> {
-    let size = oa_display::core::safety::SURVEILLANCE_LOST_SIZE;
+    let size = sizes.surveillance_lost;
     let inset = i32::try_from(proj.top_inset).map_err(|_| "scope inset")?;
     let width = i32::try_from(proj.width).map_err(|_| "scope width")?;
     let top =
@@ -6609,13 +6630,55 @@ fn append_lost_notice(
             clear_top = Some(clear_top.map_or(below, |t| t.max(below)));
         }
     }
-    oa_display::core::safety::build_surveillance_lost_clear_of(
-        list,
-        proj,
-        &oa_display::core::profile::TEXT_SIZES_TODAY,
-        clear_top,
-    )
-    .map_err(err)
+    oa_display::core::safety::build_surveillance_lost_clear_of(list, proj, sizes, clear_top)
+        .map_err(err)
+}
+
+/// Sets the position profile of a session before its first frame: every row is drawn at the
+/// sizes the profile gives, the data blocks at the size it needs, the frame is held against them
+/// (a row that does not fit refuses it, naming the row and the largest size that would), and the
+/// brightness is the profile's when it gives one. Refused, with nothing changed, after the first
+/// frame (a running session never stops for a size and never changes it), or when a value is out
+/// of range or the frame cannot hold the rows. OA-DSP-127.
+pub fn surveillance_set_position(
+    s: &mut Surveillance,
+    settings: &oa_scope_replay::position::PositionSettings,
+) -> Result<(), String> {
+    use oa_scope_replay::position::{check_position_fit, position_sizes, position_style};
+    if s.frames != 0 || s.presentation_updates != 0 {
+        return Err("position profile refused: the session has already drawn a frame".into());
+    }
+    let sizes = position_sizes(settings)?;
+    let style = position_style(settings, s.scope.cfg.style)?;
+    let plan = regional_status_plan_for(&sizes)?;
+    if s.profile.render_scope {
+        let strip = oa_display::core::status_strip::RegionalStripProfile {
+            max_data_blocks: s.profile.max_tracks,
+            msaw_marker_budget: None,
+            final_monitor_marker_budget: None,
+        };
+        check_position_fit(&sizes, strip, s.profile.frame_width, s.profile.frame_height)?;
+    }
+    let inset = plan.top_inset_px();
+    let layout = furniture_layout(inset);
+    if s.profile.furniture {
+        furniture_fits(
+            layout,
+            s.profile.max_tracks,
+            s.profile.frame_width,
+            s.profile.frame_height,
+        )?;
+    }
+    if s.profile.render_scope {
+        oa_scope_replay::frame::replay_set_position(&mut s.scope, sizes, style, inset)
+            .map_err(err)?;
+        if s.profile.furniture {
+            s.scope.furniture_tops_px = Some((layout.coast_top_px, layout.status_top_px));
+        }
+    }
+    s.sizes = sizes;
+    s.profile.brightness_pct = settings.brightness_pct;
+    Ok(())
 }
 
 /// Sets the ownership line the next control redraw draws; none removes it.
@@ -12421,6 +12484,87 @@ mod tests {
             p.distance_mm = Some(299);
         }));
         assert!(e.contains("DistanceOutOfRange(299)"), "{e}");
+        Ok(())
+    }
+
+    // A position profile set before the first frame sizes every row and the blocks and is held
+    // against the frame; a bad one, or one after a frame, is refused with nothing changed.
+    // REQ: OA-DSP-127
+    #[test]
+    fn a_position_profile_is_applied_before_the_first_frame_and_refused_by_name_otherwise(
+    ) -> Result<(), String> {
+        use oa_scope_replay::position::{check_position_fit, position_sizes, PositionSettings};
+        // The session's own 800 x 600 frame is under the legend strip's width at today's sizes, so
+        // the profile is applied on a 1920 x 1080 frame.
+        let big = SurveillanceProfile {
+            frame_width: 1920,
+            frame_height: 1080,
+            ..DEFAULT_SURVEILLANCE_PROFILE
+        };
+        let new = || surveillance_new_with_profile(test_model(), test_config(100.0), big);
+        let at = |pitch_um, distance_mm, brightness_pct| PositionSettings {
+            pitch_um,
+            distance_mm,
+            brightness_pct,
+        };
+        // The reference position keeps the block size and sets the brightness.
+        let mut s = new()?;
+        surveillance_set_position(&mut s, &at(350, 500, Some(80)))?;
+        assert_eq!((s.sizes.block, s.scope.cfg.style.block_px), (10, 10));
+        assert_eq!(s.profile.brightness_pct, Some(80));
+        // 17 px blocks: applied when the frame holds the rows, else refused with the library's text.
+        let mut s = new()?;
+        let wide = at(250, 600, None);
+        let sizes = position_sizes(&wide)?;
+        let strip = oa_display::core::status_strip::RegionalStripProfile {
+            max_data_blocks: s.profile.max_tracks,
+            msaw_marker_budget: None,
+            final_monitor_marker_budget: None,
+        };
+        let fit = check_position_fit(&sizes, strip, s.profile.frame_width, s.profile.frame_height);
+        assert_eq!(fit, Ok(()));
+        surveillance_set_position(&mut s, &wide)?;
+        assert_eq!(
+            (
+                s.sizes.block,
+                s.scope.cfg.style.block_px,
+                s.scope.sizes.block
+            ),
+            (17, 17, 17)
+        );
+        assert_eq!(
+            s.scope.view.proj.top_inset,
+            regional_status_plan_for(&sizes)?.top_inset_px()
+        );
+        // A value out of range is refused by name and nothing changes.
+        let mut s = new()?;
+        let e = surveillance_set_position(&mut s, &at(49, 600, None)).unwrap_err();
+        assert!(e.contains("PitchOutOfRange(49)"), "{e}");
+        let e = surveillance_set_position(&mut s, &at(250, 600, Some(65))).unwrap_err();
+        assert!(e.contains("BelowFloor(65)"), "{e}");
+        assert_eq!(
+            (s.sizes, s.profile.brightness_pct),
+            (TEXT_SIZES_TODAY, None)
+        );
+        // The default 800 x 600 frame is refused for any profile, naming the row.
+        let mut small = surveillance_new_with_profile(
+            test_model(),
+            test_config(100.0),
+            DEFAULT_SURVEILLANCE_PROFILE,
+        )?;
+        let e = surveillance_set_position(&mut small, &at(350, 500, None)).unwrap_err();
+        assert!(
+            e.contains("the legend strip needs 912 x 104 px and the frame is 800 x 600 px"),
+            "{e}"
+        );
+        assert_eq!(small.sizes, TEXT_SIZES_TODAY);
+        // After a frame it is refused with its reason, and the session is as it was.
+        s.frames = 1;
+        let e = surveillance_set_position(&mut s, &at(350, 500, None)).unwrap_err();
+        assert_eq!(
+            e,
+            "position profile refused: the session has already drawn a frame"
+        );
         Ok(())
     }
 

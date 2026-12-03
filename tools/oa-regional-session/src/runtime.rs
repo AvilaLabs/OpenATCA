@@ -3829,6 +3829,18 @@ pub fn regional_enable_msaw(
     regional_attach_msaw(runtime, service)
 }
 
+/// Sets the position profile before the first cutoff: the text sizes of every row, the data block
+/// size, the brightness, and the startup check of the frame against them (OA-DSP-127). Refused
+/// with its reason after the first frame, or when the frame cannot hold the rows.
+pub fn regional_set_position(
+    runtime: &mut RegionalRuntime,
+    settings: &oa_scope_replay::position::PositionSettings,
+) -> Result<(), String> {
+    surveillance::surveillance_set_position(&mut runtime.surveillance, settings)?;
+    runtime.profile.surveillance.brightness_pct = settings.brightness_pct;
+    Ok(())
+}
+
 /// Attaches the synthetic-terrain service with its open-alert table sized to the profile's
 /// composed allowance (a drawn scope holds one marker row per alert): an alert past the table is
 /// refused, counted and read as degraded, so the service attaches at any track capacity.

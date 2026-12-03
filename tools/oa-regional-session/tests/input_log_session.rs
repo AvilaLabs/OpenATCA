@@ -23,6 +23,7 @@ fn options(profile: RegionalCliProfile) -> RegionalSessionOptions {
         profile,
         recorded_hour: None,
         review_view: None,
+        display: Default::default(),
         route_conform: None,
     }
 }
@@ -153,6 +154,7 @@ fn the_committed_real_excerpt_through_the_cli_replays_from_its_file() {
         profile,
         recorded_hour: Some(window),
         review_view: None,
+        display: Default::default(),
         route_conform: None,
     };
     let log = dir.join("input.oalog");
@@ -233,6 +235,7 @@ fn the_whole_five_minute_excerpt_through_the_cli_replays_from_its_file() {
         profile,
         recorded_hour: Some(window),
         review_view: None,
+        display: Default::default(),
         route_conform: None,
     };
     let log = dir.join("input.oalog");
