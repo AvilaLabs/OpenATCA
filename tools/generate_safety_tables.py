@@ -18,7 +18,7 @@ OUT = ROOT / "docs/safety/generated"
 # Caps provide 20-24% growth in bytes/nodes/requirements, 20% more hazards,
 # 35% more references and 34% more bytes per cell. Depth 16 allows ten further
 # nesting levels. Parsing stays within 2 MiB input, 40k nodes, 1.75 MiB text.
-# The work formula below is 13,648 units for today's profile and 17,152 at all
+# The work formula below is 13,648 units for today's profile and 17,952 at all
 # collection caps; an 18k ceiling leaves a small explicit margin. Output is
 # conservatively estimated before rendering and capped at 2 MiB.
 MAX_LOG_BYTES = 2 * 1024 * 1024
@@ -28,7 +28,7 @@ MAX_TEXT_CELL_BYTES = 16 * 1024
 MAX_TOTAL_TEXT_BYTES = 1_792 * 1024
 MAX_HAZARDS = 24
 MAX_REQUIREMENTS = 1_320
-MAX_REFERENCES = 1_600
+MAX_REFERENCES = 1_800
 MAX_MITIGATIONS = 1_320
 MAX_WORK_UNITS = 18_000
 # Current tables total 490,336 bytes; today's conservative estimate is
