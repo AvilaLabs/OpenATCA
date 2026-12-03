@@ -26,6 +26,7 @@ fn options() -> RegionalSessionOptions {
         review_view: None,
         display: Default::default(),
         route_conform: None,
+        crda: None,
     }
 }
 

@@ -248,4 +248,20 @@
   - **Limits.** Reserved when the config is given: the plan (about 2.5 KiB) and 4,096 remembered handoffs of about 80
     bytes. A command copies both, allocates at most 4,096 flight facts and plan items once for that command, and
     does one pass over the flight table and the library's one sort of at most 4,096 flights.
+- **OA-FLT-064** The regional session takes the converging-runway ghost config (OA-DSP-130) from `--crda-config FILE`
+  on `run` and on `replay-log`, and runs no ghost without it. The geometry and limits are our own, not FAA values.
+  - **Config.** Strict text of at most 4,096 bytes, read through the guard, of at most 8 pairs. A pair is the line `pair`,
+    one line `mode tie` or `mode stagger METRES` (1 to 20,000), and two lines `approach NAME lat_e7=N lon_e7=N
+    course_mdeg=N length_m=N half_width_m=N`, the keys in that order. Every number is a whole number with no sign
+    but a minus: latitude within 80 degrees and longitude within 180 in 1e-7 degree, the course in thousandths of a
+    degree TRUE (not magnetic) from 0 to 359,999, the length 1 to 20,000 m, the half-width 1 to 20,000 m. Blank lines
+    and lines starting `#` are skipped. Every other line, a repeated, missing, misplaced or out-of-range line, a
+    repeated approach name, a ninth pair and a file with no pair are refused naming the line (a pair missing a part
+    names its `pair` line). Nothing has a default: the file states every number.
+  - **Fit.** Each region must lie within the 20 km local plane about the midpoint of its pair's two reference points;
+    one that does not is refused at startup, naming the pair and the approach.
+  - **Log.** Input record 27 is the SHA-256 of the file, the first record of a logged run with the option. A replay is
+    given the same file again; another file is refused at that record naming both digests, and a replay given none is
+    refused naming the digest the log was written under. Without the option no byte is logged and the run settings
+    gain no line; with it they name the digest and each pair as stated.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

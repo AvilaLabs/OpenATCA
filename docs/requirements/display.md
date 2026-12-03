@@ -1041,7 +1041,8 @@ frame of their feed has been fed (as the ADS-B table is).
     association, and a frame without a duplicate is the same as before the mark existed.
 - **OA-DSP-120** A converging-runway ghost is the point on the other approach at the aircraft's own distance back
   along the course and its own signed lateral offset (right of the course is positive), plus the stagger distance
-  when that mode is chosen. This is a library (oa-terminal-aids): no product program draws it yet.
+  when that mode is chosen. This is a library (oa-terminal-aids): the regional session runs it on each frame when the
+  run gives a CRDA config (OA-FLT-064, OA-DSP-130); no product program draws it yet.
   - **Region.** There is a ghost only when the aircraft is inside its own approach's region, both edges included.
     Otherwise there is none. The ghost is not tested against the other region.
   - **Refusals.** A value that is not finite or is out of range is refused by its own name and counted, never
@@ -1169,6 +1170,29 @@ frame of their feed has been fed (as the ADS-B table is).
 
 ## Controller interaction (oa-display)
 
+- **OA-DSP-130** The regional session finds the converging-runway ghosts of each frame (OA-DSP-120) only when the run
+  gives a CRDA config (OA-FLT-064). Without one nothing is evaluated or reserved and no byte of a frame, log or digest
+  moves. The geometry, the limits and the stagger are our own; no FAA value or rule is claimed.
+  - **What is a ghost.** A position on the other approach of the pair, for an aircraft inside an approach's region. It
+    is not an aircraft: it has no data block, track number, selection target, alert or place in any list of aircraft,
+    and no safety net is given it. Tests assert that the other rows of a run are the same with and without the config.
+  - **Which positions.** Each aircraft the tracker reports on the frame, in the plane about the midpoint of the pair's
+    two reference points; an aircraft with no plane there is outside both regions and is not counted.
+  - **No ghost.** An aircraft whose track is coasting, uncertain (which includes a report under the 91.227 bar), has
+    a position jump no second report has confirmed, or is contradicted by a radar gets no ghost, because a ghost of a
+    position nobody trusts would show a runway conflict nobody can check. A track with no flag on the frame is also not
+    given one. Other flags (a tick row, an altitude, an unconfirmed identity, a reacquired track) do not stop it.
+  - **Counted by name.** Every ghost not kept is counted by its reason in the status row `CRDA n GHOSTS, m NOT DRAWN`
+    followed by each reason that has a count (` COASTING 2`): `COASTING`, `UNCERTAIN`, `MOVE UNCONFIRMED`,
+    `RADAR DISAGREES`, `FLAGS UNKNOWN`, `NOT PLACED`, `OVER CAPACITY`, and the library's twelve refusals by name
+    (`POSITION NOT FINITE` and the rest). A frame with no tracker product gives `CRDA NO TRACK PRODUCT, NO GHOSTS`.
+  - **Capacity.** At most 32 ghosts a frame (our own choice), the lowest keys kept (the aircraft address, then the pair,
+    then the approach the ghost is on) whatever the order of the tracks; the rest are `OVER CAPACITY`. The session
+    reserves 32 ghost rows of 16 bytes and 8 pairs of about 150 bytes when the config is given, and the work of a frame
+    is at most 16 library calls for each track and 32 row moves for each kept ghost, with no allocation.
+  - **Open.** The status row and the ghost symbol (an open dashed diamond tagged `GHOST` and the aircraft's ident,
+    in a colour that is not an alert colour) are not drawn yet, nor is the count of a ghost outside the picture or the
+    frame. The session holds the kept ghosts and the row's text (`regional_crda_frame`), and every count above.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

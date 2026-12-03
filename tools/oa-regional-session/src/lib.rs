@@ -17,6 +17,9 @@ mod checkpoint;
 pub mod cli;
 pub mod commands;
 pub mod conflict_probe;
+pub mod crda_session;
+#[cfg(test)]
+mod crda_session_tests;
 pub mod entry_audit;
 pub mod feed_gap;
 pub mod final_monitor;
