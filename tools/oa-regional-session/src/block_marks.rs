@@ -69,6 +69,31 @@ fn ownership_marks(
     marks
 }
 
+/// As [`ownership_marks`], for a scope that is a position holding sectors (OA-FLT-063): a flight
+/// is owned when its owner is one of the `held` sectors, not owned when it has another owner.
+pub(crate) fn held_ownership_marks(
+    held: &[[u8; 8]],
+    policies: &[TrafficBlockPolicy],
+) -> Vec<BlockOwnership> {
+    let mut marks: Vec<BlockOwnership> = policies
+        .iter()
+        .filter_map(|policy| {
+            let owner = policy.owner_unit?;
+            Some(BlockOwnership {
+                address: policy.address,
+                owner: if held.contains(&owner) {
+                    Ownership::Owned
+                } else {
+                    Ownership::NotOwned
+                },
+            })
+        })
+        .collect();
+    marks.sort_unstable_by_key(|entry| entry.address);
+    marks.dedup_by_key(|entry| entry.address);
+    marks
+}
+
 /// The tags and assigned altitudes of one frame.
 ///
 /// - `conflicts` are the open conflict alerts the frame draws: both aircraft of each take `CA`.
@@ -243,5 +268,46 @@ mod tests {
             mark(other).first().map(|m| m.owner),
             Some(Ownership::NotOwned)
         );
+    }
+
+    // Derivation: the position holds ZAU25 and ZAU26. Address 1 is owned by ZAU25 and 4 by ZAU26
+    // (owned), 2 by ZAU27 and 5 by a unit outside (not owned), 3 has no owner (no mark). Addresses
+    // come out strictly increasing. A position that holds nothing marks every flight with an
+    // owner as not owned.
+    // REQ: OA-DSP-128
+    #[test]
+    fn the_marks_of_a_position_follow_the_sectors_it_holds() {
+        let name = |text: &[u8]| {
+            let mut n = [0u8; 8];
+            n[..text.len()].copy_from_slice(text);
+            n
+        };
+        let policies = [
+            owned_by(5, Some(name(b"FAR1"))),
+            owned_by(4, Some(name(b"ZAU26"))),
+            owned_by(3, None),
+            owned_by(2, Some(name(b"ZAU27"))),
+            owned_by(1, Some(name(b"ZAU25"))),
+        ];
+        let held = [name(b"ZAU25"), name(b"ZAU26")];
+        let got: Vec<_> = held_ownership_marks(&held, &policies)
+            .iter()
+            .map(|m| (m.address, m.owner))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1, Ownership::Owned),
+                (2, Ownership::NotOwned),
+                (4, Ownership::Owned),
+                (5, Ownership::NotOwned),
+            ]
+        );
+        let none: Vec<_> = held_ownership_marks(&[], &policies)
+            .iter()
+            .map(|m| m.owner)
+            .collect();
+        assert_eq!(none, [Ownership::NotOwned; 4]);
+        assert!(held_ownership_marks(&held, &[]).is_empty());
     }
 }

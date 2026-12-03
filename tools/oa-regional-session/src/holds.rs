@@ -347,7 +347,7 @@ fn apply(
     result.map_err(|reason| refusal_text(reason).to_owned())
 }
 
-fn clean(text: &str, max: usize) -> String {
+pub(crate) fn clean(text: &str, max: usize) -> String {
     text.chars()
         .take(max)
         .map(|c| if (' '..='~').contains(&c) { c } else { '?' })
@@ -591,7 +591,7 @@ impl HoldList {
     }
 }
 
-fn ident_text(ident: &[u8; 8]) -> String {
+pub(crate) fn ident_text(ident: &[u8; 8]) -> String {
     let end = ident.iter().position(|b| *b == 0).unwrap_or(ident.len());
     clean(
         String::from_utf8_lossy(ident.get(..end).unwrap_or(&[])).trim_end(),

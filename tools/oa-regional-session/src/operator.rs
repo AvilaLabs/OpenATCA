@@ -85,6 +85,8 @@ pub enum Action {
     CaControl(crate::ca_console::ControlEntry),
     /// A hold entry for the selected flight, or a list of the holds (OA-FLT-061).
     Hold(crate::hold_console::HoldAction),
+    /// A sector list, plan, move or undo (OA-FLT-063).
+    Sectors(crate::sector_console::SectorAction),
     Quit,
 }
 
@@ -151,6 +153,8 @@ pub struct ConsoleOptions {
     pub input_log: Option<PathBuf>,
     /// The caller's hold limits; both or neither, so no hold command is taken without them.
     pub holds: Option<oa_hold::Config>,
+    /// The caller's sector config file (OA-FLT-063); without it every sector command is refused.
+    pub sector_config: Option<PathBuf>,
 }
 
 /// A7.2: cold explicit device configuration, checked before device access.
@@ -181,6 +185,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
     let mut hold_warn_ns = None;
     let mut hold_ahead_ns = None;
+    let mut sector_config = None;
     let mut index = 0usize;
     while index < args.len() {
         let key = args.get(index).ok_or("missing option")?.as_str();
@@ -245,6 +250,9 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             }
             "--hold-max-efc-ahead-s" if hold_ahead_ns.is_none() => {
                 hold_ahead_ns = Some(hold_seconds_ns(key, value(&mut index)?)?);
+            }
+            "--sector-config" if sector_config.is_none() => {
+                sector_config = Some(PathBuf::from(value(&mut index)?))
             }
             "--idle" => {
                 let text = value(&mut index)?;
@@ -311,6 +319,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         mode,
         input_log,
         holds,
+        sector_config,
     })
 }
 
@@ -411,6 +420,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     }
     if let Some(parsed) = crate::hold_console::parse_hold(&fields) {
         return parsed.map(Action::Hold);
+    }
+    if let Some(parsed) = crate::sector_console::parse_sectors(&fields) {
+        return parsed.map(Action::Sectors);
     }
     match fields.as_slice() {
         ["NEXT"] => Ok(Action::Next),
@@ -1092,6 +1104,7 @@ impl SessionRunner {
             Action::Select(address) => self.select(address, ordinal)?,
             Action::Actor(unit) => {
                 self.actor = Some(unit);
+                let note = self.sector_scope(unit)?;
                 operator_journal_push(
                     &mut self.journal,
                     format!(
@@ -1099,7 +1112,7 @@ impl SessionRunner {
                         stamp.wall_ms, stamp.monotonic_ns
                     ),
                 )?;
-                self.update_overlay(&format!("ACTOR {unit}"), ordinal, stamp)?;
+                self.update_overlay(&format!("ACTOR {unit}{note}"), ordinal, stamp)?;
             }
             Action::Intent(intent) => self.queue_intent(intent, ordinal, stamp)?,
             Action::Preview(intent) => self.preview_entry(intent, ordinal, stamp)?,
@@ -1110,6 +1123,7 @@ impl SessionRunner {
             Action::CaRestore(id) => self.ca_control(None, id, ordinal, stamp)?,
             Action::CaControl(entry) => self.ca_control_entry(&entry, ordinal, stamp)?,
             Action::Hold(hold) => self.hold(hold, ordinal, stamp)?,
+            Action::Sectors(action) => self.sectors(action, ordinal, stamp)?,
             Action::Quit => {
                 // Typed at the console, a QUIT that cannot end the session is refused on the
                 // console row and the session goes on; the end-of-session checks stay fatal.
@@ -1579,6 +1593,139 @@ impl SessionRunner {
             shown.push_str(&format!(" | +{hidden} MORE"));
         }
         self.update_overlay(&shown, ordinal, stamp)
+    }
+
+    /// Tells a session that has sectors which position this console is: the position named as the
+    /// actor unit. A unit that is no position in the config is said so on the console row, and the
+    /// picture keeps what it had. With no sectors nothing is logged and nothing changes.
+    fn sector_scope(&mut self, unit: u32) -> Result<String, String> {
+        if !crate::runtime::regional_has_sectors(&self.runtime) {
+            return Ok(String::new());
+        }
+        let position = usize::try_from(unit)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|at| crate::commands::UNITS.get(at))
+            .copied()
+            .ok_or("ACTOR is not a local unit")?;
+        let command = crate::sectors::SectorCommand {
+            principal: u64::from(unit),
+            time_ns: self
+                .current_frame
+                .as_ref()
+                .map_or(0, |frame| frame.surveillance.time_ns),
+            request: crate::sectors::SectorRequest::Scope { position },
+        };
+        let applied = self.input(&LogInput::Sector(command))?;
+        Ok(match applied.outcome {
+            Outcome::Sector(outcome) => match *outcome {
+                Err(refusal) => format!(" | NOT A SECTOR POSITION: {}", refusal.reason),
+                Ok(_) => String::new(),
+            },
+            _ => String::new(),
+        })
+    }
+
+    /// A sector command. A move or undo acts as the actor unit, is dated by the session clock of
+    /// the current frame and is audited with the log's record of it; a refusal says why on the
+    /// console row. The version named is the one the console sees now.
+    fn sectors(
+        &mut self,
+        action: crate::sector_console::SectorAction,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        use crate::sector_console::SectorAction;
+        use crate::sectors::{SectorCommand, SectorRequest};
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, "SECTORS requires a completed current frame");
+        };
+        let now_ns = frame.surveillance.time_ns;
+        let version = crate::runtime::regional_sector_version(&self.runtime);
+        let (text, request) = match action {
+            SectorAction::List => return self.sector_list(ordinal, stamp),
+            SectorAction::Plan { sectors, to } => {
+                let request = SectorRequest::Move {
+                    sectors: sectors.as_slice().to_vec(),
+                    to,
+                    version,
+                };
+                return self.sector_plan(&request, ordinal, stamp);
+            }
+            SectorAction::Move { sectors, to } => (
+                "SECTORS MOVE",
+                SectorRequest::Move {
+                    sectors: sectors.as_slice().to_vec(),
+                    to,
+                    version,
+                },
+            ),
+            SectorAction::Undo => ("SECTORS UNDO", SectorRequest::Undo { version }),
+        };
+        let Some(unit) = self.actor else {
+            return self.refusal(ordinal, "SECTORS requires an ACTOR");
+        };
+        let command = SectorCommand {
+            principal: u64::from(unit),
+            time_ns: now_ns,
+            request,
+        };
+        let applied = self.input(&LogInput::Sector(command))?;
+        let Outcome::Sector(outcome) = applied.outcome else {
+            return Err(format!("unexpected evidence {}", applied.evidence.line()));
+        };
+        match *outcome {
+            Ok(receipt) => {
+                let line = format!(
+                    "{text} ACCEPTED V{} AUDIT {}",
+                    receipt.version, receipt.audit_sequence
+                );
+                operator_journal_push(
+                    &mut self.journal,
+                    format!(
+                        "SECTORS\t{ordinal}\t{}\t{}\t{line}\n",
+                        stamp.wall_ms, stamp.monotonic_ns
+                    ),
+                )?;
+                let lines = receipt.summary.lines();
+                self.show_hold_lines(&line, &lines, "SECTORCHANGE", ordinal, stamp)
+            }
+            Err(refusal) => {
+                let line = format!("{text} REFUSED: {}", refusal.reason);
+                operator_journal_push(
+                    &mut self.journal,
+                    format!(
+                        "SECTORS\t{ordinal}\t{}\t{}\t{line}\n",
+                        stamp.wall_ms, stamp.monotonic_ns
+                    ),
+                )?;
+                self.update_overlay(&line, ordinal, stamp)
+            }
+        }
+    }
+
+    /// `SECTORS`: each sector with its position, and the handoffs needing action.
+    fn sector_list(&mut self, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
+        match crate::runtime::regional_sector_list(&self.runtime) {
+            Ok((head, lines)) => self.show_hold_lines(&head, &lines, "SECTORLIST", ordinal, stamp),
+            Err(reason) => self.refusal(ordinal, &reason),
+        }
+    }
+
+    /// `SECTORS PLAN MOVE ...`: what the move would do, changing nothing.
+    fn sector_plan(
+        &mut self,
+        request: &crate::sectors::SectorRequest,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        match crate::runtime::regional_sector_plan(&self.runtime, request) {
+            Ok(summary) => {
+                let lines = summary.lines();
+                self.show_hold_lines("SECTORS PLAN", &lines, "SECTORPLAN", ordinal, stamp)
+            }
+            Err(reason) => self.refusal(ordinal, &format!("SECTORS PLAN REFUSED: {reason}")),
+        }
     }
 
     fn select(&mut self, address: u32, ordinal: u64) -> Result<(), String> {
@@ -2115,7 +2262,7 @@ fn init_runner(
     batches: Vec<RecordedBatch>,
     input_log: Option<&Path>,
 ) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
-    init_runner_with_holds(output, model_source, batches, input_log, None)
+    init_runner_with_holds(output, model_source, batches, input_log, None, None)
 }
 
 /// As [`init_runner`], with the caller's hold limits when it gave them.
@@ -2125,6 +2272,7 @@ fn init_runner_with_holds(
     batches: Vec<RecordedBatch>,
     input_log: Option<&Path>,
     holds: Option<oa_hold::Config>,
+    sectors: Option<&crate::sectors::SectorConfig>,
 ) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
     oa_sealed::refuse(output)?;
     let cfg = console_config();
@@ -2231,6 +2379,9 @@ fn init_runner_with_holds(
     let mut runtime = runtime;
     if let Some(config) = holds {
         crate::runtime::regional_enable_holds(&mut runtime, config)?;
+    }
+    if let Some(config) = sectors {
+        crate::runtime::regional_enable_sectors(&mut runtime, config)?;
     }
     crate::runtime::regional_print_start_memory(&mut runtime);
     let mut log = input_log
@@ -2380,6 +2531,17 @@ pub fn run_script_session(
     run_script_session_with_holds(input, output, model_source, script, input_log, None)
 }
 
+/// The sector config the caller named, read through the guard and checked, or none.
+fn load_sector_config(
+    path: Option<&Path>,
+) -> Result<Option<crate::sectors::SectorConfig>, String> {
+    path.map(|path| {
+        let bytes = crate::cli::read_guarded(path, crate::sectors::MAX_CONFIG_BYTES)?;
+        crate::sectors::parse_config(&bytes)
+    })
+    .transpose()
+}
+
 /// As [`run_script_session`], with the caller's hold limits when it gave them.
 pub fn run_script_session_with_holds(
     input: &Path,
@@ -2389,6 +2551,20 @@ pub fn run_script_session_with_holds(
     input_log: Option<&Path>,
     holds: Option<oa_hold::Config>,
 ) -> Result<(), String> {
+    run_script_session_with_sectors(input, output, model_source, script, input_log, holds, None)
+}
+
+/// As [`run_script_session_with_holds`], with the caller's sector config file when it gave one.
+pub fn run_script_session_with_sectors(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    script: &Path,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    sector_config: Option<&Path>,
+) -> Result<(), String> {
+    let sectors = load_sector_config(sector_config)?;
     let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
     let input_sha = oa_sha256::sha256(&input_bytes);
     let mut set_aside = SetAsideRows::default();
@@ -2397,7 +2573,7 @@ pub fn run_script_session_with_holds(
     let script_sha = oa_sha256::sha256(&script_bytes);
     let actions = parse_actions(&script_bytes)?;
     let (mut runner, model_sha, executable_sha) =
-        init_runner_with_holds(output, model_source, batches, input_log, holds)?;
+        init_runner_with_holds(output, model_source, batches, input_log, holds, sectors.as_ref())?;
     runner.set_aside = set_aside;
     let result = (|| {
         for action in actions {
@@ -2594,6 +2770,20 @@ pub fn run_device_session_with_holds(
     input_log: Option<&Path>,
     holds: Option<oa_hold::Config>,
 ) -> Result<(), String> {
+    run_device_session_with_sectors(input, output, model_source, device, input_log, holds, None)
+}
+
+/// As [`run_device_session_with_holds`], with the caller's sector config file when it gave one.
+pub fn run_device_session_with_sectors(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    device: &NativeConsoleConfig<'_>,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    sector_config: Option<&Path>,
+) -> Result<(), String> {
+    let sectors = load_sector_config(sector_config)?;
     let NativeConsoleConfig {
         drm,
         tty,
@@ -2609,7 +2799,7 @@ pub fn run_device_session_with_holds(
     let mut set_aside = SetAsideRows::default();
     let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
     let (mut runner, model_sha, executable_sha) =
-        init_runner_with_holds(output, model_source, batches, input_log, holds)?;
+        init_runner_with_holds(output, model_source, batches, input_log, holds, sectors.as_ref())?;
     runner.set_aside = set_aside;
     let mut display = oa_display_present::open_kms(drm, tty, connector)
         .map_err(|e| format!("KMS open: {e:?}"))?;
@@ -2965,10 +3155,14 @@ pub fn run_device_session_with_holds(
 fn replay_runtime(
     model_source: &crate::cli::ModelSource,
     holds: Option<oa_hold::Config>,
+    sectors: Option<&crate::sectors::SectorConfig>,
 ) -> Result<RegionalRuntime, String> {
     let mut runtime = replay_runtime_unheld(model_source)?;
     if let Some(config) = holds {
         crate::runtime::regional_enable_holds(&mut runtime, config)?;
+    }
+    if let Some(config) = sectors {
+        crate::runtime::regional_enable_sectors(&mut runtime, config)?;
     }
     Ok(runtime)
 }
@@ -3018,7 +3212,20 @@ pub fn replay_input_log_with_holds(
     check: Option<&Path>,
     holds: Option<oa_hold::Config>,
 ) -> Result<String, String> {
-    let runtime = replay_runtime(model_source, holds)?;
+    replay_input_log_with_sectors(log, model_source, check, holds, None)
+}
+
+/// As [`replay_input_log_with_holds`], with the sector config file the live run was given. A log
+/// with sector entries replayed without it differs at the first such record.
+pub fn replay_input_log_with_sectors(
+    log: &Path,
+    model_source: &crate::cli::ModelSource,
+    check: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+    sector_config: Option<&Path>,
+) -> Result<String, String> {
+    let sectors = load_sector_config(sector_config)?;
+    let runtime = replay_runtime(model_source, holds, sectors.as_ref())?;
     crate::cli::replay_runtime_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
 }
 

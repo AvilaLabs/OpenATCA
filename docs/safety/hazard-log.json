@@ -1130,7 +1130,9 @@
     "OA-FLT-061",
     "OA-DSP-125",
     "OA-FLT-062",
-    "OA-DSP-126"
+    "OA-DSP-126",
+    "OA-FLT-063",
+    "OA-DSP-128"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -5802,7 +5804,8 @@
         "OA-FLT-050",
         "OA-FLT-051",
         "OA-FLT-052",
-        "OA-FLT-053"
+        "OA-FLT-053",
+        "OA-FLT-063"
       ],
       "source_refs": [
         {
@@ -6103,6 +6106,86 @@
           "requirement_id": "OA-FLT-053",
           "file": "crates/oa-sector-plan/tests/refusals.rs",
           "test_name": "target_length_boundary"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "the_config_file_is_read_strictly_and_every_fault_names_its_line"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "the_plan_counts_each_flight_once_and_names_what_changed_for_the_controllers"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "a_move_of_two_sectors_and_an_undo_are_one_change_each"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "an_undo_with_nothing_before_it_and_a_stale_version_are_refused_and_audited"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "a_repeated_an_unknown_sector_and_an_unknown_position_are_refused_by_name"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "a_full_flight_table_is_taken_and_one_more_is_refused_with_both_numbers"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "every_refusal_before_the_plan_is_in_its_order_and_audited_only_when_it_can_be"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "needs_action_handoffs_stay_listed_until_the_handoff_ends_and_never_by_time"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "idents_are_named_up_to_three_then_counted"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "a_sector_command_has_its_exact_bytes_and_round_trips_in_every_form"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "a_malformed_sector_record_is_refused_by_name"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sectors_tests.rs",
+          "test_name": "the_position_names_are_typed_as_the_display_draws_a_unit"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/src/sector_console.rs",
+          "test_name": "each_fault_in_a_sector_line_is_refused_with_its_reason"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/tests/operator_sectors.rs",
+          "test_name": "a_controller_lists_plans_moves_and_undoes_sectors_and_a_replay_agrees"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/tests/operator_sectors.rs",
+          "test_name": "without_a_config_every_sector_command_is_refused_and_a_move_needs_an_actor_with_one"
+        },
+        {
+          "requirement_id": "OA-FLT-063",
+          "file": "tools/oa-regional-session/tests/operator_sectors.rs",
+          "test_name": "the_sector_config_is_one_file_named_once_and_a_bad_file_stops_the_run_by_line"
         }
       ],
       "proof_refs": []
@@ -7222,12 +7305,13 @@
         "OA-DSP-123",
         "OA-DSP-124",
         "OA-DSP-125",
-        "OA-DSP-126"
+        "OA-DSP-126",
+        "OA-DSP-128"
       ],
       "source_refs": [
         {
           "document": "REQUIREMENTS.md",
-          "locator": "OA-DSP-122 through OA-DSP-126 in the owning functional sections"
+          "locator": "OA-DSP-122 through OA-DSP-128 in the owning functional sections"
         }
       ],
       "verification_refs": [
@@ -7310,6 +7394,16 @@
           "requirement_id": "OA-DSP-126",
           "file": "crates/oa-display/tests/traffic.rs",
           "test_name": "the_rte_tag_follows_alt_and_a_frame_without_it_is_unchanged"
+        },
+        {
+          "requirement_id": "OA-DSP-128",
+          "file": "tools/oa-regional-session/src/block_marks.rs",
+          "test_name": "the_marks_of_a_position_follow_the_sectors_it_holds"
+        },
+        {
+          "requirement_id": "OA-DSP-128",
+          "file": "tools/oa-regional-session/tests/operator_sectors.rs",
+          "test_name": "the_ownership_marks_follow_the_sectors_the_position_holds_and_no_config_changes_no_frame"
         }
       ],
       "proof_refs": []
@@ -20509,6 +20603,18 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "A route deviation that is raised but not shown, or shown only where the block is not drawn, reaches no controller."
+    },
+    {
+      "id": "OA-FLT-063",
+      "function": "sector_combine_and_split",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "A sector move taken without a record, applied to a flight table it did not count, or that drops a flight or a handoff needing action without a word would leave a flight with no controller."
+    },
+    {
+      "id": "OA-DSP-128",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "An ownership mark that does not follow the sectors a position holds would show a controller another position's flight as theirs, or theirs as not."
     }
   ],
   "unresolved_requirement_assessments": []

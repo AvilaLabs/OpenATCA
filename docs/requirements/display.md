@@ -1083,6 +1083,16 @@ frame of their feed has been fed (as the ADS-B table is).
     conflict and terrain alerts). An aircraft whose block is not drawn shows the alert only in the count. A list for it
     waits for the owner.
   - **Limits.** The text `RTE` is our own choice. The tag is display only and reaches no alert decision.
+- **OA-DSP-128** On a scope with a sector config (OA-FLT-063) and a position named by `ACTOR`, a flight whose owner
+  sector the position holds is drawn owned and one with another owner not owned, read at each frame cutoff, so a
+  move shows from the next frame. The position is the actor unit's name (`SECTOR1`, `SECTOR2`).
+  - **Unchanged.** Without a sector config, or before `ACTOR`, the ownership marks are the ones the profile gave
+    (none on the console), byte for byte; no frame, row or byte reservation is added.
+  - **Needs action.** The handoffs a change leaves needing action are listed by ident in `SECTORS` and in the plan, not on
+    the status strip: every row of the strip is reserved for another use, and a new one would move the plan and its
+    byte reservation, so there is no strip line for them.
+  - **Open.** The unknown-ownership mark of the traffic style is set when the picture is built and is not turned on
+    by a sector config; a flight with no owner is drawn as it was.
 
 ## Controller interaction (oa-display)
 

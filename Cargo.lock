@@ -394,6 +394,7 @@ dependencies = [
  "oa-safety",
  "oa-scope-replay",
  "oa-sealed",
+ "oa-sector-plan",
  "oa-sha256",
  "oa-tiff",
  "oa-track",

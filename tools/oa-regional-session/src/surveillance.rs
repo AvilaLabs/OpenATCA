@@ -5,7 +5,7 @@ use crate::block_grid::{
     BlockGrid, BLOCK_GRID_TEXT_ENTRIES, BLOCK_KIND_LABEL, BLOCK_KIND_PLACED, BLOCK_KIND_PRIORITY,
     BLOCK_KIND_SYMBOL,
 };
-use crate::block_marks::{flash_clock_ns, scene_marks, SceneMarks};
+use crate::block_marks::{flash_clock_ns, held_ownership_marks, scene_marks, SceneMarks};
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
 use crate::track_counts::{
     alert_track_lost_text, tracker_stats_delta, tracks_not_shown_text, LostAlertTrack,
@@ -446,6 +446,10 @@ pub struct Surveillance {
     /// The holds notice of this cutoff (OA-DSP-125); `None` unless the run has hold limits and a
     /// hold has a passed EFC or a gone flight, or its list was refused.
     notice_hold: Option<String>,
+    /// The owner sectors the position of this scope holds (OA-FLT-063); `None` unless the run has
+    /// a sector config and the console has said which position it is. When set, a flight is owned
+    /// if its owner is one of these, instead of the profile's `scope_unit`.
+    scope_sectors: Option<Vec<[u8; 8]>>,
     /// Aircraft whose first report the tracker holds unconfirmed, drawn as a plain display-only
     /// symbol until the tracker confirms the track or the report ages out. Display only: nothing
     /// here is read by the tracker, conflict alert or terrain warning.
@@ -880,6 +884,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         route_conform: source.route_conform.clone(),
         notice_route: source.notice_route.clone(),
         notice_hold: source.notice_hold.clone(),
+        scope_sectors: source.scope_sectors.clone(),
         first_reports: source.first_reports.clone(),
         first_reports_enabled: source.first_reports_enabled,
         first_reports_expired: source.first_reports_expired,
@@ -1822,6 +1827,7 @@ pub fn surveillance_new_with_profile_and_ca(
         route_conform: None,
         notice_route: Vec::new(),
         notice_hold: None,
+        scope_sectors: None,
         first_reports: BTreeMap::new(),
         first_reports_enabled: true,
         first_reports_expired: 0,
@@ -3995,7 +4001,7 @@ fn build_scope(
     ca_inhibited: &[u32],
 ) -> Result<oa_scope_replay::frame::FrameInfo, String> {
     let convert = replay_prepare(&mut s.scope, store, &Callsigns::default(), context.time_ns);
-    let scene = if context.include_surveillance {
+    let mut scene = if context.include_surveillance {
         scene_marks(
             context.ca_presented,
             context
@@ -4009,6 +4015,10 @@ fn build_scope(
     } else {
         SceneMarks::default()
     };
+    if let (true, Some(held)) = (context.include_surveillance, s.scope_sectors.as_deref()) {
+        scene.ownership =
+            held_ownership_marks(held, context.traffic_block_policies.unwrap_or_default());
+    }
     let marks =
         (!scene.alerts.is_empty() || !scene.assigned.is_empty() || !scene.ownership.is_empty())
             .then(|| BlockMarks {
@@ -4467,6 +4477,11 @@ fn loss_row_with_hold(
     let mut text = build(&parts, dropped);
     text.truncate(max);
     text
+}
+
+/// Sets the sectors the position of this scope holds, or none (OA-FLT-063).
+pub(crate) fn set_scope_sectors(s: &mut Surveillance, held: Option<Vec<[u8; 8]>>) {
+    s.scope_sectors = held;
 }
 
 /// Sets the holds notice of this cutoff (drawn on the track-loss row of the strip).

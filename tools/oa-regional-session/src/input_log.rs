@@ -16,6 +16,7 @@ use crate::alert_control::{
 };
 use crate::entry_audit::Stamp;
 use crate::holds::{HoldCommand, HoldReceipt, HoldRefusal};
+use crate::sectors::{SectorCommand, SectorReceipt, SectorRefusal};
 use crate::input::InputError;
 use crate::input_log_codec::{
     decode_batch, decode_identity, decode_stamp, encode_batch, encode_identity, encode_stamp,
@@ -23,7 +24,8 @@ use crate::input_log_codec::{
 };
 use crate::input_log_codec_ext::{
     decode_alert_command, decode_ctl, decode_envelopes, decode_hold_command, decode_input_error,
-    encode_alert_command, encode_ctl, encode_envelopes, encode_hold_command, encode_input_error,
+    decode_sector_command, encode_alert_command, encode_ctl, encode_envelopes, encode_hold_command,
+    encode_input_error, encode_sector_command,
 };
 use crate::input_log_more::{
     apply_ack, apply_entry, apply_nam_local, apply_nam_peer, apply_nam_receive, decode_ack,
@@ -148,6 +150,9 @@ pub enum LogInput {
     /// Turns the route conformance on with the run's settings (OA-FLT-062), logged once before
     /// the first step so a replay judges the same flights.
     EnableRouteConform(crate::route_conform::RouteConformSetup),
+    /// One controller entry on the sectors, or the setting of which position this console is
+    /// (OA-FLT-063).
+    Sector(SectorCommand),
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -286,6 +291,10 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.u16(setup.work_cap);
             24
         }
+        LogInput::Sector(command) => {
+            encode_sector_command(enc, command)?;
+            26
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -369,6 +378,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         21 => LogInput::NamReceive(Box::new(decode_nam_receive(dec)?)),
         22 => LogInput::QuarantineAck(Box::new(decode_ack(dec)?)),
         23 => LogInput::Hold(decode_hold_command(dec)?),
+        26 => LogInput::Sector(decode_sector_command(dec)?),
         24 => LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
             limit_mm: dec.u32()?,
             raise_after: dec.u8()?,
@@ -825,6 +835,8 @@ pub enum Outcome {
     AlertControl(Box<Result<AlertControlReceipt, AlertControlRefusal>>),
     /// The receipt or the refusal of a hold entry.
     Hold(Box<Result<HoldReceipt, HoldRefusal>>),
+    /// The receipt or the refusal of a sector entry.
+    Sector(Box<Result<SectorReceipt, SectorRefusal>>),
 }
 
 /// State an input needs beside the runtime: where the audit chains live, the alert chain (the
@@ -999,6 +1011,7 @@ pub fn apply_with(
         LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
         LogInput::QuarantineAck(ack) => apply_ack(runtime, side, ack),
         LogInput::Hold(command) => apply_hold(runtime, command),
+        LogInput::Sector(command) => apply_sector(runtime, command),
         LogInput::EnableRouteConform(setup) => done_evidence(
             crate::runtime::regional_enable_route_conform(runtime, *setup)
                 .map(|()| "route conformance on".into()),
@@ -1098,6 +1111,27 @@ fn apply_hold(runtime: &mut RegionalRuntime, command: &HoldCommand) -> Applied {
     };
     let mut applied = done_evidence(evidence);
     applied.outcome = Outcome::Hold(Box::new(result));
+    applied
+}
+
+/// A sector entry: the runtime's own entry chain audits it, and the evidence carries the chain
+/// position, as for a hold.
+fn apply_sector(runtime: &mut RegionalRuntime, command: &SectorCommand) -> Applied {
+    let result = crate::runtime::regional_sector(runtime, command);
+    let chain =
+        regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
+    let evidence = match &result {
+        Ok(receipt) => Ok(format!(
+            "accepted version={} audit={} {chain}",
+            receipt.version, receipt.audit_sequence
+        )),
+        Err(refusal) => Err(format!(
+            "{} audited={} {chain}",
+            refusal.reason, refusal.audited
+        )),
+    };
+    let mut applied = done_evidence(evidence);
+    applied.outcome = Outcome::Sector(Box::new(result));
     applied
 }
 

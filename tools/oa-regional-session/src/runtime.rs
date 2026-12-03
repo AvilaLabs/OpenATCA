@@ -342,6 +342,9 @@ pub struct RegionalRuntime {
     entry_stamp: crate::entry_audit::Stamp,
     /// The table of holds; present only when the run gave both limits (OA-FLT-061).
     holds: Option<Box<crate::holds::HoldSession>>,
+    /// The sectors and which position holds each; present only when the run gave a sector config
+    /// (OA-FLT-063).
+    sectors: Option<Box<crate::sectors::SectorSession>>,
     /// Inputs applied without a record since the input log stopped; the strip says so from the
     /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
     log_stopped: Option<u64>,
@@ -545,6 +548,7 @@ impl RegionalRuntime {
             }),
             entry_stamp: self.entry_stamp,
             holds: self.holds.clone(),
+            sectors: self.sectors.clone(),
             log_stopped: self.log_stopped,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
@@ -2283,6 +2287,97 @@ pub fn regional_hold_stack(
     }
 }
 
+/// Gives the session its sectors from the caller's config. Without this every sector command is
+/// refused, and nothing is reserved. A second call is refused.
+pub fn regional_enable_sectors(
+    runtime: &mut RegionalRuntime,
+    config: &crate::sectors::SectorConfig,
+) -> Result<(), String> {
+    if runtime.sectors.is_some() {
+        return Err("sector config is already set".into());
+    }
+    runtime.sectors = Some(crate::sectors::SectorSession::new(config)?);
+    Ok(())
+}
+
+/// Whether the session has sectors.
+pub fn regional_has_sectors(runtime: &RegionalRuntime) -> bool {
+    runtime.sectors.is_some()
+}
+
+/// What the flight table says of one key's open handoff: the sector it goes to.
+fn sector_handoff_lookup(
+    flights: &FlightDriver,
+) -> impl Fn(&oa_flight::FlightKey) -> Option<[u8; 8]> + '_ {
+    move |key| flight::flight_open_handoff(flights, key)
+}
+
+/// Takes one sector command. A move or undo is taken on the session's own entry chain, audited
+/// before it takes effect, and refused, unaudited, when the session keeps no chain. A scope
+/// setting is the picture's and is not audited. See [`crate::sectors`].
+pub fn regional_sector(
+    runtime: &mut RegionalRuntime,
+    command: &crate::sectors::SectorCommand,
+) -> Result<crate::sectors::SectorReceipt, crate::sectors::SectorRefusal> {
+    use crate::sectors::{SectorReceipt, SectorRefusal, SectorRequest, NOT_CONFIGURED};
+    let refusal = |reason: &str| SectorRefusal {
+        reason: reason.to_owned(),
+        audited: false,
+    };
+    if runtime.failed {
+        return Err(refusal("session failed; reconstruct before a sector entry"));
+    }
+    if let SectorRequest::Scope { position } = &command.request {
+        let Some(sectors) = runtime.sectors.as_deref_mut() else {
+            return Err(refusal(NOT_CONFIGURED));
+        };
+        sectors.set_scope(*position).map_err(|reason| refusal(&reason))?;
+        return Ok(SectorReceipt {
+            version: sectors.version(),
+            audit_sequence: 0,
+            summary: crate::sectors::ChangeSummary::default(),
+        });
+    }
+    let Some(mut audit) = runtime.entry_audit.take() else {
+        return Err(refusal("no audit chain for this session"));
+    };
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let facts = flight::flight_sector_facts(&runtime.flights);
+    let result = crate::sectors::run(&mut runtime.sectors, clock, &facts, &mut audit, command);
+    runtime.entry_audit = Some(audit);
+    result
+}
+
+/// The version the sectors have now, 0 when the session has none.
+pub fn regional_sector_version(runtime: &RegionalRuntime) -> u64 {
+    runtime
+        .sectors
+        .as_ref()
+        .map_or(0, |sectors| sectors.version())
+}
+
+/// The listing of the sectors: head and lines, or the reason there are none.
+pub fn regional_sector_list(runtime: &RegionalRuntime) -> Result<(String, Vec<String>), String> {
+    let lookup = sector_handoff_lookup(&runtime.flights);
+    match runtime.sectors.as_deref() {
+        None => Err(crate::sectors::NOT_CONFIGURED.to_owned()),
+        Some(sectors) => Ok(sectors.list(&lookup)),
+    }
+}
+
+/// What a move or undo would do, changing nothing, or the reason it would be refused.
+pub fn regional_sector_plan(
+    runtime: &RegionalRuntime,
+    request: &crate::sectors::SectorRequest,
+) -> Result<crate::sectors::ChangeSummary, String> {
+    match runtime.sectors.as_deref() {
+        None => Err(crate::sectors::NOT_CONFIGURED.to_owned()),
+        Some(sectors) => {
+            sectors.plan_of(request, &flight::flight_sector_facts(&runtime.flights))
+        }
+    }
+}
+
 /// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
 #[cfg(test)]
 pub(crate) fn regional_terrain_limit_for_test(runtime: &mut RegionalRuntime, limit_ns: i64) {
@@ -2608,6 +2703,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         entry_audit: None,
         entry_stamp: crate::entry_audit::Stamp::default(),
         holds: None,
+        sectors: None,
         log_stopped: None,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
@@ -3095,6 +3191,13 @@ fn execute(
         holds.cutoff_notice(batch.receipt_ns, &hold_flight_lookup(&runtime.flights))
     });
     surveillance::set_hold_notice(&mut runtime.surveillance, hold_notice);
+    // What counts as owned on the scope follows the sectors this console's position holds, read
+    // at the cutoff. With no sector config or no position the picture is the unchanged one.
+    let held_sectors = runtime
+        .sectors
+        .as_deref()
+        .and_then(|sectors| sectors.scope().map(|position| sectors.held_by(&position)));
+    surveillance::set_scope_sectors(&mut runtime.surveillance, held_sectors);
     // The ownership line is drawn for the explicitly selected flight only, with the control
     // redraw (`present_runtime_controls`), so the frame finish takes none. Per-flight snapshots
     // below preserve every owner; no arbitrary 'first' flight is promoted to selection.

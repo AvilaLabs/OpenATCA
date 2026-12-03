@@ -535,7 +535,7 @@ fn nam_with_variations() -> LogInput {
     LogInput::NamReceive(message)
 }
 
-// REQ: OA-REG-076, OA-FLT-061
+// REQ: OA-REG-076, OA-FLT-061, OA-FLT-063
 #[test]
 fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
     let identity = identity();
@@ -587,6 +587,15 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
             request: crate::holds::HoldRequest::Cancel {
                 flight: oa_flight::key_gufi(7),
                 version: 2,
+            },
+        }),
+        LogInput::Sector(crate::sectors::SectorCommand {
+            principal: 1,
+            time_ns: 26 * S,
+            request: crate::sectors::SectorRequest::Move {
+                sectors: vec![*b"ZAU25\0\0\0", *b"ZAU26\0\0\0"],
+                to: *b"POS2\0\0\0\0",
+                version: 3,
             },
         }),
         LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {

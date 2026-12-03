@@ -110,7 +110,7 @@
   version the caller believes is current, the principal and the time, and gives every registered sector exactly one
   registered position. A position may hold no sector. Any fault refuses the change by its own name and count,
   changes nothing else and writes nothing to the caller's plan, and the fault named does not depend on the order of
-  the input. This is a library (oa-sector-plan): no product program runs it yet.
+  the input. This is a library (oa-sector-plan): the operated console runs it (OA-FLT-063).
 - **OA-FLT-050** After a change, every owned flight has an owner that holds its control sector (the sector the owner
   took it for, not the one it is in) once the plan's transfers are applied, or the plan names the flight as needing
   action. An owner that held the sector and lost it is transferred to the new holder. An owner that holds no sector
@@ -208,4 +208,37 @@
   - **Limits.** The library offers no precomputation for an unchanged route, so each judgement searches the route
     again. The session reserves a table entry and a candidate entry for each track the profile holds and one scratch of
     256 route points; a route over 128 points is refused by the library and counted.
+- **OA-FLT-063** The operated console takes sector moves on the library of OA-FLT-049 to OA-FLT-053
+  (`oa-regional-session`, `sectors.rs`) only when the run gives `--sector-config FILE`. Without it every sector command
+  is refused `sectors not configured`, nothing is reserved and no byte of a frame, log or digest moves.
+  - **Config.** Strict text of at most 65,536 bytes, read through the guard: `sector NAME`, `position NAME` and `assign
+    SECTOR POSITION`, sectors and positions declared before they are assigned, at most 128 of each. A name is one to eight
+    capital letters or digits. Blank lines and lines starting `#` are skipped; any other line, a repeated sector,
+    position or assignment, a name not declared and a sector left without a position refuse the run, naming the line.
+    No name, sector or position has a default.
+  - **Commands.** `SECTORS` lists each sector with its position and the version, with the handoffs needing action.
+    `SECTORS MOVE a,b TO p` moves any number of sectors in one change, all or nothing. `SECTORS UNDO` is the library's
+    previous assignment, a change of its own. `SECTORS PLAN MOVE a,b TO p` shows the plan and changes nothing. A move
+    or undo names the version the console saw and is refused when the sectors have changed since. A repeated sector,
+    an unregistered sector and an unregistered position are refused by name. The most sectors one move names is 128.
+  - **Ownership.** The flight table's owner is the controlling unit and sector as the source states it, and no sector
+    move changes it. A flight's position is the holder of its owner sector, so a move changes only which position
+    holds a sector. The plan's transfers are shown as what changed for the controllers (`NOW POS2 12`: these flights
+    now belong to POS2), never written back as ownership. An open handoff is given with the sectors the source states.
+  - **Flights.** Each flight held is counted once: given to the library, outside (its owner, or the sector its
+    handoff goes to, is not a registered sector, as in another facility), without an owner, or doubtful (the source
+    called its owner or handoff unknown, or the owner is not a name the display can draw). The four counts add up to
+    the flights held. More than 4,096 flights is refused with both numbers and nothing is cut.
+  - **Needs action.** A handoff the plan flags as needing action is named by ident, three and then `+n`, in the
+    `SECTORS` listing and the plan, until the handoff ends, the flight leaves the table or the next accepted change
+    judges it again. No time clears it.
+  - **Audit.** Every move and undo is a controller entry on the session's entry chain with its principal and time,
+    accepted or refused, and is recorded before it takes effect. With no audit chain it is refused, saying so. The
+    list and the plan are queries and are not recorded. Which position this console is (the position named as the
+    actor unit) is set at `ACTOR`, logged and not audited, as the picture's setting and not an entry.
+  - **Log.** Input record 26 carries the command (a move, an undo or the scope), so a replay with the same config file
+    gives the same evidence; replayed without it, the first sector record differs.
+  - **Limits.** Reserved when the config is given: the plan (about 2.5 KiB) and 4,096 remembered handoffs of about 80
+    bytes. A command copies both, allocates at most 4,096 flight facts and plan items once for that command, and
+    does one pass over the flight table and the library's one sort of at most 4,096 flights.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

@@ -4,6 +4,7 @@
 
 use crate::alert_control::{AlertControlCommand, AlertControlKind, AlertControlRequest};
 use crate::holds::{HoldCommand, HoldFields, HoldRequest};
+use crate::sectors::{SectorCommand, SectorRequest};
 use crate::input::InputError;
 use crate::input_log_codec::{decode_key, encode_key, CodecError, Dec, Enc};
 use oa_audit_core::Role;
@@ -444,6 +445,77 @@ pub fn decode_hold_command(dec: &mut Dec<'_>) -> Result<HoldCommand, CodecError>
         tag => return Err(CodecError::UnknownTag("hold request", tag)),
     };
     Ok(HoldCommand {
+        principal,
+        time_ns,
+        request,
+    })
+}
+
+/// Most sectors one move may carry in the log: the library's own limit.
+const MAX_LOG_MOVE_SECTORS: usize = oa_sector_plan::MAX_SECTORS;
+
+pub fn encode_sector_command(enc: &mut Enc, command: &SectorCommand) -> Result<(), CodecError> {
+    enc.u64(command.principal);
+    enc.i64(command.time_ns);
+    match &command.request {
+        SectorRequest::Move {
+            sectors,
+            to,
+            version,
+        } => {
+            if sectors.len() > MAX_LOG_MOVE_SECTORS {
+                return Err(CodecError::BadValue("sector count"));
+            }
+            enc.u8(0);
+            enc.u64(*version);
+            enc.raw(to);
+            enc.u16(u16::try_from(sectors.len()).map_err(|_| CodecError::BadValue("sector count"))?);
+            for sector in sectors {
+                enc.raw(sector);
+            }
+        }
+        SectorRequest::Undo { version } => {
+            enc.u8(1);
+            enc.u64(*version);
+        }
+        SectorRequest::Scope { position } => {
+            enc.u8(2);
+            enc.raw(position);
+        }
+    }
+    Ok(())
+}
+
+pub fn decode_sector_command(dec: &mut Dec<'_>) -> Result<SectorCommand, CodecError> {
+    let principal = dec.u64()?;
+    let time_ns = dec.i64()?;
+    let request = match dec.u8()? {
+        0 => {
+            let version = dec.u64()?;
+            let to = dec.arr()?;
+            let count = usize::from(dec.u16()?);
+            if count > MAX_LOG_MOVE_SECTORS {
+                return Err(CodecError::BadValue("sector count"));
+            }
+            let mut sectors = Vec::with_capacity(count);
+            for _ in 0..count {
+                sectors.push(dec.arr()?);
+            }
+            SectorRequest::Move {
+                sectors,
+                to,
+                version,
+            }
+        }
+        1 => SectorRequest::Undo {
+            version: dec.u64()?,
+        },
+        2 => SectorRequest::Scope {
+            position: dec.arr()?,
+        },
+        tag => return Err(CodecError::UnknownTag("sector request", tag)),
+    };
+    Ok(SectorCommand {
         principal,
         time_ns,
         request,

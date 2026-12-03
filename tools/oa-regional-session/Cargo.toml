@@ -78,6 +78,9 @@ oa-audit-log = { path = "../../crates/oa-audit-log" }
 oa-audit-core = { path = "../../crates/oa-audit-core" }
 # The table of holds and its due list and stack; import site: holds.rs.
 oa-hold = { path = "../../crates/oa-hold" }
+# The plan of combining and splitting sectors, and the position that holds each; import site:
+# sectors.rs.
+oa-sector-plan = { path = "../../crates/oa-sector-plan" }
 # R3: the radar importer reads per-site CAT048 files and writes each record as its own block;
 # import sites: radar_input.rs, bin/regional-recording-import.rs.
 oa-asterix = { path = "../../crates/oa-asterix" }
