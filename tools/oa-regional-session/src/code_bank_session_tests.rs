@@ -9,8 +9,8 @@ use crate::input_log::{
     decode_input, encode_input, replay_log_with, Evidence, InputSide, LogInput, LoggedSession,
 };
 use crate::runtime::{
-    regional_code_bank_sha256, regional_code_readout, regional_code_refused_notice,
-    regional_enable_code_bank, regional_new_with_profile, RegionalRuntime,
+    regional_code_bank_sha256, regional_code_readout, regional_enable_code_bank,
+    regional_new_with_profile, regional_no_code_notice, RegionalRuntime,
     DEFAULT_REGIONAL_RUN_PROFILE,
 };
 use crate::surveillance::SurveillanceConfig;
@@ -168,11 +168,10 @@ fn session_inputs(bank_sha: Option<[u8; 32]>) -> Vec<LogInput> {
 const BANK: &[u8] = b"RANGE 4001 4003\n";
 
 // Derivation: the bank issues the first free code after the last one issued, so flights 1 and 2
-// get 4001 and 4002 and flight 1 ends but holds 4001 until it is retired. Flight 3 gets 4003 and
-// flight 4 finds every code held: refused and counted once. Flight 5 is a fifth new flight in a
-// table of four, so the ended flight 1 is retired, its 4001 comes back, and flight 5 is given it:
-// the returned code is the last one reused, here after 4003 wraps round. Replayed from the log
-// alone, every flight has the same code.
+// get 4001 and 4002. Flight 1 ends and its 4001 is back at once. Flight 3 gets 4003 (the first
+// free after 4002) and flight 4 gets 4001: the returned code is the last to be reused. Flight 5
+// finds all three held: refused and counted once, and shown as the one flight with no code.
+// Replayed from the log alone, every flight has the same code.
 // REQ: OA-FLT-065
 #[test]
 fn codes_given_in_a_run_are_the_codes_of_its_replay() {
@@ -203,27 +202,23 @@ fn codes_given_in_a_run_are_the_codes_of_its_replay() {
         seen[1],
         ["CODE 4001", "CODE 4002", not_yet, not_yet, not_yet]
     );
-    // Flight 1 ended and holds its code until it is retired.
-    assert_eq!(
-        seen[2],
-        ["CODE 4001", "CODE 4002", not_yet, not_yet, not_yet]
-    );
-    // Every code held: a flight with none is told that, not that it is merely not given yet.
+    // Flight 1 ended: its code is back, and one of three is held.
+    assert_eq!(seen[2], [not_yet, "CODE 4002", not_yet, not_yet, not_yet]);
     assert_eq!(
         seen[3],
-        ["CODE 4001", "CODE 4002", "CODE 4003", no_free, no_free]
+        [not_yet, "CODE 4002", "CODE 4003", not_yet, not_yet]
     );
-    assert_eq!(seen[4], seen[3]);
-    // Flight 1 is retired, and its code is the one flight 5 is given.
+    // The returned 4001 was the last to be reused; with all three held a flight with none is told so.
+    assert_eq!(
+        seen[4],
+        [no_free, "CODE 4002", "CODE 4003", "CODE 4001", no_free]
+    );
     let last = seen.last().unwrap();
+    assert_eq!(last, &seen[4]);
     assert_eq!(seen.len(), 6);
     assert_eq!(
-        last,
-        &[no_free, "CODE 4002", "CODE 4003", no_free, "CODE 4001"]
-    );
-    assert_eq!(
-        regional_code_refused_notice(&live.runtime).as_deref(),
-        Some("CODES REFUSED 1")
+        regional_no_code_notice(&live.runtime).as_deref(),
+        Some("NO CODE 1 FLIGHTS")
     );
     let bytes = live.into_log().into_inner();
     // The replay gives the same codes and the same evidence.
@@ -256,7 +251,7 @@ fn codes_given_in_a_run_are_the_codes_of_its_replay() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// The bank assigns only: with it on and off the same cutoffs give the same frame digest, tracks,
+// The bank assigns only: with it on and off the same cutoffs give the same tracks,
 // open and closed alerts, correlation and flight views, and without a bank nothing is shown.
 // REQ: OA-FLT-065, OA-TRK-323
 #[test]
@@ -266,14 +261,20 @@ fn the_bank_changes_no_track_alert_or_correlation() {
     regional_enable_code_bank(&mut on, &config).unwrap();
     let mut off = runtime();
     assert_eq!(regional_code_bank_sha256(&off), None);
-    assert_eq!(regional_code_refused_notice(&off), None);
+    assert_eq!(regional_no_code_notice(&off), None);
     assert_eq!(regional_code_readout(&off, &oa_flight::key_gufi(1)), None);
     let mut dirs = (InputSide::none(), InputSide::none());
     for input in session_inputs(None) {
         let a = crate::input_log::apply_with(&mut on, &mut dirs.0, &input);
         let b = crate::input_log::apply_with(&mut off, &mut dirs.1, &input);
         let (fa, fb) = (a.frame.unwrap(), b.frame.unwrap());
-        assert_eq!(fa.surveillance.frame_sha256, fb.surveillance.frame_sha256);
+        // The picture differs only by the strip's notice, which is there only while a flight
+        // holds no code; before that the frame is the same, bit for bit.
+        let noticed = regional_no_code_notice(&on).is_some();
+        assert_eq!(
+            fa.surveillance.frame_sha256 == fb.surveillance.frame_sha256,
+            !noticed
+        );
         assert_eq!(
             format!("{:?}", (&fa.surveillance.tracks, &fa.surveillance.ca_open)),
             format!("{:?}", (&fb.surveillance.tracks, &fb.surveillance.ca_open))
@@ -285,4 +286,62 @@ fn the_bank_changes_no_track_alert_or_correlation() {
         assert_eq!(fa.flights.len(), fb.flights.len());
         assert_eq!(fa.flight_data.len(), fb.flight_data.len());
     }
+}
+
+// Derivation: three codes and thirty flights, ten times as many. Each cutoff makes one flight live
+// and completes the one two before it, so two are live at once, fewer than the codes. Every flight
+// has a code the cutoff it goes live, none is refused, and no notice is ever shown, though the
+// table holds four and retires ended flights as it fills.
+// REQ: OA-FLT-065
+#[test]
+fn ten_times_as_many_flights_as_codes_pass_through_a_session_and_none_is_refused() {
+    let config = parse_bank_file(b"RANGE 4001 4003\n").unwrap();
+    let mut rt = runtime();
+    regional_enable_code_bank(&mut rt, &config).unwrap();
+    let mut side = InputSide::none();
+    for second in 1..=30_i64 {
+        let gufi = u128::try_from(second).unwrap();
+        let end: Vec<u128> = if gufi > 2 { vec![gufi - 2] } else { vec![] };
+        let input = step(second, &[gufi], &end);
+        let applied = crate::input_log::apply_with(&mut rt, &mut side, &input);
+        assert!(
+            applied.frame.is_some(),
+            "cutoff {second}: {:?}",
+            applied.evidence
+        );
+        assert!(code_of(&rt, gufi).starts_with("CODE "), "flight {gufi}");
+        assert_eq!(regional_no_code_notice(&rt), None, "cutoff {second}");
+    }
+}
+
+// Derivation: the notice is " | NO CODE 3 FLIGHTS" after the text, 20 characters with its " | ",
+// so at width 40 the text keeps 20. Exactly 20 characters fit whole; 21 lose their last; a long
+// text keeps only the first 20; a notice already in the text is taken out, not repeated; and
+// without a notice the text is cut to the width only.
+// REQ: OA-FLT-065
+#[test]
+fn the_notice_ends_the_row_once_and_the_text_is_cut_before_it() {
+    use crate::code_bank_session::{no_code_notice, with_notice};
+    let notice = no_code_notice(3).unwrap();
+    assert_eq!(notice, "NO CODE 3 FLIGHTS");
+    assert_eq!(no_code_notice(0), None);
+    let n = Some(notice.as_str());
+    let twenty = "ABCDEFGHIJKLMNOPQRST";
+    assert_eq!(
+        with_notice(twenty, n, 40),
+        format!("{twenty} | NO CODE 3 FLIGHTS")
+    );
+    assert_eq!(with_notice(twenty, n, 40).len(), 40);
+    assert_eq!(
+        with_notice("ABCDEFGHIJKLMNOPQRSTU", n, 40),
+        format!("{twenty} | NO CODE 3 FLIGHTS")
+    );
+    assert_eq!(with_notice(&"x".repeat(500), n, 128).len(), 128);
+    assert_eq!(
+        with_notice("SELECT 1 | NO CODE 2 FLIGHTS", n, 128),
+        "SELECT 1 | NO CODE 3 FLIGHTS"
+    );
+    assert_eq!(with_notice("ABC", n, 4), " | NO CODE 3 FLIGHTS");
+    assert_eq!(with_notice(&"y".repeat(200), None, 128), "y".repeat(128));
+    assert_eq!(with_notice("short", None, 128), "short");
 }

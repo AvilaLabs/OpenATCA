@@ -103,7 +103,10 @@
     0000, and every reserved or special code of FAA JO 7110.66H Table A-1 is never issued. Anything
     else in the text that is not a range is refused by its line.
   - **Issue.** No two flights hold one code, a flight keeps its code, and a returned code is the last
-    to be reused. A bank with no free code refuses and counts the request.
+    to be reused. A bank with no free code refuses and counts the request. A flight that completes or is
+    cancelled gives its code back in that operation; retirement and sweeps give back any other. A flight that
+    ends and comes back live is given the first free code after the last one issued, not its old one while
+    another is free.
   - **Limits.** The flight driver uses a bank only when one is loaded; the regional session and the
     operated console load one from a file (OA-FLT-065). The code is held in the bank; it is not sent to the
     aircraft or another system.
@@ -282,7 +285,9 @@
     With it the frame, pixel, alert and entry digests are those of the run without it; the state digest differs
     only from the first refused code on, because it takes in the flight driver's counters.
   - **Readout.** On the operated console, selecting a flight shows `CODE nnnn` (octal) after the address, or `NO CODE:`
-    with the reason, `EVERY ISSUABLE CODE IS HELD` or `NOT GIVEN YET`. While any flight has been refused a code the
-    console row carries `CODES REFUSED n`, n being the number of requests the bank refused. The regional session has no controller readout; its count of refused codes
-    is in the flight driver's counters.
+    with the reason, `EVERY ISSUABLE CODE IS HELD` or `NOT GIVEN YET`. While any live flight holds no code because the
+    bank had none to give, the last part of the console row is `NO CODE n FLIGHTS`, n being those flights (not requests),
+    shown once, cut after the text before it and gone when every live flight has a code. On the regional session's
+    track-loss row it is the last part and the first to give way, only when n is above zero. n is a running count of
+    the flight driver, not a scan of the table. The request counter stays in the driver's counters and the evidence.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

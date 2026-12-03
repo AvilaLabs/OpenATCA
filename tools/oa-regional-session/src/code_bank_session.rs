@@ -86,9 +86,30 @@ pub fn code_readout(bank: &CodeBank, key: &FlightKey) -> String {
     }
 }
 
-/// The notice that flights went without a code, when any did.
-pub fn refused_notice(refused: u64) -> Option<String> {
-    (refused > 0).then(|| format!("CODES REFUSED {refused}"))
+/// The notice of live flights that hold no code now, when there are any.
+pub fn no_code_notice(flights: usize) -> Option<String> {
+    (flights > 0).then(|| format!("NO CODE {flights} FLIGHTS"))
+}
+
+/// `text` cut to `width` characters with `notice` as its last part, shown once: a notice already
+/// in the text, from an earlier count, is taken out first, and the text is cut before the notice,
+/// never the notice. Without a notice the text is only cut to `width`.
+pub fn with_notice(text: &str, notice: Option<&str>, width: usize) -> String {
+    let Some(notice) = notice else {
+        return text.chars().take(width).collect();
+    };
+    let mut text = text;
+    if let Some(at) = text.rfind(" | NO CODE ") {
+        if text
+            .get(at..)
+            .is_some_and(|tail| tail.ends_with(" FLIGHTS"))
+        {
+            text = text.get(..at).unwrap_or(text);
+        }
+    }
+    let room = width.saturating_sub(notice.len().saturating_add(3));
+    let head: String = text.chars().take(room).collect();
+    format!("{head} | {notice}")
 }
 
 /// The line the run's settings carry for the bank.

@@ -110,15 +110,18 @@ fn a_run_with_the_bank_is_the_run_without_it_plus_its_digest_record() {
             })
             .collect()
     };
-    // The state digest takes in the flight driver's counters, so it moves from the cutoff that
-    // refused a code (the third flight, the bank holding two); the frame, pixels, alerts and entry
-    // digests never move, and before the refusal the state digest is the same too.
+    // From the cutoff that leaves a flight without a code (the third flight, the bank holding
+    // two) the strip carries `NO CODE 1 FLIGHTS` and the state digest takes in the driver's
+    // counters, so the frame, pixel and state digests differ; the sequence, alert and entry
+    // digests never move, and before that cutoff every record is the same.
     let masked = |lines: &[String]| -> Vec<String> {
         body(lines)
             .into_iter()
             .map(|line| {
                 let mut fields: Vec<&str> = line.split('\t').collect();
                 if fields.first() == Some(&"frame") {
+                    fields[2] = "frame";
+                    fields[3] = "pixels";
                     fields[4] = "state";
                 }
                 fields.join("\t")

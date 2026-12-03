@@ -2387,12 +2387,11 @@ pub fn regional_code_readout(
         .map(|bank| crate::code_bank_session::code_readout(bank, key))
 }
 
-/// The notice that flights went without a code, `None` without a bank or a refusal.
-pub fn regional_code_refused_notice(runtime: &RegionalRuntime) -> Option<String> {
+/// The notice of live flights that hold no beacon code now, `None` without a bank or when every
+/// live flight has one. The count is the driver's running length, not a scan.
+pub fn regional_no_code_notice(runtime: &RegionalRuntime) -> Option<String> {
     flight::flight_driver_bank(&runtime.flights)?;
-    crate::code_bank_session::refused_notice(
-        flight::flight_driver_stats(&runtime.flights).beacon_codes_refused,
-    )
+    crate::code_bank_session::no_code_notice(flight::flight_driver_unplaced(&runtime.flights))
 }
 
 /// The last frame's ghosts and their counts, `None` when the run gave no CRDA config.
@@ -3316,6 +3315,8 @@ fn execute(
         holds.cutoff_notice(batch.receipt_ns, &hold_flight_lookup(&runtime.flights))
     });
     surveillance::set_hold_notice(&mut runtime.surveillance, hold_notice);
+    let code_notice = regional_no_code_notice(runtime);
+    surveillance::set_code_notice(&mut runtime.surveillance, code_notice);
     // What counts as owned on the scope follows the sectors this console's position holds, read
     // at the cutoff. With no sector config or no position the picture is the unchanged one.
     let held_sectors = runtime

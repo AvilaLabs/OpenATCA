@@ -29,15 +29,42 @@ fn bank_file(text: &[u8]) -> PathBuf {
 
 /// One code for the example recording's two flights.
 const ONE_CODE: &[u8] = b"RANGE 4001 4001\n";
-const SCRIPT: &str = "NEXT\nNEXT\nSELECT ABC101\nQUIT\n";
+const SCRIPT: &str = "NEXT\nNEXT\nSELECT ABC101\nSELECT ABC102\nQUIT\n";
+
+/// The example recording up to its second cutoff, with the callsign and identity of ABC102 filed
+/// as ABC101's are, so both flights can be selected.
+fn recording() -> String {
+    let text = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+    )
+    .unwrap();
+    let mut out = String::new();
+    for line in text.lines() {
+        let time: i64 = line
+            .split('\t')
+            .nth(1)
+            .map_or(0, |t| t.parse().unwrap_or(0));
+        if time > 2_000_000_000 {
+            continue;
+        }
+        out.push_str(line);
+        // ABC102's positions carry no callsign in the example; the join to its identity needs one.
+        if line.contains("\tSURVEILLANCE\t00000000000000000000000000000002\t")
+            && line.contains("\tPOS\t")
+        {
+            out.push_str("\tCALLSIGN\tABC102");
+        }
+        out.push('\n');
+        if line.contains("\tFLIGHT\tIDENTITY\tABC101\t") {
+            out.push_str("v1\t1000000000\t1000000000\t10\tFLIGHT\t00000000000000000000000000000002\tABC102\tZAU1\tFLIGHT\tIDENTITY\tABC102\tKAAA\tKBBB\n");
+        }
+    }
+    out
+}
 
 fn run(bank: Option<&Path>) -> Result<(String, PathBuf, PathBuf), String> {
     let input = temp_path("input");
-    fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
-        &input,
-    )
-    .unwrap();
+    fs::write(&input, recording()).unwrap();
     let script = temp_path("script");
     fs::write(&script, SCRIPT).unwrap();
     let (output, log) = (temp_path("out"), temp_path("log"));
@@ -86,29 +113,26 @@ fn args(rest: &[&str]) -> Result<oa_regional_session::operator::ConsoleOptions, 
     parse_args(&all)
 }
 
-// Derivation: the bank holds one code, 4001. The first flight of the example (ABC101) is given it;
-// the second finds every code held, and each of its four rows (PLAN, ADDRESS, ASSIGNED, OWNER)
-// asks again, so the row carries CODES REFUSED 4. The second flight is not bound, so it cannot be
-// selected; the NO CODE readout and its reasons are tested on the session. Nothing says a code
-// was sent to anyone.
+// Derivation: the bank holds one code, 4001. The first flight of the example (ABC101) is given it
+// and reads CODE 4001. The second (ABC102) finds every code held: each of its four rows asks, and
+// it is one flight, so the row says NO CODE 1 FLIGHTS once, not four requests. Selecting it reads
+// NO CODE with the reason. Nothing says a code was sent to anyone.
 // REQ: OA-FLT-065
 #[test]
 fn a_controller_reads_a_flights_code_and_sees_a_refusal_on_the_row() {
     let bank = bank_file(ONE_CODE);
     let (journal, output, log) = run(Some(&bank)).expect("the session runs");
     let rows = console_rows(&journal);
-    assert!(
-        rows.iter()
-            .any(|r| r.starts_with("SELECT") && r.contains("CODE 4001")),
-        "{rows:#?}"
+    assert_eq!(
+        rows,
+        [
+            "SELECT 00ABC101 CODE 4001 | NO CODE 1 FLIGHTS",
+            "SELECT 00ABC102 NO CODE: EVERY ISSUABLE CODE IS HELD | NO CODE 1 FLIGHTS"
+        ]
     );
     assert!(
         rows.iter().all(|r| !r.to_uppercase().contains("SENT")),
         "{rows:#?}"
-    );
-    assert_eq!(
-        rows.last().unwrap(),
-        "SELECT 00ABC101 CODE 4001 | CODES REFUSED 4"
     );
     // The replay from the log and the same file matches; without the file or with another it is
     // refused by name at record 28.

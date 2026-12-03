@@ -2188,12 +2188,6 @@ impl SessionRunner {
 
     /// The console row: the frame note, then the entries' own results still inside their 5 s.
     fn with_results(&self, note: String) -> String {
-        // Flights the bank could not give a code are on the row for as long as the count is above
-        // zero; without a bank there is no such text.
-        let note = match crate::runtime::regional_code_refused_notice(&self.runtime) {
-            Some(refused) => format!("{note} | {refused}"),
-            None => note,
-        };
         let shown: Vec<&str> = self
             .recent_results
             .iter()
@@ -2206,7 +2200,8 @@ impl SessionRunner {
         } else {
             format!("{note} | {}", shown.join(" | "))
         };
-        line.chars()
+        let cut: String = line
+            .chars()
             .take(MAX_ACTION_BYTES)
             .map(|c| {
                 if c.is_ascii_graphic() || c == ' ' {
@@ -2215,7 +2210,13 @@ impl SessionRunner {
                     '?'
                 }
             })
-            .collect()
+            .collect();
+        match crate::runtime::regional_no_code_notice(&self.runtime) {
+            Some(notice) => {
+                crate::code_bank_session::with_notice(&cut, Some(&notice), MAX_ACTION_BYTES)
+            }
+            None => cut,
+        }
     }
 
     fn refusal(&mut self, ordinal: u64, reason: &str) -> Result<(), String> {
@@ -2241,14 +2242,11 @@ impl SessionRunner {
         stamp: ClockStamp,
     ) -> Result<(), String> {
         self.reserve_presentation_update()?;
-        // The count of flights refused a code ends every row while it is above zero, so a long
-        // text is cut before it, never the notice. Without a bank there is none.
-        let notice = crate::runtime::regional_code_refused_notice(&self.runtime);
-        let room =
-            128usize.saturating_sub(notice.as_ref().map_or(0, |n| n.len().saturating_add(3)));
-        let safe = text
+        // The notice of flights holding no code ends every row while there are any, shown once;
+        // a long text is cut before it. Without a bank there is none.
+        let notice = crate::runtime::regional_no_code_notice(&self.runtime);
+        let sanitized = text
             .chars()
-            .take(room)
             .map(|c| {
                 if c.is_ascii_graphic() || c == ' ' {
                     c
@@ -2257,10 +2255,7 @@ impl SessionRunner {
                 }
             })
             .collect::<String>();
-        let safe = match notice {
-            Some(notice) => format!("{safe} | {notice}"),
-            None => safe,
-        };
+        let safe = crate::code_bank_session::with_notice(&sanitized, notice.as_deref(), 128);
         let digest = self.control(&LogInput::Console(safe.clone()))??;
         operator_journal_push(
             &mut self.journal,

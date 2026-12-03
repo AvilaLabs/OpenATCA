@@ -453,6 +453,9 @@ pub struct Surveillance {
     /// The holds notice of this cutoff (OA-DSP-125); `None` unless the run has hold limits and a
     /// hold has a passed EFC or a gone flight, or its list was refused.
     notice_hold: Option<String>,
+    /// Live flights holding no beacon code, `None` without a bank or when there are none
+    /// (OA-FLT-065); the last part of the track-loss row, and the first to give way.
+    notice_codes: Option<String>,
     /// The converging-runway ghosts to draw and their status text (OA-DSP-130); `None` unless the
     /// run gave a CRDA config. Display only: nothing here is read by any safety net.
     crda: Option<Box<CrdaDraw>>,
@@ -898,6 +901,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         route_conform: source.route_conform.clone(),
         notice_route: source.notice_route.clone(),
         notice_hold: source.notice_hold.clone(),
+        notice_codes: source.notice_codes.clone(),
         crda: source.crda.clone(),
         scope_sectors: source.scope_sectors.clone(),
         first_reports: source.first_reports.clone(),
@@ -1891,6 +1895,7 @@ pub fn surveillance_new_with_profile_and_ca(
         route_conform: None,
         notice_route: None,
         notice_hold: None,
+        notice_codes: None,
         crda: None,
         scope_sectors: None,
         first_reports: BTreeMap::new(),
@@ -2669,6 +2674,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_route = None;
     s.notice_alt.clear();
     s.notice_hold = None;
+    s.notice_codes = None;
     if let Some(crda) = s.crda.as_deref_mut() {
         crda.clear();
     }
@@ -4620,10 +4626,12 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
     let status = s.notice_route.clone().unwrap_or_default();
     // A raised ALT or RTE line or the holds notice: one rule fits the whole row (strip_row.rs).
     let crda_text = s.crda.as_deref().and_then(|crda| crda.notice.as_deref());
+    let codes_text = s.notice_codes.as_deref();
     if !s.notice_alt.is_empty()
         || !status.raised.is_empty()
         || s.notice_hold.is_some()
         || crda_text.is_some()
+        || codes_text.is_some()
     {
         let lost = alert_track_lost_text(&s.notice_lost_tracks);
         let mut lead: Vec<String> = s
@@ -4640,11 +4648,13 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
                 alt: &s.notice_alt,
                 route: &status,
                 hold: s.notice_hold.as_deref(),
-                // The ghosts' status is the last part and may always give way.
+                // The ghosts' status and then the flights without a code are the last parts and may
+                // always give way.
                 rest: loss
                     .iter()
                     .map(|part| (part.clone(), lost.as_deref() == Some(part.as_str())))
                     .chain(crda_text.map(|text| (text.to_owned(), false)))
+                    .chain(codes_text.map(|text| (text.to_owned(), false)))
                     .collect(),
             },
             max,
@@ -4863,6 +4873,11 @@ fn append_crda_ghosts(s: &mut Surveillance) -> Result<(), String> {
 /// Sets the holds notice of this cutoff (drawn on the track-loss row of the strip).
 pub(crate) fn set_hold_notice(s: &mut Surveillance, text: Option<String>) {
     s.notice_hold = text;
+}
+
+/// Sets the flights-without-a-code notice of this cutoff (OA-FLT-065).
+pub(crate) fn set_code_notice(s: &mut Surveillance, text: Option<String>) {
+    s.notice_codes = text;
 }
 
 /// Sets the line naming the inputs set aside this frame (drawn on the status strip).
@@ -5107,6 +5122,7 @@ pub(crate) fn surveillance_current_warnings(s: &Surveillance) -> Result<Vec<Stri
     warnings.extend(data_block);
     warnings.extend(loss);
     warnings.extend(s.notice_hold.iter().cloned());
+    warnings.extend(s.notice_codes.iter().cloned());
     let mut line = oa_display::core::text::text_new();
     let banner = &s.probe_banner;
     if oa_display::core::safety::probe_degraded_line(&mut line, banner) {
