@@ -442,7 +442,7 @@ pub struct Surveillance {
     /// The route conformance (OA-FLT-062), present only when the run gave every setting.
     route_conform: Option<Box<crate::route_conform::RouteConform>>,
     /// The route conformance lines of the status strip for this frame; empty when not configured.
-    notice_route: Vec<String>,
+    notice_route: Option<crate::route_conform::RouteStatus>,
     /// Aircraft whose first report the tracker holds unconfirmed, drawn as a plain display-only
     /// symbol until the tracker confirms the track or the report ages out. Display only: nothing
     /// here is read by the tracker, conflict alert or terrain warning.
@@ -1816,7 +1816,7 @@ pub fn surveillance_new_with_profile_and_ca(
         track_callsigns: BTreeMap::new(),
         alt_conform: BTreeMap::new(),
         route_conform: None,
-        notice_route: Vec::new(),
+        notice_route: None,
         first_reports: BTreeMap::new(),
         first_reports_enabled: true,
         first_reports_expired: 0,
@@ -2554,7 +2554,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_lost_tracks.clear();
     s.notice_refused_inputs = None;
     s.notice_log_stopped = None;
-    s.notice_route.clear();
+    s.notice_route = None;
     s.data_blocks_decluttered = 0;
     s.ownership_clipped = false;
     s.priority_text_start = None;
@@ -3693,16 +3693,16 @@ fn altitude_deviation_marks(
 fn route_deviation_marks(
     s: &mut Surveillance,
     tracks: &[ObservedTrack],
-    has_policies: bool,
+    policies: Option<&[oa_display::core::traffic::TrafficBlockPolicy]>,
     source: Option<&mut (dyn crate::route_conform::RouteSource + '_)>,
 ) -> Vec<BlockAlertMark> {
     let Some(route) = s.route_conform.as_deref_mut() else {
         return Vec::new();
     };
-    match (has_policies, source) {
-        (true, Some(source)) => {
-            let marks = route.run(tracks, source);
-            s.notice_route = route.status_lines();
+    match (policies, source) {
+        (Some(policies), Some(source)) => {
+            let marks = route.run(tracks, policies, source);
+            s.notice_route = Some(route.status().clone());
             marks
         }
         _ => {
@@ -3772,7 +3772,7 @@ fn run_frame_products(
     altitude_marks.extend(route_deviation_marks(
         s,
         context.tracks,
-        traffic_block_policies.is_some(),
+        traffic_block_policies.as_deref(),
         context.route_source.as_deref_mut(),
     ));
     if context.tracks_not_shown > 0 {
@@ -4247,7 +4247,6 @@ fn strip_notice_parts(s: &Surveillance) -> Result<(Option<String>, Vec<String>),
     if s.notice_tracks_not_shown > 0 {
         loss.push(tracks_not_shown_text(s.notice_tracks_not_shown));
     }
-    loss.extend(s.notice_route.iter().cloned());
     if let Some(text) = alert_track_lost_text(&s.notice_lost_tracks) {
         loss.push(text);
     }
@@ -4322,27 +4321,40 @@ fn push_alert_controls_notice(s: &mut Surveillance) -> Result<(), String> {
 fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
     use oa_display::core::status_strip::StatusStripRow;
     push_alert_controls_notice(s)?;
-    let (data_block, loss) = strip_notice_parts(s)?;
+    let (data_block, mut loss) = strip_notice_parts(s)?;
     if let Some(text) = data_block {
         push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;
     }
     let unaudited = s.ended_controls.audit_unwritten();
+    let max = regional_status_plan()?
+        .row(StatusStripRow::TrackLoss)
+        .ok_or("track-loss notice row is unavailable")?
+        .max_chars();
+    // The route lines lead the row and are fitted to what the lead lines leave, whole names
+    // only, so a route alert is never cut and never the part that gives way.
+    let lead = s
+        .notice_log_stopped
+        .map_or(0, |n| log_stopped_text(n).len() + 3)
+        + if unaudited > 0 {
+            alert_end_not_audited_text(unaudited).len() + 3
+        } else {
+            0
+        };
+    let route = s
+        .notice_route
+        .as_ref()
+        .map(|status| status.lines(max.saturating_sub(lead)))
+        .unwrap_or_default();
+    let routed = !route.is_empty();
+    loss.splice(0..0, route);
     if s.notice_log_stopped.is_some() || unaudited > 0 {
-        let max = regional_status_plan()?
-            .row(StatusStripRow::TrackLoss)
-            .ok_or("track-loss notice row is unavailable")?
-            .max_chars();
         let text = loss_row_with_lead_lines(s, &loss, s.notice_log_stopped, unaudited, max);
         push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
     } else if !loss.is_empty() {
         let mut text = loss.join(" | ");
-        if s.notice_refused_inputs.is_some() || !s.notice_route.is_empty() {
+        if s.notice_refused_inputs.is_some() || routed {
             // The refused-input line leads the row and the row is cut to its width, so a refusal
             // can never push the frame past its bounds.
-            let max = regional_status_plan()?
-                .row(StatusStripRow::TrackLoss)
-                .ok_or("track-loss notice row is unavailable")?
-                .max_chars();
             text.truncate(max);
         }
         push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
@@ -8261,7 +8273,7 @@ mod tests {
                 .any(|row| row.split(' ').any(|word| word == "RTE"));
             let lines = rows
                 .iter()
-                .filter(|row| row.contains("ROUTE"))
+                .filter(|row| row.starts_with("RTE ") || row.contains("ROUTE CHECK"))
                 .map(|row| (*row).to_owned())
                 .collect();
             out.push((tag, lines));
@@ -8281,7 +8293,7 @@ mod tests {
 
     // A flight 555 km off its cleared route shows the tag from the second update, with the alert
     // count on the strip; a run without the settings shows neither and a flight on its route
-    // shows the count and no tag.
+    // shows no tag and no line.
     // REQ: OA-DSP-126, OA-FLT-062
     #[test]
     fn a_route_deviation_shows_the_rte_tag_and_the_status_lines_and_a_run_without_the_settings_shows_neither(
@@ -8297,10 +8309,7 @@ mod tests {
         assert!(first >= 1, "{tags:?}");
         assert!(tags[first..].iter().all(|tag| *tag), "{tags:?}");
         assert!(
-            got[first]
-                .1
-                .iter()
-                .any(|line| line.contains("ROUTE ALERTS 1")),
+            got[first].1.iter().any(|line| line == "RTE 123456"),
             "{:?}",
             got[first]
         );
@@ -8325,9 +8334,7 @@ mod tests {
             6,
         )?;
         assert!(on.iter().all(|row| !row.0), "{on:?}");
-        assert!(on
-            .last()
-            .is_some_and(|row| row.1.iter().any(|l| l.contains("ROUTE ALERTS 0"))));
+        assert!(on.iter().all(|row| row.1.is_empty()), "{on:?}");
         // No association: never judged, never a tag.
         let loose = run_route_conform(
             Some(route_setup(4)),
@@ -8339,6 +8346,41 @@ mod tests {
         )?;
         assert!(loose.iter().all(|row| !row.0), "{loose:?}");
         Ok(())
+    }
+
+    // At the strip's width the route lines, joined as the row joins them, fit with the longest
+    // names and counts, and what the lead lines leave is respected; no name is cut.
+    // REQ: OA-DSP-126
+    #[test]
+    fn the_route_lines_fit_the_track_loss_row_at_its_width_with_the_longest_names() {
+        let max = regional_status_plan()
+            .unwrap()
+            .row(oa_display::core::status_strip::StatusStripRow::TrackLoss)
+            .unwrap()
+            .max_chars();
+        let status = crate::route_conform::RouteStatus {
+            raised: ["ABCDEFGH", "IJKLMNOP", "QRSTUVWX", "YZ012345", "6789ABCD"]
+                .map(String::from)
+                .to_vec(),
+            changed: vec!["ABCDEFGH".to_owned(), "IJKLMNOP".to_owned()],
+            put_off: 99_999,
+        };
+        let lead = log_stopped_text(999_999).len() + 3;
+        for room in [max, max - lead] {
+            let lines = status.lines(room);
+            assert_eq!(lines.len(), 3);
+            assert!(lines.join(" | ").len() <= room, "{room}: {lines:?}");
+            for name in status.raised.iter().chain(&status.changed) {
+                for line in &lines {
+                    // A name is whole or absent.
+                    assert!(
+                        !line.contains(&name[..name.len() - 1]) || line.contains(name.as_str()),
+                        "{line}"
+                    );
+                }
+            }
+            assert!(lines[0].starts_with("RTE "), "{lines:?}");
+        }
     }
 
     // The setup is checked against the profile's track capacity when it is turned on: a gap below

@@ -1064,11 +1064,12 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-DSP-126** An aircraft whose route conformance alert is raised (OA-FLT-062) carries a solid red `RTE` on its data
   block, after `ALT`, beside `CA` and `LA` and never in place of them. It is drawn only when an alert is raised, so a
   frame without one is the same pixels as before.
-  - **Status.** With the feature on, the track-loss row names the alerts raised (`ROUTE ALERTS 2`) and, when any flight
-    was put off, how many (`ROUTE CHECK 40 PUT OFF`). With it off the row is as before. A row too long is cut to its width.
-  - **Open.** The scope has no place for an alert of this kind apart from the data block (the alert lists hold only
-    conflict and terrain alerts). An aircraft whose block is not drawn shows the alert only in the count. A list for it
-    waits for the owner.
+  - **Status.** Whenever a route alert is raised, the track-loss row names the aircraft, up to 3 by the ident the data
+    block uses (the callsign, else the address) and then `+n` for the rest: `RTE UAL12 AAL345 DAL8 +2`. Longest raised
+    first, then by address. It is drawn whether or not a block is drawn, so a hidden or unplaced block cannot hide an
+    alert, and it leads the row, cut at whole names to what the row and any lead line leave. When an alert ends because
+    the route was amended, the next cutoff's row says `RTE ENDED UAL12 ROUTE CHANGED`, once. When flights were put off,
+    `ROUTE CHECK 40 PUT OFF` follows. With the feature off, or nothing to say, the row is as before.
   - **Limits.** The text `RTE` is our own choice. The tag is display only and reaches no alert decision.
 
 ## Controller interaction (oa-display)

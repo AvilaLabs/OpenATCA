@@ -7272,6 +7272,21 @@
           "requirement_id": "OA-DSP-126",
           "file": "crates/oa-display/tests/traffic.rs",
           "test_name": "the_rte_tag_follows_alt_and_a_frame_without_it_is_unchanged"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "the_route_lines_fit_the_track_loss_row_at_its_width_with_the_longest_names"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "an_amended_route_ends_the_alert_and_says_so_for_one_cutoff"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "the_status_names_the_aircraft_longest_raised_first_then_by_address"
         }
       ],
       "proof_refs": []
@@ -9933,6 +9948,16 @@
           "requirement_id": "OA-FLT-062",
           "file": "tools/oa-regional-session/src/route_conform.rs",
           "test_name": "an_update_that_is_not_judged_never_ends_an_alert"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/runtime.rs",
+          "test_name": "the_lookup_finds_a_route_and_names_every_way_it_does_not"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/tests/input_log_session.rs",
+          "test_name": "the_route_settings_are_logged_and_replay_with_identical_evidence_and_are_absent_without"
         }
       ],
       "proof_refs": []

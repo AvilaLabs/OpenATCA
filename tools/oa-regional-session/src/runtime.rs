@@ -7202,7 +7202,7 @@ mod memory_guard_tests {
 
 #[cfg(test)]
 mod quick_look_detail_tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
     use super::*;
     use crate::flight::{EffectiveClearance, SharedAltitude};
@@ -7253,6 +7253,216 @@ mod quick_look_detail_tests {
             doubt: 0,
             reserved_tail: [0; 7],
         }
+    }
+
+    fn stored_route(
+        view: &SharedFlightView,
+        source_ms: i64,
+        text: u8,
+        points: &[(i32, i32)],
+    ) -> route::RouteRevision {
+        use oa_airspace::core::route::{empty_converted_route, RouteFailure, RouteReport};
+        let mut converted = empty_converted_route();
+        for (at, (lat, lon)) in points.iter().enumerate() {
+            converted.lat_e7[at] = *lat;
+            converted.lon_e7[at] = *lon;
+        }
+        converted.len = points.len() as u16;
+        route::RouteRevision {
+            evidence: oa_flight::trajectory::RevisionEvidence {
+                source_ms,
+                available_ms: source_ms,
+                message_id: 1,
+                payload_sha256: [text; 32],
+                key: route::flight_key(view),
+                reserved: [0; 4],
+            },
+            text_sha256: [text; 32],
+            report: RouteReport {
+                failure: RouteFailure::None,
+                offered: 0,
+                resolved: 0,
+                unsupported: 0,
+                refused: 0,
+                unexamined: 0,
+                work_used: 0,
+                work_limit: oa_airspace::core::route::MAX_ROUTE_WORK,
+            },
+            converted,
+        }
+    }
+
+    const EQUATOR: [(i32, i32); 2] = [(0, 0), (0, 10_000_000)];
+
+    fn looked_up(
+        store: &route::RouteStore,
+        view: &SharedFlightView,
+        at_ms: i64,
+    ) -> (usize, crate::route_conform::RouteAssoc) {
+        let mut scratch = Vec::new();
+        let assoc = crate::route_conform::lookup_route(store, view, at_ms, &mut scratch);
+        (scratch.len(), assoc)
+    }
+
+    // The route store gives the cleared route, or says why it does not: found with its number,
+    // none, a refused amendment fence, a failed conversion, reclaimed history, two disagreeing
+    // revisions of one source time, and a point that is not a position.
+    // REQ: OA-FLT-062
+    #[test]
+    fn the_lookup_finds_a_route_and_names_every_way_it_does_not() {
+        use crate::route_conform::RouteAssoc;
+        let v = view();
+        let mut store = route::route_store_new([0; 32]);
+        assert_eq!(looked_up(&store, &v, 100), (0, RouteAssoc::NoRoute));
+        route::route_commit_stage(
+            &mut store,
+            route::RouteStage::Revision(stored_route(&v, 10, 7, &EQUATOR)),
+        );
+        let (len, found) = looked_up(&store, &v, 100);
+        assert_eq!(
+            (len, found),
+            (
+                2,
+                RouteAssoc::Route {
+                    version: 0x0707_0707_0707_0707
+                }
+            )
+        );
+        // Not yet available at its own cutoff.
+        assert_eq!(looked_up(&store, &v, 9), (0, RouteAssoc::NoRoute));
+        // Another flight's route is not this one's.
+        let mut other = v;
+        other.plan_id = *b"PLAN00000002";
+        assert_eq!(looked_up(&store, &other, 100), (0, RouteAssoc::NoRoute));
+        // The newest wins; its number differs.
+        route::route_commit_stage(
+            &mut store,
+            route::RouteStage::Revision(stored_route(&v, 20, 9, &EQUATOR)),
+        );
+        assert_eq!(
+            looked_up(&store, &v, 100).1,
+            RouteAssoc::Route {
+                version: 0x0909_0909_0909_0909
+            }
+        );
+        assert_eq!(
+            looked_up(&store, &v, 15).1,
+            RouteAssoc::Route {
+                version: 0x0707_0707_0707_0707
+            }
+        );
+        // Two different routes of one source time: doubtful.
+        route::route_commit_stage(
+            &mut store,
+            route::RouteStage::Revision(stored_route(&v, 20, 3, &EQUATOR)),
+        );
+        assert_eq!(looked_up(&store, &v, 100).1, RouteAssoc::Doubtful);
+        // A refusal that fences the revision.
+        let mut fenced = route::route_store_new([0; 32]);
+        route::route_commit_stage(
+            &mut fenced,
+            route::RouteStage::Revision(stored_route(&v, 10, 7, &EQUATOR)),
+        );
+        fenced.route_refusals.push(route::RouteRefusalFence {
+            key: route::flight_key(&v),
+            source_ms: Some(10),
+            available_ms: 12,
+            message_id: 2,
+            attempted_text_sha256: [2; 32],
+            reason: oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID,
+        });
+        assert_eq!(
+            looked_up(&fenced, &v, 11).1,
+            RouteAssoc::Route {
+                version: 0x0707_0707_0707_0707
+            }
+        );
+        assert_eq!(looked_up(&fenced, &v, 12).1, RouteAssoc::Doubtful);
+        // A failed conversion.
+        let mut failed = route::route_store_new([0; 32]);
+        let mut bad = stored_route(&v, 10, 7, &EQUATOR);
+        bad.report.failure = oa_airspace::core::route::RouteFailure::InvalidInput;
+        route::route_commit_stage(&mut failed, route::RouteStage::Revision(bad));
+        assert_eq!(looked_up(&failed, &v, 100).1, RouteAssoc::Doubtful);
+        // A point that is not a position.
+        let mut off_globe = route::route_store_new([0; 32]);
+        route::route_commit_stage(
+            &mut off_globe,
+            route::RouteStage::Revision(stored_route(&v, 10, 7, &[(0, 0), (950_000_000, 0)])),
+        );
+        let (len, assoc) = looked_up(&off_globe, &v, 100);
+        assert_eq!((len, assoc), (0, RouteAssoc::Doubtful));
+    }
+
+    // A store that reuses the current route by key forgets the old one: a cutoff inside the
+    // reclaimed interval is doubtful, not answered from the newer route.
+    // REQ: OA-FLT-062
+    #[test]
+    fn a_reclaimed_history_is_doubtful() {
+        use crate::route_conform::RouteAssoc;
+        let v = view();
+        let mut store = route::route_store_new_with_capacity([0; 32], 2, true);
+        for (source_ms, text) in [(10, 7), (20, 9)] {
+            route::route_commit_stage(
+                &mut store,
+                route::RouteStage::Revision(stored_route(&v, source_ms, text, &EQUATOR)),
+            );
+        }
+        assert_eq!(looked_up(&store, &v, 15).1, RouteAssoc::Doubtful);
+        assert_eq!(
+            looked_up(&store, &v, 20).1,
+            RouteAssoc::Route {
+                version: 0x0909_0909_0909_0909
+            }
+        );
+    }
+
+    // The runtime's source answers only from the corroborated view of the cutoff: a track with no
+    // view has no flight, and one with a view gets that flight's route.
+    // REQ: OA-FLT-062
+    #[test]
+    fn the_runtime_source_follows_the_corroborated_view_and_nothing_else() {
+        use crate::route_conform::{RouteAssoc, RouteSource};
+        let v = view();
+        let mut store = route::route_store_new([0; 32]);
+        route::route_commit_stage(
+            &mut store,
+            route::RouteStage::Revision(stored_route(&v, 10, 7, &EQUATOR)),
+        );
+        let result = FlightViewResult {
+            status: FlightViewStatus::Found,
+            claimants: 1,
+            views_written: 1,
+        };
+        let row = |address, view| CurrentFlightView {
+            address,
+            result,
+            view,
+            identity_corroborated: view.is_some(),
+        };
+        let views = std::cell::RefCell::new(vec![
+            row(1, None),
+            row(v.address, Some(v)),
+            row(0xFFFFFF, None),
+        ]);
+        let mut source = RuntimeRoutes {
+            views: &views,
+            store: &store,
+            cutoff_ms: 100,
+        };
+        let mut scratch = Vec::new();
+        assert!(!source.associated(1));
+        assert!(source.associated(v.address));
+        assert!(!source.associated(2), "an unknown address has no flight");
+        assert_eq!(source.route(1, &mut scratch), RouteAssoc::NoRoute);
+        assert!(scratch.is_empty());
+        assert_eq!(
+            source.route(v.address, &mut scratch),
+            RouteAssoc::Route {
+                version: 0x0707_0707_0707_0707
+            }
+        );
+        assert_eq!(scratch.len(), 2);
     }
 
     fn altitude(form: u8, a_ft: i32) -> SharedAltitude {

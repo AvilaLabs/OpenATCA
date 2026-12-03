@@ -34,10 +34,11 @@ use crate::route::{
 };
 use crate::surveillance::ObservedTrack;
 use oa_airspace::core::route::RouteFailure;
-use oa_display::core::traffic::{AlertState, BlockAlertMark};
+use oa_display::core::text::{text_new, text_str};
+use oa_display::core::traffic::{ident_text, AlertState, BlockAlertMark, TrafficBlockPolicy};
 use oa_route_conform::{
-    ConformMem, Input, LatLon, Policy, PolicyError, Reason, RouteConformer, UpdateError, Verdict,
-    MAX_ROUTE_POINTS,
+    AlertEnd, ConformMem, Input, LatLon, Policy, PolicyError, Reason, RouteConformer, UpdateError,
+    Verdict, MAX_ROUTE_POINTS,
 };
 use std::collections::BTreeMap;
 
@@ -226,6 +227,8 @@ struct Slot {
     has_seen: bool,
     /// The cutoff on which the flight was last judged; 0 for never.
     turn: u64,
+    /// The cutoff on which the standing alert was raised.
+    raised_turn: u64,
     /// The number of the route last judged against. An update with no route to judge against
     /// carries it, so that lacking a route is not read as the route having changed.
     version: u64,
@@ -245,6 +248,89 @@ pub struct CutoffWork {
     pub alerts: u32,
 }
 
+/// The most aircraft a status line names before it counts the rest.
+pub const NAMES_SHOWN: usize = 3;
+
+/// What the status strip says of the newest cutoff, as names; the line is fitted to its width when
+/// it is drawn ([`RouteStatus::lines`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RouteStatus {
+    /// The aircraft with an alert raised, longest raised first, then by address.
+    pub raised: Vec<String>,
+    /// The aircraft whose alert ended on this cutoff because its route changed.
+    pub changed: Vec<String>,
+    /// Flights with an unjudged update that the cap put off.
+    pub put_off: u32,
+}
+
+/// `prefix`, up to [`NAMES_SHOWN`] of `names` and `+n` for the rest, then `suffix`, with as many
+/// whole names as fit in `room` characters (none, if need be). A name is never cut.
+fn fit_names(prefix: &str, names: &[String], suffix: &str, room: usize) -> String {
+    let mut shown = names.len().min(NAMES_SHOWN);
+    loop {
+        let mut text = String::from(prefix);
+        for name in names.iter().take(shown) {
+            text.push(' ');
+            text.push_str(name);
+        }
+        let rest = names.len() - shown;
+        if rest > 0 {
+            text.push_str(&format!(" +{rest}"));
+        }
+        text.push_str(suffix);
+        if text.len() <= room || shown == 0 {
+            return text;
+        }
+        shown -= 1;
+    }
+}
+
+impl RouteStatus {
+    /// The strip lines, none when there is nothing to say, each at most `room` characters when a
+    /// line can be made that short: the aircraft with an alert (`RTE UAL12 AAL345 DAL8 +2`), the
+    /// alerts that ended on a route change (`RTE ENDED UAL12 ROUTE CHANGED`, for one cutoff), and
+    /// the flights put off (`ROUTE CHECK 40 PUT OFF`).
+    pub fn lines(&self, room: usize) -> Vec<String> {
+        let put = (self.put_off > 0).then(|| format!("ROUTE CHECK {} PUT OFF", self.put_off));
+        let reserve = |line: &Option<String>| line.as_ref().map_or(0, |l| l.len() + 3);
+        let put_room = room.saturating_sub(reserve(&put));
+        // The alerts first: they get what is left after the put-off count and the shortest the
+        // ended line can be; the ended line then takes what the alerts leave.
+        let ended_least = (!self.changed.is_empty())
+            .then(|| fit_names("RTE ENDED", &self.changed, " ROUTE CHANGED", 0));
+        let raised = (!self.raised.is_empty()).then(|| {
+            fit_names(
+                "RTE",
+                &self.raised,
+                "",
+                put_room.saturating_sub(reserve(&ended_least)),
+            )
+        });
+        let ended = (!self.changed.is_empty()).then(|| {
+            fit_names(
+                "RTE ENDED",
+                &self.changed,
+                " ROUTE CHANGED",
+                put_room.saturating_sub(reserve(&raised)),
+            )
+        });
+        [raised, ended, put].into_iter().flatten().collect()
+    }
+}
+
+/// The name the data block shows for the track: its flight's callsign, else the address.
+fn ident_of(policies: &[TrafficBlockPolicy], address: u32) -> String {
+    let callsign = policies
+        .binary_search_by_key(&address, |policy| policy.address)
+        .ok()
+        .and_then(|at| policies.get(at))
+        .and_then(|policy| policy.flight_callsign)
+        .unwrap_or([0; 8]);
+    let mut text = text_new();
+    ident_text(&mut text, &callsign, address, false);
+    text_str(&text).to_owned()
+}
+
 /// The session's route conformance.
 #[derive(Clone)]
 // A7.2: one per session, size guard waived.
@@ -257,6 +343,9 @@ pub struct RouteConform {
     scratch: Vec<LatLon>,
     cutoff: u64,
     last: CutoffWork,
+    status: RouteStatus,
+    /// Addresses whose alert ended on a route change this cutoff.
+    changed_now: Vec<u32>,
     /// Updates not judged, by the library's reason (see [`reason_index`]), since the start.
     not_judged: [u64; REASONS],
     /// Tracks with no association, since the start (also counted under `NoRoute`).
@@ -299,6 +388,8 @@ impl RouteConform {
             scratch: Vec::with_capacity(SCRATCH_POINTS),
             cutoff: 0,
             last: CutoffWork::default(),
+            status: RouteStatus::default(),
+            changed_now: Vec::with_capacity(max_tracks),
             not_judged: [0; REASONS],
             no_association: 0,
             refused_too_long: 0,
@@ -358,14 +449,9 @@ impl RouteConform {
             )
     }
 
-    /// The status lines of the newest cutoff: the alert count, and the flights put off when any
-    /// were.
-    pub fn status_lines(&self) -> Vec<String> {
-        let mut lines = vec![format!("ROUTE ALERTS {}", self.last.alerts)];
-        if self.last.put_off > 0 {
-            lines.push(format!("ROUTE CHECK {} PUT OFF", self.last.put_off));
-        }
-        lines
+    /// What the strip says of the newest cutoff.
+    pub fn status(&self) -> &RouteStatus {
+        &self.status
     }
 
     fn count(&mut self, reason: Reason) {
@@ -413,7 +499,14 @@ impl RouteConform {
             slot.version = version;
         }
         let update = result?;
+        if update.raised && !slot.alert {
+            slot.raised_turn = self.cutoff;
+        }
         slot.alert = update.raised;
+        if update.ended == Some(AlertEnd::RouteChanged) && self.changed_now.len() < self.max_tracks
+        {
+            self.changed_now.push(track.address);
+        }
         if let Verdict::NotJudged(reason) = update.verdict {
             self.count(reason);
         }
@@ -424,6 +517,7 @@ impl RouteConform {
     pub fn clear(&mut self) {
         self.slots.clear();
         self.last = CutoffWork::default();
+        self.status = RouteStatus::default();
     }
 
     /// Runs one cutoff over `tracks` (strictly increasing by address) and returns the `RTE`
@@ -432,9 +526,11 @@ impl RouteConform {
     pub fn run(
         &mut self,
         tracks: &[ObservedTrack],
+        policies: &[TrafficBlockPolicy],
         source: &mut dyn RouteSource,
     ) -> Vec<BlockAlertMark> {
         self.cutoff = self.cutoff.saturating_add(1);
+        self.changed_now.clear();
         self.slots
             .retain(|address, _| tracks.binary_search_by_key(address, |t| t.address).is_ok());
         self.candidates.clear();
@@ -485,23 +581,36 @@ impl RouteConform {
             work.judged = work.judged.saturating_add(1);
         }
         let mut marks = Vec::new();
+        let mut raised: Vec<(u64, u32)> = Vec::new();
         for track in tracks {
-            if self
-                .slots
-                .get(&track.address)
-                .is_some_and(|slot| slot.alert)
-            {
-                work.alerts = work.alerts.saturating_add(1);
-                marks.push(BlockAlertMark {
-                    address: track.address,
-                    conflict: AlertState::None,
-                    terrain: AlertState::None,
-                    altitude: AlertState::None,
-                    // The decision has no acknowledge input: the tag is solid.
-                    route: AlertState::Acknowledged,
-                });
-            }
+            let Some(slot) = self.slots.get(&track.address).filter(|slot| slot.alert) else {
+                continue;
+            };
+            work.alerts = work.alerts.saturating_add(1);
+            raised.push((slot.raised_turn, track.address));
+            marks.push(BlockAlertMark {
+                address: track.address,
+                conflict: AlertState::None,
+                terrain: AlertState::None,
+                altitude: AlertState::None,
+                // The decision has no acknowledge input: the tag is solid.
+                route: AlertState::Acknowledged,
+            });
         }
+        // Longest raised first, then by address; shown whether or not a block is drawn.
+        raised.sort_unstable();
+        self.status = RouteStatus {
+            raised: raised
+                .iter()
+                .map(|&(_, address)| ident_of(policies, address))
+                .collect(),
+            changed: self
+                .changed_now
+                .iter()
+                .map(|&address| ident_of(policies, address))
+                .collect(),
+            put_off: work.put_off,
+        };
         self.last = work;
         marks
     }
@@ -547,6 +656,7 @@ mod tests {
     struct Equator {
         associated: BTreeSet<u32>,
         routed: Vec<u32>,
+        version: u64,
     }
 
     impl RouteSource for Equator {
@@ -557,7 +667,9 @@ mod tests {
             self.routed.push(address);
             scratch.push(LatLon::new(0.0, 0.0).unwrap());
             scratch.push(LatLon::new(0.0, 1.0).unwrap());
-            RouteAssoc::Route { version: 1 }
+            RouteAssoc::Route {
+                version: self.version,
+            }
         }
     }
 
@@ -565,6 +677,7 @@ mod tests {
         Equator {
             associated: addresses.iter().copied().collect(),
             routed: Vec::new(),
+            version: 1,
         }
     }
 
@@ -596,7 +709,7 @@ mod tests {
                 track(30, second, 5_000_000),
             ];
             source.routed.clear();
-            c.run(&tracks, &mut source);
+            c.run(&tracks, &[], &mut source);
             assert_eq!(c.last().judged, 1);
             assert_eq!(c.last().put_off, 2);
             judged.push(source.routed[0]);
@@ -621,7 +734,7 @@ mod tests {
             let addresses: Vec<u32> = (1..=flights).collect();
             let mut source = all(&addresses);
             let tracks: Vec<_> = addresses.iter().map(|&a| track(a, 1, 5_000_000)).collect();
-            c.run(&tracks, &mut source);
+            c.run(&tracks, &[], &mut source);
             let want = flights.min(u32::from(cap));
             assert_eq!(c.last().judged, want, "cap {cap}");
             assert_eq!(c.last().put_off, flights - want, "cap {cap}");
@@ -635,7 +748,7 @@ mod tests {
         let mut c = RouteConform::new(setup(), 8).unwrap();
         let mut source = all(&[3]);
         let tracks = [off(1, 1), off(2, 1), off(3, 1)];
-        let marks = c.run(&tracks, &mut source);
+        let marks = c.run(&tracks, &[], &mut source);
         assert!(marks.is_empty());
         assert_eq!(source.routed, [3]);
         let work = c.last();
@@ -658,7 +771,7 @@ mod tests {
             } else {
                 track(7, second, 5_000_000)
             };
-            let marks = c.run(&[t], &mut source);
+            let marks = c.run(&[t], &[], &mut source);
             shown.push(marks.first().map(|m| (m.address, m.route, m.altitude)));
         }
         let solid = Some((7, AlertState::Acknowledged, AlertState::None));
@@ -675,12 +788,12 @@ mod tests {
         let mut c = RouteConform::new(setup(), 4).unwrap();
         let mut source = all(&[7]);
         for second in 1..=2 {
-            c.run(&[off(7, second)], &mut source);
+            c.run(&[off(7, second)], &[], &mut source);
         }
         assert_eq!(c.last().alerts, 1);
         // The association is lost: the track is not judged and the alert stands.
         let mut none = all(&[]);
-        let marks = c.run(&[track(7, 3, 5_000_000)], &mut none);
+        let marks = c.run(&[track(7, 3, 5_000_000)], &[], &mut none);
         assert_eq!(marks.len(), 1);
         assert_eq!(c.last().alerts, 1);
         assert_eq!(c.not_judged(Reason::NoRoute), 1);
@@ -691,14 +804,14 @@ mod tests {
     fn a_track_that_leaves_takes_its_memory_and_an_update_seen_twice_is_judged_once() {
         let mut c = RouteConform::new(setup(), 4).unwrap();
         let mut source = all(&[7]);
-        c.run(&[off(7, 1)], &mut source);
-        c.run(&[off(7, 1)], &mut source);
+        c.run(&[off(7, 1)], &[], &mut source);
+        c.run(&[off(7, 1)], &[], &mut source);
         assert_eq!(
             source.routed.len(),
             1,
             "the same update is not judged twice"
         );
-        c.run(&[], &mut source);
+        c.run(&[], &[], &mut source);
         assert!(c.slots.is_empty());
     }
 
@@ -707,7 +820,7 @@ mod tests {
     fn the_slot_table_holds_no_more_than_the_profile_allows() {
         let mut c = RouteConform::new(setup(), 2).unwrap();
         let mut source = all(&[1, 2, 3]);
-        c.run(&[off(1, 1), off(2, 1), off(3, 1)], &mut source);
+        c.run(&[off(1, 1), off(2, 1), off(3, 1)], &[], &mut source);
         assert_eq!(c.table_full(), 1);
         assert_eq!(c.slots.len(), 2);
     }
@@ -761,27 +874,105 @@ mod tests {
         assert!(SetupRefusal::WorkCapZero.text().contains("work cap"));
     }
 
-    // REQ: OA-FLT-062
+    fn named(address: u32, name: &[u8; 8]) -> TrafficBlockPolicy {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficGround};
+        TrafficBlockPolicy {
+            address,
+            detail: TrafficBlockDetail::Full,
+            flight_callsign: Some(*name),
+            ground: TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
+            owner_unit: None,
+        }
+    }
+
+    // REQ: OA-FLT-062, OA-DSP-126
     #[test]
-    fn the_status_lines_name_the_alerts_and_the_flights_put_off_only_when_there_are_any() {
+    fn the_status_names_the_aircraft_longest_raised_first_then_by_address() {
         let mut c = RouteConform::new(
             RouteConformSetup {
-                work_cap: 1,
+                work_cap: 8,
                 ..setup()
             },
-            3,
+            8,
         )
         .unwrap();
-        let mut source = all(&[1, 2, 3]);
-        assert_eq!(c.status_lines(), ["ROUTE ALERTS 0"]);
-        c.run(&[off(1, 1), off(2, 1), off(3, 1)], &mut source);
+        let mut source = all(&[1, 2, 3, 4, 5]);
+        let policies = [
+            named(1, b"UAL12\0\0\0"),
+            named(2, b"AAL345  "),
+            named(4, b"DAL8\0\0\0\0"),
+            named(5, b"SWA9\0\0\0\0"),
+        ];
+        assert!(c.status().lines(60).is_empty());
+        // 4 and 5 are raised first (second 2), then 3, 2 and 1 a second later.
+        let mut at = |second: i64, flying: &[u32]| {
+            let tracks: Vec<_> = (1..=5)
+                .map(|a| {
+                    if flying.contains(&a) {
+                        off(a, second)
+                    } else {
+                        track(a, second, 5_000_000)
+                    }
+                })
+                .collect();
+            c.run(&tracks, &policies, &mut source);
+            c.status().clone()
+        };
+        at(1, &[4, 5]);
+        let first = at(2, &[4, 5]);
+        assert_eq!(first.raised, ["DAL8", "SWA9"]);
+        at(3, &[1, 2, 3, 4, 5]);
+        let all = at(4, &[1, 2, 3, 4, 5]);
+        // 3 has no policy: its address in the block's form.
+        assert_eq!(all.raised, ["DAL8", "SWA9", "UAL12", "AAL345", "000003"]);
+        assert_eq!(all.lines(80), ["RTE DAL8 SWA9 UAL12 +2".to_owned()]);
+    }
+
+    // REQ: OA-DSP-126
+    #[test]
+    fn a_status_line_is_cut_at_whole_names_and_always_says_how_many_are_left() {
+        let status = RouteStatus {
+            raised: ["UAL12", "AAL345", "DAL8", "SWA9"]
+                .map(String::from)
+                .to_vec(),
+            changed: vec!["UAL12".to_owned()],
+            put_off: 40,
+        };
         assert_eq!(
-            c.status_lines(),
-            ["ROUTE ALERTS 0", "ROUTE CHECK 2 PUT OFF"]
+            status.lines(200),
+            [
+                "RTE UAL12 AAL345 DAL8 +1",
+                "RTE ENDED UAL12 ROUTE CHANGED",
+                "ROUTE CHECK 40 PUT OFF"
+            ]
         );
-        let mut roomy = RouteConform::new(setup(), 3).unwrap();
-        roomy.run(&[off(1, 1)], &mut source);
-        assert_eq!(roomy.status_lines(), ["ROUTE ALERTS 0"]);
+        // The longest line that fits exactly, and one character less: a name goes, never half.
+        let one = RouteStatus {
+            raised: ["UAL12", "AAL345", "DAL8"].map(String::from).to_vec(),
+            ..RouteStatus::default()
+        };
+        assert_eq!(one.lines(21), ["RTE UAL12 AAL345 DAL8"]);
+        assert_eq!(one.lines(20), ["RTE UAL12 AAL345 +1"]);
+        assert_eq!(one.lines(19), ["RTE UAL12 AAL345 +1"]);
+        assert_eq!(one.lines(18), ["RTE UAL12 +2"]);
+        assert_eq!(one.lines(12), ["RTE UAL12 +2"]);
+        assert_eq!(one.lines(11), ["RTE +3"]);
+        assert_eq!(one.lines(0), ["RTE +3"]);
+        assert!(RouteStatus::default().lines(80).is_empty());
+        let put = RouteStatus {
+            put_off: 2,
+            ..RouteStatus::default()
+        };
+        assert_eq!(put.lines(80), ["ROUTE CHECK 2 PUT OFF"]);
+        // The put-off count is kept whole and the names give way to it.
+        let both = RouteStatus { put_off: 40, ..one };
+        assert_eq!(
+            both.lines(45),
+            ["RTE UAL12 AAL345 +1", "ROUTE CHECK 40 PUT OFF"]
+        );
     }
 
     // REQ: OA-FLT-062
@@ -800,17 +991,19 @@ mod tests {
             }
         }
         let mut c = RouteConform::new(setup(), 4).unwrap();
-        c.run(&[off(1, 1)], &mut Doubt(RouteAssoc::Doubtful, 0));
-        c.run(&[off(1, 2)], &mut Doubt(RouteAssoc::NoRoute, 0));
+        c.run(&[off(1, 1)], &[], &mut Doubt(RouteAssoc::Doubtful, 0));
+        c.run(&[off(1, 2)], &[], &mut Doubt(RouteAssoc::NoRoute, 0));
         assert_eq!(c.not_judged(Reason::RouteDoubtful), 1);
         assert_eq!(c.not_judged(Reason::NoRoute), 1);
         c.run(
             &[off(1, 3)],
+            &[],
             &mut Doubt(RouteAssoc::Route { version: 1 }, MAX_ROUTE_POINTS + 1),
         );
         assert_eq!(c.refused_too_long(), 1);
         c.run(
             &[off(1, 4)],
+            &[],
             &mut Doubt(RouteAssoc::Route { version: 1 }, MAX_ROUTE_POINTS),
         );
         assert_eq!(c.refused_too_long(), 1);
@@ -847,5 +1040,33 @@ mod tests {
         want.extend_from_slice(&0x0A0B_0C0Du32.to_le_bytes());
         want.extend_from_slice(&0x0E0Fu16.to_le_bytes());
         assert_eq!(body, want);
+    }
+
+    // An amended route ends the alert with its reason, said on the strip for one cutoff and
+    // never again; the aircraft is then judged anew against the new route.
+    // REQ: OA-FLT-062, OA-DSP-126
+    #[test]
+    fn an_amended_route_ends_the_alert_and_says_so_for_one_cutoff() {
+        let mut c = RouteConform::new(setup(), 4).unwrap();
+        let mut source = all(&[7]);
+        let policies = [named(7, b"UAL12\0\0\0")];
+        for second in 1..=3 {
+            c.run(&[off(7, second)], &policies, &mut source);
+        }
+        assert_eq!(c.status().raised, ["UAL12"]);
+        assert!(c.status().changed.is_empty());
+        source.version = 2;
+        let marks = c.run(&[off(7, 4)], &policies, &mut source);
+        assert!(marks.is_empty());
+        let status = c.status().clone();
+        assert!(status.raised.is_empty());
+        assert_eq!(
+            status.lines(80),
+            ["RTE ENDED UAL12 ROUTE CHANGED".to_owned()]
+        );
+        // The next cutoff says nothing of it; the count restarted on the new route.
+        c.run(&[off(7, 5)], &policies, &mut source);
+        assert!(c.status().changed.is_empty());
+        assert_eq!(c.status().lines(80), ["RTE UAL12"]);
     }
 }
