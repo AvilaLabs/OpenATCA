@@ -177,7 +177,13 @@ pub fn to_geo(p: &Plane, l: Local) -> Option<Geo> {
         lat_deg: p.lat0_deg + dlat,
         lon_deg: p.lon0_deg + dlon,
     };
-    (geo.lat_deg.is_finite() && geo.lon_deg.is_finite()).then_some(geo)
+    if !geo.lat_deg.is_finite() {
+        return None;
+    }
+    if !geo.lon_deg.is_finite() {
+        return None;
+    }
+    Some(geo)
 }
 
 /// Map true east/north ground velocity at `g` to the airport plane's coordinate derivative.

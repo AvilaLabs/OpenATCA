@@ -280,6 +280,10 @@ mod tests {
         assert_eq!(l.polylines.len.len(), 32);
         assert_eq!(l.texts.x.len(), 32);
         assert_eq!(l.poly_x.len(), 160);
+        // 70 marks: the 38 past the limit are all counted, not the number of times it fits.
+        let mut l = list();
+        let stats = append_crda_ghosts(&mut l, &p, &[on; 70]).unwrap();
+        assert_eq!((stats.drawn, stats.over_capacity), (32, 38));
         // A list with no room for them refuses, it is not drawn short.
         let mut small = list_new(ListCaps {
             polylines: 1,
