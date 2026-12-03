@@ -160,6 +160,10 @@ struct Outcome {
     flip_start: u64,
     flip_end: u64,
     flip_swap: u64,
+    /// One-aircraft cells: the second a second fresh track is within 1 NM, and the first second
+    /// after that with a tagged track near.
+    second_at: Option<i64>,
+    tagged_after_s: Option<i64>,
     maybe: oa_track::fusion::MaybeStats,
     /// Keys whose commonest aircraft in 200 to 270 s differs from that in 340 to 420 s.
     swapped_keys: usize,
@@ -649,8 +653,8 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             ));
         }
         output_clear(&mut out);
+        presented(&w, &c, &f, sec, &mut roles, &mut o);
         if sec >= 60 {
-            presented(&w, &c, &f, sec, &mut roles, &mut o);
             measure(&w, &c, &f, sec, &mut o);
             if trace {
                 o.trace += &format!("{sec}:");
@@ -769,6 +773,21 @@ fn presented(
             *nr = ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt() <= NM;
         }
         fresh.push((role, pres, near));
+    }
+    if n == 1 {
+        let near_n = fresh.iter().filter(|t| t.2[0]).count();
+        if o.second_at.is_none() && near_n >= 2 {
+            o.second_at = Some(sec);
+        }
+        if let (Some(s0), None) = (o.second_at, o.tagged_after_s) {
+            if fresh.iter().any(|t| t.0 != 0 && t.2[0]) {
+                o.tagged_after_s = Some(sec - s0);
+            }
+        }
+    }
+    if sec < 60 {
+        *roles = now;
+        return;
     }
     for (k, r) in &now {
         match (roles.get(k).copied().unwrap_or(0), *r) {
@@ -1303,7 +1322,7 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         outs.iter().map(|o| f(&o.maybe)).sum::<u64>()
     };
     let pres = format!(
-        "PRESENTED hidden runs {} secs {} | dup runs {} secs {} | single-tagged runs {} secs {} | pair-tagged runs {} secs {} | pair-one-plain runs {} secs {} | flips start {} end {} swap {} | maybe started {} ended {} calobs {} designobs {} birth_refused {} birth_over {} apart_latched {} apart_refusals {} latch_ended {} edge_refused {} group_refused {} apart_refused {}",
+        "PRESENTED hidden runs {} secs {} | dup runs {} secs {} | single-tagged runs {} secs {} | pair-tagged runs {} secs {} | pair-one-plain runs {} secs {} | flips start {} end {} swap {} | maybe started {} ended {} calobs {} designobs {} birth_refused {} birth_over {} apart_latched {} apart_refusals {} latch_ended {} edge_refused {} group_refused {} apart_refused {} rekey_births {}",
         runs(&|o| o.hid_s),
         secs_of(&|o| o.hid_s),
         runs(&|o| o.pdup_s),
@@ -1329,7 +1348,21 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         mb(&|m| m.edge_refused),
         mb(&|m| m.group_refused),
         mb(&|m| m.apart_refused),
+        mb(&|m| m.rekey_births),
     );
+    let mut tt: Vec<f64> = outs
+        .iter()
+        .filter_map(|o| o.tagged_after_s.map(|v| v as f64))
+        .collect();
+    let seen2 = outs.iter().filter(|o| o.second_at.is_some()).count();
+    let tag_time = format!(
+        "second-track-to-tag: runs with a second track {seen2}, tagged {} , p50 {:.0} p95 {:.0} max {:.0} s",
+        tt.len(),
+        pct(&mut tt, 0.5),
+        pct(&mut tt, 0.95),
+        tt.iter().copied().fold(f64::NAN, f64::max),
+    );
+    let pres = format!("{pres} | {tag_time}");
     format!(
         "{name} | {mname} | n {n} | {pres} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {} | cal turn {} uncal {} unmeetable {} unresolved {} same {} latched {} refs {} | count counted {} cover {} second {} conflict {} undone {} | hidden-last {}\n",
         dups.len(),
