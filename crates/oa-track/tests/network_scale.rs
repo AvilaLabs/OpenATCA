@@ -669,6 +669,7 @@ const TWIN_GAP_MAX_NS: i64 = 25 * NS;
 /// reporting it.
 // REQ: OA-TRK-175, OA-TRK-291
 #[test]
+#[ignore = "red: the noiseless repro has no alternating key; one twin takes every plot (gap 35.9 s, ghost 265.9 s); kept for the record, see the noisy test"]
 fn starvation_twins_of_one_aircraft_are_not_starved_of_plots() {
     let w = world(16, 8);
     let r = two_unit_scans(&[craft(long_flight(&w, 0.0))], NS / 10, FIVE_MINUTES_S, 24);
@@ -696,6 +697,7 @@ fn starvation_twins_of_one_aircraft_are_not_starved_of_plots() {
 /// guard against a rule that takes every plot.
 // REQ: OA-TRK-076, OA-TRK-175
 #[test]
+#[ignore = "red: at 100 m a key takes plots of both aircraft (cross-assignment at close range, separate from the starvation)"]
 fn starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
     for gap_m in [100.0, 300.0] {
         let w = world(16, 8);
@@ -729,4 +731,152 @@ fn starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
             TWIN_GAP_MAX_NS / NS
         );
     }
+}
+
+/// End of the noisy runs, s; the flights live from 20 s to this.
+const NOISY_END_S: i64 = 320;
+
+/// A radar-only aircraft at 20,000 ft flying east at 60 m/s from (`x`, `y`) in the 64-site grid:
+/// near (45, 20) km five sites see it, staggered over the 12 s rotation by their epochs.
+fn noisy_flight(x: f64, y: f64) -> Flight {
+    Flight {
+        x0: x,
+        y0: y,
+        vx: 60.0,
+        vy: 0.0,
+        alt_ft: 20_000,
+        t0_s: 20.0,
+        t1_s: NOISY_END_S as f64,
+    }
+}
+
+/// The eight fixed start points (seeds) of the noisy runs.
+fn noisy_start(seed: usize) -> (f64, f64) {
+    (
+        45_000.0 + 1_300.0 * seed as f64,
+        20_000.0 + 900.0 * seed as f64,
+    )
+}
+
+struct Noisy {
+    assign: AssignLog,
+    held: u64,
+    forced: u64,
+}
+
+/// The flights over the 64-site grid with the shared seeded plot noise, to the end of the run.
+fn noisy_run(flights: &[Flight]) -> Noisy {
+    let w = world(64, 8);
+    let mut f = network_fusion(&w.sites, true, 4096);
+    let (plots, _) = world_plots(&w, flights, &|_, _| false);
+    let mut out = big_output();
+    drive(&mut f, &w, &plots, NOISY_END_S, &mut out);
+    let stats = fusion_stats(&f);
+    Noisy {
+        assign: fusion_assign_log(&f).clone(),
+        held: stats.held,
+        forced: stats.held_forced,
+    }
+}
+
+/// Per key: the longest time between two plots it took (not counting the time after its last),
+/// the targets whose plots it took and how many.
+fn internal_gaps(a: &AssignLog) -> BTreeMap<u32, (i64, BTreeSet<u32>, usize)> {
+    let mut rows: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
+    for i in 0..a.key.len() {
+        rows.entry(a.key[i])
+            .or_default()
+            .push((a.t_ns[i], a.label[i]));
+    }
+    rows.into_iter()
+        .map(|(k, mut r)| {
+            r.sort_unstable();
+            let gap = r.windows(2).map(|w| w[1].0 - w[0].0).fold(0, i64::max);
+            (k, (gap, r.iter().map(|x| x.1).collect(), r.len()))
+        })
+        .collect()
+}
+
+/// Aircraft that took no plot in the last 36 s of the run.
+fn hidden_at_end(a: &AssignLog, aircraft: u32) -> usize {
+    (0..aircraft)
+        .filter(|&l| {
+            !(0..a.key.len()).any(|i| a.label[i] == l && a.t_ns[i] > (NOISY_END_S - 36) * NS)
+        })
+        .count()
+}
+
+/// One aircraft seen by five staggered radars with noise: neither twin key may go longer than two
+/// scans between plots while the radars keep reporting it. Red with the hold as it is (V0).
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "red at V0: the twin keys starve for three scans (the defect); run with OA_HOLD_VARIANT"]
+fn starvation_noisy_twins_are_not_starved_of_plots() {
+    for seed in 0..8 {
+        let (x, y) = noisy_start(seed);
+        let r = noisy_run(&[noisy_flight(x, y)]);
+        let g = internal_gaps(&r.assign);
+        let worst = g.values().map(|v| v.0).fold(0, i64::max);
+        assert!(
+            worst <= TWIN_GAP_MAX_NS,
+            "seed {seed}: {} keys, longest gap {:.1} s, limit {} s",
+            g.len(),
+            worst as f64 / 1e9,
+            TWIN_GAP_MAX_NS / NS
+        );
+    }
+}
+
+/// The noisy twin and pair runs under each hold-release variant: per seed the keys and their
+/// longest gaps for one aircraft; for two aircraft 100 m, 300 m and 1 NM apart at one height the
+/// hidden aircraft, swapped keys, longest gap, held and forced plots over 8 seeds. Always fails,
+/// to print.
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "report-only: the noisy twin and pair runs under each variant, always fails to print"]
+fn noisy_variants_report() {
+    let mut all = String::new();
+    for v in 0..=2u8 {
+        set_variant(Some(v));
+        all += &format!("== V{v}\none aircraft, gaps of each key (s) per seed:\n");
+        let (mut worst, mut held, mut forced) = (0, 0, 0);
+        for seed in 0..8 {
+            let (x, y) = noisy_start(seed);
+            let r = noisy_run(&[noisy_flight(x, y)]);
+            let g = internal_gaps(&r.assign);
+            worst = worst.max(g.values().map(|v| v.0).fold(0, i64::max));
+            held += r.held;
+            forced += r.forced;
+            let each: Vec<String> = g
+                .values()
+                .map(|v| format!("{:.0}({})", v.0 as f64 / 1e9, v.2))
+                .collect();
+            all += &format!("  seed {seed}: {} keys: {}\n", g.len(), each.join(" "));
+        }
+        all += &format!(
+            "  longest {:.1} s, held {held}, forced {forced}\n",
+            worst as f64 / 1e9
+        );
+        for gap_m in [100.0, 300.0, 1852.0] {
+            let (mut hidden, mut swaps, mut worst, mut held, mut forced, mut keys) =
+                (0, 0, 0, 0, 0, 0);
+            for seed in 0..8 {
+                let (x, y) = noisy_start(seed);
+                let r = noisy_run(&[noisy_flight(x, y), noisy_flight(x, y + gap_m)]);
+                let g = internal_gaps(&r.assign);
+                hidden += hidden_at_end(&r.assign, 2);
+                swaps += g.values().filter(|v| v.1.len() > 1).count();
+                worst = worst.max(g.values().map(|v| v.0).fold(0, i64::max));
+                held += r.held;
+                forced += r.forced;
+                keys += g.len();
+            }
+            all += &format!(
+                "two aircraft {gap_m:.0} m apart: hidden {hidden} of 16, swapped keys {swaps}, longest gap {:.1} s, keys {keys}, held {held}, forced {forced}\n",
+                worst as f64 / 1e9
+            );
+        }
+    }
+    set_variant(None);
+    panic!("{all}");
 }

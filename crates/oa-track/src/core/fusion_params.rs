@@ -309,6 +309,18 @@ pub const HOLD_MAX_RUN: u8 = 2;
 /// and its twin, each radar's run restarts as the selected key alternates, and a track can wait
 /// a dozen plots from all its radars (three rotations) with none forced. The same two scans.
 pub const HOLD_STARVE_SCANS: i64 = HOLD_MAX_RUN as i64;
+/// Test-only selector of the rule that releases a held plot beyond the per-(track, radar) run:
+/// none (the design as it was).
+pub const HOLD_RELEASE_NONE: u8 = 0;
+/// Release after [`HOLD_STARVE_SCANS`] scans without any applied plot.
+pub const HOLD_RELEASE_STARVED: u8 = 1;
+/// Release by the per-track denial record ([`HOLD_DENIED_PLOTS`], two radars, one scan).
+pub const HOLD_RELEASE_DENIED: u8 = 2;
+/// Held plots of a track (as selected key or as the competitor) since its last update that
+/// release the next one, from at least two radars and after [`HOLD_DENIED_SCANS`] scans.
+pub const HOLD_DENIED_PLOTS: u8 = 3;
+/// Scans of the shortest active radar since the last update before a denial release.
+pub const HOLD_DENIED_SCANS: i64 = 1;
 /// A Mode S plot outside the wide gate of its address's track marks the track as contradicted by
 /// radar for this many scans of that radar after the plot, so the mark stays through a scan or two
 /// that happen to miss the aircraft and clears after this many clean ones. Three scans: a

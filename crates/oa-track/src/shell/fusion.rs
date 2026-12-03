@@ -190,6 +190,10 @@ pub struct FusionConfig {
     pub association_diagnostics: bool,
     /// Write the bounded, decision-inert association-forensics sidecar.
     pub association_forensics: bool,
+    /// Test-only: the rule that releases a held plot beyond the per-(track, radar) run
+    /// ([`HOLD_RELEASE_NONE`](crate::fusion_params::HOLD_RELEASE_NONE) in the design).
+    #[doc(hidden)]
+    pub hold_release: u8,
 }
 
 /// The design's values on a tracker configuration.
@@ -208,6 +212,7 @@ pub fn fusion_config(tracker: TrackerConfig) -> FusionConfig {
         init_diagnostics: false,
         association_diagnostics: false,
         association_forensics: false,
+        hold_release: 0,
     }
 }
 
@@ -720,6 +725,18 @@ struct HoldRun {
     bucket: i64,
 }
 
+/// Plots held for a track since it was last updated, as the selected key or as the competitor
+/// (test-only rule [`HOLD_RELEASE_DENIED`]). A7.2: cold, per-key.
+#[derive(Debug, Clone, Copy)]
+struct Denied {
+    /// The track's newest update time when the first plot was counted; another value starts over.
+    last_ns: i64,
+    n: u8,
+    radar0: u16,
+    /// A radar other than `radar0` had a plot held.
+    multi: bool,
+}
+
 /// A pending plot with its radar.
 #[derive(Debug, Clone, Copy)]
 struct PendPlot {
@@ -852,6 +869,11 @@ pub struct Fusion {
     hold_run: FixedMap<(u32, u16), HoldRun>,
     /// Entries of `hold_run` kept at most (a field so a test can lower it).
     hold_run_max: usize,
+    /// Per key: the denial record of the test-only release rule (two slots unless it is on).
+    denied: FixedMap<u32, Denied>,
+    /// Entries of `denied` kept at most; when full a new key is not recorded, so its track keeps
+    /// the per-radar rule only.
+    denied_max: usize,
     /// Per (key, radar): the time of that radar's newest plot the track took. A radar gives one
     /// plot per aircraft per scan, so a candidate of that radar whose latest plot is in a scan the
     /// track already took a plot in is another aircraft, not the track's; and the radars whose
@@ -1073,6 +1095,16 @@ fn fusion_new_profile(
         init_wide_max: INIT_WIDE_MAX,
         hold_run: FixedMap::new(KEY_TABLE_SLOTS),
         hold_run_max: MAX_ASSOC_TRACKS,
+        denied: FixedMap::new(if cfg.hold_release == HOLD_RELEASE_DENIED {
+            KEY_TABLE_SLOTS
+        } else {
+            2
+        }),
+        denied_max: if cfg.hold_release == HOLD_RELEASE_DENIED {
+            MAX_ASSOC_TRACKS
+        } else {
+            0
+        },
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
@@ -1180,6 +1212,9 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     let (hold_addr, hold_slots) = fixed_map_buffer(&f.hold_run);
     let _ = hold_addr;
     add::<Option<((u32, u16), HoldRun)>>(&mut total, hold_slots);
+    let (denied_addr, denied_slots) = fixed_map_buffer(&f.denied);
+    let _ = denied_addr;
+    add::<Option<(u32, Denied)>>(&mut total, denied_slots);
     add::<FixedMap<(u32, u16), i64>>(&mut total, f.plot_scan.capacity());
     add::<Option<((u32, u16), i64)>>(
         &mut total,
@@ -3058,8 +3093,16 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         let mut forced = false;
         let mut action = FORENSIC_APPLIED;
         if hold && ambiguous {
-            if hold_run < HOLD_MAX_RUN && !starved(f, key, info.last_ns, p.time_ns, r8) {
+            if hold_run < HOLD_MAX_RUN && !hold_released(f, key, info.last_ns, p.time_ns, r8) {
                 hold_note(f, key, r8, hold_run + 1);
+                deny(f, key, info.last_ns, r8);
+                let alt = assoc_alternate_pair(&f.assoc)
+                    .get(a)
+                    .and_then(|ix| infos.get(*ix as usize))
+                    .map(|i| (i.m.addr, i.last_ns));
+                if let Some((alt_key, alt_last)) = alt {
+                    deny(f, alt_key, alt_last, r8);
+                }
                 f.stats.held += 1;
                 if let Some(d) = dec.get_mut(j) {
                     d.kind = D_HELD;
@@ -3702,12 +3745,10 @@ fn note_plot_scan(f: &mut Fusion, key: u32, radar: usize, t_ns: i64) {
     }
 }
 
-/// Whether the track `key`, last updated at `last_ns`, has gone without a plot from any radar
-/// for more than [`HOLD_STARVE_SCANS`] scans of its shortest active radar at `t_ns`. That radar is
-/// the one [`refresh_expected`] chose at the update: the shortest period among the radars whose
-/// plot it took within three of their periods of `last_ns`; with none noted, the plot's own
-/// radar `r8`. Work: one table read per site.
-fn starved(f: &Fusion, key: u32, last_ns: i64, t_ns: i64, r8: u16) -> bool {
+/// The shortest scan period of the radars whose plot the track `key` took within three of their
+/// periods of `last_ns` (the choice [`refresh_expected`] made at that update); with none noted,
+/// the period of the plot's own radar `r8`. Work: one table read per site.
+fn shortest_active_period(f: &Fusion, key: u32, last_ns: i64, r8: u16) -> i64 {
     let mut best = i64::MAX;
     for (r, s) in f.sites.iter().enumerate() {
         let map_index = if f.network_profile { r } else { 0 };
@@ -3728,7 +3769,48 @@ fn starved(f: &Fusion, key: u32, last_ns: i64, t_ns: i64, r8: u16) -> bool {
             .get(usize::from(r8))
             .map_or(NS_PER_S, |s| s.period_ns);
     }
-    t_ns.saturating_sub(last_ns) > best.saturating_mul(HOLD_STARVE_SCANS)
+    best
+}
+
+/// Whether the held plot at `t_ns` for the track `key` (last updated at `last_ns`) is released
+/// by the test-only rule in `f.cfg.hold_release`, beyond the per-(key, radar) run.
+fn hold_released(f: &Fusion, key: u32, last_ns: i64, t_ns: i64, r8: u16) -> bool {
+    match f.cfg.hold_release {
+        HOLD_RELEASE_STARVED => {
+            t_ns.saturating_sub(last_ns)
+                > shortest_active_period(f, key, last_ns, r8).saturating_mul(HOLD_STARVE_SCANS)
+        }
+        HOLD_RELEASE_DENIED => f.denied.get(&key).is_some_and(|d| {
+            d.last_ns == last_ns
+                && d.n >= HOLD_DENIED_PLOTS
+                && d.multi
+                && t_ns.saturating_sub(last_ns)
+                    > shortest_active_period(f, key, last_ns, r8).saturating_mul(HOLD_DENIED_SCANS)
+        }),
+        _ => false,
+    }
+}
+
+/// Counts a plot of radar `r8` held for the track `key` (last updated at `last_ns`), as selected
+/// key or as competitor. Not recorded when the table is full and the key has no entry.
+fn deny(f: &mut Fusion, key: u32, last_ns: i64, r8: u16) {
+    if f.cfg.hold_release != HOLD_RELEASE_DENIED {
+        return;
+    }
+    let mut d = match f.denied.get(&key) {
+        Some(d) if d.last_ns == last_ns => *d,
+        _ => Denied {
+            last_ns,
+            n: 0,
+            radar0: r8,
+            multi: false,
+        },
+    };
+    d.n = d.n.saturating_add(1);
+    d.multi |= r8 != d.radar0;
+    if f.denied.contains_key(&key) || f.denied.len() < f.denied_max {
+        f.denied.insert(key, d);
+    }
 }
 
 /// Sets the expected update interval of the track `key`, updated at `t_ns`: the shortest scan

@@ -495,6 +495,7 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fus
     cfg.registration = false;
     cfg.log_assign = true;
     cfg.association_forensics = forensics;
+    cfg.hold_release = variant();
     fusion_new_network(&cfg, sites).unwrap()
 }
 
@@ -841,7 +842,7 @@ fn full_capacity_10500_targets_with_64_radars() {
 // REQ: OA-TRK-291
 #[test]
 #[ignore = "report-only run of the four sizes: always fails to print"]
-fn report_of_the_four_sizes() {
+fn four_sizes_print_only() {
     let mut all = String::new();
     for (n, run_s) in [(300, 120), (1_000, 120), (5_000, 120), (10_500, 180)] {
         let w = world(SITES, COLS);
@@ -1160,5 +1161,142 @@ fn stale_track_evidence_at_300_and_10500_targets() {
             all += &starvation_report(&w, &ts, &feed, d, &[932], 72, 180);
         }
     }
+    panic!("{all}");
+}
+
+/// One line of the variant table for a finished run: untracked at the 72 s and final snapshots,
+/// swapped keys, extras, worst and p95 error, refusals, held and forced plots, CPU, memory.
+fn variant_line(v: u8, n: usize, r: &Run) -> String {
+    let first = r.snaps.first();
+    let last = r.snaps.last();
+    let refused: u64 = loss_counters(r).iter().map(|c| c.1).sum();
+    let rot = r.timing.seconds.max(1) as f64 / 12.0;
+    let cpu = |ns: u64| ns as f64 * 1e-9 / rot;
+    let worst = r
+        .snaps
+        .iter()
+        .map(|s| s.worst_m)
+        .fold(0.0, |a: f64, b| if b > a { b } else { a });
+    format!(
+        "V{v} {n:>6}: untracked@72s {:>3}, untracked@end {:>3}, swapped keys {}, extras {}, \\
+         worst error {:.0} m, p95@end {:.1} m, refused {refused}, held {}, forced {}, \\
+         CPU/rotation {:.3} s, reserved {:.1} MiB, RSS {:.0} MiB\\n",
+        first.map_or(0, |s| s.n - s.tracked),
+        last.map_or(0, |s| s.n - s.tracked),
+        r.identity.multi_label_keys,
+        r.identity.extra,
+        worst,
+        last.map_or(f64::NAN, |s| s.p95_m),
+        r.stats.held,
+        r.stats.held_forced,
+        cpu(r.timing.submit_cpu + r.timing.advance_cpu),
+        r.owned_bytes as f64 / 1_048_576.0,
+        r.rss_mib,
+    )
+}
+
+/// The four sizes under each hold-release variant: untracked, swaps, extras, errors, refusals,
+/// held and forced plots, CPU. Always fails, to print.
+// REQ: OA-TRK-291
+#[test]
+#[ignore = "report-only: the four sizes under each hold-release variant, always fails to print"]
+fn capacity_variants_report() {
+    let mut all = String::new();
+    for v in 0..=2u8 {
+        set_variant(Some(v));
+        for (n, run_s) in [
+            (300usize, 120i64),
+            (1_000, 120),
+            (5_000, 120),
+            (10_500, 180),
+        ] {
+            let (_, run) = run_case(n, run_s, &[72, 96, run_s]);
+            all += &variant_line(v, n, &run);
+        }
+    }
+    set_variant(None);
+    panic!("{all}");
+}
+
+/// Classifies the radar-only targets with no fresh key at `t_s` from the forensic log: from the
+/// newest applied plot of the target to `t_s`, what each plot of the flight did.
+fn classify_untracked(ts: &[Target], feed: &Feed, d: &Diag, t_s: i64) -> String {
+    let un = untracked_radar_only(ts, feed, d, t_s);
+    let (mut holds, mut holds_other, mut no_plots, mut unassigned, mut other) = (0, 0, 0, 0, 0);
+    let mut odd = Vec::new();
+    for &ti in &un {
+        let Some(label) = feed.radar_target.iter().position(|&x| x == ti) else {
+            continue;
+        };
+        let label = label as u32;
+        let last = (0..d.assign.key.len())
+            .filter(|&i| d.assign.label[i] == label && d.assign.t_ns[i] <= t_s * NS)
+            .map(|i| d.assign.t_ns[i])
+            .max()
+            .unwrap_or(0);
+        let plots = feed
+            .plots
+            .iter()
+            .flatten()
+            .filter(|p| p.label == label && p.time_ns > last && p.time_ns <= t_s * NS)
+            .count();
+        let (mut held, mut un_n, mut applied, mut refused, mut rest) = (0, 0, 0, 0, 0);
+        for i in 0..d.forensics.t_ns.len() {
+            if d.forensics.label[i] != label
+                || d.forensics.t_ns[i] <= last
+                || d.forensics.t_ns[i] > t_s * NS
+            {
+                continue;
+            }
+            match d.forensics.action[i] {
+                FORENSIC_HELD => held += 1,
+                FORENSIC_APPLIED => applied += 1,
+                FORENSIC_UNASSIGNED => un_n += 1,
+                FORENSIC_REFUSED => refused += 1,
+                _ => rest += 1,
+            }
+        }
+        if plots == 0 {
+            no_plots += 1;
+        } else if held > 0 && un_n == 0 && refused == 0 && rest == 0 && applied == 0 {
+            holds += 1;
+        } else if held > 0 && applied == 0 {
+            holds_other += 1;
+        } else if un_n > 0 && held == 0 {
+            unassigned += 1;
+        } else {
+            other += 1;
+        }
+        if held == 0 || applied > 0 {
+            odd.push(format!("[{ti}: plots {plots}, held {held}, applied {applied}, unassigned {un_n}, refused {refused}, other {rest}]"));
+        }
+    }
+    format!(
+        "at {t_s} s: {} untracked radar-only targets: only holds {holds}; holds and other decisions {holds_other}; no plots {no_plots}; only unassigned {unassigned}; other {other}. not purely held: {}\\n",
+        un.len(),
+        odd.join(" ")
+    )
+}
+
+/// The classification of the untracked targets at 300 and 10,500 targets, hold as it is today.
+/// Always fails, to print.
+// REQ: OA-TRK-291
+#[test]
+#[ignore = "report-only: classification of every untracked target, always fails to print"]
+fn stale_track_classification_report() {
+    set_variant(Some(0));
+    let mut all = String::new();
+    for (n, run_s) in [(300usize, 120i64), (10_500, 180)] {
+        let w = world(SITES, COLS);
+        let ts = build_targets(n, 0xC0FFEE);
+        let mut feed = build_feed(&w, &ts, run_s);
+        let run = run_world(&w, &ts, &mut feed, run_s, &[], true);
+        let d = run.diag.as_ref().unwrap();
+        all += &format!("##### {n} targets\\n");
+        for t in [72, 96, run_s] {
+            all += &classify_untracked(&ts, &feed, d, t);
+        }
+    }
+    set_variant(None);
     panic!("{all}");
 }
