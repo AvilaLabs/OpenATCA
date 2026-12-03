@@ -245,7 +245,8 @@ fn row_columns_inner<'a>(
 ) -> RowColumns<'a> {
     buf.meas_ns.clear();
     let own = out.record_meas && out.meas_ns.len() == out.t_ns.len();
-    if let Some(index) = index.filter(|_| !own) {
+    // The caller's index is read only when the table has no column of its own.
+    if let (false, Some(index)) = (own, index) {
         buf.meas_ns.extend(
             out.addr
                 .iter()
