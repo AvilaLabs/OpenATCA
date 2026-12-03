@@ -16,7 +16,7 @@
 //!   with two tracks of its own (`dup`) and seconds the best altitude among its tracks is more
 //!   than 300 ft wrong (`alt`). Everything here is synthetic.
 
-use super::alert::{PairOut, VGATE};
+use super::alert::{PairOut, FORENSICS, VGATE};
 use super::*;
 use std::sync::atomic::Ordering as AO;
 
@@ -180,6 +180,235 @@ fn vgate_benefit_report() {
     }
     VGATE.store(0, AO::Relaxed);
     println!("{s}");
+}
+
+// ---------------------------------------------------------------- lateness parts
+
+/// One late climb split along the time from the reference alert to the tracker's: the reference
+/// alert before the manoeuvre (`pre`), the wait for the first plot after it (`wait`), from that
+/// plot to the first second a track of the aircraft is within 300 ft of the true altitude
+/// (`alt`, where plots the gates refuse and a second track's start show), from there to the
+/// first second a track holds half the true climb rate (`rate`, the filter converging), and from
+/// there to conflict alert's first alert (`ca`, its prediction and persistence). The parts are
+/// clamped to run in that order and between the reference's alert and the tracker's, so they add
+/// up to the lateness.
+#[derive(Clone, Default)]
+struct Parts {
+    seed: u64,
+    late: f64,
+    pre: f64,
+    wait: f64,
+    alt: f64,
+    rate: f64,
+    ca: f64,
+    /// Plot actions (see `action_label`) of the aircraft's plots in the `alt` stretch.
+    acts: BTreeMap<&'static str, u64>,
+    /// Pairs the vertical pre-gate rejected in the seconds of the `alt` stretch.
+    pre_gate: u64,
+    /// The aircraft's held rate against the true rate (ratio, 0 for none) at its first three
+    /// plots from the moment the altitude is right.
+    rate_at_plots: Vec<f64>,
+}
+
+fn action_label(a: u8) -> &'static str {
+    use oa_track::fusion::{
+        FORENSIC_APPLIED, FORENSIC_DEFERRED, FORENSIC_HELD, FORENSIC_INIT, FORENSIC_MISMATCH,
+        FORENSIC_REFUSED, FORENSIC_UNASSIGNED,
+    };
+    match a {
+        FORENSIC_APPLIED => "applied",
+        FORENSIC_HELD => "held (ambiguous)",
+        FORENSIC_UNASSIGNED => "no pair in the gates (vertical or horizontal)",
+        FORENSIC_REFUSED => "refused (prediction or conversion)",
+        FORENSIC_MISMATCH => "hard-gate mismatch",
+        FORENSIC_DEFERRED => "deferred (graph incomplete)",
+        FORENSIC_INIT => "started or fed a candidate",
+        _ => "other",
+    }
+}
+
+fn parts_of(r: &Rec, geo: &Geo) -> Option<Parts> {
+    let tj = geo.trajs.get(1)?;
+    let tc = r.out.tc_s;
+    let t_ref = tc - r.ref_lead()?;
+    let t_real = tc - r.real_lead()?;
+    let tc0 = if r.case.new { 400.0 } else { 500.0 };
+    let t_m = tc0 + r.case.var.evs.first()?.start;
+    let frame = frame_new(39.0, -98.0);
+    let mut by: BTreeMap<i64, Vec<&OutRow>> = BTreeMap::new();
+    for (sec, k, row) in &r.out.trace {
+        if *k == Some(1) {
+            by.entry(*sec).or_default().push(row);
+        }
+    }
+    let p0 = t_ref.max(t_m);
+    let mut plot_t: Vec<f64> = r
+        .out
+        .plots
+        .iter()
+        .filter(|p| p.1 == ADDR0 + 1 && p.0 > t_m)
+        .map(|p| p.0)
+        .collect();
+    plot_t.sort_by(|a, b| a.total_cmp(b));
+    let t1 = plot_t.first().copied().unwrap_or(t_real);
+    let first_sec = |ok: &dyn Fn(&OutRow, &oa_track::synth_truth::State) -> bool, from: f64| {
+        let mut sec = from.ceil() as i64;
+        while (sec as f64) < t_m + 200.0 {
+            if let Some(rows) = by.get(&sec) {
+                let tr = at(tj, sec as f64);
+                if rows.iter().any(|row| ok(row, &tr)) {
+                    return Some(sec as f64);
+                }
+            }
+            sec += 1;
+        }
+        None
+    };
+    let alt_ok = |row: &OutRow, tr: &oa_track::synth_truth::State| {
+        row.flags & O_HAS_ALT != 0 && (f64::from(row.alt_ft) - tr.alt_ft).abs() < ALT_BAD_FT
+    };
+    let rate_ok = |row: &OutRow, tr: &oa_track::synth_truth::State| {
+        tr.vrate_fpm != 0.0
+            && f64::from(row.vrate_fpm) * tr.vrate_fpm.signum() >= 0.5 * tr.vrate_fpm.abs()
+    };
+    let t_alt = first_sec(&|row, tr| alt_ok(row, tr), t1).unwrap_or(t_real);
+    let t_rate = first_sec(&|row, tr| alt_ok(row, tr) && rate_ok(row, tr), t_alt).unwrap_or(t_real);
+    let _ = &frame;
+    let lo = t_ref.min(t_real);
+    let p1 = t1.clamp(p0, t_real.max(p0));
+    let p2 = t_alt.clamp(p1, t_real.max(p1));
+    let p3 = t_rate.clamp(p2, t_real.max(p2));
+    let mut acts: BTreeMap<&'static str, u64> = BTreeMap::new();
+    for f in &r.out.forensic {
+        if f.1 == ADDR0 + 1 && f.0 >= t1 - 0.001 && f.0 <= p2 + 1.0 {
+            *acts.entry(action_label(f.2)).or_default() += 1;
+        }
+    }
+    let pre_gate: u64 = r
+        .out
+        .stat_rows
+        .windows(2)
+        .filter(|w| w[1].0 as f64 >= t1.floor() && (w[1].0 as f64) <= p2.ceil())
+        .map(|w| w[1].5.saturating_sub(w[0].5))
+        .sum();
+    let rate_at_plots: Vec<f64> = plot_t
+        .iter()
+        .filter(|&&t| t >= p2)
+        .take(3)
+        .map(|&t| {
+            let sec = t.floor() as i64;
+            let tr = at(tj, t);
+            by.get(&sec)
+                .into_iter()
+                .flatten()
+                .filter(|row| alt_ok(row, &tr))
+                .map(|row| f64::from(row.vrate_fpm) / tr.vrate_fpm)
+                .fold(0.0, f64::max)
+        })
+        .collect();
+    Some(Parts {
+        seed: r.seed,
+        late: t_real - t_ref,
+        pre: (t_m - lo).max(0.0).min((t_real - t_ref).max(0.0)),
+        wait: p1 - p0,
+        alt: p2 - p1,
+        rate: p3 - p2,
+        ca: t_real - p3,
+        acts,
+        pre_gate,
+        rate_at_plots,
+    })
+}
+
+fn col(v: &[Parts], f: fn(&Parts) -> f64) -> String {
+    let x: Vec<f64> = v.iter().map(f).collect();
+    let w = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    format!("{:>6.1} / {:>5.1}", super::super::alert::quant(&x, 0.5), w)
+}
+
+#[test]
+#[ignore = "report: run with --ignored --nocapture"]
+fn vgate_lateness_report() {
+    let seeds = env_u64("VG_SEEDS", 20);
+    FORENSICS.store(true, AO::Relaxed);
+    let mut s = String::from(
+        "######## vgate study, lateness parts of the 40 latest radar-only climbs (median / worst, s) ########
+",
+    );
+    for v in [0u8, 1] {
+        VGATE.store(v, AO::Relaxed);
+        let mut all = Vec::new();
+        for radars in [1, 2] {
+            for mut c in cases_of(Fam::Climb).into_iter().filter(|c| c.src == 0) {
+                c.radars = radars;
+                for k in 0..seeds {
+                    let seed = seed_of(Fam::Climb, &c, k);
+                    let b = build(&c, seed, k);
+                    let out =
+                        run_geo(&b.geo, &c.scn(), false, seed).unwrap_or_else(|e| panic!("{e}"));
+                    let r = Rec {
+                        case: c.clone(),
+                        seed,
+                        angle: ANGLES[(k % 3) as usize],
+                        viol: b.viol,
+                        h_min: b.sep.h_min,
+                        v_at_h: b.sep.v_at_h,
+                        out,
+                    };
+                    if r.viol {
+                        if let Some(p) = parts_of(&r, &b.geo) {
+                            all.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        all.sort_by(|a, b| b.late.total_cmp(&a.late));
+        all.truncate(40);
+        s += &format!(
+            "-- variant {v}: {} climbs, lateness {} \n",
+            all.len(),
+            col(&all, |p| p.late)
+        );
+        for (n, f) in [
+            (
+                "reference alert before the manoeuvre",
+                (|p: &Parts| p.pre) as fn(&Parts) -> f64,
+            ),
+            ("wait for the first plot after it", |p| p.wait),
+            ("first plot to altitude right (gates, second track)", |p| {
+                p.alt
+            }),
+            ("altitude right to half the true rate (filter)", |p| p.rate),
+            ("rate right to the alert (conflict alert)", |p| p.ca),
+        ] {
+            s += &format!("   {n:<52} {}\n", col(&all, f));
+        }
+        let mut acts: BTreeMap<&str, u64> = BTreeMap::new();
+        for p in &all {
+            for (k, n) in &p.acts {
+                *acts.entry(k).or_default() += n;
+            }
+        }
+        s += &format!(
+            "   plots of the aircraft in the first-plot-to-altitude stretch, by what the fusion did: {acts:?}\n   vertical pre-gate pairs rejected in those seconds (all aircraft): {}\n",
+            all.iter().map(|p| p.pre_gate).sum::<u64>()
+        );
+        let rr: Vec<f64> = all
+            .iter()
+            .flat_map(|p| p.rate_at_plots.iter().copied())
+            .collect();
+        s += &format!(
+            "   held climb rate / true rate at the first three plots after the altitude is right: median {:.2}, p10 {:.2}\n   worst: seed {} lateness {:.0}\n",
+            super::super::alert::quant(&rr, 0.5),
+            super::super::alert::quant(&rr, 0.1),
+            all.first().map_or(0, |p| p.seed),
+            all.first().map_or(0.0, |p| p.late)
+        );
+    }
+    VGATE.store(0, AO::Relaxed);
+    FORENSICS.store(false, AO::Relaxed);
+    emit(&s);
 }
 
 // ---------------------------------------------------------------- harm worlds
