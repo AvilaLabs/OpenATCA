@@ -439,6 +439,11 @@ pub const O_LOW_QUALITY: u16 = 256;
 /// one. Nothing about the track's position or state changes; a display must show it. Like
 /// [`O_LOW_QUALITY`] it lies above the low byte that the canonical row and the output digest hold.
 pub const O_CODE_CONFLICT: u16 = 512;
+/// Two radars' plots applied to this radar-only track lie persistently apart from where the track
+/// is expected, in different directions (see `oa_track::radar_split`): the track may be two
+/// aircraft joined into one, whatever their codes. Nothing about the track's position or state
+/// changes; a display must show it. Above the low byte like [`O_CODE_CONFLICT`].
+pub const O_RADARS_SPLIT: u16 = 1024;
 
 /// Output rows, struct-of-arrays (A3), bounded: a push past the capacity is counted in
 /// `overflow` and the row is lost (C2). The consumer calls [`crate::output_clear`] after reading.

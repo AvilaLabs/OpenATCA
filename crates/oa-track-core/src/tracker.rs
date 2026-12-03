@@ -80,8 +80,9 @@ use crate::types::{
     PredictError, TrackError, TrackLog, TrackOutput, TrackerConfig, TrackerStats, END_DROPPED,
     END_FLUSHED, END_TENTATIVE, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS,
     O_COAST, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED,
-    O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN, RADAR_KEY_BASE, REF_ALTITUDE,
-    REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
+    O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN, RADAR_KEY_BASE,
+    REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY,
+    TIME_LIMIT_NS,
 };
 use crate::vfilter::{VFilter, VModel};
 
@@ -90,6 +91,9 @@ const TENTATIVE: u8 = 1;
 const CONFIRMED: u8 = 2;
 /// Empty slot of the key index.
 const EMPTY: u32 = u32::MAX;
+/// Bits of the `code_conflict` column: two radars' codes disagree, and two radars' plots lie apart.
+const MARK_CODE: u8 = 1;
+const MARK_SPLIT: u8 = 2;
 const MPS_PER_KT: f64 = 0.514_444_444_444;
 
 /// The tracker. A subsystem (D5): its fields are private to this module and its interface is
@@ -140,8 +144,9 @@ pub struct Tracker {
     last_ns: Vec<i64>,
     /// Rows of the track up to this time carry [`O_RADAR_DISAGREES`]; `i64::MIN` for none.
     disagree_until_ns: Vec<i64>,
-    /// Non-zero while the fusion layer says two radars' Mode 3/A codes disagree on the track:
-    /// its rows carry [`O_CODE_CONFLICT`].
+    /// Marks the fusion layer sets on the track: bit 0 while two radars' Mode 3/A codes disagree
+    /// (its rows carry [`O_CODE_CONFLICT`]), bit 1 while two radars' plots lie apart
+    /// (its rows carry [`O_RADARS_SPLIT`]).
     code_conflict: Vec<u8>,
     /// The track's own expected update interval; 0 for the configuration's (the fusion layer sets
     /// it from the scan periods of the radars that update the track).
@@ -902,7 +907,20 @@ pub fn tracker_set_code_conflict(t: &mut Tracker, key: u32, on: bool) -> bool {
     let Some(slot) = lookup(t, key) else {
         return false;
     };
-    put(&mut t.code_conflict, slot, u8::from(on));
+    let held = col(&t.code_conflict, slot, 0) & !MARK_CODE;
+    put(&mut t.code_conflict, slot, held | u8::from(on) * MARK_CODE);
+    true
+}
+
+/// Sets or clears the radars-split mark of the track of `key`: while set, its rows carry
+/// [`O_RADARS_SPLIT`]. Nothing else about the track changes, and the code-conflict mark it shares
+/// a byte with is left as it is. Returns whether there is such a track.
+pub fn tracker_set_radars_split(t: &mut Tracker, key: u32, on: bool) -> bool {
+    let Some(slot) = lookup(t, key) else {
+        return false;
+    };
+    let held = col(&t.code_conflict, slot, 0) & !MARK_SPLIT;
+    put(&mut t.code_conflict, slot, held | u8::from(on) * MARK_SPLIT);
     true
 }
 
@@ -1068,8 +1086,12 @@ fn emit_kind(
     if at_ns <= col(&t.disagree_until_ns, slot, i64::MIN) {
         row.flags |= O_RADAR_DISAGREES;
     }
-    if col(&t.code_conflict, slot, 0) != 0 {
+    let marks = col(&t.code_conflict, slot, 0);
+    if marks & MARK_CODE != 0 {
         row.flags |= O_CODE_CONFLICT;
+    }
+    if marks & MARK_SPLIT != 0 {
+        row.flags |= O_RADARS_SPLIT;
     }
     // The newest measurement applied to the track, as the tracker itself holds it (OA-TRK-430);
     // 0 when it has none. A time later than the row's is read as unknown by the consumer.
