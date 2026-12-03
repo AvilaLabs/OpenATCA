@@ -134,20 +134,18 @@ impl Model {
     fn audit(
         op: AuditOp,
         f: u64,
-        b: Option<HoldRecord>,
-        a: Option<HoldRecord>,
-        vb: u64,
-        va: u64,
+        records: (Option<HoldRecord>, Option<HoldRecord>),
+        versions: (u64, u64),
         by: u64,
         t: i64,
     ) -> AuditRecord {
         AuditRecord {
             op,
             flight: f,
-            before: b,
-            after: a,
-            version_before: vb,
-            version_after: va,
+            before: records.0,
+            after: records.1,
+            version_before: versions.0,
+            version_after: versions.1,
             principal: by,
             time_ns: t,
         }
@@ -156,7 +154,7 @@ impl Model {
     fn put(&mut self, i: usize, new: HoldRecord, op: AuditOp, by: u64, t: i64) -> AuditRecord {
         let (old, v) = self.holds[i];
         self.holds[i] = (new, v + 1);
-        Self::audit(op, new.flight, Some(old), Some(new), v, v + 1, by, t)
+        Self::audit(op, new.flight, (Some(old), Some(new)), (v, v + 1), by, t)
     }
 
     pub fn apply(&mut self, op: &Op) -> Result<AuditRecord, Refusal> {
@@ -174,10 +172,8 @@ impl Model {
                 Ok(Self::audit(
                     AuditOp::Enter,
                     e.flight,
-                    None,
-                    Some(r),
-                    0,
-                    1,
+                    (None, Some(r)),
+                    (0, 1),
                     *by,
                     *t,
                 ))
@@ -213,10 +209,8 @@ impl Model {
                 Ok(Self::audit(
                     AuditOp::Cancel,
                     *f,
-                    Some(r),
-                    None,
-                    v,
-                    v,
+                    (Some(r), None),
+                    (v, v),
                     *by,
                     *t,
                 ))
