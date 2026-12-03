@@ -9257,6 +9257,9 @@ mod tests {
 
     // Does the hold hide a real aircraft? A sweep of two aircraft on parallel lines.
 
+    /// The heights of the two aircraft in feet (`None`: unknown).
+    type Heights = (Option<i32>, Option<i32>);
+
     #[derive(Clone, Copy, PartialEq)]
     enum Way {
         /// The design: the hold as it is.
@@ -9270,7 +9273,7 @@ mod tests {
     fn pair_run(
         one_each: bool,
         gap_m: f64,
-        alts: (Option<i32>, Option<i32>),
+        alts: Heights,
         codes: Option<(u16, u16)>,
         seed: u64,
         way: Way,
@@ -9343,7 +9346,7 @@ mod tests {
     #[ignore = "report-only sweep of the hold over close pairs: always fails to print the table"]
     fn diag_sweep_hidden_aircraft_report() {
         let gaps = [100.0, 300.0, 1_852.0, 3_000.0, 5_556.0];
-        let heights: [(&str, (Option<i32>, Option<i32>)); 3] = [
+        let heights: [(&str, Heights); 3] = [
             ("same", (Some(22_000), Some(22_000))),
             ("unknown", (None, None)),
             ("1000ft", (Some(22_000), Some(23_000))),
