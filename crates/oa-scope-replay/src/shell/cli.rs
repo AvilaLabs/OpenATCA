@@ -529,6 +529,7 @@ pub fn parse_args(args: &[String]) -> Result<ReplayArgs, CliError> {
         reacquired_s: reacq.unwrap_or(DEFAULT_STYLE.reacquired_s),
         leader_dir: leader_dir.unwrap_or(DEFAULT_STYLE.leader_dir),
         leader_len: leader_len.unwrap_or(DEFAULT_STYLE.leader_len),
+        ..DEFAULT_STYLE
     };
     let convert = ConvertConfig {
         trail_n: style.trail_n,

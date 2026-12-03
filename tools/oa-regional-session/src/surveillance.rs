@@ -28,8 +28,8 @@ use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{
     block_span, doubt_tags_present, flash_at, is_tag_line, policy_flags, targets_columns,
-    AlertState, BlockAlertMark, BlockMarks, BlockSpans, TrafficGround, DEFAULT_STYLE, LAYER_BLOCK,
-    LAYER_EMERGENCY, MAX_BLOCK_LINES,
+    AlertState, BlockAlertMark, BlockMarks, BlockSpans, TrafficGround, TrafficStyle, DEFAULT_STYLE,
+    LAYER_BLOCK, LAYER_EMERGENCY, MAX_BLOCK_LINES,
 };
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
@@ -1960,7 +1960,12 @@ fn new_regional_scope(
             width: profile.frame_width,
             height: profile.frame_height,
             max_targets: profile.max_tracks,
-            style: DEFAULT_STYLE,
+            // A block with no ownership entry means "unknown" only when ownership is configured,
+            // that is, when the scope is a named position (OA-DSP-104).
+            style: TrafficStyle {
+                unknown_mark: profile.scope_unit.is_some(),
+                ..DEFAULT_STYLE
+            },
             convert: DEFAULT_CONVERT,
         },
         status_plan.top_inset_px(),
@@ -11228,6 +11233,20 @@ mod tests {
         scope_unit: Option<[u8; 8]>,
         owners: &[Option<[u8; 8]>],
     ) -> Result<Vec<(u32, u32, [u8; 32])>, String> {
+        Ok(run_ownership_texts(scope_unit, owners)?
+            .into_iter()
+            .map(|(o, n, d, _)| (o, n, d))
+            .collect())
+    }
+
+    /// Owned count, not-owned count, frame digest and block text rows of one frame.
+    type OwnershipFrame = (u32, u32, [u8; 32], Vec<String>);
+
+    /// [`run_ownership`] with the frame's block text rows (layer of the data blocks) as well.
+    fn run_ownership_texts(
+        scope_unit: Option<[u8; 8]>,
+        owners: &[Option<[u8; 8]>],
+    ) -> Result<Vec<OwnershipFrame>, String> {
         use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
         let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
         profile.scope_unit = scope_unit;
@@ -11268,13 +11287,43 @@ mod tests {
                 SECOND_NS,
             )?;
             let stats = frame.traffic_stats.ok_or("scope not rendered")?;
+            let rows = (0..s.scope.list.texts.x.len())
+                .filter(|&i| s.scope.list.texts.layer.get(i) == Some(&LAYER_BLOCK))
+                .filter_map(|i| {
+                    let start = *s.scope.list.texts.start.get(i)? as usize;
+                    let len = *s.scope.list.texts.len.get(i)? as usize;
+                    s.scope.list.text.get(start..start + len).map(str::to_owned)
+                })
+                .collect();
             out.push((
                 stats.owned_tracks,
                 stats.not_owned_tracks,
                 frame.frame_sha256,
+                rows,
             ));
         }
         Ok(out)
+    }
+
+    // The unknown-ownership mark: only when the scope is a named position (ownership configured)
+    // and the flight has no owner; never when owned, never when not owned, never without a unit.
+    #[test]
+    fn the_unknown_mark_shows_only_with_ownership_configured_and_no_entry_for_the_flight(
+    ) -> Result<(), String> {
+        let mine = *b"SECTOR1\0";
+        let other = *b"SECTOR2\0";
+        let marked = |rows: &[String]| rows.iter().filter(|r| r.contains('*')).count();
+        let frames = run_ownership_texts(Some(mine), &[None, None, Some(mine), Some(other)])?;
+        assert_eq!(marked(&frames[1].3), 1, "{:?}", frames[1].3);
+        assert!(frames[1].3.iter().any(|r| r.ends_with('*')));
+        assert_eq!(marked(&frames[2].3), 0, "owned: {:?}", frames[2].3);
+        assert_eq!(marked(&frames[3].3), 0, "not owned: {:?}", frames[3].3);
+        let none = run_ownership_texts(None, &[None, None, Some(mine)])?;
+        assert!(none.iter().skip(1).all(|f| !f.3.is_empty()));
+        for f in &none {
+            assert_eq!(marked(&f.3), 0, "no ownership configured: {:?}", f.3);
+        }
+        Ok(())
     }
 
     // With no scope unit nothing is marked, whoever owns the flight: the frame is the one of a
@@ -11304,7 +11353,9 @@ mod tests {
         // Not owned is green, as an unknown owner is: the owned frame is the one that differs.
         assert_ne!(frames[1].2, plain[1].2);
         assert_ne!(frames[1].2, frames[2].2);
-        assert_eq!(frames[4].2, plain[4].2);
+        // A flight with no owner, with a scope unit configured, carries the unknown mark; with no
+        // scope unit it is the plain frame.
+        assert_ne!(frames[4].2, plain[4].2);
         Ok(())
     }
 

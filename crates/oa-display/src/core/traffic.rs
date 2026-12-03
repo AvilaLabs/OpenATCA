@@ -226,8 +226,22 @@ const BLOCK_NOMINAL_H: i32 = 60;
 /// symbol.
 const BLOCK_NOMINAL_W: i32 = 60;
 const SYMBOL_CLEAR_PX: i32 = 10;
-const BLOCK_SIZE: u8 = 10;
+/// The data block's text size today, pixels: the base a position profile may only raise.
+pub const BLOCK_SIZE: u8 = 10;
 const BLOCK_PITCH: i32 = 14;
+/// The character a block of unknown ownership carries after its first line.
+pub const UNKNOWN_OWNER_MARK: u8 = b'*';
+/// Largest block text size a style accepts, pixels.
+pub const MAX_BLOCK_PX: u8 = 100;
+
+/// Line pitch of a block of text size `px`: 14 at 10, scaled by 7/5 and rounded down.
+const fn block_pitch(px: u8) -> i32 {
+    px as i32 * BLOCK_PITCH / BLOCK_SIZE as i32
+}
+/// The box a block is placed by, side lengths: 60 at 10, scaled in proportion.
+const fn nominal(len: i32, px: u8) -> i32 {
+    len * px as i32 / BLOCK_SIZE as i32
+}
 /// The emergency word sits left of the symbol, right-aligned, clear of the block on its right.
 const EMERGENCY_DX: i32 = 14;
 const EMERGENCY_DY: i32 = -5;
@@ -246,7 +260,7 @@ pub const MAX_BLOCK_LINES: usize = 6;
 /// at most 8 (`K7M 999+`), the tag line at most 65 (`CST OLD 99+ UNC CS? RADAR? MOV? ID? FP? LQ
 /// GND? CI DUP R95? REACQ`), the Mode A line at most 27 (`MODE A 7777 AGE 4294967295s`); 128 in all, 128
 /// allowed.
-const BYTES_PER_TARGET: usize = 128;
+const BYTES_PER_TARGET: usize = 129;
 const NOTICE_BYTES: usize = 96;
 
 const fn px(n: i32) -> i32 {
@@ -731,6 +745,13 @@ pub struct TrafficStyle {
     pub leader_dir: LeaderDir,
     /// The leader length, 0 to [`MAX_LEADER_LEN`], unless the block has its own.
     pub leader_len: u8,
+    /// Text size of a data block, pixels (1 to [`MAX_BLOCK_PX`]); [`BLOCK_SIZE`] by default. A
+    /// position profile raises it ([`crate::core::profile::block_style`]).
+    pub block_px: u8,
+    /// A block with no ownership entry carries [`UNKNOWN_OWNER_MARK`], so that it differs from an
+    /// owned block by more than colour. Off by default: set it only where ownership is configured,
+    /// because a block with no entry then means unknown and not "no ownership was loaded".
+    pub unknown_mark: bool,
 }
 
 /// Where a data block sits from its symbol: eight directions, and centred.
@@ -841,7 +862,7 @@ fn along(unit: (i32, i32), n: i32) -> (i32, i32) {
 }
 
 /// The place of a block of leader `dir` and `len` about the symbol at `center`.
-fn block_place(center: (i32, i32), dir: LeaderDir, len: u8) -> BlockPlace {
+fn block_place(center: (i32, i32), dir: LeaderDir, len: u8, bpx: u8) -> BlockPlace {
     let len = if dir == LeaderDir::Centred {
         0
     } else {
@@ -851,8 +872,8 @@ fn block_place(center: (i32, i32), dir: LeaderDir, len: u8) -> BlockPlace {
     let off = along(unit, LEADER_BASE_PX + LEADER_STEP_PX * len);
     let end = add(center, px(off.0), px(off.1));
     let top = match unit.1 {
-        -1 => -BLOCK_NOMINAL_H,
-        0 => -BLOCK_NOMINAL_H / 2,
+        -1 => -nominal(BLOCK_NOMINAL_H, bpx),
+        0 => -nominal(BLOCK_NOMINAL_H, bpx) / 2,
         _ => 0,
     };
     let align = match unit.0 {
@@ -874,14 +895,20 @@ fn block_place(center: (i32, i32), dir: LeaderDir, len: u8) -> BlockPlace {
 
 /// The box a block of `dir` and `len` is allowed, `[x0, y0, x1, y1]` in pixels about the symbol.
 pub fn block_box(dir: LeaderDir, len: u8) -> [i32; 4] {
-    let place = block_place((0, 0), dir, len);
+    block_box_px(dir, len, BLOCK_SIZE)
+}
+
+/// [`block_box`] for blocks of text size `bpx`: the box grows in proportion to the text.
+pub fn block_box_px(dir: LeaderDir, len: u8, bpx: u8) -> [i32; 4] {
+    let place = block_place((0, 0), dir, len, bpx);
     let (x, y) = (place.anchor.0 / 16, place.anchor.1 / 16);
+    let (w, h) = (nominal(BLOCK_NOMINAL_W, bpx), nominal(BLOCK_NOMINAL_H, bpx));
     let (x0, x1) = match place.align {
-        ALIGN_LEFT => (x, x + BLOCK_NOMINAL_W),
-        ALIGN_RIGHT => (x - BLOCK_NOMINAL_W, x),
-        _ => (x - BLOCK_NOMINAL_W / 2, x + BLOCK_NOMINAL_W / 2),
+        ALIGN_LEFT => (x, x + w),
+        ALIGN_RIGHT => (x - w, x),
+        _ => (x - w / 2, x + w / 2),
     };
-    [x0, y, x1, y + BLOCK_NOMINAL_H]
+    [x0, y, x1, y + h]
 }
 
 /// Most targets the declutter places; the rest keep the style's leader. It compares every pair,
@@ -971,7 +998,7 @@ fn declutter_placed(
             .copied()
     };
     let place = |scratch: &mut DeclutterScratch, (cx, cy): (i32, i32), dir: LeaderDir, len: u8| {
-        let b = block_box(dir, len);
+        let b = block_box_px(dir, len, style.block_px);
         scratch
             .placed
             .push([b[0] + cx, b[1] + cy, b[2] + cx, b[3] + cy]);
@@ -995,7 +1022,7 @@ fn declutter_placed(
         }
         let len = style.leader_len;
         let covered = |scratch: &DeclutterScratch, dir: LeaderDir| {
-            let b = block_box(dir, len);
+            let b = block_box_px(dir, len, style.block_px);
             let b = [b[0] + cx, b[1] + cy, b[2] + cx, b[3] + cy];
             let blocks = scratch
                 .placed
@@ -1156,6 +1183,8 @@ pub const DEFAULT_STYLE: TrafficStyle = TrafficStyle {
     reacquired_s: 10,
     leader_dir: LeaderDir::E,
     leader_len: 1,
+    block_px: BLOCK_SIZE,
+    unknown_mark: false,
 };
 
 impl Default for TrafficStyle {
@@ -1294,6 +1323,9 @@ struct BlockExtras<'a> {
     owner: Option<Ownership>,
     source: Option<TrackSource>,
     place: BlockPlace,
+    block_px: u8,
+    /// Draw [`UNKNOWN_OWNER_MARK`] on this block.
+    mark: bool,
 }
 
 impl BlockExtras<'_> {
@@ -1409,6 +1441,9 @@ fn style_check(st: &TrafficStyle) -> Result<(), DisplayError> {
     }
     if st.leader_len > MAX_LEADER_LEN {
         return Err(DisplayError::BadView("leader length above the maximum"));
+    }
+    if st.block_px == 0 || st.block_px > MAX_BLOCK_PX {
+        return Err(DisplayError::BadView("block text size outside 1 to 100"));
     }
     Ok(())
 }
@@ -1940,6 +1975,7 @@ fn block_line(
     tb: &TextBuf,
     ink: u8,
     align: u8,
+    bpx: u8,
     stats: &mut TrafficStats,
 ) -> Result<(), DisplayError> {
     if text_clipped(tb) {
@@ -1948,8 +1984,8 @@ fn block_line(
     if text_is_empty(tb) {
         return Ok(());
     }
-    push_text(l, *at_b, BLOCK_SIZE, align, ink, LAYER_BLOCK, text_str(tb))?;
-    *at_b = add(*at_b, 0, px(BLOCK_PITCH));
+    push_text(l, *at_b, bpx, align, ink, LAYER_BLOCK, text_str(tb))?;
+    *at_b = add(*at_b, 0, px(block_pitch(bpx)));
     Ok(())
 }
 
@@ -2050,6 +2086,7 @@ fn draw_emergency_word(
     list: &mut DisplayList,
     center: (i32, i32),
     target: &Scalars,
+    bpx: u8,
 ) -> Result<(), DisplayError> {
     let Some(word) = emergency_word(target.ident, target.ident_state) else {
         return Ok(());
@@ -2057,7 +2094,7 @@ fn draw_emergency_word(
     push_text(
         list,
         add(center, -px(EMERGENCY_DX), px(EMERGENCY_DY)),
-        BLOCK_SIZE,
+        bpx,
         ALIGN_RIGHT,
         palette::ALERT,
         LAYER_EMERGENCY,
@@ -2109,6 +2146,7 @@ fn draw_data_block(
 ) -> Result<(), DisplayError> {
     let mut at = extras.place.anchor;
     let align = extras.place.align;
+    let bpx = extras.block_px;
     let mut text = text_new();
     let ink = extras.ink();
     // The alert tags are the first row of the block, a line above it, at every detail level.
@@ -2116,8 +2154,8 @@ fn draw_data_block(
     if !text_is_empty(&text) {
         push_text(
             list,
-            add(at, 0, -px(BLOCK_PITCH)),
-            BLOCK_SIZE,
+            add(at, 0, -px(block_pitch(bpx))),
+            bpx,
             align,
             palette::ALERT,
             LAYER_BLOCK,
@@ -2132,7 +2170,7 @@ fn draw_data_block(
     if detail == TrafficBlockDetail::SymbolOnly {
         // No altitude and no flight view: only the doubt tags, when there are any.
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
-        return block_line(list, &mut at, &text, ink, align, stats);
+        return block_line(list, &mut at, &text, ink, align, bpx, stats);
     }
     if detail == TrafficBlockDetail::Full {
         ident_text(
@@ -2141,12 +2179,18 @@ fn draw_data_block(
             target.addr,
             target.flags & T_CS_CONFLICT != 0,
         );
-        block_line(list, &mut at, &text, ink, align, stats)?;
+        if extras.mark {
+            text_push_char(&mut text, UNKNOWN_OWNER_MARK);
+        }
+        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
         text_clear(&mut text);
     }
     let clamps = altitude_line_text(&mut text, target.alt, target.vrate, extras.assigned);
     stats.alt_display_clamped = stats.alt_display_clamped.saturating_add(clamps);
-    block_line(list, &mut at, &text, ink, align, stats)?;
+    if extras.mark && detail != TrafficBlockDetail::Full {
+        text_push_char(&mut text, UNKNOWN_OWNER_MARK);
+    }
+    block_line(list, &mut at, &text, ink, align, bpx, stats)?;
     text_clear(&mut text);
     // A track another position owns has the limited block: callsign, altitude and the tags.
     let limited = extras.owner == Some(Ownership::NotOwned);
@@ -2164,14 +2208,14 @@ fn draw_data_block(
     } else {
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
     }
-    block_line(list, &mut at, &text, ink, align, stats)?;
+    block_line(list, &mut at, &text, ink, align, bpx, stats)?;
     text_clear(&mut text);
     // Line 3 of a full block: the computer ID and the ground speed.
     if detail == TrafficBlockDetail::Full && !limited {
         if cid_gs_text(&mut text, target.addr, target.gs) {
             stats.gs_display_clamped = stats.gs_display_clamped.saturating_add(1);
         }
-        block_line(list, &mut at, &text, ink, align, stats)?;
+        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
         text_clear(&mut text);
     }
     if detail == TrafficBlockDetail::Full && !limited {
@@ -2181,7 +2225,7 @@ fn draw_data_block(
             target.ident_age_s,
             target.ident_state,
         );
-        block_line(list, &mut at, &text, ink, align, stats)?;
+        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
     }
     Ok(())
 }
@@ -2411,17 +2455,21 @@ fn extras_for<'a>(
     c: (i32, i32),
 ) -> BlockExtras<'a> {
     let own = entry_of(marks.leaders, addr, |e| e.address);
+    let owner = entry_of(marks.ownership, addr, |e| e.address).map(|e| e.owner);
     BlockExtras {
         alert: entry_of(marks.alerts, addr, |e| e.address),
         flash: marks.flash,
         assigned: entry_of(marks.assigned, addr, |e| e.address),
-        owner: entry_of(marks.ownership, addr, |e| e.address).map(|e| e.owner),
+        owner,
         source: entry_of(marks.sources, addr, |e| e.address).map(|e| e.source),
         place: block_place(
             c,
             own.map_or(st.leader_dir, |l| l.dir),
             own.map_or(st.leader_len, |l| l.len),
+            st.block_px,
         ),
+        block_px: st.block_px,
+        mark: st.unknown_mark && owner.is_none(),
     }
 }
 
@@ -2570,7 +2618,7 @@ fn build_traffic_inner(
                 *rows = u8::try_from(l.texts.x.len() - block_first).unwrap_or(u8::MAX);
             }
         }
-        draw_emergency_word(l, c, &t)?;
+        draw_emergency_word(l, c, &t, extras.block_px)?;
         match detail {
             TrafficBlockDetail::Full => stats.full_blocks = stats.full_blocks.saturating_add(1),
             TrafficBlockDetail::AltitudeOnly => {

@@ -23,6 +23,7 @@ use oa_display::core::{
     },
     workstation::{build_r_side, r_side_overlay_caps, RSideFrame},
 };
+
 use oa_flight::{
     flights_apply, flights_new, key_gufi, op_new, FlightConfig, FlightKey, FlightTable, Outcome,
     OP_SET_PLAN, ST_ACTIVE,
