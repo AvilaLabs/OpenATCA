@@ -62,7 +62,11 @@ impl Feed {
         self.sequence += 1;
         let outcome = flight_apply_event(&mut self.driver, &event).expect("whole milliseconds");
         assert_eq!(outcome.adapter_refusal, None, "{operation:?}");
-        assert_eq!(outcome.operation, Some(oa_flight::Outcome::Applied), "{operation:?}");
+        assert_eq!(
+            outcome.operation,
+            Some(oa_flight::Outcome::Applied),
+            "{operation:?}"
+        );
     }
 
     /// A held flight `gufi` called `ABC10<gufi>`, with the owner if given.
