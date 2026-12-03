@@ -817,7 +817,7 @@ mod tests {
         )
     }
 
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn caches_stay_bounded_across_buckets_and_equal_an_uncached_computation() {
         let mut q = day_stations();
@@ -848,7 +848,7 @@ mod tests {
         assert_eq!(q.cache.bucket, (24 * 3600 - 30) / BUCKET_S);
     }
 
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn an_older_bucket_is_computed_and_not_kept_and_the_newer_entries_stay() {
         let mut q = day_stations();
@@ -865,7 +865,7 @@ mod tests {
         assert_eq!(q.stats.cache_hits, hits + 1);
     }
 
-    // REQ: OA-REG-063
+    // REQ: OA-REG-064
     #[test]
     fn the_cache_reserves_its_table_at_the_start_and_a_checkpoint_keeps_it() {
         let mut q = day_stations();
