@@ -382,6 +382,7 @@ dependencies = [
  "oa-flight",
  "oa-flight-sfdps",
  "oa-geo",
+ "oa-hold",
  "oa-ieee",
  "oa-math",
  "oa-msaw",

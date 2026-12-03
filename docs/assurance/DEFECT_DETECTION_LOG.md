@@ -54,3 +54,4 @@ it first.
 | 2026-12-03 | A QUIT the console could not honour ended the whole session | Review (reading every refusal message and what follows it) | 9da86a5 |
 | 2026-12-03 | The data block row pitch was fixed at 14 px, so rows of larger text overlapped | Unit or integration test (the whole-session test at 17 px) | e17d59e (OA-DSP-127) |
 | 2026-12-03 | A session without an audit chain accepted controller entries, and an audit record that could not be written ended the session | Review (inventory of every privileged action against its audit write) | On `wip/audit-fixes`, not landed |
+| 2026-12-03 | A level bust alert left no trace of which aircraft when its data block was not drawn | Review (of the route conformance lane) | 4b33d50 (OA-DSP-118) |

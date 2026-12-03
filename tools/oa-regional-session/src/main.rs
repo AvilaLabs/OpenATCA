@@ -425,21 +425,54 @@ struct RouteArgs {
     work_cap: Option<u16>,
 }
 
+/// Whole millimetres of a plain decimal number of metres (digits, then a point and more digits),
+/// rounded half up at the fourth decimal; `None` for any other text.
+fn metres_to_mm(text: &str) -> Option<u64> {
+    let (whole, frac) = match text.split_once('.') {
+        Some((w, f)) if !f.is_empty() => (w, f),
+        Some(_) => return None,
+        None => (text, ""),
+    };
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !digits(whole) || !digits(frac) {
+        return None;
+    }
+    // More digits than a limit can hold is far past the range: saturate so the caller refuses it.
+    let metres: u64 = whole.parse().unwrap_or(u64::MAX / 2000);
+    let mut tenths = frac
+        .bytes()
+        .map(|b| u64::from(b - b'0'))
+        .chain(std::iter::repeat(0));
+    let milli = tenths.by_ref().take(3).fold(0, |acc, d| acc * 10 + d);
+    let round = u64::from(tenths.next().unwrap_or(0) >= 5);
+    metres
+        .min(u64::MAX / 2000)
+        .checked_mul(1000)?
+        .checked_add(milli + round)
+}
+
 impl RouteArgs {
     fn set(&mut self, flag: &str, value: &str) -> Result<(), CliError> {
         let usage = || CliError::Usage;
         match flag {
             "--route-limit-m" if self.limit_mm.is_none() => {
-                // Metres to the millimetre, as the input log keeps it.
-                let metres: f64 = value.parse().map_err(|_| usage())?;
-                let mm = oa_ieee::round(metres * 1000.0);
-                if !(0.0..=f64::from(u32::MAX)).contains(&mm) {
-                    return Err(CliError::Runtime(format!(
+                // Metres to the millimetre, as the input log keeps it, read as digits so no float
+                // is built from the argument.
+                let refused = || {
+                    CliError::Runtime(format!(
                         "route conformance limit refused: --route-limit-m {value} is outside 0 to {} m",
                         u32::MAX / 1000
-                    )));
+                    ))
+                };
+                let lower = value.to_ascii_lowercase();
+                let unusable = lower.starts_with('-')
+                    || lower.trim_start_matches('+').starts_with("nan")
+                    || lower.trim_start_matches('+').starts_with("inf");
+                if unusable {
+                    return Err(refused());
                 }
-                self.limit_mm = Some(mm as u32);
+                let mm = metres_to_mm(value).ok_or_else(usage)?;
+                self.limit_mm = Some(u32::try_from(mm).map_err(|_| refused())?);
             }
             "--route-raise-after" if self.raise_after.is_none() => {
                 self.raise_after = Some(value.parse().map_err(|_| usage())?);

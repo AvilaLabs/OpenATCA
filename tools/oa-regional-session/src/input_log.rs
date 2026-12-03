@@ -15,14 +15,15 @@ use crate::alert_control::{
     AlertControlAudit, AlertControlCommand, AlertControlReceipt, AlertControlRefusal,
 };
 use crate::entry_audit::Stamp;
+use crate::holds::{HoldCommand, HoldReceipt, HoldRefusal};
 use crate::input::InputError;
 use crate::input_log_codec::{
     decode_batch, decode_identity, decode_stamp, encode_batch, encode_identity, encode_stamp,
     CodecError, Dec, Enc,
 };
 use crate::input_log_codec_ext::{
-    decode_alert_command, decode_ctl, decode_envelopes, decode_input_error, encode_alert_command,
-    encode_ctl, encode_envelopes, encode_input_error,
+    decode_alert_command, decode_ctl, decode_envelopes, decode_hold_command, decode_input_error,
+    encode_alert_command, encode_ctl, encode_envelopes, encode_hold_command, encode_input_error,
 };
 use crate::input_log_more::{
     apply_ack, apply_entry, apply_nam_local, apply_nam_peer, apply_nam_receive, decode_ack,
@@ -150,6 +151,8 @@ pub enum LogInput {
         distance_mm: u16,
         brightness_pct: Option<u8>,
     },
+    /// One controller entry on the table of holds, audited on the entry chain.
+    Hold(HoldCommand),
     /// Turns the route conformance on with the run's settings (OA-FLT-062), logged once before
     /// the first step so a replay judges the same flights.
     EnableRouteConform(crate::route_conform::RouteConformSetup),
@@ -289,6 +292,10 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.u8(brightness_pct.unwrap_or(0));
             25
         }
+        LogInput::Hold(command) => {
+            encode_hold_command(enc, command);
+            23
+        }
         // Tag 23 is the hold's.
         LogInput::EnableRouteConform(setup) => {
             enc.u32(setup.limit_mm);
@@ -393,6 +400,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
                 brightness_pct: has_brightness.then_some(percent),
             }
         }
+        23 => LogInput::Hold(decode_hold_command(dec)?),
         24 => LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
             limit_mm: dec.u32()?,
             raise_after: dec.u8()?,
@@ -847,6 +855,8 @@ pub enum Outcome {
     Ack(QuarantineMaintenanceReceipt),
     /// The receipt or the refusal of a console alert control.
     AlertControl(Box<Result<AlertControlReceipt, AlertControlRefusal>>),
+    /// The receipt or the refusal of a hold entry.
+    Hold(Box<Result<HoldReceipt, HoldRefusal>>),
 }
 
 /// State an input needs beside the runtime: where the audit chains live, the alert chain (the
@@ -1035,6 +1045,7 @@ pub fn apply_with(
             )
             .map(|()| format!("position profile {pitch_um} um {distance_mm} mm")),
         ),
+        LogInput::Hold(command) => apply_hold(runtime, command),
         LogInput::EnableRouteConform(setup) => done_evidence(
             crate::runtime::regional_enable_route_conform(runtime, *setup)
                 .map(|()| "route conformance on".into()),
@@ -1116,6 +1127,24 @@ fn apply_alert_control(runtime: &mut RegionalRuntime, command: &AlertControlComm
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
     let mut applied = done_evidence(alert_control_evidence(&result, &chain));
     applied.outcome = Outcome::AlertControl(Box::new(result));
+    applied
+}
+
+/// A hold entry: the runtime's own entry chain audits it, and the evidence carries the chain
+/// position, as for an alert control, so a replay that audits differently differs at that record.
+fn apply_hold(runtime: &mut RegionalRuntime, command: &HoldCommand) -> Applied {
+    let result = crate::runtime::regional_hold(runtime, command);
+    let chain =
+        regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
+    let evidence = match &result {
+        Ok(receipt) => Ok(format!("accepted {receipt:?} {chain}")),
+        Err(refusal) => Err(format!(
+            "{} audited={} {chain}",
+            refusal.reason, refusal.audited
+        )),
+    };
+    let mut applied = done_evidence(evidence);
+    applied.outcome = Outcome::Hold(Box::new(result));
     applied
 }
 

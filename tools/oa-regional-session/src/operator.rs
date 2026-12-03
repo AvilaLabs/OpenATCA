@@ -83,6 +83,8 @@ pub enum Action {
     /// A group suppression, an area or terrain inhibit, or the removal of one, by a named principal
     /// in a named role with a reason (OA-CA-060).
     CaControl(crate::ca_console::ControlEntry),
+    /// A hold entry for the selected flight, or a list of the holds (OA-FLT-061).
+    Hold(crate::hold_console::HoldAction),
     Quit,
 }
 
@@ -147,6 +149,8 @@ pub struct ConsoleOptions {
     pub mode: ConsoleMode,
     /// Write every input to this new hash-chained log, and the evidence beside it.
     pub input_log: Option<PathBuf>,
+    /// The caller's hold limits; both or neither, so no hold command is taken without them.
+    pub holds: Option<oa_hold::Config>,
 }
 
 /// A7.2: cold explicit device configuration, checked before device access.
@@ -175,6 +179,8 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let mut connector = None;
     let mut input_device = None;
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
+    let mut hold_warn_ns = None;
+    let mut hold_ahead_ns = None;
     let mut index = 0usize;
     while index < args.len() {
         let key = args.get(index).ok_or("missing option")?.as_str();
@@ -234,6 +240,12 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--input-device" if input_device.is_none() => {
                 input_device = Some(value(&mut index)?.to_owned())
             }
+            "--hold-efc-warn-s" if hold_warn_ns.is_none() => {
+                hold_warn_ns = Some(hold_seconds_ns(key, value(&mut index)?)?);
+            }
+            "--hold-max-efc-ahead-s" if hold_ahead_ns.is_none() => {
+                hold_ahead_ns = Some(hold_seconds_ns(key, value(&mut index)?)?);
+            }
             "--idle" => {
                 let text = value(&mut index)?;
                 idle = text
@@ -247,6 +259,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         }
         index += 1;
     }
+    let holds = hold_limits(hold_warn_ns, hold_ahead_ns)?;
     let replaying = replay_log.is_some();
     if replaying
         && (input.is_some()
@@ -297,7 +310,38 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         model,
         mode,
         input_log,
+        holds,
     })
+}
+
+/// The hold limits, both or neither, checked by the library's own rules.
+fn hold_limits(
+    warn_ns: Option<i64>,
+    ahead_ns: Option<i64>,
+) -> Result<Option<oa_hold::Config>, String> {
+    match (warn_ns, ahead_ns) {
+        (None, None) => Ok(None),
+        (Some(efc_warn_ns), Some(max_efc_ahead_ns)) => {
+            let config = oa_hold::Config {
+                efc_warn_ns,
+                max_efc_ahead_ns,
+            };
+            oa_hold::HoldTable::new(config)
+                .map_err(|error| crate::holds::config_error_text(error).to_owned())?;
+            Ok(Some(config))
+        }
+        _ => Err(
+            "--hold-efc-warn-s and --hold-max-efc-ahead-s are given together or not at all".into(),
+        ),
+    }
+}
+
+/// Whole seconds of a hold limit, as nanoseconds. The library checks the range.
+fn hold_seconds_ns(key: &str, text: &str) -> Result<i64, String> {
+    text.parse::<i64>()
+        .ok()
+        .and_then(|seconds| seconds.checked_mul(1_000_000_000))
+        .ok_or_else(|| format!("{key} requires a whole number of seconds"))
 }
 
 /// The model source the options name: the explicit one, or the issued package with its
@@ -364,6 +408,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     let fields: Vec<_> = line.split_ascii_whitespace().collect();
     if let Some(parsed) = crate::ca_console::parse_control(&fields) {
         return parsed.map(Action::CaControl);
+    }
+    if let Some(parsed) = crate::hold_console::parse_hold(&fields) {
+        return parsed.map(Action::Hold);
     }
     match fields.as_slice() {
         ["NEXT"] => Ok(Action::Next),
@@ -527,6 +574,22 @@ fn parse_unit_name(text: &str) -> Result<[u8; 8], String> {
         *slot = b;
     }
     Ok(name)
+}
+
+/// The console row's name of a hold entry.
+fn hold_label(request: &crate::holds::HoldRequest) -> String {
+    use crate::holds::HoldRequest;
+    match request {
+        HoldRequest::Enter { fields, .. } => {
+            format!("HOLD {}", crate::holds::fix_text(&fields.fix))
+        }
+        HoldRequest::Amend { fields, .. } => {
+            format!("HOLD AMEND {}", crate::holds::fix_text(&fields.fix))
+        }
+        HoldRequest::ReviseEfc { .. } => "HOLD EFC".into(),
+        HoldRequest::WithdrawEfc { .. } => "HOLD NOEFC".into(),
+        HoldRequest::Cancel { .. } => "HOLD CANCEL".into(),
+    }
 }
 
 /// The console row for an accepted tool entry.
@@ -1046,6 +1109,7 @@ impl SessionRunner {
             Action::CaSuppress(other) => self.ca_control(Some(other), 0, ordinal, stamp)?,
             Action::CaRestore(id) => self.ca_control(None, id, ordinal, stamp)?,
             Action::CaControl(entry) => self.ca_control_entry(&entry, ordinal, stamp)?,
+            Action::Hold(hold) => self.hold(hold, ordinal, stamp)?,
             Action::Quit => {
                 // Typed at the console, a QUIT that cannot end the session is refused on the
                 // console row and the session goes on; the end-of-session checks stay fatal.
@@ -1323,6 +1387,198 @@ impl SessionRunner {
             ),
         )?;
         self.update_overlay(&line, ordinal, stamp)
+    }
+
+    /// The full key of the selected flight, only while the selection is still the one bound
+    /// identity at its address in the current view. Never guessed: no selection, a stale one and
+    /// an ambiguous address each refuse with their reason.
+    fn selected_flight_key(&self) -> Result<oa_flight::FlightKey, String> {
+        let frame = self
+            .current_frame
+            .as_ref()
+            .ok_or("HOLD requires a completed current frame")?;
+        let selected = self.selected.ok_or("HOLD requires a selected flight")?;
+        let view_sequence = u32::try_from(frame.sequence).map_err(|_| "view sequence overflow")?;
+        let current = selected_target(
+            &frame.controller_views,
+            selected.view.address,
+            view_sequence,
+        )
+        .map_err(|reason| format!("HOLD selection is not current: {reason}"))?;
+        if current.identity != selected.identity {
+            return Err("HOLD selection is not the flight now at that address".into());
+        }
+        Ok(oa_flight::key_gufi(u128::from_be_bytes(
+            current.identity.gufi,
+        )))
+    }
+
+    /// A hold command. An entry or change acts on the selected flight as the actor unit, is dated
+    /// by the session clock of the current frame, and is audited with the log's record of it; a
+    /// refusal says why on the console row. A time of day is the next such time after that clock.
+    fn hold(
+        &mut self,
+        action: crate::hold_console::HoldAction,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        use crate::hold_console::HoldAction;
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, "HOLD requires a completed current frame");
+        };
+        let now_ns = frame.surveillance.time_ns;
+        match action {
+            HoldAction::List => return self.hold_list(now_ns, ordinal, stamp),
+            HoldAction::Stack(fix) => return self.hold_stack(&fix, ordinal, stamp),
+            _ => {}
+        }
+        let Some(unit) = self.actor else {
+            return self.refusal(ordinal, "HOLD requires an ACTOR");
+        };
+        let key = match self.selected_flight_key() {
+            Ok(key) => key,
+            Err(reason) => return self.refusal(ordinal, &reason),
+        };
+        let command = match self.hold_command(action, key, u64::from(unit), now_ns) {
+            Ok(command) => command,
+            Err(reason) => return self.refusal(ordinal, &reason),
+        };
+        let text = hold_label(&command.request);
+        let applied = self.input(&LogInput::Hold(command))?;
+        let Outcome::Hold(outcome) = applied.outcome else {
+            return Err(format!("unexpected evidence {}", applied.evidence.line()));
+        };
+        let line = match *outcome {
+            Ok(receipt) => format!(
+                "{text} ACCEPTED V{} AUDIT {}",
+                receipt.version, receipt.audit_sequence
+            ),
+            Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+        };
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "HOLD\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
+    }
+
+    /// The command for `action`: the version named is the one the table has now, and a time of
+    /// day is resolved against the session clock `now_ns`.
+    fn hold_command(
+        &self,
+        action: crate::hold_console::HoldAction,
+        flight: oa_flight::FlightKey,
+        principal: u64,
+        now_ns: i64,
+    ) -> Result<crate::holds::HoldCommand, String> {
+        use crate::hold_console::{ConsoleFields, HhMm, HoldAction};
+        use crate::holds::{next_time_of_day, HoldCommand, HoldFields, HoldRequest};
+        let at = |time: HhMm| {
+            next_time_of_day(now_ns, time.hour, time.minute)
+                .ok_or_else(|| "the time of day does not exist".to_owned())
+        };
+        let fields = |f: ConsoleFields| -> Result<HoldFields, String> {
+            Ok(HoldFields {
+                fix: f.fix,
+                course_deg: f.course_deg,
+                turn: f.turn,
+                leg: f.leg,
+                altitude_ft: f.altitude_ft,
+                efc: match f.efc {
+                    Some(time) => oa_hold::Efc::At(at(time)?),
+                    None => oa_hold::Efc::NotStated,
+                },
+            })
+        };
+        let version = crate::runtime::regional_hold_version(&self.runtime, &flight);
+        let request = match action {
+            HoldAction::Enter(f) => HoldRequest::Enter {
+                flight,
+                fields: fields(f)?,
+            },
+            HoldAction::Amend(f) => HoldRequest::Amend {
+                flight,
+                version,
+                fields: fields(f)?,
+            },
+            HoldAction::Efc(time) => HoldRequest::ReviseEfc {
+                flight,
+                version,
+                efc_ns: at(time)?,
+            },
+            HoldAction::NoEfc => HoldRequest::WithdrawEfc { flight, version },
+            HoldAction::Cancel => HoldRequest::Cancel { flight, version },
+            HoldAction::List | HoldAction::Stack(_) => {
+                return Err("a list is not an entry".into());
+            }
+        };
+        Ok(HoldCommand {
+            principal,
+            time_ns: now_ns,
+            request,
+        })
+    }
+
+    /// `HOLDS`: the due list, evaluated once at the session clock. A refusal from the library is
+    /// shown as `HOLD LIST NOT SHOWN` with its reason, and the session goes on.
+    fn hold_list(&mut self, now_ns: i64, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
+        match crate::runtime::regional_hold_list(&self.runtime, now_ns) {
+            Ok(None) => self.refusal(ordinal, crate::holds::NOT_CONFIGURED),
+            Ok(Some(list)) => {
+                let head = list.row().unwrap_or_else(|| "HOLDS 0".to_owned());
+                self.show_hold_lines(&head, &list.lines, "HOLDLIST", ordinal, stamp)
+            }
+            Err(reason) => self.refusal(ordinal, &format!("HOLD LIST NOT SHOWN: {reason}")),
+        }
+    }
+
+    /// `HOLDS FIX=name`: the stack at one fix.
+    fn hold_stack(
+        &mut self,
+        fix: &oa_hold::FixId,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        match crate::runtime::regional_hold_stack(&self.runtime, fix) {
+            Ok(lines) => {
+                let head = format!("HOLDS {} {}", crate::holds::fix_text(fix), lines.len());
+                self.show_hold_lines(&head, &lines, "HOLDSTACK", ordinal, stamp)
+            }
+            Err(reason) => self.refusal(ordinal, &format!("HOLD LIST NOT SHOWN: {reason}")),
+        }
+    }
+
+    /// Journals every line in full and shows the head and as many lines as the console row holds;
+    /// the rest are counted on the row.
+    fn show_hold_lines(
+        &mut self,
+        head: &str,
+        lines: &[String],
+        tag: &str,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        for line in lines {
+            operator_journal_push(&mut self.journal, format!("{tag}\t{ordinal}\t{line}\n"))?;
+        }
+        let mut shown = head.to_owned();
+        let mut hidden = 0usize;
+        for line in lines {
+            // Leave room for the count of the lines left out.
+            if hidden == 0 && shown.len() + 3 + line.len() + 10 <= MAX_ACTION_BYTES {
+                shown.push_str(" | ");
+                shown.push_str(line);
+            } else {
+                hidden += 1;
+            }
+        }
+        if hidden > 0 {
+            shown.push_str(&format!(" | +{hidden} MORE"));
+        }
+        self.update_overlay(&shown, ordinal, stamp)
     }
 
     fn select(&mut self, address: u32, ordinal: u64) -> Result<(), String> {
@@ -1852,11 +2108,23 @@ fn start_entry_audit(
     Ok(side)
 }
 
+#[cfg(test)]
 fn init_runner(
     output: &Path,
     model_source: &crate::cli::ModelSource,
     batches: Vec<RecordedBatch>,
     input_log: Option<&Path>,
+) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
+    init_runner_with_holds(output, model_source, batches, input_log, None)
+}
+
+/// As [`init_runner`], with the caller's hold limits when it gave them.
+fn init_runner_with_holds(
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    batches: Vec<RecordedBatch>,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
 ) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
     oa_sealed::refuse(output)?;
     let cfg = console_config();
@@ -1961,6 +2229,9 @@ fn init_runner(
     write_new(&output.join("settings.tsv"), settings.as_bytes())?;
     let start = Instant::now();
     let mut runtime = runtime;
+    if let Some(config) = holds {
+        crate::runtime::regional_enable_holds(&mut runtime, config)?;
+    }
     crate::runtime::regional_print_start_memory(&mut runtime);
     let mut log = input_log
         .map(|path| FileLog::create(path, model_sha))
@@ -2106,6 +2377,18 @@ pub fn run_script_session(
     script: &Path,
     input_log: Option<&Path>,
 ) -> Result<(), String> {
+    run_script_session_with_holds(input, output, model_source, script, input_log, None)
+}
+
+/// As [`run_script_session`], with the caller's hold limits when it gave them.
+pub fn run_script_session_with_holds(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    script: &Path,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+) -> Result<(), String> {
     let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
     let input_sha = oa_sha256::sha256(&input_bytes);
     let mut set_aside = SetAsideRows::default();
@@ -2114,7 +2397,7 @@ pub fn run_script_session(
     let script_sha = oa_sha256::sha256(&script_bytes);
     let actions = parse_actions(&script_bytes)?;
     let (mut runner, model_sha, executable_sha) =
-        init_runner(output, model_source, batches, input_log)?;
+        init_runner_with_holds(output, model_source, batches, input_log, holds)?;
     runner.set_aside = set_aside;
     let result = (|| {
         for action in actions {
@@ -2299,6 +2582,18 @@ pub fn run_device_session(
     device: &NativeConsoleConfig<'_>,
     input_log: Option<&Path>,
 ) -> Result<(), String> {
+    run_device_session_with_holds(input, output, model_source, device, input_log, None)
+}
+
+/// As [`run_device_session`], with the caller's hold limits when it gave them.
+pub fn run_device_session_with_holds(
+    input: &Path,
+    output: &Path,
+    model_source: &crate::cli::ModelSource,
+    device: &NativeConsoleConfig<'_>,
+    input_log: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+) -> Result<(), String> {
     let NativeConsoleConfig {
         drm,
         tty,
@@ -2314,7 +2609,7 @@ pub fn run_device_session(
     let mut set_aside = SetAsideRows::default();
     let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
     let (mut runner, model_sha, executable_sha) =
-        init_runner(output, model_source, batches, input_log)?;
+        init_runner_with_holds(output, model_source, batches, input_log, holds)?;
     runner.set_aside = set_aside;
     let mut display = oa_display_present::open_kms(drm, tty, connector)
         .map_err(|e| format!("KMS open: {e:?}"))?;
@@ -2667,7 +2962,20 @@ pub fn run_device_session(
 
 /// Rebuilds the console's runtime from `model_source` the way a session does, without writing
 /// anything, so a log of the session can be replayed against it.
-fn replay_runtime(model_source: &crate::cli::ModelSource) -> Result<RegionalRuntime, String> {
+fn replay_runtime(
+    model_source: &crate::cli::ModelSource,
+    holds: Option<oa_hold::Config>,
+) -> Result<RegionalRuntime, String> {
+    let mut runtime = replay_runtime_unheld(model_source)?;
+    if let Some(config) = holds {
+        crate::runtime::regional_enable_holds(&mut runtime, config)?;
+    }
+    Ok(runtime)
+}
+
+fn replay_runtime_unheld(
+    model_source: &crate::cli::ModelSource,
+) -> Result<RegionalRuntime, String> {
     let cfg = console_config();
     if let crate::cli::ModelSource::IssuedPackage {
         root,
@@ -2699,7 +3007,18 @@ pub fn replay_input_log(
     model_source: &crate::cli::ModelSource,
     check: Option<&Path>,
 ) -> Result<String, String> {
-    let runtime = replay_runtime(model_source)?;
+    replay_input_log_with_holds(log, model_source, check, None)
+}
+
+/// As [`replay_input_log`], with the hold limits the live run was given. A log with hold entries
+/// replayed without them differs at the first such record.
+pub fn replay_input_log_with_holds(
+    log: &Path,
+    model_source: &crate::cli::ModelSource,
+    check: Option<&Path>,
+    holds: Option<oa_hold::Config>,
+) -> Result<String, String> {
+    let runtime = replay_runtime(model_source, holds)?;
     crate::cli::replay_runtime_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
 }
 

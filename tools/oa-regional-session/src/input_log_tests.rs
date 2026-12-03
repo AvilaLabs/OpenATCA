@@ -535,7 +535,7 @@ fn nam_with_variations() -> LogInput {
     LogInput::NamReceive(message)
 }
 
-// REQ: OA-REG-076
+// REQ: OA-REG-076, OA-FLT-061
 #[test]
 fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
     let identity = identity();
@@ -591,6 +591,14 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
             manual_handoff_ref: "manual-case-51".to_owned(),
             registry: ALERT_REGISTRY.to_vec(),
         })),
+        LogInput::Hold(crate::holds::HoldCommand {
+            principal: 1,
+            time_ns: 25 * S,
+            request: crate::holds::HoldRequest::Cancel {
+                flight: oa_flight::key_gufi(7),
+                version: 2,
+            },
+        }),
         LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
             limit_mm: u32::MAX,
             raise_after: 255,

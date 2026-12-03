@@ -4,42 +4,48 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = oa_regional_session::operator::parse_args(&args).and_then(|options| match options
-        .mode
-    {
-        oa_regional_session::operator::ConsoleMode::Script(script) => {
-            oa_regional_session::operator::run_script_session(
+    let result =
+        oa_regional_session::operator::parse_args(&args).and_then(|options| match options.mode {
+            oa_regional_session::operator::ConsoleMode::Script(script) => {
+                oa_regional_session::operator::run_script_session_with_holds(
+                    &options.input,
+                    &options.output,
+                    &options.model,
+                    &script,
+                    options.input_log.as_deref(),
+                    options.holds,
+                )
+            }
+            oa_regional_session::operator::ConsoleMode::Replay { log, check } => {
+                oa_regional_session::operator::replay_input_log_with_holds(
+                    &log,
+                    &options.model,
+                    check.as_deref(),
+                    options.holds,
+                )
+                .map(|lines| println!("{lines}"))
+            }
+            oa_regional_session::operator::ConsoleMode::Device {
+                drm,
+                tty,
+                connector,
+                input_device,
+                idle_limit_seconds,
+            } => oa_regional_session::operator::run_device_session_with_holds(
                 &options.input,
                 &options.output,
                 &options.model,
-                &script,
+                &oa_regional_session::operator::NativeConsoleConfig {
+                    drm: &drm,
+                    tty: &tty,
+                    connector,
+                    input_device: &input_device,
+                    idle_limit_seconds,
+                },
                 options.input_log.as_deref(),
-            )
-        }
-        oa_regional_session::operator::ConsoleMode::Replay { log, check } => {
-            oa_regional_session::operator::replay_input_log(&log, &options.model, check.as_deref())
-                .map(|lines| println!("{lines}"))
-        }
-        oa_regional_session::operator::ConsoleMode::Device {
-            drm,
-            tty,
-            connector,
-            input_device,
-            idle_limit_seconds,
-        } => oa_regional_session::operator::run_device_session(
-            &options.input,
-            &options.output,
-            &options.model,
-            &oa_regional_session::operator::NativeConsoleConfig {
-                drm: &drm,
-                tty: &tty,
-                connector,
-                input_device: &input_device,
-                idle_limit_seconds,
-            },
-            options.input_log.as_deref(),
-        ),
-    });
+                options.holds,
+            ),
+        });
     if let Err(error) = result {
         eprintln!("oa-regional-console: {error}");
         std::process::exit(2);

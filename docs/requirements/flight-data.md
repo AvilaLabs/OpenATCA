@@ -130,7 +130,7 @@
   inbound course (1 to 360), the turn, the leg, an altitude if one was stated and an expect-further-clearance (EFC)
   time if one was given. A second enter for a flight is refused and never replaces the first. Every fault is refused
   by its own name and count and changes nothing else. The two time limits come from the caller, with no defaults. This
-  is a library (oa-hold): no product program runs it yet, and it sends nothing and decides no clearance.
+  is a library (oa-hold): the operated console runs it (OA-FLT-061), and it sends nothing and decides no clearance.
 - **OA-FLT-055** Every accepted enter, amendment, EFC revision and EFC withdrawal takes the next number of one counter
   in the table, and no number is given twice. A change names the version the caller believes is current, so a late
   change or cancel meant for a cancelled hold is refused on a later hold of the same flight. Each accepted change
@@ -163,6 +163,33 @@
   - **Past 1,000 km** the distance may read high and is an upper bound only.
   - **Work.** The geodesic solutions are counted and bounded. A position far from its route, or ringed by it, needs
     many more than one near it, so a caller with many aircraft must bound its own cycle.
+- **OA-FLT-061** The operated console takes holds on the library of OA-FLT-054 to OA-FLT-058 (`oa-regional-session`
+  console): `HOLD FIX=.. CRS=.. TURN=R|L LEG=..S|..NM [ALT=..] [EFC=HHMM]` for the selected flight, `HOLD AMEND ..`,
+  `HOLD EFC HHMM`, `HOLD NOEFC`, `HOLD CANCEL`, `HOLDS` and `HOLDS FIX=..`. The session logic is in `holds.rs`.
+  - **Limits from the caller.** The two time limits are the run options `--hold-efc-warn-s` and
+    `--hold-max-efc-ahead-s`, both or neither, checked at startup. There is no default and no FAA value here. Without
+    them no table is made and every `HOLD` command is refused with `hold limits not configured`.
+  - **Audit.** Every hold command, accepted or refused, is appended to the entry audit chain with its principal and
+    time before it takes effect, and the copy of the table is kept only when the append succeeds. With no chain the
+    command is refused and says so. A principal the registry does not allow, or a time that is not positive, is
+    refused without a record, because there is no role or no time to record.
+  - **Log.** The command is one input of the session input log (record kind 23), so a replay with the same limits
+    gives the same evidence. A replay without the limits differs at the first hold record.
+  - **Flights.** The library names a flight by a number. The session keeps a fixed table of 1,024 from the full
+    flight key to a number taken from one counter that is never given twice in the session. A flight that is not in
+    the flight table cannot be entered. A hold whose flight later leaves the flight table is not dropped: it stays in
+    the list, marked `FLIGHT GONE`, until the controller cancels it.
+  - **Selection and time.** An entry or change acts on the selected flight only while the selection is still the one
+    bound identity at its address in the current view; an unselected, stale or ambiguous flight is refused with its
+    reason and never guessed. The command is dated by the session clock, never the wall clock. `HHMM` is a time of
+    day on that clock, and the next such time strictly ahead of it is taken. The version a change names is the one
+    the table has when it is typed.
+  - **Console words.** The console row states the refusal reason as the session gave it, word for word.
+  - **Memory and work.** About 160 KiB is reserved, in one box, only when the limits are given. A command copies
+    all of it and does one scan of at most 1,024 numbers and one library call. A list or a stack copies the library
+    table (80 KiB) and one list of at most 1,024 lines of 64 bytes, once per command and never per frame, and sorts
+    at most 1,024 holds.
+  - **Limits.** The batch `run` program takes no controller entries and so no hold options.
 - **OA-FLT-062** The regional session judges each aircraft against its cleared route only when the run gives every
   setting: `--route-limit-m`, `--route-raise-after`, `--route-clear-after`, `--route-max-gap-s` and `--route-work-cap`.
   All five or none; a part is refused at startup naming what is missing, and with none nothing is reserved and no frame
