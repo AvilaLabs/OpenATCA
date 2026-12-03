@@ -6694,9 +6694,6 @@ fn declutter_blocks(
     grid: &mut BlockGrid,
 ) -> Result<usize, String> {
     let projection = pass.projection;
-    // Cached groups are those the last pass on this grid placed, with the same symbol centres, so
-    // the symbol table that pass built still holds; a frame's first pass has none and builds it.
-    let symbols_unchanged = !cached_groups.is_empty();
     let groups = if cached_groups.is_empty() {
         collect_block_groups(list, projection, pass.targets, pass.symbol_only, pass.spans)?
     } else {
@@ -6711,7 +6708,7 @@ fn declutter_blocks(
     for (id, &bounds) in priority_obstacles.iter().enumerate() {
         grid.insert(BLOCK_KIND_PRIORITY, id, bounds)?;
     }
-    grid.list_symbols(&symbol_boxes, symbols_unchanged)?;
+    grid.list_symbols(&symbol_boxes)?;
     for (id, &(_, bounds)) in map_rows.iter().enumerate() {
         grid.insert(BLOCK_KIND_LABEL, id, bounds)?;
     }
