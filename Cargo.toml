@@ -72,6 +72,7 @@ members = [
     "crates/oa-migration-switch",
     "tools/oa-build-info",
     "tools/oa-certification",
+    "tools/oa-regional-input",
     "tools/oa-regional-session",
     "tools/oa-trace",
     "validation/oa-cov-check",

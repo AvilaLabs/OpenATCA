@@ -1,13 +1,15 @@
 //! The stage-time table of the scale tool (performance track). Shell (B1, B3, B7).
 //!
-//! Only what the tool can bracket from outside a step is measured: the whole `regional_step` (wall
-//! time, time on a CPU, time waiting in the run queue) and a standalone conflict-alert cycle on the
-//! frame's tracks. The stages inside a step (tracker advance, row preparation, MSAW, scope build,
-//! declutter, raster, digest) sit inside `runtime.rs` and `surveillance.rs` functions and are
-//! listed in the table's trailer, not estimated. Timings are measurements only: they are read
-//! after a frame is computed and never enter a frame, a hash or a decision (RULESET B6).
+//! The whole `regional_step` (wall time, time on a CPU, time waiting in the run queue), a
+//! standalone conflict-alert cycle on the frame's tracks, and each stage inside the step as the
+//! stage clock (`stage_clock.rs`) brackets it: tracker advance, row preparation, conflict alert,
+//! MSAW, scope build, declutter, raster, digest. A last row, "step, not in any stage", is the step
+//! wall time less the stages, so the stage rows and that row add up to the step. Timings are
+//! measurements only: they are read after a frame is computed and never enter a frame, a hash or
+//! a decision (RULESET B6).
 
-use crate::scale_run::{measured, percentile, RunResult};
+use crate::scale_run::{measured, percentile, FrameSample, RunResult};
+use crate::stage_clock::{STAGE_COUNT, STAGE_NAMES};
 
 /// One stage's distribution over the measured window, whole microseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,17 +48,20 @@ pub fn permille(part: u64, whole: u64) -> u64 {
     u64::try_from(u128::from(part) * 1000 / u128::from(whole)).unwrap_or(u64::MAX)
 }
 
-/// The stages inside a step that the tool cannot bracket without editing the runtime or the
-/// surveillance module.
-pub const UNBRACKETED: [&str; 7] = [
-    "tracker advance",
-    "prepare rows",
-    "MSAW",
-    "scope build",
-    "declutter",
-    "raster",
-    "digest",
-];
+/// The stages inside a step that the tool cannot bracket. Every stage is bracketed now.
+pub const UNBRACKETED: [&str; 0] = [];
+
+/// The row of the step time that is in no stage.
+pub const OUTSIDE_STAGES: &str = "step, not in any stage";
+
+/// The step's wall nanoseconds less the stages' nanoseconds, 0 where the stages sum to more.
+pub fn outside_stages_ns(sample: &FrameSample) -> u64 {
+    let inside = sample
+        .stage_ns
+        .iter()
+        .fold(0u64, |sum, ns| sum.saturating_add(*ns));
+    sample.step_ns.saturating_sub(inside)
+}
 
 /// The stage table of a run's measured window, one row per stage the tool brackets from outside.
 /// A run without `ca_reference` has no CA row.
@@ -80,6 +85,21 @@ pub fn stage_table(result: &RunResult) -> String {
             stage_stats(&column(|f| f.ca_reference_ns)),
         ));
     }
+    // A run with the stage clock off has every stage at zero and no stage rows.
+    if frames.iter().any(|f| f.stage_ns.iter().any(|ns| *ns != 0)) {
+        for at in 0..STAGE_COUNT {
+            let values: Vec<u64> = frames
+                .iter()
+                .map(|f| f.stage_ns.get(at).copied().unwrap_or(0))
+                .collect();
+            rows.push((
+                STAGE_NAMES.get(at).copied().unwrap_or("?"),
+                stage_stats(&values),
+            ));
+        }
+        let outside: Vec<u64> = frames.iter().map(outside_stages_ns).collect();
+        rows.push((OUTSIDE_STAGES, stage_stats(&outside)));
+    }
     let mut out = String::from(
         "# stage times over the measured window, microseconds\nstage\tp50_us\tp99_us\tmax_us\ttotal_us\tshare_of_step_wall_permille\n",
     );
@@ -93,9 +113,5 @@ pub fn stage_table(result: &RunResult) -> String {
             permille(s.total_us, wall.total_us)
         ));
     }
-    out.push_str(&format!(
-        "# not bracketed (inside runtime.rs and surveillance.rs functions): {}\n",
-        UNBRACKETED.join(", ")
-    ));
     out
 }

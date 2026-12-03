@@ -13,7 +13,6 @@ mod block_grid;
 mod block_marks;
 pub mod ca_console;
 mod ca_onset;
-mod checkpoint;
 pub mod cli;
 pub mod code_bank_session;
 #[cfg(test)]
@@ -24,7 +23,6 @@ pub mod crda_session;
 #[cfg(test)]
 mod crda_session_tests;
 pub mod entry_audit;
-pub mod feed_gap;
 pub mod final_monitor;
 pub mod flight;
 #[cfg(test)]
@@ -33,7 +31,6 @@ pub mod hold_console;
 pub mod holds;
 #[cfg(test)]
 mod holds_tests;
-pub mod input;
 pub mod input_log;
 mod input_log_codec;
 mod input_log_codec_ext;
@@ -70,10 +67,6 @@ mod probe_segments;
 pub mod processor_inventory;
 pub mod radar_input;
 pub mod radar_merge;
-pub mod recordings;
-pub mod recordings_cli;
-pub mod recordings_reader;
-pub mod recordings_stream;
 pub mod route;
 pub mod route_conform;
 #[cfg(test)]
@@ -94,10 +87,18 @@ pub mod sector_console;
 pub mod sectors;
 #[cfg(test)]
 mod sectors_tests;
-pub mod session;
+pub mod stage_clock;
 mod strip_row;
 pub mod surveillance;
 pub mod track_counts;
+
+pub use oa_regional_input::{
+    feed_gap, input, recordings, recordings_cli, recordings_reader, recordings_stream, session,
+};
+// The shared clone and hash helpers stay crate-private here.
+use oa_regional_input::checkpoint;
+#[cfg(test)]
+mod recordings_runtime_tests;
 
 pub use input::{
     parse_event_line, parse_event_line_counted, EventKind, FlightOperation, HandoffOperation,

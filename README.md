@@ -100,6 +100,7 @@ The rules are in [docs/RULESET.md](docs/RULESET.md).
 | Area | Crates and tools |
 |---|---|
 | Regional session | `tools/oa-regional-session` |
+| Regional input and recordings | `tools/oa-regional-input` |
 | Surveillance | `oa-adsb`, `oa-adsb-model`, `oa-feed`, `oa-track-core`, `oa-track`, `oa-truth` |
 | Flight data | `oa-flight`, `oa-flight-sfdps`, `oa-fixm`, `oa-nam`, `oa-xml` |
 | Safety nets | `oa-ca`, `oa-msaw`, `oa-safety` |

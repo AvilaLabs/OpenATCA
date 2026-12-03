@@ -184,8 +184,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   `size_of`; what it cannot see (another crate's private buffers, hash and tree map overhead,
   temporaries inside a step) is named in the row and the trailer, never estimated. `--heap` adds
   resident memory by mapping, and attributes it to the named buffers by address. `--stages`
-  prints each stage's time by traffic level. The sampler only reads: a run with it computes the
-  same frames as a run without it.
+  prints each stage's time by traffic level. `--stages` also turns on the stage clock, which
+  brackets the stages inside one step: the tracker advance, row preparation, conflict alert, MSAW,
+  scope build, declutter, raster and digest. It prints one row per stage and a row for the step
+  time that is in no stage, so the rows add up to the step. A bracket inside another is charged to
+  the inner stage only, so no time is counted twice. With the clock off a bracket reads one flag
+  and no clock. The CI time-budget check judges each stage row against the merge base by its
+  share of the step, and reports without judging a stage the base does not print. The sampler and
+  the stage clock only read: a run with either computes the same frames as a run without it.
 - **OA-REG-071** One flight plan or message the session cannot use stops nothing else. A route
   with no full flight key, an unresolvable or ambiguous fix, or more route points than the bound is
   set aside alone in the flight-data quarantine, counted by reason, and the rest of its batch
@@ -328,4 +334,4 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     decoding.
   - **Refusal.** Malformed, non-monotone, incomplete or over-capacity input is refused. A complete
     stream is never claimed for it.
-  - **Tests.** The unit tests in `tools/oa-regional-session/src/recordings_stream.rs`.
+  - **Tests.** The unit tests in `tools/oa-regional-input/src/recordings_stream.rs`.

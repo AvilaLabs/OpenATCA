@@ -14,6 +14,7 @@ use oa_regional_session::scale_run::{
     report, run, run_default_profile, run_with_report, RunConfig,
 };
 use oa_regional_session::scale_stages::stage_table;
+use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -273,6 +274,7 @@ fn main() -> ExitCode {
     if let Some(dir) = &args.input_response {
         return input_response(&args, dir);
     }
+    stage_clock::set_enabled(args.stages);
     if let Some(clip) = &args.clip.clip {
         let config = ClipConfig {
             from_s: args.clip.from_s,

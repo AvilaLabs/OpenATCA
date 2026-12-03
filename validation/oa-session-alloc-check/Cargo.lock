@@ -244,6 +244,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-regional-input"
+version = "0.0.1"
+dependencies = [
+ "oa-adsb",
+ "oa-display",
+ "oa-feed",
+ "oa-fixm",
+ "oa-flight",
+ "oa-flight-sfdps",
+ "oa-ieee",
+ "oa-quarantine",
+ "oa-sealed",
+ "oa-sha256",
+ "oa-track",
+ "oa-xml",
+ "oa-zip",
+]
+
+[[package]]
 name = "oa-regional-session"
 version = "0.0.1"
 dependencies = [
@@ -270,6 +289,7 @@ dependencies = [
  "oa-mva",
  "oa-nam",
  "oa-quarantine",
+ "oa-regional-input",
  "oa-route-conform",
  "oa-runway",
  "oa-safety",
