@@ -9483,6 +9483,81 @@ mod tests {
         }
         panic!("{text}");
     }
+
+    /// A plot of the radar-only track tests: only the time and the Mode 3/A code matter.
+    fn coded_plot(time_ns: i64, mode_a: u16) -> RadarPlot {
+        RadarPlot {
+            time_ns,
+            range_m: 50_000.0,
+            az_deg: 90.0,
+            alt_ft: 10_000,
+            addr: NO_ADDR,
+            label: NO_ADDR,
+            mode_a,
+        }
+    }
+
+    // REQ: OA-TRK-429
+    #[test]
+    fn the_code_check_reads_clear_with_a_record_and_conflict_once_two_radars_disagree() {
+        // Derivation: a record exists after the first plot with a discrete code, with no pair
+        // to disagree: Clear. Two radars of period 4.8 s each give 6 plots 4.8 s apart (runs of
+        // 24 s from t = 0 and t = 0.1 s) with codes 0o4321 and 0o1234: runs of 3 plots are
+        // stable and overlap 24 s - 0.1 s, over the 9.6 s margin, so the flag is raised.
+        let mut f = make_fusion_radars(2);
+        let key = KEY_RADAR_BASE + 1;
+        assert_eq!(fusion_code_check(&f, key), CodeCheck::Unchecked);
+        note_plot_code(&mut f, key, 0, &coded_plot(0, 0o4321));
+        assert_eq!(fusion_code_check(&f, key), CodeCheck::Clear);
+        for k in 0..6i64 {
+            let t = k * 4_800_000_000;
+            note_plot_code(&mut f, key, 0, &coded_plot(t, 0o4321));
+            note_plot_code(&mut f, key, 1, &coded_plot(t + 100_000_000, 0o1234));
+        }
+        assert_eq!(fusion_code_check(&f, key), CodeCheck::Conflict);
+        assert_eq!(fusion_stats(&f).code_conflict_onsets, 1);
+    }
+
+    // REQ: OA-TRK-429
+    #[test]
+    fn only_a_radar_only_key_gets_a_code_record() {
+        // Derivation: radar-only keys run from KEY_RADAR_BASE up to, not including, NO_ADDR. The
+        // keys 0 and KEY_RADAR_BASE - 1 (an ADS-B track) and NO_ADDR get none; KEY_RADAR_BASE,
+        // the first radar-only key, gets one.
+        let mut f = make_fusion_radars(1);
+        for key in [0, KEY_RADAR_BASE - 1, NO_ADDR] {
+            note_plot_code(&mut f, key, 0, &coded_plot(0, 0o4321));
+            assert_eq!(fusion_code_check(&f, key), CodeCheck::Unchecked);
+        }
+        assert_eq!(f.codes.len(), 0);
+        note_plot_code(&mut f, KEY_RADAR_BASE, 0, &coded_plot(0, 0o4321));
+        assert_eq!(fusion_code_check(&f, KEY_RADAR_BASE), CodeCheck::Clear);
+        assert_eq!(f.codes.len(), 1);
+    }
+
+    // REQ: OA-TRK-429
+    #[test]
+    fn records_of_ended_tracks_are_dropped_only_when_the_table_is_full() {
+        // Derivation: no track exists in the tracker, so every record is of an ended track.
+        // With room for 4096 a second key leaves the first record: 2 records. With room for 1
+        // the first record is dropped to make room for the second: 1 record, nothing refused.
+        let (k1, k2) = (KEY_RADAR_BASE + 1, KEY_RADAR_BASE + 2);
+        let mut f = make_fusion_radars(1);
+        note_plot_code(&mut f, k1, 0, &coded_plot(0, 0o4321));
+        note_plot_code(&mut f, k2, 0, &coded_plot(0, 0o1234));
+        assert_eq!(fusion_code_check(&f, k1), CodeCheck::Clear);
+        assert_eq!(fusion_code_check(&f, k2), CodeCheck::Clear);
+        assert_eq!(f.codes.len(), 2);
+
+        let mut f = make_fusion_radars(1);
+        f.codes_max = 1;
+        note_plot_code(&mut f, k1, 0, &coded_plot(0, 0o4321));
+        note_plot_code(&mut f, k2, 0, &coded_plot(0, 0o1234));
+        assert_eq!(fusion_code_check(&f, k1), CodeCheck::Unchecked);
+        assert_eq!(fusion_code_check(&f, k2), CodeCheck::Clear);
+        assert_eq!(f.codes.len(), 1);
+        assert_eq!(fusion_stats(&f).code_conflict_table_full, 0);
+    }
 }
 
 #[cfg(test)]
