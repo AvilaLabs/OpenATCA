@@ -514,7 +514,7 @@ fn dimensioned_runtime(
     profile.surveillance.frame_height = frame_height;
     let model = synthetic_model().expect("public synthetic adaptation");
     let snapshot = oa_airspace::core::snapshot::encode(&model).expect("encode synthetic model");
-    let runtime = regional_new_with_profile(
+    regional_new_with_profile(
         model,
         oa_sha256::sha256(&snapshot),
         centre,
@@ -525,8 +525,7 @@ fn dimensioned_runtime(
         },
         profile,
     )
-    .expect("bounded dimensioned runtime");
-    runtime
+    .expect("bounded dimensioned runtime")
 }
 
 /// Four scans of one confirmed track `N123AB` at the view centre with its flight plan. A tagged

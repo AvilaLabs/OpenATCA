@@ -6581,6 +6581,7 @@ mod tests {
     use super::*;
     use crate::track_counts::NotShownBasis;
 
+    mod furniture_tests;
 
     use oa_airspace::core::model::{self, Model};
     use oa_ca::{ca_cycle, AIRBORNE};

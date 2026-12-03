@@ -769,9 +769,28 @@ fn real_traffic_at_kord_gives_no_false_alert_and_reports_every_stale_gap() {
 // REQ: OA-RWY-030, OA-RWY-017, OA-DSP-085
 #[test]
 fn final_monitor_text_is_an_obstacle_to_data_blocks_and_unplaced_blocks_are_counted() {
+    unplaced_blocks_scene(800, 356, false);
+}
+
+// The same scene on canvases that hold the coast list and the status area, with both drawn: the
+// final-monitor rows, the marker and the notice stay as drawn, every drawn row is clear of the
+// others outside the furniture's own pitch, and the notice counts exactly the blocks not drawn.
+// REQ: OA-RWY-030, OA-DSP-085, OA-DSP-108, OA-DSP-109
+#[test]
+fn the_unplaced_blocks_scene_holds_with_the_furniture_on_at_every_width() {
+    // 700 px high at the least width: at 600 a data block of this scene is placed over the stamp
+    // line at the foot of the frame, with the furniture off as well (the stamp is not an obstacle
+    // to the placer), which is a finding recorded apart from the furniture.
+    for (width, height) in [(778, 700), (1600, 1200), (1920, 1080)] {
+        unplaced_blocks_scene(width, height, true);
+    }
+}
+
+fn unplaced_blocks_scene(width: u32, height: u32, furniture: bool) {
     let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
-    profile.surveillance.frame_width = 800;
-    profile.surveillance.frame_height = 356;
+    profile.surveillance.frame_width = width;
+    profile.surveillance.frame_height = height;
+    profile.surveillance.furniture = furniture;
     let view = SurveillanceConfig {
         centre_lat_e7: 419_934_000,
         centre_lon_e7: -878_500_000,
@@ -816,20 +835,32 @@ fn final_monitor_text_is_an_obstacle_to_data_blocks_and_unplaced_blocks_are_coun
         .iter()
         .filter(|text| text.len() == 3 && text.bytes().all(|byte| byte.is_ascii_digit()))
         .count();
-    assert_eq!(
-        drawn, 12,
-        "13 aircraft are tracked and 12 are on the 2 NM map"
-    );
+    if !furniture {
+        assert_eq!(
+            drawn, 12,
+            "13 aircraft are tracked and 12 are on the 2 NM map"
+        );
+    }
     let unplaced = drawn - placed;
-    assert!(unplaced >= 1, "the scene is crowded enough to lose a block");
     let notice = format!("DATA BLOCK +{unplaced} NOT PLACED");
+    if furniture {
+        assert!(
+            texts.iter().any(|text| text.starts_with("COAST ")),
+            "the coast list is drawn: {texts:?}"
+        );
+        assert!(texts.iter().any(|text| text.starts_with("RNG ")));
+    } else {
+        assert!(unplaced >= 1, "the scene is crowded enough to lose a block");
+    }
     assert_eq!(
         texts.iter().filter(|text| **text == notice).count(),
-        1,
+        usize::from(unplaced > 0),
         "{texts:?}"
     );
-    let warnings = surveillance::surveillance_current_warnings(&runtime.surveillance).unwrap();
-    assert!(warnings.contains(&notice));
+    if unplaced > 0 {
+        let warnings = surveillance::surveillance_current_warnings(&runtime.surveillance).unwrap();
+        assert!(warnings.contains(&notice));
+    }
     super::overflow_pixels::assert_all_text_disjoint(&runtime);
 }
 
