@@ -117,11 +117,11 @@ impl RuntimeFrameBuffers {
         }
     }
 
+    /// Empties what the cutoff appends to without clearing first: the per-track flight views. The
+    /// other three are emptied by the function that fills each (`flight_views_for_address`,
+    /// `current_views_into`), so a second clear here would be dead code.
     fn clear(&mut self) {
-        self.flight_views.clear();
         self.current.clear();
-        self.target_views.clear();
-        self.by_address.clear();
     }
 }
 
@@ -385,6 +385,9 @@ pub struct RegionalRuntime {
     /// taken for the cutoff and emptied before use, so a cutoff that ends in an error drops them
     /// and the next builds new ones. Not a table of the runtime: no memory row, no checkpoint.
     frame_buffers: Option<Box<RuntimeFrameBuffers>>,
+    /// Test only: the next cutoff's controller views are refused, after the buffers are taken.
+    #[cfg(test)]
+    test_fail_view_build: bool,
     next_generation: u32,
     console_text: String,
     profile: RegionalRunProfile,
@@ -589,6 +592,8 @@ impl RegionalRuntime {
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
             frame_buffers: None,
+            #[cfg(test)]
+            test_fail_view_build: false,
             next_generation: self.next_generation,
             console_text: crate::checkpoint::clone_string(
                 &self.console_text,
@@ -2807,6 +2812,8 @@ fn regional_new_with_source_identity_and_checkpoint(
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
         frame_buffers: None,
+        #[cfg(test)]
+        test_fail_view_build: false,
         next_generation: 0,
         console_text: String::with_capacity(MAX_OPERATOR_CONSOLE_BYTES),
         profile,
@@ -3579,6 +3586,11 @@ fn execute(
     // The controller views are built in the spare buffer and swapped in only when they are whole:
     // a refusal leaves the views of the last frame, as it did, and the spare is dropped with the
     // buffers.
+    #[cfg(test)]
+    if runtime.test_fail_view_build {
+        runtime.test_fail_view_build = false;
+        return Err("test fault: controller views refused".into());
+    }
     commands::current_views_into(
         &runtime.views,
         &flights,
@@ -3588,7 +3600,6 @@ fn execute(
         &mut buffers.target_views,
     )?;
     std::mem::swap(&mut runtime.views, &mut buffers.target_views);
-    views.clear();
     buffers.flight_views = views;
     buffers.current = current_flight_views;
     runtime.frame_buffers = Some(buffers);
@@ -4236,6 +4247,7 @@ mod transaction_tests {
     mod block_overflow_tests;
     mod final_monitor_tests;
     mod flight_doubt_tests;
+    mod frame_buffer_runtime_tests;
     mod measurement_age_tests;
     mod overflow_pixels;
     mod step_refusal_tests;
