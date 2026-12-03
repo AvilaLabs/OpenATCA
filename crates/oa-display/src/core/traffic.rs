@@ -235,7 +235,7 @@ pub const UNKNOWN_OWNER_MARK: u8 = b'*';
 pub const MAX_BLOCK_PX: u8 = 100;
 
 /// Line pitch of a block of text size `px`: 14 at 10, scaled by 7/5 and rounded down.
-const fn block_pitch(px: u8) -> i32 {
+pub const fn block_pitch(px: u8) -> i32 {
     px as i32 * BLOCK_PITCH / BLOCK_SIZE as i32
 }
 /// The box a block is placed by, side lengths: 60 at 10, scaled in proportion.

@@ -181,7 +181,23 @@ fn describe(a: &Ink, b: &Ink) -> String {
 /// the lost-surveillance notice, every strip notice, the probe's banner lines, three
 /// approach-monitor markers, the coast list and status area, and the stamp.
 fn worst_scene(w: u32, h: u32, at: (i32, i32), extra: &[(i32, i32)]) -> Vec<Ink> {
+    worst_scene_with(w, h, at, extra, None).0
+}
+
+/// [`worst_scene`] under a position profile, with the tracks, flags and alerts the last frame
+/// decided, as text.
+fn worst_scene_with(
+    w: u32,
+    h: u32,
+    at: (i32, i32),
+    extra: &[(i32, i32)],
+    viewing: Option<&oa_scope_replay::position::PositionSettings>,
+) -> (Vec<Ink>, String) {
     let mut s = session_at(w, h).expect("a frame that holds the furniture");
+    if let Some(viewing) = viewing {
+        surveillance_set_position(&mut s, viewing).expect("a profile the frame holds");
+    }
+    let mut decided = String::new();
     surveillance_set_probe_banner(
         &mut s,
         oa_display::core::safety::ProbeBanner {
@@ -214,7 +230,21 @@ fn worst_scene(w: u32, h: u32, at: (i32, i32), extra: &[(i32, i32)]) -> Vec<Ink>
             event.identity.flight_gufi = u128::from(address);
             surveillance_event(&mut s, &event).expect("admitted");
         }
-        surveillance_finish(&mut s, None).expect("frame");
+        let frame = surveillance_finish(&mut s, None).expect("frame");
+        // The spot is a place on the screen, and a taller strip moves the map under it, so
+        // positions are left out: what each track and alert is and means is compared.
+        let tracks: Vec<_> = frame
+            .tracks
+            .iter()
+            .map(|t| (t.address, t.altitude_ft, t.east_mmps, t.north_mmps))
+            .collect();
+        let alerts: Vec<_> = frame
+            .ca_open
+            .iter()
+            .chain(&frame.ca_closed)
+            .map(|a| (a.addr_a, a.addr_b, a.ticks_conflict, a.flags))
+            .collect();
+        decided = format!("{tracks:?}|{:?}|{alerts:?}", frame.flags);
     }
     // The pair's own list rows are replaced by the lists at their largest, drawn next.
     for row in 0..s.scope.list.texts.x.len() {
@@ -280,10 +310,11 @@ fn worst_scene(w: u32, h: u32, at: (i32, i32), extra: &[(i32, i32)]) -> Vec<Ink>
         8,
     )
     .expect("controls");
-    ink_items(
+    let items = ink_items(
         &s.scope.list,
         &[("CA list", ca0..ca1), ("LA list", ca1..la1)],
-    )
+    );
+    (items, decided)
 }
 
 /// Spots of the pair, as fractions of the frame, over the corners, the centre where the notice
@@ -405,7 +436,7 @@ fn lost_notice_top(w: u32, h: u32, pairs: usize) -> i32 {
     let names = CaNames::new();
     let ca_pairs = vec![(alert, CaPairState::NoPosition); pairs];
     render_ca_list(&mut list, &proj, &ca_pairs, &names, 3).expect("CA list");
-    append_lost_notice(&mut list, &proj).expect("notice");
+    append_lost_notice(&mut list, &proj, &TEXT_SIZES_TODAY).expect("notice");
     let row = (0..list.texts.x.len())
         .find(|&row| text_at(&list, row) == "SURVEILLANCE LOST")
         .expect("the notice is drawn");
@@ -431,4 +462,110 @@ fn the_lost_notice_moves_below_a_full_alert_list_and_stays_centred_for_a_shorter
     assert_eq!(lost_notice_top(778, 600, 8), 448);
     // A frame as wide and tall as 1920 by 1080 has the notice well clear of the list's column.
     assert_eq!(lost_notice_top(1920, 1080, 8), (280 + 1080) / 2 - 12);
+}
+
+/// The reference position (10 px data blocks) and the 17 px one the quick-read minimum needs at
+/// 250 um and 600 mm.
+const POSITION_10: oa_scope_replay::position::PositionSettings =
+    oa_scope_replay::position::PositionSettings {
+        pitch_um: 350,
+        distance_mm: 500,
+        brightness_pct: None,
+    };
+const POSITION_17: oa_scope_replay::position::PositionSettings =
+    oa_scope_replay::position::PositionSettings {
+        pitch_um: 250,
+        distance_mm: 600,
+        brightness_pct: None,
+    };
+
+/// What the worst scene at 1920 x 1080 gives under `position`: overlaps with an alert, alert items
+/// cut by the frame edge, the texts of the alert lists and the lost notice, and what was decided.
+struct Checked {
+    overlaps: Vec<String>,
+    cut: Vec<String>,
+    alert_texts: Vec<String>,
+    decided: Vec<String>,
+}
+
+fn check_at(position: &oa_scope_replay::position::PositionSettings) -> Checked {
+    let (w, h) = (1920u32, 1080u32);
+    let mut out = Checked {
+        overlaps: Vec::new(),
+        cut: Vec::new(),
+        alert_texts: Vec::new(),
+        decided: Vec::new(),
+    };
+    for at in spots(w, h) {
+        let (items, decided) = worst_scene_with(w, h, at, &[], Some(position));
+        out.decided.push(decided);
+        let (wi, hi) = (i32::try_from(w).unwrap(), i32::try_from(h).unwrap());
+        for item in &items {
+            let listed = item.owner == "CA list" || item.owner == "LA list";
+            if listed || item.owner == "lost notice" {
+                out.alert_texts
+                    .push(format!("{}: {}", item.owner, item.text));
+                let (x0, y0, x1, y1) = item.rect;
+                if x0 < 0 || y0 < 0 || x1 > wi || y1 > hi {
+                    out.cut.push(format!("{at:?}: {}", describe_item(item)));
+                }
+            }
+        }
+        for (a, b) in ink_overlaps(&items) {
+            if judge(&a, &b) == Verdict::Covered && !own_mark_under_list(&a, &b) {
+                out.overlaps.push(format!("{at:?}: {}", describe(&a, &b)));
+            }
+        }
+    }
+    out.overlaps.sort();
+    out.overlaps.dedup();
+    out
+}
+
+fn describe_item(i: &Ink) -> String {
+    format!("{} {:?} {:?}", i.owner, i.text, i.rect)
+}
+
+// Derivation: the worst scene (data blocks, a conflict pair, the terrain list, the lost notice and
+// both alert lists at their largest) is built at 1920 x 1080 with 10 px data blocks, and no row of
+// an alert list or the notice is cut by the frame, none is overlapped by another owner's ink.
+// REQ: OA-DSP-127
+#[test]
+fn with_10_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080() {
+    let c = check_at(&POSITION_10);
+    assert!(c.cut.is_empty(), "CUT:\n{}", c.cut.join("\n"));
+    assert!(
+        c.overlaps.is_empty(),
+        "OVERLAPS:\n{}",
+        c.overlaps.join("\n")
+    );
+    assert!(!c.alert_texts.is_empty());
+}
+
+// The same at 17 px data blocks.
+// REQ: OA-DSP-127
+#[test]
+fn with_17_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080() {
+    let c = check_at(&POSITION_17);
+    assert!(c.cut.is_empty(), "CUT:\n{}", c.cut.join("\n"));
+    assert!(
+        c.overlaps.is_empty(),
+        "OVERLAPS:\n{}",
+        c.overlaps.join("\n")
+    );
+}
+
+// Only drawing differs between the two sizes: the same alert rows are listed and the same tracks,
+// flags and alerts are decided.
+// REQ: OA-DSP-127
+#[test]
+fn the_same_alerts_are_listed_and_decided_at_10_px_and_at_17_px() {
+    let (a, b) = (check_at(&POSITION_10), check_at(&POSITION_17));
+    assert!(!a.alert_texts.is_empty());
+    assert_eq!(a.alert_texts, b.alert_texts);
+    assert_eq!(a.decided, b.decided);
+    assert!(a
+        .decided
+        .iter()
+        .all(|d| d.contains("ca_open") || !d.is_empty()));
 }

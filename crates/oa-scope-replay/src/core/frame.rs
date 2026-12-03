@@ -22,29 +22,32 @@ use oa_display::core::list::{
     ALIGN_RIGHT,
 };
 use oa_display::core::ownership::{
-    build_ownership_status, ownership_caps, ownership_status_fits, OwnershipStatus,
+    build_ownership_status_with, ownership_caps, ownership_status_fits_with, OwnershipStatus,
 };
 use oa_display::core::palette;
+use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_display::core::raster::{frame_len, FrameSpec, RenderError};
 use oa_display::core::raster_cache::{
     raster_scratch_new, rasterize_cached, static_cache_bytes, static_cache_new, static_cache_stats,
     RasterScratch, StaticCache, StaticCacheStats, StaticKey,
 };
 use oa_display::core::safety::{
-    build_safety, safety_caps, FeedStatus, SafetyScene, SafetyStats, LAYER_BANNER, LAYER_BANNER_BG,
+    build_safety_with, safety_caps, FeedStatus, SafetyScene, SafetyStats, LAYER_BANNER,
+    LAYER_BANNER_BG,
 };
 use oa_display::core::scene::{
-    build_scene, scene_caps, scene_index, scratch_for, view_new_with_top_inset, SceneIndex,
+    build_scene_with, scene_caps, scene_index, scratch_for, view_new_with_top_inset, SceneIndex,
     SceneStats, Scratch, View, LEGEND_STRIP_PX,
 };
 use oa_display::core::status_area::{
-    build_status_area, build_status_area_at, status_area_caps, StatusAreaInputs, SurveillanceState,
+    build_status_area_at_with, build_status_area_with, status_area_caps, StatusAreaInputs,
+    SurveillanceState,
 };
 use oa_display::core::text::{text_clipped, text_new, text_push_dec, text_push_str, text_str};
 use oa_display::core::traffic::{
-    block_spans_new, build_traffic, build_traffic_marked, build_traffic_spans, caps_add,
-    targets_clear, targets_malformed, targets_new, targets_refused, traffic_caps, BlockMarks,
-    BlockSpans, TargetSet, TrafficBlockPolicy, TrafficStats, TrafficStyle, LAYER_BLOCK,
+    block_spans_new, build_traffic, build_traffic_marked, caps_add, targets_clear,
+    targets_malformed, targets_new, targets_refused, traffic_caps, BlockMarks, BlockSpans,
+    TargetSet, TrafficBlockPolicy, TrafficStats, TrafficStyle, LAYER_BLOCK,
     MAX_TARGET_SYMBOL_RADIUS_PX,
 };
 use oa_safety::inhibit::InhibitTable;
@@ -159,6 +162,9 @@ pub struct Replay {
     /// application that stands other lists at the top of the scope puts them below those. `None`
     /// draws both at the top of the scope, below the reserved top rows.
     pub furniture_tops_px: Option<(i32, i32)>,
+    /// The text sizes every row of a frame is drawn at; today's unless a viewing profile sets
+    /// them. Set before the first frame.
+    pub sizes: TextSizes,
     pub view: View,
     model: Model,
     index: SceneIndex,
@@ -193,6 +199,7 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         furniture_rows: source.furniture_rows,
         furniture_layer: source.furniture_layer,
         furniture_tops_px: source.furniture_tops_px,
+        sizes: source.sizes,
         view: source.view,
         model: source.model.clone(),
         index: source.index.clone(),
@@ -351,6 +358,7 @@ pub fn replay_new_with_top_inset(
         furniture_rows: (0, 0),
         furniture_layer: oa_display::core::traffic::LAYER_BLOCK,
         furniture_tops_px: None,
+        sizes: TEXT_SIZES_TODAY,
         view,
         model,
         index,
@@ -443,7 +451,14 @@ pub(crate) fn replay_build_raw_with_after_gap(
         } else {
             (one_line_bottom, half_span)
         };
-        let scene = build_scene(&mut r.list, &r.model, &r.index, &r.view, &mut r.scratch)?;
+        let scene = build_scene_with(
+            &mut r.list,
+            &r.model,
+            &r.index,
+            &r.view,
+            &mut r.scratch,
+            &r.sizes,
+        )?;
         let traffic = build_traffic(&mut r.list, &r.view.proj, &r.ell, &r.set, &r.cfg.style)?;
 
         let current_positions = raw.fresh_valid_positions;
@@ -610,6 +625,39 @@ pub fn replay_prepare(
     targets_at(store, calls, t_ns, &r.cfg.convert, &r.view.proj, &mut r.set)
 }
 
+/// Sets the text sizes, the data block style and the top inset the frame is drawn with, before
+/// the first frame: the view is made again at `top_inset` (the strip the sizes need) and keeps
+/// its layers, ranges and diagnostics. Nothing is allocated beyond the projection. Refused, and
+/// nothing changed, when the view cannot be made.
+pub fn replay_set_position(
+    r: &mut Replay,
+    sizes: TextSizes,
+    style: TrafficStyle,
+    top_inset: u32,
+) -> Result<(), ReplayError> {
+    let mut view = view_new_with_top_inset(
+        r.cfg.centre_lat_e7,
+        r.cfg.centre_lon_e7,
+        r.cfg.range_nm,
+        r.cfg.width,
+        r.cfg.height,
+        top_inset,
+    )?;
+    view.layers = r.view.layers;
+    view.fix_max_nm = r.view.fix_max_nm;
+    view.terminal_wpt_max_nm = r.view.terminal_wpt_max_nm;
+    view.runway_max_nm = r.view.runway_max_nm;
+    view.non_ifr_airport_max_nm = r.view.non_ifr_airport_max_nm;
+    view.minor_navaid_max_nm = r.view.minor_navaid_max_nm;
+    view.label_max_nm = r.view.label_max_nm;
+    view.major_label_max_nm = r.view.major_label_max_nm;
+    view.diagnostics = r.view.diagnostics;
+    r.view = view;
+    r.sizes = sizes;
+    r.cfg.style = style;
+    Ok(())
+}
+
 /// The second half of a frame, over the targets [`replay_prepare`] put in the set: the same frame
 /// as [`replay_build_with_overlays`], with the alert tags of `marks` on the data blocks.
 pub fn replay_build_prepared(
@@ -629,10 +677,21 @@ pub fn replay_build_prepared(
             oa_display::core::traffic::T_CA_INHIBITED,
         );
     }
-    let scene = build_scene(&mut r.list, &r.model, &r.index, &r.view, &mut r.scratch)?;
+    let scene = build_scene_with(
+        &mut r.list,
+        &r.model,
+        &r.index,
+        &r.view,
+        &mut r.scratch,
+        &r.sizes,
+    )?;
     let policy = safety.and_then(|s| s.traffic_block_policies);
     let traffic = if let Some(marks) = marks {
-        let marks = BlockMarks { policy, ..*marks };
+        let marks = BlockMarks {
+            policy,
+            notice_px: Some(r.sizes.traffic_notice),
+            ..*marks
+        };
         build_traffic_marked(
             &mut r.list,
             &r.view.proj,
@@ -643,14 +702,19 @@ pub fn replay_build_prepared(
             &marks,
         )?
     } else {
-        build_traffic_spans(
+        let marks = BlockMarks {
+            policy,
+            notice_px: Some(r.sizes.traffic_notice),
+            ..BlockMarks::default()
+        };
+        build_traffic_marked(
             &mut r.list,
             &r.view.proj,
             &r.ell,
             &r.set,
             &r.cfg.style,
-            policy,
             &mut r.spans,
+            &marks,
         )?
     };
     let safety_stats = if let Some(s) = safety {
@@ -665,13 +729,21 @@ pub fn replay_build_prepared(
             probe: s.probe,
         };
         if s.use_reserved_status_header {
-            Some(oa_display::core::safety::build_safety_in_reserved_header(
+            Some(
+                oa_display::core::safety::build_safety_in_reserved_header_with(
+                    &mut r.list,
+                    &r.view.proj,
+                    &scene,
+                    &r.sizes,
+                )?,
+            )
+        } else {
+            Some(build_safety_with(
                 &mut r.list,
                 &r.view.proj,
                 &scene,
+                &r.sizes,
             )?)
-        } else {
-            Some(build_safety(&mut r.list, &r.view.proj, &scene)?)
         }
     } else {
         None
@@ -682,11 +754,11 @@ pub fn replay_build_prepared(
         let inputs = status_inputs(r.cfg.range_nm, t_ns, safety_stats.as_ref(), &traffic);
         let coast = if let Some((coast_top, status_top)) = r.furniture_tops_px {
             let coast = build_coast_list_at(&mut r.list, &r.coast, r.coast_omitted, coast_top)?;
-            build_status_area_at(&mut r.list, &r.view.proj, &inputs, status_top)?;
+            build_status_area_at_with(&mut r.list, &r.view.proj, &inputs, status_top, &r.sizes)?;
             coast
         } else {
             let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast, r.coast_omitted)?;
-            build_status_area(&mut r.list, &r.view.proj, &inputs)?;
+            build_status_area_with(&mut r.list, &r.view.proj, &inputs, &r.sizes)?;
             coast
         };
         let end_row = r.list.texts.x.len();
@@ -702,8 +774,8 @@ pub fn replay_build_prepared(
         CoastListStats::default()
     };
     let ownership_clipped = if let Some(status) = ownership {
-        if ownership_status_fits(&r.view.proj, status)? {
-            build_ownership_status(&mut r.list, &r.view.proj, status)?;
+        if ownership_status_fits_with(&r.view.proj, status, &r.sizes)? {
+            build_ownership_status_with(&mut r.list, &r.view.proj, status, &r.sizes)?;
             false
         } else {
             true
