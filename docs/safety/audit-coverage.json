@@ -1,0 +1,314 @@
+{
+  "schema": 1,
+  "classes": [
+    "COVERED",
+    "PARTIAL",
+    "NOT COVERED",
+    "NOT PRIVILEGED",
+    "UNSETTLED"
+  ],
+  "known_silent_audit_writes": [
+    {
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "contains": "let _ = append_entry(audit, &entry_record(event, request, trace, late));",
+      "row": "controller_entry_flight_refusal_after_record"
+    }
+  ],
+  "rows": [
+    {
+      "name": "controller_entry",
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "function": "apply",
+      "class": "COVERED",
+      "action": "ControllerEntry",
+      "verbs": [
+        "ASSIGNED",
+        "UNASSIGNED",
+        "INTERIM",
+        "CLEAR_INTERIM",
+        "HO_OFFER",
+        "HO_ACCEPT",
+        "HO_TAKE",
+        "HO_CANCEL",
+        "UNDO",
+        "ENTER"
+      ],
+      "test": "every_entry_outcome_is_on_the_chain_and_an_append_failure_refuses_the_entry",
+      "reason": "authorize_principal(ControllerEntry) then append before flight_apply_event; append failure refuses the entry. Note: principal is the local actor unit (1 or 2) from a hardcoded registry, role operate; each record says PRINCIPAL UNAUTHENTICATED (OA-UI-026), so no named person yet"
+    },
+    {
+      "name": "controller_entry_without_chain",
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "function": "dispatch_audited",
+      "class": "PARTIAL",
+      "action": "ControllerEntry",
+      "reason": "audit is Option: runtime.entry_audit is None unless the console runner sets it (operator.rs run setup), so COMMAND rows in an input file run by `oa-regional-session run`, and commands::dispatch, apply flight changes with no chain record"
+    },
+    {
+      "name": "controller_entry_flight_refusal_after_record",
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "function": "apply",
+      "class": "PARTIAL",
+      "action": "ControllerEntry",
+      "reason": "the second record 'FLIGHT DATA REFUSED AFTER RECORD' is dropped with `let _ =`: if that append fails the chain says ACCEPTED for an entry that was refused, and nothing says so"
+    },
+    {
+      "name": "controller_entry_take_expired",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "take_expired",
+      "class": "PARTIAL",
+      "action": "ControllerEntry",
+      "reason": "append failure is journaled as 'NOT RECORDED' and the session continues; no flight changes (an expiry), so the loss is a missing record, not a missing gate"
+    },
+    {
+      "name": "ca_suppress_restore_console",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "ca_control",
+      "class": "COVERED",
+      "action": "AlertAcknowledge",
+      "verbs": [
+        "CA_SUPPRESS",
+        "CA_RESTORE"
+      ],
+      "test": "a_console_pair_suppression_marks_both_blocks_and_its_expiry_is_audited",
+      "reason": "goes through regional_ca_control to alert_control::run; refused when the session has no chain. Note: principal is the local actor unit (1 or 2) from a hardcoded registry, role operate; each record says PRINCIPAL UNAUTHENTICATED (OA-UI-026), so no named person yet"
+    },
+    {
+      "name": "alert_control_command",
+      "file": "tools/oa-regional-session/src/alert_control.rs",
+      "function": "run",
+      "class": "COVERED",
+      "action": "AlertAcknowledge",
+      "test": "a_command_whose_audit_record_cannot_be_written_does_not_take_effect",
+      "reason": "pair, group, area inhibit and removal: authorize_principal(AlertAcknowledge), record appended before the table changes, append failure refuses and the table is unchanged. A command from an unregistered or wrong-role principal, or in a sealed window, is refused with no record (denied attempts are not on the chain)"
+    },
+    {
+      "name": "alert_control_automatic_end",
+      "file": "tools/oa-regional-session/src/alert_control.rs",
+      "function": "audit_ended",
+      "class": "PARTIAL",
+      "action": "AlertAcknowledge",
+      "test": "an_expired_suppression_is_audited_once_under_its_principal_at_its_end",
+      "reason": "a suppression that ran out or lost its alert has already ended when its record is appended (after the effect, not before); a failed append leaves the record pending and fails the step via `?` in runtime.rs, so it is loud but late"
+    },
+    {
+      "name": "quarantine_release",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "function": "regional_acknowledge_quarantine_before_commit",
+      "class": "COVERED",
+      "action": "QuarantineRelease",
+      "test": "quarantine_maintainer_appends_before_ack_and_refuses_audit_failure",
+      "reason": "authorize_principal(QuarantineRelease), append_receipt, then queue_acknowledge; append failure returns Err and the queue is unchanged"
+    },
+    {
+      "name": "quarantine_release_flags",
+      "file": "tools/oa-regional-session/src/main.rs",
+      "function": "load_quarantine_principal_registry",
+      "class": "COVERED",
+      "action": "QuarantineRelease",
+      "test": "quarantine_cli_derives_release_role_from_pinned_registry",
+      "reason": "--quarantine-release-* flags: pinned registry, authorize_principal(QuarantineRelease), role claim must match; the release itself is row quarantine_release"
+    },
+    {
+      "name": "adaptation_issue",
+      "file": "tools/oa-adapt/src/cli.rs",
+      "function": "run_issue",
+      "class": "COVERED",
+      "action": "AdaptationIssue",
+      "test": "issue_command_computes_next_version_and_records_field_change",
+      "reason": "pinned registry, authorize_principal(AdaptationIssue), role claim must match, then append_before_commit around the package write; an audit error never writes the package. The issuer and approver in the manifest are separate free-text claims from the audit principal"
+    },
+    {
+      "name": "adaptation_package_unissued",
+      "file": "tools/oa-adapt/src/cli.rs",
+      "function": "run_package",
+      "class": "NOT COVERED",
+      "reason": "writes a version-1 package with no principal and no audit record; verify_current accepts it and no loader (local_inventory, runtime, regional cli) requires the issue metadata, so it can be pinned and loaded as the adaptation in force"
+    },
+    {
+      "name": "adaptation_build_and_diff",
+      "file": "tools/oa-adapt/src/cli.rs",
+      "function": "run_build",
+      "class": "NOT PRIVILEGED",
+      "reason": "writes a candidate snapshot or prints a diff; nothing is in force until a package is pinned (see adaptation_package_unissued)"
+    },
+    {
+      "name": "certification_certify",
+      "file": "tools/oa-certification/src/lib.rs",
+      "function": "record_certification",
+      "class": "COVERED",
+      "action": "Certification",
+      "test": "certification_records_are_audited_and_report_is_generated_from_verified_log",
+      "reason": "authorize_configure_registry_claim (authorize_principal, Configure only) before the request exists; success only after the append receipt; append failure returns Err"
+    },
+    {
+      "name": "certification_append_failure",
+      "file": "tools/oa-certification/src/lib.rs",
+      "function": "authorize_configure_registry_claim",
+      "class": "COVERED",
+      "action": "Certification",
+      "test": "audit_append_failure_returns_no_success_checkpoint",
+      "reason": "the role gate for certify; the append-failure refusal is pinned by the named test"
+    },
+    {
+      "name": "certification_report_and_status",
+      "file": "tools/oa-certification/src/main.rs",
+      "function": "main",
+      "class": "NOT PRIVILEGED",
+      "reason": "pver, report and techops-status read the log and catalog; they append nothing"
+    },
+    {
+      "name": "migration_flip_rollback",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "function": "select_candidate",
+      "class": "PARTIAL",
+      "action": "MigrationFlip",
+      "test": "h1_h5_make_before_break_and_rollback",
+      "reason": "select_candidate and rollback cannot run without a matching audit receipt of role Configure (checked before any selector change), but no shell in tools/ or crates/ calls them or appends that record, authorize_principal is never called (the principal is a non-zero id plus a role mask), and the hazard log says the shell caller is absent"
+    },
+    {
+      "name": "migration_rollback",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "function": "rollback",
+      "class": "PARTIAL",
+      "action": "MigrationRollback",
+      "test": "h1_h5_make_before_break_and_rollback",
+      "reason": "as migration_flip_rollback: receipt required, no shell caller, no registry lookup"
+    },
+    {
+      "name": "migration_shadow",
+      "file": "crates/oa-migration-shadow/src/lib.rs",
+      "function": "compare",
+      "class": "NOT PRIVILEGED",
+      "reason": "shadow comparison only reads source records and reports dispositions; selecting the candidate is the switch"
+    },
+    {
+      "name": "vulnerability_intake",
+      "file": "crates/oa-audit-core/src/lib.rs",
+      "function": "authorize",
+      "class": "NOT COVERED",
+      "action": "VulnerabilityIntake",
+      "reason": "the role table defines the action, nothing in tools/ or crates/ takes it or appends it: no intake shell exists"
+    },
+    {
+      "name": "vulnerability_disposition",
+      "file": "crates/oa-audit-core/src/lib.rs",
+      "function": "authorize",
+      "class": "NOT COVERED",
+      "action": "VulnerabilityDisposition",
+      "reason": "the role table defines the action (Configure), no code takes it or appends it: no disposition shell exists"
+    },
+    {
+      "name": "runway_assignment",
+      "file": "crates/oa-audit-core/src/lib.rs",
+      "function": "authorize",
+      "class": "NOT COVERED",
+      "action": "RunwayAssignment",
+      "reason": "the role table defines the action, no code takes it or appends it; oa-runway has no operator entry point"
+    },
+    {
+      "name": "verify_audit_log",
+      "file": "crates/oa-audit-log/src/bin/oa-audit-verify.rs",
+      "function": "main",
+      "class": "NOT PRIVILEGED",
+      "action": "Verify",
+      "reason": "verification and the opt-in watch mode only read the log"
+    },
+    {
+      "name": "console_actor",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "action",
+      "class": "NOT PRIVILEGED",
+      "verbs": [
+        "ACTOR"
+      ],
+      "reason": "picks which local unit later entries are attributed to; authorization is checked per entry (rows controller_entry, ca_suppress_restore_console). Both units are operate and unauthenticated, so this is a self-claim"
+    },
+    {
+      "name": "console_flow",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "action",
+      "class": "NOT PRIVILEGED",
+      "verbs": [
+        "NEXT",
+        "QUIT"
+      ],
+      "reason": "advance the recorded replay or end the console; no flight, alert or adaptation state changes"
+    },
+    {
+      "name": "console_select_preview",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "select",
+      "class": "NOT PRIVILEGED",
+      "verbs": [
+        "SELECT",
+        "PREVIEW"
+      ],
+      "reason": "selection and the preview of an entry are display state; a preview sends nothing"
+    },
+    {
+      "name": "console_view_aids",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "ctl",
+      "class": "NOT PRIVILEGED",
+      "verbs": [
+        "RBL",
+        "HALO",
+        "SEP",
+        "TRAIL",
+        "LOOK",
+        "CLEAR"
+      ],
+      "reason": "controller aids drawn on the actor's own scope (range bearing, halo, separation, trail length, quick look); runtime.regional_ctl_apply touches no flight, alert or queue"
+    },
+    {
+      "name": "demo_workstation_entries",
+      "file": "crates/oa-workstation/src/lib.rs",
+      "function": "execute_prototype_entry",
+      "class": "NOT PRIVILEGED",
+      "reason": "used only by oa-demo-engine on synthetic scenario state, never a live session or real flight data"
+    },
+    {
+      "name": "review_view_flag",
+      "file": "tools/oa-regional-session/src/cli.rs",
+      "function": "run_session_with_profile_options_and_quarantine_release",
+      "class": "NOT PRIVILEGED",
+      "reason": "--review-view chooses which map layout the output frames use"
+    },
+    {
+      "name": "flight_recording_replay",
+      "file": "crates/oa-flight-sfdps/src/main.rs",
+      "function": "main",
+      "class": "NOT PRIVILEGED",
+      "reason": "replays recordings into a flight record for evidence; --audit-to writes replay observations, not the principal audit chain"
+    },
+    {
+      "name": "scope_render_tools",
+      "file": "crates/oa-display/src/bin/oa-scope.rs",
+      "function": "main",
+      "class": "NOT PRIVILEGED",
+      "reason": "renders images; oa-scope-replay, oa-demo-runner, oa-sensorsim, oa-replay, oa-adsb-clip and regional-scale-load are the same kind (offline render, replay, simulation or measurement into new output paths)"
+    },
+    {
+      "name": "feed_recording",
+      "file": "crates/oa-feed/src/main.rs",
+      "function": "main",
+      "class": "UNSETTLED",
+      "reason": "the flags can start recording of the feed; whether a person's choice to record or not record needs a principal was not settled in this pass, and this binary has no audit call"
+    },
+    {
+      "name": "recording_import",
+      "file": "tools/oa-regional-session/src/bin/regional-recording-import.rs",
+      "function": "main",
+      "class": "UNSETTLED",
+      "reason": "importer that creates new evidence directories from recordings; not read beyond its header (no audit or principal symbol in the file)"
+    },
+    {
+      "name": "recovery_worker",
+      "file": "tools/oa-regional-session/src/bin/regional-recovery-worker.rs",
+      "function": "main",
+      "class": "NOT PRIVILEGED",
+      "reason": "test-only fault-injection worker for synthetic runtime recovery, per its own header"
+    }
+  ]
+}
