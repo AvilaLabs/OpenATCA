@@ -52,7 +52,7 @@
 //! resume an exact completed PPM prefix with `--resume-raw-publication` and a verified prior
 //! witness; it recomputes from the beginning and stores no process or tracker checkpoint.
 
-use crate::adapt::{callsigns_from_reports, meas_index, row_columns_with_meas, ColumnBuf};
+use crate::adapt::{callsigns_from_reports, row_columns, ColumnBuf};
 use crate::ca::{replay_ca_cycle, replay_ca_marks, replay_ca_new, replay_ca_status};
 use crate::core::position::{
     check_position_fit, parse_position_profile, position_sizes, position_style, PositionSettings,
@@ -82,7 +82,7 @@ use oa_sha256::to_hex;
 use oa_track::adsb::{adsb_measurements, AdsbStats, LIVE_ADSB_CONFIG};
 use oa_track::scoring::{interval_stats, scoring_config};
 use oa_track::{
-    output_clear, output_len, output_new, tracker_advance, tracker_new, tracker_stats,
+    output_clear, output_len, output_new_with_meas, tracker_advance, tracker_new, tracker_stats,
     tracker_update, DEFAULT_CONFIG, REFUSE_KINDS, REFUSE_NAMES,
 };
 use std::fmt;
@@ -808,17 +808,13 @@ pub fn track_window_counted(
         None => DEFAULT_CONFIG,
     };
     let mut t = tracker_new(&cfg).map_err(|e| failed("tracker", e))?;
-    let mut scratch = output_new(cfg.out_capacity);
+    // The table records the time of the newest measurement applied to each track (OA-TRK-430).
+    let mut scratch = output_new_with_meas(cfg.out_capacity);
     let mut store = RowStore::default();
     let mut colbuf = ColumnBuf::default();
-    let meas_at = meas_index(&meas);
     let mut keep = |store: &mut RowStore, out: &oa_track::TrackOutput| -> Result<(), CliError> {
-        let st = store_add(
-            store,
-            &row_columns_with_meas(out, &mut colbuf, &meas_at),
-            keep_from_ns,
-        )
-        .map_err(|e| failed("tracker rows", e))?;
+        let st = store_add(store, &row_columns(out, &mut colbuf), keep_from_ns)
+            .map_err(|e| failed("tracker rows", e))?;
         store_stats_add(&mut sum.store, &st);
         Ok(())
     };

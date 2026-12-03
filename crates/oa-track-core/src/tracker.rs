@@ -76,12 +76,12 @@ use crate::time_gate::{
     RUN_BUF,
 };
 use crate::types::{
-    check_config, ident_conflict_level, log_new, output_push, Measurement, OutRow, PredictError,
-    TrackError, TrackLog, TrackOutput, TrackerConfig, TrackerStats, END_DROPPED, END_FLUSHED,
-    END_TENTATIVE, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_COAST,
-    O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES,
-    O_REACQUIRED, O_TICK, O_UNCERTAIN, RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS,
-    REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
+    check_config, ident_conflict_level, log_new, output_push_meas, Measurement, OutRow,
+    PredictError, TrackError, TrackLog, TrackOutput, TrackerConfig, TrackerStats, END_DROPPED,
+    END_FLUSHED, END_TENTATIVE, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS,
+    O_COAST, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED,
+    O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN, RADAR_KEY_BASE, REF_ALTITUDE,
+    REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
 };
 use crate::vfilter::{VFilter, VModel};
 
@@ -1051,7 +1051,10 @@ fn emit_kind(
     if col(&t.code_conflict, slot, 0) != 0 {
         row.flags |= O_CODE_CONFLICT;
     }
-    output_push(out, &row);
+    // The newest measurement applied to the track, as the tracker itself holds it (OA-TRK-430);
+    // 0 when it has none. A time later than the row's is read as unknown by the consumer.
+    let meas_ns = col(&t.last_ns, slot, 0);
+    output_push_meas(out, &row, meas_ns);
 }
 
 fn track_is_coasting(t: &Tracker, slot: usize, at_ns: i64) -> bool {
@@ -1569,6 +1572,7 @@ fn restore_track_txn(t: &mut Tracker, slot: usize, snapshot: TrackTxn) {
 struct OutputTxn {
     overflow: u64,
     lens: [usize; 19],
+    meas_len: usize,
 }
 // Private rollback snapshot: host-sized vector lengths are never serialized or exposed.
 
@@ -1596,6 +1600,7 @@ fn output_txn(out: &TrackOutput) -> OutputTxn {
             out.mu_v.len(),
             out.flags.len(),
         ],
+        meas_len: out.meas_ns.len(),
     }
 }
 
@@ -1622,6 +1627,7 @@ fn restore_output_txn(out: &mut TrackOutput, snapshot: OutputTxn) {
     out.mu_h.truncate(mu_h);
     out.mu_v.truncate(mu_v);
     out.flags.truncate(flags);
+    out.meas_ns.truncate(snapshot.meas_len);
 }
 
 /// What [`decide`] did with a measurement.
@@ -3271,10 +3277,46 @@ mod tests {
 
         let mut full = output_new(1);
         let existing = tracker_predict(&t, ADDR, now_ns).unwrap().0;
-        output_push(&mut full, &existing);
+        crate::types::output_push(&mut full, &existing);
         assert!(tracker_snapshot_at(&mut t, now_ns, &mut full));
         assert_eq!(full.overflow, 1);
         assert_eq!(full.t_ns.len(), 1);
+    }
+
+    // Kills mutation: write the row's time instead of the last applied report's, write 0, omit the
+    // column from the rollback snapshot.
+    // REQ: OA-TRK-430
+    #[test]
+    fn rows_carry_the_last_applied_report_time_and_a_rollback_drops_the_column_with_the_rows() {
+        let c = cfg(2, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = crate::types::output_new_with_meas(c.out_capacity);
+        let mut first = at(0, 0, 100.0);
+        first.flags |= M_HAS_VEL;
+        first.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+        let mut second = at(1, 900, 100.0);
+        second.flags |= M_HAS_VEL;
+        second.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+        tracker_update(&mut t, &first, &mut out);
+        tracker_update(&mut t, &second, &mut out);
+        assert!(tracker_is_confirmed(&t, ADDR));
+        // The measurement row is at the report's own time; a tick 2 s later holds the same time.
+        let rows = out.t_ns.len();
+        assert_eq!(out.meas_ns.len(), rows);
+        assert_eq!(out.meas_ns.last().copied(), Some(second.toa_ns));
+        tracker_advance(&mut t, second.toa_ns + 2 * S, &mut out);
+        assert!(out.t_ns.len() > rows);
+        assert_eq!(out.meas_ns.len(), out.t_ns.len());
+        assert_eq!(out.t_ns.last().copied(), Some(second.toa_ns + 2 * S));
+        assert_eq!(out.meas_ns.last().copied(), Some(second.toa_ns));
+        // The rollback snapshot covers the column.
+        let snapshot = output_txn(&out);
+        assert_eq!(snapshot.meas_len, out.meas_ns.len());
+        tracker_advance(&mut t, second.toa_ns + 4 * S, &mut out);
+        assert!(out.meas_ns.len() > snapshot.meas_len);
+        restore_output_txn(&mut out, snapshot);
+        assert_eq!(out.meas_ns.len(), snapshot.meas_len);
+        assert_eq!(out.meas_ns.len(), out.t_ns.len());
     }
 
     // Kills reversing the pending-reacquisition condition in the Snapshot output path.

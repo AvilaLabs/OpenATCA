@@ -1134,7 +1134,8 @@
     "OA-FLT-063",
     "OA-DSP-128",
     "OA-DSP-127",
-    "OA-DSP-129"
+    "OA-DSP-129",
+    "OA-TRK-430"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -7336,7 +7337,8 @@
         "OA-DSP-126",
         "OA-DSP-128",
         "OA-DSP-127",
-        "OA-DSP-129"
+        "OA-DSP-129",
+        "OA-TRK-430"
       ],
       "source_refs": [
         {
@@ -7589,6 +7591,26 @@
           "requirement_id": "OA-DSP-129",
           "file": "crates/oa-display/tests/coast_list.rs",
           "test_name": "the_rows_are_drawn_at_the_size_given_on_the_pitch_that_follows_it"
+        },
+        {
+          "requirement_id": "OA-TRK-430",
+          "file": "crates/oa-scope-replay/tests/tracker_meas_time.rs",
+          "test_name": "every_row_carries_the_time_of_the_last_applied_report_and_a_refused_one_is_never_it"
+        },
+        {
+          "requirement_id": "OA-TRK-430",
+          "file": "crates/oa-scope-replay/tests/tracker_meas_time.rs",
+          "test_name": "a_table_made_without_the_column_carries_nothing_and_the_rows_show_old_unknown"
+        },
+        {
+          "requirement_id": "OA-TRK-430",
+          "file": "crates/oa-track-core/src/types.rs",
+          "test_name": "the_measurement_time_column_is_filled_only_when_asked_and_stays_aligned"
+        },
+        {
+          "requirement_id": "OA-TRK-430",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "rows_carry_the_last_applied_report_time_and_a_rollback_drops_the_column_with_the_rows"
         }
       ],
       "proof_refs": []
@@ -20832,6 +20854,12 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "Alert list rows left at 10 px under a profile that asks for larger text, or a list cut by a frame too small for it, hides the alert it names."
+    },
+    {
+      "id": "OA-TRK-430",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "A track whose later reports were all refused, shown with the age of a report it never used, looks fresher than it is; the age is taken from the last report applied, and a missing time shows OLD?."
     }
   ],
   "unresolved_requirement_assessments": []

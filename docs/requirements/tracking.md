@@ -718,3 +718,12 @@ This check is a library. No product binary runs it yet, and it never removes or 
   - **Limits.** Codes ending in 00, 1200, and absent, garbled or invalid codes never count, so the flag can't
     see two aircraft on the same code or with no code (OA-TRK-323). The flag is above the low byte, so the
     canonical row, the output digest and spill files don't hold it, and no scope draws it yet.
+- **OA-TRK-430** A tracker output table made with `output_new_with_meas` carries one more column, `meas_ns`, with one
+  entry per row: the time of the newest measurement the tracker applied to the track when it wrote the row, taken
+  from the track's own last-update time. A measurement the tracker refused (position gate, plausibility, a failed
+  numerical step) is never in it, and a row of a track that has applied none holds 0 (unknown). A table made with
+  `output_new` has no such column: nothing is reserved, filled or checkpointed for it, and no other column, digest,
+  track log or checkpoint changes. The column is cleared with the rows, rolled back with them and copied by the
+  checkpoint, and it is not part of the output digest.
+  - **Use.** The stand-alone replay asks for it, so its rows age from the last applied report (OA-DSP-099). No
+    regional session asks for it yet; it gives its own times.

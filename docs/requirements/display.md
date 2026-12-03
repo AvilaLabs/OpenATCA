@@ -895,7 +895,10 @@ frame of their feed has been fed (as the ADS-B table is).
   doubt tag `OLD` with its age in whole seconds, shown `99+` from 100 s. A target whose measurement
   time is missing, later than the frame time, or not computable carries `OLD?`. The age is measured
   from the last measurement applied to the track, never from the predicted state time. Neither
-  mark changes conflict alert evaluation or track retirement.
+  mark changes conflict alert evaluation or track retirement. The stand-alone replay takes the time
+  from the tracker's own output column (OA-TRK-430), so a report the tracker refused never makes a
+  track look fresher; a row with no such time shows `OLD?`, and the newest measurement heard from the
+  address stands in only for a table that has no column.
 - **OA-DSP-100** Each target's data block rows are the rows the traffic build wrote for that target,
   recorded while it draws them, never found by screen position. Targets at any spacing, including
   exactly one block row apart in a column, keep their own rows through declutter, and a frame with
