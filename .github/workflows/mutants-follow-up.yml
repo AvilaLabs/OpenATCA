@@ -15,8 +15,11 @@ on:
 permissions:
   contents: read
 env:
-  MUTANTS_PER_SHARD: 40
-  MUTANTS_MAX_SHARDS: 40
+  # A session-crate mutant takes about 5 minutes (about 40 s to build and 4 min of tests, run of
+  # 757f8c9, 3 Dec 2026), not the 15 s ci.yml assumes, so 40 a shard ran past the 120-minute limit.
+  # 15 a shard is about 75 minutes.
+  MUTANTS_PER_SHARD: 15
+  MUTANTS_MAX_SHARDS: 100
 jobs:
   mutants-plan:
     runs-on: ubuntu-24.04
@@ -63,7 +66,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 20
       matrix:
         shard: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
     steps:
