@@ -795,18 +795,18 @@ pub fn build_surveillance_lost_with(
     proj: &Projection,
     sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
-    build_surveillance_lost_clear_of(l, proj, sizes, i32::MIN)
+    build_surveillance_lost_clear_of(l, proj, sizes, None)
 }
 
-/// [`build_surveillance_lost_with`] with the word's top no higher than `least_top_px` pixels from
-/// the top of the frame: a caller that has drawn rows the centred word would cover moves it below
-/// them. A `least_top_px` at or above the centred position is the only thing that moves it, so a
-/// frame with nothing in the way is drawn as before.
+/// [`build_surveillance_lost_with`] with the word's top `clear_top_px` pixels from the top of the
+/// frame: a caller whose rows the centred word would cover moves it below them. With none, or
+/// where the word doesn't fit below that line, it's centred as before: it's never left out, and
+/// a small frame never costs the controller the picture.
 pub fn build_surveillance_lost_clear_of(
     l: &mut DisplayList,
     proj: &Projection,
     sizes: &TextSizes,
-    least_top_px: i32,
+    clear_top_px: Option<i32>,
 ) -> Result<(), DisplayError> {
     let size = sizes.surveillance_lost;
     let width_px = i64::from(text_width_units(SURVEILLANCE_LOST_TEXT.len())) * i64::from(size)
@@ -820,16 +820,10 @@ pub fn build_surveillance_lost_clear_of(
     let centre_y =
         i32::try_from((u64::from(proj.top_inset) + u64::from(proj.height)) / 2).unwrap_or(i32::MAX);
     let centred_top = centre_y.saturating_sub(i32::from(size) / 2);
-    let top = if least_top_px > centred_top {
-        least_top_px
-    } else {
-        centred_top
+    let top = match clear_top_px {
+        Some(t) if i64::from(t) + i64::from(size) <= i64::from(proj.height) => t,
+        _ => centred_top,
     };
-    if i64::from(top) + i64::from(size) > i64::from(proj.height) {
-        return Err(DisplayError::BadView(
-            "surveillance lost text does not fit below the alert lists",
-        ));
-    }
     push_text(
         l,
         (px(centre_x), px(top)),

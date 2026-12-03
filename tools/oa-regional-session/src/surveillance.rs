@@ -6453,7 +6453,8 @@ fn surveillance_present_controls_inner(
 
 /// Draws the `SURVEILLANCE LOST` notice centred in the scope, or, when the rows of an alert list
 /// stand where the centred notice would cover them, below the lowest of those rows. The lists
-/// never move; a notice that cannot fit below them is an error, not a covered alert.
+/// never move. Where the frame has no room below them the notice stays centred, over the rows:
+/// it's never left out and the frame is never refused for it.
 fn append_lost_notice(
     list: &mut DisplayList,
     proj: &oa_display::core::project::Projection,
@@ -6472,7 +6473,7 @@ fn append_lost_notice(
         u32::from(size) + 2,
     );
     let first_row_y = (inset + CA_LIST_MARGIN_PX) * 16;
-    let mut least_top = i32::MIN;
+    let mut clear_top: Option<i32> = None;
     for row in 0..list.texts.x.len() {
         // Only the rows of the two alert lists: their size and layer, at their own columns and on
         // their rows' pitch.
@@ -6498,15 +6499,16 @@ fn append_lost_notice(
             && b.y0 + 2 < notice.y1 - 2
             && notice.y0 + 2 < b.y1 - 2;
         // The notice's padded bounds start 2 px above its anchor.
-        if covered && b.y1 + 2 > least_top {
-            least_top = b.y1 + 2;
+        if covered {
+            let below = b.y1 + 2;
+            clear_top = Some(clear_top.map_or(below, |t| t.max(below)));
         }
     }
     oa_display::core::safety::build_surveillance_lost_clear_of(
         list,
         proj,
         &oa_display::core::profile::TEXT_SIZES_TODAY,
-        least_top,
+        clear_top,
     )
     .map_err(err)
 }

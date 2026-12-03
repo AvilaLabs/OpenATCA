@@ -1125,7 +1125,8 @@
     "OA-FLT-060",
     "OA-CA-062",
     "OA-DSP-122",
-    "OA-DSP-123"
+    "OA-DSP-123",
+    "OA-DSP-124"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -7207,19 +7208,20 @@
     {
       "id": "HZ-DISPLAY-002",
       "function": "traffic_and_safety_status_display",
-      "cause": "Text is drawn too small for the viewing distance, too dim for its background, or cut by a frame that is too small for it.",
+      "cause": "Text is drawn too small for the viewing distance, too dim for its background, cut by a frame that is too small for it, or over another indication.",
       "effect": "A controller may miss or misread a traffic, alert or status indication that is present on the scope.",
       "severity_class": "Catastrophic",
       "severity_status": "engineering_candidate",
       "severity_rationale": "An unreadable warning can contribute to a missed warning or a loss of separation, as a missing one can; probability and facility classification remain open.",
       "mitigation_requirement_ids": [
         "OA-DSP-122",
-        "OA-DSP-123"
+        "OA-DSP-123",
+        "OA-DSP-124"
       ],
       "source_refs": [
         {
           "document": "REQUIREMENTS.md",
-          "locator": "OA-DSP-122 and OA-DSP-123 in the owning functional sections"
+          "locator": "OA-DSP-122 through OA-DSP-124 in the owning functional sections"
         }
       ],
       "verification_refs": [
@@ -7242,6 +7244,21 @@
           "requirement_id": "OA-DSP-123",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "a_brightness_below_the_floor_or_off_a_step_is_refused_at_startup_by_name"
+        },
+        {
+          "requirement_id": "OA-DSP-124",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "the_lost_notice_moves_below_a_full_alert_list_and_stays_centred_for_a_shorter_one"
+        },
+        {
+          "requirement_id": "OA-DSP-124",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "nothing_covers_an_alert_in_the_worst_frames"
+        },
+        {
+          "requirement_id": "OA-DSP-124",
+          "file": "crates/oa-display/tests/safety.rs",
+          "test_name": "the_lost_notice_goes_where_it_is_asked_while_it_fits_and_is_centred_otherwise"
         }
       ],
       "proof_refs": []
@@ -20329,6 +20346,12 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "A display dimmed below readable contrast hides alerts."
+    },
+    {
+      "id": "OA-DSP-124",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "A status notice drawn over an alert row hides the aircraft the alert is about."
     }
   ],
   "unresolved_requirement_assessments": []
