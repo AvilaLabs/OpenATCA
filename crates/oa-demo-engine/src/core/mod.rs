@@ -19,7 +19,8 @@ use oa_display::core::{
     traffic::{
         caps_add, targets_clear, targets_new, targets_push, traffic_caps, Target, TargetSet,
         TrafficError, DEFAULT_STYLE, IDENT_UNKNOWN, MAX_TRAIL, NO_ALT, NO_IDENT, NO_REACQ,
-        NO_VRATE, T_COAST, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MOVE_UNCONFIRMED, T_UNCERTAIN,
+        NO_VRATE, T_COAST, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MOVE_UNCONFIRMED,
+        T_TWO_AIRCRAFT, T_UNCERTAIN,
     },
     workstation::{build_r_side, r_side_overlay_caps, RSideFrame},
 };
@@ -36,8 +37,8 @@ use oa_safety::{
 use oa_track_core::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_live_iter, tracker_new,
     tracker_predict, tracker_update, Measurement, TrackOutput, Tracker, TrackerConfig,
-    DEFAULT_CONFIG, M_HAS_VEL, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
-    O_MOVE_UNCONFIRMED, O_UNCERTAIN, RATE_KNOWN_MAX_STD_FPS,
+    DEFAULT_CONFIG, M_HAS_VEL, O_COAST, O_CODE_CONFLICT, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
+    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_UNCERTAIN, RATE_KNOWN_MAX_STD_FPS,
 };
 use oa_workstation::{
     execute_prototype_entry, position_new, Context, Coordination, EntryReceipt, Position, R_SIDE,
@@ -1112,19 +1113,7 @@ impl DemoEngine {
             } else {
                 NO_ALT
             };
-            // Every tracker doubt has a bit of its own on the target (S3).
-            let mut flags = 0;
-            for (from, to) in [
-                (O_COAST, T_COAST),
-                (O_UNCERTAIN, T_UNCERTAIN),
-                (O_MOVE_UNCONFIRMED, T_MOVE_UNCONFIRMED),
-                (O_IDENTITY_UNCONFIRMED, T_IDENTITY_UNCONFIRMED),
-                (O_LOW_QUALITY, T_LOW_QUALITY),
-            ] {
-                if row.flags & from != 0 {
-                    flags |= to;
-                }
-            }
+            let flags = target_flags(row.flags);
             // The rate is shown only when the tracker stands behind it; otherwise it is unknown.
             // The variance against the square of the limit: the same test as the replay adapter's, with no root.
             // A negative or NaN variance is unknown, as the adapter's root of it is.
@@ -1257,6 +1246,25 @@ pub fn encode_frame_packet(frame: &FrameView<'_>, out: &mut [u8]) -> Result<[u8;
         )))?
         .copy_from_slice(frame.pixels);
     Ok(oa_sha256::core::sha256::sha256(out))
+}
+
+/// The display target's `T_*` bits for a tracker row's `O_*` flags: every tracker doubt has a bit of
+/// its own on the target (S3). A further doubt bit joins as one more pair.
+fn target_flags(o: u16) -> u16 {
+    let mut flags = 0;
+    for (from, to) in [
+        (O_COAST, T_COAST),
+        (O_UNCERTAIN, T_UNCERTAIN),
+        (O_MOVE_UNCONFIRMED, T_MOVE_UNCONFIRMED),
+        (O_IDENTITY_UNCONFIRMED, T_IDENTITY_UNCONFIRMED),
+        (O_CODE_CONFLICT, T_TWO_AIRCRAFT),
+        (O_LOW_QUALITY, T_LOW_QUALITY),
+    ] {
+        if o & from != 0 {
+            flags |= to;
+        }
+    }
+    flags
 }
 
 fn synthetic_address(index: u16) -> u32 {
@@ -1878,7 +1886,42 @@ fn hid_ascii(usage: u32, modifiers: u32) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hid_ascii, normalize_host_key_modifiers};
+    use super::{hid_ascii, normalize_host_key_modifiers, target_flags};
+    use oa_display::core::traffic::{
+        T_COAST, T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MOVE_UNCONFIRMED, T_TWO_AIRCRAFT,
+        T_UNCERTAIN,
+    };
+    use oa_track_core::{
+        O_COAST, O_CODE_CONFLICT, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
+        O_MOVE_UNCONFIRMED, O_TICK, O_UNCERTAIN,
+    };
+
+    // Every tracker doubt reaches the target as its own bit, `O_CODE_CONFLICT` (512, above the low
+    // byte) as the two-aircraft bit; the tick and altitude bits are no doubt.
+    // REQ: OA-DSP-131
+    #[test]
+    fn each_tracker_doubt_flag_maps_to_its_own_target_bit() {
+        let pairs = [
+            (O_COAST, T_COAST),
+            (O_UNCERTAIN, T_UNCERTAIN),
+            (O_MOVE_UNCONFIRMED, T_MOVE_UNCONFIRMED),
+            (O_IDENTITY_UNCONFIRMED, T_IDENTITY_UNCONFIRMED),
+            (O_CODE_CONFLICT, T_TWO_AIRCRAFT),
+            (O_LOW_QUALITY, T_LOW_QUALITY),
+        ];
+        assert_eq!(O_CODE_CONFLICT, 512);
+        let mut all_o = 0;
+        let mut all_t = 0;
+        for (o, t) in pairs {
+            assert_eq!(target_flags(o), t);
+            assert_eq!(target_flags(o | O_TICK | O_HAS_ALT), t);
+            all_o |= o;
+            all_t |= t;
+        }
+        assert_eq!(target_flags(all_o), all_t);
+        assert_eq!(all_t.count_ones(), 6);
+        assert_eq!(target_flags(O_TICK | O_HAS_ALT), 0);
+    }
 
     #[test]
     fn host_modifier_mapping_preserves_all_sixteen_masks_and_shift_semantics() {

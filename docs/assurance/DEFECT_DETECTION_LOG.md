@@ -61,3 +61,4 @@ it first.
 | 2026-12-03 | A range line, ring or separation tool on an aircraft that is not on the scope answered SET and drew nothing | Unit or integration test (the response time measurement's stricter check) | 97ca2ad (OA-DSP-117) |
 | 2026-12-03 | A flight's beacon code came back only when its table slot was reclaimed, which happens when the table is full, against OA-FLT-048; a test asserted the wrong behaviour. No program loaded a bank yet | Review (of the code bank wiring) | c6ce49a, 00ca9d6 |
 | 2026-12-03 | A flight refused a beacon code could stay without one while codes were free, until its own next operation | Review (of the code bank wiring) | 00ca9d6 |
+| 2026-12-03 | A memory test took every page it had not touched to be absent, so it failed on a GitHub machine that had backed about 2,500 more; nothing was wrong in the product | Mutation testing (its unmutated baseline run, after landing) | this commit (OA-REG-070) |

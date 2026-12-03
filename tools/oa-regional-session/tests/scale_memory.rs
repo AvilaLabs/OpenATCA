@@ -234,72 +234,79 @@ fn scale_memory_tsv_has_a_header_and_twelve_columns_per_structure() {
     assert!(text.contains("\npeak_tentative_tracks\t"));
 }
 
-/// True when the kernel may back a touched page with a huge page, which the pagemap then reports
-/// as every small page of it present: the page counts below would not hold.
-fn huge_pages_always() -> bool {
-    std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled")
-        .is_ok_and(|text| text.contains("[always]"))
-}
-
 const PAGE: u64 = PAGE_BYTES as u64;
 
-// REQ: OA-REG-070
+/// The resident bytes of the pages `[start, start + len)` touches, read one page entry at a time
+/// with this test's own arithmetic. `None` where the pagemap can't be read.
+fn resident_by_hand(start: usize, len: usize) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open("/proc/self/pagemap").ok()?;
+    let mut pages = 0u64;
+    let mut at = start / PAGE_BYTES;
+    while len > 0 && at * PAGE_BYTES < start + len {
+        let mut entry = [0u8; 8];
+        file.seek(SeekFrom::Start(at as u64 * 8)).ok()?;
+        file.read_exact(&mut entry).ok()?;
+        // Bit 63 is present and bit 62 is swapped: the top two bits of the last byte.
+        if entry[7] >= 0x40 {
+            pages += 1;
+        }
+        at += 1;
+    }
+    Some(pages * PAGE)
+}
 
+// REQ: OA-REG-070
 #[test]
 fn scale_resident_counts_exactly_the_touched_pages_and_both_sides_of_each_boundary() {
-    if huge_pages_always() {
-        return;
-    }
-    // 40 MiB: past glibc's largest mmap threshold, so the pages start untouched.
+    // 40 MiB: past glibc's largest mmap threshold, so the pages start untouched. The kernel may
+    // still back more of them than were touched (huge pages, a sandbox), so every range is held
+    // to an independent page-by-page count, and to the exact page numbers where only the touched
+    // pages are there.
     let pages = 10_240usize;
     let mut buf: Vec<u8> = Vec::with_capacity((pages + 1) * PAGE_BYTES);
     let base = buf.as_ptr() as usize;
     let offset = (PAGE_BYTES - base % PAGE_BYTES) % PAGE_BYTES;
     let start = base + offset;
-    let touched = [0usize, 1, 7, 100, 5000];
     let spare = buf.spare_capacity_mut();
-    for page in touched {
+    for page in [0usize, 1, 7, 100, 5000] {
         spare[offset + page * PAGE_BYTES].write(1);
     }
     let map = Pagemap::default();
-    // Some kernels and sandboxes map a fresh allocation fully resident; the untouched-page
-    // counts below only mean something where untouched pages read as absent.
-    if map.resident_bytes(start + 8 * PAGE_BYTES, 92 * PAGE_BYTES) != 0 {
+    // (start, length, resident pages when only the five touched pages are there)
+    let ranges = [
+        // Exactly 5 of the 10,240 pages, and none of an empty range.
+        (start, pages * PAGE_BYTES, 5u64),
+        (start, 0, 0),
+        // A range ending on page 100's first byte leaves it out, one byte more takes it in.
+        (start, 100 * PAGE_BYTES, 3),
+        (start, 100 * PAGE_BYTES + 1, 4),
+        // The last byte of page 0 sees page 0; pages 2 to 6 hold none, one byte more reaches 7.
+        (start + PAGE_BYTES - 1, 1, 1),
+        (start + 2 * PAGE_BYTES, 5 * PAGE_BYTES, 0),
+        (start + 2 * PAGE_BYTES, 5 * PAGE_BYTES + 1, 1),
+        // From the middle of page 0 to the middle of page 1 sees both.
+        (start + PAGE_BYTES / 2, PAGE_BYTES, 2),
+        // Untouched pages 8 to 99.
+        (start + 8 * PAGE_BYTES, 92 * PAGE_BYTES, 0),
+    ];
+    let Some(all) = resident_by_hand(start, pages * PAGE_BYTES) else {
         return;
+    };
+    assert!(all >= 5 * PAGE, "the five touched pages are there: {all}");
+    for (from, len, touched) in ranges {
+        // The kernel can add pages between two reads: take a count that held still.
+        let settled = (0..100).find_map(|_| {
+            let before = resident_by_hand(from, len)?;
+            let counted = map.resident_bytes(from, len);
+            (resident_by_hand(from, len)? == before).then_some((counted, before))
+        });
+        let (counted, by_hand) = settled.expect("the page table holds still");
+        assert_eq!(counted, by_hand, "{from:#x} + {len}");
+        if all == 5 * PAGE {
+            assert_eq!(counted, touched * PAGE, "{from:#x} + {len}");
+        }
     }
-    // Exactly k = 5 of the n = 10,240 pages.
-    assert_eq!(map.resident_bytes(start, pages * PAGE_BYTES), 5 * PAGE);
-    // An empty range counts nothing.
-    assert_eq!(map.resident_bytes(start, 0), 0);
-    // Page 100 is the fourth touched page: a range ending on its first byte's page boundary
-    // leaves it out, one byte more takes it in.
-    assert_eq!(map.resident_bytes(start, 100 * PAGE_BYTES), 3 * PAGE);
-    assert_eq!(map.resident_bytes(start, 100 * PAGE_BYTES + 1), 4 * PAGE);
-    // A range starting on the last byte of page 0 sees page 0; one starting on the first byte of
-    // page 2 and ending before page 7 sees none, and one byte more reaches page 7.
-    assert_eq!(map.resident_bytes(start + PAGE_BYTES - 1, 1), PAGE);
-    assert_eq!(
-        map.resident_bytes(start + 2 * PAGE_BYTES, 5 * PAGE_BYTES),
-        0
-    );
-    assert_eq!(
-        map.resident_bytes(start + 2 * PAGE_BYTES, 5 * PAGE_BYTES + 1),
-        PAGE
-    );
-    // A range of half a page from the middle of page 0 to the middle of page 1 sees both pages.
-    assert_eq!(
-        map.resident_bytes(start + PAGE_BYTES / 2, PAGE_BYTES),
-        2 * PAGE
-    );
-    // An untouched page between touched ones is not counted: pages 2 to 6 only.
-    assert_eq!(
-        map.resident_bytes(start + 2 * PAGE_BYTES, 5 * PAGE_BYTES),
-        0
-    );
-    assert_eq!(
-        map.resident_bytes(start + 8 * PAGE_BYTES, 92 * PAGE_BYTES),
-        0
-    );
 }
 
 // REQ: OA-REG-070
@@ -354,9 +361,7 @@ fn scale_resident_counts_no_page_that_is_not_mapped() {
 
 #[test]
 fn scale_resident_rows_read_a_full_vector_exactly_and_an_empty_one_as_zero() {
-    if huge_pages_always() {
-        return;
-    }
+    // Every byte is written, so every page of the range is there with or without huge pages.
     let mut rows = Rows::default();
     let mut full: Vec<u8> = Vec::with_capacity(1 << 25);
     full.resize(1 << 25, 1);

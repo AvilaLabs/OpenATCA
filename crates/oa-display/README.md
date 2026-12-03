@@ -128,7 +128,7 @@ direction while it is clear. The velocity vector, a line along the ground track 
 flies in `TrafficStyle::vector_min` minutes (0, 1, 2, 4 or 8), is a separate control and off by default.
 The block holds: callsign (hex address
 without one), altitude in hundreds of feet rounded down with its vertical trend, then the tags on a row of their own
-(`CST UNC CS? RADAR? MOV? ID? FP? LQ GND GND? R95? REACQ`; `FP?` marks a flight plan that claims the target
+(`CST UNC CS? RADAR? MOV? ID? 2AC? FP? LQ GND GND? R95? REACQ`; `2AC?` marks a radar-only track on which two radars report different codes, so it may be two aircraft; `FP?` marks a flight plan that claims the target
 but is held back; the row is absent with no tags, and a placer that must shorten a block keeps the callsign,
 the altitude and the tags), then line 3: a three-character computer ID (a fixed function of the aircraft
 address, so it holds for the life of the track) and the ground speed in whole knots, three digits
