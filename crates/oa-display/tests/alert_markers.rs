@@ -1608,3 +1608,126 @@ fn a_row_lost_for_another_reason_still_makes_the_heading_partial() {
     assert_eq!((stats.omitted, stats.off_map), (2, 1));
     assert_eq!(both, "MSAW PARTIAL");
 }
+
+// ---- The alert headings take the strip's sizes from TextSizes -------------------------------------
+
+mod text_sizes {
+    use super::*;
+    use oa_display::profile::{TextSizes, TEXT_SIZES_TODAY};
+    use oa_display::status_strip::regional_status_plan_with;
+
+    const SEVENTEEN: TextSizes = TextSizes {
+        strip_mode: 17,
+        strip_alert: 17,
+        strip_safety: 17,
+        strip_notice: 17,
+        ..TEXT_SIZES_TODAY
+    };
+
+    fn inset(sizes: &TextSizes) -> u32 {
+        regional_status_plan_with(sizes).unwrap().top_inset_px()
+    }
+
+    #[test]
+    fn at_todays_sizes_every_presenter_and_budget_equals_its_no_argument_form() {
+        let markers = [marker(1, MarkerState::Warning, 419_786_000, -879_048_000)];
+        let (mut a, mut b) = (list_for(1), list_for(1));
+        let proj = regional_projection(800);
+        append_alert_markers(&mut a, &proj, &markers).unwrap();
+        append_alert_markers_with(&mut b, &proj, &markers, &TEXT_SIZES_TODAY).unwrap();
+        assert_eq!(a, b);
+        let (mut a, mut b) = (list_for(1), list_for(1));
+        let finals = [final_marker(1, FinalMonitorSeverity::Caution)];
+        append_final_monitor_frame(&mut a, &proj, &finals, true).unwrap();
+        append_final_monitor_frame_with_budget_with(
+            &mut b,
+            &proj,
+            &finals,
+            true,
+            MAX_ALERT_MARKERS,
+            &TEXT_SIZES_TODAY,
+        )
+        .unwrap();
+        assert_eq!(a, b);
+        for kind in [
+            AlertRenderKind::Msaw,
+            AlertRenderKind::FinalMonitor { degraded: true },
+        ] {
+            assert_eq!(
+                alert_render_budget(kind, 12).unwrap(),
+                alert_render_budget_with(kind, 12, &TEXT_SIZES_TODAY).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn at_17_px_the_headings_sit_on_the_17_px_plan_and_the_width_limit_is_exact() {
+        let plan = regional_status_plan_with(&SEVENTEEN).unwrap();
+        let today = regional_status_plan().unwrap();
+        assert!(plan.top_inset_px() > today.top_inset_px());
+        let budget = alert_render_budget_with(AlertRenderKind::Msaw, 0, &SEVENTEEN).unwrap();
+        assert!(
+            budget.minimum_width_px
+                > alert_render_budget(AlertRenderKind::Msaw, 0)
+                    .unwrap()
+                    .minimum_width_px
+        );
+        let width = budget.minimum_width_px;
+        let build = |w: u32, inset_px: u32| {
+            let mut l = list_for_render_budget(budget);
+            let r = append_alert_markers_with_doubt_with(
+                &mut l,
+                &projection(w, inset_px),
+                &[],
+                &[],
+                0,
+                ProducerRefusalCounts::default(),
+                &SEVENTEEN,
+            );
+            (r, l)
+        };
+        let (ok, l) = build(width, inset(&SEVENTEEN));
+        ok.unwrap();
+        let row = plan.row(StatusStripRow::MsawHeading).unwrap();
+        assert_eq!(l.texts.size.first().copied(), Some(17));
+        assert_eq!(l.texts.y.first().copied(), Some(row.y_px() * 16));
+        // The exact limit of an empty heading at 17 px: the first width that is accepted, with the
+        // one pixel under it refused, and wider than the same heading at today's sizes.
+        let first = |sizes: &TextSizes| {
+            (1..=width)
+                .find(|&w| {
+                    let mut l = list_for(0);
+                    append_alert_markers_with_doubt_with(
+                        &mut l,
+                        &projection(w, inset(sizes)),
+                        &[],
+                        &[],
+                        0,
+                        ProducerRefusalCounts::default(),
+                        sizes,
+                    )
+                    .is_ok()
+                })
+                .unwrap()
+        };
+        let (wide, narrow) = (first(&SEVENTEEN), first(&TEXT_SIZES_TODAY));
+        assert!(wide > narrow, "{wide} {narrow}");
+        assert!(build(wide - 1, inset(&SEVENTEEN)).0.is_err());
+        assert!(build(wide, inset(&SEVENTEEN)).0.is_ok());
+        // The band reserved for today's sizes is one that 17 px rows overrun: refused.
+        assert!(build(width, today.top_inset_px()).0.is_err());
+        let mut f = list_for(0);
+        append_final_monitor_frame_with_budget_with(
+            &mut f,
+            &projection(1600, inset(&SEVENTEEN)),
+            &[],
+            true,
+            0,
+            &SEVENTEEN,
+        )
+        .unwrap();
+        let frow = plan.row(StatusStripRow::FinalHeading).unwrap();
+        assert_eq!(f.texts.y.first().copied(), Some(frow.y_px() * 16));
+        assert_eq!(f.texts.size.first().copied(), Some(17));
+    }
+}

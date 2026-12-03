@@ -467,9 +467,10 @@ pub fn regional_strip_requirements_with(
     }
 
     let msaw_budget = if let Some(marker_budget) = profile.msaw_marker_budget {
-        let budget = crate::core::alert_markers::alert_render_budget(
+        let budget = crate::core::alert_markers::alert_render_budget_with(
             crate::core::alert_markers::AlertRenderKind::Msaw,
             marker_budget,
+            sizes,
         )?;
         maximum = maximum.max(budget.minimum_width_px);
         Some(budget)
@@ -477,9 +478,10 @@ pub fn regional_strip_requirements_with(
         None
     };
     let final_monitor_budget = if let Some(marker_budget) = profile.final_monitor_marker_budget {
-        let budget = crate::core::alert_markers::alert_render_budget(
+        let budget = crate::core::alert_markers::alert_render_budget_with(
             crate::core::alert_markers::AlertRenderKind::FinalMonitor { degraded: true },
             marker_budget,
+            sizes,
         )?;
         maximum = maximum.max(budget.minimum_width_px);
         Some(budget)
