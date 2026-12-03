@@ -19,7 +19,7 @@ pub(crate) const MAX_CELLS_PER_FLIGHT: usize = 32;
 
 /// A cell number and the flight in it, packed so one sort orders by cell.
 fn entry(cell: i64, flight: usize) -> u64 {
-    (u64::try_from(cell).unwrap_or(0) << 32) | u64::try_from(flight).unwrap_or(0)
+    (u64::try_from(cell).unwrap_or(0) << 32) + u64::try_from(flight).unwrap_or(0)
 }
 
 /// Fixed-capacity bucket index.
@@ -362,5 +362,41 @@ mod tests {
         assert!(!sets[0].is_empty());
         assert_eq!(sets[0], sets[1]);
         assert_eq!(sets[1], sets[2]);
+    }
+
+    // An entry holds the cell above the flight, so one sort orders by cell and then by flight.
+    // REQ: OA-REG-074
+    #[test]
+    fn an_entry_packs_the_cell_above_the_flight() {
+        assert_eq!(entry(3, 5), (3 << 32) + 5);
+        assert_eq!(entry(3, 0), 3 << 32);
+        assert_eq!(entry(0, 5), 5);
+        assert!(entry(2, 9) < entry(3, 1));
+        assert!(entry(3, 1) < entry(3, 2));
+        assert_eq!(entry(-1, 5), 5);
+    }
+
+    // A box of exactly the per-flight cell limit is bucketed; any box of more cells is off the
+    // grid, 33 and well above alike.
+    // REQ: OA-REG-074
+    #[test]
+    fn a_box_of_the_cell_limit_is_bucketed_and_a_wider_one_is_off_the_grid() {
+        // Cells span rows of 0.5 to 3.5 degrees north and columns of 0.5 to 7.5 degrees east.
+        let sized = |rows: i64, columns: i64| {
+            FlightBox::from_extent(
+                (DEGREE / 2, DEGREE / 2 + (rows - 1) * DEGREE),
+                (DEGREE / 2, DEGREE / 2 + (columns - 1) * DEGREE),
+                (0, 0),
+            )
+        };
+        for (rows, columns, off_grid) in [(4, 8, 0), (8, 4, 0), (3, 11, 1), (11, 3, 1), (10, 10, 1)]
+        {
+            let boxed = sized(rows, columns);
+            assert_eq!(boxed.cell_span(), (rows, columns));
+            let mut grid = ProbeGrid::new(1);
+            grid.build(&[boxed]);
+            assert_eq!(grid.off_grid_flights(), off_grid, "{rows} x {columns}");
+            assert_eq!(grid.is_wide[0], off_grid == 1);
+        }
     }
 }

@@ -3272,4 +3272,119 @@ mod tests {
         assert_eq!(cycle.pairs_deferred, 2);
         assert_eq!(deferred_counts(&cycle), vec![1, 2, 1]);
     }
+
+    // The guards test the box's extremes against the limits: a box exactly at a limit is not
+    // always admitted and one unit past it is, whichever of its four sides reaches it.
+    // REQ: OA-REG-074
+    #[test]
+    fn a_box_is_always_admitted_only_one_unit_past_the_polar_and_antimeridian_limits() {
+        let lat_edge = PREFILTER_MAX_LAT_E7 - reach_lat_e7();
+        let lon_edge = PREFILTER_MAX_LON_E7;
+        for (lat, lon) in [
+            ((0, lat_edge), (0, 0)),
+            ((-lat_edge, 0), (0, 0)),
+            ((0, 0), (0, lon_edge)),
+            ((0, 0), (-lon_edge, 0)),
+        ] {
+            let at = FlightBox::from_extent(lat, lon, (0, 0));
+            assert!(!at.always_admitted(), "{lat:?} {lon:?}");
+        }
+        for (lat, lon) in [
+            ((0, lat_edge + 1), (0, 0)),
+            ((-lat_edge - 1, 0), (0, 0)),
+            ((0, 0), (0, lon_edge + 1)),
+            ((0, 0), (-lon_edge - 1, 0)),
+        ] {
+            let past = FlightBox::from_extent(lat, lon, (0, 0));
+            assert!(past.always_admitted(), "{lat:?} {lon:?}");
+        }
+    }
+
+    // A box's span is its rows and columns of one-degree cells, inclusive of both ends.
+    // REQ: OA-REG-074
+    #[test]
+    fn a_boxes_cell_span_is_its_rows_and_columns_of_one_degree_cells() {
+        let degree = 10_000_000;
+        // 0 to 2.5 degrees north is rows 90 to 92 and 0 to 4.5 degrees east is columns 180 to 184.
+        let three_by_five =
+            FlightBox::from_extent((0, 25 * degree / 10), (0, 45 * degree / 10), (0, 0));
+        assert_eq!(three_by_five.cell_range(0, 0), (90, 92, 180, 184));
+        assert_eq!(three_by_five.cell_span(), (3, 5));
+        let one_cell = FlightBox::from_extent((0, 0), (0, 0), (0, 0));
+        assert_eq!(one_cell.cell_span(), (1, 1));
+    }
+
+    // The solve budget is what the workspace was built with, lowered on request and never raised
+    // past that.
+    // REQ: OA-REG-073
+    #[test]
+    fn the_solve_budget_is_set_lowered_and_capped_at_what_the_workspace_was_built_with() {
+        let mut workspace = ProbeWorkspace::new(2, 7);
+        assert_eq!(workspace.solve_budget(), 7);
+        workspace.set_solve_budget(3);
+        assert_eq!(workspace.solve_budget(), 3);
+        workspace.set_solve_budget(100);
+        assert_eq!(workspace.solve_budget(), 7);
+    }
+
+    /// Four flights in a row on the equator whose pairs the prefilter all admits, probed with room
+    /// for every selected pair, and `pair_capacity` pairs selected.
+    fn cycle_selecting(lons: &[i32], pair_capacity: usize) -> ProbeCycle {
+        let points = [point(200_000_000)];
+        let inputs = row_of_flights(lons, &points);
+        let flights: Vec<_> = inputs.iter().map(entry).collect();
+        let mut workspace = ProbeWorkspace::new(lons.len(), 100 * MIN_PAIR_SAMPLES);
+        workspace.pair_capacity = pair_capacity;
+        probe_cycle(
+            5,
+            1_000_000,
+            &flights,
+            100 * MIN_PAIR_SAMPLES,
+            NO_VOLUMES,
+            SuaNotLoaded::default(),
+            &mut workspace,
+        )
+    }
+
+    // One pair more than the selection holds: the selection holds exactly its capacity and the
+    // one over is deferred, listed on both its flights.
+    // REQ: OA-REG-073
+    #[test]
+    fn one_pair_over_the_selection_capacity_defers_exactly_one_pair() {
+        let lons = [0, 40_000, 80_000, 80_500];
+        let full = cycle_selecting(&lons, 6);
+        assert_eq!((full.pairs_probed, full.pairs_deferred), (6, 0));
+        let over = cycle_selecting(&lons, 5);
+        assert_eq!((over.pairs_probed, over.pairs_deferred), (5, 1));
+        assert_eq!(deferred_counts(&over).iter().sum::<u32>(), 2);
+    }
+
+    // A full selection offered a pair worse than its worst keeps its set and defers the pair
+    // offered; one offered a better pair drops its worst for it.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_full_selection_defers_a_worse_pair_and_evicts_its_worst_for_a_better_one() {
+        // Flights 0 to 2 are close and flight 3 is far, so the pairs with flight 3 are the three
+        // worst. They are offered after the third pair (0, 2), which is the worst of the close ones
+        // and sits in the selection of three when (0, 3) arrives and is then evicted by (1, 2).
+        let cycle = cycle_selecting(&[0, 10_000, 20_000, 400_000], 3);
+        assert_eq!((cycle.pairs_probed, cycle.pairs_deferred), (3, 3));
+        assert_eq!(deferred_counts(&cycle), vec![1, 1, 1, 3]);
+    }
+
+    // A pair is charged its worst case less three units for each segment it skipped.
+    // REQ: OA-REG-073
+    #[test]
+    fn a_pair_is_charged_three_units_less_for_each_segment_it_skipped() {
+        let specs = flying_apart();
+        let inputs: Vec<_> = specs.iter().map(|(s, p)| flight_of(s, p)).collect();
+        let flights: Vec<_> = inputs.iter().map(entry).collect();
+        let first = cycle_with_solve_budget(&flights, 41);
+        assert_eq!(first.pairs_probed, 1);
+        let worst = 41 * SOLVE_UNITS;
+        let saved = worst - first.work_charged;
+        // The pair's 41 samples hold 37 skipped segments: 4 solved at 4 units and 37 at 1.
+        assert_eq!(saved, 37 * (SOLVE_UNITS - SKIPPED_UNITS));
+        assert_eq!(first.work_charged, 4 * SOLVE_UNITS + 37 * SKIPPED_UNITS);
+    }
 }
