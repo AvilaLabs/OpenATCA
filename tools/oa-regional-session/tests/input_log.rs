@@ -784,3 +784,33 @@ fn the_first_log_format_is_refused_by_name() {
     assert_eq!(fault.record, 0);
     assert!(fault.reason.contains("OAINLOG1"), "{fault:?}");
 }
+
+// The evidence takes the pixel digest from the scope's own frame digest. That is only the hash of
+// the pixels if nothing draws on the scope after the frame digest is set: compared here after the
+// whole cutoff, with flights on the frame and the log-stopped strip drawn.
+// REQ: OA-REG-006
+#[test]
+fn the_scope_frame_digest_is_the_pixel_hash_after_the_whole_cutoff_with_flights_and_the_strip() {
+    use oa_regional_session::runtime::{regional_pixels, regional_set_log_stopped, regional_step};
+    let mut runtime = runtime();
+    let mut with_flights = 0;
+    for (index, input) in [start(), confirm(), confirm()].into_iter().enumerate() {
+        let LogInput::Step { batch, .. } = input else {
+            continue;
+        };
+        if index > 0 {
+            regional_set_log_stopped(&mut runtime, Some(index as u64));
+        }
+        let frame = regional_step(&mut runtime, &batch).unwrap();
+        if !frame.flight_data.is_empty() || !frame.controller_views.is_empty() {
+            with_flights += 1;
+        }
+        assert!(frame.surveillance.raster_rendered);
+        assert_eq!(
+            oa_sha256::sha256(regional_pixels(&runtime).unwrap()),
+            frame.surveillance.frame_sha256,
+            "frame {index}"
+        );
+    }
+    assert!(with_flights > 0, "no frame carried a flight");
+}

@@ -43,36 +43,39 @@ fn measure(aircraft: usize, warmup: u32, frames: u32) -> Cost {
     let batches: Vec<_> = (1..=warmup + frames)
         .map(|second| load.batch(second).unwrap())
         .collect();
-    // No log.
-    let mut runtime = new_runtime(view, profile_for(true), false).unwrap();
-    let mut free = Vec::new();
-    for (index, batch) in batches.iter().enumerate() {
-        let before = Instant::now();
-        regional_step(&mut runtime, batch).unwrap();
-        if index >= warmup as usize {
-            free.push(before.elapsed().as_secs_f64() * 1000.0);
-        }
-    }
-    drop(runtime);
-    // The file log: append, flush, fsync at the cutoff, evidence line.
+    // One runtime without the log and one with it, stepped on the same batch one after the other,
+    // in alternating order, so a slow stretch of the machine falls on both.
+    let mut bare = new_runtime(view, profile_for(true), false).unwrap();
     let dir = std::env::temp_dir().join(format!("oa-log-cost-{}-{aircraft}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("cost.oalog");
     let mut runtime = new_runtime(view, profile_for(true), false).unwrap();
     let mut log = FileLog::create(&path, regional_adaptation_sha256(&runtime)).unwrap();
-    let mut logged = Vec::new();
+    let (mut free, mut logged) = (Vec::new(), Vec::new());
     for (index, batch) in batches.iter().enumerate() {
         let input = LogInput::Step {
             batch: batch.clone(),
             stamp: crate::commands::read_stamp(),
         };
-        let before = Instant::now();
-        log.apply(&mut runtime, &input);
+        let (mut bare_ms, mut logged_ms) = (0.0, 0.0);
+        for pass in 0..2 {
+            if (pass == 0) == (index % 2 == 0) {
+                let before = Instant::now();
+                regional_step(&mut bare, batch).unwrap();
+                bare_ms = before.elapsed().as_secs_f64() * 1000.0;
+            } else {
+                let before = Instant::now();
+                log.apply(&mut runtime, &input);
+                logged_ms = before.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
         if index >= warmup as usize {
-            logged.push(before.elapsed().as_secs_f64() * 1000.0);
+            free.push(bare_ms);
+            logged.push(logged_ms);
         }
     }
+    drop(bare);
     let summary = log.finish();
     assert!(summary.stop.is_none(), "{}", summary.line());
     let seconds = f64::from(warmup + frames);
@@ -127,8 +130,25 @@ fn input_log_cost_at_one_thousand_and_ten_thousand_aircraft() {
     }
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     for aircraft in [1_000, 10_000] {
-        let line = report(&measure(aircraft, 12, 60));
-        let _ = writeln!(std::io::stderr(), "{line}");
+        let mut added = Vec::new();
+        for repeat in 1..=3 {
+            let cost = measure(aircraft, 12, 60);
+            added.push(cost.added_ms);
+            let _ = writeln!(std::io::stderr(), "repeat {repeat}: {}", report(&cost));
+        }
+        let p50s: Vec<f64> = added.iter().map(|a| a.0).collect();
+        let p99s: Vec<f64> = added.iter().map(|a| a.1).collect();
+        let range = |v: &[f64]| {
+            let low = v.iter().copied().fold(f64::INFINITY, f64::min);
+            let high = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            format!("{low:.2}..{high:.2}")
+        };
+        let _ = writeln!(
+            std::io::stderr(),
+            "input log added over 3 interleaved repeats, {aircraft} aircraft: p50 {} ms, p99 {} ms",
+            range(&p50s),
+            range(&p99s)
+        );
     }
 }
 
@@ -212,11 +232,13 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
         "state sha256",
         "alerts digest",
         "evidence line write",
-        "state streamed (now)",
+        "state canonical+text (now)",
         "pixel reuse (now)",
+        "state Debug streamed (before)",
     ];
     let mut stages: Vec<Stage> = names.into_iter().map(Stage::new).collect();
     let mut old = Vec::new();
+    let (mut open_alerts, mut breakdown) = (0, String::new());
     let (mut total, mut added, mut debug_bytes, mut record_bytes, mut sum) =
         (Vec::new(), Vec::new(), 0, 0, Vec::new());
     for (index, batch) in batches.iter().enumerate() {
@@ -250,13 +272,30 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
             .time(|| oa_sha256::sha256(format!("{:?}", frame.surveillance.ca_open).as_bytes()));
         stages[8]
             .time(|| writeln!(shadow_evidence, "{index}\t{}", applied.evidence.line()).unwrap());
-        stages[9].time(|| crate::input_log::debug_sha256(frame));
+        stages[9].time(|| crate::input_log_state::state_digest(frame));
         stages[10].time(|| crate::input_log::pixel_digest(&runtime, frame));
+        stages[11].time(|| crate::input_log_state::debug_sha256(frame));
+        // The scope's own frame digest is the hash of the pixels after the whole cutoff, with
+        // real open alerts at this scale.
+        assert_eq!(
+            oa_sha256::sha256(crate::runtime::regional_pixels(&runtime).unwrap()),
+            frame.surveillance.frame_sha256
+        );
+        open_alerts = open_alerts.max(frame.surveillance.ca_open.len());
+        if breakdown.is_empty() {
+            breakdown = debug_breakdown(frame);
+        }
         if index >= warmup as usize {
             old.push(stages[..9].iter().map(at).sum::<f64>());
             total.push(whole);
             added.push(whole - free[index - warmup as usize]);
-            sum.push(stages[..4].iter().chain(&stages[7..]).map(at).sum::<f64>());
+            sum.push(
+                stages[..4]
+                    .iter()
+                    .chain(&stages[7..11])
+                    .map(at)
+                    .sum::<f64>(),
+            );
         } else {
             for stage in &mut stages {
                 stage.ms.pop();
@@ -279,6 +318,90 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
     out.push_str(&format!(
         "  sum, old path (format+hash, pixels hashed) mean {:>8.3} ms\n  sum of stages, path now      p50 {sum50:>8.3}  p99 {sum99:>8.3}  mean {:>8.3} ms\n  added by log (logged - free) p50 {added50:>8.3}  p99 {added99:>8.3}  mean {:>8.3} ms\n  gap added - sum, mean        {:>8.3} ms (stages run on a shadow file after the real call; cache and fsync state differ)\n  whole logged frame mean      {:>8.3} ms\n  one record body {record_bytes} bytes; the state Debug text {debug_bytes} bytes, so the String peaks at {debug_bytes}..{} bytes (growth doubling) beside the frame\n",
         mean(&old), mean(&sum), mean(&added), mean(&added) - mean(&sum), mean(&total), debug_bytes * 2,
+    ));
+    out.push_str(&format!(
+        "  most open alerts in one frame: {open_alerts}\n{breakdown}"
+    ));
+    out
+}
+
+/// A text sink that only counts.
+struct Counter(usize);
+
+impl std::fmt::Write for Counter {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0 += text.len();
+        Ok(())
+    }
+}
+
+fn text_len(value: &dyn std::fmt::Debug) -> usize {
+    let mut counter = Counter(0);
+    let _ = std::fmt::Write::write_fmt(&mut counter, format_args!("{value:?}"));
+    counter.0
+}
+
+/// Bytes of Debug text per field of the frame, largest first, then the part no listed field holds.
+fn debug_breakdown(frame: &crate::runtime::RegionalFrame) -> String {
+    let s = &frame.surveillance;
+    let mut rows: Vec<(&str, usize)> = Vec::new();
+    macro_rules! field {
+        ($prefix:literal, $base:expr, $($name:ident),+ $(,)?) => {
+            $( rows.push((concat!($prefix, stringify!($name)), text_len(&$base.$name))); )+
+        };
+    }
+    field!(
+        "frame.",
+        frame,
+        flight_operations,
+        flight_data,
+        flight_data_as_of,
+        flight_report,
+        controller_views,
+        controller_dispatches,
+        console_text,
+        quarantine,
+        final_monitor,
+        automation,
+        cutoff_audit,
+        input
+    );
+    field!(
+        "surveillance.",
+        s,
+        tracks,
+        flags,
+        ca_open,
+        ca_closed,
+        ca_altitude_lost,
+        ca_suppressed,
+        msaw,
+        feeds,
+        track_loss,
+        warnings,
+        ca_stats,
+        tracker_stats,
+        tracker_stats_delta
+    );
+    rows.sort_by_key(|row| std::cmp::Reverse(row.1));
+    let total = text_len(frame);
+    let mut out = format!("  Debug text per field, total {total} bytes (largest first):\n");
+    for (name, len) in rows.iter().take(14) {
+        out.push_str(&format!("    {name:<34} {len:>10}\n"));
+    }
+    let growing: Vec<String> = rows
+        .iter()
+        .filter(|row| row.1 > 2_000)
+        .map(|row| row.0.to_string())
+        .collect();
+    out.push_str(&format!(
+        "  fields over 2,000 bytes: {}\n",
+        growing.join(", ")
+    ));
+    out.push_str(&format!(
+        "  lengths: tracks {}, flags {}, open {}, closed {}, altitude lost {}, suppressed {}, flight_data {}, controller_views {}, feeds {}\n",
+        s.tracks.len(), s.flags.len(), s.ca_open.len(), s.ca_closed.len(), s.ca_altitude_lost.len(),
+        s.ca_suppressed.len(), frame.flight_data.len(), frame.controller_views.len(), s.feeds.len()
     ));
     out
 }
@@ -316,9 +439,9 @@ fn the_streamed_debug_digest_equals_the_digest_of_the_string_on_real_frames() {
         let frame = regional_step(&mut runtime, &batch).unwrap();
         frames += 1;
         open_alerts += frame.surveillance.ca_open.len();
-        let state = crate::input_log::debug_sha256(&frame);
+        let state = crate::input_log_state::debug_sha256(&frame);
         assert_eq!(state, oa_sha256::sha256(format!("{frame:?}").as_bytes()));
-        let alerts = crate::input_log::debug_sha256(&frame.surveillance.ca_open);
+        let alerts = crate::input_log_state::debug_sha256(&frame.surveillance.ca_open);
         assert_eq!(
             alerts,
             oa_sha256::sha256(format!("{:?}", frame.surveillance.ca_open).as_bytes())
@@ -332,7 +455,7 @@ fn the_streamed_debug_digest_equals_the_digest_of_the_string_on_real_frames() {
     for length in [0, 1, 55, 56, 63, 64, 65, 1000] {
         let text = vec!['x'; length];
         assert_eq!(
-            crate::input_log::debug_sha256(&text),
+            crate::input_log_state::debug_sha256(&text),
             oa_sha256::sha256(format!("{text:?}").as_bytes())
         );
     }

@@ -28,6 +28,7 @@ use crate::input_log_more::{
     encode_entry, encode_nam_config, encode_nam_local, encode_nam_receive, EntryLog, NamLocalEvent,
     NamReceive, QuarantineAck,
 };
+use crate::input_log_state::{debug_sha256, state_digest};
 use crate::msaw_bridge::load_msaw_manifest;
 use crate::msaw_provider::regional::RegionalData;
 use crate::nam_flight::NamFlightResult;
@@ -837,60 +838,6 @@ impl InputSide {
     }
 }
 
-/// A text sink that feeds what is written to it into a SHA-256 state, so a value's `Debug` text
-/// is hashed as it is produced and never held as one String. The many small pieces `Debug`
-/// writes are gathered into a block-sized buffer first, so the hash sees few large updates.
-struct DigestWriter {
-    hash: oa_sha256::Sha256,
-    pending: Vec<u8>,
-}
-
-const DIGEST_CHUNK: usize = 8192;
-
-impl DigestWriter {
-    fn new() -> Self {
-        Self {
-            hash: oa_sha256::Sha256::new(),
-            pending: Vec::with_capacity(DIGEST_CHUNK),
-        }
-    }
-
-    fn drain(&mut self) -> std::fmt::Result {
-        self.hash
-            .update(&self.pending)
-            .map_err(|_| std::fmt::Error)?;
-        self.pending.clear();
-        Ok(())
-    }
-}
-
-impl std::fmt::Write for DigestWriter {
-    fn write_str(&mut self, text: &str) -> std::fmt::Result {
-        if text.len() >= DIGEST_CHUNK {
-            self.drain()?;
-            return self
-                .hash
-                .update(text.as_bytes())
-                .map_err(|_| std::fmt::Error);
-        }
-        if self.pending.len() + text.len() > DIGEST_CHUNK {
-            self.drain()?;
-        }
-        self.pending.extend_from_slice(text.as_bytes());
-        Ok(())
-    }
-}
-
-/// The SHA-256 of `format!("{value:?}")`, byte for byte, without building the String.
-pub(crate) fn debug_sha256<T: std::fmt::Debug + ?Sized>(value: &T) -> [u8; 32] {
-    use std::fmt::Write as _;
-    let mut sink = DigestWriter::new();
-    // The sink fails only past the hash's message bound (2^61 bytes), which no frame reaches.
-    let _ = write!(sink, "{value:?}");
-    let _ = sink.drain();
-    sink.hash.finalize()
-}
-
 /// The SHA-256 of the scope's pixels, or zeros when there are none to publish. The scope already
 /// hashed them when it drew the frame (`frame_sha256`, over each row's visible bytes); when the
 /// rows are packed that is the hash of the whole buffer, so it is reused instead of hashing the
@@ -917,7 +864,7 @@ fn frame_evidence(runtime: &RegionalRuntime, frame: &RegionalFrame) -> Evidence 
         sequence: frame.sequence,
         frame: frame.surveillance.frame_sha256,
         pixels,
-        state: debug_sha256(frame),
+        state: state_digest(frame),
         alerts: debug_sha256(&frame.surveillance.ca_open),
         entry: regional_entry_checkpoint(runtime).map_or([0; 32], |checkpoint| checkpoint.tail),
     }
