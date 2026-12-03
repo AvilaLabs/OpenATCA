@@ -1884,8 +1884,25 @@ fn apply_session_brightness(s: &mut Surveillance) -> Result<(), String> {
     oa_display::core::profile::apply_brightness(&s.scope.spec, &mut s.scope.buf, b).map_err(err)
 }
 
+/// The text rows that do not yet take their size from a viewing profile. Only the data blocks
+/// and their alert tag row do; a profile is refused by name until this list is empty.
+const ROWS_NOT_FOLLOWING_PROFILE: &str = "traffic notices, safety banner, safety labels, \
+    not-provided and data-age notes, surveillance-lost word, conflict-alert status line, map \
+    labels, legend, hidden legend, ownership line, status area, coast list, regional strip rows";
+
+/// Refuses a viewing profile while some rows would ignore it, so nothing half-applied is accepted.
+fn refuse_unsupported_viewing_profile(profile: &SurveillanceProfile) -> Result<(), String> {
+    if profile.pitch_um.is_some() || profile.distance_mm.is_some() {
+        return Err(format!(
+            "viewing profile not supported yet: rows that do not follow it: {ROWS_NOT_FOLLOWING_PROFILE}"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_surveillance_profile(profile: SurveillanceProfile) -> Result<(), String> {
     traffic_style_for(profile)?;
+    refuse_unsupported_viewing_profile(&profile)?;
     brightness_for(&profile)?;
     let frame_stride = profile
         .frame_width
@@ -11397,14 +11414,23 @@ mod tests {
             .iter()
             .skip(1)
             .all(|f| f.2.contains(&10) && !f.2.contains(&17)));
-        let big = run_view(with_view(|p| {
-            p.pitch_um = Some(250);
-            p.distance_mm = Some(600);
-        }))?;
-        assert!(big
-            .iter()
-            .skip(1)
-            .all(|f| f.2.contains(&17) && !f.2.contains(&10)));
+        // Until every row follows the profile, a valid one is refused by name.
+        let e = surveillance_new_with_profile(
+            test_model(),
+            test_config(100.0),
+            with_view(|p| {
+                p.pitch_um = Some(250);
+                p.distance_mm = Some(600);
+            }),
+        )
+        .err()
+        .expect("refused");
+        assert!(
+            e.starts_with("viewing profile not supported yet: rows that do not follow it: ")
+                && e.contains("legend")
+                && e.contains("coast list"),
+            "{e}"
+        );
         let refuse = |p: SurveillanceProfile| {
             surveillance_new_with_profile(test_model(), test_config(100.0), p)
                 .err()
