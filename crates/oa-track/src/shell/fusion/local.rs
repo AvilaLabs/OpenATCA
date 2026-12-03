@@ -21,6 +21,9 @@
 use super::*;
 use crate::code_conflict::TrackCodes as Codes;
 use crate::fusion_params::REG_MIN_REFS;
+use crate::pair_cal::{
+    chi2_limit, pair_obs, test_stats, PairCal, WinEval, WinFit, WIN_MIN_PLOTS, WIN_PLOTS,
+};
 use crate::radar_split::{bias_cov, bias_cov_sigma, cross_fit, SPLIT_RAISE_CHI2};
 
 /// Radars joined to a track besides its owner.
@@ -80,6 +83,75 @@ pub(super) struct LocalState {
     joins: u64,
     unjoins: u64,
     refused: u64,
+    /// The calibrated join, when on ([`fusion_set_local_calibrated`]).
+    cal: Option<Box<Cal>>,
+}
+
+/// Window records (one per track and radar, addressed or radar-only) at most.
+pub const CAL_RECORDS_MAX: usize = 8192;
+/// Radar pairs calibrated at most (64 radars).
+pub const CAL_PAIRS_MAX: usize = 2016;
+/// Pair verdict records (runs of distinct observations, latched pairs) at most.
+const CAL_VERDICTS_MAX: usize = 512;
+/// The pair-test gate of the calibrated join, metres: the two tracks' positions carry each
+/// radar's bias, so the neighbour window is wider than the join distance.
+const CAL_GATE_M: f64 = 6000.0;
+/// Observations in a row that latch two tracks as distinct.
+const CAL_DISTINCT_PERSIST: u8 = 3;
+
+/// One radar's window fit of one track, in the frame of its first plot.
+#[derive(Clone, Copy)]
+struct WinRec {
+    fit: WinFit,
+    origin_e7: (i32, i32),
+    base_ns: i64,
+}
+
+#[derive(Clone, Copy)]
+struct Verdict {
+    older: u32,
+    younger: u32,
+    run: u8,
+    stamp: u64,
+    latched: bool,
+}
+
+/// The calibrated join: window records of addressed and radar-only tracks, the pair table.
+struct Cal {
+    window: usize,
+    delta_m: f64,
+    recs: FixedMap<(u32, u16), WinRec>,
+    pairs: FixedMap<u32, PairCal>,
+    verdicts: Vec<Verdict>,
+    scratch: Vec<(u32, u16, WinRec)>,
+    c: CalStats,
+}
+
+/// What the calibrated join counted. All zero while it is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CalStats {
+    /// Window records refused for want of room.
+    pub rec_refused: u64,
+    /// Radar pairs refused for want of room.
+    pub pair_refused: u64,
+    /// References taken into pair tables.
+    pub refs_taken: u64,
+    /// Observations refused because a fit's own chi-square was above its limit (a turn).
+    pub turn_refused: u64,
+    /// Observations refused because the pair had fewer than 12 references.
+    pub uncal_refused: u64,
+    /// Calibrated observations whose bound could not be under delta even with no offset (far).
+    pub unmeetable: u64,
+    /// Calibrated observations that were neither the same nor distinct.
+    pub unresolved: u64,
+    /// Observations that were the same.
+    pub same_obs: u64,
+    /// Pairs latched distinct.
+    pub latched: u64,
+    /// Pairs refused a join because they were latched.
+    pub latched_refusals: u64,
+    /// Radar pairs with a table now.
+    pub pairs: u64,
 }
 
 /// What local tracks have counted. All zero while it is off.
@@ -91,6 +163,8 @@ pub struct LocalStats {
     pub unjoins: u64,
     /// Joins refused for want of room, tracks left without a record, and passes out of tests.
     pub refused: u64,
+    /// The calibrated join's counters.
+    pub cal: CalStats,
 }
 
 /// Turns local tracks on or off (see the module's text). On, it also turns the radars-split
@@ -111,8 +185,355 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
             joins: 0,
             unjoins: 0,
             refused: 0,
+            cal: None,
         })
     });
+}
+
+/// Turns the calibrated join on, after [`fusion_set_local_tracks`]: a pair of local tracks of
+/// two radars joins only when their window fits ([`WIN_PLOTS`]-plot windows by default,
+/// `window` plots here), against the offset measured for that radar pair on addressed aircraft,
+/// stay within `delta_m` after 3 sigma on [`LOCAL_PERSIST`] non-overlapping windows. A pair with
+/// fewer than 12 references is not calibrated and nothing joins by position; a shared code is
+/// never evidence. Off unless called; the crate never calls it.
+pub fn fusion_set_local_calibrated(f: &mut Fusion, window: usize, delta_m: f64) {
+    if let Some(st) = f.local.as_mut() {
+        if delta_m.is_finite() && delta_m > 0.0 {
+            st.cal = Some(Box::new(Cal {
+                window: window.clamp(4, 4 * WIN_PLOTS),
+                delta_m,
+                recs: FixedMap::new(CAL_RECORDS_MAX * 2),
+                pairs: FixedMap::new(CAL_PAIRS_MAX * 2),
+                verdicts: Vec::with_capacity(CAL_VERDICTS_MAX),
+                scratch: Vec::new(),
+                c: CalStats::default(),
+            }));
+        }
+    }
+}
+
+/// Notes a plot of `radar` that the track `key` (an address or a radar-only key) took, into the
+/// calibrated join's window records. Reads the plot only.
+pub(super) fn local_note_plot(f: &mut Fusion, key: u32, radar: usize, m: &Measurement) {
+    let Some(st) = f.local.as_mut() else {
+        return;
+    };
+    let Some(cal) = st.cal.as_mut() else {
+        return;
+    };
+    let Ok(r) = u16::try_from(radar) else {
+        return;
+    };
+    if key == NO_ADDR || (key >= KEY_RADAR_BASE && !st.table.contains_key(&key)) {
+        return;
+    }
+    let k = (key, r);
+    if !cal.recs.contains_key(&k) {
+        if cal.recs.len() >= CAL_RECORDS_MAX {
+            let tracker = &f.tracker;
+            cal.recs.retain(|(kk, _), _| tracker_has_key(tracker, *kk));
+        }
+        let rec = WinRec {
+            fit: WinFit::new(cal.window),
+            origin_e7: (m.lat_e7, m.lon_e7),
+            base_ns: m.toa_ns,
+        };
+        if cal.recs.len() >= CAL_RECORDS_MAX || !cal.recs.insert(k, rec) {
+            cal.c.rec_refused = cal.c.rec_refused.saturating_add(1);
+            return;
+        }
+    }
+    let Some(rec) = cal.recs.get_mut(&k) else {
+        return;
+    };
+    let frame = frame_new(
+        f64::from(rec.origin_e7.0) / 1.0e7,
+        f64::from(rec.origin_e7.1) / 1.0e7,
+    );
+    let (x, y) = project(
+        &frame,
+        f64::from(m.lat_e7) / 1.0e7,
+        f64::from(m.lon_e7) / 1.0e7,
+    );
+    let t = (m.toa_ns - rec.base_ns) as f64 / 1.0e9;
+    rec.fit.add(t, x, y, cov_f64(m.pos_cov_m2));
+}
+
+/// Both radars' fits of two records at the middle of their common span, the second moved into
+/// the first's frame.
+fn eval_recs(a: &WinRec, b: &WinRec) -> Option<(WinEval, WinEval, (f64, f64))> {
+    let dt = (b.base_ns - a.base_ns) as f64 / 1.0e9;
+    let (la, ha) = a.fit.span()?;
+    let (lb, hb) = b.fit.span()?;
+    let (lo, hi) = (la.max(lb + dt), ha.min(hb + dt));
+    if !(hi > lo) {
+        return None;
+    }
+    let tc = 0.5 * (lo + hi);
+    let ea = a.fit.eval(tc)?;
+    let mut eb = b.fit.eval(tc - dt)?;
+    let frame = frame_new(f64::from(a.origin_e7.0) / 1.0e7, f64::from(a.origin_e7.1) / 1.0e7);
+    let shift = project(
+        &frame,
+        f64::from(b.origin_e7.0) / 1.0e7,
+        f64::from(b.origin_e7.1) / 1.0e7,
+    );
+    eb.pos = [eb.pos[0] + shift.0, eb.pos[1] + shift.1];
+    Some((ea, eb, shift))
+}
+
+fn site_xy(f: &Fusion, a: &WinRec, radar: u16) -> Option<[f64; 2]> {
+    let s = f.sites.get(usize::from(radar))?;
+    let frame = frame_new(f64::from(a.origin_e7.0) / 1.0e7, f64::from(a.origin_e7.1) / 1.0e7);
+    let (x, y) = project(&frame, s.lat_deg, s.lon_deg);
+    Some([x, y])
+}
+
+fn pair_key(i: u16, j: u16) -> u32 {
+    (u32::from(i) << 16) | u32::from(j)
+}
+
+/// The observation (D and its design) of one track pair's two records: radar `ra` on the first
+/// and `rb` on the second, the lower radar number first.
+fn pair_view(
+    f: &Fusion,
+    (ra, a): (u16, &WinRec),
+    (rb, b): (u16, &WinRec),
+) -> Option<(u32, crate::pair_cal::PairObs, bool, u32)> {
+    let ((ri, x), (rj, y)) = if ra < rb { ((ra, a), (rb, b)) } else { ((rb, b), (ra, a)) };
+    let (ei, ej, _) = eval_recs(x, y)?;
+    let o = pair_obs(&ei, &ej, site_xy(f, x, ri)?, site_xy(f, x, rj)?)?;
+    Some((
+        pair_key(ri, rj),
+        o,
+        ei.straight && ej.straight,
+        ei.n.min(ej.n),
+    ))
+}
+
+/// The pass's calibration step: takes each addressed aircraft with straight window fits from two
+/// radars as a reference for that radar pair.
+fn cal_pass(f: &Fusion, st: &mut LocalState, now_ns: i64) {
+    let Some(cal) = st.cal.as_mut() else {
+        return;
+    };
+    let tracker = &f.tracker;
+    cal.recs.retain(|(k, _), _| tracker_has_key(tracker, *k));
+    cal.verdicts.retain(|v| {
+        tracker_has_key(tracker, v.older) && tracker_has_key(tracker, v.younger)
+    });
+    cal.scratch.clear();
+    for ((k, r), rec) in cal.recs.iter() {
+        if *k < KEY_RADAR_BASE && rec.fit.len() >= WIN_MIN_PLOTS {
+            cal.scratch.push((*k, *r, *rec));
+        }
+    }
+    cal.scratch.sort_unstable_by_key(|(k, r, _)| (*k, *r));
+    let n = cal.scratch.len();
+    let mut i = 0;
+    while i < n {
+        let mut j = i;
+        while j < n && cal.scratch[j].0 == cal.scratch[i].0 {
+            j += 1;
+        }
+        for a in i..j {
+            for b in (a + 1)..j {
+                let (ka, ra, xa) = cal.scratch[a];
+                let (_, rb, xb) = cal.scratch[b];
+                let Some((pk, o, straight, _)) = pair_view(f, (ra, &xa), (rb, &xb)) else {
+                    continue;
+                };
+                if !straight {
+                    continue;
+                }
+                if !cal.pairs.contains_key(&pk) {
+                    if cal.pairs.len() >= CAL_PAIRS_MAX || !cal.pairs.insert(pk, PairCal::new()) {
+                        cal.c.pair_refused = cal.c.pair_refused.saturating_add(1);
+                        continue;
+                    }
+                }
+                if let Some(p) = cal.pairs.get_mut(&pk) {
+                    if p.update(now_ns, ka, &o) {
+                        cal.c.refs_taken = cal.c.refs_taken.saturating_add(1);
+                    }
+                }
+            }
+        }
+        i = j;
+    }
+    cal.c.pairs = cal.pairs.len() as u64;
+}
+
+/// What the calibrated test says of one pair at one observation.
+enum CalSay {
+    Same,
+    Distinct,
+    /// Not decided, and not to be counted as a run.
+    Unresolved,
+}
+
+fn cal_say(
+    f: &Fusion,
+    cal: &mut Cal,
+    (ka, ea): (u32, &LocalTrack),
+    (kb, eb): (u32, &LocalTrack),
+    now_ns: i64,
+) -> Option<(CalSay, u64)> {
+    let ra = *cal.recs.get(&(ka, ea.owner))?;
+    let rb = *cal.recs.get(&(kb, eb.owner))?;
+    let stamp = ra.fit.total.saturating_add(rb.fit.total);
+    let half = u32::try_from(cal.window.div_ceil(2)).unwrap_or(13);
+    if ra.fit.len() < half || rb.fit.len() < half {
+        return None;
+    }
+    let (pk, o, straight, _) = pair_view(f, (ea.owner, &ra), (eb.owner, &rb))?;
+    if !straight {
+        cal.c.turn_refused = cal.c.turn_refused.saturating_add(1);
+        return Some((CalSay::Unresolved, stamp));
+    }
+    let pred = cal.pairs.get(&pk).and_then(|p| p.predict(now_ns, &o));
+    let Some((t2, u, three_sig)) = pred.as_ref().and_then(test_stats) else {
+        cal.c.uncal_refused = cal.c.uncal_refused.saturating_add(1);
+        return Some((CalSay::Unresolved, stamp));
+    };
+    let lim = chi2_limit(2);
+    if t2 > lim {
+        return Some((CalSay::Distinct, stamp));
+    }
+    if three_sig >= cal.delta_m {
+        cal.c.unmeetable = cal.c.unmeetable.saturating_add(1);
+    }
+    if u < cal.delta_m {
+        cal.c.same_obs = cal.c.same_obs.saturating_add(1);
+        Some((CalSay::Same, stamp))
+    } else {
+        cal.c.unresolved = cal.c.unresolved.saturating_add(1);
+        Some((CalSay::Unresolved, stamp))
+    }
+}
+
+/// The calibrated observation of a pair; true when it has held on [`LOCAL_PERSIST`]
+/// non-overlapping windows in a row.
+fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_ns: i64) -> bool {
+    let (Some(&ea), Some(&eb)) = (st.table.get(&older), st.table.get(&younger)) else {
+        return false;
+    };
+    let Some(cal) = st.cal.as_mut() else {
+        return false;
+    };
+    let wnd = cal.window as u64;
+    let vi = cal
+        .verdicts
+        .iter()
+        .position(|v| v.older == older && v.younger == younger);
+    if vi.is_some_and(|i| cal.verdicts[i].latched) {
+        cal.c.latched_refusals = cal.c.latched_refusals.saturating_add(1);
+        return false;
+    }
+    if vetoed(f, older, younger, now_ns) {
+        return false;
+    }
+    let stamp_now = {
+        let a = cal.recs.get(&(older, ea.owner)).map_or(0, |r| r.fit.total);
+        let b = cal.recs.get(&(younger, eb.owner)).map_or(0, |r| r.fit.total);
+        a.saturating_add(b)
+    };
+    // A new observation is one whose plots are all new since the last counted one.
+    let (same_run, same_stamp) = st
+        .table
+        .get(&older)
+        .map_or((0, 0), |e| (if e.pend_key == younger { e.pend_run } else { 0 }, e.pend_stamp));
+    let d_stamp = vi.map_or(0, |i| cal.verdicts[i].stamp);
+    let d_run = vi.map_or(0, |i| cal.verdicts[i].run);
+    let fresh_same = same_run == 0 || stamp_now >= same_stamp.saturating_add(2 * wnd);
+    let fresh_dist = d_run == 0 || stamp_now >= d_stamp.saturating_add(2 * wnd);
+    if !(fresh_same && fresh_dist) {
+        return false;
+    }
+    let Some((say, stamp)) = cal_say(f, cal, (older, &ea), (younger, &eb), now_ns) else {
+        return false;
+    };
+    let set_dist = |cal: &mut Cal, run: u8| {
+        let latched = run >= CAL_DISTINCT_PERSIST;
+        match vi {
+            Some(i) => {
+                let v = &mut cal.verdicts[i];
+                v.run = run;
+                v.stamp = stamp;
+                if latched && !v.latched {
+                    cal.c.latched = cal.c.latched.saturating_add(1);
+                }
+                v.latched |= latched;
+            }
+            None if run > 0 && cal.verdicts.len() < CAL_VERDICTS_MAX => {
+                cal.verdicts.push(Verdict { older, younger, run, stamp, latched });
+                if latched {
+                    cal.c.latched = cal.c.latched.saturating_add(1);
+                }
+            }
+            None => {}
+        }
+    };
+    let Some(e) = st.table.get_mut(&older) else {
+        return false;
+    };
+    match say {
+        CalSay::Distinct => {
+            if e.pend_key == younger {
+                e.pend_run = 0;
+            }
+            set_dist(cal, d_run.saturating_add(1));
+            false
+        }
+        CalSay::Unresolved => {
+            if e.pend_key == younger {
+                e.pend_run = 0;
+            }
+            set_dist(cal, 0);
+            false
+        }
+        CalSay::Same => {
+            set_dist(cal, 0);
+            if e.pend_key != younger {
+                if e.pend_run > 0 && e.pend_key != NO_ADDR && tracker_has_key(&f.tracker, e.pend_key) {
+                    return false;
+                }
+                e.pend_key = younger;
+                e.pend_run = 0;
+            }
+            e.pend_stamp = stamp;
+            e.pend_run = e.pend_run.saturating_add(1);
+            e.pend_run >= LOCAL_PERSIST
+        }
+    }
+}
+
+/// Codes and altitudes that say two tracks are two aircraft (no code is ever evidence of one).
+fn vetoed(f: &Fusion, ka: u32, kb: u32, now_ns: i64) -> bool {
+    let code = |k: u32| f.codes.get(&k).and_then(Codes::stable_code);
+    if code(ka).zip(code(kb)).is_some_and(|(x, y)| x != y) {
+        return true;
+    }
+    if let (Ok((ra, _, _)), Ok((rb, _, _))) = (
+        tracker_predict_checked(&f.tracker, ka, now_ns),
+        tracker_predict_checked(&f.tracker, kb, now_ns),
+    ) {
+        if ra.flags & O_HAS_ALT != 0 && rb.flags & O_HAS_ALT != 0 {
+            let var = ra.alt_var_ft2 + rb.alt_var_ft2;
+            let d2 = d2_vertical_values(
+                ra.alt_ft,
+                var,
+                f64::from(rb.alt_ft),
+                LOCAL_ALT_QUANT_FT,
+                0,
+                GATE_VRATE_SIGMA_FPM,
+            );
+            if d2 > GATE_V_CHI2 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Makes the join test use, for a radar whose registration filter has [`REG_MIN_REFS`] references
@@ -156,6 +577,7 @@ pub fn fusion_local_stats(f: &Fusion) -> LocalStats {
             joins: s.joins,
             unjoins: s.unjoins,
             refused: s.refused,
+            cal: s.cal.as_ref().map_or_else(CalStats::default, |c| c.c),
         })
 }
 
@@ -205,6 +627,7 @@ pub(super) fn local_pass(f: &mut Fusion, now_ns: i64) {
 fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
     let tracker = &f.tracker;
     st.table.retain(|k, _| tracker_has_key(tracker, *k));
+    cal_pass(f, st, now_ns);
     st.pts.clear();
     let mut cos_lat = 0.0;
     let mut lon0 = 0.0;
@@ -239,7 +662,7 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
         }
     }
     st.pts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    let window = 2.0 * st.join_m;
+    let window = if st.cal.is_some() { CAL_GATE_M } else { 2.0 * st.join_m };
     let mut tests = 0usize;
     let mut joins: Vec<(u32, u32)> = Vec::new();
     'scan: for i in 0..st.pts.len() {
@@ -280,6 +703,9 @@ fn try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_ns: i
     // Two tracks of one radar are two aircraft.
     if ea.radars().any(|r| eb.has(r)) {
         return false;
+    }
+    if st.cal.is_some() {
+        return cal_try_pair(f, st, older, younger, now_ns);
     }
     let Some((sa, sb)) = f.split.as_ref().and_then(|s| {
         s.table

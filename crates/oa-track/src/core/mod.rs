@@ -11,6 +11,7 @@ pub mod esassp;
 pub mod fixed_map;
 pub mod fusion_params;
 pub mod output_hash;
+pub mod pair_cal;
 pub mod params;
 pub mod radar;
 pub mod radar_split;

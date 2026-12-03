@@ -122,9 +122,10 @@ use crate::types::{
 
 mod local;
 pub use local::{
-    fusion_local_stats, fusion_set_local_registered, fusion_set_local_tracks, LocalStats,
+    fusion_local_stats, fusion_set_local_calibrated, fusion_set_local_registered,
+    fusion_set_local_tracks, CalStats, LocalStats,
 };
-use local::{local_bias_cov, local_note_owner, local_pass, local_withholds};
+use local::{local_bias_cov, local_note_owner, local_note_plot, local_pass, local_withholds};
 
 /// Association rule of the run: exact global nearest neighbour, or the plain nearest neighbour
 /// of the baseline.
@@ -3669,6 +3670,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                 continue;
             };
             note_plot_residual(f, dj.key, e.radar, &dj.m, &p);
+            local_note_plot(f, dj.key, e.radar, &dj.m);
             tracker_update(&mut f.tracker, &dj.m, out);
             log_assign(f, p.time_ns, dj.key, p.label, e.radar as u16, dj.how);
             note_plot_scan(f, dj.key, e.radar, p.time_ns);
