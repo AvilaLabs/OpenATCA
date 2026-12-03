@@ -68,6 +68,7 @@ use oa_track::{
 };
 use std::collections::BTreeMap;
 
+#[path = "calibration/alert.rs"]
 mod alert;
 
 const NS: i64 = 1_000_000_000;
