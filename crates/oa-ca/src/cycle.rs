@@ -1212,3 +1212,110 @@ mod control_tests {
         }
     }
 }
+
+/// Stage timing of one cycle at 10,000 tracks, for the lane's release run: the report is written
+/// to a file in the temp directory, which the oa-msaw timing test prints with its own; a debug run
+/// does nothing.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod stage_timing_tests {
+    use super::*;
+    use crate::cycle_equiv::{config, track, Lcg};
+    use crate::{alert_log_clear, alert_log_new, ca_new, event_log_clear, event_log_new};
+    use oa_safety::net::state_table_new;
+    use std::time::Instant;
+
+    const S: i64 = 1_000_000_000;
+
+    #[test]
+    fn stage_timing_of_one_cycle_at_ten_thousand_tracks() {
+        if cfg!(debug_assertions) {
+            return;
+        }
+        let n = 10_000usize;
+        let mut report = String::from("STAGE TIMING (ms)\n");
+        for (name, hub) in [("spread", 1usize), ("hubs100", 100)] {
+            let mut g = Lcg(99);
+            let mut c = config();
+            c.max_tracks = n;
+            c.max_open = 4_096;
+            c.max_candidates = 1 << 22;
+            c.eval_budget = 1 << 22;
+            c.work_budget = u64::MAX / 2;
+            let mut rows = Vec::new();
+            for h in 0..n.div_ceil(hub) {
+                let (hl, ho) = (g.range(25.0, 48.0), g.range(-120.0, -70.0));
+                for _ in 0..hub.min(n - h * hub) {
+                    let (dy, dx) = if hub > 1 {
+                        (g.range(-0.2, 0.2), g.range(-0.25, 0.25))
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let k = rows.len() as u32 + 1;
+                    rows.push(track(&mut g, hl + dy, ho + dx, k, true));
+                }
+            }
+            for rep in 0..4u32 {
+                let mut st = ca_new(&c).unwrap();
+                let mut alerts = alert_log_new(4_096).unwrap();
+                let mut events = event_log_new(4_096).unwrap();
+                let mut net = state_table_new(10 * S, S).unwrap();
+                ca_cycle(&mut st, 10 * S, &rows, &mut alerts, &mut events, &mut net);
+                alert_log_clear(&mut alerts);
+                event_log_clear(&mut events);
+                let t_ns = 15 * S;
+                let mut stats = CycleStats::default();
+                st.started = true;
+                st.last_ns = t_ns;
+                let t0 = Instant::now();
+                load(&mut st, &rows, &mut stats);
+                let t1 = Instant::now();
+                grid_build(&mut st);
+                let t2 = Instant::now();
+                st.frames.clear();
+                st.frames.resize(st.obs.len(), None);
+                st.origin_vel.clear();
+                st.origin_vel.resize(st.obs.len(), None);
+                st.cands.clear();
+                grid_scan(&mut st, &mut stats);
+                let t3 = Instant::now();
+                let n_eval = st.cands.len().min(st.cfg.eval_budget);
+                sort_for_evaluation(&mut st, n_eval);
+                let t4 = Instant::now();
+                let mut inhibits = None;
+                for k in 0..n_eval {
+                    let Some(cand) = st.cands.get(k).copied() else {
+                        break;
+                    };
+                    evaluate(
+                        &mut st,
+                        cand.i as usize,
+                        cand.j as usize,
+                        t_ns,
+                        &mut stats,
+                        &mut inhibits,
+                    );
+                }
+                let t5 = Instant::now();
+                alert_log_clear(&mut alerts);
+                event_log_clear(&mut events);
+                let u0 = Instant::now();
+                let out = ca_cycle(&mut st, 20 * S, &rows, &mut alerts, &mut events, &mut net);
+                let whole = u0.elapsed();
+                let ms = |a: Instant, b: Instant| b.duration_since(a).as_secs_f64() * 1e3;
+                report.push_str(&format!(
+                    "{name} rep{rep} cands={} load {:.3} grid_build {:.3} grid_scan {:.3} sort {:.3} evaluate {:.3} whole_cycle {:.3}\n",
+                    stats.candidates,
+                    ms(t0, t1),
+                    ms(t1, t2),
+                    ms(t2, t3),
+                    ms(t3, t4),
+                    ms(t4, t5),
+                    whole.as_secs_f64() * 1e3
+                ));
+                let _ = out;
+            }
+        }
+        std::fs::write(std::env::temp_dir().join("oa_ca_stage_report.txt"), report).unwrap();
+    }
+}
