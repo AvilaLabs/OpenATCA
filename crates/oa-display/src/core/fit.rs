@@ -26,10 +26,11 @@ pub enum RowKind {
     OwnershipLine,
     TrafficNotices,
     AlertLists,
+    CoastList,
 }
 
 /// Every row kind, in the order the check reports them.
-pub const ROW_KINDS: [RowKind; 7] = [
+pub const ROW_KINDS: [RowKind; 8] = [
     RowKind::LegendStrip,
     RowKind::StatusStrip,
     RowKind::StatusArea,
@@ -37,6 +38,7 @@ pub const ROW_KINDS: [RowKind; 7] = [
     RowKind::OwnershipLine,
     RowKind::TrafficNotices,
     RowKind::AlertLists,
+    RowKind::CoastList,
 ];
 
 /// The name a refusal gives the row kind.
@@ -49,6 +51,7 @@ pub const fn row_name(kind: RowKind) -> &'static str {
         RowKind::OwnershipLine => "ownership line",
         RowKind::TrafficNotices => "traffic notices",
         RowKind::AlertLists => "alert lists",
+        RowKind::CoastList => "coast list",
     }
 }
 
@@ -132,6 +135,27 @@ fn alert_lists_need(sizes: &TextSizes, inset: u32) -> Result<RowNeed, DisplayErr
     })
 }
 
+/// The coast list at its fullest: the heading, its eight entries and the overflow row, at the left
+/// edge 8 px in, as wide as its longest row, its first row 8 px under the strip (where the scope
+/// replay places it; the session stands it lower, below the terrain list, and checks that itself).
+/// The height is the bottom of the last row.
+fn coast_list_need(sizes: &TextSizes, inset: u32) -> Result<RowNeed, DisplayError> {
+    use crate::core::coast_list;
+    let size = sizes.coast_list;
+    let left = u32::try_from(coast_list::COAST_LIST_LEFT_PX).map_err(|_| overflow())?;
+    let top = u32::try_from(coast_list::COAST_LIST_TOP_PX).map_err(|_| overflow())?;
+    let pitch = coast_list::coast_list_pitch_px(size).ok_or_else(overflow)?;
+    let steps = u32::try_from(coast_list::COAST_LIST_MAX_DRAWN_ROWS - 1).map_err(|_| overflow())?;
+    let last_top = add(
+        add(inset, top)?,
+        pitch.checked_mul(steps).ok_or_else(overflow)?,
+    )?;
+    Ok(RowNeed {
+        width_px: add(left, text_px(coast_list::COAST_LIST_MAX_CHARS, size)?)?,
+        height_px: add(last_top, row_px(size)?)?,
+    })
+}
+
 /// What `kind` needs of the frame at `sizes`.
 pub fn row_need(
     kind: RowKind,
@@ -180,6 +204,7 @@ pub fn row_need(
             )?,
         }),
         RowKind::AlertLists => alert_lists_need(sizes, inset),
+        RowKind::CoastList => coast_list_need(sizes, inset),
         RowKind::TrafficNotices => {
             let from_bottom = crate::core::traffic::notice_from_bottom(1, sizes.traffic_notice)?;
             Ok(RowNeed {

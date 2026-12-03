@@ -6,6 +6,7 @@
 use super::furniture_tests::session_at;
 use super::*;
 use oa_display::core::alert_markers::FinalMonitorMarker;
+use oa_display::core::coast_list::{build_coast_list_at_with, CoastEntry};
 use oa_display::core::palette;
 
 /// The sizes the session accepts with the furniture on: the strip's own floor, the operator frame,
@@ -192,6 +193,57 @@ struct Scene {
     block_sizes: Vec<u8>,
     list_rows: Vec<(i32, i32, u8)>,
     label_sizes: Vec<u8>,
+    coast_rows: Vec<(String, i32, u8)>,
+}
+
+/// Draws the coast list at its fullest (heading, eight entries, the overflow row) where the layout
+/// stands it, on the furniture layer, in place of the frame's own coast rows. Returns its rows.
+fn draw_full_coast_list(s: &mut Surveillance) -> (usize, usize) {
+    let proj = s.scope.view.proj;
+    let (first, end) = s.scope.furniture_rows;
+    for row in first..end {
+        if s.scope.list.texts.x[row] == oa_display::core::coast_list::COAST_LIST_LEFT_PX * 16 {
+            s.scope.list.texts.len[row] = 0;
+        }
+    }
+    let coast_entries: Vec<CoastEntry> = (0..20)
+        .map(|i| CoastEntry {
+            callsign: *b"ABCDEFGH",
+            addr: 0xA000 + i,
+            callsign_conflict: false,
+            age_s: Some(i),
+        })
+        .collect();
+    let coast0 = s.scope.list.texts.x.len();
+    let layout = furniture_layout_with(proj.top_inset, &s.sizes);
+    build_coast_list_at_with(
+        &mut s.scope.list,
+        &coast_entries,
+        99_000,
+        layout.coast_top_px,
+        &s.sizes,
+    )
+    .expect("coast list");
+    let coast1 = s.scope.list.texts.x.len();
+    // Drawn on the furniture layer, as the frame draws it.
+    let furniture_layer = s.scope.furniture_layer;
+    s.scope.list.texts.layer[coast0..coast1].fill(furniture_layer);
+    s.scope.list.layers_used |= 1u16 << furniture_layer;
+    (coast0, coast1)
+}
+
+/// Three final-monitor markers at `at` (latitude and longitude, e7).
+fn final_monitor_markers(at: (i32, i32)) -> Vec<FinalMonitorMarker> {
+    (0..3)
+        .map(|i| FinalMonitorMarker {
+            address: 0x200 + i,
+            lat_e7: at.0,
+            lon_e7: at.1,
+            severity: 1,
+            position_known: 1,
+            reserved: [0; 2],
+        })
+        .collect()
 }
 
 /// [`worst_scene`] under a position profile, with the tracks, flags and alerts the last frame
@@ -280,6 +332,7 @@ fn worst_scene_with(
         .collect();
     render_msaw_list_with(&mut s.scope.list, &proj, &entries, &names, &s.sizes).expect("MSAW list");
     let la1 = s.scope.list.texts.x.len();
+    let (coast0, coast1) = draw_full_coast_list(&mut s);
     set_log_stopped_notice(&mut s, Some(9_999_999));
     set_refused_input_notice(&mut s, Some("REFUSED ABCDEF12 BAD GEOMETRY +90".to_owned()));
     s.notice_tracks_not_shown = 123;
@@ -296,16 +349,7 @@ fn worst_scene_with(
         i32::try_from(h - 100).unwrap() * 16,
     )
     .expect("a point on the scope");
-    let markers: Vec<FinalMonitorMarker> = (0..3)
-        .map(|i| FinalMonitorMarker {
-            address: 0x200 + i,
-            lat_e7: mark.0,
-            lon_e7: mark.1,
-            severity: 1,
-            position_known: 1,
-            reserved: [0; 2],
-        })
-        .collect();
+    let markers = final_monitor_markers(mark);
     let lost = oa_display::core::status_strip::regional_operator_mode_label(
         oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
     );
@@ -335,11 +379,25 @@ fn worst_scene_with(
     let list_rows = (ca0..la1)
         .map(|row| (list.texts.x[row], list.texts.y[row], list.texts.size[row]))
         .collect();
+    let coast_rows = (coast0..coast1)
+        .map(|row| {
+            (
+                text_at(list, row).to_owned(),
+                list.texts.y[row],
+                list.texts.size[row],
+            )
+        })
+        .collect();
     let items = ink_items(
         &s.scope.list,
-        &[("CA list", ca0..ca1), ("LA list", ca1..la1)],
+        &[
+            ("CA list", ca0..ca1),
+            ("LA list", ca1..la1),
+            ("coast list", coast0..coast1),
+        ],
     );
     Scene {
+        coast_rows,
         items,
         decided,
         block_sizes,
@@ -520,6 +578,10 @@ struct Checked {
     block_sizes: Vec<u8>,
     list_rows: Vec<(i32, i32, u8)>,
     label_sizes: Vec<u8>,
+    coast_rows: Vec<(String, i32, u8)>,
+    /// Coast list rows cut by the frame or overlapped by an alert list, the notice, the stamp or
+    /// the status area.
+    coast_cut_or_over: Vec<String>,
 }
 
 fn check_at(position: &oa_scope_replay::position::PositionSettings) -> Checked {
@@ -532,6 +594,8 @@ fn check_at(position: &oa_scope_replay::position::PositionSettings) -> Checked {
         block_sizes: Vec::new(),
         list_rows: Vec::new(),
         label_sizes: Vec::new(),
+        coast_rows: Vec::new(),
+        coast_cut_or_over: Vec::new(),
     };
     for at in spots(w, h) {
         let scene = worst_scene_with(w, h, at, &[], Some(position));
@@ -540,6 +604,7 @@ fn check_at(position: &oa_scope_replay::position::PositionSettings) -> Checked {
         out.block_sizes.extend(scene.block_sizes);
         out.list_rows.extend(scene.list_rows);
         out.label_sizes.extend(scene.label_sizes);
+        out.coast_rows.extend(scene.coast_rows);
         let (wi, hi) = (i32::try_from(w).unwrap(), i32::try_from(h).unwrap());
         for item in &items {
             let listed = item.owner == "CA list" || item.owner == "LA list";
@@ -550,6 +615,28 @@ fn check_at(position: &oa_scope_replay::position::PositionSettings) -> Checked {
                 if x0 < 0 || y0 < 0 || x1 > wi || y1 > hi {
                     out.cut.push(format!("{at:?}: {}", describe_item(item)));
                 }
+            }
+        }
+        for item in items.iter().filter(|i| i.owner == "coast list") {
+            let (x0, y0, x1, y1) = item.rect;
+            if x0 < 0 || y0 < 0 || x1 > wi || y1 > hi {
+                out.coast_cut_or_over
+                    .push(format!("{at:?}: cut {}", describe_item(item)));
+            }
+        }
+        let status_owner = format!("layer {}", oa_display::core::traffic::LAYER_LEADER);
+        for (a, b) in ink_overlaps(&items) {
+            let (coast, other) = if a.owner == "coast list" {
+                (&a, &b)
+            } else {
+                (&b, &a)
+            };
+            let coast_vs = coast.owner == "coast list"
+                && (["CA list", "LA list", "lost notice", "stamp"].contains(&other.owner.as_str())
+                    || other.owner == status_owner);
+            if coast_vs {
+                out.coast_cut_or_over
+                    .push(format!("{at:?}: {}", describe(&a, &b)));
             }
         }
         for (a, b) in ink_overlaps(&items) {
@@ -583,6 +670,13 @@ fn with_10_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080() {
     assert!(!c.alert_texts.is_empty());
     assert!(!c.block_sizes.is_empty() && c.block_sizes.iter().all(|&px| px == 10));
     assert!(c.list_rows.iter().all(|r| r.2 == 10));
+    assert!(
+        c.coast_cut_or_over.is_empty(),
+        "{}",
+        c.coast_cut_or_over.join("\n")
+    );
+    assert_eq!(c.coast_rows.len(), 7 * 10);
+    assert!(c.coast_rows.iter().all(|r| r.2 == 10));
     assert!(!c.label_sizes.is_empty() && c.label_sizes.iter().all(|&px| px == 10));
 }
 
@@ -602,6 +696,15 @@ fn with_17_px_blocks_no_alert_row_is_cut_or_overlapped_at_1920_by_1080() {
     // heading and eight rows, at each of the seven spots.
     assert!(!c.block_sizes.is_empty() && c.block_sizes.iter().all(|&px| px == 17));
     assert!(c.list_rows.iter().all(|r| r.2 == 17));
+    // The coast list is full (heading, eight entries, `+n MORE`) and drawn at 17 px, clear of the
+    // frame edge, the alert lists, the notice, the stamp and the status area.
+    assert!(
+        c.coast_cut_or_over.is_empty(),
+        "{}",
+        c.coast_cut_or_over.join("\n")
+    );
+    assert_eq!(c.coast_rows.len(), 7 * 10);
+    assert!(c.coast_rows.iter().all(|r| r.2 == 17));
     assert!(!c.label_sizes.is_empty() && c.label_sizes.iter().all(|&px| px == 17));
     assert_eq!(c.list_rows.len(), 7 * (10 + 9));
 }
@@ -753,4 +856,72 @@ fn the_alert_lists_hold_the_same_rows_in_the_same_order_at_every_size() {
     assert_eq!(a.1.len(), 9);
     assert_eq!(a, b);
     assert_eq!(a, c);
+}
+
+/// A profile that gives 13 px data blocks (and so a 13 px coast list).
+const POSITION_13: oa_scope_replay::position::PositionSettings =
+    oa_scope_replay::position::PositionSettings {
+        pitch_um: 350,
+        distance_mm: 650,
+        brightness_pct: None,
+    };
+
+// Derivation: the coast list is the same heading, eight entries and `+n MORE` in the same order at
+// 10, 13 and 17 px, each row at the size, 14 px apart at 10 (14 + 3 * 7 / 6 = 17 at 13, 14 + 7 * 7 /
+// 6 = 22 at 17), the first row at the layout's top. The rows' tops are one pitch apart.
+// REQ: OA-DSP-129
+#[test]
+fn the_coast_list_holds_the_same_entries_in_the_same_order_at_10_13_and_17_px() {
+    let mut texts = Vec::new();
+    for (position, px, pitch) in [
+        (&POSITION_10, 10u8, 14i32),
+        (&POSITION_13, 13, 17),
+        (&POSITION_17, 17, 22),
+    ] {
+        let c = check_at(position);
+        assert!(
+            c.coast_cut_or_over.is_empty(),
+            "{px}: {}",
+            c.coast_cut_or_over.join("\n")
+        );
+        let one = &c.coast_rows[..10];
+        assert!(c.coast_rows.iter().all(|r| r.2 == px), "{px}");
+        for pair in one.windows(2) {
+            assert_eq!(pair[1].1 - pair[0].1, pitch * 16, "{px}");
+        }
+        texts.push(one.iter().map(|r| r.0.clone()).collect::<Vec<_>>());
+    }
+    assert_eq!(texts[0][0], "COAST 99020");
+    assert_eq!(texts[0][1], "ABCDEFGH 0:00");
+    assert_eq!(texts[0][9], "+99012 MORE");
+    assert_eq!(texts[0], texts[1]);
+    assert_eq!(texts[0], texts[2]);
+}
+
+// Derivation: the furniture stands under the terrain list, so the coast list's top is the strip
+// inset, 8, nine alert pitches and 4 px; its bottom is ten coast pitches below, and a wider
+// coast text pushes the least frame width up with the size.
+// REQ: OA-DSP-129
+#[test]
+fn the_furniture_layout_follows_the_coast_list_pitch_and_width() {
+    let at = |px: u8| {
+        furniture_layout_with(
+            150,
+            &TextSizes {
+                coast_list: px,
+                ..TEXT_SIZES_TODAY
+            },
+        )
+    };
+    let base = 150 + 8 + 9 * 16 + 4;
+    for (px, pitch) in [(10u8, 14i32), (13, 17), (17, 22)] {
+        let layout = at(px);
+        assert_eq!(layout.coast_top_px, base, "{px}");
+        assert_eq!(layout.coast_size, px);
+        let status = layout.status_top_px + 6 * 14;
+        assert_eq!(layout.bottom_px, (base + 10 * pitch).max(status), "{px}");
+    }
+    assert_eq!(at(10), furniture_layout(150));
+    assert!(furniture_min_width_px(at(17)) > furniture_min_width_px(at(10)) - 1);
+    assert!(furniture_min_width_px(at(23)) >= furniture_min_width_px(at(17)));
 }

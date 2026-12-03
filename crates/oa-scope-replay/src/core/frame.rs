@@ -13,7 +13,7 @@ use crate::core::rows::{
 };
 use oa_airspace::core::model::Model;
 use oa_display::core::coast_list::{
-    build_coast_list, build_coast_list_at, coast_caps, CoastEntry, CoastListStats,
+    build_coast_list_at_with, build_coast_list_with, coast_caps, CoastEntry, CoastListStats,
 };
 use oa_display::core::ctl_tools::ctl_caps;
 use oa_display::core::font::{text_width_units, CAP_HEIGHT};
@@ -673,11 +673,18 @@ fn draw_furniture(
     let first_row = r.list.texts.x.len();
     let inputs = status_inputs(r.cfg.range_nm, t_ns, safety_stats, traffic);
     let coast = if let Some((coast_top, status_top)) = r.furniture_tops_px {
-        let coast = build_coast_list_at(&mut r.list, &r.coast, r.coast_omitted, coast_top)?;
+        let coast =
+            build_coast_list_at_with(&mut r.list, &r.coast, r.coast_omitted, coast_top, &r.sizes)?;
         build_status_area_at_with(&mut r.list, &r.view.proj, &inputs, status_top, &r.sizes)?;
         coast
     } else {
-        let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast, r.coast_omitted)?;
+        let coast = build_coast_list_with(
+            &mut r.list,
+            &r.view.proj,
+            &r.coast,
+            r.coast_omitted,
+            &r.sizes,
+        )?;
         build_status_area_with(&mut r.list, &r.view.proj, &inputs, &r.sizes)?;
         coast
     };

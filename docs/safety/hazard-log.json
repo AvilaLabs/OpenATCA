@@ -7434,6 +7434,31 @@
           "requirement_id": "OA-DSP-126",
           "file": "tools/oa-regional-session/src/surveillance/tests/notice_row_tests.rs",
           "test_name": "alt_rte_the_holds_notice_and_a_lost_alert_all_stay_at_the_rows_width"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "the_coast_list_holds_the_same_entries_in_the_same_order_at_10_13_and_17_px"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "the_furniture_layout_follows_the_coast_list_pitch_and_width"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/fit.rs",
+          "test_name": "the_coast_list_needs_ten_rows_and_a_frame_one_pixel_under_either_limit_is_refused"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/profile.rs",
+          "test_name": "the_coast_list_follows_the_profile_like_the_data_blocks"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/coast_list.rs",
+          "test_name": "the_rows_are_drawn_at_the_size_given_on_the_pitch_that_follows_it"
         }
       ],
       "proof_refs": []
