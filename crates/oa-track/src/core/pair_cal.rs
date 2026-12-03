@@ -19,6 +19,8 @@
 //! Bounded: fixed arrays only. A pair with fewer than [`CAL_MIN_REFS`] distinct addresses in the
 //! last [`CAL_REF_WINDOW_NS`] is not calibrated and gives no prediction.
 
+#![allow(clippy::indexing_slicing)]
+
 use oa_ieee::sqrt;
 
 /// Plots in the whole window (a named constant; the join reports 8, 15 and 25).
@@ -411,6 +413,7 @@ pub fn test_stats(p: &Predicted) -> Option<(f64, f64, f64)> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

@@ -342,13 +342,16 @@ fn cal_pass(f: &Fusion, st: &mut LocalState, now_ns: i64) {
     let mut i = 0;
     while i < n {
         let mut j = i;
-        while j < n && cal.scratch[j].0 == cal.scratch[i].0 {
+        while j < n && cal.scratch.get(j).map(|e| e.0) == cal.scratch.get(i).map(|e| e.0) {
             j += 1;
         }
         for a in i..j {
             for b in (a + 1)..j {
-                let (ka, ra, xa) = cal.scratch[a];
-                let (_, rb, xb) = cal.scratch[b];
+                let (Some(&(ka, ra, xa)), Some(&(_, rb, xb))) =
+                    (cal.scratch.get(a), cal.scratch.get(b))
+                else {
+                    continue;
+                };
                 let Some((pk, o, straight, _)) = pair_view(f, (ra, &xa), (rb, &xb)) else {
                     continue;
                 };
@@ -435,7 +438,7 @@ fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_n
         .verdicts
         .iter()
         .position(|v| v.older == older && v.younger == younger);
-    if vi.is_some_and(|i| cal.verdicts[i].latched) {
+    if vi.is_some_and(|i| cal.verdicts.get(i).is_some_and(|v| v.latched)) {
         cal.c.latched_refusals = cal.c.latched_refusals.saturating_add(1);
         return false;
     }
@@ -457,8 +460,9 @@ fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_n
             e.pend_stamp,
         )
     });
-    let d_stamp = vi.map_or(0, |i| cal.verdicts[i].stamp);
-    let d_run = vi.map_or(0, |i| cal.verdicts[i].run);
+    let dv = vi.and_then(|i| cal.verdicts.get(i).copied());
+    let d_stamp = dv.map_or(0, |v| v.stamp);
+    let d_run = dv.map_or(0, |v| v.run);
     let fresh_same = same_run == 0 || stamp_now >= same_stamp.saturating_add(2 * wnd);
     let fresh_dist = d_run == 0 || stamp_now >= d_stamp.saturating_add(2 * wnd);
     if !(fresh_same && fresh_dist) {
@@ -471,7 +475,9 @@ fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_n
         let latched = run >= CAL_DISTINCT_PERSIST;
         match vi {
             Some(i) => {
-                let v = &mut cal.verdicts[i];
+                let Some(v) = cal.verdicts.get_mut(i) else {
+                    return;
+                };
                 v.run = run;
                 v.stamp = stamp;
                 if latched && !v.latched {
