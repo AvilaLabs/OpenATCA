@@ -59,6 +59,7 @@ use oa_track::fusion::{
     fusion_adsb, fusion_advance, fusion_assign_log, fusion_config, fusion_new, fusion_plots,
     fusion_stats, fusion_tracker, fusion_tracker_config, Fusion,
 };
+use oa_track::fusion_params::{REG_PRIOR_SIGMA_AZ_DEG, REG_PRIOR_SIGMA_RANGE_M};
 use oa_track::radar::{polar_of, radar_geom, RadarPlot, RadarSite, FT_M, NONE_CODE};
 use oa_track::synth_truth::{duration_s, state_at, Seg, Traj};
 use oa_track::{
@@ -164,39 +165,81 @@ impl AltMode {
     }
 }
 
-/// One run of every world: how altitude is reported and whether radar registration is on.
+/// One run of every world: how altitude is reported, whether radar registration is on, which
+/// worlds and seeds, and whether the radars carry a bias drawn from the tracker's prior.
 struct Variant {
     name: &'static str,
     alt: AltMode,
     registration: bool,
     /// Metrics (indexes into METRICS) printed for this variant; the base prints everything.
     metrics: &'static [usize],
+    scns: &'static [Scn],
+    seeds: &'static [u64],
+    bias: bool,
+    /// Print the tick error by time since the last update.
+    tickage: bool,
 }
 
-const VARIANTS_RUN: [Variant; 4] = [
+const VARIANTS_RUN: [Variant; 6] = [
     Variant {
         name: "base",
         alt: AltMode::Base,
         registration: true,
         metrics: &[0, 1, 2, 3],
+        scns: &SCNS,
+        seeds: &SEEDS,
+        bias: false,
+        tickage: true,
     },
     Variant {
         name: "alt_no_quantisation",
         alt: AltMode::NoQuant,
         registration: true,
         metrics: &[2],
+        scns: &SCNS,
+        seeds: &SEEDS,
+        bias: false,
+        tickage: false,
     },
     Variant {
         name: "alt_25ft_both",
         alt: AltMode::Q25,
         registration: true,
         metrics: &[2],
+        scns: &SCNS,
+        seeds: &SEEDS,
+        bias: false,
+        tickage: false,
     },
     Variant {
         name: "registration_off",
         alt: AltMode::Base,
         registration: false,
         metrics: &[0],
+        scns: &SCNS,
+        seeds: &SEEDS,
+        bias: false,
+        tickage: true,
+    },
+    Variant {
+        name: "biased_registration_on",
+        alt: AltMode::Base,
+        registration: true,
+        metrics: &[0],
+        scns: &BIAS_SCNS,
+        seeds: &SEEDS10,
+        bias: true,
+        tickage: false,
+    },
+    Variant {
+        name: "biased_registration_off",
+        alt: AltMode::Base,
+        registration: false,
+        metrics: &[0],
+        scns: &BIAS_SCNS,
+        seeds: &SEEDS10,
+        bias: true,
+        tickage: false,
     },
 ];
 
@@ -323,6 +366,16 @@ struct Scn {
     id: u64,
     radars: usize,
     adsb: bool,
+    /// Only every second aircraft (the even ones) reports ADS-B.
+    mixed: bool,
+    /// Every odd aircraft flies the even one's script, 12 km to the side and 2,000 ft above.
+    paired: bool,
+}
+
+impl Scn {
+    fn has_adsb(&self, i: usize) -> bool {
+        self.adsb && (!self.mixed || i % 2 == 0)
+    }
 }
 
 const SCNS: [Scn; 5] = [
@@ -331,32 +384,97 @@ const SCNS: [Scn; 5] = [
         id: 1,
         radars: 1,
         adsb: false,
+        mixed: false,
+        paired: false,
     },
     Scn {
         name: "radar3",
         id: 2,
         radars: 3,
         adsb: false,
+        mixed: false,
+        paired: false,
     },
     Scn {
         name: "adsb",
         id: 3,
         radars: 0,
         adsb: true,
+        mixed: false,
+        paired: false,
     },
     Scn {
         name: "both1",
         id: 4,
         radars: 1,
         adsb: true,
+        mixed: false,
+        paired: false,
     },
     Scn {
         name: "both3",
         id: 5,
         radars: 3,
         adsb: true,
+        mixed: false,
+        paired: false,
     },
 ];
+
+/// Worlds with a bias drawn per radar from the tracker's registration prior.
+const BIAS_SCNS: [Scn; 6] = [
+    Scn {
+        name: "bias_radar1",
+        id: 11,
+        radars: 1,
+        adsb: false,
+        mixed: false,
+        paired: false,
+    },
+    Scn {
+        name: "bias_radar3",
+        id: 12,
+        radars: 3,
+        adsb: false,
+        mixed: false,
+        paired: false,
+    },
+    Scn {
+        name: "mixed1",
+        id: 13,
+        radars: 1,
+        adsb: true,
+        mixed: true,
+        paired: false,
+    },
+    Scn {
+        name: "mixed3",
+        id: 14,
+        radars: 3,
+        adsb: true,
+        mixed: true,
+        paired: false,
+    },
+    Scn {
+        name: "pair_radar1",
+        id: 15,
+        radars: 1,
+        adsb: false,
+        mixed: false,
+        paired: true,
+    },
+    Scn {
+        name: "pair_radar3",
+        id: 16,
+        radars: 3,
+        adsb: false,
+        mixed: false,
+        paired: true,
+    },
+];
+const SEEDS10: [u64; 10] = [101, 102, 103, 104, 105, 106, 107, 108, 109, 110];
+/// Lateral offset of the second aircraft of a pair, metres.
+const PAIR_OFFSET_M: f64 = 12_000.0;
 
 /// Site positions in the plane. An ADS-B-only world still configures one site (it sends no plot).
 fn site_xy(radars: usize) -> Vec<(f64, f64)> {
@@ -447,7 +565,35 @@ fn one_traj(rng: &mut Rng, i: usize) -> Traj {
 
 fn make_trajs(seed: u64, scn: &Scn) -> Vec<Traj> {
     let mut rng = Rng::from_stream(seed, scn.id, 0);
-    (0..N_AC).map(|i| one_traj(&mut rng, i)).collect()
+    let mut v: Vec<Traj> = (0..N_AC).map(|i| one_traj(&mut rng, i)).collect();
+    if scn.paired {
+        for i in (1..N_AC).step_by(2) {
+            let mut t = v[i - 1].clone();
+            let (sh, ch) = t.heading_deg.to_radians().sin_cos();
+            t.addr = ADDR0 + i as u32;
+            t.x0 += PAIR_OFFSET_M * ch;
+            t.y0 -= PAIR_OFFSET_M * sh;
+            t.alt_ft += 2_000.0;
+            t.speed_mps *= 1.03;
+            v[i] = t;
+        }
+    }
+    v
+}
+
+/// Per radar, a (range m, azimuth deg) bias drawn from the registration prior, or zeros.
+fn make_biases(seed: u64, scn: &Scn, n: usize, on: bool) -> Vec<(f64, f64)> {
+    let mut rng = Rng::from_stream(seed, scn.id, 7);
+    (0..n)
+        .map(|_| {
+            let (a, b) = (rng.normal(), rng.normal());
+            if on {
+                (REG_PRIOR_SIGMA_RANGE_M * a, REG_PRIOR_SIGMA_AZ_DEG * b)
+            } else {
+                (0.0, 0.0)
+            }
+        })
+        .collect()
 }
 
 /// Per aircraft, a window (seconds) in which every source loses it, for every second aircraft.
@@ -473,6 +619,7 @@ fn site_plots(
     drops: &[Option<(f64, f64)>],
     rng: &mut Rng,
     alt: AltMode,
+    bias: (f64, f64),
 ) -> Vec<RadarPlot> {
     let g = radar_geom(site);
     let mut v = Vec::new();
@@ -500,8 +647,8 @@ fn site_plots(
             }
             v.push(RadarPlot {
                 time_ns: t_ns,
-                range_m: rho + SIGMA_RANGE_M * rng.normal(),
-                az_deg: (az + SIGMA_AZ_DEG * rng.normal()).rem_euclid(360.0),
+                range_m: rho + bias.0 + SIGMA_RANGE_M * rng.normal(),
+                az_deg: (az + bias.1 + SIGMA_AZ_DEG * rng.normal()).rem_euclid(360.0),
                 alt_ft: alt_report(tr.alt_ft, alt.radar_quant(), alt.noise_ft(), rng),
                 addr: NO_ADDR,
                 label: tj.addr,
@@ -524,6 +671,9 @@ fn adsb_msgs(
     let mut rng = Rng::from_stream(seed, scn.id, 200);
     let mut v = Vec::new();
     for (fi, tj) in trajs.iter().enumerate() {
+        if !scn.has_adsb(fi) {
+            continue;
+        }
         let phase = rng.unit();
         for k in 1..RUN_S {
             let t_s = k as f64 + phase;
@@ -622,6 +772,7 @@ fn run_world(
     var: &Variant,
 ) -> Result<Run, String> {
     let drops = dropouts(seed, scn);
+    let biases = make_biases(seed, scn, sites.len(), var.bias);
     let plots: Vec<Vec<RadarPlot>> = sites
         .iter()
         .enumerate()
@@ -630,7 +781,7 @@ fn run_world(
                 return Vec::new();
             }
             let mut rng = Rng::from_stream(seed, scn.id, 100 + si as u64);
-            site_plots(frame, s, trajs, &drops, &mut rng, var.alt)
+            site_plots(frame, s, trajs, &drops, &mut rng, var.alt, biases[si])
         })
         .collect();
     let adsb = if scn.adsb {
@@ -840,7 +991,51 @@ struct World<'a> {
 }
 
 /// Samples of (stated r95 m, error m, track id) by (variant, source, range class, settled).
-type R95Samples = BTreeMap<(usize, usize, usize, usize), Vec<(f64, f64, u64)>>;
+type R95Samples = BTreeMap<(usize, usize, usize, usize, usize), Vec<(f64, f64, u64)>>;
+
+/// What a row is, for the bias and tick-age tables. Plain data.
+#[derive(Clone, Copy)]
+struct XCtx {
+    scn: u64,
+    group: usize,
+    tbin: usize,
+    src: usize,
+    age_bin: Option<usize>,
+    motion: [bool; 3],
+}
+
+/// One pair of aircraft at one sample: stated sum of r95, error of the relative position, and
+/// each aircraft's own error. Plain data.
+#[derive(Clone, Copy)]
+struct PairSample {
+    sum_r95: f64,
+    rel: f64,
+    own: (f64, f64),
+    tid: u64,
+}
+
+fn tbin_of(t_ns: i64) -> usize {
+    let s = t_ns as f64 / 1e9;
+    if s < 60.0 {
+        0
+    } else if s < 300.0 {
+        1
+    } else {
+        2
+    }
+}
+
+fn age_bin(a: f64) -> usize {
+    if a < 4.0 {
+        0
+    } else if a < 8.0 {
+        1
+    } else if a < 12.0 {
+        2
+    } else {
+        3
+    }
+}
 
 /// Everything accumulated over all worlds. Plain data.
 #[derive(Default)]
@@ -851,6 +1046,15 @@ struct Store {
     lookc: BTreeMap<(usize, usize, usize, usize), Acc>,
     r95: R95Samples,
     vage: BTreeMap<(usize, usize), VAge>,
+    /// Position by (scenario id, aircraft group, time bin, kind).
+    xpos: BTreeMap<(u64, usize, usize, usize), Acc>,
+    /// Position by (scenario id, seed, aircraft group, kind).
+    xseed: BTreeMap<(u64, u64, usize, usize), Acc>,
+    /// Tick rows by (source, time since last update bin, motion, metric).
+    tickage: BTreeMap<(usize, usize, usize, usize), Acc>,
+    /// Conflict-alert-style relative error of pairs by (horizon, settled).
+    pairs: BTreeMap<(usize, usize), Vec<PairSample>>,
+    xctx: Option<XCtx>,
     refused: BTreeMap<&'static str, u64>,
     offered: u64,
     used: u64,
@@ -861,6 +1065,34 @@ struct Store {
 impl Store {
     fn refuse(&mut self, why: &'static str) {
         *self.refused.entry(why).or_default() += 1;
+    }
+
+    fn record_x(&mut self, o: &Obs) {
+        let Some(x) = self.xctx else { return };
+        let se = (o.sd, o.e2);
+        let dof = METRIC_DOF[o.metric];
+        if o.metric == 0 {
+            let a = self
+                .xpos
+                .entry((x.scn, x.group, x.tbin, o.kind))
+                .or_default();
+            a.add(o.tid, o.d2, dof, o.aux, se);
+            let a = self
+                .xseed
+                .entry((x.scn, o.seed, x.group, o.kind))
+                .or_default();
+            a.add(o.tid, o.d2, dof, o.aux, se);
+        }
+        if o.metric <= 1 && o.kind == 1 {
+            if let Some(b) = x.age_bin {
+                for m in 0..4 {
+                    if m == 3 || x.motion[m] {
+                        let a = self.tickage.entry((x.src, b, m, o.metric)).or_default();
+                        a.add(o.tid, o.d2, dof, o.aux, se);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -979,22 +1211,31 @@ fn tid_of(w: &World, key: u32) -> u64 {
 /// counts; only the first is a structural failure.
 fn put(st: &mut Store, cells: &[usize], o: Obs, r: Result<f64, &'static str>) {
     match r {
-        Ok(d2) => record(st, cells, &Obs { d2, ..o }),
+        Ok(d2) => {
+            record(st, cells, &Obs { d2, ..o });
+            st.record_x(&Obs { d2, ..o });
+        }
         Err(why) => st.refuse(why),
     }
 }
 
 fn eval_rows(w: &World, run: &Run, st: &mut Store) {
     let o = &run.out;
+    let mut last: BTreeMap<u32, i64> = BTreeMap::new();
     for (i, &t_ns) in o.t_ns.iter().enumerate() {
         st.offered += 1;
         let key = o.addr[i];
         let flags = o.flags[i];
+        let is_tick = flags & O_TICK != 0;
+        if !is_tick {
+            last.insert(key, t_ns);
+        }
         let Some(label) = label_of(key, t_ns, &run.log) else {
             st.refuse("no_label_logged");
             continue;
         };
-        let Some(tj) = ac_index(label).and_then(|k| w.trajs.get(k)) else {
+        let ai = ac_index(label);
+        let Some(tj) = ai.and_then(|k| w.trajs.get(k)) else {
             st.refuse("label_not_an_aircraft");
             continue;
         };
@@ -1011,9 +1252,22 @@ fn eval_rows(w: &World, run: &Run, st: &mut Store) {
             continue;
         }
         st.used += 1;
+        let age = if is_tick {
+            last.get(&key).map(|&l| (t_ns - l) as f64 / 1e9)
+        } else {
+            None
+        };
+        st.xctx = Some(XCtx {
+            scn: w.scn.id,
+            group: usize::from(w.scn.has_adsb(ai.unwrap_or(0))),
+            tbin: tbin_of(t_ns),
+            src: if key > MAX_AIRCRAFT_ADDRESS { 1 } else { 2 },
+            age_bin: age.map(age_bin),
+            motion: [!tr.turn && !tr.climb, tr.turn, tr.climb],
+        });
         let cells = ctx_cells(w, key, flags, &tr);
         let base = Obs {
-            kind: usize::from(flags & O_TICK != 0),
+            kind: usize::from(is_tick),
             metric: 0,
             seed: w.seed,
             tid: tid_of(w, key),
@@ -1256,12 +1510,12 @@ impl Store {
             let a = self.lookc.entry((variant, c.h, c.class, s)).or_default();
             a.add(c.tid, l.d2, 2, Some(l.inside), se);
         }
-        // Straight and level for the whole window, 60 s ahead; "settled" is 20 s or more after
+        // Straight and level for the whole window, 30 and 60 s ahead; "settled" is 20 s or more after
         // the last manoeuvre ended.
-        if c.h == 1 && c.level {
+        if c.h <= 1 && c.level {
             for settled in 0..=usize::from(c.settled) {
                 self.r95
-                    .entry((variant, c.src, c.range, settled))
+                    .entry((variant, c.h, c.src, c.range, settled))
                     .or_default()
                     .push((l.r95, l.err, c.tid));
             }
@@ -1269,13 +1523,47 @@ impl Store {
     }
 }
 
+/// One aircraft's conflict-alert-style look-ahead error at one sample, kept for pairing.
+struct PairObs {
+    ai: usize,
+    e: (f64, f64),
+    r95: f64,
+    level: bool,
+    settled: bool,
+    tid: u64,
+}
+
+type PairGroups = BTreeMap<(i64, usize), Vec<PairObs>>;
+
+fn collect_pairs(st: &mut Store, groups: &PairGroups) {
+    for (&(_, h), v) in groups {
+        for k in 0..N_AC / 2 {
+            let a = v.iter().find(|o| o.ai == 2 * k);
+            let b = v.iter().find(|o| o.ai == 2 * k + 1);
+            let (Some(a), Some(b)) = (a, b) else { continue };
+            if !(a.level && b.level) {
+                continue;
+            }
+            let s = PairSample {
+                sum_r95: a.r95 + b.r95,
+                rel: (a.e.0 - b.e.0).hypot(a.e.1 - b.e.1),
+                own: (a.e.0.hypot(a.e.1), b.e.0.hypot(b.e.1)),
+                tid: a.tid,
+            };
+            st.pairs.entry((h, 0)).or_default().push(s);
+            if a.settled && b.settled {
+                st.pairs.entry((h, 1)).or_default().push(s);
+            }
+        }
+    }
+}
+
 fn eval_preds(w: &World, run: &Run, st: &mut Store) {
+    let mut groups = PairGroups::new();
     for p in &run.preds {
         st.preds_offered += 1;
-        let Some(tj) = label_of(p.key, p.now_ns, &run.log)
-            .and_then(ac_index)
-            .and_then(|k| w.trajs.get(k))
-        else {
+        let ai = label_of(p.key, p.now_ns, &run.log).and_then(ac_index);
+        let Some((ai, tj)) = ai.and_then(|k| w.trajs.get(k).map(|t| (k, t))) else {
             st.refuse("pred_no_aircraft");
             continue;
         };
@@ -1310,6 +1598,16 @@ fn eval_preds(w: &World, run: &Run, st: &mut Store) {
             n2 - f64::from(p.now.vel_north_mps) * hh,
         );
         let ca = look_err(e2, n2, p.now.pos_cov_m2);
+        if let (true, 1, Ok(l)) = (w.scn.paired && c.h <= 1, c.src, &ca) {
+            groups.entry((p.now_ns, c.h)).or_default().push(PairObs {
+                ai,
+                e: (e2, n2),
+                r95: l.r95,
+                level: c.level,
+                settled: c.settled,
+                tid: c.tid,
+            });
+        }
         for (variant, r) in [tp, ca].into_iter().enumerate() {
             match r {
                 Ok(l) => st.add_look(variant, &c, p.on30, &l),
@@ -1317,6 +1615,7 @@ fn eval_preds(w: &World, run: &Run, st: &mut Store) {
             }
         }
     }
+    collect_pairs(st, &groups);
 }
 
 // ---------------------------------------------------------------- the report
@@ -1382,7 +1681,203 @@ fn quantile95(mut x: Vec<f64>) -> f64 {
     x[i.min(x.len() - 1)]
 }
 
-fn report_extra(st: &Store) -> String {
+/// 95% interval of the 95th percentile, resampling whole tracks (200 draws, fixed seed).
+fn boot_q95(data: &[(f64, u64)]) -> Option<(f64, f64)> {
+    let mut groups: BTreeMap<u64, Vec<f64>> = BTreeMap::new();
+    for &(v, t) in data {
+        groups.entry(t).or_default().push(v);
+    }
+    let g: Vec<&Vec<f64>> = groups.values().collect();
+    if g.len() < 2 {
+        return None;
+    }
+    let mut rng = Rng::from_seed(12_345);
+    let mut qs = Vec::new();
+    for _ in 0..200 {
+        let mut x = Vec::new();
+        for _ in 0..g.len() {
+            let k = ((rng.unit() * g.len() as f64) as usize).min(g.len() - 1);
+            x.extend_from_slice(g[k]);
+        }
+        qs.push(quantile95(x));
+    }
+    qs.sort_by(|a, b| a.total_cmp(b));
+    Some((qs[5], qs[194]))
+}
+
+fn ci_str(ci: Option<(f64, f64)>, scale: f64) -> String {
+    ci.map_or("[n/a]".to_string(), |(lo, hi)| {
+        format!("[{:.3},{:.3}]", lo / scale, hi / scale)
+    })
+}
+
+fn report_r95(st: &Store) -> String {
+    let mut s = String::from("== straight and level for the whole window, 30 and 60 s ahead: stated r95 against the radius holding 95% of the errors (NM) ==\n  stated = mean and median of the r95 the variant states; honest = 95th percentile of the error with a 95% interval resampling tracks; k = 95th percentile of error / stated r95\n");
+    for (v, variant) in VARIANTS.iter().enumerate() {
+        for h in 0..2usize {
+            for (src, sname) in [(1usize, "radar_only"), (2, "adsb_fed")] {
+                for (rg, rname) in ["close_lt40km", "mid_40_150km", "long_ge150km", "range_na"]
+                    .iter()
+                    .enumerate()
+                {
+                    for settled in 0..2usize {
+                        let e = Vec::new();
+                        let d: &Vec<(f64, f64, u64)> =
+                            st.r95.get(&(v, h, src, rg, settled)).unwrap_or(&e);
+                        let lab = format!(
+                            "  {variant} +{}s {sname:<10} {rname:<13} settled={settled}",
+                            HORIZONS[h]
+                        );
+                        if d.is_empty() {
+                            s += &format!("{lab} samples=0\n");
+                            continue;
+                        }
+                        let n = d.len() as f64;
+                        let tracks: std::collections::BTreeSet<u64> =
+                            d.iter().map(|x| x.2).collect();
+                        let mut stated: Vec<f64> = d.iter().map(|x| x.0).collect();
+                        let mean = stated.iter().sum::<f64>() / n;
+                        stated.sort_by(|a, b| a.total_cmp(b));
+                        let med = stated[stated.len() / 2];
+                        let errs: Vec<(f64, u64)> = d.iter().map(|x| (x.1, x.2)).collect();
+                        let honest = quantile95(errs.iter().map(|x| x.0).collect());
+                        let ci = boot_q95(&errs);
+                        let ks: Vec<(f64, u64)> = d.iter().map(|x| (x.1 / x.0, x.2)).collect();
+                        let k = quantile95(ks.iter().map(|x| x.0).collect());
+                        let kci = boot_q95(&ks);
+                        let inside = 100.0 * d.iter().filter(|x| x.1 <= x.0).count() as f64 / n;
+                        s += &format!(
+                            "{lab} samples={} tracks={} stated_mean={:.3} stated_median={:.3} honest={:.3} ci={} k={:.2} kci={} inside_stated={:.1}%\n",
+                            d.len(),
+                            tracks.len(),
+                            mean / NM_M,
+                            med / NM_M,
+                            honest / NM_M,
+                            ci_str(ci, NM_M),
+                            k,
+                            ci_str(kci, 1.0),
+                            inside
+                        );
+                    }
+                }
+            }
+        }
+    }
+    s
+}
+
+fn report_pairs(st: &Store) -> String {
+    let mut s = String::from("== pairs of radar-only aircraft seen by the same radars, conflict-alert-style straight line (NM) ==\n  sum_r95 = r95 of the two tracks added, as conflict alert adds them; rel_honest = 95th percentile of the error of the relative position; own_honest = 95th percentile of the single-aircraft error; intervals resample pairs by aircraft pair\n");
+    for h in 0..2usize {
+        for settled in 0..2usize {
+            let e = Vec::new();
+            let d: &Vec<PairSample> = st.pairs.get(&(h, settled)).unwrap_or(&e);
+            let lab = format!("  +{}s settled={settled}", HORIZONS[h]);
+            if d.is_empty() {
+                s += &format!("{lab} samples=0\n");
+                continue;
+            }
+            let n = d.len() as f64;
+            let tracks: std::collections::BTreeSet<u64> = d.iter().map(|x| x.tid).collect();
+            let rel: Vec<(f64, u64)> = d.iter().map(|x| (x.rel, x.tid)).collect();
+            let own: Vec<(f64, u64)> = d
+                .iter()
+                .flat_map(|x| [(x.own.0, x.tid), (x.own.1, x.tid)])
+                .collect();
+            let sum_mean = d.iter().map(|x| x.sum_r95).sum::<f64>() / n;
+            let inside = 100.0 * d.iter().filter(|x| x.rel <= x.sum_r95).count() as f64 / n;
+            let rel_q = quantile95(rel.iter().map(|x| x.0).collect());
+            let own_q = quantile95(own.iter().map(|x| x.0).collect());
+            s += &format!(
+                "{lab} samples={} pairs={} sum_r95_mean={:.3} rel_honest={:.3} ci={} own_honest={:.3} ci={} inside_sum={:.1}%\n",
+                d.len(),
+                tracks.len(),
+                sum_mean / NM_M,
+                rel_q / NM_M,
+                ci_str(boot_q95(&rel), NM_M),
+                own_q / NM_M,
+                ci_str(boot_q95(&own), NM_M),
+                inside
+            );
+        }
+    }
+    s
+}
+
+fn seed_means(st: &Store, var: &Variant, scn: u64, group: usize, kind: usize) -> String {
+    let mut out = String::new();
+    let mut vals = Vec::new();
+    for &seed in var.seeds {
+        let m = st.xseed.get(&(scn, seed, group, kind)).map(summarize);
+        match m {
+            Some(x) if x.n > 0 => {
+                out += &format!(" {:.2}", x.mean);
+                vals.push(x.mean);
+            }
+            _ => out += " n/a",
+        }
+    }
+    let lo = vals.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    format!(
+        "{out} (min {lo:.2}, max {hi:.2}, {} of {} seeds with rows)",
+        vals.len(),
+        var.seeds.len()
+    )
+}
+
+fn report_bias(st: &Store, var: &Variant) -> String {
+    let mut s = String::from("== position by aircraft group and time since the start (expected mean 2); group 0 = aircraft without ADS-B, group 1 = aircraft with ADS-B ==\n");
+    let bins = ["t<60s", "60<=t<300s", "t>=300s"];
+    for scn in var.scns {
+        for group in 0..2usize {
+            for (k, kind) in KINDS.iter().enumerate() {
+                for (b, bin) in bins.iter().enumerate() {
+                    let e = Acc::default();
+                    let a = st.xpos.get(&(scn.id, group, b, k)).unwrap_or(&e);
+                    s += &line(
+                        &format!("  {} group{group} {kind:<6} {bin:<10}", scn.name),
+                        2,
+                        a,
+                    );
+                    s += "\n";
+                }
+                s += &format!(
+                    "  {} group{group} {kind:<6} per-seed mean NEES:{}\n",
+                    scn.name,
+                    seed_means(st, var, scn.id, group, k)
+                );
+            }
+        }
+    }
+    s
+}
+
+fn report_tickage(st: &Store) -> String {
+    let mut s = String::from("== tick rows by time since the last update row of the track and by motion (expected mean 2) ==\n");
+    for (src, sname) in [(1usize, "radar_only"), (2, "adsb_fed")] {
+        for (m, mname) in ["pos", "vel"].iter().enumerate() {
+            for (b, bin) in ["0-4s", "4-8s", "8-12s", "over12s"].iter().enumerate() {
+                for (mo, moname) in ["straight_level", "turning", "climb_descend", "all"]
+                    .iter()
+                    .enumerate()
+                {
+                    let e = Acc::default();
+                    let a = st.tickage.get(&(src, b, mo, m)).unwrap_or(&e);
+                    s += &line(
+                        &format!("  {sname:<10} {mname} {bin:<8} {moname:<14}"),
+                        2,
+                        a,
+                    );
+                    s += "\n";
+                }
+            }
+        }
+    }
+    s
+}
+
+fn report_vage(st: &Store) -> String {
     let mut s = String::from(
         "== vertical rate against time since a pure climb or descent began (tick rows) ==\n  lag = tracker minus truth in the direction of the climb, ft/s; sd = stated sigma, ft/s; mu = mean climb-model probability\n",
     );
@@ -1409,44 +1904,7 @@ fn report_extra(st: &Store) -> String {
             );
         }
     }
-    s += "== straight and level for the whole window, 60 s ahead: stated r95 against the radius holding 95% of the errors (NM) ==\n  stated = mean and median of the r95 the variant states; honest = 95th percentile of the error; k = 95th percentile of error / stated r95\n";
-    for (v, variant) in VARIANTS.iter().enumerate() {
-        for (src, sname) in [(1usize, "radar_only"), (2, "adsb_fed")] {
-            for (rg, rname) in ["close_lt40km", "mid_40_150km", "long_ge150km", "range_na"]
-                .iter()
-                .enumerate()
-            {
-                for settled in 0..2usize {
-                    let e = Vec::new();
-                    let d: &Vec<(f64, f64, u64)> = st.r95.get(&(v, src, rg, settled)).unwrap_or(&e);
-                    let lab = format!("  {variant} {sname:<10} {rname:<13} settled={settled}");
-                    if d.is_empty() {
-                        s += &format!("{lab} samples=0\n");
-                        continue;
-                    }
-                    let n = d.len() as f64;
-                    let tracks: std::collections::BTreeSet<u64> = d.iter().map(|x| x.2).collect();
-                    let mut stated: Vec<f64> = d.iter().map(|x| x.0).collect();
-                    let mean = stated.iter().sum::<f64>() / n;
-                    stated.sort_by(|a, b| a.total_cmp(b));
-                    let med = stated[stated.len() / 2];
-                    let honest = quantile95(d.iter().map(|x| x.1).collect());
-                    let k = quantile95(d.iter().map(|x| x.1 / x.0).collect());
-                    let inside = 100.0 * d.iter().filter(|x| x.1 <= x.0).count() as f64 / n;
-                    s += &format!(
-                        "{lab} samples={} tracks={} stated_mean={:.3} stated_median={:.3} honest={:.3} k={:.2} inside_stated={:.1}%\n",
-                        d.len(),
-                        tracks.len(),
-                        mean / NM_M,
-                        med / NM_M,
-                        honest / NM_M,
-                        k,
-                        inside
-                    );
-                }
-            }
-        }
-    }
+
     s
 }
 
@@ -1462,9 +1920,10 @@ fn report(st: &Store, var: &Variant, worlds: usize) -> String {
         var.registration
     );
     s += &format!(
-        "oa-cov-check calibration: {worlds} worlds ({} scenarios x {} seeds), {N_AC} aircraft, {RUN_S} s each\n",
-        SCNS.len(),
-        SEEDS.len()
+        "oa-cov-check calibration: {worlds} worlds ({} scenarios x {} seeds), {N_AC} aircraft, {RUN_S} s each, radar bias from the registration prior: {}\n",
+        var.scns.len(),
+        var.seeds.len(),
+        var.bias
     );
     s += &format!(
         "rows offered={} evaluated={}; look-ahead samples offered={} evaluated={}\n",
@@ -1488,7 +1947,17 @@ fn report(st: &Store, var: &Variant, worlds: usize) -> String {
     s += &report_rows(st, var.metrics);
     if var.name == "base" {
         s += &report_look(st);
-        s += &report_extra(st);
+        s += &report_vage(st);
+    }
+    if var.name == "base" || var.bias {
+        s += &report_r95(st);
+    }
+    if var.bias {
+        s += &report_bias(st, var);
+        s += &report_pairs(st);
+    }
+    if var.tickage {
+        s += &report_tickage(st);
     }
     s
 }
@@ -1498,8 +1967,8 @@ fn run_all() -> Vec<Store> {
     for var in &VARIANTS_RUN {
         let mut st = Store::default();
         let mut lost = [0u64; 4];
-        for scn in &SCNS {
-            for seed in SEEDS {
+        for scn in var.scns {
+            for &seed in var.seeds {
                 let frame = frame_new(39.0, -98.0);
                 let xy = site_xy(scn.radars);
                 let sites = make_sites(&frame, &xy, var.alt);
@@ -1549,8 +2018,8 @@ fn run_all() -> Vec<Store> {
 #[test]
 fn calibration_table() {
     let stores = run_all();
-    let worlds = SCNS.len() * SEEDS.len();
     for (var, st) in VARIANTS_RUN.iter().zip(&stores) {
+        let worlds = var.scns.len() * var.seeds.len();
         println!("{}", report(st, var, worlds));
     }
     // Structural checks only; no calibration figure is asserted (the bar is set after the numbers).
