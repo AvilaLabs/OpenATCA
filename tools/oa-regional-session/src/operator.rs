@@ -46,6 +46,9 @@ const MAX_NATIVE_POLLS: u32 = 100_000;
 const MAX_NATIVE_SESSION_SECONDS: u64 = 1800;
 
 /// A7.2: cold shell action parsed before runtime construction.
+// One console line makes one action: the control command's fixed arrays keep the action plain
+// `Copy` data, and boxing them would not.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Next,
@@ -3438,9 +3441,9 @@ mod entry_console_tests {
             let outcome = last_control(runner);
             let rest = outcome
                 .strip_prefix(label)
-                .and_then(|r| r.strip_prefix(" ACCEPTED "))
-                .unwrap_or_else(|| panic!("{label}: {outcome}"));
-            rest.split(' ').next().unwrap().parse().unwrap()
+                .and_then(|r| r.strip_prefix(" ACCEPTED "));
+            assert!(rest.is_some(), "{label}: {outcome}");
+            rest.unwrap().split(' ').next().unwrap().parse().unwrap()
         };
         run(
             &mut runner,
@@ -3509,10 +3512,10 @@ mod entry_console_tests {
 
     #[test]
     fn the_control_verbs_reach_the_action_grammar_and_nothing_else_does() {
-        let Ok(Action::CaControl(entry)) =
-            parse_action("CA_GROUP 51 operate 60 ABC101,ABC102 EXERCISE")
-        else {
-            panic!("a control action");
+        let parsed = parse_action("CA_GROUP 51 operate 60 ABC101,ABC102 EXERCISE");
+        assert!(matches!(parsed, Ok(Action::CaControl(_))), "{parsed:?}");
+        let Ok(Action::CaControl(entry)) = parsed else {
+            return;
         };
         assert_eq!(
             (entry.principal, entry.reason_text()),

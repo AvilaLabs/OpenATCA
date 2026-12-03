@@ -858,7 +858,7 @@ fn audit_event(
         planned.detail
     );
     if let Some(claimed) = cmd.role {
-        let _ = write!(details, "claimed_role\t{claimed:?}\n");
+        let _ = writeln!(details, "claimed_role\t{claimed:?}");
     }
     match outcome {
         Ok(applied) => {

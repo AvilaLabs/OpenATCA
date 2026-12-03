@@ -1315,11 +1315,11 @@ fn a_claimed_role_must_be_the_role_the_registry_holds() {
         control(f, &with_role(principal, 6, role, request));
     };
     ok(&mut f, 51, Some(Role::Operate), group_request(10));
-    let record = records(&f).last().unwrap().clone();
+    let record = *records(&f).last().unwrap();
     assert!(details(&record).contains("claimed_role\tOperate\n"));
     assert_eq!(record.event.role, Role::Operate);
     ok(&mut f, 53, Some(Role::Configure), pair_request(0, 10));
-    let record = records(&f).last().unwrap().clone();
+    let record = *records(&f).last().unwrap();
     assert!(details(&record).contains("claimed_role\tConfigure\n"));
     assert_eq!(record.event.role, Role::Configure);
     ok(&mut f, 51, None, area_request(10));

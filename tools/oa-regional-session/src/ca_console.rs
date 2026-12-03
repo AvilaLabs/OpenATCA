@@ -282,6 +282,13 @@ fn parse_control_fields(verb: &'static str, rest: &[&str]) -> Result<ControlEntr
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )]
+
     use super::*;
 
     fn parse(line: &str) -> Result<ControlEntry, String> {
