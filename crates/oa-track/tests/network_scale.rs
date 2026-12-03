@@ -18,9 +18,10 @@ mod network_world;
 
 use network_world::*;
 use oa_track::fusion::{
-    fusion_advance, fusion_assign_log, fusion_config, fusion_finish, fusion_network_owned_bytes,
-    fusion_new_network, fusion_plots_for_sensor, fusion_stats, fusion_tracker,
-    fusion_tracker_config, fusion_tracker_stats, AssignLog, FusionStats,
+    fusion_advance, fusion_assign_log, fusion_config, fusion_finish, fusion_forensics,
+    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor, fusion_stats,
+    fusion_tracker, fusion_tracker_config, fusion_tracker_stats, AssignLog, AssocForensics,
+    FusionStats, FORENSIC_APPLIED, FORENSIC_HELD, FORENSIC_NONE,
 };
 use oa_track::fusion_params::{
     BUCKET_EVENTS_MAX, MAX_BUCKET_PLOTS, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
@@ -781,6 +782,7 @@ fn twin_seeds() -> Vec<usize> {
 
 struct Noisy {
     assign: AssignLog,
+    forensics: AssocForensics,
     held: u64,
     forced: u64,
 }
@@ -795,6 +797,7 @@ fn noisy_run(flights: &[Flight]) -> Noisy {
     let stats = fusion_stats(&f);
     Noisy {
         assign: fusion_assign_log(&f).clone(),
+        forensics: fusion_forensics(&f).clone(),
         held: stats.held,
         forced: stats.held_forced,
     }
@@ -902,4 +905,141 @@ fn noisy_variants_report() {
     }
     set_variant(None);
     panic!("{all}");
+}
+
+/// Which twin key the longest gap of the run belongs to: (gap, key, start, end) in ns.
+fn longest_gap(a: &AssignLog) -> Option<(i64, u32, i64, i64)> {
+    let mut times: BTreeMap<u32, Vec<i64>> = BTreeMap::new();
+    for i in 0..a.key.len() {
+        times.entry(a.key[i]).or_default().push(a.t_ns[i]);
+    }
+    let mut best: Option<(i64, u32, i64, i64)> = None;
+    for (k, mut t) in times {
+        t.sort_unstable();
+        for w in t.windows(2) {
+            if best.is_none_or(|b| w[1] - w[0] > b.0) {
+                best = Some((w[1] - w[0], k, w[0], w[1]));
+            }
+        }
+    }
+    best
+}
+
+/// The trace of one twin seed under V2: every plot that fits both keys from 60 s before the
+/// longest gap to its end, with both keys' costs, last updates and denial records (replayed from
+/// the held plots), and a count of what each plot of the gap was to the starved key: (a) the
+/// alternate, whose own record already met the release condition, (a') the alternate with the
+/// record not yet met, (b) the selected key, not released, (c) not a candidate.
+fn trace_twin(seed: usize) -> String {
+    set_variant(Some(2));
+    set_forensics(true);
+    let (x, y) = scatter_start(seed);
+    let r = noisy_run(&[noisy_flight(x, y)]);
+    set_forensics(false);
+    set_variant(None);
+    let (fo, a) = (&r.forensics, &r.assign);
+    let Some((gap, kg, t0, t1)) = longest_gap(a) else {
+        return format!("seed {seed}: no gap\n");
+    };
+    let mut applied: BTreeMap<u32, Vec<i64>> = BTreeMap::new();
+    for i in 0..a.key.len() {
+        applied.entry(a.key[i]).or_default().push(a.t_ns[i]);
+    }
+    for v in applied.values_mut() {
+        v.sort_unstable();
+    }
+    let last_before = |k: u32, t: i64| {
+        applied
+            .get(&k)
+            .and_then(|v| v.iter().rev().find(|&&u| u < t).copied())
+    };
+    // key -> (last update the record belongs to, held plots, first radar, a second radar seen)
+    let mut rec: BTreeMap<u32, (i64, u32, u16, bool)> = BTreeMap::new();
+    let state = |rec: &BTreeMap<u32, (i64, u32, u16, bool)>, k: u32, t: i64| {
+        let last = last_before(k, t).unwrap_or(0);
+        let (n, multi) = rec
+            .get(&k)
+            .filter(|r| r.0 == last)
+            .map_or((0, false), |r| (r.1, r.3));
+        let met = n >= 3 && multi && t - last > PERIOD_NS;
+        (last, n, multi, met)
+    };
+    let mut s = format!(
+        "== seed {seed} ({x:.0}, {y:.0}): longest gap {:.1} s of key {kg}, {:.1} to {:.1} s\n",
+        gap as f64 / 1e9,
+        t0 as f64 / 1e9,
+        t1 as f64 / 1e9
+    );
+    let (mut ca, mut ca_not, mut cb, mut cc) = (0, 0, 0, 0);
+    for i in 0..fo.t_ns.len() {
+        let t = fo.t_ns[i];
+        let (sel, alt) = (fo.selected_key[i], fo.alternate_key[i]);
+        let both = sel != FORENSIC_NONE && alt != FORENSIC_NONE;
+        let (ss, st) = if both {
+            (state(&rec, sel, t), state(&rec, alt, t))
+        } else {
+            ((0, 0, false, false), (0, 0, false, false))
+        };
+        let in_gap = t > t0 && t < t1;
+        if in_gap {
+            if sel == kg {
+                cb += 1;
+            } else if alt == kg && both {
+                if st.3 {
+                    ca += 1;
+                } else {
+                    ca_not += 1;
+                }
+            } else {
+                cc += 1;
+            }
+        }
+        if both && t >= t0 - 60 * NS && t <= t1 {
+            let act = match (fo.action[i], fo.forced[i]) {
+                (FORENSIC_HELD, _) => "held",
+                (FORENSIC_APPLIED, true) => "forced",
+                (FORENSIC_APPLIED, false) => "applied",
+                _ => "other",
+            };
+            s += &format!(
+                "  {:7.2}s r{} sel {} alt {} cost {:.2}/{:.2} last {:.2}/{:.2} rec(n {}, 2radars {}, met {})/(n {}, 2radars {}, met {}) {act}{}\n",
+                t as f64 / 1e9,
+                fo.radar[i],
+                sel,
+                alt,
+                fo.selected_cost[i],
+                fo.alternate_cost[i],
+                ss.0 as f64 / 1e9,
+                st.0 as f64 / 1e9,
+                ss.1,
+                ss.2,
+                ss.3,
+                st.1,
+                st.2,
+                st.3,
+                if in_gap { " [in gap]" } else { "" }
+            );
+        }
+        if both && fo.action[i] == FORENSIC_HELD {
+            for (k, last) in [(sel, ss.0), (alt, st.0)] {
+                let e = rec.entry(k).or_insert((last, 0, fo.radar[i], false));
+                if e.0 != last {
+                    *e = (last, 0, fo.radar[i], false);
+                }
+                e.1 += 1;
+                e.3 |= fo.radar[i] != e.2;
+            }
+        }
+    }
+    s + &format!(
+        "  plots in the gap by what they were to key {kg}: (a) alternate with its record already met {ca}; (a') alternate, record not yet met {ca_not}; (b) selected, held {cb}; (c) not a candidate {cc}\n"
+    )
+}
+
+/// The V2 trace of twin seeds 2 and 5. Always fails, to print.
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "report-only: the V2 trace of twin seeds 2 and 5, always fails to print"]
+fn diag_twin_trace_report() {
+    panic!("{}{}", trace_twin(2), trace_twin(5));
 }

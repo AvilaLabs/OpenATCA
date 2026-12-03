@@ -1009,11 +1009,7 @@ fn starvation_report(
                 .collect();
             s += &format!("  key {k}: applied in window: {}\n", times.join("; "));
             // gaps between consecutive applied updates, from the last one before the window on
-            let mut prev: Option<i64> = applied
-                .iter()
-                .map(|a| a.0)
-                .filter(|&t| t < from_s * NS)
-                .last();
+            let mut prev: Option<i64> = applied.iter().map(|a| a.0).rfind(|&t| t < from_s * NS);
             let ends: Vec<i64> = applied
                 .iter()
                 .map(|a| a.0)
@@ -1155,7 +1151,7 @@ fn stale_track_evidence_at_300_and_10500_targets() {
         let un = untracked_radar_only(&ts, &feed, d, 72);
         all += &format!("##### {n} targets: {} radar-only targets with no fresh key at 72 s: {:?}; forensic rows {}\n", un.len(), &un[..un.len().min(40)], d.forensics.t_ns.len());
         let mut chosen = picks.clone();
-        chosen.extend(un.iter().take(if n == 300 { 3 } else { 3 }));
+        chosen.extend(un.iter().take(3));
         all += &starvation_report(&w, &ts, &feed, d, &chosen, 12, 72);
         if n == 10_500 {
             all += &starvation_report(&w, &ts, &feed, d, &[932], 72, 180);

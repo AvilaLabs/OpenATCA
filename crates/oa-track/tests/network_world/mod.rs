@@ -151,6 +151,15 @@ thread_local! {
     static VARIANT: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
 }
 
+thread_local! {
+    static FORENSICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Turns the association forensics of this thread's test fusions on or off.
+pub fn set_forensics(on: bool) {
+    FORENSICS.with(|c| c.set(on));
+}
+
 /// Sets this thread's hold-release variant (`None` falls back to `OA_HOLD_VARIANT`).
 pub fn set_variant(v: Option<u8>) {
     VARIANT.with(|c| c.set(v));
@@ -175,6 +184,7 @@ pub fn network_fusion(sites: &[RadarSite], log: bool, max_tracks: usize) -> Fusi
     cfg.registration = false;
     cfg.log_assign = log;
     cfg.hold_release = variant();
+    cfg.association_forensics = FORENSICS.with(std::cell::Cell::get);
     fusion_new_network(&cfg, sites).unwrap()
 }
 

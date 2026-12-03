@@ -213,8 +213,23 @@ pub fn fusion_config(tracker: TrackerConfig) -> FusionConfig {
         init_diagnostics: false,
         association_diagnostics: false,
         association_forensics: false,
-        hold_release: 0,
+        hold_release: default_hold_release(),
     }
+}
+
+/// The hold-release rule of the design: none. The crate's own unit tests read `OA_HOLD_VARIANT`
+/// so one run can put every rule through every unit world; no product build reads it.
+#[cfg(not(test))]
+fn default_hold_release() -> u8 {
+    0
+}
+
+#[cfg(test)]
+fn default_hold_release() -> u8 {
+    std::env::var("OA_HOLD_VARIANT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
 }
 
 /// Rows of the replay scratch table: a candidate's plots span at most `RADAR_INIT_N` scans of
@@ -1096,12 +1111,12 @@ fn fusion_new_profile(
         init_wide_max: INIT_WIDE_MAX,
         hold_run: FixedMap::new(KEY_TABLE_SLOTS),
         hold_run_max: MAX_ASSOC_TRACKS,
-        denied: FixedMap::new(if cfg.hold_release == HOLD_RELEASE_DENIED {
+        denied: FixedMap::new(if denial_rule(cfg.hold_release) {
             KEY_TABLE_SLOTS
         } else {
             2
         }),
-        denied_max: if cfg.hold_release == HOLD_RELEASE_DENIED {
+        denied_max: if denial_rule(cfg.hold_release) {
             MAX_ASSOC_TRACKS
         } else {
             0
@@ -3792,10 +3807,15 @@ fn hold_released(f: &Fusion, key: u32, last_ns: i64, t_ns: i64, r8: u16) -> bool
     }
 }
 
+/// Whether the rule keeps the denial records (the table is allocated for it).
+fn denial_rule(rule: u8) -> bool {
+    rule == HOLD_RELEASE_DENIED
+}
+
 /// Counts a plot of radar `r8` held for the track `key` (last updated at `last_ns`), as selected
 /// key or as competitor. Not recorded when the table is full and the key has no entry.
 fn deny(f: &mut Fusion, key: u32, last_ns: i64, r8: u16) {
-    if f.cfg.hold_release != HOLD_RELEASE_DENIED {
+    if !denial_rule(f.cfg.hold_release) {
         return;
     }
     let mut d = match f.denied.get(&key) {
@@ -9362,6 +9382,156 @@ mod tests {
         // Every address is non-null (an empty vector's is its alignment).
         assert!(got.iter().all(|b| b.0 != 0));
         assert!(got.len() > assoc_len + 40);
+    }
+
+    // Does a hold-release rule hide a real aircraft? A sweep of two aircraft on parallel lines.
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Way {
+        /// The test-only hold-release rule `0`, `2`, ... on the unchanged association.
+        Rule(u8),
+        /// Rule 0, radar 1 starting one scan (4.8 s) later, so ordinary association decides.
+        LateRadar,
+    }
+
+    /// Two aircraft `gap_m` apart on parallel paths at heights `alts` (`None`: unknown), seen
+    /// one by each radar (`one_each`) or both by both, with Mode A codes by aircraft.
+    fn pair_run(
+        one_each: bool,
+        gap_m: f64,
+        alts: (Option<i32>, Option<i32>),
+        codes: Option<(u16, u16)>,
+        seed: u64,
+        way: Way,
+    ) -> Fusion {
+        let line = |dy: f64, label: u32, alt: Option<i32>| Line {
+            x0: 20_000.0,
+            y0: 25_000.0 + dy,
+            vx: -140.0,
+            vy: 30.0,
+            alt_ft: alt.unwrap_or(22_000),
+            label,
+        };
+        let l1 = || line(0.0, 0xA00001, alts.0);
+        let l2 = || line(gap_m, 0xA00002, alts.1);
+        let (mut pa, mut pb) = if one_each {
+            (
+                plots_of_site(&SITE, &[l1()], 24, seed, false),
+                plots_of_site(&SITE_EAST, &[l2()], 24, seed + 100, false),
+            )
+        } else {
+            (
+                plots_of_site(&SITE, &[l1(), l2()], 24, seed, false),
+                plots_of_site(&SITE_EAST, &[l1(), l2()], 24, seed + 100, false),
+            )
+        };
+        for p in pa.iter_mut().chain(pb.iter_mut()) {
+            let second = p.label == 0xA00002;
+            if (second && alts.1.is_none()) || (!second && alts.0.is_none()) {
+                p.alt_ft = NONE_ALT;
+            }
+            if let Some((c1, c2)) = codes {
+                p.mode_a = if second { c2 } else { c1 };
+            }
+        }
+        if way == Way::LateRadar {
+            pb.retain(|p| p.time_ns >= 4_800_000_000);
+        }
+        let mut f = make_fusion_sites(&[SITE, SITE_EAST], 64);
+        let rule = match way {
+            Way::Rule(v) => v,
+            Way::LateRadar => 0,
+        };
+        f.cfg.hold_release = rule;
+        if denial_rule(rule) {
+            f.denied = FixedMap::new(KEY_TABLE_SLOTS);
+            f.denied_max = MAX_ASSOC_TRACKS;
+        }
+        run_two(&mut f, &pa, &pb);
+        f
+    }
+
+    /// Aircraft (of the two) with no key of their own among the plots of the last 60 s: every
+    /// key their plots updated also carried the other aircraft's plots, or none did.
+    fn hidden_aircraft(f: &Fusion) -> usize {
+        let log = fusion_assign_log(f);
+        let end = log.t_ns.iter().copied().max().unwrap_or(0);
+        let mut keys: [BTreeSet<u32>; 2] = [BTreeSet::new(), BTreeSet::new()];
+        for i in 0..log.key.len() {
+            if log.t_ns[i] >= end - 60 * NS_PER_S {
+                keys[usize::from(log.label[i] == 0xA00002)].insert(log.key[i]);
+            }
+        }
+        (0..2)
+            .filter(|&l| !keys[l].iter().any(|k| !keys[1 - l].contains(k)))
+            .count()
+    }
+
+    /// Keys that took plots of both aircraft over the whole run.
+    fn swapped_keys(f: &Fusion) -> usize {
+        let log = fusion_assign_log(f);
+        let mut labels: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        for i in 0..log.key.len() {
+            labels.entry(log.key[i]).or_default().insert(log.label[i]);
+        }
+        labels.values().filter(|l| l.len() > 1).count()
+    }
+
+    // REQ: OA-TRK-175
+    #[test]
+    #[ignore = "report-only sweep of the hold-release rules over close pairs: always fails to print the table"]
+    fn diag_sweep_hidden_aircraft_by_rule_report() {
+        let gaps = [100.0, 300.0, 1_852.0, 3_000.0, 5_556.0];
+        let heights: [(&str, (Option<i32>, Option<i32>)); 3] = [
+            ("same", (Some(22_000), Some(22_000))),
+            ("unknown", (None, None)),
+            ("1000ft", (Some(22_000), Some(23_000))),
+        ];
+        let codes: [(&str, Option<(u16, u16)>); 3] = [
+            ("none", None),
+            ("equal", Some((0o1234, 0o1234))),
+            ("differ", Some((0o1234, 0o4321))),
+        ];
+        let ways = [Way::Rule(0), Way::Rule(2), Way::Rule(3), Way::LateRadar];
+        let mut text = String::from(
+            "hidden aircraft / swapped keys over 8 seeds x 3 code cases (48 aircraft per cell): V0 / V2 / V3 / late radar\n",
+        );
+        let mut worse = String::new();
+        for one_each in [true, false] {
+            for (hname, alts) in heights {
+                for gap in gaps {
+                    let mut hid = [0usize; 4];
+                    let mut swp = [0usize; 4];
+                    for (cname, cd) in codes {
+                        for seed in 1..=8u64 {
+                            let runs: Vec<Fusion> = ways
+                                .iter()
+                                .map(|&w| pair_run(one_each, gap, alts, cd, seed, w))
+                                .collect();
+                            let h: Vec<usize> = runs.iter().map(hidden_aircraft).collect();
+                            for i in 0..4 {
+                                hid[i] += h[i];
+                                swp[i] += swapped_keys(&runs[i]);
+                            }
+                            for (i, name) in [(1, "V2"), (2, "V3")] {
+                                if h[i] > h[0] {
+                                    worse += &format!(
+                                        "{name} HIDES MORE: one_each {one_each} {hname} gap {gap} codes {cname} seed {seed}: V0 {} {name} {}\n",
+                                        h[0], h[i]
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    text += &format!(
+                        "{} {hname:8} gap {gap:6}: hidden {:3} / {:3} / {:3} / {:3}   swapped {:3} / {:3} / {:3} / {:3}\n",
+                        if one_each { "one-each" } else { "both-see" },
+                        hid[0], hid[1], hid[2], hid[3], swp[0], swp[1], swp[2], swp[3]
+                    );
+                }
+            }
+        }
+        panic!("{worse}{text}");
     }
 }
 
