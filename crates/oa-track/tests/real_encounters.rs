@@ -7,6 +7,10 @@
 //! row, callsign or address, and the test skips cleanly when the clip is missing. Run:
 //! `OPENATCA_DATA=<data root> RE_CLIP=<clip> RE_FROM_H=0 RE_TO_H=6 cargo test --release -p oa-track
 //! --test real_encounters -- --ignored --nocapture`.
+//! Variables: `OPENATCA_DATA` is the data root the seal guard needs; `RE_CLIP` is the OAF1 clip of
+//! ADS-B frames to read (no default; the report skips when it is unset); `RE_FROM_H` and `RE_TO_H`
+//! pick the hours of the clip; `RE_MAX_GAP` relaxes the stale limit (15 s by default); `RE_LABEL`
+//! names the run.
 //! The harness parts (the cell runner, the radar errors, the measures) are copied from
 //! `radar_split.rs` so that file can change on its own.
 #![allow(
@@ -267,6 +271,27 @@ fn find_pairs(ss: &[Series], step: f64, h_m: f64, v_ft: f64) -> Vec<Enc> {
     done
 }
 
+/// Drops an encounter of a pair whose closest time is within one window (300 s) of one already
+/// kept for the same pair, keeping the closer. Returns the rest and how many were removed.
+fn dedupe(mut v: Vec<Enc>) -> (Vec<Enc>, usize) {
+    v.sort_by(|x, y| (x.a, x.b).cmp(&(y.a, y.b)).then(x.tc.total_cmp(&y.tc)));
+    let mut out: Vec<Enc> = Vec::new();
+    let mut removed = 0;
+    for e in v {
+        match out.last_mut() {
+            Some(l) if l.a == e.a && l.b == e.b && (e.tc - l.tc).abs() < WINDOW_S as f64 => {
+                removed += 1;
+                if e.dmin < l.dmin {
+                    *l = e;
+                }
+            }
+            _ => out.push(e),
+        }
+    }
+    out.sort_by(|x, y| x.tc.total_cmp(&y.tc));
+    (out, removed)
+}
+
 #[derive(Default)]
 struct Rejects {
     same_callsign: usize,
@@ -513,6 +538,10 @@ struct Out {
     off_aircraft: usize,
     errs: Vec<f64>,
     wrong_joins: usize,
+    /// Wrong-join keys where one radar's own plots mix both aircraft (3 or more of each), and the
+    /// rest, where each radar's plots are of one aircraft and the key joins the radars.
+    wj_one_radar: usize,
+    wj_cross: usize,
     dup_s: i64,
     last_dup_s: Option<i64>,
     joins: u64,
@@ -683,6 +712,27 @@ fn run(paths: &[Vec<Pt>], seen: Seen, err: bool, seed: u64, mode: Mode) -> Out {
         .values()
         .filter(|c| c.values().filter(|n| **n >= 3).count() > 1)
         .count();
+    for (key, c) in &cnt {
+        if c.values().filter(|n| **n >= 3).count() > 1 {
+            // One radar's own plots on the key mix both aircraft, or each radar's are of one
+            // aircraft and the key joins the radars wrongly.
+            let mut per: BTreeMap<(u16, u32), usize> = BTreeMap::new();
+            for i in (0..a.key.len()).filter(|&i| a.key[i] == *key) {
+                *per.entry((a.radar[i], a.label[i])).or_default() += 1;
+            }
+            let mixed = (0..2u16).any(|r| {
+                per.iter()
+                    .filter(|((rr, _), n)| *rr == r && **n >= 3)
+                    .count()
+                    > 1
+            });
+            if mixed {
+                o.wj_one_radar += 1;
+            } else {
+                o.wj_cross += 1;
+            }
+        }
+    }
     o.joins = oa_track::fusion::fusion_local_stats(&f).joins;
     o
 }
@@ -761,10 +811,10 @@ fn hist(name: &str, edges: &[f64], vals: &[f64]) -> String {
 #[ignore = "report: needs a recorded clip and OPENATCA_DATA"]
 #[allow(clippy::too_many_lines)]
 fn real_encounters_report() {
-    let clip = env(
-        "RE_CLIP",
-        "/home/connoravila/Documents/Avila-Labs/openatca-data/derived/adsb/zau-2026.11.13-1s.oaf",
-    );
+    let Ok(clip) = std::env::var("RE_CLIP") else {
+        println!("RE_CLIP is not set: skipped");
+        return;
+    };
     let (from_h, to_h): (f64, f64) = (
         env("RE_FROM_H", "0").parse().unwrap(),
         env("RE_TO_H", "1000").parse().unwrap(),
@@ -800,8 +850,9 @@ fn real_encounters_report() {
         .copied()
         .filter(|e| judge(&ss, e, &mut rej))
         .collect();
+    let (kept, dups_removed) = dedupe(kept);
     text += &format!(
-        "pairs found {}; rejected: same callsign {}, constant offset under 100 m {}, stale gap over 15 s {}, window not covered {}; kept {}\n",
+        "pairs found {}; rejected: same callsign {}, constant offset under 100 m {}, stale gap over 15 s {}, window not covered {}; same pair again within 300 s removed {dups_removed}; kept {}\n",
         found.len(),
         rej.same_callsign,
         rej.constant_offset,
@@ -859,6 +910,53 @@ fn real_encounters_report() {
                 }
                 let outs = runs_of(&cases, seen, err, mode);
                 lines.push(line(&format!("PAIRS {sn} err{}", u8::from(err)), mn, &outs));
+            }
+        }
+    }
+    // Wrong joins with both radars seeing both, no ATC-302 errors: per pair, its closest
+    // distance bin, vertical bin and shape, and whether the mixed key's plots came from one radar
+    // or from both. Counts only, in no particular order.
+    if !cases.is_empty() {
+        let kept_ok: Vec<&Enc> = kept
+            .iter()
+            .filter(|e| {
+                path_of(&ss[e.a].s, e.tc - BEFORE_S).is_some()
+                    && path_of(&ss[e.b].s, e.tc - BEFORE_S).is_some()
+            })
+            .collect();
+        for (mn, mode) in modes {
+            let outs = runs_of(&cases, Seen::Both, false, mode);
+            let mut table: BTreeMap<String, usize> = BTreeMap::new();
+            for (o, e) in outs.iter().zip(&kept_ok) {
+                if o.wrong_joins == 0 {
+                    continue;
+                }
+                let db = ["<0.25 NM", "0.25-0.5", "0.5-1", "1-1.5", "1.5-2"][[0.25, 0.5, 1.0, 1.5]
+                    .iter()
+                    .filter(|b| e.dmin / NM >= **b)
+                    .count()];
+                let vb = ["<100 ft", "100-200", "200-300", "300-400", "400-500"][[
+                    100.0, 200.0, 300.0, 400.0,
+                ]
+                .iter()
+                .filter(|b| e.dvert >= **b)
+                .count()];
+                let k = format!(
+                    "{mn}: dist {db}, vert {vb}, {:?}, keys with one radar mixed {}, keys joined across radars {}",
+                    shape_of(&ss, e),
+                    o.wj_one_radar,
+                    o.wj_cross
+                );
+                *table.entry(k).or_default() += 1;
+            }
+            let (one, cross): (usize, usize) = outs
+                .iter()
+                .fold((0, 0), |a, o| (a.0 + o.wj_one_radar, a.1 + o.wj_cross));
+            text += &format!(
+                "WRONG JOINS both-see-both err0 {mn}: keys where one radar's own plots mix both aircraft {one}, keys where each radar is pure and the key joins them {cross}\n"
+            );
+            for (k, n) in table {
+                text += &format!("  {n} pair(s): {k}\n");
             }
         }
     }
