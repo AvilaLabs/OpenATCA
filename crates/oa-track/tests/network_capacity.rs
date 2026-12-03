@@ -2244,7 +2244,8 @@ fn radar_split_mixed_world_report() {
 const PLANTED_NORTH_M: f64 = 110_000.0;
 
 /// How far apart a planted pair flies, 0.3 NM. At the range above, 8 of the 10 pairs 0.3 NM apart
-/// and none of the 10 pairs 0.5 NM apart ended on one key with the detector off.
+/// and none of the 10 pairs 0.5 NM apart ended on one key with the detector off; with all 20 at
+/// 0.3 NM, 13 of 20 did.
 const PLANTED_SEP_M: f64 = 0.3 * 1852.0;
 
 /// The 300-target 64-radar world with 20 planted close pairs (0.3 NM apart, one
