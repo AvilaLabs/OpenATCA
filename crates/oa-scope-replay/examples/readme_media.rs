@@ -359,7 +359,8 @@ fn state_at(f: &Flight, t: i64) -> (Nm, f64, f64) {
 fn flights() -> Vec<Flight> {
     let mut rng = Rng(0x5EED_0A7C_A001);
     let mut out: Vec<Flight> = Vec::new();
-    // The converging pair, level at 35,000 ft, closest at 352 s about 1.7 nm apart.
+    // The converging pair, level at 35,000 ft, closest at 400 s about 1.7 nm apart. That is after
+    // the pictured minute, so the alert opens partway through it and both blocks stay readable.
     let m = (-8.0, 4.0);
     for (n, speed, heading, anchor) in [
         (201, 420.0, 90.0, (m.0, m.1 + 1.2)),
@@ -371,7 +372,7 @@ fn flights() -> Vec<Flight> {
             speed_kt: speed,
             heading0: heading,
             turns: [0.0; 10],
-            anchor_t: 352.0,
+            anchor_t: 400.0,
             anchor,
             alt_ft: 35_000.0,
             vrate_fpm: 0.0,
@@ -444,6 +445,10 @@ fn flights() -> Vec<Flight> {
         };
         let crowded = [300, 330, 360].into_iter().any(|t| {
             let (p, _, _) = state_at(&cand, t);
+            // The symbol and its data block stay inside the picture for the whole minute.
+            if !(-56.0..=48.0).contains(&p.0) || !(-27.0..=25.0).contains(&p.1) {
+                return true;
+            }
             // A data block is about 9 nm wide and 5 nm tall at this scale: at the middle time
             // no two blocks may touch, at the other two the symbols must still be apart.
             let (bx, by) = if t == 330 { (9.0, 5.0) } else { (5.0, 3.0) };

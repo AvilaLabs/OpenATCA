@@ -10,6 +10,12 @@ OpenATCA is an early-stage prototype. It runs on recorded and simulated traffic.
 certified or approved, and it is not connected to anything that affects the National Airspace
 System. [docs/STATUS.md](docs/STATUS.md) states what works and what does not.
 
+![The OpenATCA en route scope with 20 aircraft. Conflict alert opens on SYN201 and SYN202, and a red CA appears over both data blocks.](docs/media/scope.gif)
+
+One minute of synthetic traffic over synthetic airspace, shown at ten times real speed. The
+aircraft come from OpenATCA's tracker, and its conflict alert opens on SYN201 and SYN202 partway
+through. [docs/media/make-readme-media.sh](docs/media/make-readme-media.sh) regenerates the clip.
+
 ## Why
 
 The automation that separates aircraft over the United States is closed, ageing and hard to

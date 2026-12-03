@@ -1802,6 +1802,7 @@ fn the_conflict_alert_status_line_says_what_the_net_and_the_alert_count_say() {
     assert_eq!(l.texts.align, [ALIGN_RIGHT]);
     assert_eq!(l.texts.size, [CA_STATUS_SIZE]);
     assert_eq!(l.texts.layer, [LAYER_BANNER]);
+    assert_eq!(texts(&draw(&st, 1)), ["CA ACTIVE, 1 ALERT"]);
     let l = draw(&st, 3);
     assert_eq!(texts(&l), ["CA ACTIVE, 3 ALERTS"]);
     assert_eq!(l.texts.colour, [pal::ALERT]);
