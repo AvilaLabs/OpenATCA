@@ -279,7 +279,7 @@ fn a_converging_pair_draws_the_conflict_alert() {
         ac(10_000.0, 0.0, -200.0, 0.0, 10_000.0),
     );
     assert_eq!((open, in_state), (1, 1));
-    assert_eq!(line, "CA ACTIVE, 1 ALERTS");
+    assert_eq!(line, "CA ACTIVE, 1 ALERT");
     // At the right of the legend strip: 10 px from the right edge, 20 px down.
     assert_eq!(
         place,
@@ -599,7 +599,7 @@ fn both_aircraft_of_a_conflict_pair_carry_a_red_ca_that_keeps_flashing() {
     assert_eq!(
         texts(&r)
             .iter()
-            .filter(|t| *t == "CA ACTIVE, 1 ALERTS")
+            .filter(|t| *t == "CA ACTIVE, 1 ALERT")
             .count(),
         1
     );

@@ -1388,7 +1388,7 @@ pub fn build_safety(
 /// The layer and text size of the conflict-alert status line.
 pub const CA_STATUS_SIZE: u8 = 12;
 
-/// Draws the conflict-alert status line, `CA ACTIVE, <n> ALERTS` and the alert colour when the
+/// Draws the conflict-alert status line, `CA ACTIVE, <n> ALERTS` (`1 ALERT`) and the alert colour when the
 /// net is running and `n` is not zero, or the net's own state (`CA DEGRADED`, `CA INHIBITED`,
 /// `CA UNAVAILABLE`) in the alert colour. `at` is the anchor, 1/16 pixel, and `align` one of the
 /// `ALIGN_*` values. The demonstration engine and the replay draw the same line through this
@@ -1419,7 +1419,7 @@ pub fn build_ca_status(
     };
     text_push_str(&mut line, label);
     text_push_dec(&mut line, alerts, 1);
-    text_push_str(&mut line, " ALERTS");
+    text_push_str(&mut line, if alerts == 1 { " ALERT" } else { " ALERTS" });
     push_text(
         l,
         at,
