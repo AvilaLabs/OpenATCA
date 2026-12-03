@@ -1017,6 +1017,11 @@ frame of their feed has been fed (as the ADS-B table is).
     text. Only an aircraft with a corroborated flight view is judged, and not while its assigned or
     interim altitude is in doubt (OA-FLT-045). Tagged blocks are counted
     (`altitude_deviation_tracks`). The tag is display only and reaches no alert decision.
+  - **Strip.** Whenever the alert is raised, the track-loss row also names the aircraft, up to 3 by the ident the data
+    block uses and then `+n`: `ALT UAL12 AAL345 DAL8 +2`. Longest raised first, then by address. It is drawn whether or
+    not a block is drawn, so an aircraft whose block is not drawn is still named. It stands before the route line
+    (OA-DSP-126), is cut at whole names to what the row and any lead line leave, and leaves the put-off count whole. It
+    goes when the alert does. A frame without a raised alert is as before.
 - **OA-DSP-119** Two or more tracks of one frame with the same discrete Mode A code, each observed
   within 30 s, carry `DUP` and are counted (`duplicate_code_tracks`), on the map area or off it.
   - **Not duplicates.** Codes ending in 00, and 1200, 1202, 1203, 1255, 1277, 7500, 7600 and 7700,

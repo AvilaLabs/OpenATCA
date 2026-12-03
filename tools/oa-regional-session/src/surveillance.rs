@@ -443,6 +443,11 @@ pub struct Surveillance {
     /// address and never more than the profile's track capacity; an entry goes with its track, so
     /// a slot the tracker reuses starts from nothing.
     alt_conform: BTreeMap<u32, AltConformSlot>,
+    /// The frame on which each raised level bust alert was first raised, by address: the order of
+    /// the strip's `ALT` line (longest raised first). Only raised alerts have an entry.
+    alt_raised: BTreeMap<u32, u64>,
+    /// The aircraft named on the strip's `ALT` line this frame, in its order (OA-DSP-118).
+    notice_alt: Vec<String>,
     /// The route conformance (OA-FLT-062), present only when the run gave every setting.
     route_conform: Option<Box<crate::route_conform::RouteConform>>,
     /// The route conformance lines of the status strip for this frame; empty when not configured.
@@ -879,6 +884,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         baro_table_full: source.baro_table_full,
         track_callsigns: source.track_callsigns.clone(),
         alt_conform: source.alt_conform.clone(),
+        alt_raised: source.alt_raised.clone(),
+        notice_alt: source.notice_alt.clone(),
         route_conform: source.route_conform.clone(),
         notice_route: source.notice_route.clone(),
         first_reports: source.first_reports.clone(),
@@ -1827,6 +1834,8 @@ pub fn surveillance_new_with_profile_and_ca(
         baro_table_full: 0,
         track_callsigns: BTreeMap::new(),
         alt_conform: BTreeMap::new(),
+        alt_raised: BTreeMap::new(),
+        notice_alt: Vec::new(),
         route_conform: None,
         notice_route: None,
         first_reports: BTreeMap::new(),
@@ -2568,6 +2577,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_refused_inputs = None;
     s.notice_log_stopped = None;
     s.notice_route = None;
+    s.notice_alt.clear();
     s.data_blocks_decluttered = 0;
     s.ownership_clipped = false;
     s.priority_text_start = None;
@@ -3697,6 +3707,19 @@ fn altitude_deviation_marks(
             });
         }
     }
+    // The aircraft the strip names, longest raised first and then by address, whether or not a
+    // block is drawn for them.
+    let alerting: Vec<u32> = marks.iter().map(|mark| mark.address).collect();
+    s.alt_raised.retain(|address, _| alerting.contains(address));
+    for address in &alerting {
+        s.alt_raised.entry(*address).or_insert(s.frames as u64);
+    }
+    let mut order: Vec<(u64, u32)> = s.alt_raised.iter().map(|(a, f)| (*f, *a)).collect();
+    order.sort_unstable();
+    s.notice_alt = order
+        .iter()
+        .map(|&(_, address)| crate::route_conform::ident_of(policies, address))
+        .collect();
     marks
 }
 
@@ -3779,6 +3802,7 @@ fn run_frame_products(
         Some(policies) => altitude_deviation_marks(s, context.tracks, policies),
         None => {
             s.alt_conform.clear();
+            s.alt_raised.clear();
             Vec::new()
         }
     };
@@ -4356,9 +4380,9 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         };
     let route = s
         .notice_route
-        .as_ref()
-        .map(|status| status.lines(max.saturating_sub(lead)))
-        .unwrap_or_default();
+        .clone()
+        .unwrap_or_default()
+        .lines_with(&s.notice_alt, max.saturating_sub(lead));
     let routed = !route.is_empty();
     loss.splice(0..0, route);
     if s.notice_log_stopped.is_some() || unaudited > 0 {
@@ -8476,6 +8500,150 @@ mod tests {
             .ok_or("a second turn-on is refused")?;
         assert!(again.contains("already on"), "{again}");
         Ok(())
+    }
+
+    /// Runs the level bust track of [`run_alt_conform`] at longitude `lon_e7` and returns, for each
+    /// frame, whether the tag row `ALT` alone is on the scope and the strip lines that start `ALT `.
+    fn run_alt_strip(lon_e7: i32, steps: &[i32]) -> Result<Vec<(bool, Vec<String>)>, String> {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let mut s = new_surveillance();
+        let mut selector = |track: &ObservedTrack, _| {
+            Ok(TrafficBlockPolicy {
+                address: track.address,
+                detail: TrafficBlockDetail::AltitudeOnly,
+                flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
+                assigned_ft: Some(30_000),
+                interim_ft: None,
+                owner_unit: None,
+            })
+        };
+        let mut out = Vec::new();
+        let mut previous = steps.first().copied().unwrap_or(0);
+        for (index, &altitude) in steps.iter().enumerate() {
+            let time = SECOND_NS * i64::try_from(index + 1).map_err(|_| "step")?;
+            surveillance_begin(&mut s, time)?;
+            let mut event = position_with(
+                time,
+                0x123456,
+                u64::try_from(index + 1).map_err(|_| "step")?,
+                lon_e7,
+                10_000,
+                Some(altitude),
+            );
+            if let EventKind::Position {
+                vertical_rate_fpm, ..
+            } = &mut event.kind
+            {
+                *vertical_rate_fpm = Some((altitude - previous) * 60);
+            }
+            previous = altitude;
+            surveillance_event(&mut s, &event)?;
+            surveillance_finish_with_traffic_policy_and_track_period(
+                &mut s,
+                None,
+                true,
+                None,
+                &mut selector,
+                SECOND_NS,
+            )?;
+            let rows: Vec<&str> = (0..s.scope.list.texts.layer.len())
+                .map(|row| text_at(&s.scope.list, row))
+                .collect();
+            let lines = rows
+                .iter()
+                .filter(|row| row.starts_with("ALT "))
+                .map(|row| (*row).to_owned())
+                .collect();
+            out.push((rows.contains(&"ALT"), lines));
+        }
+        Ok(out)
+    }
+
+    // The level bust alert names its aircraft on the track-loss row from the frame it is raised
+    // until the track returns, with the block drawn and with none drawn (a track off the map),
+    // and a frame without the alert has no such line.
+    // REQ: OA-DSP-118
+    #[test]
+    fn a_level_bust_names_its_aircraft_on_the_strip_with_or_without_a_block() -> Result<(), String>
+    {
+        let mut steps = vec![30_000; 5];
+        steps.extend([30_100, 30_200, 30_300, 30_400, 30_400, 30_400]);
+        steps.extend([30_300, 30_200, 30_100, 30_000, 30_000, 30_000]);
+        let drawn = run_alt_strip(-870_000_000, &steps)?;
+        let first = drawn.iter().position(|row| row.0).ok_or("no tag")?;
+        let last = drawn.iter().rposition(|row| row.0).ok_or("no tag")?;
+        for (index, row) in drawn.iter().enumerate() {
+            let on = (first..=last).contains(&index);
+            assert_eq!(row.0, on, "{index}");
+            let want: Vec<String> = on.then(|| "ALT 123456".to_owned()).into_iter().collect();
+            assert_eq!(row.1, want, "{index}");
+        }
+        // Off the map no block is drawn, so no tag row; the strip still names the aircraft, in the
+        // same frames.
+        let hidden = run_alt_strip(1_000_000_000, &steps)?;
+        assert!(hidden.iter().all(|row| !row.0), "{hidden:?}");
+        let named: Vec<bool> = hidden.iter().map(|row| !row.1.is_empty()).collect();
+        let shown: Vec<bool> = drawn.iter().map(|row| !row.1.is_empty()).collect();
+        assert_eq!(named, shown);
+        // Level all the way: never a line.
+        let level = run_alt_strip(-870_000_000, &[30_000; 8])?;
+        assert!(level.iter().all(|row| !row.0 && row.1.is_empty()));
+        Ok(())
+    }
+
+    // The row's exact text for 1, 3, 4 and 5 aircraft, beside the route lines, behind a lead
+    // line and at the row's width: whole names only, the put-off count whole, ALT before RTE.
+    // REQ: OA-DSP-118, OA-DSP-126
+    #[test]
+    fn the_alt_line_is_exact_before_the_rte_line_and_fits_the_row() {
+        let names = |n: usize| -> Vec<String> {
+            ["UAL12", "AAL345", "DAL8", "SWA9", "N123AB"]
+                .iter()
+                .take(n)
+                .map(|name| (*name).to_owned())
+                .collect()
+        };
+        let none = crate::route_conform::RouteStatus::default();
+        let lines = |n: usize, room: usize| none.lines_with(&names(n), room);
+        assert!(lines(0, 96).is_empty());
+        assert_eq!(lines(1, 96), ["ALT UAL12"]);
+        assert_eq!(lines(3, 96), ["ALT UAL12 AAL345 DAL8"]);
+        assert_eq!(lines(4, 96), ["ALT UAL12 AAL345 DAL8 +1"]);
+        assert_eq!(lines(5, 96), ["ALT UAL12 AAL345 DAL8 +2"]);
+        // Whole names at the edge.
+        assert_eq!(lines(3, 21), ["ALT UAL12 AAL345 DAL8"]);
+        assert_eq!(lines(3, 20), ["ALT UAL12 AAL345 +1"]);
+        assert_eq!(lines(3, 11), ["ALT +3"]);
+        // Beside route alerts, ALT first; the put-off count is whole.
+        let both = crate::route_conform::RouteStatus {
+            raised: names(2),
+            changed: vec!["DAL8".to_owned()],
+            put_off: 12,
+        };
+        assert_eq!(
+            both.lines_with(&names(5), 200),
+            [
+                "ALT UAL12 AAL345 DAL8 +2",
+                "RTE UAL12 AAL345",
+                "RTE ENDED DAL8 ROUTE CHANGED",
+                "ROUTE CHECK 12 PUT OFF"
+            ]
+        );
+        let max = regional_status_plan()
+            .unwrap()
+            .row(oa_display::core::status_strip::StatusStripRow::TrackLoss)
+            .unwrap()
+            .max_chars();
+        let lead = log_stopped_text(999_999).len() + 3;
+        for room in [max, max - lead] {
+            let row = both.lines_with(&names(5), room);
+            assert_eq!(row.len(), 4, "{room}: {row:?}");
+            assert!(row.join(" | ").len() <= room, "{room}: {row:?}");
+            assert!(row[0].starts_with("ALT "), "{row:?}");
+            assert_eq!(row[3], "ROUTE CHECK 12 PUT OFF");
+        }
     }
 
     // A new assignment clears the tag at once: the track that was high is judged anew against it.

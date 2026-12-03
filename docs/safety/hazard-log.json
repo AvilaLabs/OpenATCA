@@ -10030,6 +10030,16 @@
           "requirement_id": "OA-FLT-062",
           "file": "tools/oa-regional-session/tests/input_log_session.rs",
           "test_name": "the_route_settings_are_logged_and_replay_with_identical_evidence_and_are_absent_without"
+        },
+        {
+          "requirement_id": "OA-DSP-118",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_level_bust_names_its_aircraft_on_the_strip_with_or_without_a_block"
+        },
+        {
+          "requirement_id": "OA-DSP-118",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "the_alt_line_is_exact_before_the_rte_line_and_fits_the_row"
         }
       ],
       "proof_refs": []
