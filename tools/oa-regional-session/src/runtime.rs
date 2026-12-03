@@ -308,6 +308,9 @@ pub struct RegionalRuntime {
     /// Inputs applied without a record since the input log stopped; the strip says so from the
     /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
     log_stopped: Option<u64>,
+    /// Entry records the chain would not take, since the session began; display only, drawn on
+    /// the strip as `ENTRY NOT AUDITED n`. No state, evidence or digest reads it.
+    entries_unrecorded: u64,
     views: Vec<oa_display::interaction::TargetView>,
     observed: Vec<crate::surveillance::ObservedTrack>,
     next_generation: u32,
@@ -506,8 +509,10 @@ impl RegionalRuntime {
                     registry: audit.registry,
                 }
             }),
+            unaudited_entries_ok: self.unaudited_entries_ok,
             entry_stamp: self.entry_stamp,
             log_stopped: self.log_stopped,
+            entries_unrecorded: self.entries_unrecorded,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
             next_generation: self.next_generation,
@@ -2494,8 +2499,10 @@ fn regional_new_with_source_identity_and_checkpoint(
         pending_row_count: 0,
         interaction: oa_display::interaction::interaction_new(),
         entry_audit: None,
+        unaudited_entries_ok: false,
         entry_stamp: crate::entry_audit::Stamp::default(),
         log_stopped: None,
+        entries_unrecorded: 0,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
         next_generation: 0,
@@ -2825,6 +2832,9 @@ fn execute(
                         dispatch.refusal
                     ));
                 }
+                runtime.entries_unrecorded = runtime
+                    .entries_unrecorded
+                    .saturating_add(dispatch.unrecorded);
                 controller_dispatches.push(dispatch);
                 flight_operations.push(FlightApplyOutcome {
                     operation: None,
@@ -2978,6 +2988,10 @@ fn execute(
     runtime.pending_row_first = None;
     runtime.pending_row_count = 0;
     surveillance::set_log_stopped_notice(&mut runtime.surveillance, runtime.log_stopped);
+    surveillance::set_entry_unrecorded_notice(
+        &mut runtime.surveillance,
+        runtime.entries_unrecorded,
+    );
     // The ownership line is drawn for the explicitly selected flight only, with the control
     // redraw (`present_runtime_controls`), so the frame finish takes none. Per-flight snapshots
     // below preserve every owner; no arbitrary 'first' flight is promoted to selection.

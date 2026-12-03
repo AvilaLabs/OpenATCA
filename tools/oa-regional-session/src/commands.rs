@@ -36,6 +36,9 @@ pub struct Dispatch {
     pub audit_sequence: Option<u64>,
     /// A queue invariant failure means the runtime cannot safely publish or continue this frame.
     pub terminal_failure: bool,
+    /// Audit records this entry needed after its first and could not write: the controller's
+    /// strip counts them (`ENTRY NOT AUDITED n`) and the session goes on.
+    pub unrecorded: u64,
 }
 
 #[derive(Debug)]
@@ -271,6 +274,7 @@ struct Trace {
     new_value: Option<Prior>,
     audit_sequence: Option<u64>,
     stamp: Stamp,
+    unrecorded: u64,
 }
 
 /// Whole milliseconds in a nanosecond receipt time: the cutoff the flight views are read at.
@@ -798,7 +802,13 @@ fn apply(
         if let Some(audit) = audit {
             // The flight data refused after the record said accepted: say so on the chain too.
             let late = EntryResult::Refused("FLIGHT DATA REFUSED AFTER RECORD");
-            let _ = append_entry(audit, &entry_record(event, request, trace, late));
+            // A failed append is counted for the strip, never retried: a retry on a later frame
+            // would put this row after other entries' rows, so the chain would read as if the
+            // refusal came later than it did, and a chain that cannot be written to now is
+            // unlikely to take it then. The step goes on; the entry is already refused.
+            if append_entry(audit, &entry_record(event, request, trace, late)).is_err() {
+                trace.unrecorded += 1;
+            }
         }
     }
     finish_queued(
@@ -872,6 +882,7 @@ pub fn dispatch_audited(
         result: String::new(),
         audit_sequence: None,
         terminal_failure: false,
+        unrecorded: 0,
     };
     // The view and observed rows are per track, not per flight plan: bounded by the display's
     // own view limit, which the largest track capacity of any profile must not exceed.
@@ -921,12 +932,14 @@ pub fn dispatch_audited(
                         "{}; the refusal could not be audited: {reason}",
                         record.refusal
                     );
+                    trace.unrecorded += 1;
                 }
             }
         }
     }
     record.preview = trace.preview;
     record.audit_sequence = trace.audit_sequence;
+    record.unrecorded = trace.unrecorded;
     record
 }
 

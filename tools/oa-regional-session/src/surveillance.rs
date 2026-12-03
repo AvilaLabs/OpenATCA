@@ -466,6 +466,8 @@ pub struct Surveillance {
     notice_refused_inputs: Option<String>,
     /// Inputs not logged since the input log stopped; drawn on the track-loss row.
     notice_log_stopped: Option<u64>,
+    /// Entry audit records that could not be written; drawn on the track-loss row.
+    notice_entry_unrecorded: u64,
     /// Test fault injection: addresses whose frame-time rows are discarded, as a tracker that
     /// lost a row would leave them.
     #[cfg(test)]
@@ -892,6 +894,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_lost_tracks: source.notice_lost_tracks.clone(),
         notice_refused_inputs: source.notice_refused_inputs.clone(),
         notice_log_stopped: source.notice_log_stopped,
+        notice_entry_unrecorded: source.notice_entry_unrecorded,
         #[cfg(test)]
         test_hidden_rows: source.test_hidden_rows.clone(),
         #[cfg(test)]
@@ -1827,6 +1830,7 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_lost_tracks: Vec::new(),
         notice_refused_inputs: None,
         notice_log_stopped: None,
+        notice_entry_unrecorded: 0,
         #[cfg(test)]
         test_hidden_rows: Vec::new(),
         #[cfg(test)]
@@ -2544,6 +2548,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_lost_tracks.clear();
     s.notice_refused_inputs = None;
     s.notice_log_stopped = None;
+    s.notice_entry_unrecorded = 0;
     s.data_blocks_decluttered = 0;
     s.ownership_clipped = false;
     s.priority_text_start = None;
@@ -4236,7 +4241,7 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;
     }
     let unaudited = s.ended_controls.audit_unwritten();
-    if s.notice_log_stopped.is_some() || unaudited > 0 {
+    if s.notice_log_stopped.is_some() || unaudited > 0 || s.notice_entry_unrecorded > 0 {
         let max = regional_status_plan()?
             .row(StatusStripRow::TrackLoss)
             .ok_or("track-loss notice row is unavailable")?
@@ -4269,6 +4274,17 @@ pub(crate) fn log_stopped_text(unlogged: u64) -> String {
     format!("INPUT LOG STOPPED {unlogged}")
 }
 
+/// Sets the count of entry audit records the chain would not take (drawn on the status strip).
+pub(crate) fn set_entry_unrecorded_notice(s: &mut Surveillance, unrecorded: u64) {
+    s.notice_entry_unrecorded = unrecorded;
+}
+
+/// The strip line for controller-entry records that are not on the chain: a refusal after the
+/// record, or an expired take, that could not be written.
+pub(crate) fn entry_not_audited_text(unwritten: u64) -> String {
+    format!("ENTRY NOT AUDITED {unwritten}")
+}
+
 /// The strip line for pair-end audit records that are not on the chain.
 pub(crate) fn alert_end_not_audited_text(unwritten: u64) -> String {
     format!("ALERT END NOT AUDITED {unwritten}")
@@ -4289,6 +4305,9 @@ fn loss_row_with_lead_lines(
     lead.extend(unlogged.map(log_stopped_text));
     if unaudited > 0 {
         lead.push(alert_end_not_audited_text(unaudited));
+    }
+    if s.notice_entry_unrecorded > 0 {
+        lead.push(entry_not_audited_text(s.notice_entry_unrecorded));
     }
     let keep_first =
         |text: &str| alert_track_lost_text(&s.notice_lost_tracks).as_deref() == Some(text);
