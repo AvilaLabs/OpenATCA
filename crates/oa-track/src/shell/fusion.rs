@@ -4064,7 +4064,7 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
     let bias = bias_cov(p.range_m, p.az_deg);
     let (ve, vn) = (f64::from(row.vel_east_mps), f64::from(row.vel_north_mps));
     let heading = (oa_math::hypot(ve, vn) > 1.0)
-        .then(|| oa_math::atan2(ve, vn).to_degrees().rem_euclid(360.0));
+        .then(|| oa_math::rem_euclid(oa_math::atan2(ve, vn).to_degrees(), 360.0));
     let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
     let Some(st) = f.split.as_mut() else {
         return;
