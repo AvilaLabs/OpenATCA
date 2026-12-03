@@ -5686,23 +5686,20 @@ fn declutter_scope_blocks(
         targets,
         symbol_only,
         cached_groups,
-        obstacle_start,
-        (0, 0),
+        (obstacle_start, (0, 0)),
         counts,
     )
 }
 
 /// [`declutter_scope_blocks`] with the text rows `[first, end)` of the furniture kept clear.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 fn declutter_scope_blocks_keeping_out(
     list: &mut DisplayList,
     projection: &Projection,
     targets: &oa_display::core::traffic::TargetColumns<'_>,
     symbol_only: &[u32],
     cached_groups: &mut Vec<BlockGroup>,
-    obstacle_start: Option<usize>,
-    keep_out: (usize, usize),
+    (obstacle_start, keep_out): (Option<usize>, (usize, usize)),
     counts: &mut BlockCounts,
 ) -> Result<usize, String> {
     let mut grid = BlockGrid::new(
@@ -9502,8 +9499,7 @@ mod tests {
                 &targets_columns(&targets),
                 &[],
                 &mut Vec::new(),
-                None,
-                keep_out.unwrap_or((0, 0)),
+                (None, keep_out.unwrap_or((0, 0))),
                 &mut counts,
             )
             .expect("declutter");
