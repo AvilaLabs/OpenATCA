@@ -380,12 +380,15 @@
   Proximity to another radar's track and equal, absent or conflicting Mode A codes never cancel a
   candidate, suppress its free plots or establish duplicate aircraft identity.
   This covers a candidate that reaches confirmation. Known limit, measured on synthetic traffic at
-  20,000 ft (3 noise seeds each): when two aircraft are 1 NM apart or less, each is seen by only one radar, and
-  one has a track a scan or more before the other, the second aircraft's plots pass the gate of the
-  first one's track and are applied to it. The second aircraft never gets a track, and no counter or
-  flag of its own says so. It happened in 12 of 12 such runs at 0.5 and 1 NM, in 1 of 6 runs where both
-  confirmed in one second, and in none at 2 NM or more. `close_pair_each_seen_by_one_radar_report`
-  shows it.
+  20,000 ft (3 noise seeds each): when two close aircraft are each seen by only one radar and one has a
+  track a scan or more before the other, the second aircraft's plots can pass the gate of the first
+  one's track and be applied to it, so the second never gets a track of its own. With radars 34 and 45 NM
+  away this hid the second aircraft in 2 of 6 runs at 0.5 NM; the other four had two tracks but missed
+  2 to 13 scans each. At 1 NM and more nothing was hidden. With radars 226 to 242 NM away,
+  beyond the horizon for that height, all 12 runs at 0.5 and 1 NM hid it, 3 of 6 at 1.5 NM, and none
+  at 2 NM or more. When both confirmed in one second at that distance, 1 of 6 runs at 0.5 and 1 NM hid it.
+  No counter or flag of its own says so. `close_pair_each_seen_by_one_radar_report` and
+  `close_pair_geometry_report` show it.
 - **OA-TRK-324** `O_IDENTITY_UNCONFIRMED` (16) marks every row whose key is not a confirmed aircraft
   address.
   - **Radar-only keys.** Every emitted or predicted row keyed in the reserved radar-only
