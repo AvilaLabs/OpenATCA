@@ -590,6 +590,7 @@ impl RegionalRunProfile {
                 fixes_to_view_range: false,
                 frozen_limit_ns: surveillance::DEFAULT_FROZEN_LIMIT_NS,
                 scope_unit: None,
+                furniture: false,
             },
             max_flights: 8192,
             max_route_revisions: route::MAX_ROUTE_REVISIONS,
@@ -687,8 +688,13 @@ pub const DEFAULT_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile 
     prefault_at_start: false,
 };
 
-/// The profile of the operated console: the default capacities with the start-time prefault on.
+/// The profile of the operated console: the default capacities with the start-time prefault on and
+/// the coast list and status area drawn. No other profile draws them.
 pub const OPERATOR_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile {
+    surveillance: surveillance::SurveillanceProfile {
+        furniture: true,
+        ..surveillance::DEFAULT_SURVEILLANCE_PROFILE
+    },
     prefault_at_start: true,
     ..DEFAULT_REGIONAL_RUN_PROFILE
 };
@@ -2154,6 +2160,12 @@ pub fn regional_ca_control(
     let result = regional_alert_control(runtime, &mut audit, command);
     runtime.entry_audit = Some(audit);
     result
+}
+
+/// Gives the session a terrain-inhibit duration limit, which no issued preset carries.
+#[cfg(test)]
+pub(crate) fn regional_terrain_limit_for_test(runtime: &mut RegionalRuntime, limit_ns: i64) {
+    surveillance::surveillance_terrain_limit_for_test(&mut runtime.surveillance, limit_ns);
 }
 
 /// Returns the immutable validated capacities selected at construction.
@@ -6968,6 +6980,9 @@ mod memory_guard_tests {
         assert!(on.iter().all(|profile| profile.prefault_at_start));
         let mut same = OPERATOR_REGIONAL_RUN_PROFILE;
         same.prefault_at_start = false;
+        // The operator console is the one profile that draws the coast list and the status area.
+        assert!(same.surveillance.furniture);
+        same.surveillance.furniture = false;
         assert_eq!(same, DEFAULT_REGIONAL_RUN_PROFILE);
     }
 

@@ -4,7 +4,7 @@
 //! NAM peer messages and a quarantine handoff.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use crate::alert_control::{AlertControlCommand, AlertControlRequest};
+use crate::alert_control::{AlertControlCommand, AlertControlKind, AlertControlRequest};
 use crate::input::parse_event_line;
 use crate::input::{
     EventKind, Identity, InputError, NormalizedEvent, PositionAccuracy, SourceKind,
@@ -105,8 +105,93 @@ fn command(principal: u64, second: i64, request: AlertControlRequest) -> LogInpu
         principal,
         time_ns: u64::try_from(second * S).unwrap(),
         reason: "SECTOR COORDINATION".to_owned(),
+        role: None,
         request,
     })
+}
+
+// Derivation: every request and every claimed role (none, monitor, operate, configure) decodes to
+// the command that was encoded, using all of the bytes. With a one-byte reason, the role is byte
+// 8 + 8 + 4 + 1 = 21 and the request tag is byte 22. Role byte 4 and request tag 5 are the first
+// values that name nothing, and each is refused by name.
+// REQ: OA-REG-077
+#[test]
+fn every_alert_command_and_claimed_role_round_trips_through_the_log_codec() {
+    use crate::input_log_codec::{CodecError, Dec, Enc};
+    use crate::input_log_codec_ext::{decode_alert_command, encode_alert_command};
+    use oa_audit_core::Role;
+    use oa_safety::inhibit::GroupSuppressPurpose;
+    let vertices = vec![(410_000_000, -880_000_000), (420_000_000, -870_000_000)];
+    let mut requests = vec![
+        pair_suppress(3),
+        AlertControlRequest::AreaInhibit {
+            vertices: vertices.clone(),
+            alt_low_ft: 10_000,
+            alt_high_ft: 30_000,
+            duration_ns: 4 * S,
+        },
+        AlertControlRequest::TerrainInhibit {
+            vertices,
+            alt_low_ft: -100,
+            alt_high_ft: 9_000,
+            duration_ns: 5 * S,
+        },
+    ];
+    for purpose in [
+        GroupSuppressPurpose::MilitarySpecialOperation,
+        GroupSuppressPurpose::Other,
+    ] {
+        requests.push(AlertControlRequest::GroupSuppress {
+            members: vec![1, 2, 3],
+            purpose,
+            duration_ns: 6 * S,
+        });
+    }
+    for kind in [
+        AlertControlKind::Pair,
+        AlertControlKind::Group,
+        AlertControlKind::Area,
+        AlertControlKind::Terrain,
+    ] {
+        requests.push(AlertControlRequest::Remove { kind, id: 7 });
+    }
+    let roles = [
+        (None, 0),
+        (Some(Role::Monitor), 1),
+        (Some(Role::Operate), 2),
+        (Some(Role::Configure), 3),
+    ];
+    for request in requests {
+        for (role, role_byte) in roles {
+            let command = AlertControlCommand {
+                principal: 51,
+                time_ns: 9,
+                reason: "X".to_owned(),
+                role,
+                request: request.clone(),
+            };
+            let mut enc = Enc::new();
+            encode_alert_command(&mut enc, &command).unwrap();
+            let mut bytes = enc.bytes;
+            assert_eq!(bytes[21], role_byte);
+            let mut dec = Dec::new(&bytes);
+            assert_eq!(decode_alert_command(&mut dec), Ok(command));
+            assert!(dec.finish().is_ok());
+            let tag = bytes[22];
+            bytes[21] = 4;
+            assert_eq!(
+                decode_alert_command(&mut Dec::new(&bytes)),
+                Err(CodecError::UnknownTag("claimed role", 4))
+            );
+            bytes[21] = role_byte;
+            bytes[22] = 5;
+            assert_eq!(
+                decode_alert_command(&mut Dec::new(&bytes)),
+                Err(CodecError::UnknownTag("control request", 5))
+            );
+            assert!(tag <= 4);
+        }
+    }
 }
 
 fn pair_suppress(duration_s: i64) -> AlertControlRequest {

@@ -2,7 +2,13 @@ use super::*;
 
 /// A runtime whose tracker holds 2 tracks, on a scope `width` by `height` pixels.
 fn two_track_runtime(width: u32, height: u32) -> RegionalRuntime {
+    two_track_runtime_with(width, height, false)
+}
+
+/// As [`two_track_runtime`], with the coast list and the status area drawn when `furniture`.
+fn two_track_runtime_with(width: u32, height: u32, furniture: bool) -> RegionalRuntime {
     let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
+    profile.surveillance.furniture = furniture;
     profile.surveillance.max_tracks = 2;
     profile.surveillance.max_candidate_pairs = 1;
     profile.surveillance.max_open_alerts = 2;
@@ -129,7 +135,11 @@ fn the_composed_scope_draws_one_tracks_not_shown_row_on_the_track_loss_row_and_i
 /// notice is forced to its longest, 4096 blocks. The `NOT PROVIDED` line (area proximity and
 /// approach path are not configured) and the data age are drawn by the session itself.
 fn every_notice_runtime(width: u32, height: u32) -> RegionalRuntime {
-    let mut runtime = two_track_runtime(width, height);
+    every_notice_runtime_with(width, height, false)
+}
+
+fn every_notice_runtime_with(width: u32, height: u32, furniture: bool) -> RegionalRuntime {
+    let mut runtime = two_track_runtime_with(width, height, furniture);
     surveillance::surveillance_force_data_blocks_for_test(&mut runtime.surveillance, 4096);
     for scan in 1_i64..=62 {
         let ks: &[u32] = if scan <= 2 { &[0, 1, 2] } else { &[1, 2] };
@@ -173,4 +183,25 @@ fn every_strip_notice_at_once_is_disjoint_at_the_minimum_width() {
 #[test]
 fn every_strip_notice_at_once_is_disjoint_on_the_review_canvas() {
     assert_every_notice_is_drawn_and_disjoint(&every_notice_runtime(1600, 1200));
+}
+
+// Derivation: the strip notices of the scene above, a conflict alert (the CA list) and the data age
+// are drawn with the coast list and the status area on at 778, 1600 and 1920 px wide. The aircraft
+// that lost its track is on the coast list, the status area's rows are drawn, and the strict
+// helper finds no two rows overlapping outside the furniture's own pitch.
+// REQ: OA-DSP-097, OA-REG-037, OA-DSP-108, OA-DSP-109
+#[test]
+fn every_strip_notice_at_once_is_disjoint_with_the_furniture_on_at_every_width() {
+    for (width, height) in [(778, 600), (1600, 1200), (1920, 1080)] {
+        let runtime = every_notice_runtime_with(width, height, true);
+        assert_every_notice_is_drawn_and_disjoint(&runtime);
+        let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
+        let has = |prefix: &str| rows.iter().any(|row| row.text.starts_with(prefix));
+        assert!(has("COAST "), "{width}: the coast list is drawn");
+        assert!(
+            has("RNG ") && has("UNOWNED "),
+            "{width}: the status area is drawn"
+        );
+        assert!(has("CA 1"), "{width}: the CA list is drawn");
+    }
 }

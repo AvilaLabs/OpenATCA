@@ -100,6 +100,32 @@ pub fn build_coast_list(
     entries: &[CoastEntry],
     omitted: u32,
 ) -> Result<CoastListStats, DisplayError> {
+    let top = i32::try_from(proj.top_inset)
+        .unwrap_or(i32::MAX)
+        .saturating_add(TOP_PX);
+    build_coast_list_at(l, entries, omitted, top)
+}
+
+/// Rows the list can draw: the heading, [`MAX_COAST_ROWS`] entries and the overflow row.
+pub const COAST_LIST_MAX_DRAWN_ROWS: usize = MAX_COAST_ROWS + 2;
+/// Pixels from one row to the next.
+pub const COAST_LIST_PITCH_PX: i32 = PITCH_PX;
+/// Pixels from the left edge to the rows.
+pub const COAST_LIST_LEFT_PX: i32 = LEFT_PX;
+/// Characters of the longest row with at most 99,999 tracks: an entry is at most eight characters,
+/// a space and `--:--` (14), and the heading `COAST 99999` and the overflow row `+99999 MORE` are
+/// shorter.
+pub const COAST_LIST_MAX_CHARS: usize = 14;
+/// The size of the row text.
+pub const COAST_LIST_SIZE: u8 = SIZE;
+
+/// As [`build_coast_list`], with the first row's top at `top_px` pixels from the top of the frame.
+pub fn build_coast_list_at(
+    l: &mut DisplayList,
+    entries: &[CoastEntry],
+    omitted: u32,
+    top_px: i32,
+) -> Result<CoastListStats, DisplayError> {
     let mut stats = CoastListStats {
         listed: omitted,
         ..CoastListStats::default()
@@ -128,10 +154,7 @@ pub fn build_coast_list(
         }
     }
     let x = LEFT_PX.saturating_mul(16);
-    let mut y = i32::try_from(proj.top_inset)
-        .unwrap_or(i32::MAX)
-        .saturating_add(TOP_PX)
-        .saturating_mul(16);
+    let mut y = top_px.saturating_mul(16);
     let push_row = |l: &mut DisplayList, text: &TextBuf, y: &mut i32| {
         let r = push_text(
             l,

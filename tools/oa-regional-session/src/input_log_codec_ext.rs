@@ -5,6 +5,7 @@
 use crate::alert_control::{AlertControlCommand, AlertControlKind, AlertControlRequest};
 use crate::input::InputError;
 use crate::input_log_codec::{CodecError, Dec, Enc};
+use oa_audit_core::Role;
 use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
 use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
 use oa_safety::inhibit::GroupSuppressPurpose;
@@ -114,6 +115,7 @@ fn kind_tag(kind: AlertControlKind) -> u8 {
         AlertControlKind::Pair => 0,
         AlertControlKind::Group => 1,
         AlertControlKind::Area => 2,
+        AlertControlKind::Terrain => 3,
     }
 }
 
@@ -122,6 +124,7 @@ fn kind_from(tag: u8) -> Result<AlertControlKind, CodecError> {
         0 => AlertControlKind::Pair,
         1 => AlertControlKind::Group,
         2 => AlertControlKind::Area,
+        3 => AlertControlKind::Terrain,
         _ => return Err(CodecError::UnknownTag("control kind", tag)),
     })
 }
@@ -159,6 +162,22 @@ fn encode_request(enc: &mut Enc, request: &AlertControlRequest) -> Result<(), Co
             duration_ns,
         } => {
             enc.u8(2);
+            put_count(enc, vertices.len())?;
+            for (lat, lon) in vertices {
+                enc.i32(*lat);
+                enc.i32(*lon);
+            }
+            enc.i32(*alt_low_ft);
+            enc.i32(*alt_high_ft);
+            enc.i64(*duration_ns);
+        }
+        AlertControlRequest::TerrainInhibit {
+            vertices,
+            alt_low_ft,
+            alt_high_ft,
+            duration_ns,
+        } => {
+            enc.u8(4);
             put_count(enc, vertices.len())?;
             for (lat, lon) in vertices {
                 enc.i32(*lat);
@@ -219,7 +238,40 @@ fn decode_request(dec: &mut Dec<'_>) -> Result<AlertControlRequest, CodecError> 
             kind: kind_from(dec.u8()?)?,
             id: dec.u32()?,
         },
+        4 => {
+            let count = get_count(dec, MAX_LIST)?;
+            let mut vertices = Vec::new();
+            for _ in 0..count {
+                vertices.push((dec.i32()?, dec.i32()?));
+            }
+            AlertControlRequest::TerrainInhibit {
+                vertices,
+                alt_low_ft: dec.i32()?,
+                alt_high_ft: dec.i32()?,
+                duration_ns: dec.i64()?,
+            }
+        }
         _ => return Err(CodecError::UnknownTag("control request", tag)),
+    })
+}
+
+/// The role a command claims: 0 for no claim, else the registry's own number for the role.
+fn role_tag(role: Option<Role>) -> u8 {
+    match role {
+        None => 0,
+        Some(Role::Monitor) => 1,
+        Some(Role::Operate) => 2,
+        Some(Role::Configure) => 3,
+    }
+}
+
+fn role_from(tag: u8) -> Result<Option<Role>, CodecError> {
+    Ok(match tag {
+        0 => None,
+        1 => Some(Role::Monitor),
+        2 => Some(Role::Operate),
+        3 => Some(Role::Configure),
+        _ => return Err(CodecError::UnknownTag("claimed role", tag)),
     })
 }
 
@@ -234,6 +286,7 @@ pub fn encode_alert_command(
     enc.u64(command.time_ns);
     put_count(enc, command.reason.len())?;
     enc.raw(command.reason.as_bytes());
+    enc.u8(role_tag(command.role));
     encode_request(enc, &command.request)
 }
 
@@ -248,6 +301,7 @@ pub fn decode_alert_command(dec: &mut Dec<'_>) -> Result<AlertControlCommand, Co
         principal,
         time_ns,
         reason,
+        role: role_from(dec.u8()?)?,
         request: decode_request(dec)?,
     })
 }

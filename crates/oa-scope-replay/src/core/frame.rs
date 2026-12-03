@@ -12,7 +12,9 @@ use crate::core::rows::{
     RowsError, NS_PER_S,
 };
 use oa_airspace::core::model::Model;
-use oa_display::core::coast_list::{build_coast_list, coast_caps, CoastEntry, CoastListStats};
+use oa_display::core::coast_list::{
+    build_coast_list, build_coast_list_at, coast_caps, CoastEntry, CoastListStats,
+};
 use oa_display::core::ctl_tools::ctl_caps;
 use oa_display::core::font::{text_width_units, CAP_HEIGHT};
 use oa_display::core::list::{
@@ -36,7 +38,7 @@ use oa_display::core::scene::{
     SceneStats, Scratch, View, LEGEND_STRIP_PX,
 };
 use oa_display::core::status_area::{
-    build_status_area, status_area_caps, StatusAreaInputs, SurveillanceState,
+    build_status_area, build_status_area_at, status_area_caps, StatusAreaInputs, SurveillanceState,
 };
 use oa_display::core::text::{text_clipped, text_new, text_push_dec, text_push_str, text_str};
 use oa_display::core::traffic::{
@@ -52,7 +54,8 @@ use std::fmt;
 /// The frame's own text: current valid position candidates and actually drawn targets, bottom right.
 const STAMP_SIZE: u8 = 12;
 const STAMP_RIGHT_PX: i32 = 8;
-const STAMP_FROM_BOTTOM_PX: i32 = 22;
+/// Pixels from the bottom of the frame to the top of the stamp line, the footer.
+pub const STAMP_FROM_BOTTOM_PX: i32 = 22;
 const STAMP_BYTES: usize = 96;
 const RAW_BANNER: &str = "RAW SURVEILLANCE ONLY";
 const RAW_NO_POSITION_NOTICE: &str = "NO FRESH RAW POSITIONS";
@@ -146,6 +149,16 @@ pub struct Replay {
     /// Whether the replay draws the coast list and the status area. An application that reserves
     /// extra top rows ([`replay_new_with_top_inset`]) owns that furniture and gets neither.
     pub furniture: bool,
+    /// The text rows `[first, end)` the last frame's coast list and status area occupy; `(0, 0)`
+    /// when none were drawn. A caller that places data blocks keeps them clear of these rows.
+    pub furniture_rows: (usize, usize),
+    /// The layer the furniture is drawn on: the data block layer, or a lower one so that a block's
+    /// alert tag drawn over it stays on top.
+    pub furniture_layer: u8,
+    /// The top, in pixels from the top of the frame, of the coast list and of the status area. An
+    /// application that stands other lists at the top of the scope puts them below those. `None`
+    /// draws both at the top of the scope, below the reserved top rows.
+    pub furniture_tops_px: Option<(i32, i32)>,
     pub view: View,
     model: Model,
     index: SceneIndex,
@@ -177,6 +190,9 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         coast: Vec::with_capacity(source.cfg.max_targets),
         coast_omitted: source.coast_omitted,
         furniture: source.furniture,
+        furniture_rows: source.furniture_rows,
+        furniture_layer: source.furniture_layer,
+        furniture_tops_px: source.furniture_tops_px,
         view: source.view,
         model: source.model.clone(),
         index: source.index.clone(),
@@ -332,6 +348,9 @@ pub fn replay_new_with_top_inset(
         coast: Vec::with_capacity(cfg.max_targets),
         coast_omitted: 0,
         furniture: top_inset == LEGEND_STRIP_PX,
+        furniture_rows: (0, 0),
+        furniture_layer: oa_display::core::traffic::LAYER_BLOCK,
+        furniture_tops_px: None,
         view,
         model,
         index,
@@ -657,13 +676,27 @@ pub fn replay_build_prepared(
     } else {
         None
     };
+    r.furniture_rows = (0, 0);
     let coast = if r.furniture {
-        let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast, r.coast_omitted)?;
-        build_status_area(
-            &mut r.list,
-            &r.view.proj,
-            &status_inputs(r.cfg.range_nm, t_ns, safety_stats.as_ref(), &traffic),
-        )?;
+        let first_row = r.list.texts.x.len();
+        let inputs = status_inputs(r.cfg.range_nm, t_ns, safety_stats.as_ref(), &traffic);
+        let coast = if let Some((coast_top, status_top)) = r.furniture_tops_px {
+            let coast = build_coast_list_at(&mut r.list, &r.coast, r.coast_omitted, coast_top)?;
+            build_status_area_at(&mut r.list, &r.view.proj, &inputs, status_top)?;
+            coast
+        } else {
+            let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast, r.coast_omitted)?;
+            build_status_area(&mut r.list, &r.view.proj, &inputs)?;
+            coast
+        };
+        let end_row = r.list.texts.x.len();
+        r.furniture_rows = (first_row, end_row);
+        if let Some(layers) = r.list.texts.layer.get_mut(first_row..end_row) {
+            layers.fill(r.furniture_layer);
+            // The raster draws only the layers a list says it uses.
+            let bit = 1u16.checked_shl(u32::from(r.furniture_layer)).unwrap_or(0);
+            r.list.layers_used |= bit;
+        }
         coast
     } else {
         CoastListStats::default()

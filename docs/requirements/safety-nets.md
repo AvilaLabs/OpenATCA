@@ -346,8 +346,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-CA-060** Operators suppress a conflict alert pair or group, inhibit an area, or remove
   either only by a command naming a principal with the operate or configure role and a reason. The command is in the audit log before it takes effect, and one outside the
   preset's limits is refused and logged. While a control is in force or ended in the last 60 s, the
-  strip shows `CA SUPPRESSIONS a INHIBITS b ENDED c`. The console has a command for one pair only
-  (OA-CA-061); group suppression and area inhibit are library calls.
+  strip shows `CA SUPPRESSIONS a INHIBITS b ENDED c`. The console suppresses one pair by OA-CA-061 and
+  has commands for the rest by OA-CA-062.
 - **OA-CA-061** From the console, `CA_SUPPRESS <address>` suppresses the open conflict alert between
   the selected flight and the named one, and `CA_RESTORE <number>` ends it. Both go through the
   command of OA-CA-060, with the position as principal.

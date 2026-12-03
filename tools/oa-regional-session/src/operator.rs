@@ -27,6 +27,16 @@ pub const MAX_RECORDING_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SCRIPT_BYTES: usize = 64 * 1024;
 pub const MAX_SCRIPT_ACTIONS: usize = 4096;
 pub const MAX_ACTION_BYTES: usize = 128;
+/// The longest line of a conflict-alert control command (`crate::ca_console`), in bytes.
+///
+/// Derivation, longest legal form of each verb with its widest fields: `TERRAIN_INHIBIT ` 16, a
+/// principal of 20 digits and a space 21, `configure ` 10, seconds of 10 digits 11, two altitudes
+/// of 11 characters (`-2147483648`) and a space each 24, 32 vertices of `-90.0000000,-180.0000000`
+/// (24) joined by 31 slashes 799 with a space 800, and a reason of 32: 16, 21, 10, 11, 24, 800 and
+/// 32 make 914. `CA_GROUP` is shorter: 9, 21, 10, 11, (64 addresses of 7 hex digits and 63
+/// commas = 511), 1 and 32 make 595. 1,024 holds both with room for extra white space; every other
+/// action keeps [`MAX_ACTION_BYTES`].
+pub const MAX_CONTROL_ACTION_BYTES: usize = 1024;
 pub const MAX_OPERATOR_QUEUE: usize = 8;
 /// How long an entry's own result stays on the console row, in recorded nanoseconds.
 const RESULT_SHOW_NS: i64 = 5_000_000_000;
@@ -49,6 +59,9 @@ const MAX_NATIVE_POLLS: u32 = 100_000;
 const MAX_NATIVE_SESSION_SECONDS: u64 = 1800;
 
 /// A7.2: cold shell action parsed before runtime construction.
+// One console line makes one action: the control command's fixed arrays keep the action plain
+// `Copy` data, and boxing them would not.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Next,
@@ -67,6 +80,9 @@ pub enum Action {
     CaSuppress(u32),
     /// End the pair suppression with this id now.
     CaRestore(u32),
+    /// A group suppression, an area or terrain inhibit, or the removal of one, by a named principal
+    /// in a named role with a reason (OA-CA-060).
+    CaControl(crate::ca_console::ControlEntry),
     Quit,
 }
 
@@ -318,15 +334,37 @@ fn resolve_model(
     })
 }
 
+/// The most bytes a line may hold: [`MAX_CONTROL_ACTION_BYTES`] when it starts with a control verb
+/// (`CA_GROUP`, `CA_INHIBIT`, `TERRAIN_INHIBIT`, `CA_REMOVE`), else [`MAX_ACTION_BYTES`].
+pub fn action_limit(line: &str) -> usize {
+    let verb = line.split_ascii_whitespace().next().unwrap_or("");
+    if ["CA_GROUP", "CA_INHIBIT", "TERRAIN_INHIBIT", "CA_REMOVE"].contains(&verb) {
+        MAX_CONTROL_ACTION_BYTES
+    } else {
+        MAX_ACTION_BYTES
+    }
+}
+
+/// Whether the typed line can take one more byte: it is under its [`action_limit`].
+pub fn line_has_room(line: &str) -> bool {
+    line.len() < action_limit(line)
+}
+
 /// Parse the ASCII command grammar. Empty lines are ignored; every nonempty row is one action.
 pub fn parse_action(line: &str) -> Result<Action, String> {
-    if line.len() > MAX_ACTION_BYTES
+    let limit = action_limit(line);
+    if line.len() > limit
         || !line.is_ascii()
         || line.bytes().any(|b| b.is_ascii_control() && b != b'\t')
     {
-        return Err("action must be at most 128 printable ASCII bytes".into());
+        return Err(format!(
+            "action must be at most {limit} printable ASCII bytes"
+        ));
     }
     let fields: Vec<_> = line.split_ascii_whitespace().collect();
+    if let Some(parsed) = crate::ca_console::parse_control(&fields) {
+        return parsed.map(Action::CaControl);
+    }
     match fields.as_slice() {
         ["NEXT"] => Ok(Action::Next),
         ["QUIT"] => Ok(Action::Quit),
@@ -407,7 +445,7 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     }
 }
 
-fn parse_address(text: &str, verb: &str) -> Result<u32, String> {
+pub(crate) fn parse_address(text: &str, verb: &str) -> Result<u32, String> {
     let text = text.strip_prefix("0x").unwrap_or(text);
     match u32::from_str_radix(text, 16) {
         Ok(a) if a != 0 && a <= 0x01ff_ffff => Ok(a),
@@ -432,7 +470,7 @@ fn parse_anchor(text: &str) -> Result<Anchor, String> {
 
 /// Decimal degrees as 1e-7 degree, by integer arithmetic (no float is read): an optional sign, at
 /// least one digit, and up to seven fraction digits; no more than `limit` degrees.
-fn parse_degrees_e7(text: &str, limit: i32) -> Option<i32> {
+pub(crate) fn parse_degrees_e7(text: &str, limit: i32) -> Option<i32> {
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
@@ -1007,6 +1045,7 @@ impl SessionRunner {
             Action::Ctl(command) => self.ctl(command, ordinal, stamp)?,
             Action::CaSuppress(other) => self.ca_control(Some(other), 0, ordinal, stamp)?,
             Action::CaRestore(id) => self.ca_control(None, id, ordinal, stamp)?,
+            Action::CaControl(entry) => self.ca_control_entry(&entry, ordinal, stamp)?,
             Action::Quit => {
                 if !self.queue.is_empty() {
                     return Err("QUIT with queued local commands is unresolved".into());
@@ -1224,8 +1263,43 @@ impl SessionRunner {
             principal: u64::from(unit),
             time_ns,
             reason: "CONTROLLER ENTRY".into(),
+            role: None,
             request,
         };
+        self.run_ca_command(command, &text, ordinal, stamp)
+    }
+
+    /// A group suppression, an area or terrain inhibit, or the removal of a control, by the
+    /// principal and role the command names. A refusal changes nothing and says why on the row.
+    fn ca_control_entry(
+        &mut self,
+        entry: &crate::ca_console::ControlEntry,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, "CA control requires a completed current frame");
+        };
+        let time_ns =
+            u64::try_from(frame.surveillance.time_ns).map_err(|_| "negative frame time")?;
+        let command = crate::alert_control::AlertControlCommand {
+            principal: entry.principal,
+            time_ns,
+            reason: entry.reason_text(),
+            role: Some(entry.role),
+            request: entry.request(),
+        };
+        self.run_ca_command(command, &entry.label(), ordinal, stamp)
+    }
+
+    /// Takes `command` on the session's chain, journals the outcome and shows it on the row.
+    fn run_ca_command(
+        &mut self,
+        command: crate::alert_control::AlertControlCommand,
+        text: &str,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
         let applied = self.input(&LogInput::AlertControl(command))?;
         let Outcome::AlertControl(outcome) = applied.outcome else {
             return Err(format!("unexpected evidence {}", applied.evidence.line()));
@@ -2509,11 +2583,14 @@ pub fn run_device_session(
                                     }
                                     _ => {
                                         if let Some(ch) = key_ascii(record.event, shift) {
-                                            if line.len() < MAX_ACTION_BYTES {
+                                            let limit = action_limit(&line);
+                                            if line_has_room(&line) {
                                                 line.push(ch);
                                             } else {
                                                 runner.reject_input(
-                                                    "command line exceeds 128 ASCII bytes",
+                                                    &format!(
+                                                        "command line exceeds {limit} ASCII bytes"
+                                                    ),
                                                     clock_stamp(start)?,
                                                 )?;
                                                 line.clear();
@@ -3478,6 +3555,370 @@ mod entry_console_tests {
         let details = &record.event.details[..usize::from(record.event.details_len)];
         assert!(String::from_utf8_lossy(details).contains("\noperator_reason\tEXPIRED\n"));
         let _ = fs::remove_dir_all(output);
+    }
+
+    /// A runner on the conflict rows with a facility preset that allows a 120 s suppression, military
+    /// group suppression and a 60 s area inhibit up to 5 degrees across, and a registry of principal
+    /// 51 (operate), 52 (monitor) and 53 (configure). Test values, not facility minima.
+    fn control_runner(name: &str) -> (SessionRunner, PathBuf) {
+        let (mut runner, output) = runner_with_rows(name, 5_000_000_000, &conflict_rows());
+        let (model, model_sha, _) = load_model(&crate::cli::ModelSource::Synthetic).unwrap();
+        let preset = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=120000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=60000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
+        runner.runtime = crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
+            model,
+            model_sha,
+            *b"ZAU1",
+            crate::surveillance::SurveillanceConfig {
+                centre_lat_e7: 410_000_000,
+                centre_lon_e7: -870_000_000,
+                range_nm: 180.0,
+            },
+            crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
+            preset.as_bytes(),
+        )
+        .unwrap();
+        crate::runtime::regional_set_entry_audit(
+            &mut runner.runtime,
+            crate::alert_control::AlertControlAudit {
+                audit_log: output.join(ENTRY_AUDIT_FILE),
+                checkpoint: oa_audit_core::genesis(),
+                registry: oa_audit_core::parse_principal_registry(
+                    b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n51\toperate\n52\tmonitor\n53\tconfigure\n",
+                )
+                .unwrap(),
+            },
+        );
+        for _ in 0..5 {
+            run(&mut runner, 0, "NEXT");
+        }
+        (runner, output)
+    }
+
+    /// The outcome line of the newest control command in the journal.
+    fn last_control(runner: &SessionRunner) -> String {
+        let all = rows(&journal(runner), "CA_CONTROL");
+        all.last().unwrap().rsplit('\t').next().unwrap().to_owned()
+    }
+
+    fn control_count(runner: &SessionRunner) -> usize {
+        rows(&journal(runner), "CA_CONTROL").len()
+    }
+
+    fn scope_rows(runner: &SessionRunner, prefix: &str) -> Vec<String> {
+        crate::runtime::regional_text_rows_for_test(&runner.runtime)
+            .into_iter()
+            .filter(|text| text.starts_with(prefix))
+            .collect()
+    }
+
+    fn audit_records(runner: &SessionRunner, output: &Path) -> usize {
+        let checkpoint = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
+        let mut n = 0;
+        oa_audit_log::shell::read_records(&output.join(ENTRY_AUDIT_FILE), checkpoint, &mut |_| {
+            n += 1;
+        })
+        .unwrap();
+        n
+    }
+
+    const SQUARE: &str = "40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0";
+
+    // Derivation: every refusal below is a command that must change nothing. Each one is journaled
+    // with its reason, the conflict-alert strip notice stays absent and no terrain row shows an
+    // inhibit. Unknown principal 99, monitor 52 and principal 0 are refused before an audit record
+    // can be made (no valid role); the other five are refused by the facility policy or the role
+    // claim and each is on the chain as refused, so the chain holds exactly 5 records.
+    #[test]
+    fn a_refused_control_command_changes_nothing_and_says_why() {
+        let (mut runner, output) = control_runner("ca-control-refused");
+        let refusals = [
+            ("CA_GROUP 99 operate 60 ABC101,ABC102 EXERCISE", "alert control principal refused: UnknownPrincipal"),
+            ("CA_GROUP 52 monitor 60 ABC101,ABC102 EXERCISE", "alert control principal refused: RoleDenied"),
+            ("CA_GROUP 0 operate 60 ABC101,ABC102 EXERCISE", "audit principal and timestamp must be positive"),
+            ("CA_GROUP 51 configure 60 ABC101,ABC102 EXERCISE", "the principal's role is Operate, not the Configure claimed"),
+            ("CA_GROUP 53 operate 60 ABC101,ABC102 EXERCISE", "the principal's role is Configure, not the Operate claimed"),
+            ("CA_GROUP 51 operate 121 ABC101,ABC102 EXERCISE", "the duration exceeds the facility maximum suppression"),
+            ("CA_GROUP 51 operate 60 ABC101 EXERCISE", "a group needs two to 64 tracks"),
+            ("CA_INHIBIT 53 configure 60 0 60000 30.0,-88.0/42.0,-88.0/42.0,-86.0 EXERCISE", "the area exceeds the facility extent limit"),
+            ("CA_INHIBIT 53 configure 61 0 60000 40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0 EXERCISE", "the duration exceeds the facility maximum"),
+            ("TERRAIN_INHIBIT 53 configure 60 0 60000 40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0 EXERCISE", "facility policy sets no terrain inhibit duration limit"),
+            ("CA_REMOVE 53 configure group 1 NOTHING THERE", "no such control in force"),
+        ];
+        for (n, (line, reason)) in refusals.iter().enumerate() {
+            run(&mut runner, 0, line);
+            assert_eq!(control_count(&runner), n + 1);
+            let outcome = last_control(&runner);
+            assert!(
+                outcome.ends_with(&format!(" REFUSED: {reason}")),
+                "{line}: {outcome}"
+            );
+        }
+        run(&mut runner, 0, "NEXT");
+        assert!(scope_rows(&runner, "CA SUPPRESSIONS").is_empty());
+        assert!(scope_rows(&runner, "MSAW ").is_empty());
+        // 3 refused before audit; 8 on the chain as refused.
+        assert_eq!(audit_records(&runner, &output), 8);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: principal 51 (operate) suppresses the group of both aircraft for 60 s, principal
+    // 53 (configure) inhibits conflict alert in a 2 by 2 degree square around them, then inhibits
+    // terrain warning once the session has a terrain limit. The strip counts the group and the
+    // area, the terrain net's line on the scope shows one inhibit while it is in force, and 53
+    // removes the terrain inhibit and the group by number: the strip and the terrain line go back.
+    // Every accepted command is on the chain, 5 records.
+    #[test]
+    fn the_console_takes_a_group_an_area_and_a_terrain_inhibit_and_removes_them() {
+        let (mut runner, output) = control_runner("ca-control-accepted");
+        let accepted_id = |runner: &SessionRunner, label: &str| -> u32 {
+            let outcome = last_control(runner);
+            let rest = outcome
+                .strip_prefix(label)
+                .and_then(|r| r.strip_prefix(" ACCEPTED "));
+            assert!(rest.is_some(), "{label}: {outcome}");
+            rest.unwrap().split(' ').next().unwrap().parse().unwrap()
+        };
+        run(
+            &mut runner,
+            0,
+            "CA_GROUP 51 operate 60 ABC101,ABC102 EXERCISE",
+        );
+        let group = accepted_id(&runner, "CA_GROUP P51");
+        run(
+            &mut runner,
+            0,
+            &format!("CA_INHIBIT 53 configure 60 0 60000 {SQUARE} EXERCISE"),
+        );
+        let area = accepted_id(&runner, "CA_INHIBIT P53");
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(
+            scope_rows(&runner, "CA SUPPRESSIONS"),
+            ["CA SUPPRESSIONS 1 INHIBITS 1 ENDED 0"]
+        );
+        crate::runtime::regional_terrain_limit_for_test(&mut runner.runtime, 60_000_000_000);
+        run(
+            &mut runner,
+            0,
+            &format!("TERRAIN_INHIBIT 53 configure 60 0 60000 {SQUARE} EXERCISE"),
+        );
+        let terrain = accepted_id(&runner, "TERRAIN_INHIBIT P53");
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(
+            scope_rows(&runner, "MSAW "),
+            ["MSAW UNTIL 1970-01-01 00:01Z BY P53: EXERCISE"]
+        );
+        assert_eq!(
+            scope_rows(&runner, "CA SUPPRESSIONS"),
+            ["CA SUPPRESSIONS 1 INHIBITS 1 ENDED 0"],
+            "a terrain inhibit is not a conflict-alert inhibit"
+        );
+        run(
+            &mut runner,
+            0,
+            &format!("CA_REMOVE 53 configure terrain {terrain} DONE"),
+        );
+        assert!(
+            last_control(&runner).contains("ACCEPTED"),
+            "{}",
+            last_control(&runner)
+        );
+        run(
+            &mut runner,
+            0,
+            &format!("CA_REMOVE 53 configure group {group} DONE"),
+        );
+        assert!(
+            last_control(&runner).contains("ACCEPTED"),
+            "{}",
+            last_control(&runner)
+        );
+        run(&mut runner, 0, "NEXT");
+        assert!(scope_rows(&runner, "MSAW ").is_empty());
+        assert_eq!(
+            scope_rows(&runner, "CA SUPPRESSIONS"),
+            ["CA SUPPRESSIONS 0 INHIBITS 1 ENDED 2"]
+        );
+        let _ = area;
+        assert_eq!(audit_records(&runner, &output), 5);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: the actor, unit 1, suppresses the pair with ABC102 (principal 1 is `operate`),
+    // which marks both blocks `CI`. Principal 53 then names the number as a group and is refused
+    // with the actual kind, audited, and both blocks keep the mark; naming it as a pair ends it and
+    // the marks go at the next frame. The chain holds the suppression, the refusal and the
+    // removal, 3 records.
+    #[test]
+    fn a_console_removal_of_a_pair_names_its_kind() {
+        let (mut runner, output) = control_runner("ca-control-pair");
+        run(&mut runner, 0, "SELECT ABC101");
+        run(&mut runner, 0, "ACTOR 1");
+        run(&mut runner, 0, "CA_SUPPRESS ABC102");
+        let outcome = last_control(&runner);
+        let id: u32 = outcome
+            .strip_prefix("CA_SUPPRESS 00ABC101 00ABC102 ACCEPTED ")
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(u32::MAX);
+        assert_ne!(id, u32::MAX, "{outcome}");
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(ci_blocks(&runner), 2);
+        run(
+            &mut runner,
+            0,
+            &format!("CA_REMOVE 53 configure group {id} WRONG KIND"),
+        );
+        assert!(
+            last_control(&runner).ends_with(&format!(
+                "REFUSED: control {id} is a pair control, not a group control"
+            )),
+            "{}",
+            last_control(&runner)
+        );
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(ci_blocks(&runner), 2, "the refused removal ended nothing");
+        run(
+            &mut runner,
+            0,
+            &format!("CA_REMOVE 53 configure pair {id} DONE"),
+        );
+        assert!(
+            last_control(&runner)
+                .starts_with(&format!("CA_REMOVE pair {id} P53 ACCEPTED {id} AUDIT")),
+            "{}",
+            last_control(&runner)
+        );
+        run(&mut runner, 0, "NEXT");
+        assert_eq!(ci_blocks(&runner), 0);
+        assert_eq!(audit_records(&runner, &output), 3);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: a control line is bounded by `MAX_CONTROL_ACTION_BYTES`, every other line by 128.
+    // The longest legal group (64 addresses of 7 digits, a 20 digit principal, `configure`, a 10
+    // digit duration and a 32 character reason) is 595 bytes and the longest legal polygon
+    // command (32 vertices, extreme altitudes) is 914; both parse. White space pads a legal line
+    // to exactly 1,024, which parses, and one byte more is refused with the bound named. The
+    // control verb only lifts the bound as the first word.
+    #[test]
+    fn a_control_line_has_its_own_bound_and_other_lines_keep_128() {
+        let reason = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+        let addresses = vec!["1ffffff"; 64].join(",");
+        let group =
+            format!("CA_GROUP 18446744073709551615 configure 4294967295 {addresses} {reason}");
+        assert_eq!(group.len(), 595);
+        assert!(matches!(parse_action(&group), Ok(Action::CaControl(_))));
+        let vertices = vec!["-90.0000000,-180.0000000"; 32].join("/");
+        let polygon = format!(
+            "TERRAIN_INHIBIT 18446744073709551615 configure 4294967295 -2147483648 -2147483648 {vertices} {reason}"
+        );
+        assert_eq!(polygon.len(), 914);
+        assert!(matches!(parse_action(&polygon), Ok(Action::CaControl(_))));
+        let padded = |n: usize| {
+            format!(
+                "{}{}",
+                polygon.replacen(" ", &" ".repeat(1 + n - polygon.len()), 1),
+                ""
+            )
+        };
+        assert_eq!(padded(1024).len(), 1024);
+        assert!(parse_action(&padded(1024)).is_ok());
+        assert_eq!(
+            parse_action(&padded(1025)),
+            Err("action must be at most 1024 printable ASCII bytes".to_owned())
+        );
+        let other = |n: usize| format!("SELECT ABC101{}", " ".repeat(n - 13));
+        assert!(parse_action(&other(128)).is_ok());
+        assert_eq!(
+            parse_action(&other(129)),
+            Err("action must be at most 128 printable ASCII bytes".to_owned())
+        );
+        let later_word = format!("NEXT {}", &group);
+        assert!(parse_action(&later_word).is_err());
+        assert_eq!(action_limit(&later_word), MAX_ACTION_BYTES);
+        assert_eq!(action_limit("  CA_REMOVE 1"), MAX_CONTROL_ACTION_BYTES);
+        assert_eq!(action_limit("CA_REMOVES 1"), MAX_ACTION_BYTES);
+        assert_eq!(action_limit(""), MAX_ACTION_BYTES);
+    }
+
+    // Derivation: a legal group command padded with white space to exactly 1,024 bytes (256 more
+    // than the 768 of `MAX_EVENT_LINE_BYTES`, the bound of the recorded-event reader) goes from the
+    // script bytes through `parse_actions` (the script reader, which bounds each line by
+    // `action_limit`) and `SessionRunner::action` to the audited alert-control table, and is
+    // accepted; the typed-line buffer of the native console bounds a line by the same
+    // `action_limit`. No control line is read as an event row, so the event reader, which would
+    // refuse the same bytes as too long, is not between the console and the session.
+    // REQ: OA-DSP-117
+    #[test]
+    fn a_1024_byte_control_line_passes_the_script_reader_and_reaches_the_audited_table() {
+        let (mut runner, output) = control_runner("ca-control-1024");
+        let head = "CA_GROUP 51 operate 60 ABC101,ABC102 EXERCISE";
+        let line = format!(
+            "CA_GROUP{}51 operate 60 ABC101,ABC102 EXERCISE",
+            " ".repeat(1024 - head.len() + 1)
+        );
+        assert_eq!(line.len(), 1024);
+        assert!(line.len() > MAX_EVENT_LINE_BYTES);
+        assert_eq!(
+            crate::parse_event_line(&line).err(),
+            Some(crate::input::InputError::RowTooLong),
+            "the event reader would refuse these bytes"
+        );
+        let actions = parse_actions(format!("{line}\nNEXT\n").as_bytes()).expect("script reader");
+        assert_eq!(actions.len(), 2);
+        for (at, action) in actions.into_iter().enumerate() {
+            assert!(!runner.action(action, stamp(at as u64)).unwrap());
+        }
+        let text = journal(&runner);
+        assert!(
+            text.contains("CA_GROUP P51 ACCEPTED"),
+            "the padded line was accepted: {text}"
+        );
+        assert_eq!(audit_records(&runner, &output), 1);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: the limit is read from the first word only, and the typed line has room while it
+    // is strictly under it. A line of 127 bytes of another action can take a byte and one of 128
+    // cannot; a control line of 1,023 can and 1,024 cannot; the four control verbs, each alone,
+    // lift the bound and a word that merely starts with one does not.
+    // Mutation killed: `<` as `<=` or `>` in the room test, a verb dropped from the list, or the
+    // bound taken from a later word.
+    #[test]
+    fn a_typed_line_has_room_exactly_below_its_own_limit() {
+        let other = |n: usize| format!("SELECT {}", "A".repeat(n - 7));
+        assert!(line_has_room(&other(127)));
+        assert!(!line_has_room(&other(128)));
+        assert!(!line_has_room(&other(129)));
+        for verb in ["CA_GROUP", "CA_INHIBIT", "TERRAIN_INHIBIT", "CA_REMOVE"] {
+            assert_eq!(action_limit(verb), MAX_CONTROL_ACTION_BYTES, "{verb}");
+            let line = |n: usize| format!("{verb}{}", " ".repeat(n - verb.len()));
+            assert!(line_has_room(&line(1023)), "{verb}");
+            assert!(!line_has_room(&line(1024)), "{verb}");
+            assert!(!line_has_room(&line(1025)), "{verb}");
+            assert_eq!(action_limit(&format!("{verb}S")), MAX_ACTION_BYTES);
+            assert_eq!(action_limit(&format!("X {verb}")), MAX_ACTION_BYTES);
+        }
+        assert!(line_has_room(""));
+    }
+
+    #[test]
+    fn the_control_verbs_reach_the_action_grammar_and_nothing_else_does() {
+        let parsed = parse_action("CA_GROUP 51 operate 60 ABC101,ABC102 EXERCISE");
+        assert!(matches!(parsed, Ok(Action::CaControl(_))), "{parsed:?}");
+        let Ok(Action::CaControl(entry)) = parsed else {
+            return;
+        };
+        assert_eq!(
+            (entry.principal, entry.reason_text()),
+            (51, "EXERCISE".to_owned())
+        );
+        assert!(parse_action("CA_GROUP").is_err());
+        assert!(parse_action("CA_REMOVE 1 operate pair x R").is_err());
+        assert!(matches!(
+            parse_action("CA_SUPPRESS ABC101"),
+            Ok(Action::CaSuppress(0xABC101))
+        ));
     }
 
     // REQ: OA-UI-021

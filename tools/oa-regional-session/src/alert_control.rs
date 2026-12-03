@@ -21,9 +21,10 @@ use oa_safety::geom::Vertex;
 use oa_safety::inhibit::{
     alert_control_expire, alert_control_remove, alert_controls_in_force, events_take,
     group_suppress_create, group_suppressions, inhibit_create, inhibit_remove, inhibits_in_force,
-    pair_suppress_create, pair_suppressions, AlertControlText, Event as InhibitEvent, EventKind,
-    GroupSuppressPurpose, GroupSuppressRequest, InhibitConfig, InhibitError, InhibitRequest,
-    InhibitTable, PairSuppressRequest, RemoveError, AUTHOR_BYTES, EVENT_CAP, GROUP_TRACK_CAP,
+    inhibits_slice, pair_suppress_create, pair_suppressions, AlertControlText,
+    Event as InhibitEvent, EventKind, GroupSuppressPurpose, GroupSuppressRequest, InhibitConfig,
+    InhibitError, InhibitRequest, InhibitTable, PairSuppressRequest, RemoveError, AUTHOR_BYTES,
+    EVENT_CAP, GROUP_TRACK_CAP,
 };
 use oa_safety::net::NetId;
 use std::fmt::Write as _;
@@ -55,6 +56,8 @@ pub enum AlertControlKind {
     Group,
     /// Alerts inside an area and altitude band.
     Area,
+    /// Terrain warnings inside an area and altitude band.
+    Terrain,
 }
 
 impl AlertControlKind {
@@ -63,6 +66,7 @@ impl AlertControlKind {
             Self::Pair => "pair",
             Self::Group => "group",
             Self::Area => "area",
+            Self::Terrain => "terrain",
         }
     }
 }
@@ -90,6 +94,13 @@ pub enum AlertControlRequest {
         alt_high_ft: i32,
         duration_ns: i64,
     },
+    /// Inhibit terrain warning (MSAW) in the polygon and the altitude band for `duration_ns`.
+    TerrainInhibit {
+        vertices: Vec<Vertex>,
+        alt_low_ft: i32,
+        alt_high_ft: i32,
+        duration_ns: i64,
+    },
     /// End the control `id` of `kind` now.
     Remove { kind: AlertControlKind, id: u32 },
 }
@@ -104,6 +115,9 @@ pub struct AlertControlCommand {
     pub time_ns: u64,
     /// The operator's reason, at most 32 printable ASCII bytes.
     pub reason: String,
+    /// The role the command claims for its principal. A claim that differs from the registry's
+    /// role is refused and audited; `None` makes no claim.
+    pub role: Option<oa_audit_core::Role>,
     pub request: AlertControlRequest,
 }
 
@@ -588,7 +602,14 @@ fn plan(cmd: &AlertControlCommand, open: &[oa_ca::Alert], now_ns: i64) -> Planne
             alt_low_ft,
             alt_high_ft,
             duration_ns,
+        }
+        | AlertControlRequest::TerrainInhibit {
+            vertices,
+            alt_low_ft,
+            alt_high_ft,
+            duration_ns,
         } => {
+            let terrain = matches!(cmd.request, AlertControlRequest::TerrainInhibit { .. });
             let mut verts = String::new();
             for (i, (lat, lon)) in vertices.iter().enumerate() {
                 if i > 0 {
@@ -597,9 +618,17 @@ fn plan(cmd: &AlertControlCommand, open: &[oa_ca::Alert], now_ns: i64) -> Planne
                 let _ = write!(verts, "{lat}:{lon}");
             }
             Planned {
-                kind: AlertControlKind::Area,
+                kind: if terrain {
+                    AlertControlKind::Terrain
+                } else {
+                    AlertControlKind::Area
+                },
                 op: "create",
-                target: format!("CA-AREA vertices={}", vertices.len()),
+                target: format!(
+                    "{} vertices={}",
+                    if terrain { "TERRAIN-AREA" } else { "CA-AREA" },
+                    vertices.len()
+                ),
                 detail: format!(
                     "vertices\t{verts}\nalt_ft\t{alt_low_ft}..{alt_high_ft}\nstart_ns\t{now_ns}\nduration_ns\t{duration_ns}"
                 ),
@@ -622,7 +651,13 @@ fn create_reason(
     request: &AlertControlRequest,
 ) -> String {
     let text = match error {
-        InhibitError::NoMaxConfigured => "facility policy sets no area inhibit duration limit",
+        InhibitError::NoMaxConfigured => {
+            if matches!(request, AlertControlRequest::TerrainInhibit { .. }) {
+                "facility policy sets no terrain inhibit duration limit"
+            } else {
+                "facility policy sets no area inhibit duration limit"
+            }
+        }
         InhibitError::NoStartHorizonConfigured => {
             "facility policy sets no area inhibit start horizon"
         }
@@ -777,7 +812,18 @@ fn apply(
             alt_low_ft,
             alt_high_ft,
             duration_ns,
+        }
+        | AlertControlRequest::TerrainInhibit {
+            vertices,
+            alt_low_ft,
+            alt_high_ft,
+            duration_ns,
         } => {
+            let net = if matches!(cmd.request, AlertControlRequest::TerrainInhibit { .. }) {
+                NetId::Msaw
+            } else {
+                NetId::ConflictAlert
+            };
             let end_ns = now_ns
                 .checked_add(*duration_ns)
                 .ok_or("the duration overflows")?;
@@ -786,7 +832,7 @@ fn apply(
                     trial,
                     policy,
                     &InhibitRequest {
-                        net: NetId::ConflictAlert,
+                        net,
                         vertices,
                         alt_low_ft: *alt_low_ft,
                         alt_high_ft: *alt_high_ft,
@@ -801,8 +847,16 @@ fn apply(
             )
         }
         AlertControlRequest::Remove { kind, id } => {
+            if let Some(actual) = removal_mismatch(trial, *kind, *id, now_ns) {
+                return Err(format!(
+                    "control {id} is a {actual} control, not a {} control",
+                    kind.word()
+                ));
+            }
             let result = match kind {
-                AlertControlKind::Area => inhibit_remove(trial, *id, author, now_ns),
+                AlertControlKind::Area | AlertControlKind::Terrain => {
+                    inhibit_remove(trial, *id, author, now_ns)
+                }
                 AlertControlKind::Pair | AlertControlKind::Group => {
                     alert_control_remove(trial, *id, author, now_ns)
                 }
@@ -822,6 +876,34 @@ fn apply(
     }
 }
 
+/// The kind of control `id` really is when it is not the `kind` the command names, so a removal
+/// never ends another net's control. `None` when it is the named kind, or when no control of that
+/// number is held at all (the library then reports it as not found).
+fn removal_mismatch(
+    table: &InhibitTable,
+    kind: AlertControlKind,
+    id: u32,
+    now_ns: i64,
+) -> Option<&'static str> {
+    let pair = pair_suppressions(table)
+        .iter()
+        .any(|c| c.id == id && c.end_ns > now_ns);
+    let group = group_suppressions(table)
+        .iter()
+        .any(|c| c.id == id && c.end_ns > now_ns);
+    let area_net = inhibits_slice(table)
+        .iter()
+        .find(|i| i.id == id)
+        .map(|i| i.net);
+    match kind {
+        AlertControlKind::Pair if !pair && group => Some("group"),
+        AlertControlKind::Group if !group && pair => Some("pair"),
+        AlertControlKind::Area if area_net == Some(NetId::Msaw) => Some("terrain"),
+        AlertControlKind::Terrain if area_net == Some(NetId::ConflictAlert) => Some("area"),
+        _ => None,
+    }
+}
+
 fn audit_event(
     principal: u64,
     role: oa_audit_core::Role,
@@ -838,6 +920,9 @@ fn audit_event(
         clean(&cmd.reason, 64),
         planned.detail
     );
+    if let Some(claimed) = cmd.role {
+        let _ = writeln!(details, "claimed_role\t{claimed:?}");
+    }
     match outcome {
         Ok(applied) => {
             let _ = write!(details, "result\taccepted\nid\t{}\n", applied.id);
@@ -924,6 +1009,7 @@ fn audit_one(
         principal: end.principal,
         time_ns: u64::try_from(end_ns).map_err(|_| "negative end time".to_owned())?,
         reason: end.reason.word().into(),
+        role: None,
         request: AlertControlRequest::Remove {
             kind: AlertControlKind::Pair,
             id,
@@ -969,7 +1055,11 @@ pub(crate) fn run(
     }
     let author = format!("P{}", cmd.principal);
     let planned = plan(cmd, open, now_ns);
-    let outcome = if clock_ns.is_some_and(|clock| now_ns < clock) {
+    let outcome = if let Some(claimed) = cmd.role.filter(|claimed| *claimed != role) {
+        Err(format!(
+            "the principal's role is {role:?}, not the {claimed:?} claimed"
+        ))
+    } else if clock_ns.is_some_and(|clock| now_ns < clock) {
         Err("the command is dated before the session clock".to_owned())
     } else {
         // Note what ended before the command's own expiry pass would drop it unseen.
@@ -1296,6 +1386,107 @@ mod tests {
         assert_eq!(oa_safety::inhibit::events_len(&table), 0);
         assert!(ended.items().is_empty());
         assert_eq!(oa_safety::inhibit::inhibits_slice(&table).len(), 20);
+    }
+
+    // Derivation: one control of each kind is held, a pair (number P) and a group (G) in force
+    // from 1 s to 5 s, a conflict-alert area (A) to 5 s and a terrain area (T) to 5 s. A removal
+    // naming the wrong kind of a number held in force answers the actual kind: the pair's number
+    // as a group is `pair`, the group's as a pair is `group`, the terrain's as an area is
+    // `terrain`, the area's as a terrain is `area`. A removal naming the right kind, or a number
+    // nothing holds, answers `None`. A pair or group is in force while its end is after now: at
+    // 5 s minus 1 ns the wrong kind is still told, at 5 s it is not (the library then says no
+    // such control).
+    // Mutation killed: `>` as `>=` or `<` on the end test, `&&` as `||`, the nets of the two area
+    // arms swapped, or the answers of the pair and group arms swapped.
+    // REQ: OA-CA-060
+    #[test]
+    fn a_removal_of_the_wrong_kind_is_told_the_actual_kind_exactly_while_the_control_is_in_force() {
+        let mut table = Box::new(inhibits_new());
+        let mut policy = inhibit_config_none();
+        policy.max_alert_suppression_ns = Some(10 * S);
+        policy.allow_military_group_suppression = true;
+        policy.max_duration_ns = [Some(10 * S); oa_safety::net::NET_COUNT];
+        policy.max_start_ahead_ns = Some(0);
+        policy.max_extent_e7 = Some(100);
+        let text = AlertControlText {
+            reason: "R",
+            author: "P1",
+        };
+        let pair = oa_safety::inhibit::pair_suppress_create(
+            &mut table,
+            &policy,
+            &PairSuppressRequest {
+                addr_a: 1,
+                addr_b: 2,
+                alert_start_ns: 0,
+                start_ns: S,
+                end_ns: 5 * S,
+                text,
+            },
+            S,
+        )
+        .unwrap();
+        let group = oa_safety::inhibit::group_suppress_create(
+            &mut table,
+            &policy,
+            &GroupSuppressRequest {
+                members: &[3, 4],
+                start_ns: S,
+                end_ns: 5 * S,
+                purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+                text,
+            },
+            S,
+        )
+        .unwrap();
+        let mut areas = Vec::new();
+        for net in [NetId::ConflictAlert, NetId::Msaw] {
+            areas.push(
+                inhibit_create(
+                    &mut table,
+                    &policy,
+                    &InhibitRequest {
+                        net,
+                        vertices: &[(1, 1), (1, 9), (9, 9)],
+                        alt_low_ft: 0,
+                        alt_high_ft: 1,
+                        start_ns: S,
+                        end_ns: 5 * S,
+                        reason: "R",
+                        author: "P1",
+                    },
+                    S,
+                )
+                .unwrap(),
+            );
+        }
+        let (area, terrain) = (areas[0], areas[1]);
+        let ids = [pair, group, area, terrain];
+        assert!(
+            ids.iter()
+                .enumerate()
+                .all(|(i, a)| ids[i + 1..].iter().all(|b| a != b)),
+            "four distinct numbers {ids:?}"
+        );
+        let ask = |kind, id, now| removal_mismatch(&table, kind, id, now);
+        use AlertControlKind::{Area, Group, Pair, Terrain};
+        assert_eq!(ask(Group, pair, 2 * S), Some("pair"));
+        assert_eq!(ask(Pair, group, 2 * S), Some("group"));
+        assert_eq!(ask(Pair, pair, 2 * S), None);
+        assert_eq!(ask(Group, group, 2 * S), None);
+        assert_eq!(ask(Pair, 9_999, 2 * S), None);
+        assert_eq!(ask(Group, 9_999, 2 * S), None);
+        assert_eq!(ask(Terrain, area, 2 * S), Some("area"));
+        assert_eq!(ask(Area, terrain, 2 * S), Some("terrain"));
+        assert_eq!(ask(Area, area, 2 * S), None);
+        assert_eq!(ask(Terrain, terrain, 2 * S), None);
+        assert_eq!(ask(Area, 9_999, 2 * S), None);
+        assert_eq!(ask(Terrain, 9_999, 2 * S), None);
+        // The pair and group arms end with the window; the area arms do not read it.
+        assert_eq!(ask(Group, pair, 5 * S - 1), Some("pair"));
+        assert_eq!(ask(Pair, group, 5 * S - 1), Some("group"));
+        assert_eq!(ask(Group, pair, 5 * S), None);
+        assert_eq!(ask(Pair, group, 5 * S), None);
     }
 
     // Derivation: the in-force counts are those of the conflict-alert net: a pair control, a group

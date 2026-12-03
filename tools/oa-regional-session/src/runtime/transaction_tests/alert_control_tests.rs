@@ -170,6 +170,7 @@ fn command(principal: u64, second: i64, request: AlertControlRequest) -> AlertCo
         principal,
         time_ns: u64::try_from(second * S).unwrap(),
         reason: "SECTOR COORDINATION".to_owned(),
+        role: None,
         request,
     }
 }
@@ -478,6 +479,7 @@ fn each_kind_of_control_can_be_removed_and_the_alert_returns() {
                     AlertControlKind::Pair => "pair",
                     AlertControlKind::Group => "group",
                     AlertControlKind::Area => "area",
+                    AlertControlKind::Terrain => "terrain",
                 },
                 made.id
             )
@@ -1286,4 +1288,228 @@ fn end_records_wait_for_the_chain_and_are_written_once_when_it_returns() {
     assert_eq!(end_records(&f).len(), 2);
     assert_eq!(chain_records(&f).len(), 4);
     assert!(unaudited_rows(&f.runtime).is_empty());
+}
+
+/// The terrain net's line on the scope: this session has no terrain provider, so the net never
+/// reported; an inhibit in force adds its count.
+const MSAW_PLAIN: &[&str] = &["MSAW UNAVAILABLE: NEVER REPORTED, AGE --"];
+const MSAW_INHIBITED: &[&str] = &[
+    "MSAW UNTIL 1970-01-01 00:00Z BY P51: SECTOR COORDINAT",
+    "MSAW UNAVAILABLE: NEVER REPORTED, AGE --, INH 1",
+];
+
+fn terrain_request(duration_s: i64) -> AlertControlRequest {
+    AlertControlRequest::TerrainInhibit {
+        vertices: AREA_AROUND_PAIR_01.to_vec(),
+        alt_low_ft: 10_000,
+        alt_high_ft: 30_000,
+        duration_ns: duration_s * S,
+    }
+}
+
+fn msaw_rows(runtime: &RegionalRuntime) -> Vec<String> {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("runtime text rows")
+        .into_iter()
+        .map(|row| row.text)
+        .filter(|text| text.starts_with("MSAW "))
+        .collect()
+}
+
+fn refusal(f: &mut Fixture, c: &AlertControlCommand) -> crate::alert_control::AlertControlRefusal {
+    regional_alert_control(&mut f.runtime, &mut f.audit, c).expect_err("command is refused")
+}
+
+// Derivation: no issued preset carries a terrain-inhibit duration limit, so the session has none
+// and refuses the command with that reason, audited as refused, and nothing is in force. With a
+// 4 s limit the same command at 5 s is accepted (kind terrain, 5 s to 9 s), the scope shows the
+// terrain net inhibited at 6 s and 8 s but not at 9 s, and conflict alert is untouched: the pair
+// inside the area is still presented, and the conflict-alert strip notice does not appear.
+#[test]
+fn a_terrain_inhibit_needs_a_facility_limit_shows_on_the_scope_and_ends() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    let refused = refusal(&mut f, &command(51, 5, terrain_request(4)));
+    assert_eq!(
+        refused.reason,
+        "facility policy sets no terrain inhibit duration limit"
+    );
+    assert!(refused.audited);
+    let log = records(&f);
+    assert_eq!(log.len(), 1);
+    assert_eq!(target(&log[0]), "TERRAIN-AREA vertices=4");
+    assert!(details(&log[0]).contains("result\trefused\n"));
+    let frame = step(&mut f.runtime, 6);
+    assert_eq!(msaw_rows(&f.runtime), MSAW_PLAIN);
+    assert!(has_pair(&frame, 0));
+
+    crate::runtime::regional_terrain_limit_for_test(&mut f.runtime, 4 * S);
+    let receipt = control(&mut f, &command(51, 7, terrain_request(4)));
+    assert_eq!(receipt.kind, AlertControlKind::Terrain);
+    assert_eq!((receipt.start_ns, receipt.end_ns), (7 * S, 11 * S));
+    let log = records(&f);
+    assert_eq!(log.len(), 2);
+    assert_eq!(target(&log[1]), "TERRAIN-AREA vertices=4");
+    let text = details(&log[1]);
+    assert!(text.contains("kind\tterrain\n") && text.contains("result\taccepted\n"));
+    for second in [8, 10] {
+        let frame = step(&mut f.runtime, second);
+        assert_eq!(msaw_rows(&f.runtime), MSAW_INHIBITED, "at {second} s");
+        assert!(has_pair(&frame, 0), "conflict alert is not inhibited");
+        assert!(strip_texts(&f.runtime).is_empty());
+    }
+    step(&mut f.runtime, 11);
+    assert_eq!(msaw_rows(&f.runtime), MSAW_PLAIN, "ended at 11 s");
+}
+
+// Derivation: a terrain inhibit made at 5 s for 4 s is removed at 6 s by principal 53: the record
+// names the terrain kind and the id, the scope stops showing it at the next frame, and removing it
+// a second time is refused, audited, with "no such control in force". A command that is over the
+// limit by one second is refused with the duration reason.
+#[test]
+fn a_terrain_inhibit_is_removed_by_id_and_the_limit_is_exact() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    crate::runtime::regional_terrain_limit_for_test(&mut f.runtime, 4 * S);
+    let over = refusal(&mut f, &command(51, 5, terrain_request(5)));
+    assert_eq!(over.reason, "the duration exceeds the facility maximum");
+    let receipt = control(&mut f, &command(51, 5, terrain_request(4)));
+    step(&mut f.runtime, 6);
+    assert_eq!(msaw_rows(&f.runtime), MSAW_INHIBITED);
+    let remove = AlertControlRequest::Remove {
+        kind: AlertControlKind::Terrain,
+        id: receipt.id,
+    };
+    let removed = control(&mut f, &command(53, 6, remove.clone()));
+    assert!(removed.removed && removed.id == receipt.id);
+    let text = details(records(&f).last().unwrap());
+    assert!(
+        text.contains("op\tremove\n") && text.contains("kind\tterrain\n"),
+        "{text}"
+    );
+    assert_eq!(
+        target(records(&f).last().unwrap()),
+        format!("CA-REMOVE terrain id={}", receipt.id)
+    );
+    step(&mut f.runtime, 7);
+    assert_eq!(msaw_rows(&f.runtime), MSAW_PLAIN);
+    let again = refusal(&mut f, &command(53, 7, remove));
+    assert_eq!(again.reason, "no such control in force");
+    assert!(again.audited);
+}
+
+// Derivation: principal 51 is `operate`, 53 `configure`, 52 `monitor` in the registry. A command
+// that claims the role the registry holds is accepted and its record says what was claimed; a
+// command that claims the other one is refused and audited as refused with both roles named, and
+// creates nothing; a monitor claiming monitor is refused as a principal without the acknowledge
+// role, unaudited; no claim is accepted as before.
+#[test]
+fn a_claimed_role_must_be_the_role_the_registry_holds() {
+    use oa_audit_core::Role;
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    let with_role = |principal, second, role, request| AlertControlCommand {
+        role,
+        ..command(principal, second, request)
+    };
+    let wrong = refusal(
+        &mut f,
+        &with_role(51, 5, Some(Role::Configure), group_request(10)),
+    );
+    assert_eq!(
+        wrong.reason,
+        "the principal's role is Operate, not the Configure claimed"
+    );
+    assert!(wrong.audited);
+    let wrong = refusal(
+        &mut f,
+        &with_role(53, 5, Some(Role::Operate), group_request(10)),
+    );
+    assert_eq!(
+        wrong.reason,
+        "the principal's role is Configure, not the Operate claimed"
+    );
+    assert_eq!(records(&f).len(), 2);
+    assert_eq!(strip_texts(&f.runtime).len(), 0, "nothing was created");
+    let step_frame = step(&mut f.runtime, 6);
+    assert!(has_pair(&step_frame, 1), "no group hides pair 1");
+
+    let ok = |f: &mut Fixture, principal, role, request| {
+        control(f, &with_role(principal, 6, role, request));
+    };
+    ok(&mut f, 51, Some(Role::Operate), group_request(10));
+    let record = *records(&f).last().unwrap();
+    assert!(details(&record).contains("claimed_role\tOperate\n"));
+    assert_eq!(record.event.role, Role::Operate);
+    ok(&mut f, 53, Some(Role::Configure), pair_request(0, 10));
+    let record = *records(&f).last().unwrap();
+    assert!(details(&record).contains("claimed_role\tConfigure\n"));
+    assert_eq!(record.event.role, Role::Configure);
+    ok(&mut f, 51, None, area_request(10));
+    assert!(!details(records(&f).last().unwrap()).contains("claimed_role"));
+
+    let before = records(&f).len();
+    let monitor = refusal(
+        &mut f,
+        &with_role(52, 6, Some(Role::Monitor), group_request(10)),
+    );
+    assert!(monitor.reason.contains("RoleDenied"), "{}", monitor.reason);
+    assert!(!monitor.audited);
+    assert_eq!(records(&f).len(), before);
+}
+
+// Derivation: at 5 s four controls are made, a pair suppression, a group suppression, a terrain
+// inhibit and a conflict-alert area inhibit, so each kind of removal has a control of another kind
+// to hit. A removal that names a number held by the other kind of its table (pair for group,
+// group for pair, terrain for area, area for terrain) is refused with the actual kind, audited as
+// refused under the kind it named, and ends nothing: the strip counts and the terrain line are
+// as before. The same four numbers with their own kinds are then removed.
+#[test]
+fn a_removal_names_the_kind_of_the_control_it_ends() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    crate::runtime::regional_terrain_limit_for_test(&mut f.runtime, 120 * S);
+    let pair = control(&mut f, &command(51, 5, pair_request(0, 60))).id;
+    let group = control(&mut f, &command(51, 5, group_request(60))).id;
+    let terrain = control(&mut f, &command(51, 5, terrain_request(60))).id;
+    let area = control(&mut f, &command(51, 5, area_request(60))).id;
+    let remove = |kind, id| AlertControlRequest::Remove { kind, id };
+    let before = records(&f).len();
+    let wrong = [
+        (AlertControlKind::Group, pair, "pair", "group"),
+        (AlertControlKind::Pair, group, "group", "pair"),
+        (AlertControlKind::Area, terrain, "terrain", "area"),
+        (AlertControlKind::Terrain, area, "area", "terrain"),
+    ];
+    for (n, (named, id, actual, word)) in wrong.into_iter().enumerate() {
+        let refused = refusal(&mut f, &command(53, 6, remove(named, id)));
+        assert_eq!(
+            refused.reason,
+            format!("control {id} is a {actual} control, not a {word} control")
+        );
+        assert!(refused.audited);
+        let log = records(&f);
+        assert_eq!(log.len(), before + n + 1);
+        let text = details(log.last().unwrap());
+        assert!(
+            text.contains(&format!("kind\t{word}\n")) && text.contains("result\trefused\n"),
+            "{text}"
+        );
+    }
+    let frame = step(&mut f.runtime, 7);
+    assert!(!has_pair(&frame, 0), "the area still hides pair 0");
+    assert_eq!(
+        strip_texts(&f.runtime),
+        ["CA SUPPRESSIONS 2 INHIBITS 1 ENDED 0"]
+    );
+    assert_eq!(msaw_rows(&f.runtime).len(), 2, "the terrain inhibit stands");
+    for (kind, id) in [
+        (AlertControlKind::Pair, pair),
+        (AlertControlKind::Group, group),
+        (AlertControlKind::Terrain, terrain),
+        (AlertControlKind::Area, area),
+    ] {
+        let removed = control(&mut f, &command(53, 7, remove(kind, id)));
+        assert!(removed.removed && removed.id == id && removed.kind == kind);
+    }
 }

@@ -949,12 +949,15 @@ frame of their feed has been fed (as the ADS-B table is).
   and time since their last update, least time first, and `+n MORE` for the rest. A track is listed
   for 300 s from its last update, up to and including the stale time. A track whose time since update
   is unknown is listed with `--:--`. A track left out for want of room is counted. The stand-alone
-  replay draws the list; the regional console does not yet.
+  replay and the operator console draw the list. On the console it stands below the areas reserved
+  for the alert lists, so it never moves when an alert appears, and a frame too small to hold it is
+  refused by name when the session starts. The other session profiles do not draw it.
 - **OA-DSP-109** The status area sits at the top right, just under the legend strip, right-aligned,
   in six fixed rows: time, range, altimeter, altitude filter limits, surveillance state, and the
   count of tracks of unknown ownership. The rows never move or change number, and a value that is not
-  known is written as dashes, never left out or shown as a normal value. The stand-alone replay
-  draws the area; the regional console does not yet.
+  known is written as dashes, never left out or shown as a normal value. The stand-alone replay and
+  the operator console draw the area. On the console it stands below the areas reserved for the
+  alert lists. The other session profiles do not draw it.
 - **OA-DSP-110** The legend's third row is a colour key, each entry drawn in the colour it names:
   owned track white, other track green, low boundary dashed. The alert entry is written in the text
   colour, so the alert colour appears only where something needs attention.

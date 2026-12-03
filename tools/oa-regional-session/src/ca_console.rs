@@ -1,0 +1,565 @@
+//! Console grammar for the conflict-alert controls beyond one pair (shell): a group suppression,
+//! a conflict-alert area inhibit, a terrain-warning area inhibit, and the removal of any control.
+//! Each command names its principal, the role that principal claims and a reason; the session
+//! checks the claim against its registry and audits the command before it takes effect
+//! (`crate::alert_control`). This module only reads the text into plain data.
+//!
+//! ```text
+//! CA_GROUP        <principal> <role> <seconds> <addr>,<addr>,... <reason>
+//! CA_INHIBIT      <principal> <role> <seconds> <low ft> <high ft> <lat,lon>/<lat,lon>/... <reason>
+//! TERRAIN_INHIBIT <principal> <role> <seconds> <low ft> <high ft> <lat,lon>/<lat,lon>/... <reason>
+//! CA_REMOVE       <principal> <role> <pair|group|area|terrain> <id> <reason>
+//! ```
+//!
+//! The reason is the rest of the line, one to 32 characters.
+
+use crate::alert_control::{AlertControlKind, AlertControlRequest};
+use crate::operator::{parse_address, parse_degrees_e7};
+use crate::surveillance::SECOND_NS;
+use oa_audit_core::Role;
+use oa_safety::geom::{Vertex, MAX_VERTICES};
+use oa_safety::inhibit::{GroupSuppressPurpose, GROUP_TRACK_CAP, REASON_BYTES};
+
+/// What a control command asks for. Fixed arrays keep the action plain `Copy` data.
+// A7.2: cold enum, size guard waived; one per console command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlWhat {
+    /// Suppress alerts among `count` tracks of `members` for `seconds`.
+    Group {
+        members: [u32; GROUP_TRACK_CAP],
+        count: u8,
+        seconds: u32,
+    },
+    /// Inhibit conflict alert (`terrain` false) or terrain warning (`terrain` true) in the polygon
+    /// of `count` vertices and the altitude band for `seconds`.
+    Area {
+        terrain: bool,
+        alt_low_ft: i32,
+        alt_high_ft: i32,
+        vertices: [Vertex; MAX_VERTICES],
+        count: u8,
+        seconds: u32,
+    },
+    /// End the control `id` of `kind` now.
+    Remove { kind: AlertControlKind, id: u32 },
+}
+
+/// One control command: who, in which role, why, what.
+// A7.2: cold struct, size guard waived; one per console command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlEntry {
+    pub principal: u64,
+    pub role: Role,
+    pub reason: [u8; REASON_BYTES],
+    pub reason_len: u8,
+    pub what: ControlWhat,
+}
+
+impl ControlEntry {
+    /// The reason as text.
+    pub fn reason_text(&self) -> String {
+        let used = self
+            .reason
+            .get(..usize::from(self.reason_len))
+            .unwrap_or(&[]);
+        String::from_utf8_lossy(used).into_owned()
+    }
+
+    /// The command word and what it names, for the console row.
+    pub fn label(&self) -> String {
+        let verb = match self.what {
+            ControlWhat::Group { .. } => "CA_GROUP".to_owned(),
+            ControlWhat::Area { terrain: false, .. } => "CA_INHIBIT".to_owned(),
+            ControlWhat::Area { terrain: true, .. } => "TERRAIN_INHIBIT".to_owned(),
+            ControlWhat::Remove { kind, id } => {
+                format!("CA_REMOVE {} {id}", kind_word(kind))
+            }
+        };
+        format!("{verb} P{}", self.principal)
+    }
+
+    /// The library request this command makes.
+    pub fn request(&self) -> AlertControlRequest {
+        match self.what {
+            ControlWhat::Group {
+                members,
+                count,
+                seconds,
+            } => AlertControlRequest::GroupSuppress {
+                members: members.get(..usize::from(count)).unwrap_or(&[]).to_vec(),
+                purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+                duration_ns: seconds_ns(seconds),
+            },
+            ControlWhat::Area {
+                terrain,
+                alt_low_ft,
+                alt_high_ft,
+                vertices,
+                count,
+                seconds,
+            } => {
+                let vertices = vertices.get(..usize::from(count)).unwrap_or(&[]).to_vec();
+                let duration_ns = seconds_ns(seconds);
+                if terrain {
+                    AlertControlRequest::TerrainInhibit {
+                        vertices,
+                        alt_low_ft,
+                        alt_high_ft,
+                        duration_ns,
+                    }
+                } else {
+                    AlertControlRequest::AreaInhibit {
+                        vertices,
+                        alt_low_ft,
+                        alt_high_ft,
+                        duration_ns,
+                    }
+                }
+            }
+            ControlWhat::Remove { kind, id } => AlertControlRequest::Remove { kind, id },
+        }
+    }
+}
+
+fn kind_word(kind: AlertControlKind) -> &'static str {
+    match kind {
+        AlertControlKind::Pair => "pair",
+        AlertControlKind::Group => "group",
+        AlertControlKind::Area => "area",
+        AlertControlKind::Terrain => "terrain",
+    }
+}
+
+/// Whole seconds as nanoseconds; a `u32` of seconds always fits.
+fn seconds_ns(seconds: u32) -> i64 {
+    i64::from(seconds).saturating_mul(SECOND_NS)
+}
+
+fn parse_role(text: &str) -> Result<Role, String> {
+    match text {
+        "monitor" => Ok(Role::Monitor),
+        "operate" => Ok(Role::Operate),
+        "configure" => Ok(Role::Configure),
+        _ => Err("role must be monitor, operate or configure".into()),
+    }
+}
+
+fn parse_seconds(text: &str, verb: &str) -> Result<u32, String> {
+    match text.parse::<u32>() {
+        Ok(s) if s > 0 => Ok(s),
+        _ => Err(format!(
+            "{verb} requires a positive whole number of seconds"
+        )),
+    }
+}
+
+fn parse_reason(words: &[&str], verb: &str) -> Result<([u8; REASON_BYTES], u8), String> {
+    let text = words.join(" ");
+    let bytes = text.as_bytes();
+    let bad = || format!("{verb} requires a reason of 1 to {REASON_BYTES} characters");
+    if bytes.is_empty() || bytes.len() > REASON_BYTES {
+        return Err(bad());
+    }
+    let mut reason = [0u8; REASON_BYTES];
+    for (slot, byte) in reason.iter_mut().zip(bytes) {
+        *slot = *byte;
+    }
+    let len = u8::try_from(bytes.len()).map_err(|_| bad())?;
+    Ok((reason, len))
+}
+
+fn parse_members(text: &str) -> Result<([u32; GROUP_TRACK_CAP], u8), String> {
+    let mut members = [0u32; GROUP_TRACK_CAP];
+    let mut count = 0usize;
+    for part in text.split(',') {
+        let address = parse_address(part, "CA_GROUP")?;
+        let Some(slot) = members.get_mut(count) else {
+            return Err(format!("CA_GROUP takes at most {GROUP_TRACK_CAP} tracks"));
+        };
+        *slot = address;
+        count += 1;
+    }
+    let count = u8::try_from(count).map_err(|_| "CA_GROUP track count".to_owned())?;
+    Ok((members, count))
+}
+
+fn parse_polygon(text: &str, verb: &str) -> Result<([Vertex; MAX_VERTICES], u8), String> {
+    let bad = || format!("{verb} area must be lat,lon points joined by /, at most {MAX_VERTICES}");
+    let mut vertices = [(0i32, 0i32); MAX_VERTICES];
+    let mut count = 0usize;
+    for point in text.split('/') {
+        let (lat, lon) = point.split_once(',').ok_or_else(bad)?;
+        let lat = parse_degrees_e7(lat, 90).ok_or_else(bad)?;
+        let lon = parse_degrees_e7(lon, 180).ok_or_else(bad)?;
+        let slot = vertices.get_mut(count).ok_or_else(bad)?;
+        *slot = (lat, lon);
+        count += 1;
+    }
+    let count = u8::try_from(count).map_err(|_| bad())?;
+    Ok((vertices, count))
+}
+
+fn parse_feet(text: &str, verb: &str) -> Result<i32, String> {
+    text.parse::<i32>()
+        .map_err(|_| format!("{verb} altitudes must be whole feet"))
+}
+
+/// The control command in `fields` (the line split on white space), or `None` when the first
+/// field is not one of the control verbs.
+pub fn parse_control(fields: &[&str]) -> Option<Result<ControlEntry, String>> {
+    let (verb, rest) = fields.split_first()?;
+    let verb: &'static str = match *verb {
+        "CA_GROUP" => "CA_GROUP",
+        "CA_INHIBIT" => "CA_INHIBIT",
+        "TERRAIN_INHIBIT" => "TERRAIN_INHIBIT",
+        "CA_REMOVE" => "CA_REMOVE",
+        _ => return None,
+    };
+    Some(parse_control_fields(verb, rest))
+}
+
+fn parse_control_fields(verb: &'static str, rest: &[&str]) -> Result<ControlEntry, String> {
+    let usage = || format!("{verb} is malformed; see the control grammar");
+    let [principal, role, tail @ ..] = rest else {
+        return Err(usage());
+    };
+    let principal = principal
+        .parse::<u64>()
+        .map_err(|_| format!("{verb} requires a principal number"))?;
+    let role = parse_role(role)?;
+    let (what, words) = match (verb, tail) {
+        ("CA_GROUP", [seconds, members, words @ ..]) => {
+            let seconds = parse_seconds(seconds, verb)?;
+            let (members, count) = parse_members(members)?;
+            (
+                ControlWhat::Group {
+                    members,
+                    count,
+                    seconds,
+                },
+                words,
+            )
+        }
+        ("CA_INHIBIT" | "TERRAIN_INHIBIT", [seconds, low, high, area, words @ ..]) => {
+            let seconds = parse_seconds(seconds, verb)?;
+            let (vertices, count) = parse_polygon(area, verb)?;
+            (
+                ControlWhat::Area {
+                    terrain: verb == "TERRAIN_INHIBIT",
+                    alt_low_ft: parse_feet(low, verb)?,
+                    alt_high_ft: parse_feet(high, verb)?,
+                    vertices,
+                    count,
+                    seconds,
+                },
+                words,
+            )
+        }
+        ("CA_REMOVE", [kind, id, words @ ..]) => {
+            let kind = match *kind {
+                "pair" => AlertControlKind::Pair,
+                "group" => AlertControlKind::Group,
+                "area" => AlertControlKind::Area,
+                "terrain" => AlertControlKind::Terrain,
+                _ => return Err("CA_REMOVE takes pair, group, area or terrain".into()),
+            };
+            let id = id
+                .parse::<u32>()
+                .map_err(|_| "CA_REMOVE requires a control number".to_owned())?;
+            (ControlWhat::Remove { kind, id }, words)
+        }
+        _ => return Err(usage()),
+    };
+    let (reason, reason_len) = parse_reason(words, verb)?;
+    Ok(ControlEntry {
+        principal,
+        role,
+        reason,
+        reason_len,
+        what,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )]
+
+    use super::*;
+
+    fn parse(line: &str) -> Result<ControlEntry, String> {
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        parse_control(&fields).expect("a control verb")
+    }
+
+    fn err(line: &str) -> String {
+        parse(line).expect_err(line)
+    }
+
+    #[test]
+    fn a_line_that_is_not_a_control_verb_is_left_to_the_other_grammar() {
+        assert!(parse_control(&[]).is_none());
+        assert!(parse_control(&["CA_SUPPRESS", "ABC101"]).is_none());
+        assert!(parse_control(&["CA_RESTORE", "1"]).is_none());
+        assert!(parse_control(&["ca_group", "1"]).is_none());
+        assert!(parse_control(&["CA_GROUPS", "1"]).is_none());
+    }
+
+    #[test]
+    fn a_group_command_carries_principal_role_seconds_members_and_reason() {
+        let entry = parse("CA_GROUP 51 operate 30 ac0001,0xac0002 SPECIAL  OP").unwrap();
+        assert_eq!(entry.principal, 51);
+        assert_eq!(entry.role, Role::Operate);
+        assert_eq!(entry.reason_text(), "SPECIAL OP");
+        assert_eq!(entry.reason_len, 10);
+        assert_eq!(entry.label(), "CA_GROUP P51");
+        assert_eq!(
+            entry.request(),
+            AlertControlRequest::GroupSuppress {
+                members: vec![0xac0001, 0xac0002],
+                purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+                duration_ns: 30 * SECOND_NS,
+            }
+        );
+        assert_eq!(
+            parse("CA_GROUP 1 configure 1 1 R").unwrap().role,
+            Role::Configure
+        );
+        assert_eq!(
+            parse("CA_GROUP 1 monitor 1 1 R").unwrap().role,
+            Role::Monitor
+        );
+    }
+
+    #[test]
+    fn every_field_of_a_group_command_is_checked_at_its_boundary() {
+        // principal and role
+        assert_eq!(parse("CA_GROUP 0 operate 1 1 R").unwrap().principal, 0);
+        assert_eq!(
+            parse("CA_GROUP 18446744073709551615 operate 1 1 R")
+                .unwrap()
+                .principal,
+            u64::MAX
+        );
+        assert_eq!(
+            err("CA_GROUP 18446744073709551616 operate 1 1 R"),
+            "CA_GROUP requires a principal number"
+        );
+        assert_eq!(
+            err("CA_GROUP -1 operate 1 1 R"),
+            "CA_GROUP requires a principal number"
+        );
+        assert_eq!(
+            err("CA_GROUP x operate 1 1 R"),
+            "CA_GROUP requires a principal number"
+        );
+        assert_eq!(
+            err("CA_GROUP 1 Operate 1 1 R"),
+            "role must be monitor, operate or configure"
+        );
+        assert_eq!(
+            err("CA_GROUP 1 admin 1 1 R"),
+            "role must be monitor, operate or configure"
+        );
+        // seconds
+        let seconds = "CA_GROUP requires a positive whole number of seconds";
+        assert_eq!(err("CA_GROUP 1 operate 0 1 R"), seconds);
+        assert_eq!(err("CA_GROUP 1 operate -1 1 R"), seconds);
+        assert_eq!(err("CA_GROUP 1 operate 4294967296 1 R"), seconds);
+        let longest = parse("CA_GROUP 1 operate 4294967295 1 R").unwrap();
+        assert_eq!(
+            longest.request(),
+            AlertControlRequest::GroupSuppress {
+                members: vec![1],
+                purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+                duration_ns: 4_294_967_295 * SECOND_NS,
+            }
+        );
+        // addresses: 1 to 0x01ffffff, at most 64
+        let address = "CA_GROUP requires a positive full hexadecimal address";
+        assert_eq!(err("CA_GROUP 1 operate 1 0 R"), address);
+        assert_eq!(err("CA_GROUP 1 operate 1 02000000 R"), address);
+        assert_eq!(err("CA_GROUP 1 operate 1 1,,2 R"), address);
+        assert_eq!(err("CA_GROUP 1 operate 1 1,zz R"), address);
+        assert!(parse("CA_GROUP 1 operate 1 1ffffff R").is_ok());
+        let list = |n: u32| {
+            (1..=n)
+                .map(|a| format!("{a:x}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let full = parse(&format!("CA_GROUP 1 operate 1 {} R", list(64))).unwrap();
+        let ControlWhat::Group { members, count, .. } = full.what else {
+            panic!("a group");
+        };
+        assert_eq!((count, members[0], members[63]), (64, 1, 64));
+        assert_eq!(
+            err(&format!("CA_GROUP 1 operate 1 {} R", list(65))),
+            "CA_GROUP takes at most 64 tracks"
+        );
+        // missing fields
+        let malformed = "CA_GROUP is malformed; see the control grammar";
+        assert_eq!(err("CA_GROUP"), malformed);
+        assert_eq!(err("CA_GROUP 1"), malformed);
+        assert_eq!(err("CA_GROUP 1 operate 1"), malformed);
+        assert_eq!(
+            err("CA_GROUP 1 operate 1 1"),
+            "CA_GROUP requires a reason of 1 to 32 characters"
+        );
+    }
+
+    #[test]
+    fn a_reason_is_one_to_thirty_two_characters() {
+        let thirty_two = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+        assert_eq!(thirty_two.len(), 32);
+        let entry = parse(&format!("CA_GROUP 1 operate 1 1 {thirty_two}")).unwrap();
+        assert_eq!(
+            (entry.reason_len, entry.reason_text()),
+            (32, thirty_two.to_owned())
+        );
+        assert_eq!(
+            err(&format!("CA_GROUP 1 operate 1 1 {thirty_two}6")),
+            "CA_GROUP requires a reason of 1 to 32 characters"
+        );
+        // Words are joined by one space, so the joined text is what is measured.
+        assert!(parse("CA_GROUP 1 operate 1 1 A B C D E F G H I J K L M N O P").is_ok());
+        assert!(parse("CA_GROUP 1 operate 1 1 A B C D E F G H I J K L M N O P Q").is_err());
+        assert_eq!(
+            parse("CA_GROUP 1 operate 1 1 R").unwrap().reason_text(),
+            "R"
+        );
+    }
+
+    const SQUARE: &str = "41.5,-87.5/41.5,-86.5/40.5,-86.5";
+
+    #[test]
+    fn an_inhibit_carries_its_area_band_and_net() {
+        let ca = parse(&format!(
+            "CA_INHIBIT 53 configure 60 10000 30000 {SQUARE} TRAINING"
+        ))
+        .unwrap();
+        let expected = vec![
+            (415_000_000, -875_000_000),
+            (415_000_000, -865_000_000),
+            (405_000_000, -865_000_000),
+        ];
+        assert_eq!(ca.label(), "CA_INHIBIT P53");
+        assert_eq!(ca.reason_text(), "TRAINING");
+        assert_eq!(
+            ca.request(),
+            AlertControlRequest::AreaInhibit {
+                vertices: expected.clone(),
+                alt_low_ft: 10_000,
+                alt_high_ft: 30_000,
+                duration_ns: 60 * SECOND_NS,
+            }
+        );
+        let terrain = parse(&format!(
+            "TERRAIN_INHIBIT 53 configure 60 -50 30000 {SQUARE} TRAINING"
+        ))
+        .unwrap();
+        assert_eq!(terrain.label(), "TERRAIN_INHIBIT P53");
+        assert_eq!(
+            terrain.request(),
+            AlertControlRequest::TerrainInhibit {
+                vertices: expected,
+                alt_low_ft: -50,
+                alt_high_ft: 30_000,
+                duration_ns: 60 * SECOND_NS,
+            }
+        );
+    }
+
+    #[test]
+    fn every_field_of_an_inhibit_is_checked_at_its_boundary() {
+        let area = |text: &str| format!("CA_INHIBIT 1 operate 1 0 1 {text} R");
+        let bad = "CA_INHIBIT area must be lat,lon points joined by /, at most 32";
+        assert_eq!(err(&area("41.5,-87.5/41.5")), bad);
+        assert_eq!(err(&area("41.5,-87.5//1,1")), bad);
+        assert_eq!(err(&area("41.5,-87.5/a,b/1,1")), bad);
+        assert_eq!(err(&area("90.0000001,0/0,0/1,1")), bad);
+        assert_eq!(err(&area("0,180.0000001/0,0/1,1")), bad);
+        assert!(parse(&area("90,180/-90,-180/0,0")).is_ok());
+        let ring = |n: usize| {
+            (0..n)
+                .map(|i| format!("{}.0,{}.0", i % 80, i % 170))
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        let full = parse(&area(&ring(32))).unwrap();
+        let ControlWhat::Area {
+            count, vertices, ..
+        } = full.what
+        else {
+            panic!("an area");
+        };
+        assert_eq!((count, vertices[31]), (32, (310_000_000, 310_000_000)));
+        assert_eq!(err(&area(&ring(33))), bad);
+        let feet = "CA_INHIBIT altitudes must be whole feet";
+        assert_eq!(
+            err(&format!("CA_INHIBIT 1 operate 1 1.5 2 {SQUARE} R")),
+            feet
+        );
+        assert_eq!(err(&format!("CA_INHIBIT 1 operate 1 1 x {SQUARE} R")), feet);
+        assert_eq!(
+            err(&format!("CA_INHIBIT 1 operate 0 1 2 {SQUARE} R")),
+            "CA_INHIBIT requires a positive whole number of seconds"
+        );
+        assert_eq!(
+            err(&format!("TERRAIN_INHIBIT 1 operate 1 1 2 {SQUARE}")),
+            "TERRAIN_INHIBIT requires a reason of 1 to 32 characters"
+        );
+        assert_eq!(
+            err("TERRAIN_INHIBIT 1 operate 1 1 2"),
+            "TERRAIN_INHIBIT is malformed; see the control grammar"
+        );
+    }
+
+    #[test]
+    fn a_removal_names_the_kind_and_the_number() {
+        for (word, kind) in [
+            ("pair", AlertControlKind::Pair),
+            ("group", AlertControlKind::Group),
+            ("area", AlertControlKind::Area),
+            ("terrain", AlertControlKind::Terrain),
+        ] {
+            let entry = parse(&format!("CA_REMOVE 53 configure {word} 7 END OF EXERCISE")).unwrap();
+            assert_eq!(entry.request(), AlertControlRequest::Remove { kind, id: 7 });
+            assert_eq!(entry.label(), format!("CA_REMOVE {word} 7 P53"));
+            assert_eq!(entry.reason_text(), "END OF EXERCISE");
+        }
+        assert_eq!(
+            parse("CA_REMOVE 1 operate pair 4294967295 R")
+                .unwrap()
+                .request(),
+            AlertControlRequest::Remove {
+                kind: AlertControlKind::Pair,
+                id: u32::MAX
+            }
+        );
+        assert_eq!(
+            err("CA_REMOVE 1 operate pair 4294967296 R"),
+            "CA_REMOVE requires a control number"
+        );
+        assert_eq!(
+            err("CA_REMOVE 1 operate pair -1 R"),
+            "CA_REMOVE requires a control number"
+        );
+        assert_eq!(
+            err("CA_REMOVE 1 operate Area 1 R"),
+            "CA_REMOVE takes pair, group, area or terrain"
+        );
+        assert_eq!(
+            err("CA_REMOVE 1 operate pair 1"),
+            "CA_REMOVE requires a reason of 1 to 32 characters"
+        );
+        assert_eq!(
+            err("CA_REMOVE 1 operate pair"),
+            "CA_REMOVE is malformed; see the control grammar"
+        );
+    }
+}

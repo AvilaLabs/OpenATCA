@@ -11,6 +11,7 @@
 pub mod alert_control;
 mod block_grid;
 mod block_marks;
+pub mod ca_console;
 mod ca_onset;
 mod checkpoint;
 pub mod cli;
