@@ -194,7 +194,7 @@ pub const NETWORK_PLOT_SCAN_SLOTS: usize = 2_048;
 /// (`hour.clip`, 150 s, one call a second): at most 3,049 plots waited at once (869 at 120 sites),
 /// so 2 x 3,049 = 6,098, which 8,192 covered. Addressed (ADS-B) inputs wait for the whole 1 s
 /// bucket, so the queue must hold one report a second from every track the profile can hold: the
-/// default profile's 12,288 tracks give 12,288, rounded up to the power of two 16,384. The mixed
+/// largest offline profile's 12,288 tracks, rounded up to the power of two 16,384. The mixed
 /// 10,500-target, 64-radar test offered 8,400 ADS-B reports a second and 8,192 refused 208 of them
 /// every second (2 Dec 2026). Inputs beyond it are refused and counted (`pending_overflow`). It
 /// also sizes the ready lists and the bucket events.
