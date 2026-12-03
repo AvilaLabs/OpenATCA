@@ -106,4 +106,24 @@
     to be reused. A bank with no free code refuses and counts the request.
   - **Limits.** The flight driver uses a bank only when one is loaded, and no product program loads
     one yet. The code is held in the bank; it is not sent to the aircraft or another system.
+- **OA-FLT-049** Moving sectors between positions is one change of the whole assignment or none of it. It names the
+  version the caller believes is current, the principal and the time, and gives every registered sector exactly one
+  registered position. A position may hold no sector. Any fault refuses the change by its own name and count,
+  changes nothing else and writes nothing to the caller's plan, and the fault named does not depend on the order of
+  the input. This is a library (oa-sector-plan): no product program runs it yet.
+- **OA-FLT-050** After a change, every owned flight has an owner that holds its control sector (the sector the owner
+  took it for, not the one it is in) once the plan's transfers are applied, or the plan names the flight as needing
+  action. An owner that held the sector and lost it is transferred to the new holder. An owner that holds no sector
+  at all, or never held the control sector, is flagged and not moved. A flight with no owner is never listed, and no
+  flight is listed twice.
+- **OA-FLT-051** An open handoff is never completed, cancelled or changed by the plan. It is listed once, as retained
+  only when the sender holds the control sector and the receiver holds the sector it is being handed into. Otherwise
+  it needs action, and the plan says which side moved and who holds that sector now. A receiver that holds no sector
+  is named before a receiving sector that moved.
+- **OA-FLT-052** Each accepted change gives a new version and an audit record of the versions, principal, time, the
+  sectors moved in order and the counts of transfers, flagged owners and handoffs. The assignment before the last
+  change is kept, and undoing is an ordinary change back to it at the current version. It restores no owner: flights
+  are planned from what is true then.
+- **OA-FLT-053** The tables hold 128 sectors and 128 positions and one change looks at no more than 4,096 flights. At
+  each limit the change is accepted and one past it is refused. These limits are our own, not FAA values.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

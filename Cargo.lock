@@ -450,6 +450,10 @@ name = "oa-sector-check"
 version = "0.0.1"
 
 [[package]]
+name = "oa-sector-plan"
+version = "0.0.1"
+
+[[package]]
 name = "oa-sensorsim"
 version = "0.0.1"
 dependencies = [

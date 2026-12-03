@@ -63,6 +63,7 @@ members = [
     "crates/oa-time-window",
     "crates/oa-sector-check",
     "crates/oa-adsb-check",
+    "crates/oa-sector-plan",
     "tools/oa-adapt",
 
     "crates/oa-migration-switch",

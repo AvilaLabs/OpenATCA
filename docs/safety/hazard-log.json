@@ -1102,7 +1102,12 @@
     "OA-TRK-425",
     "OA-TRK-426",
     "OA-TRK-427",
-    "OA-TRK-428"
+    "OA-TRK-428",
+    "OA-FLT-049",
+    "OA-FLT-050",
+    "OA-FLT-051",
+    "OA-FLT-052",
+    "OA-FLT-053"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -5721,7 +5726,12 @@
         "OA-NAM-032",
         "OA-NAM-033",
         "OA-NAM-034",
-        "OA-NAM-035"
+        "OA-NAM-035",
+        "OA-FLT-049",
+        "OA-FLT-050",
+        "OA-FLT-051",
+        "OA-FLT-052",
+        "OA-FLT-053"
       ],
       "source_refs": [
         {
@@ -5967,6 +5977,61 @@
           "requirement_id": "OA-NAM-035",
           "file": "validation/oa-alloc-check/src/nam_window.rs",
           "test_name": "the_script_reaches_every_state_and_bound_it_claims"
+        },
+        {
+          "requirement_id": "OA-FLT-049",
+          "file": "crates/oa-sector-plan/tests/refusals.rs",
+          "test_name": "refusal_order_is_the_documented_one"
+        },
+        {
+          "requirement_id": "OA-FLT-049",
+          "file": "crates/oa-sector-plan/tests/properties.rs",
+          "test_name": "exhaustive_refusals_change_nothing"
+        },
+        {
+          "requirement_id": "OA-FLT-049",
+          "file": "crates/oa-sector-plan/tests/properties.rs",
+          "test_name": "the_plan_does_not_depend_on_input_order"
+        },
+        {
+          "requirement_id": "OA-FLT-050",
+          "file": "crates/oa-sector-plan/tests/properties.rs",
+          "test_name": "exhaustive_three_sectors_three_positions_one_flight"
+        },
+        {
+          "requirement_id": "OA-FLT-050",
+          "file": "crates/oa-sector-plan/tests/properties.rs",
+          "test_name": "twenty_thousand_random_sequences_against_the_reference_model"
+        },
+        {
+          "requirement_id": "OA-FLT-051",
+          "file": "crates/oa-sector-plan/tests/semantics.rs",
+          "test_name": "both_sides_moved_gives_one_item_with_both_facts"
+        },
+        {
+          "requirement_id": "OA-FLT-051",
+          "file": "crates/oa-sector-plan/tests/semantics.rs",
+          "test_name": "receiving_sector_moved_names_the_new_holder"
+        },
+        {
+          "requirement_id": "OA-FLT-052",
+          "file": "crates/oa-sector-plan/tests/semantics.rs",
+          "test_name": "audit_record_says_what_changed"
+        },
+        {
+          "requirement_id": "OA-FLT-052",
+          "file": "crates/oa-sector-plan/tests/semantics.rs",
+          "test_name": "undo_is_an_ordinary_change_with_a_new_version"
+        },
+        {
+          "requirement_id": "OA-FLT-053",
+          "file": "crates/oa-sector-plan/tests/refusals.rs",
+          "test_name": "flight_count_boundary"
+        },
+        {
+          "requirement_id": "OA-FLT-053",
+          "file": "crates/oa-sector-plan/tests/refusals.rs",
+          "test_name": "target_length_boundary"
         }
       ],
       "proof_refs": []
@@ -19861,6 +19926,36 @@
       "function": "adsb_position_radar_comparison",
       "hazard_id": "HZ-SURV-INPUT-001",
       "rationale": "Dropping a live suspect to make room would remove the warning while the aircraft is still reporting."
+    },
+    {
+      "id": "OA-FLT-049",
+      "function": "sector_combine_and_split",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "A change half applied, or refused for the wrong reason, could leave a sector with two positions or none."
+    },
+    {
+      "id": "OA-FLT-050",
+      "function": "sector_combine_and_split",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "A flight whose owner no longer holds its sector, and is not named, has nobody working it."
+    },
+    {
+      "id": "OA-FLT-051",
+      "function": "sector_combine_and_split",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "A handoff toward a position that no longer holds the sector would never be accepted."
+    },
+    {
+      "id": "OA-FLT-052",
+      "function": "sector_combine_and_split",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "Without the version and the record, a wrong sector change could not be found or put right."
+    },
+    {
+      "id": "OA-FLT-053",
+      "function": "sector_combine_and_split",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "A change that silently left out flights or sectors past a limit would orphan them."
     }
   ],
   "unresolved_requirement_assessments": []

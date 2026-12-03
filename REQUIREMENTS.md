@@ -12,7 +12,7 @@ IDs are never reused. A retired ID is listed in `docs/requirements/RETIRED.txt` 
 | General and airspace | [docs/requirements/general-and-airspace.md](docs/requirements/general-and-airspace.md) | 253 |
 | Inputs | [docs/requirements/inputs.md](docs/requirements/inputs.md) | 441 |
 | Tracking | [docs/requirements/tracking.md](docs/requirements/tracking.md) | 155 |
-| Flight data | [docs/requirements/flight-data.md](docs/requirements/flight-data.md) | 33 |
+| Flight data | [docs/requirements/flight-data.md](docs/requirements/flight-data.md) | 38 |
 | Safety nets | [docs/requirements/safety-nets.md](docs/requirements/safety-nets.md) | 214 |
 | Display | [docs/requirements/display.md](docs/requirements/display.md) | 287 |
 | Regional session | [docs/requirements/regional-session.md](docs/requirements/regional-session.md) | 54 |
