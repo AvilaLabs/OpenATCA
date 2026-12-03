@@ -275,6 +275,16 @@ fn a_frame_one_pixel_under_the_limit_is_refused_by_name_and_the_limit_itself_sta
     assert!(session_at(778, 600).is_ok());
     assert!(furniture_fits(layout, 1, 778, 599).is_err());
     assert_eq!(furniture_fits(layout, 1, 778, 600), Ok(()));
+    // The track limit itself fits; one over and two over do not.
+    let most = oa_display::core::status_area::STATUS_AREA_MAX_TRACKS;
+    assert_eq!(furniture_fits(layout, most, 778, 600), Ok(()));
+    for over in [1, 2] {
+        let refusal = furniture_fits(layout, most + over, 778, 600).expect_err("over the limit");
+        assert!(
+            refusal.contains(&format!("do not fit {} tracks", most + over)),
+            "{refusal}"
+        );
+    }
     // Without the furniture the same frames start: nothing is refused for what is not drawn.
     let plain = |w, h| {
         surveillance_new_with_profile(

@@ -2209,6 +2209,7 @@ fn alert_list_pitch(size: u8) -> Result<i32, String> {
 }
 
 /// The padded bounds, left and right, of one text row at `size` of `chars` characters.
+/// The line pitch has no part in them for one row, so it is the size alone.
 fn furniture_span_px(x_px: i32, size: u8, align: u8, chars: usize) -> (i32, i32) {
     let b = oa_display::core::font::text_block_bounds_px(
         (x_px.saturating_mul(16), 0),
@@ -2216,7 +2217,7 @@ fn furniture_span_px(x_px: i32, size: u8, align: u8, chars: usize) -> (i32, i32)
         align,
         chars,
         1,
-        u32::from(size) + 2,
+        u32::from(size),
     );
     (b.x0, b.x1)
 }
