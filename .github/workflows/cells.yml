@@ -1,0 +1,115 @@
+name: cells
+# Runs one #[ignore]d report test many times at once, each with its own environment settings, so a
+# large synthetic study (hundreds of seeded runs per cell) runs on GitHub instead of the laptop.
+# The test is built once in release mode; each cell runs that binary and uploads its output.
+# Synthetic data only: the data root is the isolated synthetic one, so nothing FAA-derived is read.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit to build
+        required: true
+      package:
+        description: Package that holds the test target (for example oa-track)
+        required: true
+      target:
+        description: Integration test target (the file name under tests/, without .rs)
+        required: true
+      test:
+        description: Exact name of the #[ignore]d test function to run
+        required: true
+      cells:
+        description: 'JSON array of cells, each a string of KEY=VALUE settings separated by spaces, for example ["GEOM=far ERR=1 REG=1 KINDS=single MODES=cal8,maybe"]'
+        required: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-cells-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the test binary
+        env:
+          PACKAGE: ${{ inputs.package }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          [[ "$PACKAGE" =~ ^[a-z0-9_-]+$ ]] || { echo "bad package name: $PACKAGE"; exit 2; }
+          [[ "$TARGET" =~ ^[a-z0-9_]+$ ]] || { echo "bad test target: $TARGET"; exit 2; }
+          bin=$(cargo +1.89.0 test --locked --release -p "$PACKAGE" --test "$TARGET" --no-run --message-format=json \
+            | python3 -c 'import json,sys
+          for line in sys.stdin:
+              m = json.loads(line)
+              if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["kind"] == ["test"]:
+                  print(m["executable"])')
+          [[ -n "$bin" ]] || { echo "no test binary built"; exit 2; }
+          mkdir -p out && cp "$bin" out/cells-test
+      - name: Keep the binary for the cell jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cells-test
+          path: out/cells-test
+          retention-days: 1
+  cell:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        cell: ${{ fromJSON(inputs.cells) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Fetch the test binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2, the commit the other workflows use
+        with:
+          name: cells-test
+          path: bin
+      - name: Run the cell
+        env:
+          CELL: ${{ matrix.cell }}
+          TEST: ${{ inputs.test }}
+        run: |
+          set -euo pipefail
+          [[ "$TEST" =~ ^[a-z0-9_]+$ ]] || { echo "bad test name: $TEST"; exit 2; }
+          settings=()
+          for kv in $CELL; do
+            [[ "$kv" =~ ^[A-Z][A-Z0-9_]*=[A-Za-z0-9_.,:+-]*$ ]] || { echo "bad setting: $kv"; exit 2; }
+            settings+=("$kv")
+          done
+          chmod +x bin/cells-test
+          name=$(printf '%s' "$CELL" | tr ' =,' '_-.')
+          echo "CELL_NAME=$name" >> "$GITHUB_ENV"
+          mkdir -p cell-out
+          # The report tests print their table and then fail on purpose, so the exit status is kept, not acted on.
+          set +e
+          env "${settings[@]}" bin/cells-test --exact "$TEST" --ignored --nocapture > "cell-out/$name.txt" 2>&1
+          status=$?
+          set -e
+          printf 'cell %s exit %s\n' "$CELL" "$status" | tee -a "$GITHUB_STEP_SUMMARY"
+          tail -n 40 "cell-out/$name.txt"
+      - name: Upload the cell's output
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cell-${{ env.CELL_NAME }}
+          path: cell-out/
+          retention-days: 7
