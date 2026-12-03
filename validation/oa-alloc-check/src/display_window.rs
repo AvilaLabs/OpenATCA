@@ -279,7 +279,7 @@ struct Cols {
     v: Vec<f32>,
     r95: Vec<f64>,
     alt: Vec<f32>,
-    flags: Vec<u8>,
+    flags: Vec<u16>,
     vrate: Vec<i16>,
 }
 

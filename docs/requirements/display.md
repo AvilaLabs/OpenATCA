@@ -1219,6 +1219,33 @@ frame of their feed has been fed (as the ADS-B table is).
     notice, which it never pushes out): it is dropped first for room and `+N MORE NOTICES` says so. It is drawn in the
     status strip's colour for that row. A ghost can be up to 20 km from its aircraft, so an aircraft at the picture's
     edge can have a ghost outside it; a test stages that.
+- **OA-DSP-131** A track whose tracker output carries `O_CODE_CONFLICT` (OA-TRK-429: two radars report different
+  discrete transponder codes on one radar-only track, so it may be two close aircraft) carries the tag `2AC?` on its
+  data block, in the order `CST OLD UNC CS? RADAR? MOV? ID? 2AC? FP? LQ GND GND? CI DUP R95? REACQ`, at every block
+  level that shows doubt tags (OA-DSP-085).
+  - **Style.** The tag is drawn in the block's own ink, never red: red on the scope is for alerts only. It is
+    never drawn in place of, or hides, the alert tag row (`CA`, `LA`, `ALT`), the callsign or any other tag. It
+    changes no position, association, symbol or alert, and says only that two aircraft are possible, not that there
+    are two. A frame with no such row is byte for byte the frame it was before the tag existed; the digests of the
+    existing frames are unchanged.
+  - **Where it is mapped.** `T_TWO_AIRCRAFT` (16384) is a target's own flag, accepted from a target and part of the
+    doubt tags. The tracker's flag becomes it in the scope replay's adapter (`O_CODE_CONFLICT` to `RF_CODE_CONFLICT`
+    to `T_TWO_AIRCRAFT`; the regional session, including the operated console, draws through the same adapter)
+    and in the demo engine's own conversion. `O_CODE_CONFLICT` is 512, above the low byte, so a row's flag field is
+    16 bits wide from the tracker to the store (the row stays 48 bytes) and nothing narrows it to 8 bits. Spill
+    files, the canonical row and the output digest hold no more than the low byte and are unchanged. A further
+    tracker bit that shares this tag is one more pair in each table.
+  - **Reach today.** The regional session (and so the operated console) runs no radar fusion, the scope replay
+    runs none, and the demo engine's tracker does not run the code check, so no row with the flag can reach any
+    scope today; the mapping is in place and tested so that it shows when fusion feeds a scope.
+  - **Limits.** The text `2AC?` is our own choice, a placeholder like `DUP`: no FAA document gives a display text
+    for it.
+  - **Open.** The text allowance per target (`BYTES_PER_TARGET`, 129 bytes, pinned by the capacity test in
+    `tests/profile.rs`) was filled to 128 by the worst block of every tag at once; `2AC?` and its space add 5 bytes,
+    so a block with every tag and a full Mode A line can need 132 or 133. The widest blocks the tests draw (the
+    profile test's fullest block, the 55-byte tag line) fit; the allowance has not been raised here because that
+    moves a size pin. It must be raised, to 134, with that test, before `CS?`, `CI`, `DUP`, `FP?` and `OLD 99+`
+    can all show with `2AC?` on one block.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

@@ -1138,7 +1138,8 @@
     "OA-TRK-430",
     "OA-FLT-064",
     "OA-DSP-130",
-    "OA-FLT-065"
+    "OA-FLT-065",
+    "OA-DSP-131"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -7156,7 +7157,7 @@
         {
           "requirement_id": "OA-DSP-098",
           "file": "crates/oa-display/tests/traffic.rs",
-          "test_name": "the_longest_tag_line_is_fifty_bytes"
+          "test_name": "the_longest_tag_line_is_fifty_five_bytes"
         },
         {
           "requirement_id": "OA-DSP-098",
@@ -11763,7 +11764,8 @@
         "OA-TRK-419",
         "OA-TRK-420",
         "OA-DSP-119",
-        "OA-TRK-429"
+        "OA-TRK-429",
+        "OA-DSP-131"
       ],
       "source_refs": [
         {
@@ -12281,6 +12283,26 @@
           "requirement_id": "OA-TRK-429",
           "file": "crates/oa-track/tests/network_capacity.rs",
           "test_name": "hidden_close_pair_with_different_discrete_codes_raises_the_flag_on_the_surviving_key"
+        },
+        {
+          "requirement_id": "OA-DSP-131",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "two_aircraft_is_a_tag_after_id_and_never_red"
+        },
+        {
+          "requirement_id": "OA-DSP-131",
+          "file": "crates/oa-scope-replay/tests/replay.rs",
+          "test_name": "every_tracker_doubt_flag_reaches_the_target_as_its_own_flag"
+        },
+        {
+          "requirement_id": "OA-DSP-131",
+          "file": "crates/oa-demo-engine/src/core/mod.rs",
+          "test_name": "each_tracker_doubt_flag_maps_to_its_own_target_bit"
+        },
+        {
+          "requirement_id": "OA-DSP-131",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_code_conflict_row_shows_the_two_aircraft_tag_on_the_session_scope"
         }
       ],
       "proof_refs": [
@@ -21046,6 +21068,12 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "A code bank read loosely or replayed under another file, a code shown for a flight that does not hold it, or a refusal to give a code left unseen, or a code held by a flight that ended, would show a controller a wrong or missing beacon code."
+    },
+    {
+      "id": "OA-DSP-131",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "Two radars reporting different codes on one track can mean two aircraft drawn as one; the tag says so on the data block, in the block's ink, without changing the track or hiding any alert."
     }
   ],
   "unresolved_requirement_assessments": []

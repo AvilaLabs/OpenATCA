@@ -605,7 +605,8 @@ fn worst_block(px: u8) -> (Vec<(u8, String)>, TrafficStats, usize) {
         | T_IDENTITY_UNCONFIRMED
         | T_LOW_QUALITY
         | T_GROUND_UNKNOWN
-        | T_MEASUREMENT_OLD;
+        | T_MEASUREMENT_OLD
+        | T_TWO_AIRCRAFT;
     t.r95_m = f32::NAN;
     t.reacq_age_s = 0;
     t.alt_ft = -1_200_000;
@@ -662,6 +663,8 @@ fn the_fullest_block_with_the_mark_is_never_clipped_at_10_and_17_px() {
         assert!(rows.iter().all(|r| r.0 == px));
         assert_eq!(rows[0].1, "CA LA ALT");
         assert_eq!(rows[1].1, "ABCDEFGH*");
+        // The new tag shares the tag row with the others and takes no alert row's place.
+        assert!(rows.iter().any(|r| r.1.contains("ID? 2AC? LQ")), "{rows:?}");
         // The longest row is the tags row; the mark made the callsign row 9 characters.
         assert!(rows.len() >= 5, "{rows:?}");
     }

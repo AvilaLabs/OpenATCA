@@ -23,6 +23,7 @@
 //! | radar disagreement     | the track is retained, with the data block tag `RADAR?`; neither source is declared correct |
 //! | move unconfirmed      | the track is retained, with the data block tag `MOV?` ([`T_MOVE_UNCONFIRMED`]) |
 //! | identity unconfirmed  | the track is retained, with the data block tag `ID?` ([`T_IDENTITY_UNCONFIRMED`]) |
+//! | two aircraft possible | two radars report different codes on a radar-only track; the data block tag `2AC?` ([`T_TWO_AIRCRAFT`]), in the block's ink |
 //! | flight plan in doubt  | a flight plan claims the aircraft but is not shown; the data block tag `FP?` ([`T_FLIGHT_PLAN_DOUBT`], set by the block policy, never by a target) |
 //! | low quality           | the track is retained, with the data block tag `LQ` ([`T_LOW_QUALITY`]) |
 //! | ground state          | the data block tag `GND` (on the ground) or `GND?` (not known) ([`T_ON_GROUND`], [`T_GROUND_UNKNOWN`]) |
@@ -36,7 +37,7 @@
 //! and a data block at a fixed offset: line 1 the callsign (the hex address without one, or with
 //! two callsigns heard for the address at one instant), line 2 the altitude in hundreds of feet,
 //! rounded down (never above the measured altitude) and the vertical trend, then the state tags when
-//! there are any, in the order `CST OLD UNC CS? RADAR? MOV? ID? FP? LQ GND GND? CI DUP R95? REACQ` (on a
+//! there are any, in the order `CST OLD UNC CS? RADAR? MOV? ID? 2AC? FP? LQ GND GND? CI DUP R95? REACQ` (on a
 //! row of their own, so that a block that has to be shortened keeps the callsign, the altitude and
 //! the tags), then line 3, the computer ID ([`cid_of`], three characters, fixed for the life of
 //! the track) and the ground speed in whole knots, three digits (`K7M 486`, `---` when absent),
@@ -181,21 +182,27 @@ pub const T_MEASUREMENT_AGE_UNKNOWN: u16 = 2048;
 /// tag `CI`. Set on both aircraft of the pair by the shell, never by a target's own report, so a
 /// suppressed pair is never invisible.
 pub const T_CA_INHIBITED: u16 = 4096;
+/// Two radars report different transponder codes on this radar-only track, so it may be two
+/// close aircraft (the tracker's `O_CODE_CONFLICT`); tag `2AC?`. A target's own flag, shown in
+/// the block's ink, never red (red is alert only). It changes no position or association. The
+/// text `2AC?` is our own choice, a placeholder like `DUP`: no FAA document gives one.
+pub const T_TWO_AIRCRAFT: u16 = 16384;
 /// A measurement this old, whole seconds, is shown as old.
 pub const MEAS_OLD_S: u16 = 30;
 /// [`Target::meas_age_s`] when the age is 100 s or more: the tag reads `99+`.
 pub const MEAS_AGE_99_PLUS: u16 = 100;
 /// Every flag bit a target may carry; a target with another bit is refused.
-/// Bits 1 to 256 (the nine flags, none missing) and the two measurement-age flags, 1024 and 2048;
-/// not bit 512 (`FP?`, the policy's). Written as one number: the flags are disjoint bits, so a
+/// Bits 1 to 256 (the nine flags, none missing), the two measurement-age flags, 1024 and 2048, and
+/// the two-aircraft flag, 16384; not bit 512 (`FP?`, the policy's). Written as one number: the flags are disjoint bits, so a
 /// computed union could not be told from a different operator on it. A test pins every bit.
-const FLAGS_KNOWN: u16 = 0x1DFF;
+const FLAGS_KNOWN: u16 = 0x5DFF;
 /// The flags that are a doubt about the track itself, as opposed to its callsign: the ones the
 /// short tag line of an altitude-only or symbol-only block carries.
 /// Every flag bit but the callsign conflict (4): bits 1, 2, 8 to 512, the two measurement-age
-/// flags, the conflict-alert inhibit (4096) and the duplicate code (8192). One number for the same
+/// flags, the conflict-alert inhibit (4096), the duplicate code (8192) and the two-aircraft flag
+/// (16384). One number for the same
 /// reason as [`FLAGS_KNOWN`]; a test pins every bit.
-pub const DOUBT_FLAGS: u16 = 0x3FFB;
+pub const DOUBT_FLAGS: u16 = 0x7FFB;
 
 /// Largest velocity vector, minutes.
 pub const MAX_VECTOR_MIN: f64 = 30.0;
@@ -266,6 +273,8 @@ pub const MAX_BLOCK_LINES: usize = 6;
 /// at most 8 (`K7M 999+`), the tag line at most 65 (`CST OLD 99+ UNC CS? RADAR? MOV? ID? FP? LQ
 /// GND? CI DUP R95? REACQ`), the Mode A line at most 27 (`MODE A 7777 AGE 4294967295s`); 128 in all, 128
 /// allowed.
+// `2AC?` adds 5 bytes to the worst case above (133 with every tag); the allowance is not raised
+// here, see OA-DSP-131.
 const BYTES_PER_TARGET: usize = 129;
 const NOTICE_BYTES: usize = 96;
 
@@ -1705,6 +1714,7 @@ pub fn tags_text(
         (flags & T_RADAR_DISAGREES != 0, "RADAR?"),
         (flags & T_MOVE_UNCONFIRMED != 0, "MOV?"),
         (flags & T_IDENTITY_UNCONFIRMED != 0, "ID?"),
+        (flags & T_TWO_AIRCRAFT != 0, "2AC?"),
         (flags & T_FLIGHT_PLAN_DOUBT != 0, "FP?"),
         (flags & T_LOW_QUALITY != 0, "LQ"),
         (flags & T_ON_GROUND != 0, "GND"),
@@ -1742,9 +1752,9 @@ pub fn doubt_tags_text(b: &mut TextBuf, flags: u16, meas_age_s: u16, r95_unknown
 }
 
 /// The tags [`tags_text`] can write, in its order.
-const TAG_WORDS: [&str; 15] = [
-    "CST", "OLD?", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "FP?", "LQ", "GND", "GND?", "CI", "DUP",
-    "R95?", "REACQ",
+const TAG_WORDS: [&str; 16] = [
+    "CST", "OLD?", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "2AC?", "FP?", "LQ", "GND", "GND?", "CI",
+    "DUP", "R95?", "REACQ",
 ];
 
 /// True when `word` is the age that follows `OLD`: whole seconds 30 to 99, or `99+`.
