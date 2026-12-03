@@ -1127,7 +1127,8 @@
     "OA-DSP-122",
     "OA-DSP-123",
     "OA-DSP-124",
-    "OA-DSP-127"
+    "OA-DSP-127",
+    "OA-DSP-129"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -7218,7 +7219,8 @@
         "OA-DSP-122",
         "OA-DSP-123",
         "OA-DSP-124",
-        "OA-DSP-127"
+        "OA-DSP-127",
+        "OA-DSP-129"
       ],
       "source_refs": [
         {
@@ -7331,6 +7333,31 @@
           "requirement_id": "OA-DSP-127",
           "file": "tools/oa-regional-session/tests/position_session.rs",
           "test_name": "a_profile_on_the_default_frame_is_refused_by_name_and_no_profile_still_runs"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "the_alert_list_rows_stand_at_the_exact_pitch_and_top_for_10_13_and_17_px"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "tools/oa-regional-session/src/surveillance/tests/overlap_tests.rs",
+          "test_name": "the_alert_lists_hold_the_same_rows_in_the_same_order_at_every_size"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/fit.rs",
+          "test_name": "the_alert_lists_need_two_full_columns_and_ten_lines_and_a_frame_one_pixel_under_either_is_refused"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/fit.rs",
+          "test_name": "the_alert_lists_fit_the_800_by_600_frame_at_todays_sizes"
+        },
+        {
+          "requirement_id": "OA-DSP-129",
+          "file": "crates/oa-display/tests/profile.rs",
+          "test_name": "the_alert_lists_and_the_pair_label_follow_the_profile_like_the_data_blocks"
         }
       ],
       "proof_refs": []
@@ -20430,6 +20457,12 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "A position profile that the session does not apply, or applies to a frame too small for it, leaves text too small for the viewing distance or cuts a row."
+    },
+    {
+      "id": "OA-DSP-129",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "Alert list rows left at 10 px under a profile that asks for larger text, or a list cut by a frame too small for it, hides the alert it names."
     }
   ],
   "unresolved_requirement_assessments": []

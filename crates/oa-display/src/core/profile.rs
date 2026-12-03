@@ -150,6 +150,10 @@ pub struct TextSizes {
     pub strip_alert: u8,
     pub strip_safety: u8,
     pub strip_notice: u8,
+    /// The rows and headings of the conflict-alert and terrain-alert lists; read quickly.
+    pub alert_list: u8,
+    /// The `CA` label of a conflict pair on the scope; read quickly.
+    pub pair_label: u8,
 }
 
 /// A pitch or an anchor offset that follows its text size: `base + (size - base_size) * 7 / 6`
@@ -179,6 +183,8 @@ pub const TEXT_SIZES_TODAY: TextSizes = TextSizes {
     strip_alert: crate::core::status_strip::ALERT_ROW_SIZE,
     strip_safety: crate::core::status_strip::SAFETY_ROW_SIZE,
     strip_notice: crate::core::status_strip::DATA_BLOCK_NOTICE_SIZE,
+    alert_list: crate::core::alert_list::SIZE,
+    pair_label: crate::core::alert_list::PAIR_LABEL_SIZE,
 };
 
 /// The sizes for `profile`; today's sizes for `None`. Refused when a size does not fit a byte.
@@ -207,6 +213,8 @@ pub fn text_sizes(profile: Option<&PositionProfile>) -> Result<TextSizes, Profil
         strip_alert: size(o, status_strip::ALERT_ROW_SIZE)?,
         strip_safety: size(q, status_strip::SAFETY_ROW_SIZE)?,
         strip_notice: size(o, status_strip::DATA_BLOCK_NOTICE_SIZE)?,
+        alert_list: size(q, crate::core::alert_list::SIZE)?,
+        pair_label: size(q, crate::core::alert_list::PAIR_LABEL_SIZE)?,
     })
 }
 

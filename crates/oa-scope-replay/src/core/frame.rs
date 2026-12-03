@@ -658,6 +658,40 @@ pub fn replay_set_position(
     Ok(())
 }
 
+/// Draws the coast list and the status area when the replay has them, on the furniture layer, and
+/// notes the text rows they took. Without furniture nothing is drawn and no rows are noted.
+fn draw_furniture(
+    r: &mut Replay,
+    t_ns: i64,
+    safety_stats: Option<&SafetyStats>,
+    traffic: &TrafficStats,
+) -> Result<CoastListStats, ReplayError> {
+    r.furniture_rows = (0, 0);
+    if !r.furniture {
+        return Ok(CoastListStats::default());
+    }
+    let first_row = r.list.texts.x.len();
+    let inputs = status_inputs(r.cfg.range_nm, t_ns, safety_stats, traffic);
+    let coast = if let Some((coast_top, status_top)) = r.furniture_tops_px {
+        let coast = build_coast_list_at(&mut r.list, &r.coast, r.coast_omitted, coast_top)?;
+        build_status_area_at_with(&mut r.list, &r.view.proj, &inputs, status_top, &r.sizes)?;
+        coast
+    } else {
+        let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast, r.coast_omitted)?;
+        build_status_area_with(&mut r.list, &r.view.proj, &inputs, &r.sizes)?;
+        coast
+    };
+    let end_row = r.list.texts.x.len();
+    r.furniture_rows = (first_row, end_row);
+    if let Some(layers) = r.list.texts.layer.get_mut(first_row..end_row) {
+        layers.fill(r.furniture_layer);
+        // The raster draws only the layers a list says it uses.
+        let bit = 1u16.checked_shl(u32::from(r.furniture_layer)).unwrap_or(0);
+        r.list.layers_used |= bit;
+    }
+    Ok(coast)
+}
+
 /// The second half of a frame, over the targets [`replay_prepare`] put in the set: the same frame
 /// as [`replay_build_with_overlays`], with the alert tags of `marks` on the data blocks.
 pub fn replay_build_prepared(
@@ -748,31 +782,7 @@ pub fn replay_build_prepared(
     } else {
         None
     };
-    r.furniture_rows = (0, 0);
-    let coast = if r.furniture {
-        let first_row = r.list.texts.x.len();
-        let inputs = status_inputs(r.cfg.range_nm, t_ns, safety_stats.as_ref(), &traffic);
-        let coast = if let Some((coast_top, status_top)) = r.furniture_tops_px {
-            let coast = build_coast_list_at(&mut r.list, &r.coast, r.coast_omitted, coast_top)?;
-            build_status_area_at_with(&mut r.list, &r.view.proj, &inputs, status_top, &r.sizes)?;
-            coast
-        } else {
-            let coast = build_coast_list(&mut r.list, &r.view.proj, &r.coast, r.coast_omitted)?;
-            build_status_area_with(&mut r.list, &r.view.proj, &inputs, &r.sizes)?;
-            coast
-        };
-        let end_row = r.list.texts.x.len();
-        r.furniture_rows = (first_row, end_row);
-        if let Some(layers) = r.list.texts.layer.get_mut(first_row..end_row) {
-            layers.fill(r.furniture_layer);
-            // The raster draws only the layers a list says it uses.
-            let bit = 1u16.checked_shl(u32::from(r.furniture_layer)).unwrap_or(0);
-            r.list.layers_used |= bit;
-        }
-        coast
-    } else {
-        CoastListStats::default()
-    };
+    let coast = draw_furniture(r, t_ns, safety_stats.as_ref(), &traffic)?;
     let ownership_clipped = if let Some(status) = ownership {
         if ownership_status_fits_with(&r.view.proj, status, &r.sizes)? {
             build_ownership_status_with(&mut r.list, &r.view.proj, status, &r.sizes)?;
