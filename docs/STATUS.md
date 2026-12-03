@@ -50,7 +50,7 @@ capabilities.
 | Tests | Unit, integration and real-data tests, run in CI on x86-64 and aarch64 Linux | Real-data tests are data runs: ignored in CI, run against the data on request, and failing if it is absent ([DATA.md](../DATA.md)). `oa-trace` counts them apart from CI tests. |
 | Traceability | `oa-trace` fails the build if a requirement in the register ([REQUIREMENTS.md](../REQUIREMENTS.md) indexes its area files) has no linked test or proof | It shows that a test exists, not that it is sufficient. |
 | Bounded proofs | Kani harnesses registered in `tools/rust_proofs.json`, run in CI ([Verification](VERIFICATION.md)) | Each result holds for its stated bounds and assumptions. |
-| Mutation testing | `cargo mutants` on changed safety sources, in CI | A surviving mutant fails the job unless it is reviewed as equivalent. |
+| Mutation testing | `cargo mutants` on changed safety sources, in CI | A surviving mutant fails the job unless it is reviewed as equivalent. The session crate and the replay tool are tested after landing and never fail it. |
 | Fuzzing | libFuzzer targets over the byte-level decoders ([FUZZING.md](FUZZING.md)) | Most targets have run for hours, not weeks. |
 | Allocation checks | A counting allocator over named tracker routes | Not every hot path is covered. |
 | Determinism | Tracker replay output is compared bit for bit between x86-64 and aarch64 in CI | No other platform is tested. |

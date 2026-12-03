@@ -48,9 +48,14 @@ This plan says how OpenATCA's software is verified under RTCA DO-278A, section 1
 
 - **Requirements coverage.** `oa-trace` links every requirement to a test, proof or data run, and
   every hazard to its mitigations. It also lists tests that never run.
-- **Test strength.** Mutation testing runs on every change to safety-related code. A change
-  lands only with no surviving mutant in its changed lines. A test that misses a deliberate break
-  is strengthened, never removed.
+- **Test strength.** Mutation testing runs on every change to safety-related code.
+  - **Before landing:** code that tracks aircraft, decides alerts, judges routes and runways, reads
+    inputs or draws the scope. A change lands only with no surviving mutant in its changed lines.
+  - **After landing:** the session crate (`oa-regional-session`) and the replay tool
+    (`oa-scope-replay`). A survivor there is listed and fixed as its own work, weak tests around
+    alerts first. Until then, a weak test in this code can be on `main`. When the session crate is
+    split, the parts that handle alerts move to the first group.
+  - A test that misses a deliberate break is strengthened, never removed.
 - **Structural coverage.** AL2 needs statement and decision coverage of the requirements-based
   tests. It is not measured yet.
   - **Statement coverage:** measured with the compiler's source-based instrumentation on the

@@ -1,0 +1,108 @@
+name: mutation follow-up
+# Mutation testing of the session crate and the replay tool, after landing. It never blocks a
+# landing: survivors are listed in each shard's summary and fixed as their own work, weak tests
+# around alerts first. The crates whose survivors do block are in ci.yml's mutation jobs, and
+# .github/scripts/mutants_run.sh holds both lists.
+# A manual run takes the full commit SHA to compare with.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Full commit SHA to compare with
+        required: true
+permissions:
+  contents: read
+env:
+  MUTANTS_PER_SHARD: 40
+  MUTANTS_MAX_SHARDS: 40
+jobs:
+  mutants-plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      n: ${{ steps.plan.outputs.n }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Install product Rust toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Install pinned mutation runner
+        run: cargo +1.89.0 install --locked cargo-mutants --version 27.1.0
+      - name: Verify mutation runner
+        run: cargo mutants --version | grep -Fx 'cargo-mutants 27.1.0'
+      - name: Count changed mutants and size the shards
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          BASE_OVERRIDE: ${{ inputs.base }}
+          MUTANTS_SET: follow-up
+          PUSH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          .github/scripts/mutants_run.sh list > "$RUNNER_TEMP/mutants.list"
+          count="$(grep -c . "$RUNNER_TEMP/mutants.list" || true)"
+          n=$(( (count + MUTANTS_PER_SHARD - 1) / MUTANTS_PER_SHARD ))
+          if (( n > MUTANTS_MAX_SHARDS )); then n=$MUTANTS_MAX_SHARDS; fi
+          shards="$(python3 -c 'import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))' "$n")"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "n=$n" >> "$GITHUB_OUTPUT"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "Mutants in the diff: $count; shards: $n (at most $MUTANTS_PER_SHARD each before the cap of $MUTANTS_MAX_SHARDS)" | tee -a "$GITHUB_STEP_SUMMARY"
+  follow-up-mutations:
+    needs: mutants-plan
+    if: needs.mutants-plan.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        shard: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Test synthetic data root setup
+        run: python3 .github/scripts/test_configure_test_data_root.py
+      - name: Install product Rust toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Install pinned mutation runner
+        run: cargo +1.89.0 install --locked cargo-mutants --version 27.1.0
+      - name: Verify mutation runner
+        run: cargo mutants --version | grep -Fx 'cargo-mutants 27.1.0'
+      - name: Run the changed session and replay mutations
+        env:
+          EVENT: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          BASE_OVERRIDE: ${{ inputs.base }}
+          MUTANTS_SET: follow-up
+          PUSH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          status=0
+          .github/scripts/mutants_run.sh shard "${{ matrix.shard }}" "${{ needs.mutants-plan.outputs.n }}" || status=$?
+          out="$RUNNER_TEMP/mutants.out"
+          { echo "### Survivors and timeouts, shard ${{ matrix.shard }}"; cat "$out/missed.txt" "$out/timeout.txt"; } | tee -a "$GITHUB_STEP_SUMMARY"
+          # cargo-mutants exits 2 for a survivor and 3 for a timeout. Both are listed above and fixed
+          # as their own work. Any other failure means the shard did not do its job.
+          case "$status" in 0|2|3) ;; *) exit "$status" ;; esac
+      - name: Keep the mutation results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mutants.out/
+          if-no-files-found: ignore
+          retention-days: 14
