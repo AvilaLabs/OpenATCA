@@ -913,3 +913,24 @@ fn the_alert_lists_and_the_pair_label_follow_the_profile_like_the_data_blocks() 
         (Some(16), Some(19), Some(24))
     );
 }
+
+// Derivation: the coast list is quick-read text like the data blocks, so a profile gives it the
+// data block's size, none gives today's 10, and its pitch is 14 at 10 px and grows by 7/6 px a step.
+// REQ: OA-DSP-129
+#[test]
+fn the_coast_list_follows_the_profile_like_the_data_blocks() {
+    assert_eq!(text_sizes(None).unwrap().coast_list, 10);
+    for (pitch, distance, px) in [(350u16, 500u16, 10u8), (250, 600, 17), (250, 800, 23)] {
+        let p = profile_new(pitch, distance).unwrap();
+        assert_eq!(text_sizes(Some(&p)).unwrap().coast_list, px);
+    }
+    use oa_display::coast_list::coast_list_pitch_px;
+    assert_eq!(
+        (
+            coast_list_pitch_px(10),
+            coast_list_pitch_px(13),
+            coast_list_pitch_px(17)
+        ),
+        (Some(14), Some(17), Some(22))
+    );
+}

@@ -1083,27 +1083,34 @@ frame of their feed has been fed (as the ADS-B table is).
     reason and goes on; a running session never stops for a size.
   - **Reach.** The sizes reach the data blocks and their notices, the strip rows and notices, the safety lines, the lost
     notice, the legend and map labels, the ownership line, the status area, the final-monitor and terrain markers and the
-    conflict-alert status line, and the data block row pitch. Rows with no size in the library (the coast list, the
+    conflict-alert status line, and the data block row pitch. Rows with no size in the library (the
     stamp line, the raw display and the controller-tool and interaction rows) stay at today's sizes and are named here.
   - **Log.** The session's input log carries the profile as record 25, once before the first cutoff, so a replay gives the
     same frames.
   - **Command line.** `--position-profile FILE` and `--frame-size WxH` (the session's own 800 x 600 frame when absent).
     A profile on a frame that cannot hold its rows is refused before the first frame. The position is applied through
     the log record when the run has a log; a replay takes it from the log and is given the same `--frame-size`.
-  - **Open.** The stamp line stays at today's size; the alert lists and the pair label follow the profile (OA-DSP-129).
+  - **Open.** Only the stamp line stays at today's size; the alert lists, the pair label and the coast list follow the profile (OA-DSP-129).
 
 - **OA-DSP-129** The rows and headings of the conflict-alert list and the terrain-alert list, and the `CA` label of a
   conflict pair, are drawn at the size a position profile gives them, the same arc-minute rule as the data blocks; with no
-  profile they are 10 px and nothing moves.
+  profile they are 10 px and nothing moves. The rows of the coast list follow the profile in the same way.
   - **Pitch.** The row pitch is 16 px at 10 px and grows by 7/6 px for each pixel of size (19 at 13, 24 at 17). Margins
     and the eight rows of each list stay. The coast list and status area stand 4 px under the last line of the lists, and
     the lost-surveillance notice below the lowest row.
+  - **Coast list.** The heading, up to eight entries and the `+n MORE` row are drawn at the size a profile gives the
+    data blocks (10 px with none). The row pitch is 14 px at 10 px and grows by 7/6 px per pixel of size (17 at 13,
+    22 at 17). The furniture layout stands the status area and sets the least frame height and width from that pitch
+    and from the width of the longest row (14 characters) at the size, so the list is never cut by the frame or
+    overlapped by an alert list, the notice, the stamp line or the status area. Entries and their order do not change
+    with the size.
   - **Fit.** The frame check has a row kind for the alert lists, both full (the conflict list's heading, note and eight rows;
-    the terrain list's heading and eight rows), with its width (two columns of 38 characters) and height. A frame that
-    cannot hold them is refused at startup, naming the row, instead of a list being cut at run time. At today's sizes the
+    the terrain list's heading and eight rows), with its width (two columns of 38 characters) and height. The coast
+    list, full (ten rows), has a row kind of its own, last in the check, with its width (8 px and 14 characters) and the
+    bottom of its tenth row under the strip. A frame that cannot hold them is refused at startup, naming the row, instead of a list being cut at run time. At today's sizes the
     800 x 600 frame holds the lists; the frame as a whole still fails first on the legend strip, as before.
   - **Same rows.** The same alerts are listed in the same order at every size; nothing is dropped or cut for the size.
-  - **Open.** The stamp line stays at 12 px.
+  - **Open.** Only the stamp line stays at 12 px.
 
 ## Controller interaction (oa-display)
 

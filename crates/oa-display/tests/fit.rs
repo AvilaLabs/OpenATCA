@@ -39,6 +39,7 @@ fn at17() -> TextSizes {
         strip_notice: 17,
         alert_list: 17,
         pair_label: 17,
+        coast_list: 17,
         ..TEXT_SIZES_TODAY
     }
 }
@@ -469,11 +470,47 @@ fn the_alert_lists_fit_the_800_by_600_frame_at_todays_sizes() {
         row_does_not_fit(RowKind::AlertLists, &TEXT_SIZES_TODAY, STRIP, 800, 600).unwrap(),
         None
     );
-    assert_eq!(ROW_KINDS.last(), Some(&RowKind::AlertLists));
+    assert_eq!(ROW_KINDS[6], RowKind::AlertLists);
+    assert_eq!(
+        row_does_not_fit(RowKind::CoastList, &TEXT_SIZES_TODAY, STRIP, 800, 600).unwrap(),
+        None
+    );
     assert_eq!(
         first_row_that_does_not_fit(&TEXT_SIZES_TODAY, STRIP, 800, 600)
             .unwrap()
             .map(|r| r.row),
         Some("legend strip")
     );
+}
+
+// Derivation: the coast list at its fullest (heading, eight entries, `+n MORE`: ten rows) needs
+// 8 px and the width of its longest row of 14 characters, and down to the bottom of the tenth row,
+// 8 px under the strip, at the pitch 14 (22 at 17 px: 14 + 7 * 7 / 6) and a text row of 14 (22) px.
+// REQ: OA-DSP-129
+#[test]
+fn the_coast_list_needs_ten_rows_and_a_frame_one_pixel_under_either_limit_is_refused() {
+    for (sizes, s, pitch, text_h) in [
+        (TEXT_SIZES_TODAY, 10i64, 14u32, 14u32),
+        (at17(), 17, 22, 22),
+    ] {
+        let inset = regional_status_plan_with(&sizes).unwrap().top_inset_px();
+        let need = row_need(RowKind::CoastList, &sizes, STRIP).unwrap();
+        assert_eq!(need.width_px, 8 + width(14, s), "{s}");
+        assert_eq!(need.height_px, inset + 8 + 9 * pitch + text_h, "{s}");
+        let at =
+            |w: u32, h: u32| row_does_not_fit(RowKind::CoastList, &sizes, STRIP, w, h).unwrap();
+        assert_eq!(at(need.width_px, need.height_px), None);
+        let under_w = at(need.width_px - 1, need.height_px).unwrap();
+        assert_eq!(
+            (under_w.row, under_w.needed_width_px),
+            ("coast list", need.width_px)
+        );
+        let under_h = at(need.width_px, need.height_px - 1).unwrap();
+        assert_eq!(
+            (under_h.needed_height_px, under_h.given_height_px),
+            (need.height_px, need.height_px - 1)
+        );
+    }
+    assert_eq!(ROW_KINDS.last(), Some(&RowKind::CoastList));
+    assert_eq!(ROW_KINDS.len(), 8);
 }

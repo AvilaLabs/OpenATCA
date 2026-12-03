@@ -154,6 +154,8 @@ pub struct TextSizes {
     pub alert_list: u8,
     /// The `CA` label of a conflict pair on the scope; read quickly.
     pub pair_label: u8,
+    /// The rows of the coast list; read quickly.
+    pub coast_list: u8,
 }
 
 /// A pitch or an anchor offset that follows its text size: `base + (size - base_size) * 7 / 6`
@@ -185,6 +187,7 @@ pub const TEXT_SIZES_TODAY: TextSizes = TextSizes {
     strip_notice: crate::core::status_strip::DATA_BLOCK_NOTICE_SIZE,
     alert_list: crate::core::alert_list::SIZE,
     pair_label: crate::core::alert_list::PAIR_LABEL_SIZE,
+    coast_list: crate::core::coast_list::COAST_LIST_SIZE,
 };
 
 /// The sizes for `profile`; today's sizes for `None`. Refused when a size does not fit a byte.
@@ -215,6 +218,7 @@ pub fn text_sizes(profile: Option<&PositionProfile>) -> Result<TextSizes, Profil
         strip_notice: size(o, status_strip::DATA_BLOCK_NOTICE_SIZE)?,
         alert_list: size(q, crate::core::alert_list::SIZE)?,
         pair_label: size(q, crate::core::alert_list::PAIR_LABEL_SIZE)?,
+        coast_list: size(q, crate::core::coast_list::COAST_LIST_SIZE)?,
     })
 }
 

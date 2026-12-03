@@ -1932,7 +1932,6 @@ const PROFILE_ROWS: [(&str, bool); 14] = [
     ("legend and hidden legend", false),
     ("ownership line", false),
     ("status area", false),
-    // The coast list has no size in `TextSizes` yet; it waits for the console branch.
     ("coast list", false),
     ("regional strip rows", false),
     ("alert marker headings", false),
@@ -2077,6 +2076,8 @@ pub(crate) struct FurnitureLayout {
     pub bottom_px: i32,
     /// Characters of the widest coast list row and of the widest status area row.
     pub coast_chars: usize,
+    /// Text size and row pitch of the coast list, pixels.
+    pub coast_size: u8,
     pub status_chars: usize,
 }
 
@@ -2104,9 +2105,14 @@ pub(crate) fn furniture_layout_with(top_inset_px: u32, sizes: &TextSizes) -> Fur
     let ca_end = top + CA_LIST_MARGIN_PX + list_rows(1 + 1 + CA_LIST_ROWS);
     let coast_top_px = msaw_end + FURNITURE_GAP_PX;
     let status_top_px = ca_end + FURNITURE_GAP_PX;
-    let coast_end = coast_top_px
-        + i32::try_from(coast::COAST_LIST_MAX_DRAWN_ROWS).unwrap_or(i32::MAX)
-            * coast::COAST_LIST_PITCH_PX;
+    let coast_pitch = coast::coast_list_pitch_px(sizes.coast_list)
+        .and_then(|p| i32::try_from(p).ok())
+        .unwrap_or(i32::MAX / 64);
+    let coast_end = coast_top_px.saturating_add(
+        i32::try_from(coast::COAST_LIST_MAX_DRAWN_ROWS)
+            .unwrap_or(i32::MAX / 64)
+            .saturating_mul(coast_pitch),
+    );
     let status_end = status_top_px
         + i32::try_from(status::STATUS_ROWS).unwrap_or(i32::MAX) * status::STATUS_AREA_PITCH_PX;
     FurnitureLayout {
@@ -2114,6 +2120,7 @@ pub(crate) fn furniture_layout_with(top_inset_px: u32, sizes: &TextSizes) -> Fur
         status_top_px,
         bottom_px: coast_end.max(status_end),
         coast_chars: coast::COAST_LIST_MAX_CHARS,
+        coast_size: sizes.coast_list,
         status_chars: status::STATUS_AREA_MAX_CHARS,
     }
 }
@@ -2145,7 +2152,7 @@ fn furniture_width_clear(layout: FurnitureLayout, width: i32) -> bool {
     use oa_display::core::list::{ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT};
     let coast = furniture_span_px(
         oa_display::core::coast_list::COAST_LIST_LEFT_PX,
-        oa_display::core::coast_list::COAST_LIST_SIZE,
+        layout.coast_size,
         ALIGN_LEFT,
         layout.coast_chars,
     );
@@ -6995,8 +7002,8 @@ pub(crate) fn surveillance_symbol_layer_target_lines(s: &Surveillance) -> usize 
         .count()
 }
 
-/// True when both rows are rows of the coast list or the status area, one pitch (14 px) apart in
-/// their 16 px boxes: the one overlap of bounds those two blocks of furniture are drawn with.
+/// True when both rows are rows of the coast list or the status area, one pitch (14 px, or the coast list's
+/// at its size) apart in their padded boxes: the one overlap of bounds those two blocks of furniture are drawn with.
 #[cfg(test)]
 pub(crate) fn same_furniture_pitch(
     s: &Surveillance,
@@ -7005,7 +7012,9 @@ pub(crate) fn same_furniture_pitch(
 ) -> bool {
     let (first, end) = s.scope.furniture_rows;
     let inside = |row: usize| row >= first && row < end;
-    inside(a.row) && inside(b.row) && (a.bounds.y0 - b.bounds.y0).abs() == 14
+    let coast = oa_display::core::coast_list::coast_list_pitch_px(s.sizes.coast_list);
+    let apart = u32::try_from((a.bounds.y0 - b.bounds.y0).abs()).ok();
+    inside(a.row) && inside(b.row) && (apart == Some(14) || apart == coast)
 }
 
 #[cfg(test)]
