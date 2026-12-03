@@ -203,6 +203,69 @@ fn rate_evidence(f: &Filter, m: &Measurement) -> BaroRateEvidence {
     }
 }
 
+/// Least reported vertical rate that restarts the altitude filter on the rate (`alt_restart_on_rate`).
+const ALT_RATE_MIN_FPM: f64 = 500.0;
+/// Least time since the last accepted altitude for the same rule: nearer reports hold too little
+/// altitude change to tell a climb from quantisation. The most is that of `rate_evidence`
+/// (`BARO_RATE_CHECK_MAX_GAP_NS`, 10 s), which the rule requires.
+const ALT_RATE_MIN_GAP_NS: i64 = 2 * NS_PER_S;
+/// One step of the reported rate (the ADS-B resolution), fpm: the error of the reported rate
+/// allowed in the agreement test.
+const ALT_RATE_STEP_FPM: f64 = 64.0;
+/// Seconds of level flight at the start of the interval the agreement test allows: a climb that
+/// began this long after the last accepted altitude still agrees (the altitude gained is `rate`
+/// times `dt` less `rate` times this).
+const ALT_RATE_LEVEL_ALLOW_S: f64 = 1.0;
+
+/// Whether the refused altitude of `m` is a climb or descent that its own reported rate describes
+/// (`alt_restart_on_rate`). Reads only `f`'s anchor (the last accepted altitude, its time and
+/// step) and `m`, so a replay decides the same. All of: the rate is corroborated against that
+/// anchor (`evidence`, which also bounds the gap to 10 s and excludes a report at or before the
+/// anchor); `ALT_RATE_MIN_FPM` or more in size and not over `RISKY_VRATE_FPM`; at least
+/// `ALT_RATE_MIN_GAP_NS` since the anchor; the altitude moved the way the rate says; and the
+/// reported rate times the gap and the observed change differ by at most the quantisation
+/// (half a step of each altitude, at most), one rate step over the gap, and the altitude a climb
+/// at the reported rate gains in `ALT_RATE_LEVEL_ALLOW_S`.
+fn rate_follows_altitude(f: &Filter, m: &Measurement, evidence: BaroRateEvidence) -> bool {
+    if evidence != BaroRateEvidence::Corroborated || f.last_baro_alt_ft == NONE_I32 {
+        return false;
+    }
+    // No rate is `NONE_I32`, far beyond the risky limit, and fails the size test below.
+    let rate_fpm = f64::from(m.vrate_fpm);
+    if rate_fpm.abs() < ALT_RATE_MIN_FPM || rate_fpm.abs() > RISKY_VRATE_FPM {
+        return false;
+    }
+    let Some(dt_ns) = m.toa_ns.checked_sub(f.last_baro_t_ns) else {
+        return false;
+    };
+    if dt_ns < ALT_RATE_MIN_GAP_NS {
+        return false;
+    }
+    let dt = dt_ns as f64 / NS_PER_S as f64;
+    let observed_ft = (i64::from(m.alt_ft) - i64::from(f.last_baro_alt_ft)) as f64;
+    if observed_ft * rate_fpm <= 0.0 {
+        return false;
+    }
+    let reported_ft = rate_fpm * dt / 60.0;
+    let tolerance_ft = 0.5 * (f64::from(m.alt_quant_ft) + f64::from(f.last_baro_quant_ft))
+        + ALT_RATE_STEP_FPM * dt / 60.0
+        + rate_fpm.abs() * ALT_RATE_LEVEL_ALLOW_S / 60.0;
+    (reported_ft - observed_ft).abs() <= tolerance_ft
+}
+
+/// Whether a refused altitude restarts the altitude filter now: after `RESYNC_AFTER` refusals in a
+/// row (`rej_v` counts this one), or at once when `cfg.alt_restart_on_rate` is on and the report's
+/// rate describes the altitude.
+fn alt_restart_due(
+    f: &Filter,
+    m: &Measurement,
+    evidence: BaroRateEvidence,
+    rej_v: u8,
+    cfg: &TrackerConfig,
+) -> bool {
+    rej_v >= RESYNC_AFTER || (cfg.alt_restart_on_rate && rate_follows_altitude(f, m, evidence))
+}
+
 fn altitude_derived_rate(f: &Filter, m: &Measurement) -> Option<(f64, f64)> {
     if f.last_baro_alt_ft == NONE_I32 {
         return None;
@@ -687,7 +750,7 @@ fn apply(
             if y.abs() > ALT_GATE_SIGMAS * oa_ieee::sqrt(s) {
                 stats.alt_rejected += 1;
                 rej_v = rej_v.saturating_add(1);
-                if rej_v >= RESYNC_AFTER {
+                if alt_restart_due(f, m, evidence, rej_v, cfg) {
                     let restart_rate = if evidence == BaroRateEvidence::Contradicted {
                         altitude_derived_rate(f, m)
                     } else {
@@ -1835,6 +1898,280 @@ mod tests {
         for r in [limit + 1, -limit - 1, NONE_I32] {
             assert_eq!(init(r), expect(None), "{r}");
         }
+    }
+
+    // ---- the altitude restart on the reported rate (`alt_restart_on_rate`)
+
+    fn on() -> TrackerConfig {
+        TrackerConfig {
+            alt_restart_on_rate: true,
+            ..vg(f64::INFINITY)
+        }
+    }
+
+    /// An ADS-B report at `t_ns` over the point of `still_track`.
+    fn adsb(t_ns: i64, alt_ft: i32, quant: u16, rate: i32) -> Measurement {
+        let mut m = meas(41.9, -88.3, 0, [25.0, 0.0, 25.0]);
+        m.toa_ns = t_ns;
+        m.flags = M_HAS_VEL;
+        m.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+        m.alt_ft = alt_ft;
+        m.alt_quant_ft = quant;
+        m.vrate_fpm = rate;
+        m
+    }
+
+    /// Level at 20,000 ft in 25 ft steps, reported with rate 0 every second for 10 s; the last
+    /// accepted altitude is that of the 10 s report.
+    fn level_track() -> Filter {
+        let mut f = filter_init(&adsb(0, 20_000, 25, 0), 0);
+        let mut st = TrackerStats::default();
+        for t in 1..=10 {
+            assert_eq!(
+                filter_apply(&mut f, &adsb(t * NS_PER_S, 20_000, 25, 0), &mut st, &on()),
+                Applied::Yes
+            );
+        }
+        assert_eq!(
+            (f.last_baro_alt_ft, f.last_baro_t_ns),
+            (20_000, 10 * NS_PER_S)
+        );
+        f
+    }
+
+    /// Whether the rule, given a corroborated rate, accepts a report `dt_ns` after the anchor
+    /// of `level_track` that is `delta_ft` above it with the rate `rate` and altitude step `q`.
+    fn follows(rate: i32, dt_ns: i64, delta_ft: i32, q: u16) -> bool {
+        let f = level_track();
+        let m = adsb(f.last_baro_t_ns + dt_ns, 20_000 + delta_ft, q, rate);
+        rate_follows_altitude(&f, &m, BaroRateEvidence::Corroborated)
+    }
+
+    const S: i64 = NS_PER_S;
+
+    // The agreement tolerance is half a step of each altitude, 64 fpm over the gap, and the
+    // altitude gained at the reported rate in `ALT_RATE_LEVEL_ALLOW_S` (1 s). Each limit is
+    // tested one foot inside and one foot outside, on both sides of the reported change.
+    // REQ: OA-TRK-007
+    #[test]
+    fn the_rate_restart_tolerance_is_quantisation_plus_one_rate_step_plus_one_second_of_climb() {
+        assert_eq!(ALT_RATE_LEVEL_ALLOW_S, 1.0);
+        assert_eq!(ALT_RATE_STEP_FPM, 64.0);
+        // 500 fpm over 6 s is 50 ft; tolerance 25 + 6.4 + 8.333 = 39.733 ft: 11 to 89 ft agree.
+        assert!(follows(500, 6 * S, 89, 25) && !follows(500, 6 * S, 90, 25));
+        assert!(follows(500, 6 * S, 11, 25) && !follows(500, 6 * S, 10, 25));
+        // Steps of 100 ft now and 25 ft before: 62.5 + 6.4 + 8.333 = 77.233 (not the new step
+        // alone, 50, nor the older alone, 12.5): 127 ft is in, 128 out, and -27 in, -28 out.
+        assert!(follows(500, 6 * S, 127, 100) && !follows(500, 6 * S, 128, 100));
+        // 500 fpm over 10 s is 83.333 ft; 25 + 10.667 + 8.333 = 44: 127 in, 128 out.
+        assert!(follows(500, 10 * S, 127, 25) && !follows(500, 10 * S, 128, 25));
+        assert!(follows(500, 10 * S, 40, 25) && !follows(500, 10 * S, 39, 25));
+        // 3,000 fpm over 2 s is 100 ft; 25 + 2.133 + 50 = 77.133: 23 to 177 ft agree.
+        assert!(follows(3_000, 2 * S, 177, 25) && !follows(3_000, 2 * S, 178, 25));
+        assert!(follows(3_000, 2 * S, 23, 25) && !follows(3_000, 2 * S, 22, 25));
+        // The same for a descent: the size of the rate counts, not its sign.
+        assert!(follows(-3_000, 2 * S, -177, 25) && !follows(-3_000, 2 * S, -178, 25));
+        assert!(follows(-3_000, 2 * S, -23, 25) && !follows(-3_000, 2 * S, -22, 25));
+    }
+
+    // A report with no step (0, unquantised) adds nothing for it: 12.5 + 6.4 + 8.333 = 27.233.
+    // REQ: OA-TRK-007
+    #[test]
+    fn the_rate_restart_takes_the_quantisation_of_both_altitudes() {
+        assert!(follows(500, 6 * S, 77, 0) && !follows(500, 6 * S, 78, 0));
+    }
+
+    // REQ: OA-TRK-007
+    #[test]
+    fn the_rate_restart_wants_500_fpm_or_more_and_not_over_the_risky_limit() {
+        for sign in [1, -1] {
+            let at = |rate: i32| follows(sign * rate, 6 * S, sign * 50, 25);
+            assert!(at(500) && !at(499));
+        }
+        let limit = RISKY_VRATE_FPM as i32;
+        assert_eq!(limit, 7_200);
+        for sign in [1, -1] {
+            // 7,200 fpm over 2 s is 240 ft.
+            let at = |rate: i32| follows(sign * rate, 2 * S, sign * 240, 25);
+            assert!(at(limit) && !at(limit + 1));
+        }
+    }
+
+    // REQ: OA-TRK-007
+    #[test]
+    fn the_rate_restart_wants_two_seconds_since_the_last_accepted_altitude() {
+        // 3,000 fpm is 100 ft in 2 s; the altitude agrees at every gap.
+        assert!(follows(3_000, 2 * S, 100, 25));
+        assert!(!follows(3_000, 2 * S - 1, 100, 25));
+        assert!(!follows(3_000, S, 50, 25));
+        // At or before the anchor there is no gap.
+        assert!(!follows(3_000, 0, 100, 25));
+        assert!(!follows(3_000, -S, 100, 25));
+    }
+
+    // REQ: OA-TRK-007
+    #[test]
+    fn the_rate_restart_wants_the_altitude_to_move_the_way_the_rate_says() {
+        // 500 fpm over 2 s is 16.7 ft, inside the 35.5 ft tolerance of a change of -10 ft or of
+        // none, which still are not a climb.
+        assert!(follows(500, 2 * S, 17, 25));
+        assert!(!follows(500, 2 * S, -10, 25));
+        assert!(!follows(500, 2 * S, 0, 25));
+        assert!(!follows(-500, 2 * S, 10, 25));
+        assert!(!follows(-500, 2 * S, 0, 25));
+    }
+
+    // REQ: OA-TRK-007
+    #[test]
+    fn the_rate_restart_wants_a_corroborated_rate_a_rate_and_an_anchor() {
+        let f = level_track();
+        let m = adsb(f.last_baro_t_ns + 5 * S, 20_000 + 125, 25, 1_500);
+        assert!(rate_follows_altitude(
+            &f,
+            &m,
+            BaroRateEvidence::Corroborated
+        ));
+        for e in [
+            BaroRateEvidence::NotRisky,
+            BaroRateEvidence::Insufficient,
+            BaroRateEvidence::Contradicted,
+        ] {
+            assert!(!rate_follows_altitude(&f, &m, e));
+        }
+        let none = Measurement {
+            vrate_fpm: NONE_I32,
+            ..m
+        };
+        assert!(!rate_follows_altitude(
+            &f,
+            &none,
+            BaroRateEvidence::Corroborated
+        ));
+        let mut bare = f;
+        bare.last_baro_alt_ft = NONE_I32;
+        assert!(!rate_follows_altitude(
+            &bare,
+            &m,
+            BaroRateEvidence::Corroborated
+        ));
+    }
+
+    /// Applies `m` to the level track with `cfg`: the filter and the counters.
+    fn apply_to_level(cfg: &TrackerConfig, m: &Measurement) -> (Filter, TrackerStats) {
+        let mut f = level_track();
+        let mut st = TrackerStats::default();
+        assert_eq!(filter_apply(&mut f, m, &mut st, cfg), Applied::Yes);
+        (f, st)
+    }
+
+    // A refused altitude whose rate describes it restarts the altitude filter at once with the
+    // rate and its variance; off, the same report is refused as before.
+    // REQ: OA-TRK-007, OA-TRK-355
+    #[test]
+    fn a_refused_altitude_the_rate_describes_restarts_the_altitude_filter_at_once() {
+        let base = level_track();
+        for (rate, delta) in [(3_000, 250), (-3_000, -250), (1_500, 125)] {
+            let m = adsb(base.last_baro_t_ns + 5 * S, 20_000 + delta, 25, rate);
+            let (off, st_off) = apply_to_level(&vg(f64::INFINITY), &m);
+            assert_eq!((st_off.alt_rejected, off.rej_v), (1, 1), "premise {rate}");
+            assert_eq!(off.last_baro_alt_ft, 20_000);
+            let (new, st) = apply_to_level(&on(), &m);
+            assert_eq!((st.alt_rejected, new.rej_v), (1, 0), "{rate}");
+            assert_eq!(
+                new.v,
+                v_init(
+                    f64::from(m.alt_ft),
+                    alt_var(&m),
+                    Some((f64::from(rate) / 60.0, VRATE_VAR_FPS2))
+                )
+            );
+            assert_eq!(
+                (new.last_baro_alt_ft, new.last_baro_t_ns),
+                (m.alt_ft, m.toa_ns)
+            );
+        }
+    }
+
+    // A rate the altitude contradicts (50 ft beyond the 49.7 ft that `rate_evidence` allows)
+    // does not restart it, nor does a rate that is not there, nor does the rule off. The
+    // report is refused as before.
+    // REQ: OA-TRK-007, OA-TRK-355
+    #[test]
+    fn a_refused_altitude_without_a_rate_that_agrees_is_refused_as_before() {
+        let base = level_track();
+        let at =
+            |delta: i32, rate: i32| adsb(base.last_baro_t_ns + 5 * S, 20_000 + delta, 25, rate);
+        // 1,500 fpm over 5 s is 125 ft: 174 ft agrees (error 49), 175 does not (50 > 49.67).
+        let agree = apply_to_level(&on(), &at(174, 1_500));
+        assert_eq!((agree.0.rej_v, agree.0.last_baro_alt_ft), (0, 20_174));
+        for (m, why) in [
+            (at(175, 1_500), "contradicted"),
+            (at(300, NONE_I32), "no rate"),
+            (at(300, 0), "rate says level"),
+        ] {
+            let (new, st) = apply_to_level(&on(), &m);
+            assert_eq!(
+                (st.alt_rejected, new.rej_v, new.last_baro_alt_ft),
+                (1, 1, 20_000),
+                "{why}"
+            );
+        }
+        // Off: the same agreeing report is refused.
+        let (off, _) = apply_to_level(&vg(f64::INFINITY), &at(174, 1_500));
+        assert_eq!((off.rej_v, off.last_baro_alt_ft), (1, 20_000));
+    }
+
+    // Reports at the 10 s limit of `rate_evidence` restart; one nanosecond later they do not.
+    // REQ: OA-TRK-007
+    #[test]
+    fn the_rate_restart_reaches_no_further_than_ten_seconds_from_the_anchor() {
+        let base = level_track();
+        // 3,000 fpm over 10 s is 500 ft.
+        let m = adsb(base.last_baro_t_ns + 10 * S, 20_500, 25, 3_000);
+        assert_eq!(apply_to_level(&on(), &m).0.rej_v, 0);
+        let late = Measurement {
+            toa_ns: m.toa_ns + 1,
+            ..m
+        };
+        assert_eq!(apply_to_level(&on(), &late).0.rej_v, 1);
+    }
+
+    // A geometric altitude never reaches the vertical filter: it is skipped, with the rule on.
+    // REQ: OA-TRK-007
+    #[test]
+    fn the_rate_restart_ignores_a_geometric_altitude() {
+        let base = level_track();
+        let mut m = adsb(base.last_baro_t_ns + 5 * S, 20_250, 25, 3_000);
+        m.flags |= M_ALT_GEOMETRIC;
+        let (new, st) = apply_to_level(&on(), &m);
+        assert_eq!(
+            (st.alt_geometric_skipped, st.alt_rejected, new.rej_v),
+            (1, 0, 0)
+        );
+        assert_eq!(new.last_baro_alt_ft, 20_000);
+    }
+
+    // Off is bit for bit what it was: with the rule off the filter after a refusal, a run of
+    // five and any accepted report is that of the rule on wherever the rule does not fire.
+    // REQ: OA-TRK-007
+    #[test]
+    fn the_rate_restart_changes_nothing_where_it_does_not_fire() {
+        let base = level_track();
+        let (mut a, mut b) = (base, base);
+        let (mut sa, mut sb) = (TrackerStats::default(), TrackerStats::default());
+        for k in 1..=8i64 {
+            // Altitudes 300 and 600 ft off with no rate: refused, and restarted on the fifth.
+            let m = adsb(
+                base.last_baro_t_ns + k * S,
+                20_000 + 300 * (k % 2 + 1) as i32,
+                25,
+                NONE_I32,
+            );
+            filter_apply(&mut a, &m, &mut sa, &vg(f64::INFINITY));
+            filter_apply(&mut b, &m, &mut sb, &on());
+            assert_eq!(a, b, "{k}");
+        }
+        assert_eq!(sa, sb);
     }
 
     // An altitude the vertical gate rejects leaves the raw barometric history as it was; one it

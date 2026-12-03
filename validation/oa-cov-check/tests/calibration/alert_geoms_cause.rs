@@ -417,7 +417,7 @@ fn alert_cause_report() {
 
 // ---------------------------------------------------------------- fused-run plot causes
 
-use super::alert::FORENSICS;
+use super::alert::{ALT_ON, FORENSICS};
 use std::sync::atomic::Ordering as AtOrd;
 
 fn action_name(a: u8) -> &'static str {
@@ -572,4 +572,45 @@ fn fused_plot_cause_report() {
         s += &format!("  {v:>4}  {k}\n");
     }
     println!("{s}");
+}
+
+/// The climb family, ADS-B only and mixed, with the altitude restart on the reported rate off
+/// and on, same pairs and noise: `ALT_SEEDS` A runs pairs 0 to 39 of each case, B pairs 100 to
+/// 139. One radar and two.
+#[test]
+#[ignore = "report: run with --ignored --nocapture"]
+fn alt_restart_alert_report() {
+    let first: u64 = if std::env::var("ALT_SEEDS").as_deref() == Ok("B") {
+        100
+    } else {
+        0
+    };
+    for on in [false, true] {
+        ALT_ON.store(on, AtOrd::Relaxed);
+        let mut s = format!(
+            "######## alt_restart_on_rate = {on}, pairs {first}..{} ########\n{HEAD}\n",
+            first + 40
+        );
+        for radars in [1, 2] {
+            let mut recs = Vec::new();
+            for mut c in cases_of(Fam::Climb) {
+                if c.src == 0 {
+                    continue;
+                }
+                c.radars = radars;
+                for k in first..first + 40 {
+                    recs.push(run_case(&c, k).expect("run"));
+                }
+            }
+            let tag = if radars == 2 { " 2radars" } else { "" };
+            s += &report_family(Fam::Climb, tag, &recs);
+            s += &format!(
+                "  climb{tag}: gate failures {} of {} violating pairs\n",
+                recs.iter().filter(|r| r.gate_fails()).count(),
+                recs.iter().filter(|r| r.viol).count()
+            );
+        }
+        println!("{s}");
+    }
+    ALT_ON.store(false, AtOrd::Relaxed);
 }

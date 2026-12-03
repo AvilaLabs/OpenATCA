@@ -190,6 +190,10 @@ pub struct TrackerConfig {
     /// position), besides the `RESYNC_AFTER` rule. 0 is off; otherwise 2 to `RESYNC_AFTER`.
     /// The default is 2 (OA-TRK-414).
     pub resync_consistent_k: u8,
+    /// Restart the altitude filter at once on a refused altitude when the report's own vertical
+    /// rate describes it (`filter::rate_follows_altitude`), instead of after `RESYNC_AFTER`
+    /// refusals. Off by default; off changes nothing.
+    pub alt_restart_on_rate: bool,
     /// Large-move rule (RT-239): a report that passes the position gate but lies farther than
     /// this, metres, from the track's predicted position is applied but marked unconfirmed until
     /// the next report decides ([`crate::params::CONFIRM_MOVE_M`]). Positive and finite; a value of 0 is
@@ -257,6 +261,7 @@ pub const DEFAULT_CONFIG: TrackerConfig = TrackerConfig {
     vel_gate_chi2: crate::params::VEL_GATE_CHI2,
     gate_manoeuvre_mps2: crate::params::GATE_MANOEUVRE_MPS2,
     resync_consistent_k: 2,
+    alt_restart_on_rate: false,
     confirm_move_m: crate::params::CONFIRM_MOVE_M,
     confirm_agree_m: crate::params::CONFIRM_AGREE_M,
     confirm_window_ns: crate::params::CONFIRM_WINDOW_NS,

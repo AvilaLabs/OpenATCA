@@ -1470,6 +1470,10 @@ fn tracker_config_digest(config: &TrackerConfig) -> Result<oa_sha256::Digest, Ce
     let pool = u64::try_from(config.confirm_pool)
         .map_err(|_| CertificationError::Invalid("tracker profile pool overflow"))?;
     bytes.extend_from_slice(&pool.to_le_bytes());
+    // Appended only when on, so every profile with the rule off keeps its digest.
+    if config.alt_restart_on_rate {
+        bytes.push(1);
+    }
     Ok(oa_sha256::sha256(&bytes))
 }
 
@@ -4080,6 +4084,23 @@ mod tests {
             String::new(),
         )
         .is_err());
+    }
+
+    #[test]
+    fn tracker_config_digest_changes_only_when_the_altitude_rate_restart_is_on() {
+        let off = pver_tracker_config(512);
+        assert!(!off.alt_restart_on_rate);
+        let on = TrackerConfig {
+            alt_restart_on_rate: true,
+            ..off
+        };
+        let d_off = tracker_config_digest(&off).expect("digest");
+        let d_on = tracker_config_digest(&on).expect("digest");
+        assert_ne!(d_off, d_on);
+        assert_eq!(
+            oa_sha256::to_hex(&d_off),
+            "490cb021b6fcd356b2aaecbefc9e06792eca524febf14bc938d8c890e9a37609"
+        );
     }
 
     // REQ: OA-CERT-002

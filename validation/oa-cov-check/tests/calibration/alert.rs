@@ -27,8 +27,10 @@ use oa_safety::net::{state_table_new, StateTable};
 use oa_track::{O_IDENTITY_UNCONFIRMED, O_UNCERTAIN};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
-/// Measurement switch of the report tests (set before a run, read in `run_geo`): whether the
-/// association forensics are collected. It changes no decision.
+/// Measurement switches of the report tests (set before a run, read in `run_geo`): whether the
+/// association forensics are collected (no decision changes) and whether the tracker restarts
+/// the altitude filter on the reported rate (`alt_restart_on_rate`; off is the default).
+pub(super) static ALT_ON: AtomicBool = AtomicBool::new(false);
 pub(super) static FORENSICS: AtomicBool = AtomicBool::new(false);
 
 /// One plot's association record: (seconds, label, action, selected key, cost, plot altitude).
@@ -453,7 +455,11 @@ pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairO
     } else {
         Vec::new()
     };
-    let mut cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
+    let base = oa_track::TrackerConfig {
+        alt_restart_on_rate: ALT_ON.load(AtomicOrdering::Relaxed),
+        ..DEFAULT_CONFIG
+    };
+    let mut cfg = fusion_config(fusion_tracker_config(&base, &sites));
     cfg.association_forensics = FORENSICS.load(AtomicOrdering::Relaxed);
     cfg.log_assign = true;
     cfg.registration = true;

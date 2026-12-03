@@ -70,6 +70,18 @@ fn alt_var(q: f64) -> f64 {
 
 /// The reports of one run: first at 0 s, every `scan_s`, until `level_s + WINDOW_S`.
 pub fn make(src: Src, rate_fpm: f64, level_s: f64, scan_s: f64, seed: u64) -> Vec<Measurement> {
+    make_with(src, src.quant(), rate_fpm, level_s, scan_s, seed)
+}
+
+/// As [`make`] with the altitude step `quant_ft` instead of the source's.
+pub fn make_with(
+    src: Src,
+    quant_ft: f64,
+    rate_fpm: f64,
+    level_s: f64,
+    scan_s: f64,
+    seed: u64,
+) -> Vec<Measurement> {
     let mut rng = Rng(1000 + seed);
     let off = 13.0 * (seed % 7) as f64;
     let f = frame0();
@@ -99,8 +111,8 @@ pub fn make(src: Src, rate_fpm: f64, level_s: f64, scan_s: f64, seed: u64) -> Ve
             false,
             &mut rng,
         );
-        m.alt_ft = quantise(alt, src.quant()) as i32;
-        m.alt_quant_ft = src.quant() as u16;
+        m.alt_ft = quantise(alt, quant_ft) as i32;
+        m.alt_quant_ft = quant_ft as u16;
         m.vrate_fpm = if src == Src::AdsbRate {
             (vr + 64.0 * rng.normal()).round() as i32
         } else {
@@ -114,6 +126,10 @@ pub fn make(src: Src, rate_fpm: f64, level_s: f64, scan_s: f64, seed: u64) -> Ve
 
 /// Runs `ms` through a tracker with `cfg`; returns the reports from the manoeuvre's start.
 pub fn trace(cfg: &TrackerConfig, src: Src, ms: &[Measurement], level_s: f64) -> Vec<Plot> {
+    trace_q(cfg, src.quant(), ms, level_s)
+}
+
+fn trace_q(cfg: &TrackerConfig, quant_ft: f64, ms: &[Measurement], level_s: f64) -> Vec<Plot> {
     let mut t = tracker_new(cfg).unwrap();
     let mut out = output_new(cfg.out_capacity);
     let mut rows = Vec::new();
@@ -131,7 +147,7 @@ pub fn trace(cfg: &TrackerConfig, src: Src, ms: &[Measurement], level_s: f64) ->
         if since <= 0.0 {
             continue;
         }
-        let var = f64::from(pre.alt_var_ft2) + alt_var(src.quant());
+        let var = f64::from(pre.alt_var_ft2) + alt_var(quant_ft);
         let sigma = var.sqrt();
         let innov = f64::from(m.alt_ft) - f64::from(pre.alt_ft);
         let refused = s1.alt_rejected > s0.alt_rejected;
@@ -344,13 +360,26 @@ pub struct Garble {
     pub rows: usize,
 }
 
-/// One garble cell: source, scan interval, climbing or level, garble probability. Plain data.
+/// What the ADS-B reports of a garble run carry as vertical rate. Plain data.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RateMode {
+    /// The true rate with 64 fpm of noise.
+    True,
+    /// No rate in the report.
+    Absent,
+    /// A rate unrelated to the truth: uniform within +/-6,000 fpm on every report.
+    Wrong,
+}
+
+/// One garble cell: source, scan interval, climbing or level, garble probability, the rate the
+/// ADS-B reports carry. Plain data.
 #[derive(Clone, Copy)]
 pub struct Cell {
     pub src: Src,
     pub scan_s: f64,
     pub climbing: bool,
     pub p: f64,
+    pub rate: RateMode,
 }
 
 /// `runs` runs of `n` reports every `scan_s`, each altitude garbled with probability `p` by a
@@ -361,6 +390,7 @@ pub fn garble_run(cfg: &TrackerConfig, cell: Cell, n: usize, runs: u64, seed0: u
         scan_s,
         climbing,
         p,
+        rate,
     } = cell;
     let mut g = Garble::default();
     for run in 0..runs {
@@ -391,10 +421,10 @@ pub fn garble_run(cfg: &TrackerConfig, cell: Cell, n: usize, runs: u64, seed0: u
             };
             m.alt_ft = quantise(alt, src.quant()) as i32;
             m.alt_quant_ft = src.quant() as u16;
-            m.vrate_fpm = if src == Src::AdsbRate {
-                (tr.vrate_fpm + 64.0 * rng.normal()).round() as i32
-            } else {
-                NONE_I32
+            m.vrate_fpm = match (src == Src::AdsbRate, rate) {
+                (true, RateMode::True) => (tr.vrate_fpm + 64.0 * rng.normal()).round() as i32,
+                (true, RateMode::Wrong) => (12_000.0 * (rng.uniform() - 0.5)).round() as i32,
+                _ => NONE_I32,
             };
             tracker_update(&mut t, &m, &mut out);
             let Some((row, _, _)) = tracker_predict(&t, ADDR, m.toa_ns) else {
@@ -462,6 +492,7 @@ fn garble_report() {
                         scan_s: scan,
                         climbing,
                         p,
+                        rate: RateMode::True,
                     },
                     n,
                     runs,
@@ -486,6 +517,155 @@ fn garble_report() {
                         format!("{}/{}", g.false_rate_rows, g.rows)
                     }
                 );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- off against on
+
+/// The default configuration with the altitude restart on the reported rate on.
+pub fn config_on() -> TrackerConfig {
+    TrackerConfig {
+        alt_restart_on_rate: true,
+        ..DEFAULT_CONFIG
+    }
+}
+
+/// The seed set of a report: `ALT_SEEDS` is A (the set constants are chosen on) or B (the set
+/// they are reported on). Returns the offset added to every seed.
+fn seed_offset() -> u64 {
+    match std::env::var("ALT_SEEDS").as_deref() {
+        Ok("B") => 900_000,
+        _ => 0,
+    }
+}
+
+fn pct(v: &mut [f64], p: f64) -> f64 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    if v.is_empty() {
+        f64::NAN
+    } else {
+        v[((v.len() - 1) as f64 * p).round() as usize]
+    }
+}
+
+/// One cell of the response table for one configuration: median, 95th percentile and largest
+/// seconds to follow, runs that never followed, median and largest peak error.
+fn response_cell(
+    cfg: &TrackerConfig,
+    quant: f64,
+    rate: f64,
+    scan: f64,
+    seeds: u64,
+    off: u64,
+) -> String {
+    let (mut fol, mut peak) = (Vec::new(), Vec::new());
+    let mut never = 0;
+    let mut runs = 0;
+    for seed in off..off + seeds {
+        // The climb starts at a random moment between two reports.
+        let start = 60.0 + scan * Rng(7919 * seed + 1).uniform();
+        for sign in [1.0, -1.0] {
+            let ms = make_with(Src::AdsbRate, quant, sign * rate, start, scan, seed);
+            let rows = trace_q(cfg, quant, &ms, start);
+            let sm = summarise(&rows, ALT0_FT + 13.0 * (seed % 7) as f64);
+            runs += 1;
+            peak.push(sm.peak_err_ft);
+            match sm.follow_s {
+                Some(x) => fol.push(x),
+                None => never += 1,
+            }
+        }
+    }
+    let fmax = fol.iter().copied().fold(0.0, f64::max);
+    format!(
+        "{:>5.1} {:>5.1} {:>5.1} {:>3}/{:<3} {:>5.0} {:>5.0}",
+        pct(&mut fol, 0.5),
+        pct(&mut fol, 0.95),
+        fmax,
+        never,
+        runs,
+        pct(&mut peak, 0.5),
+        peak.iter().copied().fold(0.0, f64::max)
+    )
+}
+
+/// ADS-B with a vertical rate, level then a climb or descent starting at a random moment between
+/// reports, off against on, same seeds: seconds from the start until the tracker's altitude is
+/// within 150 ft of the report (300 ft or more from the level), and the peak error.
+#[test]
+#[ignore = "report: run with --ignored --nocapture"]
+fn alt_restart_response_report() {
+    let off = seed_offset();
+    let (c0, c1) = (DEFAULT_CONFIG, config_on());
+    println!("seeds +{off}, 40 seeds x climb and descent; follow med/p95/max s, never/runs, peak med/max ft");
+    println!(
+        "{:>4} {:>4} {:>5} | {:^41} | {:^41}",
+        "scan", "q_ft", "fpm", "off", "on"
+    );
+    for scan in [1.0, 2.0, 5.0, 10.0] {
+        for quant in [25.0, 100.0] {
+            for rate in [500.0, 1000.0, 1500.0, 2000.0, 3000.0, 6000.0] {
+                println!(
+                    "{:>4.0} {:>4.0} {:>5.0} | {} | {}",
+                    scan,
+                    quant,
+                    rate,
+                    response_cell(&c0, quant, rate, scan, 40, off),
+                    response_cell(&c1, quant, rate, scan, 40, off)
+                );
+            }
+        }
+    }
+}
+
+/// Garbled single altitudes, off against on, same seeds and the same garbles: 24,000 reports a
+/// cell. wrongRS is garbled altitudes more than 500 ft off the truth that the track followed to
+/// within 150 ft; longest is the longest stretch with the track more than 500 ft wrong.
+#[test]
+#[ignore = "report: run with --ignored --nocapture"]
+fn alt_restart_garble_report() {
+    let off = seed_offset();
+    let (c0, c1) = (DEFAULT_CONFIG, config_on());
+    println!(
+        "seeds +{off}; per cell 12 runs x 2,000 reports; wrongRS/longest_s/peak_ft/n>1000/rms_ft, off | on"
+    );
+    for scan in [1.0, 5.0, 10.0] {
+        for climbing in [false, true] {
+            for rate in [RateMode::True, RateMode::Absent, RateMode::Wrong] {
+                for p in [0.01, 0.05] {
+                    let cell = Cell {
+                        src: Src::AdsbRate,
+                        scan_s: scan,
+                        climbing,
+                        p,
+                        rate,
+                    };
+                    let f = |g: &Garble| {
+                        format!(
+                            "{:>4}/{:>5.0}/{:>5.0}/{:>4}/{:>6.1}",
+                            g.wrong_restarts,
+                            g.longest_wrong_s,
+                            g.peak_err_ft,
+                            g.plots_over_1000,
+                            (g.sum_sq_err / g.plots.max(1) as f64).sqrt()
+                        )
+                    };
+                    let a = garble_run(&c0, cell, 2_000, 12, 77 + off);
+                    let b = garble_run(&c1, cell, 2_000, 12, 77 + off);
+                    println!(
+                        "scan {:>2.0} {:<5} rate {:<6} p {:>2.0}% reports {} garbled {:>5} | {} | {}",
+                        scan,
+                        if climbing { "climb" } else { "level" },
+                        format!("{rate:?}"),
+                        p * 100.0,
+                        a.plots,
+                        a.garbled,
+                        f(&a),
+                        f(&b)
+                    );
+                }
             }
         }
     }
