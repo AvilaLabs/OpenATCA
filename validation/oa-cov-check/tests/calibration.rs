@@ -839,6 +839,9 @@ struct World<'a> {
     trajs: &'a [Traj],
 }
 
+/// Samples of (stated r95 m, error m, track id) by (variant, source, range class, settled).
+type R95Samples = BTreeMap<(usize, usize, usize, usize), Vec<(f64, f64, u64)>>;
+
 /// Everything accumulated over all worlds. Plain data.
 #[derive(Default)]
 struct Store {
@@ -846,7 +849,7 @@ struct Store {
     seeds: BTreeMap<(u64, usize, usize), Acc>,
     look: BTreeMap<(usize, usize, usize, usize), Acc>,
     lookc: BTreeMap<(usize, usize, usize, usize), Acc>,
-    r95: BTreeMap<(usize, usize, usize, usize), Vec<(f64, f64, u64)>>,
+    r95: R95Samples,
     vage: BTreeMap<(usize, usize), VAge>,
     refused: BTreeMap<&'static str, u64>,
     offered: u64,
