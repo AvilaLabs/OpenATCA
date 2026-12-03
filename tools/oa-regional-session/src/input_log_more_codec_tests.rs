@@ -681,7 +681,7 @@ fn quarantine_text_and_registry_bounds_are_exact() {
     let registry_err = CodecError::BadValue("registry length");
     assert_eq!(
         put(ack(InputSource::Adaptation, vec![1; 65_537], "")),
-        Err(registry_err.clone())
+        Err(registry_err)
     );
     let head = B::default().u8(1).u16(1).u64(1).u64(1).u64(1);
     refuses(

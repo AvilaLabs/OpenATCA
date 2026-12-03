@@ -1073,12 +1073,14 @@ frame of their feed has been fed (as the ADS-B table is).
     reason and goes on; a running session never stops for a size.
   - **Reach.** The sizes reach the data blocks and their notices, the strip rows and notices, the safety lines, the lost
     notice, the legend and map labels, the ownership line, the status area, the final-monitor and terrain markers and the
-    conflict-alert status line. Rows with no size in the library (the two alert lists, the pair label, the coast list, the
+    conflict-alert status line, and the data block row pitch. Rows with no size in the library (the two alert lists, the pair label, the coast list, the
     stamp line, the raw display and the controller-tool and interaction rows) stay at today's sizes and are named here.
   - **Log.** The session's input log carries the profile as record 25, once before the first cutoff, so a replay gives the
     same frames.
-  - **Open.** The session command line does not take the file yet; the record and the session call exist, the scope replay
-    takes it.
+  - **Command line.** `--position-profile FILE` and `--frame-size WxH` (the session's own 800 x 600 frame when absent).
+    A profile on a frame that cannot hold its rows is refused before the first frame. The position is applied through
+    the log record when the run has a log; a replay takes it from the log and is given the same `--frame-size`.
+  - **Open.** The two alert lists, the pair label and the stamp line stay at today's sizes.
 
 ## Controller interaction (oa-display)
 

@@ -5573,12 +5573,16 @@ fn refresh_block_groups(
             .y
             .get(start)
             .ok_or("missing block y coordinate")?;
+        // The rows' pitch follows the block's text size (14 px at 10 px).
+        let pitch = oa_display::core::traffic::block_pitch(
+            *list.texts.size.get(start).ok_or("missing block row size")?,
+        );
         for row in start..end {
             let offset = i32::try_from(row - start).map_err(|_| "block row offset")?;
             let expected_y = y
                 .checked_add(
                     offset
-                        .checked_mul(14 * 16)
+                        .checked_mul(pitch * 16)
                         .ok_or("block row pitch overflow")?,
                 )
                 .ok_or("block row y overflow")?;
