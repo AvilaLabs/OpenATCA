@@ -4,6 +4,8 @@
 
 use crate::flight::{AdapterRefusal, FlightApplyOutcome};
 use crate::input_log_state::state_digest;
+use crate::route::RouteRefusal;
+use crate::runtime::{FlightEvidence, VerticalNote};
 use oa_display::core::safety::{FeedState, FeedStatus};
 use oa_display::interaction::{FlightIdentity, TargetView};
 use oa_flight::Outcome;
@@ -43,6 +45,7 @@ fn base() -> RegionalFrame {
     frame.surveillance.feeds.clear();
     frame.controller_views.clear();
     frame.flight_operations.clear();
+    frame.flights.clear();
     frame
 }
 
@@ -96,6 +99,18 @@ fn lost(n: u8) -> AltLost {
         lon_e7: -870_000_000 + i32::from(n),
         flags: 2,
         ground: 0,
+    }
+}
+
+fn evidence_row(n: u8) -> FlightEvidence {
+    FlightEvidence {
+        address: 0xabc000 + u32::from(n),
+        claimants: usize::from(n),
+        view: None,
+        trajectory: None,
+        vertical_profile: u32::from(n),
+        vertical_note: VerticalNote::None,
+        refusal: None,
     }
 }
 
@@ -163,6 +178,7 @@ fn full() -> RegionalFrame {
     s.feeds = vec![feed(1), feed(2)];
     frame.controller_views = vec![view(1), view(2)];
     frame.flight_operations = vec![operation(1), operation(2)];
+    frame.flights = vec![evidence_row(1), evidence_row(2)];
     frame
 }
 
@@ -174,7 +190,7 @@ trait Nudge {
 macro_rules! nudge_int {
     ($($t:ty),+) => { $( impl Nudge for $t { fn nudge(self) -> Self { self ^ 1 } } )+ };
 }
-nudge_int!(u8, u16, u32, i32, i64);
+nudge_int!(u8, u16, u32, i32, i64, usize);
 
 impl Nudge for bool {
     fn nudge(self) -> Self {
@@ -613,4 +629,46 @@ fn the_digest_leaves_the_frame_as_it_found_it() {
     assert_eq!(lens.3, frame.surveillance.feeds.len());
     assert_eq!(lens.4, frame.surveillance.ca_suppressed.len());
     assert_eq!(state_digest(&mut frame), first);
+}
+
+// REQ: OA-REG-006
+#[test]
+fn every_field_of_a_flight_evidence_row_is_in_the_state_digest() {
+    every_field_counts_at!(
+        FlightEvidence,
+        |f| &mut f.flights[0],
+        [address, claimants, vertical_profile],
+        nested [view, trajectory, vertical_note, refusal]
+    );
+    all_distinct(
+        |f, note| f.flights[0].vertical_note = note,
+        &[
+            VerticalNote::None,
+            VerticalNote::Static("a"),
+            VerticalNote::Static("b"),
+            VerticalNote::Static(""),
+            VerticalNote::RouteInputUnavailable,
+            VerticalNote::Refused(oa_flight::trajectory::Refusal::RouteTooLong),
+            VerticalNote::Refused(oa_flight::trajectory::Refusal::WorkLimit),
+        ],
+        "vertical note",
+    );
+    all_distinct(
+        |f, refusal| f.flights[0].refusal = refusal,
+        &[
+            None,
+            Some(RouteRefusal::Static("")),
+            Some(RouteRefusal::Static("x")),
+            Some(RouteRefusal::Static("y")),
+        ],
+        "route refusal and none",
+    );
+    let frame = full();
+    let before = digest(&frame);
+    let mut swapped = frame.clone();
+    swapped.flights.swap(0, 1);
+    assert_ne!(digest(&swapped), before, "flights reordered");
+    let mut shorter = frame.clone();
+    shorter.flights.truncate(1);
+    assert_ne!(digest(&shorter), before, "flights shortened");
 }

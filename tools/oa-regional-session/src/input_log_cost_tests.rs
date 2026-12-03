@@ -322,7 +322,7 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
         mean(&old), mean(&sum), mean(&added), mean(&added) - mean(&sum), mean(&total), debug_bytes * 2,
     ));
     out.push_str(&format!(
-        "  most open alerts in one frame: {open_alerts}\n{breakdown}"
+        "  bytes hashed per canonical list, last frame: {list_sizes:?}\n  most open alerts in one frame: {open_alerts}\n{breakdown}"
     ));
     out
 }

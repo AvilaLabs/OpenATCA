@@ -8,11 +8,12 @@
 //! until it is written here.
 
 use crate::flight::{AdapterRefusal, FlightApplyOutcome};
-use crate::runtime::RegionalFrame;
+use crate::runtime::{FlightEvidence, RegionalFrame, VerticalNote};
 use crate::surveillance::ObservedTrack;
 use oa_ca::{Alert, AltLost};
 use oa_display::core::safety::{FeedState, FeedStatus};
 use oa_display::interaction::{FlightIdentity, TargetView};
+use oa_flight::trajectory::VerticalProfileOutput;
 use oa_flight::Outcome;
 use oa_safety::inhibit::Suppressed;
 use oa_safety::net::NetId;
@@ -225,6 +226,60 @@ fn option<T>(w: &mut DigestWriter, value: &Option<T>, write: fn(&mut DigestWrite
     }
 }
 
+/// A value's `Debug` text, then a 0xFF byte, which valid UTF-8 never holds: the text needs no
+/// length, and the next field cannot run into it.
+fn text<T: std::fmt::Debug + ?Sized>(w: &mut DigestWriter, value: &T) {
+    // The sink never fails.
+    let _ = write!(w, "{value:?}");
+    w.u8(0xFF);
+}
+
+/// An optional value kept as text: a tag byte, then its text only when present.
+fn option_text<T: std::fmt::Debug>(w: &mut DigestWriter, value: &Option<T>) {
+    match value {
+        None => w.u8(0),
+        Some(inner) => {
+            w.u8(1);
+            text(w, inner);
+        }
+    }
+}
+
+/// One flight evidence row with the profile its index resolves to, as the frame's text prints
+/// it. The row's own fields are bytes. The plan view, the trajectory, a route refusal, a refusal
+/// code and the resolved profile are nested types that stay text, and are present only for a
+/// flight that matched a plan.
+fn flight_row(w: &mut DigestWriter, row: &FlightEvidence, profile: Option<&VerticalProfileOutput>) {
+    let FlightEvidence {
+        address,
+        claimants,
+        view,
+        trajectory,
+        vertical_profile,
+        vertical_note,
+        refusal,
+    } = row;
+    w.u32(*address);
+    w.u64(u64::try_from(*claimants).unwrap_or(u64::MAX));
+    option_text(w, view);
+    option_text(w, trajectory);
+    w.u32(*vertical_profile);
+    match vertical_note {
+        VerticalNote::None => w.u8(0),
+        VerticalNote::Static(words) => {
+            w.u8(1);
+            bytes(w, words.as_bytes());
+        }
+        VerticalNote::RouteInputUnavailable => w.u8(2),
+        VerticalNote::Refused(code) => {
+            w.u8(3);
+            text(w, code);
+        }
+    }
+    option_text(w, refusal);
+    option_text(w, &profile);
+}
+
 fn identity(w: &mut DigestWriter, value: &FlightIdentity) {
     let FlightIdentity {
         gufi,
@@ -364,6 +419,7 @@ struct Lists {
     feeds: Vec<FeedStatus>,
     controller_views: Vec<TargetView>,
     flight_operations: Vec<FlightApplyOutcome>,
+    flights: Vec<FlightEvidence>,
 }
 
 impl Lists {
@@ -380,6 +436,7 @@ impl Lists {
             feeds: std::mem::take(&mut s.feeds),
             controller_views: std::mem::take(&mut frame.controller_views),
             flight_operations: std::mem::take(&mut frame.flight_operations),
+            flights: std::mem::take(&mut frame.flights),
         }
     }
 
@@ -396,6 +453,7 @@ impl Lists {
             feeds,
             controller_views,
             flight_operations,
+            flights,
         } = self;
         let s = &mut frame.surveillance;
         s.tracks = tracks;
@@ -407,6 +465,7 @@ impl Lists {
         s.feeds = feeds;
         frame.controller_views = controller_views;
         frame.flight_operations = flight_operations;
+        frame.flights = flights;
     }
 }
 
@@ -414,6 +473,7 @@ impl Lists {
 #[cfg(test)]
 pub(crate) fn list_bytes(frame: &mut RegionalFrame) -> Vec<(&'static str, u64)> {
     let lists = Lists::take(frame);
+    let vertical = &frame.vertical_profiles;
     let size = |write: &dyn Fn(&mut DigestWriter)| {
         let mut w = DigestWriter::new();
         write(&mut w);
@@ -471,6 +531,10 @@ pub(crate) fn state_digest(frame: &mut RegionalFrame) -> [u8; 32] {
     list(&mut w, &lists.feeds, feed);
     list(&mut w, &lists.controller_views, target_view);
     list(&mut w, &lists.flight_operations, flight_apply);
+    w.len(lists.flights.len());
+    for row in &lists.flights {
+        flight_row(&mut w, row, frame.vertical_profile(row));
+    }
     // The rest of the frame as text; the lists above print as empty. The sink never fails.
     let _ = write!(w, "{:?}", &*frame);
     let digest = w.finish();
