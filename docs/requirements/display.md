@@ -1011,7 +1011,8 @@ frame of their feed has been fed (as the ADS-B table is).
     against changes. A climb or descent to a new altitude raises nothing, and an update with no
     altitude neither raises nor clears.
   - **Limits.** The 300 ft and the two updates are placeholders until sourced, and so is the tag's
-    text. Only an aircraft with a corroborated flight view is judged. Tagged blocks are counted
+    text. Only an aircraft with a corroborated flight view is judged, and not while its assigned or
+    interim altitude is in doubt (OA-FLT-045). Tagged blocks are counted
     (`altitude_deviation_tracks`). The tag is display only and reaches no alert decision.
 - **OA-DSP-119** Two or more tracks of one frame with the same discrete Mode A code, each observed
   within 30 s, carry `DUP` and are counted (`duplicate_code_tracks`), on the map area or off it.
