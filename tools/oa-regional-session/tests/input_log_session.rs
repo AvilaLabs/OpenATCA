@@ -24,6 +24,7 @@ fn options(profile: RegionalCliProfile) -> RegionalSessionOptions {
         recorded_hour: None,
         review_view: None,
         display: Default::default(),
+        route_conform: None,
     }
 }
 
@@ -154,6 +155,7 @@ fn the_committed_real_excerpt_through_the_cli_replays_from_its_file() {
         recorded_hour: Some(window),
         review_view: None,
         display: Default::default(),
+        route_conform: None,
     };
     let log = dir.join("input.oalog");
     run_session_with_radar(
@@ -234,6 +236,7 @@ fn the_whole_five_minute_excerpt_through_the_cli_replays_from_its_file() {
         recorded_hour: Some(window),
         review_view: None,
         display: Default::default(),
+        route_conform: None,
     };
     let log = dir.join("input.oalog");
     run_session_with_radar(
@@ -411,4 +414,73 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&free);
+}
+
+fn route_options() -> RegionalSessionOptions {
+    RegionalSessionOptions {
+        route_conform: Some(oa_regional_session::route_conform::RouteConformSetup {
+            limit_mm: 1_852_000,
+            raise_after: 2,
+            clear_after: 2,
+            gap_s: 3_600,
+            work_cap: 1_000,
+        }),
+        ..options(RegionalCliProfile::Default)
+    }
+}
+
+fn run_with(options: RegionalSessionOptions, dir: &std::path::Path) -> PathBuf {
+    let log = dir.join("input.oalog");
+    run_session_with_radar(
+        SessionInput {
+            bytes: synthetic_rows().as_bytes(),
+            radar: None,
+            input_log: Some(&log),
+        },
+        &dir.join("out"),
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        None,
+        options,
+        None,
+    )
+    .expect("logged session runs");
+    log
+}
+
+// A run with the five settings logs them once, as the first thing the replay needs, and the
+// replay from the file gives the same evidence; a run without them has no such record.
+// REQ: OA-FLT-062
+#[test]
+fn the_route_settings_are_logged_and_replay_with_identical_evidence_and_are_absent_without() {
+    let dir = temp("route");
+    let log = run_with(route_options(), &dir);
+    let evidence = evidence_path(&log);
+    let report = replay_input_log(
+        &log,
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        route_options(),
+        Some(&evidence),
+    )
+    .expect("replay from disk matches the live evidence");
+    assert!(report.contains("replay matches live evidence"), "{report}");
+    let lines = String::from_utf8(oa_sealed::read(&evidence).unwrap()).unwrap();
+    assert_eq!(
+        lines.matches("route conformance on").count(),
+        1,
+        "the settings are one record"
+    );
+    // A run without the settings logs no such record, and its log is the shorter by that record.
+    let plain_dir = temp("route-plain");
+    let plain_log = run_with(options(RegionalCliProfile::Default), &plain_dir);
+    let plain = String::from_utf8(oa_sealed::read(evidence_path(&plain_log)).unwrap()).unwrap();
+    assert!(!plain.contains("route conformance on"));
+    let (with, without) = (
+        oa_sealed::read(&log).unwrap(),
+        oa_sealed::read(&plain_log).unwrap(),
+    );
+    assert!(with.len() > without.len());
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&plain_dir);
 }

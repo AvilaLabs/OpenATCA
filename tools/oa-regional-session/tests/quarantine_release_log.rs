@@ -25,6 +25,7 @@ fn options() -> RegionalSessionOptions {
         recorded_hour: None,
         review_view: None,
         display: Default::default(),
+        route_conform: None,
     }
 }
 

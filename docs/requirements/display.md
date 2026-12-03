@@ -1061,6 +1061,16 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Open.** A data block can be drawn over the stamp line, and an alert mark can stand under an alert list row. The
     first needs a change to two pinned pictures, so it waits for the owner.
 
+- **OA-DSP-126** An aircraft whose route conformance alert is raised (OA-FLT-062) carries a solid red `RTE` on its data
+  block, after `ALT`, beside `CA` and `LA` and never in place of them. It is drawn only when an alert is raised, so a
+  frame without one is the same pixels as before.
+  - **Status.** Whenever a route alert is raised, the track-loss row names the aircraft, up to 3 by the ident the data
+    block uses (the callsign, else the address) and then `+n` for the rest: `RTE UAL12 AAL345 DAL8 +2`. Longest raised
+    first, then by address. It is drawn whether or not a block is drawn, so a hidden or unplaced block cannot hide an
+    alert, and it leads the row, cut at whole names to what the row and any lead line leave. When an alert ends because
+    the route was amended, the next cutoff's row says `RTE ENDED UAL12 ROUTE CHANGED`, once. When flights were put off,
+    `ROUTE CHECK 40 PUT OFF` follows. With the feature off, or nothing to say, the row is as before.
+  - **Limits.** The text `RTE` is our own choice. The tag is display only and reaches no alert decision.
 - **OA-DSP-127** The regional session and the scope replay take an optional position profile (`--position-profile FILE`: lines
   `pitch_um`, `distance_mm` and `brightness_pct`, the first two required). Without one every frame, log and digest is
   today's byte for byte.

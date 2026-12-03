@@ -591,6 +591,13 @@ fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
             manual_handoff_ref: "manual-case-51".to_owned(),
             registry: ALERT_REGISTRY.to_vec(),
         })),
+        LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
+            limit_mm: u32::MAX,
+            raise_after: 255,
+            clear_after: 1,
+            gap_s: u32::MAX,
+            work_cap: u16::MAX,
+        }),
         LogInput::Step {
             batch: step(30),
             stamp: crate::entry_audit::Stamp {

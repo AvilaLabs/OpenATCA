@@ -1128,6 +1128,8 @@
     "OA-DSP-123",
     "OA-DSP-124",
     "OA-DSP-127",
+    "OA-FLT-062",
+    "OA-DSP-126",
     "OA-DSP-129"
   ],
   "non_safety_requirement_assessments": [
@@ -7220,12 +7222,13 @@
         "OA-DSP-123",
         "OA-DSP-124",
         "OA-DSP-127",
+        "OA-DSP-126",
         "OA-DSP-129"
       ],
       "source_refs": [
         {
           "document": "REQUIREMENTS.md",
-          "locator": "OA-DSP-122 through OA-DSP-124 in the owning functional sections"
+          "locator": "OA-DSP-122 through OA-DSP-126 in the owning functional sections"
         }
       ],
       "verification_refs": [
@@ -7333,6 +7336,31 @@
           "requirement_id": "OA-DSP-127",
           "file": "tools/oa-regional-session/tests/position_session.rs",
           "test_name": "a_profile_on_the_default_frame_is_refused_by_name_and_no_profile_still_runs"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_route_deviation_shows_the_rte_tag_and_the_status_lines_and_a_run_without_the_settings_shows_neither"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_rte_tag_follows_alt_and_a_frame_without_it_is_unchanged"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "the_route_lines_fit_the_track_loss_row_at_its_width_with_the_longest_names"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "an_amended_route_ends_the_alert_and_says_so_for_one_cutoff"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "the_status_names_the_aircraft_longest_raised_first_then_by_address"
         },
         {
           "requirement_id": "OA-DSP-129",
@@ -9560,7 +9588,8 @@
         "OA-FLT-056",
         "OA-FLT-057",
         "OA-FLT-058",
-        "OA-FLT-059"
+        "OA-FLT-059",
+        "OA-FLT-062"
       ],
       "source_refs": [
         {
@@ -9998,6 +10027,36 @@
           "requirement_id": "OA-FLT-059",
           "file": "crates/oa-route-conform/tests/states.rs",
           "test_name": "a_changed_route_restarts_and_reports_the_end"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "with_a_cap_of_one_and_three_flights_each_is_judged_every_third_cutoff"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "the_flights_judged_in_a_cutoff_are_exactly_the_cap_and_the_rest_are_counted"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "a_setup_is_refused_by_name_and_the_gap_boundary_is_exact"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "an_update_that_is_not_judged_never_ends_an_alert"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/runtime.rs",
+          "test_name": "the_lookup_finds_a_route_and_names_every_way_it_does_not"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/tests/input_log_session.rs",
+          "test_name": "the_route_settings_are_logged_and_replay_with_identical_evidence_and_are_absent_without"
         }
       ],
       "proof_refs": []
@@ -20457,6 +20516,18 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "A position profile that the session does not apply, or applies to a frame too small for it, leaves text too small for the viewing distance or cuts a row."
+    },
+    {
+      "id": "OA-FLT-062",
+      "function": "route_conformance",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "A route check that judges the wrong aircraft, is silently starved of work or counts a put-off update as consecutive would miss a deviation or raise a false one."
+    },
+    {
+      "id": "OA-DSP-126",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "A route deviation that is raised but not shown, or shown only where the block is not drawn, reaches no controller."
     },
     {
       "id": "OA-DSP-129",
