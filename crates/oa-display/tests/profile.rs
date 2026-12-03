@@ -665,3 +665,80 @@ fn the_fullest_block_with_the_mark_is_never_clipped_at_10_and_17_px() {
         assert!(rows.len() >= 5, "{rows:?}");
     }
 }
+
+// ---- Text sizes ------------------------------------------------------------------------------
+
+#[test]
+fn with_no_profile_every_size_is_todays_constant_by_number() {
+    let t = text_sizes(None).unwrap();
+    assert_eq!(
+        [
+            t.block,
+            t.traffic_notice,
+            t.banner,
+            t.safety_label,
+            t.note,
+            t.strip_note,
+            t.surveillance_lost,
+            t.ca_status,
+            t.map_label,
+            t.legend,
+            t.hidden_legend,
+            t.ownership,
+            t.status_area,
+            t.strip_mode,
+            t.strip_alert,
+            t.strip_safety,
+            t.strip_notice,
+        ],
+        [10, 12, 12, 10, 12, 7, 24, 12, 12, 12, 9, 10, 10, 7, 10, 8, 8]
+    );
+}
+
+#[test]
+fn with_the_default_profile_only_the_strip_safety_row_changes() {
+    let none = text_sizes(None).unwrap();
+    let def = text_sizes(Some(&DEFAULT_PROFILE)).unwrap();
+    assert_eq!(def.strip_safety, 10, "read quickly: 10 px at the default");
+    assert_eq!(
+        TextSizes {
+            strip_safety: 8,
+            ..def
+        },
+        none
+    );
+}
+
+#[test]
+fn at_250_um_600_mm_each_size_meets_its_class() {
+    let p = prof(250, 600);
+    let t = text_sizes(Some(&p)).unwrap();
+    // Read quickly: at least 17. Other: at least 12.
+    for q in [
+        t.block,
+        t.banner,
+        t.surveillance_lost,
+        t.ca_status,
+        t.strip_safety,
+    ] {
+        assert!(q >= 17, "{q}");
+    }
+    for o in [
+        t.traffic_notice,
+        t.safety_label,
+        t.note,
+        t.strip_note,
+        t.map_label,
+        t.legend,
+        t.hidden_legend,
+        t.ownership,
+        t.status_area,
+        t.strip_mode,
+        t.strip_alert,
+        t.strip_notice,
+    ] {
+        assert!(o >= 12, "{o}");
+    }
+    assert_eq!((t.block, t.strip_note, t.surveillance_lost), (17, 12, 24));
+    assert!(text_sizes(Some(&prof(50, 2000))).is_err());
+}

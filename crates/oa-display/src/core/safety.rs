@@ -116,13 +116,13 @@ pub const MAX_BANNER_LINES: usize = 1 + 1 + 2 * oa_safety::net::NET_COUNT + MAX_
 /// line, so it needs no more room.
 const ALSO_LINE_CHARS: usize = 80;
 
-const BANNER_SIZE: u8 = 12;
+pub const BANNER_SIZE: u8 = 12;
 /// Space left at the bottom of the frame for the traffic notices (`TARGETS NOT DRAWN` and the like).
 const BOTTOM_RESERVE: i32 = 48;
 const BANNER_PITCH: i32 = 16;
 const BANNER_X: i32 = 8;
 const BANNER_PAD: i32 = 4;
-const LABEL_SIZE: u8 = 10;
+pub const LABEL_SIZE: u8 = 10;
 /// Longest reason text in an area's label, characters.
 const LABEL_REASON_CHARS: usize = 16;
 
@@ -559,8 +559,8 @@ fn not_provided_line(tb: &mut TextBuf, missing: u8) {
 /// map symbol or data block is under it). Otherwise it sits at the bottom of the frame at size 12:
 /// the same left margin and distance from the bottom as the traffic notices, two notice rows above
 /// them so that a `TARGETS NOT DRAWN` notice never lands on it.
-const NOTE_SIZE: u8 = 12;
-const STRIP_NOTE_SIZE: u8 = 7;
+pub const NOTE_SIZE: u8 = 12;
+pub const STRIP_NOTE_SIZE: u8 = 7;
 /// Gap between the longest data-block notice and the `NOT PROVIDED` line in the strip.
 const STRIP_NOTE_GAP_PX: i32 = 6;
 const NOTE_X: i32 = 8;

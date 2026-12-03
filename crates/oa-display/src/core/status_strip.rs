@@ -15,10 +15,10 @@ use crate::core::text::{
 const STRIP_FIRST_ANCHOR_PX: i32 = crate::core::scene::LEGEND_STRIP_PX as i32 + 2;
 const STRIP_X_PX: i32 = 8;
 const STRIP_LAYER: u8 = 15;
-const MODE_ROW_SIZE: u8 = 7;
-const ALERT_ROW_SIZE: u8 = 10;
-const SAFETY_ROW_SIZE: u8 = 8;
-const DATA_BLOCK_NOTICE_SIZE: u8 = 8;
+pub const MODE_ROW_SIZE: u8 = 7;
+pub const ALERT_ROW_SIZE: u8 = 10;
+pub const SAFETY_ROW_SIZE: u8 = 8;
+pub const DATA_BLOCK_NOTICE_SIZE: u8 = 8;
 const STRIP_ROW_PITCH_PX: u32 = 14;
 const SAFETY_ROW_PITCH_PX: u32 = 12;
 const NOTICE_ROW_PITCH_PX: u32 = 10;

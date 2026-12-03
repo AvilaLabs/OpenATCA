@@ -28,7 +28,7 @@ pub const STATUS_ROWS: usize = 6;
 /// Pixels from the right edge, and from the bottom of the legend strip, to the first row.
 const RIGHT_PX: i32 = 8;
 const TOP_PX: i32 = 8;
-const SIZE: u8 = 10;
+pub const SIZE: u8 = 10;
 const PITCH_PX: i32 = 14;
 const ROW_BYTES: usize = 24;
 

@@ -247,7 +247,7 @@ const EMERGENCY_DX: i32 = 14;
 const EMERGENCY_DY: i32 = -5;
 /// Text rows beyond the block's: the emergency word.
 const EMERGENCY_LINES: usize = 1;
-const NOTICE_SIZE: u8 = 12;
+pub const NOTICE_SIZE: u8 = 12;
 const NOTICE_X: i32 = 8;
 const NOTICE_FROM_BOTTOM: i32 = 22;
 const NOTICE_PITCH: i32 = 14;

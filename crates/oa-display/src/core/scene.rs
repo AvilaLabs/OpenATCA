@@ -132,9 +132,9 @@ const RING_STEPS_NM: [f64; 14] = [
 const SYM: i32 = 4 * 16;
 /// Off-screen margin inside which a primitive is still kept, 1/16 pixel.
 const MARGIN: i32 = 64 * 16;
-const LABEL_SIZE: u8 = 12;
-const LEGEND_SIZE: u8 = 12;
-const HIDDEN_LEGEND_SIZE: u8 = 9;
+pub const LABEL_SIZE: u8 = 12;
+pub const LEGEND_SIZE: u8 = 12;
+pub const HIDDEN_LEGEND_SIZE: u8 = 9;
 /// Rows reserved beyond the points for fixed furniture (rings, legend, centre mark).
 const FURNITURE: usize = 256;
 

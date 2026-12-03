@@ -17,7 +17,7 @@ pub const OWNERSHIP_TEXT_BYTES: usize = 64;
 /// Ownership status text, above map and traffic data.
 pub const LAYER_OWNERSHIP: u8 = 13;
 
-const STATUS_SIZE: u8 = 10;
+pub const STATUS_SIZE: u8 = 10;
 const RIGHT_PAD_PX: i32 = 8;
 const STATUS_TEXT_FROM_BOTTOM_PX: i32 = 42;
 
