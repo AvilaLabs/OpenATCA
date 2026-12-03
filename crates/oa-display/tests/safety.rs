@@ -1834,3 +1834,145 @@ fn the_conflict_alert_status_line_says_what_the_net_and_the_alert_count_say() {
     .unwrap();
     assert_eq!(texts(&draw(&st, 2)), ["CA UNAVAILABLE, 2 ALERTS"]);
 }
+
+// ---- The safety text takes its sizes from TextSizes ---------------------------------------------
+
+mod text_sizes {
+    use super::*;
+    use oa_display::profile::{TextSizes, TEXT_SIZES_TODAY};
+    use oa_display::status_strip::{regional_status_plan, regional_status_plan_with};
+
+    const SEVENTEEN: TextSizes = TextSizes {
+        banner: 17,
+        safety_label: 17,
+        note: 17,
+        strip_note: 17,
+        surveillance_lost: 17,
+        ca_status: 17,
+        strip_safety: 17,
+        ..TEXT_SIZES_TODAY
+    };
+
+    fn digest(spec: &FrameSpec, l: &DisplayList) -> String {
+        let mut buf = vec![0u8; frame_len(spec)];
+        rasterize(l, spec, &mut buf).unwrap();
+        format!("{:?}", frame_digest(spec, &buf).unwrap())
+    }
+
+    fn busy() -> (StateTable, Box<InhibitTable>, Vec<FeedStatus>) {
+        let (mut st, inh, mut feeds) = two_provided();
+        feeds[0].state = FeedState::Lost { age_ms: 60_000 };
+        report(&mut st, NetId::Msaw, degraded_msaw());
+        (st, inh, feeds)
+    }
+
+    fn projection(top_inset: u32) -> Projection {
+        projection_new(ORD.0, ORD.1, 20.0, 1400, 900, top_inset).unwrap()
+    }
+
+    fn spec() -> FrameSpec {
+        FrameSpec {
+            width: 1400,
+            height: 900,
+            stride: 1400 * 4,
+        }
+    }
+
+    #[test]
+    fn at_todays_sizes_the_safety_picture_is_the_no_argument_picture_in_both_placements() {
+        let (st, inh, feeds) = busy();
+        let sc = scene(&st, &inh, &feeds);
+        let inset = regional_status_plan().unwrap().top_inset_px();
+        let (mut a, mut b) = (
+            list_new(safety_caps()).unwrap(),
+            list_new(safety_caps()).unwrap(),
+        );
+        build_safety(&mut a, &projection(LEGEND_STRIP_PX), &sc).unwrap();
+        build_safety_with(&mut b, &projection(LEGEND_STRIP_PX), &sc, &TEXT_SIZES_TODAY).unwrap();
+        assert!(!a.texts.size.is_empty());
+        assert_eq!(digest(&spec(), &a), digest(&spec(), &b));
+        let (mut a, mut b) = (
+            list_new(safety_caps()).unwrap(),
+            list_new(safety_caps()).unwrap(),
+        );
+        build_safety_in_reserved_header(&mut a, &projection(inset), &sc).unwrap();
+        build_safety_in_reserved_header_with(&mut b, &projection(inset), &sc, &TEXT_SIZES_TODAY)
+            .unwrap();
+        assert_eq!(digest(&spec(), &a), digest(&spec(), &b));
+    }
+
+    #[test]
+    fn at_17_px_every_safety_text_is_17_in_both_placements() {
+        let (st, inh, feeds) = busy();
+        let sc = scene(&st, &inh, &feeds);
+        let mut l = list_new(safety_caps()).unwrap();
+        build_safety_with(&mut l, &projection(LEGEND_STRIP_PX), &sc, &SEVENTEEN).unwrap();
+        assert!(l.texts.size.len() >= 3, "{:?}", texts(&l));
+        assert!(l.texts.size.iter().all(|&s| s == 17), "{:?}", l.texts.size);
+        let inset = regional_status_plan_with(&SEVENTEEN)
+            .unwrap()
+            .top_inset_px();
+        let mut l = list_new(safety_caps()).unwrap();
+        build_safety_in_reserved_header_with(&mut l, &projection(inset), &sc, &SEVENTEEN).unwrap();
+        assert!(l.texts.size.len() >= 3, "{:?}", texts(&l));
+        assert!(l.texts.size.iter().all(|&s| s == 17), "{:?}", l.texts.size);
+        // The band reserved for today's sizes is too short for 17 px rows: refused, nothing drawn.
+        let today_inset = regional_status_plan().unwrap().top_inset_px();
+        let mut l = list_new(safety_caps()).unwrap();
+        assert!(build_safety_in_reserved_header_with(
+            &mut l,
+            &projection(today_inset),
+            &sc,
+            &SEVENTEEN
+        )
+        .is_err());
+        assert!(l.texts.size.is_empty());
+    }
+
+    #[test]
+    fn the_inhibition_label_follows_the_label_size() {
+        let (st, mut inh, feeds) = well();
+        let mut cfg = inhibit_config_none();
+        cfg.max_duration_ns[net_index(NetId::Msaw)] = Some(3600 * S);
+        cfg.max_start_ahead_ns = Some(3600 * S);
+        cfg.max_extent_e7 = Some(100_000_000);
+        let r = InhibitRequest {
+            net: NetId::Msaw,
+            vertices: &SQUARE,
+            alt_low_ft: 0,
+            alt_high_ft: 3000,
+            start_ns: NOW - 60 * S,
+            end_ns: NOW + 1800 * S,
+            reason: "RANGE 3",
+            author: "SUP J SMITH",
+        };
+        inhibit_create(&mut inh, &cfg, &r, NOW - 60 * S).unwrap();
+        let sc = scene(&st, &inh, &feeds);
+        for (sizes, label) in [(TEXT_SIZES_TODAY, 10), (SEVENTEEN, 17)] {
+            let mut l = list_new(safety_caps()).unwrap();
+            build_safety_with(&mut l, &projection(LEGEND_STRIP_PX), &sc, &sizes).unwrap();
+            assert_eq!(l.texts.size[0], label);
+        }
+    }
+
+    #[test]
+    fn data_age_surveillance_lost_and_ca_status_follow_their_sizes() {
+        let p = projection(LEGEND_STRIP_PX);
+        for (sizes, note, strip_note, lost, ca) in [
+            (TEXT_SIZES_TODAY, 12, 7, 24, 12),
+            (SEVENTEEN, 17, 17, 17, 17),
+        ] {
+            let mut l = list_new(safety_caps()).unwrap();
+            build_data_age_with(&mut l, &p, Some(NOW), NOW, 5 * S, false, &sizes).unwrap();
+            build_data_age_with(&mut l, &p, Some(NOW), NOW, 5 * S, true, &sizes).unwrap();
+            build_surveillance_lost_with(&mut l, &p, &sizes).unwrap();
+            let (st, inh, _) = well();
+            let place = CaStatusPlace {
+                at: (160, 320),
+                align: ALIGN_RIGHT,
+            };
+            build_ca_status_with(&mut l, &st, &inh, NOW, 0, place, &sizes).unwrap();
+            assert_eq!(l.texts.size, [note, strip_note, lost, ca]);
+        }
+    }
+}

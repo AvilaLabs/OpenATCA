@@ -69,9 +69,10 @@ use crate::core::list::{
     ListCaps, ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT,
 };
 use crate::core::palette;
+use crate::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use crate::core::project::{project, Projection};
 use crate::core::scene::LEGEND_STRIP_PX;
-use crate::core::status_strip::{regional_status_plan, StatusStripPlacement, StatusStripRow};
+use crate::core::status_strip::{regional_status_plan_with, StatusStripPlacement, StatusStripRow};
 use crate::core::text::{
     text_clear, text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str,
     TextBuf, TEXT_BYTES,
@@ -570,14 +571,22 @@ const NOT_PROVIDED_ROW: i32 = 2;
 /// The data-age line sits one row above the stamp line at the bottom right.
 const DATA_AGE_ROW: i32 = 1;
 
+/// How the safety text is placed and sized: in the strip's reserved header or not, and the text
+/// sizes. A7.2: cold, one per build.
+#[derive(Clone, Copy)]
+struct View<'a> {
+    reserved_header: bool,
+    sizes: &'a TextSizes,
+}
+
 fn note_y(proj: &Projection, row: i32) -> i32 {
     px(i32::try_from(proj.height).unwrap_or(i32::MAX))
         .saturating_sub(px(NOTE_FROM_BOTTOM + row * NOTE_PITCH))
 }
 
 /// The y of the strip's data-block notice row, in 1/16 pixel.
-fn strip_note_y() -> Result<i32, DisplayError> {
-    let row = regional_status_plan()?
+fn strip_note_y(sizes: &TextSizes) -> Result<i32, DisplayError> {
+    let row = regional_status_plan_with(sizes)?
         .row(StatusStripRow::DataBlockOmitted)
         .ok_or(DisplayError::BadView(
             "data-block notice row is unavailable",
@@ -587,8 +596,8 @@ fn strip_note_y() -> Result<i32, DisplayError> {
 
 /// The x, 1/16 pixel, where the `NOT PROVIDED` line starts in the strip: clear of the longest
 /// data-block notice the strip can carry.
-fn strip_not_provided_x() -> Result<i32, DisplayError> {
-    let plan = regional_status_plan()?;
+fn strip_not_provided_x(sizes: &TextSizes) -> Result<i32, DisplayError> {
+    let plan = regional_status_plan_with(sizes)?;
     let row = plan
         .row(StatusStripRow::DataBlockOmitted)
         .ok_or(DisplayError::BadView(
@@ -606,7 +615,7 @@ fn draw_not_provided(
     tb: &mut TextBuf,
     missing: u8,
     st: &mut SafetyStats,
-    reserved_header: bool,
+    view: View<'_>,
 ) -> Result<(), DisplayError> {
     if missing == 0 {
         return Ok(());
@@ -614,10 +623,16 @@ fn draw_not_provided(
     // The line is at most 42 bytes and a text holds 128, so it is never clipped.
     not_provided_line(tb, missing);
     st.not_provided = missing.count_ones();
-    let (at, size) = if reserved_header {
-        ((strip_not_provided_x()?, strip_note_y()?), STRIP_NOTE_SIZE)
+    let (at, size) = if view.reserved_header {
+        (
+            (strip_not_provided_x(view.sizes)?, strip_note_y(view.sizes)?),
+            view.sizes.strip_note,
+        )
     } else {
-        ((px(NOTE_X), note_y(proj, NOT_PROVIDED_ROW)), NOTE_SIZE)
+        (
+            (px(NOTE_X), note_y(proj, NOT_PROVIDED_ROW)),
+            view.sizes.note,
+        )
     };
     push_text(
         l,
@@ -685,6 +700,27 @@ pub fn build_data_age(
     frozen_limit_ns: i64,
     reserved_header: bool,
 ) -> Result<bool, DisplayError> {
+    build_data_age_with(
+        l,
+        proj,
+        data_ns,
+        now_ns,
+        frozen_limit_ns,
+        reserved_header,
+        &TEXT_SIZES_TODAY,
+    )
+}
+
+/// [`build_data_age`] with the line drawn at `sizes.note` (`sizes.strip_note` in the strip).
+pub fn build_data_age_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    data_ns: Option<i64>,
+    now_ns: i64,
+    frozen_limit_ns: i64,
+    reserved_header: bool,
+    sizes: &TextSizes,
+) -> Result<bool, DisplayError> {
     if frozen_limit_ns <= 0 {
         return Err(DisplayError::BadView("frozen limit must be positive"));
     }
@@ -696,9 +732,9 @@ pub fn build_data_age(
     let alert = data_age_alert(data_ns, now_ns, frozen_limit_ns);
     let right = px(i32::try_from(proj.width).unwrap_or(i32::MAX)).saturating_sub(px(NOTE_X));
     let (at, size) = if reserved_header {
-        ((right, strip_note_y()?), STRIP_NOTE_SIZE)
+        ((right, strip_note_y(sizes)?), sizes.strip_note)
     } else {
-        ((right, note_y(proj, DATA_AGE_ROW)), NOTE_SIZE)
+        ((right, note_y(proj, DATA_AGE_ROW)), sizes.note)
     };
     push_text(
         l,
@@ -721,8 +757,17 @@ pub const SURVEILLANCE_LOST_SIZE: u8 = 24;
 /// the scope area (below the reserved top band). Refused, drawing nothing, when it is wider than
 /// the frame.
 pub fn build_surveillance_lost(l: &mut DisplayList, proj: &Projection) -> Result<(), DisplayError> {
-    let width_px = i64::from(text_width_units(SURVEILLANCE_LOST_TEXT.len()))
-        * i64::from(SURVEILLANCE_LOST_SIZE)
+    build_surveillance_lost_with(l, proj, &TEXT_SIZES_TODAY)
+}
+
+/// [`build_surveillance_lost`] with the word drawn at `sizes.surveillance_lost`.
+pub fn build_surveillance_lost_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    sizes: &TextSizes,
+) -> Result<(), DisplayError> {
+    let size = sizes.surveillance_lost;
+    let width_px = i64::from(text_width_units(SURVEILLANCE_LOST_TEXT.len())) * i64::from(size)
         / i64::from(CAP_HEIGHT);
     if width_px > i64::from(proj.width) || proj.height <= proj.top_inset {
         return Err(DisplayError::BadView(
@@ -736,9 +781,9 @@ pub fn build_surveillance_lost(l: &mut DisplayList, proj: &Projection) -> Result
         l,
         (
             px(centre_x),
-            px(centre_y).saturating_sub(px(i32::from(SURVEILLANCE_LOST_SIZE) / 2)),
+            px(centre_y).saturating_sub(px(i32::from(size) / 2)),
         ),
-        SURVEILLANCE_LOST_SIZE,
+        size,
         ALIGN_CENTRE,
         palette::ALERT,
         LAYER_BANNER,
@@ -757,9 +802,9 @@ struct BannerLayout {
 }
 
 /// Selects the reserved header band only for an explicit caller opt-in.
-fn banner_layout(proj: &Projection, reserved_header: bool) -> Result<BannerLayout, DisplayError> {
-    if reserved_header {
-        let plan = regional_status_plan()?;
+fn banner_layout(proj: &Projection, view: View<'_>) -> Result<BannerLayout, DisplayError> {
+    if view.reserved_header {
+        let plan = regional_status_plan_with(view.sizes)?;
         let first = plan
             .row(StatusStripRow::Safety(0))
             .ok_or(DisplayError::BadView("regional safety row is unavailable"))?;
@@ -786,7 +831,7 @@ fn banner_layout(proj: &Projection, reserved_header: bool) -> Result<BannerLayou
         - i64::from(BOTTOM_RESERVE);
     Ok(BannerLayout {
         x_px: BANNER_X,
-        size: BANNER_SIZE,
+        size: view.sizes.banner,
         pad: BANNER_PAD,
         top_px: i32::try_from(i64::from(proj.top_inset.max(LEGEND_STRIP_PX)) + 8)
             .unwrap_or(i32::MAX),
@@ -861,9 +906,9 @@ fn banner_draw(
     tb: &mut TextBuf,
     targets: &TargetSet,
     st: &mut SafetyStats,
-    reserved_header: bool,
+    view: View<'_>,
 ) -> Result<(), DisplayError> {
-    let layout = banner_layout(proj, reserved_header)?;
+    let layout = banner_layout(proj, view)?;
     let fit = layout.fit;
     if b.n > fit {
         // The last visible line says how many states are not shown: never silent.
@@ -1172,9 +1217,10 @@ fn build_inner(
     proj: &Projection,
     s: &SafetyScene<'_>,
     stats: &mut SafetyStats,
-    reserved_header: bool,
+    view: View<'_>,
 ) -> Result<(), DisplayError> {
-    if reserved_header && proj.top_inset < regional_status_plan()?.top_inset_px() {
+    let reserved_header = view.reserved_header;
+    if reserved_header && proj.top_inset < regional_status_plan_with(view.sizes)?.top_inset_px() {
         return Err(DisplayError::BadView(
             "reserved status header band is too short",
         ));
@@ -1240,7 +1286,7 @@ fn build_inner(
         push_text(
             l,
             (top.0.saturating_add(px(4)), top.1.saturating_add(px(4))),
-            LABEL_SIZE,
+            view.sizes.safety_label,
             ALIGN_LEFT,
             palette::ALERT,
             LAYER_INHIBITION_CAPTION,
@@ -1297,8 +1343,8 @@ fn build_inner(
         banner_insert(&mut b, picture_lines, &tb, stats);
         stats.record_incomplete = true;
     }
-    draw_not_provided(l, proj, &mut tb, not_provided, stats, reserved_header)?;
-    banner_draw(l, proj, &mut b, &mut tb, s.targets, stats, reserved_header)
+    draw_not_provided(l, proj, &mut tb, not_provided, stats, view)?;
+    banner_draw(l, proj, &mut b, &mut tb, s.targets, stats, view)
 }
 
 /// Appends the safety indications to `l`: the inhibition areas in force, then the banner when
@@ -1314,7 +1360,21 @@ pub fn build_safety(
     proj: &Projection,
     s: &SafetyScene<'_>,
 ) -> Result<SafetyStats, DisplayError> {
-    build_safety_with_header_placement(l, proj, s, false)
+    build_safety_with(l, proj, s, &TEXT_SIZES_TODAY)
+}
+
+/// [`build_safety`] with the banner, labels and notes drawn at `sizes`.
+pub fn build_safety_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    s: &SafetyScene<'_>,
+    sizes: &TextSizes,
+) -> Result<SafetyStats, DisplayError> {
+    let view = View {
+        reserved_header: false,
+        sizes,
+    };
+    build_safety_with_header_placement(l, proj, s, view)
 }
 
 /// The layer and text size of the conflict-alert status line.
@@ -1333,6 +1393,37 @@ pub fn build_ca_status(
     alerts: u64,
     at: (i32, i32),
     align: u8,
+) -> Result<(), DisplayError> {
+    let place = CaStatusPlace { at, align };
+    build_ca_status_with(
+        l,
+        states,
+        inhibits,
+        now_ns,
+        alerts,
+        place,
+        &TEXT_SIZES_TODAY,
+    )
+}
+
+/// Where the conflict-alert status line is anchored. A7.2: cold, one per call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaStatusPlace {
+    /// The anchor, 1/16 pixel.
+    pub at: (i32, i32),
+    /// One of the `ALIGN_*` values.
+    pub align: u8,
+}
+
+/// [`build_ca_status`] with the line drawn at `sizes.ca_status`.
+pub fn build_ca_status_with(
+    l: &mut DisplayList,
+    states: &StateTable,
+    inhibits: &InhibitTable,
+    now_ns: i64,
+    alerts: u64,
+    place: CaStatusPlace,
+    sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
     let status = oa_safety::net::net_status(states, inhibits, NetId::ConflictAlert, now_ns);
     let mut line = text_new();
@@ -1354,9 +1445,9 @@ pub fn build_ca_status(
     text_push_str(&mut line, if alerts == 1 { " ALERT" } else { " ALERTS" });
     push_text(
         l,
-        at,
-        CA_STATUS_SIZE,
-        align,
+        place.at,
+        sizes.ca_status,
+        place.align,
         colour,
         LAYER_BANNER,
         text_str(&line),
@@ -1373,22 +1464,36 @@ pub fn build_safety_in_reserved_header(
     proj: &Projection,
     s: &SafetyScene<'_>,
 ) -> Result<SafetyStats, DisplayError> {
-    if proj.top_inset < regional_status_plan()?.top_inset_px() {
+    build_safety_in_reserved_header_with(l, proj, s, &TEXT_SIZES_TODAY)
+}
+
+/// [`build_safety_in_reserved_header`] with the strip drawn at `sizes`.
+pub fn build_safety_in_reserved_header_with(
+    l: &mut DisplayList,
+    proj: &Projection,
+    s: &SafetyScene<'_>,
+    sizes: &TextSizes,
+) -> Result<SafetyStats, DisplayError> {
+    if proj.top_inset < regional_status_plan_with(sizes)?.top_inset_px() {
         return Err(DisplayError::BadView(
             "reserved status header band is too short",
         ));
     }
-    build_safety_with_header_placement(l, proj, s, true)
+    let view = View {
+        reserved_header: true,
+        sizes,
+    };
+    build_safety_with_header_placement(l, proj, s, view)
 }
 
 fn build_safety_with_header_placement(
     l: &mut DisplayList,
     proj: &Projection,
     s: &SafetyScene<'_>,
-    reserved_header: bool,
+    view: View<'_>,
 ) -> Result<SafetyStats, DisplayError> {
     let mut stats = SafetyStats::default();
-    match build_inner(l, proj, s, &mut stats, reserved_header) {
+    match build_inner(l, proj, s, &mut stats, view) {
         Ok(()) => Ok(stats),
         Err(e) => {
             if !l.faulted {
@@ -1400,19 +1505,11 @@ fn build_safety_with_header_placement(
                 };
                 let not_provided = collect_nets(&mut b, &mut tb, s, &mut st);
                 // Best effort, like the banner: the functions not provided stay named.
-                let _ = draw_not_provided(l, proj, &mut tb, not_provided, &mut st, reserved_header);
+                let _ = draw_not_provided(l, proj, &mut tb, not_provided, &mut st, view);
                 safety_display_error_line(&mut tb, &e);
                 banner_insert(&mut b, 0, &tb, &mut st);
                 // Best effort: a failure here leaves the list faulted, which the caller sees.
-                let _ = banner_draw(
-                    l,
-                    proj,
-                    &mut b,
-                    &mut tb,
-                    s.targets,
-                    &mut st,
-                    reserved_header,
-                );
+                let _ = banner_draw(l, proj, &mut b, &mut tb, s.targets, &mut st, view);
             }
             Err(e)
         }
@@ -1430,6 +1527,7 @@ mod banner_tests {
     use super::*;
     use crate::core::project::{projection_new, unproject};
     use crate::core::raster::{frame_len, rasterize, FrameSpec};
+    use crate::core::status_strip::regional_status_plan;
     use crate::core::traffic::{
         build_traffic, caps_add, targets_new, targets_push, traffic_caps, Target, TrafficStyle,
         DEFAULT_STYLE, IDENT_UNKNOWN, NO_IDENT, NO_REACQ, NO_U16,
