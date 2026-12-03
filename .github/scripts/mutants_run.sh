@@ -40,6 +40,7 @@ case "${MUTANTS_SET:-blocking}" in
       --package oa-feed
       --package oa-migration-switch
       --package oa-msaw
+      --package oa-regional-input
       --package oa-runway
       --package oa-safety
       --package oa-sealed

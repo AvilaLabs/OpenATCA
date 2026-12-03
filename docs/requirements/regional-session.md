@@ -323,4 +323,4 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     decoding.
   - **Refusal.** Malformed, non-monotone, incomplete or over-capacity input is refused. A complete
     stream is never claimed for it.
-  - **Tests.** The unit tests in `tools/oa-regional-session/src/recordings_stream.rs`.
+  - **Tests.** The unit tests in `tools/oa-regional-input/src/recordings_stream.rs`.

@@ -4,7 +4,7 @@
   "implementations": {
     "session_writer": "../../../tools/oa-regional-session/src/cli.rs",
     "recording_import_writer": "../../../tools/oa-regional-session/src/bin/regional-recording-import.rs",
-    "recording_serializers": "../../../tools/oa-regional-session/src/recordings.rs",
+    "recording_serializers": "../../../tools/oa-regional-input/src/recordings.rs",
     "operator_frame_writer": "../../../tools/oa-regional-session/src/operator.rs"
   },
   "common_tsv": {

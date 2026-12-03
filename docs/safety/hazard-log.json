@@ -8051,27 +8051,27 @@
         },
         {
           "requirement_id": "OA-MIG-415",
-          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "file": "tools/oa-regional-input/src/recordings_stream.rs",
           "test_name": "bounded_segment_merge_streams_messages_in_receipt_order"
         },
         {
           "requirement_id": "OA-MIG-415",
-          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "file": "tools/oa-regional-input/src/recordings_stream.rs",
           "test_name": "declared_window_counts_and_skips_physical_prefix_and_suffix"
         },
         {
           "requirement_id": "OA-MIG-415",
-          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "file": "tools/oa-regional-input/src/recordings_stream.rs",
           "test_name": "nonmonotone_segment_refuses_before_claiming_full_stream"
         },
         {
           "requirement_id": "OA-MIG-415",
-          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "file": "tools/oa-regional-input/src/recordings_stream.rs",
           "test_name": "normalized_stream_carries_sequences_and_exact_receive_provenance"
         },
         {
           "requirement_id": "OA-MIG-415",
-          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "file": "tools/oa-regional-input/src/recordings_stream.rs",
           "test_name": "source_coverage_reports_unobserved_prefix_without_erasing_available_rows"
         },
         {
@@ -10174,7 +10174,7 @@
         },
         {
           "requirement_id": "OA-REG-017",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "fixm_capacity_and_receipt_group_losses_are_separate_and_later_frame_survives"
         },
         {
@@ -10239,12 +10239,12 @@
         },
         {
           "requirement_id": "OA-FLT-045",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "doubt_operation_maps_to_a_normalized_event_and_is_never_unknown"
         },
         {
           "requirement_id": "OA-FLT-045",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "sfdps_doubt_operation_is_emitted_serialized_applied_and_reaches_the_view"
         },
         {
@@ -12054,22 +12054,22 @@
         },
         {
           "requirement_id": "OA-REG-027",
-          "file": "tools/oa-regional-session/src/input.rs",
+          "file": "tools/oa-regional-input/src/input.rs",
           "test_name": "the_shared_altitude_bounds_are_minus_2000_to_100000_inclusive"
         },
         {
           "requirement_id": "OA-REG-027",
-          "file": "tools/oa-regional-session/src/input.rs",
+          "file": "tools/oa-regional-input/src/input.rs",
           "test_name": "a_parsed_altitude_outside_the_bounds_keeps_the_position_and_drops_altitude_and_rate"
         },
         {
           "requirement_id": "OA-REG-027",
-          "file": "tools/oa-regional-session/src/input.rs",
+          "file": "tools/oa-regional-input/src/input.rs",
           "test_name": "a_malformed_altitude_is_still_a_parse_error_and_an_absent_one_is_not_counted"
         },
         {
           "requirement_id": "OA-REG-027",
-          "file": "tools/oa-regional-session/src/input.rs",
+          "file": "tools/oa-regional-input/src/input.rs",
           "test_name": "a_position_without_altitude_round_trips_through_the_serializer"
         },
         {
@@ -12079,7 +12079,7 @@
         },
         {
           "requirement_id": "OA-REG-027",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "the_adapter_keeps_a_row_whose_altitude_is_outside_the_bounds"
         },
         {
@@ -12099,7 +12099,7 @@
         },
         {
           "requirement_id": "OA-REG-029",
-          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "file": "tools/oa-regional-input/src/recordings_stream.rs",
           "test_name": "every_sfdps_count_of_the_adapter_reaches_the_aggregate"
         },
         {
@@ -12119,17 +12119,17 @@
         },
         {
           "requirement_id": "OA-REG-032",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "receipt_group_counters_with_no_event_are_gone_and_the_live_ones_are_driven"
         },
         {
           "requirement_id": "OA-REG-033",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "a_new_aircraft_at_a_full_quality_cache_is_counted_and_tracked_low_quality"
         },
         {
           "requirement_id": "OA-REG-033",
-          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "file": "tools/oa-regional-input/src/recordings_stream.rs",
           "test_name": "every_refusal_count_of_the_adapter_reaches_the_aggregate"
         },
         {
@@ -12571,12 +12571,12 @@
         },
         {
           "requirement_id": "OA-ADSB-176",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "an_adsb_row_squawk_reaches_the_position_event_and_an_invalid_one_is_counted"
         },
         {
           "requirement_id": "OA-REG-025",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "an_adsb_row_squawk_reaches_the_position_event_and_an_invalid_one_is_counted"
         },
         {
@@ -12601,17 +12601,17 @@
         },
         {
           "requirement_id": "OA-REG-026",
-          "file": "tools/oa-regional-session/src/input.rs",
+          "file": "tools/oa-regional-input/src/input.rs",
           "test_name": "a_squawk_group_is_four_octal_digits_and_absent_is_none"
         },
         {
           "requirement_id": "OA-REG-026",
-          "file": "tools/oa-regional-session/src/input.rs",
+          "file": "tools/oa-regional-input/src/input.rs",
           "test_name": "a_squawk_round_trips_exactly_through_the_row_text"
         },
         {
           "requirement_id": "OA-REG-026",
-          "file": "tools/oa-regional-session/src/input.rs",
+          "file": "tools/oa-regional-input/src/input.rs",
           "test_name": "the_octal_text_of_a_code_is_four_digits_up_to_the_limit"
         },
         {
@@ -13447,32 +13447,32 @@
         },
         {
           "requirement_id": "OA-REG-022",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "a_ground_row_above_250_knots_is_ground_unknown_and_counted"
         },
         {
           "requirement_id": "OA-REG-023",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "a_row_more_than_two_seconds_after_receipt_is_refused_and_counted"
         },
         {
           "requirement_id": "OA-REG-030",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "the_first_group_after_an_outage_over_sixty_seconds_is_accepted"
         },
         {
           "requirement_id": "OA-REG-030",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "the_outage_limit_is_inclusive_with_one_step_either_side"
         },
         {
           "requirement_id": "OA-REG-031",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "events_dropped_at_the_cap_make_the_import_incomplete_with_their_count"
         },
         {
           "requirement_id": "OA-REG-031",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "frames_left_unprocessed_at_the_cap_count_as_dropped"
         },
         {
@@ -13482,12 +13482,12 @@
         },
         {
           "requirement_id": "OA-REG-034",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "source_after_receipt_is_counted_per_feed_and_more_than_half_lost_is_incomplete"
         },
         {
           "requirement_id": "OA-REG-034",
-          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "file": "tools/oa-regional-input/src/recordings_stream.rs",
           "test_name": "the_stream_summary_reports_the_per_feed_share_and_flags_a_feed_over_half"
         },
         {
@@ -13497,32 +13497,32 @@
         },
         {
           "requirement_id": "OA-REG-035",
-          "file": "tools/oa-regional-session/src/feed_gap.rs",
+          "file": "tools/oa-regional-input/src/feed_gap.rs",
           "test_name": "an_outage_is_down_then_up_at_the_exact_times_with_one_step_either_side"
         },
         {
           "requirement_id": "OA-REG-035",
-          "file": "tools/oa-regional-session/src/feed_gap.rs",
+          "file": "tools/oa-regional-input/src/feed_gap.rs",
           "test_name": "one_silent_feed_is_marked_while_the_other_feed_keeps_flowing"
         },
         {
           "requirement_id": "OA-REG-035",
-          "file": "tools/oa-regional-session/src/feed_gap.rs",
+          "file": "tools/oa-regional-input/src/feed_gap.rs",
           "test_name": "each_outage_is_marked_once_and_a_feed_never_seen_has_none"
         },
         {
           "requirement_id": "OA-REG-035",
-          "file": "tools/oa-regional-session/src/recordings.rs",
+          "file": "tools/oa-regional-input/src/recordings.rs",
           "test_name": "the_batch_importer_writes_feed_down_and_up_at_the_exact_times"
         },
         {
           "requirement_id": "OA-REG-035",
-          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "file": "tools/oa-regional-input/src/recordings_stream.rs",
           "test_name": "the_window_importer_writes_feed_down_and_up_at_the_exact_times"
         },
         {
           "requirement_id": "OA-REG-035",
-          "file": "tools/oa-regional-session/src/recordings_stream.rs",
+          "file": "tools/oa-regional-input/src/recordings_stream.rs",
           "test_name": "the_batch_and_window_importers_write_identical_feed_rows"
         },
         {
