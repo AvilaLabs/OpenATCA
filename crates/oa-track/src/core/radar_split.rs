@@ -41,10 +41,41 @@ pub const SPLIT_WINDOW: u8 = 16;
 pub const SPLIT_PERSIST: u8 = 3;
 /// Observations in a row without a pair that clear a raised flag.
 pub const SPLIT_CALM_PLOTS: u8 = 3;
-/// The chi-square (2 degrees of freedom) above which a pair counts as apart.
-pub const SPLIT_RAISE_CHI2: f64 = 100.0;
-/// The least distance, metres, between two radars' mean residuals for a pair to count as apart.
-pub const SPLIT_MIN_APART_M: f64 = 100.0;
+/// The chi-square (2 degrees of freedom) above which a pair counts as apart: the 1e-4 quantile.
+pub const SPLIT_RAISE_CHI2: f64 = 18.4;
+/// The track's heading change, degrees, between a radar's last two plots above which its plot is
+/// held out of the means (a turn the filter lags in shows as a residual that is not a bias).
+pub const SPLIT_HOLD_DEG: f64 = 3.0;
+/// The ordinary registration bias of a radar, whose covariance every plot's mean carries and
+/// that a mean over more plots does not shrink.
+pub struct SplitBias {
+    /// Range bias, metres (1 sigma).
+    pub range_m: f64,
+    /// Azimuth bias, degrees (1 sigma).
+    pub az_deg: f64,
+}
+/// The biases the report test applies (up to 50 m and 0.05 degrees per radar).
+pub const SPLIT_BIAS: SplitBias = SplitBias {
+    range_m: 50.0,
+    az_deg: 0.05,
+};
+
+/// The covariance `[ee, en, nn]` in m^2 of a radar's bias at a plot of range `range_m` and
+/// azimuth `az_deg` (degrees clockwise from north): the range bias along the beam and the azimuth
+/// bias, times the range, across it.
+pub fn bias_cov(range_m: f64, az_deg: f64) -> [f64; 3] {
+    let az = az_deg.to_radians();
+    let (s, c) = (oa_math::sin(az), oa_math::cos(az));
+    let along = SPLIT_BIAS.range_m * SPLIT_BIAS.range_m;
+    let across = range_m * SPLIT_BIAS.az_deg.to_radians();
+    let across = across * across;
+    // Along the beam (s, c); across it (c, -s).
+    [
+        along * s * s + across * c * c,
+        (along - across) * s * c,
+        along * c * c + across * s * s,
+    ]
+}
 /// Radars remembered per track.
 pub const SPLIT_RADAR_SLOTS: usize = 4;
 /// Tracks with a record at once, whatever the tracker's capacity.
@@ -86,6 +117,10 @@ struct RadarMean {
     mean: [f64; 2],
     /// Mean plot covariance, `[ee, en, nn]`, m^2.
     cov: [f64; 3],
+    /// Mean bias covariance of the plots, `[ee, en, nn]`, m^2.
+    bias: [f64; 3],
+    /// The track's heading at the radar's newest plot, degrees, if known.
+    heading: Option<f64>,
 }
 
 const FREE_MEAN: RadarMean = RadarMean {
@@ -96,6 +131,8 @@ const FREE_MEAN: RadarMean = RadarMean {
     last_ms: 0,
     mean: [0.0; 2],
     cov: [0.0; 3],
+    bias: [0.0; 3],
+    heading: None,
 };
 
 /// One track's per-radar mean residuals and flag state. Plain data (A7.2: cold, per track).
@@ -112,6 +149,12 @@ pub struct TrackSplit {
     /// [`SPLIT_PERSIST`] of them (what a threshold has to be under for the flag to be up).
     stat_run: f64,
     last_stats: [f64; 3],
+    /// The same two for the statistic without the bias term and with a 100 m floor (the first
+    /// version, kept to report beside the new one).
+    stat_old_run: f64,
+    last_old: [f64; 3],
+    /// The heading change that holds a plot out of the means ([`SPLIT_HOLD_DEG`]).
+    hold_deg: f64,
 }
 
 impl Default for TrackSplit {
@@ -125,20 +168,26 @@ fn offset_ms(base_ns: i64, t_ns: i64) -> Option<i32> {
     i32::try_from(i64::div_euclid(t_ns.checked_sub(base_ns)?, MS)).ok()
 }
 
-/// The chi-square of the difference of two means, 0 when it is not a number or the covariance is
-/// not positive definite (no evidence), with the distance between the means.
-fn pair_stat(a: &RadarMean, b: &RadarMean) -> (f64, f64) {
+/// The chi-square of the difference of two means with the covariance of the two means plus the
+/// two radars' bias covariances (`with_bias`), 0 when it is not a number or the covariance is not
+/// positive definite (no evidence), with the distance between the means.
+fn pair_stat(a: &RadarMean, b: &RadarMean, with_bias: bool) -> (f64, f64) {
     let d = [a.mean[0] - b.mean[0], a.mean[1] - b.mean[1]];
     let apart = oa_math::hypot(d[0], d[1]);
     let (na, nb) = (f64::from(a.n), f64::from(b.n));
     if na <= 0.0 || nb <= 0.0 {
         return (0.0, apart);
     }
-    let c = [
+    let mut c = [
         a.cov[0] / na + b.cov[0] / nb,
         a.cov[1] / na + b.cov[1] / nb,
         a.cov[2] / na + b.cov[2] / nb,
     ];
+    if with_bias {
+        for (k, v) in c.iter_mut().enumerate() {
+            *v += a.bias[k] + b.bias[k];
+        }
+    }
     let det = c[0] * c[2] - c[1] * c[1];
     if !(det > 0.0 && c[0] > 0.0) {
         return (0.0, apart);
@@ -163,7 +212,15 @@ impl TrackSplit {
             freed: FREE_RADAR,
             stat_run: 0.0,
             last_stats: [0.0; 3],
+            stat_old_run: 0.0,
+            last_old: [0.0; 3],
+            hold_deg: SPLIT_HOLD_DEG,
         }
+    }
+
+    /// Sets the heading change, degrees, that holds a plot out of the means (infinite: never).
+    pub fn set_hold_deg(&mut self, deg: f64) {
+        self.hold_deg = deg;
     }
 
     /// Whether the flag is raised.
@@ -183,6 +240,11 @@ impl TrackSplit {
         self.stat_run
     }
 
+    /// [`Self::stat_run`] of the first version: no bias term, pairs under 100 m apart left out.
+    pub fn stat_old_run(&self) -> f64 {
+        self.stat_old_run
+    }
+
     /// Radars with a slot in use.
     pub fn radars_held(&self) -> usize {
         self.slots.iter().filter(|s| s.radar != FREE_RADAR).count()
@@ -200,13 +262,19 @@ impl TrackSplit {
         t_ns: i64,
         period_ns: i64,
         resid: [f64; 2],
-        cov: [f64; 3],
+        covs: [[f64; 3]; 2],
+        heading: Option<f64>,
     ) -> SplitObs {
+        let [cov, bias] = covs;
         let none = SplitObs {
             edge: SplitEdge::Same,
             evicted: false,
         };
-        let finite = resid.iter().chain(cov.iter()).all(|v| v.is_finite());
+        let finite = resid
+            .iter()
+            .chain(cov.iter())
+            .chain(bias.iter())
+            .all(|v| v.is_finite());
         if radar == FREE_RADAR || !finite || cov[0] < 0.0 || cov[2] < 0.0 {
             return none;
         }
@@ -244,6 +312,7 @@ impl TrackSplit {
             },
         };
         let born = self.born;
+        let self_hold = self.hold_deg;
         let mut fresh = false;
         if let Some(s) = at.and_then(|i| self.slots.get_mut(i)) {
             if s.radar != radar {
@@ -255,6 +324,20 @@ impl TrackSplit {
                 };
                 fresh = true;
             }
+            // A turn the filter lags in: this radar's track heading moved since its last plot.
+            let turning = match (s.heading, heading) {
+                (Some(h0), Some(h1)) => {
+                    let d = (h1 - h0 + 540.0).rem_euclid(360.0) - 180.0;
+                    d.abs() > self_hold
+                }
+                _ => false,
+            };
+            s.heading = heading;
+            if now >= s.last_ms && turning {
+                s.last_ms = now;
+                s.period_ms = period_ms;
+                return none;
+            }
             if now >= s.last_ms {
                 if s.n < SPLIT_WINDOW {
                     s.n += 1;
@@ -265,6 +348,9 @@ impl TrackSplit {
                 s.cov[0] += (cov[0] - s.cov[0]) * w;
                 s.cov[1] += (cov[1] - s.cov[1]) * w;
                 s.cov[2] += (cov[2] - s.cov[2]) * w;
+                s.bias[0] += (bias[0] - s.bias[0]) * w;
+                s.bias[1] += (bias[1] - s.bias[1]) * w;
+                s.bias[2] += (bias[2] - s.bias[2]) * w;
                 s.last_ms = now;
                 s.period_ms = period_ms;
             }
@@ -284,8 +370,9 @@ impl TrackSplit {
     }
 
     fn judge(&mut self) -> SplitEdge {
-        // The pair with the largest statistic among those far enough apart and both known.
+        // The pair with the largest statistic among those with both radars known.
         let mut best = 0.0f64;
+        let mut old = 0.0f64;
         let mut best_pair: Option<(u16, u32, u16, u32)> = None;
         let mut any_pair = false;
         let mut rest = self.slots.as_slice();
@@ -295,23 +382,35 @@ impl TrackSplit {
                     continue;
                 }
                 any_pair = true;
-                let (chi2, apart) = pair_stat(a, b);
-                if apart >= SPLIT_MIN_APART_M && chi2 > best {
+                let (chi2, _) = pair_stat(a, b, true);
+                if chi2 > best {
                     best = chi2;
                     best_pair = Some((a.radar, a.born, b.radar, b.born));
+                }
+                let (chi_old, apart) = pair_stat(a, b, false);
+                if apart >= 100.0 && chi_old > old {
+                    old = chi_old;
                 }
             }
             rest = others;
         }
+        let least = |x: [f64; 3]| {
+            let lo = if x[0] < x[1] { x[0] } else { x[1] };
+            if lo < x[2] {
+                lo
+            } else {
+                x[2]
+            }
+        };
         if any_pair {
             self.last_stats = [self.last_stats[1], self.last_stats[2], best];
-            let (x, y, z) = (self.last_stats[0], self.last_stats[1], self.last_stats[2]);
-            let lo = if x < y { x } else { y };
-            self.stat_run = if lo < z { lo } else { z };
+            self.last_old = [self.last_old[1], self.last_old[2], old];
         } else {
             self.last_stats = [0.0; 3];
-            self.stat_run = 0.0;
+            self.last_old = [0.0; 3];
         }
+        self.stat_run = least(self.last_stats);
+        self.stat_old_run = least(self.last_old);
         let conflict = best > SPLIT_RAISE_CHI2;
         if conflict {
             self.run = self.run.saturating_add(1);
@@ -362,7 +461,14 @@ mod tests {
         for i in 0..n {
             for (radar, r) in [(1u16, a), (2u16, b)] {
                 let e = t
-                    .observe(radar, i * P + i64::from(radar) * MS, P, r, COV)
+                    .observe(
+                        radar,
+                        i * P + i64::from(radar) * MS,
+                        P,
+                        r,
+                        [COV, [0.0; 3]],
+                        None,
+                    )
                     .edge;
                 if e != SplitEdge::Same {
                     edges.push((i, e));
@@ -394,40 +500,43 @@ mod tests {
     }
 
     #[test]
-    fn a_pair_under_the_floor_never_raises_however_sure_the_statistic() {
-        // 90 m apart with a tiny covariance: chi-square is huge, the distance is under 100 m.
+    fn the_bias_term_is_added_once_and_is_not_divided_by_the_plot_count() {
+        let mk = |x: f64, n: u8| RadarMean {
+            radar: 1,
+            n,
+            mean: [x, 0.0],
+            cov: [400.0, 0.0, 100.0],
+            bias: [900.0, 0.0, 0.0],
+            ..FREE_MEAN
+        };
+        // C_ee = 400/4 + 400/16 + 900 + 900 = 1925; chi2 = 3600 / 1925 (the nn term is
+        // 100/4 + 100/16 = 31.25, which cancels in a difference along east).
+        let (chi2, _) = pair_stat(&mk(60.0, 4), &mk(0.0, 16), true);
+        assert!((chi2 - 3600.0 / 1925.0).abs() < 1e-9, "{chi2}");
+        // The bias covariance of a plot due north at 100 km: range bias along north, azimuth
+        // bias across (east) of 100,000 m * 0.05 degrees.
+        let b = bias_cov(100_000.0, 0.0);
+        assert_eq!(b[2], 2500.0);
+        assert!((b[0] - (100_000.0 * 0.05f64.to_radians()).powi(2)).abs() < 1e-6);
+        assert!(b[1].abs() < 1e-9);
+        // Due east the two swap.
+        let e = bias_cov(100_000.0, 90.0);
+        assert!((e[0] - 2500.0).abs() < 1e-6);
+        assert!((e[2] - b[0]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_plot_after_a_turn_is_held_out_of_the_means() {
         let mut t = TrackSplit::new();
-        let mut raised = false;
-        for i in 0..40 {
-            for (radar, x) in [(1u16, 45.0), (2u16, -45.0)] {
-                let e = t.observe(
-                    radar,
-                    i * P + i64::from(radar) * MS,
-                    P,
-                    [x, 0.0],
-                    [1.0, 0.0, 1.0],
-                );
-                raised |= e.edge == SplitEdge::Raised;
-            }
+        for i in 0..3 {
+            t.observe(1, i * P, P, [0.0; 2], [COV, [0.0; 3]], Some(90.0));
         }
-        assert!(!raised);
-        // One metre more than the floor, and it does.
-        let mut t = TrackSplit::new();
-        for i in 0..40 {
-            for (radar, x) in [(1u16, 50.5), (2u16, -50.5)] {
-                raised |= t
-                    .observe(
-                        radar,
-                        i * P + i64::from(radar) * MS,
-                        P,
-                        [x, 0.0],
-                        [1.0, 0.0, 1.0],
-                    )
-                    .edge
-                    == SplitEdge::Raised;
-            }
-        }
-        assert!(raised);
+        // 3.1 degrees: held, the count stays 3.
+        t.observe(1, 3 * P, P, [0.0; 2], [COV, [0.0; 3]], Some(93.1));
+        assert_eq!(t.slots[0].n, 3);
+        // 3 degrees from that heading is not a turn.
+        t.observe(1, 4 * P, P, [0.0; 2], [COV, [0.0; 3]], Some(96.0));
+        assert_eq!(t.slots[0].n, 4);
     }
 
     #[test]
@@ -441,8 +550,15 @@ mod tests {
         for i in 20..200 {
             for (radar, r) in [(1u16, [0.0, 0.0]), (2u16, [0.0, 0.0])] {
                 cleared += usize::from(
-                    t.observe(radar, i * P + i64::from(radar) * MS, P, r, COV)
-                        .edge
+                    t.observe(
+                        radar,
+                        i * P + i64::from(radar) * MS,
+                        P,
+                        r,
+                        [COV, [0.0; 3]],
+                        None,
+                    )
+                    .edge
                         == SplitEdge::Cleared,
                 );
             }
@@ -452,7 +568,9 @@ mod tests {
         // A radar silent for more than three of its periods drops out and the flag clears.
         let mut t = TrackSplit::new();
         feed(&mut t, 20, [450.0, 0.0], [-450.0, 0.0]);
-        let e = t.observe(1, 20 * P + 4 * P, P, [450.0, 0.0], COV).edge;
+        let e = t
+            .observe(1, 20 * P + 4 * P, P, [450.0, 0.0], [COV, [0.0; 3]], None)
+            .edge;
         assert_eq!(e, SplitEdge::Cleared);
         assert_eq!(t.radars_held(), 1);
         assert!(!t.frees(2));
@@ -462,24 +580,36 @@ mod tests {
     fn bad_input_is_ignored_and_a_fifth_radar_takes_the_silent_one() {
         let mut t = TrackSplit::new();
         assert_eq!(
-            t.observe(FREE_RADAR, 0, P, [0.0; 2], COV).edge,
+            t.observe(FREE_RADAR, 0, P, [0.0; 2], [COV, [0.0; 3]], None)
+                .edge,
             SplitEdge::Same
         );
         assert_eq!(
-            t.observe(1, 0, P, [f64::NAN, 0.0], COV).edge,
+            t.observe(1, 0, P, [f64::NAN, 0.0], [COV, [0.0; 3]], None)
+                .edge,
             SplitEdge::Same
         );
-        assert_eq!(t.observe(1, 0, 0, [0.0; 2], COV).edge, SplitEdge::Same);
         assert_eq!(
-            t.observe(1, 0, P, [0.0; 2], [-1.0, 0.0, 1.0]).edge,
+            t.observe(1, 0, 0, [0.0; 2], [COV, [0.0; 3]], None).edge,
+            SplitEdge::Same
+        );
+        assert_eq!(
+            t.observe(1, 0, P, [0.0; 2], [[-1.0, 0.0, 1.0], [0.0; 3]], None)
+                .edge,
             SplitEdge::Same
         );
         assert_eq!(t.radars_held(), 0);
         for r in 1..=4u16 {
-            assert!(!t.observe(r, i64::from(r) * MS, P, [0.0; 2], COV).evicted);
+            assert!(
+                !t.observe(r, i64::from(r) * MS, P, [0.0; 2], [COV, [0.0; 3]], None)
+                    .evicted
+            );
         }
         assert_eq!(t.radars_held(), 4);
-        assert!(t.observe(5, 5 * MS, P, [0.0; 2], COV).evicted);
+        assert!(
+            t.observe(5, 5 * MS, P, [0.0; 2], [COV, [0.0; 3]], None)
+                .evicted
+        );
         assert_eq!(t.radars_held(), 4);
     }
 
@@ -493,7 +623,7 @@ mod tests {
             ..FREE_MEAN
         };
         // d = 60 east; C_ee = 400/4 + 400/16 = 125; chi2 = 3600 / 125 = 28.8; apart 60.
-        let (chi2, apart) = pair_stat(&mk(60.0, 4), &mk(0.0, 16));
+        let (chi2, apart) = pair_stat(&mk(60.0, 4), &mk(0.0, 16), false);
         assert_eq!(apart, 60.0);
         assert!((chi2 - 28.8).abs() < 1e-9, "{chi2}");
         // A singular covariance is no evidence.
@@ -501,6 +631,6 @@ mod tests {
             cov: [0.0; 3],
             ..mk(60.0, 4)
         };
-        assert_eq!(pair_stat(&z, &z).0, 0.0);
+        assert_eq!(pair_stat(&z, &z, false).0, 0.0);
     }
 }

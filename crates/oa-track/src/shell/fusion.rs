@@ -99,7 +99,7 @@ use crate::radar::{
     site_check, Bias, Converted, RadarError, RadarGeom, RadarPlot, RadarSite, FT_M, NONE_ALT,
     NONE_CODE, NO_BIAS,
 };
-use crate::radar_split::{SplitEdge, TrackSplit, SPLIT_RECORDS_MAX};
+use crate::radar_split::{bias_cov, SplitEdge, TrackSplit, SPLIT_RECORDS_MAX};
 use crate::registration::{
     reg_bias, reg_new_with, reg_offer, reg_predict, reg_residual, reg_sample, RegSample, RegState,
     Residual,
@@ -3654,7 +3654,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             let (Some(&dj), Some(&p)) = (rs.dec.get(j), rs.plots.get(j)) else {
                 continue;
             };
-            note_plot_residual(f, dj.key, e.radar, &dj.m);
+            note_plot_residual(f, dj.key, e.radar, &dj.m, &p);
             tracker_update(&mut f.tracker, &dj.m, out);
             log_assign(f, p.time_ns, dj.key, p.label, e.radar as u16, dj.how);
             note_plot_scan(f, dj.key, e.radar, p.time_ns);
@@ -3751,6 +3751,8 @@ struct SplitState {
     table: FixedMap<u32, TrackSplit>,
     /// Leave the plots of the later radar of a split track free ([`fusion_set_radar_split`]).
     free_plots: bool,
+    /// The heading change that holds a plot out of the means ([`crate::radar_split::SPLIT_HOLD_DEG`]).
+    hold_deg: f64,
     onsets: u64,
     evicted: u64,
     table_full: u64,
@@ -3782,11 +3784,20 @@ pub fn fusion_set_radar_split(f: &mut Fusion, on: bool, free_plots: bool) {
     f.split = on.then(|| SplitState {
         table: FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2)),
         free_plots,
+        hold_deg: crate::radar_split::SPLIT_HOLD_DEG,
         onsets: 0,
         evicted: 0,
         table_full: 0,
         freed_plots: 0,
     });
+}
+
+/// Sets the heading change, degrees, above which a plot is held out of the radars-split means
+/// (infinite for never). A measurement knob; call after [`fusion_set_radar_split`].
+pub fn fusion_set_radar_split_hold(f: &mut Fusion, deg: f64) {
+    if let Some(s) = f.split.as_mut() {
+        s.hold_deg = deg;
+    }
 }
 
 /// The radars-split detector's counters.
@@ -3808,6 +3819,15 @@ pub fn fusion_split_stat(f: &Fusion, key: u32) -> Option<f64> {
     f.split.as_ref()?.table.get(&key).map(TrackSplit::stat_run)
 }
 
+/// [`fusion_split_stat`] of the first version of the statistic (no bias term, a 100 m floor).
+pub fn fusion_split_stat_old(f: &Fusion, key: u32) -> Option<f64> {
+    f.split
+        .as_ref()?
+        .table
+        .get(&key)
+        .map(TrackSplit::stat_old_run)
+}
+
 /// Whether the plots of `radar` are left free of the track `key` (the detector is on with
 /// `free_plots`, the track's flag is up and `radar` is the later of its disagreeing pair).
 fn split_frees(f: &Fusion, key: u32, radar: usize) -> bool {
@@ -3823,7 +3843,7 @@ fn split_frees(f: &Fusion, key: u32, radar: usize) -> bool {
 /// Notes the residual of a plot of radar `radar` that the radar-only track `key` is about to
 /// take: the plot's position minus the track's predicted position at the plot's time, in metres
 /// east and north, with the plot's covariance. Reads the tracker and changes only the detector.
-fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement) {
+fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p: &RadarPlot) {
     if key < KEY_RADAR_BASE || key == NO_ADDR || f.split.is_none() {
         return;
     }
@@ -3840,6 +3860,10 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement) {
         f64::from(m.lon_e7) / 1.0e7,
     );
     let cov = cov_f64(m.pos_cov_m2);
+    let bias = bias_cov(p.range_m, p.az_deg);
+    let (ve, vn) = (f64::from(row.vel_east_mps), f64::from(row.vel_north_mps));
+    let heading = (oa_math::hypot(ve, vn) > 1.0)
+        .then(|| oa_math::atan2(ve, vn).to_degrees().rem_euclid(360.0));
     let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
     let Some(st) = f.split.as_mut() else {
         return;
@@ -3849,7 +3873,9 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement) {
             let tracker = &f.tracker;
             st.table.retain(|k, _| tracker_has_key(tracker, *k));
         }
-        if st.table.len() >= SPLIT_RECORDS_MAX || !st.table.insert(key, TrackSplit::new()) {
+        let mut fresh = TrackSplit::new();
+        fresh.set_hold_deg(st.hold_deg);
+        if st.table.len() >= SPLIT_RECORDS_MAX || !st.table.insert(key, fresh) {
             st.table_full = st.table_full.saturating_add(1);
             return;
         }
@@ -3857,7 +3883,7 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement) {
     let Some(entry) = st.table.get_mut(&key) else {
         return;
     };
-    let obs = entry.observe(radar16, m.toa_ns, period_ns, [e, n], cov);
+    let obs = entry.observe(radar16, m.toa_ns, period_ns, [e, n], [cov, bias], heading);
     if obs.evicted {
         st.evicted = st.evicted.saturating_add(1);
     }
