@@ -69,9 +69,10 @@ pub(crate) struct BlockGrid {
     /// Width and height of the table in this pass, in entries; zero when the table is off.
     sat_w: usize,
     sat_h: usize,
-    /// What the finished table was built for: the frame's width and height, and how many boxes
-    /// it was offered (listed ones included); `None` while it is empty, being built, or stale.
-    sat_key: Option<(u32, u32, usize)>,
+    /// What the finished table was built for: the frame's width and height, how many boxes it was
+    /// offered (listed ones included) and a 64-bit check over every one of their four edges
+    /// ([`boxes_check`]); `None` while it is empty, being built, or stale.
+    sat_key: Option<(u32, u32, usize, u64)>,
     /// The frame size of the pass in progress.
     frame: (u32, u32),
     entries: Vec<Entry>,
@@ -89,6 +90,21 @@ pub(crate) struct BlockGrid {
     /// Tests: lay blocks out with the exhaustive placement instead of the index.
     #[cfg(test)]
     pub(crate) exhaustive: bool,
+}
+
+/// A 64-bit check over the four edges of every box, in order: each edge is mixed in with a
+/// multiply by the golden-ratio constant and a fold of the high half into the low, so a moved box
+/// or a swapped pair changes it.
+pub(crate) fn boxes_check(boxes: &[TextBounds]) -> u64 {
+    let mut h = 0x9E37_79B9_7F4A_7C15u64;
+    for b in boxes {
+        for edge in [b.x0, b.y0, b.x1, b.y1] {
+            h ^= u64::from(u32::from_ne_bytes(edge.to_ne_bytes()));
+            h = h.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            h ^= h >> 32;
+        }
+    }
+    h
 }
 
 fn cells_across(pixels: u32) -> Result<usize, String> {
@@ -240,17 +256,15 @@ impl BlockGrid {
     }
 
     /// Puts the symbol `boxes` in the pass: those that fit go in the table, the rest are listed
-    /// in the grid under their index. With `unchanged` (the boxes are exactly those of the last
-    /// pass that built the table, on a frame of this size) the finished table is kept, so only
-    /// the boxes it cannot hold are listed. The caller owns that claim; a table built for another
-    /// frame size or another number of boxes is never kept, and is rebuilt.
-    pub(crate) fn list_symbols(
-        &mut self,
-        boxes: &[TextBounds],
-        unchanged: bool,
-    ) -> Result<(), String> {
-        let key = (self.frame.0, self.frame.1, boxes.len());
-        if unchanged && self.sat_w != 0 && self.sat_key == Some(key) {
+    /// in the grid under their index. When the boxes and the frame size are those the finished
+    /// table was built for (the table's stored check, [`boxes_check`], matches) the table is kept
+    /// and only the boxes it cannot hold are listed; any other input rebuilds it. The check is
+    /// 64 bits over the boxes, so a rebuild is skipped wrongly only on a collision of two
+    /// different box sets of the same count and frame size, about 2^-64 for sets that are not
+    /// chosen against the check.
+    pub(crate) fn list_symbols(&mut self, boxes: &[TextBounds]) -> Result<(), String> {
+        let key = (self.frame.0, self.frame.1, boxes.len(), boxes_check(boxes));
+        if self.sat_w != 0 && self.sat_key == Some(key) {
             for (id, &bounds) in boxes.iter().enumerate() {
                 if self.symbol_span(bounds).is_none() {
                     self.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
@@ -951,12 +965,12 @@ mod tests {
         };
         let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
         grid.begin_keeping_symbols(800, 600).unwrap();
-        grid.list_symbols(&boxes, false).unwrap();
+        grid.list_symbols(&boxes).unwrap();
         assert_eq!(symbols_seen(&grid, &boxes, all), 1_444);
         assert_eq!(symbols_seen(&grid, &boxes, overlap), 162);
         assert_eq!(symbols_seen(&grid, &boxes, edge), 342);
         grid.begin_keeping_symbols(800, 600).unwrap();
-        grid.list_symbols(&boxes, true).unwrap();
+        grid.list_symbols(&boxes).unwrap();
         assert_eq!(symbols_seen(&grid, &boxes, all), 1_444);
         assert_eq!(symbols_seen(&grid, &boxes, overlap), 162);
         assert_eq!(symbols_seen(&grid, &boxes, edge), 342);
@@ -968,12 +982,14 @@ mod tests {
         );
     }
 
-    // Mutation killed: keeping the table when the boxes were not declared unchanged, when their
-    // number changed, when the frame changed size, or after a plain `begin`.
-    // Derivation: a table built for one symbol at (100,100) is 361 pixels over the frame. With a
-    // different symbol at (300,300) and `unchanged` false it reads the new one (361 at (300,300),
-    // 0 at (100,100)); the same with a second symbol added reads 722 though `unchanged` is
-    // claimed; a smaller frame and a plain `begin` each rebuild the same way.
+    // Mutation killed: keeping the table when the boxes, their number, the frame size or a
+    // `begin` changed; never reusing it when nothing changed; a check that ignores an edge.
+    // Derivation: a table built for one symbol at (100,100) is 361 pixels over the frame. A
+    // different symbol at (300,300), with the same count, reads the new one (361 at (300,300), 0 at
+    // (100,100)): the stored check differs, so it is rebuilt. The same boxes again keep the table
+    // (a second pass is told by its stored check, and a box listed in the grid is still listed).
+    // A second box reads 722; a plain `begin` empties it; another frame size rebuilds. Shifting
+    // one edge by one pixel (a 18 pixel wide symbol, 342 over the frame) is also a rebuild.
     // REQ: OA-REG-019
     #[test]
     fn a_symbol_table_is_rebuilt_whenever_its_input_changed() {
@@ -996,42 +1012,96 @@ mod tests {
             y1: 600,
         };
         let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
-        let start = |grid: &mut BlockGrid, boxes: &[TextBounds], keep: bool, unchanged| {
+        let start = |grid: &mut BlockGrid, boxes: &[TextBounds], keep: bool| {
             if keep {
                 grid.begin_keeping_symbols(800, 600).unwrap();
             } else {
                 grid.begin(800, 600).unwrap();
             }
-            grid.list_symbols(boxes, unchanged).unwrap();
+            grid.list_symbols(boxes).unwrap();
         };
         let one = [sym(100, 100)];
-        start(&mut grid, &one, true, false);
+        start(&mut grid, &one, true);
         assert_eq!(grid.symbol_sum(old_at), 361);
-        // Not declared unchanged: rebuilt for the new box.
+        assert!(grid.sat_key.is_some());
+        // Moved box, same count: rebuilt for the new box (the old claim-based hole).
         let moved = [sym(300, 300)];
-        start(&mut grid, &moved, true, false);
+        start(&mut grid, &moved, true);
         assert_eq!(grid.symbol_sum(old_at), 0);
         assert_eq!(grid.symbol_sum(new_at), 361);
-        // Declared unchanged and unchanged: kept (the table is read as it was).
-        start(&mut grid, &moved, true, true);
-        assert_eq!(grid.symbol_sum(new_at), 361);
-        // Declared unchanged, as the caller's claim is believed: kept, though the box differs.
-        start(&mut grid, &one, true, true);
-        assert_eq!(grid.symbol_sum(new_at), 361);
-        assert_eq!(grid.symbol_sum(old_at), 0);
-        // Declared unchanged but one more box: rebuilt.
-        let two = [sym(300, 300), sym(100, 100)];
-        start(&mut grid, &two, true, true);
-        assert_eq!(grid.symbol_sum(all), 722);
-        // A plain `begin` empties the table, so nothing is kept after it.
-        start(&mut grid, &two, false, false);
-        start(&mut grid, &moved, true, true);
-        assert_eq!(grid.symbol_sum(all), 361);
-        assert_eq!(grid.symbol_sum(old_at), 0);
-        // A frame of another size never keeps it.
-        grid.begin_keeping_symbols(640, 480).unwrap();
-        grid.list_symbols(&[sym(100, 100)], true).unwrap();
-        assert_eq!(grid.symbol_sum(all), 361);
+        // The same boxes again: the table is kept, not rebuilt. Overwrite one cell of the kept
+        // table to see it: a rebuild would zero it.
+        grid.sat[0] = 7;
+        start(&mut grid, &moved, true);
+        assert_eq!(grid.sat[0], 7);
+        grid.sat[0] = 0;
+        // Back to the first box: rebuilt again.
+        start(&mut grid, &one, true);
+        assert_eq!(grid.symbol_sum(new_at), 0);
         assert_eq!(grid.symbol_sum(old_at), 361);
+        // One more box: rebuilt.
+        let two = [sym(300, 300), sym(100, 100)];
+        start(&mut grid, &two, true);
+        assert_eq!(grid.symbol_sum(all), 722);
+        // One edge moved by one pixel: rebuilt.
+        let narrow = [TextBounds {
+            x0: 91,
+            y0: 91,
+            x1: 109,
+            y1: 110,
+        }];
+        start(&mut grid, &narrow, true);
+        assert_eq!(grid.symbol_sum(all), 18 * 19);
+        // A plain `begin` empties the table, so nothing is kept after it.
+        start(&mut grid, &two, false);
+        grid.sat[0] = 7;
+        start(&mut grid, &two, false);
+        assert_eq!(grid.sat[0], 0);
+        // A frame of another size never keeps it.
+        start(&mut grid, &moved, true);
+        grid.sat[0] = 7;
+        grid.begin_keeping_symbols(640, 480).unwrap();
+        grid.list_symbols(&moved).unwrap();
+        assert_eq!(grid.sat[0], 0);
+        assert_eq!(grid.symbol_sum(all), 361);
+    }
+
+    // Mutation killed: a check that leaves out an edge, the order of the boxes, or the seed.
+    // Derivation: the values are computed outside this code, by a separate script, from the rule in `boxes_check` (seed
+    // 0x9E3779B97F4A7C15; per edge xor, multiply by the seed, fold the high half down).
+    // REQ: OA-REG-019
+    #[test]
+    fn the_box_check_pins_exact_values_and_sees_every_edge_and_the_order() {
+        let a = TextBounds {
+            x0: 91,
+            y0: 91,
+            x1: 110,
+            y1: 110,
+        };
+        let b = TextBounds {
+            x0: 291,
+            y0: 291,
+            x1: 310,
+            y1: 310,
+        };
+        assert_eq!(boxes_check(&[]), 0x9E37_79B9_7F4A_7C15);
+        assert_eq!(boxes_check(&[a]), 0x3968_3b42_f1de_989a);
+        assert_eq!(boxes_check(&[a, b]), 0x971b_aee9_5de7_2165);
+        assert_ne!(boxes_check(&[a, b]), boxes_check(&[b, a]));
+        for edge in 0..4 {
+            let mut c = a;
+            *[&mut c.x0, &mut c.y0, &mut c.x1, &mut c.y1][edge] += 1;
+            assert_ne!(boxes_check(&[c]), 0x3968_3b42_f1de_989a, "edge {edge}");
+        }
+        let neg = TextBounds {
+            x0: -1,
+            y0: 0,
+            x1: 0,
+            y1: 0,
+        };
+        assert_ne!(
+            boxes_check(&[neg]),
+            boxes_check(&[TextBounds { x0: 0, ..neg }])
+        );
     }
 }
