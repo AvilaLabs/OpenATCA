@@ -34,7 +34,8 @@ fn assert_each_sector_once(p: &SectorPlan, ns: u32, np: u32) {
     assert!(lines.iter().all(|a| positions.contains(&a.position)));
 }
 
-/// All flights of a small universe: every sector and every owner kind, one handle each.
+/// All flights of a small universe: for every control sector, no owner, every owner position
+/// and every handoff (sender, receiver, to_sector); one handle each.
 fn universe(ns: u32, np: u32) -> Vec<FlightRecord> {
     let mut v = Vec::new();
     let mut h = 1;
@@ -45,8 +46,10 @@ fn universe(ns: u32, np: u32) -> Vec<FlightRecord> {
             v.push(fl(h, s, own(p)));
             h += 1;
             for q in 0..np {
-                v.push(fl(h, s, ho(p, q)));
-                h += 1;
+                for t in 0..ns {
+                    v.push(fl(h, s, ho(p, q, t)));
+                    h += 1;
+                }
             }
         }
     }
@@ -68,78 +71,58 @@ fn all_configs(ns: u32, np: u32) -> Vec<Vec<Assignment>> {
         .collect()
 }
 
+/// Every flight alone, under every control sector, with every owner and every handoff, through
+/// every change from one configuration to another of 3 sectors over 3 positions: 93 flights,
+/// 27 by 27 configurations, 67,797 cases.
 #[test]
-fn exhaustive_three_sectors_three_positions() {
+fn exhaustive_three_sectors_three_positions_one_flight() {
     let (ns, np) = (3, 3);
     let flights = universe(ns, np);
+    assert_eq!(flights.len(), 93);
     let configs = all_configs(ns, np);
     assert_eq!(configs.len(), 27);
-    let mut changes = 0;
+    let mut cases = 0u64;
+    let mut transfers = 0u64;
+    let mut flagged = 0u64;
     for from in &configs {
+        let mut base = SectorPlan::new(5);
+        for s in 0..ns {
+            base.add_sector(sid(s)).unwrap();
+        }
+        for q in 0..np {
+            base.add_position(pid(q)).unwrap();
+        }
+        base.configure(from).unwrap();
         for to in &configs {
-            let mut p = SectorPlan::new(5);
-            for s in 0..ns {
-                p.add_sector(sid(s)).unwrap();
-            }
-            for q in 0..np {
-                p.add_position(pid(q)).unwrap();
-            }
-            p.configure(from).unwrap();
-            let mut out = blank(flights.len());
-            let a = p.change(&req(to, 5), &flights, &mut out).unwrap();
-            changes += 1;
-            assert_each_sector_once(&p, ns, np);
-            let items = &out[..a.plan_len];
-            let mut after = flights.clone();
-            apply(&mut after, items);
-
-            let old = |s: &SectorId| from.iter().find(|a| a.sector == *s).unwrap().position;
-            let new = |s: &SectorId| to.iter().find(|a| a.sector == *s).unwrap().position;
-            // Property 2: the same flights have an owner.
-            assert_eq!(owned(&flights), owned(&after));
-            let mut handoffs_seen = 0;
-            for (b, f) in flights.iter().zip(&after) {
-                let item = items.iter().find(|i| match i {
-                    PlanItem::Transfer { flight, .. } | PlanItem::Handoff { flight, .. } => {
-                        *flight == b.flight
-                    }
-                });
-                match b.owner {
-                    Owner::None => {
-                        assert!(item.is_none());
-                        assert_eq!(f.owner, Owner::None);
-                    }
-                    Owner::Position(q) => {
-                        let moves = old(&b.sector) == q && new(&b.sector) != q;
-                        assert_eq!(item.is_some(), moves);
-                        let want = if moves {
-                            Owner::Position(new(&b.sector))
-                        } else {
-                            b.owner
-                        };
-                        assert_eq!(f.owner, want);
-                    }
-                    Owner::Handoff { from: a_, to: b_ } => {
-                        // Property 5: listed once, never changed.
-                        handoffs_seen += 1;
-                        assert_eq!(f.owner, b.owner);
-                        match item {
-                            Some(PlanItem::Handoff { from, to, .. }) => {
-                                assert_eq!((*from, *to), (a_, b_));
-                            }
-                            other => panic!("handoff not listed: {other:?}"),
-                        }
-                    }
+            for f in &flights {
+                let mut p = base.clone();
+                let mut model = model_of(&p, ns, np);
+                let mut out = blank(1);
+                let a = p
+                    .change(&req(to, 5), std::slice::from_ref(f), &mut out)
+                    .unwrap();
+                let items = &out[..a.plan_len];
+                let want = model.change(to, 5, std::slice::from_ref(f), 1).unwrap();
+                assert_eq!(items, &want[..], "{from:?} {to:?} {f:?}");
+                assert!(model.agrees(&p));
+                assert_each_sector_once(&p, ns, np);
+                let mut after = vec![*f];
+                apply(&mut after, items);
+                // Properties 2, 5 and the coverage property.
+                assert_eq!(owned(&[*f]), owned(&after));
+                if matches!(f.owner, Owner::Handoff { .. }) {
+                    assert_eq!(after[0].owner, f.owner);
                 }
+                assert_covered(&after, items, &config_of(&p));
+                cases += 1;
+                transfers += u64::from(a.audit.transfers);
+                flagged += u64::from(a.audit.owners_needing_action + a.audit.handoffs_needs_action);
             }
-            let listed = items
-                .iter()
-                .filter(|i| matches!(i, PlanItem::Handoff { .. }))
-                .count();
-            assert_eq!(listed, handoffs_seen);
         }
     }
-    assert_eq!(changes, 729);
+    assert_eq!(cases, 27 * 27 * 93);
+    assert_eq!(cases, 67_797);
+    assert!(transfers > 0 && flagged > 0);
 }
 
 #[test]
@@ -197,7 +180,11 @@ fn the_plan_does_not_depend_on_input_order() {
             let owner = match rng.below(3) {
                 0 => Owner::None,
                 1 => own(rng.below(np as usize) as u32),
-                _ => ho(rng.below(np as usize) as u32, rng.below(np as usize) as u32),
+                _ => ho(
+                    rng.below(np as usize) as u32,
+                    rng.below(np as usize) as u32,
+                    rng.below(ns as usize) as u32,
+                ),
             };
             flights.push(fl(h, rng.below(ns as usize) as u32, owner));
         }
@@ -228,7 +215,11 @@ fn random_flights(rng: &mut Rng, ns: u32, np: u32, n: usize) -> Vec<FlightRecord
             let owner = match rng.below(4) {
                 0 => Owner::None,
                 1 | 2 => own(rng.below(np as usize) as u32),
-                _ => ho(rng.below(np as usize) as u32, rng.below(np as usize) as u32),
+                _ => ho(
+                    rng.below(np as usize) as u32,
+                    rng.below(np as usize) as u32,
+                    rng.below(ns as usize) as u32,
+                ),
             };
             fl(h as u64 + 1, rng.below(ns as usize) as u32, owner)
         })
@@ -275,6 +266,11 @@ struct Stats {
     accepted: u64,
     refused: u64,
     handoffs: u64,
+    transfers: u64,
+    owner_flags: u64,
+    handoffs_retained: u64,
+    handoffs_needs_action: u64,
+    both_sides_moved: u64,
 }
 
 /// One random world: two plans that were registered in opposite orders, the reference model and
@@ -323,9 +319,19 @@ impl World {
         let mut input = self.pool.clone();
         if self.rng.pct(3) && !input.is_empty() {
             let i = self.rng.below(input.len());
-            match self.rng.below(3) {
+            match self.rng.below(4) {
                 0 => input[i].sector = sid(900),
                 1 => input[i].owner = own(900),
+                2 => match input[i].owner {
+                    Owner::Handoff { from, to, .. } => {
+                        input[i].owner = Owner::Handoff {
+                            from,
+                            to,
+                            to_sector: sid(900),
+                        }
+                    }
+                    _ => input[i].sector = sid(901),
+                },
                 _ => {
                     let dup = input[self.rng.below(input.len())];
                     input.push(dup);
@@ -350,6 +356,7 @@ impl World {
                     f.owner = Owner::Handoff {
                         from: p,
                         to: pid(self.rng.below(np as usize) as u32),
+                        to_sector: sid(self.rng.below(ns as usize) as u32),
                     }
                 }
                 _ => {}
@@ -404,6 +411,27 @@ impl World {
                         st.handoffs += 1;
                     }
                 }
+                assert_covered(&after, &out_a[..app.plan_len], &config_of(&self.a));
+                for i in &out_a[..app.plan_len] {
+                    match i {
+                        PlanItem::Transfer { .. } => st.transfers += 1,
+                        PlanItem::OwnerNeedsAction { .. } => st.owner_flags += 1,
+                        PlanItem::Handoff {
+                            flag,
+                            sending,
+                            receiving,
+                            ..
+                        } => {
+                            match flag {
+                                HandoffFlag::Retained => st.handoffs_retained += 1,
+                                HandoffFlag::NeedsAction => st.handoffs_needs_action += 1,
+                            }
+                            if *sending != Sending::Holds && *receiving != Receiving::Holds {
+                                st.both_sides_moved += 1;
+                            }
+                        }
+                    }
+                }
                 self.pool = after;
             }
             (Err(r), Err(e)) => {
@@ -437,8 +465,16 @@ fn twenty_thousand_random_sequences_against_the_reference_model() {
             w.world_moves();
         }
     }
-    // The run must have exercised both outcomes and open handoffs.
-    assert!(st.accepted > 10_000, "accepted {}", st.accepted);
-    assert!(st.refused > 2_000, "refused {}", st.refused);
-    assert!(st.handoffs > 2_000, "handoffs {}", st.handoffs);
+    // First run: print the counts so the floors can be set from them.
+    panic!(
+        "counts: accepted {} refused {} handoffs {} transfers {} owner_flags {} retained {} needs_action {} both {}",
+        st.accepted,
+        st.refused,
+        st.handoffs,
+        st.transfers,
+        st.owner_flags,
+        st.handoffs_retained,
+        st.handoffs_needs_action,
+        st.both_sides_moved
+    );
 }

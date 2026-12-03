@@ -252,11 +252,11 @@ impl SectorPlan {
     /// Undo is an ordinary change whose target is the previous configuration (see
     /// [`Self::previous_assignment_at`]) and whose expected version is the current one; it
     /// makes a new version and a new audit record. No transfer is remembered, so undo does not
-    /// restore earlier owners. It moves flights by where their sector is now: a flight in a
-    /// moved sector is transferred back if its owner is the position that held the sector just
-    /// before the undo, whether or not the first change moved it, and a flight a controller has
-    /// since handed to another position is left alone. A flight that entered the sector after
-    /// the first change is moved as well; one that left it stays where it is.
+    /// restore earlier owners. It moves flights by where their control sector is now: a flight
+    /// whose control sector moves is transferred back if its owner is the position that held the
+    /// sector just before the undo, whether or not the first change moved it. A flight a
+    /// controller has since handed to another position is not transferred, and is listed
+    /// `OwnerNeedsAction` if its owner does not hold its control sector.
     pub fn change(
         &mut self,
         req: &Change<'_>,
@@ -315,17 +315,17 @@ impl SectorPlan {
 
         let mut order = [0u16; MAX_FLIGHTS];
         let (ids, duplicate) = sorted_handles(&mut order, flights)?;
-        let (transfers, handoffs) = tally(&view, flights)?;
+        let (transfers, listed) = tally(&view, flights)?;
         if duplicate {
             return Err(Refusal::DuplicateFlight);
         }
-        let plan_len = transfers.saturating_add(handoffs);
+        let plan_len = transfers.saturating_add(listed);
         if out.len() < plan_len {
             return Err(Refusal::OutputTooShort);
         }
 
         // Nothing below can refuse.
-        let (retained, needs_action) = write_plan(&view, flights, ids, out);
+        let (retained, needs_action, owner_flags) = write_plan(&view, flights, ids, out);
         let mut audit = AuditRecord {
             version_before: self.version,
             version_after: next,
@@ -338,6 +338,7 @@ impl SectorPlan {
             }; MAX_SECTORS],
             moved_len: 0,
             transfers: u32::try_from(transfers).unwrap_or(u32::MAX),
+            owners_needing_action: owner_flags,
             handoffs_retained: retained,
             handoffs_needs_action: needs_action,
         };
@@ -371,50 +372,62 @@ fn sorted_handles<'a>(
     Ok((ids, duplicate))
 }
 
-/// How many transfers and how many open handoffs the plan holds, or the flight fault. Every
+/// How many transfers and how many other items the plan holds, or the flight fault. Every
 /// flight is looked at before a fault is chosen, so the choice does not depend on their order.
 fn tally(view: &View<'_>, flights: &[FlightRecord]) -> Result<(usize, usize), Refusal> {
-    let (mut bad_sector, mut bad_position) = (false, false);
-    let (mut transfers, mut handoffs) = (0usize, 0usize);
+    let (mut bad_sector, mut bad_handoff_sector, mut bad_position) = (false, false, false);
+    let (mut transfers, mut listed) = (0usize, 0usize);
     for rec in flights {
         match decide(view, rec) {
             Ok(Decision::Keep) => {}
             Ok(Decision::Transfer { .. }) => transfers = transfers.saturating_add(1),
-            Ok(Decision::Handoff { .. }) => handoffs = handoffs.saturating_add(1),
+            Ok(Decision::Handoff { .. }) => listed = listed.saturating_add(1),
+            Ok(Decision::OwnerFlag { .. }) => listed = listed.saturating_add(1),
             Err(Refusal::UnknownFlightSector) => bad_sector = true,
+            Err(Refusal::UnknownHandoffSector) => bad_handoff_sector = true,
             Err(_) => bad_position = true,
         }
     }
     if bad_sector {
         return Err(Refusal::UnknownFlightSector);
     }
+    if bad_handoff_sector {
+        return Err(Refusal::UnknownHandoffSector);
+    }
     if bad_position {
         return Err(Refusal::UnknownFlightPosition);
     }
-    Ok((transfers, handoffs))
+    Ok((transfers, listed))
 }
 
-/// Writes the transfers and then the open handoffs, each in handle order, and returns how many
-/// handoffs were flagged retained and how many needed action. `out` is long enough.
+/// Writes the transfers, then the owner flags, then the open handoffs, each in handle order.
+/// Returns how many handoffs were retained, how many needed action, and how many owner flags
+/// were written. `out` is long enough.
 fn write_plan(
     view: &View<'_>,
     flights: &[FlightRecord],
     ids: &[u16],
     out: &mut [PlanItem],
-) -> (u32, u32) {
-    let (mut retained, mut needs_action) = (0u32, 0u32);
+) -> (u32, u32, u32) {
+    let (mut retained, mut needs_action, mut owner_flags) = (0u32, 0u32, 0u32);
     let mut k = 0usize;
-    for want_transfers in [true, false] {
+    for kind in 0u8..3 {
         for i in ids {
             let Some(rec) = flights.get(usize::from(*i)) else {
                 continue;
             };
             let item = match decide(view, rec) {
-                Ok(Decision::Transfer { from, to, reason }) if want_transfers => {
-                    PlanItem::Transfer {
+                Ok(Decision::Transfer { from, to, reason }) if kind == 0 => PlanItem::Transfer {
+                    flight: rec.flight,
+                    from,
+                    to,
+                    reason,
+                },
+                Ok(Decision::OwnerFlag { owner, reason }) if kind == 1 => {
+                    owner_flags = owner_flags.saturating_add(1);
+                    PlanItem::OwnerNeedsAction {
                         flight: rec.flight,
-                        from,
-                        to,
+                        owner,
                         reason,
                     }
                 }
@@ -422,8 +435,9 @@ fn write_plan(
                     from,
                     to,
                     flag,
-                    reason,
-                }) if !want_transfers => {
+                    receiving,
+                    sending,
+                }) if kind == 2 => {
                     match flag {
                         HandoffFlag::Retained => retained = retained.saturating_add(1),
                         HandoffFlag::NeedsAction => needs_action = needs_action.saturating_add(1),
@@ -433,7 +447,8 @@ fn write_plan(
                         from,
                         to,
                         flag,
-                        reason,
+                        sending,
+                        receiving,
                     }
                 }
                 _ => continue,
@@ -444,7 +459,7 @@ fn write_plan(
             k = k.saturating_add(1);
         }
     }
-    (retained, needs_action)
+    (retained, needs_action, owner_flags)
 }
 
 /// Lists the sectors whose position changes, ascending by sector.

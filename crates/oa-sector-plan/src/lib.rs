@@ -57,10 +57,12 @@ pub enum Owner {
     /// No owner. A flight with none stays without one.
     None,
     Position(PositionId),
-    /// An open handoff from `from` to `to`.
+    /// An open handoff from `from` to `to`, for the flight to enter `to_sector`, which `to` is
+    /// expected to hold. `to_sector` must be registered.
     Handoff {
         from: PositionId,
         to: PositionId,
+        to_sector: SectorId,
     },
 }
 
@@ -70,7 +72,9 @@ pub enum Owner {
 // A7.2: cold struct, size guard waived
 pub struct FlightRecord {
     pub flight: u64,
-    /// The basic sector the flight is in.
+    /// The control sector: the sector whose control the flight is under, which is the sector the
+    /// owner took it for. It is not necessarily the sector the aircraft is physically inside
+    /// (a flight accepted early is still inside the neighbouring sector). The caller supplies it.
     pub sector: SectorId,
     pub owner: Owner,
 }
@@ -97,42 +101,71 @@ pub enum TransferReason {
 /// What the caller must do about an open handoff. The library never touches the handoff itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffFlag {
-    /// Nothing about the change makes the handoff wrong.
+    /// Both sides hold their sectors after the change.
     Retained,
-    /// A controller must look at it.
+    /// A controller must look at it: see the `sending` and `receiving` fields of the item.
     NeedsAction,
 }
 
-/// The reason behind a [`HandoffFlag`].
+/// Why an owned flight, not in handoff and not transferred, needs a controller. Checked in this
+/// order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HandoffReason {
-    /// Retained: the flight's sector keeps its position.
-    SectorUnchanged,
-    /// Retained: the flight's sector moved and the receiving position now holds it.
-    ReceiverHoldsSector,
-    /// Needs action: after the change the receiving position holds no sector at all.
-    ReceiverHoldsNoSector,
-    /// Needs action: the flight's sector moved to a position other than the receiver.
-    SectorMoved,
+pub enum OwnerReason {
+    /// The owner holds no sector at all after the change.
+    OwnerHoldsNoSector,
+    /// The owner never held the flight's control sector, and does not now.
+    OwnerDoesNotHoldSector,
 }
 
-/// One line of a plan.
+/// The receiving side of an open handoff, against `to_sector`. Checked in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Receiving {
+    /// The receiver holds `to_sector` after the change.
+    Holds,
+    /// The receiver holds no sector at all after the change.
+    ReceiverHoldsNoSector,
+    /// The receiver does not hold `to_sector`; `new_holder` does.
+    ReceivingSectorMoved { new_holder: PositionId },
+}
+
+/// The sending side of an open handoff, against the control sector. Checked in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sending {
+    /// The sender holds the control sector after the change.
+    Holds,
+    /// The sender held the control sector and the change moved it to `new_holder`.
+    SendingSectorMoved { new_holder: PositionId },
+    /// The sender never held the control sector; `holder` holds it after the change.
+    SenderDoesNotHoldSector { holder: PositionId },
+}
+
+/// One line of a plan. A flight appears at most once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived
 pub enum PlanItem {
+    /// The owner held the flight's control sector and no longer does.
     Transfer {
         flight: u64,
         from: PositionId,
         to: PositionId,
         reason: TransferReason,
     },
+    /// An owned flight that is not transferred but whose owner does not hold its control
+    /// sector. Always needs action; the owner is not changed.
+    OwnerNeedsAction {
+        flight: u64,
+        owner: PositionId,
+        reason: OwnerReason,
+    },
+    /// An open handoff, as it was and as it stays. `flag` is `NeedsAction` unless `sending` and
+    /// `receiving` are both `Holds`; both facts are always given.
     Handoff {
         flight: u64,
-        /// The open handoff, as it was and as it stays.
         from: PositionId,
         to: PositionId,
         flag: HandoffFlag,
-        reason: HandoffReason,
+        sending: Sending,
+        receiving: Receiving,
     },
 }
 
@@ -169,6 +202,8 @@ pub struct AuditRecord {
     pub moved_len: usize,
     /// Transfers in the plan.
     pub transfers: u32,
+    /// Owned flights listed `OwnerNeedsAction`.
+    pub owners_needing_action: u32,
     /// Open handoffs flagged `Retained`.
     pub handoffs_retained: u32,
     /// Open handoffs flagged `NeedsAction`.
@@ -179,8 +214,8 @@ pub struct AuditRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived
 pub struct Applied {
-    /// How many entries of the caller's slice were written: transfers first, then open handoffs,
-    /// each ascending by flight.
+    /// How many entries of the caller's slice were written: transfers first, then owner flags,
+    /// then open handoffs, each ascending by flight.
     pub plan_len: usize,
     pub audit: AuditRecord,
 }
@@ -210,6 +245,8 @@ pub enum Refusal {
     TooManyFlights,
     /// A flight is in a sector that is not registered.
     UnknownFlightSector,
+    /// A handoff's `to_sector` is not registered.
+    UnknownHandoffSector,
     /// A flight's owner, or either end of its handoff, is a position that is not registered.
     UnknownFlightPosition,
     /// Two flight records carry the same handle.
@@ -231,7 +268,7 @@ pub enum Refusal {
 }
 
 /// The number of [`Refusal`] variants.
-pub const REFUSAL_COUNT: usize = 19;
+pub const REFUSAL_COUNT: usize = 20;
 
 /// Every reason, in the order of [`Refusal`] and of [`Counts::refused`].
 pub const REFUSALS: [Refusal; REFUSAL_COUNT] = [
@@ -245,6 +282,7 @@ pub const REFUSALS: [Refusal; REFUSAL_COUNT] = [
     Refusal::SectorUnassigned,
     Refusal::TooManyFlights,
     Refusal::UnknownFlightSector,
+    Refusal::UnknownHandoffSector,
     Refusal::UnknownFlightPosition,
     Refusal::DuplicateFlight,
     Refusal::OutputTooShort,
@@ -270,15 +308,16 @@ impl Refusal {
             Refusal::SectorUnassigned => 7,
             Refusal::TooManyFlights => 8,
             Refusal::UnknownFlightSector => 9,
-            Refusal::UnknownFlightPosition => 10,
-            Refusal::DuplicateFlight => 11,
-            Refusal::OutputTooShort => 12,
-            Refusal::SectorTableFull => 13,
-            Refusal::PositionTableFull => 14,
-            Refusal::DuplicateSector => 15,
-            Refusal::DuplicatePosition => 16,
-            Refusal::IdNotStated => 17,
-            Refusal::AlreadyConfigured => 18,
+            Refusal::UnknownHandoffSector => 10,
+            Refusal::UnknownFlightPosition => 11,
+            Refusal::DuplicateFlight => 12,
+            Refusal::OutputTooShort => 13,
+            Refusal::SectorTableFull => 14,
+            Refusal::PositionTableFull => 15,
+            Refusal::DuplicateSector => 16,
+            Refusal::DuplicatePosition => 17,
+            Refusal::IdNotStated => 18,
+            Refusal::AlreadyConfigured => 19,
         }
     }
 }

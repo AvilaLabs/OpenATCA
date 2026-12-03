@@ -318,21 +318,27 @@ fn flight_faults_each_have_their_own_variant() {
         refused(&mut p, &t, 10, &bad_owner, 1),
         Refusal::UnknownFlightPosition
     );
-    let bad_from = [fl(1, 0, ho(9, 0))];
+    let bad_from = [fl(1, 0, ho(9, 0, 0))];
     assert_eq!(
         refused(&mut p, &t, 10, &bad_from, 1),
         Refusal::UnknownFlightPosition
     );
-    let bad_to = [fl(1, 0, ho(0, 9))];
+    let bad_to = [fl(1, 0, ho(0, 9, 0))];
     assert_eq!(
         refused(&mut p, &t, 10, &bad_to, 1),
         Refusal::UnknownFlightPosition
+    );
+    let bad_to_sector = [fl(1, 0, ho(0, 1, 7))];
+    assert_eq!(
+        refused(&mut p, &t, 10, &bad_to_sector, 1),
+        Refusal::UnknownHandoffSector
     );
     let twice = [fl(4, 0, own(0)), fl(4, 1, Owner::None)];
     assert_eq!(refused(&mut p, &t, 10, &twice, 1), Refusal::DuplicateFlight);
     assert_eq!(p.counts().refused(Refusal::UnknownFlightSector), 1);
     assert_eq!(p.counts().refused(Refusal::UnknownFlightPosition), 3);
     assert_eq!(p.counts().refused(Refusal::DuplicateFlight), 1);
+    assert_eq!(p.counts().refused(Refusal::UnknownHandoffSector), 1);
     // An unknown sector with no owner is still refused: the flight must be known.
     let none = [fl(1, 7, Owner::None)];
     assert_eq!(
@@ -355,6 +361,19 @@ fn flight_fault_class_does_not_depend_on_flight_order() {
         assert_eq!(refused(&mut p, &t, 10, &f, 1), Refusal::UnknownFlightSector);
         f.rotate_left(1);
     }
+    let mut f = vec![
+        fl(1, 0, own(9)),
+        fl(2, 0, ho(0, 1, 7)),
+        fl(3, 0, own(0)),
+        fl(3, 0, own(0)),
+    ];
+    for _ in 0..4 {
+        assert_eq!(
+            refused(&mut p, &t, 10, &f, 1),
+            Refusal::UnknownHandoffSector
+        );
+        f.rotate_left(1);
+    }
     let mut f = vec![fl(1, 0, own(9)), fl(3, 0, own(0)), fl(3, 0, own(0))];
     for _ in 0..3 {
         assert_eq!(
@@ -368,7 +387,7 @@ fn flight_fault_class_does_not_depend_on_flight_order() {
 #[test]
 fn output_slice_boundary() {
     let t = vec![asg(0, 0), asg(1, 0)];
-    let flights = [fl(1, 1, own(1)), fl(2, 1, ho(1, 0)), fl(3, 1, own(1))];
+    let flights = [fl(1, 1, own(1)), fl(2, 1, ho(1, 0, 1)), fl(3, 1, own(1))];
     // Three items. A slice of three is enough, a slice of two is refused with nothing written.
     let mut p = plan_of(2, 2);
     assert_eq!(
@@ -418,6 +437,17 @@ fn refusal_order_is_the_documented_one() {
     assert_eq!(
         refused(&mut p, &good, 10, &bad_flights, 0),
         Refusal::UnknownFlightSector
+    );
+    // An unknown flight sector beats an unknown to_sector, which beats an unknown position.
+    let mixed = [fl(1, 0, ho(9, 0, 7)), fl(2, 7, Owner::None)];
+    assert_eq!(
+        refused(&mut p, &good, 10, &mixed, 0),
+        Refusal::UnknownFlightSector
+    );
+    let mixed = [fl(1, 0, ho(9, 0, 7))];
+    assert_eq!(
+        refused(&mut p, &good, 10, &mixed, 0),
+        Refusal::UnknownHandoffSector
     );
     let t = vec![asg(0, 0), asg(1, 0)];
     let moving = [fl(1, 1, own(1))];

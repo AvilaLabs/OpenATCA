@@ -20,57 +20,109 @@ fn merge_1_into_0() -> Vec<Assignment> {
     vec![asg(0, 0), asg(1, 0), asg(2, 2), asg(3, 3)]
 }
 
-#[test]
-fn owner_still_holding_its_sector_is_unchanged() {
+fn transfer(flight: u64, from: u32, to: u32) -> PlanItem {
+    PlanItem::Transfer {
+        flight,
+        from: pid(from),
+        to: pid(to),
+        reason: TransferReason::SectorMoved,
+    }
+}
+
+fn flag(flight: u64, owner: u32, reason: OwnerReason) -> PlanItem {
+    PlanItem::OwnerNeedsAction {
+        flight,
+        owner: pid(owner),
+        reason,
+    }
+}
+
+fn handoff(
+    flight: u64,
+    from: u32,
+    to: u32,
+    flag: HandoffFlag,
+    sending: Sending,
+    receiving: Receiving,
+) -> PlanItem {
+    PlanItem::Handoff {
+        flight,
+        from: pid(from),
+        to: pid(to),
+        flag,
+        sending,
+        receiving,
+    }
+}
+
+/// Runs the merge on `flights` and returns the plan.
+fn merged(flights: &[FlightRecord]) -> Vec<PlanItem> {
     let mut p = four();
     let t = merge_1_into_0();
+    let mut out = blank(16);
+    let a = p.change(&req(&t, 10), flights, &mut out).unwrap();
+    out.truncate(a.plan_len);
+    out
+}
+
+#[test]
+fn owner_still_holding_its_control_sector_is_unchanged() {
     let flights = [fl(1, 0, own(0)), fl(2, 2, own(2)), fl(3, 3, own(3))];
-    let mut out = blank(8);
-    let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
-    assert_eq!(a.plan_len, 0);
-    assert_eq!(a.audit.transfers, 0);
+    assert_eq!(merged(&flights), Vec::<PlanItem>::new());
 }
 
 #[test]
-fn owner_of_a_moved_sector_is_transferred() {
+fn owner_of_a_moved_control_sector_is_transferred() {
+    assert_eq!(merged(&[fl(5, 1, own(1))]), vec![transfer(5, 1, 0)]);
+}
+
+#[test]
+fn flight_accepted_early_follows_its_control_sector() {
+    // Position 1 accepted a flight still physically in sector 2; its control sector is 1. Sector
+    // 1 moves to position 3, and the flight goes with it.
     let mut p = four();
-    let t = merge_1_into_0();
-    let flights = [fl(5, 1, own(1))];
-    let mut out = blank(8);
-    let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
+    let t = vec![asg(0, 0), asg(1, 3), asg(2, 2), asg(3, 3)];
+    let mut out = blank(4);
+    let a = p
+        .change(&req(&t, 10), &[fl(1, 1, own(1))], &mut out)
+        .unwrap();
     assert_eq!(a.plan_len, 1);
+    assert_eq!(out[0], transfer(1, 1, 3));
+}
+
+#[test]
+fn owner_that_never_held_the_control_sector_is_listed_not_moved() {
+    // Position 3 owns a flight under sector 1. It is not the holder being replaced.
     assert_eq!(
-        out[0],
-        PlanItem::Transfer {
-            flight: 5,
-            from: pid(1),
-            to: pid(0),
-            reason: TransferReason::SectorMoved
-        }
+        merged(&[fl(5, 1, own(3))]),
+        vec![flag(5, 3, OwnerReason::OwnerDoesNotHoldSector)]
     );
-    assert_eq!(a.audit.transfers, 1);
+    // And it is listed even when the change does not touch the sector.
+    assert_eq!(
+        merged(&[fl(5, 2, own(3))]),
+        vec![flag(5, 3, OwnerReason::OwnerDoesNotHoldSector)]
+    );
 }
 
 #[test]
-fn owner_that_never_held_the_sector_is_left_alone_even_when_the_sector_moves() {
-    let mut p = four();
-    let t = merge_1_into_0();
-    // Position 3 owns a flight in sector 1; sector 1 moves from 1 to 0. Position 3 is not the
-    // holder it is leaving, so nothing is taken from it.
-    let flights = [fl(5, 1, own(3))];
-    let mut out = blank(8);
-    let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
-    assert_eq!(a.plan_len, 0);
+fn owner_holding_no_sector_wins_over_not_holding_the_control_sector() {
+    // Position 1 holds nothing after the merge and never held sector 2.
+    assert_eq!(
+        merged(&[fl(5, 2, own(1))]),
+        vec![flag(5, 1, OwnerReason::OwnerHoldsNoSector)]
+    );
 }
 
 #[test]
-fn flight_without_owner_stays_without_one() {
-    let mut p = four();
-    let t = merge_1_into_0();
-    let flights = [fl(5, 1, Owner::None)];
-    let mut out = blank(8);
-    let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
-    assert_eq!(a.plan_len, 0);
+fn a_transferred_owner_is_not_also_flagged() {
+    // Position 1 held sector 1 and holds nothing after: a transfer, not a flag.
+    assert_eq!(merged(&[fl(5, 1, own(1))]), vec![transfer(5, 1, 0)]);
+}
+
+#[test]
+fn flight_without_owner_is_never_listed() {
+    let flights = [fl(5, 1, Owner::None), fl(6, 2, Owner::None)];
+    assert_eq!(merged(&flights), Vec::<PlanItem>::new());
 }
 
 #[test]
@@ -81,188 +133,142 @@ fn a_swap_transfers_both_ways() {
     let mut out = blank(8);
     let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
     assert_eq!(a.plan_len, 2);
-    assert_eq!(
-        (out[0], out[1]),
-        (
-            PlanItem::Transfer {
-                flight: 1,
-                from: pid(0),
-                to: pid(1),
-                reason: TransferReason::SectorMoved
-            },
-            PlanItem::Transfer {
-                flight: 2,
-                from: pid(1),
-                to: pid(0),
-                reason: TransferReason::SectorMoved
-            }
-        )
-    );
-}
-
-fn handoff_item(out: &PlanItem) -> (u64, PositionId, PositionId, HandoffFlag, HandoffReason) {
-    match out {
-        PlanItem::Handoff {
-            flight,
-            from,
-            to,
-            flag,
-            reason,
-        } => (*flight, *from, *to, *flag, *reason),
-        other => panic!("not a handoff: {other:?}"),
-    }
+    assert_eq!((out[0], out[1]), (transfer(1, 0, 1), transfer(2, 1, 0)));
 }
 
 #[test]
-fn handoff_in_an_unmoved_sector_is_retained() {
-    let mut p = four();
-    let t = merge_1_into_0();
-    let flights = [fl(1, 2, ho(2, 3))];
-    let mut out = blank(8);
-    let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
-    assert_eq!(a.plan_len, 1);
-    assert_eq!(
-        handoff_item(&out[0]),
-        (
-            1,
-            pid(2),
-            pid(3),
-            HandoffFlag::Retained,
-            HandoffReason::SectorUnchanged
-        )
+fn handoff_with_both_sides_holding_is_retained() {
+    let h = handoff(
+        1,
+        2,
+        3,
+        HandoffFlag::Retained,
+        Sending::Holds,
+        Receiving::Holds,
     );
-    assert_eq!(
-        (a.audit.handoffs_retained, a.audit.handoffs_needs_action),
-        (1, 0)
-    );
+    assert_eq!(merged(&[fl(1, 2, ho(2, 3, 3))]), vec![h]);
 }
 
 #[test]
-fn handoff_to_the_new_holder_of_a_moved_sector_is_retained() {
-    let mut p = four();
-    let t = merge_1_into_0();
-    // Flight in sector 1, handed from position 1 to position 0, which now holds sector 1.
-    let flights = [fl(1, 1, ho(1, 0))];
-    let mut out = blank(8);
-    let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
-    assert_eq!(
-        handoff_item(&out[0]),
-        (
-            1,
-            pid(1),
-            pid(0),
-            HandoffFlag::Retained,
-            HandoffReason::ReceiverHoldsSector
-        )
+fn receiving_sector_moved_names_the_new_holder() {
+    let h = handoff(
+        1,
+        2,
+        3,
+        HandoffFlag::NeedsAction,
+        Sending::Holds,
+        Receiving::ReceivingSectorMoved { new_holder: pid(0) },
     );
-    assert_eq!(a.plan_len, 1);
+    assert_eq!(merged(&[fl(1, 2, ho(2, 3, 1))]), vec![h]);
 }
 
 #[test]
-fn handoff_in_a_moved_sector_to_someone_else_needs_action() {
-    let mut p = four();
-    let t = merge_1_into_0();
-    let flights = [fl(1, 1, ho(1, 2))];
-    let mut out = blank(8);
-    let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
-    assert_eq!(
-        handoff_item(&out[0]),
-        (
-            1,
-            pid(1),
-            pid(2),
-            HandoffFlag::NeedsAction,
-            HandoffReason::SectorMoved
-        )
+fn receiver_holding_no_sector_wins_over_receiving_sector_moved() {
+    // Position 1 holds nothing after the merge, and to_sector 1 went to position 0.
+    let h = handoff(
+        1,
+        2,
+        1,
+        HandoffFlag::NeedsAction,
+        Sending::Holds,
+        Receiving::ReceiverHoldsNoSector,
     );
-    assert_eq!(
-        (a.audit.handoffs_retained, a.audit.handoffs_needs_action),
-        (0, 1)
-    );
+    assert_eq!(merged(&[fl(1, 2, ho(2, 1, 1))]), vec![h]);
 }
 
 #[test]
-fn handoff_to_a_position_left_with_no_sector_needs_action() {
-    let mut p = four();
-    let t = merge_1_into_0();
-    // Position 1 holds nothing after the change. The flight's sector (2) did not move.
-    let flights = [fl(1, 2, ho(2, 1))];
-    let mut out = blank(8);
-    p.change(&req(&t, 10), &flights, &mut out).unwrap();
-    assert_eq!(
-        handoff_item(&out[0]),
-        (
-            1,
-            pid(2),
-            pid(1),
-            HandoffFlag::NeedsAction,
-            HandoffReason::ReceiverHoldsNoSector
-        )
+fn sending_sector_moved_names_the_new_holder_whatever_the_receiver_holds() {
+    let h = handoff(
+        1,
+        1,
+        2,
+        HandoffFlag::NeedsAction,
+        Sending::SendingSectorMoved { new_holder: pid(0) },
+        Receiving::Holds,
     );
-}
-
-#[test]
-fn the_empty_receiver_reason_wins_over_the_moved_sector_reason() {
-    let mut p = four();
-    let t = merge_1_into_0();
-    // Sector 1 moved and the receiver, position 1, holds nothing now.
-    let flights = [fl(1, 1, ho(0, 1))];
-    let mut out = blank(8);
-    p.change(&req(&t, 10), &flights, &mut out).unwrap();
-    let (_, _, _, flag, reason) = handoff_item(&out[0]);
-    assert_eq!(
-        (flag, reason),
-        (
-            HandoffFlag::NeedsAction,
-            HandoffReason::ReceiverHoldsNoSector
-        )
+    assert_eq!(merged(&[fl(1, 1, ho(1, 2, 2))]), vec![h]);
+    // Even when the receiver is the new holder of the control sector.
+    let h = handoff(
+        2,
+        1,
+        0,
+        HandoffFlag::NeedsAction,
+        Sending::SendingSectorMoved { new_holder: pid(0) },
+        Receiving::Holds,
     );
+    assert_eq!(merged(&[fl(2, 1, ho(1, 0, 1))]), vec![h]);
 }
 
 #[test]
-fn handoff_is_listed_even_when_the_owner_would_have_moved() {
-    let mut p = four();
-    let t = merge_1_into_0();
-    let flights = [fl(1, 1, ho(1, 0)), fl(2, 1, own(1))];
-    let mut out = blank(8);
-    let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
-    // The transfer comes first, the handoff after, though flight 1 has the lower handle.
-    assert_eq!(a.plan_len, 2);
-    assert!(matches!(out[0], PlanItem::Transfer { flight: 2, .. }));
-    assert!(matches!(out[1], PlanItem::Handoff { flight: 1, .. }));
+fn both_sides_moved_gives_one_item_with_both_facts() {
+    let h = handoff(
+        1,
+        1,
+        3,
+        HandoffFlag::NeedsAction,
+        Sending::SendingSectorMoved { new_holder: pid(0) },
+        Receiving::ReceivingSectorMoved { new_holder: pid(0) },
+    );
+    assert_eq!(merged(&[fl(1, 1, ho(1, 3, 1))]), vec![h]);
 }
 
 #[test]
-fn plan_is_ascending_by_flight_within_each_kind() {
+fn sender_that_never_held_the_control_sector_is_flagged() {
+    let h = handoff(
+        1,
+        3,
+        2,
+        HandoffFlag::NeedsAction,
+        Sending::SenderDoesNotHoldSector { holder: pid(2) },
+        Receiving::Holds,
+    );
+    assert_eq!(merged(&[fl(1, 2, ho(3, 2, 2))]), vec![h]);
+}
+
+#[test]
+fn plan_is_transfers_then_owner_flags_then_handoffs_each_ascending() {
     let mut p = four();
     let t = vec![asg(0, 3), asg(1, 3), asg(2, 3), asg(3, 3)];
     let flights = [
         fl(30, 0, own(0)),
         fl(10, 1, own(1)),
         fl(20, 2, own(2)),
-        fl(5, 2, ho(2, 3)),
-        fl(1, 0, ho(0, 1)),
+        fl(7, 3, own(0)),
+        fl(4, 3, own(1)),
+        fl(5, 2, ho(2, 3, 3)),
+        fl(1, 0, ho(0, 1, 1)),
     ];
     let mut out = blank(8);
     let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
-    let ids: Vec<(bool, u64)> = out[..a.plan_len]
+    let ids: Vec<(u8, u64)> = out[..a.plan_len]
         .iter()
-        .map(|i| match i {
-            PlanItem::Transfer { flight, .. } => (false, *flight),
-            PlanItem::Handoff { flight, .. } => (true, *flight),
+        .map(|i| {
+            let kind = match i {
+                PlanItem::Transfer { .. } => 0,
+                PlanItem::OwnerNeedsAction { .. } => 1,
+                PlanItem::Handoff { .. } => 2,
+            };
+            (kind, item_flight(i))
         })
         .collect();
     assert_eq!(
         ids,
-        vec![(false, 10), (false, 20), (false, 30), (true, 1), (true, 5)]
+        vec![(0, 10), (0, 20), (0, 30), (1, 4), (1, 7), (2, 1), (2, 5)]
     );
+    assert_eq!(a.audit.transfers, 3);
+    assert_eq!(a.audit.owners_needing_action, 2);
 }
 
 #[test]
 fn audit_record_says_what_changed() {
     let mut p = four();
     let t = vec![asg(0, 0), asg(1, 0), asg(2, 3), asg(3, 3)];
-    let flights = [fl(1, 1, own(1)), fl(2, 2, ho(2, 0)), fl(3, 3, ho(3, 3))];
+    let flights = [
+        fl(1, 1, own(1)),
+        fl(2, 2, ho(2, 0, 0)),
+        fl(3, 3, ho(3, 3, 3)),
+        fl(4, 0, own(3)),
+    ];
     let mut out = blank(8);
     let c = Change {
         target: &t,
@@ -292,10 +298,10 @@ fn audit_record_says_what_changed() {
         }
     );
     assert_eq!(r.transfers, 1);
-    // Flight 2: sector 2 moved to 3, receiver 0 does not hold it: needs action. Flight 3: its
-    // sector did not move.
+    assert_eq!(r.owners_needing_action, 1);
+    // Flight 2's sender lost sector 2; flight 3 holds on both sides.
     assert_eq!((r.handoffs_retained, r.handoffs_needs_action), (1, 1));
-    assert_eq!(a.plan_len, 3);
+    assert_eq!(a.plan_len, 4);
     assert_eq!(p.version(), 11);
 }
 
@@ -332,9 +338,10 @@ fn undo_is_an_ordinary_change_with_a_new_version() {
     let mut p = four();
     let before = config_of(&p);
     let t = merge_1_into_0();
-    let mut flights = vec![fl(1, 1, own(1)), fl(2, 0, own(0)), fl(3, 1, ho(1, 0))];
+    let mut flights = vec![fl(1, 1, own(1)), fl(2, 0, own(0)), fl(3, 1, ho(1, 0, 1))];
     let mut out = blank(8);
     let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
+    assert_eq!(a.plan_len, 2);
     apply(&mut flights, &out[..a.plan_len]);
     assert_eq!(flights[0].owner, own(0));
 
@@ -346,20 +353,22 @@ fn undo_is_an_ordinary_change_with_a_new_version() {
     let u = p.change(&req(&back, 11), &flights, &mut out).unwrap();
     assert_eq!((u.audit.version_before, u.audit.version_after), (11, 12));
     assert_eq!(config_of(&p), before);
-    // Flight 1 goes back to position 1 only because it is owned by the sector's holder just
-    // before the undo; flight 2 never left sector 0 and stays.
-    assert_eq!(
-        out[0],
-        PlanItem::Transfer {
-            flight: 1,
-            from: pid(0),
-            to: pid(1),
-            reason: TransferReason::SectorMoved
-        }
-    );
+    // Flight 1 goes back because it is owned by the holder just before the undo; flight 2 never
+    // left sector 0 and stays. Flight 3's receiver no longer holds sector 1.
+    assert_eq!(out[0], transfer(1, 0, 1));
     assert_eq!(u.plan_len, 2);
-    assert!(matches!(out[1], PlanItem::Handoff { flight: 3, .. }));
-    // After the undo, the "previous" configuration is the merged one: undo of undo is a change.
+    assert_eq!(
+        out[1],
+        handoff(
+            3,
+            1,
+            0,
+            HandoffFlag::NeedsAction,
+            Sending::Holds,
+            Receiving::ReceivingSectorMoved { new_holder: pid(1) }
+        )
+    );
+    // After the undo, the "previous" configuration is the merged one.
     assert_eq!(previous_of(&p).unwrap(), {
         let mut m = config_of(&p);
         m[1] = asg(1, 0);
@@ -368,7 +377,7 @@ fn undo_is_an_ordinary_change_with_a_new_version() {
 }
 
 #[test]
-fn undo_leaves_a_flight_a_controller_handed_on_in_between() {
+fn undo_does_not_move_a_flight_a_controller_handed_on_in_between_but_lists_it() {
     let mut p = four();
     let t = merge_1_into_0();
     let mut flights = vec![fl(1, 1, own(1))];
@@ -381,15 +390,16 @@ fn undo_leaves_a_flight_a_controller_handed_on_in_between() {
         .map(|i| p.previous_assignment_at(i).unwrap())
         .collect();
     let u = p.change(&req(&back, 11), &flights, &mut out).unwrap();
-    assert_eq!(u.plan_len, 0);
+    assert_eq!(u.plan_len, 1);
+    assert_eq!(out[0], flag(1, 2, OwnerReason::OwnerDoesNotHoldSector));
 }
 
 #[test]
-fn undo_moves_a_flight_that_arrived_after_the_first_change_and_not_one_that_left() {
+fn undo_moves_a_flight_whose_control_sector_is_back_in_play_and_not_one_that_left() {
     let mut p = four();
     let t = merge_1_into_0();
-    // Flight 1 was in sector 1 and was transferred to position 0, then flew into sector 2
-    // (not moved by either change). Flight 2 entered sector 1 under position 0.
+    // Flight 1 was transferred to position 0, then its control sector became 2 (not moved by
+    // either change). Flight 2 came under sector 1 owned by position 0.
     let mut flights = vec![fl(1, 1, own(1))];
     let mut out = blank(8);
     let a = p.change(&req(&t, 10), &flights, &mut out).unwrap();
@@ -400,25 +410,9 @@ fn undo_moves_a_flight_that_arrived_after_the_first_change_and_not_one_that_left
         .map(|i| p.previous_assignment_at(i).unwrap())
         .collect();
     let u = p.change(&req(&back, 11), &flights, &mut out).unwrap();
-    assert_eq!(u.plan_len, 1);
-    assert!(matches!(
-        out[0],
-        PlanItem::Transfer {
-            flight: 2,
-            from: _,
-            to: _,
-            ..
-        }
-    ));
-    assert_eq!(
-        out[0],
-        PlanItem::Transfer {
-            flight: 2,
-            from: pid(0),
-            to: pid(1),
-            reason: TransferReason::SectorMoved
-        }
-    );
+    assert_eq!(u.plan_len, 2);
+    assert_eq!(out[0], transfer(2, 0, 1));
+    assert_eq!(out[1], flag(1, 0, OwnerReason::OwnerDoesNotHoldSector));
 }
 
 #[test]

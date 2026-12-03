@@ -14,12 +14,17 @@ no audit log and never touches a handoff.
   into the caller's slice, installs the target, adds one to the version and returns the plan
   length and an `AuditRecord` (versions, principal, time, sectors moved, counts). The caller
   applies the plan and writes the record.
-- Per flight: no owner stays without one. An owner that held the flight's sector and no longer
-  does is listed as a transfer to the new holder (`SectorMoved`). An owner that did not hold the
-  sector is left alone. An open handoff is never changed; it is listed `Retained` or
-  `NeedsAction` with a reason (`NeedsAction` when the receiver holds no sector after the change,
-  or the sector moved to a position other than the receiver).
-- The plan lists transfers, then handoffs, each ascending by flight handle, so it does not depend
+- Per flight, by its control sector (`FlightRecord.sector`: the sector the owner took the flight
+  for, supplied by the caller, not necessarily the sector the aircraft is inside). No owner: never
+  listed. An owner that held the control sector and no longer does: a transfer to the new holder.
+  Any other owner that does not hold it after the change: `OwnerNeedsAction`, reason
+  `OwnerHoldsNoSector` (checked first) or `OwnerDoesNotHoldSector`. An open handoff
+  (`from`, `to`, `to_sector`) is never changed and is listed once, `Retained` only if the sender
+  holds the control sector and the receiver holds `to_sector` after the change; otherwise
+  `NeedsAction`, with a `sending` fact (`SendingSectorMoved` or `SenderDoesNotHoldSector`, naming
+  the holder) and a `receiving` fact (`ReceiverHoldsNoSector`, else `ReceivingSectorMoved` naming
+  the new holder of `to_sector`) carried together.
+- The plan lists transfers, then owner flags, then handoffs, each ascending by flight handle, so it does not depend
   on the order of flights, sectors, positions or target lines.
 - Undo is an ordinary change to `previous_assignment_at`'s configuration at the current version.
   No transfer is remembered; flights move by where their sector is at that moment.
