@@ -1470,6 +1470,31 @@ mod tests {
     /// allow one such page per table and nothing near the 115 MB the tables used to write.
     const HUGE_PAGE_SLACK: u64 = 3 * 2 * 1024 * 1024;
 
+    /// Runs `test` alone in a fresh process and reports whether this is that process. Pages a
+    /// finished test freed stay resident and the allocator hands them to a later table, so the
+    /// resident counts below are only meaningful in a process of their own: the first call (in
+    /// the shared test process) runs the named test in a child and asserts it passed, and the
+    /// child's call returns true.
+    fn in_own_process(test: &str) -> bool {
+        const CHILD: &str = "OA_PROBE_MEMORY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--test-threads=1", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        false
+    }
+
     fn spread_flights(count: usize) -> Vec<[RoutePoint; 1]> {
         (0..count)
             .map(|n| [point_at(n as i32 * 10_000_000, 200_000_000)])
@@ -1481,6 +1506,11 @@ mod tests {
     // REQ: OA-REG-064
     #[test]
     fn a_default_profile_workspace_writes_no_pages_of_its_flight_tables_at_start() {
+        if !in_own_process(
+            "probe_cycle::tests::a_default_profile_workspace_writes_no_pages_of_its_flight_tables_at_start",
+        ) {
+            return;
+        }
         let capacity = crate::runtime::DEFAULT_REGIONAL_RUN_PROFILE.max_flights;
         let workspace = ProbeWorkspace::new(capacity, MAX_PROBE_SOLVES_PER_CYCLE);
         assert_eq!(workspace.trajectories.capacity(), capacity);
@@ -1502,6 +1532,11 @@ mod tests {
     // REQ: OA-REG-064
     #[test]
     fn probed_flights_write_the_tables_in_proportion_and_the_first_probe_allocates_nothing() {
+        if !in_own_process(
+            "probe_cycle::tests::probed_flights_write_the_tables_in_proportion_and_the_first_probe_allocates_nothing",
+        ) {
+            return;
+        }
         let capacity = 8_192;
         let mut workspace = ProbeWorkspace::new(capacity, 64 * MIN_PAIR_SAMPLES);
         let before = (
