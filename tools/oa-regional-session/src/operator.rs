@@ -1053,6 +1053,20 @@ fn present_now(read_timed_out: bool, records_since_present: u32) -> bool {
     read_timed_out || records_since_present >= MAX_RECORDS_PER_PRESENT
 }
 
+/// The polls charged to a native session, against [`MAX_NATIVE_POLLS`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct NativePolls(u32);
+
+impl NativePolls {
+    fn charge(&mut self) {
+        self.0 = self.0.saturating_add(1);
+    }
+
+    fn exhausted(&self) -> bool {
+        self.0 >= MAX_NATIVE_POLLS
+    }
+}
+
 /// Only an active pass whose read timed out after the full wait is charged to `MAX_NATIVE_POLLS`.
 /// Such a pass spent at least `IDLE_PASS_WAIT_MS` in poll, so the budget cannot be reached before
 /// `MAX_NATIVE_SESSION_SECONDS` ends the session. Record passes are bounded by that limit alone.
@@ -3063,11 +3077,11 @@ pub fn run_device_session_with_files(
         let mut quit = false;
         let mut was_active = true;
         let mut inactive_discarded = 0u32;
-        let mut native_polls = 0u32;
+        let mut native_polls = NativePolls::default();
         let mut records_since_present = 0u32;
         let result = (|| {
             while !quit {
-                if native_polls >= MAX_NATIVE_POLLS
+                if native_polls.exhausted()
                     || start.elapsed().as_secs() >= MAX_NATIVE_SESSION_SECONDS
                 {
                     return Err("native console session work or duration budget exhausted".into());
@@ -3084,7 +3098,7 @@ pub fn run_device_session_with_files(
                 let active = device_actions_enabled(display.lifecycle());
                 if !active {
                     // An inactive pass always waited on the signal fd, so it is charged as before.
-                    native_polls += 1;
+                    native_polls.charge();
                     if was_active {
                         let discarded_commands = runner.queue.len();
                         let pending_bytes = line.len();
@@ -3171,7 +3185,7 @@ pub fn run_device_session_with_files(
                 }
                 let timed_out = matches!(&input_poll, Err(error) if is_idle_input_timeout(error));
                 if poll_is_charged(timed_out, read_wait_ms) {
-                    native_polls += 1;
+                    native_polls.charge();
                 }
                 if input_poll.is_ok() {
                     records_since_present = records_since_present.saturating_add(1);
@@ -5137,3 +5151,7 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(output);
     }
 }
+
+#[cfg(test)]
+#[path = "operator_seventh_tests.rs"]
+mod seventh_tests;
