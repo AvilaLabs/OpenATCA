@@ -44,8 +44,17 @@ const AZ_SCALE_M: f64 = 1.0e5;
 /// The 1e-4 two-sided normal quantile used for the chi-square limit.
 const Z_1E4: f64 = 3.719;
 
-/// The chi-square limit (1e-4 quantile) for `dof` degrees of freedom (Wilson-Hilferty).
+/// The chi-square limit (1e-4 quantile) for `dof` degrees of freedom (the table to 6, Wilson-Hilferty above).
 pub fn chi2_limit(dof: u32) -> f64 {
+    match dof {
+        1 => return 15.14,
+        2 => return 18.42,
+        3 => return 21.11,
+        4 => return 23.51,
+        5 => return 25.74,
+        6 => return 27.86,
+        _ => {}
+    }
     let k = f64::from(dof.max(1));
     let a = 2.0 / (9.0 * k);
     let b = 1.0 - a + Z_1E4 * sqrt(a);
@@ -511,8 +520,9 @@ mod tests {
 
     #[test]
     fn the_chi_square_limit_matches_the_table_where_it_has_one() {
-        assert!((chi2_limit(2) - 18.42).abs() < 0.8);
-        assert!((chi2_limit(6) - 27.86).abs() < 0.8);
+        assert!((chi2_limit(2) - 18.42).abs() < 1e-9);
+        // Wilson-Hilferty at 7 degrees of freedom against the table value 29.88.
+        assert!((chi2_limit(7) - 29.88).abs() < 0.8);
         assert!(chi2_limit(23) > 50.0);
     }
 }
