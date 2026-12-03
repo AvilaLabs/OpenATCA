@@ -535,8 +535,6 @@ pub struct Scratch {
     /// Per candidate: the offset 0 to 3 it was placed at, or [`DROPPED_NO_ROOM`] or
     /// [`DROPPED_CELL_FULL`].
     pub outcome: Vec<u8>,
-    /// Candidates beyond `cap` (cannot happen for a scratch made for the model).
-    pub overflow: u32,
     /// Grid size in cells of 64 by 64 pixels, and per cell the number of boxes and the boxes
     /// (`CELL_CAP` per cell) as left, top, right, bottom.
     pub cols: usize,
@@ -594,7 +592,6 @@ pub fn scratch_for(m: &Model, v: &View) -> Result<Scratch, DisplayError> {
         order: vec![0; n],
         order_tmp: vec![0; n],
         outcome: vec![DROPPED_NO_ROOM; n],
-        overflow: 0,
         cols,
         rows,
         cell_n: vec![0; cols * rows],
@@ -606,7 +603,6 @@ pub fn scratch_for(m: &Model, v: &View) -> Result<Scratch, DisplayError> {
 /// Empties the candidates and the grid and sets where labels may lie.
 fn scratch_clear(s: &mut Scratch, p: &Projection) {
     s.used = 0;
-    s.overflow = 0;
     s.cell_n.fill(0);
     let px16 = |v: u32| i32::try_from(i64::from(v) * 16).unwrap_or(i32::MAX);
     s.bounds = [0, px16(p.top_inset), px16(p.width), px16(p.height)];
@@ -1466,21 +1462,6 @@ fn points(
     let range = p.range_nm;
     let pts = &m.points;
     let rows = pts.kind.iter().zip(&pts.lat).zip(&pts.lon).zip(&pts.ident);
-    // Candidates the scratch can hold: its `cap`, and no more than the shortest buffer. The
-    // up-front preflight already guarantees every buffer holds the model's point count.
-    let lim = [
-        sc.prio.len(),
-        sc.x.len(),
-        sc.y.len(),
-        sc.gap.len(),
-        sc.w.len(),
-        sc.point.len(),
-        sc.order.len(),
-        sc.order_tmp.len(),
-        sc.outcome.len(),
-    ]
-    .into_iter()
-    .fold(sc.cap, usize::min);
     for (i, (((kind, lat), lon), ident)) in rows.enumerate() {
         let ifr = idx.point_ifr.get(i) == Some(&1);
         let shown = match *kind {
@@ -1594,15 +1575,12 @@ fn points(
                 };
         let name = str_or_empty(&m.strings, *ident);
         if wanted && !name.is_empty() {
-            if sc.used < lim {
-                let width = legend_width16_size(name.chars().count(), sizes.map_label);
-                if set_candidate(sc, (c.0, c.1), gap, width, prio, i as u32).is_none() {
-                    return Err(DisplayError::BadView("label scratch write is out of range"));
-                }
-                sc.used += 1;
-            } else {
-                sc.overflow += 1;
+            // The preflight refuses a scratch shorter than the model's points, so this is in range.
+            let width = legend_width16_size(name.chars().count(), sizes.map_label);
+            if set_candidate(sc, (c.0, c.1), gap, width, prio, i as u32).is_none() {
+                return Err(DisplayError::BadView("label scratch write is out of range"));
             }
+            sc.used += 1;
         }
     }
     labels(l, m, sc, st, sizes)
@@ -1671,7 +1649,7 @@ fn labels(
     sorted?;
     let placed = place_labels_with(sc, sizes.map_label);
     st.labels = placed;
-    st.labels_dropped = (n as u32 - placed).saturating_add(sc.overflow);
+    st.labels_dropped = n as u32 - placed;
     for oi in 0..sc.used {
         let Some(&c) = sc.order.get(oi) else { break };
         let c = c as usize;
