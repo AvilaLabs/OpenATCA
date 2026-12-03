@@ -38,10 +38,10 @@ fn raise_needs_the_count_and_clear_needs_the_count() {
     p.clear_after = 2;
     let c = RouteConformer::new(p).unwrap();
     let mut m = ConformMem::default();
-    assert_eq!(judged(&c, &mut m, 1, NEAR).verdict, Verdict::OnRoute);
+    assert_eq!(judged(&c, &mut m, 1, NEAR).verdict, Verdict::NoAlert);
     for t in [2, 3] {
         let u = judged(&c, &mut m, t, FAR);
-        assert_eq!((u.verdict, u.raised), (Verdict::OnRoute, false), "{t}");
+        assert_eq!((u.verdict, u.raised), (Verdict::NoAlert, false), "{t}");
         assert_eq!(u.evidence, Some(Evidence::Outside));
     }
     let u = judged(&c, &mut m, 4, FAR);
@@ -59,7 +59,7 @@ fn raise_needs_the_count_and_clear_needs_the_count() {
     let end = Some(AlertEnd::Cleared);
     assert_eq!(
         (u.verdict, u.raised, u.ended),
-        (Verdict::OnRoute, false, end)
+        (Verdict::NoAlert, false, end)
     );
     assert!(!m.raised());
     assert_eq!(judged(&c, &mut m, 7, NEAR).ended, None);
@@ -101,7 +101,7 @@ fn between_the_limits_the_state_does_not_change() {
     let u = upd(&c, &mut m, &i);
     assert_eq!(
         (u.verdict, u.evidence),
-        (Verdict::OnRoute, Some(Evidence::Between))
+        (Verdict::NoAlert, Some(Evidence::Between))
     );
     // Not raised: between never raises, however long.
     for t in 2..8 {
@@ -266,9 +266,9 @@ fn r95_valid_range_exact() {
         upd(&c, &mut m, &i).verdict
     };
     let unknown = Verdict::NotJudged(Reason::R95Unknown);
-    assert_eq!(v(Some(0.0)), Verdict::OnRoute);
-    assert_eq!(v(Some(-0.0)), Verdict::OnRoute);
-    assert_eq!(v(Some(MAX_LIMIT_M)), Verdict::OnRoute);
+    assert_eq!(v(Some(0.0)), Verdict::NoAlert);
+    assert_eq!(v(Some(-0.0)), Verdict::NoAlert);
+    assert_eq!(v(Some(MAX_LIMIT_M)), Verdict::NoAlert);
     assert_eq!(v(Some(MAX_LIMIT_M.next_up())), unknown);
     assert_eq!(v(Some(-f64::MIN_POSITIVE)), unknown);
     assert_eq!(v(Some(-1.0)), unknown);
@@ -319,7 +319,7 @@ fn gap_restarts_the_raise_count_and_the_first_update_has_no_gap() {
     let c = conformer();
     let mut m = ConformMem::default();
     let u = judged(&c, &mut m, 1_000_000, FAR);
-    assert_eq!(u.verdict, Verdict::OnRoute);
+    assert_eq!(u.verdict, Verdict::NoAlert);
     let u = judged(&c, &mut m, 1_000_061, FAR);
     assert_eq!(u.verdict, Verdict::NotJudged(Reason::GapTooLong));
     assert!(!judged(&c, &mut m, 1_000_062, FAR).raised);
@@ -368,7 +368,7 @@ fn one_nanosecond_later_is_in_order() {
     let mut m = ConformMem::default();
     let mut i = input(0, off(NEAR), &route);
     i.time_ns = 5;
-    assert_eq!(upd(&c, &mut m, &i).verdict, Verdict::OnRoute);
+    assert_eq!(upd(&c, &mut m, &i).verdict, Verdict::NoAlert);
     i.time_ns = 4;
     assert_eq!(
         upd(&c, &mut m, &i).verdict,
@@ -380,7 +380,7 @@ fn one_nanosecond_later_is_in_order() {
         Verdict::NotJudged(Reason::DuplicateTime)
     );
     i.time_ns = 6;
-    assert_eq!(upd(&c, &mut m, &i).verdict, Verdict::OnRoute);
+    assert_eq!(upd(&c, &mut m, &i).verdict, Verdict::NoAlert);
     assert_eq!(m.out_of_order(), 2);
     // An out-of-order first-ever time does not exist: time zero then negative is out of order.
     let mut m = ConformMem::default();
@@ -404,7 +404,7 @@ fn a_changed_route_restarts_and_reports_the_end() {
     i.route_version = 2;
     let u = upd(&c, &mut m, &i);
     // Restarted: one off update on the new route is the first of two.
-    assert_eq!((u.verdict, u.raised), (Verdict::OnRoute, false));
+    assert_eq!((u.verdict, u.raised), (Verdict::NoAlert, false));
     assert_eq!(u.ended, Some(AlertEnd::RouteChanged));
     i.time_ns = 4 * SEC;
     let u = upd(&c, &mut m, &i);
@@ -459,7 +459,7 @@ fn the_route_size_limit_is_exact_and_a_refusal_changes_only_its_count() {
     let mut m = ConformMem::default();
     let pos = ll(0.0005, 0.5);
     let ok = upd(&c, &mut m, &input(1, pos, &long[..MAX_ROUTE_POINTS]));
-    assert_eq!(ok.verdict, Verdict::OnRoute);
+    assert_eq!(ok.verdict, Verdict::NoAlert);
     let d = ok.distance_m.unwrap();
     assert!((54.0..56.0).contains(&d), "{d}");
     let before = m;
@@ -472,7 +472,7 @@ fn the_route_size_limit_is_exact_and_a_refusal_changes_only_its_count() {
     assert_eq!(m, want);
     // The next update is still the second: the refused one took no time.
     let u = upd(&c, &mut m, &input(2, pos, &long[..MAX_ROUTE_POINTS]));
-    assert_eq!(u.verdict, Verdict::OnRoute);
+    assert_eq!(u.verdict, Verdict::NoAlert);
 }
 
 #[test]

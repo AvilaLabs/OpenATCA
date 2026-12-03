@@ -10,7 +10,7 @@ row w4-13 (the altitude half is `alt_conform` in `oa-track-core`, OA-DSP-118). A
   value is refused by name (`PolicyError`).
 - `RouteConformer::update(&mut ConformMem, &Input)` takes the time, the position, its own r95,
   the route (at most `MAX_ROUTE_POINTS`, our own limit; more is refused as `RouteTooLong`), the
-  route's version and a doubtful flag. It returns `Verdict::OnRoute`, `Verdict::OffRoute` or
+  route's version and a doubtful flag. It returns `Verdict::NoAlert`, `Verdict::OffRoute` or
   `Verdict::NotJudged(Reason)`.
 - The distance is to the nearest point of the whole route (`nearest_on_route`, built on
   `oa-geo`'s geodesic solutions). Off route needs distance minus r95 over the limit; back on
@@ -19,3 +19,9 @@ row w4-13 (the altitude half is `alt_conform` in `oa-track-core`, OA-DSP-118). A
   alert stays in `Update::raised` with the reason beside it. A new route version restarts the
   judgement and reports a raised alert's end as `AlertEnd::RouteChanged`. An update not later
   than the last accepted one changes nothing but its count.
+- `Verdict::NoAlert` is not a statement that the aircraft is on its route. `Update::evidence`
+  tells what was measured.
+- Work per update: every point and leg has a proven lower bound (3-D chord, less the leg's
+  possible bow, with the margin and its source in `nearest.rs`); candidates are solved exactly
+  nearest bound first and the search stops when the next bound exceeds the best exact distance.
+  The answer is bit-identical to solving every candidate. `Nearest::solutions` counts the work.

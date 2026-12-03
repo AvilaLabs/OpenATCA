@@ -13,7 +13,7 @@
 //! * Off route needs positive evidence: the distance minus the position's own r95 is over the
 //!   limit. Back on route needs the distance itself within the limit. Between the two nothing
 //!   is decided and the state is unchanged ([`classify`]).
-//! * There are three results, never two: [`Verdict::OnRoute`], [`Verdict::OffRoute`] and
+//! * There are three results, never two: [`Verdict::NoAlert`], [`Verdict::OffRoute`] and
 //!   [`Verdict::NotJudged`] with a named [`Reason`]. A `NotJudged` update never clears a raised
 //!   alert: [`Update::raised`] keeps it, and the reason is shown beside it.
 //! * Nothing here suppresses or alters any safety alert. The output is advice to the display.
@@ -24,9 +24,10 @@
 //! named as such below. Nothing allocates after construction, reads a clock or a file, or
 //! panics on any input.
 //!
-//! Work per update is at most `MAX_ROUTE_POINTS` position solutions, `MAX_ROUTE_POINTS - 1` leg
-//! solutions and, per leg, at most `FOOT_STEPS` direct and inverse solutions. In practice a leg
-//! takes a few steps.
+//! Work per update is bounded by [`max_solutions`]: a cheap proven lower bound on each point and
+//! leg (3-D chord distance, less the leg's possible bow) lets the search solve exactly only the
+//! candidates that could still be nearest, nearest bound first. The answer is the one a full
+//! exact search gives, bit for bit.
 
 // The width of `usize` is fixed by construction: no 32-bit build of the core (B10).
 #[cfg(not(target_pointer_width = "64"))]
@@ -34,7 +35,10 @@ compile_error!("the core crates support 64-bit targets only, so that usize is 64
 
 mod nearest;
 
-pub use nearest::{max_solutions, nearest_on_route, Nearest, Place, FOOT_STEPS, FOOT_TOL_M};
+pub use nearest::{
+    ecef, leg_bound_m, max_solutions, nearest_on_route, point_bound_m, Nearest, Place,
+    BOUND_MAX_CHORD_M, BOUND_SLACK_M, FOOT_STEPS, FOOT_TOL_M, LEG_LENGTH_FACTOR,
+};
 pub use oa_geo::LatLon;
 
 use oa_geo::Ellipsoid;
@@ -143,8 +147,10 @@ pub enum Reason {
 /// What one update decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// Not alerting: on the route, or not yet shown off it for long enough.
-    OnRoute,
+    /// No alert is raised. This is NOT a statement that the aircraft is on its route: the
+    /// update may have measured it off the route but not yet for `raise_after` updates, or
+    /// between the two limits. [`Update::evidence`] tells what was measured.
+    NoAlert,
     /// The alert is raised.
     OffRoute,
     /// This update could not be judged. See [`Update::raised`] for a standing alert.
@@ -391,12 +397,80 @@ impl RouteConformer {
             verdict: if mem.raised {
                 Verdict::OffRoute
             } else {
-                Verdict::OnRoute
+                Verdict::NoAlert
             },
             raised: mem.raised,
             ended: cleared.or(ended),
             evidence: Some(evidence),
             distance_m: Some(near.distance_m),
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use super::*;
+
+    fn route() -> [LatLon; 2] {
+        [
+            LatLon::new(0.0, 0.0).unwrap(),
+            LatLon::new(0.0, 1.0).unwrap(),
+        ]
+    }
+
+    fn input(route: &[LatLon], t: i64) -> Input<'_> {
+        Input {
+            time_ns: t,
+            position: LatLon::new(0.0, 0.5).ok(),
+            r95_m: Some(0.0),
+            route,
+            route_version: 1,
+            route_doubtful: false,
+        }
+    }
+
+    fn conformer() -> RouteConformer {
+        RouteConformer::new(Policy {
+            lateral_limit_m: 100.0,
+            raise_after: 2,
+            clear_after: 2,
+            max_gap_ns: 1_000,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn the_two_counts_saturate_and_never_wrap() {
+        let c = conformer();
+        let r = route();
+        let mut m = ConformMem::default();
+        c.update(&mut m, &input(&r, 10)).unwrap();
+        m.out_of_order = u32::MAX - 1;
+        m.refused = u32::MAX - 1;
+        let long = [LatLon::new(0.0, 0.0).unwrap(); MAX_ROUTE_POINTS + 1];
+        for want in [u32::MAX, u32::MAX, u32::MAX] {
+            let bad = Input {
+                route: &long,
+                ..input(&r, 20)
+            };
+            assert_eq!(
+                c.update(&mut m, &bad).unwrap_err(),
+                UpdateError::RouteTooLong
+            );
+            c.update(&mut m, &input(&r, 5)).unwrap();
+            assert_eq!((m.refused(), m.out_of_order()), (want, want));
+        }
+        // One below the top steps to the top, exactly.
+        let mut m = ConformMem::default();
+        c.update(&mut m, &input(&r, 10)).unwrap();
+        m.out_of_order = u32::MAX - 1;
+        c.update(&mut m, &input(&r, 5)).unwrap();
+        assert_eq!(m.out_of_order(), u32::MAX);
     }
 }

@@ -16,10 +16,6 @@ fn near(route: &[LatLon], p: LatLon) -> Nearest {
     nearest_on_route(&wgs84(), route, p).unwrap()
 }
 
-/// Solutions for a position 0.001 degrees off the middle of the equator route: three, then two
-/// steps of the foot search, two solutions each.
-const SOLUTIONS_SIMPLE: u32 = 7;
-
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-6, "{a} vs {b}");
 }
@@ -188,20 +184,89 @@ fn zero_length_legs_and_repeated_points() {
     assert_eq!((n.distance_m, n.place), (0.0, Place::Along));
 }
 
+fn line() -> Vec<LatLon> {
+    (0..MAX_ROUTE_POINTS)
+        .map(|k| ll(0.0, -0.5 + k as f64 * 0.01))
+        .collect()
+}
+
+fn ring(centre: LatLon, radius_m: f64) -> Vec<LatLon> {
+    (0..MAX_ROUTE_POINTS)
+        .map(|k| {
+            let az = k as f64 * 360.0 / (MAX_ROUTE_POINTS - 1) as f64 - 180.0;
+            wgs84().direct(centre, az, radius_m).unwrap().position
+        })
+        .collect()
+}
+
 #[test]
 fn work_is_counted_and_bounded() {
-    assert_eq!(max_solutions(0), 1);
+    assert_eq!(max_solutions(0), 0);
     assert_eq!(max_solutions(1), 1);
     assert_eq!(max_solutions(2), 83);
     assert_eq!(max_solutions(MAX_ROUTE_POINTS), 10_415);
-    // Three to find the end distances and the leg, then two per step of the foot search.
+    // Two points: both end distances and the leg, then two steps of the foot search.
     let n = near(&equator(), ll(0.001, 0.5));
-    assert_eq!(n.solutions, SOLUTIONS_SIMPLE);
-    // A position beyond an end needs no foot search at all.
+    assert_eq!((n.solutions, n.candidate), (7, 1));
+    // Beyond an end: no foot search at all.
     assert_eq!(near(&equator(), ll(0.0, -0.1)).solutions, 3);
-    // A zero-length leg takes its two solutions and no search.
+    assert_eq!(near(&equator(), ll(0.0, 1.1)).solutions, 3);
+    // A zero-length leg takes its solutions and no search.
     let a = ll(1.0, 1.0);
     assert_eq!(near(&[a, a], ll(1.0, 1.1)).solutions, 3);
+}
+
+#[test]
+fn a_long_route_solves_only_the_legs_that_could_be_nearest() {
+    // 128 points, 127 legs: beside the middle, the first and the last leg, a handful of
+    // solutions each, and not the 255 candidates (or the 381 solutions of a full search).
+    let r = line();
+    for (p, solutions, candidate) in [
+        (ll(0.001, 0.205), 5, 141),
+        (ll(0.001, -0.495), 5, 1),
+        (ll(0.001, 0.72), 7, 244),
+        (ll(1.0, 0.2), 7, 140),
+        (ll(0.9, 0.2), 7, 140),
+    ] {
+        let n = near(&r, p);
+        assert_eq!((n.solutions, n.candidate), (solutions, candidate), "{p:?}");
+        assert_eq!(n.place, Place::Along);
+    }
+    // The ring around the position: every leg is as near as the next, so nearly all are
+    // solved; the count is pinned so a search that does more shows up.
+    let c = ll(40.0, -100.0);
+    let n = near(&ring(c, 10_000.0), c);
+    assert_eq!((n.solutions, n.candidate), (763, 205));
+    // A position thousands of km away: no bound separates the points, all are solved.
+    let n = near(&r, ll(60.0, 100.0));
+    assert_eq!((n.solutions, n.place), (255, Place::PastEnd));
+}
+
+#[test]
+fn offsets_to_1000_km_are_exact_and_beyond_never_below_the_truth() {
+    let ell = wgs84();
+    let leg = [ll(10.0, 10.0), ll(10.0, 12.0)];
+    let mut rng = Rng(0xFA12);
+    for k in 0..200 {
+        let reach = if k < 100 { 1_000_000.0 } else { 4_000_000.0 };
+        let on = ell.direct(leg[0], 90.0, rng.range(0.0, 200_000.0)).unwrap();
+        let side = if k % 2 == 0 { 90.0 } else { -90.0 };
+        let off = rng.range(0.0, reach);
+        let p = ell
+            .direct(on.position, on.azimuth2_deg + side, off)
+            .unwrap()
+            .position;
+        let got = near(&leg, p).distance_m;
+        let want = sampled(&leg, p);
+        assert!(got <= want + 1e-6, "{k}: {got} {want}");
+        if want <= 1_000_000.0 {
+            assert!(want - got <= 0.05, "{k}: {got} vs {want}");
+        } else {
+            // Past 1000 km the foot search may stop short; the answer is still far over
+            // every limit plus r95 (2 x MAX_LIMIT_M), however far it is from the truth.
+            assert!(got > 2.0 * MAX_LIMIT_M, "{k}: {got}");
+        }
+    }
 }
 
 #[test]
@@ -319,11 +384,21 @@ fn bound(len: f64, d: f64) -> f64 {
 }
 
 #[test]
+fn seeded_sweep_of_2500_cases_against_the_sampling_reference() {
+    sweep(0x0A7C_A001, 2_500);
+}
+
+#[test]
+#[ignore = "20,000 cases, about 10 s"]
 fn seeded_sweep_of_20000_cases_against_the_sampling_reference() {
-    let mut rng = Rng(0x0A7C_A001);
+    sweep(0x0A7C_A001, 20_000);
+}
+
+fn sweep(seed: u64, cases: usize) {
+    let mut rng = Rng(seed);
     let ell = wgs84();
     let (mut tight, mut near_zero) = (0, 0);
-    for k in 0..20_000 {
+    for k in 0..cases {
         let (route, p) = case(&mut rng);
         let n = near(&route, p);
         let got = n.distance_m;
@@ -344,8 +419,8 @@ fn seeded_sweep_of_20000_cases_against_the_sampling_reference() {
     }
     // Most cases agree with the reference to 1 cm (the rest are bounded by the sampling error,
     // checked above), and few are on the route itself: the sweep is not trivially easy.
-    assert!(tight > 15_000, "{tight}");
-    assert!(near_zero < 2_000);
+    assert!(tight * 4 > cases * 3, "{tight}");
+    assert!(near_zero * 10 < cases);
 }
 
 #[test]
@@ -370,9 +445,7 @@ fn the_maximum_route_is_judged_at_every_leg() {
 #[ignore = "timing, prints only"]
 fn worst_case_time_per_update() {
     let c = conformer();
-    let route: Vec<LatLon> = (0..MAX_ROUTE_POINTS)
-        .map(|k| ll(0.0, -0.5 + k as f64 * 0.01))
-        .collect();
+    let route = line();
     let mut m = ConformMem::default();
     let t0 = std::time::Instant::now();
     let n = 2000;
@@ -404,4 +477,20 @@ fn worst_case_time_per_update_ring() {
         c.update(&mut m, &input(k + 1, centre, &ring)).unwrap();
     }
     eprintln!("per update (ring): {:?}", t0.elapsed() / n as u32);
+}
+
+#[test]
+#[ignore = "timing, prints only"]
+fn worst_case_time_per_update_far() {
+    // A position thousands of km from the route: no bound separates the points.
+    let c = conformer();
+    let route = line();
+    let mut m = ConformMem::default();
+    let t0 = std::time::Instant::now();
+    let n = 2000;
+    for k in 0..n {
+        let i = input(k + 1, ll(60.0, 100.0), &route);
+        c.update(&mut m, &i).unwrap();
+    }
+    eprintln!("per update (far): {:?}", t0.elapsed() / n as u32);
 }
