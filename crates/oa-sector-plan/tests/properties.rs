@@ -261,7 +261,7 @@ fn random_target(rng: &mut Rng, ns: u32, np: u32) -> Vec<Assignment> {
     t
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct Stats {
     accepted: u64,
     refused: u64,
@@ -465,16 +465,15 @@ fn twenty_thousand_random_sequences_against_the_reference_model() {
             w.world_moves();
         }
     }
-    // First run: print the counts so the floors can be set from them.
-    panic!(
-        "counts: accepted {} refused {} handoffs {} transfers {} owner_flags {} retained {} needs_action {} both {}",
-        st.accepted,
-        st.refused,
-        st.handoffs,
-        st.transfers,
-        st.owner_flags,
-        st.handoffs_retained,
-        st.handoffs_needs_action,
-        st.both_sides_moved
-    );
+    // The run must have exercised both outcomes and every kind of plan item. These floors are
+    // conservative; the counts of a run are in the assertion messages when one fails.
+    let counts = format!("{st:?}");
+    assert!(st.accepted > 10_000, "{counts}");
+    assert!(st.refused > 2_000, "{counts}");
+    assert!(st.handoffs > 2_000, "{counts}");
+    assert!(st.transfers > 500, "{counts}");
+    assert!(st.owner_flags > 100, "{counts}");
+    assert!(st.handoffs_retained > 100, "{counts}");
+    assert!(st.handoffs_needs_action > 100, "{counts}");
+    assert!(st.both_sides_moved > 0, "{counts}");
 }

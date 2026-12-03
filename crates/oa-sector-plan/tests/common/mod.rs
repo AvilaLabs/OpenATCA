@@ -361,6 +361,10 @@ pub fn assert_covered(after: &[FlightRecord], items: &[PlanItem], config: &[Assi
                         assert_eq!(*owner, p);
                         assert!(!holds, "flag on an owner that holds the sector");
                     }
+                    Some(PlanItem::Transfer { to, .. }) => {
+                        assert_eq!(*to, p, "transfer not applied");
+                        assert!(holds, "transferred to a position that does not hold it");
+                    }
                     Some(other) => panic!("owned flight has {other:?}"),
                     None => assert!(
                         holds,
