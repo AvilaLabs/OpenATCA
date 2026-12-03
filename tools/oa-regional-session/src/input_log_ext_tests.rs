@@ -12,6 +12,7 @@ use crate::input_log_codec_ext::{
     encode_ctl, encode_envelopes, encode_input_error,
 };
 use crate::input_log_codec_tests::{check, refuses, seq, B};
+use oa_audit_core::Role;
 use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
 use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
 use oa_safety::inhibit::GroupSuppressPurpose;
@@ -179,12 +180,14 @@ fn command(reason: &str, request: AlertControlRequest) -> AlertControlCommand {
     }
 }
 
+/// The command's bytes before its request: the last one is the role, 0 for no claim.
 fn command_head(reason: &[u8]) -> B {
     B::default()
         .u64(51)
         .u64(24_000_000_000)
         .u32(u32::try_from(reason.len()).unwrap())
         .raw(reason)
+        .u8(0)
 }
 
 fn enc_command(e: &mut Enc, c: &AlertControlCommand) {
@@ -198,12 +201,13 @@ fn every_alert_control_request_has_its_exact_bytes() {
         [
             (AlertControlKind::Pair, 0),
             (AlertControlKind::Group, 1),
-            (AlertControlKind::Area, 2)
+            (AlertControlKind::Area, 2),
+            (AlertControlKind::Terrain, 3)
         ]
         .iter()
         .map(|(k, _)| control_kind_slot(*k))
         .collect::<BTreeSet<_>>(),
-        (0..3).collect()
+        (0..4).collect()
     );
     assert_eq!(
         [
@@ -265,11 +269,29 @@ fn every_alert_control_request_has_its_exact_bytes() {
                 .i64(99)
                 .done(),
         ),
+        (
+            AlertControlRequest::TerrainInhibit {
+                vertices: vec![(5, -6)],
+                alt_low_ft: -7,
+                alt_high_ft: 8_000,
+                duration_ns: 98,
+            },
+            B::default()
+                .u8(4)
+                .u32(1)
+                .i32(5)
+                .i32(-6)
+                .i32(-7)
+                .i32(8_000)
+                .i64(98)
+                .done(),
+        ),
     ];
     for (kind, tag) in [
         (AlertControlKind::Pair, 0),
         (AlertControlKind::Group, 1),
         (AlertControlKind::Area, 2),
+        (AlertControlKind::Terrain, 3),
     ] {
         rows.push((
             AlertControlRequest::Remove { kind, id: 42 },
@@ -280,7 +302,7 @@ fn every_alert_control_request_has_its_exact_bytes() {
         rows.iter()
             .map(|(r, _)| request_slot(r))
             .collect::<BTreeSet<_>>(),
-        (0..4).collect()
+        (0..5).collect()
     );
     for (request, bytes) in rows {
         let expect = command_head(b"ok").raw(&bytes).done();
@@ -293,20 +315,62 @@ fn every_alert_control_request_has_its_exact_bytes() {
     }
 }
 
+/// No wildcard: a new role does not compile until it is listed here.
+fn role_slot(role: Role) -> u8 {
+    match role {
+        Role::Monitor => 1,
+        Role::Operate => 2,
+        Role::Configure => 3,
+    }
+}
+
+// REQ: OA-REG-078
+#[test]
+fn a_claimed_role_has_its_exact_byte_and_an_unknown_one_is_refused() {
+    let remove = AlertControlRequest::Remove {
+        kind: AlertControlKind::Pair,
+        id: 1,
+    };
+    let before_role = B::default().u64(51).u64(24_000_000_000).u32(2).raw(b"ok");
+    let bytes = |role: u8| {
+        B::default()
+            .raw(&before_role.0)
+            .u8(role)
+            .raw(&[3, 0, 1, 0, 0, 0])
+            .done()
+    };
+    let roles = [Role::Monitor, Role::Operate, Role::Configure];
+    for (role, tag) in [(None, 0)]
+        .into_iter()
+        .chain(roles.map(|role| (Some(role), role_slot(role))))
+    {
+        let value = AlertControlCommand {
+            role,
+            ..command("ok", remove.clone())
+        };
+        check(&value, &bytes(tag), enc_command, decode_alert_command);
+    }
+    refuses(
+        &bytes(4),
+        decode_alert_command,
+        CodecError::UnknownTag("claimed role", 4),
+    );
+}
+
 // REQ: OA-REG-078
 #[test]
 fn alert_control_unknown_tags_and_bad_reasons_are_refused() {
     let head = command_head(b"");
     let tail = |bytes: &[u8]| B::default().raw(&head.0).raw(bytes).done();
     refuses(
-        &tail(&[4]),
+        &tail(&[5]),
         decode_alert_command,
-        CodecError::UnknownTag("control request", 4),
+        CodecError::UnknownTag("control request", 5),
     );
     refuses(
-        &tail(&[3, 3, 0, 0, 0, 0]),
+        &tail(&[3, 4, 0, 0, 0, 0]),
         decode_alert_command,
-        CodecError::UnknownTag("control kind", 3),
+        CodecError::UnknownTag("control kind", 4),
     );
     for bad in [0, 2, 254] {
         let bytes = tail(&[1, 0, 0, 0, 0, bad]);
@@ -391,7 +455,7 @@ fn alert_control_reason_and_list_bounds_are_exact() {
         enc_command,
         decode_alert_command,
     );
-    for tag in [1u8, 2] {
+    for tag in [1u8, 2, 4] {
         let bytes = command_head(b"").u8(tag).u32(1025).done();
         refuses(
             &bytes,
