@@ -69,6 +69,11 @@ pub(crate) struct BlockGrid {
     /// Width and height of the table in this pass, in entries; zero when the table is off.
     sat_w: usize,
     sat_h: usize,
+    /// What the finished table was built for: the frame's width and height, and how many boxes
+    /// it was offered (listed ones included); `None` while it is empty, being built, or stale.
+    sat_key: Option<(u32, u32, usize)>,
+    /// The frame size of the pass in progress.
+    frame: (u32, u32),
     entries: Vec<Entry>,
     /// Whether any obstacle of the kind is listed in this pass; a kind with none is not visited.
     listed: [bool; KINDS],
@@ -152,6 +157,8 @@ impl BlockGrid {
             sat: vec![0; sat_len],
             sat_w: 0,
             sat_h: 0,
+            sat_key: None,
+            frame: (0, 0),
             entries: Vec::with_capacity(entry_capacity),
             listed: [false; KINDS],
             entry_capacity,
@@ -172,8 +179,21 @@ impl BlockGrid {
         Self::new(self.max_tracks, self.width, self.height, self.text_entries)
     }
 
-    /// Starts a pass over a scope `width` by `height` pixels: nothing is listed.
+    /// Starts a pass over a scope `width` by `height` pixels: nothing is listed, and the symbol
+    /// table is emptied.
+    #[cfg(test)]
     pub(crate) fn begin(&mut self, width: u32, height: u32) -> Result<(), String> {
+        self.begin_pass(width, height)?;
+        self.clear_table()
+    }
+
+    /// Starts a pass as [`BlockGrid::begin`] does but leaves the symbol table as the last pass
+    /// finished it, for [`BlockGrid::list_symbols`] to reuse when the boxes are the same.
+    pub(crate) fn begin_keeping_symbols(&mut self, width: u32, height: u32) -> Result<(), String> {
+        self.begin_pass(width, height)
+    }
+
+    fn begin_pass(&mut self, width: u32, height: u32) -> Result<(), String> {
         let cols = cells_across(width)?;
         let rows = cells_across(height)?;
         let cells = cols
@@ -191,11 +211,26 @@ impl BlockGrid {
         let (len, w) = sat_dims(width, height)?;
         // A table too small for the pass (a grid made for no targets) stays off: every symbol then
         // goes through the grid, which gives the same sums.
+        let (old_w, old_h) = (self.sat_w, self.sat_h);
         self.sat_w = 0;
         self.sat_h = 0;
         if len <= self.sat.len() {
             self.sat_w = w;
             self.sat_h = len / w;
+        }
+        // A table of another size is not this frame's.
+        if (old_w, old_h) != (self.sat_w, self.sat_h) {
+            self.sat_key = None;
+        }
+        self.frame = (width, height);
+        Ok(())
+    }
+
+    /// Empties the table for the pass being built.
+    fn clear_table(&mut self) -> Result<(), String> {
+        self.sat_key = None;
+        let len = self.sat_w * self.sat_h;
+        if len > 0 {
             self.sat
                 .get_mut(..len)
                 .ok_or("data block index table is shorter than its frame")?
@@ -204,13 +239,45 @@ impl BlockGrid {
         Ok(())
     }
 
-    /// Adds a symbol box to the pass's table. A box wholly inside the frame and its margins goes in
-    /// (true); any other is left for the caller to list in the grid (false), so every symbol is
-    /// counted exactly once and none is clipped. The table holds a difference array until
-    /// [`BlockGrid::finish_symbols`].
-    pub(crate) fn add_symbol(&mut self, bounds: TextBounds) -> Result<bool, String> {
+    /// Puts the symbol `boxes` in the pass: those that fit go in the table, the rest are listed
+    /// in the grid under their index. With `unchanged` (the boxes are exactly those of the last
+    /// pass that built the table, on a frame of this size) the finished table is kept, so only
+    /// the boxes it cannot hold are listed. The caller owns that claim; a table built for another
+    /// frame size or another number of boxes is never kept, and is rebuilt.
+    pub(crate) fn list_symbols(
+        &mut self,
+        boxes: &[TextBounds],
+        unchanged: bool,
+    ) -> Result<(), String> {
+        let key = (self.frame.0, self.frame.1, boxes.len());
+        if unchanged && self.sat_w != 0 && self.sat_key == Some(key) {
+            for (id, &bounds) in boxes.iter().enumerate() {
+                if self.symbol_span(bounds).is_none() {
+                    self.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
+                }
+            }
+            return Ok(());
+        }
+        self.clear_table()?;
+        for (id, &bounds) in boxes.iter().enumerate() {
+            // The symbols the table cannot hold (a box reaching past the frame's margins) are
+            // listed.
+            if !self.add_symbol(bounds)? {
+                self.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
+            }
+        }
+        self.finish_symbols()?;
+        if self.sat_w != 0 {
+            self.sat_key = Some(key);
+        }
+        Ok(())
+    }
+
+    /// The table's corners for `bounds` (columns and rows of the difference array), or none when
+    /// the box is not wholly inside the frame and its margins, or the table is off.
+    fn symbol_span(&self, bounds: TextBounds) -> Option<(usize, usize, usize, usize)> {
         if self.sat_w == 0 {
-            return Ok(false);
+            return None;
         }
         let (width, height) = (self.sat_w.saturating_sub(1), self.sat_h.saturating_sub(1));
         let inside = |lo: i32, hi: i32, limit: usize| {
@@ -222,10 +289,18 @@ impl BlockGrid {
                 .and_then(|v| usize::try_from(v).ok());
             lo.zip(hi).filter(|&(_, hi)| hi <= limit)
         };
-        let (Some((x0, x1)), Some((y0, y1))) = (
-            inside(bounds.x0, bounds.x1, width),
-            inside(bounds.y0, bounds.y1, height),
-        ) else {
+        let ((x0, x1), (y0, y1)) =
+            inside(bounds.x0, bounds.x1, width).zip(inside(bounds.y0, bounds.y1, height))?;
+        Some((x0, x1, y0, y1))
+    }
+
+    /// Adds a symbol box to the pass's table. A box wholly inside the frame and its margins goes in
+    /// (true); any other is left for the caller to list in the grid (false), so every symbol is
+    /// counted exactly once and none is clipped. The table holds a difference array until
+    /// [`BlockGrid::finish_symbols`].
+    pub(crate) fn add_symbol(&mut self, bounds: TextBounds) -> Result<bool, String> {
+        self.sat_key = None;
+        let Some((x0, x1, y0, y1)) = self.symbol_span(bounds) else {
             return Ok(false);
         };
         if x1 <= x0 || y1 <= y0 {
@@ -829,5 +904,134 @@ mod tests {
     fn a_symbol_is_budgeted_361_pixels() {
         assert_eq!(SYMBOL_AREA, 361);
         assert_eq!(SAT_PAD_PX, 16);
+    }
+
+    fn sym(x: i32, y: i32) -> TextBounds {
+        TextBounds {
+            x0: x - 9,
+            y0: y - 9,
+            x1: x + 10,
+            y1: y + 10,
+        }
+    }
+
+    /// Every symbol's overlap with `query`, as the pass reads it: the table plus the listed ones.
+    fn symbols_seen(grid: &BlockGrid, boxes: &[TextBounds], query: TextBounds) -> i64 {
+        grid.symbol_sum(query) + grid.overlap_sum(BLOCK_KIND_SYMBOL, query, boxes, |b| *b)
+    }
+
+    // Mutation killed: a reuse that skips the boxes listed in the grid, or lists a boxed symbol
+    // the table holds, or lets a reused table differ from a rebuilt one.
+    // Derivation: three symbols, centres (100,100), (110,110) and (400,300) on an 800 by 600
+    // frame, and one at (-8,300) that the table's margins cannot hold (it is listed). The whole
+    // frame sees 4 * 361 = 1,444 pixels whichever way the pass was started; a query on the
+    // overlap of the first two (101..110 square, 9 x 9 = 81 each) sees 162; a query on the listed
+    // symbol (x -17..2, y 291..310, past the table's 16 px margin) from x -20 to 1 is 18 x 19 = 342.
+    // REQ: OA-REG-019
+    #[test]
+    fn a_reused_symbol_table_reads_the_same_as_a_rebuilt_one() {
+        let boxes = [sym(100, 100), sym(110, 110), sym(400, 300), sym(-8, 300)];
+        let all = TextBounds {
+            x0: -100,
+            y0: -100,
+            x1: 900,
+            y1: 700,
+        };
+        let overlap = TextBounds {
+            x0: 101,
+            y0: 101,
+            x1: 110,
+            y1: 110,
+        };
+        let edge = TextBounds {
+            x0: -20,
+            y0: 291,
+            x1: 1,
+            y1: 310,
+        };
+        let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
+        grid.begin_keeping_symbols(800, 600).unwrap();
+        grid.list_symbols(&boxes, false).unwrap();
+        assert_eq!(symbols_seen(&grid, &boxes, all), 1_444);
+        assert_eq!(symbols_seen(&grid, &boxes, overlap), 162);
+        assert_eq!(symbols_seen(&grid, &boxes, edge), 342);
+        grid.begin_keeping_symbols(800, 600).unwrap();
+        grid.list_symbols(&boxes, true).unwrap();
+        assert_eq!(symbols_seen(&grid, &boxes, all), 1_444);
+        assert_eq!(symbols_seen(&grid, &boxes, overlap), 162);
+        assert_eq!(symbols_seen(&grid, &boxes, edge), 342);
+        // The listed symbol is in the grid, not the table: reuse listed it once.
+        assert_eq!(grid.symbol_sum(edge), 0);
+        assert_eq!(
+            grid.overlap_sum(BLOCK_KIND_SYMBOL, edge, &boxes, |b| *b),
+            342
+        );
+    }
+
+    // Mutation killed: keeping the table when the boxes were not declared unchanged, when their
+    // number changed, when the frame changed size, or after a plain `begin`.
+    // Derivation: a table built for one symbol at (100,100) is 361 pixels over the frame. With a
+    // different symbol at (300,300) and `unchanged` false it reads the new one (361 at (300,300),
+    // 0 at (100,100)); the same with a second symbol added reads 722 though `unchanged` is
+    // claimed; a smaller frame and a plain `begin` each rebuild the same way.
+    // REQ: OA-REG-019
+    #[test]
+    fn a_symbol_table_is_rebuilt_whenever_its_input_changed() {
+        let old_at = TextBounds {
+            x0: 91,
+            y0: 91,
+            x1: 110,
+            y1: 110,
+        };
+        let new_at = TextBounds {
+            x0: 291,
+            y0: 291,
+            x1: 310,
+            y1: 310,
+        };
+        let all = TextBounds {
+            x0: 0,
+            y0: 0,
+            x1: 800,
+            y1: 600,
+        };
+        let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
+        let start = |grid: &mut BlockGrid, boxes: &[TextBounds], keep: bool, unchanged| {
+            if keep {
+                grid.begin_keeping_symbols(800, 600).unwrap();
+            } else {
+                grid.begin(800, 600).unwrap();
+            }
+            grid.list_symbols(boxes, unchanged).unwrap();
+        };
+        let one = [sym(100, 100)];
+        start(&mut grid, &one, true, false);
+        assert_eq!(grid.symbol_sum(old_at), 361);
+        // Not declared unchanged: rebuilt for the new box.
+        let moved = [sym(300, 300)];
+        start(&mut grid, &moved, true, false);
+        assert_eq!(grid.symbol_sum(old_at), 0);
+        assert_eq!(grid.symbol_sum(new_at), 361);
+        // Declared unchanged and unchanged: kept (the table is read as it was).
+        start(&mut grid, &moved, true, true);
+        assert_eq!(grid.symbol_sum(new_at), 361);
+        // Declared unchanged, as the caller's claim is believed: kept, though the box differs.
+        start(&mut grid, &one, true, true);
+        assert_eq!(grid.symbol_sum(new_at), 361);
+        assert_eq!(grid.symbol_sum(old_at), 0);
+        // Declared unchanged but one more box: rebuilt.
+        let two = [sym(300, 300), sym(100, 100)];
+        start(&mut grid, &two, true, true);
+        assert_eq!(grid.symbol_sum(all), 722);
+        // A plain `begin` empties the table, so nothing is kept after it.
+        start(&mut grid, &two, false, false);
+        start(&mut grid, &moved, true, true);
+        assert_eq!(grid.symbol_sum(all), 361);
+        assert_eq!(grid.symbol_sum(old_at), 0);
+        // A frame of another size never keeps it.
+        grid.begin_keeping_symbols(640, 480).unwrap();
+        grid.list_symbols(&[sym(100, 100)], true).unwrap();
+        assert_eq!(grid.symbol_sum(all), 361);
+        assert_eq!(grid.symbol_sum(old_at), 361);
     }
 }
