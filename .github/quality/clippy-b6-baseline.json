@@ -4,6 +4,7 @@
   "crates": {
     "oa-adapt": {"too_many_lines":4,"too_many_arguments":3},
     "oa-adsb": {"too_many_lines":0,"too_many_arguments":0},
+    "oa-adsb-check": {"too_many_lines":0,"too_many_arguments":0},
     "oa-adsb-model": {"too_many_lines":0,"too_many_arguments":0},
     "oa-airspace": {"too_many_lines":11,"too_many_arguments":4},
     "oa-arinc424": {"too_many_lines":2,"too_many_arguments":0},
