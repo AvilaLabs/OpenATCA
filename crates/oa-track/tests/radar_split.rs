@@ -17,9 +17,9 @@ use network_world::*;
 use oa_geo::aeqd::{project, unproject};
 use oa_sensorsim::prng::Rng;
 use oa_track::fusion::{
-    fusion_advance, fusion_assign_log, fusion_local_stats, fusion_plots_for_sensor,
-    fusion_set_local_registered, fusion_set_local_tracks, fusion_set_radar_split,
-    fusion_split_stat, fusion_split_stats, fusion_tracker, Fusion,
+    fusion_advance, fusion_assign_log, fusion_local_stats, fusion_maybe_presenter,
+    fusion_plots_for_sensor, fusion_set_local_registered, fusion_set_local_tracks,
+    fusion_set_radar_split, fusion_split_stat, fusion_split_stats, fusion_tracker, Fusion,
 };
 use oa_track::radar::RadarPlot;
 use oa_track::{output_clear, tracker_live, tracker_predict, O_RADARS_SPLIT};
@@ -68,6 +68,8 @@ enum Mode {
     Cal(usize),
     /// The counting join with this many scans, coverage known everywhere.
     Count(u16),
+    /// The calibrated join (this many plots in a window) with the may-be-two group on top.
+    Maybe(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +147,20 @@ struct Outcome {
     cal: oa_track::fusion::CalStats,
     count: oa_track::fusion::CountStats,
     last_uncovered_s: i64,
+    /// Presented level, from [`COVER_FROM_S`] (a track in a may-be-two group counts as shown):
+    /// aircraft-seconds with no live fresh track within 1 NM (hidden), one-aircraft seconds with
+    /// two plain tracks within 1 NM (duplicates), one-aircraft seconds with a tagged group within
+    /// 1 NM, pair seconds shown as one tagged target, and pair seconds shown as one plain target.
+    hid_s: i64,
+    pdup_s: i64,
+    tag_single_s: i64,
+    pair_tag_s: i64,
+    one_plain_s: i64,
+    /// Group starts, ends and presenter changes (a key moving between presenting and shown under).
+    flip_start: u64,
+    flip_end: u64,
+    flip_swap: u64,
+    maybe: oa_track::fusion::MaybeStats,
     /// Keys whose commonest aircraft in 200 to 270 s differs from that in 340 to 420 s.
     swapped_keys: usize,
     /// The rows with the flag bit removed, for byte comparison.
@@ -531,6 +547,11 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
                 .unwrap_or(3.0);
             oa_track::fusion::fusion_set_local_count(&mut f, n, gate_nm * NM, |_, _, _, _| true);
         }
+        Mode::Maybe(win) => {
+            fusion_set_local_tracks(&mut f, true, 0.25 * NM);
+            oa_track::fusion::fusion_set_local_calibrated(&mut f, win, 0.25 * NM);
+            oa_track::fusion::fusion_set_local_maybe(&mut f);
+        }
         Mode::Cal(win) => {
             fusion_set_local_tracks(&mut f, true, 0.25 * NM);
             oa_track::fusion::fusion_set_local_calibrated(&mut f, win, 0.25 * NM);
@@ -541,6 +562,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         }
     }
     let mut out = big_output();
+    let mut roles: BTreeMap<u32, u8> = BTreeMap::new();
     let mut next = vec![0usize; plots.len()];
     let mut o = Outcome {
         aircraft: labels.len(),
@@ -628,6 +650,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         }
         output_clear(&mut out);
         if sec >= 60 {
+            presented(&w, &c, &f, sec, &mut roles, &mut o);
             measure(&w, &c, &f, sec, &mut o);
             if trace {
                 o.trace += &format!("{sec}:");
@@ -663,6 +686,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     (o.joins, o.unjoins, o.refused) = (ls.joins, ls.unjoins, ls.refused);
     o.cal = ls.cal;
     o.count = ls.count;
+    o.maybe = ls.maybe;
     let a = fusion_assign_log(&f);
     let mut by_key: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
     for i in 0..a.key.len() {
@@ -697,6 +721,99 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         }
     }
     o
+}
+
+/// The presented level at second `sec`: what a controller would see, by each fresh live track's
+/// role in the may-be-two groups (plain, presenting a tagged group, shown under). Counts the
+/// presented columns from [`COVER_FROM_S`], and the role changes from 60 s.
+fn presented(
+    w: &World,
+    c: &Cell,
+    f: &Fusion,
+    sec: i64,
+    roles: &mut BTreeMap<u32, u8>,
+    o: &mut Outcome,
+) {
+    let until = sec * NS;
+    let n = aircraft_of(c.kind);
+    // Role of every live track: 0 plain, 1 presents, 2 shown under.
+    let mut now: BTreeMap<u32, u8> = BTreeMap::new();
+    // (role, presenter, near each aircraft) of the fresh ones.
+    let mut fresh: Vec<(u8, u32, [bool; 2])> = Vec::new();
+    for (k, _) in tracker_live(fusion_tracker(f)) {
+        let role = match fusion_maybe_presenter(f, k) {
+            None => 0u8,
+            Some(p) if p == k => 1,
+            Some(_) => 2,
+        };
+        let pres = fusion_maybe_presenter(f, k).unwrap_or(k);
+        now.insert(k, role);
+        let Some((_, _, last)) = tracker_predict(fusion_tracker(f), k, until) else {
+            continue;
+        };
+        let Some((row, _, _)) = tracker_predict(fusion_tracker(f), k, last) else {
+            continue;
+        };
+        if (until - last) / NS > STALE_S {
+            continue;
+        }
+        let p = project(
+            &w.frame,
+            f64::from(row.lat_e7) / 1e7,
+            f64::from(row.lon_e7) / 1e7,
+        );
+        let t = last as f64 / 1e9;
+        let mut near = [false; 2];
+        for (l, nr) in near.iter_mut().enumerate().take(n) {
+            let a = truth(w, c, l as u32, t);
+            *nr = ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt() <= NM;
+        }
+        fresh.push((role, pres, near));
+    }
+    for (k, r) in &now {
+        match (roles.get(k).copied().unwrap_or(0), *r) {
+            (0, 1) => o.flip_start += 1,
+            (1, 0) => o.flip_end += 1,
+            (1, 2) | (2, 1) => o.flip_swap += 1,
+            _ => {}
+        }
+    }
+    for (k, r) in roles.iter() {
+        if *r == 1 && !now.contains_key(k) {
+            o.flip_end += 1;
+        }
+    }
+    *roles = now;
+    if sec < COVER_FROM_S {
+        return;
+    }
+    for l in 0..n {
+        if !fresh.iter().any(|t| t.2[l]) {
+            o.hid_s += 1;
+        }
+    }
+    let plain: Vec<&(u8, u32, [bool; 2])> = fresh.iter().filter(|t| t.0 == 0).collect();
+    if n == 1 {
+        o.pdup_s += i64::from(plain.iter().filter(|t| t.2[0]).count() >= 2);
+        o.tag_single_s += i64::from(fresh.iter().any(|t| t.0 != 0 && t.2[0]));
+    } else {
+        let two_plain = plain.iter().enumerate().any(|(i, a)| {
+            plain
+                .iter()
+                .enumerate()
+                .any(|(j, b)| i != j && a.2[0] && b.2[1])
+        });
+        let tagged = fresh.iter().filter(|t| t.0 == 1).any(|g| {
+            fresh.iter().any(|a| a.1 == g.1 && a.2[0]) && fresh.iter().any(|b| b.1 == g.1 && b.2[1])
+        });
+        if !two_plain {
+            if tagged {
+                o.pair_tag_s += 1;
+            } else if plain.iter().any(|t| t.2[0] && t.2[1]) {
+                o.one_plain_s += 1;
+            }
+        }
+    }
 }
 
 /// Aircraft flown in a cell of this kind.
@@ -1180,8 +1297,41 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
     let join_t =
         dups.iter().filter_map(|o| o.last_dup_s).sum::<i64>() as f64 / dups.len().max(1) as f64;
     let mut errs: Vec<f64> = outs.iter().flat_map(|o| o.errs.iter().copied()).collect();
+    let runs = |f: &dyn Fn(&Outcome) -> i64| outs.iter().filter(|o| f(o) > 0).count();
+    let secs_of = |f: &dyn Fn(&Outcome) -> i64| outs.iter().map(f).sum::<i64>();
+    let mb = |f: &dyn Fn(&oa_track::fusion::MaybeStats) -> u64| {
+        outs.iter().map(|o| f(&o.maybe)).sum::<u64>()
+    };
+    let pres = format!(
+        "PRESENTED hidden runs {} secs {} | dup runs {} secs {} | single-tagged runs {} secs {} | pair-tagged runs {} secs {} | pair-one-plain runs {} secs {} | flips start {} end {} swap {} | maybe started {} ended {} calobs {} designobs {} birth_refused {} birth_over {} apart_latched {} apart_refusals {} latch_ended {} edge_refused {} group_refused {} apart_refused {}",
+        runs(&|o| o.hid_s),
+        secs_of(&|o| o.hid_s),
+        runs(&|o| o.pdup_s),
+        secs_of(&|o| o.pdup_s),
+        runs(&|o| o.tag_single_s),
+        secs_of(&|o| o.tag_single_s),
+        runs(&|o| o.pair_tag_s),
+        secs_of(&|o| o.pair_tag_s),
+        runs(&|o| o.one_plain_s),
+        secs_of(&|o| o.one_plain_s),
+        outs.iter().map(|o| o.flip_start).sum::<u64>(),
+        outs.iter().map(|o| o.flip_end).sum::<u64>(),
+        outs.iter().map(|o| o.flip_swap).sum::<u64>(),
+        mb(&|m| m.started),
+        mb(&|m| m.ended),
+        mb(&|m| m.obs_calibrated),
+        mb(&|m| m.obs_design),
+        mb(&|m| m.birth_refused),
+        mb(&|m| m.birth_over),
+        mb(&|m| m.apart_latched),
+        mb(&|m| m.apart_refusals),
+        mb(&|m| m.latch_ended),
+        mb(&|m| m.edge_refused),
+        mb(&|m| m.group_refused),
+        mb(&|m| m.apart_refused),
+    );
     format!(
-        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {} | cal turn {} uncal {} unmeetable {} unresolved {} same {} latched {} refs {} | count counted {} cover {} second {} conflict {} undone {} | hidden-last {}\n",
+        "{name} | {mname} | n {n} | {pres} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} last-dup t {join_t:.0} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | joins {} unjoins {} refused {} | cal turn {} uncal {} unmeetable {} unresolved {} same {} latched {} refs {} | count counted {} cover {} second {} conflict {} undone {} | hidden-last {}\n",
         dups.len(),
         outs.iter().map(|o| o.wrong_joins).sum::<usize>(),
         outs.iter().map(|o| o.switches).sum::<usize>(),
@@ -1280,6 +1430,7 @@ fn local_tracks_report() {
                     "off" => Mode::Off,
                     "free" => Mode::Free,
                     "reg" => Mode::LocalReg(400.0),
+                    "maybe" => Mode::Maybe(8),
                     v if v.starts_with("count") => Mode::Count(v[5..].parse().unwrap()),
                     v if v.starts_with("cal") => Mode::Cal(v[3..].parse().unwrap()),
                     v => Mode::Local(v.parse().unwrap()),
@@ -1426,5 +1577,71 @@ fn the_counting_join_counts_nothing_when_off_and_never_joins_two_seen_aircraft()
         let o = run(c(Kind::Two), seed, Mode::Count(8));
         assert_eq!(o.joins, 0, "seed {seed}");
         assert!(o.count.reset_second > 0, "seed {seed}");
+    }
+}
+
+// REQ: OA-TRK-323
+#[test]
+fn the_may_be_two_group_only_marks_rows_and_the_off_modes_carry_no_mark() {
+    let marks = oa_track::O_CODE_CONFLICT | oa_track::O_SHOWN_UNDER;
+    let c = Cell {
+        kind: Kind::Single,
+        pair: near(),
+        sep_m: 0.0,
+        bias: 0.0,
+        err: false,
+        smooth: false,
+        code: 0,
+        reg: false,
+    };
+    let mut seen_mark = false;
+    for seed in 1..=3 {
+        let off = run(c, seed, Mode::Cal(8));
+        assert!(off.rows.iter().all(|r| r.4 & marks == 0), "seed {seed}");
+        assert_eq!(off.maybe, oa_track::fusion::MaybeStats::default());
+        let on = run(c, seed, Mode::Maybe(8));
+        // The group never changes a position or a time, only the two flag bits (a join, which
+        // the group does not make, would change the rows).
+        if on.joins == off.joins && on.rows.len() == off.rows.len() {
+            for (a, b) in on.rows.iter().zip(&off.rows) {
+                assert_eq!(
+                    (a.0, a.1, a.2, a.3, a.4 & !marks),
+                    (b.0, b.1, b.2, b.3, b.4)
+                );
+            }
+        }
+        seen_mark |= on.rows.iter().any(|r| r.4 & marks != 0);
+        // A group has one presenter for every key shown under it.
+        assert!(
+            on.maybe.under == 0 || on.maybe.presenting > 0,
+            "seed {seed}"
+        );
+    }
+    assert!(seen_mark);
+}
+
+// REQ: OA-TRK-323
+#[test]
+fn a_pair_seen_apart_is_latched_and_refused_as_a_group_and_a_join() {
+    // Two aircraft each seen by one radar close from 10 NM to 0.3 NM: their tracks pass the band
+    // between one and two pair gates, are latched apart, and every later observation of the pair
+    // is refused. (A track that is dropped and born again close by is a new key with no record:
+    // such a pair can still start once, which the report counts.)
+    let c = Cell {
+        kind: Kind::Converge,
+        pair: near(),
+        sep_m: 0.3 * NM,
+        bias: 0.0,
+        err: false,
+        smooth: false,
+        code: 0,
+        reg: false,
+    };
+    for seed in 1..=3 {
+        let o = run(c, seed, Mode::Maybe(8));
+        assert!(o.maybe.apart_latched > 0, "seed {seed} {:?}", o.maybe);
+        assert!(o.maybe.apart_refusals > 0, "seed {seed} {:?}", o.maybe);
+        assert_eq!(o.maybe.presenting + o.maybe.under, 0, "seed {seed}");
+        assert_eq!(o.joins, 0, "seed {seed}");
     }
 }

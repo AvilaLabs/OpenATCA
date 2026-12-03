@@ -111,8 +111,8 @@ use crate::shell::tracker::{
     tracker_is_confirmed, tracker_live_iter, tracker_new, tracker_note_radar_disagreement,
     tracker_predict_checked, tracker_predict_for_association,
     tracker_predict_for_association_if_altitude, tracker_set_code_conflict,
-    tracker_set_expected_interval, tracker_set_radars_split, tracker_stats, tracker_update,
-    Tracker,
+    tracker_set_expected_interval, tracker_set_maybe_two, tracker_set_radars_split, tracker_stats,
+    tracker_update, Tracker,
 };
 use crate::types::{
     output_clear, output_new, output_push, Measurement, OutRow, PredictError, TrackError,
@@ -122,9 +122,10 @@ use crate::types::{
 
 mod local;
 pub use local::{
-    fusion_local_stats, fusion_set_local_calibrated, fusion_set_local_count,
-    fusion_set_local_registered, fusion_set_local_tracks, CalStats, CountStats, CoverFn,
-    LocalStats,
+    fusion_local_stats, fusion_maybe_members, fusion_maybe_presenter, fusion_set_local_calibrated,
+    fusion_set_local_count, fusion_set_local_maybe, fusion_set_local_registered,
+    fusion_set_local_tracks, CalStats, CountStats, CoverFn, LocalStats, MaybeStats,
+    MAYBE_EDGES_MAX, MAYBE_GROUP_MAX,
 };
 use local::{local_bias_cov, local_note_owner, local_note_plot, local_pass, local_withholds};
 

@@ -444,6 +444,12 @@ pub const O_CODE_CONFLICT: u16 = 512;
 /// aircraft joined into one, whatever their codes. Nothing about the track's position or state
 /// changes; a display must show it. Above the low byte like [`O_CODE_CONFLICT`].
 pub const O_RADARS_SPLIT: u16 = 1024;
+/// This radar-only track is shown under another target (see `oa_track::fusion`, the may-be-two
+/// group): two radars' tracks that may be one aircraft or two are presented as one target tagged
+/// by [`O_CODE_CONFLICT`] on the older track, and the younger tracks of the group carry this bit.
+/// Nothing about the track's position or state changes; a display must not show it as a target of
+/// its own. Above the low byte like [`O_CODE_CONFLICT`].
+pub const O_SHOWN_UNDER: u16 = 2048;
 
 /// Output rows, struct-of-arrays (A3), bounded: a push past the capacity is counted in
 /// `overflow` and the row is lost (C2). The consumer calls [`crate::output_clear`] after reading.

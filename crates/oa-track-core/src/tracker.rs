@@ -80,9 +80,9 @@ use crate::types::{
     PredictError, TrackError, TrackLog, TrackOutput, TrackerConfig, TrackerStats, END_DROPPED,
     END_FLUSHED, END_TENTATIVE, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS,
     O_COAST, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED,
-    O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN, RADAR_KEY_BASE,
-    REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY,
-    TIME_LIMIT_NS,
+    O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_SHOWN_UNDER, O_TICK, O_UNCERTAIN,
+    RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV,
+    REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
 };
 use crate::vfilter::{VFilter, VModel};
 
@@ -94,6 +94,10 @@ const EMPTY: u32 = u32::MAX;
 /// Bits of the `code_conflict` column: two radars' codes disagree, and two radars' plots lie apart.
 const MARK_CODE: u8 = 1;
 const MARK_SPLIT: u8 = 2;
+/// The track presents a may-be-two group (its rows carry [`O_CODE_CONFLICT`]), and the track is
+/// shown under another target of such a group (its rows carry [`O_SHOWN_UNDER`]).
+const MARK_MAYBE: u8 = 4;
+const MARK_UNDER: u8 = 8;
 const MPS_PER_KT: f64 = 0.514_444_444_444;
 
 /// The tracker. A subsystem (D5): its fields are private to this module and its interface is
@@ -912,6 +916,24 @@ pub fn tracker_set_radars_split(t: &mut Tracker, key: u32, on: bool) -> bool {
     true
 }
 
+/// Sets the may-be-two role of the track of `key`: `Some(true)` presents a group (rows carry
+/// [`O_CODE_CONFLICT`]), `Some(false)` shows it under another target (rows carry
+/// [`O_SHOWN_UNDER`]), `None` clears both. The detectors' marks it shares a byte with are left as
+/// they are. Returns whether there is such a track.
+pub fn tracker_set_maybe_two(t: &mut Tracker, key: u32, role: Option<bool>) -> bool {
+    let Some(slot) = lookup(t, key) else {
+        return false;
+    };
+    let held = col(&t.code_conflict, slot, 0) & !(MARK_MAYBE | MARK_UNDER);
+    let bit = match role {
+        Some(true) => MARK_MAYBE,
+        Some(false) => MARK_UNDER,
+        None => 0,
+    };
+    put(&mut t.code_conflict, slot, held | bit);
+    true
+}
+
 /// Ends the track of `key` through the ordinary drop path (logged as dropped, slot freed), for a
 /// caller that has joined it into another track. Returns whether there was such a track.
 pub fn tracker_end_key(t: &mut Tracker, key: u32) -> bool {
@@ -1090,6 +1112,12 @@ fn emit_kind(
     }
     if marks & MARK_SPLIT != 0 {
         row.flags |= O_RADARS_SPLIT;
+    }
+    if marks & MARK_MAYBE != 0 {
+        row.flags |= O_CODE_CONFLICT;
+    }
+    if marks & MARK_UNDER != 0 {
+        row.flags |= O_SHOWN_UNDER;
     }
     // The newest measurement applied to the track, as the tracker itself holds it (OA-TRK-430);
     // 0 when it has none. A time later than the row's is read as unknown by the consumer.
@@ -2968,6 +2996,54 @@ mod tests {
         assert_ne!(cleared & O_TICK, 0);
         assert!(!tracker_set_code_conflict(&mut t, ADDR + 1, true));
         assert_eq!(flags_of(&mut t) & O_CODE_CONFLICT, 0);
+    }
+
+    // REQ: OA-TRK-429
+    #[test]
+    fn the_may_be_two_roles_set_their_own_bits_and_leave_the_detectors_marks_alone() {
+        // Derivation: presenting adds O_CODE_CONFLICT, shown-under adds O_SHOWN_UNDER, None clears
+        // both; the code-conflict and radars-split marks in the same byte keep their own bits, and
+        // a key with no track is refused.
+        let c = cfg(1, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        let first = at(0, 0, 100.0);
+        tracker_update(&mut t, &first, &mut out);
+        let mut now = first.toa_ns;
+        let mut flags_of = |t: &mut Tracker| {
+            now += S;
+            crate::types::output_clear(&mut out);
+            tracker_advance(t, now, &mut out);
+            let i = out.addr.iter().position(|&a| a == ADDR).unwrap();
+            out.flags[i]
+        };
+        let plain = flags_of(&mut t);
+        assert_eq!(
+            plain & (O_CODE_CONFLICT | O_SHOWN_UNDER | O_RADARS_SPLIT),
+            0
+        );
+        assert!(tracker_set_maybe_two(&mut t, ADDR, Some(true)));
+        let f = flags_of(&mut t);
+        assert_ne!(f & O_CODE_CONFLICT, 0);
+        assert_eq!(f & O_SHOWN_UNDER, 0);
+        assert!(tracker_set_maybe_two(&mut t, ADDR, Some(false)));
+        let f = flags_of(&mut t);
+        assert_eq!(f & O_CODE_CONFLICT, 0);
+        assert_ne!(f & O_SHOWN_UNDER, 0);
+        // The split mark survives a role, and clearing the role leaves it.
+        assert!(tracker_set_radars_split(&mut t, ADDR, true));
+        assert!(tracker_set_maybe_two(&mut t, ADDR, None));
+        let f = flags_of(&mut t);
+        assert_eq!(f & (O_CODE_CONFLICT | O_SHOWN_UNDER), 0);
+        assert_ne!(f & O_RADARS_SPLIT, 0);
+        // The detector's own code mark is not cleared by a role, nor the role by the detector.
+        assert!(tracker_set_code_conflict(&mut t, ADDR, true));
+        assert!(tracker_set_maybe_two(&mut t, ADDR, Some(false)));
+        assert!(tracker_set_code_conflict(&mut t, ADDR, false));
+        let f = flags_of(&mut t);
+        assert_eq!(f & O_CODE_CONFLICT, 0);
+        assert_ne!(f & O_SHOWN_UNDER, 0);
+        assert!(!tracker_set_maybe_two(&mut t, ADDR + 1, Some(true)));
     }
 
     #[test]

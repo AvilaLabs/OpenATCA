@@ -17,14 +17,27 @@
 //! of plot time that sorts the tracks by east position and tests only neighbours inside the
 //! window, with at most [`LOCAL_TESTS_MAX`] pair tests a pass. A full table, a full joined set or
 //! a pass out of tests is counted in [`LocalStats::refused`].
+//!
+//! The may-be-two group ([`fusion_set_local_maybe`], on top of the calibrated join): two local
+//! tracks of different radars that are neither joined nor latched distinct, and whose latest
+//! window is consistent with one aircraft, are shown as one target. Both tracks stay live and keep
+//! their plots; the lowest key of a group presents it (its rows carry `O_CODE_CONFLICT`) and the
+//! others carry `O_SHOWN_UNDER`. A pair is a candidate only if the younger track was born within
+//! the pair gate of the older, and a pair seen clearly apart (latched distinct, or between one and
+//! two gates apart while both were confirmed) is latched distinct while both live, which also
+//! refuses its join. Bounded: [`MAYBE_EDGES_MAX`] pairs, groups of at most [`MAYBE_GROUP_MAX`].
 
 use super::*;
 use crate::code_conflict::TrackCodes as Codes;
+use crate::fixed_map::TableKey;
 use crate::fusion_params::REG_MIN_REFS;
 use crate::pair_cal::{
     chi2_limit, pair_obs, test_stats, PairCal, WinEval, WinFit, WIN_MIN_PLOTS, WIN_PLOTS,
 };
-use crate::radar_split::{bias_cov, bias_cov_sigma, cross_fit, SPLIT_RAISE_CHI2};
+use crate::radar_split::{bias_cov, bias_cov_sigma, cross_fit, SPLIT_BIAS, SPLIT_RAISE_CHI2};
+
+const SPLIT_BIAS_RANGE_M: f64 = SPLIT_BIAS.range_m;
+const SPLIT_BIAS_AZ_DEG: f64 = SPLIT_BIAS.az_deg;
 
 /// Radars joined to a track besides its owner.
 pub const LOCAL_JOINED: usize = 3;
@@ -34,6 +47,14 @@ pub const LOCAL_PERSIST: u8 = 3;
 pub const LOCAL_TESTS_MAX: usize = 4096;
 /// Plot time between passes.
 const LOCAL_PASS_NS: i64 = NS_PER_S;
+/// Older tracks a track remembers as near at its birth.
+const BIRTH_NEAR_MAX: usize = 4;
+/// Pairs in the may-be-two table at most.
+pub const MAYBE_EDGES_MAX: usize = 256;
+/// Tracks in one may-be-two group at most.
+pub const MAYBE_GROUP_MAX: usize = 4;
+/// Pairs seen apart that are remembered at most.
+const APART_MAX: usize = 4096;
 /// The marker of a free radar slot.
 const NO_RADAR: u16 = u16::MAX;
 /// The altitude quantum the vertical test assumes, feet.
@@ -57,6 +78,11 @@ struct LocalTrack {
     cnt_run: u16,
     cnt_a: u32,
     cnt_b: u32,
+    /// The first pass has seen it, and the older tracks within the pair gate of it then (the
+    /// may-be-two group only).
+    born: bool,
+    near_n: u8,
+    near: [u32; BIRTH_NEAR_MAX],
 }
 
 impl LocalTrack {
@@ -72,7 +98,17 @@ impl LocalTrack {
             cnt_run: 0,
             cnt_a: 0,
             cnt_b: 0,
+            born: false,
+            near_n: 0,
+            near: [NO_ADDR; BIRTH_NEAR_MAX],
         }
+    }
+
+    fn born_near(&self, older: u32) -> bool {
+        self.near
+            .iter()
+            .take(usize::from(self.near_n))
+            .any(|k| *k == older)
     }
 
     fn has(&self, radar: u16) -> bool {
@@ -100,6 +136,75 @@ pub(super) struct LocalState {
     cal: Option<Box<Cal>>,
     /// The counting join, when on ([`fusion_set_local_count`]).
     count: Option<Box<Count>>,
+    /// The may-be-two group, when on ([`fusion_set_local_maybe`]).
+    maybe: Option<Box<Maybe>>,
+}
+
+#[derive(Clone, Copy)]
+struct PairKey(u32, u32);
+
+impl PartialEq for PairKey {
+    fn eq(&self, o: &Self) -> bool {
+        self.0 == o.0 && self.1 == o.1
+    }
+}
+impl Eq for PairKey {}
+
+impl TableKey for PairKey {
+    fn bits(self) -> u64 {
+        (u64::from(self.0) << 32) | u64::from(self.1)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Edge {
+    older: u32,
+    younger: u32,
+    seen: bool,
+}
+
+/// The may-be-two pairs, the pairs seen apart and the marks set in the tracker.
+struct Maybe {
+    edges: Vec<Edge>,
+    apart: FixedMap<PairKey, u8>,
+    /// (key, role, presenter) now marked in the tracker, sorted by key; role 1 presents, 2 is under.
+    marks: Vec<(u32, u8, u32)>,
+    next: Vec<(u32, u8, u32)>,
+    /// Union-find over the keys of the edges.
+    keys: Vec<u32>,
+    parent: Vec<u16>,
+    size: Vec<u8>,
+    c: MaybeStats,
+}
+
+/// What the may-be-two group counted. All zero while it is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MaybeStats {
+    /// Pairs that became may-be-two.
+    pub started: u64,
+    /// Pairs that stopped being may-be-two.
+    pub ended: u64,
+    /// Observations judged on the calibrated offset, and on the design-time bias covariance.
+    pub obs_calibrated: u64,
+    pub obs_design: u64,
+    /// Rule 1: consistent pairs refused because the younger track was not born near the older.
+    pub birth_refused: u64,
+    /// Rule 1: tracks that had more older neighbours at birth than are remembered.
+    pub birth_over: u64,
+    /// Rule 2: pairs first seen between one and two gates apart (latched distinct).
+    pub apart_latched: u64,
+    /// Rule 2: observations of a latched-apart pair refused (a join or a may-be-two pair).
+    pub apart_refusals: u64,
+    /// Rule 2 by the calibrated join's own latch: may-be-two pairs ended by it.
+    pub latch_ended: u64,
+    /// Pairs refused for want of room in the pair table, and joins into a full group.
+    pub edge_refused: u64,
+    pub group_refused: u64,
+    /// Pairs apart not remembered for want of room.
+    pub apart_refused: u64,
+    /// Tracks marked now, as presenters and as shown under.
+    pub presenting: u64,
+    pub under: u64,
 }
 
 /// Whether a radar is known to see the place `(lat_e7, lon_e7, alt_ft)`.
@@ -208,6 +313,8 @@ pub struct LocalStats {
     pub cal: CalStats,
     /// The counting join's counters.
     pub count: CountStats,
+    /// The may-be-two group's counters.
+    pub maybe: MaybeStats,
 }
 
 /// Turns local tracks on or off (see the module's text). On, it also turns the radars-split
@@ -230,6 +337,7 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
             refused: 0,
             cal: None,
             count: None,
+            maybe: None,
         })
     });
 }
@@ -251,6 +359,49 @@ pub fn fusion_set_local_count(f: &mut Fusion, scans: u16, gate_m: f64, cover: Co
             }));
         }
     }
+}
+
+/// Turns the may-be-two group on, after [`fusion_set_local_calibrated`] (see the module's text).
+/// Off unless called; the crate never calls it.
+pub fn fusion_set_local_maybe(f: &mut Fusion) {
+    if let Some(st) = f.local.as_mut() {
+        if st.cal.is_some() {
+            st.maybe = Some(Box::new(Maybe {
+                edges: Vec::with_capacity(MAYBE_EDGES_MAX),
+                apart: FixedMap::new(APART_MAX * 2),
+                marks: Vec::with_capacity(2 * MAYBE_EDGES_MAX),
+                next: Vec::with_capacity(2 * MAYBE_EDGES_MAX),
+                keys: Vec::with_capacity(2 * MAYBE_EDGES_MAX),
+                parent: Vec::with_capacity(2 * MAYBE_EDGES_MAX),
+                size: Vec::with_capacity(2 * MAYBE_EDGES_MAX),
+                c: MaybeStats::default(),
+            }));
+        }
+    }
+}
+
+/// The key that presents the may-be-two group `key` is in (`key` itself if it presents), or `None`
+/// if it is in none.
+pub fn fusion_maybe_presenter(f: &Fusion, key: u32) -> Option<u32> {
+    let m = f.local.as_ref()?.maybe.as_ref()?;
+    let i = m.marks.binary_search_by_key(&key, |e| e.0).ok()?;
+    m.marks.get(i).map(|e| e.2)
+}
+
+/// The keys of the group `presenter` presents, itself first, into `out`; returns how many.
+pub fn fusion_maybe_members(f: &Fusion, presenter: u32, out: &mut [u32]) -> usize {
+    let Some(m) = f.local.as_ref().and_then(|l| l.maybe.as_ref()) else {
+        return 0;
+    };
+    let mut n = 0;
+    for e in m.marks.iter().filter(|e| e.2 == presenter) {
+        let Some(slot) = out.get_mut(n) else {
+            break;
+        };
+        *slot = e.0;
+        n += 1;
+    }
+    n
 }
 
 /// Turns the calibrated join on, after [`fusion_set_local_tracks`]: a pair of local tracks of
@@ -503,9 +654,17 @@ fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_n
         .position(|v| v.older == older && v.younger == younger);
     if vi.is_some_and(|i| cal.verdicts.get(i).is_some_and(|v| v.latched)) {
         cal.c.latched_refusals = cal.c.latched_refusals.saturating_add(1);
+        if let Some(m) = st.maybe.as_mut() {
+            if maybe_drop(m, older, younger) {
+                m.c.latch_ended = m.c.latch_ended.saturating_add(1);
+            }
+        }
         return false;
     }
     if vetoed(f, older, younger, now_ns) {
+        if let Some(m) = st.maybe.as_mut() {
+            maybe_drop(m, older, younger);
+        }
         return false;
     }
     let stamp_now = {
@@ -534,6 +693,11 @@ fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_n
     let Some((say, stamp)) = cal_say(f, cal, (older, &ea), (younger, &eb), now_ns) else {
         return false;
     };
+    if let Some(m) = st.maybe.as_mut() {
+        let allowed = st.table.get(&younger).is_some_and(|y| y.born_near(older));
+        let consistent = maybe_test(f, cal, (&ea, &eb), (older, younger), now_ns, &mut m.c);
+        maybe_decide(m, (older, younger), consistent, allowed);
+    }
     let set_dist = |cal: &mut Cal, run: u8| {
         let latched = run >= CAL_DISTINCT_PERSIST;
         match vi {
@@ -671,6 +835,12 @@ pub fn fusion_local_stats(f: &Fusion) -> LocalStats {
             refused: s.refused,
             cal: s.cal.as_ref().map_or_else(CalStats::default, |c| c.c),
             count: s.count.as_ref().map_or_else(CountStats::default, |c| c.c),
+            maybe: s.maybe.as_ref().map_or_else(MaybeStats::default, |m| {
+                let mut c = m.c;
+                c.presenting = m.marks.iter().filter(|e| e.1 == 1).count() as u64;
+                c.under = m.marks.iter().filter(|e| e.1 == 2).count() as u64;
+                c
+            }),
         })
 }
 
@@ -755,11 +925,20 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
         }
     }
     st.pts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    if st.maybe.is_some() {
+        note_births(st);
+    }
     count_undo(st);
     let window = if st.cal.is_some() {
         CAL_GATE_M
     } else {
         2.0 * st.join_m
+    };
+    // The may-be-two group looks one more gate out, for pairs that were seen apart.
+    let scan = if st.maybe.is_some() {
+        2.0 * window
+    } else {
+        window
     };
     let mut tests = 0usize;
     let mut joins: Vec<(u32, u32)> = Vec::new();
@@ -771,10 +950,14 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
             let Some(&(xb, yb, kb)) = st.pts.get(j) else {
                 break;
             };
-            if xb - xa > window {
+            if xb - xa > scan {
                 break;
             }
-            if (yb - ya).abs() > window {
+            if (yb - ya).abs() > scan {
+                continue;
+            }
+            if xb - xa > window || (yb - ya).abs() > window {
+                note_apart(st, (ka, kb));
                 continue;
             }
             if tests >= LOCAL_TESTS_MAX {
@@ -791,6 +974,278 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
     for (older, younger) in joins {
         join(f, st, older, younger);
     }
+    if st.maybe.is_some() {
+        maybe_finish(f, st);
+    }
+}
+
+/// Remembers, for each track the pass sees for the first time, the older tracks within the pair
+/// gate of it.
+fn note_births(st: &mut LocalState) {
+    let gate = CAL_GATE_M;
+    for i in 0..st.pts.len() {
+        let Some(&(xa, ya, ka)) = st.pts.get(i) else {
+            continue;
+        };
+        if st.table.get(&ka).is_none_or(|e| e.born) {
+            continue;
+        }
+        let mut near = [NO_ADDR; BIRTH_NEAR_MAX];
+        let (mut n, mut over) = (0usize, false);
+        for (xb, yb, kb) in st.pts.iter().copied() {
+            if kb >= ka || (xb - xa).abs() > gate || (yb - ya).abs() > gate {
+                continue;
+            }
+            match near.get_mut(n) {
+                Some(slot) => {
+                    *slot = kb;
+                    n += 1;
+                }
+                None => over = true,
+            }
+        }
+        if let Some(e) = st.table.get_mut(&ka) {
+            e.born = true;
+            e.near = near;
+            e.near_n = n as u8;
+        }
+        if over {
+            if let Some(m) = st.maybe.as_mut() {
+                m.c.birth_over = m.c.birth_over.saturating_add(1);
+            }
+        }
+    }
+}
+
+/// Notes a pair of tracks between one and two gates apart as clearly apart, if of different radars.
+fn note_apart(st: &mut LocalState, (ka, kb): (u32, u32)) {
+    let (older, younger) = if ka < kb { (ka, kb) } else { (kb, ka) };
+    let (Some(ea), Some(eb)) = (st.table.get(&older), st.table.get(&younger)) else {
+        return;
+    };
+    if ea.radars().any(|r| eb.has(r)) {
+        return;
+    }
+    let Some(m) = st.maybe.as_mut() else {
+        return;
+    };
+    let k = PairKey(older, younger);
+    if m.apart.contains_key(&k) {
+        return;
+    }
+    if m.apart.len() >= APART_MAX || !m.apart.insert(k, 1) {
+        m.c.apart_refused = m.c.apart_refused.saturating_add(1);
+    } else {
+        m.c.apart_latched = m.c.apart_latched.saturating_add(1);
+    }
+}
+
+/// Removes the may-be-two pair; whether there was one.
+fn maybe_drop(m: &mut Maybe, older: u32, younger: u32) -> bool {
+    let before = m.edges.len();
+    m.edges
+        .retain(|e| !(e.older == older && e.younger == younger));
+    let gone = m.edges.len() < before;
+    if gone {
+        m.c.ended = m.c.ended.saturating_add(1);
+    }
+    gone
+}
+
+/// Puts the pair in or out of the may-be-two table on the latest observation.
+fn maybe_decide(m: &mut Maybe, (older, younger): (u32, u32), consistent: bool, allowed: bool) {
+    if !consistent {
+        maybe_drop(m, older, younger);
+        return;
+    }
+    if !allowed {
+        m.c.birth_refused = m.c.birth_refused.saturating_add(1);
+        maybe_drop(m, older, younger);
+        return;
+    }
+    if let Some(e) = m
+        .edges
+        .iter_mut()
+        .find(|e| e.older == older && e.younger == younger)
+    {
+        e.seen = true;
+    } else if m.edges.len() < MAYBE_EDGES_MAX {
+        m.edges.push(Edge {
+            older,
+            younger,
+            seen: true,
+        });
+        m.c.started = m.c.started.saturating_add(1);
+    } else {
+        m.c.edge_refused = m.c.edge_refused.saturating_add(1);
+    }
+}
+
+/// Whether the latest window of two records is consistent with one aircraft: the calibrated
+/// offset's chi-square under its limit, or with no calibration the chi-square of the plain
+/// difference against both fits' covariance and both radars' design-time bias covariance.
+fn maybe_test(
+    f: &Fusion,
+    cal: &Cal,
+    (ea, eb): (&LocalTrack, &LocalTrack),
+    (older, younger): (u32, u32),
+    now_ns: i64,
+    c: &mut MaybeStats,
+) -> bool {
+    let (Some(ra), Some(rb)) = (
+        cal.recs.get(&(older, ea.owner)),
+        cal.recs.get(&(younger, eb.owner)),
+    ) else {
+        return false;
+    };
+    let ((ri, x), (rj, y)) = if ea.owner < eb.owner {
+        ((ea.owner, ra), (eb.owner, rb))
+    } else {
+        ((eb.owner, rb), (ea.owner, ra))
+    };
+    let Some((ei, ej, _)) = eval_recs(x, y) else {
+        return false;
+    };
+    if !(ei.straight && ej.straight) {
+        return false;
+    }
+    let (Some(si), Some(sj)) = (site_xy(f, x, ri), site_xy(f, x, rj)) else {
+        return false;
+    };
+    let Some(o) = pair_obs(&ei, &ej, si, sj) else {
+        return false;
+    };
+    let pk = pair_key(ri, rj);
+    let lim = chi2_limit(2);
+    if let Some((t2, _, _)) = cal
+        .pairs
+        .get(&pk)
+        .and_then(|p| p.predict(now_ns, &o))
+        .as_ref()
+        .and_then(test_stats)
+    {
+        c.obs_calibrated = c.obs_calibrated.saturating_add(1);
+        return t2 <= lim;
+    }
+    c.obs_design = c.obs_design.saturating_add(1);
+    let bias = |e: &WinEval, r: [f64; 2]| {
+        let (dx, dy) = (e.pos[0] - r[0], e.pos[1] - r[1]);
+        let range = oa_ieee::sqrt(dx * dx + dy * dy);
+        if range < 1.0 {
+            return [0.0; 3];
+        }
+        let (s, c) = (dx / range, dy / range);
+        let along = SPLIT_BIAS_RANGE_M * SPLIT_BIAS_RANGE_M;
+        let across = range * SPLIT_BIAS_AZ_DEG.to_radians();
+        let across = across * across;
+        [
+            along * s * s + across * c * c,
+            (along - across) * s * c,
+            along * c * c + across * s * s,
+        ]
+    };
+    let (bi, bj) = (bias(&ei, si), bias(&ej, sj));
+    let a = ei.cov[0] + ej.cov[0] + bi[0] + bj[0];
+    let b = ei.cov[1] + ej.cov[1] + bi[1] + bj[1];
+    let d = ei.cov[2] + ej.cov[2] + bi[2] + bj[2];
+    let det = a * d - b * b;
+    if !(det > 0.0 && a > 0.0) {
+        return false;
+    }
+    let (e0, e1) = (o.d[0], o.d[1]);
+    (e0 * e0 * d - 2.0 * e0 * e1 * b + e1 * e1 * a) / det <= lim
+}
+
+/// Ends pairs the pass did not see or whose tracks are gone, forgets apart pairs of dead tracks,
+/// and sets the tracker's marks from the groups the pairs make.
+fn maybe_finish(f: &mut Fusion, st: &mut LocalState) {
+    let Some(m) = st.maybe.as_mut() else {
+        return;
+    };
+    let tracker = &f.tracker;
+    let before = m.edges.len();
+    m.edges.retain(|e| {
+        e.seen && tracker_has_key(tracker, e.older) && tracker_has_key(tracker, e.younger)
+    });
+    m.c.ended = m.c.ended.saturating_add((before - m.edges.len()) as u64);
+    for e in &mut m.edges {
+        e.seen = false;
+    }
+    m.apart
+        .retain(|k, _| tracker_has_key(tracker, k.0) && tracker_has_key(tracker, k.1));
+    // Groups: union-find over the keys of the edges, a group of at most MAYBE_GROUP_MAX.
+    m.keys.clear();
+    for e in &m.edges {
+        for k in [e.older, e.younger] {
+            if !m.keys.contains(&k) {
+                m.keys.push(k);
+            }
+        }
+    }
+    m.keys.sort_unstable();
+    m.parent.clear();
+    m.size.clear();
+    for i in 0..m.keys.len() {
+        m.parent.push(i as u16);
+        m.size.push(1);
+    }
+    let root = |parent: &[u16], mut i: usize| {
+        while let Some(&p) = parent.get(i) {
+            if usize::from(p) == i {
+                break;
+            }
+            i = usize::from(p);
+        }
+        i
+    };
+    m.edges.sort_unstable_by_key(|e| (e.older, e.younger));
+    for e in &m.edges {
+        let (Ok(a), Ok(b)) = (
+            m.keys.binary_search(&e.older),
+            m.keys.binary_search(&e.younger),
+        ) else {
+            continue;
+        };
+        let (ra, rb) = (root(&m.parent, a), root(&m.parent, b));
+        if ra == rb {
+            continue;
+        }
+        let total = m.size.get(ra).copied().unwrap_or(0) + m.size.get(rb).copied().unwrap_or(0);
+        if usize::from(total) > MAYBE_GROUP_MAX {
+            m.c.group_refused = m.c.group_refused.saturating_add(1);
+            continue;
+        }
+        // The lower root keeps the group, so the lowest key presents it.
+        let (keep, gone) = if ra < rb { (ra, rb) } else { (rb, ra) };
+        if let Some(p) = m.parent.get_mut(gone) {
+            *p = keep as u16;
+        }
+        if let Some(sz) = m.size.get_mut(keep) {
+            *sz = total;
+        }
+    }
+    m.next.clear();
+    for i in 0..m.keys.len() {
+        let r = root(&m.parent, i);
+        if m.size.get(r).copied().unwrap_or(1) < 2 {
+            continue;
+        }
+        if let (Some(&k), Some(&p)) = (m.keys.get(i), m.keys.get(r)) {
+            m.next.push((k, if r == i { 1 } else { 2 }, p));
+        }
+    }
+    // Sorted by key already (keys are sorted). Apply the differences.
+    for &(k, role, pres) in &m.next {
+        if !m.marks.contains(&(k, role, pres)) {
+            tracker_set_maybe_two(&mut f.tracker, k, Some(role == 1));
+        }
+    }
+    for &(k, _, _) in &m.marks {
+        if m.next.binary_search_by_key(&k, |e| e.0).is_err() {
+            tracker_set_maybe_two(&mut f.tracker, k, None);
+        }
+    }
+    core::mem::swap(&mut m.marks, &mut m.next);
 }
 
 /// The observation of the pair; true when it has now held [`LOCAL_PERSIST`] times in a row.
@@ -803,6 +1258,20 @@ fn try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_ns: i
         return false;
     }
     if st.cal.is_some() && st.count.is_none() {
+        if let Some(m) = st.maybe.as_mut() {
+            if let Some(e) = m
+                .edges
+                .iter_mut()
+                .find(|e| e.older == older && e.younger == younger)
+            {
+                e.seen = true;
+            }
+            if m.apart.contains_key(&PairKey(older, younger)) {
+                m.c.apart_refusals = m.c.apart_refusals.saturating_add(1);
+                maybe_drop(m, older, younger);
+                return false;
+            }
+        }
         return cal_try_pair(f, st, older, younger, now_ns);
     }
     let Some((sa, sb)) = f.split.as_ref().and_then(|s| {
