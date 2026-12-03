@@ -48,10 +48,10 @@ pub use tracker::{
     tracker_buffers, tracker_checkpoint, tracker_config, tracker_counts, tracker_flush,
     tracker_forecast, tracker_has_key, tracker_is_confirmed, tracker_live, tracker_live_iter,
     tracker_log, tracker_log_clear, tracker_log_tables_mut, tracker_moves_active, tracker_new,
-    tracker_newest_update_ns, tracker_note_radar_disagreement, tracker_predict,
-    tracker_predict_checked, tracker_predict_for_association, tracker_set_expected_interval,
-    tracker_snapshot_at, tracker_stats, tracker_update, AltitudeForecast, TrackSnap, Tracker,
-    TrackerBuffers,
+    tracker_newest_update_ns, tracker_note_radar_disagreement, tracker_observed_ident,
+    tracker_predict, tracker_predict_checked, tracker_predict_for_association,
+    tracker_set_expected_interval, tracker_snapshot_at, tracker_stats, tracker_update,
+    AltitudeForecast, TrackSnap, Tracker, TrackerBuffers,
 };
 pub use types::{
     check_config, ident_conflict_emergency, ident_conflict_level, log_new, output_clear,

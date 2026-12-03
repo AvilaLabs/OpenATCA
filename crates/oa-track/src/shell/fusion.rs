@@ -106,9 +106,10 @@ use crate::registration::{
 use crate::shell::tracker::tracker_predict_if_altitude;
 use crate::shell::tracker::{
     check_advance_time, tracker_advance, tracker_flush, tracker_has_key, tracker_is_confirmed,
-    tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_predict_checked,
-    tracker_predict_for_association, tracker_predict_for_association_if_altitude,
-    tracker_set_expected_interval, tracker_stats, tracker_update, Tracker,
+    tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_observed_ident,
+    tracker_predict_checked, tracker_predict_for_association,
+    tracker_predict_for_association_if_altitude, tracker_set_expected_interval, tracker_stats,
+    tracker_update, Tracker,
 };
 use crate::types::{
     output_clear, output_new, output_push, Measurement, OutRow, PredictError, TrackError,
@@ -748,8 +749,9 @@ struct PairInfo {
     row: OutRow,
     /// Inside the gate only by a study variant's wider allowance (never set by the design).
     study_only: bool,
-    /// With `study_only`: the plot's code differs from the track's last code.
-    code_differs: bool,
+    /// With `study_only`: the plot has a discrete Mode 3/A code and it equals the track's own
+    /// code ([`study_code_match`]).
+    code_match: bool,
 }
 
 /// One radar's lists in the association of a bucket (see the capacities in `fusion_params.rs`):
@@ -1682,11 +1684,13 @@ fn d2_horizontal_offset(x: f64, y: f64, p: [f64; 3], z_cov: [f64; 3]) -> f64 {
 }
 
 /// The largest `vgate_study` value.
-const VGATE_STUDY_MAX: u8 = 4;
+const VGATE_STUDY_MAX: u8 = 5;
 /// Seconds the study variants let the vertical allowance grow for.
 const VGATE_STUDY_DT_S: f64 = 12.5;
 /// The allowance of variant 4, ft/min.
 const VGATE_STUDY_FPM: f64 = 1000.0;
+/// The allowance of variant 5, ft/min: about the largest climb rate of a transport.
+const VGATE_STUDY_PHYSICAL_FPM: f64 = 6000.0;
 
 /// The vertical gate's allowance for a change of climb rate: its size (ft/min) and the seconds
 /// since the last update it grows for. Study variants only; the design is [`VGate::PLAIN`].
@@ -1712,6 +1716,10 @@ impl VGate {
             },
             4 => VGate {
                 onset_fpm: VGATE_STUDY_FPM,
+                cap_s: VGATE_STUDY_DT_S,
+            },
+            5 => VGate {
+                onset_fpm: VGATE_STUDY_PHYSICAL_FPM,
                 cap_s: VGATE_STUDY_DT_S,
             },
             _ => VGate::PLAIN,
@@ -2852,12 +2860,14 @@ fn assoc_plot(
             });
             let study_only = pc.dv_gate != pc.dv_plain
                 && (pc.dv_plain > GATE_V_CHI2 || pc.dh_gate + pc.dv_plain > GATE_TOTAL_CHI2);
-            let code_differs = study_only && conv.m.ident != row.ident;
+            let code_match = study_only
+                && (f.cfg.vgate_study == 3 || f.cfg.vgate_study == 5)
+                && study_code_match(conv.m.ident, tracker_observed_ident(&f.tracker, t.key));
             ra.infos.push(PairInfo {
                 m,
                 row,
                 study_only,
-                code_differs,
+                code_match,
             });
         }
     }
@@ -2914,10 +2924,19 @@ fn rank_assoc_candidates(
     true
 }
 
-/// Variants 2 to 4 of the vertical-gate study: a pair inside the gate only by the wider allowance
+/// Whether a plot's Mode 3/A code (`plot`) and the track's own newest code (`track`, from
+/// `tracker_observed_ident`, not from the association row, which does not carry it) are the same
+/// discrete code. A missing code on either side, a non-discrete code or a reserved one is never a
+/// match.
+fn study_code_match(plot: u16, track: u16) -> bool {
+    plot != crate::types::NO_IDENT && plot == track && oa_flight::code_is_discrete(plot)
+}
+
+/// Variants 2 to 5 of the vertical-gate study: a pair inside the gate only by the wider allowance
 /// is kept only when it is unambiguous (no other pair of its plot and none of its track in this
-/// scan, counting the wider-allowance pairs) and, for variant 3, the plot's code equals the
-/// track's last code (both none counts as equal). Variant 1 and the design keep every pair.
+/// scan, counting the wider-allowance pairs) and, for variants 3 and 5, the plot's code is
+/// discrete and equals the track's own code (a missing code is no match). Variant 1 and
+/// the design keep every pair.
 fn study_drop_ambiguous(study: u8, pairs: &mut Vec<Pair>, infos: &mut Vec<PairInfo>) {
     if !(2..=VGATE_STUDY_MAX).contains(&study) {
         return;
@@ -2932,7 +2951,8 @@ fn study_drop_ambiguous(study: u8, pairs: &mut Vec<Pair>, infos: &mut Vec<PairIn
             .iter()
             .enumerate()
             .any(|(j, q)| j != read && (q.track == pr.track || q.plot == pr.plot));
-        let drop = info.study_only && (crowded || (study == 3 && info.code_differs));
+        let needs_code = study == 3 || study == 5;
+        let drop = info.study_only && (crowded || (needs_code && !info.code_match));
         if !drop {
             pairs.swap(write, read);
             infos.swap(write, read);
@@ -7193,7 +7213,7 @@ mod tests {
             c.vgate_study = v;
             assert!(fusion_new(&c, &[SITE]).is_ok(), "{v}");
         }
-        for v in [VGATE_STUDY_MAX + 1, 5, 255] {
+        for v in [VGATE_STUDY_MAX + 1, 6, 255] {
             c.vgate_study = v;
             assert!(
                 matches!(
@@ -7205,6 +7225,8 @@ mod tests {
         }
         // Variants 1 to 3 widen the time, 4 also the size; none is the design.
         assert_eq!(VGate::of(1), VGate::of(3));
+        assert_eq!(VGate::of(5).onset_fpm, 6_000.0);
+        assert_eq!(VGate::of(5).cap_s, VGate::of(1).cap_s);
         assert!(VGate::of(1).cap_s > VGate::PLAIN.cap_s);
         assert!(VGate::of(4).onset_fpm > VGate::of(1).onset_fpm);
     }
@@ -7262,12 +7284,125 @@ mod tests {
         assert!(widened > 0);
     }
 
+    /// One aircraft seen by both radars, with the given codes on the plots of each (not finished,
+    /// so its track is alive).
+    fn seen_by_both(codes: (u16, u16), seed: u64) -> Fusion {
+        let line = easting(&[Line {
+            x0: 20_000.0,
+            y0: 25_000.0,
+            vx: -140.0,
+            vy: 30.0,
+            alt_ft: 22_000,
+            label: 0xA00001,
+        }]);
+        let mut all: Vec<(i64, usize, RadarPlot)> = Vec::new();
+        for (ri, (site, code)) in [(SITE, codes.0), (SITE_EAST, codes.1)].iter().enumerate() {
+            for mut p in plots_of_site(site, &line, 24, seed + ri as u64, false) {
+                p.mode_a = *code;
+                all.push((p.time_ns, ri, p));
+            }
+        }
+        all.sort_by_key(|x| x.0);
+        let mut f = make_fusion_sites(&[SITE, SITE_EAST], 64);
+        let mut out = output_new(1 << 18);
+        for (t, ri, p) in &all {
+            fusion_plots(&mut f, *ri, &[*p]);
+            fusion_advance(&mut f, t + NS_PER_S, &mut out);
+        }
+        f
+    }
+
+    // REQ: OA-TRK-323
+    #[test]
+    fn the_study_code_rule_reads_the_tracks_own_code_and_never_matches_a_missing_one() {
+        use crate::types::NO_IDENT;
+        for (codes, expect) in [
+            ((0o2345, 0o2345), Some(0o2345)),
+            ((NONE_CODE, NONE_CODE), None),
+        ] {
+            let f = seen_by_both(codes, 3);
+            let keys: Vec<u32> = fusion_radar_tracks(&f).iter().map(|r| r.key).collect();
+            assert!(!keys.is_empty(), "{codes:?}");
+            for &key in &keys {
+                let own = tracker_observed_ident(&f.tracker, key);
+                assert_eq!(own, expect.unwrap_or(NO_IDENT), "{codes:?} {key:x}");
+                // The forecast row of the association does not carry the code: a comparison
+                // that read it would see an empty field for every track.
+                let (row, _) =
+                    tracker_predict_for_association(&f.tracker, key, 300 * NS_PER_S).unwrap();
+                assert_eq!(row.ident, NO_IDENT);
+                if let Some(c) = expect {
+                    assert!(study_code_match(c, own));
+                    assert!(!study_code_match(0o2346, own));
+                    assert!(!study_code_match(NO_IDENT, own));
+                } else {
+                    assert!(!study_code_match(NO_IDENT, own));
+                    assert!(!study_code_match(0o2345, own));
+                }
+            }
+        }
+        // Non-discrete (xx00) and reserved codes never match, even equal on both sides.
+        for c in [0o2300, 0o1200, 0o7700, 0o0000, 0o7777] {
+            assert!(!study_code_match(c, c), "{c:o}");
+        }
+        assert!(study_code_match(0o2345, 0o2345));
+        assert!(!study_code_match(NO_IDENT, NO_IDENT));
+    }
+
+    /// One aircraft on a 12 s scan that is level for six scans and then climbs 2,000 ft/min, every
+    /// plot with `code`; the tracks the variant makes of it.
+    fn climb_tracks(variant: u8, code: u16) -> usize {
+        let site = RadarSite {
+            period_ns: 12 * NS_PER_S,
+            ..SITE
+        };
+        let line = easting(&[Line {
+            x0: 20_000.0,
+            y0: 25_000.0,
+            vx: -140.0,
+            vy: 30.0,
+            alt_ft: 22_000,
+            label: 0xA00001,
+        }]);
+        let mut plots = plots_of_site(&site, &line, 16, 4, false);
+        for (k, p) in plots.iter_mut().enumerate() {
+            p.mode_a = code;
+            p.alt_ft = 22_000 + 400 * (k as i32 - 5).max(0);
+        }
+        let tc = fusion_tracker_config(&DEFAULT_CONFIG, &[site]);
+        let mut cfg = fusion_config(tc);
+        cfg.registration = false;
+        cfg.vgate_study = variant;
+        let mut f = fusion_new(&cfg, &[site]).unwrap();
+        let mut out = output_new(1 << 16);
+        for p in &plots {
+            fusion_plots(&mut f, 0, &[*p]);
+            fusion_advance(&mut f, p.time_ns + NS_PER_S, &mut out);
+        }
+        fusion_advance(&mut f, 400 * NS_PER_S, &mut out);
+        fusion_radar_tracks(&f).len()
+    }
+
+    // REQ: OA-TRK-323
+    #[test]
+    fn the_wider_allowance_is_used_with_a_matching_discrete_code_and_not_without_one() {
+        let none = NONE_CODE;
+        assert_eq!(climb_tracks(0, 0o2345), 2, "the fault: a second track");
+        assert_eq!(climb_tracks(2, none), 1);
+        // Variant 3 behaves as variant 2 only with a discrete code; the code is on the plots and
+        // on the track, so an empty-field comparison would fail the first line.
+        assert_eq!(climb_tracks(3, 0o2345), 1);
+        assert_eq!(climb_tracks(3, none), 2);
+        assert_eq!(climb_tracks(3, 0o1200), 2);
+        assert_eq!(climb_tracks(3, 0o2300), 2);
+    }
+
     // REQ: OA-TRK-323
     #[test]
     fn the_study_filter_keeps_only_unambiguous_pairs_and_matching_codes() {
         let row = study_row();
         let m = adsb_fix(1, 0);
-        let mk = |track: u32, plot: u32, study_only: bool, code_differs: bool| {
+        let mk = |track: u32, plot: u32, study_only: bool, code_match: bool| {
             (
                 Pair {
                     track,
@@ -7278,7 +7413,7 @@ mod tests {
                     m,
                     row,
                     study_only,
-                    code_differs,
+                    code_match,
                 },
             )
         };
@@ -7289,34 +7424,37 @@ mod tests {
             assert_eq!(pairs.len(), infos.len());
             pairs.iter().map(|p| (p.track, p.plot)).collect::<Vec<_>>()
         };
-        // Alone: kept by every variant. Same plot as a plain pair, or same track: dropped by 2-4.
-        let alone = [mk(0, 0, true, false), mk(1, 1, false, false)];
-        for s in 0..=4 {
+        // Alone with a matching code: kept by every variant. Same plot as a plain pair, or same
+        // track: dropped by 2 to 5.
+        let alone = [mk(0, 0, true, true), mk(1, 1, false, false)];
+        for s in 0..=5 {
             assert_eq!(run(s, &alone), vec![(0, 0), (1, 1)], "{s}");
         }
-        let same_plot = [mk(0, 0, true, false), mk(1, 0, false, false)];
-        let same_track = [mk(0, 0, true, false), mk(0, 1, false, false)];
+        let same_plot = [mk(0, 0, true, true), mk(1, 0, false, false)];
+        let same_track = [mk(0, 0, true, true), mk(0, 1, false, false)];
         for list in [&same_plot, &same_track] {
             assert_eq!(run(0, list).len(), 2);
             assert_eq!(run(1, list).len(), 2);
-            for s in 2..=4 {
+            for s in 2..=5 {
                 assert_eq!(run(s, list), vec![(list[1].0.track, list[1].0.plot)], "{s}");
             }
         }
         // Two pairs that only the wider allowance admits are each other's competition.
-        let both = [mk(0, 0, true, false), mk(1, 0, true, false)];
+        let both = [mk(0, 0, true, true), mk(1, 0, true, true)];
         assert!(run(2, &both).is_empty());
-        // A different code drops the pair only in variant 3.
-        let coded = [mk(0, 0, true, true), mk(1, 1, false, false)];
+        // No code match drops a wider-allowance pair only in variants 3 and 5.
+        let coded = [mk(0, 0, true, false), mk(1, 1, false, false)];
         for s in [0, 1, 2, 4] {
             assert_eq!(run(s, &coded).len(), 2, "{s}");
         }
-        assert_eq!(run(3, &coded), vec![(1, 1)]);
+        for s in [3, 5] {
+            assert_eq!(run(s, &coded), vec![(1, 1)], "{s}");
+        }
         // The order of the pairs kept is unchanged.
         let order = [
-            mk(0, 0, true, false),
+            mk(0, 0, true, true),
             mk(1, 1, false, false),
-            mk(2, 2, true, false),
+            mk(2, 2, true, true),
             mk(3, 2, false, false),
             mk(4, 4, false, false),
         ];

@@ -16,11 +16,13 @@
 //!   with two tracks of its own (`dup`) and seconds the best altitude among its tracks is more
 //!   than 300 ft wrong (`alt`). Everything here is synthetic.
 
-use super::alert::{PairOut, FORENSICS, VGATE};
+use super::alert::{PairOut, CODES, FORENSICS, VGATE};
 use super::*;
 use std::sync::atomic::Ordering as AO;
 
-const VARIANTS_N: usize = 5;
+const VARIANTS_N: usize = 6;
+const CODE_NAMES: [&str; 3] = ["none", "same", "diff"];
+const STUDY_VARIANTS: [u8; 4] = [0, 2, 3, 5];
 
 /// Written straight to stderr, which the test harness does not capture, so a lane run that times
 /// out still shows what finished.
@@ -149,37 +151,36 @@ fn benefit_line(a: &Acc) -> String {
     )
 }
 
-#[test]
-#[ignore = "report: run with --ignored --nocapture"]
-fn vgate_benefit_report() {
-    let seeds: u64 = std::env::var("VG_SEEDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(20);
-    let first: u64 = std::env::var("VG_FIRST")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+fn benefit_all() {
+    let seeds = env_u64("VG_SEEDS", 20);
     let mut s = format!(
-        "######## vgate study, benefit: alert families, radar only, seeds k={first}..{} per geometry, source and age ########\n",
-        first + seeds
+        "######## vgate study, benefit: alert families, radar only, seeds k=0..{seeds} per geometry, source and age; by the Mode 3/A codes on the plots ########\n"
     );
-    for v in 0..VARIANTS_N as u8 {
-        VGATE.store(v, AO::Relaxed);
-        s += &format!("-- variant {v}\n");
-        for (f, radars) in [
-            (Fam::Climb, 1),
-            (Fam::Climb, 2),
-            (Fam::Turn, 1),
-            (Fam::Turn, 2),
-            (Fam::Vertical, 1),
-        ] {
-            let a = benefit_run(f, radars, first..first + seeds);
-            s += &format!("{:<14} {}r  {}\n", f.name(), radars, benefit_line(&a));
+    for codes in 0..3u8 {
+        CODES.store(codes, AO::Relaxed);
+        for v in STUDY_VARIANTS {
+            VGATE.store(v, AO::Relaxed);
+            for (f, radars) in [
+                (Fam::Climb, 1),
+                (Fam::Climb, 2),
+                (Fam::Turn, 1),
+                (Fam::Turn, 2),
+                (Fam::Vertical, 1),
+            ] {
+                let a = benefit_run(f, radars, 0..seeds);
+                emit(&format!(
+                    "codes {:<4} v{v} {:<14} {}r  {}",
+                    CODE_NAMES[codes as usize],
+                    f.name(),
+                    radars,
+                    benefit_line(&a)
+                ));
+            }
         }
     }
     VGATE.store(0, AO::Relaxed);
-    println!("{s}");
+    CODES.store(0, AO::Relaxed);
+    s.clear();
 }
 
 // ---------------------------------------------------------------- lateness parts
@@ -326,16 +327,34 @@ fn col(v: &[Parts], f: fn(&Parts) -> f64) -> String {
     format!("{:>6.1} / {:>5.1}", super::super::alert::quant(&x, 0.5), w)
 }
 
+/// The benefit and lateness reports share process-wide switches, so one test runs them in turn.
 #[test]
-#[ignore = "report: run with --ignored --nocapture"]
-fn vgate_lateness_report() {
+#[ignore = "report for the lane workflow"]
+fn vgate_bl_report() {
+    benefit_all();
+    lateness_all();
+}
+
+fn lateness_all() {
     let seeds = env_u64("VG_SEEDS", 20);
     FORENSICS.store(true, AO::Relaxed);
     let mut s = String::from(
         "######## vgate study, lateness parts of the 40 latest radar-only climbs (median / worst, s) ########
 ",
     );
-    for v in [0u8, 1] {
+    for (codes, v) in [
+        (1u8, 0u8),
+        (1, 2),
+        (1, 3),
+        (1, 5),
+        (2, 0),
+        (2, 2),
+        (2, 3),
+        (2, 5),
+        (0, 0),
+        (0, 3),
+    ] {
+        CODES.store(codes, AO::Relaxed);
         VGATE.store(v, AO::Relaxed);
         let mut all = Vec::new();
         for radars in [1, 2] {
@@ -407,6 +426,7 @@ fn vgate_lateness_report() {
         );
     }
     VGATE.store(0, AO::Relaxed);
+    CODES.store(0, AO::Relaxed);
     FORENSICS.store(false, AO::Relaxed);
     emit(&s);
 }

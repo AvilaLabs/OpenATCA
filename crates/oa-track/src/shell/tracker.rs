@@ -2,9 +2,9 @@
 
 pub(crate) use oa_track_core::{
     check_advance_time, tracker_advance, tracker_flush, tracker_has_key, tracker_is_confirmed,
-    tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_predict_checked,
-    tracker_predict_for_association, tracker_set_expected_interval, tracker_stats, tracker_update,
-    Tracker,
+    tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_observed_ident,
+    tracker_predict_checked, tracker_predict_for_association, tracker_set_expected_interval,
+    tracker_stats, tracker_update, Tracker,
 };
 #[cfg(test)]
 pub(crate) use oa_track_core::{

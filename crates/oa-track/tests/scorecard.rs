@@ -398,7 +398,8 @@ fn score_scene(
             // The study's cards go to stderr, which the harness does not capture, so a lane run
             // shows them.
             if label.starts_with("vgate") {
-                eprintln!("{text}");
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "{text}");
             } else {
                 println!("{text}");
             }
@@ -590,23 +591,20 @@ fn vgate_scorecard(variant: u8) {
             scene.t_end_s,
             DEFAULT_PARAMS.step_ns,
         );
-        eprintln!("== vgate_study {variant}: {name}");
+        {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "== vgate_study {variant}: {name}");
+        }
         score_scene(&scene, &pts, &format!("vgate {variant} {name}"), true);
     }
     VGATE_STUDY.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-macro_rules! vgate_card {
-    ($name:ident, $v:expr) => {
-        #[test]
-        #[ignore = "vertical-gate study on the synthetic scorecard worlds: release mode"]
-        fn $name() {
-            vgate_scorecard($v);
-        }
-    };
+/// Every variant in turn (the variant is a process-wide setting, so one test runs them all).
+#[test]
+#[ignore = "vertical-gate study on the synthetic scorecard worlds: release mode"]
+fn scorecard_vgate_all() {
+    for variant in 0..=5 {
+        vgate_scorecard(variant);
+    }
 }
-vgate_card!(scorecard_vgate_0, 0);
-vgate_card!(scorecard_vgate_1, 1);
-vgate_card!(scorecard_vgate_2, 2);
-vgate_card!(scorecard_vgate_3, 3);
-vgate_card!(scorecard_vgate_4, 4);

@@ -34,6 +34,9 @@ pub(super) static ALT_K: AtomicU8 = AtomicU8::new(0);
 pub(super) static FORENSICS: AtomicBool = AtomicBool::new(false);
 /// The vertical-gate study variant (`FusionConfig::vgate_study`) the alert runs use; 0 is the design.
 pub(super) static VGATE: AtomicU8 = AtomicU8::new(0);
+/// Mode 3/A codes on the radar plots of `run_geo`: 0 none, 1 the same discrete code on every
+/// aircraft, 2 a distinct discrete code on each.
+pub(super) static CODES: AtomicU8 = AtomicU8::new(0);
 
 /// One plot's association record: (seconds, label, action, selected key, cost, plot altitude).
 pub(super) type ForRow = (f64, u32, u8, u32, f64, i32);
@@ -448,6 +451,14 @@ pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairO
             );
             if diff {
                 v.retain(|p| p.label == ADDR0 + si as u32);
+            }
+            let mode = CODES.load(AtomicOrdering::Relaxed);
+            for p in &mut v {
+                p.mode_a = match mode {
+                    1 => 0o2345,
+                    2 => 0o2000 + 0o111 * (p.label.wrapping_sub(ADDR0) as u16 + 1),
+                    _ => NONE_CODE,
+                };
             }
             v
         })

@@ -2728,6 +2728,21 @@ pub fn tracker_predict_for_association(
     Ok((row, col(&t.last_ns, slot, 0)))
 }
 
+/// The newest accepted Mode 3/A code of a track, from its own record (the code of the newest plot
+/// or report, from any source, that carried one), or `NO_IDENT` when the track has none, its
+/// sources disagreed at the same time (no winner is chosen) or the key has no track. The
+/// association forecast row does not carry it.
+#[doc(hidden)]
+pub fn tracker_observed_ident(t: &Tracker, key: u32) -> u16 {
+    let Some(slot) = lookup(t, key) else {
+        return NO_IDENT;
+    };
+    if col(&t.state, slot, FREE) == FREE {
+        return NO_IDENT;
+    }
+    col(&t.ident, slot, NO_IDENT)
+}
+
 /// Plain precise-altitude forecast data for a caller-side association gate.
 pub type AltitudeForecast = (f32, f32, i64);
 
