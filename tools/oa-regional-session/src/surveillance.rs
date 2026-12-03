@@ -6515,6 +6515,14 @@ pub fn surveillance_ctl_apply(
     Ok(())
 }
 
+/// True when a tool entry names a target that is not on the scope this frame.
+pub fn surveillance_ctl_off_scope(
+    s: &Surveillance,
+    cmd: oa_display::core::ctl_tools::CtlCommand,
+) -> bool {
+    oa_display::core::ctl_tools::ctl_target_off_scope(cmd, &targets_columns(&s.scope.set))
+}
+
 /// The history length now in force for the scope's dots.
 pub fn surveillance_trail_n(s: &Surveillance) -> (u8, u8) {
     (s.scope.cfg.style.trail_n, s.scope.cfg.convert.trail_n)

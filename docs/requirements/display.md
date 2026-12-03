@@ -1005,7 +1005,7 @@ frame of their feed has been fed (as the ADS-B table is).
   `HALO`, `SEP`, `TRAIL`, `LOOK`, `CLEAR`) and held in bounded tables: 4 lines, 4 halos (one per
   target), 4 separation readouts (one per pair) and 2 quick looks. A full table or a bad value is
   refused with its reason and changes nothing; a repeated entry adds nothing; each entry is
-  journaled. A tool whose target is off the scope is kept and counted as lost. The tools draw in
+  journaled. A tool whose target is off the scope is kept and counted as lost. The console row of such an entry adds ", TARGET NOT ON SCOPE" (either end of a line or readout); the row for targets on the scope is unchanged. The tools draw in
   their own layer from palette colours and never read or change alert output; with no tool active
   the frame is the same pixels.
 - **OA-DSP-118** An aircraft that was level at its assigned altitude, or at its interim altitude when

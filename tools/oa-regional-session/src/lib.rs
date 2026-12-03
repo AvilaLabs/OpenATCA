@@ -77,6 +77,7 @@ pub mod scale_load;
 pub mod scale_memory;
 pub mod scale_recovery;
 pub mod scale_resident;
+pub mod scale_response;
 pub mod scale_run;
 pub mod scale_stages;
 pub mod sector_console;

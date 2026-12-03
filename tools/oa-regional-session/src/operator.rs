@@ -600,7 +600,7 @@ fn hold_label(request: &crate::holds::HoldRequest) -> String {
 }
 
 /// The console row for an accepted tool entry.
-fn ctl_label(command: CtlCommand) -> String {
+pub(crate) fn ctl_label(command: CtlCommand) -> String {
     match command {
         CtlCommand::Line(..) => "RBL SET".to_owned(),
         CtlCommand::Halo(address, tenths) => {
@@ -613,6 +613,17 @@ fn ctl_label(command: CtlCommand) -> String {
             String::from_utf8_lossy(name.split(|&b| b == 0).next().unwrap_or(&[]))
         ),
         CtlCommand::Clear(_) => "CLEARED".to_owned(),
+    }
+}
+
+/// The console row of an accepted tool entry. A line, ring or readout whose target is not on the
+/// scope is kept and drawn when the target returns, and the row says nothing is drawn now.
+pub(crate) fn ctl_row_text(command: CtlCommand, off_scope: bool) -> String {
+    let label = ctl_label(command);
+    if off_scope {
+        format!("{label}, TARGET NOT ON SCOPE")
+    } else {
+        label
     }
 }
 
@@ -990,6 +1001,48 @@ fn device_actions_enabled(lifecycle: oa_display_present::KmsLifecycle) -> bool {
     lifecycle == oa_display_present::KmsLifecycle::Active
 }
 
+/// Milliseconds the first VT service of a console pass may wait. Only an active display with no
+/// page flip pending waits nothing, because the evdev read that follows paces the pass and the
+/// service call after it still sees a VT signal before any key is dispatched. Every other
+/// lifecycle keeps the 25 ms wait: an inactive console must not spin, and a zero wait with a flip
+/// pending would end the session on a flip that has not completed yet.
+const IDLE_PASS_WAIT_MS: u32 = 25;
+
+fn first_vt_wait_ms(lifecycle: oa_display_present::KmsLifecycle) -> u32 {
+    if lifecycle == oa_display_present::KmsLifecycle::Active {
+        0
+    } else {
+        IDLE_PASS_WAIT_MS
+    }
+}
+
+/// Records the active loop may handle before it presents, so a key's MSC, KEY and SYN records
+/// share one present and a steady stream still shows the picture at least this often.
+const MAX_RECORDS_PER_PRESENT: u32 = 8;
+
+/// How long the key read waits. With records handled since the last present the picture is
+/// stale, so the read only looks at what is already queued and a timeout then presents at once.
+fn key_read_wait_ms(records_since_present: u32) -> u32 {
+    if records_since_present == 0 {
+        IDLE_PASS_WAIT_MS
+    } else {
+        0
+    }
+}
+
+/// Present when nothing more is queued (the read timed out) or when this many records have been
+/// handled since the last present. A VT release is still seen before every record is dispatched.
+fn present_now(read_timed_out: bool, records_since_present: u32) -> bool {
+    read_timed_out || records_since_present >= MAX_RECORDS_PER_PRESENT
+}
+
+/// Only an active pass whose read timed out after the full wait is charged to `MAX_NATIVE_POLLS`.
+/// Such a pass spent at least `IDLE_PASS_WAIT_MS` in poll, so the budget cannot be reached before
+/// `MAX_NATIVE_SESSION_SECONDS` ends the session. Record passes are bounded by that limit alone.
+fn poll_is_charged(read_timed_out: bool, waited_ms: u32) -> bool {
+    read_timed_out && waited_ms >= IDLE_PASS_WAIT_MS
+}
+
 fn is_idle_input_timeout(error: &oa_display_present::InputDeviceError) -> bool {
     *error == oa_display_present::InputDeviceError::Timeout
 }
@@ -1283,7 +1336,8 @@ impl SessionRunner {
                         oa_sha256::to_hex(&digest)
                     ),
                 )?;
-                self.update_overlay(&ctl_label(command), ordinal, stamp)
+                let off_scope = crate::runtime::regional_ctl_off_scope(&self.runtime, command);
+                self.update_overlay(&ctl_row_text(command, off_scope), ordinal, stamp)
             }
             Err(reason) => self.refusal(ordinal, &reason),
         }
@@ -2890,6 +2944,7 @@ pub fn run_device_session_with_sectors(
         let mut was_active = true;
         let mut inactive_discarded = 0u32;
         let mut native_polls = 0u32;
+        let mut records_since_present = 0u32;
         let result = (|| {
             while !quit {
                 if native_polls >= MAX_NATIVE_POLLS
@@ -2897,18 +2952,19 @@ pub fn run_device_session_with_sectors(
                 {
                     return Err("native console session work or duration budget exhausted".into());
                 }
-                native_polls += 1;
                 if last_input.elapsed().as_secs() >= idle_limit_seconds {
                     return Err("native console idle limit reached".into());
                 }
                 display
-                    .service_vt(25)
+                    .service_vt(first_vt_wait_ms(display.lifecycle()))
                     .map_err(|e| format!("VT service: {e:?}"))?;
                 if display.must_terminate_owner() {
                     return Err("KMS owner must terminate after a faulted VT transition".into());
                 }
                 let active = device_actions_enabled(display.lifecycle());
                 if !active {
+                    // An inactive pass always waited on the signal fd, so it is charged as before.
+                    native_polls += 1;
                     if was_active {
                         let discarded_commands = runner.queue.len();
                         let pending_bytes = line.len();
@@ -2980,7 +3036,8 @@ pub fn run_device_session_with_sectors(
                     runner.update_overlay("VT REACQUIRED; READY", runner.next_action, stamp)?;
                     continue;
                 }
-                let input_poll = evdev.read_record(25);
+                let read_wait_ms = key_read_wait_ms(records_since_present);
+                let input_poll = evdev.read_record(read_wait_ms);
                 display
                     .service_vt(0)
                     .map_err(|e| format!("VT service before input dispatch: {e:?}"))?;
@@ -2991,6 +3048,13 @@ pub fn run_device_session_with_sectors(
                             .ok_or("inactive input discard counter overflow")?;
                     }
                     continue;
+                }
+                let timed_out = matches!(&input_poll, Err(error) if is_idle_input_timeout(error));
+                if poll_is_charged(timed_out, read_wait_ms) {
+                    native_polls += 1;
+                }
+                if input_poll.is_ok() {
+                    records_since_present = records_since_present.saturating_add(1);
                 }
                 match input_poll {
                     Err(error) if is_idle_input_timeout(&error) => {}
@@ -3149,8 +3213,11 @@ pub fn run_device_session_with_sectors(
                         oa_display_present::InputRecordKind::SyncReport => {}
                     },
                 }
-                if runner.current_frame.is_some() {
-                    present_native(&mut display, &runner.runtime, &mut pixels, width, height)?;
+                if present_now(timed_out, records_since_present) {
+                    records_since_present = 0;
+                    if runner.current_frame.is_some() {
+                        present_native(&mut display, &runner.runtime, &mut pixels, width, height)?;
+                    }
                 }
             }
             if runner.current_frame.is_none() {
@@ -3340,7 +3407,11 @@ fn save_frame(
 
 #[cfg(test)]
 mod native_state_tests {
-    use super::{device_actions_enabled, is_idle_input_timeout, usable_key_edge};
+    use super::{
+        device_actions_enabled, first_vt_wait_ms, is_idle_input_timeout, key_read_wait_ms,
+        poll_is_charged, present_now, usable_key_edge, MAX_NATIVE_POLLS,
+        MAX_NATIVE_SESSION_SECONDS, MAX_RECORDS_PER_PRESENT,
+    };
 
     // REQ: OA-REG-016
     #[test]
@@ -3383,6 +3454,80 @@ mod native_state_tests {
         assert!(!is_idle_input_timeout(
             &oa_display_present::InputDeviceError::Disconnected
         ));
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn first_vt_wait_is_zero_only_for_an_active_display_with_no_flip_pending() {
+        use oa_display_present::KmsLifecycle as L;
+        assert_eq!(first_vt_wait_ms(L::Active), 0);
+        // Every other lifecycle keeps today's 25 ms wait, listed by hand so a new variant is a
+        // compile error here.
+        for lifecycle in [
+            L::Prepared,
+            L::FlipPending,
+            L::ReleasePending,
+            L::ReleasePendingFlip,
+            L::ReleaseAckPending,
+            L::Suspended,
+            L::Acquiring,
+            L::FaultedReleaseAckPending,
+            L::Faulted,
+            L::Closed,
+        ] {
+            match lifecycle {
+                L::Active => unreachable!(),
+                L::Prepared
+                | L::FlipPending
+                | L::ReleasePending
+                | L::ReleasePendingFlip
+                | L::ReleaseAckPending
+                | L::Suspended
+                | L::Acquiring
+                | L::FaultedReleaseAckPending
+                | L::Faulted
+                | L::Closed => assert_eq!(first_vt_wait_ms(lifecycle), 25, "{lifecycle:?}"),
+            }
+        }
+        // The wait never exceeds the 25 ms evdev wait that the pass already spends, so a VT
+        // signal that arrives during the key wait is still seen within 25 ms.
+        assert_eq!(super::IDLE_PASS_WAIT_MS, 25);
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn the_picture_is_presented_when_the_queue_is_empty_or_after_eight_records() {
+        assert_eq!(MAX_RECORDS_PER_PRESENT, 8);
+        // Nothing queued: present, whatever was handled.
+        for handled in [0, 1, 7, 8, 9] {
+            assert!(present_now(true, handled), "{handled}");
+        }
+        // Records still queued: present only from the eighth record on.
+        for handled in 0..8 {
+            assert!(!present_now(false, handled), "{handled}");
+        }
+        assert!(present_now(false, 8));
+        assert!(present_now(false, 9));
+        assert!(present_now(false, u32::MAX));
+        // Nothing handled: wait the full 25 ms; anything handled: look at the queue only.
+        assert_eq!(key_read_wait_ms(0), 25);
+        assert_eq!(key_read_wait_ms(1), 0);
+        assert_eq!(key_read_wait_ms(8), 0);
+    }
+
+    // REQ: OA-REG-016
+    #[test]
+    fn only_a_full_wait_that_timed_out_is_charged_to_the_poll_budget() {
+        assert!(poll_is_charged(true, 25));
+        assert!(!poll_is_charged(true, 24));
+        assert!(!poll_is_charged(true, 0));
+        assert!(!poll_is_charged(false, 25));
+        assert!(!poll_is_charged(false, 0));
+        // Derivation: a charged pass spends at least 25 ms in poll, so a session that is all
+        // charged passes ends at 1800 s / 25 ms = 72,000 charges, under the 100,000 budget.
+        let most_charges = MAX_NATIVE_SESSION_SECONDS * 1000 / 25;
+        assert_eq!(most_charges, 72_000);
+        assert!(most_charges < u64::from(MAX_NATIVE_POLLS));
     }
 
     // REQ: OA-REG-016
@@ -3964,6 +4109,39 @@ mod entry_console_tests {
         )
         .unwrap_err();
         assert!(error.starts_with("guarded input"), "{error}");
+    }
+
+    // REQ: OA-DSP-117
+    #[test]
+    fn a_tool_row_says_when_a_target_is_not_on_the_scope_and_is_unchanged_when_it_is() {
+        let (mut runner, _output) = runner("ctl-off-scope");
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        // 0xFFFFF1 is in no frame of the synthetic session.
+        for (entry, row) in [
+            ("RBL ABC101 ABC102", "RBL SET"),
+            ("RBL ABC101 FFFFF1", "RBL SET, TARGET NOT ON SCOPE"),
+            ("RBL FFFFF1 ABC101", "RBL SET, TARGET NOT ON SCOPE"),
+            ("RBL FFFFF1 41.5,-87.25", "RBL SET, TARGET NOT ON SCOPE"),
+            ("HALO FFFFF1 3", "HALO FFFFF1 3.0 NM, TARGET NOT ON SCOPE"),
+            ("SEP ABC101 FFFFF1", "SEP SET, TARGET NOT ON SCOPE"),
+            ("SEP FFFFF1 ABC102", "SEP SET, TARGET NOT ON SCOPE"),
+            ("HALO ABC101 3", "HALO ABC101 3.0 NM"),
+            ("SEP ABC101 ABC102", "SEP SET"),
+        ] {
+            run(&mut runner, 0, entry);
+            let last = journal(&runner)
+                .lines()
+                .rev()
+                .find(|line| line.starts_with("CONSOLE\t"))
+                .unwrap()
+                .to_owned();
+            assert_eq!(
+                last.rsplit('\t').nth(1).unwrap_or(""),
+                row,
+                "{entry}: {last}"
+            );
+        }
     }
 
     // REQ: OA-DSP-117

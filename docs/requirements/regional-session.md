@@ -19,7 +19,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-013** Bounded recorded ADS-B and SFDPS imports preserve exact native receipt provenance, admit events no earlier than the next whole-second cutoff, retain source timestamps and count unsupported, malformed, sealed and capacity-refused work, and rows withheld from tracking as surface vehicles or obstacles (`adsb_surface_obstacle_no_baro`). Closed imports use guarded new outputs and a completion marker written last.
 - **OA-REG-014** Vertical profile integration is opt-in and uses only explicit eligible performance evidence for the exact full flight key. Missing, duplicate or foreign evidence has a visible per-flight refusal and cannot change horizontal forecasts or observed safety nets.
 - **OA-REG-015** Operated replay selection checks the exact displayed address, generation and full identity; refusal clears selection and remains visible. Bounded console redraws replace only control primitives, preserve the observation epoch and safety presentation, and retain selection/input evidence.
-- **OA-REG-016** The operated recorded-session console caps action parsing, inserts explicitly bound local commands in source order with sequence audit, refuses stale or ambiguous targets, and closes a manifest only after frame and journal files are durably written. Script-mode CLI tests verify accepted commands, visible refusals and every listed output hash; native input is accepted only on the active VT and idle polling is not input loss.
+- **OA-REG-016** The operated recorded-session console caps action parsing, inserts explicitly bound local commands in source order with sequence audit, refuses stale or ambiguous targets, and closes a manifest only after frame and journal files are durably written. Script-mode CLI tests verify accepted commands, visible refusals and every listed output hash; native input is accepted only on the active VT and idle polling is not input loss. On an active display the first VT service of a pass waits 0 ms and the key read waits at most 25 ms, so a key never waits behind the VT signal poll; a VT signal is still seen within 25 ms and before any key is dispatched, and every other lifecycle keeps the 25 ms wait. The picture is presented when the key read finds nothing queued or after 8 records handled since the last present, never in between; only an idle pass that waited the full 25 ms counts against the 100,000-pass budget, so the 1,800 s session limit stays the bound (at most 72,000 such passes).
 - **OA-REG-017** Recorded ADS-B source rows and SFDPS decoded rows are classified before normalized output is committed. A refused item retains a source-local frame/row locator and class-partition accounting; healthy sibling items continue, while queue overflow is surfaced as immediate manual handling. Classification occurs after bounded work and is not parser preemption.
 - **OA-REG-018** Runtime flight, route, and surveillance items are staged before accepted state mutation. Known malformed, unsupported, and bounded-capacity refusals enter class-partitioned quarantine without changing that item's accepted state; a following healthy item may commit. A rejected filed-route amendment retains a bounded full-key availability fence for as-of queries, so no older route becomes current at a cutoff after the refusal. A step changes the runtime in place, with no copy: every malformed, unsupported or capacity refusal of a batch is decided before its first item changes any state, so a refused batch leaves the runtime unchanged and the next frame is accepted. Any failure after the first change fails the session: no later frame, pixel or receipt is served from it, and it is rebuilt from the admitted input prefix (OA-REG-006). A partly applied step is never served. Quarantine timing is observational and does not preempt work.
 - **OA-REG-019** An explicitly selected recorded-replay CLI profile applies its versioned fixed capacities without changing default limits; rendered high-volume replay retains finite track, alert, pair, work, frame, and presentation bounds, and capacity exhaustion remains a refusal.
@@ -256,6 +256,37 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   thousandths and prints truncated to milliseconds; a replay of 0 ns prints its speed as unknown with that
   reason. The file was just written, so the operating system's page cache is warm unless the caller drops it.
   No checkpoint is used and no time limit is enforced: the tool reports a number.
+- **OA-REG-080** `regional-scale-load --input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N
+  [--period-ms N] [--keep]` measures the time from a command being delivered to the pixels that show it. It runs
+  the synthetic scale load (no recording, no FAA data) through the real runtime with the scope drawn, a
+  file-backed input log and an entry audit chain in the new directory DIR, unpaced for the warm-up and then one
+  receipt cutoff per frame interval of wall time (`--period-ms`, 1000 by default). In each interval one command
+  is delivered at an instant drawn from `--seed` inside the interval, the four kinds in turn from a fixed list:
+  a query (`HOLDS`), a refused entry (`ACTOR 7`), a display-only entry (`RBL` between an aircraft on the scope and a
+  point) and an audited entry (`CA_SUPPRESS` of the second aircraft, which the session records on its audit
+  chain whether it accepts or refuses it). Each line is parsed by the console's own parser and applied through
+  the same logged inputs the console applies. The clock starts at the delivery instant, not when the session's
+  single thread takes the command up, so a command that arrives during the cutoff step counts the rest of the
+  step as waiting. It stops when the scope's pixel buffer differs from the buffer before the command, which
+  is compared byte by byte; the console row before each command is a row no command shows. A command is
+  seen only when all of these hold: the row text is exactly the expected text of its kind (`HOLDS 0`,
+  `ACTOR must be 1 or 2`, `RBL SET`, and for the audited entry the line `CA_SUPPRESS` of the two aircraft
+  addresses with `REFUSED: no open conflict alert between those tracks`), the pixels changed, and, for the
+  display-only entry, the pixels already differed from the baseline right after the tool's own input,
+  before the console row was redrawn, so that the tool itself is drawn. The audited entry is refused by the
+  session every time on this load, because the two aircraft have no open conflict alert; its figure is for a
+  refused entry that is recorded on the audit chain, and the report says so and gives the chain's record
+  count. Pixels of the console row are not compared with an independent render: the row is drawn over the
+  scope's traffic and furniture, so an expected row would need a second runtime of the same load. A command
+  not seen is counted and listed with its reason, the text it got and the text expected, never dropped, and
+  the run exits 1; so does a run that measured nothing. The hold
+  limits come from the caller (there are no defaults). The report gives per kind the count, the commands not
+  seen, and over those seen the median, 95th percentile (nearest rank) and maximum of the whole time, and the
+  medians of the part spent waiting and the part spent computing (the parts' medians do not add to the
+  whole's), the cutoffs that started late, the median cost of the measurement's own setup, and the
+  resolution of the clock (`Instant`, the smallest step seen). Not measured here: a key waiting for the
+  device loop's own poll, the display's presentation, queued flight entries that wait for the next cutoff, and
+  the console's 32-track profile. No response time limit is stated or enforced; the tool reports numbers.
 
 ## Recorded-day streaming (oa-regional-session)
 

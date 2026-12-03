@@ -55,3 +55,7 @@ it first.
 | 2026-12-03 | The data block row pitch was fixed at 14 px, so rows of larger text overlapped | Unit or integration test (the whole-session test at 17 px) | e17d59e (OA-DSP-127) |
 | 2026-12-03 | A session without an audit chain accepted controller entries, and an audit record that could not be written ended the session | Review (inventory of every privileged action against its audit write) | On `wip/audit-fixes`, not landed |
 | 2026-12-03 | A level bust alert left no trace of which aircraft when its data block was not drawn | Review (of the route conformance lane) | 4b33d50 (OA-DSP-118) |
+| 2026-12-03 | A test that held the log's disk sync had no time limit, so a failed assertion in it hung the test run | Mutation testing (three timeouts in one shard) | 039a455 |
+| 2026-12-03 | The stand-alone replay showed the age of the newest report heard, including ones the tracker refused, so an aircraft could look fresher than it was | Review (of the replay's measurement index) | 320c2c9 (OA-TRK-430) |
+| 2026-12-03 | The native console waited up to 25 ms on the VT signal before each input record and presented after every one, so one key press took several passes | Review (reading the device loop for the response time measurement) | 153dd2f, ad23d98 (OA-REG-016) |
+| 2026-12-03 | A range line, ring or separation tool on an aircraft that is not on the scope answered SET and drew nothing | Unit or integration test (the response time measurement's stricter check) | 97ca2ad (OA-DSP-117) |
