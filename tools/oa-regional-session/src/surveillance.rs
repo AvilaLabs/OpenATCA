@@ -11164,11 +11164,14 @@ mod tests {
             .collect())
     }
 
+    /// Owned count, not-owned count, frame digest and block text rows of one frame.
+    type OwnershipFrame = (u32, u32, [u8; 32], Vec<String>);
+
     /// [`run_ownership`] with the frame's block text rows (layer of the data blocks) as well.
     fn run_ownership_texts(
         scope_unit: Option<[u8; 8]>,
         owners: &[Option<[u8; 8]>],
-    ) -> Result<Vec<(u32, u32, [u8; 32], Vec<String>)>, String> {
+    ) -> Result<Vec<OwnershipFrame>, String> {
         use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
         let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
         profile.scope_unit = scope_unit;
