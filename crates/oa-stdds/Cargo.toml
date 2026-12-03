@@ -18,6 +18,8 @@ oa-time-window = { path = "../oa-time-window" }
 # in the feed test.
 oa-feed = { path = "../oa-feed" }
 oa-sealed = { path = "../oa-sealed" }
+# Workspace crate (gzip reader for recorded `.oaf.gz` days), used by the recorded-day report only.
+oa-zip = { path = "../oa-zip" }
 
 [package.metadata.openatca]
 class = "shell"
