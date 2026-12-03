@@ -517,6 +517,14 @@ impl<W: Write> InputLogWriter<W> {
         })
     }
 
+    /// Counts a sync that failed outside the sink (its worker panicked) and closes the log, as a
+    /// failed sync does.
+    pub(crate) fn fail_sync(&mut self, reason: String) -> LogWriteError {
+        self.closed = true;
+        self.failures = self.failures.saturating_add(1);
+        LogWriteError::Sink(reason)
+    }
+
     /// Closes the log where it stands; every later append is refused.
     pub fn close(&mut self) {
         self.closed = true;
@@ -1080,6 +1088,21 @@ fn enable_msaw(runtime: &mut RegionalRuntime, side: &mut InputSide, cutoff_ms: i
     }))
 }
 
+/// True when `input` is a step whose work touches nothing outside the session before it returns.
+/// The one thing a step writes to disk is the entry audit file, and only for an operator entry in
+/// its batch; such a step is not overlapped with the sync.
+pub(crate) fn overlap_is_safe(runtime: &RegionalRuntime, input: &LogInput) -> bool {
+    let batch = match input {
+        LogInput::Step { batch, .. } | LogInput::StepPerformance { batch, .. } => batch,
+        _ => return false,
+    };
+    regional_entry_checkpoint(runtime).is_none()
+        || !batch
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, crate::input::EventKind::Operator(_)))
+}
+
 /// A sink that can make what it holds durable (an fsync for a file).
 pub trait Durable: Write {
     fn make_durable(&mut self) -> std::io::Result<()>;
@@ -1145,7 +1168,84 @@ impl<W: Write> SessionLog<W> {
     /// valid prefix; every later input is applied and counted as not logged, and the controller's
     /// strip says so from the next frame. Frames, pixels, alerts and state are those of a run
     /// with no log.
-    pub fn apply_live(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+    ///
+    /// At a frame cutoff the record is encoded, hashed and written first, as in
+    /// [`SessionLog::apply_live_sequential`]; the fsync then runs on a worker thread while the
+    /// step runs on this one, and nothing is returned until both have finished. A step that can
+    /// write the entry audit file (an operator entry in the batch, with the audit configured) is
+    /// not overlapped: its audit record must not reach the disk before the input record is
+    /// durable, so it syncs first as before.
+    pub fn apply_live(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) -> Applied
+    where
+        W: Send,
+    {
+        let overlapped = match self.durable {
+            Some(make_durable)
+                if self.stop.is_none()
+                    && closes_cutoff(input)
+                    && overlap_is_safe(runtime, input) =>
+            {
+                Some(make_durable)
+            }
+            _ => None,
+        };
+        let Some(make_durable) = overlapped else {
+            return self.apply_live_sequential(runtime, input);
+        };
+        if let Err(error) = self.log.append(input) {
+            // The record did not reach the log: nothing to sync, and the input is not logged.
+            self.unlogged = self.unlogged.saturating_add(1);
+            self.stop = Some(LogStop {
+                records: self.log.records(),
+                reason: error.text(),
+            });
+            return apply_with(runtime, &mut self.side, input);
+        }
+        self.overlapped(make_durable, |side| apply_with(runtime, side, input))
+    }
+
+    /// Runs `step` on this thread while `make_durable` runs on a scoped worker, and joins the
+    /// worker before anything is returned. A failed sync is recorded exactly as the sequential
+    /// form records it (the log closed, logging stopped at the records held); a panic in the step
+    /// still joins the worker and records its outcome, then continues unwinding.
+    pub(crate) fn overlapped<T>(
+        &mut self,
+        make_durable: fn(&mut W) -> std::io::Result<()>,
+        step: impl FnOnce(&mut InputSide) -> T,
+    ) -> T
+    where
+        W: Send,
+    {
+        let Self { log, side, .. } = self;
+        let (outcome, synced) = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| log.sync_with(make_durable));
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(side)));
+            (outcome, worker.join())
+        });
+        let failure = match synced {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error),
+            Err(_) => Some(self.log.fail_sync("the sync worker panicked".into())),
+        };
+        if let Some(error) = failure {
+            self.stop = Some(LogStop {
+                records: self.log.records(),
+                reason: error.text(),
+            });
+        }
+        match outcome {
+            Ok(value) => value,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
+    /// The form that logs, syncs and only then applies, in that order, on one thread. A failed
+    /// record or sync stops the logging and the input is applied anyway.
+    pub(crate) fn apply_live_sequential(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        input: &LogInput,
+    ) -> Applied {
         let stopped_before = self.stop.is_some();
         if stopped_before {
             self.unlogged = self.unlogged.saturating_add(1);
@@ -1269,7 +1369,10 @@ impl<W: Write> LoggedSession<W> {
     }
 
     /// As [`SessionLog::apply_live`]: the log's failures never stop the session.
-    pub fn apply_live(&mut self, input: &LogInput) -> Applied {
+    pub fn apply_live(&mut self, input: &LogInput) -> Applied
+    where
+        W: Send,
+    {
         self.session.apply_live(&mut self.runtime, input)
     }
 

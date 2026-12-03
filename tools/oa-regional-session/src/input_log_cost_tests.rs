@@ -656,17 +656,16 @@ fn the_reused_pixel_digest_equals_the_digest_of_the_pixels_on_real_frames() {
 }
 
 /// The log's file with its own write and fsync timed, the two added into `lap` (write, fsync) for
-/// the call being measured. The session writes through it exactly as it writes to a plain file.
+/// the call being measured (the fsync runs on the session's worker thread). The session writes through it exactly as it writes to a plain file.
 struct TimedFile {
     file: std::fs::File,
-    lap: std::rc::Rc<std::cell::Cell<[f64; 2]>>,
+    lap: std::sync::Arc<std::sync::Mutex<[f64; 2]>>,
 }
 
 impl TimedFile {
     fn add(&self, slot: usize, since: Instant) {
-        let mut lap = self.lap.get();
+        let mut lap = self.lap.lock().unwrap_or_else(|e| e.into_inner());
         lap[slot] += since.elapsed().as_secs_f64() * 1000.0;
-        self.lap.set(lap);
     }
 }
 
@@ -725,7 +724,7 @@ fn slow_disk_run(aircraft: usize, warmup: u32, frames: u32, label: &str) -> Stri
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("slow.oalog");
-    let lap = std::rc::Rc::new(std::cell::Cell::new([0.0; 2]));
+    let lap = std::sync::Arc::new(std::sync::Mutex::new([0.0; 2]));
     let mut bare = new_runtime(view, profile_for(true), false).unwrap();
     let mut runtime = new_runtime(view, profile_for(true), false).unwrap();
     let sink = TimedFile {
@@ -748,13 +747,13 @@ fn slow_disk_run(aircraft: usize, warmup: u32, frames: u32, label: &str) -> Stri
                 regional_step(&mut bare, &batch).unwrap();
                 bare_ms = before.elapsed().as_secs_f64() * 1000.0;
             } else {
-                lap.set([0.0; 2]);
+                *lap.lock().unwrap() = [0.0; 2];
                 session.apply_live(&mut runtime, &input);
                 logged_ms = before.elapsed().as_secs_f64() * 1000.0;
             }
         }
         if second > warmup {
-            let [write_ms, sync_ms] = lap.get();
+            let [write_ms, sync_ms] = *lap.lock().unwrap();
             rows.push(Slow {
                 second,
                 bare_ms,

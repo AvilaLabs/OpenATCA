@@ -27,6 +27,8 @@ mod input_log_codec_ext;
 mod input_log_cost_tests;
 pub mod input_log_file;
 pub mod input_log_more;
+#[cfg(test)]
+mod input_log_overlap_tests;
 mod input_log_state;
 #[cfg(test)]
 mod input_log_state_tests;
