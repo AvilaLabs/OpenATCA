@@ -319,3 +319,253 @@ fn altitude_response_report_with_rule() {
         println!("{}", report(&config_k(k)));
     }
 }
+
+// ---------------------------------------------------------------- garbled altitudes
+
+/// Truth of the garble runs: the aircraft swings east and west (so a long run stays near the
+/// frame's origin) and is level at `ALT0_FT` or, when `climbing`, climbs 1,500 fpm for 300 s then
+/// descends 1,500 fpm for 300 s, over and over.
+fn garble_truth(t: f64, climbing: bool) -> Truth {
+    let (e, ve) = (20_000.0 * (t / 200.0).sin(), 100.0 * (t / 200.0).cos());
+    let (alt, vr) = if climbing {
+        let ph = t % 600.0;
+        if ph < 300.0 {
+            (ALT0_FT + 25.0 * ph, 1_500.0)
+        } else {
+            (ALT0_FT + 25.0 * (600.0 - ph), -1_500.0)
+        }
+    } else {
+        (ALT0_FT, 0.0)
+    };
+    Truth {
+        e,
+        n: 0.0,
+        ve,
+        vn: 0.0,
+        alt_ft: alt,
+        vrate_fpm: vr,
+    }
+}
+
+/// Results of garble runs, summed. Plain data.
+#[derive(Default, Clone, Debug)]
+pub struct Garble {
+    pub plots: usize,
+    pub garbled: usize,
+    pub wrong_restarts: usize,
+    pub peak_err_ft: f64,
+    pub longest_wrong_s: f64,
+    pub plots_over_1000: usize,
+    pub sum_sq_err: f64,
+    pub false_rate_rows: usize,
+    pub rows: usize,
+}
+
+/// One garble cell: source, scan interval, climbing or level, garble probability. Plain data.
+#[derive(Clone, Copy)]
+pub struct Cell {
+    pub src: Src,
+    pub scan_s: f64,
+    pub climbing: bool,
+    pub p: f64,
+}
+
+/// `runs` runs of `n` reports every `scan_s`, each altitude garbled with probability `p` by a
+/// uniform draw within +/-5,000 ft of the truth.
+pub fn garble_run(cfg: &TrackerConfig, cell: Cell, n: usize, runs: u64, seed0: u64) -> Garble {
+    let Cell {
+        src,
+        scan_s,
+        climbing,
+        p,
+    } = cell;
+    let mut g = Garble::default();
+    for run in 0..runs {
+        let mut rng = Rng(seed0 + 17 * run);
+        let mut t = tracker_new(cfg).unwrap();
+        let mut out = output_new(cfg.out_capacity);
+        let f = frame0();
+        let radar = src == Src::Radar;
+        let mut wrong_since: Option<f64> = None;
+        for i in 0..n {
+            let ts = i as f64 * scan_s;
+            let tr = garble_truth(ts, climbing);
+            let mut m = measure(
+                &f,
+                ADDR,
+                ts,
+                &tr,
+                if radar { 100.0 } else { SIGMA_POS },
+                if radar { None } else { Some(SIGMA_VEL) },
+                false,
+                &mut rng,
+            );
+            let garbled = rng.uniform() < p;
+            let alt = if garbled {
+                tr.alt_ft + 10_000.0 * (rng.uniform() - 0.5)
+            } else {
+                tr.alt_ft
+            };
+            m.alt_ft = quantise(alt, src.quant()) as i32;
+            m.alt_quant_ft = src.quant() as u16;
+            m.vrate_fpm = if src == Src::AdsbRate {
+                (tr.vrate_fpm + 64.0 * rng.normal()).round() as i32
+            } else {
+                NONE_I32
+            };
+            tracker_update(&mut t, &m, &mut out);
+            let Some((row, _, _)) = tracker_predict(&t, ADDR, m.toa_ns) else {
+                continue;
+            };
+            g.plots += 1;
+            let err = (f64::from(row.alt_ft) - tr.alt_ft).abs();
+            g.peak_err_ft = g.peak_err_ft.max(err);
+            g.sum_sq_err += err * err;
+            if garbled {
+                g.garbled += 1;
+                if (alt - tr.alt_ft).abs() > 500.0 && (f64::from(row.alt_ft) - alt).abs() <= 150.0 {
+                    g.wrong_restarts += 1;
+                }
+            }
+            if err > 1_000.0 {
+                g.plots_over_1000 += 1;
+            }
+            if err > 500.0 {
+                let s0 = *wrong_since.get_or_insert(ts);
+                g.longest_wrong_s = g.longest_wrong_s.max(ts - s0 + scan_s);
+            } else {
+                wrong_since = None;
+            }
+            if !climbing && f64::from(row.vrate_var_fps2) <= 25.0 {
+                g.rows += 1;
+                if f64::from(row.vrate_fpm).abs() > 300.0 {
+                    g.false_rate_rows += 1;
+                }
+            }
+        }
+    }
+    g
+}
+
+#[test]
+#[ignore = "report: run with --ignored --nocapture"]
+fn garble_report() {
+    println!(
+        "{:<13}{:>5}{:>8}{:>5}{:>3} | {:>7}{:>8}{:>9}{:>10}{:>9}{:>9}{:>9}{:>9}",
+        "source",
+        "scan",
+        "profile",
+        "p%",
+        "k",
+        "plots",
+        "garbled",
+        "wrongRS",
+        "longest_s",
+        "peak_ft",
+        "n>1000",
+        "rms_ft",
+        "falseVR"
+    );
+    for (src, scan, n, runs) in [
+        (Src::Radar, 12.0, 2_000, 10),
+        (Src::AdsbRate, 1.0, 2_000, 10),
+        (Src::AdsbRate, 5.0, 2_000, 10),
+    ] {
+        for climbing in [false, true] {
+            for p in [0.0, 0.01, 0.05] {
+                for k in [0, 2, 3] {
+                    let g = garble_run(
+                        &config_k(k),
+                        Cell {
+                            src,
+                            scan_s: scan,
+                            climbing,
+                            p,
+                        },
+                        n,
+                        runs,
+                        77,
+                    );
+                    println!(
+                        "{:<13}{:>5.0}{:>8}{:>5.0}{:>3} | {:>7}{:>8}{:>9}{:>10.0}{:>9.0}{:>9}{:>9.1}{:>9}",
+                        src.name(),
+                        scan,
+                        if climbing { "climb" } else { "level" },
+                        p * 100.0,
+                        k,
+                        g.plots,
+                        g.garbled,
+                        g.wrong_restarts,
+                        g.longest_wrong_s,
+                        g.peak_err_ft,
+                        g.plots_over_1000,
+                        (g.sum_sq_err / g.plots.max(1) as f64).sqrt(),
+                        if climbing {
+                            "-".to_string()
+                        } else {
+                            format!("{}/{}", g.false_rate_rows, g.rows)
+                        }
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Chooses between agreement tolerances: on the seed set named by `ALT_SEEDS` (A or B), how many
+/// of 80 clean 3,000 ft/min radar climbs (12 s scans) restart on the second refused altitude
+/// (follow at 24 s or earlier), and the wrong restarts in 100 runs (200,000 plots) of level
+/// radar flight at 12 s with 5% garbled altitudes, with `k` of 2.
+#[test]
+#[ignore = "report: run with --ignored --nocapture"]
+fn tolerance_choice_report() {
+    let set = std::env::var("ALT_SEEDS").unwrap_or_else(|_| "A".into());
+    let base: u64 = if set == "A" { 1_000 } else { 900_000 };
+    let cfg = config_k(2);
+    let (mut fast, mut total) = (0, 0);
+    for seed in 0..40 {
+        for sign in [1.0, -1.0] {
+            let ms = make(Src::Radar, sign * 3_000.0, 60.0, 12.0, base + seed);
+            let rows = trace(&cfg, Src::Radar, &ms, 60.0);
+            let sm = summarise(&rows, ALT0_FT + 13.0 * ((base + seed) % 7) as f64);
+            total += 1;
+            if sm.follow_s.is_some_and(|s| s <= 24.0) {
+                fast += 1;
+            }
+        }
+    }
+    let g = garble_run(
+        &cfg,
+        Cell {
+            src: Src::Radar,
+            scan_s: 12.0,
+            climbing: false,
+            p: 0.05,
+        },
+        2_000,
+        100,
+        base,
+    );
+    let g0 = garble_run(
+        &config_k(0),
+        Cell {
+            src: Src::Radar,
+            scan_s: 12.0,
+            climbing: false,
+            p: 0.05,
+        },
+        2_000,
+        100,
+        base,
+    );
+    println!(
+        "seeds {set}: 3000 fpm restarted by 24 s: {fast}/{total}; level 5% garble, wrong restarts k=2 {} (off {}), plots over 1000 ft {} (off {}), rms {:.1} (off {:.1}), garbled {}",
+        g.wrong_restarts,
+        g0.wrong_restarts,
+        g.plots_over_1000,
+        g0.plots_over_1000,
+        (g.sum_sq_err / g.plots as f64).sqrt(),
+        (g0.sum_sq_err / g0.plots as f64).sqrt(),
+        g.garbled
+    );
+}

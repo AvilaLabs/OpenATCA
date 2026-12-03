@@ -2148,4 +2148,56 @@ mod tests {
             assert!(crate::types::check_config(&c).is_err(), "{k}");
         }
     }
+
+    // The altitude run lives in the horizontal refusal fields. The two uses never read each other:
+    // a position refusal after an altitude run is not "consistent" with the run's fields (it
+    // starts a position run, `rej_c` 1), and an altitude refusal after a position refusal does
+    // not take the position's bits for a run (it starts a new run, no restart at k = 2).
+    // The refused report here sits exactly on the numbers the run wrote (latitude, longitude and
+    // time as the run's rate and count, altitude and time), so a reader that took one for the other
+    // would find it consistent.
+    // REQ: OA-TRK-007, OA-TRK-355, OA-TRK-414
+    #[test]
+    fn the_altitude_run_and_the_refused_position_run_never_read_each_other() {
+        let (f0, m) = run_base();
+        let cfg = TrackerConfig {
+            alt_resync_consistent_k: 2,
+            ..vg(f64::INFINITY)
+        };
+        let mut f = f0;
+        let mut st = TrackerStats::default();
+        for i in 1..=30 {
+            let z = run_at(&m, 12 * i, 20_000);
+            assert_eq!(filter_apply(&mut f, &z, &mut st, &cfg), Applied::Yes);
+        }
+        let first = run_at(&m, 372, 20_600);
+        assert_eq!(filter_apply(&mut f, &first, &mut st, &cfg), Applied::Yes);
+        assert_eq!(
+            (f.rej_v, f.rej_c, f.rej_t_ns, f.rej_lon_e7, f.rej_lat_e7),
+            (1, 0, 372 * NS_PER_S, 20_600, 50 * 16 * 8 + 1)
+        );
+        // A refused position at the run's own numbers: latitude 6401, longitude 20,600.
+        let far = Measurement {
+            lat_e7: 50 * 16 * 8 + 1,
+            lon_e7: 20_600,
+            toa_ns: 373 * NS_PER_S,
+            ..first
+        };
+        assert_eq!(filter_apply(&mut f, &far, &mut st, &cfg), Applied::Rejected);
+        assert_eq!(
+            (f.rej_h, f.rej_c, f.rej_t_ns, f.rej_lat_e7, f.rej_lon_e7),
+            (1, 1, far.toa_ns, far.lat_e7, far.lon_e7)
+        );
+        // The next applied report's altitude agrees with the first refused one (50 ft/s), but the
+        // run's fields were overwritten: no restart, a new run of one.
+        let second = run_at(&m, 384, 21_200);
+        assert_eq!(filter_apply(&mut f, &second, &mut st, &cfg), Applied::Yes);
+        assert_eq!((f.rej_v, f.rej_h, f.rej_c), (2, 0, 0));
+        assert_eq!(f.rej_lat_e7 & 7, 1);
+        assert_eq!(st.resyncs, 0);
+        // A third that agrees with the new run restarts at it.
+        let third = run_at(&m, 396, 21_800);
+        assert_eq!(filter_apply(&mut f, &third, &mut st, &cfg), Applied::Yes);
+        assert_eq!(f.rej_v, 0);
+    }
 }

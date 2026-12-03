@@ -25,6 +25,19 @@ use oa_ca::{
 };
 use oa_safety::net::{state_table_new, StateTable};
 use oa_track::{O_IDENTITY_UNCONFIRMED, O_UNCERTAIN};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering as AtomicOrdering};
+
+/// Measurement switches of the report tests (set before a run, read in `run_geo`): the prototype
+/// altitude rule's k (0 off) and whether the association forensics are collected. Neither changes
+/// a decision when off.
+pub(super) static ALT_K: AtomicU8 = AtomicU8::new(0);
+pub(super) static FORENSICS: AtomicBool = AtomicBool::new(false);
+
+/// One plot's association record: (seconds, label, action, selected key, cost, plot altitude).
+pub(super) type ForRow = (f64, u32, u8, u32, f64, i32);
+/// One second's counters: (second, alt_rejected, resyncs, jump_rejected, moves_alt_restarted,
+/// pairs_rejected_by_altitude (the fusion vertical pre-gate)).
+pub(super) type StatRow = (i64, u64, u64, u64, u64, u64);
 
 const CPA_NM: [f64; 3] = [0.0, 2.0, 8.0];
 pub(super) const ANGLES: [f64; 3] = [30.0, 90.0, 180.0];
@@ -383,6 +396,8 @@ pub(super) struct PairOut {
     pub(super) plots: Vec<(f64, u32, f64)>,
     /// Each second's newest row of each track: (second, aircraft index or none, row).
     pub(super) trace: Vec<(i64, Option<usize>, OutRow)>,
+    pub(super) forensic: Vec<ForRow>,
+    pub(super) stat_rows: Vec<StatRow>,
 }
 
 fn pair_alerts(
@@ -440,15 +455,22 @@ pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairO
     } else {
         Vec::new()
     };
-    let mut cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
+    let base = oa_track::TrackerConfig {
+        alt_resync_consistent_k: ALT_K.load(AtomicOrdering::Relaxed),
+        ..DEFAULT_CONFIG
+    };
+    let mut cfg = fusion_config(fusion_tracker_config(&base, &sites));
+    cfg.association_forensics = FORENSICS.load(AtomicOrdering::Relaxed);
     cfg.log_assign = true;
     cfg.registration = true;
     let mut f = fusion_new(&cfg, &sites).map_err(|e| format!("{e}"))?;
+    let cfg_forensics = cfg.association_forensics;
     let mut out = output_new(1 << 15);
     let (mut real, mut refr) = (CaRun::new()?, CaRun::new()?);
     let (mut next_p, mut next_a, mut seen) = (vec![0usize; plots.len()], 0usize, 0usize);
     let mut ref_from: Option<i64> = None;
     let mut raw_rows: Vec<(i64, OutRow)> = Vec::new();
+    let (mut forensic, mut stat_rows): (Vec<ForRow>, Vec<StatRow>) = (Vec::new(), Vec::new());
     for sec in 1..=g.end_s {
         let until = sec * NS;
         for (si, list) in plots.iter().enumerate() {
@@ -467,6 +489,29 @@ pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairO
             next_a += 1;
         }
         fusion_advance(&mut f, until, &mut out);
+        if cfg_forensics {
+            let fo = oa_track::fusion::fusion_forensics(&f);
+            for i in 0..fo.t_ns.len() {
+                forensic.push((
+                    fo.t_ns[i] as f64 / 1e9,
+                    fo.label[i],
+                    fo.action[i],
+                    fo.selected_key[i],
+                    fo.selected_cost[i],
+                    fo.plot_alt_ft[i],
+                ));
+            }
+            oa_track::fusion::fusion_clear_forensics(&mut f);
+            let ts = oa_track::fusion::fusion_tracker_stats(&f);
+            stat_rows.push((
+                sec,
+                ts.alt_rejected,
+                ts.resyncs,
+                ts.jump_rejected,
+                ts.moves_alt_restarted,
+                oa_track::fusion::fusion_stats(&f).pairs_rejected_by_altitude,
+            ));
+        }
         let rows = latest_rows(&out, seen);
         for r in latest_out_rows(&out, seen) {
             raw_rows.push((sec, r));
@@ -515,6 +560,8 @@ pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairO
                 (sec, k, r)
             })
             .collect(),
+        forensic,
+        stat_rows,
     })
 }
 

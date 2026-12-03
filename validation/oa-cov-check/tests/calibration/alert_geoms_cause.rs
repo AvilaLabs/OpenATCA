@@ -414,3 +414,203 @@ fn alert_cause_report() {
         println!("{}", long_alert_trace(&recs[*i], a));
     }
 }
+
+// ---------------------------------------------------------------- fused-run plot causes
+
+use super::alert::{ALT_K, FORENSICS};
+use std::sync::atomic::Ordering as AtOrd;
+
+fn action_name(a: u8) -> &'static str {
+    match a {
+        1 => "applied",
+        2 => "held",
+        3 => "unassigned",
+        4 => "refused",
+        5 => "mismatch",
+        6 => "deferred",
+        7 => "init",
+        _ => "no-row",
+    }
+}
+
+/// The case and pair index a seed of `seed_of` stands for.
+fn case_of_seed(seed: u64) -> Option<(Case, u64)> {
+    let fi = (seed / 1_000_000).checked_sub(1)? as usize;
+    let fam = *FAMS.get(fi)?;
+    let radars = 1 + ((seed % 1_000_000) / 500_000) as usize;
+    let vi = ((seed % 500_000) / 10_000) as usize;
+    let sn = (seed % 10_000) / 1_000;
+    let k = seed % 1_000;
+    let mut c = cases_of(fam)
+        .into_iter()
+        .find(|c| c.vi == vi && c.src == (sn / 2) as usize && c.new == (sn % 2 == 1))?;
+    c.radars = radars;
+    Some((c, k))
+}
+
+/// For the aircraft-1 plots from the start of the manoeuvre to the tracker's alert (or 90 s):
+/// one line each, and the tally of what happened to them. Returns (text, tally by cause).
+fn plot_causes(r: &Rec) -> (String, BTreeMap<String, usize>) {
+    let o = &r.out;
+    let tc0 = tc0_of(r);
+    let t_m = tc0 + r.case.var.evs.first().map_or(0.0, |e| e.start);
+    let t_real = r.real_lead().map_or(t_m + 90.0, |l| o.tc_s - l);
+    let tj = &build(&r.case, r.seed, k_of(r)).geo.trajs[1];
+    let mut s = format!(
+        "seed {} {}: manoeuvre {:.0}, true-state alert {}, tracker alert {}\n   t-t_m  plot  true  action(sel key,cost)  | tracker alt vrate (track) | d_altrej d_resync d_jump d_moveAlt d_preGate\n",
+        r.seed,
+        r.case.name(),
+        t_m,
+        r.ref_lead().map_or("-".into(), |l| format!("{:.0}", o.tc_s - l)),
+        r.real_lead().map_or("-".into(), |l| format!("{:.0}", o.tc_s - l)),
+    );
+    let mut tally: BTreeMap<String, usize> = BTreeMap::new();
+    let end = (t_real + 6.0).min(t_m + 90.0);
+    for p in o
+        .plots
+        .iter()
+        .filter(|p| p.1 == ADDR0 + 1 && p.0 >= t_m - 1.0 && p.0 <= end)
+    {
+        let sec = p.0.ceil() as i64;
+        let f = o
+            .forensic
+            .iter()
+            .find(|f| f.1 == p.1 && (f.0 - p.0).abs() < 1e-3);
+        let (act, key, cost) = f.map_or(("no-row", u32::MAX, f64::NAN), |f| {
+            (action_name(f.2), f.3, f.4)
+        });
+        let cur = o.stat_rows.iter().find(|x| x.0 == sec);
+        let prev = o.stat_rows.iter().find(|x| x.0 == sec - 1);
+        let d = |g: fn(&super::alert::StatRow) -> u64| match (cur, prev) {
+            (Some(a), Some(b)) => g(a) - g(b),
+            _ => 0,
+        };
+        let (da, dr, dj, dm, dp) = (d(|x| x.1), d(|x| x.2), d(|x| x.3), d(|x| x.4), d(|x| x.5));
+        let rows: Vec<&OutRow> = o
+            .trace
+            .iter()
+            .filter(|t| t.0 == sec && t.1 == Some(1))
+            .map(|t| &t.2)
+            .collect();
+        let trk = rows
+            .iter()
+            .map(|w| format!("{:#x}:{:.0}/{:.0}", w.addr & 0xfff, w.alt_ft, w.vrate_fpm))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cause = if act == "applied" && da > 0 && dr == 0 {
+            "applied, altitude refused by the filter gate"
+        } else if act == "applied" && dr > 0 {
+            "applied, track restarted (resync)"
+        } else if act == "applied" {
+            "applied, altitude accepted"
+        } else if dp > 0 && act != "applied" {
+            "not joined: fusion vertical pre-gate counted"
+        } else {
+            act
+        };
+        *tally.entry(cause.to_string()).or_insert(0) += 1;
+        s += &format!(
+            "  {:>6.1} {:>6.0} {:>6.0} {:<10}({:#x},{:.1}) | {} | {} {} {} {} {}\n",
+            p.0 - t_m,
+            p.2,
+            at(tj, p.0).alt_ft,
+            act,
+            key & 0xfff,
+            cost,
+            trk,
+            da,
+            dr,
+            dj,
+            dm,
+            dp
+        );
+    }
+    (s, tally)
+}
+
+#[test]
+#[ignore = "report: run with --ignored --nocapture"]
+fn fused_plot_cause_report() {
+    FORENSICS.store(true, AtOrd::Relaxed);
+    ALT_K.store(0, AtOrd::Relaxed);
+    let mut recs: Vec<Rec> = Vec::new();
+    for seed in [2_040_002_u64, 2_070_003, 2_031_003, 2_070_000, 2_071_002] {
+        let (c, k) = case_of_seed(seed).expect("seed");
+        recs.push(run_case(&c, k).expect("run"));
+    }
+    // Five more failures at 1,500 ft/min, radar only, one radar.
+    let mut extra = 0;
+    for c in cases_of(Fam::Climb)
+        .into_iter()
+        .filter(|c| c.src == 0 && c.var.name.ends_with("_1500fpm"))
+    {
+        for k in 0..SEEDS_REPORT {
+            let s = seed_of(Fam::Climb, &c, k);
+            if extra < 5 && ![2_040_002, 2_070_003, 2_031_003, 2_070_000, 2_071_002].contains(&s) {
+                let r = run_case(&c, k).expect("run");
+                if r.gate_fails() {
+                    recs.push(r);
+                    extra += 1;
+                }
+            }
+        }
+    }
+    let mut total: BTreeMap<String, usize> = BTreeMap::new();
+    let mut s = String::new();
+    for r in &recs {
+        let (t, tally) = plot_causes(r);
+        s += &t;
+        s += &format!("  tally {tally:?}\n");
+        for (k, v) in tally {
+            *total.entry(k).or_insert(0) += v;
+        }
+    }
+    s += &format!(
+        "== cause of every aircraft-1 plot from the manoeuvre to the tracker alert, {} pairs ==\n",
+        recs.len()
+    );
+    for (k, v) in &total {
+        s += &format!("  {v:>4}  {k}\n");
+    }
+    println!("{s}");
+}
+
+#[test]
+#[ignore = "report: run with --ignored --nocapture"]
+fn alt_rule_comparison_report() {
+    for k in [0u8, 2, 3] {
+        ALT_K.store(k, AtOrd::Relaxed);
+        let mut s = format!("######## alt_resync_consistent_k = {k} ########\n{HEAD}\n");
+        for (f, radars) in [
+            (Fam::Climb, 1),
+            (Fam::Climb, 2),
+            (Fam::Turn, 1),
+            (Fam::Vertical, 1),
+        ] {
+            let recs = run_family_r(f, SEEDS_REPORT, radars);
+            let tag = if radars == 2 { " 2radars" } else { "" };
+            s += &report_family(f, tag, &recs);
+            let over = recs
+                .iter()
+                .filter(|r| r.viol)
+                .filter_map(Rec::lateness)
+                .filter(|&l| l > LATE_S)
+                .count();
+            let late: Vec<f64> = recs
+                .iter()
+                .filter(|r| r.viol)
+                .filter_map(Rec::lateness)
+                .collect();
+            s += &format!(
+                "  {}{tag}: pairs over {LATE_S:.0} s late {over} of {} judged; gate failures {}; median lateness {}, worst {}\n",
+                f.name(),
+                late.len(),
+                recs.iter().filter(|r| r.gate_fails()).count(),
+                q(&late, 0.5),
+                q(&late, 1.0)
+            );
+        }
+        println!("{s}");
+    }
+    ALT_K.store(0, AtOrd::Relaxed);
+}
