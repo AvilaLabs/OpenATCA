@@ -13,6 +13,9 @@ use crate::scale_run::{centre_for, new_runtime, profile_for};
 use std::io::Write;
 use std::time::Instant;
 
+/// The release measurements time the machine; one at a time, so they do not time each other.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The result for one load.
 struct Cost {
     aircraft: usize,
@@ -122,6 +125,7 @@ fn input_log_cost_at_one_thousand_and_ten_thousand_aircraft() {
     if cfg!(debug_assertions) {
         return;
     }
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     for aircraft in [1_000, 10_000] {
         let line = report(&measure(aircraft, 12, 60));
         let _ = writeln!(std::io::stderr(), "{line}");
@@ -281,7 +285,78 @@ fn input_log_stages_at_one_thousand_and_ten_thousand_aircraft() {
         assert!(stage_table(60, 2, 4).contains("60 aircraft"));
         return;
     }
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     for aircraft in [1_000, 10_000] {
         let _ = writeln!(std::io::stderr(), "{}", stage_table(aircraft, 12, 60));
+    }
+}
+
+// The streamed Debug digest is the digest of the Debug String it replaces, on every frame of a
+// synthetic run (state and alerts) and on text that crosses block boundaries.
+// REQ: OA-REG-006
+#[test]
+fn the_streamed_debug_digest_equals_the_digest_of_the_string_on_real_frames() {
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 300,
+        variant: LoadVariant::Conus,
+    });
+    let mut runtime =
+        new_runtime(centre_for(LoadVariant::Conus), profile_for(true), false).unwrap();
+    let mut frames = 0;
+    let mut open_alerts = 0;
+    for second in 1..=40 {
+        let batch = load.batch(second).unwrap();
+        let frame = regional_step(&mut runtime, &batch).unwrap();
+        frames += 1;
+        open_alerts += frame.surveillance.ca_open.len();
+        let state = crate::input_log::debug_sha256(&frame);
+        assert_eq!(state, oa_sha256::sha256(format!("{frame:?}").as_bytes()));
+        let alerts = crate::input_log::debug_sha256(&frame.surveillance.ca_open);
+        assert_eq!(
+            alerts,
+            oa_sha256::sha256(format!("{:?}", frame.surveillance.ca_open).as_bytes())
+        );
+    }
+    assert_eq!(frames, 40);
+    let _ = writeln!(
+        std::io::stderr(),
+        "streamed digest compared on {frames} frames, {open_alerts} open alerts seen"
+    );
+    for length in [0, 1, 55, 56, 63, 64, 65, 1000] {
+        let text = vec!['x'; length];
+        assert_eq!(
+            crate::input_log::debug_sha256(&text),
+            oa_sha256::sha256(format!("{text:?}").as_bytes())
+        );
+    }
+}
+
+// The pixel digest the evidence carries is the SHA-256 of the pixels, whether it is hashed again
+// or taken from the scope's own frame digest, on every frame of a synthetic run, with and without
+// the log-stopped strip drawn.
+// REQ: OA-REG-006
+#[test]
+fn the_reused_pixel_digest_equals_the_digest_of_the_pixels_on_real_frames() {
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 300,
+        variant: LoadVariant::Conus,
+    });
+    let mut runtime =
+        new_runtime(centre_for(LoadVariant::Conus), profile_for(true), false).unwrap();
+    for second in 1..=40 {
+        if second == 21 {
+            crate::runtime::regional_set_log_stopped(&mut runtime, Some(3));
+        }
+        let frame = regional_step(&mut runtime, &load.batch(second).unwrap()).unwrap();
+        let pixels = crate::runtime::regional_pixels(&runtime).unwrap();
+        let spec = crate::runtime::regional_frame_spec(&runtime).unwrap();
+        assert_eq!(spec.stride, spec.width * 4);
+        assert_eq!(pixels.len() as u32, spec.stride * spec.height);
+        assert!(frame.surveillance.raster_rendered);
+        let hashed = oa_sha256::sha256(pixels);
+        assert_eq!(frame.surveillance.frame_sha256, hashed, "second {second}");
+        assert_eq!(crate::input_log::pixel_digest(&runtime, &frame), hashed);
     }
 }

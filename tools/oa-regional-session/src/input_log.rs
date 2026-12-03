@@ -36,11 +36,12 @@ use crate::runtime::regional_set_log_stopped;
 use crate::runtime::{
     regional_adaptation_sha256, regional_alert_control, regional_clear_selection,
     regional_console_overlay, regional_ctl_apply, regional_deselect, regional_enable_msaw,
-    regional_enable_synthetic_msaw, regional_entry_checkpoint, regional_pixels,
-    regional_refuse_row, regional_refuse_unlisted_rows, regional_select, regional_set_entry_audit,
-    regional_set_entry_stamp, regional_step_optional, regional_step_with_performance_optional,
-    regional_take_arm, regional_take_cancel, regional_take_confirm, regional_take_expire,
-    QuarantineMaintenanceReceipt, RegionalFrame, RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
+    regional_enable_synthetic_msaw, regional_entry_checkpoint, regional_frame_spec,
+    regional_pixels, regional_refuse_row, regional_refuse_unlisted_rows, regional_select,
+    regional_set_entry_audit, regional_set_entry_stamp, regional_step_optional,
+    regional_step_with_performance_optional, regional_take_arm, regional_take_cancel,
+    regional_take_confirm, regional_take_expire, QuarantineMaintenanceReceipt, RegionalFrame,
+    RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
 };
 use crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
 use crate::ReceiptBatch;
@@ -836,16 +837,53 @@ impl InputSide {
     }
 }
 
+/// A text sink that feeds what is written to it into a SHA-256 state, so a value's `Debug` text
+/// is hashed as it is produced and never held as one String.
+struct DigestWriter(oa_sha256::Sha256);
+
+impl std::fmt::Write for DigestWriter {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0.update(text.as_bytes()).map_err(|_| std::fmt::Error)
+    }
+}
+
+/// The SHA-256 of `format!("{value:?}")`, byte for byte, without building the String.
+pub(crate) fn debug_sha256<T: std::fmt::Debug + ?Sized>(value: &T) -> [u8; 32] {
+    use std::fmt::Write as _;
+    let mut sink = DigestWriter(oa_sha256::Sha256::new());
+    // The sink fails only past the hash's message bound (2^61 bytes), which no frame reaches.
+    let _ = write!(sink, "{value:?}");
+    sink.0.finalize()
+}
+
+/// The SHA-256 of the scope's pixels, or zeros when there are none to publish. The scope already
+/// hashed them when it drew the frame (`frame_sha256`, over each row's visible bytes); when the
+/// rows are packed that is the hash of the whole buffer, so it is reused instead of hashing the
+/// raster again. Any other geometry is hashed here.
+pub(crate) fn pixel_digest(runtime: &RegionalRuntime, frame: &RegionalFrame) -> [u8; 32] {
+    let Ok(pixels) = regional_pixels(runtime) else {
+        return [0; 32];
+    };
+    let packed = regional_frame_spec(runtime).is_ok_and(|spec| {
+        let row = u64::from(spec.width).saturating_mul(4);
+        u64::from(spec.stride) == row
+            && (pixels.len() as u64) == row.saturating_mul(u64::from(spec.height))
+    });
+    if packed && frame.surveillance.raster_rendered {
+        frame.surveillance.frame_sha256
+    } else {
+        oa_sha256::sha256(pixels)
+    }
+}
+
 fn frame_evidence(runtime: &RegionalRuntime, frame: &RegionalFrame) -> Evidence {
-    let pixels = regional_pixels(runtime)
-        .map(oa_sha256::sha256)
-        .unwrap_or([0; 32]);
+    let pixels = pixel_digest(runtime, frame);
     Evidence::Frame {
         sequence: frame.sequence,
         frame: frame.surveillance.frame_sha256,
         pixels,
-        state: oa_sha256::sha256(format!("{frame:?}").as_bytes()),
-        alerts: oa_sha256::sha256(format!("{:?}", frame.surveillance.ca_open).as_bytes()),
+        state: debug_sha256(frame),
+        alerts: debug_sha256(&frame.surveillance.ca_open),
         entry: regional_entry_checkpoint(runtime).map_or([0; 32], |checkpoint| checkpoint.tail),
     }
 }
