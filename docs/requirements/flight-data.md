@@ -253,9 +253,11 @@
   on `run` and on `replay-log`, and runs no ghost without it. The geometry and limits are our own, not FAA values.
   - **Config.** Strict text of at most 4,096 bytes, read through the guard, of at most 8 pairs. A pair is the line `pair`,
     one line `mode tie` or `mode stagger METRES` (1 to 20,000), and two lines `approach NAME lat_e7=N lon_e7=N
-    course_mdeg=N length_m=N half_width_m=N`, the keys in that order. Every number is a whole number with no sign
+    course_mdeg=N length_m=N half_width_m=N floor_ft=N ceiling_ft=N`, the keys in that order. Every number is a whole number with no sign
     but a minus: latitude within 80 degrees and longitude within 180 in 1e-7 degree, the course in thousandths of a
-    degree TRUE (not magnetic) from 0 to 359,999, the length 1 to 20,000 m, the half-width 1 to 20,000 m. Blank lines
+    degree TRUE (not magnetic) from 0 to 359,999, the length 1 to 20,000 m, the half-width 1 to 20,000 m. The floor and ceiling are feet from -2,000 to 60,000, the floor below
+    the ceiling, and are compared with the altitude the frame holds for the aircraft, which is pressure altitude
+    (1013.25 hPa) uncorrected: the frame holds no corrected altitude. Blank lines
     and lines starting `#` are skipped. Every other line, a repeated, missing, misplaced or out-of-range line, a
     repeated approach name, a ninth pair and a file with no pair are refused naming the line (a pair missing a part
     names its `pair` line). Nothing has a default: the file states every number.
