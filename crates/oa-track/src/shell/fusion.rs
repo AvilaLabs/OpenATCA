@@ -9748,7 +9748,7 @@ mod tests {
     // REQ: OA-TRK-175
     #[test]
     fn only_the_denial_rules_keep_the_alternate_pair() {
-        let none = make_fusion(|_| {});
+        let none = make_fusion(|c| c.hold_release = 0);
         assert!(assoc_alternate_pair(&none.assoc).is_empty());
         assert_eq!(none.assoc.alternate_pair.capacity(), 0);
         for rule in [HOLD_RELEASE_DENIED, HOLD_RELEASE_ALTERNATE] {
