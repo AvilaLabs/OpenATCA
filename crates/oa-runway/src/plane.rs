@@ -158,8 +158,14 @@ pub fn to_local(p: &Plane, g: Geo) -> Option<Local> {
 /// plane's own extent. `None` for a non-finite input or a point whose distance from the origin
 /// exceeds [`EXTENT_M`], so a position it gives is one [`to_local`] would accept.
 pub fn to_geo(p: &Plane, l: Local) -> Option<Geo> {
-    // No separate finite check: a NaN makes the sum NaN and an infinity makes it infinite (squares
-    // are never negative), and either fails the range, so a non-finite input gives `None` here.
+    // The range below also refuses a non-finite input. The guards stay as the first thing said,
+    // one per coordinate.
+    if !l.east_m.is_finite() {
+        return None;
+    }
+    if !l.north_m.is_finite() {
+        return None;
+    }
     if !(0.0..=EXTENT_M * EXTENT_M).contains(&(l.east_m * l.east_m + l.north_m * l.north_m)) {
         return None;
     }
