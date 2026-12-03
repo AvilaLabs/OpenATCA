@@ -742,3 +742,43 @@ fn at_250_um_600_mm_each_size_meets_its_class() {
     assert_eq!((t.block, t.strip_note, t.surveillance_lost), (17, 12, 24));
     assert!(text_sizes(Some(&prof(50, 2000))).is_err());
 }
+
+// ---- The strip takes its sizes from TextSizes --------------------------------------------------
+
+#[test]
+fn the_strip_plan_at_todays_sizes_is_the_no_argument_plan() {
+    use oa_display::status_strip::{regional_status_plan, regional_status_plan_with};
+    assert_eq!(TEXT_SIZES_TODAY, text_sizes(None).unwrap());
+    assert_eq!(
+        regional_status_plan_with(&TEXT_SIZES_TODAY).unwrap(),
+        regional_status_plan().unwrap()
+    );
+}
+
+#[test]
+fn the_strip_plan_rows_take_their_sizes_from_the_sizes_given() {
+    use oa_display::status_strip::{regional_status_plan_with, StatusStripRow as R};
+    let sizes = TextSizes {
+        strip_mode: 9,
+        strip_alert: 14,
+        strip_safety: 17,
+        strip_notice: 11,
+        ..TEXT_SIZES_TODAY
+    };
+    let plan = regional_status_plan_with(&sizes).unwrap();
+    let size = |r| plan.row(r).unwrap().size();
+    assert_eq!(size(R::Mode), 9);
+    assert_eq!(size(R::Console(0)), 9);
+    assert_eq!(size(R::Console(1)), 9);
+    assert_eq!(size(R::MsawHeading), 14);
+    assert_eq!(size(R::FinalHeading), 14);
+    assert_eq!(size(R::MsawOverflow), 14);
+    assert_eq!(size(R::FinalOverflow), 14);
+    assert_eq!(size(R::Safety(0)), 17);
+    assert_eq!(size(R::Safety(1)), 17);
+    assert_eq!(size(R::DataBlockOmitted), 11);
+    assert_eq!(size(R::TrackLoss), 11);
+    // Larger rows push the inset down.
+    let today = oa_display::status_strip::regional_status_plan().unwrap();
+    assert!(plan.top_inset_px() > today.top_inset_px());
+}

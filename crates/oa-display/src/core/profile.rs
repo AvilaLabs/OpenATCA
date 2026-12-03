@@ -151,6 +151,27 @@ pub struct TextSizes {
     pub strip_notice: u8,
 }
 
+/// Today's sizes: each constant, in the module that draws it. What `text_sizes(None)` returns.
+pub const TEXT_SIZES_TODAY: TextSizes = TextSizes {
+    block: crate::core::traffic::BLOCK_SIZE,
+    traffic_notice: crate::core::traffic::NOTICE_SIZE,
+    banner: crate::core::safety::BANNER_SIZE,
+    safety_label: crate::core::safety::LABEL_SIZE,
+    note: crate::core::safety::NOTE_SIZE,
+    strip_note: crate::core::safety::STRIP_NOTE_SIZE,
+    surveillance_lost: crate::core::safety::SURVEILLANCE_LOST_SIZE,
+    ca_status: crate::core::safety::CA_STATUS_SIZE,
+    map_label: crate::core::scene::LABEL_SIZE,
+    legend: crate::core::scene::LEGEND_SIZE,
+    hidden_legend: crate::core::scene::HIDDEN_LEGEND_SIZE,
+    ownership: crate::core::ownership::STATUS_SIZE,
+    status_area: crate::core::status_area::SIZE,
+    strip_mode: crate::core::status_strip::MODE_ROW_SIZE,
+    strip_alert: crate::core::status_strip::ALERT_ROW_SIZE,
+    strip_safety: crate::core::status_strip::SAFETY_ROW_SIZE,
+    strip_notice: crate::core::status_strip::DATA_BLOCK_NOTICE_SIZE,
+};
+
 /// The sizes for `profile`; today's sizes for `None`. Refused when a size does not fit a byte.
 pub fn text_sizes(profile: Option<&PositionProfile>) -> Result<TextSizes, ProfileError> {
     use crate::core::{ownership, safety, scene, status_area, status_strip, traffic};

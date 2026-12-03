@@ -8,6 +8,7 @@ use crate::core::font::{text_block_bounds_px, TextBounds};
 use crate::core::interaction::preflight_text_room;
 use crate::core::list::{push_text, DisplayError, DisplayList, ALIGN_LEFT};
 use crate::core::palette;
+use crate::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use crate::core::text::{
     text_clipped, text_new, text_push_char, text_push_dec, text_push_str, text_str, TextBuf,
 };
@@ -301,20 +302,25 @@ fn next_anchor(placement: StatusStripPlacement) -> Result<i32, DisplayError> {
 
 /// Build the stable regional strip plan and derive its map inset from padded text rectangles.
 pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
+    regional_status_plan_with(&TEXT_SIZES_TODAY)
+}
+
+/// As [`regional_status_plan`], with the strip's four row sizes taken from `sizes`.
+pub fn regional_status_plan_with(sizes: &TextSizes) -> Result<RegionalStatusPlan, DisplayError> {
     let mode_style = RowStyle {
-        size: MODE_ROW_SIZE,
+        size: sizes.strip_mode,
         pitch_px: STRIP_ROW_PITCH_PX,
         colour: palette::TEXT,
         max_chars: MODE_ROW_MAX_CHARS,
     };
     let alert_style = RowStyle {
-        size: ALERT_ROW_SIZE,
+        size: sizes.strip_alert,
         pitch_px: STRIP_ROW_PITCH_PX,
         colour: palette::ALERT,
         max_chars: HEADING_ROW_MAX_CHARS,
     };
     let safety_style = RowStyle {
-        size: SAFETY_ROW_SIZE,
+        size: sizes.strip_safety,
         pitch_px: SAFETY_ROW_PITCH_PX,
         colour: palette::ALERT,
         max_chars: SAFETY_ROW_MAX_CHARS,
@@ -324,7 +330,7 @@ pub fn regional_status_plan() -> Result<RegionalStatusPlan, DisplayError> {
         ..alert_style
     };
     let notice_style = RowStyle {
-        size: DATA_BLOCK_NOTICE_SIZE,
+        size: sizes.strip_notice,
         pitch_px: NOTICE_ROW_PITCH_PX,
         colour: palette::ALERT,
         max_chars: DATA_BLOCK_NOTICE_MAX_CHARS,
@@ -413,7 +419,15 @@ fn counted_notice(head: &str, count: usize, tail: &str) -> Result<TextBuf, Displ
 pub fn regional_strip_requirements(
     profile: RegionalStripProfile,
 ) -> Result<RegionalStripRequirements, DisplayError> {
-    let plan = regional_status_plan()?;
+    regional_strip_requirements_with(profile, &TEXT_SIZES_TODAY)
+}
+
+/// As [`regional_strip_requirements`], for a strip drawn at `sizes`.
+pub fn regional_strip_requirements_with(
+    profile: RegionalStripProfile,
+    sizes: &TextSizes,
+) -> Result<RegionalStripRequirements, DisplayError> {
+    let plan = regional_status_plan_with(sizes)?;
     let notice = plan
         .row(StatusStripRow::DataBlockOmitted)
         .ok_or(DisplayError::BadView(
@@ -485,6 +499,14 @@ pub fn regional_strip_requirements(
 /// [`regional_strip_requirements`] when they also need the alert allocations.
 pub fn regional_strip_minimum_width(profile: RegionalStripProfile) -> Result<u32, DisplayError> {
     Ok(regional_strip_requirements(profile)?.minimum_width_px())
+}
+
+/// As [`regional_strip_minimum_width`], for a strip drawn at `sizes`.
+pub fn regional_strip_minimum_width_with(
+    profile: RegionalStripProfile,
+    sizes: &TextSizes,
+) -> Result<u32, DisplayError> {
+    Ok(regional_strip_requirements_with(profile, sizes)?.minimum_width_px())
 }
 
 /// Validate and split operator text according to the reserved mode/console row widths.
