@@ -1,5 +1,5 @@
 {
-  "ceiling_us": 600000000,
-  "ceiling_source": "placeholder until the CI runner measurement is recorded here",
+  "ceiling_us": 12000000,
+  "ceiling_source": "Whole-step window total (step, wall) of 10,000 aircraft, 60 s, CONUS on a GitHub ubuntu-24.04 runner: 3.63 s median over 5 rounds (run 47044452051, 2026-12-03). The ceiling is 3.3x that.",
   "accepted": []
 }

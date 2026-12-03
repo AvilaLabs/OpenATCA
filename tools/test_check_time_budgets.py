@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -128,6 +130,10 @@ class Files(unittest.TestCase):
         (self.dir / f"{side}-{n}.txt").write_text(text)
 
     def run_main(self, rounds=2):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.call(rounds)
+
+    def call(self, rounds):
         return t.main(["--reports", str(self.dir), "--budgets", str(self.budgets), "--rounds", str(rounds), "--base-commit", BASE, "--summary", str(self.dir / "s.md")])
 
     def test_green_writes_the_summary_table(self):
@@ -135,7 +141,9 @@ class Files(unittest.TestCase):
             self.write("head", n, report(1000))
             self.write("base", n, report(1000))
         self.assertEqual(self.run_main(), 0)
-        self.assertIn("| step, wall |", (self.dir / "s.md").read_text())
+        summary = (self.dir / "s.md").read_text()
+        self.assertIn("| step, wall |", summary)
+        self.assertIn("1.00 1.00", summary)
 
     def test_failed_run_missing_report_is_named(self):
         self.write("head", 1, report(1000))

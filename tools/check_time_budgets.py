@@ -144,7 +144,7 @@ def evaluate(heads, bases, ceiling_us, accepted, base_commit):
             verdict = "ok"
         if accepted_max is not None and judged:
             verdict += f" (accepted up to {accepted_max:.2f})"
-        rows.append((stage, base_med, head_med, share, median, min(ratios), verdict))
+        rows.append((stage, base_med, head_med, share, median, min(ratios), verdict, ratios))
     head_whole = statistics.median(r[WHOLE_STEP] for r in heads)
     if ceiling_us is not None and head_whole > ceiling_us:
         failures.append(
@@ -180,12 +180,13 @@ def table(rows, ceiling_us, head_whole, rounds, base_commit):
         "",
         f"Base commit `{base_commit or 'unknown'}`, {rounds} paired rounds; times are window totals (median over rounds).",
         "",
-        "| stage | base ms | head ms | share of step | median ratio | lowest round | verdict |",
-        "|---|---:|---:|---:|---:|---:|---|",
+        "| stage | base ms | head ms | share of step | median ratio | lowest round | rounds | verdict |",
+        "|---|---:|---:|---:|---:|---:|---|---|",
     ]
-    for stage, base, head, share, median, low, verdict in rows:
+    for stage, base, head, share, median, low, verdict, ratios in rows:
+        each = " ".join(f"{r:.2f}" for r in ratios)
         out.append(
-            f"| {stage} | {base / 1000:.1f} | {head / 1000:.1f} | {share * 100:.1f}% | {median:.3f} | {low:.3f} | {verdict} |"
+            f"| {stage} | {base / 1000:.1f} | {head / 1000:.1f} | {share * 100:.1f}% | {median:.3f} | {low:.3f} | {each} | {verdict} |"
         )
     if ceiling_us is not None and head_whole is not None:
         out += ["", f"Whole step, head median {head_whole / 1000:.1f} ms against the ceiling {ceiling_us / 1000:.1f} ms."]
