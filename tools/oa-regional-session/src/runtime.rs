@@ -301,6 +301,11 @@ pub struct RegionalRuntime {
     interaction: oa_display::interaction::InteractionState,
     /// Chain every controller entry is recorded on before it takes effect; none records nothing.
     entry_audit: Option<crate::alert_control::AlertControlAudit>,
+    /// Clock readings the next cutoff's entry records carry; set by the outer edge, never read here.
+    entry_stamp: crate::entry_audit::Stamp,
+    /// Inputs applied without a record since the input log stopped; the strip says so from the
+    /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
+    log_stopped: Option<u64>,
     views: Vec<oa_display::interaction::TargetView>,
     observed: Vec<crate::surveillance::ObservedTrack>,
     next_generation: u32,
@@ -499,6 +504,8 @@ impl RegionalRuntime {
                     registry: audit.registry,
                 }
             }),
+            entry_stamp: self.entry_stamp,
+            log_stopped: self.log_stopped,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
             next_generation: self.next_generation,
@@ -2466,6 +2473,8 @@ fn regional_new_with_source_identity_and_checkpoint(
         pending_row_count: 0,
         interaction: oa_display::interaction::interaction_new(),
         entry_audit: None,
+        entry_stamp: crate::entry_audit::Stamp::default(),
+        log_stopped: None,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
         next_generation: 0,
@@ -2508,6 +2517,16 @@ pub fn regional_quarantine_stats(
     runtime: &RegionalRuntime,
 ) -> Result<[SourceStats; oa_quarantine::INPUT_SOURCE_COUNT], String> {
     quarantine_stats(&runtime.quarantine_queue)
+}
+
+/// The identity of the oldest pending quarantine item of `source`, the one a manual handoff names.
+pub fn regional_quarantine_front(
+    runtime: &RegionalRuntime,
+    source: InputSource,
+) -> Result<Option<InputIdentity>, String> {
+    queue_front(&runtime.quarantine_queue, source)
+        .map(|front| front.map(|event| event.identity))
+        .map_err(|error| format!("quarantine front: {error:?}"))
 }
 
 /// The conflict-alert settings the session runs on: facility preset or development settings.
@@ -2767,6 +2786,7 @@ fn execute(
                         observed: &runtime.observed,
                         view_sequence: u32::try_from(runtime.frame_sequence)
                             .map_err(|_| "view sequence exhausted")?,
+                        stamp: runtime.entry_stamp,
                     },
                     event,
                     request,
@@ -2935,6 +2955,7 @@ fn execute(
     );
     runtime.pending_row_first = None;
     runtime.pending_row_count = 0;
+    surveillance::set_log_stopped_notice(&mut runtime.surveillance, runtime.log_stopped);
     // The ownership line is drawn for the explicitly selected flight only, with the control
     // redraw (`present_runtime_controls`), so the frame finish takes none. Per-flight snapshots
     // below preserve every owner; no arbitrary 'first' flight is promoted to selection.
@@ -3498,6 +3519,18 @@ pub fn regional_set_entry_audit(
     audit: crate::alert_control::AlertControlAudit,
 ) {
     runtime.entry_audit = Some(audit);
+}
+
+/// Sets the clock readings the next cutoff's entry records carry. The caller reads the clocks
+/// once and logs them with the cutoff; the runtime reads none.
+pub fn regional_set_entry_stamp(runtime: &mut RegionalRuntime, stamp: crate::entry_audit::Stamp) {
+    runtime.entry_stamp = stamp;
+}
+
+/// Tells the strip the input log stopped, with the count of inputs applied since without a
+/// record. Display only: no state, evidence or digest reads it.
+pub fn regional_set_log_stopped(runtime: &mut RegionalRuntime, unlogged: Option<u64>) {
+    runtime.log_stopped = unlogged;
 }
 
 /// Where the entry chain stands: the position the session expects its log to be at.

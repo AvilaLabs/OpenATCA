@@ -6,7 +6,8 @@
 use oa_display::interaction::{
     interaction_new, FlightIdentity, Intent, TargetView, MAX_TARGET_VIEWS,
 };
-use oa_regional_session::commands::{current_views, dispatch};
+use oa_regional_session::commands::{current_views, dispatch, ControllerFrame};
+use oa_regional_session::entry_audit::Stamp;
 use oa_regional_session::flight::{flight_driver_new, FlightDriverConfig};
 use oa_regional_session::input::OperatorCommand;
 use oa_regional_session::parse_event_line;
@@ -488,9 +489,12 @@ fn operator_input_is_bounded_by_the_display_view_limit_not_the_flight_table() {
         dispatch(
             &mut driver,
             &mut state,
-            &vec![view; views],
-            &vec![track; observed],
-            1,
+            ControllerFrame {
+                views: &vec![view; views],
+                observed: &vec![track; observed],
+                view_sequence: 1,
+                stamp: Stamp::default(),
+            },
             &event,
             request,
         )

@@ -1,0 +1,537 @@
+//! Every input kind the log carries beyond the controller and cutoff set, applied live and
+//! rebuilt from the log alone: pair suppression and its expiry, a controller-tool command, the
+//! audit chains, set-aside rows, performance steps, an expired take recorded on the entry chain,
+//! NAM peer messages and a quarantine handoff.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use crate::alert_control::{AlertControlCommand, AlertControlRequest};
+use crate::input::parse_event_line;
+use crate::input::{
+    EventKind, Identity, InputError, NormalizedEvent, PositionAccuracy, SourceKind,
+};
+use crate::input_log::{
+    replay_log_with, AuditChain, Evidence, InputSide, LogInput, LoggedSession, Outcome,
+};
+use crate::input_log_more::{EntryLog, EntryLogResult, NamLocalEvent, NamReceive, QuarantineAck};
+use crate::runtime::{
+    regional_new_with_ca_preset_and_profile_for_test, RegionalRuntime, DEFAULT_REGIONAL_RUN_PROFILE,
+};
+use crate::surveillance::SurveillanceConfig;
+use crate::ReceiptBatch;
+use oa_display::core::ctl_tools::CtlCommand;
+
+const S: i64 = 1_000_000_000;
+const PRESET: &str = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=120000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
+const ALERT_REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n51\toperate\n52\tmonitor\n";
+const ENTRY_REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\toperate\n";
+
+fn runtime() -> RegionalRuntime {
+    let mut profile = DEFAULT_REGIONAL_RUN_PROFILE;
+    profile.surveillance.max_tracks = 6;
+    profile.surveillance.max_candidate_pairs = 15;
+    profile.surveillance.max_open_alerts = 8;
+    profile.max_flights = 6;
+    let model = crate::cli::synthetic_model().unwrap();
+    let snapshot = oa_airspace::core::snapshot::encode(&model).unwrap();
+    let cfg = SurveillanceConfig {
+        centre_lat_e7: 410_000_000,
+        centre_lon_e7: -870_000_000,
+        range_nm: 90.0,
+    };
+    regional_new_with_ca_preset_and_profile_for_test(
+        model,
+        oa_sha256::sha256(&snapshot),
+        *b"ZAU1",
+        cfg,
+        profile,
+        PRESET.as_bytes(),
+    )
+    .unwrap()
+}
+
+/// Aircraft 0 and 1 stand together, as do 2 and 3, half a degree apart: two open conflicts.
+fn report(time_ns: i64, k: u32) -> NormalizedEvent {
+    NormalizedEvent {
+        receipt_ns: time_ns,
+        input_receipt_ns: time_ns,
+        source_ns: time_ns,
+        sequence: u64::try_from(time_ns / S).unwrap() * 100 + u64::from(k),
+        source_message_id: None,
+        source: SourceKind::Surveillance,
+        identity: Identity {
+            flight_gufi: 0,
+            aircraft_address: 0x00ac_0000 + k,
+        },
+        centre: *b"ZAU1",
+        kind: EventKind::Position {
+            latitude_e7: 410_000_000,
+            longitude_e7: -870_000_000 + 5_000_000 * i32::try_from(k / 2).unwrap(),
+            altitude_ft: Some(20_000),
+            east_mmps: 0,
+            north_mmps: 0,
+            vertical_rate_fpm: Some(0),
+            track_callsign: None,
+            accuracy: PositionAccuracy::FIXED_10M,
+            squawk: None,
+        },
+    }
+}
+
+fn step(second: i64) -> ReceiptBatch {
+    ReceiptBatch {
+        receipt_ns: second * S,
+        source_clock_regressions: 0,
+        events: (0..4).map(|k| report(second * S, k)).collect(),
+    }
+}
+
+/// A cutoff input with a stamp that differs by second, so a changed stamp changes the record.
+fn step_input(second: i64) -> LogInput {
+    LogInput::Step {
+        batch: step(second),
+        stamp: stamp(second),
+    }
+}
+
+fn stamp(second: i64) -> crate::entry_audit::Stamp {
+    crate::entry_audit::Stamp {
+        wall_ms: 1_700_000_000_000 + second * 1000,
+        monotonic_ns: u64::try_from(second * S).unwrap_or(0),
+    }
+}
+
+fn command(principal: u64, second: i64, request: AlertControlRequest) -> LogInput {
+    LogInput::AlertControl(AlertControlCommand {
+        principal,
+        time_ns: u64::try_from(second * S).unwrap(),
+        reason: "SECTOR COORDINATION".to_owned(),
+        request,
+    })
+}
+
+fn pair_suppress(duration_s: i64) -> AlertControlRequest {
+    AlertControlRequest::PairSuppress {
+        addr_a: 0x00ac_0000,
+        addr_b: 0x00ac_0001,
+        duration_ns: duration_s * S,
+    }
+}
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("oa-input-log-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn inputs() -> Vec<LogInput> {
+    let mut out = vec![
+        LogInput::SetAudit {
+            chain: AuditChain::Alert,
+            registry: ALERT_REGISTRY.to_vec(),
+        },
+        LogInput::SetAudit {
+            chain: AuditChain::Entry,
+            registry: ENTRY_REGISTRY.to_vec(),
+        },
+        LogInput::RefuseUnlisted { rows: 2 },
+        LogInput::RefuseRow {
+            line: 7,
+            kind: InputError::InvalidInteger,
+        },
+    ];
+    out.extend((1..=5).map(step_input));
+    out.push(LogInput::StepPerformance {
+        batch: step(6),
+        envelopes: Vec::new(),
+        stamp: stamp(6),
+    });
+    out.push(LogInput::CtlApply(CtlCommand::Trail(5)));
+    // Suppress the open pair for 10 s, refuse a monitor principal, then run past the expiry.
+    out.push(command(51, 6, pair_suppress(10)));
+    out.push(command(52, 6, pair_suppress(10)));
+    out.extend((7..=20).map(step_input));
+    out
+}
+
+fn row(t: i64, seq: u64, source: &str, flight: u128, address: u32, body: &str) -> NormalizedEvent {
+    parse_event_line(&format!(
+        "v1\t{t}\t{t}\t{seq}\t{source}\t{flight:032X}\t{address:06X}\tZAU1\t{body}"
+    ))
+    .expect("valid synthetic row")
+}
+
+fn identity() -> oa_display::interaction::FlightIdentity {
+    oa_display::interaction::FlightIdentity {
+        gufi: [7; 16],
+        aircraft_address: 0x00ab_c101,
+        centre: *b"ZAU1",
+        plan_id: *b"PLAN00000002",
+    }
+}
+
+/// A take armed and left past its window, then the expiry recorded on the entry chain.
+fn expired_take() -> Vec<LogInput> {
+    vec![
+        LogInput::TakeArm {
+            identity: identity(),
+            generation: 3,
+            unit: 2,
+            now_micros: 1_000_000,
+        },
+        LogInput::TakeExpire {
+            now_micros: 9_000_000,
+        },
+        LogInput::RecordEntry(EntryLog {
+            actor_unit: 2,
+            identity: identity(),
+            intent: oa_display::interaction::Intent::TakeHandoff(2),
+            prior: None,
+            new_value: None,
+            result: EntryLogResult::Expired,
+            time_ns: 21 * 1_000_000_000,
+            wall_ms: 1_000,
+            monotonic_ns: 5,
+        }),
+    ]
+}
+
+/// The NAM peer session activated and answered, then one filed flight plan.
+fn nam_messages() -> Vec<LogInput> {
+    use oa_nam::frame::frame;
+    use oa_nam::{encode, model as nam_model, parse, session, Aerodrome, Field13, Field16, Hhmm};
+    let local = oa_nam::Facility(*b"CZWG");
+    let peer = oa_nam::Facility(*b"KZMP");
+    let irs = nam_model::bare(nam_model::Header {
+        kind: oa_nam::Kind::Irs,
+        id: nam_model::MsgId {
+            sender: peer,
+            receiver: local,
+            number: 0,
+        },
+        reference: Some(nam_model::MsgId {
+            sender: local,
+            receiver: peer,
+            number: 0,
+        }),
+    });
+    let mut fpl = parse(b"(FPLCZUL/KZBW043-N12345-IG-C172/L-SD/C-CYST2055-N0120F350 CYSC DCT KMPV-KMPV0053-EET/KZBW0003)").unwrap();
+    fpl.header.id.sender = peer;
+    fpl.header.id.receiver = local;
+    fpl.header.id.number = 1;
+    fpl.f13 = Some(Field13 {
+        aerodrome: Aerodrome(*b"KAAA"),
+        time: Some(Hhmm {
+            hour: 12,
+            minute: 0,
+        }),
+    });
+    fpl.f16 = Some(Field16 {
+        aerodrome: Aerodrome(*b"KBBB"),
+        eet: Some(Hhmm {
+            hour: 0,
+            minute: 53,
+        }),
+        alternates: Vec::new(),
+    });
+    fpl.f15.as_mut().unwrap().route = vec!["FIXA".into(), "FIXB".into()];
+    let gufi = 0x1020_3040_5060_7080_90a0_b0c0_d0e0_f001_u128;
+    let context = crate::nam_flight::NamFlightContext {
+        key: oa_flight::key_gufi(gufi),
+        route_key: oa_flight::trajectory::FlightKey {
+            gufi: gufi.to_be_bytes(),
+            aircraft_address: 0x123456,
+            centre: *b"KZMP",
+            plan_id: *b"PLAN00000001",
+        },
+        plan_id: *b"PLAN00000001",
+        centre: *b"KZMP",
+        plan_status: oa_flight::ST_PROPOSED,
+        source_ns: 20_500_000_000,
+        receipt_ns: 20_500_000_000,
+        response_number: 101,
+    };
+    let message = |bytes: Vec<u8>, now_ms: u64| {
+        LogInput::NamReceive(Box::new(NamReceive {
+            frame: bytes,
+            now_ms,
+            context,
+            variations: Vec::new(),
+            profile: oa_nam::Profile::Core,
+        }))
+    };
+    vec![
+        LogInput::NamPeer(session::default_config(local, peer)),
+        LogInput::NamLocal {
+            event: NamLocalEvent::Activate,
+            now_ms: 0,
+        },
+        message(frame(&encode(&irs).unwrap()).unwrap(), 1),
+        message(frame(&encode(&fpl).unwrap()).unwrap(), 2),
+    ]
+}
+
+/// A flight whose filed route cannot be read: one item set aside on the flight-data queue.
+fn quarantined_route(second: i64) -> LogInput {
+    let t = second * S;
+    let mut events: Vec<NormalizedEvent> = [
+        "FLIGHT\tPLAN\tPLAN00000002\t2",
+        "FLIGHT\tADDRESS",
+        "FLIGHT\tIDENTITY_PARTIAL\tABC102\t-\t-",
+        "FLIGHT\tASSIGNED\t12000",
+        "FLIGHT\tOWNER\tSECTOR1",
+    ]
+    .iter()
+    .zip(1..)
+    .map(|(body, seq)| row(t, seq, "FLIGHT", 2, 0xabc102, body))
+    .collect();
+    events.push(row(
+        t,
+        1,
+        "ROUTE",
+        2,
+        0xabc102,
+        "FILED_ROUTE\tPLAN00000002\tFIXB\tTHIS IS NOT A ROUTE",
+    ));
+    events.push(report(t, 1));
+    LogInput::Step {
+        batch: ReceiptBatch {
+            receipt_ns: t,
+            source_clock_regressions: 0,
+            events,
+        },
+        stamp: stamp(t / S),
+    }
+}
+
+/// The live half of the two-node test: every input kind, the quarantine handoff last.
+fn run_live(live: &mut LoggedSession<Vec<u8>>) -> (Vec<Evidence>, usize) {
+    let mut evidence = Vec::new();
+    let mut inputs = inputs();
+    inputs.extend(expired_take());
+    inputs.extend(nam_messages());
+    inputs.extend((21..=22).map(step_input));
+    for input in &inputs {
+        let applied = live.apply(input).unwrap();
+        if let Outcome::Nam(result) = &applied.outcome {
+            if let Some(flight) = &result.1 {
+                assert!(
+                    flight.applied,
+                    "the filed plan is applied: {:?}",
+                    flight.rejection
+                );
+            }
+        }
+        evidence.push(applied.evidence);
+    }
+    let set_aside = live.apply(&quarantined_route(23)).unwrap();
+    assert!(!set_aside
+        .frame
+        .as_ref()
+        .unwrap()
+        .quarantine
+        .records
+        .is_empty());
+    let source = oa_quarantine::InputSource::FlightData;
+    let identity = crate::runtime::regional_quarantine_front(&live.runtime, source)
+        .unwrap()
+        .expect("an item waits on the flight-data queue");
+    evidence.push(set_aside.evidence);
+    let ack = LogInput::QuarantineAck(Box::new(QuarantineAck {
+        identity,
+        principal: 51,
+        time_ns: 24 * 1_000_000_000,
+        manual_handoff_ref: "manual-case-51".to_owned(),
+        registry: ALERT_REGISTRY.to_vec(),
+    }));
+    let applied = live.apply(&ack).unwrap();
+    assert!(
+        matches!(applied.outcome, Outcome::Ack(_)),
+        "{:?}",
+        applied.evidence
+    );
+    evidence.push(applied.evidence);
+    (evidence, inputs.len())
+}
+
+// REQ: OA-REG-006
+#[test]
+fn every_input_kind_replays_identically_with_the_audit_chain_rebuilt() {
+    let live_dir = temp_dir("live");
+    let mut live = LoggedSession::new(runtime(), Vec::new(), 10_000, 1 << 28).unwrap();
+    *live.side_mut() = InputSide::in_dir(&live_dir);
+    let (evidence, count) = run_live(&mut live);
+    let live_chain = live.side_mut().alert_checkpoint().unwrap();
+    // The accepted command is audited; the monitor principal is refused before any record.
+    assert_eq!(live_chain.count, 1);
+    // The accepted command, its refusal, the controller-tool command and the expiry all show.
+    assert!(matches!(&evidence[11], Evidence::Done(text) if text.starts_with("accepted")));
+    assert!(matches!(&evidence[12], Evidence::Refused(_)));
+    assert!(matches!(&evidence[10], Evidence::Control(_)));
+    let alerts: Vec<_> = evidence
+        .iter()
+        .filter_map(|item| match item {
+            Evidence::Frame { alerts, .. } => Some(*alerts),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        alerts.windows(2).any(|pair| pair[0] != pair[1]),
+        "the suppression and its expiry change the alert state"
+    );
+    // The expired take is a take result and an entry-chain record; the NAM filing, the
+    // quarantine item and its handoff each show in the evidence.
+    assert!(matches!(&evidence[count - 8], Evidence::Take(text) if text.contains("Some")));
+    // The entry chain took the record: it has a sequence, not the `-` of a session with none.
+    assert!(matches!(&evidence[count - 7], Evidence::Done(sequence) if sequence != "-"));
+    assert!(
+        matches!(&evidence[count - 3], Evidence::Done(text) if text.starts_with("nam message"))
+    );
+    assert!(evidence.iter().any(
+        |item| matches!(item, Evidence::Done(text) if text.starts_with("quarantine acknowledged"))
+    ));
+    let bytes = live.into_log().into_inner();
+
+    let replay_dir = temp_dir("replay");
+    let mut side = InputSide::in_dir(&replay_dir);
+    let mut fresh = runtime();
+    let replayed = replay_log_with(&mut fresh, &mut side, &bytes).unwrap();
+    assert_eq!(replayed, evidence);
+    assert_eq!(side.alert_checkpoint(), Some(live_chain));
+    // The NAM message rebuilt the same filed flight from the log alone.
+    assert_eq!(
+        crate::runtime::regional_flight_reclamation_counts(&fresh).0,
+        2
+    );
+    let _ = std::fs::remove_dir_all(&live_dir);
+    let _ = std::fs::remove_dir_all(&replay_dir);
+}
+
+/// The NAM message of `nam_messages` again, with magnetic-variation sources beside it.
+fn nam_with_variations() -> LogInput {
+    let LogInput::NamReceive(mut message) = nam_messages().pop().unwrap() else {
+        unreachable!("the last NAM input is a received message")
+    };
+    use oa_airspace::core::route::Label;
+    fn label<const N: usize>(text: &str) -> Label<N> {
+        let mut bytes = [0u8; N];
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        Label {
+            bytes,
+            len: u8::try_from(text.len()).unwrap(),
+        }
+    }
+    message.variations = (0..3)
+        .map(
+            |n| oa_airspace::shell::route_parse::MagneticVariationSource {
+                reference: oa_airspace::core::route::FixIdentity {
+                    ident: label(&format!("FIX{n}")),
+                    region: label("K1"),
+                    scope: label(""),
+                    class: 1,
+                },
+                variation_cdeg: -350 + n,
+                epoch: (n != 1).then(|| "2025".to_owned()),
+                document: "NASR".to_owned(),
+                locator: format!("row {n}"),
+            },
+        )
+        .collect();
+    LogInput::NamReceive(message)
+}
+
+// REQ: OA-REG-006
+#[test]
+fn every_record_kind_round_trips_through_the_log_with_its_stamp() {
+    let identity = identity();
+    let mut all = inputs();
+    all.extend(expired_take());
+    all.extend(nam_messages());
+    all.push(nam_with_variations());
+    all.push(quarantined_route(23));
+    all.extend([
+        LogInput::Select {
+            address: 0xabc101,
+            generation: 3,
+            identity: Some(identity),
+        },
+        LogInput::Select {
+            address: 0xabc102,
+            generation: 4,
+            identity: None,
+        },
+        LogInput::Deselect,
+        LogInput::ClearSelection,
+        LogInput::Console("INPUT ASSIGNED 15000".into()),
+        LogInput::TakeArm {
+            identity,
+            generation: 2,
+            unit: 1,
+            now_micros: 9,
+        },
+        LogInput::TakeConfirm { now_micros: 10 },
+        LogInput::TakeExpire { now_micros: 11 },
+        LogInput::TakeCancel,
+        LogInput::EnableSyntheticMsaw,
+        LogInput::EnableMsaw { cutoff_ms: -4 },
+        LogInput::QuarantineAck(Box::new(QuarantineAck {
+            identity: oa_quarantine::InputIdentity {
+                source: oa_quarantine::InputSource::FlightData,
+                source_instance: 1,
+                item_id: 2,
+            },
+            principal: 51,
+            time_ns: 24 * S as u64,
+            manual_handoff_ref: "manual-case-51".to_owned(),
+            registry: ALERT_REGISTRY.to_vec(),
+        })),
+        LogInput::Step {
+            batch: step(30),
+            stamp: crate::entry_audit::Stamp {
+                wall_ms: i64::MIN,
+                monotonic_ns: u64::MAX,
+            },
+        },
+    ]);
+    let adaptation = [9u8; 32];
+    let mut writer =
+        crate::input_log::InputLogWriter::new(Vec::new(), adaptation, 1000, 1 << 28).unwrap();
+    for input in &all {
+        writer.append(input).unwrap();
+    }
+    let bytes = writer.into_inner();
+    let mut reader = crate::input_log::LogReader::new(&bytes, &adaptation).unwrap();
+    for (index, input) in all.iter().enumerate() {
+        let (sequence, decoded) = reader.next_record().unwrap().unwrap();
+        assert_eq!(sequence, index as u64);
+        assert_eq!(&decoded, input, "record {index}");
+    }
+    assert!(reader.next_record().unwrap().is_none());
+    // A different stamp is a different record.
+    let restamped = LogInput::Step {
+        batch: step(30),
+        stamp: stamp(31),
+    };
+    assert_ne!(restamped, all[all.len() - 1]);
+}
+
+// REQ: OA-REG-006
+#[test]
+fn audit_and_manifest_inputs_without_a_path_are_refused_not_dropped() {
+    let mut session = LoggedSession::new(runtime(), Vec::new(), 100, 1 << 20).unwrap();
+    for input in [
+        LogInput::SetAudit {
+            chain: AuditChain::Alert,
+            registry: ALERT_REGISTRY.to_vec(),
+        },
+        command(51, 1, pair_suppress(10)),
+        LogInput::EnableMsaw { cutoff_ms: 0 },
+    ] {
+        let applied = session.apply(&input).unwrap();
+        assert!(
+            matches!(applied.evidence, Evidence::Refused(_)),
+            "{input:?}"
+        );
+    }
+    assert_eq!(session.log().records(), 3);
+}

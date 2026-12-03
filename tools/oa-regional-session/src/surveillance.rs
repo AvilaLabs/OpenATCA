@@ -448,6 +448,8 @@ pub struct Surveillance {
     notice_lost_tracks: Vec<LostAlertTrack>,
     /// The refused-input line the current frame's strip carries; none when nothing was refused.
     notice_refused_inputs: Option<String>,
+    /// Inputs not logged since the input log stopped; drawn on the track-loss row.
+    notice_log_stopped: Option<u64>,
     /// Test fault injection: addresses whose frame-time rows are discarded, as a tracker that
     /// lost a row would leave them.
     #[cfg(test)]
@@ -873,6 +875,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_tracks_not_shown: source.notice_tracks_not_shown,
         notice_lost_tracks: source.notice_lost_tracks.clone(),
         notice_refused_inputs: source.notice_refused_inputs.clone(),
+        notice_log_stopped: source.notice_log_stopped,
         #[cfg(test)]
         test_hidden_rows: source.test_hidden_rows.clone(),
         #[cfg(test)]
@@ -1805,6 +1808,7 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_tracks_not_shown: 0,
         notice_lost_tracks: Vec::new(),
         notice_refused_inputs: None,
+        notice_log_stopped: None,
         #[cfg(test)]
         test_hidden_rows: Vec::new(),
         #[cfg(test)]
@@ -2277,6 +2281,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_tracks_not_shown = 0;
     s.notice_lost_tracks.clear();
     s.notice_refused_inputs = None;
+    s.notice_log_stopped = None;
     s.data_blocks_decluttered = 0;
     s.ownership_clipped = false;
     s.priority_text_start = None;
@@ -3965,7 +3970,14 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
     if let Some(text) = data_block {
         push_strip_notice(s, StatusStripRow::DataBlockOmitted, &text)?;
     }
-    if !loss.is_empty() {
+    if let Some(unlogged) = s.notice_log_stopped {
+        let max = regional_status_plan()?
+            .row(StatusStripRow::TrackLoss)
+            .ok_or("track-loss notice row is unavailable")?
+            .max_chars();
+        let text = loss_row_with_log_stopped(s, &loss, unlogged, max);
+        push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
+    } else if !loss.is_empty() {
         let mut text = loss.join(" | ");
         if s.notice_refused_inputs.is_some() {
             // The refused-input line leads the row and the row is cut to its width, so a refusal
@@ -3979,6 +3991,46 @@ fn append_data_block_notice(s: &mut Surveillance) -> Result<(), String> {
         push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
     }
     Ok(())
+}
+
+/// Sets the count the input-log-stopped line carries this frame (drawn on the status strip).
+pub(crate) fn set_log_stopped_notice(s: &mut Surveillance, unlogged: Option<u64>) {
+    s.notice_log_stopped = unlogged;
+}
+
+/// The strip line a stopped input log shows: fixed words, then how many inputs went unlogged.
+pub(crate) fn log_stopped_text(unlogged: u64) -> String {
+    format!("INPUT LOG STOPPED {unlogged}")
+}
+
+/// The track-loss row's text with the log-stopped line in it. The alert-track-lost line and the
+/// log line are never dropped; when the row is full the other notices give way, last first.
+fn loss_row_with_log_stopped(
+    s: &Surveillance,
+    loss: &[String],
+    unlogged: u64,
+    max: usize,
+) -> String {
+    let log_line = log_stopped_text(unlogged);
+    let keep_first =
+        |text: &str| alert_track_lost_text(&s.notice_lost_tracks).as_deref() == Some(text);
+    let mut parts: Vec<&str> = loss.iter().map(String::as_str).collect();
+    let joined = |parts: &[&str]| {
+        let mut all = parts.to_vec();
+        all.insert(0, log_line.as_str());
+        all.join(" | ")
+    };
+    while joined(&parts).len() > max {
+        match parts.iter().rposition(|part| !keep_first(part)) {
+            Some(index) => {
+                parts.remove(index);
+            }
+            None => break,
+        }
+    }
+    let mut text = joined(&parts);
+    text.truncate(max);
+    text
 }
 
 /// Sets the line naming the inputs set aside this frame (drawn on the status strip).
@@ -12059,6 +12111,63 @@ mod tests {
                 "{net:?}"
             );
         }
+    }
+
+    // Derivation: with the input log stopped, its line leads the track-loss row. When the row is
+    // too full for every notice, the others give way, last first; the alert-track-lost line and the
+    // log line stay. Here all five joined are 19 + 33 + 27 + 24 + 31 plus four separators = 146
+    // characters, over the 96 the row holds: the declutter and tracks-not-shown notices give way,
+    // leaving 19 + 33 + 24 + 6 = 82 characters in the alert colour, nothing drawn past the row.
+    // REQ: OA-DSP-096
+    #[test]
+    fn a_stopped_input_log_has_a_line_and_never_displaces_the_alert_track_lost_line() {
+        let mut s = loss_session(4);
+        loss_frame(&mut s, 1, &[(0, 1)]);
+        s.notice_log_stopped = Some(7);
+        s.notice_refused_inputs = Some("REFUSED ABCDEF12 BAD GEOMETRY +90".to_owned());
+        s.notice_tracks_not_shown = u32::MAX;
+        s.data_blocks_decluttered = 1_048_576;
+        s.notice_lost_tracks = vec![
+            LostAlertTrack {
+                address: 1,
+                label: "UAL1".to_owned(),
+                lost_ns: SECOND_NS,
+            },
+            LostAlertTrack {
+                address: 2,
+                label: "UAL2".to_owned(),
+                lost_ns: SECOND_NS,
+            },
+            LostAlertTrack {
+                address: 3,
+                label: "UAL3".to_owned(),
+                lost_ns: SECOND_NS,
+            },
+        ];
+        let lost = alert_track_lost_text(&s.notice_lost_tracks).unwrap();
+        append_data_block_notice(&mut s).expect("the notices fit their row");
+        let rows = surveillance_text_rows(&s).unwrap();
+        let row: Vec<_> = rows
+            .iter()
+            .filter(|row| row.text.starts_with("INPUT LOG STOPPED 7"))
+            .collect();
+        assert_eq!(row.len(), 1);
+        let text = &row[0].text;
+        assert_eq!(
+            text,
+            &format!("INPUT LOG STOPPED 7 | REFUSED ABCDEF12 BAD GEOMETRY +90 | {lost}")
+        );
+        assert_eq!(text.len(), 19 + 33 + 24 + 6);
+        assert!(text.len() <= 96);
+        assert_eq!(drawn_colour(&s, text), Some(oa_display::palette::ALERT));
+        // Display only: the frame's warnings, which its state digest covers, do not carry it.
+        let warnings = surveillance_current_warnings(&s).unwrap();
+        assert!(warnings.iter().all(|w| !w.contains("INPUT LOG")));
+        // Healthy: no line, no row, and the row text is what it always was.
+        s.notice_log_stopped = None;
+        assert_eq!(log_stopped_text(0), "INPUT LOG STOPPED 0");
+        let (_, loss) = strip_notice_parts(&s).unwrap();
+        assert!(loss.iter().all(|part| !part.contains("INPUT LOG")));
     }
 
     // Derivation: with 2 data blocks not placed, 5 shortened, 3 tracks not shown and one lost

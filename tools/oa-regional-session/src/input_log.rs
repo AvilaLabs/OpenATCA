@@ -1,0 +1,1525 @@
+//! Ordered, hash-chained log of every input the regional session consumes (shell). Each record
+//! is appended before the input is applied ("log first, then apply"), carries its sequence
+//! number and the digest of the record before it, and a session rebuilt from the log alone
+//! reproduces the live session's frames. No signing here: the chain detects a flipped byte, a
+//! dropped, duplicated or reordered record, and a log written for another adaptation, but not
+//! truncation at a record boundary (a prefix of a log is a valid log) and not a forger who
+//! recomputes the digests.
+//!
+//! Layout: `OAINLOG2` and the adaptation SHA-256, then records of `seq u64, kind u8,
+//! len u32, body, previous digest, own digest` (little endian). A record's digest is the SHA-256
+//! of its bytes up to and including `previous`; the first record's `previous` is the SHA-256 of
+//! the 40 header bytes.
+
+use crate::alert_control::{AlertControlAudit, AlertControlCommand};
+use crate::entry_audit::Stamp;
+use crate::input::InputError;
+use crate::input_log_codec::{
+    decode_batch, decode_identity, decode_stamp, encode_batch, encode_identity, encode_stamp,
+    CodecError, Dec, Enc,
+};
+use crate::input_log_codec_ext::{
+    decode_alert_command, decode_ctl, decode_envelopes, decode_input_error, encode_alert_command,
+    encode_ctl, encode_envelopes, encode_input_error,
+};
+use crate::input_log_more::{
+    apply_ack, apply_entry, apply_nam_local, apply_nam_peer, apply_nam_receive, decode_ack,
+    decode_entry, decode_nam_config, decode_nam_local, decode_nam_receive, encode_ack,
+    encode_entry, encode_nam_config, encode_nam_local, encode_nam_receive, EntryLog, NamLocalEvent,
+    NamReceive, QuarantineAck,
+};
+use crate::input_log_state::{debug_sha256, state_digest};
+use crate::msaw_bridge::load_msaw_manifest;
+use crate::msaw_provider::regional::RegionalData;
+use crate::nam_flight::NamFlightResult;
+use crate::nam_handoff::NamIngressResult;
+use crate::runtime::regional_set_log_stopped;
+use crate::runtime::{
+    regional_adaptation_sha256, regional_alert_control, regional_clear_selection,
+    regional_console_overlay, regional_ctl_apply, regional_deselect, regional_enable_msaw,
+    regional_enable_synthetic_msaw, regional_entry_checkpoint, regional_frame_spec,
+    regional_pixels, regional_refuse_row, regional_refuse_unlisted_rows, regional_select,
+    regional_set_entry_audit, regional_set_entry_stamp, regional_step_optional,
+    regional_step_with_performance_optional, regional_take_arm, regional_take_cancel,
+    regional_take_confirm, regional_take_expire, QuarantineMaintenanceReceipt, RegionalFrame,
+    RegionalRuntime, MAX_PERFORMANCE_ENVELOPES,
+};
+use crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
+use crate::ReceiptBatch;
+use oa_display::core::ctl_tools::CtlCommand;
+use oa_display::interaction::{FlightIdentity, PendingTake, TakeConfirm};
+use oa_flight::trajectory::PerformanceEnvelope;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const MAGIC: &[u8; 8] = b"OAINLOG2";
+/// The first format: a cutoff carried no clock stamp, so a replay could not reproduce the entry
+/// audit records. Refused by name.
+const MAGIC_V1: &[u8; 8] = b"OAINLOG1";
+const HEADER_BYTES: usize = 40;
+/// Bytes of a record around its body: sequence, kind, length, previous digest, own digest.
+pub(crate) const RECORD_FRAME_BYTES: usize = 8 + 1 + 4 + 32 + 32;
+/// Bytes of a record's head: sequence, kind, length.
+const RECORD_HEAD_BYTES: usize = 8 + 1 + 4;
+/// Largest record body: a recorded-hour cutoff is 8,192 events of under 600 bytes each.
+pub const MAX_RECORD_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// Console text is at most 128 bytes (runtime bound); the log refuses more.
+const MAX_CONSOLE_BYTES: usize = 128;
+
+/// One input the session consumes, in the form it is logged.
+// A7.2: cold enum, size guard waived; one per record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogInput {
+    /// One clock/input cutoff: surveillance, flight data, route and controller-entry events,
+    /// with the clock readings its entry audit records carry.
+    Step {
+        batch: ReceiptBatch,
+        stamp: Stamp,
+    },
+    Select {
+        address: u32,
+        generation: u32,
+        identity: Option<FlightIdentity>,
+    },
+    Deselect,
+    ClearSelection,
+    Console(String),
+    TakeArm {
+        identity: FlightIdentity,
+        generation: u32,
+        unit: u32,
+        now_micros: u64,
+    },
+    TakeConfirm {
+        now_micros: u64,
+    },
+    TakeExpire {
+        now_micros: u64,
+    },
+    TakeCancel,
+    /// A cutoff stepped with caller-supplied performance envelopes.
+    StepPerformance {
+        batch: ReceiptBatch,
+        envelopes: Vec<PerformanceEnvelope>,
+        stamp: Stamp,
+    },
+    /// One conflict-alert control command, applied to the alert chain set by `SetAudit`.
+    AlertControl(AlertControlCommand),
+    /// One controller-tool entry.
+    CtlApply(CtlCommand),
+    /// Starts an audit chain from genesis with the principal registry given as its text form.
+    SetAudit {
+        chain: AuditChain,
+        registry: Vec<u8>,
+    },
+    /// One input row set aside as invalid.
+    RefuseRow {
+        line: u64,
+        kind: InputError,
+    },
+    /// `rows` more set-aside rows whose line numbers are no longer held.
+    RefuseUnlisted {
+        rows: u64,
+    },
+    /// Attaches the synthetic-terrain MSAW service.
+    EnableSyntheticMsaw,
+    /// Attaches MSAW from the session's manifest, loaded as of `cutoff_ms`.
+    EnableMsaw {
+        cutoff_ms: i64,
+    },
+    /// One controller-entry audit record appended to the entry chain (an expired take).
+    RecordEntry(EntryLog),
+    /// Configures the NAM peer session: setup, logged once before the first NAM input.
+    NamPeer(oa_nam::session::Config),
+    /// A local event of the NAM peer session.
+    NamLocal {
+        event: NamLocalEvent,
+        now_ms: u64,
+    },
+    /// One framed NAM message as the flight runtime consumes it.
+    NamReceive(Box<NamReceive>),
+    /// A manual quarantine handoff by a named principal.
+    QuarantineAck(Box<QuarantineAck>),
+}
+
+/// Which audit chain a [`LogInput::SetAudit`] starts.
+// A7.2: cold enum, size guard waived; two values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditChain {
+    /// The conflict-alert control chain, held beside the runtime.
+    Alert,
+    /// The controller-entry chain, held by the runtime.
+    Entry,
+}
+
+pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
+    let mut enc = Enc::new();
+    let kind = match input {
+        LogInput::Step { batch, stamp } => {
+            encode_batch(&mut enc, batch)?;
+            encode_stamp(&mut enc, *stamp);
+            1
+        }
+        LogInput::Select {
+            address,
+            generation,
+            identity,
+        } => {
+            enc.u32(*address);
+            enc.u32(*generation);
+            enc.bool(identity.is_some());
+            if let Some(identity) = identity {
+                encode_identity(&mut enc, identity);
+            }
+            2
+        }
+        LogInput::Deselect => 3,
+        LogInput::ClearSelection => 4,
+        LogInput::Console(text) => {
+            if text.len() > MAX_CONSOLE_BYTES {
+                return Err(CodecError::BadValue("console text length"));
+            }
+            enc.raw(text.as_bytes());
+            5
+        }
+        LogInput::TakeArm {
+            identity,
+            generation,
+            unit,
+            now_micros,
+        } => {
+            encode_identity(&mut enc, identity);
+            enc.u32(*generation);
+            enc.u32(*unit);
+            enc.u64(*now_micros);
+            6
+        }
+        LogInput::TakeConfirm { now_micros } => {
+            enc.u64(*now_micros);
+            7
+        }
+        LogInput::TakeExpire { now_micros } => {
+            enc.u64(*now_micros);
+            8
+        }
+        LogInput::TakeCancel => 9,
+        other => encode_more(&mut enc, other)?,
+    };
+    Ok((kind, enc.bytes))
+}
+
+/// The record kinds from 10: the inputs beyond the controller and cutoff set.
+fn encode_more(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
+    Ok(match input {
+        LogInput::StepPerformance {
+            batch,
+            envelopes,
+            stamp,
+        } => {
+            encode_batch(enc, batch)?;
+            encode_envelopes(enc, envelopes)?;
+            encode_stamp(enc, *stamp);
+            10
+        }
+        LogInput::AlertControl(command) => {
+            encode_alert_command(enc, command)?;
+            11
+        }
+        LogInput::CtlApply(command) => {
+            encode_ctl(enc, command);
+            12
+        }
+        LogInput::SetAudit { chain, registry } => {
+            enc.u8(u8::from(*chain == AuditChain::Entry));
+            enc.u32(u32::try_from(registry.len()).map_err(|_| CodecError::BadValue("count"))?);
+            enc.raw(registry);
+            13
+        }
+        LogInput::RefuseRow { line, kind } => {
+            enc.u64(*line);
+            encode_input_error(enc, *kind);
+            14
+        }
+        LogInput::RefuseUnlisted { rows } => {
+            enc.u64(*rows);
+            15
+        }
+        LogInput::EnableSyntheticMsaw => 16,
+        LogInput::EnableMsaw { cutoff_ms } => {
+            enc.i64(*cutoff_ms);
+            17
+        }
+        other => encode_extra(enc, other)?,
+    })
+}
+
+/// The record kinds from 18: entry audit, NAM peer session and quarantine handoff.
+fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
+    Ok(match input {
+        LogInput::RecordEntry(entry) => {
+            encode_entry(enc, entry)?;
+            18
+        }
+        LogInput::NamPeer(config) => {
+            encode_nam_config(enc, config);
+            19
+        }
+        LogInput::NamLocal { event, now_ms } => {
+            encode_nam_local(enc, event, *now_ms);
+            20
+        }
+        LogInput::NamReceive(message) => {
+            encode_nam_receive(enc, message)?;
+            21
+        }
+        LogInput::QuarantineAck(ack) => {
+            encode_ack(enc, ack)?;
+            22
+        }
+        _ => return Err(CodecError::BadValue("input kind")),
+    })
+}
+
+fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError> {
+    let mut dec = Dec::new(body);
+    let input = match kind {
+        1 => LogInput::Step {
+            batch: decode_batch(&mut dec, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)?,
+            stamp: decode_stamp(&mut dec)?,
+        },
+        2 => {
+            let address = dec.u32()?;
+            let generation = dec.u32()?;
+            let identity = if dec.bool()? {
+                Some(decode_identity(&mut dec)?)
+            } else {
+                None
+            };
+            LogInput::Select {
+                address,
+                generation,
+                identity,
+            }
+        }
+        3 => LogInput::Deselect,
+        4 => LogInput::ClearSelection,
+        5 => {
+            if body.len() > MAX_CONSOLE_BYTES {
+                return Err(CodecError::BadValue("console text length"));
+            }
+            let text = dec.rest(body.len())?;
+            let text =
+                std::str::from_utf8(text).map_err(|_| CodecError::BadValue("console text"))?;
+            LogInput::Console(text.to_owned())
+        }
+        6 => LogInput::TakeArm {
+            identity: decode_identity(&mut dec)?,
+            generation: dec.u32()?,
+            unit: dec.u32()?,
+            now_micros: dec.u64()?,
+        },
+        7 => LogInput::TakeConfirm {
+            now_micros: dec.u64()?,
+        },
+        8 => LogInput::TakeExpire {
+            now_micros: dec.u64()?,
+        },
+        9 => LogInput::TakeCancel,
+        _ => decode_more(&mut dec, kind)?,
+    };
+    dec.finish()?;
+    Ok(input)
+}
+
+fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
+    Ok(match kind {
+        10 => LogInput::StepPerformance {
+            batch: decode_batch(dec, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT)?,
+            envelopes: decode_envelopes(dec, MAX_PERFORMANCE_ENVELOPES)?,
+            stamp: decode_stamp(dec)?,
+        },
+        11 => LogInput::AlertControl(decode_alert_command(dec)?),
+        12 => LogInput::CtlApply(decode_ctl(dec)?),
+        13 => decode_set_audit(dec)?,
+        14 => LogInput::RefuseRow {
+            line: dec.u64()?,
+            kind: decode_input_error(dec)?,
+        },
+        15 => LogInput::RefuseUnlisted { rows: dec.u64()? },
+        16 => LogInput::EnableSyntheticMsaw,
+        17 => LogInput::EnableMsaw {
+            cutoff_ms: dec.i64()?,
+        },
+        18 => LogInput::RecordEntry(decode_entry(dec)?),
+        19 => LogInput::NamPeer(decode_nam_config(dec)?),
+        20 => {
+            let (event, now_ms) = decode_nam_local(dec)?;
+            LogInput::NamLocal { event, now_ms }
+        }
+        21 => LogInput::NamReceive(Box::new(decode_nam_receive(dec)?)),
+        22 => LogInput::QuarantineAck(Box::new(decode_ack(dec)?)),
+        _ => return Err(CodecError::UnknownTag("input", kind)),
+    })
+}
+
+fn decode_set_audit(dec: &mut Dec<'_>) -> Result<LogInput, CodecError> {
+    let chain = match dec.u8()? {
+        0 => AuditChain::Alert,
+        1 => AuditChain::Entry,
+        tag => return Err(CodecError::UnknownTag("audit chain", tag)),
+    };
+    let len = usize::try_from(dec.u32()?).map_err(|_| CodecError::BadValue("count"))?;
+    if len > oa_audit_core::MAX_PRINCIPAL_REGISTRY_BYTES {
+        return Err(CodecError::BadValue("registry length"));
+    }
+    Ok(LogInput::SetAudit {
+        chain,
+        registry: dec.rest(len)?.to_vec(),
+    })
+}
+
+/// Why the log refused an append.
+// A7.2: cold enum, size guard waived; one per refusal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogWriteError {
+    /// The record or byte bound is reached; nothing was written.
+    Full,
+    /// The sink failed. The tail may be torn; the log is closed.
+    Sink(String),
+    /// The input has no log form (over a bound).
+    Encode(CodecError),
+    /// An earlier append failed; the log is closed, so it ends where that failure left it.
+    Closed,
+}
+
+impl LogWriteError {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Full => "input log full".into(),
+            Self::Sink(why) => format!("input log write failed: {why}"),
+            Self::Encode(error) => format!("input not loggable: {}", error.text()),
+            Self::Closed => "input log closed after an earlier failure".into(),
+        }
+    }
+}
+
+fn header(adaptation: &[u8; 32]) -> [u8; HEADER_BYTES] {
+    let mut out = [0u8; HEADER_BYTES];
+    out.iter_mut()
+        .zip(MAGIC.iter().chain(adaptation.iter()))
+        .for_each(|(slot, byte)| *slot = *byte);
+    out
+}
+
+/// Bounded appender. Every failure is counted; after one (a full log, a failing sink, an input with
+/// no log form) the log is closed and every append is refused, so what it holds stays a valid
+/// prefix with nothing after a gap. What a session does then is the session's: the live one goes
+/// on without the log ([`SessionLog::apply_live`]).
+// A7.2: cold struct, size guard waived; one per session.
+pub struct InputLogWriter<W: Write> {
+    sink: W,
+    next_sequence: u64,
+    tail: [u8; 32],
+    bytes: u64,
+    max_records: u64,
+    max_bytes: u64,
+    failures: u64,
+    syncs: u64,
+    sync_fallbacks: u64,
+    closed: bool,
+}
+
+impl<W: Write> InputLogWriter<W> {
+    /// Writes the header for `adaptation` and starts the chain.
+    pub fn new(
+        mut sink: W,
+        adaptation: [u8; 32],
+        max_records: u64,
+        max_bytes: u64,
+    ) -> Result<Self, LogWriteError> {
+        let head = header(&adaptation);
+        sink.write_all(&head)
+            .map_err(|error| LogWriteError::Sink(error.to_string()))?;
+        Ok(Self {
+            sink,
+            next_sequence: 0,
+            tail: oa_sha256::sha256(&head),
+            bytes: HEADER_BYTES as u64,
+            max_records,
+            max_bytes,
+            failures: 0,
+            syncs: 0,
+            sync_fallbacks: 0,
+            closed: false,
+        })
+    }
+
+    /// Appends one record and returns its sequence number.
+    pub fn append(&mut self, input: &LogInput) -> Result<u64, LogWriteError> {
+        let result = self.try_append(input);
+        if result.is_err() {
+            self.failures = self.failures.saturating_add(1);
+        }
+        result
+    }
+
+    fn try_append(&mut self, input: &LogInput) -> Result<u64, LogWriteError> {
+        if self.closed {
+            return Err(LogWriteError::Closed);
+        }
+        // An input with no log form closes the log like any other failure: a record appended
+        // after it would leave a gap the chain cannot show.
+        let (kind, body) = match encode_input(input) {
+            Ok((_, body)) if body.len() > MAX_RECORD_BODY_BYTES => {
+                self.closed = true;
+                return Err(LogWriteError::Encode(CodecError::BadValue("record body")));
+            }
+            Ok(encoded) => encoded,
+            Err(error) => {
+                self.closed = true;
+                return Err(LogWriteError::Encode(error));
+            }
+        };
+        let size = (RECORD_FRAME_BYTES + body.len()) as u64;
+        if self.next_sequence >= self.max_records
+            || self.bytes.saturating_add(size) > self.max_bytes
+        {
+            self.closed = true;
+            return Err(LogWriteError::Full);
+        }
+        let mut record = Vec::with_capacity(RECORD_FRAME_BYTES + body.len());
+        record.extend_from_slice(&self.next_sequence.to_le_bytes());
+        record.push(kind);
+        record.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        record.extend_from_slice(&body);
+        record.extend_from_slice(&self.tail);
+        let digest = oa_sha256::sha256(&record);
+        record.extend_from_slice(&digest);
+        if let Err(error) = self
+            .sink
+            .write_all(&record)
+            .and_then(|()| self.sink.flush())
+        {
+            self.closed = true;
+            return Err(LogWriteError::Sink(error.to_string()));
+        }
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        self.bytes += size;
+        self.tail = digest;
+        Ok(sequence)
+    }
+
+    /// Flushes the sink; a failure is counted and closes the log.
+    pub fn flush(&mut self) -> Result<(), LogWriteError> {
+        self.sink.flush().map_err(|error| {
+            self.closed = true;
+            self.failures = self.failures.saturating_add(1);
+            LogWriteError::Sink(error.to_string())
+        })
+    }
+
+    /// Counts a sync that failed outside the sink (its worker panicked) and closes the log, as a
+    /// failed sync does.
+    pub(crate) fn fail_sync(&mut self, reason: String) -> LogWriteError {
+        self.closed = true;
+        self.failures = self.failures.saturating_add(1);
+        LogWriteError::Sink(reason)
+    }
+
+    /// Closes the log where it stands; every later append is refused.
+    pub fn close(&mut self) {
+        self.closed = true;
+    }
+
+    /// Makes the log durable with `make_durable` (counted); a failure is counted and closes it.
+    pub fn sync_with(
+        &mut self,
+        make_durable: fn(&mut W) -> std::io::Result<()>,
+    ) -> Result<(), LogWriteError> {
+        make_durable(&mut self.sink).map_err(|error| {
+            self.closed = true;
+            self.failures = self.failures.saturating_add(1);
+            LogWriteError::Sink(error.to_string())
+        })?;
+        self.syncs = self.syncs.saturating_add(1);
+        Ok(())
+    }
+
+    /// How many times the log was made durable.
+    pub fn syncs(&self) -> u64 {
+        self.syncs
+    }
+
+    /// How many cutoffs synced on the caller's thread because no worker thread could be made. Not
+    /// part of the evidence line (its format is fixed); read it from the log.
+    pub fn sync_fallbacks(&self) -> u64 {
+        self.sync_fallbacks
+    }
+
+    pub fn records(&self) -> u64 {
+        self.next_sequence
+    }
+
+    pub fn failures(&self) -> u64 {
+        self.failures
+    }
+
+    /// Digest of the last record (the chain tail), for a checkpoint or a second node to compare.
+    pub fn tail(&self) -> [u8; 32] {
+        self.tail
+    }
+
+    pub fn into_inner(self) -> W {
+        self.sink
+    }
+}
+
+/// The exact record at which a log was refused, and why.
+// A7.2: cold struct, size guard waived; one per refused log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogFault {
+    /// Sequence number the reader expected at the faulty record (its position in the log).
+    pub record: u64,
+    pub reason: String,
+}
+
+fn fault(record: u64, reason: impl Into<String>) -> LogFault {
+    LogFault {
+        record,
+        reason: reason.into(),
+    }
+}
+
+/// Verifies and yields records one at a time from any byte source. The buffer is allocated once,
+/// for the largest record the format holds, and a record that claims more is refused before a
+/// byte of its body is read, so a log of any size replays in bounded memory.
+// A7.2: cold struct, size guard waived; one per replay.
+pub struct StreamReader<R: std::io::Read> {
+    source: R,
+    buffer: Vec<u8>,
+    next_sequence: u64,
+    tail: [u8; 32],
+}
+
+/// A reader over bytes already in memory.
+pub type LogReader<'a> = StreamReader<&'a [u8]>;
+
+/// Fills `buf` from `source`; the count is below `buf.len()` only at the end of the source.
+fn fill<R: std::io::Read>(source: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut have = 0usize;
+    while let Some(rest) = buf.get_mut(have..).filter(|rest| !rest.is_empty()) {
+        match source.read(rest) {
+            Ok(0) => break,
+            Ok(n) => have += n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(have)
+}
+
+impl<R: std::io::Read> StreamReader<R> {
+    /// Checks the header against `adaptation`: a log written for another adaptation is refused.
+    pub fn new(mut source: R, adaptation: &[u8; 32]) -> Result<Self, LogFault> {
+        let head = header(adaptation);
+        let mut found = [0u8; HEADER_BYTES];
+        let have = fill(&mut source, &mut found)
+            .map_err(|error| fault(0, format!("log read failed: {error}")))?;
+        let found = found.get(..have).unwrap_or(&[]);
+        if found.len() == HEADER_BYTES && found.starts_with(MAGIC) {
+            if found != head.as_slice() {
+                return Err(fault(0, "log was written for a different adaptation"));
+            }
+        } else if found.starts_with(MAGIC_V1) {
+            return Err(fault(
+                0,
+                "log format OAINLOG1 is refused: it holds no clock stamp for entry audit records",
+            ));
+        } else {
+            return Err(fault(0, "missing or wrong log header"));
+        }
+        Ok(Self {
+            source,
+            buffer: vec![0u8; RECORD_FRAME_BYTES + MAX_RECORD_BODY_BYTES],
+            next_sequence: 0,
+            tail: oa_sha256::sha256(&head),
+        })
+    }
+
+    /// The most bytes the reader holds for a record, however large the log.
+    pub fn buffer_bytes(&self) -> usize {
+        self.buffer.len()
+    }
+
+    /// The next verified record, or `None` at a clean end (a record boundary).
+    pub fn next_record(&mut self) -> Result<Option<(u64, LogInput)>, LogFault> {
+        let at = self.next_sequence;
+        let read_fault = |error: std::io::Error| fault(at, format!("log read failed: {error}"));
+        let Some(head) = self.buffer.get_mut(..RECORD_HEAD_BYTES) else {
+            return Err(fault(at, "record buffer"));
+        };
+        match fill(&mut self.source, head).map_err(read_fault)? {
+            0 => return Ok(None),
+            RECORD_HEAD_BYTES => {}
+            _ => return Err(fault(at, "truncated record header")),
+        }
+        let mut dec = Dec::new(&self.buffer);
+        let sequence = dec
+            .u64()
+            .map_err(|_| fault(at, "truncated record header"))?;
+        let kind = dec.u8().map_err(|_| fault(at, "truncated record header"))?;
+        let len = dec
+            .u32()
+            .map_err(|_| fault(at, "truncated record header"))? as usize;
+        if len > MAX_RECORD_BODY_BYTES {
+            return Err(fault(at, "record length over bound"));
+        }
+        let body_end = RECORD_HEAD_BYTES + len;
+        let used = RECORD_FRAME_BYTES + len;
+        let body = self
+            .buffer
+            .get_mut(RECORD_HEAD_BYTES..body_end)
+            .ok_or_else(|| fault(at, "record buffer"))?;
+        if fill(&mut self.source, body).map_err(read_fault)? != len {
+            return Err(fault(at, "truncated record body"));
+        }
+        let digests = self
+            .buffer
+            .get_mut(body_end..used)
+            .ok_or_else(|| fault(at, "record buffer"))?;
+        if fill(&mut self.source, digests).map_err(read_fault)? != 64 {
+            return Err(fault(at, "truncated record"));
+        }
+        let record = self.buffer.get(..used).unwrap_or(&[]);
+        let signed = record.get(..used - 32).unwrap_or(&[]);
+        let previous: [u8; 32] = record
+            .get(body_end..body_end + 32)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| fault(at, "truncated record"))?;
+        let digest: [u8; 32] = record
+            .get(body_end + 32..used)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| fault(at, "truncated record"))?;
+        if oa_sha256::sha256(signed) != digest {
+            return Err(fault(at, "record digest mismatch (record altered)"));
+        }
+        if sequence != at {
+            return Err(fault(
+                at,
+                format!("sequence {sequence} where {at} was expected (record dropped, duplicated or reordered)"),
+            ));
+        }
+        if previous != self.tail {
+            return Err(fault(at, "previous-record digest does not match the chain"));
+        }
+        let body = record.get(RECORD_HEAD_BYTES..body_end).unwrap_or(&[]);
+        let input = decode_input(kind, body)
+            .map_err(|error| fault(at, format!("record body: {}", error.text())))?;
+        self.next_sequence += 1;
+        self.tail = digest;
+        Ok(Some((at, input)))
+    }
+
+    pub fn tail(&self) -> [u8; 32] {
+        self.tail
+    }
+}
+
+/// What one input produced, reduced to digests so two sessions compare without holding frames.
+// A7.2: cold enum, size guard waived; one per input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Evidence {
+    Frame {
+        sequence: u64,
+        frame: [u8; 32],
+        pixels: [u8; 32],
+        state: [u8; 32],
+        alerts: [u8; 32],
+        /// Tail digest of the controller-entry audit chain (zero when the session keeps none).
+        entry: [u8; 32],
+    },
+    /// The cutoff published no frame (source-only phase candidates).
+    NoFrame,
+    /// Digest of the redrawn control layer.
+    Control([u8; 32]),
+    /// The input was refused; the text is the refusal reason.
+    Refused(String),
+    /// Result of a take-state command, as text.
+    Take(String),
+    /// Result of a setup, set-aside or audited input, as text; audited ones carry the chain tail.
+    Done(String),
+}
+
+impl Evidence {
+    /// One line of text, the same for a live run and its replay, for the evidence files.
+    pub fn line(&self) -> String {
+        use oa_sha256::to_hex;
+        match self {
+            Self::Frame {
+                sequence,
+                frame,
+                pixels,
+                state,
+                alerts,
+                entry,
+            } => format!(
+                "frame\t{sequence}\t{}\t{}\t{}\t{}\t{}",
+                to_hex(frame),
+                to_hex(pixels),
+                to_hex(state),
+                to_hex(alerts),
+                to_hex(entry)
+            ),
+            Self::NoFrame => "no-frame".into(),
+            Self::Control(digest) => format!("control\t{}", to_hex(digest)),
+            Self::Refused(why) => format!("refused\t{}", one_line(why)),
+            Self::Take(text) => format!("take\t{}", one_line(text)),
+            Self::Done(text) => format!("done\t{}", one_line(text)),
+        }
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// One applied input: its evidence, and the frame when it published one.
+// A7.2: cold struct, size guard waived; one per input.
+pub struct Applied {
+    pub evidence: Evidence,
+    pub frame: Option<Box<RegionalFrame>>,
+    /// The typed result a caller needs beyond the evidence digest.
+    pub outcome: Outcome,
+}
+
+/// What an input returned that its evidence line does not carry.
+// A7.2: cold enum, size guard waived; one per input.
+#[derive(Clone, Debug)]
+pub enum Outcome {
+    None,
+    /// The pending take that waited out its window, when one did.
+    Expired(Option<PendingTake>),
+    Confirm(TakeConfirm),
+    /// Whether a pending take was cancelled.
+    Cancel(bool),
+    /// What the NAM peer session and the flight runtime made of one message.
+    Nam(Box<(NamIngressResult, Option<NamFlightResult>)>),
+    /// The audited quarantine handoff.
+    Ack(QuarantineMaintenanceReceipt),
+}
+
+/// State an input needs beside the runtime: where the audit chains live, the alert chain (the
+/// runtime holds the entry chain) and where the MSAW manifest is. A live session and its replay
+/// each give their own paths: the chains are rebuilt from genesis and compared by digest, not
+/// reused, so a replay never writes into the live audit files.
+// A7.2: cold struct, size guard waived; one per session.
+#[derive(Default)]
+pub struct InputSide {
+    pub alert_audit_path: Option<PathBuf>,
+    pub entry_audit_path: Option<PathBuf>,
+    pub msaw_manifest: Option<PathBuf>,
+    /// MSAW data and manifest digest the caller already loaded; used once instead of reading the
+    /// manifest again, so a live session loads it a single time.
+    pub msaw_loaded: Option<(RegionalData, [u8; 32])>,
+    /// Where the quarantine-handoff chain lives, and its position (genesis when `None`).
+    pub quarantine_audit_path: Option<PathBuf>,
+    pub quarantine_chain: Option<oa_audit_core::Checkpoint>,
+    /// The NAM peer session, once a `NamPeer` record configured it.
+    pub nam_ingress: Option<crate::nam_handoff::NamSessionIngress>,
+    alert_audit: Option<AlertControlAudit>,
+}
+
+impl InputSide {
+    /// No audit paths and no MSAW manifest: audit and manifest inputs are refused.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Audit chains as files `alert-control.audit` and `entry.audit` in `dir`.
+    pub fn in_dir(dir: &Path) -> Self {
+        Self {
+            alert_audit_path: Some(dir.join("alert-control.audit")),
+            entry_audit_path: Some(dir.join("entry.audit")),
+            quarantine_audit_path: Some(dir.join("quarantine.audit")),
+            ..Self::default()
+        }
+    }
+
+    /// The alert chain's position, when one was started.
+    pub fn alert_checkpoint(&self) -> Option<oa_audit_core::Checkpoint> {
+        self.alert_audit.as_ref().map(|audit| audit.checkpoint)
+    }
+}
+
+/// The SHA-256 of the scope's pixels, or zeros when there are none to publish. The scope already
+/// hashed them when it drew the frame (`frame_sha256`, over each row's visible bytes); when the
+/// rows are packed that is the hash of the whole buffer, so it is reused instead of hashing the
+/// raster again. Any other geometry is hashed here.
+pub(crate) fn pixel_digest(runtime: &RegionalRuntime, frame: &RegionalFrame) -> [u8; 32] {
+    let Ok(pixels) = regional_pixels(runtime) else {
+        return [0; 32];
+    };
+    let packed = regional_frame_spec(runtime).is_ok_and(|spec| {
+        let row = u64::from(spec.width).saturating_mul(4);
+        u64::from(spec.stride) == row
+            && (pixels.len() as u64) == row.saturating_mul(u64::from(spec.height))
+    });
+    if packed && frame.surveillance.raster_rendered {
+        frame.surveillance.frame_sha256
+    } else {
+        oa_sha256::sha256(pixels)
+    }
+}
+
+fn frame_evidence(runtime: &RegionalRuntime, frame: &mut RegionalFrame) -> Evidence {
+    let pixels = pixel_digest(runtime, frame);
+    Evidence::Frame {
+        sequence: frame.sequence,
+        frame: frame.surveillance.frame_sha256,
+        pixels,
+        state: state_digest(frame),
+        alerts: debug_sha256(&frame.surveillance.ca_open),
+        entry: regional_entry_checkpoint(runtime).map_or([0; 32], |checkpoint| checkpoint.tail),
+    }
+}
+
+fn control_evidence(result: Result<[u8; 32], String>) -> Applied {
+    let evidence = match result {
+        Ok(digest) => Evidence::Control(digest),
+        Err(reason) => Evidence::Refused(reason),
+    };
+    Applied {
+        evidence,
+        frame: None,
+        outcome: Outcome::None,
+    }
+}
+
+fn done_evidence(result: Result<String, String>) -> Applied {
+    let evidence = match result {
+        Ok(text) => Evidence::Done(text),
+        Err(reason) => Evidence::Refused(reason),
+    };
+    Applied {
+        evidence,
+        frame: None,
+        outcome: Outcome::None,
+    }
+}
+
+fn step_evidence(
+    runtime: &RegionalRuntime,
+    result: Result<Option<RegionalFrame>, String>,
+) -> Applied {
+    match result {
+        Ok(Some(mut frame)) => Applied {
+            evidence: frame_evidence(runtime, &mut frame),
+            frame: Some(Box::new(frame)),
+            outcome: Outcome::None,
+        },
+        Ok(None) => Applied {
+            evidence: Evidence::NoFrame,
+            frame: None,
+            outcome: Outcome::None,
+        },
+        Err(reason) => Applied {
+            evidence: Evidence::Refused(reason),
+            frame: None,
+            outcome: Outcome::None,
+        },
+    }
+}
+
+/// Applies one input that needs nothing beside the runtime (audit and manifest inputs are
+/// refused). Kept for sessions and tests that use none.
+pub fn apply_input(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+    apply_with(runtime, &mut InputSide::none(), input)
+}
+
+/// Applies one input. The live session and the replay both call this, so they cannot differ in
+/// how an input is applied.
+pub fn apply_with(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    input: &LogInput,
+) -> Applied {
+    match input {
+        LogInput::Step { batch, stamp } => {
+            regional_set_entry_stamp(runtime, *stamp);
+            let result = regional_step_optional(runtime, batch);
+            step_evidence(runtime, result)
+        }
+        LogInput::StepPerformance {
+            batch,
+            envelopes,
+            stamp,
+        } => {
+            regional_set_entry_stamp(runtime, *stamp);
+            let result = regional_step_with_performance_optional(runtime, batch, envelopes);
+            step_evidence(runtime, result)
+        }
+        LogInput::AlertControl(command) => apply_alert_control(runtime, side, command),
+        LogInput::CtlApply(command) => control_evidence(regional_ctl_apply(runtime, *command)),
+        LogInput::SetAudit { chain, registry } => set_audit(runtime, side, *chain, registry),
+        LogInput::RefuseRow { line, kind } => done_evidence(
+            regional_refuse_row(runtime, *line, *kind).map(|()| "row set aside".into()),
+        ),
+        LogInput::RefuseUnlisted { rows } => done_evidence(
+            regional_refuse_unlisted_rows(runtime, *rows).map(|()| "rows counted".into()),
+        ),
+        LogInput::EnableSyntheticMsaw => {
+            done_evidence(regional_enable_synthetic_msaw(runtime).map(|()| "msaw synthetic".into()))
+        }
+        LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
+        LogInput::RecordEntry(entry) => apply_entry(runtime, entry),
+        LogInput::NamPeer(config) => apply_nam_peer(side, config),
+        LogInput::NamLocal { event, now_ms } => apply_nam_local(side, event, *now_ms),
+        LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
+        LogInput::QuarantineAck(ack) => apply_ack(runtime, side, ack),
+        other => apply_controller(runtime, other),
+    }
+}
+
+fn apply_controller(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+    match input {
+        LogInput::Select {
+            address,
+            generation,
+            identity,
+        } => control_evidence(regional_select(runtime, *address, *generation, *identity)),
+        LogInput::Deselect => control_evidence(regional_deselect(runtime)),
+        LogInput::ClearSelection => control_evidence(regional_clear_selection(runtime)),
+        LogInput::Console(text) => control_evidence(regional_console_overlay(runtime, text)),
+        LogInput::TakeArm {
+            identity,
+            generation,
+            unit,
+            now_micros,
+        } => {
+            regional_take_arm(runtime, *identity, *generation, *unit, *now_micros);
+            take_evidence("armed".into(), Outcome::None)
+        }
+        LogInput::TakeConfirm { now_micros } => {
+            let result = regional_take_confirm(runtime, *now_micros);
+            take_evidence(format!("{result:?}"), Outcome::Confirm(result))
+        }
+        LogInput::TakeExpire { now_micros } => {
+            let result = regional_take_expire(runtime, *now_micros);
+            take_evidence(format!("{result:?}"), Outcome::Expired(result))
+        }
+        _ => {
+            let cancelled = regional_take_cancel(runtime);
+            take_evidence(format!("{cancelled}"), Outcome::Cancel(cancelled))
+        }
+    }
+}
+
+fn take_evidence(text: String, outcome: Outcome) -> Applied {
+    Applied {
+        evidence: Evidence::Take(text),
+        frame: None,
+        outcome,
+    }
+}
+
+fn chain_text(audit: &AlertControlAudit) -> String {
+    format!(
+        "chain={}:{}",
+        audit.checkpoint.count,
+        oa_sha256::to_hex(&audit.checkpoint.tail)
+    )
+}
+
+/// Audit side of replay: the alert chain is rebuilt from genesis in the replay's own file and
+/// every record's evidence carries the chain position, so a replay that audits differently from
+/// the live session differs at that record.
+fn apply_alert_control(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    command: &AlertControlCommand,
+) -> Applied {
+    let Some(audit) = side.alert_audit.as_mut() else {
+        return done_evidence(Err("no alert-control audit chain was started".into()));
+    };
+    let result = regional_alert_control(runtime, audit, command);
+    let chain = chain_text(audit);
+    done_evidence(match result {
+        Ok(receipt) => Ok(format!("accepted {receipt:?} {chain}")),
+        Err(refusal) => Err(format!(
+            "{} audited={} {chain}",
+            refusal.reason, refusal.audited
+        )),
+    })
+}
+
+fn set_audit(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    chain: AuditChain,
+    registry: &[u8],
+) -> Applied {
+    let path = match chain {
+        AuditChain::Alert => side.alert_audit_path.clone(),
+        AuditChain::Entry => side.entry_audit_path.clone(),
+    };
+    let Some(audit_log) = path else {
+        return done_evidence(Err("no audit file path for this chain".into()));
+    };
+    let registry = match oa_audit_core::parse_principal_registry(registry) {
+        Ok(registry) => registry,
+        Err(error) => return done_evidence(Err(format!("principal registry: {error:?}"))),
+    };
+    let audit = AlertControlAudit {
+        audit_log,
+        checkpoint: oa_audit_core::genesis(),
+        registry,
+    };
+    match chain {
+        AuditChain::Alert => side.alert_audit = Some(audit),
+        AuditChain::Entry => regional_set_entry_audit(runtime, audit),
+    }
+    done_evidence(Ok(format!("audit chain {chain:?} started")))
+}
+
+fn enable_msaw(runtime: &mut RegionalRuntime, side: &mut InputSide, cutoff_ms: i64) -> Applied {
+    let loaded = match (side.msaw_loaded.take(), side.msaw_manifest.as_deref()) {
+        (Some(loaded), _) => Ok(loaded),
+        (None, Some(path)) => load_msaw_manifest(path, cutoff_ms),
+        (None, None) => Err("no MSAW manifest path for this session".to_owned()),
+    };
+    done_evidence(loaded.and_then(|(data, manifest_sha)| {
+        regional_enable_msaw(runtime, data)
+            .map(|()| format!("msaw manifest {}", oa_sha256::to_hex(&manifest_sha)))
+    }))
+}
+
+/// True when `input` is a step whose work touches nothing outside the session before it returns.
+/// The one thing a step writes to disk is the entry audit file, and only for an operator entry in
+/// its batch; such a step is not overlapped with the sync.
+pub(crate) fn overlap_is_safe(runtime: &RegionalRuntime, input: &LogInput) -> bool {
+    let batch = match input {
+        LogInput::Step { batch, .. } | LogInput::StepPerformance { batch, .. } => batch,
+        _ => return false,
+    };
+    regional_entry_checkpoint(runtime).is_none()
+        || !batch
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, crate::input::EventKind::Operator(_)))
+}
+
+/// A sink that can make what it holds durable (an fsync for a file).
+pub trait Durable: Write {
+    fn make_durable(&mut self) -> std::io::Result<()>;
+}
+
+impl Durable for std::fs::File {
+    fn make_durable(&mut self) -> std::io::Result<()> {
+        self.sync_data()
+    }
+}
+
+impl Durable for Vec<u8> {
+    fn make_durable(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// True for the inputs that close a cutoff and publish a frame: the log is made durable at these.
+fn closes_cutoff(input: &LogInput) -> bool {
+    matches!(
+        input,
+        LogInput::Step { .. } | LogInput::StepPerformance { .. }
+    )
+}
+
+/// The log and the state beside the runtime: every input goes to the log, then is applied.
+// A7.2: cold struct, size guard waived; one per session.
+pub struct SessionLog<W: Write> {
+    log: InputLogWriter<W>,
+    pub side: InputSide,
+    durable: Option<fn(&mut W) -> std::io::Result<()>>,
+    stop: Option<LogStop>,
+    unlogged: u64,
+}
+
+/// Where a live log stopped and why: the records it holds, and the first failure.
+// A7.2: cold struct, size guard waived; one per stopped log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogStop {
+    pub records: u64,
+    pub reason: String,
+}
+
+impl<W: Write> SessionLog<W> {
+    /// A log with no durability step (a memory or test sink).
+    pub fn new(
+        adaptation: [u8; 32],
+        sink: W,
+        max_records: u64,
+        max_bytes: u64,
+    ) -> Result<Self, LogWriteError> {
+        Ok(Self {
+            log: InputLogWriter::new(sink, adaptation, max_records, max_bytes)?,
+            side: InputSide::none(),
+            durable: None,
+            stop: None,
+            unlogged: 0,
+        })
+    }
+
+    /// The live session's form: logs `input` while the log works, then applies it, whatever the
+    /// log did. From the first failure the log is closed and never written again, so it stays a
+    /// valid prefix; every later input is applied and counted as not logged, and the controller's
+    /// strip says so from the next frame. Frames, pixels, alerts and state are those of a run
+    /// with no log.
+    ///
+    /// At a frame cutoff the record is encoded, hashed and written first, as in
+    /// [`SessionLog::apply_live_sequential`]; the fsync then runs on a worker thread while the
+    /// step runs on this one, and nothing is returned until both have finished. A step that can
+    /// write the entry audit file (an operator entry in the batch, with the audit configured) is
+    /// not overlapped: its audit record must not reach the disk before the input record is
+    /// durable, so it syncs first as before.
+    pub fn apply_live(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) -> Applied
+    where
+        W: Send,
+    {
+        self.apply_live_with(runtime, input, false)
+    }
+
+    /// [`SessionLog::apply_live`] with the refusal of the worker thread made on request.
+    pub(crate) fn apply_live_with(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        input: &LogInput,
+        refuse_worker: bool,
+    ) -> Applied
+    where
+        W: Send,
+    {
+        let overlapped = match self.durable {
+            Some(make_durable)
+                if self.stop.is_none()
+                    && closes_cutoff(input)
+                    && overlap_is_safe(runtime, input) =>
+            {
+                Some(make_durable)
+            }
+            _ => None,
+        };
+        let Some(make_durable) = overlapped else {
+            return self.apply_live_sequential(runtime, input);
+        };
+        if let Err(error) = self.log.append(input) {
+            // The record did not reach the log: nothing to sync, and the input is not logged.
+            self.unlogged = self.unlogged.saturating_add(1);
+            self.stop = Some(LogStop {
+                records: self.log.records(),
+                reason: error.text(),
+            });
+            return apply_with(runtime, &mut self.side, input);
+        }
+        self.overlapped(make_durable, refuse_worker, |side| {
+            apply_with(runtime, side, input)
+        })
+    }
+
+    /// Runs `step` on this thread while `make_durable` runs on a scoped worker, and joins the
+    /// worker before anything is returned. A failed sync is recorded exactly as the sequential
+    /// form records it (the log closed, logging stopped at the records held); a panic in the step
+    /// still joins the worker and records its outcome, then continues unwinding. If the system
+    /// refuses a worker thread the sync runs here, before the step, as the sequential form does,
+    /// and the fallback is counted on the log. `refuse_worker` makes that refusal on request, so a
+    /// test reaches the fallback without exhausting the system; the live session passes false.
+    pub(crate) fn overlapped<T>(
+        &mut self,
+        make_durable: fn(&mut W) -> std::io::Result<()>,
+        refuse_worker: bool,
+        step: impl FnOnce(&mut InputSide) -> T,
+    ) -> T
+    where
+        W: Send,
+    {
+        let Self { log, side, .. } = self;
+        // The writer is shared by reference so the caller's thread can still use it when the
+        // worker could not be made; only one side ever holds the lock.
+        let writer = std::sync::Mutex::new(log);
+        let sync = || {
+            let mut guard = writer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.sync_with(make_durable)
+        };
+        let (outcome, synced) = std::thread::scope(|scope| {
+            let spawned = if refuse_worker {
+                Err(std::io::Error::other("worker thread refused"))
+            } else {
+                std::thread::Builder::new().spawn_scoped(scope, sync)
+            };
+            match spawned {
+                Ok(worker) => {
+                    let outcome =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(side)));
+                    (outcome, worker.join())
+                }
+                Err(_) => {
+                    let synced = sync();
+                    let mut guard = writer
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.sync_fallbacks = guard.sync_fallbacks.saturating_add(1);
+                    drop(guard);
+                    let outcome =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(side)));
+                    (outcome, Ok(synced))
+                }
+            }
+        });
+        let failure = match synced {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error),
+            Err(_) => Some(self.log.fail_sync("the sync worker panicked".into())),
+        };
+        if let Some(error) = failure {
+            self.stop = Some(LogStop {
+                records: self.log.records(),
+                reason: error.text(),
+            });
+        }
+        match outcome {
+            Ok(value) => value,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
+    /// The form that logs, syncs and only then applies, in that order, on one thread. A failed
+    /// record or sync stops the logging and the input is applied anyway.
+    pub(crate) fn apply_live_sequential(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        input: &LogInput,
+    ) -> Applied {
+        let stopped_before = self.stop.is_some();
+        if stopped_before {
+            self.unlogged = self.unlogged.saturating_add(1);
+            regional_set_log_stopped(runtime, Some(self.unlogged));
+        } else if let Err((error, logged)) = self.log_input(input) {
+            self.unlogged = self.unlogged.saturating_add(u64::from(!logged));
+            self.stop = Some(LogStop {
+                records: self.log.records(),
+                reason: error.text(),
+            });
+        }
+        apply_with(runtime, &mut self.side, input)
+    }
+
+    /// Appends `input` and, at a frame cutoff, makes the log durable. On failure says whether the
+    /// record itself reached the log.
+    fn log_input(&mut self, input: &LogInput) -> Result<(), (LogWriteError, bool)> {
+        self.log.append(input).map_err(|error| (error, false))?;
+        if let (true, Some(make_durable)) = (closes_cutoff(input), self.durable) {
+            self.log
+                .sync_with(make_durable)
+                .map_err(|error| (error, true))?;
+        }
+        Ok(())
+    }
+
+    /// Stops logging for a reason outside the log itself (its evidence file failed): the log is
+    /// closed where it stands and the session goes on.
+    pub fn stop_logging(&mut self, reason: String) {
+        if self.stop.is_none() {
+            self.log.close();
+            self.stop = Some(LogStop {
+                records: self.log.records(),
+                reason,
+            });
+        }
+    }
+
+    /// Where logging stopped, if it did.
+    pub fn stop(&self) -> Option<&LogStop> {
+        self.stop.as_ref()
+    }
+
+    /// Inputs applied without a record in the log.
+    pub fn unlogged(&self) -> u64 {
+        self.unlogged
+    }
+
+    /// Logs `input`, then applies it to `runtime`. At a frame cutoff the log is made durable
+    /// before the cutoff is applied. A log failure leaves the runtime untouched and is returned;
+    /// the log stays closed, so the session takes no further input. For tests of the log's own
+    /// refusals only: a live session uses [`SessionLog::apply_live`] (the guard test
+    /// `no_product_path_uses_a_form_that_stops_the_session_on_a_log_failure` enforces it).
+    pub fn apply_failing_on_log_error(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        input: &LogInput,
+    ) -> Result<Applied, LogWriteError> {
+        self.log.append(input)?;
+        if let (true, Some(make_durable)) = (closes_cutoff(input), self.durable) {
+            self.log.sync_with(make_durable)?;
+        }
+        Ok(apply_with(runtime, &mut self.side, input))
+    }
+
+    pub fn log(&self) -> &InputLogWriter<W> {
+        &self.log
+    }
+
+    pub fn log_mut(&mut self) -> &mut InputLogWriter<W> {
+        &mut self.log
+    }
+
+    pub fn into_log(self) -> InputLogWriter<W> {
+        self.log
+    }
+}
+
+impl<W: Durable> SessionLog<W> {
+    /// As [`SessionLog::new`], and the log is fsynced at every frame cutoff (counted).
+    pub fn durable(
+        adaptation: [u8; 32],
+        sink: W,
+        max_records: u64,
+        max_bytes: u64,
+    ) -> Result<Self, LogWriteError> {
+        let mut session = Self::new(adaptation, sink, max_records, max_bytes)?;
+        session.durable = Some(W::make_durable);
+        Ok(session)
+    }
+}
+
+/// A runtime whose every input is logged before it is applied.
+// A7.2: cold struct, size guard waived; one per session.
+pub struct LoggedSession<W: Write> {
+    pub runtime: RegionalRuntime,
+    session: SessionLog<W>,
+}
+
+impl<W: Write> LoggedSession<W> {
+    pub fn new(
+        runtime: RegionalRuntime,
+        sink: W,
+        max_records: u64,
+        max_bytes: u64,
+    ) -> Result<Self, LogWriteError> {
+        let session = SessionLog::new(
+            regional_adaptation_sha256(&runtime),
+            sink,
+            max_records,
+            max_bytes,
+        )?;
+        Ok(Self { runtime, session })
+    }
+
+    /// Logs `input`, then applies it. A log failure leaves the runtime untouched and is returned;
+    /// the log stays closed, so the session takes no further input (rebuild from the log).
+    pub fn apply(&mut self, input: &LogInput) -> Result<Applied, LogWriteError> {
+        self.session
+            .apply_failing_on_log_error(&mut self.runtime, input)
+    }
+
+    /// As [`SessionLog::apply_live`]: the log's failures never stop the session.
+    pub fn apply_live(&mut self, input: &LogInput) -> Applied
+    where
+        W: Send,
+    {
+        self.session.apply_live(&mut self.runtime, input)
+    }
+
+    pub fn stop(&self) -> Option<&LogStop> {
+        self.session.stop()
+    }
+
+    pub fn unlogged(&self) -> u64 {
+        self.session.unlogged()
+    }
+
+    /// The paths and manifest the audit and MSAW inputs use.
+    pub fn side_mut(&mut self) -> &mut InputSide {
+        &mut self.session.side
+    }
+
+    pub fn log(&self) -> &InputLogWriter<W> {
+        self.session.log()
+    }
+
+    pub fn log_mut(&mut self) -> &mut InputLogWriter<W> {
+        self.session.log_mut()
+    }
+
+    pub fn into_log(self) -> InputLogWriter<W> {
+        self.session.into_log()
+    }
+}
+
+/// Builds the evidence of a fresh runtime from the log alone. Stops at the first faulty record
+/// with its position and reason; evidence of the records before it is not returned (see
+/// [`replay_log_prefix`]).
+pub fn replay_log(runtime: &mut RegionalRuntime, bytes: &[u8]) -> Result<Vec<Evidence>, LogFault> {
+    replay_log_with(runtime, &mut InputSide::none(), bytes)
+}
+
+/// As [`replay_log`], with the audit paths and manifest an audited log needs.
+pub fn replay_log_with(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    bytes: &[u8],
+) -> Result<Vec<Evidence>, LogFault> {
+    match replay_prefix(runtime, side, bytes) {
+        (_, Some(fault)) => Err(fault),
+        (evidence, None) => Ok(evidence),
+    }
+}
+
+/// The verified prefix of a log and the fault that ends it: every record before a torn or
+/// altered one is applied and its evidence returned, so a log cut off by a failing disk still
+/// replays up to the cut. `None` when the whole log verifies.
+pub fn replay_log_prefix(
+    runtime: &mut RegionalRuntime,
+    bytes: &[u8],
+) -> (Vec<Evidence>, Option<LogFault>) {
+    replay_prefix(runtime, &mut InputSide::none(), bytes)
+}
+
+/// As [`replay_log_prefix`], with the audit paths and manifest an audited log needs, over bytes
+/// in memory.
+pub fn replay_prefix(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    bytes: &[u8],
+) -> (Vec<Evidence>, Option<LogFault>) {
+    let mut out = Vec::new();
+    let fault = replay_stream(runtime, side, bytes, |_, evidence| out.push(evidence));
+    (out, fault)
+}
+
+/// Applies the records of `source` one at a time, handing each record's evidence to `visit`
+/// with its sequence, and returns the fault that ended the log, if any. Memory is bounded by the
+/// largest record, whatever the length of the log.
+pub fn replay_stream<R: std::io::Read>(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    source: R,
+    mut visit: impl FnMut(u64, Evidence),
+) -> Option<LogFault> {
+    let adaptation = regional_adaptation_sha256(runtime);
+    let mut reader = match StreamReader::new(source, &adaptation) {
+        Ok(reader) => reader,
+        Err(fault) => return Some(fault),
+    };
+    loop {
+        match reader.next_record() {
+            Ok(Some((sequence, input))) => {
+                visit(sequence, apply_with(runtime, side, &input).evidence);
+            }
+            Ok(None) => return None,
+            Err(fault) => return Some(fault),
+        }
+    }
+}

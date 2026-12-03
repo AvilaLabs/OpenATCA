@@ -4,6 +4,9 @@
 use crate::input::{
     EventKind, Identity, NormalizedEvent, OperatorCommand, SourceKind, MAX_EVENT_LINE_BYTES,
 };
+use crate::input_log::{apply_with, Applied, AuditChain, Evidence, InputSide, LogInput, Outcome};
+use crate::input_log_file::FileLog;
+use crate::input_log_more::{EntryLog, EntryLogResult};
 use crate::runtime::{
     regional_adaptation_sha256, regional_new_from_issued_package, regional_new_operated,
     regional_pixels, RegionalFrame, RegionalRuntime,
@@ -105,6 +108,12 @@ pub struct PendingCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsoleMode {
     Script(PathBuf),
+    /// Rebuild the session from an input log alone; with a path, compare with the live
+    /// run's evidence file.
+    Replay {
+        log: PathBuf,
+        check: Option<PathBuf>,
+    },
     Device {
         drm: String,
         tty: String,
@@ -120,6 +129,8 @@ pub struct ConsoleOptions {
     pub output: PathBuf,
     pub model: crate::cli::ModelSource,
     pub mode: ConsoleMode,
+    /// Write every input to this new hash-chained log, and the evidence beside it.
+    pub input_log: Option<PathBuf>,
 }
 
 /// A7.2: cold explicit device configuration, checked before device access.
@@ -140,6 +151,9 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let mut issued_manifest_pin = None;
     let mut processor_id = None;
     let mut script = None;
+    let mut input_log = None;
+    let mut replay_log = None;
+    let mut check_evidence = None;
     let mut drm = None;
     let mut tty = None;
     let mut connector = None;
@@ -179,6 +193,15 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
                 )
             }
             "--script" if script.is_none() => script = Some(PathBuf::from(value(&mut index)?)),
+            "--input-log" if input_log.is_none() => {
+                input_log = Some(PathBuf::from(value(&mut index)?))
+            }
+            "--replay-log" if replay_log.is_none() => {
+                replay_log = Some(PathBuf::from(value(&mut index)?))
+            }
+            "--check-evidence" if check_evidence.is_none() => {
+                check_evidence = Some(PathBuf::from(value(&mut index)?))
+            }
             "--drm" if drm.is_none() => drm = Some(value(&mut index)?.to_owned()),
             "--tty" if tty.is_none() => tty = Some(value(&mut index)?.to_owned()),
             "--connector" if connector.is_none() => {
@@ -208,32 +231,37 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         }
         index += 1;
     }
-    let input = input.ok_or("--input is required")?;
-    let output = output.ok_or("--out is required")?;
-    let issued_fields_present =
-        issued_package.is_some() || issued_manifest_pin.is_some() || processor_id.is_some();
-    if model.is_some() && issued_fields_present {
-        return Err("choose one model source only".into());
+    let replaying = replay_log.is_some();
+    if replaying
+        && (input.is_some()
+            || output.is_some()
+            || script.is_some()
+            || input_log.is_some()
+            || drm.is_some()
+            || tty.is_some()
+            || connector.is_some()
+            || input_device.is_some())
+    {
+        return Err("--replay-log takes only a model source and --check-evidence".into());
     }
-    if issued_fields_present {
-        let root = issued_package.ok_or("--issued-package is required")?;
-        let pin = issued_manifest_pin.ok_or("--issued-manifest-sha256 is required")?;
-        let expected_manifest_sha256 = oa_adapt::manifest::parse_pin(&pin)
-            .map_err(|_| "invalid issued manifest SHA-256 pin")?;
-        let processor_id = processor_id.ok_or("--processor-id is required")?;
-        if processor_id == 0 {
-            return Err("processor ID must be positive".into());
+    if check_evidence.is_some() && !replaying {
+        return Err("--check-evidence needs --replay-log".into());
+    }
+    let (input, output) = if replaying {
+        (PathBuf::new(), PathBuf::new())
+    } else {
+        (
+            input.ok_or("--input is required")?,
+            output.ok_or("--out is required")?,
+        )
+    };
+    let model = resolve_model(model, issued_package, issued_manifest_pin, processor_id)?;
+    let mode = if let Some(log) = replay_log {
+        ConsoleMode::Replay {
+            log,
+            check: check_evidence,
         }
-        model = Some(crate::cli::ModelSource::IssuedPackage {
-            root,
-            expected_manifest_sha256,
-            processor_id,
-        });
-    }
-    let model = model.ok_or(
-        "choose --synthetic-model, --snapshot FILE, or --issued-package with an independent pin",
-    )?;
-    let mode = if let Some(script) = script {
+    } else if let Some(script) = script {
         if drm.is_some() || tty.is_some() || connector.is_some() || input_device.is_some() {
             return Err("--script cannot be combined with device options".into());
         }
@@ -252,6 +280,41 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         output,
         model,
         mode,
+        input_log,
+    })
+}
+
+/// The model source the options name: the explicit one, or the issued package with its
+/// independent pin and processor ID.
+fn resolve_model(
+    model: Option<crate::cli::ModelSource>,
+    issued_package: Option<PathBuf>,
+    issued_manifest_pin: Option<String>,
+    processor_id: Option<u32>,
+) -> Result<crate::cli::ModelSource, String> {
+    let issued_fields_present =
+        issued_package.is_some() || issued_manifest_pin.is_some() || processor_id.is_some();
+    if model.is_some() && issued_fields_present {
+        return Err("choose one model source only".into());
+    }
+    if issued_fields_present {
+        let root = issued_package.ok_or("--issued-package is required")?;
+        let pin = issued_manifest_pin.ok_or("--issued-manifest-sha256 is required")?;
+        let expected_manifest_sha256 = oa_adapt::manifest::parse_pin(&pin)
+            .map_err(|_| "invalid issued manifest SHA-256 pin")?;
+        let processor_id = processor_id.ok_or("--processor-id is required")?;
+        if processor_id == 0 {
+            return Err("processor ID must be positive".into());
+        }
+        return Ok(crate::cli::ModelSource::IssuedPackage {
+            root,
+            expected_manifest_sha256,
+            processor_id,
+        });
+    }
+    model.ok_or_else(|| {
+        "choose --synthetic-model, --snapshot FILE, or --issued-package with an independent pin"
+            .into()
     })
 }
 
@@ -848,9 +911,46 @@ struct SessionRunner {
     console_redraws: usize,
     wall_start: Instant,
     input_loss_unresolved: bool,
+    /// Every state-changing call goes through here: to the input log first, when there is one.
+    log: Option<FileLog>,
+    side: InputSide,
 }
 
 impl SessionRunner {
+    /// Logs `input` when there is a log, then applies it; the replay applies the same record
+    /// with the same function, so the two cannot differ. A failing log never stops the session.
+    fn input(&mut self, input: &LogInput) -> Result<Applied, String> {
+        Ok(match self.log.as_mut() {
+            Some(log) => log.apply(&mut self.runtime, input),
+            None => apply_with(&mut self.runtime, &mut self.side, input),
+        })
+    }
+
+    /// As [`Self::input`]; an input the runtime refused is an error.
+    fn strict(&mut self, input: &LogInput) -> Result<Applied, String> {
+        let applied = self.input(input)?;
+        match applied.evidence {
+            Evidence::Refused(reason) => Err(reason),
+            _ => Ok(applied),
+        }
+    }
+
+    /// A control-layer input: the digest of the redrawn layer, or the refusal text.
+    fn control(&mut self, input: &LogInput) -> Result<Result<[u8; 32], String>, String> {
+        Ok(match self.input(input)?.evidence {
+            Evidence::Control(digest) => Ok(digest),
+            Evidence::Refused(reason) => Err(reason),
+            other => Err(format!("unexpected evidence {}", other.line())),
+        })
+    }
+
+    fn finish_log(&mut self) -> Result<(), String> {
+        if let Some(log) = self.log.take() {
+            eprintln!("{}", log.finish().line());
+        }
+        Ok(())
+    }
+
     fn action(&mut self, action: Action, stamp: ClockStamp) -> Result<bool, String> {
         if self.next_action >= MAX_SCRIPT_ACTIONS as u64 {
             return Err("operator session exceeds 4096 actions".into());
@@ -879,9 +979,10 @@ impl SessionRunner {
             return Ok(false);
         }
         if action != Action::Enter {
-            if let Some(take) =
-                crate::runtime::regional_take_expire(&mut self.runtime, micros(stamp))
-            {
+            let expire = LogInput::TakeExpire {
+                now_micros: micros(stamp),
+            };
+            if let Outcome::Expired(Some(take)) = self.input(&expire)?.outcome {
                 self.take_expired(take, ordinal, stamp)?;
             }
         }
@@ -931,7 +1032,10 @@ impl SessionRunner {
             self.refusal(ordinal, "no recorded receipt group remains")?;
             return Ok(());
         };
-        if crate::runtime::regional_take_cancel(&mut self.runtime) {
+        if matches!(
+            self.input(&LogInput::TakeCancel)?.outcome,
+            Outcome::Cancel(true)
+        ) {
             operator_journal_push(
                 &mut self.journal,
                 format!("TAKE_CANCEL\t{ordinal}\tnext frame\n"),
@@ -959,10 +1063,8 @@ impl SessionRunner {
             &mut self.next_sequence,
             &mut self.journal,
         )?;
-        crate::runtime::regional_refuse_unlisted_rows(
-            &mut self.runtime,
-            core::mem::take(&mut self.set_aside.unlisted),
-        )?;
+        let rows = core::mem::take(&mut self.set_aside.unlisted);
+        self.strict(&LogInput::RefuseUnlisted { rows })?;
         while self
             .set_aside
             .rows
@@ -970,10 +1072,19 @@ impl SessionRunner {
             .is_some_and(|(_, before)| *before <= self.next_batch)
         {
             let (row, _) = self.set_aside.rows.remove(0);
-            crate::runtime::regional_refuse_row(&mut self.runtime, row.line, row.kind)?;
+            let refuse = LogInput::RefuseRow {
+                line: row.line,
+                kind: row.kind,
+            };
+            self.strict(&refuse)?;
         }
-        let Some(mut frame) = crate::runtime::regional_step_optional(&mut self.runtime, &batch)?
-        else {
+        let clocks = clock_stamp(self.wall_start)?;
+        let stamp = crate::entry_audit::Stamp {
+            wall_ms: clocks.wall_ms,
+            monotonic_ns: clocks.monotonic_ns,
+        };
+        let stepped = self.strict(&LogInput::Step { batch, stamp })?;
+        let Some(mut frame) = stepped.frame.map(|frame| *frame) else {
             self.next_batch += 1;
             self.selected = None;
             return Ok(());
@@ -1015,7 +1126,7 @@ impl SessionRunner {
         let selection_note = self.with_results(selection_note);
         self.clear_runtime_selection(&format!("FRAME:{}", frame.sequence))?;
         self.reserve_presentation_update()?;
-        let digest = crate::runtime::regional_console_overlay(&mut self.runtime, &selection_note)?;
+        let digest = self.control(&LogInput::Console(selection_note.clone()))??;
         frame.controller_selection_kind = oa_display::interaction::SelectionKind::None;
         frame.controller_selected_address = None;
         frame.controller_selection = None;
@@ -1047,7 +1158,7 @@ impl SessionRunner {
     /// is journaled and shown with its reason.
     fn ctl(&mut self, command: CtlCommand, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
         self.reserve_presentation_update()?;
-        match crate::runtime::regional_ctl_apply(&mut self.runtime, command) {
+        match self.control(&LogInput::CtlApply(command))? {
             Ok(digest) => {
                 operator_journal_push(
                     &mut self.journal,
@@ -1148,12 +1259,12 @@ impl SessionRunner {
             }
         };
         self.reserve_presentation_update()?;
-        match crate::runtime::regional_select(
-            &mut self.runtime,
+        let select = LogInput::Select {
             address,
-            selected.view.generation,
-            Some(selected.identity),
-        ) {
+            generation: selected.view.generation,
+            identity: Some(selected.identity),
+        };
+        match self.control(&select)? {
             Ok(digest) => {
                 self.selected = Some(selected);
                 operator_journal_push(
@@ -1324,13 +1435,12 @@ impl SessionRunner {
         let Some(preview) = self.preview(selected, intent, ordinal)? else {
             return Ok(());
         };
-        crate::runtime::regional_take_arm(
-            &mut self.runtime,
-            selected.identity,
-            selected.view.generation,
+        self.input(&LogInput::TakeArm {
+            identity: selected.identity,
+            generation: selected.view.generation,
             unit,
-            micros(stamp),
-        );
+            now_micros: micros(stamp),
+        })?;
         operator_journal_push(
             &mut self.journal,
             format!(
@@ -1347,7 +1457,13 @@ impl SessionRunner {
 
     /// The second entry of a take: sends it when it comes within the window for the same flight.
     fn enter(&mut self, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
-        match crate::runtime::regional_take_confirm(&mut self.runtime, micros(stamp)) {
+        let confirm = LogInput::TakeConfirm {
+            now_micros: micros(stamp),
+        };
+        let Outcome::Confirm(confirmed) = self.input(&confirm)?.outcome else {
+            return Err("take confirmation returned no result".into());
+        };
+        match confirmed {
             TakeConfirm::NoPending => self.refusal(ordinal, "NO TAKE PENDING"),
             TakeConfirm::Expired(take) => self.take_expired(take, ordinal, stamp),
             TakeConfirm::Confirmed(take) => {
@@ -1369,20 +1485,23 @@ impl SessionRunner {
         let time_ns = self.current_frame.as_ref().map_or(0, |frame| {
             u64::try_from(frame.surveillance.time_ns).unwrap_or(0)
         });
-        let record = crate::entry_audit::EntryRecord {
+        let record = LogInput::RecordEntry(EntryLog {
             actor_unit: take.unit,
             identity: take.identity,
             intent: Intent::TakeHandoff(take.unit),
             prior: None,
             new_value: None,
-            result: crate::entry_audit::EntryResult::Expired,
+            result: EntryLogResult::Expired,
             time_ns,
             wall_ms: stamp.wall_ms,
             monotonic_ns: stamp.monotonic_ns,
-        };
-        let recorded = match crate::runtime::regional_record_entry(&mut self.runtime, &record) {
-            Ok(sequence) => sequence.map_or_else(|| "-".to_owned(), |s| s.to_string()),
-            Err(reason) => format!("NOT RECORDED {}", reason.replace(['\t', '\n'], " ")),
+        });
+        let recorded = match self.input(&record)?.evidence {
+            Evidence::Done(sequence) => sequence,
+            Evidence::Refused(reason) => {
+                format!("NOT RECORDED {}", reason.replace(['\t', '\n'], " "))
+            }
+            other => format!("NOT RECORDED {}", other.line()),
         };
         operator_journal_push(
             &mut self.journal,
@@ -1517,7 +1636,7 @@ impl SessionRunner {
                 }
             })
             .collect::<String>();
-        let digest = crate::runtime::regional_console_overlay(&mut self.runtime, &safe)?;
+        let digest = self.control(&LogInput::Console(safe.clone()))??;
         operator_journal_push(
             &mut self.journal,
             format!(
@@ -1553,11 +1672,12 @@ impl SessionRunner {
 
     fn clear_runtime(&mut self, reason: &str, deselect: bool) -> Result<[u8; 32], String> {
         self.reserve_presentation_update()?;
-        let digest = if deselect {
-            crate::runtime::regional_deselect(&mut self.runtime)?
+        let input = if deselect {
+            LogInput::Deselect
         } else {
-            crate::runtime::regional_clear_selection(&mut self.runtime)?
+            LogInput::ClearSelection
         };
+        let digest = self.control(&input)??;
         operator_journal_push(
             &mut self.journal,
             format!(
@@ -1571,7 +1691,7 @@ impl SessionRunner {
     fn input_lost(&mut self, ordinal: u64, kind: &str, stamp: ClockStamp) -> Result<(), String> {
         let discarded = self.queue.len();
         self.queue.clear();
-        crate::runtime::regional_take_cancel(&mut self.runtime);
+        self.input(&LogInput::TakeCancel)?;
         self.input_loss_unresolved = true;
         self.selected = None;
         self.actor = None;
@@ -1617,17 +1737,49 @@ impl SessionRunner {
     }
 }
 
+/// The surveillance configuration the console runs with; a replay builds the same one.
+fn console_config() -> crate::surveillance::SurveillanceConfig {
+    crate::surveillance::SurveillanceConfig {
+        centre_lat_e7: 410_000_000,
+        centre_lon_e7: -870_000_000,
+        range_nm: 180.0,
+    }
+}
+
+/// Starts the entry chain, through the log when there is one, and returns the side paths the
+/// console applies later inputs with.
+fn start_entry_audit(
+    runtime: &mut RegionalRuntime,
+    log: Option<&mut FileLog>,
+    output: &Path,
+) -> Result<InputSide, String> {
+    let mut side = InputSide::none();
+    side.entry_audit_path = Some(output.join(ENTRY_AUDIT_FILE));
+    // Every entry is recorded here before it takes effect; the file exists once one is recorded.
+    let audit = LogInput::SetAudit {
+        chain: AuditChain::Entry,
+        registry: crate::entry_audit::local_unit_registry_text().to_vec(),
+    };
+    match log {
+        Some(log) => {
+            log.side_mut().entry_audit_path = side.entry_audit_path.clone();
+            log.apply_strict(runtime, &audit)?;
+        }
+        None => {
+            apply_with(runtime, &mut side, &audit);
+        }
+    }
+    Ok(side)
+}
+
 fn init_runner(
     output: &Path,
     model_source: &crate::cli::ModelSource,
     batches: Vec<RecordedBatch>,
+    input_log: Option<&Path>,
 ) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
     oa_sealed::refuse(output)?;
-    let cfg = crate::surveillance::SurveillanceConfig {
-        centre_lat_e7: 410_000_000,
-        centre_lon_e7: -870_000_000,
-        range_nm: 180.0,
-    };
+    let cfg = console_config();
     let (runtime, model_label, local_activation, processor_report) = match model_source {
         crate::cli::ModelSource::IssuedPackage {
             root,
@@ -1730,15 +1882,10 @@ fn init_runner(
     let start = Instant::now();
     let mut runtime = runtime;
     crate::runtime::regional_print_start_memory(&mut runtime);
-    // Every entry is recorded here before it takes effect; the file exists once one is recorded.
-    crate::runtime::regional_set_entry_audit(
-        &mut runtime,
-        crate::alert_control::AlertControlAudit {
-            audit_log: output.join(ENTRY_AUDIT_FILE),
-            checkpoint: oa_audit_core::genesis(),
-            registry: crate::entry_audit::local_unit_registry()?,
-        },
-    );
+    let mut log = input_log
+        .map(|path| FileLog::create(path, model_sha))
+        .transpose()?;
+    let side = start_entry_audit(&mut runtime, log.as_mut(), output)?;
     Ok((
         SessionRunner {
             runtime,
@@ -1762,6 +1909,8 @@ fn init_runner(
             console_redraws: 0,
             wall_start: start,
             input_loss_unresolved: false,
+            log,
+            side,
         },
         model_sha,
         executable_sha,
@@ -1875,6 +2024,7 @@ pub fn run_script_session(
     output: &Path,
     model_source: &crate::cli::ModelSource,
     script: &Path,
+    input_log: Option<&Path>,
 ) -> Result<(), String> {
     let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
     let input_sha = oa_sha256::sha256(&input_bytes);
@@ -1883,7 +2033,8 @@ pub fn run_script_session(
     let script_bytes = crate::cli::read_guarded(script, MAX_SCRIPT_BYTES)?;
     let script_sha = oa_sha256::sha256(&script_bytes);
     let actions = parse_actions(&script_bytes)?;
-    let (mut runner, model_sha, executable_sha) = init_runner(output, model_source, batches)?;
+    let (mut runner, model_sha, executable_sha) =
+        init_runner(output, model_source, batches, input_log)?;
     runner.set_aside = set_aside;
     let result = (|| {
         for action in actions {
@@ -1911,6 +2062,7 @@ pub fn run_script_session(
         return Err(error);
     }
     finish_processor_inventory(&mut runner)?;
+    runner.finish_log()?;
     close_output(&runner, input_sha, model_sha, executable_sha, script_sha)
 }
 
@@ -2065,6 +2217,7 @@ pub fn run_device_session(
     output: &Path,
     model_source: &crate::cli::ModelSource,
     device: &NativeConsoleConfig<'_>,
+    input_log: Option<&Path>,
 ) -> Result<(), String> {
     let NativeConsoleConfig {
         drm,
@@ -2080,7 +2233,8 @@ pub fn run_device_session(
     let input_sha = oa_sha256::sha256(&input_bytes);
     let mut set_aside = SetAsideRows::default();
     let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
-    let (mut runner, model_sha, executable_sha) = init_runner(output, model_source, batches)?;
+    let (mut runner, model_sha, executable_sha) =
+        init_runner(output, model_source, batches, input_log)?;
     runner.set_aside = set_aside;
     let mut display = oa_display_present::open_kms(drm, tty, connector)
         .map_err(|e| format!("KMS open: {e:?}"))?;
@@ -2418,6 +2572,7 @@ pub fn run_device_session(
     close_result
         .map_err(|e| format!("KMS close: {e:?}; dedicated owner process must terminate"))?;
     finish_processor_inventory(&mut runner)?;
+    runner.finish_log()?;
     close_output(
         &runner,
         input_sha,
@@ -2425,6 +2580,44 @@ pub fn run_device_session(
         executable_sha,
         oa_sha256::sha256(b"NO_SCRIPT_DEVICE_MODE"),
     )
+}
+
+/// Rebuilds the console's runtime from `model_source` the way a session does, without writing
+/// anything, so a log of the session can be replayed against it.
+fn replay_runtime(model_source: &crate::cli::ModelSource) -> Result<RegionalRuntime, String> {
+    let cfg = console_config();
+    if let crate::cli::ModelSource::IssuedPackage {
+        root,
+        expected_manifest_sha256,
+        processor_id,
+    } = model_source
+    {
+        let (package, _) = oa_adapt::local_inventory::verify_local_startup(
+            root,
+            *expected_manifest_sha256,
+            *processor_id,
+        )
+        .map_err(|_| "issued adaptation startup verification refused".to_owned())?;
+        return regional_new_from_issued_package(
+            package,
+            *b"ZAU1",
+            cfg,
+            crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
+        );
+    }
+    let (model, model_sha, _) = load_model(model_source)?;
+    regional_new_operated(model, model_sha, *b"ZAU1", cfg)
+}
+
+/// Replays a console session's input log alone; the lines are those the live run wrote beside
+/// its log. With `check`, they must equal that evidence file.
+pub fn replay_input_log(
+    log: &Path,
+    model_source: &crate::cli::ModelSource,
+    check: Option<&Path>,
+) -> Result<String, String> {
+    let runtime = replay_runtime(model_source)?;
+    crate::cli::replay_runtime_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
 }
 
 fn load_model(source: &crate::cli::ModelSource) -> Result<(Model, [u8; 32], &'static str), String> {
@@ -2633,7 +2826,7 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(&output);
         let batches = parse_recording(recording.as_bytes()).unwrap();
         let (runner, _, _) =
-            init_runner(&output, &crate::cli::ModelSource::Synthetic, batches).unwrap();
+            init_runner(&output, &crate::cli::ModelSource::Synthetic, batches, None).unwrap();
         (runner, output)
     }
 
@@ -2662,7 +2855,7 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(&output);
         let batches = parse_recording(recording.as_bytes()).unwrap();
         let (runner, _, _) =
-            init_runner(&output, &crate::cli::ModelSource::Synthetic, batches).unwrap();
+            init_runner(&output, &crate::cli::ModelSource::Synthetic, batches, None).unwrap();
         (runner, output)
     }
 
@@ -2693,7 +2886,7 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(&output);
         let batches = parse_recording(source.as_bytes()).unwrap();
         let (runner, _, _) =
-            init_runner(&output, &crate::cli::ModelSource::Synthetic, batches).unwrap();
+            init_runner(&output, &crate::cli::ModelSource::Synthetic, batches, None).unwrap();
         (runner, output)
     }
 

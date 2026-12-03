@@ -2,7 +2,7 @@
 //! authoritative flight/address/plan/actor check; transport or UI acceptance is not ownership.
 
 use crate::alert_control::AlertControlAudit;
-use crate::entry_audit::{append_entry, EntryRecord, EntryResult};
+use crate::entry_audit::{append_entry, EntryRecord, EntryResult, Stamp};
 use crate::flight::{self, FlightApplyOutcome, FlightDriver, FlightViewStatus, SharedFlightView};
 use crate::input::{
     EventKind, FlightOperation, HandoffOperation, NormalizedEvent, OperatorCommand,
@@ -257,6 +257,8 @@ pub struct ControllerFrame<'a> {
     pub views: &'a [TargetView],
     pub observed: &'a [ObservedTrack],
     pub view_sequence: u32,
+    /// The clock readings the entry's audit record carries, read by the caller.
+    pub stamp: Stamp,
 }
 
 /// What one dispatch learned, kept for the entry's result and its audit record.
@@ -266,6 +268,7 @@ struct Trace {
     prior: Option<Prior>,
     new_value: Option<Prior>,
     audit_sequence: Option<u64>,
+    stamp: Stamp,
 }
 
 /// Whole milliseconds in a nanosecond receipt time: the cutoff the flight views are read at.
@@ -273,14 +276,19 @@ pub(crate) fn millis_of(ns: i64) -> i64 {
     ns.div_euclid(1_000_000)
 }
 
-fn clocks() -> (i64, u64) {
+/// Reads both clocks, once, for the outer edge to log and hand to the next cutoff. Dispatch reads
+/// no clock; the stamp is an input.
+pub fn read_stamp() -> Stamp {
     static START: OnceLock<Instant> = OnceLock::new();
     let start = START.get_or_init(Instant::now);
     let wall_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     let monotonic_ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
-    (wall_ms, monotonic_ns)
+    Stamp {
+        wall_ms,
+        monotonic_ns,
+    }
 }
 
 /// The unit an operator offer named, when the entry has just been refused as stale (the frame, the
@@ -545,7 +553,6 @@ fn entry_record<'a>(
     trace: &Trace,
     result: EntryResult<'a>,
 ) -> EntryRecord<'a> {
-    let (wall_ms, monotonic_ns) = clocks();
     EntryRecord {
         actor_unit: request.actor_unit,
         identity: request_key(event, request),
@@ -554,8 +561,8 @@ fn entry_record<'a>(
         new_value: trace.new_value,
         result,
         time_ns: u64::try_from(event.receipt_ns).unwrap_or(0),
-        wall_ms,
-        monotonic_ns,
+        wall_ms: trace.stamp.wall_ms,
+        monotonic_ns: trace.stamp.monotonic_ns,
     }
 }
 
@@ -601,6 +608,7 @@ fn apply(
         views,
         observed,
         view_sequence,
+        ..
     } = frame;
     if ui::next_intent(interaction).is_some() {
         return Err(terminal_failure(
@@ -827,17 +835,10 @@ fn refusal_result(reason: &str) -> String {
 pub fn dispatch(
     driver: &mut FlightDriver,
     interaction: &mut ui::InteractionState,
-    views: &[TargetView],
-    observed: &[ObservedTrack],
-    view_sequence: u32,
+    frame: ControllerFrame<'_>,
     event: &NormalizedEvent,
     request: OperatorCommand,
 ) -> Dispatch {
-    let frame = ControllerFrame {
-        views,
-        observed,
-        view_sequence,
-    };
     dispatch_audited(driver, interaction, None, frame, event, request)
 }
 
@@ -869,7 +870,10 @@ pub fn dispatch_audited(
         record.result = refusal_result(&record.refusal);
         return record;
     }
-    let mut trace = Trace::default();
+    let mut trace = Trace {
+        stamp: frame.stamp,
+        ..Trace::default()
+    };
     match apply(
         driver,
         interaction,
@@ -1172,15 +1176,17 @@ mod tests {
 
     // REQ: OA-UI-026
     #[test]
-    fn the_clocks_are_wall_time_and_a_rising_monotonic_count() {
-        let (first_wall, first_mono) = clocks();
+    fn the_stamp_is_wall_time_and_a_rising_monotonic_count() {
+        let first = read_stamp();
         std::thread::sleep(std::time::Duration::from_millis(2));
-        let (second_wall, second_mono) = clocks();
-        assert!(first_wall > 1_600_000_000_000, "{first_wall}");
-        assert!(second_wall >= first_wall);
+        let second = read_stamp();
+        assert!(first.wall_ms > 1_600_000_000_000, "{}", first.wall_ms);
+        assert!(second.wall_ms >= first.wall_ms);
         assert!(
-            second_mono >= first_mono + 1_000_000,
-            "{first_mono} {second_mono}"
+            second.monotonic_ns >= first.monotonic_ns + 1_000_000,
+            "{} {}",
+            first.monotonic_ns,
+            second.monotonic_ns
         );
     }
 

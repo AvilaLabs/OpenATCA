@@ -1,0 +1,378 @@
+//! Binary forms of the session's non-event inputs (shell): performance envelopes, alert-control
+//! commands, controller-tool commands and set-aside rows. Same rules as
+//! [`crate::input_log_codec`]: lossless, bounds-checked, unknown tags refused.
+
+use crate::alert_control::{AlertControlCommand, AlertControlKind, AlertControlRequest};
+use crate::input::InputError;
+use crate::input_log_codec::{CodecError, Dec, Enc};
+use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
+use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
+use oa_safety::inhibit::GroupSuppressPurpose;
+
+/// Most members or vertices one alert-control command may carry in the log.
+const MAX_LIST: usize = 1024;
+/// Longest operator reason the command accepts (32) with room; the log refuses more.
+const MAX_REASON: usize = 64;
+
+fn put_count(enc: &mut Enc, count: usize) -> Result<(), CodecError> {
+    enc.u32(u32::try_from(count).map_err(|_| CodecError::BadValue("count"))?);
+    Ok(())
+}
+
+fn get_count(dec: &mut Dec<'_>, max: usize) -> Result<usize, CodecError> {
+    let count = usize::try_from(dec.u32()?).map_err(|_| CodecError::BadValue("count"))?;
+    if count > max {
+        return Err(CodecError::BadValue("list length over bound"));
+    }
+    Ok(count)
+}
+
+pub fn encode_envelopes(enc: &mut Enc, rows: &[PerformanceEnvelope]) -> Result<(), CodecError> {
+    put_count(enc, rows.len())?;
+    for row in rows {
+        enc.raw(&row.key.gufi);
+        enc.u32(row.key.aircraft_address);
+        enc.raw(&row.key.centre);
+        enc.raw(&row.key.plan_id);
+        enc.raw(&row.reserved_key_align);
+        enc.i64(row.source_ms);
+        enc.i64(row.available_ms);
+        enc.u64(row.message_id);
+        enc.i64(row.max_age_ms);
+        enc.u32(row.max_climb_fpm);
+        enc.u32(row.max_descent_fpm);
+        enc.u32(row.max_groundspeed_mmps);
+        enc.u32(row.reserved_speed_cap);
+        enc.u8(match row.source {
+            PerformanceSource::Measured => 0,
+            PerformanceSource::EmpiricalModel => 1,
+            PerformanceSource::Unavailable => 255,
+        });
+        enc.u8(match row.status {
+            PerformanceStatus::Valid => 0,
+            PerformanceStatus::Contradictory => 1,
+        });
+        enc.raw(&row.reserved);
+    }
+    Ok(())
+}
+
+pub fn decode_envelopes(
+    dec: &mut Dec<'_>,
+    max_rows: usize,
+) -> Result<Vec<PerformanceEnvelope>, CodecError> {
+    let count = get_count(dec, max_rows)?;
+    let mut rows = Vec::new();
+    for _ in 0..count {
+        let key = FlightKey {
+            gufi: dec.arr()?,
+            aircraft_address: dec.u32()?,
+            centre: dec.arr()?,
+            plan_id: dec.arr()?,
+        };
+        let reserved_key_align = dec.arr()?;
+        let source_ms = dec.i64()?;
+        let available_ms = dec.i64()?;
+        let message_id = dec.u64()?;
+        let max_age_ms = dec.i64()?;
+        let max_climb_fpm = dec.u32()?;
+        let max_descent_fpm = dec.u32()?;
+        let max_groundspeed_mmps = dec.u32()?;
+        let reserved_speed_cap = dec.u32()?;
+        let source = match dec.u8()? {
+            0 => PerformanceSource::Measured,
+            1 => PerformanceSource::EmpiricalModel,
+            255 => PerformanceSource::Unavailable,
+            tag => return Err(CodecError::UnknownTag("performance source", tag)),
+        };
+        let status = match dec.u8()? {
+            0 => PerformanceStatus::Valid,
+            1 => PerformanceStatus::Contradictory,
+            tag => return Err(CodecError::UnknownTag("performance status", tag)),
+        };
+        rows.push(PerformanceEnvelope {
+            key,
+            reserved_key_align,
+            source_ms,
+            available_ms,
+            message_id,
+            max_age_ms,
+            max_climb_fpm,
+            max_descent_fpm,
+            max_groundspeed_mmps,
+            reserved_speed_cap,
+            source,
+            status,
+            reserved: dec.arr()?,
+        });
+    }
+    Ok(rows)
+}
+
+fn kind_tag(kind: AlertControlKind) -> u8 {
+    match kind {
+        AlertControlKind::Pair => 0,
+        AlertControlKind::Group => 1,
+        AlertControlKind::Area => 2,
+    }
+}
+
+fn kind_from(tag: u8) -> Result<AlertControlKind, CodecError> {
+    Ok(match tag {
+        0 => AlertControlKind::Pair,
+        1 => AlertControlKind::Group,
+        2 => AlertControlKind::Area,
+        _ => return Err(CodecError::UnknownTag("control kind", tag)),
+    })
+}
+
+fn encode_request(enc: &mut Enc, request: &AlertControlRequest) -> Result<(), CodecError> {
+    match request {
+        AlertControlRequest::PairSuppress {
+            addr_a,
+            addr_b,
+            duration_ns,
+        } => {
+            enc.u8(0);
+            enc.u32(*addr_a);
+            enc.u32(*addr_b);
+            enc.i64(*duration_ns);
+        }
+        AlertControlRequest::GroupSuppress {
+            members,
+            purpose,
+            duration_ns,
+        } => {
+            enc.u8(1);
+            put_count(enc, members.len())?;
+            members.iter().for_each(|member| enc.u32(*member));
+            enc.u8(match purpose {
+                GroupSuppressPurpose::MilitarySpecialOperation => 1,
+                GroupSuppressPurpose::Other => 255,
+            });
+            enc.i64(*duration_ns);
+        }
+        AlertControlRequest::AreaInhibit {
+            vertices,
+            alt_low_ft,
+            alt_high_ft,
+            duration_ns,
+        } => {
+            enc.u8(2);
+            put_count(enc, vertices.len())?;
+            for (lat, lon) in vertices {
+                enc.i32(*lat);
+                enc.i32(*lon);
+            }
+            enc.i32(*alt_low_ft);
+            enc.i32(*alt_high_ft);
+            enc.i64(*duration_ns);
+        }
+        AlertControlRequest::Remove { kind, id } => {
+            enc.u8(3);
+            enc.u8(kind_tag(*kind));
+            enc.u32(*id);
+        }
+    }
+    Ok(())
+}
+
+fn decode_request(dec: &mut Dec<'_>) -> Result<AlertControlRequest, CodecError> {
+    let tag = dec.u8()?;
+    Ok(match tag {
+        0 => AlertControlRequest::PairSuppress {
+            addr_a: dec.u32()?,
+            addr_b: dec.u32()?,
+            duration_ns: dec.i64()?,
+        },
+        1 => {
+            let count = get_count(dec, MAX_LIST)?;
+            let mut members = Vec::new();
+            for _ in 0..count {
+                members.push(dec.u32()?);
+            }
+            let purpose = match dec.u8()? {
+                1 => GroupSuppressPurpose::MilitarySpecialOperation,
+                255 => GroupSuppressPurpose::Other,
+                other => return Err(CodecError::UnknownTag("group purpose", other)),
+            };
+            AlertControlRequest::GroupSuppress {
+                members,
+                purpose,
+                duration_ns: dec.i64()?,
+            }
+        }
+        2 => {
+            let count = get_count(dec, MAX_LIST)?;
+            let mut vertices = Vec::new();
+            for _ in 0..count {
+                vertices.push((dec.i32()?, dec.i32()?));
+            }
+            AlertControlRequest::AreaInhibit {
+                vertices,
+                alt_low_ft: dec.i32()?,
+                alt_high_ft: dec.i32()?,
+                duration_ns: dec.i64()?,
+            }
+        }
+        3 => AlertControlRequest::Remove {
+            kind: kind_from(dec.u8()?)?,
+            id: dec.u32()?,
+        },
+        _ => return Err(CodecError::UnknownTag("control request", tag)),
+    })
+}
+
+pub fn encode_alert_command(
+    enc: &mut Enc,
+    command: &AlertControlCommand,
+) -> Result<(), CodecError> {
+    if command.reason.len() > MAX_REASON {
+        return Err(CodecError::BadValue("control reason length"));
+    }
+    enc.u64(command.principal);
+    enc.u64(command.time_ns);
+    put_count(enc, command.reason.len())?;
+    enc.raw(command.reason.as_bytes());
+    encode_request(enc, &command.request)
+}
+
+pub fn decode_alert_command(dec: &mut Dec<'_>) -> Result<AlertControlCommand, CodecError> {
+    let principal = dec.u64()?;
+    let time_ns = dec.u64()?;
+    let len = get_count(dec, MAX_REASON)?;
+    let reason = std::str::from_utf8(dec.rest(len)?)
+        .map_err(|_| CodecError::BadValue("control reason"))?
+        .to_owned();
+    Ok(AlertControlCommand {
+        principal,
+        time_ns,
+        reason,
+        request: decode_request(dec)?,
+    })
+}
+
+fn encode_anchor(enc: &mut Enc, anchor: &Anchor) {
+    match *anchor {
+        Anchor::Target(address) => {
+            enc.u8(0);
+            enc.u32(address);
+        }
+        Anchor::Point { lat_e7, lon_e7 } => {
+            enc.u8(1);
+            enc.i32(lat_e7);
+            enc.i32(lon_e7);
+        }
+    }
+}
+
+fn decode_anchor(dec: &mut Dec<'_>) -> Result<Anchor, CodecError> {
+    let tag = dec.u8()?;
+    Ok(match tag {
+        0 => Anchor::Target(dec.u32()?),
+        1 => Anchor::Point {
+            lat_e7: dec.i32()?,
+            lon_e7: dec.i32()?,
+        },
+        _ => return Err(CodecError::UnknownTag("anchor", tag)),
+    })
+}
+
+fn ctl_kind_tag(kind: CtlKind) -> u8 {
+    match kind {
+        CtlKind::Lines => 0,
+        CtlKind::Halos => 1,
+        CtlKind::Seps => 2,
+        CtlKind::Looks => 3,
+        CtlKind::All => 4,
+    }
+}
+
+pub fn encode_ctl(enc: &mut Enc, command: &CtlCommand) {
+    match *command {
+        CtlCommand::Line(from, to) => {
+            enc.u8(0);
+            encode_anchor(enc, &from);
+            encode_anchor(enc, &to);
+        }
+        CtlCommand::Halo(address, tenths) => {
+            enc.u8(1);
+            enc.u32(address);
+            enc.u16(tenths);
+        }
+        CtlCommand::Sep(a, b) => {
+            enc.u8(2);
+            enc.u32(a);
+            enc.u32(b);
+        }
+        CtlCommand::Trail(n) => {
+            enc.u8(3);
+            enc.u8(n);
+        }
+        CtlCommand::Look(sector) => {
+            enc.u8(4);
+            enc.raw(&sector);
+        }
+        CtlCommand::Clear(kind) => {
+            enc.u8(5);
+            enc.u8(ctl_kind_tag(kind));
+        }
+    }
+}
+
+pub fn decode_ctl(dec: &mut Dec<'_>) -> Result<CtlCommand, CodecError> {
+    let tag = dec.u8()?;
+    Ok(match tag {
+        0 => CtlCommand::Line(decode_anchor(dec)?, decode_anchor(dec)?),
+        1 => CtlCommand::Halo(dec.u32()?, dec.u16()?),
+        2 => CtlCommand::Sep(dec.u32()?, dec.u32()?),
+        3 => CtlCommand::Trail(dec.u8()?),
+        4 => CtlCommand::Look(dec.arr()?),
+        5 => CtlCommand::Clear(match dec.u8()? {
+            0 => CtlKind::Lines,
+            1 => CtlKind::Halos,
+            2 => CtlKind::Seps,
+            3 => CtlKind::Looks,
+            4 => CtlKind::All,
+            other => return Err(CodecError::UnknownTag("tool kind", other)),
+        }),
+        _ => return Err(CodecError::UnknownTag("tool command", tag)),
+    })
+}
+
+const INPUT_ERRORS: [InputError; 18] = [
+    InputError::RowTooLong,
+    InputError::BadFieldCount,
+    InputError::BadVersion,
+    InputError::UnknownSource,
+    InputError::UnknownEvent,
+    InputError::InvalidInteger,
+    InputError::InvalidHex,
+    InputError::EmptyIdentity,
+    InputError::AddressOutOfRange,
+    InputError::SourceAfterReceipt,
+    InputError::InvalidCoordinate,
+    InputError::InvalidCentre,
+    InputError::InvalidLabel,
+    InputError::TooManyFixes,
+    InputError::InvalidOperation,
+    InputError::InvalidFeedState,
+    InputError::SourceEventMismatch,
+    InputError::SealedTimestamp,
+];
+
+pub fn encode_input_error(enc: &mut Enc, error: InputError) {
+    let tag = INPUT_ERRORS
+        .iter()
+        .position(|candidate| *candidate == error)
+        .unwrap_or(0);
+    enc.u8(u8::try_from(tag).unwrap_or(0));
+}
+
+pub fn decode_input_error(dec: &mut Dec<'_>) -> Result<InputError, CodecError> {
+    let tag = dec.u8()?;
+    INPUT_ERRORS
+        .get(usize::from(tag))
+        .copied()
+        .ok_or(CodecError::UnknownTag("input error", tag))
+}

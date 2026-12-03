@@ -345,7 +345,9 @@ const ALLOW: &str = "seal-allow:";
 // oa-legacy-traj 1 and oa-msaw-run 3; retained allowances and scanner are unchanged.
 // Backlog stack: recorded-clip runner +2 and its sealed-read cleanup -1 (clip-tool-2), memory
 // report two /proc reads (page table, status) +2 (mem-measure-3); net +3.
-const ALLOW_COUNT: usize = 128;
+// Input log: one reviewed create-new, write-only output after the sealed-path refusal; it
+// reads no input.
+const ALLOW_COUNT: usize = 129;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

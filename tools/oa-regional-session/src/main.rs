@@ -61,6 +61,11 @@ struct Arguments {
     performance: Option<PathBuf>,
     options: oa_regional_session::cli::RegionalSessionOptions,
     quarantine_release: Option<oa_regional_session::cli::QuarantineReleaseOptions>,
+    /// `run`: write the input log here. `replay-log`: read it from here.
+    input_log: Option<PathBuf>,
+    /// `replay-log`: compare against this live run's evidence file.
+    check_evidence: Option<PathBuf>,
+    replay_log: bool,
 }
 
 #[derive(Default)]
@@ -75,11 +80,14 @@ struct ReplayArgs {
 fn arguments() -> Result<Arguments, CliError> {
     let mut args = env::args_os().skip(1);
     let command = args.next().ok_or(CliError::Usage)?;
+    let replay_log = command.to_str() == Some("replay-log");
     let execute = match command.to_str() {
-        Some("run") => true,
+        Some("run" | "replay-log") => true,
         Some("stage") => false,
         _ => return Err(CliError::Usage),
     };
+    let mut input_log = None;
+    let mut check_evidence = None;
     let mut input = None;
     let mut output = None;
     let mut model = None;
@@ -137,6 +145,12 @@ fn arguments() -> Result<Arguments, CliError> {
                 safety = Some(oa_regional_session::cli::MsawSource::Manifest(
                     args.next().map(PathBuf::from).ok_or(CliError::Usage)?,
                 ));
+            }
+            Some("--input-log") if execute && input_log.is_none() => {
+                input_log = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
+            }
+            Some("--check-evidence") if replay_log && check_evidence.is_none() => {
+                check_evidence = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
             }
             Some("--performance") if execute && performance.is_none() => {
                 performance = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
@@ -254,8 +268,22 @@ fn arguments() -> Result<Arguments, CliError> {
             _ => return Err(CliError::Usage),
         }
     }
-    let input = input.ok_or(CliError::Usage)?;
-    let output = output.ok_or(CliError::Usage)?;
+    if replay_log && (input_log.is_none() || input.is_some() || output.is_some()) {
+        return Err(CliError::Usage);
+    }
+    if !replay_log && check_evidence.is_some() {
+        return Err(CliError::Usage);
+    }
+    let input = if replay_log {
+        PathBuf::new()
+    } else {
+        input.ok_or(CliError::Usage)?
+    };
+    let output = if replay_log {
+        PathBuf::new()
+    } else {
+        output.ok_or(CliError::Usage)?
+    };
     let issued_fields_present =
         issued_package.is_some() || issued_manifest_pin.is_some() || processor_id.is_some();
     if model.is_some() && issued_fields_present {
@@ -304,6 +332,7 @@ fn arguments() -> Result<Arguments, CliError> {
             principal,
             audit_role,
         )?;
+        let registry_text = read_pinned_registry_text(&audit_registry_path, registry_pin)?;
         Some(oa_regional_session::cli::QuarantineReleaseOptions {
             source,
             identity: oa_quarantine::InputIdentity {
@@ -318,6 +347,7 @@ fn arguments() -> Result<Arguments, CliError> {
                 tail: audit_tail.ok_or(CliError::Usage)?,
             },
             principal_registry,
+            registry_text,
             principal,
             time_ns: audit_time_ns.ok_or(CliError::Usage)?,
         })
@@ -342,6 +372,9 @@ fn arguments() -> Result<Arguments, CliError> {
         performance,
         options,
         quarantine_release,
+        input_log,
+        check_evidence,
+        replay_log,
     })
 }
 
@@ -513,6 +546,19 @@ fn load_quarantine_principal_registry(
         ));
     }
     Ok(registry)
+}
+
+/// The registry file's bytes, which the pin covers, for the input log.
+fn read_pinned_registry_text(path: &Path, pin: [u8; 32]) -> Result<Vec<u8>, CliError> {
+    let bytes =
+        oa_regional_session::cli::read_guarded(path, oa_audit_core::MAX_PRINCIPAL_REGISTRY_BYTES)
+            .map_err(CliError::Runtime)?;
+    if oa_sha256::sha256(&bytes) != pin {
+        return Err(CliError::Runtime(
+            "quarantine principal registry changed after it was pinned".into(),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn hex_nibble(byte: u8) -> Option<u8> {
@@ -770,6 +816,23 @@ fn write_report(
     Ok(())
 }
 
+/// `replay-log`: rebuilds a session from the input log alone and prints one evidence line per
+/// record; with `--check-evidence`, compares with the live run and names the first difference.
+fn replay_input_log(
+    log: Option<&std::path::Path>,
+    model: Option<&oa_regional_session::cli::ModelSource>,
+    safety: &oa_regional_session::cli::MsawSource,
+    options: oa_regional_session::cli::RegionalSessionOptions,
+    check: Option<&std::path::Path>,
+) -> Result<(), CliError> {
+    let (log, model) = log.zip(model).ok_or(CliError::Usage)?;
+    oa_sealed::refuse_io(log).map_err(CliError::Io)?;
+    let lines = oa_regional_session::cli::replay_input_log(log, model, safety, options, check)
+        .map_err(CliError::Runtime)?;
+    println!("{lines}");
+    Ok(())
+}
+
 fn run() -> Result<(), CliError> {
     let Arguments {
         input,
@@ -779,7 +842,19 @@ fn run() -> Result<(), CliError> {
         performance,
         options,
         quarantine_release,
+        input_log,
+        check_evidence,
+        replay_log,
     } = arguments()?;
+    if replay_log {
+        return replay_input_log(
+            input_log.as_deref(),
+            model.as_ref(),
+            &safety,
+            options,
+            check_evidence.as_deref(),
+        );
+    }
     oa_sealed::refuse_io(&input).map_err(CliError::Io)?;
     oa_sealed::refuse_io(&output).map_err(CliError::Io)?;
     if let Some(oa_regional_session::cli::ModelSource::Snapshot(path)) = &model {
@@ -804,6 +879,7 @@ fn run() -> Result<(), CliError> {
             oa_regional_session::cli::SessionInput {
                 bytes: &bytes,
                 radar: radar.as_ref(),
+                input_log: input_log.as_deref(),
             },
             &output,
             &source,

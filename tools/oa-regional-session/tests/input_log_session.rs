@@ -1,0 +1,411 @@
+//! The input log written through the CLI session path to a file, replayed from disk: identical
+//! evidence, and a check that names the first differing frame.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use oa_regional_session::cli::{
+    replay_input_log, run_session_with_radar, ModelSource, MsawSource, RecordedHourWindow,
+    RegionalCliProfile, RegionalSessionOptions, SessionInput,
+};
+use oa_regional_session::input_log_file::evidence_path;
+use std::path::PathBuf;
+
+const SECOND: i64 = 1_000_000_000;
+
+fn temp(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("oa-input-log-cli-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn options(profile: RegionalCliProfile) -> RegionalSessionOptions {
+    RegionalSessionOptions {
+        profile,
+        recorded_hour: None,
+        review_view: None,
+    }
+}
+
+fn run_logged(bytes: &[u8], dir: &std::path::Path, profile: RegionalCliProfile) -> PathBuf {
+    run_logged_with(bytes, dir, profile, &MsawSource::Disabled)
+}
+
+fn run_logged_with(
+    bytes: &[u8],
+    dir: &std::path::Path,
+    profile: RegionalCliProfile,
+    safety: &MsawSource,
+) -> PathBuf {
+    let log = dir.join("input.oalog");
+    run_session_with_radar(
+        SessionInput {
+            bytes,
+            radar: None,
+            input_log: Some(&log),
+        },
+        &dir.join("out"),
+        &ModelSource::Synthetic,
+        safety,
+        None,
+        options(profile),
+        None,
+    )
+    .expect("logged session runs");
+    log
+}
+
+fn synthetic_rows() -> String {
+    let mut text = String::from("OA-RS\t1\n");
+    for second in 1..=6_i64 {
+        let t = second * SECOND;
+        let lon = -869_990_000 + second * 12_000;
+        text.push_str(&format!(
+            "v1\t{t}\t{t}\t{second}\tSURVEILLANCE\t{:032X}\tABC101\tZAU1\tPOS\t410000000\t{lon}\t10000\t100000\t0\t0\tCALLSIGN\tABC101\n",
+            1
+        ));
+    }
+    // A row that does not parse is set aside, and the set-aside is logged too.
+    text.push_str("v1\t7000000000\t7000000000\t99\tNOPE\tx\tx\tx\tx\n");
+    text
+}
+
+// REQ: OA-REG-006
+#[test]
+fn a_cli_session_log_replays_from_the_file_with_identical_evidence() {
+    let dir = temp("synthetic");
+    let log = run_logged(
+        synthetic_rows().as_bytes(),
+        &dir,
+        RegionalCliProfile::Default,
+    );
+    let evidence = evidence_path(&log);
+    let report = replay_input_log(
+        &log,
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        options(RegionalCliProfile::Default),
+        Some(&evidence),
+    )
+    .expect("replay from disk matches the live evidence");
+    assert!(report.contains("replay matches live evidence"), "{report}");
+    let lines = std::fs::read_to_string(&evidence).unwrap();
+    assert!(lines.lines().any(|line| line.contains("\tframe\t")));
+    assert!(lines.lines().any(|line| line.contains("row set aside")));
+
+    // Alter one frame digest in the live evidence: the check names that record and frame.
+    let altered = lines.replacen("\tframe\t3\t", "\tframe\t3\t00", 1);
+    std::fs::write(dir.join("altered.evidence"), altered).unwrap();
+    let error = replay_input_log(
+        &log,
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        options(RegionalCliProfile::Default),
+        Some(&dir.join("altered.evidence")),
+    )
+    .unwrap_err();
+    assert!(error.contains("(frame 3) differs"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// REQ: OA-REG-006
+#[test]
+fn the_committed_real_excerpt_through_the_cli_replays_from_its_file() {
+    use oa_regional_session::recordings_cli::convert_recorded_hour_window_scoped;
+    use oa_regional_session::recordings_reader::{RecordingInput, RecordingSource};
+    const FROM_NS: i64 = 1_794_690_000 * SECOND;
+    let dir = temp("excerpt");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/adsblol/zau-2026.11.14-2100-2105Z.oaf");
+    let sfdps = dir.join("status.oaf");
+    let mut status = vec![0; oa_feed::HEADER_LEN + oa_feed::TRAILER_LEN + 16];
+    let len = oa_feed::encode_frame(
+        &mut status,
+        oa_feed::Kind::Status as u8,
+        0,
+        0,
+        FROM_NS,
+        FROM_NS / 1_000_000,
+        b"synthetic status",
+    )
+    .unwrap();
+    status.truncate(len);
+    std::fs::write(&sfdps, status).unwrap();
+    let converted = convert_recorded_hour_window_scoped(
+        &[
+            RecordingInput {
+                source: RecordingSource::Adsb,
+                path,
+            },
+            RecordingInput {
+                source: RecordingSource::Sfdps,
+                path: sfdps,
+            },
+        ],
+        *b"ZAU1",
+        (FROM_NS, FROM_NS + 20 * SECOND),
+        None,
+    )
+    .expect("the committed excerpt converts");
+    let profile = RegionalCliProfile::RecordedHourRendered;
+    let window = RecordedHourWindow::new(FROM_NS, FROM_NS + 20 * SECOND).unwrap();
+    let hour = RegionalSessionOptions {
+        profile,
+        recorded_hour: Some(window),
+        review_view: None,
+    };
+    let log = dir.join("input.oalog");
+    run_session_with_radar(
+        SessionInput {
+            bytes: converted.normalized_tsv.as_bytes(),
+            radar: None,
+            input_log: Some(&log),
+        },
+        &dir.join("out"),
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        None,
+        hour,
+        None,
+    )
+    .expect("the excerpt runs through the CLI with its log");
+    let evidence = evidence_path(&log);
+    let report = replay_input_log(
+        &log,
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        hour,
+        Some(&evidence),
+    )
+    .expect("the excerpt replays identically from its file");
+    let frames = std::fs::read_to_string(&evidence)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("\tframe\t"))
+        .count();
+    assert!(frames >= 15, "{frames} frames; {report}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// REQ: OA-REG-006
+#[test]
+fn the_whole_five_minute_excerpt_through_the_cli_replays_from_its_file() {
+    use oa_regional_session::recordings_cli::convert_recorded_hour_window_scoped;
+    use oa_regional_session::recordings_reader::{RecordingInput, RecordingSource};
+    const FROM_NS: i64 = 1_794_690_000 * SECOND;
+    let dir = temp("excerpt-300");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/adsblol/zau-2026.11.14-2100-2105Z.oaf");
+    let sfdps = dir.join("status.oaf");
+    let mut status = vec![0; oa_feed::HEADER_LEN + oa_feed::TRAILER_LEN + 16];
+    let len = oa_feed::encode_frame(
+        &mut status,
+        oa_feed::Kind::Status as u8,
+        0,
+        0,
+        FROM_NS,
+        FROM_NS / 1_000_000,
+        b"synthetic status",
+    )
+    .unwrap();
+    status.truncate(len);
+    std::fs::write(&sfdps, status).unwrap();
+    let converted = convert_recorded_hour_window_scoped(
+        &[
+            RecordingInput {
+                source: RecordingSource::Adsb,
+                path,
+            },
+            RecordingInput {
+                source: RecordingSource::Sfdps,
+                path: sfdps,
+            },
+        ],
+        *b"ZAU1",
+        (FROM_NS, FROM_NS + 300 * SECOND),
+        None,
+    )
+    .expect("the committed excerpt converts");
+    let profile = RegionalCliProfile::RecordedHourRendered;
+    let window = RecordedHourWindow::new(FROM_NS, FROM_NS + 300 * SECOND).unwrap();
+    let hour = RegionalSessionOptions {
+        profile,
+        recorded_hour: Some(window),
+        review_view: None,
+    };
+    let log = dir.join("input.oalog");
+    run_session_with_radar(
+        SessionInput {
+            bytes: converted.normalized_tsv.as_bytes(),
+            radar: None,
+            input_log: Some(&log),
+        },
+        &dir.join("out"),
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        None,
+        hour,
+        None,
+    )
+    .expect("the excerpt runs through the CLI with its log");
+    let evidence = evidence_path(&log);
+    let report = replay_input_log(
+        &log,
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        hour,
+        Some(&evidence),
+    )
+    .expect("the excerpt replays identically from its file");
+    let frames = std::fs::read_to_string(&evidence)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("\tframe\t"))
+        .count();
+    assert!(frames >= 200, "{frames} frames; {report}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The log of a run with MSAW attached holds the attachment as a record, and the replay rebuilds
+/// the same MSAW state: every frame digest matches.
+fn assert_msaw_log_replays(dir: &std::path::Path, safety: &MsawSource, setup: &str) {
+    let log = run_logged_with(
+        synthetic_rows().as_bytes(),
+        dir,
+        RegionalCliProfile::Default,
+        safety,
+    );
+    let evidence = evidence_path(&log);
+    let lines = std::fs::read_to_string(&evidence).unwrap();
+    assert!(lines.contains(setup), "{lines}");
+    let report = replay_input_log(
+        &log,
+        &ModelSource::Synthetic,
+        safety,
+        options(RegionalCliProfile::Default),
+        Some(&evidence),
+    )
+    .expect("replay matches the live MSAW evidence");
+    assert!(report.contains("replay matches live evidence"), "{report}");
+}
+
+// REQ: OA-REG-006
+#[test]
+fn the_synthetic_msaw_path_replays_identically_from_its_log() {
+    let dir = temp("msaw-synthetic");
+    assert_msaw_log_replays(&dir, &MsawSource::Synthetic, "msaw synthetic");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// REQ: OA-REG-006
+#[test]
+fn the_manifest_msaw_path_replays_identically_from_its_log() {
+    let dir = temp("msaw-manifest");
+    std::fs::write(
+        dir.join("config.cfg"),
+        include_str!("../../oa-msaw/testdata/dev.cfg")
+            .replace("max_tracks = 8192", "max_tracks = 32")
+            .replace("max_open = 4096", "max_open = 32")
+            .replace("track_budget = 2048", "track_budget = 32")
+            .replace("alert_log_capacity = 262144", "alert_log_capacity = 128")
+            .replace("skip_log_capacity = 262144", "skip_log_capacity = 128"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("metar.json"),
+        r#"[{"icaoId":"KMNM","receiptTime":"1970-01-01T00:00:00.500Z","obsTime":1,"reportTime":"1970-01-01T00:00:00.500Z","temp":6.1,"dewp":-0.6,"wdir":330,"wspd":9,"visib":"10+","altim":1023.8,"slp":1024.3,"qcField":14,"metarType":"METAR","rawOb":"METAR KMNM 010000Z AUTO 33009KT 10SM CLR 06/M01 A3023 RMK AO2","lat":45.126,"lon":-87.639,"elev":188,"name":"Menominee","cover":"CLR","clouds":[],"fltCat":"VFR"}]"#,
+    )
+    .unwrap();
+    let manifest = dir.join("msaw-inputs.tsv");
+    std::fs::write(
+        &manifest,
+        "OA-MSAW-INPUTS\t1\nCONFIG\tconfig.cfg\nMETAR\t500\tmetar.json\n",
+    )
+    .unwrap();
+    assert_msaw_log_replays(&dir, &MsawSource::Manifest(manifest), "msaw manifest");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn run_free(bytes: &[u8], dir: &std::path::Path) {
+    run_session_with_radar(
+        SessionInput {
+            bytes,
+            radar: None,
+            input_log: None,
+        },
+        &dir.join("out"),
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        None,
+        options(RegionalCliProfile::Default),
+        None,
+    )
+    .expect("free session runs");
+}
+
+// REQ: OA-REG-006
+#[test]
+fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
+    let rows = synthetic_rows();
+    let free = temp("fills-free");
+    run_free(rows.as_bytes(), &free);
+    let dir = temp("fills");
+    // Four records fit; the session has more inputs than that.
+    oa_regional_session::input_log_file::set_thread_limits(Some((4, u64::MAX)));
+    let log = run_logged(rows.as_bytes(), &dir, RegionalCliProfile::Default);
+    oa_regional_session::input_log_file::set_thread_limits(None);
+    // Every frame was published, as with no log.
+    let manifest =
+        |dir: &std::path::Path| std::fs::read_to_string(dir.join("out/manifest.tsv")).unwrap();
+    assert_eq!(
+        manifest(&dir).lines().count(),
+        manifest(&free).lines().count()
+    );
+    // The evidence file says where logging stopped, why, and how many inputs went unlogged.
+    let evidence = std::fs::read_to_string(evidence_path(&log)).unwrap();
+    let lines: Vec<&str> = evidence.lines().collect();
+    let stopped = lines
+        .iter()
+        .find(|line| line.starts_with("stopped\t"))
+        .expect("a stop line");
+    assert!(
+        stopped.starts_with("stopped\t4\tinput log full"),
+        "{stopped}"
+    );
+    let unlogged = lines.last().unwrap();
+    assert!(unlogged.starts_with("unlogged\t"), "{unlogged}");
+    assert!(unlogged["unlogged\t".len()..].parse::<u64>().unwrap() > 0);
+    // The four records it holds replay to the live evidence of those records.
+    let report = replay_input_log(
+        &log,
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        options(RegionalCliProfile::Default),
+        Some(&evidence_path(&log)),
+    )
+    .expect("the valid prefix matches the live evidence");
+    assert!(
+        report.contains("replay matches live evidence: 4 records"),
+        "{report}"
+    );
+    // Frames before the stop are those of the free run, byte for byte; each later frame is the
+    // same frame (same time, same file) with the strip line drawn.
+    let (live_text, free_text) = (manifest(&dir), manifest(&free));
+    let frames = |text: &str| -> Vec<Vec<String>> {
+        text.lines()
+            .filter(|line| line.starts_with("frame\t"))
+            .map(|line| line.split('\t').map(str::to_owned).collect())
+            .collect()
+    };
+    let (live_frames, free_frames) = (frames(&live_text), frames(&free_text));
+    assert_eq!(live_frames.len(), 6);
+    for (index, (live, free)) in live_frames.iter().zip(&free_frames).enumerate() {
+        assert_eq!(live[..4], free[..4], "frame {index}");
+        if index < 4 {
+            assert_eq!(live, free, "frame {index} is before the stop");
+        } else {
+            assert_ne!(live[4..], free[4..], "frame {index} carries the strip line");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&free);
+}

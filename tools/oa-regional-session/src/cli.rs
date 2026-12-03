@@ -3,6 +3,8 @@
 //! recomputes state and does not claim a live or distributed process checkpoint.
 
 use crate::input::NormalizedEvent;
+use crate::input_log::LogInput;
+use crate::input_log_file::FileLog;
 use crate::runtime::{
     regional_acknowledge_quarantine_before_commit, regional_adaptation_sha256, regional_frame_spec,
     regional_new_from_issued_package_with_audit_checkpoint,
@@ -94,6 +96,8 @@ pub struct QuarantineReleaseOptions {
     pub audit_log: PathBuf,
     pub audit_checkpoint: oa_audit_core::Checkpoint,
     pub principal_registry: oa_audit_core::PrincipalRegistry,
+    /// The registry file's bytes, which the pin covers; the input log carries them.
+    pub registry_text: Vec<u8>,
     pub principal: u64,
     pub time_ns: u64,
 }
@@ -1309,6 +1313,8 @@ struct SessionRequest<'a> {
     /// The radar half of a version-2 recording, if it is one. The session reads
     /// [`RadarSide::core_text`], not `bytes`, so radar cannot change what it computes.
     radar: Option<&'a crate::radar_input::RadarSide>,
+    /// Where to write the hash-chained input log (and `<path>.evidence`), if asked for.
+    input_log: Option<&'a Path>,
 }
 
 struct RuntimeConstruction {
@@ -1401,6 +1407,8 @@ struct SessionFrameContext<'runtime, 'input, 'data> {
     processed_warmup_frames: usize,
     /// Per-sensor radar counts and feed state, published each frame; `None` with no radar.
     radar: Option<crate::radar_input::RadarFrames<'input>>,
+    /// The input log; every input below is written to it before it is applied.
+    log: Option<&'runtime mut FileLog>,
 }
 
 fn validate_session_request(request: &SessionRequest<'_>) -> Result<(), String> {
@@ -1720,6 +1728,7 @@ fn load_session_auxiliary(
     request: &SessionRequest<'_>,
     runtime: &mut crate::runtime::RegionalRuntime,
     first_render_receipt_ns: i64,
+    mut log: Option<&mut FileLog>,
 ) -> Result<SessionAuxiliary, String> {
     let performance_data = request
         .performance
@@ -1734,7 +1743,12 @@ fn load_session_auxiliary(
                     "synthetic MSAW requires the explicit synthetic adaptation model".into(),
                 );
             }
-            crate::runtime::regional_enable_synthetic_msaw(runtime)?;
+            match log.as_deref_mut() {
+                Some(log) => {
+                    log.apply_strict(runtime, &LogInput::EnableSyntheticMsaw)?;
+                }
+                None => crate::runtime::regional_enable_synthetic_msaw(runtime)?,
+            }
             None
         }
         MsawSource::Manifest(path) => {
@@ -1750,7 +1764,16 @@ fn load_session_auxiliary(
                 return Err("MSAW startup evidence exceeds 2 MiB".into());
             }
             safety_data = Some(evidence);
-            crate::runtime::regional_enable_msaw(runtime, data)?;
+            match log {
+                Some(log) => {
+                    let cutoff_ms = first_render_receipt_ns / 1_000_000;
+                    let side = log.side_mut();
+                    side.msaw_manifest = Some(path.clone());
+                    side.msaw_loaded = Some((data, manifest_sha));
+                    log.apply_strict(runtime, &LogInput::EnableMsaw { cutoff_ms })?;
+                }
+                None => crate::runtime::regional_enable_msaw(runtime, data)?,
+            }
             Some(manifest_sha)
         }
     };
@@ -1987,6 +2010,7 @@ fn render_session_frames<'runtime, 'input, 'data>(
     output: &'runtime Path,
     options: RegionalSessionOptions,
     session_output: SessionOutput,
+    log: Option<&'runtime mut FileLog>,
 ) -> Result<SessionOutput, String> {
     let SessionOutput {
         manifest,
@@ -2011,25 +2035,26 @@ fn render_session_frames<'runtime, 'input, 'data>(
         processed_frames: 0,
         processed_warmup_frames: 0,
         radar: admission.radar.map(crate::radar_input::RadarFrames::new),
+        log,
     };
     if options.recorded_hour.is_some() {
         crate::runtime::regional_enable_ca_onsets(context.runtime)?;
     }
-    crate::runtime::regional_refuse_unlisted_rows(context.runtime, admission.rejected_unlisted)?;
+    refuse_unlisted(&mut context, admission.rejected_unlisted)?;
     let mut rejected = admission.rejected_rows.into_iter().peekable();
     let mut closed = 0_usize;
     loop {
         let batch = context.batches.next_batch()?;
         let Some(batch) = batch else { break };
         while let Some((row, _)) = rejected.next_if(|(_, before)| *before <= closed) {
-            crate::runtime::regional_refuse_row(context.runtime, row.line, row.kind)?;
+            refuse_row(&mut context, &row)?;
         }
         closed += 1;
         render_session_batch(&mut context, batch)?;
     }
     // Rows after the last batch closed belong to no later frame; count them for the report.
     for (row, _) in rejected {
-        crate::runtime::regional_refuse_row(context.runtime, row.line, row.kind)?;
+        refuse_row(&mut context, &row)?;
     }
     write_recorded_hour_outputs(&mut context)?;
     if let Some(radar) = context.radar.take() {
@@ -2046,18 +2071,133 @@ fn render_session_frames<'runtime, 'input, 'data>(
     })
 }
 
-fn run_session_cutoff(
+/// Rebuilds a session from the input log at `log` alone and returns one evidence line per record,
+/// the same lines a live run writes beside its log. With `check`, the lines must equal that
+/// live evidence file; the error names the first differing record.
+pub fn replay_input_log(
+    log: &Path,
+    source: &ModelSource,
+    safety: &MsawSource,
+    options: RegionalSessionOptions,
+    check: Option<&Path>,
+) -> Result<String, String> {
+    let request = SessionRequest {
+        bytes: b"",
+        output: log,
+        source,
+        safety,
+        performance: None,
+        options,
+        quarantine_release: None,
+        radar: None,
+        input_log: None,
+    };
+    let (cfg, profile) = session_profile_and_config(&request);
+    let runtime = construct_session_runtime(&request, cfg, profile)?.runtime;
+    replay_runtime_log(runtime, log, safety, check)
+}
+
+/// Replays the log at `log` into `runtime`, which the caller built the way the live run did.
+pub(crate) fn replay_runtime_log(
+    mut runtime: crate::runtime::RegionalRuntime,
+    log: &Path,
+    safety: &MsawSource,
+    check: Option<&Path>,
+) -> Result<String, String> {
+    let source = crate::input_log_file::open_log(log)?;
+    static REPLAYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = REPLAYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("oa-replay-{}-{serial}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|error| format!("replay audit directory: {error}"))?;
+    let mut side = crate::input_log::InputSide::in_dir(&dir);
+    if let MsawSource::Manifest(path) = safety {
+        side.msaw_manifest = Some(path.clone());
+    }
+    let replayed = match check {
+        Some(path) => crate::input_log_file::open_evidence(path).and_then(|live| {
+            crate::input_log_file::replay_check(&mut runtime, &mut side, source, live)
+                .map(|records| format!("replay matches live evidence: {records} records"))
+        }),
+        None => match crate::input_log_file::replay_lines_from(&mut runtime, &mut side, source) {
+            (_, Some(fault)) => Err(crate::input_log_file::fault_text(&fault)),
+            (lines, None) => Ok(lines.join("\n")),
+        },
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    replayed
+}
+
+/// Opens the input log when asked for, with the MSAW manifest path an audited replay needs.
+fn open_input_log(
+    request: &SessionRequest<'_>,
+    setup: &SessionRuntimeSetup,
+) -> Result<Option<FileLog>, String> {
+    request
+        .input_log
+        .map(|path| FileLog::create(path, regional_adaptation_sha256(&setup.runtime)))
+        .transpose()
+}
+
+fn refuse_unlisted(context: &mut SessionFrameContext<'_, '_, '_>, rows: u64) -> Result<(), String> {
+    match context.log.as_deref_mut() {
+        Some(log) => log
+            .apply_strict(context.runtime, &LogInput::RefuseUnlisted { rows })
+            .map(|_| ()),
+        None => crate::runtime::regional_refuse_unlisted_rows(context.runtime, rows),
+    }
+}
+
+fn refuse_row(
+    context: &mut SessionFrameContext<'_, '_, '_>,
+    row: &crate::runtime::RejectedRow,
+) -> Result<(), String> {
+    match context.log.as_deref_mut() {
+        Some(log) => {
+            let input = LogInput::RefuseRow {
+                line: row.line,
+                kind: row.kind,
+            };
+            log.apply_strict(context.runtime, &input).map(|_| ())
+        }
+        None => crate::runtime::regional_refuse_row(context.runtime, row.line, row.kind),
+    }
+}
+
+/// One cutoff step, through the input log when there is one.
+fn step_cutoff(
     context: &mut SessionFrameContext<'_, '_, '_>,
     batch: &ReceiptBatch,
 ) -> Result<Option<crate::runtime::RegionalFrame>, String> {
-    let frame = match context.performance_data {
+    if let Some(log) = context.log.as_deref_mut() {
+        let input = match context.performance_data {
+            Some(data) => LogInput::StepPerformance {
+                batch: batch.clone(),
+                envelopes: data.envelopes.clone(),
+                stamp: crate::commands::read_stamp(),
+            },
+            None => LogInput::Step {
+                batch: batch.clone(),
+                stamp: crate::commands::read_stamp(),
+            },
+        };
+        let applied = log.apply_strict(context.runtime, &input)?;
+        return Ok(applied.frame.map(|frame| *frame));
+    }
+    match context.performance_data {
         Some(data) => crate::runtime::regional_step_with_performance_optional(
             context.runtime,
             batch,
             &data.envelopes,
-        )?,
-        None => crate::runtime::regional_step_optional(context.runtime, batch)?,
-    };
+        ),
+        None => crate::runtime::regional_step_optional(context.runtime, batch),
+    }
+}
+
+fn run_session_cutoff(
+    context: &mut SessionFrameContext<'_, '_, '_>,
+    batch: &ReceiptBatch,
+) -> Result<Option<crate::runtime::RegionalFrame>, String> {
+    let frame = step_cutoff(context, batch)?;
     match frame {
         Some(frame) => {
             if context.options.recorded_hour.is_some() {
@@ -2072,14 +2212,7 @@ fn run_session_cutoff(
             let source_only_audit = crate::runtime::regional_last_cutoff_audit(context.runtime);
             merge_cutoff_audit_peaks(&mut context.hour_summary, source_only_audit);
             let declared_tick = empty_receipt_batch(batch.receipt_ns);
-            let frame = match context.performance_data {
-                Some(data) => crate::runtime::regional_step_with_performance_optional(
-                    context.runtime,
-                    &declared_tick,
-                    &data.envelopes,
-                )?,
-                None => crate::runtime::regional_step_optional(context.runtime, &declared_tick)?,
-            };
+            let frame = step_cutoff(context, &declared_tick)?;
             frame
                 .ok_or_else(|| "declared recorded-hour tick did not produce a frame".to_owned())
                 .map(Some)
@@ -2348,19 +2481,14 @@ fn write_recorded_hour_outputs(
     Ok(())
 }
 
-fn publish_session_output(
-    request: &SessionRequest<'_>,
-    setup: &mut SessionRuntimeSetup,
-    output: SessionOutput,
-) -> Result<(), String> {
-    let runtime = &mut setup.runtime;
-    let activation = &setup.activation;
-    let output_path = request.output;
-    let quarantine_release = request.quarantine_release;
-    let mut manifest = output.manifest;
-    let mut processor_report = output.processor_report;
-    if let Some(request) = quarantine_release {
-        let receipt = regional_acknowledge_quarantine_before_commit(
+/// The manual quarantine handoff, through the input log when there is one.
+fn acknowledge_quarantine(
+    request: &QuarantineReleaseOptions,
+    runtime: &mut crate::runtime::RegionalRuntime,
+    log: Option<&mut FileLog>,
+) -> Result<crate::runtime::QuarantineMaintenanceReceipt, String> {
+    let Some(log) = log else {
+        return regional_acknowledge_quarantine_before_commit(
             runtime,
             QuarantineMaintenanceRequest {
                 source: request.source,
@@ -2372,7 +2500,39 @@ fn publish_session_output(
                 time_ns: request.time_ns,
                 manual_handoff_ref: &request.manual_handoff_ref,
             },
-        )?;
+        );
+    };
+    let side = log.side_mut();
+    side.quarantine_audit_path = Some(request.audit_log.clone());
+    side.quarantine_chain = Some(request.audit_checkpoint);
+    let ack = crate::input_log_more::QuarantineAck {
+        identity: request.identity,
+        principal: request.principal,
+        time_ns: request.time_ns,
+        manual_handoff_ref: request.manual_handoff_ref.clone(),
+        registry: request.registry_text.clone(),
+    };
+    let applied = log.apply_strict(runtime, &LogInput::QuarantineAck(Box::new(ack)))?;
+    match applied.outcome {
+        crate::input_log::Outcome::Ack(receipt) => Ok(receipt),
+        _ => Err("quarantine handoff returned no receipt".into()),
+    }
+}
+
+fn publish_session_output(
+    request: &SessionRequest<'_>,
+    setup: &mut SessionRuntimeSetup,
+    output: SessionOutput,
+    log: Option<&mut FileLog>,
+) -> Result<(), String> {
+    let runtime = &mut setup.runtime;
+    let activation = &setup.activation;
+    let output_path = request.output;
+    let quarantine_release = request.quarantine_release;
+    let mut manifest = output.manifest;
+    let mut processor_report = output.processor_report;
+    if let Some(request) = quarantine_release {
+        let receipt = acknowledge_quarantine(request, runtime, log)?;
         let stats = regional_quarantine_stats(runtime)?;
         let report = format!(
             "OA_REGIONAL_QUARANTINE_MAINTENANCE\t1\nsource\t{:?}\nsource_instance\t{}\nitem_id\t{}\nreasons\t{}\nclock_domain_id\t{}\ncompleted_at_ns\t{}\nmanual_handoff_ref\t{}\naudit_count\t{}\naudit_tail\t{}\nsource_stats\t{stats:?}\n",
@@ -2467,7 +2627,11 @@ pub fn run_session_with_options_and_quarantine_release(
     quarantine_release: Option<&QuarantineReleaseOptions>,
 ) -> Result<(), String> {
     run_session_with_radar(
-        SessionInput { bytes, radar: None },
+        SessionInput {
+            bytes,
+            radar: None,
+            input_log: None,
+        },
         output,
         source,
         safety,
@@ -2486,6 +2650,8 @@ pub struct SessionInput<'a> {
     /// The split of a version-2 recording. The session computes from its ordinary rows alone
     /// and also publishes `radar-frames.tsv`.
     pub radar: Option<&'a crate::radar_input::RadarSide>,
+    /// Write every input to this new hash-chained log, and the per-record evidence beside it.
+    pub input_log: Option<&'a Path>,
 }
 
 /// As [`run_session_with_options_and_quarantine_release`], with the input's radar split.
@@ -2507,6 +2673,7 @@ pub fn run_session_with_radar(
         options,
         quarantine_release,
         radar: input.radar,
+        input_log: input.input_log,
     };
     validate_session_request(&request)?;
     let mut setup = prepare_session_runtime(&request)?;
@@ -2515,7 +2682,13 @@ pub fn run_session_with_radar(
     let first_render_receipt_ns = admission
         .batches
         .first_actual_or_declared_receipt_ns(&setup.runtime, admission.first_receipt_ns)?;
-    let auxiliary = load_session_auxiliary(&request, &mut setup.runtime, first_render_receipt_ns)?;
+    let mut log = open_input_log(&request, &setup)?;
+    let auxiliary = load_session_auxiliary(
+        &request,
+        &mut setup.runtime,
+        first_render_receipt_ns,
+        log.as_mut(),
+    )?;
     let output = initialize_session_output(&request, &setup, &admission, &auxiliary, budget)?;
     let rendered = render_session_frames(
         &mut setup,
@@ -2524,8 +2697,13 @@ pub fn run_session_with_radar(
         request.output,
         options,
         output,
+        log.as_mut(),
     )?;
-    publish_session_output(&request, &mut setup, rendered)
+    let published = publish_session_output(&request, &mut setup, rendered, log.as_mut());
+    if let Some(log) = log {
+        eprintln!("{}", log.finish().line());
+    }
+    published
 }
 
 #[cfg(test)]
@@ -2703,6 +2881,7 @@ mod recorded_hour_tests {
                 options,
                 quarantine_release: None,
                 radar: None,
+                input_log: None,
             };
 
             validate_session_request(&request).expect("valid session request");
@@ -3252,6 +3431,7 @@ mod recorded_hour_tests {
             processed_frames: 0,
             processed_warmup_frames: 0,
             radar: None,
+            log: None,
         };
         let frame = run_session_cutoff(&mut context, &batch)?
             .ok_or("recorded-hour source-only cutoff did not retain its scheduled tick")?;
@@ -3637,6 +3817,7 @@ mod recorded_hour_tests {
                 },
                 quarantine_release: None,
                 radar: None,
+                input_log: None,
             };
             let (_, selected) = session_profile_and_config(&request);
             selected.surveillance

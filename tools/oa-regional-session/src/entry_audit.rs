@@ -14,6 +14,11 @@ use std::fmt::Write as _;
 /// Local development principals: unit 1 and unit 2 are principals 1 and 2, role `operate`.
 const LOCAL_UNIT_REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\toperate\n";
 
+/// The text form of [`local_unit_registry`], which the input log carries.
+pub fn local_unit_registry_text() -> &'static [u8] {
+    LOCAL_UNIT_REGISTRY
+}
+
 /// The registry for the two local development units.
 pub fn local_unit_registry() -> Result<PrincipalRegistry, String> {
     oa_audit_core::parse_principal_registry(LOCAL_UNIT_REGISTRY)
@@ -32,6 +37,16 @@ pub enum EntryResult<'a> {
 
 /// One entry to record. `prior` is `None` when the entry was refused before the flight view was read.
 // A7.2: cold struct, size guard waived; one per entry.
+/// The wall and monotonic clock readings an entry's audit record carries. Read once by the
+/// outer edge (the live session, the console or the CLI) and logged with the cutoff that holds
+/// the entry; dispatch and replay take them as given and read no clock.
+// A7.2: cold struct, size guard waived; one per cutoff.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stamp {
+    pub wall_ms: i64,
+    pub monotonic_ns: u64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct EntryRecord<'a> {
     pub actor_unit: u32,
