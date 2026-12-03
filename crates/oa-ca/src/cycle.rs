@@ -1278,6 +1278,14 @@ mod stage_timing_tests {
                 st.origin_vel.resize(st.obs.len(), None);
                 st.cands.clear();
                 grid_scan(&mut st, &mut stats);
+                let scan_end = Instant::now();
+                let new_cands = st.cands.clone();
+                st.cands.clear();
+                let mut old_stats = CycleStats::default();
+                let o0 = Instant::now();
+                crate::grid::before_hoist::grid_scan(&mut st, &mut old_stats);
+                let old_scan = o0.elapsed();
+                assert_eq!(st.cands, new_cands);
                 let t3 = Instant::now();
                 let n_eval = st.cands.len().min(st.cfg.eval_budget);
                 sort_for_evaluation(&mut st, n_eval);
@@ -1304,11 +1312,12 @@ mod stage_timing_tests {
                 let whole = u0.elapsed();
                 let ms = |a: Instant, b: Instant| b.duration_since(a).as_secs_f64() * 1e3;
                 report.push_str(&format!(
-                    "{name} rep{rep} cands={} load {:.3} grid_build {:.3} grid_scan {:.3} sort {:.3} evaluate {:.3} whole_cycle {:.3}\n",
+                    "{name} rep{rep} cands={} load {:.3} grid_build {:.3} grid_scan {:.3} old_grid_scan {:.3} sort {:.3} evaluate {:.3} whole_cycle {:.3}\n",
                     stats.candidates,
                     ms(t0, t1),
                     ms(t1, t2),
-                    ms(t2, t3),
+                    ms(t2, scan_end),
+                    old_scan.as_secs_f64() * 1e3,
                     ms(t3, t4),
                     ms(t4, t5),
                     whole.as_secs_f64() * 1e3
