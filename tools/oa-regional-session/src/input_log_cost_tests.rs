@@ -282,7 +282,7 @@ fn stage_table(aircraft: usize, warmup: u32, frames: u32) -> String {
             frame.surveillance.frame_sha256
         );
         open_alerts = open_alerts.max(frame.surveillance.ca_open.len());
-        if breakdown.is_empty() {
+        if index + 1 == batches.len() {
             breakdown = debug_breakdown(frame);
         }
         if index >= warmup as usize {
@@ -386,7 +386,12 @@ fn debug_breakdown(frame: &crate::runtime::RegionalFrame) -> String {
     rows.sort_by_key(|row| std::cmp::Reverse(row.1));
     let total = text_len(frame);
     let mut out = format!("  Debug text per field, total {total} bytes (largest first):\n");
-    for (name, len) in rows.iter().take(14) {
+    let listed: usize = rows.iter().map(|row| row.1).sum();
+    out.push_str(&format!(
+        "    (sum of the listed fields {listed}, not listed {})\n",
+        total.saturating_sub(listed)
+    ));
+    for (name, len) in rows.iter().take(20) {
         out.push_str(&format!("    {name:<34} {len:>10}\n"));
     }
     let growing: Vec<String> = rows
