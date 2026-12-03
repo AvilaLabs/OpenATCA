@@ -154,6 +154,27 @@ pub fn to_local(p: &Plane, g: Geo) -> Option<Local> {
     })
 }
 
+/// The plane back to degrees: the exact inverse of [`to_local`]'s formulas, for a position in the
+/// plane's own extent. `None` for a non-finite input or a point whose distance from the origin
+/// exceeds [`EXTENT_M`], so a position it gives is one [`to_local`] would accept.
+pub fn to_geo(p: &Plane, l: Local) -> Option<Geo> {
+    if !(l.east_m.is_finite() && l.north_m.is_finite()) {
+        return None;
+    }
+    if !(0.0..=EXTENT_M * EXTENT_M).contains(&(l.east_m * l.east_m + l.north_m * l.north_m)) {
+        return None;
+    }
+    let north0 = l.north_m - p.half_curv * l.east_m * l.east_m;
+    let dlat = north0 / p.m_per_deg_lat;
+    let dlat_rad = dlat * (core::f64::consts::PI / 180.0);
+    let dlon = l.east_m / (p.m_per_deg_lon * (1.0 - p.tan_lat0 * dlat_rad));
+    let geo = Geo {
+        lat_deg: p.lat0_deg + dlat,
+        lon_deg: p.lon0_deg + dlon,
+    };
+    (geo.lat_deg.is_finite() && geo.lon_deg.is_finite()).then_some(geo)
+}
+
 /// Map true east/north ground velocity at `g` to the airport plane's coordinate derivative.
 /// Position and velocity must use the same coordinate frame when an airport-plane axis is applied.
 pub fn true_velocity_to_local(p: &Plane, g: Geo, east_mps: f64, north_mps: f64) -> Option<Local> {

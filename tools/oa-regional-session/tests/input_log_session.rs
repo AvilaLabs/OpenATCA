@@ -25,6 +25,7 @@ fn options(profile: RegionalCliProfile) -> RegionalSessionOptions {
         review_view: None,
         display: Default::default(),
         route_conform: None,
+        crda: None,
     }
 }
 
@@ -156,6 +157,7 @@ fn the_committed_real_excerpt_through_the_cli_replays_from_its_file() {
         review_view: None,
         display: Default::default(),
         route_conform: None,
+        crda: None,
     };
     let log = dir.join("input.oalog");
     run_session_with_radar(
@@ -237,6 +239,7 @@ fn the_whole_five_minute_excerpt_through_the_cli_replays_from_its_file() {
         review_view: None,
         display: Default::default(),
         route_conform: None,
+        crda: None,
     };
     let log = dir.join("input.oalog");
     run_session_with_radar(

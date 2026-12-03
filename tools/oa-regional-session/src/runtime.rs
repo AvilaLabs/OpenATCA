@@ -345,6 +345,8 @@ pub struct RegionalRuntime {
     /// The sectors and which position holds each; present only when the run gave a sector config
     /// (OA-FLT-063).
     sectors: Option<Box<crate::sectors::SectorSession>>,
+    /// The converging-runway ghosts; present only when the run gave a CRDA config (OA-DSP-130).
+    crda: Option<Box<crate::crda_session::CrdaSession>>,
     /// Inputs applied without a record since the input log stopped; the strip says so from the
     /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
     log_stopped: Option<u64>,
@@ -549,6 +551,7 @@ impl RegionalRuntime {
             entry_stamp: self.entry_stamp,
             holds: self.holds.clone(),
             sectors: self.sectors.clone(),
+            crda: self.crda.clone(),
             log_stopped: self.log_stopped,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
@@ -2312,6 +2315,45 @@ pub fn regional_sector_position_known(
         .map(|sectors| sectors.has_position(position))
 }
 
+/// Gives the session its converging-runway ghosts from the caller's config (OA-DSP-130). Without
+/// this nothing is evaluated or reserved. A second call is refused, and so is a pair whose region
+/// does not fit its local plane.
+pub fn regional_enable_crda(
+    runtime: &mut RegionalRuntime,
+    config: &crate::crda_session::CrdaConfig,
+) -> Result<(), String> {
+    if runtime.crda.is_some() {
+        return Err("crda config is already set".into());
+    }
+    runtime.crda = Some(crate::crda_session::CrdaSession::new(config)?);
+    Ok(())
+}
+
+/// The digest of the CRDA config the session runs under, `None` without one.
+pub fn regional_crda_config_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    runtime.crda.as_deref().map(|c| c.config_sha256())
+}
+
+/// The last frame's ghosts and their counts, `None` when the run gave no CRDA config.
+pub fn regional_crda_frame(runtime: &RegionalRuntime) -> Option<&crate::crda_session::CrdaFrame> {
+    runtime.crda.as_deref().map(|c| c.frame())
+}
+
+/// Checks the digest of the CRDA config a log was written under against this session's. A session
+/// with none refuses, naming that.
+pub(crate) fn regional_check_crda_config(
+    runtime: &RegionalRuntime,
+    logged: &[u8; 32],
+) -> Result<(), String> {
+    match runtime.crda.as_deref() {
+        Some(crda) => crda.check_config(logged),
+        None => Err(format!(
+            "the log was written under crda config {} and this session was given none",
+            oa_sha256::to_hex(logged)
+        )),
+    }
+}
+
 /// The digest of the sector config the session runs under, `None` without sectors.
 pub fn regional_sector_config_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
     runtime.sectors.as_deref().map(|s| s.config_sha256())
@@ -2724,6 +2766,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         entry_stamp: crate::entry_audit::Stamp::default(),
         holds: None,
         sectors: None,
+        crda: None,
         log_stopped: None,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
@@ -3539,6 +3582,9 @@ fn execute(
         u32::try_from(flight_data.iter().filter(|view| view.address > 0).count())
             .unwrap_or(u32::MAX);
     runtime.final_monitor_display = runtime.final_monitor.evaluate(&surveillance);
+    if let Some(crda) = runtime.crda.as_deref_mut() {
+        crda.evaluate(&surveillance);
+    }
     let conflict_probe = {
         let mut workspace = runtime
             .probe_workspace
