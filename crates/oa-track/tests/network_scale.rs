@@ -853,6 +853,43 @@ fn forensics_do_not_change_what_the_denial_rules_do() {
     }
 }
 
+/// In a full run, a plot that rule 3 sends to the alternate track is applied to that track's key:
+/// the forensic row (selected and alternate key are the same only for a moved plot) matches an
+/// assignment of the same plot to the same key. Rule 2 moves none.
+// REQ: OA-TRK-175
+#[test]
+fn the_alternate_key_receives_the_plot_rule_3_sends_to_it() {
+    let moved = |rule: u8| {
+        let mut n = 0;
+        for seed in twin_seeds() {
+            let (x, y) = scatter_start(seed);
+            set_variant(Some(rule));
+            set_forensics(true);
+            let r = noisy_run(&[noisy_flight(x, y)]);
+            set_forensics(false);
+            set_variant(None);
+            let fo = &r.forensics;
+            for i in 0..fo.t_ns.len() {
+                if fo.action[i] != FORENSIC_APPLIED || fo.selected_key[i] != fo.alternate_key[i] {
+                    continue;
+                }
+                n += 1;
+                let a = &r.assign;
+                let got = (0..a.key.len()).any(|j| {
+                    a.t_ns[j] == fo.t_ns[i]
+                        && a.radar[j] == fo.radar[i]
+                        && a.label[j] == fo.label[i]
+                        && a.key[j] == fo.alternate_key[i]
+                });
+                assert!(got, "rule {rule} seed {seed} row {i}");
+            }
+        }
+        n
+    };
+    assert_eq!(moved(2), 0);
+    assert!(moved(3) > 0);
+}
+
 /// One aircraft seen by five staggered radars with noise: neither twin key may go longer than two
 /// scans between plots while the radars keep reporting it. Red with the hold as it is (V0).
 // REQ: OA-TRK-175, OA-TRK-291
