@@ -379,6 +379,13 @@
 - **OA-TRK-323** Anonymous radar candidates retain their own source-local track hypotheses at confirmation.
   Proximity to another radar's track and equal, absent or conflicting Mode A codes never cancel a
   candidate, suppress its free plots or establish duplicate aircraft identity.
+  This covers a candidate that reaches confirmation. Known limit, measured on synthetic traffic at
+  20,000 ft (3 noise seeds each): when two aircraft are 1 NM apart or less, each is seen by only one radar, and
+  one has a track a scan or more before the other, the second aircraft's plots pass the gate of the
+  first one's track and are applied to it. The second aircraft never gets a track, and no counter or
+  flag of its own says so. It happened in 12 of 12 such runs at 0.5 and 1 NM, in 1 of 6 runs where both
+  confirmed in one second, and in none at 2 NM or more. `close_pair_each_seen_by_one_radar_report`
+  shows it.
 - **OA-TRK-324** `O_IDENTITY_UNCONFIRMED` (16) marks every row whose key is not a confirmed aircraft
   address.
   - **Radar-only keys.** Every emitted or predicted row keyed in the reserved radar-only

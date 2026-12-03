@@ -22,6 +22,7 @@ it first.
 
 | Found | Defect | Method | Fix |
 |---|---|---|---|
+| 2026-12-02 | Two close aircraft (1 NM or less), each seen by only one radar: the second one's plots are applied to the first one's track, so it never gets a track and nothing says so | Unit or integration test (a report test written to find why one aircraft gets two radar-only tracks) | Open; stated as a limit in OA-TRK-323 |
 | 2026-12-02 | The altitude check and the ownership mark used an assigned altitude, interim altitude or owner that the source had marked in doubt, against OA-FLT-045 | Review (reading the code to write a test for a surviving mutant; mutation testing did not name it) | On `wip/after-next`, in the next train |
 | 2026-12-02 | One radar-only aircraft with two tracks: every plot fits both, so every plot is held and both tracks starve (capacity target 22: 13 plots held in a row) | Scale run (64-radar fusion, synthetic traffic) | Open, variants being measured on `wip/cap-fusion` |
 | 2026-12-02 | A sector change could leave a flight with nobody working it and no flag: one accepted early by a position that then closes, and an open handoff toward a sector that moves | Review (of the new library) | b6f6036, in `wip/fourth` |
