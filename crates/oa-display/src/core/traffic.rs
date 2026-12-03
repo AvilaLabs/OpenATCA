@@ -48,7 +48,7 @@
 //! line alone, or nothing when no doubt is active. No block level drops a doubt tag.
 //!
 //! A target with an alert has a red tag at the top left of its data block, a row above line 1: `CA`
-//! for a conflict alert, `LA` for a terrain warning, `ALT` for an altitude deviation ([`BlockAlertMark`], [`build_traffic_marked`]).
+//! for a conflict alert, `LA` for a terrain warning, `ALT` for an altitude deviation, `RTE` for a route deviation ([`BlockAlertMark`], [`build_traffic_marked`]).
 //! The block's own colour does not change. An unacknowledged tag flashes, with [`Flash`] the
 //! frame's phase; an acknowledged one is solid, and a static frame draws every tag solid.
 //!
@@ -1220,6 +1220,8 @@ pub struct BlockAlertMark {
     pub terrain: AlertState,
     /// The altitude deviation (a level bust) tag, beside `CA` and `LA`, never in place of them.
     pub altitude: AlertState,
+    /// The route conformance tag (`RTE`), after `ALT`, never in place of any other.
+    pub route: AlertState,
 }
 
 /// How an unacknowledged tag is drawn in this frame.
@@ -2114,6 +2116,10 @@ fn draw_emergency_word(
 /// level-bust tag, so this is a placeholder to be replaced by the ERAM one.
 const ALT_DEVIATION_TAG: &str = "ALT";
 
+/// The tag of a route deviation (OA-DSP-126). GUESS: no ERAM reference names a text for it; our
+/// own placeholder, as for `ALT`.
+const ROUTE_DEVIATION_TAG: &str = "RTE";
+
 /// The alert tags that show in this frame, as the row of text above the block, or an empty text.
 /// True when the altitude-deviation tag is among them.
 fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash) -> bool {
@@ -2129,6 +2135,7 @@ fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash)
         (mark.conflict, "CA"),
         (mark.terrain, "LA"),
         (mark.altitude, ALT_DEVIATION_TAG),
+        (mark.route, ROUTE_DEVIATION_TAG),
     ] {
         if shown(state) {
             altitude |= tag == ALT_DEVIATION_TAG;

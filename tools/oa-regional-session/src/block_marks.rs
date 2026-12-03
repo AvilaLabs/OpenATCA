@@ -37,6 +37,7 @@ fn mark(by_address: &mut BTreeMap<u32, BlockAlertMark>, address: u32) -> &mut Bl
         conflict: AlertState::None,
         terrain: AlertState::None,
         altitude: AlertState::None,
+        route: AlertState::None,
     })
 }
 
@@ -72,7 +73,7 @@ fn ownership_marks(
 ///
 /// - `conflicts` are the open conflict alerts the frame draws: both aircraft of each take `CA`.
 /// - `terrain` are the addresses of the open terrain warnings the frame lists: each takes `LA`.
-/// - `altitude` are the altitude-deviation tags already decided (`ALT`).
+/// - `altitude` are the altitude-deviation (`ALT`) and route-deviation (`RTE`) tags already decided.
 /// - `policies` carry the assigned and interim altitudes of the corroborated flight views; a
 ///   policy with no assigned altitude gives no altitude form.
 /// - `scope_unit` is the position this scope is; the policies' owners are marked against it.
@@ -95,7 +96,14 @@ pub(crate) fn scene_marks(
         mark(&mut by_address, address).terrain = AlertState::Unacknowledged;
     }
     for deviation in altitude {
-        mark(&mut by_address, deviation.address).altitude = deviation.altitude;
+        let entry = mark(&mut by_address, deviation.address);
+        // An entry names the tags it sets: a tag it leaves `None` keeps what is already there.
+        if deviation.altitude != AlertState::None {
+            entry.altitude = deviation.altitude;
+        }
+        if deviation.route != AlertState::None {
+            entry.route = deviation.route;
+        }
     }
     let mut assigned: Vec<AssignedAltitude> = policies
         .iter()
@@ -159,6 +167,7 @@ mod tests {
             conflict: AlertState::None,
             terrain: AlertState::None,
             altitude: AlertState::Acknowledged,
+            route: AlertState::None,
         };
         let marks = scene_marks(&[], [9, 7].into_iter(), &[alt], &[], None);
         let tags: Vec<_> = marks

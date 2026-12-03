@@ -316,6 +316,8 @@ pub struct RegionalSessionOptions {
     pub profile: RegionalCliProfile,
     pub recorded_hour: Option<RecordedHourWindow>,
     pub review_view: Option<RegionalReviewView>,
+    /// The route conformance settings (OA-FLT-062); `None` leaves the feature off.
+    pub route_conform: Option<crate::route_conform::RouteConformSetup>,
 }
 
 pub const fn regional_cli_profile_id(profile: RegionalCliProfile) -> &'static str {
@@ -1297,6 +1299,7 @@ pub fn run_session_with_profile_options_and_quarantine_release(
             profile: selected_profile,
             recorded_hour: None,
             review_view: None,
+            route_conform: None,
         },
         quarantine_release,
     )
@@ -1764,7 +1767,7 @@ fn load_session_auxiliary(
                 return Err("MSAW startup evidence exceeds 2 MiB".into());
             }
             safety_data = Some(evidence);
-            match log {
+            match log.as_deref_mut() {
                 Some(log) => {
                     let cutoff_ms = first_render_receipt_ns / 1_000_000;
                     let side = log.side_mut();
@@ -1777,6 +1780,14 @@ fn load_session_auxiliary(
             Some(manifest_sha)
         }
     };
+    if let Some(setup) = request.options.route_conform {
+        match log {
+            Some(log) => {
+                log.apply_strict(runtime, &LogInput::EnableRouteConform(setup))?;
+            }
+            None => crate::runtime::regional_enable_route_conform(runtime, setup)?,
+        }
+    }
     Ok(SessionAuxiliary {
         performance_data,
         safety_data,
@@ -1915,6 +1926,12 @@ fn build_session_settings(
     }
     settings.push_str("traffic_block_policy\tzau-correlated-blocks-v1\n");
     settings.push_str(&review_view_settings(options.review_view, cfg, profile));
+    if let Some(setup) = options.route_conform {
+        settings.push_str(&format!(
+            "route_conform\tlimit_mm={} raise_after={} clear_after={} gap_s={} work_cap={}\n",
+            setup.limit_mm, setup.raise_after, setup.clear_after, setup.gap_s, setup.work_cap
+        ));
+    }
     settings.push_str(match safety {
         MsawSource::Disabled => "msaw\tUNAVAILABLE_NOT_CONFIGURED\n",
         MsawSource::Synthetic => "msaw\tPUBLIC_SYNTHETIC_FLOOR_WEATHER\n",
@@ -2862,6 +2879,7 @@ mod recorded_hour_tests {
                 recorded_hour: (profile == RegionalCliProfile::RecordedHourRendered)
                     .then_some(window),
                 review_view: None,
+                route_conform: None,
             };
             let input_event = event(start + second, 1);
             let bytes = crate::recordings::serialize_recorded_events(&[input_event])
@@ -3422,6 +3440,7 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::RecordedHourRendered,
                 recorded_hour: Some(window),
                 review_view: None,
+                route_conform: None,
             },
             manifest: String::new(),
             frame_count: window.frame_count(),
@@ -3736,6 +3755,7 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::RecordedHourRendered,
                 recorded_hour: Some(window),
                 review_view: None,
+                route_conform: None,
             },
             None,
         )
@@ -3814,6 +3834,7 @@ mod recorded_hour_tests {
                     profile,
                     recorded_hour: None,
                     review_view: Some(view),
+                    route_conform: None,
                 },
                 quarantine_release: None,
                 radar: None,
@@ -3910,6 +3931,7 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::Default,
                 recorded_hour: None,
                 review_view: Some(RegionalReviewView::OrdCentered),
+                route_conform: None,
             },
             None,
         )
@@ -4017,6 +4039,7 @@ mod recorded_hour_tests {
                 profile: RegionalCliProfile::RecordedHourRendered,
                 recorded_hour: Some(window),
                 review_view: None,
+                route_conform: None,
             },
             None,
         )

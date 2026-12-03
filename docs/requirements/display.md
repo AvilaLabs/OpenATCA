@@ -1061,6 +1061,16 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Open.** A data block can be drawn over the stamp line, and an alert mark can stand under an alert list row. The
     first needs a change to two pinned pictures, so it waits for the owner.
 
+- **OA-DSP-126** An aircraft whose route conformance alert is raised (OA-FLT-062) carries a solid red `RTE` on its data
+  block, after `ALT`, beside `CA` and `LA` and never in place of them. It is drawn only when an alert is raised, so a
+  frame without one is the same pixels as before.
+  - **Status.** With the feature on, the track-loss row names the alerts raised (`ROUTE ALERTS 2`) and, when any flight
+    was put off, how many (`ROUTE CHECK 40 PUT OFF`). With it off the row is as before. A row too long is cut to its width.
+  - **Open.** The scope has no place for an alert of this kind apart from the data block (the alert lists hold only
+    conflict and terrain alerts). An aircraft whose block is not drawn shows the alert only in the count. A list for it
+    waits for the owner.
+  - **Limits.** The text `RTE` is our own choice. The tag is display only and reaches no alert decision.
+
 ## Controller interaction (oa-display)
 
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.

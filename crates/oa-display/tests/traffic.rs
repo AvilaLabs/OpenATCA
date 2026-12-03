@@ -2310,6 +2310,7 @@ fn mark(address: u32, conflict: AlertState, terrain: AlertState) -> BlockAlertMa
         conflict,
         terrain,
         altitude: AlertState::None,
+        route: AlertState::None,
     }
 }
 
@@ -2428,6 +2429,7 @@ fn an_altitude_deviation_tag_stands_beside_ca_and_la_and_is_counted() {
         conflict,
         terrain,
         altitude,
+        route: AlertState::None,
     };
     let rows = |m: BlockAlertMark, f: Flash| -> (Vec<String>, u32, u32) {
         let (l, st, _) = draw_marked(&[m], f);
@@ -3518,6 +3520,7 @@ fn a_list_of_marks_holds_at_most_the_largest_number_of_targets() {
                 conflict: AlertState::Unacknowledged,
                 terrain: AlertState::None,
                 altitude: AlertState::None,
+                route: AlertState::None,
             })
             .collect();
         let mut set = targets_new(1).unwrap();
@@ -3736,6 +3739,7 @@ fn ca_la_alt_ci_and_dup_all_show_on_one_block() {
         conflict: on,
         terrain: on,
         altitude: on,
+        route: AlertState::None,
     }];
     let mut spans = block_spans_new(2);
     let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
@@ -3928,4 +3932,51 @@ fn the_notice_rows_sit_where_the_notice_size_puts_them_by_number() {
     // The proj() frame is 600 px high. Row 0 is 22 px from the bottom (22 + 5 * 7 / 6 = 27 at 17 px).
     assert_eq!(draw(None), (600 - 22) * 16);
     assert_eq!(draw(Some(17)), (600 - 27) * 16);
+}
+
+// REQ: OA-DSP-126
+#[test]
+fn the_rte_tag_follows_alt_and_a_frame_without_it_is_unchanged() {
+    let (none, unack, ack) = (
+        AlertState::None,
+        AlertState::Unacknowledged,
+        AlertState::Acknowledged,
+    );
+    let with = |conflict, altitude, route| BlockAlertMark {
+        address: 1,
+        conflict,
+        terrain: AlertState::None,
+        altitude,
+        route,
+    };
+    let rows = |m: BlockAlertMark, f: Flash| -> (Vec<String>, u32, u32) {
+        let (l, st, _) = draw_marked(&[m], f);
+        let tags = texts_of(&l)
+            .into_iter()
+            .filter(|t| t.2 == pal::ALERT)
+            .map(|t| t.0)
+            .filter(|t| t.contains("CA") || t.contains("ALT") || t.contains("RTE"))
+            .collect();
+        (tags, st.alert_tags, st.altitude_deviation_tracks)
+    };
+    // After ALT, beside CA, never in place of either; the altitude count is not the route's.
+    assert_eq!(
+        rows(with(unack, unack, unack), Flash::Static),
+        (vec!["CA ALT RTE".to_owned()], 1, 1)
+    );
+    assert_eq!(
+        rows(with(none, none, ack), Flash::Static),
+        (vec!["RTE".to_owned()], 1, 0)
+    );
+    assert_eq!(rows(with(unack, none, ack), Flash::Static).0, ["CA RTE"]);
+    // The off phase leaves out an unacknowledged tag and keeps an acknowledged one.
+    assert_eq!(
+        rows(with(none, none, unack), Flash::Off).0,
+        Vec::<String>::new()
+    );
+    assert_eq!(rows(with(none, none, ack), Flash::Off).0, ["RTE"]);
+    // No route mark: the picture is the one drawn with no altitude or route mark at all.
+    let plain = draw_marked(&[with(unack, none, none)], Flash::Static).0;
+    let before = draw_marked(&[mark(1, unack, none)], Flash::Static).0;
+    assert_eq!(texts_of(&plain), texts_of(&before));
 }
