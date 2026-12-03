@@ -6694,6 +6694,9 @@ fn declutter_blocks(
     grid: &mut BlockGrid,
 ) -> Result<usize, String> {
     let projection = pass.projection;
+    // Cached groups are those the last pass on this grid placed, with the same symbol centres, so
+    // the symbol table that pass built still holds; a frame's first pass has none and builds it.
+    let symbols_unchanged = !cached_groups.is_empty();
     let groups = if cached_groups.is_empty() {
         collect_block_groups(list, projection, pass.targets, pass.symbol_only, pass.spans)?
     } else {
@@ -6704,17 +6707,11 @@ fn declutter_blocks(
     let mut map_rows = collect_map_text_rows(list)?;
     let symbols: Vec<_> = groups.iter().map(|group| group.center).collect();
     let symbol_boxes: Vec<_> = symbols.iter().map(|&at| symbol_bounds(at)).collect();
-    grid.begin(projection.width, projection.height)?;
+    grid.begin_keeping_symbols(projection.width, projection.height)?;
     for (id, &bounds) in priority_obstacles.iter().enumerate() {
         grid.insert(BLOCK_KIND_PRIORITY, id, bounds)?;
     }
-    for (id, &bounds) in symbol_boxes.iter().enumerate() {
-        // The symbols the table cannot hold (a box reaching past the frame's margins) are listed.
-        if !grid.add_symbol(bounds)? {
-            grid.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
-        }
-    }
-    grid.finish_symbols()?;
+    grid.list_symbols(&symbol_boxes, symbols_unchanged)?;
     for (id, &(_, bounds)) in map_rows.iter().enumerate() {
         grid.insert(BLOCK_KIND_LABEL, id, bounds)?;
     }
