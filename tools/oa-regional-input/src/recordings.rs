@@ -3622,6 +3622,12 @@ fn ascii_trimmed(bytes: &[u8]) -> Result<String, AdapterError> {
 
 /// Fixtures shared with the session crate's runtime tests (feature `test-support`).
 #[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 pub mod test_support {
     use super::{adapt_recorded_frames, RecordedAdaptation, RecordedFrame};
     use crate::recordings_reader::RecordingCounts;

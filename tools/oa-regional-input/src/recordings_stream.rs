@@ -1801,6 +1801,12 @@ fn flush_watermarked_groups(
 
 /// Fixture writers shared with the session crate's runtime tests (feature `test-support`).
 #[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 pub mod test_support {
     use std::error::Error;
     use std::fs;
