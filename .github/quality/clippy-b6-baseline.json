@@ -57,6 +57,7 @@
     "oa-tar": {"too_many_lines":0,"too_many_arguments":0},
     "oa-tbfm": {"too_many_lines":0,"too_many_arguments":0},
     "oa-techops": {"too_many_lines":5,"too_many_arguments":0},
+    "oa-terminal-aids": {"too_many_lines":0,"too_many_arguments":0},
     "oa-tfms": {"too_many_lines":2,"too_many_arguments":0},
     "oa-tiff": {"too_many_lines":1,"too_many_arguments":0},
     "oa-time-window": {"too_many_lines":0,"too_many_arguments":0},

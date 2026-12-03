@@ -1020,6 +1020,23 @@ frame of their feed has been fed (as the ADS-B table is).
     which many aircraft may share (FAA JO 7110.66H and JO 7110.65BB).
   - **Limits.** The 30 s is a placeholder and the text `DUP` is our own choice. The mark changes no
     association, and a frame without a duplicate is the same as before the mark existed.
+- **OA-DSP-120** A converging-runway ghost is the point on the other approach at the aircraft's own distance back
+  along the course and its own signed lateral offset (right of the course is positive), plus the stagger distance
+  when that mode is chosen. This is a library (oa-terminal-aids): no product program draws it yet.
+  - **Region.** There is a ghost only when the aircraft is inside its own approach's region, both edges included.
+    Otherwise there is none. The ghost is not tested against the other region.
+  - **Refusals.** A value that is not finite or is out of range is refused by its own name and counted, never
+    reported as no ghost. The checks are in the order position, own approach, other approach, mode.
+  - **Limits.** The region sizes, the limits and the stagger are the caller's. They are our own, not FAA values.
+- **OA-DSP-121** On one final, each aircraft but the nearest the threshold is compared with the aircraft next ahead of
+  it by distance, and the pair is reported as clear, below its required separation now, or below it within the
+  horizon at the current closure rate. Exactly the requirement is not below it.
+  - **Order.** Aircraft at the same distance are ordered by a key the caller gives, so the input order never
+    matters. Two with the same key are refused.
+  - **Capacity.** 16 aircraft are accepted and a seventeenth is refused and counted, never left out.
+  - **Limits.** The caller gives the required separation of every pair used and the horizon; there is no wake
+    table here. Only the aircraft next ahead is compared. A requirement behind a heavier aircraft further ahead is
+    not checked, so the caller must not treat a clear pair as clear of all wake. No product program runs this yet.
 
 ## Controller interaction (oa-display)
 

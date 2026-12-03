@@ -1107,7 +1107,9 @@
     "OA-FLT-050",
     "OA-FLT-051",
     "OA-FLT-052",
-    "OA-FLT-053"
+    "OA-FLT-053",
+    "OA-DSP-120",
+    "OA-DSP-121"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -5277,7 +5279,8 @@
         "OA-ENC-023",
         "OA-CA-060",
         "OA-RWY-030",
-        "OA-CA-061"
+        "OA-CA-061",
+        "OA-DSP-121"
       ],
       "source_refs": [
         {
@@ -5666,6 +5669,16 @@
           "requirement_id": "OA-CA-061",
           "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
           "test_name": "a_suppression_whose_track_was_lost_is_audited_as_track_lost"
+        },
+        {
+          "requirement_id": "OA-DSP-121",
+          "file": "crates/oa-terminal-aids/tests/in_trail.rs",
+          "test_name": "sweep_of_20000_cases_matches_the_reference"
+        },
+        {
+          "requirement_id": "OA-DSP-121",
+          "file": "crates/oa-terminal-aids/tests/in_trail.rs",
+          "test_name": "full_capacity_is_accepted_and_one_more_is_refused"
         }
       ],
       "proof_refs": [
@@ -9745,7 +9758,8 @@
         "OA-MATH-037",
         "OA-MATH-038",
         "OA-MATH-039",
-        "OA-RWY-014"
+        "OA-RWY-014",
+        "OA-DSP-120"
       ],
       "source_refs": [
         {
@@ -10077,6 +10091,16 @@
           "requirement_id": "OA-RWY-014",
           "file": "crates/oa-runway/src/final_monitor.rs",
           "test_name": "kord_parallel_pair_uses_public_runway_geometry"
+        },
+        {
+          "requirement_id": "OA-DSP-120",
+          "file": "crates/oa-terminal-aids/tests/crda.rs",
+          "test_name": "sweep_of_20000_cases_matches_the_reference"
+        },
+        {
+          "requirement_id": "OA-DSP-120",
+          "file": "crates/oa-terminal-aids/tests/crda.rs",
+          "test_name": "each_condition_alone_gives_no_ghost"
         }
       ],
       "proof_refs": [
@@ -19956,6 +19980,18 @@
       "function": "sector_combine_and_split",
       "hazard_id": "HZ-COORDINATION-001",
       "rationale": "A change that silently left out flights or sectors past a limit would orphan them."
+    },
+    {
+      "id": "OA-DSP-120",
+      "function": "terminal_aids",
+      "hazard_id": "HZ-GEOMETRY-001",
+      "rationale": "A ghost at the wrong place would space an aircraft against a point that is not there."
+    },
+    {
+      "id": "OA-DSP-121",
+      "function": "terminal_aids",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "A pair reported clear while below its required separation, or left out, would hide a loss of separation."
     }
   ],
   "unresolved_requirement_assessments": []
