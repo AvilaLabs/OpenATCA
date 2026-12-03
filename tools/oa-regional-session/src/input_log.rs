@@ -145,6 +145,9 @@ pub enum LogInput {
     QuarantineAck(Box<QuarantineAck>),
     /// One controller entry on the table of holds, audited on the entry chain.
     Hold(HoldCommand),
+    /// Turns the route conformance on with the run's settings (OA-FLT-062), logged once before
+    /// the first step so a replay judges the same flights.
+    EnableRouteConform(crate::route_conform::RouteConformSetup),
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -274,6 +277,15 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             encode_hold_command(enc, command);
             23
         }
+        // Tag 23 is the hold's.
+        LogInput::EnableRouteConform(setup) => {
+            enc.u32(setup.limit_mm);
+            enc.u8(setup.raise_after);
+            enc.u8(setup.clear_after);
+            enc.u32(setup.gap_s);
+            enc.u16(setup.work_cap);
+            24
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -357,6 +369,13 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         21 => LogInput::NamReceive(Box::new(decode_nam_receive(dec)?)),
         22 => LogInput::QuarantineAck(Box::new(decode_ack(dec)?)),
         23 => LogInput::Hold(decode_hold_command(dec)?),
+        24 => LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
+            limit_mm: dec.u32()?,
+            raise_after: dec.u8()?,
+            clear_after: dec.u8()?,
+            gap_s: dec.u32()?,
+            work_cap: dec.u16()?,
+        }),
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
 }
@@ -980,6 +999,10 @@ pub fn apply_with(
         LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
         LogInput::QuarantineAck(ack) => apply_ack(runtime, side, ack),
         LogInput::Hold(command) => apply_hold(runtime, command),
+        LogInput::EnableRouteConform(setup) => done_evidence(
+            crate::runtime::regional_enable_route_conform(runtime, *setup)
+                .map(|()| "route conformance on".into()),
+        ),
         other => apply_controller(runtime, other),
     }
 }

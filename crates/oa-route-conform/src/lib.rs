@@ -2,8 +2,8 @@
 #![cfg_attr(not(test), no_std)]
 //! oa-route-conform: route conformance, whether an aircraft keeps to its cleared route. The
 //! lateral half of tracker row w4-13; the altitude half is `alt_conform` in `oa-track-core`
-//! (OA-DSP-118) and this crate has the same shape. Class: core (RULESET B1, B7). A library only:
-//! nothing calls it yet.
+//! (OA-DSP-118) and this crate has the same shape. Class: core (RULESET B1, B7). The regional
+//! session runs it (OA-FLT-062).
 //!
 //! * [`RouteConformer`] holds a checked [`Policy`] and the ellipsoid. [`ConformMem`] is one
 //!   track's memory, plain data, zero is the empty state. [`RouteConformer::update`] folds one

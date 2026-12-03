@@ -156,7 +156,7 @@
     of them ends a raised alert. A new route version ends it and says so.
   - **No alert is not on route.** The result without an alert says nothing about being on the route. The measured
     state is given beside it.
-  - **Limits.** 128 route points; a longer route is refused by name and counted. No product program runs this yet.
+  - **Limits.** 128 route points; a longer route is refused by name and counted. The regional session runs it when the run gives every setting (OA-FLT-062).
 - **OA-FLT-060** The distance to a route is the geodesic distance to its nearest point, over every leg. Legs are left
   out by a proven lower bound and the answer is bit for bit the one of the full search. Offsets to 1,000 km are
   within 5 cm of a dense-sampling reference and never below it.
@@ -190,4 +190,22 @@
     table (80 KiB) and one list of at most 1,024 lines of 64 bytes, once per command and never per frame, and sorts
     at most 1,024 holds.
   - **Limits.** The batch `run` program takes no controller entries and so no hold options.
+- **OA-FLT-062** The regional session judges each aircraft against its cleared route only when the run gives every
+  setting: `--route-limit-m`, `--route-raise-after`, `--route-clear-after`, `--route-max-gap-s` and `--route-work-cap`.
+  All five or none; a part is refused at startup naming what is missing, and with none nothing is reserved and no frame
+  byte moves. No value has a default.
+  - **Association.** A track belongs to a flight only through the corroborated flight view the level bust alert uses.
+    Never by callsign text, never by position. A track with no flight, a flight with no route or a doubtful one, and a
+    position or radius the library refuses are not judged, each with the library's reason, counted by reason. None of
+    them raises an alert or ends one. The radius is the track's own estimate.
+  - **Work.** At most the work cap of flights are judged in one cutoff, the one longest without a judgement first and
+    then by address, so a flight put off is first in line next time: with the cap at 1 and 3 flights each is judged
+    every third cutoff. The number put off is shown on the status strip (`ROUTE CHECK 40 PUT OFF`). A track with no
+    flight needs no search and does not use the cap.
+  - **Gap.** A judged update follows the flight's last by up to one round-robin period, the most tracks the profile
+    holds over the cap, in seconds. A gap setting below that period is refused at startup by name.
+  - **Log.** The settings are logged as input record 24 before the first step, so a replay judges the same flights.
+  - **Limits.** The library offers no precomputation for an unchanged route, so each judgement searches the route
+    again. The session reserves a table entry and a candidate entry for each track the profile holds and one scratch of
+    256 route points; a route over 128 points is refused by the library and counted.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

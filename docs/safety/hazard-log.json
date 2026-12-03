@@ -1128,7 +1128,9 @@
     "OA-DSP-123",
     "OA-DSP-124",
     "OA-FLT-061",
-    "OA-DSP-125"
+    "OA-DSP-125",
+    "OA-FLT-062",
+    "OA-DSP-126"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -7219,12 +7221,13 @@
         "OA-DSP-122",
         "OA-DSP-123",
         "OA-DSP-124",
-        "OA-DSP-125"
+        "OA-DSP-125",
+        "OA-DSP-126"
       ],
       "source_refs": [
         {
           "document": "REQUIREMENTS.md",
-          "locator": "OA-DSP-122 through OA-DSP-125 in the owning functional sections"
+          "locator": "OA-DSP-122 through OA-DSP-126 in the owning functional sections"
         }
       ],
       "verification_refs": [
@@ -7267,6 +7270,16 @@
           "requirement_id": "OA-DSP-125",
           "file": "tools/oa-regional-session/src/holds_tests.rs",
           "test_name": "the_row_counts_the_holds_the_passed_efcs_the_due_ones_and_the_flights_gone"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_route_deviation_shows_the_rte_tag_and_the_status_lines_and_a_run_without_the_settings_shows_neither"
+        },
+        {
+          "requirement_id": "OA-DSP-126",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "the_rte_tag_follows_alt_and_a_frame_without_it_is_unchanged"
         }
       ],
       "proof_refs": []
@@ -9470,7 +9483,8 @@
         "OA-FLT-057",
         "OA-FLT-058",
         "OA-FLT-059",
-        "OA-FLT-061"
+        "OA-FLT-061",
+        "OA-FLT-062"
       ],
       "source_refs": [
         {
@@ -9968,6 +9982,26 @@
           "requirement_id": "OA-FLT-061",
           "file": "tools/oa-regional-session/src/hold_console.rs",
           "test_name": "each_fault_in_a_hold_line_is_refused_with_its_reason"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "with_a_cap_of_one_and_three_flights_each_is_judged_every_third_cutoff"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "the_flights_judged_in_a_cutoff_are_exactly_the_cap_and_the_rest_are_counted"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "a_setup_is_refused_by_name_and_the_gap_boundary_is_exact"
+        },
+        {
+          "requirement_id": "OA-FLT-062",
+          "file": "tools/oa-regional-session/src/route_conform.rs",
+          "test_name": "an_update_that_is_not_judged_never_ends_an_alert"
         }
       ],
       "proof_refs": []
@@ -20433,6 +20467,18 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "A count of holds that left out those past their EFC, or a list that failed without a word, would hide a holding aircraft."
+    },
+    {
+      "id": "OA-FLT-062",
+      "function": "route_conformance",
+      "hazard_id": "HZ-FLIGHTOPS-001",
+      "rationale": "A route check that judges the wrong aircraft, is silently starved of work or counts a put-off update as consecutive would miss a deviation or raise a false one."
+    },
+    {
+      "id": "OA-DSP-126",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "A route deviation that is raised but not shown, or shown only where the block is not drawn, reaches no controller."
     }
   ],
   "unresolved_requirement_assessments": []

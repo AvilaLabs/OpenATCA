@@ -137,6 +137,7 @@ fn traffic_list() -> (DisplayList, [u8; 3]) {
         conflict: AlertState::Unacknowledged,
         terrain: AlertState::Acknowledged,
         altitude: AlertState::None,
+        route: AlertState::None,
     }];
     let assigned = [AssignedAltitude {
         address: 1,

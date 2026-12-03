@@ -96,6 +96,43 @@ struct CurrentFlightView {
     identity_corroborated: bool,
 }
 
+/// The route conformance's view of the cutoff: which flight each track belongs to (the
+/// corroborated flight view of the cutoff) and the route store.
+struct RuntimeRoutes<'a> {
+    views: &'a std::cell::RefCell<Vec<CurrentFlightView>>,
+    store: &'a route::RouteStore,
+    cutoff_ms: i64,
+}
+
+impl RuntimeRoutes<'_> {
+    fn view(&self, address: u32) -> Option<SharedFlightView> {
+        let views = self.views.borrow();
+        let at = views
+            .binary_search_by_key(&address, |row| row.address)
+            .ok()?;
+        views.get(at).and_then(|row| row.view)
+    }
+}
+
+impl crate::route_conform::RouteSource for RuntimeRoutes<'_> {
+    fn associated(&mut self, address: u32) -> bool {
+        self.view(address).is_some()
+    }
+
+    fn route(
+        &mut self,
+        address: u32,
+        scratch: &mut Vec<oa_route_conform::LatLon>,
+    ) -> crate::route_conform::RouteAssoc {
+        match self.view(address) {
+            Some(view) => {
+                crate::route_conform::lookup_route(self.store, &view, self.cutoff_ms, scratch)
+            }
+            None => crate::route_conform::RouteAssoc::NoRoute,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct KnownFlight {
     key: oa_flight::FlightKey,
@@ -3079,7 +3116,8 @@ fn execute(
     let flight_cutoff_ms = route::receipt_cutoff_ms(batch.receipt_ns)?;
     let (mut surveillance, current_flight_views) = {
         let mut views = Vec::with_capacity(runtime.profile.max_flights);
-        let mut current_flight_views = Vec::with_capacity(runtime.profile.surveillance.max_tracks);
+        let current_flight_views =
+            std::cell::RefCell::new(Vec::with_capacity(runtime.profile.surveillance.max_tracks));
         let runtime_centre = runtime.centre;
         let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
         let flight_driver = &mut runtime.flights;
@@ -3140,7 +3178,7 @@ fn execute(
                         })
                     }),
             );
-            current_flight_views.push(CurrentFlightView {
+            current_flight_views.borrow_mut().push(CurrentFlightView {
                 address: observed.address,
                 result,
                 view,
@@ -3160,15 +3198,24 @@ fn execute(
                 owner_unit: view.and_then(|row| stated_owner(&row)),
             })
         };
-        let surveillance = surveillance::surveillance_finish_with_traffic_policy_and_track_period(
+        // The route conformance asks the same corroborated flight views the level bust alert
+        // reads, and nothing else, which flight a track belongs to.
+        let mut route_source = RuntimeRoutes {
+            views: &current_flight_views,
+            store: &runtime.routes,
+            cutoff_ms: flight_cutoff_ms,
+        };
+        let route_on = surveillance::route_conform_enabled(&runtime.surveillance);
+        let surveillance = surveillance::surveillance_finish_with_route_conform(
             &mut runtime.surveillance,
             None,
             automation.effective == EffectiveAutomationMode::Surveillance,
             unavailable_reason,
             &mut select_traffic_detail,
             track_health_period_ns,
+            route_on.then_some(&mut route_source as &mut dyn crate::route_conform::RouteSource),
         )?;
-        (surveillance, current_flight_views)
+        (surveillance, current_flight_views.into_inner())
     };
     runtime.frame_sequence = next_frame_sequence;
     // A pair suppression that ran out or lost its alert this cycle goes on the same chain as its
@@ -3875,6 +3922,15 @@ pub fn regional_enable_synthetic_msaw(runtime: &mut RegionalRuntime) -> Result<(
         runtime.profile.surveillance.max_frames,
     )?;
     regional_attach_msaw(runtime, service)
+}
+
+/// Turns the route conformance on (OA-FLT-062, OA-DSP-126). Refused by name when the setup is
+/// refused for this profile or the feature is already on; the session goes on without it.
+pub fn regional_enable_route_conform(
+    runtime: &mut RegionalRuntime,
+    setup: crate::route_conform::RouteConformSetup,
+) -> Result<(), String> {
+    surveillance::surveillance_enable_route_conform(&mut runtime.surveillance, setup)
 }
 
 fn available_msaw_marker_rows(runtime: &RegionalRuntime) -> Result<usize, String> {
