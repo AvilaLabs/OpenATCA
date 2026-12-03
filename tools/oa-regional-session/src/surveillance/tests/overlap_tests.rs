@@ -232,6 +232,20 @@ fn draw_full_coast_list(s: &mut Surveillance) -> (usize, usize) {
     (coast0, coast1)
 }
 
+/// Three final-monitor markers at `at` (latitude and longitude, e7).
+fn final_monitor_markers(at: (i32, i32)) -> Vec<FinalMonitorMarker> {
+    (0..3)
+        .map(|i| FinalMonitorMarker {
+            address: 0x200 + i,
+            lat_e7: at.0,
+            lon_e7: at.1,
+            severity: 1,
+            position_known: 1,
+            reserved: [0; 2],
+        })
+        .collect()
+}
+
 /// [`worst_scene`] under a position profile, with the tracks, flags and alerts the last frame
 /// decided, as text.
 fn worst_scene_with(
@@ -335,16 +349,7 @@ fn worst_scene_with(
         i32::try_from(h - 100).unwrap() * 16,
     )
     .expect("a point on the scope");
-    let markers: Vec<FinalMonitorMarker> = (0..3)
-        .map(|i| FinalMonitorMarker {
-            address: 0x200 + i,
-            lat_e7: mark.0,
-            lon_e7: mark.1,
-            severity: 1,
-            position_known: 1,
-            reserved: [0; 2],
-        })
-        .collect();
+    let markers = final_monitor_markers(mark);
     let lost = oa_display::core::status_strip::regional_operator_mode_label(
         oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
     );
