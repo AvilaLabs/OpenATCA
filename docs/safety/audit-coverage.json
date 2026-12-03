@@ -7,13 +7,7 @@
     "NOT PRIVILEGED",
     "UNSETTLED"
   ],
-  "known_silent_audit_writes": [
-    {
-      "file": "tools/oa-regional-session/src/commands.rs",
-      "contains": "let _ = append_entry(audit, &entry_record(event, request, trace, late));",
-      "row": "controller_entry_flight_refusal_after_record"
-    }
-  ],
+  "known_silent_audit_writes": [],
   "rows": [
     {
       "name": "controller_entry",
@@ -40,9 +34,10 @@
       "name": "controller_entry_without_chain",
       "file": "tools/oa-regional-session/src/commands.rs",
       "function": "dispatch_audited",
-      "class": "PARTIAL",
+      "class": "COVERED",
       "action": "ControllerEntry",
-      "reason": "audit is Option: runtime.entry_audit is None unless the console runner sets it (operator.rs run setup), so COMMAND rows in an input file run by `oa-regional-session run`, and commands::dispatch, apply flight changes with no chain record"
+      "reason": "a runtime with no entry chain refuses an operator flight-data entry by name ('no audit chain for this session') before the flight changes; only a test-only setter allows otherwise. `oa-regional-session run` refuses to start when its input holds controller entries and no --entry-audit FILE is given (test an_input_with_controller_entries_needs_an_entry_audit_chain_to_start). Replay starts its chain from the logged SetAudit record, so a replay refuses exactly where the live session did",
+      "test": "a_runtime_with_no_entry_chain_refuses_a_flight_data_entry_by_name"
     },
     {
       "name": "controller_entry_flight_refusal_after_record",
@@ -50,15 +45,17 @@
       "function": "apply",
       "class": "PARTIAL",
       "action": "ControllerEntry",
-      "reason": "the second record 'FLIGHT DATA REFUSED AFTER RECORD' is dropped with `let _ =`: if that append fails the chain says ACCEPTED for an entry that was refused, and nothing says so"
+      "reason": "the second record 'FLIGHT DATA REFUSED AFTER RECORD' is no longer dropped silently: a failed append is counted, the strip shows ENTRY NOT AUDITED n, the session goes on. It is not retried (a later row would sit after other entries' rows) so the chain can still say ACCEPTED for an entry the flight data refused; the count says a record is missing. The late-refusal append itself has no direct test, the sibling failure (the refusal record of a refused entry) does",
+      "test": "an_entry_record_that_cannot_be_written_is_counted_and_the_session_goes_on"
     },
     {
       "name": "controller_entry_take_expired",
       "file": "tools/oa-regional-session/src/operator.rs",
       "function": "take_expired",
-      "class": "PARTIAL",
+      "class": "COVERED",
       "action": "ControllerEntry",
-      "reason": "append failure is journaled as 'NOT RECORDED' and the session continues; no flight changes (an expiry), so the loss is a missing record, not a missing gate"
+      "reason": "an expiry changes no flight, so the record cannot precede an effect; an append failure is journaled NOT RECORDED and counted, and the strip shows ENTRY NOT AUDITED n (same line as the late-refusal record)",
+      "test": "an_expired_take_that_cannot_be_recorded_is_counted_on_the_strip"
     },
     {
       "name": "ca_suppress_restore_console",
@@ -83,13 +80,28 @@
       "reason": "pair, group, area inhibit and removal: authorize_principal(AlertAcknowledge), record appended before the table changes, append failure refuses and the table is unchanged. A command from an unregistered or wrong-role principal, or in a sealed window, is refused with no record (denied attempts are not on the chain)"
     },
     {
+      "name": "ca_group_inhibit_remove_console",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "ca_control_entry",
+      "class": "COVERED",
+      "action": "AlertAcknowledge",
+      "verbs": [
+        "CA_GROUP",
+        "CA_INHIBIT",
+        "TERRAIN_INHIBIT",
+        "CA_REMOVE"
+      ],
+      "test": "the_console_takes_a_group_an_area_and_a_terrain_inhibit_and_removes_them",
+      "reason": "each goes through self.input(&LogInput::AlertControl) to alert_control::run on the session's entry chain: the principal named in the command is checked against the registry (authorize_principal, AlertAcknowledge), the role the command claims must equal the registry's (a_claimed_role_must_be_the_role_the_registry_holds), the record is appended before the table changes and an append failure refuses; a session with no chain refuses. The principal is typed in the command and is not tied to the selected ACTOR; the console registry holds the two local units, each operate and unauthenticated (OA-UI-026), so this is a self-claim"
+    },
+    {
       "name": "alert_control_automatic_end",
       "file": "tools/oa-regional-session/src/alert_control.rs",
       "function": "audit_ended",
       "class": "PARTIAL",
       "action": "AlertAcknowledge",
-      "test": "an_expired_suppression_is_audited_once_under_its_principal_at_its_end",
-      "reason": "a suppression that ran out or lost its alert has already ended when its record is appended (after the effect, not before); a failed append leaves the record pending and fails the step via `?` in runtime.rs, so it is loud but late"
+      "test": "an_end_record_that_cannot_be_written_does_not_fail_the_step_or_keep_the_alert_hidden",
+      "reason": "a suppression that ran out or lost its alert has already ended when its record is appended (after the effect, not before). A failed append leaves the record pending, tried again each frame, counted and shown as ALERT END NOT AUDITED n; it never fails the step (tested). The pending list is in memory, so a session that stops with records pending loses them"
     },
     {
       "name": "quarantine_release",
@@ -122,15 +134,16 @@
       "name": "adaptation_package_unissued",
       "file": "tools/oa-adapt/src/cli.rs",
       "function": "run_package",
-      "class": "NOT COVERED",
-      "reason": "writes a version-1 package with no principal and no audit record; verify_current accepts it and no loader (local_inventory, runtime, regional cli) requires the issue metadata, so it can be pinned and loaded as the adaptation in force"
+      "class": "NOT PRIVILEGED",
+      "reason": "`oa-adapt package` still writes a version-1 package with no principal and no audit record, but nothing in force can come from it: verify_local_startup and the runtime constructor refuse a package with no issue record (NotIssued), and every product startup goes through them. Offline tools (verify, diff, build, fleet-check, route, certification reads) may read it",
+      "test": "startup_refuses_a_package_with_no_issue_record_but_offline_verify_reads_it"
     },
     {
       "name": "adaptation_build_and_diff",
       "file": "tools/oa-adapt/src/cli.rs",
       "function": "run_build",
       "class": "NOT PRIVILEGED",
-      "reason": "writes a candidate snapshot or prints a diff; nothing is in force until a package is pinned (see adaptation_package_unissued)"
+      "reason": "writes a candidate snapshot or prints a diff; nothing is in force until an issued package is pinned (see adaptation_package_unissued)"
     },
     {
       "name": "certification_certify",

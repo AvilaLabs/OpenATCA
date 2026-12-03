@@ -122,6 +122,13 @@ class AuditCoverage(unittest.TestCase):
         self.assertIn('"verbs"', errors[0])
 
     # REQ: OA-AUDIT-001
+    def test_verbs_tested_as_a_list_count_as_grammar_verbs(self):
+        src = OPERATOR_SRC + '\nfn action_limit(v: &str) -> bool { ["CA_GROUP", "CA_REMOVE"].contains(&verb) }\n'
+        self.assertEqual(
+            c.console_verbs(src), ["CA_GROUP", "CA_REMOVE", "CLEAR", "NEXT", "SET"]
+        )
+
+    # REQ: OA-AUDIT-001
     def test_a_verb_left_in_the_table_after_the_grammar_drops_it_fails(self):
         table = base_table()
         table["rows"][1]["verbs"] = ["OLD"]

@@ -72,14 +72,20 @@ def action_values(text):
 
 
 def console_verbs(text):
-    """Verbs of the grammar: the leading string of each slice pattern inside parse_action."""
+    """Verbs of the grammar: the leading string of each slice pattern inside parse_action, and the
+    strings of a list tested with `.contains(&verb)`."""
     start = re.search(r"pub fn parse_action\(", text)
     if not start:
         return None
     rest = text[start.end():]
     end = re.search(r"\n\}\n", rest)
     body = strip_comments(rest[: end.start() if end else len(rest)])
-    return sorted(set(re.findall(r'^\s*\[\s*"([A-Z][A-Z0-9_]*)"', body, re.M)))
+    verbs = set(re.findall(r'^\s*\[\s*"([A-Z][A-Z0-9_]*)"', body, re.M))
+    # Verbs taken as a group, `["A", "B"].contains(&verb)`, are in the grammar too.
+    # `action_limit` names the control verbs that parse_action hands to the control parser.
+    for group in re.findall(r'\[((?:\s*"[A-Z][A-Z0-9_]*"\s*,?)+)\]\s*\.contains\(&verb\)', strip_comments(text)):
+        verbs.update(re.findall(r'"([A-Z][A-Z0-9_]*)"', group))
+    return sorted(verbs)
 
 
 def silent_audit_writes(text):
