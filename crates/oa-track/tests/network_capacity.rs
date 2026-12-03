@@ -870,6 +870,10 @@ fn full_capacity_10500_targets_with_64_radars() {
 #[test]
 #[ignore = "report-only run of the four sizes: always fails to print"]
 fn four_sizes_print_only() {
+    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
+    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
+        return;
+    }
     let mut all = String::new();
     for (n, run_s) in [(300, 120), (1_000, 120), (5_000, 120), (10_500, 180)] {
         let w = world(SITES, COLS);
@@ -1165,6 +1169,10 @@ fn untracked_radar_only(ts: &[Target], feed: &Feed, d: &Diag, t_s: i64) -> Vec<u
 #[test]
 #[ignore = "report-only: starvation evidence at 300 and 10,500 targets, always fails to print"]
 fn stale_track_evidence_at_300_and_10500_targets() {
+    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
+    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
+        return;
+    }
     let mut all = String::new();
     for (n, run_s, picks) in [
         (300usize, 120i64, Vec::<usize>::new()),
@@ -1233,6 +1241,10 @@ fn variant_line(v: u8, n: usize, r: &Run) -> String {
 #[test]
 #[ignore = "report-only: the four sizes under each hold-release variant, always fails to print"]
 fn capacity_variants_report() {
+    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
+    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
+        return;
+    }
     let mut all = String::new();
     let mut v0_extras: Vec<(usize, Vec<usize>)> = Vec::new();
     for v in [0u8, 2, 3] {
@@ -1340,6 +1352,10 @@ fn classify_untracked(ts: &[Target], feed: &Feed, d: &Diag, t_s: i64) -> String 
 #[test]
 #[ignore = "report-only: classification of every untracked target, always fails to print"]
 fn stale_track_classification_report() {
+    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
+    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
+        return;
+    }
     set_variant(Some(0));
     let mut all = String::new();
     for (n, run_s) in [(300usize, 120i64), (10_500, 180)] {

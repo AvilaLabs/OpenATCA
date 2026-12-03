@@ -859,6 +859,10 @@ fn starvation_noisy_twins_are_not_starved_of_plots() {
 #[test]
 #[ignore = "report-only: the noisy twin and pair runs under each variant, always fails to print"]
 fn noisy_variants_report() {
+    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
+    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
+        return;
+    }
     let mut all = String::new();
     for v in [0u8, 2, 3] {
         set_variant(Some(v));
@@ -1041,5 +1045,9 @@ fn trace_twin(seed: usize) -> String {
 #[test]
 #[ignore = "report-only: the V2 trace of twin seeds 2 and 5, always fails to print"]
 fn diag_twin_trace_report() {
+    // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
+    if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
+        return;
+    }
     panic!("{}{}", trace_twin(2), trace_twin(5));
 }

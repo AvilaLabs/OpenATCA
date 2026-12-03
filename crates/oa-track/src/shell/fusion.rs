@@ -3802,7 +3802,7 @@ fn hold_released(f: &Fusion, key: u32, last_ns: i64, t_ns: i64, r8: u16) -> bool
             t_ns.saturating_sub(last_ns)
                 > shortest_active_period(f, key, last_ns, r8).saturating_mul(HOLD_STARVE_SCANS)
         }
-        HOLD_RELEASE_DENIED => f.denied.get(&key).is_some_and(|d| {
+        HOLD_RELEASE_DENIED | HOLD_RELEASE_ALTERNATE => f.denied.get(&key).is_some_and(|d| {
             d.last_ns == last_ns
                 && d.n >= HOLD_DENIED_PLOTS
                 && d.multi
@@ -9514,6 +9514,10 @@ mod tests {
     #[test]
     #[ignore = "report-only sweep of the hold-release rules over close pairs: always fails to print the table"]
     fn diag_sweep_hidden_aircraft_by_rule_variants_report() {
+        // Report-only: prints every rule itself, so it stands down in the per-variant lane runs.
+        if std::env::var("OA_HOLD_VARIANT").is_ok_and(|v| v != "0") {
+            return;
+        }
         let gaps = [100.0, 300.0, 1_852.0, 3_000.0, 5_556.0];
         let heights: [(&str, (Option<i32>, Option<i32>)); 3] = [
             ("same", (Some(22_000), Some(22_000))),
