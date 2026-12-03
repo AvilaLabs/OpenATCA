@@ -603,6 +603,66 @@ jobs:
         run: rm -rf target/debug/examples target/release/examples
       - name: Test (dev profile)
         run: cargo +1.89.0 test --workspace --no-fail-fast --locked
+  # Per-stage time budgets (tools/check_time_budgets.py, .github/quality/time-budgets.json). The
+  # synthetic scale load is built for the head and for its merge base with main (on main, the first
+  # parent) and run alternately on this one runner, so the runner's speed cancels in the ratios.
+  time-budgets:
+    if: ${{ !startsWith(github.ref, 'refs/heads/wip/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Time-budget tool tests
+        run: python3 tools/test_check_time_budgets.py
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-${{ hashFiles('Cargo.lock') }}-${{ github.job }}-${{ runner.arch }}
+      - name: Build head and base, run them alternately
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/time-budgets"
+          mkdir -p "$out"
+          head_sha="$(git rev-parse HEAD)"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            base_sha="$(git rev-parse --verify --quiet 'HEAD^1' || true)"
+          else
+            base_sha="$(git merge-base origin/main HEAD || true)"
+          fi
+          echo "$base_sha" > "$out/base-commit"
+          build() { cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load && cp target/release/regional-scale-load "$1"; }
+          build "$out/head-bin" || { echo "head build failed"; exit 1; }
+          if [[ -n "$base_sha" ]] && git checkout --quiet --detach "$base_sha" && build "$out/base-bin"; then
+            :
+          else
+            touch "$out/base-build-failed"
+          fi
+          git checkout --quiet --detach "$head_sha"
+          # Only the stage table is kept: it holds synthetic-load times and nothing else.
+          run() {
+            "$out/$1-bin" --variant conus --aircraft 10000 --seconds 60 --stages > "$out/$1-$2.raw" \
+              && awk '/^stage\t/ {p=1} p && /^(#|$)/ {exit} p' "$out/$1-$2.raw" > "$out/$1-$2.txt"
+          }
+          for round in 1 2 3 4 5; do
+            run head "$round" || echo "head round $round failed"
+            [[ -f "$out/base-build-failed" ]] || run base "$round" || echo "base round $round failed"
+          done
+      - name: Judge the stage times
+        if: always()
+        run: |
+          out="$RUNNER_TEMP/time-budgets"
+          python3 tools/check_time_budgets.py --reports "$out" --base-commit "$(cat "$out/base-commit" 2>/dev/null)"
   # Short coverage-guided run of every fuzz target (docs/FUZZING.md). fuzz/ is its own workspace
   # with its own Cargo.lock; the root workspace never builds it. The corpus is the committed
   # synthetic seeds (the real-data corpora from make_corpora.py are not redistributable).
