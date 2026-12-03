@@ -40,6 +40,9 @@
 use super::alert::{draw_motion, lead, quant, run_geo, Geo, PairOut, ANGLES, LATE_S, TAIL_S};
 use super::*;
 
+#[path = "vgate_study.rs"]
+mod vgate_study;
+
 const H_MIN_M: f64 = 9260.0;
 const V_MIN_FT: f64 = 1000.0;
 const SEEDS_REPORT: u64 = 10;

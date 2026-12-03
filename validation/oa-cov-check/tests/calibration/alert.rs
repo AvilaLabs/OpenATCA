@@ -32,6 +32,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering as AtomicOrdering};
 /// a decision when off.
 pub(super) static ALT_K: AtomicU8 = AtomicU8::new(0);
 pub(super) static FORENSICS: AtomicBool = AtomicBool::new(false);
+/// The vertical-gate study variant (`FusionConfig::vgate_study`) the alert runs use; 0 is the design.
+pub(super) static VGATE: AtomicU8 = AtomicU8::new(0);
 
 /// One plot's association record: (seconds, label, action, selected key, cost, plot altitude).
 pub(super) type ForRow = (f64, u32, u8, u32, f64, i32);
@@ -461,6 +463,7 @@ pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairO
     };
     let mut cfg = fusion_config(fusion_tracker_config(&base, &sites));
     cfg.association_forensics = FORENSICS.load(AtomicOrdering::Relaxed);
+    cfg.vgate_study = VGATE.load(AtomicOrdering::Relaxed);
     cfg.log_assign = true;
     cfg.registration = true;
     let mut f = fusion_new(&cfg, &sites).map_err(|e| format!("{e}"))?;
