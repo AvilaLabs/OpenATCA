@@ -113,6 +113,7 @@ pub fn make_with(
         );
         m.alt_ft = quantise(alt, quant_ft) as i32;
         m.alt_quant_ft = quant_ft as u16;
+        m.vel_lag_s = 1.0;
         m.vrate_fpm = if src == Src::AdsbRate {
             (vr + 64.0 * rng.normal()).round() as i32
         } else {
@@ -421,6 +422,7 @@ pub fn garble_run(cfg: &TrackerConfig, cell: Cell, n: usize, runs: u64, seed0: u
             };
             m.alt_ft = quantise(alt, src.quant()) as i32;
             m.alt_quant_ft = src.quant() as u16;
+            m.vel_lag_s = 1.0;
             m.vrate_fpm = match (src == Src::AdsbRate, rate) {
                 (true, RateMode::True) => (tr.vrate_fpm + 64.0 * rng.normal()).round() as i32,
                 (true, RateMode::Wrong) => (12_000.0 * (rng.uniform() - 0.5)).round() as i32,
