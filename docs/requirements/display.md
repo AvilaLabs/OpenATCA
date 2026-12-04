@@ -1011,13 +1011,22 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-DSP-118** An aircraft that was level at its assigned altitude, or at its interim altitude when
   it has one, and then leaves it carries a solid red `ALT` on its data block, beside `CA` and `LA` and
   never in place of them.
-  - **Decision.** It runs once for each track update. Two updates in a row within 300 ft make the
-    aircraft level. Two in a row outside 300 ft and not moving toward the altitude raise the tag.
-  - **Clearing.** The tag clears when the aircraft is back within 300 ft or the altitude it is judged
-    against changes. A climb or descent to a new altitude raises nothing, and an update with no
-    altitude neither raises nor clears.
-  - **Limits.** The 300 ft and the two updates are placeholders until sourced, and so is the tag's
-    text. Only an aircraft with a corroborated flight view is judged, and not while its assigned or
+  - **Tolerance.** 200 ft when the altitude it is judged against is from FL290 to FL410, both
+    included, and 300 ft at any other altitude (ICAO Doc 4444, 8.5.5.1.1 and 8.5.5.2.1). An
+    aircraft exactly at the tolerance is within it.
+  - **Decision.** It runs once for each track update. The aircraft is level once it has been within
+    the tolerance on at least 3 updates in a row and at least 15 s have passed from the first of them
+    to the latest, whichever is the greater (ICAO Doc 4444, 8.5.5.2.5). Time is the update's own
+    measurement time. An update outside the tolerance before then starts the count and the 15 s
+    again, and an update stamped earlier than the first counts as no time passed. Once level, two
+    updates in a row outside the tolerance and not moving toward the altitude raise the tag.
+  - **Clearing.** The tag clears when the aircraft is back within the tolerance or the altitude it is
+    judged against changes. A climb or descent to a new altitude raises nothing, and an update with
+    no altitude neither raises nor clears.
+  - **Limits.** The two updates that raise the tag are our own value, since no published source gives
+    one: it warns early and ignores a single stray update, and its nuisance rate on recorded hours is
+    still to be measured. The tag's text is our own choice. Only an aircraft with a corroborated
+    flight view is judged, and not while its assigned or
     interim altitude is in doubt (OA-FLT-045). Tagged blocks are counted
     (`altitude_deviation_tracks`). The tag is display only and reaches no alert decision.
   - **Row rule.** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
