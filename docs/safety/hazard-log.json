@@ -12304,7 +12304,9 @@
         {
           "requirement_id": "OA-DSP-131",
           "file": "tools/oa-regional-session/src/surveillance.rs",
-          "test_name": "a_code_conflict_row_shows_the_two_aircraft_tag_on_the_session_scope",
+          "test_name": "a_code_conflict_row_shows_the_two_aircraft_tag_on_the_session_scope"
+        },
+        {
           "requirement_id": "OA-TRK-431",
           "file": "crates/oa-track/src/core/radar_split.rs",
           "test_name": "two_radars_on_one_path_never_raise"
@@ -21103,7 +21105,9 @@
       "id": "OA-DSP-131",
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
-      "rationale": "Two radars reporting different codes on one track can mean two aircraft drawn as one; the tag says so on the data block, in the block's ink, without changing the track or hiding any alert.",
+      "rationale": "Two radars reporting different codes on one track can mean two aircraft drawn as one; the tag says so on the data block, in the block's ink, without changing the track or hiding any alert."
+    },
+    {
       "id": "OA-TRK-431",
       "function": "radar_only_split_flag",
       "hazard_id": "HZ-SURV-ASSOC-001",
