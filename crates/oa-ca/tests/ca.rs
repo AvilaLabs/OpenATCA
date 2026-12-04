@@ -2255,3 +2255,201 @@ fn a_cycle_finds_no_more_candidate_pairs_than_the_work_budget() {
     assert_eq!(found, 190);
     assert!(budget >= 190, "190 pairs need at least 190 units of work");
 }
+
+// ---- suspected splits: tracks shown as one target (OA-DSP-131) ----------------------------------
+
+use oa_safety::groups::GROUPS_MAX;
+
+/// One aircraft held by two tracks 200 m apart, flying east, and a third aircraft head-on to it.
+fn split_and_third() -> [CaTrack; 3] {
+    [
+        trk(1, -20_000.0, 0.0, 200.0, 0.0, 10_000.0),
+        trk(2, -20_000.0, 200.0, 200.0, 0.0, 10_000.0),
+        trk(3, 20_000.0, 100.0, -200.0, 0.0, 10_000.0),
+    ]
+}
+
+fn pairs_of(r: &Rig) -> Vec<(u32, u32)> {
+    let mut v: Vec<(u32, u32)> = r
+        .alerts
+        .items
+        .iter()
+        .map(|a| (a.addr_a, a.addr_b))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+fn run_split(groups: &[(u32, u32)], rows: &[CaTrack], cycles: i64) -> Rig {
+    let mut r = rig();
+    ca_set_groups(&mut r.st, groups);
+    for t in 0..cycles {
+        step(&mut r, t, rows);
+    }
+    ca_finish(&mut r.st, &mut r.alerts, &mut r.net);
+    r
+}
+
+// REQ: OA-CA-063
+// Pins: two tracks of one group, which are in conflict with each other now, open no alert between
+// them and the skipped pair is counted once per cycle; without the table the same pair alerts (the
+// test is not empty). Mutation killed: not skipping, skipping every pair of a group member, not
+// counting.
+#[test]
+fn two_tracks_of_one_group_open_no_alert_between_them_and_the_pair_is_counted() {
+    let rows = [split_and_third()[0], split_and_third()[1]];
+    let base = run_split(&[], &rows, 5);
+    assert_eq!(pairs_of(&base), vec![(1, 2)]);
+    let mut r = run_split(&[(1, 7), (2, 7)], &rows, 5);
+    assert!(pairs_of(&r).is_empty());
+    let c = ca_group_counts(&r.st);
+    assert_eq!((c.pairs_skipped, c.pairs_skipped_total), (1, 5));
+    let o = step(&mut r, 9, &rows);
+    assert_eq!((o.stats.opened, o.stats.in_conflict), (0, 0));
+    // The pair counts as evaluated: the net is not degraded by the skip.
+    assert_eq!(o.stats.not_evaluated, 0);
+    assert_eq!(o.report, NetReport::Running);
+}
+
+// REQ: OA-CA-063
+// Pins: a track of a group is still evaluated against a track outside it, the alert starts at the
+// same cycle as without the table, for each track of the group, and the alert count per conflict
+// is one per track of the group. Mutation killed: skipping any pair that has one member in a group.
+#[test]
+fn a_group_is_alerted_against_a_third_aircraft_as_early_as_without_the_table() {
+    let rows = split_and_third();
+    let base = run_split(&[], &rows, 12);
+    let grouped = run_split(&[(1, 1), (2, 1)], &rows, 12);
+    assert_eq!(pairs_of(&base), vec![(1, 2), (1, 3), (2, 3)]);
+    assert_eq!(pairs_of(&grouped), vec![(1, 3), (2, 3)]);
+    for pair in [(1, 3), (2, 3)] {
+        let at = |r: &Rig| {
+            let a = r
+                .alerts
+                .items
+                .iter()
+                .find(|a| (a.addr_a, a.addr_b) == pair)
+                .unwrap();
+            (a.start_ns, a.end_ns, a.ticks_conflict)
+        };
+        assert_eq!(at(&grouped), at(&base), "pair {pair:?}");
+        assert_eq!(at(&grouped).0, 0, "alerted at the first cycle");
+    }
+}
+
+// REQ: OA-CA-063
+// Pins: two groups never suppress each other: every pair across them alerts, and only the pairs
+// inside a group are left out. Mutation killed: treating any two grouped tracks as one group.
+#[test]
+fn two_different_groups_in_conflict_are_alerted() {
+    let rows = [
+        trk(1, -20_000.0, 0.0, 200.0, 0.0, 10_000.0),
+        trk(2, -20_000.0, 200.0, 200.0, 0.0, 10_000.0),
+        trk(3, 20_000.0, 100.0, -200.0, 0.0, 10_000.0),
+        trk(4, 20_000.0, 300.0, -200.0, 0.0, 10_000.0),
+    ];
+    let r = run_split(&[(1, 1), (2, 1), (3, 3), (4, 3)], &rows, 12);
+    assert_eq!(pairs_of(&r), vec![(1, 3), (1, 4), (2, 3), (2, 4)]);
+    assert_eq!(ca_group_counts(&r.st).pairs_skipped, 2);
+}
+
+// REQ: OA-CA-063
+// Pins: an alert open between two tracks that then join a group is not closed at once and not
+// extended: it is closed by the hysteresis, five seconds after its last conflict cycle (not at four,
+// at five). Mutation killed: closing at once, keeping it alive, an off-by-one hysteresis.
+#[test]
+fn an_open_alert_whose_tracks_join_a_group_closes_through_the_hysteresis() {
+    let rows = [split_and_third()[0], split_and_third()[1]];
+    let mut r = rig();
+    for t in 0..3 {
+        step(&mut r, t, &rows);
+    }
+    assert_eq!(ca_open_len(&r.st), 1);
+    ca_set_groups(&mut r.st, &[(1, 1), (2, 1)]);
+    // The last cycle in conflict was 2 s.
+    for t in 3..=6 {
+        let o = step(&mut r, t, &rows);
+        assert_eq!((o.stats.closed, ca_open_len(&r.st)), (0, 1), "cycle {t}");
+    }
+    let o = step(&mut r, 7, &rows);
+    assert_eq!((o.stats.closed, ca_open_len(&r.st)), (1, 0));
+    let a = r.alerts.items[0];
+    assert_eq!((a.start_ns, a.end_ns), (0, 2 * S));
+}
+
+// REQ: OA-CA-063
+// Pins: the first and the last cycle of a group. With the table given for one cycle the pair is not
+// evaluated in that cycle alone and the first cycle before and after it are evaluated as usual.
+#[test]
+fn a_group_suppresses_in_the_cycles_it_is_given_and_not_before_or_after() {
+    let rows = [split_and_third()[0], split_and_third()[1]];
+    let mut r = rig();
+    assert_eq!(step(&mut r, 0, &rows).stats.in_conflict, 1);
+    ca_set_groups(&mut r.st, &[(1, 1), (2, 1)]);
+    assert_eq!(step(&mut r, 1, &rows).stats.in_conflict, 0);
+    ca_set_groups(&mut r.st, &[]);
+    assert_eq!(step(&mut r, 2, &rows).stats.in_conflict, 1);
+    assert_eq!(ca_group_counts(&r.st).pairs_skipped, 0);
+    assert_eq!(ca_group_counts(&r.st).pairs_skipped_total, 1);
+}
+
+// REQ: OA-CA-063
+// Pins: a key that is not among the tracks is counted and suppresses nothing; a group of one is
+// counted and suppresses nothing; a key in two groups is refused and counted.
+#[test]
+fn a_missing_key_a_group_of_one_and_a_repeated_key_are_counted_and_suppress_nothing() {
+    let rows = [split_and_third()[0], split_and_third()[1]];
+    let mut r = rig();
+    // Key 9 is not a track; (1, 1) is alone in its group; (2, 5) is alone in its group.
+    assert_eq!(ca_set_groups(&mut r.st, &[(1, 1), (2, 5), (9, 5)]), 0);
+    assert_eq!(ca_group_counts(&r.st).singletons, 1);
+    let o = step(&mut r, 0, &rows);
+    assert_eq!(o.stats.in_conflict, 1);
+    let c = ca_group_counts(&r.st);
+    assert_eq!((c.absent_keys, c.pairs_skipped), (1, 0));
+    // A repeated key keeps the least group id and refuses the other.
+    assert_eq!(ca_set_groups(&mut r.st, &[(1, 4), (2, 4), (2, 3)]), 1);
+    assert_eq!(ca_group_counts(&r.st).refused_duplicate, 1);
+    // Key 2 is now in group 3 and key 1 in group 4: not one group.
+    assert_eq!(step(&mut r, 1, &rows).stats.in_conflict, 1);
+}
+
+// REQ: OA-CA-063
+// Pins: the table holds exactly GROUPS_MAX rows. A pair that is the last two rows of a full table is
+// one group; with one row more the last row is refused, counted, and the pair is evaluated.
+#[test]
+fn a_full_table_keeps_exactly_its_cap_and_refuses_and_counts_the_next_row() {
+    let rows = [split_and_third()[0], split_and_third()[1]];
+    let filler = |n: usize| -> Vec<(u32, u32)> {
+        (0..n)
+            .map(|i| (10_000 + i as u32, 10_000 + i as u32))
+            .collect()
+    };
+    let mut full = filler(GROUPS_MAX - 2);
+    full.extend([(1, 1), (2, 1)]);
+    let mut r = rig();
+    assert_eq!(ca_set_groups(&mut r.st, &full), 0);
+    assert_eq!(step(&mut r, 0, &rows).stats.in_conflict, 0);
+    let mut over = filler(GROUPS_MAX - 1);
+    over.extend([(1, 1), (2, 1)]);
+    assert_eq!(ca_set_groups(&mut r.st, &over), 1);
+    assert_eq!(ca_group_counts(&r.st).refused_full, 1);
+    assert_eq!(step(&mut r, 1, &rows).stats.in_conflict, 1);
+}
+
+// REQ: OA-CA-063
+// Pins: an empty table changes nothing: the same cycles give the same alerts and counts as a run
+// that never set a table.
+#[test]
+fn an_empty_group_table_gives_the_outputs_of_a_run_with_no_table() {
+    let rows = split_and_third();
+    let a = run_split(&[], &rows, 12);
+    let mut b = rig();
+    for t in 0..12 {
+        ca_set_groups(&mut b.st, &[]);
+        step(&mut b, t, &rows);
+    }
+    ca_finish(&mut b.st, &mut b.alerts, &mut b.net);
+    assert_eq!(a.alerts.items, b.alerts.items);
+    assert_eq!(ca_totals(&a.st), ca_totals(&b.st));
+}

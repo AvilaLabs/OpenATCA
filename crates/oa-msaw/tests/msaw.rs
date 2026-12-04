@@ -3352,3 +3352,248 @@ fn corridor_index_checkpoint_preserves_entries_and_queries() {
         expected
     );
 }
+
+// ---- suspected splits: tracks shown as one target (OA-DSP-131) ----------------------------------
+
+use oa_safety::groups::GROUPS_MAX;
+
+/// A track at one place at `alt` ft descending at `vr` ft/min, over terrain of 2,000 ft (floor
+/// 2,500 ft with the test clearance).
+fn at_alt(addr: u32, alt: f32, vr: f32) -> MsawTrack {
+    tr(addr, 40.0, -88.0, 0.0, 0.0, alt, vr)
+}
+
+fn run_msaw(groups: &[(u32, u32)], rows_at: impl Fn(i64) -> Vec<MsawTrack>, cycles: i64) -> Rig {
+    let mut r = rig(&cfg());
+    msaw_set_groups(&mut r.st, groups);
+    for c in 1..=cycles {
+        cycle(&mut r, c * S, &rows_at(c), &flat(2000, 100));
+    }
+    msaw_finish(&mut r.st, &mut r.alerts);
+    r
+}
+
+/// A descent from `alt0` ft at `vr` ft/min, as the track reports it at cycle `c` seconds.
+fn descent(addr: u32, alt0: f32, vr: f32, c: i64) -> MsawTrack {
+    at_alt(addr, alt0 + vr / 60.0 * c as f32, vr)
+}
+
+fn warning_of(addr: u32, alt0: f32, vr: f32) -> i64 {
+    let r = run_msaw(&[], |c| vec![descent(addr, alt0, vr, c)], 100);
+    r.alerts.items[0].warning_ns.unwrap()
+}
+
+// REQ: OA-MSAW-206
+// Pins: two tracks of one group in violation give one alert, not two, attributed to the presented
+// key (the group id, here the higher address), with the cycles of the group counted once each.
+// Mutation killed: keying the alert by the track, attributing to the first track to warn.
+#[test]
+fn one_aircraft_held_by_two_tracks_gives_one_warning_for_the_presented_key() {
+    let both = |_| vec![at_alt(1, 1000.0, 0.0), at_alt(2, 1000.0, 0.0)];
+    let base = run_msaw(&[], both, 4);
+    assert_eq!(base.alerts.items.len(), 2);
+    let r = run_msaw(&[(1, 2), (2, 2)], both, 4);
+    assert_eq!(r.alerts.items.len(), 1);
+    let a = r.alerts.items[0];
+    assert_eq!(a.addr, 2);
+    assert_eq!(
+        a.cycles, 8,
+        "two tracks, four cycles, each one cycle of the one alert"
+    );
+    assert_eq!(a.peak, Grade::Warning);
+}
+
+// REQ: OA-MSAW-206
+// Pins: the group's warning is no later than the earliest track's own, whichever track warns first
+// and whichever is presented. Track 1 descends fast (warns first), track 2 slowly.
+// Mutation killed: raising only for the presented track, or only for the lowest address.
+#[test]
+fn the_warning_of_a_group_is_no_later_than_the_earliest_track_own() {
+    let w1 = warning_of(1, 3500.0, -1000.0);
+    let w2 = warning_of(2, 3200.0, -500.0);
+    assert!(
+        w1 < w2,
+        "the tracks must warn at different cycles ({w1} {w2})"
+    );
+    let rows = |c| {
+        vec![
+            descent(1, 3500.0, -1000.0, c),
+            descent(2, 3200.0, -500.0, c),
+        ]
+    };
+    for presented in [1, 2] {
+        let r = run_msaw(&[(1, presented), (2, presented)], rows, 100);
+        assert_eq!(r.alerts.items.len(), 1);
+        assert_eq!(r.alerts.items[0].addr, presented);
+        assert_eq!(r.alerts.items[0].warning_ns.unwrap(), w1.min(w2));
+    }
+}
+
+// REQ: OA-MSAW-206
+// Pins: the alert stays open while any track of the group warns, however the warning passes from
+// one to the other (here with no gap longer than the hysteresis), and ends after the hysteresis of
+// the last. Without the table the first track's alert would have closed.
+#[test]
+fn the_warning_stays_open_while_any_track_of_the_group_warns() {
+    let rows = |c: i64| {
+        if c <= 3 {
+            vec![at_alt(1, 1000.0, 0.0), at_alt(2, 9000.0, 0.0)]
+        } else {
+            vec![at_alt(1, 9000.0, 0.0), at_alt(2, 1000.0, 0.0)]
+        }
+    };
+    let mut r = rig(&cfg());
+    msaw_set_groups(&mut r.st, &[(1, 1), (2, 1)]);
+    for c in 1..=12 {
+        cycle(&mut r, c * S, &rows(c), &flat(2000, 100));
+    }
+    assert_eq!(msaw_open_len(&r.st), 1);
+    assert!(r.alerts.items.is_empty());
+    assert_eq!(msaw_open(&r.st)[0].cycles, 12);
+    // Both clear: ends after more than the hysteresis (five seconds) from the last cycle, 12 s.
+    let clear = vec![at_alt(1, 9000.0, 0.0), at_alt(2, 9000.0, 0.0)];
+    cycle(&mut r, 17 * S, &clear, &flat(2000, 100));
+    assert_eq!(msaw_open_len(&r.st), 1);
+    let o = cycle(&mut r, 18 * S, &clear, &flat(2000, 100));
+    assert_eq!((o.stats.closed, msaw_open_len(&r.st)), (1, 0));
+    assert_eq!(r.alerts.items[0].end_ns, 12 * S);
+    assert_eq!(msaw_group_counts(&r.st).tracks_folded_total, 0);
+}
+
+// REQ: OA-MSAW-206
+// Pins: two groups give two warnings, each for its own presented key; tracks outside groups
+// are unchanged.
+#[test]
+fn two_groups_and_a_loose_track_give_one_warning_each() {
+    let rows = |_| {
+        vec![
+            at_alt(1, 1000.0, 0.0),
+            at_alt(2, 1000.0, 0.0),
+            at_alt(3, 1000.0, 0.0),
+            at_alt(4, 1000.0, 0.0),
+            at_alt(5, 1000.0, 0.0),
+        ]
+    };
+    let r = run_msaw(&[(1, 1), (2, 1), (3, 4), (4, 4)], rows, 3);
+    let mut addrs: Vec<u32> = r.alerts.items.iter().map(|a| a.addr).collect();
+    addrs.sort_unstable();
+    assert_eq!(addrs, vec![1, 4, 5]);
+    // Tracks 2 and 3 were folded into the alert of their group in each of the three cycles.
+    assert_eq!(msaw_group_counts(&r.st).tracks_folded_total, 6);
+}
+
+// REQ: OA-MSAW-206
+// Pins: a member that loses its altitude holds the group's alert under the group's key, and
+// another member's clear evaluation in the same cycle does not release it. Mutation killed: looking
+// the held alert up by the track's own address.
+#[test]
+fn a_member_losing_its_altitude_holds_the_group_alert() {
+    let mut r = rig(&cfg());
+    msaw_set_groups(&mut r.st, &[(1, 2), (2, 2)]);
+    cycle(
+        &mut r,
+        S,
+        &[at_alt(1, 1000.0, 0.0), at_alt(2, 9000.0, 0.0)],
+        &flat(2000, 100),
+    );
+    assert_eq!(msaw_open(&r.st)[0].addr, 2);
+    let mut lost = at_alt(1, 1000.0, 0.0);
+    lost.alt_ft = f32::NAN;
+    let o = cycle(
+        &mut r,
+        2 * S,
+        &[lost, at_alt(2, 9000.0, 0.0)],
+        &flat(2000, 100),
+    );
+    assert_eq!(
+        (o.stats.protection_lost, o.stats.protection_lost_open),
+        (1, 1)
+    );
+    assert_ne!(msaw_open(&r.st)[0].end_reason, 0);
+    // Held well past the hysteresis while the member stays without altitude.
+    for c in 3..=12 {
+        cycle(
+            &mut r,
+            c * S,
+            &[lost, at_alt(2, 9000.0, 0.0)],
+            &flat(2000, 100),
+        );
+    }
+    assert_eq!(msaw_open_len(&r.st), 1);
+}
+
+// REQ: OA-MSAW-206
+// Pins: a key that is not a track, a group of one and a repeated key are counted and defined: the
+// group of one warns under its group id, the missing key suppresses nothing. First and last cycle of
+// a group: the cycle before the table is two alerts, the cycle with it one, the cycle after two.
+#[test]
+fn missing_keys_groups_of_one_and_the_edges_of_a_group_are_defined_and_counted() {
+    let mut r = rig(&cfg());
+    let rows = [at_alt(1, 1000.0, 0.0), at_alt(2, 1000.0, 0.0)];
+    cycle(&mut r, S, &rows, &flat(2000, 100));
+    assert_eq!(msaw_open_len(&r.st), 2);
+    msaw_set_groups(&mut r.st, &[(1, 1), (2, 1), (9, 1)]);
+    let o = cycle(&mut r, 2 * S, &rows, &flat(2000, 100));
+    assert_eq!(msaw_group_counts(&r.st).absent_keys, 1);
+    assert_eq!(o.stats.opened, 0);
+    // Track 2's own alert is no longer fed: it ends after the hysteresis, the group's goes on.
+    for c in 3..=8 {
+        cycle(&mut r, c * S, &rows, &flat(2000, 100));
+    }
+    assert_eq!(msaw_open_len(&r.st), 1);
+    assert_eq!(msaw_open(&r.st)[0].addr, 1);
+    msaw_set_groups(&mut r.st, &[]);
+    cycle(&mut r, 9 * S, &rows, &flat(2000, 100));
+    assert_eq!(msaw_open_len(&r.st), 2);
+    // A group of one under another id warns under that id; a repeated key is refused.
+    let mut q = rig(&cfg());
+    assert_eq!(msaw_set_groups(&mut q.st, &[(1, 7), (1, 5)]), 1);
+    cycle(&mut q, S, &[at_alt(1, 1000.0, 0.0)], &flat(2000, 100));
+    assert_eq!(msaw_open(&q.st)[0].addr, 5);
+    assert_eq!(msaw_group_counts(&q.st).refused_duplicate, 1);
+}
+
+// REQ: OA-MSAW-206
+// Pins: the table holds exactly its cap; the row after it is refused and counted and that track
+// warns on its own.
+#[test]
+fn a_full_group_table_refuses_and_counts_the_row_past_the_cap() {
+    let mut rows: Vec<(u32, u32)> = (0..GROUPS_MAX as u32 - 2)
+        .map(|i| (10_000 + i, 10_000 + i))
+        .collect();
+    rows.extend([(1, 1), (2, 1)]);
+    let mut r = rig(&cfg());
+    assert_eq!(msaw_set_groups(&mut r.st, &rows), 0);
+    let two = [at_alt(1, 1000.0, 0.0), at_alt(2, 1000.0, 0.0)];
+    cycle(&mut r, S, &two, &flat(2000, 100));
+    assert_eq!(msaw_open_len(&r.st), 1);
+    let mut over: Vec<(u32, u32)> = (0..GROUPS_MAX as u32 - 1)
+        .map(|i| (10_000 + i, 10_000 + i))
+        .collect();
+    over.extend([(1, 1), (2, 1)]);
+    assert_eq!(msaw_set_groups(&mut r.st, &over), 1);
+    assert_eq!(msaw_group_counts(&r.st).refused_full, 1);
+    cycle(&mut r, 2 * S, &two, &flat(2000, 100));
+    assert_eq!(msaw_open_len(&r.st), 2);
+}
+
+// REQ: OA-MSAW-206
+// Pins: an empty table is the same as none.
+#[test]
+fn an_empty_group_table_gives_the_outputs_of_a_run_with_no_table() {
+    let rows = |c: i64| {
+        vec![
+            at_alt(1, 3500.0 - 50.0 * c as f32, -800.0),
+            at_alt(2, 1000.0, 0.0),
+        ]
+    };
+    let a = run_msaw(&[], rows, 20);
+    let mut b = rig(&cfg());
+    for c in 1..=20 {
+        msaw_set_groups(&mut b.st, &[]);
+        cycle(&mut b, c * S, &rows(c), &flat(2000, 100));
+    }
+    msaw_finish(&mut b.st, &mut b.alerts);
+    assert_eq!(a.alerts.items, b.alerts.items);
+    assert_eq!(msaw_totals(&a.st), msaw_totals(&b.st));
+}

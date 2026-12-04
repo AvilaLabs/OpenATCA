@@ -27,6 +27,10 @@ oa-truth = { path = "../oa-truth" }
 # Simulator-only fixtures used by unit tests in the core engine; never a runtime library dependency.
 # RULESET F1: test-only tool dependency, not linked into published consumers.
 oa-sensorsim = { path = "../oa-sensorsim" }
+# Test-only: the suspected-split measurements feed the tracker's rows to the safety nets as the demonstration engine does.
+oa-ca = { path = "../oa-ca" }
+oa-msaw = { path = "../oa-msaw" }
+oa-safety = { path = "../oa-safety" }
 
 [package.metadata.openatca]
 class = "split"

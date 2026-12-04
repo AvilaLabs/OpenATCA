@@ -58,9 +58,9 @@ pub use cycle::{
     msaw_evaluate, msaw_finish, msaw_plan, msaw_publish_cycle_failed, net_report_of, CycleOut,
 };
 pub use state::{
-    alert_log_clear, alert_log_new, msaw_buffers, msaw_check, msaw_checkpoint, msaw_new,
-    msaw_note_lost_input, msaw_open, msaw_open_len, msaw_planned, msaw_points, msaw_totals,
-    skip_log_clear, skip_log_new, MsawBuffers, MsawState,
+    alert_log_clear, alert_log_new, msaw_buffers, msaw_check, msaw_checkpoint, msaw_group_counts,
+    msaw_new, msaw_note_lost_input, msaw_open, msaw_open_len, msaw_planned, msaw_points,
+    msaw_set_groups, msaw_totals, skip_log_clear, skip_log_new, MsawBuffers, MsawState,
 };
 pub use types::{
     Alert, AlertLog, Corridor, CorridorHit, CycleStats, FloorKind, FloorSample, Grade, MsawConfig,

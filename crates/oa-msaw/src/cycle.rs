@@ -221,7 +221,7 @@ pub fn msaw_plan(st: &mut MsawState, t_ns: i64, rows: &[MsawTrack], skips: &mut 
                 &mut stats,
                 skips,
                 t_ns,
-                r,
+                (r, st.groups.group_of(r.addr).unwrap_or(r.addr)),
                 END_LOST_ALTITUDE_MISSING,
             );
             continue;
@@ -249,7 +249,7 @@ pub fn msaw_plan(st: &mut MsawState, t_ns: i64, rows: &[MsawTrack], skips: &mut 
                     &mut stats,
                     skips,
                     t_ns,
-                    r,
+                    (r, st.groups.group_of(r.addr).unwrap_or(r.addr)),
                     END_LOST_ALTITUDE_STALE,
                 );
                 continue;
@@ -354,6 +354,9 @@ pub fn msaw_plan(st: &mut MsawState, t_ns: i64, rows: &[MsawTrack], skips: &mut 
         }
     }
     st.pending = stats;
+    let planned = &st.plan;
+    st.groups
+        .begin_cycle(|k| planned.binary_search_by_key(&k, |t| t.addr).is_ok());
     st.plan.len()
 }
 
@@ -366,11 +369,11 @@ fn lose_protection(
     stats: &mut CycleStats,
     skips: &mut SkipLog,
     t_ns: i64,
-    r: &MsawTrack,
+    (r, key): (&MsawTrack, u32),
     why: u8,
 ) {
     stats.protection_lost = stats.protection_lost.saturating_add(1);
-    if let Ok(i) = open.binary_search_by_key(&r.addr, |a| a.addr) {
+    if let Ok(i) = open.binary_search_by_key(&key, |a| a.addr) {
         if let Some(a) = open.get_mut(i) {
             a.end_reason = why;
             a.protect_ns = t_ns;
@@ -679,11 +682,15 @@ pub fn msaw_evaluate(
         let (Some(pts), Some(fl)) = (st.points.get(a..b), floors.get(a..b)) else {
             continue;
         };
+        // A track of a group keeps its alert under the group's key: one warning for the group.
+        let group = st.groups.group_of(tr.addr);
+        let key = group.unwrap_or(tr.addr);
         // The altitude is back: a held alert is clear from now on (the hysteresis starts), or goes
-        // on below if the track is in violation.
-        if let Ok(i) = st.open.binary_search_by_key(&tr.addr, |a| a.addr) {
+        // on below if the track is in violation. A group's alert whose hold another track of the
+        // group began this cycle (`protect_ns` is this cycle) stays held.
+        if let Ok(i) = st.open.binary_search_by_key(&key, |a| a.addr) {
             if let Some(a) = st.open.get_mut(i) {
-                if a.end_reason != END_CLEAR {
+                if a.end_reason != END_CLEAR && (group.is_none() || a.protect_ns != t_ns) {
                     a.end_reason = END_CLEAR;
                     a.protect_ns = 0;
                     a.end_ns = t_ns;
@@ -707,7 +714,7 @@ pub fn msaw_evaluate(
             // Hold an open alert until fresh altitude and complete floor coverage let the net
             // judge that the path is clear.
             if v.partial || tr.flags & IF_STALE_EXTRAPOLATED != 0 {
-                if let Ok(i) = st.open.binary_search_by_key(&tr.addr, |a| a.addr) {
+                if let Ok(i) = st.open.binary_search_by_key(&key, |a| a.addr) {
                     if let Some(a) = st.open.get_mut(i) {
                         a.end_ns = t_ns;
                         if v.partial {
@@ -741,7 +748,23 @@ pub fn msaw_evaluate(
             lat_e7,
             lon_e7,
         };
-        raise(st, tr, &v, ttv, &at, alerts, &mut stats);
+        if let Some(g) = group {
+            // Folded: the group's alert was already raised or kept this cycle by another track.
+            let kept_now = st
+                .open
+                .binary_search_by_key(&g, |a| a.addr)
+                .ok()
+                .and_then(|i| st.open.get(i))
+                .is_some_and(|a| a.end_ns == t_ns);
+            if kept_now {
+                st.groups.count_fold();
+            }
+            let mut keyed = *tr;
+            keyed.addr = g;
+            raise(st, &keyed, &v, ttv, &at, alerts, &mut stats);
+        } else {
+            raise(st, tr, &v, ttv, &at, alerts, &mut stats);
+        }
     }
     st.plan = plan;
     // An alert whose track has been clear for the hysteresis ends.

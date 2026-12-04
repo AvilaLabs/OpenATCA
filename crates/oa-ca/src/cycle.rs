@@ -358,6 +358,12 @@ fn evaluate(
     ) else {
         return false;
     };
+    // Two tracks of one suspected split are one aircraft: the pair is not evaluated, so it opens
+    // no alert and an alert already open for it is not extended (it ends by the hysteresis below).
+    if st.groups.same_group(oi.addr, oj.addr) {
+        st.groups.count_skip();
+        return true;
+    }
     // The frame is a pure function of the track's position, so building it at its first use in
     // the cycle gives the value that building it for every track up front gave.
     let fi = slot.unwrap_or_else(|| frame_new(oi.lat_deg, oi.lon_deg));
@@ -815,6 +821,11 @@ fn ca_cycle_inner(
     stats.count_overflow = core::mem::take(&mut st.lost_input_overflow);
     let above_cap = load(st, rows, &mut stats);
     grid_build(st);
+    {
+        let obs = &st.obs;
+        st.groups
+            .begin_cycle(|k| obs.binary_search_by_key(&k, |o| o.addr).is_ok());
+    }
     // Rows above the latitude the cell search is shown for are used and counted.
     stats.rows_high_lat = st
         .obs
