@@ -48,6 +48,11 @@ use std::sync::Mutex;
 
 /// One fusion of 64 sites reserves gigabytes; the runs take turns.
 static HEAVY: Mutex<()> = Mutex::new(());
+/// The radars-split detector for the report below: 0 off, 1 flagging, 2 flagging and freeing.
+static SPLIT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Live track-scans and those with the statistic over its threshold, from the warm-up on.
+static SPLIT_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SPLIT_OVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 const SITES: usize = 64;
 const COLS: usize = 8;
@@ -520,7 +525,15 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fus
     cfg.registration = false;
     cfg.log_assign = true;
     cfg.association_forensics = forensics;
-    fusion_new_network(&cfg, sites).unwrap()
+    let mut f = fusion_new_network(&cfg, sites).unwrap();
+    let mode = SPLIT_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    if mode > 0 {
+        oa_track::fusion::fusion_set_radar_split(&mut f, true, mode == 2);
+    }
+    if mode == 3 {
+        oa_track::fusion::fusion_set_local_tracks(&mut f, true, 400.0);
+    }
+    f
 }
 
 /// Runs the world through the network profile for `run_s` seconds in quarter-second steps,
@@ -570,6 +583,14 @@ fn run_world(
             }
         }
         timing.seconds += i64::from(step_cpu_sum > 0);
+        if timed_scan(sec) && SPLIT_MODE.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            for (k, _) in tracker_live(fusion_tracker(&f)) {
+                SPLIT_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let over = oa_track::fusion::fusion_split_stat(&f, k)
+                    .is_some_and(|v| v > oa_track::radar_split::SPLIT_RAISE_CHI2);
+                SPLIT_OVER.fetch_add(u64::from(over), std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         if diag {
             record_trail(&f, w, (sec + 1) * NS, &mut trail);
         }
@@ -2074,4 +2095,196 @@ fn close_pair_each_seen_by_one_radar_report() {
         }
     }
     panic!("{all}");
+}
+
+fn timed_scan(sec: i64) -> bool {
+    sec >= WARM_UP_S
+}
+
+/// The 300-target, 64-radar mixed world with the radars-split detector off, flagging and freeing:
+/// the false-flag rate per 1,000 live track-scans from the warm-up on, and the world's own
+/// scorecard text for each. The world's duplicates are real (two radars start on one aircraft), so
+/// a flagged track here may be two tracks of a pair and not a false flag. Report only.
+// REQ: OA-TRK-323, OA-TRK-431
+#[test]
+#[ignore = "report-only: 64-radar mixed world with the detector off, flagging and freeing, always fails to print"]
+fn radar_split_mixed_world_report() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut all = String::new();
+    for (mode, name) in [(0u8, "off"), (1, "flag"), (2, "free")] {
+        SPLIT_MODE.store(mode, Relaxed);
+        SPLIT_SCANS.store(0, Relaxed);
+        SPLIT_OVER.store(0, Relaxed);
+        let (audit, run) = run_case(300, 120, &[72, 96, 120]);
+        let (scans, over) = (SPLIT_SCANS.load(Relaxed), SPLIT_OVER.load(Relaxed));
+        all += &format!(
+            "=== detector {name}: statistic over its threshold on {over} of {scans} track-scans = {:.2} per 1000\n{}\n",
+            1000.0 * over as f64 / scans.max(1) as f64,
+            report(300, 240, &audit, &run)
+        );
+    }
+    SPLIT_MODE.store(0, Relaxed);
+    panic!("{all}");
+}
+
+/// How far north of its radar a planted pair flies. A plot's cross-beam error grows with range, and
+/// a pair is only hidden (the second aircraft's first plot lands in the first's gate) where that
+/// error is large against the separation: at 45 NM (the old 40 km north of a radar 61 km from the
+/// midline) none of 20 pairs 0.5 or 1 NM apart ended on one key, while the pair at 226 NM, where
+/// the error is 584 m, is hidden at 1 NM. The world's radars reach 150 km, so the pairs fly where
+/// both radars of the pair are about 125 km away.
+const PLANTED_NORTH_M: f64 = 110_000.0;
+
+/// How far apart a planted pair flies, 0.3 NM. At the range above, 8 of the 10 pairs 0.3 NM apart
+/// and none of the 10 pairs 0.5 NM apart ended on one key with the detector off; with all 20 at
+/// 0.3 NM, 13 of 20 did.
+const PLANTED_SEP_M: f64 = 0.3 * 1852.0;
+
+/// The 300-target 64-radar world with 20 planted close pairs (0.3 NM apart, one
+/// altitude above the others, each aircraft seen by one radar only, the two by different radars
+/// of the pair of neighbours whose line they fly over). Returns the world's report text for the
+/// detector mode, the planted pairs whose two aircraft ended on one key (hidden), and over the
+/// whole world the plots on a key that are not its commonest aircraft's and the changes of
+/// aircraft within a key's plots.
+fn planted_pairs_run(mode: u8) -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    SPLIT_MODE.store(mode, Relaxed);
+    SPLIT_SCANS.store(0, Relaxed);
+    SPLIT_OVER.store(0, Relaxed);
+    let w = world(SITES, COLS);
+    let mut ts = build_targets(300, 0xC0FFEE);
+    let first_planted = ts.len();
+    for k in 0..20usize {
+        let (row, col) = (k % 8, (k / 8) * 2 + 1);
+        let s = row * COLS + col;
+        let sep = PLANTED_SEP_M;
+        let x0 = (w.xy[s].0 + w.xy[s + 1].0) / 2.0 - 13_000.0;
+        let y0 = w.xy[s].1 + PLANTED_NORTH_M;
+        for (j, north) in [0.0, sep].into_iter().enumerate() {
+            ts.push(Target {
+                kind: Kind::RadarOnly,
+                flight: Flight {
+                    x0,
+                    y0: y0 + north,
+                    vx: SPEED_MPS,
+                    vy: 0.0,
+                    alt_ft: 45_000,
+                    t0_s: 0.0,
+                    t1_s: 0.0,
+                },
+                addr: ADDR_BASE + (first_planted + 2 * k + j) as u32,
+            });
+        }
+    }
+    let audit = coverage_audit(&w, &ts, 240);
+    let mut feed = build_feed(&w, &ts, 240);
+    // Each planted aircraft is seen by one radar: the first site with plots of the pair's first
+    // aircraft, and the next site with plots of its second.
+    let flight_of = |t: usize| feed.radar_target.iter().position(|&x| x == t).unwrap();
+    let mut keep: Vec<(u32, usize)> = Vec::new();
+    for k in 0..20usize {
+        let (fa, fb) = (
+            flight_of(first_planted + 2 * k),
+            flight_of(first_planted + 2 * k + 1),
+        );
+        let sites_of = |f: usize| -> Vec<usize> {
+            (0..feed.plots.len())
+                .filter(|&si| feed.plots[si].iter().any(|p| p.label as usize == f))
+                .collect()
+        };
+        let (sa, sb) = (sites_of(fa), sites_of(fb));
+        let site = (k % 8) * COLS + (k / 8) * 2 + 1;
+        // The two neighbours the pair flies between, as in the two-radar pair tests.
+        let (a, b) = if sa.contains(&site) && sb.contains(&(site + 1)) {
+            (site, site + 1)
+        } else {
+            (sa[0], sb.iter().copied().find(|&s| s != sa[0]).unwrap())
+        };
+        keep.push((fa as u32, a));
+        keep.push((fb as u32, b));
+    }
+    let planted_flights: BTreeSet<u32> = keep.iter().map(|k| k.0).collect();
+    // The second aircraft of a pair starts one scan after the first.
+    let seconds: BTreeSet<u32> = keep.iter().skip(1).step_by(2).map(|k| k.0).collect();
+    for (si, list) in feed.plots.iter_mut().enumerate() {
+        list.retain(|p| {
+            (!planted_flights.contains(&p.label) || keep.contains(&(p.label, si)))
+                && !(seconds.contains(&p.label) && p.time_ns < 12 * NS)
+        });
+    }
+    let labels_of_planted: Vec<(u32, u32)> = (0..20usize)
+        .map(|k| {
+            (
+                flight_of(first_planted + 2 * k) as u32,
+                flight_of(first_planted + 2 * k + 1) as u32,
+            )
+        })
+        .collect();
+    let run = run_world(&w, &ts, &mut feed, 240, &[120, 180, 240], true);
+    let (scans, over) = (SPLIT_SCANS.load(Relaxed), SPLIT_OVER.load(Relaxed));
+    let d = run.diag.as_ref().unwrap();
+    let a = &d.assign;
+    // The commonest key of each label over its plots from 120 s on.
+    let mut by_label: BTreeMap<u32, BTreeMap<u32, usize>> = BTreeMap::new();
+    let mut by_key: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
+    for i in 0..a.key.len() {
+        by_key
+            .entry(a.key[i])
+            .or_default()
+            .push((a.t_ns[i], a.label[i]));
+        if a.t_ns[i] >= 120 * NS {
+            *by_label
+                .entry(a.label[i])
+                .or_default()
+                .entry(a.key[i])
+                .or_default() += 1;
+        }
+    }
+    let top = |l: u32| {
+        by_label.get(&l).and_then(|m| {
+            m.iter()
+                .max_by_key(|(k, c)| (**c, std::cmp::Reverse(**k)))
+                .map(|(k, _)| *k)
+        })
+    };
+    let hidden = labels_of_planted
+        .iter()
+        .filter(|&&(x, y)| top(x).is_some() && top(x) == top(y))
+        .count();
+    let mut table = String::new();
+    for (k, &(x, y)) in labels_of_planted.iter().enumerate() {
+        let (ka, kb) = (keep[2 * k].1, keep[2 * k + 1].1);
+        let plots_of = |l: u32| a.label.iter().filter(|&&v| v == l).count();
+        table += &format!(
+            "  pair {k}: radars {ka} and {kb}; plots {} and {}; commonest keys {:?} and {:?}\n",
+            plots_of(x),
+            plots_of(y),
+            top(x),
+            top(y)
+        );
+    }
+    let (mut wrong, mut switches) = (0usize, 0usize);
+    for v in by_key.values_mut() {
+        v.sort_unstable();
+        let mut count: BTreeMap<u32, usize> = BTreeMap::new();
+        for (_, l) in v.iter() {
+            *count.entry(*l).or_default() += 1;
+        }
+        wrong += v.len() - count.values().copied().max().unwrap_or(0);
+        switches += v.windows(2).filter(|p| p[0].1 != p[1].1).count();
+    }
+    SPLIT_MODE.store(0, Relaxed);
+    format!(
+        "detector mode {mode} (the report's own target count and bound are the 300-target world's; 340 targets flown): planted pairs on one key {hidden}/20; plots on a key not its commonest aircraft's {wrong}; label changes within a key {switches}; statistic over its threshold {over}/{scans} track-scans\n{table}{}",
+        report(300, 240, &audit, &run)
+    )
+}
+
+/// Report only: [`planted_pairs_run`] with the detector off, flagging and freeing.
+// REQ: OA-TRK-323, OA-TRK-431
+#[test]
+#[ignore = "report-only: 64-radar world with 20 planted close pairs, always fails to print"]
+fn radar_split_planted_pairs_report() {
+    let all: Vec<String> = [0u8, 2, 3].into_iter().map(planted_pairs_run).collect();
+    panic!("{}", all.join("\n=====\n"));
 }

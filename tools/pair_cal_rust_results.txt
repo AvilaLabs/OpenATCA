@@ -1,0 +1,129 @@
+== near20
+single      off   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   5 dup-s   1940 lastdup  903 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+single      400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 166149 lastdup  890 joins   4 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+single      cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s  89120 lastdup  509 joins 190 | turn 2132 uncal 0 unmeet 2066 unres 13357 same 1015 latched 0 refs 287072
+single      cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 135110 lastdup  735 joins  96 | turn 10563 uncal 0 unmeet 1388 unres 11901 same 772 latched 0 refs 154792
+pair 0.1 NM off   lost(nolabel)   4 >1NM   0 wrong 202 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.1 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.1 NM cal8  lost(nolabel)  76 >1NM   0 wrong  74 dup runs   0 dup-s      0 lastdup    0 joins  79 | turn 4511 uncal 0 unmeet 2001 unres 31671 same 958 latched 0 refs 286180
+pair 0.1 NM cal15 lost(nolabel)  46 >1NM   0 wrong  44 dup runs   0 dup-s      0 lastdup    0 joins  46 | turn 14433 uncal 0 unmeet 1510 unres 18740 same 546 latched 0 refs 154965
+pair 0.2 NM off   lost(nolabel)  14 >1NM   5 wrong 216 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.2 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.2 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 3679 uncal 0 unmeet 1882 unres 26865 same 54 latched 109 refs 286180
+pair 0.2 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 12474 uncal 0 unmeet 1361 unres 15803 same 40 latched 71 refs 154965
+pair 0.3 NM off   lost(nolabel) 116 >1NM  71 wrong 370 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.3 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.3 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 958 uncal 0 unmeet 1101 unres 4317 same 4 latched 201 refs 286180
+pair 0.3 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 6245 uncal 0 unmeet 588 unres 2789 same 1 latched 147 refs 154965
+pair 0.5 NM off   lost(nolabel)  25 >1NM  99 wrong 319 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.5 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.5 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 415 uncal 0 unmeet 0 unres 2 same 0 latched 206 refs 286180
+pair 0.5 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 4674 uncal 0 unmeet 0 unres 0 same 0 latched 162 refs 154965
+pair 1 NM   off   lost(nolabel)   1 >1NM   0 wrong  30 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1 NM   400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1 NM   cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 482 uncal 0 unmeet 0 unres 0 same 0 latched 206 refs 286180
+pair 1 NM   cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 5226 uncal 0 unmeet 0 unres 0 same 0 latched 162 refs 154965
+pair 1.5 NM off   lost(nolabel)   0 >1NM   0 wrong   2 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1.5 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1.5 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 447 uncal 0 unmeet 0 unres 0 same 0 latched 207 refs 286180
+pair 1.5 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 5352 uncal 0 unmeet 0 unres 0 same 0 latched 162 refs 154965
+== near20b
+crossing    off   lost(nolabel)   0 >1NM   0 wrong   3 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+crossing    400   lost(nolabel)   0 >1NM   0 wrong   3 dup runs   0 dup-s      0 lastdup    0 joins   7 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+crossing    cal8  lost(nolabel)   0 >1NM   0 wrong   3 dup runs   0 dup-s      0 lastdup    0 joins 189 | turn 6646 uncal 0 unmeet 6553 unres 29536 same 1024 latched 436 refs 276737
+crossing    cal15 lost(nolabel)   0 >1NM   0 wrong   3 dup runs   0 dup-s      0 lastdup    0 joins 112 | turn 24734 uncal 0 unmeet 9466 unres 20974 same 724 latched 94 refs 155618
+crossalt    off   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+crossalt    400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   7 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+crossalt    cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins 192 | turn 5630 uncal 0 unmeet 6712 unres 29648 same 1020 latched 146 refs 276737
+crossalt    cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins 113 | turn 21745 uncal 0 unmeet 9633 unres 21429 same 707 latched 99 refs 155618
+turn        off   lost(nolabel)   0 >1NM   9 wrong   0 dup runs 200 dup-s  34385 lastdup  484 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+turn        400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 168800 lastdup  903 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+turn        cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 168800 lastdup  903 joins   0 | turn 6916 uncal 0 unmeet 9037 unres 10279 same 141 latched 183 refs 272155
+turn        cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 168800 lastdup  903 joins   0 | turn 21331 uncal 0 unmeet 6239 unres 6241 same 3 latched 70 refs 154792
+== near6
+single      off   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   2 dup-s    811 lastdup  501 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+single      400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 168003 lastdup  899 joins   2 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+single      cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 168800 lastdup  903 joins   0 | turn 9445 uncal 68289 unmeet 0 unres 0 same 0 latched 0 refs 46047
+single      cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 168800 lastdup  903 joins   0 | turn 25820 uncal 47213 unmeet 0 unres 0 same 0 latched 0 refs 32210
+pair 0.1 NM off   lost(nolabel)   0 >1NM   0 wrong 203 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.1 NM 400   lost(nolabel)   2 >1NM   0 wrong   3 dup runs   0 dup-s      0 lastdup    0 joins   3 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.1 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 9379 uncal 68722 unmeet 0 unres 0 same 0 latched 0 refs 46036
+pair 0.1 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 26434 uncal 46920 unmeet 0 unres 0 same 0 latched 0 refs 32241
+pair 0.2 NM off   lost(nolabel)  14 >1NM   1 wrong 216 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.2 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.2 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 9413 uncal 68687 unmeet 0 unres 0 same 0 latched 0 refs 46036
+pair 0.2 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 26611 uncal 46742 unmeet 0 unres 0 same 0 latched 0 refs 32241
+pair 0.3 NM off   lost(nolabel) 100 >1NM  73 wrong 353 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.3 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.3 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 9456 uncal 68646 unmeet 0 unres 0 same 0 latched 0 refs 46036
+pair 0.3 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 26711 uncal 46644 unmeet 0 unres 0 same 0 latched 0 refs 32241
+pair 0.5 NM off   lost(nolabel)  27 >1NM  89 wrong 330 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.5 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.5 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 9555 uncal 68543 unmeet 0 unres 0 same 0 latched 0 refs 46036
+pair 0.5 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 26861 uncal 46488 unmeet 0 unres 0 same 0 latched 0 refs 32241
+pair 1 NM   off   lost(nolabel)   0 >1NM   0 wrong  34 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1 NM   400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1 NM   cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 9767 uncal 68262 unmeet 0 unres 0 same 0 latched 0 refs 46036
+pair 1 NM   cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 27433 uncal 45884 unmeet 0 unres 0 same 0 latched 0 refs 32241
+pair 1.5 NM off   lost(nolabel)   0 >1NM   0 wrong   3 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1.5 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1.5 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 10186 uncal 67983 unmeet 0 unres 0 same 0 latched 0 refs 46036
+pair 1.5 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 28197 uncal 45238 unmeet 0 unres 0 same 0 latched 0 refs 32241
+== near0
+single      off   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+single      400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 168800 lastdup  903 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+single      cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 168800 lastdup  903 joins   0 | turn 0 uncal 41000 unmeet 0 unres 0 same 0 latched 0 refs 0
+single      cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 168800 lastdup  903 joins   0 | turn 0 uncal 38600 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.1 NM off   lost(nolabel)   0 >1NM   0 wrong 200 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.1 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.1 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 41000 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.1 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 38600 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.2 NM off   lost(nolabel)   0 >1NM   0 wrong 200 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.2 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.2 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 41000 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.2 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 38600 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.3 NM off   lost(nolabel)   0 >1NM   0 wrong 200 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.3 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.3 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 41000 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.3 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 38600 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.5 NM off   lost(nolabel)   0 >1NM   0 wrong 199 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.5 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.5 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 41000 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.5 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 38600 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1 NM   off   lost(nolabel)   0 >1NM  50 wrong  70 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1 NM   400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1 NM   cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 41000 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1 NM   cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 38600 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1.5 NM off   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1.5 NM 400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1.5 NM cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 41000 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1.5 NM cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 38600 unmeet 0 unres 0 same 0 latched 0 refs 0
+== far20
+single      off   lost(nolabel)   0 >1NM  47 wrong   0 dup runs   4 dup-s    595 lastdup  798 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+single      400   lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 164423 lastdup  903 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+single      cal8  lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 164423 lastdup  903 joins   0 | turn 13788 uncal 0 unmeet 59148 unres 59148 same 0 latched 0 refs 195270
+single      cal15 lost(nolabel)   0 >1NM   0 wrong   0 dup runs 200 dup-s 164423 lastdup  903 joins   0 | turn 34564 uncal 0 unmeet 32123 unres 32123 same 0 latched 0 refs 128202
+pair 0.1 NM off   lost(nolabel)   4 >1NM  55 wrong 203 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.1 NM 400   lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.1 NM cal8  lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 13659 uncal 0 unmeet 58780 unres 58780 same 0 latched 1 refs 193760
+pair 0.1 NM cal15 lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 34407 uncal 0 unmeet 31868 unres 31868 same 0 latched 2 refs 128147
+pair 0.2 NM off   lost(nolabel)   6 >1NM  79 wrong 204 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.2 NM 400   lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.2 NM cal8  lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 13395 uncal 0 unmeet 57659 unres 57659 same 0 latched 1 refs 193760
+pair 0.2 NM cal15 lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 33107 uncal 0 unmeet 30416 unres 30416 same 0 latched 2 refs 128147
+pair 0.3 NM off   lost(nolabel)   3 >1NM 111 wrong 204 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.3 NM 400   lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.3 NM cal8  lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 12993 uncal 0 unmeet 55566 unres 55566 same 0 latched 3 refs 193760
+pair 0.3 NM cal15 lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 31728 uncal 0 unmeet 29075 unres 29075 same 0 latched 4 refs 128147
+pair 0.5 NM off   lost(nolabel)   3 >1NM 171 wrong 203 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.5 NM 400   lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 0.5 NM cal8  lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 11871 uncal 0 unmeet 50028 unres 50028 same 0 latched 5 refs 193760
+pair 0.5 NM cal15 lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 27639 uncal 0 unmeet 23576 unres 23576 same 0 latched 7 refs 128147
+pair 1 NM   off   lost(nolabel)  12 >1NM 200 wrong 305 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1 NM   400   lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1 NM   cal8  lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 5923 uncal 0 unmeet 20534 unres 20534 same 0 latched 75 refs 193760
+pair 1 NM   cal15 lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 16135 uncal 0 unmeet 7497 unres 7497 same 0 latched 53 refs 128147
+pair 1.5 NM off   lost(nolabel)   9 >1NM 199 wrong 369 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1.5 NM 400   lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 0 uncal 0 unmeet 0 unres 0 same 0 latched 0 refs 0
+pair 1.5 NM cal8  lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 1790 uncal 0 unmeet 2989 unres 2989 same 0 latched 201 refs 193760
+pair 1.5 NM cal15 lost(nolabel)   0 >1NM 194 wrong   0 dup runs   0 dup-s      0 lastdup    0 joins   0 | turn 11397 uncal 0 unmeet 1597 unres 1597 same 0 latched 111 refs 128147
