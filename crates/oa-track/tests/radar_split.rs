@@ -747,7 +747,19 @@ fn presented(
     // (role, presenter, near each aircraft) of the fresh ones.
     let mut fresh: Vec<(u8, u32, [bool; 2])> = Vec::new();
     let tracing = std::env::var("TRACE_ONE").is_ok();
+    let tracing_hid = std::env::var("TRACE_HID").is_ok();
     let mut desc = String::new();
+    let mut all_desc = String::new();
+    let labels_of = |k: u32| -> String {
+        let a = fusion_assign_log(f);
+        let mut c: BTreeMap<u32, usize> = BTreeMap::new();
+        for i in 0..a.key.len() {
+            if a.key[i] == k && until - a.t_ns[i] <= 60 * NS {
+                *c.entry(a.label[i]).or_default() += 1;
+            }
+        }
+        format!("{c:?}")
+    };
     for (k, _) in tracker_live(fusion_tracker(f)) {
         let role = match fusion_maybe_presenter(f, k) {
             None => 0u8,
@@ -762,6 +774,28 @@ fn presented(
         let Some((row, _, _)) = tracker_predict(fusion_tracker(f), k, last) else {
             continue;
         };
+        if tracing_hid {
+            let pp = {
+                let (row2, _, _) = tracker_predict(fusion_tracker(f), k, last).unwrap();
+                project(
+                    &w.frame,
+                    f64::from(row2.lat_e7) / 1e7,
+                    f64::from(row2.lon_e7) / 1e7,
+                )
+            };
+            let t = last as f64 / 1e9;
+            let d = |l: u32| {
+                let a = truth(w, c, l, t);
+                ((pp.0 - a.0).powi(2) + (pp.1 - a.1).powi(2)).sqrt()
+            };
+            all_desc += &format!(
+                " [{k} role{role} age{} d0 {:.0} d1 {:.0} plots60 {}]",
+                (until - last) / NS,
+                d(0),
+                d(1),
+                labels_of(k)
+            );
+        }
         if (until - last) / NS > STALE_S {
             if tracing {
                 desc += &format!(" [{k} STALE role{role}]");
@@ -830,6 +864,9 @@ fn presented(
     for l in 0..n {
         if !fresh.iter().any(|t| t.2[l]) {
             o.hid_s += 1;
+            if tracing_hid {
+                o.trace += &format!("{sec} hidden a{l}:{all_desc}\n");
+            }
         }
     }
     let plain: Vec<&(u8, u32, [bool; 2])> = fresh.iter().filter(|t| t.0 == 0).collect();
@@ -1727,7 +1764,9 @@ fn a_pair_seen_apart_is_latched_and_refused_as_a_group_and_a_join() {
 #[test]
 #[ignore = "diagnostic"]
 fn one_plain_trace() {
-    std::env::set_var("TRACE_ONE", "1");
+    if std::env::var("TRACE_HID").is_err() {
+        std::env::set_var("TRACE_ONE", "1");
+    }
     let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
     let kind = match var("KIND", "two").as_str() {
         "pair" => Kind::Pair,
