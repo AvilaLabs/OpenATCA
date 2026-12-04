@@ -75,6 +75,10 @@ pub(crate) struct BlockGrid {
     sat_key: Option<(u32, u32, usize, u64)>,
     /// The frame size of the pass in progress.
     frame: (u32, u32),
+    /// Per grid cell, how many of the pass's symbol boxes have their middle pixel in the cell
+    /// ([`BlockGrid::symbol_in_whole_cell`]); built and kept with the symbol table, and empty
+    /// when the grid was made for no targets.
+    middles: Vec<u16>,
     entries: Vec<Entry>,
     /// Whether any obstacle of the kind is listed in this pass; a kind with none is not visited.
     listed: [bool; KINDS],
@@ -175,6 +179,7 @@ impl BlockGrid {
             sat_h: 0,
             sat_key: None,
             frame: (0, 0),
+            middles: vec![0; if max_tracks == 0 { 0 } else { cell_capacity }],
             entries: Vec::with_capacity(entry_capacity),
             listed: [false; KINDS],
             entry_capacity,
@@ -245,6 +250,7 @@ impl BlockGrid {
     /// Empties the table for the pass being built.
     fn clear_table(&mut self) -> Result<(), String> {
         self.sat_key = None;
+        self.middles.fill(0);
         let len = self.sat_w * self.sat_h;
         if len > 0 {
             self.sat
@@ -276,6 +282,7 @@ impl BlockGrid {
         for (id, &bounds) in boxes.iter().enumerate() {
             // The symbols the table cannot hold (a box reaching past the frame's margins) are
             // listed.
+            self.count_middle(bounds);
             if !self.add_symbol(bounds)? {
                 self.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
             }
@@ -285,6 +292,57 @@ impl BlockGrid {
             self.sat_key = Some(key);
         }
         Ok(())
+    }
+
+    /// Counts the middle pixel of a symbol box in its cell; a box with no area, or whose middle
+    /// is outside the frame or the counts' room, is not counted (and so shortcuts nothing).
+    fn count_middle(&mut self, bounds: TextBounds) {
+        if bounds.x1 <= bounds.x0 || bounds.y1 <= bounds.y0 {
+            return;
+        }
+        let (mx, my) = (
+            bounds.x0 + (bounds.x1 - bounds.x0) / 2,
+            bounds.y0 + (bounds.y1 - bounds.y0) / 2,
+        );
+        let (Ok(col), Ok(row)) = (
+            usize::try_from(mx / BLOCK_GRID_CELL_PX),
+            usize::try_from(my / BLOCK_GRID_CELL_PX),
+        ) else {
+            return;
+        };
+        if mx < 0 || my < 0 || col >= self.cols || row >= self.rows {
+            return;
+        }
+        if let Some(count) = self.middles.get_mut(row * self.cols + col) {
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// True when some grid cell lying wholly inside `query` holds the middle of a symbol box of
+    /// the pass: that pixel is in the box and in `query`, so they overlap. Only a yes is
+    /// meaningful; no says nothing (the table and the listed symbols decide). It reads a few
+    /// counts of a small array, where the table's four reads miss the cache.
+    pub(crate) fn symbol_in_whole_cell(&self, query: TextBounds) -> bool {
+        if self.middles.is_empty() || query.x1 <= query.x0 || query.y1 <= query.y0 {
+            return false;
+        }
+        // First and one past the last cell index wholly inside, clipped to the cells that exist.
+        let first = |lo: i32| {
+            usize::try_from(lo.max(0).saturating_add(BLOCK_GRID_CELL_PX - 1) / BLOCK_GRID_CELL_PX)
+                .unwrap_or(0)
+        };
+        let past = |hi: i32, cells: usize| {
+            usize::try_from(hi.max(0) / BLOCK_GRID_CELL_PX).map_or(0, |c| c.min(cells))
+        };
+        let (c0, c1) = (first(query.x0), past(query.x1, self.cols));
+        let (r0, r1) = (first(query.y0), past(query.y1, self.rows));
+        (r0..r1).any(|row| {
+            (c0..c1).any(|col| {
+                self.middles
+                    .get(row * self.cols + col)
+                    .is_some_and(|&count| count > 0)
+            })
+        })
     }
 
     /// The table's corners for `bounds` (columns and rows of the difference array), or none when
@@ -1103,5 +1161,82 @@ mod tests {
             boxes_check(&[neg]),
             boxes_check(&[TextBounds { x0: 0, ..neg }])
         );
+    }
+
+    // Mutation killed: a cell not wholly inside the query counted, a cell off by one at either
+    // end, a middle pixel put in the wrong cell, a count kept after the boxes changed, a no that
+    // is taken for "clear", or a yes where the box does not overlap.
+    // Derivation: a symbol at (100,100) is the box x 91..110, y 91..110 with its middle pixel
+    // (100,100), in cell column 3 and row 3 (pixels 96..127). A query x 96..128, y 96..128 holds
+    // that cell wholly (yes); x 97..128 or y 96..127 or x 96..127 or y 97..128 each cut it
+    // (no, though each still overlaps the box). A query wide enough to hold the cell is a yes
+    // from x 96 to 128 at any height holding rows 96 to 127. Changing to a symbol at (300,300)
+    // (middle in column 9, row 9) moves the yes there. Boxes with no area, or a middle off the
+    // frame, count nothing.
+    // REQ: OA-REG-019
+    #[test]
+    fn a_symbol_whose_middle_cell_is_wholly_in_a_query_is_found_and_only_then() {
+        let q = |x0, y0, x1, y1| TextBounds { x0, y0, x1, y1 };
+        let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
+        grid.begin_keeping_symbols(800, 600).unwrap();
+        grid.list_symbols(&[sym(100, 100)]).unwrap();
+        assert!(grid.symbol_in_whole_cell(q(96, 96, 128, 128)));
+        assert!(grid.symbol_in_whole_cell(q(-50, -50, 800, 600)));
+        assert!(!grid.symbol_in_whole_cell(q(97, 96, 128, 128)));
+        assert!(!grid.symbol_in_whole_cell(q(96, 97, 128, 128)));
+        assert!(!grid.symbol_in_whole_cell(q(96, 96, 127, 128)));
+        assert!(!grid.symbol_in_whole_cell(q(96, 96, 128, 127)));
+        assert!(!grid.symbol_in_whole_cell(q(0, 0, 96, 96)));
+        assert!(!grid.symbol_in_whole_cell(q(128, 128, 400, 400)));
+        // A query with no area finds nothing.
+        assert!(!grid.symbol_in_whole_cell(q(96, 96, 96, 128)));
+        // Another symbol: the table and the cells are rebuilt for it.
+        grid.begin_keeping_symbols(800, 600).unwrap();
+        grid.list_symbols(&[sym(300, 300)]).unwrap();
+        assert!(!grid.symbol_in_whole_cell(q(96, 96, 128, 128)));
+        assert!(grid.symbol_in_whole_cell(q(288, 288, 320, 320)));
+        // The same box again keeps them.
+        grid.begin_keeping_symbols(800, 600).unwrap();
+        grid.list_symbols(&[sym(300, 300)]).unwrap();
+        assert!(grid.symbol_in_whole_cell(q(288, 288, 320, 320)));
+        // No area, or a middle off the frame: nothing counted.
+        grid.begin_keeping_symbols(800, 600).unwrap();
+        grid.list_symbols(&[q(50, 50, 50, 70), sym(-40, 100), sym(900, 100)])
+            .unwrap();
+        assert!(!grid.symbol_in_whole_cell(q(-100, -100, 1000, 1000)));
+        // A grid made for no targets answers no.
+        let mut none = BlockGrid::new(0, 800, 600, 100).unwrap();
+        none.begin_keeping_symbols(800, 600).unwrap();
+        none.list_symbols(&[sym(100, 100)]).unwrap();
+        assert!(!none.symbol_in_whole_cell(q(0, 0, 800, 600)));
+    }
+
+    // Mutation killed: any yes of the cell test that the exact sums do not support.
+    // Derivation: for random 19 px boxes and random queries, a yes means the exact overlap sum is
+    // positive, and over the rounds the test says yes for a good share of the blocked queries.
+    // REQ: OA-REG-019
+    #[test]
+    fn the_cell_test_never_says_yes_where_the_exact_sum_is_zero() {
+        let mut state = 7u64;
+        let (mut yes, mut blocked) = (0, 0);
+        for _ in 0..20 {
+            let mut grid = BlockGrid::new(500, 800, 600, 100_000).unwrap();
+            grid.begin_keeping_symbols(800, 600).unwrap();
+            let boxes: Vec<TextBounds> = (0..300)
+                .map(|_| sym(range(&mut state, -60, 860), range(&mut state, -60, 660)))
+                .collect();
+            grid.list_symbols(&boxes).unwrap();
+            for _ in 0..300 {
+                let query = rect(&mut state);
+                let exact = boxes
+                    .iter()
+                    .fold(0i64, |sum, &b| sum + overlap_area(query, b));
+                let says = grid.symbol_in_whole_cell(query);
+                assert!(!says || exact > 0, "{query:?}");
+                blocked += i32::from(exact > 0);
+                yes += i32::from(says);
+            }
+        }
+        assert!(yes > 100 && yes <= blocked, "{yes} of {blocked}");
     }
 }
