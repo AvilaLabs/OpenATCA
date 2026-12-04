@@ -8700,7 +8700,11 @@ mod tests {
         event
     }
 
-    /// Runs one track through `steps` frames a second apart, each with its reported altitude and
+    /// The time between the frames of the level bust runs: three updates take 16 s, over the 15 s the level
+    /// rule needs (ICAO Doc 4444 8.5.5.2.5).
+    const ALT_STEP_NS: i64 = 8 * SECOND_NS;
+
+    /// Runs one track through `steps` frames 8 s apart, each with its reported altitude and
     /// the assigned altitude its flight has then; returns, for each frame, the tracker's altitude,
     /// the count of deviation tracks and whether an `ALT` tag row is on the scope.
     fn run_alt_conform(steps: &[(i32, Option<i32>)]) -> Result<Vec<(i32, u32, bool)>, String> {
@@ -8722,7 +8726,7 @@ mod tests {
         let mut out = Vec::new();
         let mut previous = steps.first().map_or(0, |step| step.0);
         for (index, &(altitude, assign)) in steps.iter().enumerate() {
-            let time = SECOND_NS * i64::try_from(index + 1).map_err(|_| "step")?;
+            let time = ALT_STEP_NS * i64::try_from(index + 1).map_err(|_| "step")?;
             assigned.set(assign);
             surveillance_begin(&mut s, time)?;
             let mut event = position_with(
@@ -9038,7 +9042,7 @@ mod tests {
         let mut out = Vec::new();
         let mut previous = steps.first().copied().unwrap_or(0);
         for (index, &altitude) in steps.iter().enumerate() {
-            let time = SECOND_NS * i64::try_from(index + 1).map_err(|_| "step")?;
+            let time = ALT_STEP_NS * i64::try_from(index + 1).map_err(|_| "step")?;
             surveillance_begin(&mut s, time)?;
             let mut event = position_with(
                 time,
@@ -16896,13 +16900,15 @@ mod tests {
                 .map(|mark| mark.address)
                 .collect()
         };
+        // Three level updates over 15 s arm the track.
         assert!(marked(1, 30_000).is_empty());
-        assert!(marked(2, 30_000).is_empty());
+        assert!(marked(8, 30_000).is_empty());
+        assert!(marked(16, 30_000).is_empty());
         for _ in 0..3 {
-            assert!(marked(3, 30_500).is_empty(), "one update outside");
+            assert!(marked(17, 30_500).is_empty(), "one update outside");
         }
         for _ in 0..3 {
-            assert_eq!(marked(4, 30_600), [1], "the second update outside");
+            assert_eq!(marked(18, 30_600), [1], "the second update outside");
         }
     }
 
