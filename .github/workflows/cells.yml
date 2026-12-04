@@ -97,7 +97,7 @@ jobs:
             settings+=("$kv")
           done
           chmod +x bin/cells-test
-          name=$(printf '%s' "$CELL" | tr ' =,' '_-.')
+          name=$(printf '%s' "$CELL" | tr ' ,=' '_.-')
           echo "CELL_NAME=$name" >> "$GITHUB_ENV"
           mkdir -p cell-out
           # The report tests print their table and then fail on purpose, so the exit status is kept, not acted on.
