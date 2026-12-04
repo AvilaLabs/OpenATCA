@@ -5731,8 +5731,10 @@ impl BlockObstacles for GridScene<'_> {
     }
 
     fn blocked(&self, bounds: TextBounds) -> bool {
-        self.grid
-            .any_overlap(BLOCK_KIND_PRIORITY, bounds, self.priority, |b| *b)
+        self.grid.symbol_in_whole_cell(bounds)
+            || self
+                .grid
+                .any_overlap(BLOCK_KIND_PRIORITY, bounds, self.priority, |b| *b)
             || self
                 .grid
                 .any_overlap(BLOCK_KIND_PLACED, bounds, self.placed, |b| *b)
