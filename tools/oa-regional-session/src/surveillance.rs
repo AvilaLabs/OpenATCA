@@ -3949,9 +3949,15 @@ fn altitude_deviation_marks(
         let first = slot.mem == AltConformMem::default();
         if first || slot.source_ns != track.newest_source_ns {
             let alt = (track.altitude_ft != NONE_I32).then_some(track.altitude_ft);
-            slot.alert =
-                altitude_conform(&mut slot.mem, alt, policy.assigned_ft, policy.interim_ft)
-                    .is_alert();
+            // The level rule counts time from the update's own measurement time.
+            slot.alert = altitude_conform(
+                &mut slot.mem,
+                track.newest_source_ns,
+                alt,
+                policy.assigned_ft,
+                policy.interim_ft,
+            )
+            .is_alert();
             slot.source_ns = track.newest_source_ns;
         }
         if slot.alert {
