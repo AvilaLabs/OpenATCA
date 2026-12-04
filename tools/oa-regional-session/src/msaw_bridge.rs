@@ -416,6 +416,12 @@ fn assemble(
     })
 }
 
+/// Gives the terrain warning the suspected-split table of the coming cycle (see
+/// `oa_msaw::msaw_set_groups`); returns the rows it refused.
+pub(crate) fn regional_msaw_set_groups(service: &mut RegionalMsaw, pairs: &[(u32, u32)]) -> u64 {
+    oa_msaw::msaw_set_groups(&mut service.state, pairs)
+}
+
 pub fn regional_msaw_new(data: RegionalData, max_rows: usize) -> Result<RegionalMsaw, String> {
     regional_msaw_new_for_profile(data, max_rows, crate::surveillance::MAX_FRAMES)
 }

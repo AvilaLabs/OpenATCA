@@ -427,6 +427,8 @@ pub struct Surveillance {
     /// The controller's tools (range and bearing, halos, readouts, quick looks); empty draws nothing.
     ctl: oa_display::core::ctl_tools::CtlTools,
     msaw: Option<crate::msaw_bridge::RegionalMsaw>,
+    /// The may-be-two setting (row w1-10); off by default.
+    maybe_two: crate::maybe_two::MaybeTwo,
     msaw_marker_budget: usize,
     baro_seen: BTreeMap<u32, BaroEvidence>,
     altitude_out_of_range: u64,
@@ -887,6 +889,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             .as_ref()
             .map(crate::msaw_bridge::checkpoint_clone)
             .transpose()?,
+        maybe_two: source.maybe_two.restored(),
         msaw_marker_budget: source.msaw_marker_budget,
         baro_seen: source.baro_seen.clone(),
         altitude_out_of_range: source.altitude_out_of_range,
@@ -1584,6 +1587,8 @@ pub struct SurveillanceFrame {
     pub ground_transitions_unmatched: u64,
     pub ground_transitions_stale: u64,
     pub duplicate_rows_replaced: u32,
+    /// What the may-be-two setting did this frame and so far (all zero with it off).
+    pub maybe_two: crate::maybe_two::MaybeTwoCounts,
     pub displayed: u32,
     pub off_map: u32,
     pub warnings: Vec<String>,
@@ -1881,6 +1886,7 @@ pub fn surveillance_new_with_profile_and_ca(
         down: [false; 5],
         track_down: false,
         msaw: None,
+        maybe_two: crate::maybe_two::MaybeTwo::new(),
         msaw_marker_budget: 0,
         baro_seen: BTreeMap::new(),
         altitude_out_of_range: 0,
@@ -3643,6 +3649,22 @@ pub(crate) fn surveillance_enable_route_conform(
     Ok(())
 }
 
+/// Turns the may-be-two setting on or off (row w1-10). Off by default; with it off nothing about a
+/// frame changes.
+pub fn surveillance_set_maybe_two(s: &mut Surveillance, on: bool) {
+    s.maybe_two.set_on(on);
+}
+
+/// Gives the setting the fusion's groups over the live `keys` for the coming frame; nothing with
+/// the setting off.
+pub fn surveillance_feed_maybe_two(
+    s: &mut Surveillance,
+    fusion: &oa_track::fusion::Fusion,
+    keys: &[u32],
+) {
+    s.maybe_two.feed(fusion, keys);
+}
+
 /// Whether the route conformance is on.
 pub(crate) fn route_conform_enabled(s: &Surveillance) -> bool {
     s.route_conform.is_some()
@@ -3743,6 +3765,11 @@ fn prepare_current_frame_rows(
             &mut prepared,
         )?;
     }
+    if s.maybe_two.is_on() {
+        let hidden = index.latest.len().saturating_sub(prepared.tracks.len());
+        s.maybe_two
+            .note_hidden(u64::try_from(hidden).map_err(|_| "shown-under count overflow")?);
+    }
     s.frame_index = Some(index);
     settle_first_reports(s, time_ns, &prepared.live_now);
     stage_clock::leave(rows_mark);
@@ -3783,19 +3810,24 @@ fn append_current_track_row(
     } else {
         NONE_I32
     };
-    prepared.tracks.push(ObservedTrack {
-        state_ns: time_ns,
-        newest_source_ns: source_ns,
-        address,
-        lat_e7: row.lat_e7,
-        lon_e7: row.lon_e7,
-        altitude_ft: altitude,
-        vertical_rate_fpm: rate,
-        east_mmps: fixed_i32(f64::from(row.vel_east_mps) * 1000.0)?,
-        north_mmps: fixed_i32(f64::from(row.vel_north_mps) * 1000.0)?,
-        r95_mm: radius_mm as u32,
-    });
-    prepared.flags.push(row.flags);
+    // A track shown under another target (may-be-two, row w1-10) is not drawn as its own, but
+    // stays in both nets' rows below.
+    let hidden = s.maybe_two.hides(row.flags);
+    if !hidden {
+        prepared.tracks.push(ObservedTrack {
+            state_ns: time_ns,
+            newest_source_ns: source_ns,
+            address,
+            lat_e7: row.lat_e7,
+            lon_e7: row.lon_e7,
+            altitude_ft: altitude,
+            vertical_rate_fpm: rate,
+            east_mmps: fixed_i32(f64::from(row.vel_east_mps) * 1000.0)?,
+            north_mmps: fixed_i32(f64::from(row.vel_north_mps) * 1000.0)?,
+            r95_mm: radius_mm as u32,
+        });
+        prepared.flags.push(row.flags);
+    }
     let mut ca_flags = 0;
     if row.flags & O_COAST != 0 {
         ca_flags |= F_COAST;
@@ -3828,6 +3860,9 @@ fn append_current_track_row(
     });
     if s.msaw.is_some() {
         append_msaw_track(s, time_ns, address, row, radius, prepared)?;
+    }
+    if hidden {
+        return Ok(());
     }
     append(&mut prepared.snapshot, row)
 }
@@ -4099,6 +4134,7 @@ fn run_frame_products(
         }
     }
     crate::alert_control::housekeeping(&mut s.inhibits, &mut s.ended_controls, context.time_ns);
+    s.maybe_two.apply(&mut s.ca, s.msaw.as_mut());
     let msaw = msaw_stage(s, context.time_ns, context.msaw_rows);
     let msaw = msaw.transpose()?;
     let ca_mark = stage_clock::enter(Stage::ConflictAlert);
@@ -5417,6 +5453,7 @@ fn surveillance_finish_with_policy(
         ground_transitions_unmatched: s.ground_transitions_unmatched,
         ground_transitions_stale: s.ground_transitions_stale,
         duplicate_rows_replaced,
+        maybe_two: s.maybe_two.counts(),
         displayed,
         off_map,
         warnings,

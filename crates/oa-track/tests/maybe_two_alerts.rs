@@ -28,7 +28,8 @@ use oa_track::fusion::{
 };
 use oa_track::radar::RadarPlot;
 use oa_track::{
-    output_clear, r95_m_of, tracker_live, tracker_predict, O_COAST, O_HAS_ALT, O_UNCERTAIN,
+    output_clear, r95_m_of, tracker_live, tracker_predict, O_COAST, O_CODE_CONFLICT, O_HAS_ALT,
+    O_SHOWN_UNDER, O_UNCERTAIN,
 };
 use std::collections::BTreeMap;
 
@@ -64,6 +65,10 @@ struct Cell {
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Off,
+    /// No table at all, the tracker as it is today.
+    Plain,
+    /// The tracker's own may-be-two groups give the table (row w1-10), as the session does.
+    Maybe,
 }
 
 fn truth(w: &World, c: &Cell, label: u32, t_s: f64) -> (f64, f64, i32) {
@@ -383,8 +388,21 @@ struct MsRec {
     warning_s: Option<f64>,
 }
 
+/// What the session's setting would have drawn, per second (the `Maybe` mode only).
+#[derive(Default, Clone, Copy)]
+struct Seen {
+    groups: u64,
+    groups_max: u64,
+    group_cycles: u64,
+    drawn_last: usize,
+    tag_last: usize,
+    drawn_max: usize,
+    tag_max: usize,
+}
+
 #[derive(Default)]
 struct Res {
+    seen: Seen,
     ca: Vec<CaRec>,
     stops: usize,
     ms: Vec<MsRec>,
@@ -426,6 +444,7 @@ fn finish(n: &mut Nets, label_of: &dyn Fn(u32) -> Option<u32>) -> Res {
         })
         .collect();
     Res {
+        seen: Seen::default(),
         ca,
         stops,
         ms,
@@ -472,7 +491,7 @@ fn truth_run(c: Cell) -> Res {
     finish(&mut n, &|a| Some(a))
 }
 
-fn run(c: Cell, seed: u64, _mode: Mode) -> Res {
+fn run(c: Cell, seed: u64, mode: Mode) -> Res {
     let mut w = world(16, 8);
     let mut rng = Rng::from_seed(seed);
     let radars = [c.pair.0, c.pair.1];
@@ -527,10 +546,17 @@ fn run(c: Cell, seed: u64, _mode: Mode) -> Res {
     cfg.registration = true;
     cfg.log_assign = true;
     let mut f: Fusion = oa_track::fusion::fusion_new_network(&cfg, &w.sites).unwrap();
+    if mode == Mode::Maybe {
+        oa_track::fusion::fusion_set_local_tracks(&mut f, true, 0.25 * NM);
+        oa_track::fusion::fusion_set_local_calibrated(&mut f, 8, 0.25 * NM);
+        oa_track::fusion::fusion_set_local_maybe(&mut f);
+    }
     let mut out = big_output();
     let mut next = vec![0usize; plots.len()];
     let mut n = nets_new(c.sc == Sc::Descent);
-    let give_groups = std::env::var("DA_GROUPS").map_or(true, |v| v != "0");
+    let give_groups = mode == Mode::Off && std::env::var("DA_GROUPS").map_or(true, |v| v != "0");
+    let mut flags_of: BTreeMap<u32, u16> = BTreeMap::new();
+    let mut seen = Seen::default();
     // The commonest label of each key's plots in the log so far, read incrementally.
     let mut count: BTreeMap<u32, [u32; 2]> = BTreeMap::new();
     let mut read = 0usize;
@@ -579,6 +605,9 @@ fn run(c: Cell, seed: u64, _mode: Mode) -> Res {
             );
         }
         fusion_advance(&mut f, until, &mut out);
+        for (a, fl) in out.addr.iter().zip(&out.flags) {
+            flags_of.insert(*a, *fl);
+        }
         output_clear(&mut out);
         let mut rows = Vec::new();
         for (key, _) in tracker_live(fusion_tracker(&f)) {
@@ -626,6 +655,23 @@ fn run(c: Cell, seed: u64, _mode: Mode) -> Res {
                 }
             }
         }
+        if mode == Mode::Maybe {
+            let keys: Vec<u32> = rows.iter().map(|r| r.addr).collect();
+            seen.groups = oa_track::fusion::fusion_maybe_pairs(&f, &keys, &mut groups);
+            seen.groups_max = seen.groups_max.max(seen.groups);
+            seen.group_cycles += u64::from(seen.groups > 0);
+            // Targets drawn: live tracks not shown under another; `2AC?` on the presenters.
+            let fl = |r: &Row| flags_of.get(&r.addr).copied().unwrap_or(0);
+            let drawn = rows.iter().filter(|r| fl(r) & O_SHOWN_UNDER == 0).count();
+            let tag = rows
+                .iter()
+                .filter(|r| fl(r) & O_SHOWN_UNDER == 0 && fl(r) & O_CODE_CONFLICT != 0)
+                .count();
+            seen.drawn_last = drawn;
+            seen.tag_last = tag;
+            seen.drawn_max = seen.drawn_max.max(drawn);
+            seen.tag_max = seen.tag_max.max(tag);
+        }
         cycle(&mut n, until, &rows, &groups);
     }
     // The aircraft of a key: the commonest label of its plots in the assignment log.
@@ -639,6 +685,7 @@ fn run(c: Cell, seed: u64, _mode: Mode) -> Res {
     let label_of = |k: u32| count.get(&k).map(|c| u32::from(c[1] > c[0]));
     let mut r = finish(&mut n, &label_of);
     r.live = tracker_live(fusion_tracker(&f)).len();
+    r.seen = seen;
     r
 }
 
@@ -702,8 +749,12 @@ fn gsum(rs: &[Res]) -> String {
     )
 }
 
-fn mname(_m: Mode) -> &'static str {
-    "B off"
+fn mname(m: Mode) -> &'static str {
+    match m {
+        Mode::Off => "B off",
+        Mode::Plain => "B plain",
+        Mode::Maybe => "B maybe",
+    }
 }
 
 fn geoms() -> Vec<(&'static str, (usize, usize))> {
@@ -974,4 +1025,73 @@ fn the_truth_run_of_a_descent_warns_before_it_reaches_the_floor() {
             .fold(f64::INFINITY, f64::min);
     // The floor, 6,500 ft, is reached at 140 s.
     assert!(w.is_finite() && w < 140.0 && w > 100.0, "{w}");
+}
+
+// Row w1-10: the tracker's own may-be-two groups give the table, as the session's setting does.
+// Seed 3 is a seed on which the two tracks of the one aircraft are still a group at the end.
+// REQ: OA-CA-015
+#[test]
+fn one_aircraft_seen_by_two_radars_is_one_tagged_target_with_one_instant_of_self_alert() {
+    let c = Cell {
+        sc: Sc::Level,
+        pair: (8, 9),
+        vis: [3, 0],
+    };
+    let r = run(c, 3, Mode::Maybe);
+    // One target drawn and one `2AC?` at the end; the group held for 265 of the cycles.
+    assert_eq!((r.seen.drawn_last, r.seen.tag_last), (1, 1));
+    assert_eq!((r.seen.groups_max, r.seen.group_cycles), (1, 265));
+    // The table kept the pair from being evaluated in those 265 cycles, with no row refused.
+    assert_eq!((r.skipped, r.refused), (265, 0));
+    // The gap against the aim of no self alert: in the cycle before the group exists, 35 s, the
+    // two tracks alert against each other and the alert ends in the same cycle. The tracker
+    // without the groups (`Mode::Plain`) has no alert, as it joins them at once.
+    let ca: Vec<(f64, f64, u8)> = r.ca.iter().map(|a| (a.start_s, a.end_s, a.kind)).collect();
+    assert_eq!(ca, vec![(35.0, 35.0, 0)]);
+    assert!(run(c, 3, Mode::Plain).ca.is_empty());
+    assert!(r.ms.is_empty());
+}
+
+// REQ: OA-MSAW-010
+#[test]
+fn a_descending_aircraft_seen_by_two_radars_has_one_terrain_warning_under_the_presented_key() {
+    let c = Cell {
+        sc: Sc::Descent,
+        pair: (8, 9),
+        vis: [3, 0],
+    };
+    let r = run(c, 3, Mode::Maybe);
+    let plain = run(c, 3, Mode::Plain);
+    let ms = |r: &Res| -> Vec<(u32, f64)> { r.ms.iter().map(|a| (a.addr, a.start_s)).collect() };
+    assert_eq!(ms(&r), vec![(1_073_741_825, 83.0)]);
+    assert_eq!(ms(&r), ms(&plain));
+    assert_eq!((r.folded, r.refused), (214, 0));
+    assert_eq!((r.seen.drawn_last, r.seen.tag_last), (1, 1));
+}
+
+// REQ: OA-CA-015
+#[test]
+fn two_aircraft_in_conflict_each_seen_by_one_radar_are_two_targets_and_the_same_alert() {
+    let c = Cell {
+        sc: Sc::Pair {
+            d_m: 2.0 * NM,
+            dz_ft: 0,
+        },
+        pair: (8, 9),
+        vis: [1, 2],
+    };
+    let r = run(c, 1, Mode::Maybe);
+    let plain = run(c, 1, Mode::Plain);
+    let ca = |r: &Res| -> Vec<(f64, f64, u8)> {
+        r.ca.iter().map(|a| (a.start_s, a.end_s, a.kind)).collect()
+    };
+    // Two targets all along, no group, no tag, nothing skipped, and the alert is the same one.
+    assert_eq!((r.seen.drawn_last, r.seen.drawn_max), (2, 2));
+    assert_eq!((r.seen.tag_last, r.seen.tag_max), (0, 0));
+    assert_eq!(
+        (r.seen.groups_max, r.skipped, r.folded, r.refused),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(ca(&r), vec![(35.0, 202.0, 1)]);
+    assert_eq!(ca(&r), ca(&plain));
 }

@@ -414,6 +414,23 @@ pub fn fusion_maybe_members(f: &Fusion, presenter: u32, out: &mut [u32]) -> usiz
     n
 }
 
+/// The rows of the suspected-split table of the nets, into `out` (cleared first): for each key of
+/// `keys` that is in a may-be-two group, `(key, presenter)`, the presenter's own row included, so
+/// a group of two is two rows and its group id is the presented track's key. `keys` is read in
+/// the order given. Returns the number of groups (distinct presenters) in the rows. Nothing is
+/// given with the may-be-two group off. The caller hands the rows to the nets before their cycle.
+pub fn fusion_maybe_pairs(f: &Fusion, keys: &[u32], out: &mut Vec<(u32, u32)>) -> u64 {
+    out.clear();
+    let mut groups = 0u64;
+    for &key in keys {
+        if let Some(presenter) = fusion_maybe_presenter(f, key) {
+            out.push((key, presenter));
+            groups += u64::from(key == presenter);
+        }
+    }
+    groups
+}
+
 /// Turns the calibrated join on, after [`fusion_set_local_tracks`]: a pair of local tracks of
 /// two radars joins only when their window fits ([`WIN_PLOTS`]-plot windows by default,
 /// `window` plots here), against the offset measured for that radar pair on addressed aircraft,
