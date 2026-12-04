@@ -29,6 +29,10 @@ pub const WIN_PLOTS: usize = 25;
 pub const WIN_MIN_PLOTS: u32 = 4;
 /// Distinct addresses a pair needs in its last [`CAL_REF_WINDOW_NS`] to be calibrated.
 pub const CAL_MIN_REFS: usize = 12;
+/// References of the window that must have flown near the target's velocity, and how near
+/// (as a fraction of their speed), for the offset to be predicted for it.
+pub const CAL_VEL_COVER: usize = 3;
+pub const CAL_VEL_TOL: f64 = 0.3;
 /// Address slots a pair remembers.
 pub const CAL_REF_SLOTS: usize = 16;
 /// Age past which a reference no longer counts, ns (10 minutes).
@@ -279,6 +283,8 @@ pub struct PairCal {
     weight: f64,
     last_ns: i64,
     refs: [(u32, i64); CAL_REF_SLOTS],
+    /// The velocity (m/s) each reference slot was taken at.
+    vels: [[f64; 2]; CAL_REF_SLOTS],
 }
 
 impl Default for PairCal {
@@ -296,6 +302,7 @@ impl PairCal {
             weight: 0.0,
             last_ns: i64::MIN,
             refs: [(u32::MAX, i64::MIN); CAL_REF_SLOTS],
+            vels: [[0.0; 2]; CAL_REF_SLOTS],
         }
     }
 
@@ -305,6 +312,25 @@ impl PairCal {
             .iter()
             .filter(|(a, t)| *a != u32::MAX && now_ns.saturating_sub(*t) <= CAL_REF_WINDOW_NS)
             .count()
+    }
+
+    /// Whether at least [`CAL_VEL_COVER`] references of the window flew within
+    /// [`CAL_VEL_TOL`] of `v` (the offset's clock term is `tau v`, and references that all fly
+    /// one velocity cannot separate it from the sensor offset, so a target flying another
+    /// velocity is an extrapolation the fit's own scatter does not show).
+    pub fn covers(&self, now_ns: i64, v: [f64; 2]) -> bool {
+        self.refs
+            .iter()
+            .zip(&self.vels)
+            .filter(|((a, t), r)| {
+                *a != u32::MAX && now_ns.saturating_sub(*t) <= CAL_REF_WINDOW_NS && {
+                    let (dx, dy) = (v[0] - r[0], v[1] - r[1]);
+                    let speed = sqrt(r[0] * r[0] + r[1] * r[1]);
+                    sqrt(dx * dx + dy * dy) <= CAL_VEL_TOL * speed
+                }
+            })
+            .count()
+            >= CAL_VEL_COVER
     }
 
     pub fn calibrated(&self, now_ns: i64) -> bool {
@@ -355,13 +381,17 @@ impl PairCal {
         self.weight += 1.0;
         self.last_ns = now_ns;
         self.refs[slot] = (addr, now_ns);
+        self.vels[slot] = [o.a[0][2], o.a[1][2]];
         true
     }
 
     /// Predicts the offset `o` (its `d` is the observed one) and its covariance. `None` while
     /// not calibrated or when the fit is singular.
     pub fn predict(&self, now_ns: i64, o: &PairObs) -> Option<Predicted> {
-        if !self.calibrated(now_ns) || self.weight * 2.0 <= 6.0 {
+        if !self.calibrated(now_ns)
+            || self.weight * 2.0 <= 6.0
+            || !self.covers(now_ns, [o.a[0][2], o.a[1][2]])
+        {
             return None;
         }
         // Solve (info + ridge) [theta | H'] = [eta | rows].
@@ -497,6 +527,34 @@ mod tests {
         let p = cal.predict(now, &o).unwrap();
         assert!(p.e[0].abs() < 20.0 && p.e[1].abs() < 20.0, "{:?}", p.e);
         assert!(p.s2 >= S2_FLOOR);
+    }
+
+    #[test]
+    fn a_target_flying_another_velocity_than_the_references_is_not_predicted() {
+        // Derivation: twelve references all fly east at 100 m/s, so the clock term cannot be told
+        // from the sensor offset. A target east at 100 m/s is predicted; one north at 100 m/s
+        // (a difference of 141 m/s, over 0.3 of 100) and one east at 140 m/s (40 over 30) are not;
+        // one east at 125 m/s (25 under 30) is.
+        let mut cal = PairCal::new();
+        let mk = |v: [f64; 2], y: f64| {
+            let e = WinEval {
+                pos: [0.0, y],
+                vel: v,
+                cov: [1.0, 0.0, 1.0],
+                n: 25,
+                straight: true,
+            };
+            pair_obs(&e, &e, [-1e5, 0.0], [0.0, -1e5]).unwrap()
+        };
+        for k in 0..14u32 {
+            let o = mk([100.0, 0.0], 5000.0 + 700.0 * f64::from(k));
+            cal.update(i64::from(k) * 30_000_000_000, k, &o);
+        }
+        let now = 14 * 30_000_000_000;
+        assert!(cal.predict(now, &mk([100.0, 0.0], 6000.0)).is_some());
+        assert!(cal.predict(now, &mk([125.0, 0.0], 6000.0)).is_some());
+        assert!(cal.predict(now, &mk([140.0, 0.0], 6000.0)).is_none());
+        assert!(cal.predict(now, &mk([0.0, 100.0], 6000.0)).is_none());
     }
 
     #[test]

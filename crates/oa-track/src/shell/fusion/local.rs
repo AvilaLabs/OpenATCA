@@ -1201,8 +1201,14 @@ fn maybe_finish(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
     };
     let tracker = &f.tracker;
     let before = m.edges.len();
+    // A coasting track neither presents a group nor sits in one: it is shown as itself, as the
+    // join shows it, so a fresh track is never hidden under a target that is no longer fed.
     m.edges.retain(|e| {
-        e.seen && tracker_has_key(tracker, e.older) && tracker_has_key(tracker, e.younger)
+        e.seen
+            && tracker_has_key(tracker, e.older)
+            && tracker_has_key(tracker, e.younger)
+            && !tracker_coasting(tracker, e.older, now_ns)
+            && !tracker_coasting(tracker, e.younger, now_ns)
     });
     m.c.ended = m.c.ended.saturating_add((before - m.edges.len()) as u64);
     for e in &mut m.edges {

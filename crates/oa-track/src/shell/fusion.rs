@@ -107,9 +107,9 @@ use crate::registration::{
 #[cfg(test)]
 use crate::shell::tracker::tracker_predict_if_altitude;
 use crate::shell::tracker::{
-    check_advance_time, tracker_advance, tracker_end_key, tracker_flush, tracker_has_key,
-    tracker_is_confirmed, tracker_live_iter, tracker_new, tracker_note_radar_disagreement,
-    tracker_predict_checked, tracker_predict_for_association,
+    check_advance_time, tracker_advance, tracker_coasting, tracker_end_key, tracker_flush,
+    tracker_has_key, tracker_is_confirmed, tracker_live_iter, tracker_new,
+    tracker_note_radar_disagreement, tracker_predict_checked, tracker_predict_for_association,
     tracker_predict_for_association_if_altitude, tracker_set_code_conflict,
     tracker_set_expected_interval, tracker_set_maybe_two, tracker_set_radars_split, tracker_stats,
     tracker_update, Tracker,

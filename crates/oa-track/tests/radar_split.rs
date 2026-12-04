@@ -156,6 +156,8 @@ struct Outcome {
     tag_single_s: i64,
     pair_tag_s: i64,
     one_plain_s: i64,
+    /// Pair seconds shown as two targets of which at least one is a tagged group.
+    pair_mixed_s: i64,
     /// Group starts, ends and presenter changes (a key moving between presenting and shown under).
     flip_start: u64,
     flip_end: u64,
@@ -744,6 +746,8 @@ fn presented(
     let mut now: BTreeMap<u32, u8> = BTreeMap::new();
     // (role, presenter, near each aircraft) of the fresh ones.
     let mut fresh: Vec<(u8, u32, [bool; 2])> = Vec::new();
+    let tracing = std::env::var("TRACE_ONE").is_ok();
+    let mut desc = String::new();
     for (k, _) in tracker_live(fusion_tracker(f)) {
         let role = match fusion_maybe_presenter(f, k) {
             None => 0u8,
@@ -759,6 +763,9 @@ fn presented(
             continue;
         };
         if (until - last) / NS > STALE_S {
+            if tracing {
+                desc += &format!(" [{k} STALE role{role}]");
+            }
             continue;
         }
         let p = project(
@@ -767,6 +774,20 @@ fn presented(
             f64::from(row.lon_e7) / 1e7,
         );
         let t = last as f64 / 1e9;
+        if tracing && n == 2 {
+            let d = |l: u32| {
+                let a = truth(w, c, l, t);
+                ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt()
+            };
+            if d(0).min(d(1)) < 3000.0 {
+                desc += &format!(
+                    " [{k} role{role} pres{pres} age{} d0 {:.0} d1 {:.0}]",
+                    (until - last) / NS,
+                    d(0),
+                    d(1)
+                );
+            }
+        }
         let mut near = [false; 2];
         for (l, nr) in near.iter_mut().enumerate().take(n) {
             let a = truth(w, c, l as u32, t);
@@ -825,11 +846,30 @@ fn presented(
         let tagged = fresh.iter().filter(|t| t.0 == 1).any(|g| {
             fresh.iter().any(|a| a.1 == g.1 && a.2[0]) && fresh.iter().any(|b| b.1 == g.1 && b.2[1])
         });
+        // Targets a controller sees: each plain track, and each group once (it covers every
+        // aircraft any of its tracks is near). Two aircraft are shown as two when two different
+        // targets each cover one of them.
+        let mut targets: Vec<[bool; 2]> = plain.iter().map(|t| t.2).collect();
+        for g in fresh.iter().filter(|t| t.0 == 1) {
+            let cov = |l: usize| fresh.iter().any(|a| a.1 == g.1 && a.2[l]);
+            targets.push([cov(0), cov(1)]);
+        }
+        let two_shown = targets.iter().enumerate().any(|(i, a)| {
+            targets
+                .iter()
+                .enumerate()
+                .any(|(j, b)| i != j && a[0] && b[1])
+        });
         if !two_plain {
             if tagged {
                 o.pair_tag_s += 1;
+            } else if two_shown {
+                o.pair_mixed_s += 1;
             } else if plain.iter().any(|t| t.2[0] && t.2[1]) {
                 o.one_plain_s += 1;
+                if tracing {
+                    o.trace += &format!("{sec}:{desc}\n");
+                }
             }
         }
     }
@@ -1322,7 +1362,7 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         outs.iter().map(|o| f(&o.maybe)).sum::<u64>()
     };
     let pres = format!(
-        "PRESENTED hidden runs {} secs {} | dup runs {} secs {} | single-tagged runs {} secs {} | pair-tagged runs {} secs {} | pair-one-plain runs {} secs {} | flips start {} end {} swap {} | maybe started {} ended {} calobs {} designobs {} birth_refused {} birth_over {} apart_latched {} apart_refusals {} latch_ended {} edge_refused {} group_refused {} apart_refused {} rekey_births {}",
+        "PRESENTED hidden runs {} secs {} | dup runs {} secs {} | single-tagged runs {} secs {} | pair-tagged runs {} secs {} | pair-mixed runs {} secs {} | pair-one-plain runs {} secs {} | flips start {} end {} swap {} | maybe started {} ended {} calobs {} designobs {} birth_refused {} birth_over {} apart_latched {} apart_refusals {} latch_ended {} edge_refused {} group_refused {} apart_refused {} rekey_births {}",
         runs(&|o| o.hid_s),
         secs_of(&|o| o.hid_s),
         runs(&|o| o.pdup_s),
@@ -1331,6 +1371,8 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         secs_of(&|o| o.tag_single_s),
         runs(&|o| o.pair_tag_s),
         secs_of(&|o| o.pair_tag_s),
+        runs(&|o| o.pair_mixed_s),
+        secs_of(&|o| o.pair_mixed_s),
         runs(&|o| o.one_plain_s),
         secs_of(&|o| o.one_plain_s),
         outs.iter().map(|o| o.flip_start).sum::<u64>(),
@@ -1677,4 +1719,44 @@ fn a_pair_seen_apart_is_latched_and_refused_as_a_group_and_a_join() {
         assert_eq!(o.maybe.presenting + o.maybe.under, 0, "seed {seed}");
         assert_eq!(o.joins, 0, "seed {seed}");
     }
+}
+
+/// One run of a cell with the seconds that show a real pair as one plain target listed with every
+/// live track's role, presenter, age and distance to each aircraft. `SEED`, `KIND` (two, pair,
+/// smooth), `SEP` (NM), `GEOM`, `REG`, `ERR`, `MODE` (cal8 or maybe). Report only.
+#[test]
+#[ignore = "diagnostic"]
+fn one_plain_trace() {
+    std::env::set_var("TRACE_ONE", "1");
+    let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+    let kind = match var("KIND", "two").as_str() {
+        "pair" => Kind::Pair,
+        "smooth" => Kind::Converge,
+        _ => Kind::Two,
+    };
+    let sep: f64 = var("SEP", "1").parse().unwrap();
+    let c = Cell {
+        kind,
+        pair: if var("GEOM", "near") == "far" {
+            (7, 8)
+        } else {
+            near()
+        },
+        sep_m: sep * NM,
+        bias: 0.0,
+        err: var("ERR", "1") == "1",
+        smooth: var("KIND", "two") == "smooth",
+        code: 0,
+        reg: var("REG", "1") == "1",
+    };
+    let mode = if var("MODE", "maybe") == "maybe" {
+        Mode::Maybe(8)
+    } else {
+        Mode::Cal(8)
+    };
+    let o = run_with(c, var("SEED", "1").parse().unwrap(), mode, false);
+    panic!(
+        "one-plain secs {} pair-tag {}\n{}",
+        o.one_plain_s, o.pair_tag_s, o.trace
+    );
 }

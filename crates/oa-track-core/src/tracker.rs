@@ -900,6 +900,12 @@ pub fn tracker_set_code_conflict(t: &mut Tracker, key: u32, on: bool) -> bool {
     true
 }
 
+/// Whether the track of `key` is coasting at `at_ns` by the tracker's own rule (no report for the
+/// configured number of its own intervals); false for a key with no track.
+pub fn tracker_coasting(t: &Tracker, key: u32, at_ns: i64) -> bool {
+    lookup(t, key).is_some_and(|slot| track_is_coasting(t, slot, at_ns))
+}
+
 /// Sets or clears the radars-split mark of the track of `key`: while set, its rows carry
 /// [`O_RADARS_SPLIT`]. Nothing else about the track changes, and the code-conflict mark it shares
 /// a byte with is left as it is. Returns whether there is such a track.
@@ -2996,6 +3002,21 @@ mod tests {
         assert_ne!(cleared & O_TICK, 0);
         assert!(!tracker_set_code_conflict(&mut t, ADDR + 1, true));
         assert_eq!(flags_of(&mut t) & O_CODE_CONFLICT, 0);
+    }
+
+    // REQ: OA-TRK-429
+    #[test]
+    fn a_track_is_coasting_by_the_trackers_own_rule_and_a_missing_key_is_not() {
+        // Derivation: a track just updated is not coasting; a long time after its last report
+        // (far past the configured intervals) it is; a key with no track never is.
+        let c = cfg(1, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        let first = at(0, 0, 100.0);
+        tracker_update(&mut t, &first, &mut out);
+        assert!(!tracker_coasting(&t, ADDR, first.toa_ns + S));
+        assert!(tracker_coasting(&t, ADDR, first.toa_ns + 1000 * S));
+        assert!(!tracker_coasting(&t, ADDR + 1, first.toa_ns + 1000 * S));
     }
 
     // REQ: OA-TRK-429
