@@ -41,6 +41,11 @@ const ALL: [Stage; STAGE_COUNT] = [
     Stage::ScopeOverlays,
     Stage::ScopeTail,
     Stage::DigestControls,
+    Stage::ScopeRows,
+    Stage::ScopePrepare,
+    Stage::ScopeMarks,
+    Stage::ScopeMeasured,
+    Stage::ScopeStore,
 ];
 
 fn totals(pairs: &[(Stage, u64)]) -> [u64; STAGE_COUNT] {
@@ -58,11 +63,20 @@ fn stage_clock_names_follow_the_stage_order() {
     for (at, stage) in ALL.iter().enumerate() {
         assert_eq!(stage_index(*stage), at);
     }
-    assert_eq!(STAGE_COUNT, 28);
+    assert_eq!(STAGE_COUNT, 33);
     assert_eq!(
         STAGE_NAMES[stage_index(Stage::TrackerAdvance)],
         "tracker advance"
     );
+    for (stage, name) in [
+        (Stage::ScopeRows, "scope build, rows"),
+        (Stage::ScopePrepare, "scope build, prepare"),
+        (Stage::ScopeMarks, "scope build, marks"),
+        (Stage::ScopeMeasured, "scope build, measurement times"),
+        (Stage::ScopeStore, "scope build, row store"),
+    ] {
+        assert_eq!(STAGE_NAMES[stage_index(stage)], name);
+    }
     assert_eq!(STAGE_NAMES[stage_index(Stage::PrepareRows)], "prepare rows");
     assert_eq!(
         STAGE_NAMES[stage_index(Stage::ConflictAlert)],

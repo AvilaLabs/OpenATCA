@@ -69,9 +69,19 @@ pub enum Stage {
     ScopeTail,
     /// The digest of the controls redraw.
     DigestControls,
+    /// The scope build's input rows: the column copy, measurement times and the row store.
+    ScopeRows,
+    /// The scope build's preparation of the target set from the rows.
+    ScopePrepare,
+    /// The scope build's marks: alerts, assigned altitudes and held ownership.
+    ScopeMarks,
+    /// The scope build's measurement time of each row's track.
+    ScopeMeasured,
+    /// The scope build's row store: the rows added and the store finished.
+    ScopeStore,
 }
 
-pub const STAGE_COUNT: usize = 28;
+pub const STAGE_COUNT: usize = 33;
 
 /// The row name of each stage in the stage table, indexed by [`stage_index`].
 pub const STAGE_NAMES: [&str; STAGE_COUNT] = [
@@ -103,6 +113,11 @@ pub const STAGE_NAMES: [&str; STAGE_COUNT] = [
     "scope overlays",
     "scope tail",
     "digest, controls redraw",
+    "scope build, rows",
+    "scope build, prepare",
+    "scope build, marks",
+    "scope build, measurement times",
+    "scope build, row store",
 ];
 
 pub fn stage_index(stage: Stage) -> usize {

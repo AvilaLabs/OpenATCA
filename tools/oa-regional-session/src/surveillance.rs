@@ -4343,7 +4343,10 @@ fn build_scope(
     newest_track: i64,
     ca_inhibited: &[u32],
 ) -> Result<oa_scope_replay::frame::FrameInfo, String> {
+    let prepare_mark = stage_clock::enter(Stage::ScopePrepare);
     let convert = replay_prepare(&mut s.scope, store, &Callsigns::default(), context.time_ns);
+    stage_clock::leave(prepare_mark);
+    let marks_mark = stage_clock::enter(Stage::ScopeMarks);
     let mut scene = if context.include_surveillance {
         scene_marks(
             context.ca_presented,
@@ -4362,6 +4365,7 @@ fn build_scope(
         scene.ownership =
             held_ownership_marks(held, context.traffic_block_policies.unwrap_or_default());
     }
+    stage_clock::leave(marks_mark);
     let marks =
         (!scene.alerts.is_empty() || !scene.assigned.is_empty() || !scene.ownership.is_empty())
             .then(|| BlockMarks {
@@ -4434,16 +4438,22 @@ fn render_scope_frame(
 ) -> Result<ScopeRenderOutput, String> {
     let build_mark = stage_clock::enter(Stage::ScopeBuild);
     let mut store = RowStore::default();
+    let rows_mark = stage_clock::enter(Stage::ScopeRows);
     if context.include_surveillance {
         let mut buf = ColumnBuf::default();
         let mut cols = row_columns(context.snapshot, &mut buf);
+        let measured_mark = stage_clock::enter(Stage::ScopeMeasured);
         let meas_ns = measurement_times(context.snapshot, context.tracks);
+        stage_clock::leave(measured_mark);
         cols.meas_ns = Some(&meas_ns);
+        let store_mark = stage_clock::enter(Stage::ScopeStore);
         let stats = store_add(&mut store, &cols, context.time_ns).map_err(err)?;
         if stats.kept != stats.rows_in || store_finish(&mut store) != 0 {
             return Err("scope input snapshot lost rows".into());
         }
+        stage_clock::leave(store_mark);
     }
+    stage_clock::leave(rows_mark);
     let newest_track = tracker_newest_update_ns(&s.tracker);
     let ca_inhibited = crate::alert_control::inhibited_addresses(
         &s.inhibits,
