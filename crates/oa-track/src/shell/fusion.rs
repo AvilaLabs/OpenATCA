@@ -91,7 +91,7 @@ use crate::fusion_params::{
     RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX,
     REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES,
     REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
-    RESCUED_COST_FRACTION, WIDE_TRACKS_MAX,
+    RESCUED_COST_FRACTION, SHED_SCAN_MAX, WIDE_TRACKS_MAX,
 };
 use crate::params::{ALT_BASE_SIGMA_FT, NS_PER_S, OOO_WINDOW_NS};
 use crate::radar::{
@@ -315,8 +315,20 @@ pub struct FusionStats {
     pub plots_refused: u64,
     /// Plots dropped because their bucket was already processed.
     pub late: u64,
-    /// Inputs dropped because the pending queue was full.
+    /// Inputs dropped because the pending queue was full: every one is counted here and under
+    /// exactly one of the next three reasons (addressed inputs; plots are all refused).
     pub pending_overflow: u64,
+    /// Addressed inputs: an older waiting report was displaced by a newer one, in the rotation
+    /// that spreads the losses over the aircraft.
+    pub pending_displaced: u64,
+    /// Addressed inputs: the new report was refused in its turn of that rotation.
+    pub pending_refused: u64,
+    /// Addressed inputs: the new report was refused because every waiting report the rotation
+    /// reached was an emergency code (7500, 7600, 7700), which is dropped last.
+    pub pending_protected_refused: u64,
+    /// Addressed inputs lost that carried an emergency code (7500, 7600, 7700): only a new one
+    /// refused with no ordinary report to displace.
+    pub pending_emergency_lost: u64,
     pub applied_hard: u64,
     pub applied_assoc: u64,
     /// Plots held for ambiguity.
@@ -828,6 +840,13 @@ pub struct Fusion {
     /// Inputs waiting for their bucket, made with [`MAX_PENDING`] each (a full queue counts
     /// `pending_overflow`).
     pend_adsb: Vec<Measurement>,
+    /// Where the next overflow of `pend_adsb` falls in the rotation over the waiting reports and
+    /// the ones refused (see `shed_adsb`).
+    shed_cursor: usize,
+    /// Addressed inputs lost to a full queue since the queue was last drained, and in the drain
+    /// before that: the second sizes the rotation's circle.
+    shed_now: u64,
+    shed_prev: u64,
     pend_plots: Vec<PendPlot>,
     /// The inputs ready at one call, in arrival order with their place in the queue (so an
     /// unstable sort gives the order of a stable one), and then in time order: [`READY_MAX`].
@@ -1063,6 +1082,9 @@ fn fusion_new_profile(
         pairs_max,
         reg_pub_ns: sites.iter().map(|_| i64::MIN).collect(),
         pend_adsb: Vec::with_capacity(pending_max),
+        shed_cursor: 0,
+        shed_now: 0,
+        shed_prev: 0,
         pend_plots: Vec::with_capacity(pending_max),
         sort_a: Vec::with_capacity(pending_max),
         sort_p: Vec::with_capacity(pending_max),
@@ -1490,11 +1512,74 @@ pub fn fusion_adsb(f: &mut Fusion, m: &Measurement) {
         return;
     }
     if f.pend_adsb.len() >= f.pending_max {
-        f.stats.pending_overflow += 1;
+        shed_adsb(f, m);
         return;
     }
     f.pend_adsb.push(*m);
     f.stats.pending_peak = f.stats.pending_peak.max(f.pend_adsb.len() as u64);
+    f.pend_min_bucket = f.pend_min_bucket.min(bucket_of(f, m.toa_ns));
+}
+
+/// Mode 3/A emergency codes: 7500 (unlawful interference), 7600 (radio failure), 7700.
+fn is_emergency_code(ident: u16) -> bool {
+    matches!(ident, 0o7500 | 0o7600 | 0o7700)
+}
+
+/// The first waiting report from `start` on (wrapping, at most [`SHED_SCAN_MAX`] looked at) that
+/// is not an emergency code.
+fn shed_victim(queue: &[Measurement], start: usize) -> Option<usize> {
+    let len = queue.len();
+    if len == 0 {
+        return None;
+    }
+    (0..len.min(SHED_SCAN_MAX))
+        .map(|step| start.saturating_add(step) % len)
+        .find(|&i| queue.get(i).is_some_and(|w| !is_emergency_code(w.ident)))
+}
+
+/// A report arrives at a full queue: one report is lost, chosen by a rotation, not by arrival.
+///
+/// Reports arrive in the same order every second, so dropping the newest (the tail) takes the
+/// same aircraft every second. Instead `shed_cursor` goes round a circle of the queue's places
+/// followed by as many more as were lost in the last drain (the places of the reports that did
+/// not fit), one step for each loss and carried from second to second. A step on a queue place
+/// displaces the report waiting there (the new one takes its place); a step beyond the queue
+/// refuses the new report. With losses a share of the offered reports, each second's losses are
+/// the next stretch of the circle, so no aircraft loses in two seconds running and every aircraft
+/// loses about the same share. The rotation reads only the queue and the count of losses, so the
+/// same input gives the same drops on every machine.
+///
+/// A report with an emergency code (7500, 7600, 7700) is dropped last: it is never displaced
+/// while an ordinary report within [`SHED_SCAN_MAX`] places can be, and a new one takes such a
+/// place even where the rotation would refuse it. The measurement carries the Mode A code only;
+/// whether an aircraft has an active alert is known above this layer, so it is not used here.
+fn shed_adsb(f: &mut Fusion, m: &Measurement) {
+    f.stats.pending_overflow += 1;
+    f.shed_now = f.shed_now.saturating_add(1);
+    let len = f.pend_adsb.len();
+    let circle = len
+        .saturating_add(usize::try_from(f.shed_prev).unwrap_or(usize::MAX))
+        .max(1);
+    let at = f.shed_cursor % circle;
+    f.shed_cursor = (at + 1) % circle;
+    let emergency = is_emergency_code(m.ident);
+    let victim = if at < len {
+        shed_victim(&f.pend_adsb, at)
+    } else if emergency {
+        shed_victim(&f.pend_adsb, at % len.max(1))
+    } else {
+        // This report's turn to be refused.
+        f.stats.pending_refused += 1;
+        return;
+    };
+    let slot = victim.and_then(|i| f.pend_adsb.get_mut(i));
+    let Some(slot) = slot else {
+        f.stats.pending_protected_refused += 1;
+        f.stats.pending_emergency_lost += u64::from(emergency);
+        return;
+    };
+    *slot = *m;
+    f.stats.pending_displaced += 1;
     f.pend_min_bucket = f.pend_min_bucket.min(bucket_of(f, m.toa_ns));
 }
 
@@ -1617,6 +1702,10 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
         true
     });
     f.stats.scratch_full += refused;
+    if f.shed_now > 0 {
+        f.shed_prev = f.shed_now;
+        f.shed_now = 0;
+    }
     f.pend_min_bucket = f
         .pend_adsb
         .iter()
