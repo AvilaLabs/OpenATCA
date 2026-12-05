@@ -1569,9 +1569,6 @@ pub struct SurveillanceFrame {
     /// Position reports kept with their altitude dropped because it was outside
     /// [`crate::input::ALTITUDE_MIN_FT`]..=[`crate::input::ALTITUDE_MAX_FT`] (the session total).
     pub altitude_out_of_range: u64,
-    /// Position reports kept with their vertical rate dropped because it was outside
-    /// plus or minus [`crate::input::VERTICAL_RATE_MAX_FPM`] (the session total).
-    pub vertical_rate_out_of_range: u64,
     /// Tracks the tracker dropped, at their coast limit, over declared feed outages so far.
     pub tracks_dropped_in_outage: u64,
     /// Altitude reports whose aircraft had no room in the barometric evidence table, so its
@@ -2796,6 +2793,37 @@ fn surveillance_stage_event_at_cutoff(
     Ok(())
 }
 
+/// An altitude that cannot be a barometric altitude is not used: the position is kept, tracked
+/// altitude-unknown, and the rate that pairs with the altitude goes with it. A rate that cannot be a
+/// vertical rate is dropped alone: the tracker would refuse the whole report, position included, over
+/// it. Each is counted on its own.
+fn bound_altitude_and_rate(
+    s: &mut Surveillance,
+    altitude_ft: Option<i32>,
+    vertical_rate_fpm: Option<i32>,
+) -> (Option<i32>, Option<i32>) {
+    match altitude_ft {
+        Some(alt) if !crate::input::altitude_in_bounds(alt) => {
+            s.altitude_out_of_range = s.altitude_out_of_range.saturating_add(1);
+            (None, None)
+        }
+        _ => match vertical_rate_fpm {
+            Some(rate) if !crate::input::vertical_rate_in_bounds(rate) => {
+                s.vertical_rate_out_of_range = s.vertical_rate_out_of_range.saturating_add(1);
+                (altitude_ft, None)
+            }
+            _ => (altitude_ft, vertical_rate_fpm),
+        },
+    }
+}
+
+/// Position reports kept with their vertical rate dropped because it was outside plus or minus
+/// [`crate::input::VERTICAL_RATE_MAX_FPM`] (the session total). A getter, not a frame field, so no
+/// frame text or hash changes.
+pub fn surveillance_vertical_rate_out_of_range(s: &Surveillance) -> u64 {
+    s.vertical_rate_out_of_range
+}
+
 pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(), String> {
     surveillance_stage_event(s, event).map_err(|error| error.message().to_owned())?;
     match event.kind {
@@ -2821,24 +2849,8 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             let index = source_index(event.source);
             *s.seen.get_mut(index).ok_or("source index")? = Some(event.receipt_ns);
             *s.down.get_mut(index).ok_or("source index")? = false;
-            // An altitude that cannot be a barometric altitude is not used: the position is kept,
-            // tracked altitude-unknown, and the rate that pairs with the altitude goes with it.
-            let (altitude_ft, vertical_rate_fpm) = match altitude_ft {
-                Some(alt) if !crate::input::altitude_in_bounds(alt) => {
-                    s.altitude_out_of_range = s.altitude_out_of_range.saturating_add(1);
-                    (None, None)
-                }
-                _ => (altitude_ft, vertical_rate_fpm),
-            };
-            // A rate that cannot be a vertical rate is dropped alone: the tracker would refuse the
-            // whole report, position included, over it.
-            let vertical_rate_fpm = match vertical_rate_fpm {
-                Some(rate) if !crate::input::vertical_rate_in_bounds(rate) => {
-                    s.vertical_rate_out_of_range = s.vertical_rate_out_of_range.saturating_add(1);
-                    None
-                }
-                _ => vertical_rate_fpm,
-            };
+            let (altitude_ft, vertical_rate_fpm) =
+                bound_altitude_and_rate(s, altitude_ft, vertical_rate_fpm);
             let before = *tracker_stats(&s.tracker);
             // The report's own noise (never a fixed value), in variances of metres squared.
             let pos_sigma_m = f64::from(accuracy.pos_sigma_mm) / 1000.0;
@@ -5429,7 +5441,6 @@ fn surveillance_finish_with_policy(
         withheld_msaw_records,
         measurement_rejections: s.measurement_rejections,
         altitude_out_of_range: s.altitude_out_of_range,
-        vertical_rate_out_of_range: s.vertical_rate_out_of_range,
         tracks_dropped_in_outage: s.tracks_dropped_in_outage,
         baro_table_full: s.baro_table_full,
         low_quality_tracks,
@@ -10508,7 +10519,7 @@ mod tests {
             }
             assert_eq!(surveillance_stage_event(&s, &event), Ok(()), "{rate}");
             surveillance_event(&mut s, &event).expect("position event");
-            assert_eq!(s.vertical_rate_out_of_range, u64::from(!kept), "{rate}");
+            assert_eq!(surveillance_vertical_rate_out_of_range(&s), u64::from(!kept), "{rate}");
             assert_eq!(s.altitude_out_of_range, 0, "{rate}");
             assert_eq!(tracker_stats(&s.tracker).started, 1, "{rate}");
             assert_eq!(tracker_stats(&s.tracker).refused, [0; 7], "{rate}");
