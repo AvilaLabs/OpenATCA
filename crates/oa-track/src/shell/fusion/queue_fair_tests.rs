@@ -470,3 +470,90 @@ fn a_displaced_plot_place_does_not_change_the_result_against_arrival_order() {
     assert_eq!(roomy.stats.pending_overflow, 0);
     assert!(outcome(&over, out_a) == outcome(&roomy, out_b));
 }
+
+// REQ: OA-TRK-433
+#[test]
+fn ready_inputs_a_sort_buffer_has_no_room_for_stay_queued_and_are_counted_per_queue() {
+    // The sort buffers are made small, so of 5 ready reports 3 have no room and of 6 ready plots
+    // 4 have none. They stay in their queues and `scratch_full` is 3 + 4 = 7, not a product or a
+    // difference of the two counts.
+    let mut f = fresh(1024, 1);
+    f.sort_a = Vec::with_capacity(2);
+    f.sort_p = Vec::with_capacity(2);
+    let (cap_a, cap_p) = (f.sort_a.capacity(), f.sort_p.capacity());
+    let mut out = output_new(1 << 18);
+    for i in 0..cap_a + 3 {
+        fusion_adsb(&mut f, &report(i, 0, NO_IDENT));
+    }
+    let rows: Vec<RadarPlot> = (0..cap_p + 4)
+        .map(|i| plot(0, i % PER_RADAR, 0, NONE_CODE))
+        .collect();
+    assert!(fusion_plots_for_sensor(&mut f, 1, &rows));
+    fusion_advance(&mut f, NS_PER_S + 1, &mut out);
+    assert_eq!(f.stats.scratch_full, 7);
+    assert_eq!(f.pend_adsb.len(), 3);
+    assert_eq!(f.pend_plots.len(), 4);
+    // What stayed is renumbered from 0 in its order.
+    assert_eq!(f.seq_adsb, vec![0, 1, 2]);
+    assert_eq!(f.seq_plots, vec![0, 1, 2, 3]);
+}
+
+// REQ: OA-TRK-433
+#[test]
+fn a_new_emergency_at_a_step_past_the_queue_takes_the_place_that_step_names_modulo_the_queue() {
+    // 8 ordinary reports fill the queue, 4 were lost at the last drain, and the cursor is at 10
+    // of the circle of 12: a step past the queue (places 0 to 7). A new emergency report takes
+    // place 10 % 8 = 2, not place 1 (10 / 8) or any other.
+    let mut f = fresh(8, 1);
+    for i in 0..8 {
+        fusion_adsb(&mut f, &report(i, 0, NO_IDENT));
+    }
+    f.shed_adsb.prev = 4;
+    f.shed_adsb.cursor = 10;
+    fusion_adsb(&mut f, &report(50, 0, 0o7700));
+    let addrs: Vec<u32> = f.pend_adsb.iter().map(|m| m.addr - BASE).collect();
+    assert_eq!(addrs, vec![0, 1, 50, 3, 4, 5, 6, 7]);
+    assert_eq!(f.stats.pending_displaced, 1);
+    assert_eq!(f.shed_adsb.cursor, 11);
+}
+
+// REQ: OA-TRK-433
+#[test]
+fn a_plot_queue_of_emergencies_refuses_new_plots_and_counts_each() {
+    let mut f = fresh(4, 1);
+    let code = |i: usize| plot(0, i, 0, 0o7600);
+    let rows: Vec<RadarPlot> = (0..4).map(code).collect();
+    assert!(fusion_plots_for_sensor(&mut f, 1, &rows));
+    // An ordinary plot, then an emergency one: both refused, one of them an emergency lost.
+    assert!(fusion_plots_for_sensor(
+        &mut f,
+        1,
+        &[plot(0, 4, 0, NONE_CODE)]
+    ));
+    assert!(fusion_plots_for_sensor(&mut f, 1, &[plot(0, 5, 0, 0o7500)]));
+    let s = f.stats;
+    assert_eq!(s.pending_overflow, 2);
+    assert_eq!(s.pending_plot_protected_refused, 2);
+    assert_eq!(s.pending_plot_emergency_lost, 1);
+    assert_eq!(s.pending_plot_displaced + s.pending_plot_refused, 0);
+    assert!(f.pend_plots.iter().all(|p| p.plot.mode_a == 0o7600));
+}
+
+// REQ: OA-TRK-433
+#[test]
+fn a_drain_with_no_loss_keeps_the_loss_count_that_sizes_the_circle() {
+    // One second of 80 reports into 64 places loses 16; the next second fits. The quiet drain
+    // must not reset the circle's extra places to 0.
+    let mut f = fresh(QUEUE, 1);
+    let mut out = output_new(1 << 18);
+    for i in 0..80 {
+        fusion_adsb(&mut f, &report(i, 0, NO_IDENT));
+    }
+    fusion_advance(&mut f, NS_PER_S, &mut out);
+    assert_eq!((f.shed_adsb.prev, f.shed_adsb.now), (16, 0));
+    for i in 0..10 {
+        fusion_adsb(&mut f, &report(i, 1, NO_IDENT));
+    }
+    fusion_advance(&mut f, 2 * NS_PER_S, &mut out);
+    assert_eq!((f.shed_adsb.prev, f.shed_adsb.now), (16, 0));
+}

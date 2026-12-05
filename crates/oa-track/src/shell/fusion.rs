@@ -1655,10 +1655,9 @@ fn shed<T: Copy>(queue: &mut [T], st: &mut Shed, new: &T, emergency: &dyn Fn(&T)
         .max(1);
     let at = st.cursor % circle;
     st.cursor = (at + 1) % circle;
-    let victim = if at < len {
+    let victim = if at < len || emergency(new) {
+        // `shed_victim` wraps `at` into the queue, so a step past it names place `at - len`.
         shed_victim(queue, at, emergency)
-    } else if emergency(new) {
-        shed_victim(queue, at % len.max(1), emergency)
     } else {
         // This input's turn to be refused.
         return Shed1::Refused;
