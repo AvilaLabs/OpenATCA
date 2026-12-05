@@ -158,5 +158,5 @@ jobs:
           for t in x86_64-unknown-linux-gnu x86_64-unknown-linux-musl; do
             target/$t/release/regional-scale-load --variant conus --aircraft 10000 --seconds 600 --stages \
               > "$RUNNER_TEMP/$t-stages.out" 2> "$RUNNER_TEMP/$t-stages.err"
-            { echo "### Stages, $t"; echo '```'; cat "$RUNNER_TEMP/$t-stages.out" "$RUNNER_TEMP/$t-stages.err"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            { echo "### Stages, $t"; echo '```'; cat "$RUNNER_TEMP/$t-stages.out" "$RUNNER_TEMP/$t-stages.err"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           done
