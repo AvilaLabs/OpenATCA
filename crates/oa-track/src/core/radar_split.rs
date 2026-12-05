@@ -307,7 +307,8 @@ impl SplitEvidence {
         else {
             return unusable;
         };
-        if radar == FREE_RADAR || !finite || rej.cov[0] <= 0.0 || rej.cov[2] <= 0.0 {
+        // A covariance that is not positive definite is refused by `quad_form` below.
+        if radar == FREE_RADAR || !finite {
             return unusable;
         }
         let Some(apart) = quad_form(rej.resid_m, rej.cov) else {
@@ -335,7 +336,7 @@ impl SplitEvidence {
         if run.radar != radar {
             *run = RejRun { radar, ..FREE_RUN };
         }
-        if run.n > 0 && t_ns < run.last_ns {
+        if t_ns < run.last_ns {
             return (RejectNote::OutOfOrder, evicted);
         }
         let hold = i64::from(run.period_ms)
@@ -2121,5 +2122,80 @@ mod tests {
         // Radar 1 last spoke at 12 s: at 48 s it is within three scans, at 48.001 s it has gone.
         assert_eq!(t.expire_with(48 * S, Some(&ev)), SplitEdge::Same);
         assert_eq!(t.expire_with(48 * S + MS, Some(&ev)), SplitEdge::Cleared);
+    }
+    // REQ: OA-TRK-431
+    #[test]
+    fn a_plot_before_the_end_of_an_ended_run_is_out_of_order() {
+        let mut e = SplitEvidence::new();
+        // A plot within reach ends the run at 24 s but is the radar's newest all the same.
+        assert_eq!(e.note(2, 24 * S, P, &rej(100.0)), (RejectNote::Near, false));
+        assert_eq!(
+            e.note(2, 12 * S, P, &rej(900.0)),
+            (RejectNote::OutOfOrder, false)
+        );
+        assert_eq!(
+            e.note(2, 24 * S, P, &rej(900.0)),
+            (RejectNote::Run(1), false)
+        );
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn the_cross_terms_of_the_covariances_add_in_the_agreement_test() {
+        // Each plot has 1e4 m^2 of north-east covariance: apart (54 on the plot) and, 700 m from
+        // the one before, in agreement (16.3 on the summed covariance, whose cross term is 2e4).
+        let r = |north: f64| SplitReject {
+            resid_m: [0.0, north],
+            cov: [2e4, 1e4, 2e4],
+        };
+        let mut e = SplitEvidence::new();
+        assert_eq!(e.note(2, 0, P, &r(900.0)), (RejectNote::Run(1), false));
+        assert_eq!(
+            e.note(2, 12 * S, P, &r(1600.0)),
+            (RejectNote::Run(2), false)
+        );
+        // 800 m from the one before: 21.3 with the cross term (16 without it), not in agreement.
+        assert_eq!(
+            e.note(2, 24 * S, P, &r(2400.0)),
+            (RejectNote::Run(1), false)
+        );
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn the_east_offsets_and_variances_enter_the_agreement_test() {
+        let r = |east: f64| SplitReject {
+            resid_m: [east, 0.0],
+            cov: [2e4, 0.0, 2e4],
+        };
+        // 2e4 + 2e4 on the east: the limit 18.4 is a difference of 858 m. 850 m is 18.06 and
+        // 870 m is 18.9.
+        let mut e = SplitEvidence::new();
+        e.note(2, 0, P, &r(900.0));
+        assert_eq!(
+            e.note(2, 12 * S, P, &r(1750.0)),
+            (RejectNote::Run(2), false)
+        );
+        let mut e = SplitEvidence::new();
+        e.note(2, 0, P, &r(900.0));
+        assert_eq!(
+            e.note(2, 12 * S, P, &r(1770.0)),
+            (RejectNote::Run(1), false)
+        );
+        // To the west the same.
+        let mut e = SplitEvidence::new();
+        e.note(2, 0, P, &r(-900.0));
+        assert_eq!(
+            e.note(2, 12 * S, P, &r(-1750.0)),
+            (RejectNote::Run(2), false)
+        );
+        assert_eq!(
+            e.note(2, 24 * S, P, &r(-900.0)),
+            (RejectNote::Run(3), false)
+        );
+        assert_eq!(
+            e.note(2, 36 * S, P, &r(-2000.0)),
+            (RejectNote::Run(1), false)
+        );
     }
 }

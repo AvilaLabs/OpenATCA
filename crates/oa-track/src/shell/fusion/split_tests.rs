@@ -867,6 +867,16 @@ fn every_plot_that_is_not_evidence_is_counted_by_its_reason_and_changes_nothing(
             ..s()
         },
     );
+    // The first key of the radar-only range is one: no record, not another kind of track.
+    let (dj, p) = rejected(D_UNASSIGNED, RJ_GATE, KEY_RADAR_BASE, 8, -900.0);
+    case(
+        dj,
+        p,
+        SplitStats {
+            reject_ignored_no_record: 1,
+            ..s()
+        },
+    );
     // A residual that is not a number, and a covariance that is not.
     let (dj, p) = rejected(D_UNASSIGNED, RJ_GATE, KEY, 8, f32::NAN);
     case(
@@ -1085,4 +1095,101 @@ fn a_decision_holds_32_bytes_more_for_the_rejection() {
     // Each source's decision list and hard list are counted at their capacity
     // (`fusion_network_owned_bytes`), so each of their slots counts these bytes: 64 a plot of the
     // source's bucket.
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn the_nearest_rejecting_track_is_kept_and_a_gating_track_ends_the_choice() {
+    assert!(rej_replaces(RJ_NONE, f32::INFINITY, 50.0));
+    // A nearer track replaces the held one; one as near or farther does not.
+    assert!(rej_replaces(RJ_GATE, 40.0, 39.0));
+    assert!(!rej_replaces(RJ_GATE, 40.0, 40.0));
+    assert!(!rej_replaces(RJ_GATE, 40.0, 41.0));
+    // Once a track has gated the plot, none replaces that, nearer or not.
+    assert!(!rej_replaces(RJ_GATED, 40.0, 1.0));
+    assert!(!rej_replaces(RJ_HELD, 40.0, 1.0));
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn the_offset_of_a_plot_from_the_prediction_and_the_sum_of_their_covariances() {
+    let row = OutRow {
+        t_ns: 0,
+        addr: 1,
+        ident: u16::MAX,
+        ident_ns: i64::MIN,
+        ident_conflict: 0,
+        lat_e7: 421_500_000,
+        lon_e7: -879_000_000,
+        vel_east_mps: 0.0,
+        vel_north_mps: 0.0,
+        pos_cov_m2: [100.0, 20.0, 400.0],
+        vel_cov_m2s2: [1.0, 0.0, 1.0],
+        turn_rate_rps: 0.0,
+        alt_ft: 5_000.0,
+        alt_var_ft2: 100.0,
+        vrate_fpm: 0.0,
+        vrate_var_fps2: 0.0,
+        mu_h: [1.0, 0.0],
+        mu_v: [1.0, 0.0],
+        flags: 0,
+    };
+    // 0.001 degree east is 82.6 m, 0.001 degree north 111.2 m.
+    let m = Measurement {
+        lat_e7: 421_510_000,
+        lon_e7: -878_990_000,
+        pos_cov_m2: [10.0, 5.0, 30.0],
+        ..fix(0, 0)
+    };
+    let ([east, north], cov) = plot_offset(&row, &m);
+    assert!(
+        (east - 82.6).abs() < 0.5 && (north - 111.2).abs() < 0.5,
+        "{east} {north}"
+    );
+    assert_eq!(cov, [110.0, 25.0, 430.0]);
+    // A plot south-west is negative on both axes.
+    let m = Measurement {
+        lat_e7: 421_490_000,
+        lon_e7: -879_010_000,
+        ..m
+    };
+    let ([east, north], _) = plot_offset(&row, &m);
+    assert!(east < -82.0 && north < -111.0, "{east} {north}");
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn the_offset_is_tested_on_its_covariance_with_the_bias_added_twice() {
+    // The plot (range 50 km, azimuth 90): the bias covariance is 2,500 m^2 east and 1,903.8 north,
+    // twice that added to 1e4 each: 15,000 east and 13,807.6 north. The limit 18.4 is an offset of
+    // 525.4 m east and 504.1 m north.
+    let ends = |east: f32, north: f32| {
+        let mut f = fed_fusion(&mut output_new(1 << 12));
+        let (mut dj, p) = rejected(D_UNASSIGNED, RJ_GATE, KEY, 8, 0.0);
+        dj.rej.resid = [east, north];
+        note_rejected_plot(&mut f, &dj, 1, &p);
+        (run_of(&f, 1), fusion_split_stats(&f).reject_ended_runs)
+    };
+    assert_eq!(ends(520.0, 0.0), (0, 1));
+    assert_eq!(ends(530.0, 0.0), (1, 0));
+    assert_eq!(ends(0.0, 500.0), (0, 1));
+    assert_eq!(ends(0.0, 510.0), (1, 0));
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn the_bias_cross_term_enters_the_offset_test_at_45_degrees() {
+    // At azimuth 45 and range 50 km the bias covariance is 2,201.9 east and north and 298.1 across;
+    // twice that on 1e4 each gives 14,403.8 and 596.2, and an offset the same east and north is
+    // apart above 371.5 m.
+    let ends = |x: f32| {
+        let mut f = fed_fusion(&mut output_new(1 << 12));
+        let (mut dj, mut p) = rejected(D_UNASSIGNED, RJ_GATE, KEY, 8, 0.0);
+        p.az_deg = 45.0;
+        dj.rej.resid = [x, x];
+        note_rejected_plot(&mut f, &dj, 1, &p);
+        run_of(&f, 1)
+    };
+    assert_eq!(ends(368.0), 0);
+    assert_eq!(ends(375.0), 1);
 }
