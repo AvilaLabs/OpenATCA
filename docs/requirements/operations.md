@@ -183,7 +183,8 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
     differing offsets. It runs on every train and weekly.
   - **No build-machine paths.** The released binaries name no checkout directory, cargo home or
     toolchain home of the machine that built them. The same workflow scans every section of them
-    and fails on any. Panic locations name source files relative to the workspace.
+    and fails on any. Panic locations name source files either relative to the workspace or under the
+    fixed `/build/openatca` the build maps the workspace to.
   - **Speed.** Measured 4 Dec on one GitHub runner, 10,000 aircraft for 600 s: the musl build's
     frames took about 6 to 10% longer than the glibc build's, and its peak memory was about 9%
     lower (47.8 MB against 53.0 MB). The glibc build stays a developer build.
