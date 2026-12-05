@@ -132,6 +132,7 @@ struct Outcome {
     unjoins: u64,
     refused: u64,
     last_uncovered_s: i64,
+    chi: Vec<oa_track::fusion::ChiRow>,
     /// Presented level, from [`COVER_FROM_S`] (a track in a may-be-two group counts as shown):
     /// aircraft-seconds with no live fresh track within 1 NM (hidden), one-aircraft seconds with
     /// two plain tracks within 1 NM (duplicates), one-aircraft seconds with a tagged group within
@@ -656,6 +657,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         }
     }
     o.live = tracker_live(fusion_tracker(&f)).len();
+    o.chi = oa_track::fusion::fusion_chi_log(&f).to_vec();
     let a = fusion_assign_log(&f);
     let mut by_key: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
     for i in 0..a.key.len() {
@@ -883,8 +885,11 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
     let dups: Vec<&Outcome> = outs.iter().filter(|o| o.dup_s > 0).collect();
     let dup_secs: i64 = dups.iter().map(|o| o.dup_s).sum();
     let mut errs: Vec<f64> = outs.iter().flat_map(|o| o.errs.iter().copied()).collect();
+    let all_chi: Vec<oa_track::fusion::ChiRow> =
+        outs.iter().flat_map(|o| o.chi.iter().copied()).collect();
+    let chi = oa_track::fusion::chi_summary(&all_chi);
     format!(
-        "{name} | {mname} | n {n} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | hidden-last {}\n",
+        "{name} | {mname} | n {n} | CHI {chi} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | hidden-last {}\n",
         dups.len(),
         outs.iter().map(|o| o.wrong_joins).sum::<usize>(),
         outs.iter().map(|o| o.switches).sum::<usize>(),

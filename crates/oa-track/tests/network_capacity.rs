@@ -489,6 +489,7 @@ fn identity_audit(f: &Fusion, ts: &[Target], feed: &Feed, t_ns: i64) -> Identity
 }
 
 struct Run {
+    chi: Vec<oa_track::fusion::ChiRow>,
     snaps: Vec<Snap>,
     timing: Timing,
     stats: FusionStats,
@@ -589,6 +590,7 @@ fn run_world(
     Run {
         snaps: snap_rows,
         timing,
+        chi: oa_track::fusion::fusion_chi_log(&f).to_vec(),
         stats: *fusion_stats(&f),
         tstats: *fusion_tracker_stats(&f),
         owned_bytes,
@@ -2273,6 +2275,7 @@ fn duplicates_holds_and_plot_gaps_report() {
         "twin search: none in gate {} several {} one and another candidate {}\n",
         run.stats.twin_none, run.stats.twin_multi, run.stats.twin_other
     );
+    all += &format!("CHI {}\n", oa_track::fusion::chi_summary(&run.chi));
     all += &format!(
         "plots: held {} forced {} unassigned {}\n",
         run.stats.held, run.stats.held_forced, run.stats.unassigned

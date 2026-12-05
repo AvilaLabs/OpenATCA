@@ -939,6 +939,10 @@ pub struct Fusion {
     born_ns: std::collections::BTreeMap<u32, i64>,
     /// Measurement only: delayed joins (design B) and the keys merged away.
     links: Vec<Link>,
+    /// Measurement only: the truth labels of the plots each radar-only track took.
+    key_labels: std::collections::BTreeMap<u32, std::collections::BTreeSet<u32>>,
+    /// Measurement only: the chi-square of each anonymous birth to its true twin and to the nearest wrong track.
+    chi_log: Vec<ChiRow>,
     merged_away: std::collections::BTreeSet<u32>,
     /// Per radar-only track: each radar's run of Mode 3/A codes on the plots the track took, for
     /// the code-conflict flag ([`crate::code_conflict`]). At most [`CODE_RECORDS_MAX`] records
@@ -1177,6 +1181,8 @@ fn fusion_new_profile(
         recent_radars: std::collections::BTreeMap::new(),
         born_ns: std::collections::BTreeMap::new(),
         links: Vec::new(),
+        key_labels: std::collections::BTreeMap::new(),
+        chi_log: Vec::new(),
         merged_away: std::collections::BTreeSet::new(),
         codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
         codes_max: CODE_RECORDS_MAX,
@@ -3770,6 +3776,187 @@ fn link_observe(f: &mut Fusion, key: u32, p: &RadarPlot, radar: usize) {
     }
 }
 
+/// Measurement only: one birth's chi-square to a track, under the registered estimate and under
+/// the prior, with the distance and the covariances.
+#[derive(Debug, Clone, Copy)]
+pub struct ChiRow {
+    /// 0 the true twin (same aircraft, another radar), 1 the nearest wrong track.
+    pub kind: u8,
+    pub t_ns: i64,
+    pub radar: u16,
+    /// The track's radar.
+    pub other: u16,
+    pub chi_reg: f32,
+    pub chi_prior: f32,
+    pub dist_m: f32,
+    /// Trace of the two tracks' position covariances, m2.
+    pub cov_m2: f32,
+    /// The registered-estimate bias variance and the prior's, both radars summed, m2.
+    pub bias_reg_m2: f32,
+    pub bias_prior_m2: f32,
+    /// Both radars have at least 10 residuals used.
+    pub registered: bool,
+}
+
+/// Measurement only: the births' chi-square rows.
+pub fn fusion_chi_log(f: &Fusion) -> &[ChiRow] {
+    &f.chi_log
+}
+
+/// Measurement only: the distributions of the births' chi-square rows, one line.
+pub fn chi_summary(rows: &[ChiRow]) -> String {
+    fn pct(v: &mut [f32], p: f64) -> f32 {
+        if v.is_empty() {
+            return f32::NAN;
+        }
+        v.sort_by(f32::total_cmp);
+        v[((v.len() - 1) as f64 * p) as usize]
+    }
+    let col = |kind: u8, f: &dyn Fn(&ChiRow) -> f32| -> Vec<f32> {
+        rows.iter().filter(|r| r.kind == kind).map(f).collect()
+    };
+    let dist = |v: &mut Vec<f32>| {
+        format!(
+            "n {} p50 {:.1} p90 {:.1} p99 {:.1} max {:.1}",
+            v.len(),
+            pct(v, 0.5),
+            pct(v, 0.9),
+            pct(v, 0.99),
+            pct(v, 1.0)
+        )
+    };
+    let mut s = String::new();
+    for (name, f) in [
+        ("reg", (|r: &ChiRow| r.chi_reg) as fn(&ChiRow) -> f32),
+        ("prior", |r: &ChiRow| r.chi_prior),
+    ] {
+        let mut tw = col(0, &f);
+        let mut wr = col(1, &f);
+        let t99 = pct(&mut tw.clone(), 0.99);
+        let w_below = wr.iter().filter(|x| **x <= t99).count();
+        let w1 = pct(&mut wr.clone(), 0.01);
+        let t_above = tw.iter().filter(|x| **x >= w1).count();
+        s += &format!(
+            "{name}: twin [{}] wrong [{}] wrong at or below twin p99 {w_below} twins at or above wrong p1 {t_above}; ",
+            dist(&mut tw),
+            dist(&mut wr)
+        );
+    }
+    let mut d = col(0, &|r| r.dist_m);
+    let mut sd = col(0, &|r| r.cov_m2.sqrt());
+    let mut br = col(0, &|r| r.bias_reg_m2.sqrt());
+    let mut bp = col(0, &|r| r.bias_prior_m2.sqrt());
+    let reg = rows.iter().filter(|r| r.kind == 0 && r.registered).count();
+    s += &format!(
+        "twin distance p50 {:.0} p90 {:.0} m; sqrt(cov sum) p50 {:.0}; sqrt(bias reg) p50 {:.0}; sqrt(bias prior) p50 {:.0}; twins with both radars registered {reg}",
+        pct(&mut d, 0.5),
+        pct(&mut d, 0.9),
+        pct(&mut sd, 0.5),
+        pct(&mut br, 0.5),
+        pct(&mut bp, 0.5)
+    );
+    s
+}
+
+fn chi2_val(x: (i32, i32, [f32; 3]), y: (i32, i32, [f32; 3]), bias: f64) -> (f64, f64) {
+    let m_per_e7 = 0.011_119_5;
+    let north = f64::from(y.0 - x.0) * m_per_e7;
+    let east = f64::from(y.1 - x.1) * m_per_e7 * (f64::from(x.0) * 1e-7).to_radians().cos();
+    let c = |i: usize| f64::from(x.2[i]) + f64::from(y.2[i]);
+    let (cee, cen, cnn) = (c(0) + bias, c(1), c(2) + bias);
+    let det = cee * cnn - cen * cen;
+    if det <= 0.0 {
+        return (f64::INFINITY, north.hypot(east));
+    }
+    (
+        (cnn * east * east - 2.0 * cen * east * north + cee * north * north) / det,
+        north.hypot(east),
+    )
+}
+
+/// Measurement only: logs, for the anonymous candidate `c` about to start a track, the chi-square
+/// to its true twin (a live radar-only track of another radar that took plots of the same
+/// aircraft) and to the nearest wrong track (one that did not).
+fn log_birth_chi(f: &mut Fusion, radar: usize, c: &Cand) {
+    let n = usize::from(c.n);
+    let (Some(m), Some(site)) = (
+        n.checked_sub(1).and_then(|i| c.meas.get(i)),
+        f.sites.get(radar),
+    ) else {
+        return;
+    };
+    let label = c.label.get(n - 1).copied().unwrap_or(NO_ADDR);
+    if label == NO_ADDR {
+        return;
+    }
+    let t = m.toa_ns;
+    let range_of = |s: &RadarSite| {
+        let dn = (f64::from(m.lat_e7) * 1e-7 - s.lat_deg) * 111_195.0;
+        let de =
+            (f64::from(m.lon_e7) * 1e-7 - s.lon_deg) * 111_195.0 * s.lat_deg.to_radians().cos();
+        dn.hypot(de)
+    };
+    let reg_ok = |r: usize| f.cfg.registration && f.reg.get(r).is_some_and(|x| x.used >= 10);
+    let prior = |range: f64| {
+        REG_PRIOR_SIGMA_RANGE_M.powi(2) + (range * REG_PRIOR_SIGMA_AZ_DEG.to_radians()).powi(2)
+    };
+    let own_range = range_of(site);
+    let mut twin: Option<ChiRow> = None;
+    let mut wrong: Option<ChiRow> = None;
+    for (&k, labels) in &f.key_labels {
+        if !f.born_ns.contains_key(&k) {
+            continue;
+        }
+        let Some(q) = f.recent_radars.get(&k) else {
+            continue;
+        };
+        if q.contains(&(radar as u16)) {
+            continue;
+        }
+        let other = q.back().map_or(radar, |r| usize::from(*r));
+        let Some(other_site) = f.sites.get(other) else {
+            continue;
+        };
+        let Ok((row, _, _)) = tracker_predict_checked(&f.tracker, k, t) else {
+            continue;
+        };
+        let other_range = range_of(other_site);
+        let bias_prior = prior(own_range) + prior(other_range);
+        let bias_reg = bias_var(f, radar, own_range) + bias_var(f, other, other_range);
+        let xs = (row.lat_e7, row.lon_e7, row.pos_cov_m2);
+        let ys = (m.lat_e7, m.lon_e7, m.pos_cov_m2);
+        let (chi_reg, dist) = chi2_val(xs, ys, bias_reg);
+        let (chi_prior, _) = chi2_val(xs, ys, bias_prior);
+        let is_twin = labels.contains(&label);
+        let rec = ChiRow {
+            kind: u8::from(!is_twin),
+            t_ns: t,
+            radar: radar as u16,
+            other: other as u16,
+            chi_reg: chi_reg as f32,
+            chi_prior: chi_prior as f32,
+            dist_m: dist as f32,
+            cov_m2: (f64::from(row.pos_cov_m2[0])
+                + f64::from(row.pos_cov_m2[2])
+                + f64::from(m.pos_cov_m2[0])
+                + f64::from(m.pos_cov_m2[2])) as f32,
+            bias_reg_m2: bias_reg as f32,
+            bias_prior_m2: bias_prior as f32,
+            registered: reg_ok(radar) && reg_ok(other),
+        };
+        let slot = if is_twin { &mut twin } else { &mut wrong };
+        if slot.is_none_or(|b| rec.chi_prior < b.chi_prior) {
+            *slot = Some(rec);
+        }
+    }
+    if let Some(r) = twin {
+        f.chi_log.push(r);
+    }
+    if let Some(r) = wrong {
+        f.chi_log.push(r);
+    }
+}
+
 fn hold_note(f: &mut Fusion, key: u32, radar: u16, run: u8) {
     let at = (key, radar);
     if !f.hold_run.contains_key(&at) && f.hold_run.len() >= f.hold_run_max {
@@ -3805,6 +3992,9 @@ fn add_gnn(a: &mut GnnStats, b: &GnnStats) {
 }
 
 fn log_assign(f: &mut Fusion, t_ns: i64, key: u32, label: u32, radar: u16, how: u8) {
+    if key >= KEY_RADAR_BASE && label != NO_ADDR {
+        f.key_labels.entry(key).or_default().insert(label);
+    }
     if !f.cfg.log_assign {
         return;
     }
@@ -5243,6 +5433,9 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         (key, Some(serial))
     };
     let n = usize::from(c.n);
+    if c.addr == NO_ADDR {
+        log_birth_chi(f, radar, c);
+    }
     let (twin, why) = if BIRTH_MODE != 0 && c.addr == NO_ADDR {
         young_twin(f, radar, c)
     } else {
