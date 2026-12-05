@@ -364,6 +364,16 @@ fn consistent_run_resync(f: &mut Filter, m: &Measurement, k: u8) -> bool {
     f.rej_c >= k && plausible_move(oa_math::hypot(bx, by), since, m)
 }
 
+/// Whether `m` is plausible after the track's last applied position, by the speed rule (the hard
+/// limit of a re-anchor, OA-TRK-342): not a number of reports in a row, one report's distance from
+/// where the track last was over the time since.
+pub fn filter_plausible_after_last(f: &Filter, m: &Measurement) -> bool {
+    let frame = filter_frame(f);
+    let (bx, by) = project(&frame, deg(m.lat_e7), deg(m.lon_e7));
+    let since = i64::max(m.toa_ns - f.t_ns, 0) as f64 / NS_PER_S as f64;
+    plausible_move(oa_math::hypot(bx, by), since, m)
+}
+
 /// The filter after a resynchronisation at `m`: the horizontal state restarts at the report, the
 /// vertical channel does so only if it must (OA-TRK-414). The refused reports that trigger a
 /// resync are horizontal, so a vertical channel that still agrees with the report is carried:
@@ -1614,6 +1624,40 @@ mod tests {
         close(with(M_HAS_VEL, 3.0), [586.0 + along2, 1.0, 596.0 + along2]);
         // A negative allowance is none.
         close(with(0, -3.0), r);
+    }
+
+    // Kills mutations: the plausibility of a report after the last applied position is judged from
+    // the report before it, from the wrong time, or against the wrong bound (200 m of slack, then
+    // 800 kt, the ceiling of a transport with no ground speed, over the time since the track's last
+    // applied report).
+    // REQ: OA-TRK-342
+    #[test]
+    fn a_report_is_plausible_after_the_last_applied_position_by_distance_and_time_since_it() {
+        let (lat, lon) = (41.9, -88.3);
+        let f0 = still_track(lat, lon);
+        let frame = frame_new(lat, lon);
+        let at = |x: f64, t: i64| {
+            let (la, lo) = unproject(&frame, x, 0.0).unwrap();
+            let mut m = meas(la, lo, t, [25.0, 0.0, 25.0]);
+            m.category = 0xa3;
+            m
+        };
+        // 800 kt for 10 s is 4,115.55 m, and the slack 200 m.
+        assert!(filter_plausible_after_last(&f0, &at(4_300.0, 10)));
+        assert!(!filter_plausible_after_last(&f0, &at(4_330.0, 10)));
+        // The same distance after half the time is not, after twice the time is.
+        assert!(!filter_plausible_after_last(&f0, &at(4_300.0, 5)));
+        assert!(filter_plausible_after_last(&f0, &at(4_300.0, 20)));
+        // Within the slack at any time, and not before the last applied report.
+        assert!(filter_plausible_after_last(&f0, &at(190.0, 0)));
+        assert!(!filter_plausible_after_last(&f0, &at(210.0, 0)));
+        assert!(!filter_plausible_after_last(&f0, &at(210.0, -5)));
+        // Judged from the track's last applied report, not the run of refusals before the report.
+        let mut run = f0;
+        run.rej_c = 3;
+        run.rej_t_ns = 9 * NS_PER_S;
+        (run.rej_lat_e7, run.rej_lon_e7) = (at(4_300.0, 9).lat_e7, at(4_300.0, 9).lon_e7);
+        assert!(!filter_plausible_after_last(&run, &at(4_330.0, 10)));
     }
 
     // REQ: OA-TRK-342
