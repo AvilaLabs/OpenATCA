@@ -579,6 +579,86 @@ pub(crate) fn h_predict(h: &HFilter, dt: f64, u: f64, mode: u8) -> Option<HFilte
     })
 }
 
+/// An upper bound, metres, on how far the predicted mean position [`h_predict`] returns can lie
+/// from the position of the first model's state (`h.m[0].x[0..2]`), for a prediction over `dt`
+/// seconds (`u` is [`dwell_decay`] of it). `None` when it cannot be bounded: the bound is then not
+/// used and the full prediction decides.
+///
+/// Derivation. The returned mean is `c0 * q0 + c1 * q1`, where `c` is the predicted model
+/// probability and `q_j` the position the predicted model `j` has, and `p0` is the reference
+/// position. Then `mean - p0 = c0 (q0 - p0) + c1 (q1 - p0) + (c0 + c1 - 1) p0`, so
+/// `|mean - p0| <= |c0| |q0 - p0| + |c1| |q1 - p0| + |c0 + c1 - 1| |p0|`; the last term is zero in
+/// exact arithmetic (the probabilities sum to one) and is kept so no sum is relied on.
+///
+/// Each model starts from its mixed state `x_j = sum_i w_ji x_i` (as [`h_mix`], the same weights),
+/// whose position is `y_j` and velocity `v_j`.
+/// - Straight model: `q_j = y_j + dt v_j` exactly, so `|q_j - p0| <= |y_j - p0| + dt |v_j|`.
+/// - Turn model: the prediction is the mean of the ten cubature points `x_j +- r L_k` (`r` is
+///   [`cubature_radius`], `L` the Cholesky factor of the mixed covariance `P_j`, `L L^T = P_j`),
+///   each carried through [`ct_map`]. That map moves the position by
+///   `(vx a - vy b, vx b + vy a)` with `(a, b) = dt (sin t / t, (1 - cos t) / t)`, a vector of
+///   length `dt |v| sqrt(a1^2 + b1^2)`, and `sqrt(a1^2 + b1^2) = 2 |sin(t/2)| / |t| <= 1` for every
+///   `t` (the small-angle series the code uses for `|t| < 1e-4` are below 1 too). So each mapped
+///   position is within `dt |v_pt|` of the point's own, whatever the turn rate (it only enters
+///   through `t`, which is not needed). The point's position is `y_j` plus `+- r` times two entries
+///   of a column of `L`, and its velocity is `v_j` plus `+- r` times two other entries. Row `i` of
+///   `L` has length `sqrt(P_j[i][i])`, so every entry of it is at most that, and the two position
+///   entries have length at most `sqrt(P_j[0][0] + P_j[1][1])`, the two velocity entries at most
+///   `sqrt(P_j[2][2] + P_j[3][3])`. Hence for every point (and so for their mean, an average of
+///   ten of them with weights `1/10`):
+///   `|q_j - p0| <= |y_j - p0| + r sqrt(P00 + P11) + dt (|v_j| + r sqrt(P22 + P33))`.
+///   This is the largest velocity any sigma point can have, not the mean's.
+/// - Mixing: `y_j`, `v_j` and the diagonal `P_j[i][i] = sum_i' w (P_i'[i][i] + d_i^2)` are formed
+///   from the weights exactly as [`h_mix`] does, and only the diagonal is needed. The covariance
+///   must be non-negative on those four diagonal entries and everything finite, else `None`.
+///
+/// The caller multiplies the result by two and adds a metre before using it, for the rounding of
+/// all of the above.
+pub(crate) fn h_reach_m(h: &HFilter, dt: f64, u: f64) -> Option<f64> {
+    if !dt.is_finite() || dt < 0.0 || !u.is_finite() {
+        return None;
+    }
+    let pi = h_transition(u);
+    let p0 = [h.m[0].x[0], h.m[0].x[1]];
+    let mut c_sum = 0.0;
+    let mut total = 0.0;
+    for j in 0..2 {
+        let cj: f64 = (0..2).map(|i| pi[i][j] * h.mu[i]).sum();
+        let w: [f64; 2] = if cj > 0.0 {
+            [pi[0][j] * h.mu[0] / cj, pi[1][j] * h.mu[1] / cj]
+        } else {
+            [1.0, 0.0]
+        };
+        let mut x = [0.0; 4];
+        for i in 0..2 {
+            for (xk, hk) in x.iter_mut().zip(h.m[i].x.iter()) {
+                *xk += w[i] * hk;
+            }
+        }
+        let mut diag = [0.0; 4];
+        for i in 0..2 {
+            for k in 0..4 {
+                let d = h.m[i].x[k] - x[k];
+                diag[k] += (h.m[i].p[k][k] + d * d) * w[i];
+            }
+        }
+        if diag.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return None;
+        }
+        let offset = oa_math::hypot(x[0] - p0[0], x[1] - p0[1]);
+        let speed = oa_math::hypot(x[2], x[3]);
+        let mut reach = offset + dt * speed;
+        if j == 1 {
+            let r = cubature_radius();
+            reach += r * (oa_ieee::sqrt(diag[0] + diag[1]) + dt * oa_ieee::sqrt(diag[2] + diag[3]));
+        }
+        total += cj.abs() * reach;
+        c_sum += cj;
+    }
+    total += (c_sum - 1.0).abs() * oa_math::hypot(p0[0], p0[1]);
+    total.is_finite().then_some(total)
+}
+
 /// Predicted combined position moments for association, with the same arithmetic order and
 /// numerical refusal as [`h_predict`] followed by [`h_pos_moments`].
 pub(crate) fn h_predict_pos_moments(

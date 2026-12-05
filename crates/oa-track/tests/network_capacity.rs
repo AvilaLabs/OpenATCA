@@ -861,6 +861,111 @@ fn full_capacity_10500_targets_with_64_radars() {
     assert_run(10_500, &audit, &run, &report(10_500, 180, &audit, &run));
 }
 
+/// The tracker's shadow scan skips a confirmed track only by a proven bound; with the check on it
+/// also runs the full scan on every call. At the full 10,500 targets the two must always agree.
+/// It asserts nothing of the world's own results (see the ignored runs above).
+// REQ: OA-TRK-431
+#[test]
+#[ignore = "size: 10,500 targets; run in release with --ignored --nocapture"]
+fn the_shadow_scan_bound_agrees_with_the_full_scan_at_10500_targets() {
+    use oa_track::{SHADOW_SCAN_CHECK, SHADOW_SCAN_CHECKED, SHADOW_SCAN_MISMATCHES};
+    use std::sync::atomic::Ordering::Relaxed;
+    SHADOW_SCAN_CHECK.store(true, Relaxed);
+    let _ = run_case(10_500, 180, &[72, 120, 180]);
+    SHADOW_SCAN_CHECK.store(false, Relaxed);
+    println!(
+        "world: shadow scans compared {} passed over {} mismatches {}",
+        SHADOW_SCAN_CHECKED[0].load(Relaxed),
+        SHADOW_SCAN_CHECKED[1].load(Relaxed),
+        SHADOW_SCAN_MISMATCHES.load(Relaxed)
+    );
+    assert_eq!(SHADOW_SCAN_MISMATCHES.load(Relaxed), 0);
+    // The world asked for no scan at all, so the same check is run on a tracker that does.
+    shadow_scans_of_a_10500_track_tracker_agree_with_the_full_scan();
+}
+
+/// The same check on a bare tracker holding the world's 10,500 targets (the lattice, headings and
+/// speeds of `build_targets`) as confirmed tracks, then a second address of 700 of them reported
+/// again well past the plain initiation window, some within the shadow radius of the real track
+/// and some not: every such report runs the scan. The world above never asks for one. Run by
+/// the test above, after its world, so the process-wide counts of the two do not mix.
+fn shadow_scans_of_a_10500_track_tracker_agree_with_the_full_scan() {
+    use oa_track::{
+        output_new, tracker_new, tracker_shadow_scan_counts, tracker_stats, tracker_update,
+        SHADOW_SCAN_CHECK, SHADOW_SCAN_CHECKED, SHADOW_SCAN_MISMATCHES,
+    };
+    use std::sync::atomic::Ordering::Relaxed;
+    let w = world(SITES, COLS);
+    let ts = build_targets(10_500, 0xC0FFEE);
+    let mut rng = Rng::from_seed(0x5EED);
+    let report = |i: usize, sec: f64, addr: u32, off: (f64, f64)| {
+        let (x, y) = ts[i].flight.at(sec);
+        let (lat, lon) = unproject(&w.frame, x + off.0, y + off.1).unwrap();
+        Measurement {
+            toa_ns: (sec * 1e9) as i64,
+            pos_cov_m2: [225.0, 0.0, 225.0],
+            vel_cov_m2s2: [0.0; 3],
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            lat_e7: to_e7(lat).unwrap(),
+            lon_e7: to_e7(lon).unwrap(),
+            alt_ft: NONE_I32,
+            vrate_fpm: NONE_I32,
+            addr,
+            alt_quant_ft: 25,
+            sensor: ADSB_SENSOR,
+            ident: NO_IDENT,
+            flags: 0,
+            category: 0,
+            vel_lag_s: 0.0,
+        }
+    };
+    let mut events = Vec::new();
+    for (i, t) in ts.iter().enumerate() {
+        for sec in 0..12 {
+            events.push(report(i, 1.0 + f64::from(sec), t.addr, (0.0, 0.0)));
+        }
+    }
+    for j in 0..700usize {
+        let i = (rng.next_u64() % ts.len() as u64) as usize;
+        let off = (
+            2_500.0 * (2.0 * rng.unit() - 1.0),
+            2_500.0 * (2.0 * rng.unit() - 1.0),
+        );
+        let addr = ADDR_BASE + 0x10_0000 + j as u32;
+        events.push(report(i, 14.0, addr, off));
+        events.push(report(i, 24.0, addr, off));
+    }
+    events.sort_by_key(|m| m.toa_ns);
+    let cfg = oa_track::TrackerConfig {
+        max_tracks: 11_500,
+        out_capacity: 1 << 16,
+        ..DEFAULT_CONFIG
+    };
+    let mut t = tracker_new(&cfg).unwrap();
+    let mut out = output_new(cfg.out_capacity);
+    SHADOW_SCAN_CHECK.store(true, Relaxed);
+    for (n, m) in events.iter().enumerate() {
+        tracker_update(&mut t, m, &mut out);
+        if n % 5_000 == 0 {
+            output_clear(&mut out);
+        }
+    }
+    SHADOW_SCAN_CHECK.store(false, Relaxed);
+    let (skipped, full) = tracker_shadow_scan_counts(&t);
+    println!(
+        "tracker: shadow scans compared (in all) {} candidates passed over {} full {} extended {} mismatches {}",
+        SHADOW_SCAN_CHECKED[0].load(Relaxed),
+        skipped,
+        full,
+        tracker_stats(&t).init_window_extended,
+        SHADOW_SCAN_MISMATCHES.load(Relaxed)
+    );
+    assert!(SHADOW_SCAN_CHECKED[0].load(Relaxed) > 300);
+    assert!(skipped > 100 * full.max(1));
+    assert_eq!(SHADOW_SCAN_MISMATCHES.load(Relaxed), 0);
+}
+
 /// The report of every size and each radar flight with more than one key, for reading; it
 /// always fails, to print.
 // REQ: OA-TRK-291
