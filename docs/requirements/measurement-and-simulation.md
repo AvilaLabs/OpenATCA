@@ -676,9 +676,17 @@ requirements protect the integrity of scoring, not an operational function.
 - **OA-SEAL-001** The sealed data is listed once, in `crates/oa-sealed/sealed_paths.txt`, under
   the data root `$OPENATCA_DATA`: the `seal` entries, the days of OA-SEAL-010 and the windows of
   OA-SEAL-011.
-  - The Rust guard compiles the list in. The Python guard reads it.
+  - The Rust guard compiles the list in and never reads the file at run time, so a binary carries
+    the list it was built with. Sealing a new entry needs every binary that reads data rebuilt. A
+    test checks that the compiled-in list equals the file byte for byte. The Python guard reads
+    the file.
   - Both parse it to the same set.
   - A list that does not parse refuses every path.
+  - **Data root.** The data root comes only from `OPENATCA_DATA`, and no binary carries a default
+    or any path of the machine that built it. With it unset, both guards refuse every path with
+    `refused by OA-SEAL-001: the data root is not set, so nothing is read; set OPENATCA_DATA to the
+    absolute path of the data directory`, and warn so once at start. An empty or relative value, a
+    root that is not a directory, and a missing or wrong sentinel are refused as before.
 - **OA-SEAL-002** A path is resolved before it is checked: relative parts, `..`, every link, a
   linked parent, and for a path not yet created, its nearest existing ancestor. It is refused, with
   a message naming the rule, in any of these cases:
