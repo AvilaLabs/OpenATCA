@@ -2416,7 +2416,7 @@ pub(crate) fn regional_ca_config(
         work_budget: profile.max_ca_work_per_frame,
         eval_budget: profile.max_candidate_pairs,
         max_speed_mps: 1000.0,
-        r95_cap_m: 20_000.0,
+        r95_cap_m: 100_000.0,
         grid_band_m: 10_000.0,
         default_volume: volume,
         volumes: [volume; MAX_VOLUMES],
