@@ -904,6 +904,14 @@ alone.
     `one_target_of_unusable_uncertainty_does_not_blind_the_monitor_for_the_others`,
     `an_excluded_target_far_from_the_zone_is_marked_and_counted_but_the_pair_stays_available`,
     `the_uncertainty_limit_is_exact` and `an_excluded_target_is_near_the_zone_out_to_its_uncertainty_envelope`.
+  - **Capacity.** When more aircraft than the core takes in one update (256) are on a pair's segment,
+    the session hands the core the 256 nearest the landing threshold by along-track distance (ties
+    by address) and never refuses the pair. Each aircraft left out is marked `L`, listed, counted in
+    the pair's result as not monitored for capacity, and the pair is reported degraded while any is
+    left out. Exactly 256 are all judged and the pair stays available. The core's own refusal of
+    257 rows (OA-RWY-016) is unchanged. Tested by
+    `rows_above_the_core_capacity_are_left_out_farthest_first_and_never_blind_the_pair` and
+    `rows_left_out_are_the_farthest_from_the_threshold_along_the_course`.
   - **Display.** The strip heading, the per-aircraft `W` marker and the NTZ band agree in every frame.
     An aircraft that alerts in two pairs is shown once, at the worse severity. Final-monitor text is an
     obstacle to data blocks, and blocks that cannot be placed are counted.

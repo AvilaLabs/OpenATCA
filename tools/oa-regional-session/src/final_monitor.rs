@@ -36,6 +36,9 @@ pub enum FinalMonitorStatus {
 pub enum FinalMonitorDegradation {
     /// The frame carries no tracker product: the surveillance feed is lost or withheld.
     SurveillanceUnavailable,
+    /// More tracks on the segment than the core takes in one update: those farthest from the
+    /// threshold along the course are left out, the nearest are judged.
+    OverCapacity,
     /// A track that could be in the zone has an uncertainty above the pair's adapted clearance,
     /// so it is not monitored; the other tracks are.
     UnusableUncertainty,
@@ -86,6 +89,9 @@ pub struct RegionalFinalMonitorPair {
     /// Tracks left out of the evaluation, and shown as not monitored, because their uncertainty
     /// exceeds the pair's adapted clearance.
     pub unusable_uncertainty: u16,
+    /// Tracks left out of the evaluation, and shown as not monitored, because the segment holds
+    /// more than the core takes in one update.
+    pub over_capacity: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,6 +200,7 @@ struct PairFrame {
     timing: Option<RegionalFinalMonitorTiming>,
     tracks: u16,
     unusable_uncertainty: u16,
+    over_capacity: u16,
 }
 
 /// The session's monitor: every adapted pair, or none.
@@ -435,6 +442,7 @@ impl ConfiguredPair {
             timing,
             tracks: u16::try_from(feed.len()).unwrap_or(u16::MAX),
             unusable_uncertainty: 0,
+            over_capacity: 0,
         }
     }
 
@@ -464,11 +472,12 @@ impl ConfiguredPair {
         let (stale, live): (Vec<FeedTrack>, Vec<FeedTrack>) = feed
             .iter()
             .partition(|track| prediction_age_ns(now_ns, track) > core::DEGRADED_AFTER_NS);
-        let (unusable, fresh): (Vec<FeedTrack>, Vec<FeedTrack>) = live
+        let (unusable, usable): (Vec<FeedTrack>, Vec<FeedTrack>) = live
             .iter()
             .partition(|track| uncertainty_unusable(&self.pair, track.r95_m));
+        let (fresh, over) = split_over_capacity(&self.pair, usable);
         let mut result = self.evaluate_fresh(now_ns, &fresh);
-        if stale.is_empty() && unusable.is_empty() {
+        if stale.is_empty() && unusable.is_empty() && over.is_empty() {
             return result;
         }
         if !stale.is_empty() {
@@ -490,6 +499,8 @@ impl ConfiguredPair {
             if !stale.is_empty() {
                 result.status =
                     FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePrediction);
+            } else if !over.is_empty() {
+                result.status = FinalMonitorStatus::Degraded(FinalMonitorDegradation::OverCapacity);
             } else if unusable.iter().any(|track| near_ntz(&self.pair, track)) {
                 result.status =
                     FinalMonitorStatus::Degraded(FinalMonitorDegradation::UnusableUncertainty);
@@ -497,19 +508,17 @@ impl ConfiguredPair {
         }
         result.tracks = u16::try_from(feed.len()).unwrap_or(u16::MAX);
         result.unusable_uncertainty = u16::try_from(unusable.len()).unwrap_or(u16::MAX);
+        result.over_capacity = u16::try_from(over.len()).unwrap_or(u16::MAX);
         result
             .degraded
-            .extend(
-                stale
-                    .iter()
-                    .chain(&unusable)
-                    .map(|track| RegionalFinalMonitorDegradedTrack {
-                        address: track.address,
-                        pair_id: self.pair.id,
-                        lat_e7: track.lat_e7,
-                        lon_e7: track.lon_e7,
-                    }),
-            );
+            .extend(stale.iter().chain(&unusable).chain(&over).map(|track| {
+                RegionalFinalMonitorDegradedTrack {
+                    address: track.address,
+                    pair_id: self.pair.id,
+                    lat_e7: track.lat_e7,
+                    lon_e7: track.lon_e7,
+                }
+            }));
         result
     }
 
@@ -563,6 +572,7 @@ impl ConfiguredPair {
                 timing,
                 tracks: u16::try_from(rows).unwrap_or(u16::MAX),
                 unusable_uncertainty: 0,
+                over_capacity: 0,
             };
         }
         PairFrame {
@@ -572,8 +582,32 @@ impl ConfiguredPair {
             timing,
             tracks: u16::try_from(rows).unwrap_or(u16::MAX),
             unusable_uncertainty: 0,
+            over_capacity: 0,
         }
     }
+}
+
+/// The tracks the core takes and those it cannot: with more than [`core::MAX_TRACKS`], the
+/// nearest to the landing threshold along the course (ties by address) are kept, in address
+/// order, and the rest are returned to be listed.
+fn split_over_capacity(
+    pair: &core::FinalPair,
+    mut tracks: Vec<FeedTrack>,
+) -> (Vec<FeedTrack>, Vec<FeedTrack>) {
+    if tracks.len() <= core::MAX_TRACKS {
+        return (tracks, Vec::new());
+    }
+    let to_threshold = |track: &FeedTrack| {
+        let along = (track.east_m - pair.origin.east_m) * pair.axis_east
+            + (track.north_m - pair.origin.north_m) * pair.axis_north;
+        (pair.course_length_m * 0.5 - along).abs()
+    };
+    tracks.sort_by(|a, b| {
+        oa_math::cmp_canon_f64(to_threshold(a), to_threshold(b)).then(a.address.cmp(&b.address))
+    });
+    let over = tracks.split_off(core::MAX_TRACKS);
+    tracks.sort_by_key(|track| track.address);
+    (tracks, over)
 }
 
 /// Whether a track's uncertainty is too large for the core to judge it: above the pair's adapted
@@ -859,6 +893,7 @@ impl FinalMonitorSession {
                 status: result.status,
                 tracks: result.tracks,
                 unusable_uncertainty: result.unusable_uncertainty,
+                over_capacity: result.over_capacity,
             });
             if out.status == FinalMonitorStatus::Available {
                 out.status = result.status;
@@ -1303,8 +1338,20 @@ mod tests {
     /// A track `across_m` from the pair's middle line (positive toward the second course) and
     /// `along_m` along it, flying across the zone, in the pair's own plane.
     fn at_offset(pair: &core::FinalPair, address: u32, across_m: f64, r95_m: f64) -> FeedTrack {
-        let east_m = pair.origin.east_m + pair.normal_east * across_m;
-        let north_m = pair.origin.north_m + pair.normal_north * across_m;
+        at_place(pair, address, 0.0, across_m, r95_m)
+    }
+
+    /// As [`at_offset`], `along_m` along the course toward the threshold from the middle.
+    fn at_place(
+        pair: &core::FinalPair,
+        address: u32,
+        along_m: f64,
+        across_m: f64,
+        r95_m: f64,
+    ) -> FeedTrack {
+        let east_m = pair.origin.east_m + pair.axis_east * along_m + pair.normal_east * across_m;
+        let north_m =
+            pair.origin.north_m + pair.axis_north * along_m + pair.normal_north * across_m;
         FeedTrack {
             address,
             east_m,
@@ -1320,7 +1367,17 @@ mod tests {
 
     /// A tracker row at the middle line of the first KORD pair, `across_m` off it.
     fn row_at(pair: &ConfiguredPair, address: u32, across_m: f64, r95_mm: u32) -> ObservedTrack {
-        let track = at_offset(&pair.pair, address, across_m, 0.0);
+        row_placed(pair, address, 0.0, across_m, r95_mm)
+    }
+
+    fn row_placed(
+        pair: &ConfiguredPair,
+        address: u32,
+        along_m: f64,
+        across_m: f64,
+        r95_mm: u32,
+    ) -> ObservedTrack {
+        let track = at_place(&pair.pair, address, along_m, across_m, 0.0);
         let geo = oa_runway::plane::to_geo(
             &pair.plane,
             Local {
@@ -1395,6 +1452,89 @@ mod tests {
         let alone = pair.evaluate(101_000_000_000, &[row_at(pair, 9, far, 900_000)], false);
         assert!(alone.alerts.is_empty());
         assert_eq!(alone.degraded.len(), 1);
+    }
+
+    /// One aircraft in the zone 100 m from the threshold, and `fillers` still ones beside the zone,
+    /// the first 200 m from the threshold and each next 20 m farther out. Filler addresses fall
+    /// as they go out, so the order by address is the reverse of the order by distance.
+    fn flood(pair: &ConfiguredPair, fillers: u32) -> Vec<ObservedTrack> {
+        let half = pair.pair.course_length_m * 0.5;
+        let mut rows = vec![row_placed(pair, 5, half - 100.0, 0.0, 20_000)];
+        for k in 0..fillers {
+            let along = half - 200.0 - 20.0 * f64::from(k);
+            rows.push(row_placed(pair, 2_000 - k, along, -700.0, 20_000));
+        }
+        rows
+    }
+
+    // Mutation killed: refuse the whole pair for more rows than the core takes, move the limit
+    // by one, or keep the rows by address instead of by distance from the threshold.
+    // REQ: OA-RWY-030
+    #[test]
+    fn rows_above_the_core_capacity_are_left_out_farthest_first_and_never_blind_the_pair() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        for (rows, left_out) in [(255u32, 0u16), (256, 0), (257, 1), (300, 44)] {
+            let mut session =
+                FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+            let pair = &mut session.pairs[0];
+            let result = pair.evaluate(100_000_000_000, &flood(pair, rows - 1), false);
+            let case = format!("{rows} rows");
+            let alerts: Vec<_> = result
+                .alerts
+                .iter()
+                .map(|a| (a.address, a.severity))
+                .collect();
+            assert_eq!(alerts, [(5, core::FinalSeverity::Warning)], "{case}");
+            assert_eq!(result.tracks, u16::try_from(rows).unwrap(), "{case}");
+            assert_eq!(result.over_capacity, left_out, "{case}");
+            assert_eq!(result.unusable_uncertainty, 0, "{case}");
+            assert_eq!(result.degraded.len(), usize::from(left_out), "{case}");
+            let expected = if left_out == 0 {
+                FinalMonitorStatus::Available
+            } else {
+                FinalMonitorStatus::Degraded(FinalMonitorDegradation::OverCapacity)
+            };
+            assert_eq!(result.status, expected, "{case}");
+            // Fillers k = 0..255 are kept; the ones left out are the farthest, k = 255 onward.
+            let mut listed: Vec<_> = result.degraded.iter().map(|d| d.address).collect();
+            listed.sort_unstable();
+            let want: Vec<u32> = (0..u32::from(left_out))
+                .rev()
+                .map(|i| 2_000 - 255 - i)
+                .collect();
+            assert_eq!(listed, want, "{case}");
+        }
+    }
+
+    // Mutation killed: count the distance from the middle of the course instead of the threshold,
+    // from the outer fix, or either side of the threshold alike.
+    // REQ: OA-RWY-030
+    #[test]
+    fn rows_left_out_are_the_farthest_from_the_threshold_along_the_course() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        let session =
+            FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+        let pair = &session.pairs[0].pair;
+        // Address 2 is farthest out; address 1 is 1 km out, nearer the middle than address 2 is,
+        // and address 3 is 1 km out on the other side of the middle but nearer the threshold.
+        let mut rows = vec![
+            at_place(pair, 2, -3_000.0, 0.0, 10.0),
+            at_place(pair, 1, -1_000.0, 0.0, 10.0),
+            at_place(pair, 3, 1_000.0, 0.0, 10.0),
+        ];
+        rows.extend((0..254).map(|k| at_place(pair, 100 + k, 2_000.0 + f64::from(k), 700.0, 10.0)));
+        let (kept, over) = split_over_capacity(pair, rows);
+        assert_eq!(kept.len(), core::MAX_TRACKS);
+        assert!(kept.windows(2).all(|w| w[0].address < w[1].address));
+        assert_eq!(over.iter().map(|t| t.address).collect::<Vec<_>>(), [2]);
+        // Under the cap nothing is reordered or left out.
+        let few = vec![
+            at_place(pair, 9, 0.0, 0.0, 10.0),
+            at_place(pair, 4, 1.0, 0.0, 10.0),
+        ];
+        let (kept, over) = split_over_capacity(pair, few);
+        assert_eq!(kept.iter().map(|t| t.address).collect::<Vec<_>>(), [9, 4]);
+        assert!(over.is_empty());
     }
 
     // Mutation killed: count a stale aircraft as excluded for uncertainty too, give the stale
