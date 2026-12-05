@@ -1189,12 +1189,11 @@ fn a_few_fast_tracks_leave_the_windows_of_the_rest_alone() {
 
 // REQ: OA-CA-010, OA-CA-011
 #[test]
-fn the_window_of_a_track_that_is_not_fast_holds_every_pair_radius_it_can_be_in_and_no_more_than_before(
-) {
-    // For every track that is not fast: the radius its window is made for is at least the
-    // accepted radius of its pair with each other track that is not fast (so the window holds the
-    // pair), at most the radius from the largest speed and 95 % radius of those tracks (what the
-    // window was made for before), and the weight of the heaviest of them is one of theirs.
+fn the_window_of_a_track_that_is_not_fast_holds_every_pair_it_finds_and_no_more_than_before() {
+    // For every pair of tracks that are not fast: exactly one of the two finds it, the one that
+    // weighs more (the lower number if alike); the radius that finder's window is made for is at
+    // least the accepted radius of the pair (so the window holds it), and at most the radius from
+    // the largest speed and 95 % radius of those tracks (what the window was made for before).
     let (mut checked, mut tighter) = (0u64, 0u64);
     for seed in 0..60u64 {
         let mut g = Lcg(7_000 + seed);
@@ -1204,77 +1203,111 @@ fn the_window_of_a_track_that_is_not_fast_holds_every_pair_radius_it_can_be_in_a
         let (r, _) = both(&c, &rows);
         let st = &r.st;
         let (cut, vslow, rslow) = crate::grid::reach_of_slow(st);
-        let wslow = crate::grid::weight_of_slow(st, cut);
-        let slow: Vec<usize> = (0..st.obs.len())
-            .filter(|&k| crate::grid::weight(st, st.speed[k], st.obs[k].r95_m) <= cut)
-            .collect();
-        assert!(
-            slow.iter()
-                .any(|&k| crate::grid::weight(st, st.speed[k], st.obs[k].r95_m) == wslow),
-            "{seed}"
-        );
+        let weight = |k: usize| crate::grid::weight(st, st.speed[k], st.obs[k].r95_m);
+        let slow: Vec<usize> = (0..st.obs.len()).filter(|&k| weight(k) <= cut).collect();
         for &i in &slow {
             let (vi, ri) = (st.speed[i], f64::from(st.obs[i].r95_m));
-            let search = crate::grid::slow_search_radius(st, vi, ri, vslow, rslow, wslow);
+            let search = crate::grid::slow_search_radius(st, vi, ri, vslow, rslow, weight(i));
             let wide = crate::grid::cheap_radius(st, vi, vslow, ri, rslow);
             assert!(search <= wide, "{seed}: {search} over {wide}");
             tighter += u64::from(search < wide);
             for &j in &slow {
-                let pair =
-                    crate::grid::cheap_radius(st, vi, st.speed[j], ri, f64::from(st.obs[j].r95_m));
-                assert!(search >= pair, "{seed}: {search} under {pair}");
-                checked += 1;
+                if i == j {
+                    assert!(!crate::grid::finds_slow_pair(weight(i), i, weight(j), j));
+                    continue;
+                }
+                let finds = crate::grid::finds_slow_pair(weight(i), i, weight(j), j);
+                assert_ne!(
+                    finds,
+                    crate::grid::finds_slow_pair(weight(j), j, weight(i), i),
+                    "{seed}: {i} {j}"
+                );
+                if finds {
+                    let pair = crate::grid::cheap_radius(
+                        st,
+                        vi,
+                        st.speed[j],
+                        ri,
+                        f64::from(st.obs[j].r95_m),
+                    );
+                    assert!(search >= pair, "{seed}: {search} under {pair}");
+                    checked += 1;
+                }
             }
         }
     }
-    assert!(checked > 100_000 && tighter > 1_000, "{checked} {tighter}");
+    assert!(checked > 50_000 && tighter > 1_000, "{checked} {tighter}");
+}
+
+// REQ: OA-CA-010, OA-CA-011
+#[test]
+fn the_pair_that_finds_a_pair_is_the_heavier_and_alike_the_lower_number() {
+    use crate::grid::finds_slow_pair as finds;
+    assert!(finds(2.0, 5, 1.0, 9) && finds(2.0, 9, 1.0, 5));
+    assert!(!finds(1.0, 5, 2.0, 9) && !finds(1.0, 9, 2.0, 5));
+    // Alike: the lower number finds it, and no track finds itself.
+    assert!(finds(1.5, 5, 1.5, 9) && !finds(1.5, 9, 1.5, 5) && !finds(1.5, 5, 1.5, 5));
+    // A weight that is NaN is found by neither (such a pair is never within its radius).
+    assert!(!finds(f64::NAN, 1, 1.0, 2) && !finds(1.0, 1, f64::NAN, 2));
 }
 
 // REQ: OA-CA-010, OA-CA-011
 #[test]
 fn a_pair_of_the_heaviest_tracks_that_are_not_fast_is_found_at_the_edge_of_its_window() {
-    // Forty fast tracks far to the north make the pair, a slow one and the heaviest of the rest
-    // (an 8 km 95 % radius), the tracks that are not fast: the window of the first is made for
-    // exactly this pair's radius. The second is 0.5 % beyond the radius, in the margin, at every
+    // Forty fast tracks far to the north make the pair the tracks that are not fast. In the first
+    // case the two weigh the same (an 8 km 95 % radius at 250 m/s), so the lower number finds it
+    // with a window made for exactly the pair's radius; in the second the second track is the
+    // heavier and finds it. The second track is 0.5 % beyond the radius, in the margin, at every
     // position in a cell, along a parallel and a meridian. The oracle finds it (the comparison
     // inside `both`); so must this.
     let mut found = 0;
-    for dir in 0..2 {
-        for step in 0..260 {
-            let mut g = Lcg(43);
-            let c = config();
-            let reach = 120.0 * (200.0 + 250.0) + 5_000.0 + 1_000.0 + 8_000.0;
-            let d = reach * 1.005;
-            let (la, lo) = (0.003 * f64::from(step), 0.0004 * f64::from(step));
-            let per_deg = 111_194.9;
-            let (lb, lc) = if dir == 0 {
-                (la, lo + d / per_deg)
-            } else {
-                (la + d / per_deg, lo)
-            };
-            let mut a = still(&mut g, la, lo, 1, 9_000.0);
-            let mut b = still(&mut g, lb, lc, 2, 9_000.0);
-            a.r95_m = 1_000.0;
-            a.vel_east_mps = 200.0;
-            b.r95_m = 8_000.0;
-            b.vel_east_mps = 250.0;
-            let mut rows = vec![a, b];
-            for k in 0..40u32 {
-                let mut f = still(&mut g, 55.0 + 0.01 * f64::from(k), 30.0, 10 + k, 30_000.0);
-                f.vel_east_mps = 330.0;
-                rows.push(f);
+    for (va, ra, reach) in [
+        (
+            250.0f32,
+            8_000.0f32,
+            120.0 * (250.0 + 250.0) + 5_000.0 + 8_000.0 + 8_000.0,
+        ),
+        (
+            200.0,
+            1_000.0,
+            120.0 * (200.0 + 250.0) + 5_000.0 + 1_000.0 + 8_000.0,
+        ),
+    ] {
+        for dir in 0..2 {
+            for step in 0..260 {
+                let mut g = Lcg(43);
+                let c = config();
+                let d = f64::from(reach) * 1.005;
+                let (la, lo) = (0.003 * f64::from(step), 0.0004 * f64::from(step));
+                let per_deg = 111_194.9;
+                let (lb, lc) = if dir == 0 {
+                    (la, lo + d / per_deg)
+                } else {
+                    (la + d / per_deg, lo)
+                };
+                let mut a = still(&mut g, la, lo, 1, 9_000.0);
+                let mut b = still(&mut g, lb, lc, 2, 9_000.0);
+                a.r95_m = ra;
+                a.vel_east_mps = va;
+                b.r95_m = 8_000.0;
+                b.vel_east_mps = 250.0;
+                let mut rows = vec![a, b];
+                for k in 0..40u32 {
+                    let mut f = still(&mut g, 55.0 + 0.01 * f64::from(k), 30.0, 10 + k, 30_000.0);
+                    f.vel_east_mps = 330.0;
+                    rows.push(f);
+                }
+                let (r, _) = both(&c, &rows);
+                let (cut, _, _) = crate::grid::reach_of_slow(&r.st);
+                assert!(
+                    crate::grid::weight(&r.st, r.st.speed[0], r.st.obs[0].r95_m) <= cut
+                        && crate::grid::weight(&r.st, r.st.speed[1], r.st.obs[1].r95_m) <= cut
+                );
+                found += r.st.cands.iter().filter(|k| (k.i, k.j) == (0, 1)).count();
             }
-            let (r, out) = both(&c, &rows);
-            let (cut, _, _) = crate::grid::reach_of_slow(&r.st);
-            assert!(
-                crate::grid::weight(&r.st, r.st.speed[0], r.st.obs[0].r95_m) <= cut
-                    && crate::grid::weight(&r.st, r.st.speed[1], r.st.obs[1].r95_m) <= cut
-            );
-            found += r.st.cands.iter().filter(|k| (k.i, k.j) == (0, 1)).count();
-            let _ = out;
         }
     }
-    assert!(found > 400, "{found}");
+    assert!(found > 800, "{found}");
 }
 
 // REQ: OA-CA-010
@@ -1478,7 +1511,7 @@ fn a_work_budget_at_the_whole_scan_reaches_every_track_and_one_below_does_not() 
             let mut got = r.st.cands.clone();
             got.sort_unstable();
             // The track that finds a pair is the higher of the two if that one is fast and the
-            // lower is not, else the lower. Every pair found by a track before it, and none that
+            // lower is not, or if neither is and it weighs more, else the lower. Every pair found by a track before it, and none that
             // is not in the whole scan's, and none found by a track after it.
             let (cut, _, _) = crate::grid::reach_of_slow(&reference.st);
             let fast = |k: u32| {
@@ -1489,7 +1522,27 @@ fn a_work_budget_at_the_whole_scan_reaches_every_track_and_one_below_does_not() 
                     reference.st.obs[k].r95_m,
                 ) > cut
             };
-            let finder = |k: &Cand| if fast(k.j) && !fast(k.i) { k.j } else { k.i } as usize;
+            let weight = |k: u32| {
+                let k = k as usize;
+                crate::grid::weight(
+                    &reference.st,
+                    reference.st.speed[k],
+                    reference.st.obs[k].r95_m,
+                )
+            };
+            let finder = |k: &Cand| {
+                let (i, j) = (k.i, k.j);
+                if fast(j) && !fast(i) {
+                    j
+                } else if !fast(i)
+                    && !fast(j)
+                    && crate::grid::finds_slow_pair(weight(j), j as usize, weight(i), i as usize)
+                {
+                    j
+                } else {
+                    i
+                }
+            } as usize;
             assert!(
                 got.iter().all(|k| want.binary_search(k).is_ok()),
                 "{budget}"
