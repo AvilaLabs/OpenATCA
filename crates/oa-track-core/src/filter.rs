@@ -626,11 +626,23 @@ fn apply(
         } else {
             nis
         };
+        diag_gate(f, m, &pred, [zx, zy], &r, &r_gate, gate, nis, dt, a);
         if gate.is_nan() || gate > GATE_CHI2 {
             return reject_jump(f, m, stats, cfg);
         }
         // A fixed distance, not the covariance's: the gate widens with the gap, this does not.
         if cfg.confirm_moves && move_is_large(pred_miss_m(&pred, zx, zy), cfg.confirm_move_m) {
+            {
+                let mean = |i: usize| -> f64 { (0..2).map(|j| pred.mu[j] * pred.m[j].x[i]).sum() };
+                let (px, py) = (mean(0), mean(1));
+                let (pla, plo) = oa_geo::aeqd::unproject(&frame, px, py).unwrap_or((f64::NAN, f64::NAN));
+                std::eprintln!(
+                    "DIAG_LARGE addr {:x} toa {} dt {:.3} miss {:.1} nis {:.2} speed {:.1} omega {:.5} mu_turn {:.3} pred_ve {:.2} pred_vn {:.2} pred_lat {:.6} pred_lon {:.6} new_lat {:.6} new_lon {:.6} has_vel {} new_ve {:.2} new_vn {:.2}",
+                    m.addr, m.toa_ns, dt, pred_miss_m(&pred, zx, zy), nis,
+                    oa_math::hypot(mean(2), mean(3)), mean(4), pred.mu[1], mean(2), mean(3), pla, plo,
+                    f64::from(m.lat_e7) * 1e-7, f64::from(m.lon_e7) * 1e-7, m.flags & M_HAS_VEL != 0, m.vel_east_mps, m.vel_north_mps
+                );
+            }
             return Applied::Large;
         }
         stats.nis_sum += nis;
@@ -648,6 +660,9 @@ fn apply(
         };
         let d2 = h_vel_gate_d2(if f.h_mode == 0 { &pred } else { &one }, &v, &vr, lag);
         if d2.is_nan() || d2 > cfg.vel_gate_chi2 {
+            if gated {
+                std::eprintln!("DIAG_VELGATE addr {:06x} d2 {:.1} dt {:.3}", m.addr, d2, dt);
+            }
             vel = None;
             if gated {
                 stats.velocity_gated += 1;
@@ -1979,4 +1994,57 @@ mod tests {
         assert_eq!(history(&accepted).0, near.alt_ft);
         assert_eq!(history(&accepted).1, near.toa_ns);
     }
+}
+
+// DIAG (jump-gate investigation, throwaway branch, never main): one line per gate rejection and one in
+// 100 accepted gated reports, with everything the gate used.
+fn diag_gate(
+    f: &Filter,
+    m: &Measurement,
+    pred: &HFilter,
+    z: [f64; 2],
+    r: &[f64; 3],
+    r_gate: &[f64; 3],
+    gate: f64,
+    nis: f64,
+    dt: f64,
+    a: f64,
+) {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    static MISS_N: AtomicU64 = AtomicU64::new(0);
+    static MISS_SQ: AtomicU64 = AtomicU64::new(0);
+    let rejected = gate.is_nan() || gate > GATE_CHI2;
+    let miss = pred_miss_m(pred, z[0], z[1]).min(5000.0);
+    let n = MISS_N.fetch_add(1, Ordering::Relaxed) + 1;
+    let sq = MISS_SQ.fetch_add((miss * miss * 1000.0) as u64, Ordering::Relaxed) + (miss * miss * 1000.0) as u64;
+    if n % 100_000 == 0 {
+        std::eprintln!("DIAG_MISS n {n} rms_m {:.3}", (sq as f64 / 1000.0 / n as f64).sqrt());
+    }
+    if !rejected && N.fetch_add(1, Ordering::Relaxed) % 100 != 0 {
+        return;
+    }
+    let mut line = std::format!(
+        "DIAG_GATE kind {} addr {:06x} toa_ns {} dt {:.3} rej_h {} h_mode {} mu {:.3} {:.3} gate {:.2} nis {:.2} a {} r00 {:.2} r11 {:.2} alt {} meas_ve {:.1} meas_vn {:.1} has_vel {} alt_known {}",
+        if rejected { "rej" } else { "acc" },
+        m.addr, m.toa_ns, dt, f.rej_h, f.h_mode, pred.mu[0], pred.mu[1], gate, nis, a, r[0], r[2], m.alt_ft,
+        m.vel_east_mps, m.vel_north_mps, m.flags & crate::types::M_HAS_VEL != 0, m.alt_ft != crate::types::NONE_I32
+    );
+    for (i, md) in pred.m.iter().enumerate() {
+        let (p00, p01, p11) = (md.p[0][0] + r_gate[0], md.p[0][1] + r_gate[1], md.p[1][1] + r_gate[2]);
+        let det = p00 * p11 - p01 * p01;
+        let (y0, y1) = (z[0] - md.x[0], z[1] - md.x[1]);
+        let d2 = (y0 * (p11 * y0 - p01 * y1) + y1 * (p00 * y1 - p01 * y0)) / det;
+        let speed = oa_math::hypot(md.x[2], md.x[3]);
+        let (along, cross) = if speed > 0.5 {
+            ((y0 * md.x[2] + y1 * md.x[3]) / speed, (y1 * md.x[2] - y0 * md.x[3]) / speed)
+        } else {
+            (f64::NAN, f64::NAN)
+        };
+        line.push_str(&std::format!(
+            " | m{} inn_e {:.1} inn_n {:.1} along {:.1} cross {:.1} speed {:.1} w {:.4} state_vE {:.1} state_vN {:.1} pP00 {:.2} pP11 {:.2} pP01 {:.2} d2 {:.2}",
+            i, y0, y1, along, cross, speed, md.x[4], md.x[2], md.x[3], md.p[0][0], md.p[1][1], md.p[0][1], d2
+        ));
+    }
+    std::eprintln!("{line}");
 }

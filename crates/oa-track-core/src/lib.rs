@@ -67,3 +67,8 @@ pub use types::{
     REF_VELOCITY, TIME_LIMIT_NS,
 };
 pub use vfilter::{VFilter, VModel};
+
+// DIAG, throwaway.
+#[cfg(not(test))]
+#[macro_use]
+extern crate std;
