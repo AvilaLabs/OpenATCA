@@ -809,7 +809,7 @@ This check is a library. No product binary runs it yet, and it never removes or 
     than two radars have applied plots, or as before. A rejected plot never moves a track or the mark: the mark is
     set only after an applied plot, by the same call as before, and is cleared on restore, switch-off and
     coast as before. Late plots, plots refused by validation or conversion, plots deferred at a work or pair limit,
-    Mode S plots that missed their address's track, plots with no track within the window, plots that a track
+    Mode S plots that missed their address's track, plots seen before any track exists (`_no_track_yet`), plots with no track within the window, plots that a track
     gated and the assignment gave to another plot, and the plots past 16 searched in a radar's bucket are never
     evidence; nor are plots whose nearest track is not radar-only, has no record, is fed by the plot's own radar,
     or whose value cannot be judged. Each plot used and each plot ignored is counted by its reason
@@ -839,7 +839,7 @@ This check is a library. No product binary runs it yet, and it never removes or 
     plots of that radar are left free, counted once however many such tracks it lies in. Off, or with `free_plots` unset,
     that count stays 0. The rejected plots used (`reject_used_unassigned`, `reject_used_held`, of which
     `reject_ended_runs` lay within reach and ended a run) and ignored (`reject_ignored_late`, `_invalid`,
-    `_capacity`, `_addressed`, `_no_track`, `_lost_assignment`, `_other_track`, `_no_record`, `_unusable`,
+    `_capacity`, `_addressed`, `_no_track_yet`, `_no_track`, `_lost_assignment`, `_other_track`, `_no_record`, `_unusable`,
     `_out_of_order`, `_table_full`, `_feeding`, `_search_cap`) and `reject_evidence_evicted` (a fifth radar's run taking the place of another's)
     are counted while the detector is on.
   - **Limits.** The repository gives no figure for the bias registration leaves, so the 50 m and 0.05 degree
@@ -875,7 +875,7 @@ This check is a library. No product binary runs it yet, and it never removes or 
     199 of 200, the far pair 1852 m 26 and 27). Rejected plots over the 88 cells and 2 seed sets: for the pair
     cells 1,886 plots no track took and 1,167 held plots used (1,160 of them within reach of the prediction,
     which ends a run and is no evidence), 657 ignored because the plot's own radar feeds the nearest track, 50 for
-    want of a record and 28,010 with no track within the window (5 a run, before any track exists); no plot ignored
+    want of a record and 28,010 plots seen before any track exists (5 a run, at 10, 22 and 34 s; counted since as `_no_track_yet`, 0 for `_no_track` in every cell); no plot ignored
     as late, refused, deferred, addressed, lost to another assignment, past the search limit or out of order.
     Mixed world, 300 targets, 64 radars, 240 s (old run 47568341570, new 47574469035): the statistic over its
     threshold on 0 of 18,360 track-scans old and new, and no track flagged, old or new. 20 planted pairs (old run
@@ -883,6 +883,27 @@ This check is a library. No product binary runs it yet, and it never removes or 
     new, 1,449 of 59,304 track-scans over the threshold old and new (486 of 60,464 with freeing, old and new). The
     per-track tag-alert report (old run 47566704095, new 47574488742): the pair 0.2 NM apart, near radars, has a
     tagged track in 1 of 100 runs (0 old); every other row is the same, with no tagged track.
+  - **True miss per cell (5 Dec 2026, run 47581462641).** The pair reports count, per cell and mode, the runs
+    with an aircraft hidden (fewer live tracks than aircraft at the end), those the flag never went up in, the
+    median time from hiding to the first flag, and the runs with nothing hidden the flag went up in. Flagging
+    only, seed set 0 (set 1 in brackets): near radars, pair 556 m, hidden 200 of 200, never flagged 0 [1], median
+    86 s; 926 m, hidden 39 of 200 [33], never flagged 36 [31], median 193 s [235 s] over 3 [2] flagged, and the flag
+    up in 50 of the 161 [47 of 167] runs with nothing hidden; 300 m, never flagged 199 of 200 [200]; 100 m and
+    200 m, never flagged 200 of 200. Far radars (7,8): 100 to 926 m, hidden 200 of 200 and never flagged 200 of
+    200 in both sets; 1852 m, never flagged 174 of 200 [171 of 198], median 157.5 s [169 s]; 2778 m, hidden 105
+    [112] of 200, never flagged 1 [0], median 98 s, flag up in 21 of 95 [20 of 88] runs with nothing hidden. Most
+    of the 53 flagged runs at 926 m near are runs in which both aircraft kept a track; the true miss there is 36
+    of 39 [31 of 33].
+  - **Limit of detection by geometry (far 926 m).** In the far pair each aircraft is seen by one radar only, at
+    411 km and 452 km, and the 926 m separation lies across both beams (cross-range). The plot error across the
+    beam is 571 m and 621 m (0.08 degrees), so the mean of 8 plots has 202 m and 220 m. The detector adds its
+    registration allowance (50 m and 0.05 degrees a radar, 528 m across the beam for the two radars). The expected
+    statistic for 926 m is 4.8 with 8 plots a radar (the fit window), 5.6 with 24 (every plot of the run) and 6.1
+    with an unlimited number: never the 18.4 needed (the separation is 1.76 times the allowance's standard
+    deviation), so more scans do not help and the data cannot tell one aircraft from two there under this
+    allowance. With no allowance, 7 plots a radar (84 s) would. The allowance must be scaled to 0.3 for 8 plots
+    (statistic 16.5) and 0.2 for 19.1 to reach the threshold; 1852 m gives 19.0 with 8 plots at the full
+    allowance (flagged in 26 of 200 runs), and 2778 m gives 42.5 (flagged in all hidden runs).
 - **OA-TRK-430** A tracker output table made with `output_new_with_meas` carries one more column, `meas_ns`, with one
   entry per row: the time of the newest measurement the tracker applied to the track when it wrote the row, taken
   from the track's own last-update time. A measurement the tracker refused (position gate, plausibility, a failed
