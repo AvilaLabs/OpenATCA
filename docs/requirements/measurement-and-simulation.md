@@ -417,6 +417,16 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   `(0.5 a dt^2)^2` to the innovation covariance, `dt` the time since the track's last applied
   update; an accepted update is the same as without the allowance. A single forged report 2 km off
   a steady track is refused with any allowance in use at ordinary report intervals.
+  - **Timing.** For a report that carries a velocity (an ADS-B report; a radar plot never does),
+    the gate decision also adds `(sigma_t v)^2` to the along- and cross-track variance, `v` the
+    track's speed and `sigma_t` 0.073 s, the timing noise of a direct ADS-B row measured on the real
+    17 Nov 21Z hour and pinned in `docs/assurance/evidence/row-timing-adsblol-2026.11.17-2100Z.txt`.
+    The term comes from logged fields only, so a replay decides as the live run did.
+  - **Evidence.** On that hour, reports refused as jumps fell from 15,405 to 9,794 and filter
+    restarts from 5,069 to 4,149; the median, 95th and 99th percentile position miss stayed at
+    9.4, 89.3 and 357 m.
+  - **Limits.** Rebroadcast and MLAT rows are noisier (0.19 to 0.40 s), so the term under-widens
+    for them. An ADS-B report without a velocity gets no term.
 - **OA-TRK-342** The tracker can re-anchor on a run of rejected reports that agree with each other
   (`resync_consistent_k`, 0 = off, else 2 to 5): after that many consecutive rejected reports,
   each plausible after the previous rejected one by the speed rule (`oa_adsb::jump_verdict`), and

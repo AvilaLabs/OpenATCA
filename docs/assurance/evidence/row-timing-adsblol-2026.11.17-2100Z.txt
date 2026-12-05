@@ -1,0 +1,11 @@
+# Row timing noise by source, from .github/scripts/measure_row_timing.py
+# clip: adsb.lol 2026-11-17 21:00Z to 22:00Z, validation/real-hour (unpacked SHA-256 2d79f793c2cfd4e9e2c32c897b0e4e2659668eaf5ad7cb79157fb93c6fce5354)
+# command: python3 .github/scripts/measure_row_timing.py <clip.oaf>
+source rows_measured timing_sigma_s
+adsb_icao 1209741 0.073
+adsr_icao 50604 0.216
+tisb_icao 8477 0.197
+mlat 517 0.396
+adsb_other 567 0.192
+tisb_trackfile 880 0.322
+tisb_other 502 0.241
