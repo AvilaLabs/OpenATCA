@@ -163,6 +163,12 @@ pub enum FeedState {
     CoverageLimited,
     /// The supplied health evidence is inconsistent.
     InvalidHealth,
+    /// A radar's registration is held on its last good estimate because ADS-B references that
+    /// disagree with it have orphaned plots into new radar-only tracks (OA-TRK-074); `events` is
+    /// the number of times it has been raised. The feed name is the radar.
+    RegistrationSuspect {
+        events: u64,
+    },
 }
 
 /// One feed: its name (ASCII, zero padded) and state.
@@ -424,6 +430,13 @@ pub fn feed_line(b: &mut TextBuf, f: &FeedStatus) {
         FeedState::Disconnected => (" DISCONNECTED", None),
         FeedState::CoverageLimited => (" COVERAGE LIMITED", None),
         FeedState::InvalidHealth => (" HEALTH INCONSISTENT", None),
+        FeedState::RegistrationSuspect { events } => {
+            text_push_str(b, "REG SUSPECT ");
+            text_push_str(b, text_of(&f.name));
+            text_push_str(b, " ");
+            push_capped(b, events, SHOW_MAX);
+            return;
+        }
     };
     text_push_str(b, "FEED ");
     text_push_str(b, text_of(&f.name));
@@ -1279,6 +1292,7 @@ pub(crate) fn reserved_header_maximum_width(
         FeedState::Disconnected,
         FeedState::CoverageLimited,
         FeedState::InvalidHealth,
+        FeedState::RegistrationSuspect { events: u64::MAX },
     ] {
         feed_line(
             &mut text,

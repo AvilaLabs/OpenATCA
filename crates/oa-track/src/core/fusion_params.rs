@@ -196,15 +196,25 @@ pub const REG_RATE_ARM_SIGMA_AZ_DEG: f64 = 0.02;
 /// The rate limit counts movement in windows of this length, ns.
 pub const REG_RATE_WINDOW_NS: i64 = 60 * NS_PER_S;
 /// An update that would move the estimate by more than this many of its own standard deviations
-/// while new radar-only tracks are appearing on the radar is not applied (registration suspect).
+/// while new radar-only tracks are starting where a dissenting reference's plots fall is not
+/// applied (registration suspect).
 pub const REG_SUSPECT_SIGMAS: f64 = 3.0;
 /// How long a large move kept without new radar-only tracks about can still be taken back when
 /// they appear, ns: ten minutes, as long as the ghosts of a displaced reference take to form
 /// once the estimate has followed it (a guess; the scenario tests show them within seven).
 pub const REG_SUSPECT_HOLD_NS: i64 = 600 * NS_PER_S;
 /// New radar-only tracks within [`REG_REF_WINDOW_NS`] that count as "appearing": two, so one
-/// aircraft with no transponder does not.
+/// stray plot does not.
 pub const REG_SUSPECT_BIRTHS: usize = 2;
+/// A suspect radar clears itself after this long, ns, with no new radar-only track started where
+/// a dissenting reference's plots fall. Ten minutes, the hold above: a displaced reference is
+/// stable after [`REG_STABLE_SCANS`] scans and its ghost forms after a few more, about two
+/// minutes on a 12 s radar, and a new lying aircraft enters coverage on the scale of minutes; a
+/// ramp that is still growing keeps making them. A guess, the scenario tests show the times.
+pub const REG_SUSPECT_CLEAR_NS: i64 = 600 * NS_PER_S;
+/// Residuals of agreeing references needed to clear: [`REG_MIN_REFS`] references of
+/// [`REG_STABLE_SCANS`] scans each.
+pub const REG_SUSPECT_CLEAR_RESIDUALS: u32 = REG_MIN_REFS as u32 * REG_STABLE_SCANS;
 /// CUSUM allowance, in standard deviations: shifts under twice this are not chased.
 pub const REG_CUSUM_K: f64 = 0.5;
 /// CUSUM decision threshold, in standard deviations: with the allowance above, a false restart

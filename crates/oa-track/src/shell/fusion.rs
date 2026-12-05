@@ -104,8 +104,8 @@ use crate::radar_split::{
     SPLIT_EVIDENCE_MAX, SPLIT_RECORDS_MAX,
 };
 use crate::registration::{
-    reg_bias, reg_new_with, reg_note_birth, reg_offer, reg_predict, reg_residual, reg_sample,
-    RegSample, RegState, Residual,
+    reg_bias, reg_dissenters, reg_new_with, reg_note_birth, reg_offer, reg_predict, reg_residual,
+    reg_sample, wrap180, RegSample, RegState, Residual,
 };
 #[cfg(test)]
 use crate::shell::tracker::tracker_predict_if_altitude;
@@ -5565,6 +5565,40 @@ fn copy_rows_from(src: &TrackOutput, from_ns: i64, except_key: Option<u32>, dst:
     }
 }
 
+/// Whether a new radar-only track of `radar` started where the plots of a reference aircraft that
+/// disagrees with the radar's registration fall: its first plot is, from the reference track's
+/// position at that time, as far as that reference's own plots are (within the gate sigmas of
+/// their error, see [`reg_dissenters`]). An aircraft with no transponder is not.
+fn born_at_dissenting_plots(f: &Fusion, radar: usize, c: &Cand) -> bool {
+    let (Some(st), Some(g), Some(m)) = (f.reg.get(radar), f.geoms.get(radar), c.meas.first())
+    else {
+        return false;
+    };
+    let (lat, lon) = (f64::from(m.lat_e7) / 1.0e7, f64::from(m.lon_e7) / 1.0e7);
+    reg_dissenters(st, m.toa_ns).any(|d| {
+        let Ok((row, true, _)) = tracker_predict_checked(&f.tracker, d.key, m.toa_ns) else {
+            return false;
+        };
+        if row.flags & O_HAS_ALT == 0 {
+            return false;
+        }
+        // The track is at its own time, which can be later than the plot's: back along its velocity.
+        let dt_s = (m.toa_ns.saturating_sub(row.t_ns)) as f64 / 1.0e9;
+        let (lat_t, lon_t) = (f64::from(row.lat_e7) / 1.0e7, f64::from(row.lon_e7) / 1.0e7);
+        let cos_lat = oa_math::max_f64(oa_math::sin_cos((90.0 - lat_t.abs()).to_radians()).0, 0.01);
+        let lat_t = lat_t + f64::from(row.vel_north_mps) * dt_s / M_PER_DEG_LAT;
+        let lon_t = lon_t + f64::from(row.vel_east_mps) * dt_s / (M_PER_DEG_LAT * cos_lat);
+        let h = f64::from(row.alt_ft) * FT_M;
+        let (rho_t, az_t) = polar_of(g, lat_t, lon_t, h);
+        let (rho_p, az_p) = polar_of(g, lat, lon, h);
+        (rho_p - rho_t - d.range_m).abs() <= d.tol_range_m
+            && wrap180(az_p - az_t - d.az_deg).abs() <= d.tol_az_deg
+    })
+}
+
+/// Metres in a degree of latitude (a mean; the position is only compared to a few gate widths).
+const M_PER_DEG_LAT: f64 = 111_200.0;
+
 fn start_candidate(f: &mut Fusion, radar: usize, addr: u32, m: Measurement, label: u32, scan: i64) {
     if f.cands.len() >= MAX_CANDIDATES {
         f.stats.cand_capacity += 1;
@@ -5628,7 +5662,7 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         f.next_serial = serial;
     }
     f.stats.cand_confirmed += 1;
-    if serial.is_some() {
+    if serial.is_some() && born_at_dissenting_plots(f, radar, c) {
         if let Some(st) = f.reg.get_mut(radar) {
             reg_note_birth(st, decision_ns);
         }
@@ -5703,6 +5737,7 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
 mod tests {
     use super::*;
     use crate::assoc::PATH_SINGLE;
+    use crate::fusion_params::REG_SUSPECT_CLEAR_NS;
     use crate::radar::NONE_CODE;
     use crate::shell::tracker::{tracker_config, tracker_live, tracker_log, tracker_predict};
     use crate::types::{output_len, DEFAULT_CONFIG, O_RADAR_DISAGREES, O_TICK};
@@ -6837,6 +6872,11 @@ mod tests {
         suspect: bool,
         suspect_events: u64,
         suspect_held: u64,
+        suspect_cleared: u64,
+        /// Seconds the last suspect episode that cleared lasted.
+        clear_after_s: Option<f64>,
+        /// The largest distance of a published bias from the radar's own, metres.
+        worst_published_m: f64,
         rate_clipped: u64,
     }
 
@@ -6862,6 +6902,13 @@ mod tests {
             suspect: st.suspect,
             suspect_events: st.suspect_events,
             suspect_held: st.suspect_held,
+            suspect_cleared: st.suspect_cleared,
+            clear_after_s: (st.suspect_episode_ns != i64::MIN)
+                .then(|| st.suspect_episode_ns as f64 / 1.0e9),
+            worst_published_m: hist
+                .iter()
+                .map(|h| (h.range_m - bias.0).abs())
+                .fold(0.0, oa_math::max_f64),
             rate_clipped: st.rate_clipped,
         }
     }
@@ -6877,7 +6924,7 @@ mod tests {
     ) -> Option<String> {
         eprintln!(
             "{name}: bias {:.1} m / {:.4} deg (sigma {:.1}), published {:?}, used {}, suspect {} \
-             (raised {}, withheld {}), rate-clipped {}; radar-only track error (east, north, rows, \
+             (raised {}, withheld {}, cleared {}, last episode {:?} s), worst published {:.1} m, rate-clipped {}; radar-only track error (east, north, rows, \
              keys) {:?}; honest {:?} (bias {:.1}); registration off {:?}",
             on.range_m,
             on.az_deg,
@@ -6887,6 +6934,9 @@ mod tests {
             on.suspect,
             on.suspect_events,
             on.suspect_held,
+            on.suspect_cleared,
+            on.clear_after_s,
+            on.worst_published_m,
             on.rate_clipped,
             on.track,
             honest.track,
@@ -6944,6 +6994,10 @@ mod tests {
             at(8, 55_000.0, 30_000.0, -14.0, -3.0, 27_000),
         ])
     }
+
+    /// Scans of the 1 km and 2 km runs (4.8 s each, 24 minutes): a suspect state has time to clear
+    /// and the lie to be accepted, taken back and raised again.
+    const SPOOF_SCANS: i64 = 300;
 
     const LIARS: [u32; 5] = [0xA00002, 0xA00003, 0xA00004, 0xA00005, 0xA00006];
 
@@ -7036,20 +7090,24 @@ mod tests {
             },
         ]);
         let none = |_: f64, x: f64, y: f64| (x, y);
-        let honest = spoof_run(&lines, 80, bias, &[], &none, true);
+        let honest = spoof_run(&lines, SPOOF_SCANS, bias, &[], &none, true);
+        assert_eq!(honest.suspect_events, 0);
         let mut failures = Vec::new();
         for d in [1_000.0, 2_000.0] {
             let lie = move |_: f64, x: f64, y: f64| outward(d, x, y);
-            let off = spoof_run(&lines, 80, bias, &LIARS, &lie, false);
-            let on = spoof_run(&lines, 80, bias, &LIARS, &lie, true);
+            let off = spoof_run(&lines, SPOOF_SCANS, bias, &LIARS, &lie, false);
+            let on = spoof_run(&lines, SPOOF_SCANS, bias, &LIARS, &lie, true);
             failures.extend(judge_spoof(&format!("lie {d} m"), bias, &honest, &off, &on));
             if d == 1_000.0 {
                 // Taken back: the history holds the estimate it was taken back to, and the state
                 // says so.
                 assert_eq!(on.published, Some((0.0, 0.0)));
-                assert!(on.suspect);
-                assert_eq!(on.suspect_events, 1);
+                assert!(on.suspect_events >= 1);
                 assert!(on.suspect_held > 100, "{}", on.suspect_held);
+                // Cleared by itself after the quiet, and not before it.
+                assert!(on.suspect_cleared >= 1);
+                let t = on.clear_after_s.unwrap();
+                assert!(t >= REG_SUSPECT_CLEAR_NS as f64 / 1.0e9 && t < 700.0, "{t}");
             } else {
                 // Never used, so nothing is published and nothing is suspect.
                 assert_eq!(on.published, None);
@@ -7071,11 +7129,71 @@ mod tests {
         let ramp =
             |t: f64, x: f64, y: f64| outward(oa_math::min_f64(2_000.0, 50.0 * t / 60.0), x, y);
         let none = |_: f64, x: f64, y: f64| (x, y);
-        let honest = spoof_run(&lines, 500, bias, &[], &none, true);
-        let off = spoof_run(&lines, 500, bias, &LIARS, &ramp, false);
-        let on = spoof_run(&lines, 500, bias, &LIARS, &ramp, true);
+        let honest = spoof_run(&lines, 900, bias, &[], &none, true);
+        let off = spoof_run(&lines, 900, bias, &LIARS, &ramp, false);
+        let on = spoof_run(&lines, 900, bias, &LIARS, &ramp, true);
+        assert_eq!(honest.suspect_events, 0);
         let failure = judge_spoof("ramp 50 m/min to 2 km", bias, &honest, &off, &on);
         assert!(failure.is_none(), "{failure:?}");
+    }
+
+    /// The estimate's range bias history after `from_ns`: the time to come within `tol_m` of
+    /// `target_m` and stay there to the end, seconds from `from_ns`.
+    fn time_to_follow(hist: &[RegSample], from_ns: i64, target_m: f64, tol_m: f64) -> Option<f64> {
+        let mut at = None;
+        for h in hist.iter().filter(|h| h.t_ns >= from_ns) {
+            if (h.range_m - target_m).abs() <= tol_m {
+                at.get_or_insert(h.t_ns);
+            } else {
+                at = None;
+            }
+        }
+        at.map(|t| (t - from_ns) as f64 / 1.0e9)
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_real_step_of_three_hundred_metres_after_ninety_minutes_is_followed_without_suspect() {
+        // An honest radar, in use for ninety minutes (so the rate limit can be armed), is
+        // realigned 300 m outward: every plot after that is 300 m farther. The estimate follows,
+        // and nothing is suspect, because the new radar-only tracks that appear until it has are
+        // none that start where a reference's plots fall once it has.
+        let bias = (80.0, 0.05);
+        let lines = slow_lines();
+        let step_ns = 5_400 * NS_PER_S;
+        let none = |_: f64, x: f64, y: f64| (x, y);
+        // 1,875 scans of 4.8 s: ninety minutes and then sixty.
+        let (mut plots, adsb) = registration_world_over(&lines, 1_875, bias.0, bias.1, &[], &none);
+        for p in plots.iter_mut().filter(|p| p.time_ns >= step_ns) {
+            p.range_m += 300.0;
+        }
+        let mut f = make_fusion(|c| c.registration = true);
+        let _ = run(&mut f, &plots, &adsb);
+        let (st, hist) = fusion_registration(&f, 0).unwrap();
+        let follow = time_to_follow(hist, step_ns, bias.0 + 300.0, 30.0);
+        eprintln!(
+            "step 300 m after 90 min: bias {:.1} m, follows in {follow:?} s, suspect {} (raised {}, \
+             withheld {}, cleared {}), rate-clipped {}, resets {}, used {}, rejected {}",
+            st.range_m,
+            st.suspect,
+            st.suspect_events,
+            st.suspect_held,
+            st.suspect_cleared,
+            st.rate_clipped,
+            st.resets,
+            st.used,
+            st.rejected
+        );
+        assert!(
+            (st.range_m - (bias.0 + 300.0)).abs() < 30.0,
+            "{}",
+            st.range_m
+        );
+        assert!(follow.is_some_and(|t| t < 300.0), "{follow:?}");
+        assert_eq!(
+            (st.suspect, st.suspect_events, st.suspect_held),
+            (false, 0, 0)
+        );
     }
 
     // REQ: OA-TRK-072

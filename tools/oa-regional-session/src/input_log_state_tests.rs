@@ -542,6 +542,8 @@ fn every_enum_variant_and_option_state_is_distinct_in_the_state_digest() {
             FeedState::Disconnected,
             FeedState::CoverageLimited,
             FeedState::InvalidHealth,
+            FeedState::RegistrationSuspect { events: 0 },
+            FeedState::RegistrationSuspect { events: 1 },
         ],
         "feed state",
     );

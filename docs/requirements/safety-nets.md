@@ -137,7 +137,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-DSP-073** The offline scope replay can show `FEED RADAR COVERAGE LIMITED` when same-instance
   interval counters report omitted work in radar association or initiation. The indication is
   independent of source freshness and does not total unlike or overlapping work counters. A
-  decrease in a relevant counter is displayed as inconsistent health.
+  decrease in a relevant counter is displayed as inconsistent health.  A radar whose registration is suspect (OA-TRK-074) is shown as `REG SUSPECT <radar> <count>`, the
+  count being the number of times it has been raised; the line is not shown when it is not suspect.
 - **OA-DSP-074** Raw publication recovery verifies exact input, adaptation, receipt/settings and
   ordered-frame witness provenance before admitting an existing completed output prefix.
 - **OA-DSP-075** Restart publication verifies completed prefix bytes without replacement and
