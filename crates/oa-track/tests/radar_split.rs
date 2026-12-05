@@ -234,7 +234,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     };
     let mut f = network_fusion(&w.sites, true, 4096);
     match mode {
-        Mode::Off => {}
+        Mode::Off => fusion_set_radar_split(&mut f, false, false),
         Mode::Flag => fusion_set_radar_split(&mut f, true, false),
         Mode::Free => fusion_set_radar_split(&mut f, true, true),
     }
