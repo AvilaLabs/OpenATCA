@@ -126,7 +126,7 @@ pub use local::{
     fusion_maybe_presenter, fusion_set_local_calibrated, fusion_set_local_contested,
     fusion_set_local_count, fusion_set_local_gated, fusion_set_local_maybe,
     fusion_set_local_registered, fusion_set_local_tracks, CalStats, ContestStats, CountStats,
-    CoverFn, GateStats, LocalStats, MaybeStats, GATE_TABLE_TENTHS, MAYBE_EDGES_MAX,
+    CoverFn, GateStats, LocalStats, MaybeStats, FORCED_SKIP, GATE_TABLE_TENTHS, MAYBE_EDGES_MAX,
     MAYBE_GROUP_MAX,
 };
 use local::{

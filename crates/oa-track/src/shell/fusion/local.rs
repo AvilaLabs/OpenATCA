@@ -371,6 +371,12 @@ pub struct ContestStats {
     pub checks_refused: u64,
 }
 
+/// Test-only switch for bisecting the forced pass: bit 0 skips its births step, bit 1 its pair
+/// observations and joins, bit 2 its calibration references. Zero in every build that does not
+/// set it.
+#[doc(hidden)]
+pub static FORCED_SKIP: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
 /// The time a track stays contested after the last other aircraft's track within the pair gate.
 const CONTEST_HOLD_NS: i64 = 10_000_000_000;
 /// Neighbour checks at most in one contest sweep.
@@ -1103,7 +1109,14 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
     let (tentative, confirmed) = crate::tracker_counts(tracker);
     st.live.set(tentative + confirmed);
     st.table.retain(|k, _| tracker_has_key(tracker, *k));
-    cal_pass(f, st, now_ns);
+    let skip = if st.forcing {
+        FORCED_SKIP.load(core::sync::atomic::Ordering::Relaxed)
+    } else {
+        0
+    };
+    if skip & 4 == 0 {
+        cal_pass(f, st, now_ns);
+    }
     st.pts.clear();
     let mut cos_lat = 0.0;
     let mut lon0 = 0.0;
@@ -1142,7 +1155,7 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
     if st.contest {
         contest_sweep(st, now_ns, &mut ended);
     }
-    if st.maybe.is_some() {
+    if st.maybe.is_some() && skip & 1 == 0 {
         note_births(st, now_ns);
     }
     count_undo(st);
@@ -1159,7 +1172,7 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
     };
     let mut tests = 0usize;
     let mut joins: Vec<(u32, u32)> = Vec::new();
-    'scan: for i in 0..st.pts.len() {
+    'scan: for i in 0..(if skip & 2 == 0 { st.pts.len() } else { 0 }) {
         let Some(&(xa, ya, ka)) = st.pts.get(i) else {
             continue;
         };

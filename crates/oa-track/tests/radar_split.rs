@@ -1484,6 +1484,12 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
 #[test]
 #[ignore = "report: 200 seeds per cell, always fails to print"]
 fn local_tracks_report() {
+    if let Some(v) = std::env::var("FSKIP")
+        .ok()
+        .and_then(|v| v.parse::<u8>().ok())
+    {
+        oa_track::fusion::FORCED_SKIP.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
     let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
     let set: u64 = var("SET", "0").parse().unwrap();
     let err = var("ERR", "0") == "1";
