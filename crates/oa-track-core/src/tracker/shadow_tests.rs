@@ -154,7 +154,7 @@ fn predicted_mean(f: &Filter, m: &Measurement) -> Option<(f64, f64)> {
     Some((mean(0), mean(1)))
 }
 
-// REQ: OA-TRK-431
+// REQ: OA-TRK-434
 #[test]
 fn a_track_the_reach_bound_passes_over_is_never_one_the_full_prediction_would_find() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
@@ -197,7 +197,7 @@ fn a_track_the_reach_bound_passes_over_is_never_one_the_full_prediction_would_fi
     assert!(kept_out > 100, "kept outside {kept_out}");
 }
 
-// REQ: OA-TRK-431
+// REQ: OA-TRK-434
 #[test]
 fn a_report_inside_the_radius_of_the_predicted_position_is_never_skipped_however_far_it_is() {
     let mut rng = Rng(0xD1B5_4A32_D192_ED03);
@@ -234,7 +234,7 @@ fn a_report_inside_the_radius_of_the_predicted_position_is_never_skipped_however
     assert!(far_tests > 1_000, "{far_tests}");
 }
 
-// REQ: OA-TRK-431
+// REQ: OA-TRK-434
 #[test]
 fn the_reach_bound_falls_through_where_it_cannot_bound() {
     let mut rng = Rng(7);
@@ -322,7 +322,7 @@ fn scene_report(
     }
 }
 
-// REQ: OA-TRK-431
+// REQ: OA-TRK-434
 #[test]
 fn the_bounded_scan_finds_the_same_first_track_as_the_full_one_over_a_busy_scene() {
     let mut rng = Rng(0x1234_5678_9ABC_DEF1);
@@ -403,7 +403,7 @@ fn the_bounded_scan_finds_the_same_first_track_as_the_full_one_over_a_busy_scene
     // `shadows_confirmed_track` asserted the same first track on every call (a test build).
 }
 
-// REQ: OA-TRK-431
+// REQ: OA-TRK-434
 #[test]
 fn a_mismatch_between_the_scans_is_counted() {
     // The check runs the full scan beside the bounded one and counts a difference; none is
@@ -424,7 +424,7 @@ fn a_mismatch_between_the_scans_is_counted() {
     );
 }
 
-// REQ: OA-TRK-431
+// REQ: OA-TRK-434
 #[test]
 fn the_reach_bound_itself_covers_the_predicted_mean_without_its_margin() {
     let mut rng = Rng(0xA5A5_5A5A_1357_9BDF);

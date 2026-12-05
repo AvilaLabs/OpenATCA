@@ -864,7 +864,7 @@ fn full_capacity_10500_targets_with_64_radars() {
 /// The tracker's shadow scan skips a confirmed track only by a proven bound; with the check on it
 /// also runs the full scan on every call. At the full 10,500 targets the two must always agree.
 /// It asserts nothing of the world's own results (see the ignored runs above).
-// REQ: OA-TRK-431
+// REQ: OA-TRK-434
 #[test]
 #[ignore = "size: 10,500 targets; run in release with --ignored --nocapture"]
 fn the_shadow_scan_bound_agrees_with_the_full_scan_at_10500_targets() {
