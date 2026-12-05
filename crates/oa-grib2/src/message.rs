@@ -429,6 +429,13 @@ fn finish_field(
             "indicator 254 with no earlier bitmap",
         ))?),
     };
+    // An earlier bitmap (indicator 254) was built for the grid then in force; a field of another
+    // size would be expanded to that size, past what the work budget was charged for.
+    if bitmap_used.is_some_and(|bm| u64::from(bm.npoints) != npoints) {
+        return Err(Grib2Error::BadBitmap(
+            "the earlier bitmap covers another number of points than the grid",
+        ));
+    }
     match bitmap_used {
         None if u64::from(repr.ndata) != npoints => {
             return Err(Grib2Error::BadPacking("value count differs from the grid"));

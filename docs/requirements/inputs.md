@@ -1063,6 +1063,9 @@ Manual on Codes (FM 92 GRIB) and NCEP's public GRIB2 documentation. Pure core; n
   codestream header is read first, and a field whose codestream declares a signed image, another depth than
   the bits per value, or other than exactly its point count (`width * height`, either side of it) is refused
   with `BadPacking`, so the work budget charged for the grid's points is the most the decoder is asked to do.
+- **OA-GRIB-064** A bitmap reused by indicator 254 is used only on a grid with the same number of points as the
+  grid it was built for (`nx * ny`, so 12 x 1 may reuse the bitmap of 4 x 3); a field on a grid with one point
+  more or fewer is refused with `BadBitmap`, so a field never has more values than its grid has points.
 
 ## JPEG 2000 decoder (oa-j2k)
 

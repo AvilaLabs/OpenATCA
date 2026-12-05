@@ -1991,6 +1991,12 @@
       "register_clause": "A template 5.40 field is refused for its size before any of its samples are decoded: the codestream header is read first, and a field whose codestream declares a signed image, another depth than the bits per value, or other than exactly its point count (`width * height`, either side of it) is refused with `BadPacking`, so the work budget charged for the grid's points is the most the decoder is asked to do."
     },
     {
+      "id": "OA-GRIB-064",
+      "function": "unused_grib2_subset",
+      "rationale": "This specifies a GRIB2 decoding subset that is not connected to the accepted replay or warning path in this release.",
+      "register_clause": "A bitmap reused by indicator 254 is used only on a grid with the same number of points as the grid it was built for (`nx * ny`, so 12 x 1 may reuse the bitmap of 4 x 3); a field on a grid with one point more or fewer is refused with `BadBitmap`, so a field never has more values than its grid has points."
+    },
+    {
       "id": "OA-IFACE-001",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This defines generated truth, reference alignment, or study scoring; those values are evaluation inputs, never operational identity or track inputs.",
