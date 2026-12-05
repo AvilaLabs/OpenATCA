@@ -1030,4 +1030,70 @@ mod tests {
         let g = stepped([190 * NS, 191 * NS, 192 * NS], i64::MIN);
         assert_eq!(live_sensors_back(&g, clock, drop_ns), 3);
     }
+
+    /// Two sensors live at a clock of 100 s, three live tracks.
+    fn two_sensors_at_100() -> (GateState, i64) {
+        let mut g = gate_new();
+        let mut clock = i64::MIN;
+        for s in [1u16, 2] {
+            assert_eq!(feed(&mut g, &mut clock, 100 * NS, 7, s, 3), Verdict::Accept);
+        }
+        (g, clock)
+    }
+
+    // Kills mutation: the measurement is alone if its track is the only one or its sensor is the
+    // only one, not both (a far-ahead report then steps the clock without a run).
+    // REQ: OA-TRK-197
+    #[test]
+    fn a_far_ahead_report_is_held_unless_both_its_track_and_its_sensor_are_alone() {
+        // Its track is the only one, but two sensors are live.
+        let (mut g, clock) = two_sensors_at_100();
+        let v = gate_decide(&mut g, &CFG, clock, 150 * NS, 7, 1, 1, true);
+        assert_eq!(v, Verdict::Held);
+        // Its sensor is the only live one, but other tracks are live.
+        let mut g = gate_new();
+        let mut c = i64::MIN;
+        assert_eq!(feed(&mut g, &mut c, 100 * NS, 7, 1, 3), Verdict::Accept);
+        let v = gate_decide(&mut g, &CFG, c, 150 * NS, 7, 1, 3, false);
+        assert_eq!(v, Verdict::Held);
+        // Both: the step is taken at once.
+        let v = gate_decide(&mut g, &CFG, c, 150 * NS, 7, 1, 1, true);
+        assert_eq!(v, Verdict::StepForward);
+    }
+
+    /// The sensors in the record of the step forward.
+    fn step_sensors(g: &GateState) -> Vec<u16> {
+        let mut v: Vec<u16> = (0..RUN_BUF)
+            .filter(|&i| g.step_used[i])
+            .map(|i| g.step_sensor[i])
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// A far-ahead report of sensor 5 at 150 s is held; then sensor 7 reports at `toa` with no
+    /// live track, which steps the clock at once. The sensors of the record of the step.
+    fn step_after_held_run(toa: i64) -> Vec<u16> {
+        let mut g = gate_new();
+        let mut clock = i64::MIN;
+        feed(&mut g, &mut clock, 100 * NS, 1, 1, 3);
+        assert_eq!(feed(&mut g, &mut clock, 150 * NS, 5, 5, 3), Verdict::Held);
+        let v = gate_decide(&mut g, &CFG, clock, toa, 6, 7, 0, false);
+        assert_eq!(v, Verdict::StepForward);
+        step_sensors(&g)
+    }
+
+    // Kills mutations: the run before the step is kept when the report precedes its last by more
+    // than the window (or by exactly it, or only when it is the only member), or dropped when it
+    // is at the window or after it.
+    // REQ: OA-TRK-197
+    #[test]
+    fn the_record_of_a_step_keeps_the_held_run_only_up_to_the_out_of_order_window() {
+        // The last of the run is 150 s and the window 10 s.
+        assert_eq!(step_after_held_run(139 * NS + 999_999_999), vec![7]);
+        assert_eq!(step_after_held_run(130 * NS), vec![7]);
+        assert_eq!(step_after_held_run(140 * NS), vec![5, 7]);
+        assert_eq!(step_after_held_run(140 * NS + 1), vec![5, 7]);
+        assert_eq!(step_after_held_run(160 * NS), vec![5, 7]);
+    }
 }
