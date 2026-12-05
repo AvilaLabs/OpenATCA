@@ -16,7 +16,7 @@
 use crate::row::decimal_shape;
 use crate::{NasrError, MAX_VIOLATIONS_PER_FILE};
 use oa_csv::Reader;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead;
 
 /// A column's declared type.
@@ -97,6 +97,9 @@ fn parse_precision(s: &str) -> Option<(u32, u32)> {
 pub fn parse_schemas<R: BufRead>(source: &str, reader: R) -> Result<Schemas, NasrError> {
     let mut csv = Reader::new(source, reader)?;
     let mut out = Schemas::default();
+    // The column names seen so far for each file, so a repeat is found in O(log n) and not by
+    // scanning the file's columns (a structure file may have millions of rows for one file).
+    let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     while let Some(rec) = csv.next_record()? {
         let line = rec.line();
         let file = rec.get(csv.header(), "CSV File")?.trim().to_string();
@@ -128,11 +131,12 @@ pub fn parse_schemas<R: BufRead>(source: &str, reader: R) -> Result<Schemas, Nas
             },
             other => return Err(schema_err(source, line, format!("Data Type {other:?}"))),
         };
+        let new_name = seen.entry(file.clone()).or_default().insert(name.clone());
         let schema = out.files.entry(file.clone()).or_insert_with(|| FileSchema {
             file,
             columns: Vec::new(),
         });
-        if schema.columns.iter().any(|c| c.name == name) {
+        if !new_name {
             return Err(schema_err(
                 source,
                 line,

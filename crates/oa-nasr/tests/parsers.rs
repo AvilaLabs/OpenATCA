@@ -111,6 +111,98 @@ fn malformed_structure_rows_are_errors_with_line() {
     ));
 }
 
+const STRUCTURE_HEAD: &str = "CSV File,Column Name,Max Length,Data Type,Nullable\r\n";
+
+fn dup_line(rows: &[&str]) -> Option<u64> {
+    let text = format!("{STRUCTURE_HEAD}{}", rows.join("\r\n") + "\r\n");
+    match parse_schemas("s.csv", txt(&text)) {
+        Err(NasrError::Schema { line, message, .. }) => {
+            assert!(message.contains("listed twice"), "{message}");
+            Some(line)
+        }
+        Ok(_) => None,
+        Err(other) => panic!("unexpected {other:?}"),
+    }
+}
+
+// REQ: OA-NASR-007
+#[test]
+fn a_column_listed_twice_for_one_file_is_refused_at_its_second_row() {
+    // The repeat is found wherever the first one is, at the line of the second.
+    assert_eq!(dup_line(&["F,A,5,VARCHAR,No", "F,A,5,VARCHAR,No"]), Some(3));
+    assert_eq!(
+        dup_line(&["F,A,5,VARCHAR,No", "F,B,5,VARCHAR,No", "F,A,5,VARCHAR,No"]),
+        Some(4)
+    );
+    // Rows of another file between them do not hide it.
+    assert_eq!(
+        dup_line(&[
+            "F,A,5,VARCHAR,No",
+            "G,A,5,VARCHAR,No",
+            "G,B,5,VARCHAR,No",
+            "F,A,9,VARCHAR,Yes"
+        ]),
+        Some(5)
+    );
+    // The second row differing in length or nullability is still the same column.
+    assert_eq!(
+        dup_line(&["F,A,5,VARCHAR,No", "F,A,9,VARCHAR,Yes"]),
+        Some(3)
+    );
+    // Surrounding whitespace is trimmed before the comparison.
+    assert_eq!(
+        dup_line(&["F,A,5,VARCHAR,No", "F, A ,5,VARCHAR,No"]),
+        Some(3)
+    );
+    // The same name in another file, or another case, or a prefix, is not a repeat.
+    assert_eq!(dup_line(&["F,A,5,VARCHAR,No", "G,A,5,VARCHAR,No"]), None);
+    assert_eq!(dup_line(&["F,A,5,VARCHAR,No", "F,a,5,VARCHAR,No"]), None);
+    assert_eq!(
+        dup_line(&[
+            "F,AB,5,VARCHAR,No",
+            "F,A,5,VARCHAR,No",
+            "F,ABC,5,VARCHAR,No"
+        ]),
+        None
+    );
+    // The columns are kept in file order and none is lost.
+    let ok =
+        format!("{STRUCTURE_HEAD}F,B,5,VARCHAR,No\r\nG,B,5,VARCHAR,No\r\nF,A,5,VARCHAR,No\r\n");
+    let s = parse_schemas("s.csv", txt(&ok)).unwrap();
+    let names = |f: &str| -> Vec<String> {
+        s.get(f)
+            .unwrap()
+            .columns
+            .iter()
+            .map(|c| c.name.clone())
+            .collect()
+    };
+    assert_eq!(
+        (names("F"), names("G")),
+        (vec!["B".into(), "A".into()], vec!["B".into()])
+    );
+}
+
+// REQ: OA-NASR-007
+#[test]
+fn a_structure_file_of_many_columns_for_one_file_is_checked_in_one_pass() {
+    // 400,000 columns of one file: a scan of the file's columns for every row would make
+    // 8e10 name comparisons, which this test could not finish; one set lookup each makes 4e5.
+    let n = 400_000usize;
+    let mut text = String::from(STRUCTURE_HEAD);
+    for i in 0..n {
+        text.push_str(&format!("F,C{i},5,VARCHAR,No\r\n"));
+    }
+    let s = parse_schemas("s.csv", txt(&text)).unwrap();
+    assert_eq!(s.get("F").unwrap().columns.len(), n);
+    // The first column repeated at the very end is found, at its line.
+    text.push_str("F,C0,5,VARCHAR,No\r\n");
+    match parse_schemas("s.csv", txt(&text)) {
+        Err(NasrError::Schema { line, .. }) => assert_eq!(line, n as u64 + 2),
+        other => panic!("{other:?}"),
+    }
+}
+
 fn tiny_schema() -> FileSchema {
     let col = |name: &str, max_len, data_type, nullable| ColumnSpec {
         name: name.to_string(),

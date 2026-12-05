@@ -1141,7 +1141,8 @@
     "OA-DSP-130",
     "OA-FLT-065",
     "OA-DSP-131",
-    "OA-XML-030"
+    "OA-XML-030",
+    "OA-NASR-007"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -4662,7 +4663,8 @@
         "OA-ASP-080",
         "OA-ASP-081",
         "OA-ASP-082",
-        "OA-ASP-083"
+        "OA-ASP-083",
+        "OA-NASR-007"
       ],
       "source_refs": [
         {
@@ -5214,6 +5216,16 @@
           "requirement_id": "OA-ASP-083",
           "file": "crates/oa-sector-check/tests/prefilter.rs",
           "test_name": "filtered_and_unfiltered_paths_agree_on_seeded_inputs"
+        },
+        {
+          "requirement_id": "OA-NASR-007",
+          "file": "crates/oa-nasr/tests/parsers.rs",
+          "test_name": "a_column_listed_twice_for_one_file_is_refused_at_its_second_row"
+        },
+        {
+          "requirement_id": "OA-NASR-007",
+          "file": "crates/oa-nasr/tests/parsers.rs",
+          "test_name": "a_structure_file_of_many_columns_for_one_file_is_checked_in_one_pass"
         }
       ],
       "proof_refs": []
@@ -21176,6 +21188,12 @@
       "function": "surveillance_and_structured_feed_ingestion",
       "hazard_id": "HZ-FEED-001",
       "rationale": "Engineering safety candidate: this register clause constrains surveillance_and_structured_feed_ingestion; failure can contribute to the stated hazard. Register clause: Whether a whitespace-only run is layout or data is decided in linear time: the walk over the comments and whitespace that follow it stops at the next markup or text, and every later run that ends inside that walk takes its answer, so each input byte is walked over at most once and a message of `max_input_bytes` of ` <!---->` repeated costs the same per byte as any other. The work is counted in tests, not timed."
+    },
+    {
+      "id": "OA-NASR-007",
+      "function": "navigation_and_adaptation_data",
+      "hazard_id": "HZ-AIRSPACE-001",
+      "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: A structure file is read in time that grows in step with its rows: a column listed twice for one file (after its name is trimmed) is found by a lookup among the names already read for that file, not by a scan of its columns, and is refused with the line of the second row and the file and column named."
     }
   ],
   "unresolved_requirement_assessments": []
