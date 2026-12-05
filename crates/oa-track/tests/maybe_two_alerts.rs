@@ -1072,6 +1072,8 @@ fn one_aircraft_seen_by_two_radars_never_alerts_against_itself() {
             r.seen.tag_last,
         );
         assert_eq!(got, w, "seed {seed}");
+        // On no cycle, the birth cycle included, is the one aircraft drawn as two targets.
+        assert_eq!(r.seen.drawn_max, 1, "seed {seed}");
         assert!(run(c, seed, Mode::Plain).ca.is_empty(), "seed {seed}");
     }
 }

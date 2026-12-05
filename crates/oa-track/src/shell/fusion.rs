@@ -3606,6 +3606,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
         .as_ref()
         .is_some_and(|l| local_has_maybe(l))
         .then(|| crate::tracker_counts(&f.tracker).1);
+    let first_row = out.addr.len();
     process_bucket_inner(f, adsb, plots, out);
     if let Some(before) = confirmed {
         if crate::tracker_counts(&f.tracker).1 > before {
@@ -3615,6 +3616,15 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                 .max()
                 .unwrap_or(i64::MIN);
             local_pass_forced(f, now);
+            // The rows this bucket wrote were made before the pass set the marks: give them the
+            // role the pass found, so a member is never drawn as its own target, even once.
+            for (addr, flags) in out.addr.iter().zip(out.flags.iter_mut()).skip(first_row) {
+                match fusion_maybe_presenter(f, *addr) {
+                    Some(presenter) if presenter == *addr => *flags |= crate::O_CODE_CONFLICT,
+                    Some(_) => *flags |= crate::O_SHOWN_UNDER,
+                    None => {}
+                }
+            }
         }
     }
 }
