@@ -1948,6 +1948,43 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         f
     }
 
+    // REQ: OA-MSAW-093
+    #[test]
+    fn terrain_west_of_the_antimeridian_is_read_and_the_east_side_is_counted_as_no_coverage() {
+        let tiles = TileSet {
+            tiles: vec![Grid {
+                width: 101,
+                height: 101,
+                lon0: -180.0,
+                lat0: 41.0,
+                dlon: 0.01,
+                dlat: 0.01,
+                elev: vec![100.0; 101 * 101],
+                nodata_count: 0,
+                point_registered: false,
+                crs: 4269,
+                vertical_cs: None,
+            }],
+        };
+        let mut f = Floors::with_tiles(tiles, None, None);
+        // A wrapped path point (OA-MSAW-093) lands west of the line and finds the tile of that side.
+        let seen = f.terrain_ft(40.5, -179.95, 50.0).unwrap();
+        assert!(seen > 300 && seen < 400, "{seen}");
+        assert_eq!(f.stats.terrain_missing, 0);
+        // The same place east of the line (180.05) is a block that is not held: no floor, counted.
+        assert_eq!(f.terrain_ft(40.5, 180.05, 50.0).unwrap(), FLOOR_NONE);
+        assert_eq!(f.stats.terrain_missing, 1);
+        // Right at the line the box reaches the cells east of it, which no tile holds: no floor,
+        // counted, never read as clear.
+        assert_eq!(f.terrain_ft(40.5, -179.9995, 50.0).unwrap(), FLOOR_NONE);
+        assert_eq!(f.stats.terrain_missing, 2);
+        // The file names of the 3DEP tiles stop at the line: the tile west of it has a name, and
+        // none east of it does.
+        assert_eq!(tile_name(40, -180).as_deref(), Some("USGS_1_n41w180.tif"));
+        assert_eq!(tile_name(40, 179), None);
+        assert_eq!(tile_name(40, 180), None);
+    }
+
     // REQ: OA-MSAW-091
     #[test]
     fn each_malformed_area_is_refused_and_counted_and_each_good_one_is_kept() {

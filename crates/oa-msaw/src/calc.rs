@@ -48,6 +48,17 @@ pub fn deg_to_e7(x: f64) -> i32 {
     oa_math::clamp_f64(oa_ieee::round(x * 1.0e7), -1.8e9, 1.8e9) as i32
 }
 
+/// A longitude in degrees carried across the antimeridian: a value past 180 comes back west of
+/// the line and a value before -180 east of it, by whole turns of 360. A value inside `[-180, 180]`
+/// is returned as it is, so 180 and -180 both stay as given. A value that is not finite is
+/// returned as it is (the caller's clamp holds it).
+pub fn wrap_lon_deg(lon: f64) -> f64 {
+    if !lon.is_finite() || (-180.0..=180.0).contains(&lon) {
+        return lon;
+    }
+    lon - 360.0 * oa_ieee::ceil((lon - 180.0) / 360.0)
+}
+
 /// The alert floor at a point and what set it. `hit` is what the corridors say of the point (`None`
 /// outside every corridor whose whole query circle holds it, see [`corridor_hit_at`]). `None`
 /// when the point has no terrain or obstacle coverage (rule 1): no floor is invented.
@@ -518,7 +529,9 @@ pub fn sample_points(t: &PathStart, cfg: &MsawConfig, out: &mut [SamplePoint]) -
             MAX_RADIUS_M,
         );
         let lat = t.lat_deg + t.vn * ts / M_PER_DEG;
-        let lon = t.lon_deg + t.ve * ts / (M_PER_DEG * cos_lat);
+        // A path that crosses 180 degrees goes on from the other side of the line, so the
+        // terrain and obstacles of the far side are looked up, not those on the line.
+        let lon = wrap_lon_deg(t.lon_deg + t.ve * ts / (M_PER_DEG * cos_lat));
         *slot = SamplePoint {
             lat_e7: deg_to_e7(lat),
             lon_e7: deg_to_e7(lon),

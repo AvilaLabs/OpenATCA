@@ -9,8 +9,9 @@
 )]
 
 use oa_msaw::calc::{
-    alt_floor_ft, corridor_hit_ft, corridor_hit_linear, grade_of, lowest_alt_ft, predicted_alt_ft,
-    sample_points, sample_span_s, sample_time_s, violation_time_s, PathStart,
+    alt_floor_ft, corridor_hit_ft, corridor_hit_linear, deg_to_e7, grade_of, lowest_alt_ft,
+    predicted_alt_ft, sample_points, sample_span_s, sample_time_s, violation_time_s, wrap_lon_deg,
+    PathStart,
 };
 use oa_msaw::*;
 use oa_safety::inhibit::{
@@ -1164,6 +1165,106 @@ fn the_sample_points_follow_the_straight_path_with_a_radius_that_covers_the_gaps
         ..start
     };
     assert_eq!(sample_points(&bad, &c, &mut out), None);
+}
+
+/// Metres per degree of latitude, which is the metres per degree of longitude at the equator.
+const M_PER_DEG_AT_EQUATOR: f64 = 111_194.926_644_558_74;
+
+fn path_lons_e7(lon_deg: f64, ve: f64) -> [i32; 13] {
+    let start = PathStart {
+        lat_deg: 0.0,
+        lon_deg,
+        ve,
+        vn: 0.0,
+        r95_m: 50.0,
+    };
+    let mut out = [SamplePoint {
+        lat_e7: 0,
+        lon_e7: 0,
+        radius_m: 0.0,
+        track_deg: -1,
+    }; 13];
+    assert_eq!(sample_points(&start, &cfg(), &mut out), Some(13));
+    let mut lons = [0_i32; 13];
+    for (lon, p) in lons.iter_mut().zip(out.iter()) {
+        *lon = p.lon_e7;
+        assert_eq!(p.lat_e7, 0);
+    }
+    lons
+}
+
+// REQ: OA-MSAW-093
+#[test]
+fn an_eastbound_path_across_the_antimeridian_wraps_its_longitude_to_the_west() {
+    let lons = path_lons_e7(179.99, 100.0);
+    assert_eq!(lons[0], 1_799_900_000);
+    assert_eq!(lons[2], 1_799_989_932);
+    // The first point past the line (180.0034898 degrees) is -179.9965102, not 180.
+    assert_eq!(lons[3], -1_799_965_102);
+    assert_eq!(lons[12], -1_799_560_407);
+    for pair in lons[3..].windows(2) {
+        assert!(pair[1] > pair[0], "{pair:?}");
+    }
+}
+
+// REQ: OA-MSAW-093
+#[test]
+fn a_westbound_path_across_the_antimeridian_wraps_its_longitude_to_the_east() {
+    let lons = path_lons_e7(-179.99, -100.0);
+    assert_eq!(lons[0], -1_799_900_000);
+    assert_eq!(lons[2], -1_799_989_932);
+    assert_eq!(lons[3], 1_799_965_102);
+    assert_eq!(lons[12], 1_799_560_407);
+    for pair in lons[3..].windows(2) {
+        assert!(pair[1] < pair[0], "{pair:?}");
+    }
+}
+
+// REQ: OA-MSAW-093
+#[test]
+fn a_point_at_exactly_180_degrees_is_kept_and_the_next_one_east_of_it_wraps() {
+    let still = path_lons_e7(180.0, 0.0);
+    assert!(still.iter().all(|lon| *lon == 1_800_000_000), "{still:?}");
+    let east = path_lons_e7(180.0, 100.0);
+    assert_eq!(east[0], 1_800_000_000);
+    // 100 m/s for 5 s at the equator is 0.0044966 degrees, past the line.
+    assert_eq!(east[1], -1_799_955_034);
+    // The line itself, from the west, is not moved either.
+    let west = path_lons_e7(-180.0, 0.0);
+    assert!(west.iter().all(|lon| *lon == -1_800_000_000), "{west:?}");
+}
+
+// REQ: OA-MSAW-093
+#[test]
+fn a_longitude_is_carried_across_the_line_by_whole_turns_and_only_outside_the_range() {
+    assert_eq!(wrap_lon_deg(180.5), -179.5);
+    assert_eq!(wrap_lon_deg(-180.5), 179.5);
+    assert_eq!(wrap_lon_deg(540.0), 180.0);
+    assert_eq!(wrap_lon_deg(-540.0), 180.0);
+    assert_eq!(wrap_lon_deg(180.0), 180.0);
+    assert_eq!(wrap_lon_deg(-180.0), -180.0);
+    assert_eq!(wrap_lon_deg(0.0), 0.0);
+    assert_eq!(wrap_lon_deg(179.999_999_9), 179.999_999_9);
+    assert!(wrap_lon_deg(f64::NAN).is_nan());
+    assert_eq!(wrap_lon_deg(f64::INFINITY), f64::INFINITY);
+}
+
+// REQ: OA-MSAW-093
+#[test]
+fn a_path_that_does_not_cross_the_antimeridian_is_projected_as_before() {
+    for (start, ve) in [
+        (179.90, 100.0),
+        (-179.90, -100.0),
+        (0.0, 100.0),
+        (-88.0, -100.0),
+    ] {
+        let lons = path_lons_e7(start, ve);
+        for (k, lon) in lons.iter().enumerate() {
+            let ts = 60.0 * (k as f64) / 12.0;
+            let plain = start + ve * ts / M_PER_DEG_AT_EQUATOR;
+            assert_eq!(*lon, deg_to_e7(plain), "start {start} point {k}");
+        }
+    }
 }
 
 // REQ: OA-MSAW-016, OA-MSAW-020, OA-MSAW-022
