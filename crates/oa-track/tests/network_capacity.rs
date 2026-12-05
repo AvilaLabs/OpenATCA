@@ -2267,7 +2267,11 @@ fn duplicates_holds_and_plot_gaps_report() {
         run.stats.birth_deduped,
         run.stats.links_made,
         run.stats.links_merged,
-        run.stats.links_broken
+        run.stats.links_broken,
+    );
+    all += &format!(
+        "twin search: none in gate {} several {} one and another candidate {}\n",
+        run.stats.twin_none, run.stats.twin_multi, run.stats.twin_other
     );
     all += &format!(
         "plots: held {} forced {} unassigned {}\n",

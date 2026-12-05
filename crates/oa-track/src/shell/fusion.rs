@@ -420,6 +420,10 @@ pub struct FusionStats {
     pub birth_deduped: u64,
     /// Measurement only: delayed joins linked, merged after 3 agreeing scans, and broken.
     pub links_made: u64,
+    /// Measurement only: births with no young track in the gate, with several, and with one plus another candidate.
+    pub twin_none: u64,
+    pub twin_multi: u64,
+    pub twin_other: u64,
     pub links_merged: u64,
     pub links_broken: u64,
     pub cand_expired: u64,
@@ -5126,10 +5130,14 @@ fn copy_rows_from(src: &TrackOutput, from_ns: i64, except_key: Option<u32>, dst:
 /// registration bias covariance (the prior where a radar is not registered). None if the
 /// candidate's radar has plots on that track (it would see two aircraft), or if any other young
 /// track or candidate of another radar is also inside the gate (ambiguity means two).
-fn young_twin(f: &Fusion, radar: usize, c: &Cand) -> Option<u32> {
+fn young_twin(f: &Fusion, radar: usize, c: &Cand) -> (Option<u32>, u8) {
     let n = usize::from(c.n);
-    let m = c.meas.get(n.checked_sub(1)?)?;
-    let site = f.sites.get(radar)?;
+    let (Some(m), Some(site)) = (
+        n.checked_sub(1).and_then(|i| c.meas.get(i)),
+        f.sites.get(radar),
+    ) else {
+        return (None, 9);
+    };
     let t = m.toa_ns;
     let range_of = |s: &RadarSite| {
         let dn = (f64::from(m.lat_e7) * 1e-7 - s.lat_deg) * 111_195.0;
@@ -5188,7 +5196,12 @@ fn young_twin(f: &Fusion, radar: usize, c: &Cand) -> Option<u32> {
             others += 1;
         }
     }
-    (inside.len() == 1 && others == 0).then(|| inside[0])
+    match (inside.len(), others) {
+        (0, _) => (None, 0),
+        (1, 0) => (Some(inside[0]), 3),
+        (1, _) => (None, 2),
+        _ => (None, 1),
+    }
 }
 
 fn start_candidate(f: &mut Fusion, radar: usize, addr: u32, m: Measurement, label: u32, scan: i64) {
@@ -5230,9 +5243,17 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         (key, Some(serial))
     };
     let n = usize::from(c.n);
-    let twin = (BIRTH_MODE != 0 && c.addr == NO_ADDR)
-        .then(|| young_twin(f, radar, c))
-        .flatten();
+    let (twin, why) = if BIRTH_MODE != 0 && c.addr == NO_ADDR {
+        young_twin(f, radar, c)
+    } else {
+        (None, 9)
+    };
+    match why {
+        0 => f.stats.twin_none += 1,
+        1 => f.stats.twin_multi += 1,
+        2 => f.stats.twin_other += 1,
+        _ => {}
+    }
     let (key, serial) = match twin {
         Some(twin) if BIRTH_MODE == 1 => {
             f.stats.birth_deduped += 1;
