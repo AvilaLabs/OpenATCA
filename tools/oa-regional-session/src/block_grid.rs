@@ -69,10 +69,11 @@ pub(crate) struct BlockGrid {
     /// Width and height of the table in this pass, in entries; zero when the table is off.
     sat_w: usize,
     sat_h: usize,
-    /// What the finished table was built for: the frame's width and height, how many boxes it was
+    /// What the finished table was built for: the frame's width and height, the top of the view
+    /// (which the caller's per-block flags depend on), how many boxes it was
     /// offered (listed ones included) and a 64-bit check over every one of their four edges
     /// ([`boxes_check`]); `None` while it is empty, being built, or stale.
-    sat_key: Option<(u32, u32, usize, u64)>,
+    sat_key: Option<(u32, u32, u32, usize, u64)>,
     /// The frame size of the pass in progress.
     frame: (u32, u32),
     /// Per grid cell, how many of the pass's symbol boxes have their middle pixel in the cell
@@ -94,6 +95,13 @@ pub(crate) struct BlockGrid {
     /// Tests: lay blocks out with the exhaustive placement instead of the index.
     #[cfg(test)]
     pub(crate) exhaustive: bool,
+    /// Tests: place every block as if no block were known to have a symbol on all its candidate
+    /// places.
+    #[cfg(test)]
+    pub(crate) no_dead_skip: bool,
+    /// Tests: how many blocks had that flag taken from an earlier pass.
+    #[cfg(test)]
+    pub(crate) dead_skipped: usize,
 }
 
 /// A 64-bit check over the four edges of every box, in order: each edge is mixed in with a
@@ -192,6 +200,10 @@ impl BlockGrid {
             rows: 1,
             #[cfg(test)]
             exhaustive: false,
+            #[cfg(test)]
+            no_dead_skip: false,
+            #[cfg(test)]
+            dead_skipped: 0,
         })
     }
 
@@ -267,16 +279,26 @@ impl BlockGrid {
     /// and only the boxes it cannot hold are listed; any other input rebuilds it. The check is
     /// 64 bits over the boxes, so a rebuild is skipped wrongly only on a collision of two
     /// different box sets of the same count and frame size, about 2^-64 for sets that are not
-    /// chosen against the check.
-    pub(crate) fn list_symbols(&mut self, boxes: &[TextBounds]) -> Result<(), String> {
-        let key = (self.frame.0, self.frame.1, boxes.len(), boxes_check(boxes));
+    /// chosen against the check. Says whether the table was kept.
+    pub(crate) fn list_symbols(
+        &mut self,
+        boxes: &[TextBounds],
+        view_top: u32,
+    ) -> Result<bool, String> {
+        let key = (
+            self.frame.0,
+            self.frame.1,
+            view_top,
+            boxes.len(),
+            boxes_check(boxes),
+        );
         if self.sat_w != 0 && self.sat_key == Some(key) {
             for (id, &bounds) in boxes.iter().enumerate() {
                 if self.symbol_span(bounds).is_none() {
                     self.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
                 }
             }
-            return Ok(());
+            return Ok(true);
         }
         self.clear_table()?;
         for (id, &bounds) in boxes.iter().enumerate() {
@@ -291,7 +313,7 @@ impl BlockGrid {
         if self.sat_w != 0 {
             self.sat_key = Some(key);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Counts the middle pixel of a symbol box in its cell; a box with no area, or whose middle
@@ -1023,12 +1045,12 @@ mod tests {
         };
         let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
         grid.begin_keeping_symbols(800, 600).unwrap();
-        grid.list_symbols(&boxes).unwrap();
+        grid.list_symbols(&boxes, 0).unwrap();
         assert_eq!(symbols_seen(&grid, &boxes, all), 1_444);
         assert_eq!(symbols_seen(&grid, &boxes, overlap), 162);
         assert_eq!(symbols_seen(&grid, &boxes, edge), 342);
         grid.begin_keeping_symbols(800, 600).unwrap();
-        grid.list_symbols(&boxes).unwrap();
+        grid.list_symbols(&boxes, 0).unwrap();
         assert_eq!(symbols_seen(&grid, &boxes, all), 1_444);
         assert_eq!(symbols_seen(&grid, &boxes, overlap), 162);
         assert_eq!(symbols_seen(&grid, &boxes, edge), 342);
@@ -1076,7 +1098,7 @@ mod tests {
             } else {
                 grid.begin(800, 600).unwrap();
             }
-            grid.list_symbols(boxes).unwrap();
+            grid.list_symbols(boxes, 0).unwrap();
         };
         let one = [sym(100, 100)];
         start(&mut grid, &one, true);
@@ -1119,7 +1141,7 @@ mod tests {
         start(&mut grid, &moved, true);
         grid.sat[0] = 7;
         grid.begin_keeping_symbols(640, 480).unwrap();
-        grid.list_symbols(&moved).unwrap();
+        grid.list_symbols(&moved, 0).unwrap();
         assert_eq!(grid.sat[0], 0);
         assert_eq!(grid.symbol_sum(all), 361);
     }
@@ -1179,7 +1201,7 @@ mod tests {
         let q = |x0, y0, x1, y1| TextBounds { x0, y0, x1, y1 };
         let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
         grid.begin_keeping_symbols(800, 600).unwrap();
-        grid.list_symbols(&[sym(100, 100)]).unwrap();
+        grid.list_symbols(&[sym(100, 100)], 0).unwrap();
         assert!(grid.symbol_in_whole_cell(q(96, 96, 128, 128)));
         assert!(grid.symbol_in_whole_cell(q(-50, -50, 800, 600)));
         assert!(!grid.symbol_in_whole_cell(q(97, 96, 128, 128)));
@@ -1192,22 +1214,22 @@ mod tests {
         assert!(!grid.symbol_in_whole_cell(q(96, 96, 96, 128)));
         // Another symbol: the table and the cells are rebuilt for it.
         grid.begin_keeping_symbols(800, 600).unwrap();
-        grid.list_symbols(&[sym(300, 300)]).unwrap();
+        grid.list_symbols(&[sym(300, 300)], 0).unwrap();
         assert!(!grid.symbol_in_whole_cell(q(96, 96, 128, 128)));
         assert!(grid.symbol_in_whole_cell(q(288, 288, 320, 320)));
         // The same box again keeps them.
         grid.begin_keeping_symbols(800, 600).unwrap();
-        grid.list_symbols(&[sym(300, 300)]).unwrap();
+        grid.list_symbols(&[sym(300, 300)], 0).unwrap();
         assert!(grid.symbol_in_whole_cell(q(288, 288, 320, 320)));
         // No area, or a middle off the frame: nothing counted.
         grid.begin_keeping_symbols(800, 600).unwrap();
-        grid.list_symbols(&[q(50, 50, 50, 70), sym(-40, 100), sym(900, 100)])
+        grid.list_symbols(&[q(50, 50, 50, 70), sym(-40, 100), sym(900, 100)], 0)
             .unwrap();
         assert!(!grid.symbol_in_whole_cell(q(-100, -100, 1000, 1000)));
         // A grid made for no targets answers no.
         let mut none = BlockGrid::new(0, 800, 600, 100).unwrap();
         none.begin_keeping_symbols(800, 600).unwrap();
-        none.list_symbols(&[sym(100, 100)]).unwrap();
+        none.list_symbols(&[sym(100, 100)], 0).unwrap();
         assert!(!none.symbol_in_whole_cell(q(0, 0, 800, 600)));
     }
 
@@ -1225,7 +1247,7 @@ mod tests {
             let boxes: Vec<TextBounds> = (0..300)
                 .map(|_| sym(range(&mut state, -60, 860), range(&mut state, -60, 660)))
                 .collect();
-            grid.list_symbols(&boxes).unwrap();
+            grid.list_symbols(&boxes, 0).unwrap();
             for _ in 0..300 {
                 let query = rect(&mut state);
                 let exact = boxes
@@ -1238,5 +1260,26 @@ mod tests {
             }
         }
         assert!(yes > 100 && yes <= blocked, "{yes} of {blocked}");
+    }
+
+    // Mutation killed: keeping the table, and telling the caller so, when the view's top changed or
+    // when it did not; returning the wrong answer from a rebuild.
+    // Derivation: the first listing is a rebuild (false); the same boxes and top again is kept
+    // (true); another top rebuilds (false) and is then kept at that top (true); another box set
+    // rebuilds (false).
+    // REQ: OA-REG-019
+    #[test]
+    fn listing_symbols_says_whether_the_table_was_kept_and_keys_on_the_view_top() {
+        let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
+        let list = |grid: &mut BlockGrid, boxes: &[TextBounds], top| {
+            grid.begin_keeping_symbols(800, 600).unwrap();
+            grid.list_symbols(boxes, top).unwrap()
+        };
+        let boxes = [sym(100, 100), sym(300, 300)];
+        assert!(!list(&mut grid, &boxes, 40));
+        assert!(list(&mut grid, &boxes, 40));
+        assert!(!list(&mut grid, &boxes, 41));
+        assert!(list(&mut grid, &boxes, 41));
+        assert!(!list(&mut grid, &[sym(100, 100), sym(301, 300)], 41));
     }
 }
