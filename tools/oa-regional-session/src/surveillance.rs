@@ -16847,8 +16847,9 @@ mod tests {
 
     // A row with the tracker's code-conflict flag (512, above the low byte) or its radars-split flag
     // (1024) reaches the session's scope as the two-aircraft tag on its own row, and a row without
-    // either does not. The session does
-    // not run radar fusion yet, so no live row carries the flag today; the mapping is in place.
+    // either does not. The session does not run radar fusion yet, so none of its live rows carries
+    // either flag today (the rows of a fusion do, the radars-split detector being on in every
+    // one); the mapping is in place.
     // REQ: OA-DSP-131
     #[test]
     fn a_code_conflict_row_shows_the_two_aircraft_tag_on_the_session_scope() {

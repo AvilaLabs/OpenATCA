@@ -934,6 +934,15 @@ pub fn tracker_set_radars_split(t: &mut Tracker, key: u32, on: bool) -> bool {
     true
 }
 
+/// Clears the radars-split mark of every track, leaving the code-conflict mark each shares a byte
+/// with as it is. For a fusion whose detector no longer holds the records that stand behind the
+/// marks (it was turned off, or restored from a checkpoint, which holds the marks).
+pub fn tracker_clear_radars_split(t: &mut Tracker) {
+    for marks in &mut t.code_conflict {
+        *marks &= !MARK_SPLIT;
+    }
+}
+
 /// The newest update time any track has had (`i64::MIN` before any): at least that of the newest
 /// live track, and equal to it until the track that had it ends.
 pub fn tracker_newest_update_ns(t: &Tracker) -> i64 {
@@ -3000,6 +3009,41 @@ mod tests {
             sensor: 1,
             ..blank_measurement()
         }
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn clearing_the_radars_split_marks_leaves_the_code_conflict_marks_of_every_track() {
+        // Three tracks with marks 3 (both), 2 (split) and 1 (code): after the clear they hold 1,
+        // 0 and 1, and the slots of no track hold what they held, 0.
+        let c = cfg(1, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        for k in 0..3 {
+            let m = Measurement {
+                addr: ADDR + k,
+                ..at(0, 0, 100.0)
+            };
+            tracker_update(&mut t, &m, &mut out);
+        }
+        for (k, split, code) in [(0, true, true), (1, true, false), (2, false, true)] {
+            assert!(tracker_set_radars_split(&mut t, ADDR + k, split));
+            assert!(tracker_set_code_conflict(&mut t, ADDR + k, code));
+        }
+        let slots: Vec<usize> = (0..3).map(|k| lookup(&t, ADDR + k).unwrap()).collect();
+        let marks = |t: &Tracker| {
+            slots
+                .iter()
+                .map(|&s| t.code_conflict[s])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marks(&t), [3, 2, 1]);
+        tracker_clear_radars_split(&mut t);
+        assert_eq!(marks(&t), [1, 0, 1]);
+        assert!(t.code_conflict.iter().all(|b| b & MARK_SPLIT == 0));
+        // A second call changes nothing.
+        tracker_clear_radars_split(&mut t);
+        assert_eq!(marks(&t), [1, 0, 1]);
     }
 
     #[test]

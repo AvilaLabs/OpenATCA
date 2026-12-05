@@ -753,7 +753,8 @@ This check is a library. No product binary runs it yet, and it never removes or 
   - **Limits.** Codes ending in 00, 1200, and absent, garbled or invalid codes never count, so the flag can't
     see two aircraft on the same code or with no code (OA-TRK-323). The flag is above the low byte, so the
     canonical row, the output digest and spill files don't hold it. The scopes draw it as the tag `2AC?`
-    (OA-DSP-131); no row with it reaches a scope yet, as fusion feeds none.
+    (OA-DSP-131) from the rows a fusion writes; the regional session runs no radar fusion yet, so none of its live
+    rows carries it.
 - **OA-TRK-431** `O_RADARS_SPLIT` (1024) marks every row of a radar-only track on which two radars' own plots follow
   different paths. For each radar the last 8 applied plots (time, east and north in a local frame, the plot's
   covariance) are fitted with a straight line over time (weighted least squares, each axis alone), or a quadratic
@@ -762,23 +763,41 @@ This check is a library. No product binary runs it yet, and it never removes or 
   the middle of that span: the difference of the fitted positions is tested with a chi-square (2 degrees of
   freedom) on the two fits' variances plus each radar's registration bias covariance (range bias 50 m along the
   beam and azimuth bias 0.05 degrees times the range across it, not divided by any count), and the flag is raised
-  when it is above 18.4 (the 1e-4 quantile) on 3 observations in a row. It clears after 3 observations without such
-  a pair, or when fewer than 2 radars have a plot in the last `RADAR_DISAGREE_SCANS` of their scans. It reads no
-  Mode 3/A code and changes no position, gate or assignment. The detector is on, flagging only, in every fusion
-  made by `fusion_new` and `fusion_new_network`; `fusion_set_radar_split` turns it off, or adds freeing.
+  when it is above 18.4 (the 1e-4 quantile) on 3 applied plots in a row. It clears after 3 applied plots without
+  such a pair, or when fewer than 2 radars have an applied plot in the last `RADAR_DISAGREE_SCANS` of their scans,
+  though no plot arrives (looked at once per `fusion_advance` or `fusion_finish`, on the raised tracks only, never on
+  the whole table). It reads no Mode 3/A code and changes no position, gate or assignment. The detector is on,
+  flagging only, in every fusion made by `fusion_new` and `fusion_new_network`; `fusion_set_radar_split` turns it
+  off, or adds freeing.
+  - **Applied plots only.** A plot the tracker refused, rejected, held or dropped as late, or began a new track
+    with, is not an applied plot and is not used: it enters neither the fit nor any count. The detector is told of a
+    plot after the tracker has taken it.
+  - **The mark.** While a track's record is raised, the track's mark is restated after each applied plot, so a
+    restart of the track (which clears its marks) cannot leave a raised track unmarked past the next one. It is
+    cleared when the track coasts past the silence limit, when a fusion takes a restored tracker
+    (`fusion_restore_tracker`: the checkpoint holds the mark, the detector's table is not in it and starts new, and
+    the detector raises the mark again once its record has refilled) and whenever `fusion_set_radar_split` is
+    called, off or on (the mark of `O_CODE_CONFLICT` is never touched). An onset is counted only when the tracker
+    took the mark.
   - **Freeing.** With `free_plots` also set, the plots of the later radar of a flagged track (the radar that first
     had a plot applied to it later) are not offered to that track in association and stay free, so that radar's own
     candidate can form. No other gate or assignment changes. Freeing is off by default, and with it off every
     position, gate and assignment is that of the build without the detector; only the flag is added.
+  - **Memory.** The detector's table (8,192 slots of 800 bytes, 6,553,600 bytes, `fusion_split_bytes`) and its list
+    of raised keys (4,096 keys, 16,384 bytes) are counted in the fusion's footprint (`fusion_network_owned_bytes`)
+    and in its buffer list. A full table is swept for
+    records of tracks that are gone at most once per bucket; between sweeps a plot of a track with no record is
+    refused at once.
   - **Counts.** `fusion_split_stats` counts onsets, evicted radar slots, tracks left without a record (at most
-    4,096 are followed) and freed plots: each plot of a radar's bucket that lies inside the coarse window of a track whose
+    4,096 are followed), sweeps of the table and freed plots: each plot of a radar's bucket that lies inside the coarse window of a track whose
     plots of that radar are left free, counted once however many such tracks it lies in. Off, or with `free_plots` unset,
     that count stays 0.
   - **Limits.** The repository gives no figure for the bias registration leaves, so the 50 m and 0.05 degree
     figures are the test's. Two aircraft too close for the radars' plot noise and bias are not seen (seen from
     radars 226 NM away, nothing under about 1 NM); the report in `crates/oa-track/tests/radar_split.rs` gives the
     rates. The flag is above the low byte, so the canonical row, the output digest and spill files don't hold it.
-  - **Evidence (5 Dec 2026).** At 10,500 targets and 64 radars over 180 s on 3 seeds, no track was flagged, so no
+  - **Evidence (5 Dec 2026).** Measured when the detector was told of every plot offered to the track, applied or
+    not, and not yet measured again with applied plots only. At 10,500 targets and 64 radars over 180 s on 3 seeds, no track was flagged, so no
     single aircraft was flagged in about 20,600 radar-only track-minutes; with 20 close radar-only pairs planted at
     0.3, 0.5, 1 and 1.5 NM, near and far, all 480 pairs kept two tracks, so none needed the flag. In the 672-cell
     study (200 seeds each) a lone aircraft was flagged in 84 of 9,600 runs (0.9%, worst a turn with radar error

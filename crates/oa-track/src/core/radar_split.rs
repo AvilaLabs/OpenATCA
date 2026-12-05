@@ -17,10 +17,11 @@
 //! The fits' east-north cross terms are left out.
 //!
 //! **Raised** when some pair's statistic is above [`SPLIT_RAISE_CHI2`] (the 1e-4 quantile) on
-//! [`SPLIT_PERSIST`] observations in a row. **Cleared** when [`SPLIT_CALM_PLOTS`] observations
-//! in a row find no such pair, or at once when fewer than two radars have a plot on the track in
-//! the last [`CODE_SILENT_SCANS`] of their scans. It never moves a plot, a gate or a position,
-//! and it reads no scoring label.
+//! [`SPLIT_PERSIST`] applied plots in a row. **Cleared** when [`SPLIT_CALM_PLOTS`] applied plots
+//! in a row find no such pair, or at once when fewer than two radars have an applied plot on the
+//! track in the last [`CODE_SILENT_SCANS`] of their scans, whether or not a plot arrives
+//! ([`TrackSplit::expire`]). It never moves a plot, a gate or a position, and it reads no scoring
+//! label.
 //!
 //! **The radar to free.** Of the pair with the largest statistic, the radar that first had a
 //! plot applied to the track later is the one whose plots a caller that frees them leaves free
@@ -189,16 +190,16 @@ impl RadarFit {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackSplit {
     base_ns: i64,
-    origin_e7: Option<(i32, i32)>,
+    /// The origin of the record's local frame, 1e-7 degrees (read only while `has_origin`).
+    origin_e7: (i32, i32),
+    has_origin: bool,
     slots: [RadarFit; SPLIT_RADAR_SLOTS],
     born: u32,
     active: bool,
     calm: u8,
     run: u8,
     freed: u16,
-    /// The least pair statistic of the last [`SPLIT_PERSIST`] observations (what a threshold has
-    /// to be under for the flag to be up).
-    stat_run: f64,
+    /// The best pair statistic of each of the last [`SPLIT_PERSIST`] observations, oldest first.
     last_stats: [f64; 3],
 }
 
@@ -335,26 +336,27 @@ impl TrackSplit {
     pub const fn new() -> Self {
         TrackSplit {
             base_ns: 0,
-            origin_e7: None,
+            origin_e7: (0, 0),
+            has_origin: false,
             slots: [FREE_FIT; SPLIT_RADAR_SLOTS],
             born: 0,
             active: false,
             calm: 0,
             run: 0,
             freed: FREE_RADAR,
-            stat_run: 0.0,
             last_stats: [0.0; 3],
         }
     }
 
     /// The origin of the record's local frame, latitude and longitude in 1e-7 degrees, once set.
     pub fn origin_e7(&self) -> Option<(i32, i32)> {
-        self.origin_e7
+        self.has_origin.then_some(self.origin_e7)
     }
 
     /// Sets the origin of the record's local frame (the caller's first plot's position).
     pub fn set_origin_e7(&mut self, origin: (i32, i32)) {
-        self.origin_e7 = Some(origin);
+        self.origin_e7 = origin;
+        self.has_origin = true;
     }
 
     /// Whether the flag is raised.
@@ -371,7 +373,8 @@ impl TrackSplit {
     /// The statistic a threshold has to be under for the flag to be up now: the least pair
     /// statistic of the last [`SPLIT_PERSIST`] observations, 0 before there have been that many.
     pub fn stat_run(&self) -> f64 {
-        self.stat_run
+        let [x, y, z] = self.last_stats;
+        oa_math::min_f64(oa_math::min_f64(x, y), z)
     }
 
     /// The newest plot held for `radar`, east and north in the record's frame, metres (tests).
@@ -472,16 +475,39 @@ impl TrackSplit {
         if fresh {
             self.born = self.born.saturating_add(1);
         }
-        // A radar silent for more than its allowance no longer speaks for the track.
+        self.drop_silent(now);
+        let edge = self.judge();
+        SplitObs { edge, evicted }
+    }
+
+    /// A radar silent for more than its allowance at `now_ms` (from the record's base) no longer
+    /// speaks for the track.
+    fn drop_silent(&mut self, now_ms: i32) {
         for s in &mut self.slots {
             let hold = i64::from(s.period_ms).saturating_mul(CODE_SILENT_SCANS);
-            if s.radar != FREE_RADAR && i64::from(now).saturating_sub(i64::from(s.last_ms())) > hold
+            if s.radar != FREE_RADAR
+                && i64::from(now_ms).saturating_sub(i64::from(s.last_ms())) > hold
             {
                 *s = FREE_FIT;
             }
         }
-        let edge = self.judge();
-        SplitObs { edge, evicted }
+    }
+
+    /// A raised flag at `t_ns` with no plot to judge: drops the radars silent for more than
+    /// [`CODE_SILENT_SCANS`] of their scans and clears the flag when fewer than two radars are
+    /// left, as an observation would. It is no observation: a record that is not raised, or that
+    /// still has two radars, is left exactly as it is. A time too far from the record's base to
+    /// fit leaves every radar silent.
+    pub fn expire(&mut self, t_ns: i64) -> SplitEdge {
+        if !self.active {
+            return SplitEdge::Same;
+        }
+        self.drop_silent(offset_ms(self.base_ns, t_ns).unwrap_or(i32::MAX));
+        if self.radars_held() < 2 {
+            self.judge()
+        } else {
+            SplitEdge::Same
+        }
     }
 
     fn judge(&mut self) -> SplitEdge {
@@ -509,8 +535,6 @@ impl TrackSplit {
         } else {
             self.last_stats = [0.0; 3];
         }
-        let [x, y, z] = self.last_stats;
-        self.stat_run = x.min(y).min(z);
         let conflict = best > SPLIT_RAISE_CHI2;
         if conflict {
             self.run = self.run.saturating_add(1);
@@ -1297,7 +1321,6 @@ mod tests {
             t.judge();
             assert_eq!(t.last_stats, [q, r, 50.0]);
             assert_eq!(t.stat_run(), want, "{q} {r}");
-            assert_eq!(t.stat_run, t.stat_run());
         }
         // No pair with evidence: the history is zeroed.
         let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
@@ -1395,6 +1418,10 @@ mod tests {
         assert_eq!(t.origin_e7(), None);
         t.set_origin_e7((123_456_789, -987_654_321));
         assert_eq!(t.origin_e7(), Some((123_456_789, -987_654_321)));
+        // An origin of (0, 0) is one.
+        let mut t = TrackSplit::new();
+        t.set_origin_e7((0, 0));
+        assert_eq!(t.origin_e7(), Some((0, 0)));
     }
 
     #[test]
@@ -1430,5 +1457,73 @@ mod tests {
         assert!(t.is_active());
         assert!(t.frees(7), "{:?}", t.slots.map(|s| (s.radar, s.born)));
         assert!(!t.frees(2));
+    }
+
+    /// A raised record after 20 rounds of two paths 900 m apart: radar 1's last plot is at
+    /// `19 * P + 1000 ms`, radar 2's a second later.
+    fn raised_apart() -> (TrackSplit, i64) {
+        let mut t = TrackSplit::new();
+        feed(&mut t, 20, |r, i| {
+            along(r, i, if r == 1 { 450.0 } else { -450.0 })
+        });
+        assert!(t.is_active());
+        (t, 19 * P + 1000 * MS)
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn a_raised_record_with_no_plot_clears_when_a_radar_is_silent_for_more_than_three_scans() {
+        // Three scans of 12 s are 36000 ms: a radar silent for exactly that still counts, and
+        // 36001 ms is too long (the time is taken in whole milliseconds, rounded down).
+        let (mut t, last1) = raised_apart();
+        assert_eq!(t.expire(last1 + 36_000 * MS), SplitEdge::Same);
+        assert_eq!(t.expire(last1 + 36_000 * MS + MS - 1), SplitEdge::Same);
+        assert!(t.is_active() && t.frees(2));
+        assert_eq!(t.radars_held(), 2);
+        let stat = t.stat_run();
+        assert!(stat > SPLIT_RAISE_CHI2);
+        assert_eq!(t.expire(last1 + 36_001 * MS), SplitEdge::Cleared);
+        assert!(!t.is_active() && !t.frees(2));
+        assert_eq!(t.radars_held(), 1);
+        // The record is as a judgement of one radar leaves it.
+        assert_eq!((t.run, t.calm, t.freed), (0, 0, FREE_RADAR));
+        assert_eq!(t.stat_run(), 0.0);
+        // Cleared once; later calls change nothing.
+        let held = t;
+        assert_eq!(t.expire(last1 + 1_000_000 * MS), SplitEdge::Same);
+        assert_eq!(t, held);
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn expiring_a_record_is_not_an_observation() {
+        // Two radars still speak for the track: nothing moves, not even the count of calm plots
+        // (a judgement would zero it, the paths being apart still).
+        let (mut t, last1) = raised_apart();
+        t.calm = 2;
+        let held = t;
+        assert_eq!(t.expire(last1 + 10 * MS), SplitEdge::Same);
+        assert_eq!(t, held);
+        // A record not raised is not touched either, though it has one radar only.
+        let mut t = TrackSplit::new();
+        t.observe(1, 0, P, &plot(0.0, 0.0));
+        t.last_stats = [1.0, 2.0, 3.0];
+        t.run = 2;
+        let held = t;
+        assert_eq!(t.expire(10 * MS), SplitEdge::Same);
+        assert_eq!(t, held);
+        assert_eq!(t.expire(i64::MAX), SplitEdge::Same);
+        assert_eq!(t, held);
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn a_time_too_far_from_the_base_leaves_every_radar_silent() {
+        let (mut t, last1) = raised_apart();
+        assert_eq!(
+            t.expire(last1 + 30 * 24 * 3600 * 1000 * MS),
+            SplitEdge::Cleared
+        );
+        assert_eq!(t.radars_held(), 0);
     }
 }
