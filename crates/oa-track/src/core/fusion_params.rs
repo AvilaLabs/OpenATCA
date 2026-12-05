@@ -196,9 +196,15 @@ pub const NETWORK_PLOT_SCAN_SLOTS: usize = 2_048;
 /// bucket, so the queue must hold one report a second from every track the profile can hold: the
 /// largest offline profile's 12,288 tracks, rounded up to the power of two 16,384. The mixed
 /// 10,500-target, 64-radar test offered 8,400 ADS-B reports a second and 8,192 refused 208 of them
-/// every second (2 Dec 2026). Inputs beyond it are refused and counted (`pending_overflow`). It
-/// also sizes the ready lists and the bucket events.
+/// every second (2 Dec 2026). Inputs beyond it are lost and counted (`pending_overflow`); addressed
+/// inputs are lost by a rotation that spreads the losses over the aircraft, not the newest every
+/// second. It also sizes the ready lists and the bucket events.
 pub const NETWORK_PENDING_MAX: usize = 16_384;
+/// Waiting reports looked at, from the place the rotation reached, for one that is not an
+/// emergency code when a full addressed queue sheds a report, 64. A run of emergency reports
+/// longer than that leaves the new ordinary report refused, so a flood of 7700 costs a bounded
+/// scan for each report (a few thousand queued emergencies cannot make a loss cost a whole queue).
+pub const SHED_SCAN_MAX: usize = 64;
 /// Gated pairs one source forms in one bucket in the network profile, 256. The same run: the most
 /// pairs any one source formed in one 1 s bucket was 83 (81 at 120 sites; at most 52 plots), so
 /// 2 x 83 = 166, rounded up to the power of two 256. Pairs beyond it are not formed and the
