@@ -766,3 +766,51 @@ fn the_check_counts_every_scan_it_compares_and_every_difference_it_finds() {
     t.shadow_mismatches = 4;
     assert_eq!(tracker_shadow_check_counts(&t), (3, 4));
 }
+
+// REQ: OA-TRK-434
+#[test]
+fn the_check_switch_sets_and_clears_the_tracker_flag() {
+    let (mut t, _) = three_tracks();
+    assert!(!t.shadow_check);
+    tracker_set_shadow_check(&mut t, true);
+    assert!(t.shadow_check);
+    tracker_set_shadow_check(&mut t, false);
+    assert!(!t.shadow_check);
+}
+
+// REQ: OA-TRK-434
+#[test]
+fn a_report_exactly_twice_the_reach_plus_one_metre_beyond_the_radius_is_still_predicted() {
+    // The pass-over test is strict: at exact equality the track is predicted in full. The radius
+    // is made from the same sums the bound makes, so the two sides are equal to the bit.
+    let mut rng = Rng(0x5EED);
+    let mut equal = 0;
+    for _ in 0..200 {
+        let f = random_filter(&mut rng);
+        let m = report_at(&f, 7.0, f.h.m[0].x[0] + 40_000.0, f.h.m[0].x[1] - 30_000.0);
+        let dt = i64::max(m.toa_ns - f.t_ns, 0) as f64 / NS_PER_S as f64;
+        let Some(reach) = h_reach_m(&f.h, dt, dwell_decay(dt)) else {
+            continue;
+        };
+        let frame = crate::filter::filter_frame(&f);
+        let (zx, zy) = oa_geo::aeqd::project(
+            &frame,
+            f64::from(m.lat_e7) / 1.0e7,
+            f64::from(m.lon_e7) / 1.0e7,
+        );
+        let away = oa_math::hypot(zx - f.h.m[0].x[0], zy - f.h.m[0].x[1]);
+        let radius = away - 2.0 * reach - 1.0;
+        if !(radius.is_finite() && radius > 0.0) {
+            continue;
+        }
+        assert!(!filter_out_of_reach(&f, &m, radius, COAST_S));
+        assert!(filter_out_of_reach(
+            &f,
+            &m,
+            radius - radius * 1e-12 - 1e-9,
+            COAST_S
+        ));
+        equal += 1;
+    }
+    assert!(equal > 50, "{equal}");
+}
