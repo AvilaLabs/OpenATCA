@@ -246,3 +246,52 @@ fn gzip_ratio_limit_has_a_one_mebibyte_exemption() {
         r.error_samples
     );
 }
+
+// REQ: OA-ADSB-178
+#[test]
+fn printable_writes_everything_but_printable_ascii_as_an_escape() {
+    assert_eq!(printable(""), "");
+    assert_eq!(
+        printable("./traces/trace_full_aa.json: x\\y"),
+        "./traces/trace_full_aa.json: x\\y"
+    );
+    // Both sides of each edge of printable ASCII: 0x1f / 0x20 and 0x7e / 0x7f.
+    assert_eq!(printable("\u{1f}"), "\\u{1f}");
+    assert_eq!(printable(" "), " ");
+    assert_eq!(printable("~"), "~");
+    assert_eq!(printable("\u{7f}"), "\\u{7f}");
+    assert_eq!(
+        printable("\u{0}\u{1b}\n\t\r"),
+        "\\u{0}\\u{1b}\\u{a}\\u{9}\\u{d}"
+    );
+    // Non-ASCII, including a bidirectional override and a C1 control, is escaped too.
+    assert_eq!(printable("\u{80}"), "\\u{80}");
+    assert_eq!(printable("\u{9b}"), "\\u{9b}");
+    assert_eq!(printable("\u{202e}"), "\\u{202e}");
+    assert_eq!(printable("caf\u{e9}"), "caf\\u{e9}");
+    assert_eq!(printable("\u{1f600}"), "\\u{1f600}");
+    // A second pass changes nothing.
+    let once = printable("a\u{1b}[2K\u{7}b\u{202e}");
+    assert_eq!(printable(&once), once);
+}
+
+// REQ: OA-ADSB-178
+#[test]
+fn a_refused_entry_name_is_kept_without_control_characters() {
+    let name = "./tr\u{1b}[2K\u{1b}]52;c;QQ==\u{7}/trace_full_abcdef.json";
+    let mut t = Vec::new();
+    tar_entry(&mut t, name, b"not gzip, not json");
+    end(&mut t);
+    let r = scan(t);
+    assert_eq!(r.stats.traces_refused, 1);
+    assert_eq!(r.error_samples.len(), 1);
+    let sample = &r.error_samples[0];
+    assert!(
+        sample.starts_with("./tr\\u{1b}[2K\\u{1b}]52;c;QQ==\\u{7}/trace_full_abcdef.json: "),
+        "{sample}"
+    );
+    assert!(
+        sample.chars().all(|c| (' '..='~').contains(&c)),
+        "{sample:?}"
+    );
+}

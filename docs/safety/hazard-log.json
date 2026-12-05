@@ -1205,6 +1205,12 @@
       "register_clause": "The archive scan counts trace and other entries (a cut entry is not a trace entry), keeps at most 16 refusal messages while counting every refusal, refuses an entry over the trace size limit unread, and applies the gzip ratio limit only above 1 MiB of output."
     },
     {
+      "id": "OA-ADSB-178",
+      "function": "offline_adsb_archive_tooling",
+      "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",
+      "register_clause": "Text that came from an archive (a tar entry name, a refusal reason) reaches the terminal or a log only through `printable`: every character outside printable ASCII (0x20 to 0x7e), control characters, DEL, C1, bidirectional overrides and all other non-ASCII included, is written as `\\u{..}`, so an entry name cannot send escape sequences to the operator. The stored refusal messages and the `TRUNCATED` line use it."
+    },
+    {
       "id": "OA-ADSB-161",
       "function": "offline_adsb_archive_tooling",
       "rationale": "This is archive scanning, report/clip CLI, or offline cohort handling, not a live surveillance adapter.",

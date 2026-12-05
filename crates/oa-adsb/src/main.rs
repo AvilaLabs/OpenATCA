@@ -20,8 +20,8 @@ use std::process::ExitCode;
 
 use oa_adsb::cli::{parse_args, usage, Args};
 use oa_adsb::{
-    encode_payload, frame_ranges, reports_extend, reports_len, scan_archive_counted, summarize,
-    unknown_value_text, Reports, ScanEnd, ScanError, FIELD_NAMES, REJECT_NAMES,
+    encode_payload, frame_ranges, printable, reports_extend, reports_len, scan_archive_counted,
+    summarize, unknown_value_text, Reports, ScanEnd, ScanError, FIELD_NAMES, REJECT_NAMES,
 };
 use oa_feed::{encode_frame, FLAG_BYTES, MAX_FRAME_LEN};
 
@@ -297,7 +297,7 @@ fn run(a: &Args, drops: &mut oa_sealed::DropReport) -> Result<ExitCode, String> 
         sum.jitter, sum.max_implied_kt
     );
     for s in &res.error_samples {
-        eprintln!("refused: {s}");
+        eprintln!("refused: {}", printable(s));
     }
     match &res.end {
         ScanEnd::Complete => {
@@ -307,7 +307,11 @@ fn run(a: &Args, drops: &mut oa_sealed::DropReport) -> Result<ExitCode, String> 
         ScanEnd::Truncated(t) => {
             eprintln!(
                 "archive: TRUNCATED at byte {} ({:?}, entry `{}`, {} of {} data bytes present)",
-                t.offset, t.stage, t.entry, t.data_present, t.entry_size
+                t.offset,
+                t.stage,
+                printable(&t.entry),
+                t.data_present,
+                t.entry_size
             );
             Ok(if a.allow_truncated {
                 ExitCode::SUCCESS
