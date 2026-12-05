@@ -200,7 +200,7 @@ fn pair_radius(st: &CaState, va: f64, vb: f64, ra: f64, rb: f64) -> f64 {
 }
 
 /// The radius a pair is accepted within: its pair radius with the margin of the flat test.
-fn cheap_radius(st: &CaState, va: f64, vb: f64, ra: f64, rb: f64) -> f64 {
+pub(crate) fn cheap_radius(st: &CaState, va: f64, vb: f64, ra: f64, rb: f64) -> f64 {
     pair_radius(st, va, vb, ra, rb) * CHEAP_MARGIN
 }
 
@@ -272,6 +272,44 @@ pub(crate) fn reach_of_slow(st: &CaState) -> (f64, f64, f64) {
         rslow = oa_math::max_f64(rslow, f64::from(o.r95_m));
     }
     (cut, vslow, rslow)
+}
+
+/// The largest weight of the tracks that are not fast (`cut` is [`reach_of_slow`]'s): no track
+/// that is not fast reaches further than this, whereas `vslow` and `rslow` come from two
+/// different tracks and so add up to more than any one of them has.
+pub(crate) fn weight_of_slow(st: &CaState, cut: f64) -> f64 {
+    let mut slowest = 0.0f64;
+    for (k, o) in st.obs.iter().enumerate() {
+        let w = weight(st, st.speed.get(k).copied().unwrap_or(0.0), o.r95_m);
+        if w > cut {
+            continue;
+        }
+        slowest = oa_math::max_f64(slowest, w);
+    }
+    slowest
+}
+
+/// How far, relative to the radius, a window is made wider than the sum of the two weights asks:
+/// the sum is made in another order than the pair test's, and differs from it in the last digits.
+const WINDOW_SLACK: f64 = 1.0 + 1e-9;
+
+/// The radius the window of a track that is not fast is made for: the track's own weight, the
+/// largest weight of the others that are not fast and the horizontal minimum, with the flat
+/// test's margin. Every pair such a track can be in has a radius within it (a pair's radius is
+/// the sum of its two weights and the horizontal minimum), and it never exceeds the radius made
+/// from `vslow` and `rslow`, which it is cut to.
+pub(crate) fn slow_search_radius(
+    st: &CaState,
+    vi: f64,
+    ri: f64,
+    vslow: f64,
+    rslow: f64,
+    wslow: f64,
+) -> f64 {
+    let wide = cheap_radius(st, vi, vslow, ri, rslow);
+    let own = (st.look_ahead_s * vi + ri + wslow + st.h_max_m) * CHEAP_MARGIN * WINDOW_SLACK;
+    // `min_f64` leaves `wide` for a NaN `own`, which no pair radius is (a NaN pair finds nothing).
+    oa_math::min_f64(wide, own)
 }
 
 /// Tests the pair of tracks `lo < hi`: the flat or chord separation against the pair's own
@@ -354,6 +392,7 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
         .map(|o| f64::from(o.r95_m))
         .fold(0.0f64, oa_math::max_f64);
     let (cut, vslow, rslow) = reach_of_slow(st);
+    let wslow = weight_of_slow(st, cut);
     let budget = st.cfg.work_budget;
     let mut work = 0u64;
     'tracks: for i in 0..n {
@@ -362,8 +401,11 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
         };
         let fast_i = weight(st, vi, oi.r95_m) > cut;
         let ri = f64::from(oi.r95_m);
-        let (v_other, r_other) = if fast_i { (vmax, rmax) } else { (vslow, rslow) };
-        let search = cheap_radius(st, vi, v_other, ri, r_other);
+        let search = if fast_i {
+            cheap_radius(st, vi, vmax, ri, rmax)
+        } else {
+            slow_search_radius(st, vi, ri, vslow, rslow, wslow)
+        };
         let rdeg = search / M_PER_DEG_LOW;
         let la = lat_band(st, oi.lat_deg);
         // Bands either side the radius can reach; at least one, at most all of them.
