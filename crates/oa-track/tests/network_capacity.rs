@@ -57,6 +57,9 @@ static SPLIT_OVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// The tracker's table limit of the capacity runs; a diagnostic run may raise it.
 static TABLE_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(12_288);
 
+/// Registration of the radars' biases on, for a diagnostic run.
+static REG_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 const SITES: usize = 64;
 const COLS: usize = 8;
 /// Half the side of the box the sites span, m: (8 - 1) / 2 spacings.
@@ -525,7 +528,7 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fus
     tc.out_capacity = 1 << 18;
     tc.max_tracks = TABLE_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
     let mut cfg = fusion_config(tc);
-    cfg.registration = false;
+    cfg.registration = REG_ON.load(std::sync::atomic::Ordering::Relaxed);
     cfg.log_assign = true;
     cfg.association_forensics = forensics;
     let mut f = fusion_new_network(&cfg, sites).unwrap();
@@ -533,12 +536,18 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fus
     if mode > 0 {
         oa_track::fusion::fusion_set_radar_split(&mut f, true, mode == 2);
     }
+    // Modes 3 and 4 are design B as first built; 5 and 6 add the gate (a radar pair is split only
+    // while calibrated, and only while the table has room). 4 and 6 add the may-be-two group.
     if mode >= 3 {
         oa_track::fusion::fusion_set_local_tracks(&mut f, true, 400.0);
     }
-    // Mode 4: design B with the calibrated join and the may-be-two group (row w1-10).
-    if mode == 4 {
+    if mode >= 4 {
         oa_track::fusion::fusion_set_local_calibrated(&mut f, 8, 0.25 * 1852.0);
+    }
+    if mode >= 5 {
+        oa_track::fusion::fusion_set_local_gated(&mut f, true);
+    }
+    if mode == 4 || mode == 6 {
         oa_track::fusion::fusion_set_local_maybe(&mut f);
     }
     f
@@ -2337,18 +2346,23 @@ fn fdist(v: &mut [f64]) -> String {
 /// One diagnostic run of the 10,500-target world at `mode` (`SPLIT_MODE`) and table `limit`: at
 /// each of `snaps` the live tracks by kind, per target, the extras and the missing targets, with
 /// the position error by kind of track. Text.
-fn diag_counts(mode: u8, limit: usize, snaps: &[i64]) -> String {
+fn diag_counts(mode: u8, limit: usize, reg: bool, snaps: &[i64]) -> String {
     use std::sync::atomic::Ordering::Relaxed;
     let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
     SPLIT_MODE.store(mode, Relaxed);
     TABLE_LIMIT.store(limit, Relaxed);
+    REG_ON.store(reg, Relaxed);
     let (n, run_s) = (10_500usize, 180i64);
     let w = world(SITES, COLS);
     let ts = build_targets(n, 0xC0FFEE);
     let mut feed = build_feed(&w, &ts, run_s);
     let mut f = capacity_fusion(&w.sites, false);
     let mut out = big_output();
-    let mut text = format!("=== mode {mode} limit {limit}\n");
+    let mut text = format!("=== mode {mode} limit {limit} registration {reg}\n");
+    let mut first_cal: BTreeMap<(u16, u16), i64> = BTreeMap::new();
+    let mut was_cal: BTreeSet<(u16, u16)> = BTreeSet::new();
+    let mut cal_lost = 0usize;
+    let mut cal_now: Vec<(u16, u16)> = Vec::new();
     for sec in 0..run_s {
         for q in 0..4usize {
             let until = sec * NS + (q as i64 + 1) * NS / 4;
@@ -2361,6 +2375,13 @@ fn diag_counts(mode: u8, limit: usize, snaps: &[i64]) -> String {
         }
         let t_s = sec + 1;
         let live = tracker_live(fusion_tracker(&f));
+        oa_track::fusion::fusion_local_calibrated_pairs(&f, &mut cal_now);
+        for p in &cal_now {
+            first_cal.entry(*p).or_insert(t_s);
+        }
+        let now_set: BTreeSet<(u16, u16)> = cal_now.iter().copied().collect();
+        cal_lost += was_cal.difference(&now_set).count();
+        was_cal = now_set;
         if t_s % 20 == 0 {
             let (tent, conf) = oa_track::tracker_counts(fusion_tracker(&f));
             text += &format!(
@@ -2527,12 +2548,22 @@ fn diag_counts(mode: u8, limit: usize, snaps: &[i64]) -> String {
         );
         let l = oa_track::fusion::fusion_local_stats(&f);
         text += &format!(
-            "   local: joins {} unjoins {} refused {} maybe {:?}\n",
-            l.joins, l.unjoins, l.refused, l.maybe
+            "   local: joins {} unjoins {} refused {} calibrated pairs now {} maybe {:?}\n   cal {:?}\n   gate {:?}\n",
+            l.joins, l.unjoins, l.refused, cal_now.len(), l.maybe, l.cal, l.gate
         );
     }
+    let mut firsts: Vec<i64> = first_cal.values().copied().collect();
+    firsts.sort_unstable();
+    text += &format!(
+        "radar pairs ever calibrated {}, lost calibration {} times; seconds after the start to first calibrated: p50 {:?} max {:?}\n",
+        firsts.len(),
+        cal_lost,
+        firsts.get(firsts.len().saturating_sub(1) / 2),
+        firsts.last()
+    );
     SPLIT_MODE.store(0, Relaxed);
     TABLE_LIMIT.store(12_288, Relaxed);
+    REG_ON.store(false, Relaxed);
     text
 }
 
@@ -2542,23 +2573,42 @@ fn diag_counts(mode: u8, limit: usize, snaps: &[i64]) -> String {
 #[test]
 #[ignore = "report: one 10,500-target run, always fails to print"]
 fn diag_b_off() {
-    panic!("{}", diag_counts(0, 12_288, &[72, 120, 180]));
+    panic!("{}", diag_counts(0, 12_288, false, &[72, 120, 180]));
 }
 
 #[test]
 #[ignore = "report: one 10,500-target run, always fails to print"]
 fn diag_b_only() {
-    panic!("{}", diag_counts(3, 12_288, &[72, 120, 180]));
+    panic!("{}", diag_counts(3, 12_288, false, &[72, 120, 180]));
 }
 
 #[test]
 #[ignore = "report: one 10,500-target run, always fails to print"]
 fn diag_b_maybe_limit12288() {
-    panic!("{}", diag_counts(4, 12_288, &[72, 120, 180]));
+    panic!("{}", diag_counts(4, 12_288, false, &[72, 120, 180]));
 }
 
 #[test]
 #[ignore = "report: one 10,500-target run, always fails to print"]
 fn diag_b_maybe_limit40000() {
-    panic!("{}", diag_counts(4, 40_000, &[72, 120, 180]));
+    panic!("{}", diag_counts(4, 40_000, false, &[72, 120, 180]));
 }
+
+/// The design B diagnostics by mode and registration (see `diag_counts`); `m` is `SPLIT_MODE`:
+/// 0 off, 3 B, 4 B and may-be-two, 5 B gated, 6 B gated and may-be-two.
+macro_rules! diag_case {
+    ($name:ident, $mode:expr, $reg:expr) => {
+        #[test]
+        #[ignore = "report: one 10,500-target run, always fails to print"]
+        fn $name() {
+            panic!("{}", diag_counts($mode, 12_288, $reg, &[72, 120, 180]));
+        }
+    };
+}
+diag_case!(diag_m0_regon, 0, true);
+diag_case!(diag_m3_regon, 3, true);
+diag_case!(diag_m4_regon, 4, true);
+diag_case!(diag_m5_regon, 5, true);
+diag_case!(diag_m6_regon, 6, true);
+diag_case!(diag_m5_regoff, 5, false);
+diag_case!(diag_m6_regoff, 6, false);

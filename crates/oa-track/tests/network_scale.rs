@@ -36,15 +36,18 @@ use std::sync::Mutex;
 thread_local! {
     /// Design B with the calibrated join and the may-be-two group (row w1-10), for the starvation
     /// tests that have a `b_on_` twin. Off unless that twin sets it; per test thread.
-    static DESIGN_B: Cell<bool> = const { Cell::new(false) };
+    static DESIGN_B: Cell<u8> = const { Cell::new(0) };
 }
 
 /// Turns design B and the may-be-two group on in `f` when the thread's switch is set.
 fn design_b(f: &mut oa_track::fusion::Fusion) {
-    if DESIGN_B.with(Cell::get) {
+    let mode = DESIGN_B.with(Cell::get);
+    if mode > 0 {
         oa_track::fusion::fusion_set_local_tracks(f, true, 400.0);
         oa_track::fusion::fusion_set_local_calibrated(f, 8, 0.25 * 1852.0);
         oa_track::fusion::fusion_set_local_maybe(f);
+        // 2: the gate as well (a radar pair is split only while calibrated, with the table guard).
+        oa_track::fusion::fusion_set_local_gated(f, mode == 2);
     }
 }
 
@@ -871,7 +874,7 @@ fn starvation_noisy_twins_are_not_starved_of_plots() {
 #[test]
 #[ignore = "known limit, design B and may-be-two on: run on GitHub with --ignored"]
 fn b_on_twins_of_one_aircraft_are_not_starved_of_plots() {
-    DESIGN_B.with(|d| d.set(true));
+    DESIGN_B.with(|d| d.set(1));
     starvation_twins_of_one_aircraft_are_not_starved_of_plots();
 }
 
@@ -879,7 +882,7 @@ fn b_on_twins_of_one_aircraft_are_not_starved_of_plots() {
 #[test]
 #[ignore = "known limit, design B and may-be-two on: run on GitHub with --ignored"]
 fn b_on_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
-    DESIGN_B.with(|d| d.set(true));
+    DESIGN_B.with(|d| d.set(1));
     starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes();
 }
 
@@ -888,7 +891,7 @@ fn b_on_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
 #[ignore = "known limit, design B and may-be-two on: run on GitHub with --ignored"]
 fn b_on_noisy_twins_are_not_starved_of_plots() {
     let seeds = twin_seeds();
-    DESIGN_B.with(|d| d.set(true));
+    DESIGN_B.with(|d| d.set(1));
     // Every seed is run and every failure listed, to compare with the run that stops at the first.
     let mut bad = Vec::new();
     for seed in seeds {
@@ -958,4 +961,46 @@ fn noisy_twin_and_pair_report() {
         }
     }
     panic!("{all}");
+}
+
+/// The same three with the gate on (`DESIGN_B` 2): no pair is calibrated in these worlds (no
+/// addressed references), so nothing is split and they run as without local tracks.
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, design B gated and may-be-two on: run on GitHub with --ignored"]
+fn b_gated_twins_of_one_aircraft_are_not_starved_of_plots() {
+    DESIGN_B.with(|d| d.set(2));
+    starvation_twins_of_one_aircraft_are_not_starved_of_plots();
+}
+
+// REQ: OA-TRK-076, OA-TRK-175
+#[test]
+#[ignore = "known limit, design B gated and may-be-two on: run on GitHub with --ignored"]
+fn b_gated_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
+    DESIGN_B.with(|d| d.set(2));
+    starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes();
+}
+
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, design B gated and may-be-two on: run on GitHub with --ignored"]
+fn b_gated_noisy_twins_are_not_starved_of_plots() {
+    let seeds = twin_seeds();
+    DESIGN_B.with(|d| d.set(2));
+    let mut bad = Vec::new();
+    for seed in seeds {
+        let (x, y) = scatter_start(seed);
+        let r = noisy_run(&[noisy_flight(x, y)]);
+        let g = internal_gaps(&r.assign);
+        let worst = g.values().map(|v| v.0).fold(0, i64::max);
+        if worst > TWIN_GAP_MAX_NS {
+            bad.push(format!(
+                "seed {seed}: {} keys, longest gap {:.1} s, limit {} s",
+                g.len(),
+                worst as f64 / 1e9,
+                TWIN_GAP_MAX_NS / NS
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }

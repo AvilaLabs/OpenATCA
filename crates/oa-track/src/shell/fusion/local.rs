@@ -141,6 +141,13 @@ pub(super) struct LocalState {
     count: Option<Box<Count>>,
     /// The may-be-two group, when on ([`fusion_set_local_maybe`]).
     maybe: Option<Box<Maybe>>,
+    /// Plots are split into local tracks only for a calibrated radar pair, and only while live
+    /// tracks are under [`GATE_TABLE_SHARE`] of the table ([`fusion_set_local_gated`]).
+    gate: bool,
+    /// Live tracks at the last pass, for the table guard.
+    live: core::cell::Cell<usize>,
+    /// Decisions of the gate: split, fused for want of a calibrated pair, fused for the table.
+    gate_n: [core::cell::Cell<u64>; 3],
 }
 
 #[derive(Clone, Copy)]
@@ -324,7 +331,24 @@ pub struct LocalStats {
     pub count: CountStats,
     /// The may-be-two group's counters.
     pub maybe: MaybeStats,
+    /// The gate's decisions (see [`fusion_set_local_gated`]).
+    pub gate: GateStats,
 }
+
+/// What the gate decided, per track and radar and bucket in which the radar's plots met a track
+/// of another radar. All zero while the gate is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GateStats {
+    /// The radar's plots were withheld from the track (split into its own local track).
+    pub split: u64,
+    /// Not withheld because the pair of radars was not calibrated.
+    pub fused_uncalibrated: u64,
+    /// Not withheld because live tracks were at or over the table share.
+    pub fused_table: u64,
+}
+
+/// The share of the table over which no further local track is made: tenths of the table.
+pub const GATE_TABLE_TENTHS: usize = 9;
 
 /// Turns local tracks on or off (see the module's text). On, it also turns the radars-split
 /// detector on, flagging only, unless it already is. `join_m` is the largest distance between two
@@ -347,6 +371,9 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
             cal: None,
             count: None,
             maybe: None,
+            gate: false,
+            live: core::cell::Cell::new(0),
+            gate_n: [const { core::cell::Cell::new(0) }; 3],
         })
     });
 }
@@ -854,6 +881,11 @@ pub fn fusion_local_stats(f: &Fusion) -> LocalStats {
             refused: s.refused,
             cal: s.cal.as_ref().map_or_else(CalStats::default, |c| c.c),
             count: s.count.as_ref().map_or_else(CountStats::default, |c| c.c),
+            gate: GateStats {
+                split: s.gate_n[0].get(),
+                fused_uncalibrated: s.gate_n[1].get(),
+                fused_table: s.gate_n[2].get(),
+            },
             maybe: s.maybe.as_ref().map_or_else(MaybeStats::default, |m| {
                 let mut c = m.c;
                 c.presenting = m.marks.iter().filter(|e| e.1 == 1).count() as u64;
@@ -874,7 +906,72 @@ pub(super) fn local_withholds(f: &Fusion, key: u32, radar: usize) -> bool {
     let Ok(r) = u16::try_from(radar) else {
         return false;
     };
-    st.table.get(&key).is_some_and(|e| !e.has(r))
+    let Some(e) = st.table.get(&key) else {
+        return false;
+    };
+    if e.has(r) {
+        return false;
+    }
+    if !st.gate {
+        return true;
+    }
+    let bump = |i: usize| {
+        if let Some(c) = st.gate_n.get(i) {
+            c.set(c.get().saturating_add(1));
+        }
+    };
+    // Split only a calibrated pair; until then, and when calibration is lost, fuse as without
+    // local tracks.
+    let (lo, hi) = if e.owner < r {
+        (e.owner, r)
+    } else {
+        (r, e.owner)
+    };
+    let calibrated = st
+        .cal
+        .as_ref()
+        .and_then(|c| c.pairs.get(&pair_key(lo, hi)))
+        .is_some_and(|p| p.calibrated(st.last_pass_ns));
+    if !calibrated {
+        bump(1);
+        return false;
+    }
+    // A further local track only while the table has room; a first track is never held by this,
+    // as no track of the target exists to withhold from.
+    let limit = f.cfg.tracker.max_tracks;
+    if st.live.get().saturating_mul(10) >= limit.saturating_mul(GATE_TABLE_TENTHS) {
+        bump(2);
+        return false;
+    }
+    bump(0);
+    true
+}
+
+/// Turns the gate on, after [`fusion_set_local_calibrated`]: a radar's plots are withheld from a
+/// local track of another radar (so they start a local track of their own) only while that radar
+/// pair is calibrated and live tracks are under nine tenths of the table; otherwise they are
+/// fused into the track as without local tracks. Off unless called; the crate never calls it.
+pub fn fusion_set_local_gated(f: &mut Fusion, on: bool) {
+    if let Some(st) = f.local.as_mut() {
+        st.gate = on && st.cal.is_some();
+    }
+}
+
+/// The radar pairs (lower number first) that are calibrated now, into `out` (cleared first), by
+/// the time of the last pass. Read only.
+pub fn fusion_local_calibrated_pairs(f: &Fusion, out: &mut Vec<(u16, u16)>) {
+    out.clear();
+    let Some(st) = f.local.as_ref() else {
+        return;
+    };
+    let Some(cal) = st.cal.as_ref() else {
+        return;
+    };
+    for (k, p) in cal.pairs.iter() {
+        if p.calibrated(st.last_pass_ns) {
+            out.push(((*k >> 16) as u16, (*k & 0xffff) as u16));
+        }
+    }
 }
 
 /// Notes the owner of the radar-only track `key` just confirmed from a candidate of `radar`.
@@ -924,6 +1021,8 @@ pub(super) fn local_pass_forced(f: &mut Fusion, now_ns: i64) {
 
 fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
     let tracker = &f.tracker;
+    let (tentative, confirmed) = crate::tracker_counts(tracker);
+    st.live.set(tentative + confirmed);
     st.table.retain(|k, _| tracker_has_key(tracker, *k));
     cal_pass(f, st, now_ns);
     st.pts.clear();

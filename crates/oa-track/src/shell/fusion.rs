@@ -122,10 +122,11 @@ use crate::types::{
 
 mod local;
 pub use local::{
-    fusion_local_stats, fusion_maybe_members, fusion_maybe_pairs, fusion_maybe_presenter,
-    fusion_set_local_calibrated, fusion_set_local_count, fusion_set_local_maybe,
-    fusion_set_local_registered, fusion_set_local_tracks, CalStats, CountStats, CoverFn,
-    LocalStats, MaybeStats, MAYBE_EDGES_MAX, MAYBE_GROUP_MAX,
+    fusion_local_calibrated_pairs, fusion_local_stats, fusion_maybe_members, fusion_maybe_pairs,
+    fusion_maybe_presenter, fusion_set_local_calibrated, fusion_set_local_count,
+    fusion_set_local_gated, fusion_set_local_maybe, fusion_set_local_registered,
+    fusion_set_local_tracks, CalStats, CountStats, CoverFn, GateStats, LocalStats, MaybeStats,
+    GATE_TABLE_TENTHS, MAYBE_EDGES_MAX, MAYBE_GROUP_MAX,
 };
 use local::{
     local_bias_cov, local_has_maybe, local_note_owner, local_note_plot, local_pass,
