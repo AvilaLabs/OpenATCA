@@ -55,6 +55,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-027** A well-formed altitude outside -2,000 to 100,000 ft, in the text input, the
   recordings adapter or session staging, keeps the position with altitude and vertical rate absent
   and is counted; a malformed altitude is still a parse error. One bounds function serves all three.
+  - **Vertical rate.** A vertical rate outside plus or minus 30,000 ft/min, with the altitude in
+    bounds, is dropped alone and counted in `vertical_rate_out_of_range`; the position and altitude
+    are kept. Before, such a report was refused whole: in the real 17 Nov 21Z hour, 852 reports
+    with good positions were lost this way.
 - **OA-REG-028** Barometric evidence older than 600 s, the longest age any MSAW consumer accepts, is
   pruned each frame. When the table is still full, a new aircraft is counted in `baro_table_full`,
   its altitude age is unknown, and its event is kept.
