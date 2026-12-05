@@ -764,12 +764,12 @@ This check is a library. No product binary runs it yet, and it never removes or 
   beam and azimuth bias 0.05 degrees times the range across it, not divided by any count), and the flag is raised
   when it is above 18.4 (the 1e-4 quantile) on 3 observations in a row. It clears after 3 observations without such
   a pair, or when fewer than 2 radars have a plot in the last `RADAR_DISAGREE_SCANS` of their scans. It reads no
-  Mode 3/A code and changes no position, gate or assignment. The detector is off unless a caller turns it on with
-  `fusion_set_radar_split`, and nothing in the repository does.
+  Mode 3/A code and changes no position, gate or assignment. The detector is on, flagging only, in every fusion
+  made by `fusion_new` and `fusion_new_network`; `fusion_set_radar_split` turns it off, or adds freeing.
   - **Freeing.** With `free_plots` also set, the plots of the later radar of a flagged track (the radar that first
     had a plot applied to it later) are not offered to that track in association and stay free, so that radar's own
-    candidate can form. No other gate or assignment changes. Both switches are off by default and with them off the
-    output is byte-identical to the build without the detector.
+    candidate can form. No other gate or assignment changes. Freeing is off by default, and with it off every
+    position, gate and assignment is that of the build without the detector; only the flag is added.
   - **Counts.** `fusion_split_stats` counts onsets, evicted radar slots, tracks left without a record (at most
     4,096 are followed) and freed plots: each plot of a radar's bucket that lies inside the coarse window of a track whose
     plots of that radar are left free, counted once however many such tracks it lies in. Off, or with `free_plots` unset,
@@ -778,6 +778,13 @@ This check is a library. No product binary runs it yet, and it never removes or 
     figures are the test's. Two aircraft too close for the radars' plot noise and bias are not seen (seen from
     radars 226 NM away, nothing under about 1 NM); the report in `crates/oa-track/tests/radar_split.rs` gives the
     rates. The flag is above the low byte, so the canonical row, the output digest and spill files don't hold it.
+  - **Evidence (5 Dec 2026).** At 10,500 targets and 64 radars over 180 s on 3 seeds, no track was flagged, so no
+    single aircraft was flagged in about 20,600 radar-only track-minutes; with 20 close radar-only pairs planted at
+    0.3, 0.5, 1 and 1.5 NM, near and far, all 480 pairs kept two tracks, so none needed the flag. In the 672-cell
+    study (200 seeds each) a lone aircraft was flagged in 84 of 9,600 runs (0.9%, worst a turn with radar error
+    near the radars, 47 of 800), and the flag showed on 2,982 of the 33,538 runs where one track stood for two
+    aircraft (8.9%). The rest are pairs whose plots lie inside the radars' noise and bias; it is a hint, not a
+    detector of every merged pair.
 - **OA-TRK-430** A tracker output table made with `output_new_with_meas` carries one more column, `meas_ns`, with one
   entry per row: the time of the newest measurement the tracker applied to the track when it wrote the row, taken
   from the track's own last-update time. A measurement the tracker refused (position gate, plausibility, a failed

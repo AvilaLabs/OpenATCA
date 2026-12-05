@@ -1229,7 +1229,8 @@ frame of their feed has been fed (as the ADS-B table is).
     status strip's colour for that row. A ghost can be up to 20 km from its aircraft, so an aircraft at the picture's
     edge can have a ghost outside it; a test stages that.
 - **OA-DSP-131** A track whose tracker output carries `O_CODE_CONFLICT` (OA-TRK-429: two radars report different
-  discrete transponder codes on one radar-only track, so it may be two close aircraft) carries the tag `2AC?` on its
+  discrete transponder codes on one radar-only track, so it may be two close aircraft) or `O_RADARS_SPLIT`
+  (OA-TRK-431: two radars' plots of one radar-only track follow different paths) carries the tag `2AC?` on its
   data block, in the order `CST OLD UNC CS? RADAR? MOV? ID? 2AC? FP? LQ GND GND? CI DUP R95? REACQ`, at every block
   level that shows doubt tags (OA-DSP-085).
   - **Style.** The tag is drawn in the block's own ink, never red: red on the scope is for alerts only. It is
@@ -1238,8 +1239,8 @@ frame of their feed has been fed (as the ADS-B table is).
     are two. A frame with no such row is byte for byte the frame it was before the tag existed; the digests of the
     existing frames are unchanged.
   - **Where it is mapped.** `T_TWO_AIRCRAFT` (16384) is a target's own flag, accepted from a target and part of the
-    doubt tags. The tracker's flag becomes it in the scope replay's adapter (`O_CODE_CONFLICT` to `RF_CODE_CONFLICT`
-    to `T_TWO_AIRCRAFT`; the regional session, including the operated console, draws through the same adapter)
+    doubt tags. The tracker's flags become it in the scope replay's adapter (`O_CODE_CONFLICT` or `O_RADARS_SPLIT`
+    to `RF_CODE_CONFLICT` to `T_TWO_AIRCRAFT`; the regional session, including the operated console, draws through the same adapter)
     and in the demo engine's own conversion. `O_CODE_CONFLICT` is 512, above the low byte, so a row's flag field is
     16 bits wide from the tracker to the store (the row stays 48 bytes) and nothing narrows it to 8 bits. Spill
     files, the canonical row and the output digest hold no more than the low byte and are unchanged. A further
