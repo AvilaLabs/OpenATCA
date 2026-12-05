@@ -2662,7 +2662,7 @@ fn diag_double(reg: bool, seed: u64, steps: u32) -> String {
     let mut text = String::new();
     for k in 0..steps {
         let m = 1usize << k;
-        let sizes = [4096 * m, 8192 * m, 256 * m, 256 * m];
+        let sizes = [4096 * m, 8192 * m, 256 * m, 256 * m, 0];
         for (slot, v) in oa_track::fusion::LOCAL_SIZES.iter().zip(sizes) {
             slot.store(v, Relaxed);
         }
@@ -2695,3 +2695,28 @@ macro_rules! diag_double_case {
 diag_double_case!(diag_double_m4_seed0, true, 0xC0FFEE, 6);
 diag_double_case!(diag_double_m4_seed1, true, 0x1111, 6);
 diag_double_case!(diag_double_m4_seed2, true, 0x2222, 6);
+
+/// Mode 4 with the tables at step 4 of `diag_double` (none refuses) and the pair tests of a pass
+/// raised by doubling from the shipped 4,096, to see what stops a calibrated pair joining.
+fn diag_tests(reg: bool, seed: u64, steps: u32) -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut text = String::new();
+    for k in 0..steps {
+        let sizes = [65_536, 131_072, 4096, 4096, 4096usize << (2 * k)];
+        for (slot, v) in oa_track::fusion::LOCAL_SIZES.iter().zip(sizes) {
+            slot.store(v, Relaxed);
+        }
+        text += &format!("##### tests per pass {}\n", sizes[4]);
+        text += &diag_counts_seed(4, 16_384, reg, seed, &[72, 90, 120, 150, 180]);
+    }
+    for slot in &oa_track::fusion::LOCAL_SIZES {
+        slot.store(0, Relaxed);
+    }
+    text
+}
+
+#[test]
+#[ignore = "report: raises the pair tests of a pass, always fails to print"]
+fn diag_tests_m4_seed0() {
+    panic!("{}", diag_tests(true, 0xC0FFEE, 4));
+}

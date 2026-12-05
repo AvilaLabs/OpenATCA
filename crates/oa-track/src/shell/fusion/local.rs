@@ -153,6 +153,7 @@ pub(super) struct LocalState {
     /// Plots stay fused unless the track is contested ([`fusion_set_local_contested`]).
     contest: bool,
     table_max: usize,
+    tests_max: usize,
     contest_c: ContestStats,
     /// Keys with another aircraft's track in the pair gate, this pass.
     near_keys: Vec<u32>,
@@ -380,10 +381,11 @@ pub struct ContestStats {
 pub static FORCED_SKIP: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 /// Test-only table sizes, read when a table is made (zero keeps the shipped size): the local
-/// track table, the window records, the may-be-two pairs, the ended-partner ghosts. For measuring
+/// track table, the window records, the may-be-two pairs, the ended-partner ghosts, the pair tests of a pass. For measuring
 /// what the shipped sizes cost at 10,500 targets; nothing in the crate sets it.
 #[doc(hidden)]
-pub static LOCAL_SIZES: [core::sync::atomic::AtomicUsize; 4] = [
+pub static LOCAL_SIZES: [core::sync::atomic::AtomicUsize; 5] = [
+    core::sync::atomic::AtomicUsize::new(0),
     core::sync::atomic::AtomicUsize::new(0),
     core::sync::atomic::AtomicUsize::new(0),
     core::sync::atomic::AtomicUsize::new(0),
@@ -445,6 +447,7 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
             gate: false,
             contest: false,
             table_max,
+            tests_max: sized(4, LOCAL_TESTS_MAX),
             contest_c: ContestStats::default(),
             near_keys: Vec::new(),
             forcing: false,
@@ -1242,7 +1245,7 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
                 }
                 continue;
             }
-            if tests >= LOCAL_TESTS_MAX {
+            if tests >= st.tests_max {
                 st.refused = st.refused.saturating_add(1);
                 break 'scan;
             }

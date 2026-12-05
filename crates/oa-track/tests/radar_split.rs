@@ -1490,7 +1490,7 @@ fn local_tracks_report() {
     {
         for (slot, v) in oa_track::fusion::LOCAL_SIZES
             .iter()
-            .zip([4096usize, 8192, 256, 256])
+            .zip([4096usize, 8192, 256, 256, 4096])
         {
             slot.store(m * v, std::sync::atomic::Ordering::Relaxed);
         }

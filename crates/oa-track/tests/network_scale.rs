@@ -45,7 +45,7 @@ fn design_b(f: &mut oa_track::fusion::Fusion) {
     // 4: mode 1 with the local tables eight times the shipped sizes (read when a table is made).
     for (slot, v) in oa_track::fusion::LOCAL_SIZES
         .iter()
-        .zip([4096usize, 8192, 256, 256])
+        .zip([4096usize, 8192, 256, 256, 4096])
     {
         slot.store(
             if mode == 4 { 8 * v } else { 0 },
