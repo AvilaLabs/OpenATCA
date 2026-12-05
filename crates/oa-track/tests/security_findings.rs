@@ -42,7 +42,7 @@ fn displaced(m: &Measurement, d_lat_deg: f64) -> Measurement {
 /// Finding F2: forged addresses fill the whole track table, then a real aircraft is refused.
 // REQ: OA-TRK-015
 #[test]
-#[ignore = "security finding, open"]
+#[ignore = "security finding, open: a flood of forged addresses holds the table for the confirmation window (OA-TRK-015 limit)"]
 fn forged_addresses_cannot_lock_a_real_aircraft_out_of_the_table() {
     let cfg = TrackerConfig {
         out_capacity: 1 << 16,
