@@ -1144,7 +1144,8 @@
     "OA-TRK-431",
     "OA-XML-030",
     "OA-NASR-007",
-    "OA-AUDIT-013"
+    "OA-AUDIT-013",
+    "OA-AUDIT-014"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -6311,7 +6312,8 @@
         "OA-AUDIT-005",
         "OA-AUDIT-006",
         "OA-AUDIT-007",
-        "OA-AUDIT-008"
+        "OA-AUDIT-008",
+        "OA-AUDIT-014"
       ],
       "source_refs": [
         {
@@ -6409,6 +6411,16 @@
           "requirement_id": "OA-AUDIT-007",
           "file": "crates/oa-audit-core/src/principal.rs",
           "test_name": "local_registry_row_and_byte_limits_refuse_without_truncation"
+        },
+        {
+          "requirement_id": "OA-AUDIT-014",
+          "file": "crates/oa-audit-core/src/principal.rs",
+          "test_name": "local_registry_accepts_exactly_the_full_table_of_unsorted_rows"
+        },
+        {
+          "requirement_id": "OA-AUDIT-014",
+          "file": "crates/oa-audit-core/src/principal.rs",
+          "test_name": "local_registry_refuses_a_row_past_the_full_table_wherever_its_id_sorts"
         },
         {
           "requirement_id": "OA-AUDIT-008",
@@ -21255,6 +21267,12 @@
       "function": "migration_comparison_and_safety_evidence",
       "hazard_id": "HZ-EVIDENCE-001",
       "rationale": "Engineering safety candidate: this register clause constrains migration_comparison_and_safety_evidence; failure can contribute to the stated hazard. Register clause: A partial trailing record in the audit log is a race with an append for two polls and an alarm from the third: the `WatchPoller` counts consecutive polls whose status is `IncompleteRecord`, and at three (`RACE_POLLS`, the same bound as the checkpoint-divergence debounce, because both are a reader catching an append half done and one append is a single write) raises the chain-broken alarm, critical, with the status still `IncompleteRecord`. A poll with any other status resets the count. The alarm clears only on a fresh exact verification (OA-AUDIT-011), so a log truncated or rewritten with a stray byte left after it cannot stay `pending` for good."
+    },
+    {
+      "id": "OA-AUDIT-014",
+      "function": "migration_selector_and_rollback",
+      "hazard_id": "HZ-CUTOVER-001",
+      "rationale": "Engineering safety candidate: a role table longer than its fixed capacity that stopped the parser by a panic instead of a refusal could take down the process that gates a migration action. The 129th row is refused with a named error before any entry moves, wherever its id sorts; a full table of 128 rows is still accepted."
     }
   ],
   "unresolved_requirement_assessments": []
