@@ -190,6 +190,31 @@ fn plots_of(
         .collect()
 }
 
+/// Counts the live tracks of second `sec` whose statistic is over each threshold.
+fn note_stats(o: &mut Outcome, f: &Fusion, sec: i64, start_s: i64) {
+    for (k, _) in tracker_live(fusion_tracker(f)) {
+        o.track_scans += 1;
+        let s = fusion_split_stat(f, k).unwrap_or(0.0);
+        for (i, t) in TS.iter().enumerate() {
+            if s > *t {
+                o.above[i] += 1;
+                if o.stat_after_s[i].is_none() && sec >= start_s {
+                    o.stat_after_s[i] = Some(sec - start_s);
+                }
+            }
+        }
+    }
+}
+
+/// Keeps in `o` the second from which an aircraft has stayed hidden, given whether one is now.
+fn note_hidden(o: &mut Outcome, hidden: bool, sec: i64) {
+    o.hidden_since = match (hidden, o.hidden_since) {
+        (true, None) => Some(sec),
+        (true, kept) => kept,
+        (false, _) => None,
+    };
+}
+
 /// One 300 s run of the cell with this seed.
 fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
     run_with(c, seed, mode, false)
@@ -296,26 +321,14 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             }
         }
         if sec >= start_s {
-            let hidden = tracker_live(fusion_tracker(&f)).len() < labels.len();
-            o.hidden_since = match (hidden, o.hidden_since) {
-                (true, None) => Some(sec),
-                (true, kept) => kept,
-                (false, _) => None,
-            };
+            note_hidden(
+                &mut o,
+                tracker_live(fusion_tracker(&f)).len() < labels.len(),
+                sec,
+            );
         }
         if sec >= 40 {
-            for (k, _) in tracker_live(fusion_tracker(&f)) {
-                o.track_scans += 1;
-                let s = fusion_split_stat(&f, k).unwrap_or(0.0);
-                for (i, t) in TS.iter().enumerate() {
-                    if s > *t {
-                        o.above[i] += 1;
-                        if o.stat_after_s[i].is_none() && sec >= start_s {
-                            o.stat_after_s[i] = Some(sec - start_s);
-                        }
-                    }
-                }
-            }
+            note_stats(&mut o, &f, sec, start_s);
         }
     }
     o.live = tracker_live(fusion_tracker(&f)).len();
