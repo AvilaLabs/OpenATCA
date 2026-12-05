@@ -6871,7 +6871,7 @@ fn declutter_blocks(
             let kept_for = usize::from(group.taken_by).checked_sub(1);
             if kept_for.is_some() {
                 pass_counts.flagged_before += 1;
-                if symbols_kept && !kept_for.is_some_and(|m| agree >= m) {
+                if symbols_kept && kept_for.is_none_or(|m| agree < m) {
                     pass_counts.flag_lost_to_placed += 1;
                 }
             }

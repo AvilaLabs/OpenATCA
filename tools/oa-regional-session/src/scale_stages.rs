@@ -139,8 +139,11 @@ pub fn stage_table(result: &RunResult) -> String {
     out
 }
 
+/// One counter of a declutter pass: its label and how to read it.
+type PassRow = (&'static str, fn(&crate::stage_clock::PassCounts) -> u32);
+
 /// The counters of a declutter pass, as rows of the stage output.
-const PASS_ROWS: [(&str, fn(&crate::stage_clock::PassCounts) -> u32); 5] = [
+const PASS_ROWS: [PassRow; 5] = [
     ("blocks handled", |p| p.groups),
     (
         "clear-place search skipped, flag kept from the pass before",
