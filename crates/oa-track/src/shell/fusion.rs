@@ -101,7 +101,7 @@ use crate::radar::{
 };
 use crate::radar_split::{
     bias_cov, RejectNote, SplitEdge, SplitEvidence, SplitPlot, SplitReject, TrackSplit,
-    SPLIT_RECORDS_MAX,
+    SPLIT_EVIDENCE_MAX, SPLIT_RECORDS_MAX,
 };
 use crate::registration::{
     reg_bias, reg_new_with, reg_offer, reg_predict, reg_residual, reg_sample, RegSample, RegState,
@@ -132,6 +132,12 @@ pub const ASSOC_NEAREST: u8 = 1;
 pub const HOW_HARD: u8 = 0;
 pub const HOW_ASSOC: u8 = 1;
 pub const HOW_INIT: u8 = 2;
+
+/// The radius, metres, within which a plot no track took is matched to its nearest radar-only
+/// track as evidence of a second object (3 NM), when the radar's plot error does not make it wider.
+const EVIDENCE_NEAR_M: f64 = 3.0 * 1852.0;
+/// Plots of one radar's bucket searched for a nearest track as evidence; the rest are counted.
+const EVIDENCE_SEARCH_MAX: usize = 16;
 
 /// Decision kinds of one plot.
 const D_UNASSIGNED: u8 = 0;
@@ -769,41 +775,7 @@ struct Decision {
     how: u8,
     m: Measurement,
     resid: Option<Residual>,
-    /// What a plot that was not applied tells of the track nearest it (OA-TRK-431).
-    rej: Rej,
 }
-
-/// No track was tested against the plot.
-const RJ_NONE: u8 = 0;
-/// The nearest track the plot was tested against rejected it at the gate.
-const RJ_GATE: u8 = 1;
-/// Some track gated the plot and the assignment went elsewhere: not a gate rejection.
-const RJ_GATED: u8 = 2;
-/// The plot was held for ambiguity against the track it was assigned to.
-const RJ_HELD: u8 = 3;
-
-/// The residual of a plot that association did not apply against the prediction of the track
-/// nearest it, for the radars-split detector's rejected-plot evidence. A7.2: transient, 32 bytes
-/// in each [`Decision`] (and in each entry of a radar's hard list).
-#[derive(Debug, Clone, Copy)]
-struct Rej {
-    kind: u8,
-    key: u32,
-    /// The horizontal chi-square of the plot against that track (the nearest is the least).
-    dh: f32,
-    /// East and north of the plot from the track's predicted position, metres.
-    resid: [f32; 2],
-    /// Covariance `[ee, en, nn]`, m^2: the plot's and the prediction's.
-    cov: [f32; 3],
-}
-
-const NO_REJ: Rej = Rej {
-    kind: RJ_NONE,
-    key: NO_ADDR,
-    dh: f32::INFINITY,
-    resid: [0.0; 2],
-    cov: [0.0; 3],
-};
 
 /// The residual of `conv`'s plot against the prediction `row`, as [`Rej`] holds it: the offset
 /// east and north, and the sum of the two covariances.
@@ -816,13 +788,6 @@ fn plot_offset(row: &OutRow, m: &Measurement) -> ([f64; 2], [f64; 3]) {
     );
     let (z, p) = (cov_f64(m.pos_cov_m2), cov_f64(row.pos_cov_m2));
     ([x, y], [z[0] + p[0], z[1] + p[1], z[2] + p[2]])
-}
-
-/// Whether a track the plot lies `dh` from (horizontal chi-square) rejected it at the gate and is
-/// nearer than the one held (`kind`, `held_dh`): the first is always kept, a later one only when
-/// nearer, and none after a track gated the plot.
-fn rej_replaces(kind: u8, held_dh: f32, dh: f32) -> bool {
-    kind == RJ_NONE || (kind == RJ_GATE && dh < held_dh)
 }
 
 /// One candidate pair's by-products, kept so the winner needs no recomputation. A7.2: transient.
@@ -987,12 +952,6 @@ pub struct Fusion {
     /// `code_conflict_table_full` and reads as unchecked ([`fusion_code_check`]).
     codes: FixedMap<u32, TrackCodes>,
     codes_max: usize,
-    /// Per radar-only track with a record in the radars-split detector: each radar's run of plots
-    /// that association rejected near the track ([`crate::radar_split::SplitEvidence`]),
-    /// kept apart from the applied-plot record. At most [`SPLIT_RECORDS_MAX`] entries, one per
-    /// record, swept with the records. Made with the fusion whether or not the detector is on, so
-    /// that the footprint the detector adds when on ([`fusion_split_bytes`]) is what it was.
-    split_evidence: FixedMap<u32, SplitEvidence>,
     /// The radars-split detector ([`crate::radar_split`]): on from `fusion_new`, flagging only, and
     /// then it costs one fixed table and one prediction per applied plot of a radar-only track.
     /// [`fusion_set_radar_split`] turns it off, or on with freeing.
@@ -1227,7 +1186,6 @@ fn fusion_new_profile(
         codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
         codes_max: CODE_RECORDS_MAX,
         split: Some(split_state_new(false)),
-        split_evidence: FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2)),
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
@@ -1340,10 +1298,10 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     let (codes_addr, codes_slots) = fixed_map_buffer(&f.codes);
     let _ = codes_addr;
     add::<Option<(u32, TrackCodes)>>(&mut total, codes_slots);
-    let (evidence_addr, evidence_slots) = fixed_map_buffer(&f.split_evidence);
-    let _ = evidence_addr;
-    add::<Option<(u32, SplitEvidence)>>(&mut total, evidence_slots);
     if let Some(split) = &f.split {
+        let (evidence_addr, evidence_slots) = fixed_map_buffer(&split.evidence);
+        let _ = evidence_addr;
+        add::<Option<(u32, SplitEvidence)>>(&mut total, evidence_slots);
         let (split_addr, split_slots) = fixed_map_buffer(&split.table);
         let _ = split_addr;
         add::<Option<(u32, TrackSplit)>>(&mut total, split_slots);
@@ -1577,12 +1535,15 @@ pub fn fusion_buffers(f: &Fusion) -> Vec<(usize, usize)> {
         of(&f.forensics.incomplete),
         of(&f.forensics.capped),
     ]);
-    // The radars-split detector's table and its list of raised keys, while it is on.
-    v.extend(
-        f.split
-            .iter()
-            .flat_map(|s| [fixed_map_buffer(&s.table), of(&s.flagged)]),
-    );
+    // The radars-split detector's table, its rejected-plot evidence and its list of raised keys,
+    // while it is on.
+    v.extend(f.split.iter().flat_map(|s| {
+        [
+            fixed_map_buffer(&s.table),
+            fixed_map_buffer(&s.evidence),
+            of(&s.flagged),
+        ]
+    }));
     v
 }
 
@@ -2371,7 +2332,6 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
         how: HOW_ASSOC,
         m: blank,
         resid: None,
-        rej: NO_REJ,
     };
     // At most `plots.len()` (below `RADAR_PLOTS_MAX`) of each list below.
     dec.clear();
@@ -2605,7 +2565,6 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
                 how: HOW_HARD,
                 m: c.m,
                 resid,
-                rej: NO_REJ,
             },
         ));
     }
@@ -3043,24 +3002,6 @@ fn assoc_plot(
                 cost,
             });
             ra.infos.push(PairInfo { m, row });
-            // A track gated the plot: if it ends unassigned it lost the assignment, which is not
-            // a rejection at the gate.
-            if let Some(d) = ra.dec.get_mut(j) {
-                d.rej.kind = RJ_GATED;
-            }
-        } else if let Some(d) = ra.dec.get_mut(j) {
-            // Of the tracks that rejected the plot at the gate, the one it lies nearest.
-            let dh = pc.dh as f32;
-            if rej_replaces(d.rej.kind, d.rej.dh, dh) {
-                let ([east, north], c) = plot_offset(&row, &conv.m);
-                d.rej = Rej {
-                    kind: RJ_GATE,
-                    key: t.key,
-                    dh,
-                    resid: [east as f32, north as f32],
-                    cov: c.map(|v| v as f32),
-                };
-            }
         }
     }
     f.cand_buf = cand;
@@ -3133,6 +3074,8 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         wide,
         mut pairs,
         mut infos,
+        s,
+        bias,
         capped,
         next,
         start,
@@ -3296,6 +3239,7 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         f.stats.assoc_refused_deferred =
             f.stats.assoc_refused_deferred.saturating_add(n_anon as u64);
     }
+    let mut searched = 0usize;
     for (a, &j) in anon.iter().enumerate() {
         let Some(p) = plots.get(j) else { continue };
         let t = assoc_plot_track(&f.assoc)
@@ -3350,6 +3294,14 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
                 f.stats.anon_plots_ungated = f.stats.anon_plots_ungated.saturating_add(1);
             } else {
                 f.stats.unassigned += 1;
+                // The nearest track, for the detector's evidence of a second object.
+                if let Some(plot) = plots.get(j).filter(|_| f.split.is_some()) {
+                    let key =
+                        nearest_track(f, &tracks, &pairs, a, plot, (&bias, &s), &mut searched);
+                    if let (Some(key), Some(d)) = (key, dec.get_mut(j)) {
+                        d.key = key;
+                    }
+                }
             }
             log_forensic_if_enabled!(
                 f,
@@ -3407,14 +3359,8 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
                 f.stats.held += 1;
                 if let Some(d) = dec.get_mut(j) {
                     d.kind = D_HELD;
-                    let ([east, north], c) = plot_offset(&info.row, &info.m);
-                    d.rej = Rej {
-                        kind: RJ_HELD,
-                        key,
-                        dh: 0.0,
-                        resid: [east as f32, north as f32],
-                        cov: c.map(|v| v as f32),
-                    };
+                    // The track the plot was held against, for the detector's evidence.
+                    d.key = key;
                 }
                 held = true;
                 action = FORENSIC_HELD;
@@ -3523,7 +3469,6 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
                 how: HOW_ASSOC,
                 m: info.m,
                 resid,
-                rej: NO_REJ,
             };
         }
         f.stats.applied_assoc += 1;
@@ -3953,13 +3898,22 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
         full += u64::from(!push_within(&mut evs, ev));
     }
     let split_on = f.split.is_some();
+    let use_address = f.cfg.use_address;
     for (r, rs) in f.rscratch.iter().enumerate() {
         for (j, dj) in rs.dec.iter().enumerate() {
-            // An applied plot, or (with the detector on) a plot not applied, which is told to the
-            // radars-split detector in its turn, after the applied plots of the same time.
+            // An applied plot, or (with the detector on) a plot not applied that is told to the
+            // radars-split detector in its turn, after the applied plots of the same time: one
+            // held, refused, deferred or mismatched, an addressed one, or one with a nearest track.
             let when = if dj.kind == D_APPLY {
                 Some((dj.m.toa_ns, 1))
-            } else if split_on {
+            } else if split_on
+                && (dj.kind != D_UNASSIGNED
+                    || dj.key != NO_ADDR
+                    || rs
+                        .plots
+                        .get(j)
+                        .is_some_and(|p| use_address && p.addr != NO_ADDR))
+            {
                 rs.plots.get(j).map(|p| (p.time_ns, 2))
             } else {
                 None
@@ -4091,6 +4045,12 @@ pub fn fusion_code_check(f: &Fusion, key: u32) -> CodeCheck {
 /// The radars-split detector's table and counters. A7.2: cold, one per fusion, only when on.
 struct SplitState {
     table: FixedMap<u32, TrackSplit>,
+    /// The rejected-plot evidence of the tracks with a record ([`SplitEvidence`]): at most
+    /// [`SPLIT_EVIDENCE_MAX`] tracks, kept apart from the applied-plot record. A full table is
+    /// swept for the tracks that are gone, once a bucket.
+    evidence: FixedMap<u32, SplitEvidence>,
+    /// The bucket of the last sweep of `evidence`, `u64::MAX` before one.
+    evidence_swept_at: u64,
     /// Keys of the records whose flag is raised, in the order they rose. A raised record has a
     /// mark on the tracker to keep and a silence to watch; this list is all that is checked when
     /// no plot arrives, never the table. Reserved for [`SPLIT_RECORDS_MAX`], the most records
@@ -4114,7 +4074,9 @@ struct SplitState {
 /// rejected-plot evidence ([`SplitStats`] names each).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct RejectCounts {
-    used_gate: u64,
+    used_unassigned: u64,
+    ignored_feeding: u64,
+    ignored_search_cap: u64,
     used_held: u64,
     ignored_late: u64,
     ignored_invalid: u64,
@@ -4146,9 +4108,14 @@ pub struct SplitStats {
     /// Sweeps of the table for records of tracks that are gone, at most one per bucket and made
     /// only when a plot of a track with no record finds the table full.
     pub sweeps: u64,
-    /// Plots association gate-rejected near a radar-only track with a record that were noted to
-    /// its rejected-plot evidence.
-    pub reject_used_gate: u64,
+    /// Plots no track took, whose nearest track within the search window is a radar-only track
+    /// with a record that a different radar feeds, that were noted to its rejected-plot evidence.
+    pub reject_used_unassigned: u64,
+    /// Plots no track took whose nearest track is fed by the plot's own radar.
+    pub reject_ignored_feeding: u64,
+    /// Plots no track took that were not searched for a nearest track, for want of the
+    /// per-bucket limit.
+    pub reject_ignored_search_cap: u64,
     /// Plots held for ambiguity against a radar-only track with a record that were noted to its
     /// rejected-plot evidence.
     pub reject_used_held: u64,
@@ -4192,7 +4159,6 @@ pub struct SplitStats {
 /// code-conflict mark is not); a detector that is on raises it again where the paths still differ.
 pub fn fusion_set_radar_split(f: &mut Fusion, on: bool, free_plots: bool) {
     f.split = on.then(|| split_state_new(free_plots));
-    f.split_evidence = FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2));
     tracker_clear_radars_split(&mut f.tracker);
     f.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(f);
 }
@@ -4206,7 +4172,6 @@ pub fn fusion_restore_tracker(f: &mut Fusion, tracker: Tracker) {
     f.tracker = tracker;
     if let Some(free_plots) = f.split.as_ref().map(|s| s.free_plots) {
         f.split = Some(split_state_new(free_plots));
-        f.split_evidence = FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2));
     }
     tracker_clear_radars_split(&mut f.tracker);
 }
@@ -4214,6 +4179,8 @@ pub fn fusion_restore_tracker(f: &mut Fusion, tracker: Tracker) {
 fn split_state_new(free_plots: bool) -> SplitState {
     SplitState {
         table: FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2)),
+        evidence: FixedMap::new(SPLIT_EVIDENCE_MAX.saturating_mul(2)),
+        evidence_swept_at: u64::MAX,
         flagged: Vec::with_capacity(SPLIT_RECORDS_MAX),
         records_max: SPLIT_RECORDS_MAX,
         swept_at: u64::MAX,
@@ -4247,7 +4214,9 @@ pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
             table_full: s.table_full,
             freed_plots: s.freed_plots,
             sweeps: s.sweeps,
-            reject_used_gate: s.rejects.used_gate,
+            reject_used_unassigned: s.rejects.used_unassigned,
+            reject_ignored_feeding: s.rejects.ignored_feeding,
+            reject_ignored_search_cap: s.rejects.ignored_search_cap,
             reject_used_held: s.rejects.used_held,
             reject_ignored_late: s.rejects.ignored_late,
             reject_ignored_invalid: s.rejects.ignored_invalid,
@@ -4342,7 +4311,6 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
             st.table.retain(|k, _| tracker_has_key(tracker, *k));
             let table = &st.table;
             st.flagged.retain(|k| table.contains_key(k));
-            f.split_evidence.retain(|k, _| table.contains_key(k));
         }
         if st.table.len() >= st.records_max {
             st.table_full = st.table_full.saturating_add(1);
@@ -4369,16 +4337,10 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
         bias: bias_cov(p.range_m, p.az_deg),
     };
     // A radar that has a plot applied feeds the track: its rejected plots end their run.
-    if let Some(ev) = f.split_evidence.get_mut(&key) {
+    if let Some(ev) = st.evidence.get_mut(&key) {
         ev.applied(radar16);
     }
-    let obs = entry.observe_with(
-        radar16,
-        m.toa_ns,
-        period_ns,
-        &plot,
-        f.split_evidence.get(&key),
-    );
+    let obs = entry.observe_with(radar16, m.toa_ns, period_ns, &plot, st.evidence.get(&key));
     let raised = entry.is_active();
     if obs.evicted {
         st.evicted = st.evicted.saturating_add(1);
@@ -4393,70 +4355,89 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
     }
 }
 
-/// Tells the radars-split detector of a plot that association did not apply, in its turn. A plot
-/// gate-rejected near a radar-only track that has a record, or held for ambiguity against one,
-/// is noted to that track's rejected-plot evidence ([`SplitEvidence`]) with its residual against
-/// the track's prediction. Every other plot is counted by the reason it is no evidence: late
-/// (counted where it is dropped), refused, deferred at a limit, addressed, with no track near,
-/// lost to another plot's assignment, near a track that is not radar-only or has no record.
-/// Changes nothing but the evidence and the counts: no track, mark or gate moves here; the mark is
-/// set only after an applied plot ([`note_plot_residual`]).
+/// Tells the radars-split detector of a plot that association did not apply, in its turn. A plot no
+/// track took, whose nearest track (found when the association finished, [`nearest_track`]) is a
+/// radar-only track with a record fed by a different radar, or a plot held for ambiguity against
+/// one, is noted to that track's rejected-plot evidence ([`SplitEvidence`]) with its offset from
+/// the track's prediction at that time. Every other plot is counted by the reason it is no
+/// evidence: late (counted where it is dropped), refused, deferred at a limit, addressed, with no
+/// track near, lost to another plot's assignment (both counted when the association finished), near
+/// a track that is not radar-only, has no record, or is fed by the plot's own radar, or whose value
+/// cannot be judged. Changes nothing but the evidence and the counts: no track, mark or gate
+/// moves here; the mark is set only after an applied plot ([`note_plot_residual`]).
 fn note_rejected_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot) {
     let addressed = f.cfg.use_address && p.addr != NO_ADDR;
-    let period_ns = f.sites.get(radar).map(|s| s.period_ns);
     let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
+    let period_ns = f.sites.get(radar).map(|s| s.period_ns);
+    let held = dj.kind == D_HELD;
+    let key = dj.key;
+    let buckets = f.stats.buckets;
     let Some(st) = f.split.as_mut() else {
         return;
     };
     let counts = &mut st.rejects;
-    let rej = dj.rej;
-    let (used, bump): (bool, &mut u64) = match (dj.kind, rej.kind) {
-        (D_REFUSED, _) => (false, &mut counts.ignored_invalid),
-        (D_DEFERRED, _) => (false, &mut counts.ignored_capacity),
-        (D_MISMATCH, _) => (false, &mut counts.ignored_addressed),
-        (D_APPLY, _) => return,
-        _ if addressed => (false, &mut counts.ignored_addressed),
-        (D_HELD, RJ_HELD) => (true, &mut counts.used_held),
-        (D_UNASSIGNED, RJ_GATE) => (true, &mut counts.used_gate),
-        (D_UNASSIGNED, RJ_GATED) => (false, &mut counts.ignored_lost_assignment),
-        _ => (false, &mut counts.ignored_no_track),
+    let ignore = match dj.kind {
+        D_APPLY => return,
+        D_REFUSED => Some(&mut counts.ignored_invalid),
+        D_DEFERRED => Some(&mut counts.ignored_capacity),
+        D_MISMATCH => Some(&mut counts.ignored_addressed),
+        _ if addressed => Some(&mut counts.ignored_addressed),
+        _ if key < KEY_RADAR_BASE || key == NO_ADDR => Some(&mut counts.ignored_other_track),
+        _ => None,
     };
-    if !used {
-        *bump = bump.saturating_add(1);
-        return;
-    }
-    let key = rej.key;
-    if key < KEY_RADAR_BASE || key == NO_ADDR {
-        counts.ignored_other_track = counts.ignored_other_track.saturating_add(1);
+    if let Some(n) = ignore {
+        *n = n.saturating_add(1);
         return;
     }
     let Some(period_ns) = period_ns else {
         counts.ignored_unusable = counts.ignored_unusable.saturating_add(1);
         return;
     };
-    if !st.table.contains_key(&key) {
+    let Some(rec) = st.table.get(&key) else {
         counts.ignored_no_record = counts.ignored_no_record.saturating_add(1);
         return;
-    }
-    if !f.split_evidence.contains_key(&key) && !f.split_evidence.insert(key, SplitEvidence::new()) {
-        counts.ignored_table_full = counts.ignored_table_full.saturating_add(1);
+    };
+    if !held && rec.is_fed_by(radar16) {
+        counts.ignored_feeding = counts.ignored_feeding.saturating_add(1);
         return;
     }
-    let Some(ev) = f.split_evidence.get_mut(&key) else {
+    // The offset from the track's prediction at the plot's time.
+    let offset = f
+        .geoms
+        .get(radar)
+        .zip(f.sites.get(radar))
+        .and_then(|(g, s)| {
+            let bias = if f.cfg.registration {
+                f.reg.get(radar).map_or(NO_BIAS, reg_bias)
+            } else {
+                NO_BIAS
+            };
+            let (row, _) = tracker_predict_for_association(&f.tracker, key, p.time_ns).ok()?;
+            let conv = plot_convert(g, s, p, &bias, track_height(&row), key).ok()?;
+            Some(plot_offset(&row, &conv.m))
+        });
+    let Some(([east, north], cov)) = offset else {
+        counts.ignored_unusable = counts.ignored_unusable.saturating_add(1);
+        return;
+    };
+    if !st.evidence.contains_key(&key) {
+        if st.evidence.len() >= SPLIT_EVIDENCE_MAX && st.evidence_swept_at != buckets {
+            // Once a bucket, as for the records: the entries of tracks with no record go.
+            st.evidence_swept_at = buckets;
+            let table = &st.table;
+            st.evidence.retain(|k, _| table.contains_key(k));
+        }
+        if st.evidence.len() >= SPLIT_EVIDENCE_MAX || !st.evidence.insert(key, SplitEvidence::new())
+        {
+            counts.ignored_table_full = counts.ignored_table_full.saturating_add(1);
+            return;
+        }
+    }
+    let Some(ev) = st.evidence.get_mut(&key) else {
         counts.ignored_table_full = counts.ignored_table_full.saturating_add(1);
         return;
     };
-    // The radar's registration bias at the plot enters twice: the radar that feeds the track
-    // has one too, and its own is of the same size.
-    let bias = bias_cov(p.range_m, p.az_deg);
-    let reject = SplitReject {
-        resid_m: rej.resid.map(f64::from),
-        cov: [
-            f64::from(rej.cov[0]) + 2.0 * bias[0],
-            f64::from(rej.cov[1]) + 2.0 * bias[1],
-            f64::from(rej.cov[2]) + 2.0 * bias[2],
-        ],
-    };
+    let reject = split_reject([east, north], cov, bias_cov(p.range_m, p.az_deg));
     let (note, evicted) = ev.note(radar16, p.time_ns, period_ns, &reject);
     if evicted {
         counts.evidence_evicted = counts.evidence_evicted.saturating_add(1);
@@ -4477,8 +4458,87 @@ fn note_rejected_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot
         }
     };
     if kept {
-        *bump = bump.saturating_add(1);
+        let n = if held {
+            &mut counts.used_held
+        } else {
+            &mut counts.used_unassigned
+        };
+        *n = n.saturating_add(1);
     }
+}
+
+/// The offset `resid_m` of a rejected plot from the prediction, with its covariance `cov` (the
+/// plot's and the prediction's) and the radar's bias covariance `bias` at the plot added twice:
+/// the radar that feeds the track has a bias of its own, of the same size.
+fn split_reject(resid_m: [f64; 2], cov: [f64; 3], bias: [f64; 3]) -> SplitReject {
+    SplitReject {
+        resid_m,
+        cov: [
+            cov[0] + 2.0 * bias[0],
+            cov[1] + 2.0 * bias[1],
+            cov[2] + 2.0 * bias[2],
+        ],
+    }
+}
+
+/// The slant-range and cross-range window, metres, within which the nearest track of a plot that
+/// no track took is looked for ([`nearest_track`]): 3 NM, or 3 times the radar's 95% plot error at
+/// the plot's range (twice the larger of the range and cross-range standard deviations), whichever
+/// is larger.
+fn evidence_window_m(s: &RadarSite, range_m: f64) -> f64 {
+    let cross = range_m * s.sigma_az_deg.to_radians();
+    let err95 = 2.0 * oa_math::max_f64(s.sigma_range_m, cross);
+    oa_math::max_f64(EVIDENCE_NEAR_M, 3.0 * err95)
+}
+
+/// The key of the radar-only track nearest the plot (at bucket start, as the association has
+/// them) within [`evidence_window_m`], for the evidence of a plot no track took. Counts the plot
+/// where it ends here: gated by some track but given to another plot (`lost_assignment`), with no
+/// track near, or past the per-bucket search limit. `searched` counts the plots searched in this
+/// bucket for the radar, at most [`EVIDENCE_SEARCH_MAX`]; each search visits every track once.
+fn nearest_track(
+    f: &mut Fusion,
+    tracks: &[TrackAt],
+    pairs: &[Pair],
+    a: usize,
+    p: &RadarPlot,
+    (bias, s): (&Bias, &RadarSite),
+    searched: &mut usize,
+) -> Option<u32> {
+    let st = f.split.as_mut()?;
+    if pairs.iter().any(|pair| pair.plot as usize == a) {
+        st.rejects.ignored_lost_assignment = st.rejects.ignored_lost_assignment.saturating_add(1);
+        return None;
+    }
+    if *searched >= EVIDENCE_SEARCH_MAX {
+        st.rejects.ignored_search_cap = st.rejects.ignored_search_cap.saturating_add(1);
+        return None;
+    }
+    *searched += 1;
+    let prho = p.range_m - bias.range_m;
+    let paz = (p.az_deg - bias.az_deg).rem_euclid(360.0);
+    let window = evidence_window_m(s, prho);
+    let nearest = tracks
+        .iter()
+        .filter(|t| {
+            t.key >= KEY_RADAR_BASE
+                && t.key != NO_ADDR
+                && t.rho.is_finite()
+                && t.az.is_finite()
+                && t.ground.is_finite()
+        })
+        .map(|t| {
+            (
+                coarse_distance((prho, paz), (t.rho, t.az, t.ground, t.sigma)),
+                t.key,
+            )
+        })
+        .filter(|(d, _)| *d <= window)
+        .min_by(|x, y| oa_math::cmp_canon_f64(x.0, y.0).then(x.1.cmp(&y.1)));
+    if nearest.is_none() {
+        st.rejects.ignored_no_track = st.rejects.ignored_no_track.saturating_add(1);
+    }
+    nearest.map(|(_, key)| key)
 }
 
 /// Clears the radars-split mark of each raised track that no plot of at least two radars has
@@ -4489,9 +4549,13 @@ fn split_expire(f: &mut Fusion, t_ns: i64) {
     let Some(st) = f.split.as_mut() else {
         return;
     };
-    let SplitState { table, flagged, .. } = st;
+    let SplitState {
+        table,
+        flagged,
+        evidence,
+        ..
+    } = st;
     let tracker = &mut f.tracker;
-    let evidence = &f.split_evidence;
     flagged.retain(|key| {
         let Some(rec) = table.get_mut(key).filter(|r| r.is_active()) else {
             return false;
@@ -5851,7 +5915,6 @@ mod tests {
             how: HOW_ASSOC,
             m,
             resid: None,
-            rej: NO_REJ,
         };
         let mut out = output_new(16);
         initiate(&mut f, 0, &[plot], &[decision], &mut out);
@@ -10164,13 +10227,17 @@ mod tests {
             of(&f.forensics.incomplete),
             of(&f.forensics.capped),
         ]);
-        // The radars-split detector's table and its list of raised keys (it is on from
-        // `fusion_new`).
+        // The radars-split detector's table, its rejected-plot evidence and its list of raised
+        // keys (it is on from `fusion_new`).
         let split = f.split.as_ref().unwrap();
         want.extend([
             (
                 split.table.slots.as_ptr() as usize,
                 split.table.slots.capacity(),
+            ),
+            (
+                split.evidence.slots.as_ptr() as usize,
+                split.evidence.slots.capacity(),
             ),
             of(&split.flagged),
         ]);

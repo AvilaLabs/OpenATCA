@@ -328,7 +328,6 @@ fn apply(f: &mut Fusion, radar: usize, mp: &(Measurement, RadarPlot), out: &mut 
         how: 0,
         m: mp.0,
         resid: None,
-        rej: NO_REJ,
     };
     apply_plot(f, &dj, radar, &mp.1, out);
 }
@@ -643,37 +642,57 @@ fn the_table_is_in_the_footprint_and_the_buffer_list() {
     assert_eq!(f.stats.network_fusion_owned_bytes, on);
     fusion_set_radar_split(&mut f, false, false);
     let off = fusion_network_owned_bytes(&f);
-    // The table and the list of raised keys, 4 bytes for each of 4,096 records.
-    assert_eq!(on - off, 6_553_600 + 4 * SPLIT_RECORDS_MAX as u64);
-    assert_eq!(fusion_buffers(&f).len() + 2, buffers.len());
+    // The table, the rejected-plot evidence (2,048 slots of 176 bytes) and the list of raised
+    // keys, 4 bytes for each of 4,096 records.
+    let evidence = 2 * SPLIT_EVIDENCE_MAX * core::mem::size_of::<Option<(u32, SplitEvidence)>>();
+    assert_eq!(evidence, 360_448);
+    // Was 6,553,600 + 4 * 4,096 before the evidence.
+    assert_eq!(
+        on - off,
+        6_553_600 + evidence as u64 + 4 * SPLIT_RECORDS_MAX as u64
+    );
+    assert_eq!(fusion_buffers(&f).len() + 3, buffers.len());
 }
 
 // ---- the evidence of rejected plots (OA-TRK-431) ------------------------------------------------
 
-/// Radar 1's plot of round `round` as a plot the association rejected: `north_m` north of the
-/// prediction of the track `KEY` (1e4 m^2 for the plot and the prediction, the radar's bias added
-/// by the fusion), the decision `kind` with the rejection `rej_kind` for the track `key`.
-fn rejected(kind: u8, rej_kind: u8, key: u32, round: i64, north_m: f32) -> (Decision, RadarPlot) {
-    let (m, p) = path_plot(1, round, 0.0);
-    let dj = Decision {
-        kind,
-        key: NO_ADDR,
-        how: 0,
-        m,
-        resid: None,
-        rej: Rej {
-            kind: rej_kind,
-            key,
-            dh: 0.0,
-            resid: [0.0, north_m],
-            cov: [1e4, 0.0, 1e4],
-        },
-    };
-    (dj, p)
+/// A plot of `radar` at `time_ns` that lies `east_m` and `north_m` from the prediction of the
+/// track `KEY` at that time, as the radar would measure it.
+fn plot_off(f: &Fusion, radar: usize, time_ns: i64, east_m: f64, north_m: f64) -> RadarPlot {
+    let (row, _) = tracker_predict_for_association(&f.tracker, KEY, time_ns).unwrap();
+    let frame = frame_new(f64::from(row.lat_e7) / 1.0e7, f64::from(row.lon_e7) / 1.0e7);
+    let (lat, lon) = oa_geo::aeqd::unproject(&frame, east_m, north_m).unwrap();
+    let (range_m, az_deg) = crate::radar::polar_of(&f.geoms[radar], lat, lon, 20_000.0 * FT_M);
+    RadarPlot {
+        time_ns,
+        range_m,
+        az_deg,
+        ..plot_at(0.0, 0.0)
+    }
 }
 
-fn reject_gate(f: &mut Fusion, round: i64, north_m: f32) {
-    let (dj, p) = rejected(D_UNASSIGNED, RJ_GATE, KEY, round, north_m);
+/// The decision of a plot no track took whose nearest track is `key`, and radar 1's plot of round
+/// `round` `north_m` north of the prediction of the track `KEY`.
+fn unassigned(f: &Fusion, key: u32, round: i64, north_m: f64) -> (Decision, RadarPlot) {
+    let p = plot_off(f, 1, round * SCAN + 1_000_000_000, 0.0, north_m);
+    (decision(D_UNASSIGNED, key, &p), p)
+}
+
+fn decision(kind: u8, key: u32, p: &RadarPlot) -> Decision {
+    Decision {
+        kind,
+        key,
+        how: 0,
+        m: Measurement {
+            toa_ns: p.time_ns,
+            ..fix(0, 0)
+        },
+        resid: None,
+    }
+}
+
+fn reject_far(f: &mut Fusion, round: i64, north_m: f64) {
+    let (dj, p) = unassigned(f, KEY, round, north_m);
     note_rejected_plot(f, &dj, 1, &p);
 }
 
@@ -700,7 +719,7 @@ fn raised_by_evidence(out: &mut TrackOutput) -> Fusion {
     for i in 8..14 {
         feed_radar_0(&mut f, i, i + 1, out);
         if i <= 10 {
-            reject_gate(&mut f, i, -900.0);
+            reject_far(&mut f, i, -2500.0);
         }
     }
     assert_eq!(marks(&f), 2);
@@ -710,7 +729,10 @@ fn raised_by_evidence(out: &mut TrackOutput) -> Fusion {
 }
 
 fn run_of(f: &Fusion, radar: u16) -> u8 {
-    f.split_evidence.get(&KEY).map_or(0, |e| e.run_of(radar))
+    f.split
+        .as_ref()
+        .and_then(|s| s.evidence.get(&KEY))
+        .map_or(0, |e| e.run_of(radar))
 }
 
 // REQ: OA-TRK-431
@@ -719,13 +741,13 @@ fn the_flag_rises_on_the_third_rejected_plot_in_a_row_and_never_before() {
     let mut out = output_new(1 << 12);
     let mut f = fed_fusion(&mut out);
     // Two rejected plots, however many applied plots follow while the evidence is fresh: nothing.
-    reject_gate(&mut f, 8, -900.0);
-    reject_gate(&mut f, 9, -900.0);
+    reject_far(&mut f, 8, -2500.0);
+    reject_far(&mut f, 9, -2500.0);
     assert_eq!(run_of(&f, 1), 2);
     feed_radar_0(&mut f, 8, 11, &mut out);
     assert_eq!((marks(&f), record(&f).is_active()), (0, false));
     // The third makes the run; the flag needs the persistence of three applied plots after it.
-    reject_gate(&mut f, 10, -900.0);
+    reject_far(&mut f, 10, -2500.0);
     assert_eq!(run_of(&f, 1), 3);
     assert_eq!((marks(&f), record(&f).is_active()), (0, false));
     feed_radar_0(&mut f, 11, 13, &mut out);
@@ -736,7 +758,10 @@ fn the_flag_rises_on_the_third_rejected_plot_in_a_row_and_never_before() {
     assert_eq!(fusion_split_stats(&f).onsets, 1);
     assert_eq!(f.split.as_ref().unwrap().flagged, [KEY]);
     let stats = fusion_split_stats(&f);
-    assert_eq!((stats.reject_used_gate, stats.reject_used_held), (3, 0));
+    assert_eq!(
+        (stats.reject_used_unassigned, stats.reject_used_held),
+        (3, 0)
+    );
     // The applied-plot record holds radar 0's plots only: a rejected plot never entered it.
     assert_eq!(record(&f).radars_held(), 1);
 }
@@ -747,18 +772,24 @@ fn rejected_plots_alone_never_set_the_mark_and_a_held_plot_counts_the_same() {
     let mut out = output_new(1 << 12);
     let mut f = fed_fusion(&mut out);
     let before = record(&f);
-    for i in 8..20 {
-        let (dj, p) = rejected(D_HELD, RJ_HELD, KEY, i, -900.0);
-        note_rejected_plot(&mut f, &dj, 1, &p);
+    for i in 0..12 {
+        let p = plot_off(
+            &f,
+            1,
+            8 * SCAN + 1_000_000_000 + i * 1_000_000,
+            0.0,
+            -2500.0,
+        );
+        note_rejected_plot(&mut f, &decision(D_HELD, KEY, &p), 1, &p);
     }
     // Twelve held plots in a row: the run is full, and no mark, no record change, no onset.
-    assert_eq!(run_of(&f, 1), SPLIT_REJECT_PLOTS_TEST);
+    assert_eq!(run_of(&f, 1), 3);
     assert_eq!((marks(&f), applied(&f)), (0, 8));
     assert_eq!(record(&f), before);
     assert!(f.split.as_ref().unwrap().flagged.is_empty());
     let st = fusion_split_stats(&f);
     assert_eq!(
-        (st.reject_used_held, st.reject_used_gate, st.onsets),
+        (st.reject_used_held, st.reject_used_unassigned, st.onsets),
         (12, 0, 0)
     );
     // One applied plot is the earliest the record can say anything, and it takes three.
@@ -766,171 +797,200 @@ fn rejected_plots_alone_never_set_the_mark_and_a_held_plot_counts_the_same() {
     assert_eq!(marks(&f), 0);
 }
 
-const SPLIT_REJECT_PLOTS_TEST: u8 = 3;
-
 // REQ: OA-TRK-431
 #[test]
 fn every_plot_that_is_not_evidence_is_counted_by_its_reason_and_changes_nothing() {
-    let mut out = output_new(1 << 12);
-    let case = |dj: Decision, p: RadarPlot, want: SplitStats| {
+    let case = |dj: Decision, p: RadarPlot, radar: usize, want: SplitStats| {
         let mut f = fed_fusion(&mut output_new(1 << 12));
         let before = record(&f);
-        note_rejected_plot(&mut f, &dj, 1, &p);
+        note_rejected_plot(&mut f, &dj, radar, &p);
         assert_eq!(fusion_split_stats(&f), want);
         assert_eq!(run_of(&f, 1), 0);
         assert_eq!((marks(&f), record(&f)), (0, before));
     };
     let s = SplitStats::default;
-    let (dj, p) = rejected(D_REFUSED, RJ_NONE, NO_ADDR, 8, 0.0);
+    let f = fed_fusion(&mut output_new(1 << 12));
+    let (_, p) = unassigned(&f, KEY, 8, -2500.0);
+    let with = |kind: u8, key: u32| decision(kind, key, &p);
     case(
-        dj,
+        with(D_REFUSED, NO_ADDR),
         p,
+        1,
         SplitStats {
             reject_ignored_invalid: 1,
             ..s()
         },
     );
-    let (dj, p) = rejected(D_DEFERRED, RJ_GATE, KEY, 8, -900.0);
     case(
-        dj,
+        with(D_DEFERRED, KEY),
         p,
+        1,
         SplitStats {
             reject_ignored_capacity: 1,
             ..s()
         },
     );
-    let (dj, p) = rejected(D_MISMATCH, RJ_GATE, KEY, 8, -900.0);
     case(
-        dj,
+        with(D_MISMATCH, KEY),
         p,
+        1,
         SplitStats {
             reject_ignored_addressed: 1,
             ..s()
         },
     );
-    // An addressed plot that no track took, unassigned (no track of its address).
-    let (dj, mut p) = rejected(D_UNASSIGNED, RJ_NONE, NO_ADDR, 8, 0.0);
-    p.addr = 0xA0_0001;
+    // An addressed plot that no track took.
+    let addressed = RadarPlot {
+        addr: 0xA0_0001,
+        ..p
+    };
     case(
-        dj,
-        p,
+        with(D_UNASSIGNED, NO_ADDR),
+        addressed,
+        1,
         SplitStats {
             reject_ignored_addressed: 1,
             ..s()
         },
     );
-    let (dj, p) = rejected(D_UNASSIGNED, RJ_NONE, NO_ADDR, 8, 0.0);
+    // The nearest track is an address's, not a radar-only track.
     case(
-        dj,
+        with(D_UNASSIGNED, KEY_RADAR_BASE - 1),
         p,
-        SplitStats {
-            reject_ignored_no_track: 1,
-            ..s()
-        },
-    );
-    let (dj, p) = rejected(D_UNASSIGNED, RJ_GATED, KEY, 8, -900.0);
-    case(
-        dj,
-        p,
-        SplitStats {
-            reject_ignored_lost_assignment: 1,
-            ..s()
-        },
-    );
-    // The nearest track is an address's, not a radar-only track (the last key below the base,
-    // and the base's own key is a radar-only one).
-    let (dj, p) = rejected(D_UNASSIGNED, RJ_GATE, KEY_RADAR_BASE - 1, 8, -900.0);
-    case(
-        dj,
-        p,
+        1,
         SplitStats {
             reject_ignored_other_track: 1,
             ..s()
         },
     );
-    let (dj, p) = rejected(D_HELD, RJ_HELD, NO_ADDR, 8, -900.0);
     case(
-        dj,
+        with(D_UNASSIGNED, NO_ADDR),
         p,
+        1,
         SplitStats {
             reject_ignored_other_track: 1,
             ..s()
         },
     );
-    // A radar-only track with no record in the detector.
-    let (dj, p) = rejected(D_UNASSIGNED, RJ_GATE, KEY + 1, 8, -900.0);
+    // A radar-only track with no record in the detector, and the first key of the range.
     case(
-        dj,
+        with(D_UNASSIGNED, KEY + 1),
         p,
+        1,
         SplitStats {
             reject_ignored_no_record: 1,
             ..s()
         },
     );
-    // The first key of the radar-only range is one: no record, not another kind of track.
-    let (dj, p) = rejected(D_UNASSIGNED, RJ_GATE, KEY_RADAR_BASE, 8, -900.0);
     case(
-        dj,
+        with(D_UNASSIGNED, KEY_RADAR_BASE),
         p,
+        1,
         SplitStats {
             reject_ignored_no_record: 1,
             ..s()
         },
     );
-    // A residual that is not a number, and a covariance that is not.
-    let (dj, p) = rejected(D_UNASSIGNED, RJ_GATE, KEY, 8, f32::NAN);
+    // The nearest track is fed by the plot's own radar (radar 0 has applied plots on it); a held
+    // plot of that radar is used all the same.
     case(
-        dj,
+        with(D_UNASSIGNED, KEY),
         p,
+        0,
+        SplitStats {
+            reject_ignored_feeding: 1,
+            ..s()
+        },
+    );
+    // A radar that is not a site of the fusion has no scan period; a plot that cannot be
+    // converted is unusable.
+    case(
+        with(D_UNASSIGNED, KEY),
+        p,
+        7,
         SplitStats {
             reject_ignored_unusable: 1,
             ..s()
         },
     );
-    let (mut dj, p) = rejected(D_UNASSIGNED, RJ_GATE, KEY, 8, -900.0);
-    dj.rej.cov = [f32::NAN; 3];
+    let bad = RadarPlot {
+        range_m: f64::NAN,
+        ..p
+    };
     case(
-        dj,
-        p,
+        with(D_UNASSIGNED, KEY),
+        bad,
+        1,
         SplitStats {
             reject_ignored_unusable: 1,
             ..s()
         },
     );
     // An applied plot is none of these, and is not counted here at all.
-    let (dj, p) = rejected(D_APPLY, RJ_GATE, KEY, 8, -900.0);
-    case(dj, p, s());
+    case(with(D_APPLY, KEY), p, 1, s());
     // A plot older than the radar's newest rejected plot on the track is out of order; the one
     // before it was used.
-    let mut f = fed_fusion(&mut out);
-    reject_gate(&mut f, 9, -900.0);
-    reject_gate(&mut f, 8, -900.0);
+    let mut f = fed_fusion(&mut output_new(1 << 12));
+    reject_far(&mut f, 9, -2500.0);
+    reject_far(&mut f, 8, -2500.0);
     let st = fusion_split_stats(&f);
     assert_eq!(
-        (st.reject_used_gate, st.reject_ignored_out_of_order),
+        (st.reject_used_unassigned, st.reject_ignored_out_of_order),
         (1, 1)
     );
     assert_eq!(run_of(&f, 1), 1);
     // The detector off: nothing is counted and nothing fails.
     fusion_set_radar_split(&mut f, false, false);
-    reject_gate(&mut f, 10, -900.0);
+    reject_far(&mut f, 10, -2500.0);
     assert_eq!(fusion_split_stats(&f), SplitStats::default());
 }
 
 // REQ: OA-TRK-431
 #[test]
-fn a_full_evidence_table_ignores_the_plot_of_a_track_it_has_no_room_for() {
+fn a_held_plot_of_the_feeding_radar_is_used_and_an_unassigned_one_is_not() {
+    let mut f = fed_fusion(&mut output_new(1 << 12));
+    let p = plot_off(&f, 0, 8 * SCAN, 0.0, -2500.0);
+    note_rejected_plot(&mut f, &decision(D_HELD, KEY, &p), 0, &p);
+    let st = fusion_split_stats(&f);
+    assert_eq!((st.reject_used_held, st.reject_ignored_feeding), (1, 0));
+    note_rejected_plot(&mut f, &decision(D_UNASSIGNED, KEY, &p), 0, &p);
+    assert_eq!(fusion_split_stats(&f).reject_ignored_feeding, 1);
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn a_full_evidence_table_sweeps_the_tracks_without_a_record_and_then_refuses() {
     let mut out = output_new(1 << 12);
     let mut f = fed_fusion(&mut out);
-    let mut k = KEY_RADAR_BASE + 10_000;
-    while f.split_evidence.insert(k, SplitEvidence::new()) {
-        k += 1;
+    // Entries of tracks with no record are swept, once a bucket, to make room.
+    {
+        let st = f.split.as_mut().unwrap();
+        for k in 0..SPLIT_EVIDENCE_MAX as u32 {
+            assert!(st
+                .evidence
+                .insert(KEY_RADAR_BASE + 10_000 + k, SplitEvidence::new()));
+        }
     }
-    assert!(!f.split_evidence.contains_key(&KEY));
-    reject_gate(&mut f, 8, -900.0);
-    let st = fusion_split_stats(&f);
-    assert_eq!((st.reject_ignored_table_full, st.reject_used_gate), (1, 0));
-    assert!(!f.split_evidence.contains_key(&KEY));
+    reject_far(&mut f, 8, -2500.0);
+    assert_eq!(f.split.as_ref().unwrap().evidence.len(), 1);
+    assert_eq!(fusion_split_stats(&f).reject_ignored_table_full, 0);
+    // Entries of tracks that have a record are kept: the table is full for a new track.
+    let mut g = fed_fusion(&mut out);
+    {
+        let st = g.split.as_mut().unwrap();
+        for k in 0..SPLIT_EVIDENCE_MAX as u32 {
+            let key = KEY_RADAR_BASE + 10_000 + k;
+            assert!(st.table.insert(key, TrackSplit::new()));
+            assert!(st.evidence.insert(key, SplitEvidence::new()));
+        }
+    }
+    reject_far(&mut g, 8, -2500.0);
+    let st = fusion_split_stats(&g);
+    assert_eq!(
+        (st.reject_ignored_table_full, st.reject_used_unassigned),
+        (1, 0)
+    );
+    assert!(!g.split.as_ref().unwrap().evidence.contains_key(&KEY));
 }
 
 // REQ: OA-TRK-431
@@ -938,40 +998,35 @@ fn a_full_evidence_table_ignores_the_plot_of_a_track_it_has_no_room_for() {
 fn a_plot_within_reach_of_the_prediction_ends_the_run_and_is_counted() {
     let mut out = output_new(1 << 12);
     let mut f = fed_fusion(&mut out);
-    reject_gate(&mut f, 8, -900.0);
-    reject_gate(&mut f, 9, -900.0);
-    // 50 m from the prediction: a plot that lies on the track, though the gate left it out.
-    reject_gate(&mut f, 10, -50.0);
-    assert_eq!(run_of(&f, 1), 0);
-    let st = fusion_split_stats(&f);
-    assert_eq!((st.reject_used_gate, st.reject_ended_runs), (3, 1));
-    // The next three make a run again, from nothing.
-    reject_gate(&mut f, 11, -900.0);
+    // A round of radar 0's applied plots and radar 1's rejected plot, which lies 2,500 m from the
+    // prediction twice and then 50 m: a plot that lies on the track, though no track took it.
+    for (i, north) in [(8, -2500.0), (9, -2500.0), (10, -50.0), (11, -2500.0)] {
+        feed_radar_0(&mut f, i, i + 1, &mut out);
+        reject_far(&mut f, i, north);
+        if i == 10 {
+            assert_eq!(run_of(&f, 1), 0);
+            let st = fusion_split_stats(&f);
+            assert_eq!((st.reject_used_unassigned, st.reject_ended_runs), (3, 1));
+        }
+    }
+    // The next makes a run again, from nothing.
     assert_eq!(run_of(&f, 1), 1);
 }
 
 // REQ: OA-TRK-431
 #[test]
-fn a_radar_whose_plot_is_applied_gives_no_evidence_and_the_fifth_radar_is_counted() {
+fn a_radar_whose_plot_is_applied_gives_no_evidence_and_its_run_ends() {
     let mut out = output_new(1 << 12);
     let mut f = fed_fusion(&mut out);
     for i in 8..11 {
-        reject_gate(&mut f, i, -900.0);
+        feed_radar_0(&mut f, i, i + 1, &mut out);
+        reject_far(&mut f, i, -2500.0);
     }
     assert_eq!(run_of(&f, 1), 3);
     // A plot of radar 1 is applied to the track: it feeds it now, and its run ends.
     apply(&mut f, 1, &path_plot(1, 11, 0.0), &mut out);
     assert_eq!(run_of(&f, 1), 0);
-    // Four more radars' runs: the fifth takes the place of the radar silent longest.
-    let (dj, p) = rejected(D_UNASSIGNED, RJ_GATE, KEY, 12, -900.0);
-    for radar in [2usize, 3, 4, 5] {
-        let mut p = p;
-        p.time_ns += radar as i64;
-        note_rejected_plot(&mut f, &dj, radar, &p);
-    }
-    // Radars 2 to 5 are not sites of this fusion, so none has a period: all four are unusable.
-    assert_eq!(fusion_split_stats(&f).reject_ignored_unusable, 4);
-    assert_eq!(fusion_split_stats(&f).reject_evidence_evicted, 0);
+    assert!(record(&f).is_fed_by(1));
 }
 
 // REQ: OA-TRK-431
@@ -995,38 +1050,38 @@ fn late_plots_are_counted_where_they_are_dropped_and_are_never_evidence() {
     fusion_advance(&mut f, 1_000 * SCAN, &mut out);
     assert_eq!(f.stats.late, 2);
     assert_eq!(fusion_split_stats(&f).reject_ignored_late, 2);
-    assert!(f.split_evidence.is_empty() && f.split.as_ref().unwrap().table.is_empty());
+    let st = f.split.as_ref().unwrap();
+    assert!(st.evidence.is_empty() && st.table.is_empty());
 }
 
 // REQ: OA-TRK-431
 #[test]
 fn a_restore_the_switch_off_and_a_coast_clear_the_flag_with_the_evidence_present() {
     let mut out = output_new(1 << 12);
-    // Restored: the checkpoint holds the mark, the new fusion's detector has neither record nor
-    // evidence, so the mark is cleared and the evidence gone.
+    // Restored: the checkpoint holds the mark, the detector's table and evidence are new.
     let f = raised_by_evidence(&mut out);
     assert_eq!(run_of(&f, 1), 3);
     let checkpoint = crate::tracker_checkpoint(fusion_tracker(&f)).unwrap();
     let mut g = raised_by_evidence(&mut out);
     fusion_restore_tracker(&mut g, checkpoint);
     assert_eq!(marks(&g), 0);
-    assert!(g.split_evidence.is_empty() && g.split.as_ref().unwrap().table.is_empty());
-    assert!(g.split.as_ref().unwrap().flagged.is_empty());
+    let st = g.split.as_ref().unwrap();
+    assert!(st.evidence.is_empty() && st.table.is_empty() && st.flagged.is_empty());
     // Switched off, and on again: the mark is cleared and the evidence is new.
     let mut g = raised_by_evidence(&mut out);
     fusion_set_radar_split(&mut g, false, false);
     assert_eq!(marks(&g), 0);
-    assert!(g.split_evidence.is_empty());
+    assert!(g.split.is_none());
     let mut g = raised_by_evidence(&mut out);
     fusion_set_radar_split(&mut g, true, false);
     assert_eq!(marks(&g), 0);
-    assert!(g.split_evidence.is_empty());
+    assert!(g.split.as_ref().unwrap().evidence.is_empty());
     // A coast: radar 0, the one feeding the track, last spoke at 156 s. Radar 1's rejected plots
     // go on (to 181 s), so the evidence is fresh at 192 s; the track is flagged at 192 s exactly
     // and not a millisecond after, when radar 0 has been silent past three scans.
     let mut g = raised_by_evidence(&mut out);
     for round in 11..16 {
-        reject_gate(&mut g, round, -900.0);
+        reject_far(&mut g, round, -2500.0);
     }
     assert_eq!(run_of(&g, 1), 3);
     let last0 = 13 * SCAN;
@@ -1048,66 +1103,26 @@ fn a_restore_the_switch_off_and_a_coast_clear_the_flag_with_the_evidence_present
 
 // REQ: OA-TRK-431
 #[test]
-fn the_evidence_table_is_in_the_footprint_whether_or_not_the_detector_is_on() {
-    let f = fusion();
+fn the_evidence_table_is_in_the_footprint_only_with_the_detector_on() {
+    let mut f = fusion();
     let slot = core::mem::size_of::<Option<(u32, SplitEvidence)>>();
-    let slots = f.split_evidence.slots.len();
-    assert_eq!(slots, 2 * SPLIT_RECORDS_MAX);
-    let mut g = fusion();
-    g.split_evidence = FixedMap::new(2);
-    let small = g.split_evidence.slots.len();
-    assert!(small < slots);
-    assert_eq!(
-        fusion_network_owned_bytes(&f) - fusion_network_owned_bytes(&g),
-        ((slots - small) * slot) as u64
-    );
-    // The same with the detector off: the table is made with the fusion, so the detector's own
-    // difference between on and off is what it was (the table and the list of raised keys).
-    let mut h = fusion();
-    fusion_set_radar_split(&mut h, false, false);
-    assert_eq!(h.split_evidence.slots.len(), slots);
-    assert_eq!(
-        fusion_network_owned_bytes(&f) - fusion_network_owned_bytes(&h),
-        6_553_600 + 4 * SPLIT_RECORDS_MAX as u64
-    );
-    // 336 bytes a slot and 8,192 slots: 2,752,512 bytes.
-    assert_eq!(slot, 336);
-    assert_eq!(slot * slots, 2_752_512);
+    let slots = f.split.as_ref().unwrap().evidence.slots.len();
+    assert_eq!(slots, 2 * SPLIT_EVIDENCE_MAX);
+    // 176 bytes a slot and 2,048 slots: 360,448 bytes.
+    assert_eq!(slot, 176);
+    assert_eq!(slot * slots, 360_448);
+    let on = fusion_network_owned_bytes(&f);
+    fusion_set_radar_split(&mut f, false, false);
+    let off = fusion_network_owned_bytes(&f);
+    assert_eq!(on - off, 6_553_600 + 360_448 + 4 * SPLIT_RECORDS_MAX as u64);
 }
 
 // REQ: OA-TRK-431
 #[test]
-fn a_decision_holds_32_bytes_more_for_the_rejection() {
-    // The decision as it was before the rejection was added to it.
-    #[allow(dead_code)]
-    struct Before {
-        kind: u8,
-        key: u32,
-        how: u8,
-        m: Measurement,
-        resid: Option<Residual>,
-    }
-    assert_eq!(core::mem::size_of::<Rej>(), 32);
-    assert_eq!(
-        core::mem::size_of::<Decision>() - core::mem::size_of::<Before>(),
-        32
-    );
-    // Each source's decision list and hard list are counted at their capacity
-    // (`fusion_network_owned_bytes`), so each of their slots counts these bytes: 64 a plot of the
-    // source's bucket.
-}
-
-// REQ: OA-TRK-431
-#[test]
-fn the_nearest_rejecting_track_is_kept_and_a_gating_track_ends_the_choice() {
-    assert!(rej_replaces(RJ_NONE, f32::INFINITY, 50.0));
-    // A nearer track replaces the held one; one as near or farther does not.
-    assert!(rej_replaces(RJ_GATE, 40.0, 39.0));
-    assert!(!rej_replaces(RJ_GATE, 40.0, 40.0));
-    assert!(!rej_replaces(RJ_GATE, 40.0, 41.0));
-    // Once a track has gated the plot, none replaces that, nearer or not.
-    assert!(!rej_replaces(RJ_GATED, 40.0, 1.0));
-    assert!(!rej_replaces(RJ_HELD, 40.0, 1.0));
+fn the_reject_adds_the_bias_twice_to_the_covariance() {
+    let r = split_reject([1.0, -2.0], [10.0, 3.0, 20.0], [100.0, 7.0, 200.0]);
+    assert_eq!(r.resid_m, [1.0, -2.0]);
+    assert_eq!(r.cov, [210.0, 17.0, 420.0]);
 }
 
 // REQ: OA-TRK-431
@@ -1147,7 +1162,6 @@ fn the_offset_of_a_plot_from_the_prediction_and_the_sum_of_their_covariances() {
         "{east} {north}"
     );
     assert_eq!(cov, [110.0, 25.0, 430.0]);
-    // A plot south-west is negative on both axes.
     let m = Measurement {
         lat_e7: 421_490_000,
         lon_e7: -879_010_000,
@@ -1157,68 +1171,121 @@ fn the_offset_of_a_plot_from_the_prediction_and_the_sum_of_their_covariances() {
     assert!(east < -82.0 && north < -111.0, "{east} {north}");
 }
 
-// REQ: OA-TRK-431
-#[test]
-fn the_offset_is_tested_on_its_covariance_with_the_bias_added_twice() {
-    // The plot (range 50 km, azimuth 90): the bias covariance is 2,500 m^2 east and 1,903.8 north,
-    // twice that added to 1e4 each: 15,000 east and 13,807.6 north. The limit 18.4 is an offset of
-    // 525.4 m east and 504.1 m north.
-    let ends = |east: f32, north: f32| {
-        let mut f = fed_fusion(&mut output_new(1 << 12));
-        let (mut dj, p) = rejected(D_UNASSIGNED, RJ_GATE, KEY, 8, 0.0);
-        dj.rej.resid = [east, north];
-        note_rejected_plot(&mut f, &dj, 1, &p);
-        (run_of(&f, 1), fusion_split_stats(&f).reject_ended_runs)
-    };
-    assert_eq!(ends(520.0, 0.0), (0, 1));
-    assert_eq!(ends(530.0, 0.0), (1, 0));
-    assert_eq!(ends(0.0, 500.0), (0, 1));
-    assert_eq!(ends(0.0, 510.0), (1, 0));
+fn track_at(key: u32, rho: f64, az: f64) -> TrackAt {
+    TrackAt {
+        key,
+        rho,
+        az,
+        ground: rho,
+        sigma: 0.0,
+    }
 }
 
 // REQ: OA-TRK-431
 #[test]
-fn the_bias_cross_term_enters_the_offset_test_at_45_degrees() {
-    // At azimuth 45 and range 50 km the bias covariance is 2,201.9 east and north and 298.1 across;
-    // twice that on 1e4 each gives 14,403.8 and 596.2, and an offset the same east and north is
-    // apart above 371.5 m.
-    let ends = |x: f32| {
-        let mut f = fed_fusion(&mut output_new(1 << 12));
-        let (mut dj, mut p) = rejected(D_UNASSIGNED, RJ_GATE, KEY, 8, 0.0);
-        p.az_deg = 45.0;
-        dj.rej.resid = [x, x];
-        note_rejected_plot(&mut f, &dj, 1, &p);
-        run_of(&f, 1)
+fn the_window_is_three_nautical_miles_or_three_times_the_95_percent_error() {
+    let s = RadarSite {
+        sigma_range_m: 70.0,
+        sigma_az_deg: 0.08,
+        ..SITE
     };
-    assert_eq!(ends(368.0), 0);
-    assert_eq!(ends(375.0), 1);
+    // Near: the error is small, the window is 3 NM.
+    assert_eq!(evidence_window_m(&s, 50_000.0), 5_556.0);
+    // At 600 km the cross-range sigma is 0.08 degrees of 600 km = 837.8 m: 3 x 2 x 837.8 = 5,027 m,
+    // still under 3 NM; at 800 km it is 1,117 m: 6,702 m.
+    let near = evidence_window_m(&s, 600_000.0);
+    assert_eq!(near, 5_556.0);
+    let far = evidence_window_m(&s, 800_000.0);
+    assert!((far - 6_702.0).abs() < 1.0, "{far}");
+    // The range error counts when it is the larger.
+    let big = RadarSite {
+        sigma_range_m: 1_500.0,
+        ..s
+    };
+    assert_eq!(evidence_window_m(&big, 50_000.0), 9_000.0);
 }
 
 // REQ: OA-TRK-431
 #[test]
-fn the_plots_not_applied_take_a_place_in_the_events_and_a_full_list_is_counted() {
-    let mut out = output_new(1 << 12);
-    // Three plots far apart, none near a track: all three are unassigned and are told to the
-    // detector. The list has room for one event: the other two are counted as refused.
+fn the_nearest_track_is_found_in_the_window_and_the_plots_that_end_here_are_counted() {
     let mut f = fusion();
-    f.evs = Vec::with_capacity(1);
-    let cap = f.evs.capacity();
-    let plots: Vec<RadarPlot> = [(20_000.0, 10.0), (40_000.0, 100.0), (60_000.0, 200.0)]
+    let tracks = [
+        track_at(KEY + 2, 50_000.0, 90.05),
+        track_at(KEY + 1, 50_000.0, 90.01),
+        track_at(KEY_RADAR_BASE - 1, 50_000.0, 90.0),
+        track_at(KEY + 3, 50_000.0, 91.0),
+    ];
+    let p = plot_at(50_000.0, 90.0);
+    let s = SITE;
+    let mut searched = 0;
+    let near = |f: &mut Fusion, pairs: &[Pair], searched: &mut usize, p: &RadarPlot| {
+        nearest_track(f, &tracks, pairs, 0, p, (&NO_BIAS, &s), searched)
+    };
+    // The nearest radar-only track: the address track and the farther ones are not taken.
+    assert_eq!(near(&mut f, &[], &mut searched, &p), Some(KEY + 1));
+    assert_eq!(searched, 1);
+    // 3 NM is 5,556 m: a track 5,500 m out is in, one 5,600 m out is not.
+    let edge = |d: f64| [track_at(KEY + 4, 50_000.0 + d, 90.0)];
+    let at =
+        |f: &mut Fusion, d: f64| nearest_track(f, &edge(d), &[], 0, &p, (&NO_BIAS, &s), &mut 0);
+    assert_eq!(at(&mut f, 5_500.0), Some(KEY + 4));
+    assert_eq!(at(&mut f, 5_600.0), None);
+    assert_eq!(fusion_split_stats(&f).reject_ignored_no_track, 1);
+    // A plot some track gated is not a gate rejection: counted as lost to another's assignment.
+    let pair = Pair {
+        track: 0,
+        plot: 0,
+        cost: 1.0,
+    };
+    assert_eq!(near(&mut f, &[pair], &mut searched, &p), None);
+    assert_eq!(fusion_split_stats(&f).reject_ignored_lost_assignment, 1);
+    // Another plot's pair does not count.
+    let other = Pair { plot: 1, ..pair };
+    assert_eq!(near(&mut f, &[other], &mut searched, &p), Some(KEY + 1));
+    // The search limit is 16 a bucket: the 17th is counted and not searched.
+    let mut n = 0;
+    for _ in 0..20 {
+        n += usize::from(near(&mut f, &[], &mut searched, &p).is_some());
+    }
+    assert_eq!(searched, EVIDENCE_SEARCH_MAX);
+    assert_eq!(n, EVIDENCE_SEARCH_MAX - 2);
+    assert_eq!(
+        fusion_split_stats(&f).reject_ignored_search_cap,
+        20 - (EVIDENCE_SEARCH_MAX as u64 - 2)
+    );
+    // Off: nothing is searched.
+    fusion_set_radar_split(&mut f, false, false);
+    assert_eq!(near(&mut f, &[], &mut 0, &p), None);
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn a_plot_no_track_took_reaches_the_evidence_through_the_whole_association() {
+    let mut out = output_new(1 << 12);
+    let mut f = fed_fusion(&mut out);
+    // Radar 1's plots 900 m north of the track, in one bucket: no track gates them, the nearest
+    // track is the one fed by radar 0, and each is an event. The list has room for one: the other
+    // two are counted as refused.
+    let t = 8 * SCAN + 1_000_000_000;
+    let plots: Vec<RadarPlot> = [0i64, 1, 2]
         .iter()
-        .enumerate()
-        .map(|(i, &(range_m, az_deg))| RadarPlot {
-            time_ns: 10_000_000_000 + i as i64 * 1_000_000,
-            ..plot_at(range_m, az_deg)
-        })
+        .map(|i| plot_off(&f, 1, t + i * 1_000_000, 0.0, -2500.0 - 1000.0 * *i as f64))
         .collect();
-    fusion_plots(&mut f, 0, &plots);
+    f.evs = Vec::with_capacity(1);
+    let cap = f.evs.capacity() as u64;
+    fusion_plots(&mut f, 1, &plots);
     fusion_advance(&mut f, 1_000_000_000_000, &mut out);
-    assert_eq!(f.stats.scratch_full, 3 - cap as u64);
+    assert_eq!(f.stats.scratch_full, 3 - cap);
+    let st = fusion_split_stats(&f);
+    assert_eq!(
+        st.reject_used_unassigned + st.reject_ignored_no_record,
+        cap.min(3)
+    );
     // With the detector off none of them is an event.
-    let mut g = fusion();
+    let mut g = fed_fusion(&mut out);
     fusion_set_radar_split(&mut g, false, false);
     g.evs = Vec::with_capacity(1);
-    fusion_plots(&mut g, 0, &plots);
+    fusion_plots(&mut g, 1, &plots);
     fusion_advance(&mut g, 1_000_000_000_000, &mut out);
     assert_eq!(g.stats.scratch_full, 0);
 }

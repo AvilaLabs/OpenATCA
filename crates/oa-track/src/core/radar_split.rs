@@ -60,6 +60,10 @@ pub const SPLIT_RAISE_CHI2: f64 = 18.4;
 /// Rejected plots of one radar in a row, apart from the track and agreeing with one another, that
 /// make evidence of a second object.
 pub const SPLIT_REJECT_PLOTS: u8 = 3;
+/// Tracks with rejected-plot evidence at once.
+pub const SPLIT_EVIDENCE_MAX: usize = 1024;
+/// Radars whose rejected plots are remembered per track.
+pub const SPLIT_EVIDENCE_RADARS: usize = 2;
 /// Radars remembered per track.
 pub const SPLIT_RADAR_SLOTS: usize = 4;
 /// Tracks with a record at once, whatever the tracker's capacity.
@@ -257,7 +261,7 @@ const FREE_RUN: RejRun = RejRun {
 /// from the applied-plot record ([`TrackSplit`]), which a rejected plot never changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SplitEvidence {
-    runs: [RejRun; SPLIT_RADAR_SLOTS],
+    runs: [RejRun; SPLIT_EVIDENCE_RADARS],
 }
 
 impl Default for SplitEvidence {
@@ -269,7 +273,7 @@ impl Default for SplitEvidence {
 impl SplitEvidence {
     pub const fn new() -> Self {
         SplitEvidence {
-            runs: [FREE_RUN; SPLIT_RADAR_SLOTS],
+            runs: [FREE_RUN; SPLIT_EVIDENCE_RADARS],
         }
     }
 
@@ -400,7 +404,7 @@ impl SplitEvidence {
     /// The radars whose run is [`SPLIT_REJECT_PLOTS`] long and not silent for more than
     /// [`CODE_SILENT_SCANS`] of their scans at `now_ns`, lowest radar first.
     fn full_runs(&self, now_ns: i64) -> impl Iterator<Item = u16> + '_ {
-        let mut full: [u16; SPLIT_RADAR_SLOTS] = [FREE_RADAR; SPLIT_RADAR_SLOTS];
+        let mut full: [u16; SPLIT_EVIDENCE_RADARS] = [FREE_RADAR; SPLIT_EVIDENCE_RADARS];
         for (slot, run) in full.iter_mut().zip(self.runs.iter()) {
             let hold = i64::from(run.period_ms)
                 .saturating_mul(CODE_SILENT_SCANS)
@@ -619,6 +623,11 @@ impl TrackSplit {
     pub(crate) fn newest_pos(&self, radar: u16) -> Option<[f32; 2]> {
         let fit = self.slots.iter().find(|s| s.radar == radar)?;
         fit.held().last().map(|p| p.pos)
+    }
+
+    /// Whether `radar` has applied plots on the track that have not gone silent.
+    pub fn is_fed_by(&self, radar: u16) -> bool {
+        self.slots.iter().any(|s| s.radar == radar && s.len > 0)
     }
 
     /// Radars with a slot in use.
@@ -1980,9 +1989,9 @@ mod tests {
 
     // REQ: OA-TRK-431
     #[test]
-    fn a_fifth_radar_takes_the_place_of_the_radar_silent_longest() {
+    fn a_third_radar_takes_the_place_of_the_radar_silent_longest() {
         let mut e = SplitEvidence::new();
-        for (i, r) in [5u16, 3, 4, 6].into_iter().enumerate() {
+        for (i, r) in [5u16, 3].into_iter().enumerate() {
             assert_eq!(
                 e.note(r, i as i64 * S, P, &rej(900.0)),
                 (RejectNote::Run(1), false)
