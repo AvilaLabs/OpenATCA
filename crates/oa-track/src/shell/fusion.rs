@@ -99,7 +99,10 @@ use crate::radar::{
     site_check, Bias, Converted, RadarError, RadarGeom, RadarPlot, RadarSite, FT_M, NONE_ALT,
     NONE_CODE, NO_BIAS,
 };
-use crate::radar_split::{bias_cov, SplitEdge, SplitPlot, TrackSplit, SPLIT_RECORDS_MAX};
+use crate::radar_split::{
+    bias_cov, RejectNote, SplitEdge, SplitEvidence, SplitPlot, SplitReject, TrackSplit,
+    SPLIT_RECORDS_MAX,
+};
 use crate::registration::{
     reg_bias, reg_new_with, reg_offer, reg_predict, reg_residual, reg_sample, RegSample, RegState,
     Residual,
@@ -766,6 +769,53 @@ struct Decision {
     how: u8,
     m: Measurement,
     resid: Option<Residual>,
+    /// What a plot that was not applied tells of the track nearest it (OA-TRK-431).
+    rej: Rej,
+}
+
+/// No track was tested against the plot.
+const RJ_NONE: u8 = 0;
+/// The nearest track the plot was tested against rejected it at the gate.
+const RJ_GATE: u8 = 1;
+/// Some track gated the plot and the assignment went elsewhere: not a gate rejection.
+const RJ_GATED: u8 = 2;
+/// The plot was held for ambiguity against the track it was assigned to.
+const RJ_HELD: u8 = 3;
+
+/// The residual of a plot that association did not apply against the prediction of the track
+/// nearest it, for the radars-split detector's rejected-plot evidence. A7.2: transient, 32 bytes
+/// in each [`Decision`] (and in each entry of a radar's hard list).
+#[derive(Debug, Clone, Copy)]
+struct Rej {
+    kind: u8,
+    key: u32,
+    /// The horizontal chi-square of the plot against that track (the nearest is the least).
+    dh: f32,
+    /// East and north of the plot from the track's predicted position, metres.
+    resid: [f32; 2],
+    /// Covariance `[ee, en, nn]`, m^2: the plot's and the prediction's.
+    cov: [f32; 3],
+}
+
+const NO_REJ: Rej = Rej {
+    kind: RJ_NONE,
+    key: NO_ADDR,
+    dh: f32::INFINITY,
+    resid: [0.0; 2],
+    cov: [0.0; 3],
+};
+
+/// The residual of `conv`'s plot against the prediction `row`, as [`Rej`] holds it: the offset
+/// east and north, and the sum of the two covariances.
+fn plot_offset(row: &OutRow, m: &Measurement) -> ([f64; 2], [f64; 3]) {
+    let frame = frame_new(f64::from(row.lat_e7) / 1.0e7, f64::from(row.lon_e7) / 1.0e7);
+    let (x, y) = project(
+        &frame,
+        f64::from(m.lat_e7) / 1.0e7,
+        f64::from(m.lon_e7) / 1.0e7,
+    );
+    let (z, p) = (cov_f64(m.pos_cov_m2), cov_f64(row.pos_cov_m2));
+    ([x, y], [z[0] + p[0], z[1] + p[1], z[2] + p[2]])
 }
 
 /// One candidate pair's by-products, kept so the winner needs no recomputation. A7.2: transient.
@@ -930,6 +980,12 @@ pub struct Fusion {
     /// `code_conflict_table_full` and reads as unchecked ([`fusion_code_check`]).
     codes: FixedMap<u32, TrackCodes>,
     codes_max: usize,
+    /// Per radar-only track with a record in the radars-split detector: each radar's run of plots
+    /// that association rejected near the track ([`crate::radar_split::SplitEvidence`]),
+    /// kept apart from the applied-plot record. At most [`SPLIT_RECORDS_MAX`] entries, one per
+    /// record, swept with the records. Made with the fusion whether or not the detector is on, so
+    /// that the footprint the detector adds when on ([`fusion_split_bytes`]) is what it was.
+    split_evidence: FixedMap<u32, SplitEvidence>,
     /// The radars-split detector ([`crate::radar_split`]): on from `fusion_new`, flagging only, and
     /// then it costs one fixed table and one prediction per applied plot of a radar-only track.
     /// [`fusion_set_radar_split`] turns it off, or on with freeing.
@@ -1164,6 +1220,7 @@ fn fusion_new_profile(
         codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
         codes_max: CODE_RECORDS_MAX,
         split: Some(split_state_new(false)),
+        split_evidence: FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2)),
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
@@ -1276,6 +1333,9 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     let (codes_addr, codes_slots) = fixed_map_buffer(&f.codes);
     let _ = codes_addr;
     add::<Option<(u32, TrackCodes)>>(&mut total, codes_slots);
+    let (evidence_addr, evidence_slots) = fixed_map_buffer(&f.split_evidence);
+    let _ = evidence_addr;
+    add::<Option<(u32, SplitEvidence)>>(&mut total, evidence_slots);
     if let Some(split) = &f.split {
         let (split_addr, split_slots) = fixed_map_buffer(&split.table);
         let _ = split_addr;
@@ -1880,6 +1940,10 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
         pi = p_end;
         if bucket <= f.done_bucket {
             f.stats.late += (adsb.len() + plots.len()) as u64;
+            if let Some(st) = f.split.as_mut() {
+                st.rejects.ignored_late =
+                    st.rejects.ignored_late.saturating_add(plots.len() as u64);
+            }
             continue;
         }
         f.done_bucket = bucket;
@@ -2300,6 +2364,7 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
         how: HOW_ASSOC,
         m: blank,
         resid: None,
+        rej: NO_REJ,
     };
     // At most `plots.len()` (below `RADAR_PLOTS_MAX`) of each list below.
     dec.clear();
@@ -2533,6 +2598,7 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
                 how: HOW_HARD,
                 m: c.m,
                 resid,
+                rej: NO_REJ,
             },
         ));
     }
@@ -2970,6 +3036,24 @@ fn assoc_plot(
                 cost,
             });
             ra.infos.push(PairInfo { m, row });
+            // A track gated the plot: if it ends unassigned it lost the assignment, which is not
+            // a rejection at the gate.
+            if let Some(d) = ra.dec.get_mut(j) {
+                d.rej.kind = RJ_GATED;
+            }
+        } else if let Some(d) = ra.dec.get_mut(j) {
+            // Of the tracks that rejected the plot at the gate, the one it lies nearest.
+            let dh = pc.dh as f32;
+            if d.rej.kind == RJ_NONE || (d.rej.kind == RJ_GATE && dh < d.rej.dh) {
+                let ([east, north], c) = plot_offset(&row, &conv.m);
+                d.rej = Rej {
+                    kind: RJ_GATE,
+                    key: t.key,
+                    dh,
+                    resid: [east as f32, north as f32],
+                    cov: c.map(|v| v as f32),
+                };
+            }
         }
     }
     f.cand_buf = cand;
@@ -3316,6 +3400,14 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
                 f.stats.held += 1;
                 if let Some(d) = dec.get_mut(j) {
                     d.kind = D_HELD;
+                    let ([east, north], c) = plot_offset(&info.row, &info.m);
+                    d.rej = Rej {
+                        kind: RJ_HELD,
+                        key,
+                        dh: 0.0,
+                        resid: [east as f32, north as f32],
+                        cov: c.map(|v| v as f32),
+                    };
                 }
                 held = true;
                 action = FORENSIC_HELD;
@@ -3424,6 +3516,7 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
                 how: HOW_ASSOC,
                 m: info.m,
                 resid,
+                rej: NO_REJ,
             };
         }
         f.stats.applied_assoc += 1;
@@ -3852,12 +3945,24 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
         };
         full += u64::from(!push_within(&mut evs, ev));
     }
+    let split_on = f.split.is_some();
     for (r, rs) in f.rscratch.iter().enumerate() {
         for (j, dj) in rs.dec.iter().enumerate() {
             if dj.kind == D_APPLY {
                 let ev = Ev {
                     t: dj.m.toa_ns,
                     src: 1,
+                    radar: r,
+                    idx: r * 1_000_000 + j,
+                };
+                full += u64::from(!push_within(&mut evs, ev));
+            } else if split_on {
+                // A plot not applied is told to the radars-split detector in its turn, after the
+                // applied plots of the same time.
+                let Some(p) = rs.plots.get(j) else { continue };
+                let ev = Ev {
+                    t: p.time_ns,
+                    src: 2,
                     radar: r,
                     idx: r * 1_000_000 + j,
                 };
@@ -3887,7 +3992,11 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             let (Some(&dj), Some(&p)) = (rs.dec.get(j), rs.plots.get(j)) else {
                 continue;
             };
-            apply_plot(f, &dj, e.radar, &p, out);
+            if e.src == 2 {
+                note_rejected_plot(f, &dj, e.radar, &p);
+            } else {
+                apply_plot(f, &dj, e.radar, &p, out);
+            }
         }
     }
     f.evs = evs;
@@ -3993,6 +4102,28 @@ struct SplitState {
     table_full: u64,
     freed_plots: u64,
     sweeps: u64,
+    rejects: RejectCounts,
+}
+
+/// What became of the plots that association did not apply, for the radars-split detector's
+/// rejected-plot evidence ([`SplitStats`] names each).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct RejectCounts {
+    used_gate: u64,
+    used_held: u64,
+    ignored_late: u64,
+    ignored_invalid: u64,
+    ignored_capacity: u64,
+    ignored_addressed: u64,
+    ignored_no_track: u64,
+    ignored_lost_assignment: u64,
+    ignored_other_track: u64,
+    ignored_no_record: u64,
+    ignored_unusable: u64,
+    ignored_out_of_order: u64,
+    ignored_table_full: u64,
+    ended_runs: u64,
+    evidence_evicted: u64,
 }
 
 /// What the radars-split detector has counted. All zero while it is off.
@@ -4010,6 +4141,40 @@ pub struct SplitStats {
     /// Sweeps of the table for records of tracks that are gone, at most one per bucket and made
     /// only when a plot of a track with no record finds the table full.
     pub sweeps: u64,
+    /// Plots association gate-rejected near a radar-only track with a record that were noted to
+    /// its rejected-plot evidence.
+    pub reject_used_gate: u64,
+    /// Plots held for ambiguity against a radar-only track with a record that were noted to its
+    /// rejected-plot evidence.
+    pub reject_used_held: u64,
+    /// Plots not applied that are never evidence, by reason. Dropped as late.
+    pub reject_ignored_late: u64,
+    /// Refused by validation or conversion.
+    pub reject_ignored_invalid: u64,
+    /// Deferred because the association reached a work or pair limit, or the solver refused.
+    pub reject_ignored_capacity: u64,
+    /// A Mode S plot that did not match its address's track, or was a second for it.
+    pub reject_ignored_addressed: u64,
+    /// No track was tested against the plot (none within the coarse window).
+    pub reject_ignored_no_track: u64,
+    /// Some track gated the plot and the assignment went elsewhere.
+    pub reject_ignored_lost_assignment: u64,
+    /// The nearest track is not a radar-only track.
+    pub reject_ignored_other_track: u64,
+    /// The nearest track has no record in the detector.
+    pub reject_ignored_no_record: u64,
+    /// A value that is not finite, a covariance that is not positive definite, or a scan period
+    /// out of range.
+    pub reject_ignored_unusable: u64,
+    /// Older than the radar's newest rejected plot on the track.
+    pub reject_ignored_out_of_order: u64,
+    /// The evidence table had no room for the track.
+    pub reject_ignored_table_full: u64,
+    /// Rejected plots (counted in the two `used` figures) that lay within the prediction's reach
+    /// and so ended their radar's run instead of adding to it.
+    pub reject_ended_runs: u64,
+    /// A radar's run on a track taken over by a fifth radar.
+    pub reject_evidence_evicted: u64,
 }
 
 /// Turns the radars-split detector ([`crate::radar_split`]) on or off. On, it raises
@@ -4022,6 +4187,7 @@ pub struct SplitStats {
 /// code-conflict mark is not); a detector that is on raises it again where the paths still differ.
 pub fn fusion_set_radar_split(f: &mut Fusion, on: bool, free_plots: bool) {
     f.split = on.then(|| split_state_new(free_plots));
+    f.split_evidence = FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2));
     tracker_clear_radars_split(&mut f.tracker);
     f.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(f);
 }
@@ -4035,6 +4201,7 @@ pub fn fusion_restore_tracker(f: &mut Fusion, tracker: Tracker) {
     f.tracker = tracker;
     if let Some(free_plots) = f.split.as_ref().map(|s| s.free_plots) {
         f.split = Some(split_state_new(free_plots));
+        f.split_evidence = FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2));
     }
     tracker_clear_radars_split(&mut f.tracker);
 }
@@ -4051,6 +4218,7 @@ fn split_state_new(free_plots: bool) -> SplitState {
         table_full: 0,
         freed_plots: 0,
         sweeps: 0,
+        rejects: RejectCounts::default(),
     }
 }
 
@@ -4074,6 +4242,21 @@ pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
             table_full: s.table_full,
             freed_plots: s.freed_plots,
             sweeps: s.sweeps,
+            reject_used_gate: s.rejects.used_gate,
+            reject_used_held: s.rejects.used_held,
+            reject_ignored_late: s.rejects.ignored_late,
+            reject_ignored_invalid: s.rejects.ignored_invalid,
+            reject_ignored_capacity: s.rejects.ignored_capacity,
+            reject_ignored_addressed: s.rejects.ignored_addressed,
+            reject_ignored_no_track: s.rejects.ignored_no_track,
+            reject_ignored_lost_assignment: s.rejects.ignored_lost_assignment,
+            reject_ignored_other_track: s.rejects.ignored_other_track,
+            reject_ignored_no_record: s.rejects.ignored_no_record,
+            reject_ignored_unusable: s.rejects.ignored_unusable,
+            reject_ignored_out_of_order: s.rejects.ignored_out_of_order,
+            reject_ignored_table_full: s.rejects.ignored_table_full,
+            reject_ended_runs: s.rejects.ended_runs,
+            reject_evidence_evicted: s.rejects.evidence_evicted,
         })
 }
 
@@ -4154,6 +4337,7 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
             st.table.retain(|k, _| tracker_has_key(tracker, *k));
             let table = &st.table;
             st.flagged.retain(|k| table.contains_key(k));
+            f.split_evidence.retain(|k, _| table.contains_key(k));
         }
         if st.table.len() >= st.records_max {
             st.table_full = st.table_full.saturating_add(1);
@@ -4179,7 +4363,17 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
         cov: cov_f64(m.pos_cov_m2),
         bias: bias_cov(p.range_m, p.az_deg),
     };
-    let obs = entry.observe(radar16, m.toa_ns, period_ns, &plot);
+    // A radar that has a plot applied feeds the track: its rejected plots end their run.
+    if let Some(ev) = f.split_evidence.get_mut(&key) {
+        ev.applied(radar16);
+    }
+    let obs = entry.observe_with(
+        radar16,
+        m.toa_ns,
+        period_ns,
+        &plot,
+        f.split_evidence.get(&key),
+    );
     let raised = entry.is_active();
     if obs.evicted {
         st.evicted = st.evicted.saturating_add(1);
@@ -4194,6 +4388,94 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
     }
 }
 
+/// Tells the radars-split detector of a plot that association did not apply, in its turn. A plot
+/// gate-rejected near a radar-only track that has a record, or held for ambiguity against one,
+/// is noted to that track's rejected-plot evidence ([`SplitEvidence`]) with its residual against
+/// the track's prediction. Every other plot is counted by the reason it is no evidence: late
+/// (counted where it is dropped), refused, deferred at a limit, addressed, with no track near,
+/// lost to another plot's assignment, near a track that is not radar-only or has no record.
+/// Changes nothing but the evidence and the counts: no track, mark or gate moves here; the mark is
+/// set only after an applied plot ([`note_plot_residual`]).
+fn note_rejected_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot) {
+    let addressed = f.cfg.use_address && p.addr != NO_ADDR;
+    let period_ns = f.sites.get(radar).map(|s| s.period_ns);
+    let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
+    let Some(st) = f.split.as_mut() else {
+        return;
+    };
+    let counts = &mut st.rejects;
+    let rej = dj.rej;
+    let (used, bump): (bool, &mut u64) = match (dj.kind, rej.kind) {
+        (D_REFUSED, _) => (false, &mut counts.ignored_invalid),
+        (D_DEFERRED, _) => (false, &mut counts.ignored_capacity),
+        (D_MISMATCH, _) => (false, &mut counts.ignored_addressed),
+        (D_APPLY, _) => return,
+        _ if addressed => (false, &mut counts.ignored_addressed),
+        (D_HELD, RJ_HELD) => (true, &mut counts.used_held),
+        (D_UNASSIGNED, RJ_GATE) => (true, &mut counts.used_gate),
+        (D_UNASSIGNED, RJ_GATED) => (false, &mut counts.ignored_lost_assignment),
+        _ => (false, &mut counts.ignored_no_track),
+    };
+    if !used {
+        *bump = bump.saturating_add(1);
+        return;
+    }
+    let key = rej.key;
+    if key < KEY_RADAR_BASE || key == NO_ADDR {
+        counts.ignored_other_track = counts.ignored_other_track.saturating_add(1);
+        return;
+    }
+    let Some(period_ns) = period_ns else {
+        counts.ignored_unusable = counts.ignored_unusable.saturating_add(1);
+        return;
+    };
+    if !st.table.contains_key(&key) {
+        counts.ignored_no_record = counts.ignored_no_record.saturating_add(1);
+        return;
+    }
+    if !f.split_evidence.contains_key(&key) && !f.split_evidence.insert(key, SplitEvidence::new()) {
+        counts.ignored_table_full = counts.ignored_table_full.saturating_add(1);
+        return;
+    }
+    let Some(ev) = f.split_evidence.get_mut(&key) else {
+        counts.ignored_table_full = counts.ignored_table_full.saturating_add(1);
+        return;
+    };
+    // The radar's registration bias at the plot enters twice: the radar that feeds the track
+    // has one too, and its own is of the same size.
+    let bias = bias_cov(p.range_m, p.az_deg);
+    let reject = SplitReject {
+        resid_m: rej.resid.map(f64::from),
+        cov: [
+            f64::from(rej.cov[0]) + 2.0 * bias[0],
+            f64::from(rej.cov[1]) + 2.0 * bias[1],
+            f64::from(rej.cov[2]) + 2.0 * bias[2],
+        ],
+    };
+    let (note, evicted) = ev.note(radar16, p.time_ns, period_ns, &reject);
+    if evicted {
+        counts.evidence_evicted = counts.evidence_evicted.saturating_add(1);
+    }
+    let kept = match note {
+        RejectNote::Run(_) => true,
+        RejectNote::Near => {
+            counts.ended_runs = counts.ended_runs.saturating_add(1);
+            true
+        }
+        RejectNote::Unusable => {
+            counts.ignored_unusable = counts.ignored_unusable.saturating_add(1);
+            false
+        }
+        RejectNote::OutOfOrder => {
+            counts.ignored_out_of_order = counts.ignored_out_of_order.saturating_add(1);
+            false
+        }
+    };
+    if kept {
+        *bump = bump.saturating_add(1);
+    }
+}
+
 /// Clears the radars-split mark of each raised track that no plot of at least two radars has
 /// reached for [`RADAR_DISAGREE_SCANS`] of their scans before `t_ns`, though no plot of its own
 /// arrives, and drops from the list the records that have cleared or gone. Looks at the raised
@@ -4204,11 +4486,12 @@ fn split_expire(f: &mut Fusion, t_ns: i64) {
     };
     let SplitState { table, flagged, .. } = st;
     let tracker = &mut f.tracker;
+    let evidence = &f.split_evidence;
     flagged.retain(|key| {
         let Some(rec) = table.get_mut(key).filter(|r| r.is_active()) else {
             return false;
         };
-        if rec.expire(t_ns) == SplitEdge::Cleared {
+        if rec.expire_with(t_ns, evidence.get(key)) == SplitEdge::Cleared {
             tracker_set_radars_split(tracker, *key, false);
             return false;
         }
@@ -5563,6 +5846,7 @@ mod tests {
             how: HOW_ASSOC,
             m,
             resid: None,
+            rej: NO_REJ,
         };
         let mut out = output_new(16);
         initiate(&mut f, 0, &[plot], &[decision], &mut out);

@@ -27,6 +27,16 @@
 //! plot applied to the track later is the one whose plots a caller that frees them leaves free
 //! ([`TrackSplit::frees`]); the radar that built the track keeps it.
 //!
+//! **Rejected plots.** A plot that association gate-rejected or held as ambiguous, whose nearest
+//! track is this one, is kept apart from the applied plots in a [`SplitEvidence`] of its own: per
+//! radar, its residual against the track's prediction, and a run of such plots that lie apart
+//! from the prediction (chi-square above [`SPLIT_RAISE_CHI2`]) and agree with one another
+//! (chi-square of their difference not above it). The flag may rise on that evidence only when it
+//! holds for [`SPLIT_REJECT_PLOTS`] plots in a row of one radar *and* a different radar has at
+//! least [`SPLIT_OVERLAP_PLOTS`] applied plots on the track whose fit is good. The same
+//! [`SPLIT_PERSIST`] and clearing rules apply, the flag is still set only by the caller after an
+//! applied plot, and a rejected plot never changes the applied-plot record.
+//!
 //! **What this cannot see.** Two aircraft that no two radars both see on one track, and two
 //! aircraft so close, or radars so far, that the difference of the fits is under the plot noise
 //! and bias (the statistic then stays low, which is the honest answer). A raised flag means
@@ -47,6 +57,9 @@ pub const SPLIT_PERSIST: u8 = 3;
 pub const SPLIT_CALM_PLOTS: u8 = 3;
 /// The chi-square (2 degrees of freedom) above which a pair counts as apart: the 1e-4 quantile.
 pub const SPLIT_RAISE_CHI2: f64 = 18.4;
+/// Rejected plots of one radar in a row, apart from the track and agreeing with one another, that
+/// make evidence of a second object.
+pub const SPLIT_REJECT_PLOTS: u8 = 3;
 /// Radars remembered per track.
 pub const SPLIT_RADAR_SLOTS: usize = 4;
 /// Tracks with a record at once, whatever the tracker's capacity.
@@ -186,6 +199,223 @@ impl RadarFit {
     }
 }
 
+/// One rejected plot: its residual against the prediction of the track nearest it, and the
+/// covariance of that residual, `[ee, en, nn]` in m^2 (the plot's, the prediction's and the
+/// radar's bias, the caller's sum).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SplitReject {
+    /// East and north of the plot from the predicted position, metres.
+    pub resid_m: [f64; 2],
+    pub cov: [f64; 3],
+}
+
+/// What one rejected plot did to its radar's run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectNote {
+    /// The plot lies apart from the prediction and agrees with the run before it (or starts one);
+    /// the run is now this many plots long (at most [`SPLIT_REJECT_PLOTS`]).
+    Run(u8),
+    /// The plot lies within the prediction's reach: the radar's run is ended.
+    Near,
+    /// A value that is not finite, a covariance that is not positive definite, or a scan period
+    /// out of range: nothing is kept.
+    Unusable,
+    /// The plot is older than the radar's newest rejected plot: nothing is kept.
+    OutOfOrder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RejRec {
+    resid: [f32; 2],
+    cov: [f32; 3],
+}
+
+const BLANK_REJ: RejRec = RejRec {
+    resid: [0.0; 2],
+    cov: [0.0; 3],
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RejRun {
+    radar: u16,
+    /// Plots in the run, oldest first in `recs`.
+    n: u8,
+    period_ms: u32,
+    last_ns: i64,
+    recs: [RejRec; SPLIT_REJECT_PLOTS as usize],
+}
+
+const FREE_RUN: RejRun = RejRun {
+    radar: FREE_RADAR,
+    n: 0,
+    period_ms: 0,
+    last_ns: i64::MIN,
+    recs: [BLANK_REJ; SPLIT_REJECT_PLOTS as usize],
+};
+
+/// One track's rejected-plot evidence, per radar. Plain data (A7.2: cold, per track), kept apart
+/// from the applied-plot record ([`TrackSplit`]), which a rejected plot never changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SplitEvidence {
+    runs: [RejRun; SPLIT_RADAR_SLOTS],
+}
+
+impl Default for SplitEvidence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SplitEvidence {
+    pub const fn new() -> Self {
+        SplitEvidence {
+            runs: [FREE_RUN; SPLIT_RADAR_SLOTS],
+        }
+    }
+
+    /// The length of `radar`'s run of rejected plots (0 when it has none).
+    pub fn run_of(&self, radar: u16) -> u8 {
+        self.runs
+            .iter()
+            .find(|r| r.radar == radar)
+            .map_or(0, |r| r.n)
+    }
+
+    /// Notes a plot of `radar` at `t_ns` that was rejected near the track. It counts toward a run
+    /// when it lies apart from the prediction (chi-square above [`SPLIT_RAISE_CHI2`]) and agrees
+    /// with the run's newest plot (the chi-square of their difference, on the sum of their
+    /// covariances, not above it); one that lies apart but does not agree starts a run of its own;
+    /// one that lies within reach ends the run. A run silent for more than
+    /// [`CODE_SILENT_SCANS`] of the radar's scans starts again. The second value is whether
+    /// another radar's run was taken over for want of a slot.
+    pub fn note(
+        &mut self,
+        radar: u16,
+        t_ns: i64,
+        period_ns: i64,
+        rej: &SplitReject,
+    ) -> (RejectNote, bool) {
+        let unusable = (RejectNote::Unusable, false);
+        let finite = rej
+            .resid_m
+            .iter()
+            .chain(rej.cov.iter())
+            .all(|v| v.is_finite());
+        let Some(period_ms) = u32::try_from(i64::div_euclid(period_ns, MS))
+            .ok()
+            .filter(|p| *p > 0)
+        else {
+            return unusable;
+        };
+        if radar == FREE_RADAR || !finite || rej.cov[0] <= 0.0 || rej.cov[2] <= 0.0 {
+            return unusable;
+        }
+        let Some(apart) = quad_form(rej.resid_m, rej.cov) else {
+            return unusable;
+        };
+        let mut evicted = false;
+        let at = match self.runs.iter().position(|r| r.radar == radar) {
+            Some(i) => i,
+            None => match self.runs.iter().position(|r| r.radar == FREE_RADAR) {
+                Some(i) => i,
+                None => {
+                    // The radar silent longest goes (the lowest radar on a tie).
+                    evicted = true;
+                    self.runs
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, r)| (r.last_ns, r.radar))
+                        .map_or(0, |(i, _)| i)
+                }
+            },
+        };
+        let Some(run) = self.runs.get_mut(at) else {
+            return unusable;
+        };
+        if run.radar != radar {
+            *run = RejRun { radar, ..FREE_RUN };
+        }
+        if run.n > 0 && t_ns < run.last_ns {
+            return (RejectNote::OutOfOrder, evicted);
+        }
+        let hold = i64::from(run.period_ms)
+            .saturating_mul(CODE_SILENT_SCANS)
+            .saturating_mul(MS);
+        if run.n > 0 && t_ns.saturating_sub(run.last_ns) > hold {
+            run.n = 0;
+        }
+        run.period_ms = period_ms;
+        if apart <= SPLIT_RAISE_CHI2 {
+            run.n = 0;
+            run.last_ns = t_ns;
+            return (RejectNote::Near, evicted);
+        }
+        let rec = RejRec {
+            resid: rej.resid_m.map(|v| v as f32),
+            cov: rej.cov.map(|v| v as f32),
+        };
+        let agrees = run.n > 0
+            && run.recs.get(usize::from(run.n) - 1).is_some_and(|prev| {
+                let d = [
+                    rej.resid_m[0] - f64::from(prev.resid[0]),
+                    rej.resid_m[1] - f64::from(prev.resid[1]),
+                ];
+                let c = [
+                    rej.cov[0] + f64::from(prev.cov[0]),
+                    rej.cov[1] + f64::from(prev.cov[1]),
+                    rej.cov[2] + f64::from(prev.cov[2]),
+                ];
+                quad_form(d, c).is_some_and(|chi2| chi2 <= SPLIT_RAISE_CHI2)
+            });
+        if agrees && run.n < SPLIT_REJECT_PLOTS {
+            if let Some(slot) = run.recs.get_mut(usize::from(run.n)) {
+                *slot = rec;
+            }
+            run.n += 1;
+        } else if agrees {
+            run.recs.copy_within(1.., 0);
+            if let Some(last) = run.recs.last_mut() {
+                *last = rec;
+            }
+        } else {
+            run.recs = [BLANK_REJ; SPLIT_REJECT_PLOTS as usize];
+            if let Some(first) = run.recs.first_mut() {
+                *first = rec;
+            }
+            run.n = 1;
+        }
+        run.last_ns = t_ns;
+        (RejectNote::Run(run.n), evicted)
+    }
+
+    /// A plot of `radar` was applied to the track: the radar feeds the track, so its rejected
+    /// plots no longer stand for a second object, and its run ends.
+    pub fn applied(&mut self, radar: u16) {
+        if let Some(run) = self.runs.iter_mut().find(|r| r.radar == radar) {
+            run.n = 0;
+        }
+    }
+
+    /// The radars whose run is [`SPLIT_REJECT_PLOTS`] long and not silent for more than
+    /// [`CODE_SILENT_SCANS`] of their scans at `now_ns`, lowest radar first.
+    fn full_runs(&self, now_ns: i64) -> impl Iterator<Item = u16> + '_ {
+        let mut full: [u16; SPLIT_RADAR_SLOTS] = [FREE_RADAR; SPLIT_RADAR_SLOTS];
+        for (slot, run) in full.iter_mut().zip(self.runs.iter()) {
+            let hold = i64::from(run.period_ms)
+                .saturating_mul(CODE_SILENT_SCANS)
+                .saturating_mul(MS);
+            if run.radar != FREE_RADAR
+                && run.n >= SPLIT_REJECT_PLOTS
+                && now_ns.saturating_sub(run.last_ns) <= hold
+            {
+                *slot = run.radar;
+            }
+        }
+        full.sort_unstable();
+        full.into_iter().filter(|r| *r != FREE_RADAR)
+    }
+}
+
 /// One track's per-radar plot histories and flag state. Plain data (A7.2: cold, per track).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackSplit {
@@ -320,6 +550,12 @@ fn pair_stat(a: &RadarFit, b: &RadarFit) -> Option<f64> {
     let [bee, ben, bnn] = a.bias.map(f64::from);
     let [cee, cen, cnn] = b.bias.map(f64::from);
     let c = [ae.1 + be.1 + bee + cee, ben + cen, an.1 + bn.1 + bnn + cnn];
+    quad_form(d, c)
+}
+
+/// The chi-square (2 degrees of freedom) of the difference `d` on the covariance `c` =
+/// `[ee, en, nn]`; `None` when the covariance is not positive definite or the statistic is NaN.
+fn quad_form(d: [f64; 2], c: [f64; 3]) -> Option<f64> {
     let det = c[0] * c[2] - c[1] * c[1];
     // A covariance that is not positive definite (a determinant or a leading term that is not
     // above zero, or NaN) gives no statistic.
@@ -394,6 +630,19 @@ impl TrackSplit {
     /// evidence). A plot with a value that is not finite is ignored. Plots arrive in time order
     /// for one radar; an older one than the radar's newest is ignored.
     pub fn observe(&mut self, radar: u16, t_ns: i64, period_ns: i64, plot: &SplitPlot) -> SplitObs {
+        self.observe_with(radar, t_ns, period_ns, plot, None)
+    }
+
+    /// [`TrackSplit::observe`] with the track's rejected-plot evidence (see [`SplitEvidence`]),
+    /// which can raise the flag as well. The evidence is only read.
+    pub fn observe_with(
+        &mut self,
+        radar: u16,
+        t_ns: i64,
+        period_ns: i64,
+        plot: &SplitPlot,
+        evidence: Option<&SplitEvidence>,
+    ) -> SplitObs {
         let none = SplitObs {
             edge: SplitEdge::Same,
             evicted: false,
@@ -476,7 +725,7 @@ impl TrackSplit {
             self.born = self.born.saturating_add(1);
         }
         self.drop_silent(now);
-        let edge = self.judge();
+        let edge = self.judge_with(evidence.map(|e| (e, t_ns)));
         SplitObs { edge, evicted }
     }
 
@@ -499,18 +748,46 @@ impl TrackSplit {
     /// still has two radars, is left exactly as it is. A time too far from the record's base to
     /// fit leaves every radar silent.
     pub fn expire(&mut self, t_ns: i64) -> SplitEdge {
+        self.expire_with(t_ns, None)
+    }
+
+    /// [`TrackSplit::expire`] where rejected-plot evidence that still holds at `t_ns` keeps a
+    /// flag that the applied plots of one radar alone could not.
+    pub fn expire_with(&mut self, t_ns: i64, evidence: Option<&SplitEvidence>) -> SplitEdge {
         if !self.active {
             return SplitEdge::Same;
         }
         self.drop_silent(offset_ms(self.base_ns, t_ns).unwrap_or(i32::MAX));
         if self.radars_held() < 2 {
-            self.judge()
+            self.judge_with(evidence.map(|e| (e, t_ns)))
         } else {
             SplitEdge::Same
         }
     }
 
+    /// The radar whose rejected plots stand for a second object at `now_ns`: its run is full and
+    /// fresh, and a different radar has at least [`SPLIT_OVERLAP_PLOTS`] applied plots on the
+    /// track whose fit, on both axes, is good (the track is consistently fed).
+    fn evidence_radar(&self, ev: &SplitEvidence, now_ns: i64) -> Option<u16> {
+        let feeding = |other: u16| {
+            self.slots.iter().any(|a| {
+                let tc = a.last_ms();
+                a.radar != FREE_RADAR
+                    && a.radar != other
+                    && usize::from(a.len) >= SPLIT_OVERLAP_PLOTS
+                    && axis_fit(a.held(), 0, tc).is_some()
+                    && axis_fit(a.held(), 1, tc).is_some()
+            })
+        };
+        ev.full_runs(now_ns).find(|r| feeding(*r))
+    }
+
+    #[cfg(test)]
     fn judge(&mut self) -> SplitEdge {
+        self.judge_with(None)
+    }
+
+    fn judge_with(&mut self, ev: Option<(&SplitEvidence, i64)>) -> SplitEdge {
         // The pair with the largest statistic among those with evidence.
         let mut best = 0.0f64;
         let mut best_pair: Option<(u16, u32, u16, u32)> = None;
@@ -535,14 +812,20 @@ impl TrackSplit {
         } else {
             self.last_stats = [0.0; 3];
         }
-        let conflict = best > SPLIT_RAISE_CHI2;
+        let pair_conflict = best > SPLIT_RAISE_CHI2;
+        let evidence = ev.and_then(|(e, now_ns)| self.evidence_radar(e, now_ns));
+        let conflict = pair_conflict || evidence.is_some();
         if conflict {
             self.run = self.run.saturating_add(1);
             self.calm = 0;
-            if let Some((ra, ba, rb, bb)) = best_pair {
+            if let Some((ra, ba, rb, bb)) = best_pair.filter(|_| pair_conflict) {
                 // Radars in one record are born in distinct order; on a tie (the counter saturated) the
                 // second of the pair is taken.
                 self.freed = if ba > bb { ra } else { rb };
+            } else if let Some(radar) = evidence {
+                // No pair of applied fits disagrees: the radar whose plots were rejected is the
+                // one a caller that frees plots leaves free.
+                self.freed = radar;
             }
             if self.active {
                 return SplitEdge::Same;
@@ -1525,5 +1808,318 @@ mod tests {
             SplitEdge::Cleared
         );
         assert_eq!(t.radars_held(), 0);
+    }
+
+    // ---- rejected-plot evidence --------------------------------------------------------------
+
+    /// A rejected plot `north` metres north of the track's prediction, 2e4 m^2 of covariance on
+    /// each axis in all (the plot's, the prediction's and the bias): 900 m is 40.5 on the
+    /// chi-square, 500 m is 12.5.
+    fn rej(north: f64) -> SplitReject {
+        SplitReject {
+            resid_m: [0.0, north],
+            cov: [2e4, 0.0, 2e4],
+        }
+    }
+
+    const S: i64 = 1000 * MS;
+
+    /// A record fed only by radar 1: `n` applied plots two seconds apart from 0.
+    fn fed_by_one(n: i64) -> TrackSplit {
+        let mut t = TrackSplit::new();
+        for i in 0..n {
+            t.observe(1, 2 * i * S, P, &plot(200.0 * i as f64, 0.0));
+        }
+        t
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn rejected_plots_that_lie_apart_and_agree_make_a_run_of_three_at_most() {
+        let mut e = SplitEvidence::new();
+        assert_eq!(e.run_of(2), 0);
+        assert_eq!(e.note(2, 0, P, &rej(900.0)), (RejectNote::Run(1), false));
+        // The next plot is 100 m from the first: the difference is 0.25 on 4e4, well under 18.4.
+        assert_eq!(
+            e.note(2, 12 * S, P, &rej(1000.0)),
+            (RejectNote::Run(2), false)
+        );
+        assert_eq!(e.run_of(2), 2);
+        assert_eq!(
+            e.note(2, 24 * S, P, &rej(900.0)),
+            (RejectNote::Run(3), false)
+        );
+        // The run stays at three however many follow.
+        assert_eq!(
+            e.note(2, 36 * S, P, &rej(950.0)),
+            (RejectNote::Run(3), false)
+        );
+        assert_eq!(e.run_of(2), SPLIT_REJECT_PLOTS);
+        assert_eq!(e.run_of(1), 0);
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn a_plot_near_the_prediction_ends_the_run_and_one_that_disagrees_starts_another() {
+        let mut e = SplitEvidence::new();
+        e.note(2, 0, P, &rej(900.0));
+        e.note(2, 12 * S, P, &rej(900.0));
+        // 500 m on 2e4 is 12.5: not apart.
+        assert_eq!(e.note(2, 24 * S, P, &rej(500.0)), (RejectNote::Near, false));
+        assert_eq!(e.run_of(2), 0);
+        // Apart again: one plot, not three.
+        assert_eq!(
+            e.note(2, 36 * S, P, &rej(900.0)),
+            (RejectNote::Run(1), false)
+        );
+        // 900 m to -900 m is 1800 m: 3240000 / 4e4 = 81 on the difference, above 18.4: a run of one.
+        assert_eq!(
+            e.note(2, 48 * S, P, &rej(-900.0)),
+            (RejectNote::Run(1), false)
+        );
+        assert_eq!(
+            e.note(2, 60 * S, P, &rej(-900.0)),
+            (RejectNote::Run(2), false)
+        );
+        // The edge of the difference test: d*d/4e4 at 18.4 is a difference of 858 m. 850 m agrees
+        // (18.06), 870 m does not (18.92).
+        let mut e = SplitEvidence::new();
+        e.note(2, 0, P, &rej(900.0));
+        assert_eq!(
+            e.note(2, 12 * S, P, &rej(1750.0)),
+            (RejectNote::Run(2), false)
+        );
+        let mut e = SplitEvidence::new();
+        e.note(2, 0, P, &rej(900.0));
+        assert_eq!(
+            e.note(2, 12 * S, P, &rej(1770.0)),
+            (RejectNote::Run(1), false)
+        );
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn the_distance_from_the_prediction_is_tested_at_18_4_on_its_own_covariance() {
+        // On 2e4 the limit 18.4 is 606.6 m: 607 m is 18.42 (apart), 606 m is 18.36 (near).
+        let mut e = SplitEvidence::new();
+        assert_eq!(e.note(2, 0, P, &rej(607.0)), (RejectNote::Run(1), false));
+        let mut e = SplitEvidence::new();
+        assert_eq!(e.note(2, 0, P, &rej(606.0)), (RejectNote::Near, false));
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn an_applied_plot_of_the_radar_ends_its_run_and_another_radar_does_not() {
+        let mut e = SplitEvidence::new();
+        for i in 0..3 {
+            e.note(2, i * 12 * S, P, &rej(900.0));
+        }
+        e.applied(1);
+        assert_eq!(e.run_of(2), 3);
+        e.applied(2);
+        assert_eq!(e.run_of(2), 0);
+        // Nothing to end for a radar with no run.
+        e.applied(9);
+        assert_eq!(e.run_of(9), 0);
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn a_run_silent_for_more_than_three_scans_starts_again() {
+        let mut e = SplitEvidence::new();
+        e.note(2, 0, P, &rej(900.0));
+        // Exactly three scans (36 s) later it is still the run; a millisecond more and it is not.
+        assert_eq!(
+            e.note(2, 36 * S, P, &rej(900.0)),
+            (RejectNote::Run(2), false)
+        );
+        assert_eq!(
+            e.note(2, 72 * S + MS, P, &rej(900.0)),
+            (RejectNote::Run(1), false)
+        );
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn values_that_cannot_be_judged_and_plots_out_of_order_are_not_kept() {
+        let mut e = SplitEvidence::new();
+        let un = (RejectNote::Unusable, false);
+        let mut bad = rej(900.0);
+        bad.resid_m[1] = f64::NAN;
+        assert_eq!(e.note(2, 0, P, &bad), un);
+        let mut bad = rej(900.0);
+        bad.cov[0] = f64::INFINITY;
+        assert_eq!(e.note(2, 0, P, &bad), un);
+        for cov in [[0.0, 0.0, 2e4], [2e4, 0.0, 0.0], [2e4, 3e4, 2e4]] {
+            let bad = SplitReject {
+                resid_m: [0.0, 900.0],
+                cov,
+            };
+            assert_eq!(e.note(2, 0, P, &bad), un);
+        }
+        assert_eq!(e.note(2, 0, 0, &rej(900.0)), un);
+        assert_eq!(e.note(2, 0, MS - 1, &rej(900.0)), un);
+        assert_eq!(e.note(2, 0, i64::MAX, &rej(900.0)), un);
+        assert_eq!(e.note(FREE_RADAR, 0, P, &rej(900.0)), un);
+        assert_eq!(e.run_of(2), 0);
+        // A plot older than the radar's newest is out of order, and changes nothing.
+        e.note(2, 24 * S, P, &rej(900.0));
+        let held = e;
+        assert_eq!(
+            e.note(2, 12 * S, P, &rej(900.0)),
+            (RejectNote::OutOfOrder, false)
+        );
+        assert_eq!(e, held);
+        // The same time is in order.
+        assert_eq!(
+            e.note(2, 24 * S, P, &rej(900.0)),
+            (RejectNote::Run(2), false)
+        );
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn a_fifth_radar_takes_the_place_of_the_radar_silent_longest() {
+        let mut e = SplitEvidence::new();
+        for (i, r) in [5u16, 3, 4, 6].into_iter().enumerate() {
+            assert_eq!(
+                e.note(r, i as i64 * S, P, &rej(900.0)),
+                (RejectNote::Run(1), false)
+            );
+        }
+        // Radar 5 spoke first: it goes.
+        assert_eq!(
+            e.note(7, 10 * S, P, &rej(900.0)),
+            (RejectNote::Run(1), true)
+        );
+        assert_eq!(e.run_of(5), 0);
+        assert_eq!(e.run_of(7), 1);
+        assert_eq!(e.run_of(3), 1);
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn three_rejected_plots_raise_the_flag_and_two_do_not() {
+        // Radar 1 feeds the track (4 applied plots, a good line); radar 2's plots are rejected.
+        let mut two = SplitEvidence::new();
+        let mut three = SplitEvidence::new();
+        for i in 0..2 {
+            two.note(2, 5 * i * S, P, &rej(900.0));
+            three.note(2, 5 * i * S, P, &rej(900.0));
+        }
+        three.note(2, 10 * S, P, &rej(900.0));
+        assert_eq!((two.run_of(2), three.run_of(2)), (2, 3));
+        let mut a = fed_by_one(4);
+        let mut b = fed_by_one(4);
+        for i in 4..12 {
+            let (t_ns, pl) = (2 * i * S, plot(200.0 * i as f64, 0.0));
+            let e2 = a.observe_with(1, t_ns, P, &pl, Some(&two)).edge;
+            assert_eq!((e2, a.is_active()), (SplitEdge::Same, false), "{i}");
+            let e3 = b.observe_with(1, t_ns, P, &pl, Some(&three)).edge;
+            // The third observation with the evidence (applied plots 4, 5, 6 of radar 1 at 8, 10
+            // and 12 s, the evidence last noted at 10 s) raises it; none before.
+            let want = if i == 6 {
+                SplitEdge::Raised
+            } else {
+                SplitEdge::Same
+            };
+            assert_eq!(e3, want, "{i}");
+            assert_eq!(b.is_active(), i >= 6, "{i}");
+        }
+        // Radar 2 is the one a caller that frees plots leaves free.
+        assert!(b.frees(2) && !b.frees(1));
+        assert!(!a.frees(2));
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn the_evidence_needs_a_different_radar_with_four_applied_plots_and_a_good_fit() {
+        let mut ev = SplitEvidence::new();
+        for i in 0..3 {
+            ev.note(2, 5 * i * S, P, &rej(900.0));
+        }
+        let run = |t: &mut TrackSplit, from: i64, to: i64, ev: &SplitEvidence| {
+            let mut last = SplitEdge::Same;
+            for i in from..to {
+                last = t
+                    .observe_with(1, 2 * i * S, P, &plot(200.0 * i as f64, 0.0), Some(ev))
+                    .edge;
+            }
+            last
+        };
+        // Three applied plots of radar 1 are one short; the fourth and the persistence follows.
+        let mut t = TrackSplit::new();
+        assert_eq!(run(&mut t, 0, 3, &ev), SplitEdge::Same);
+        assert!(!t.is_active());
+        // Radar 2's own plots are the feeding radar here: no other radar feeds the track.
+        let mut u = TrackSplit::new();
+        for i in 0..8 {
+            u.observe_with(2, 2 * i * S, P, &plot(200.0 * i as f64, 0.0), Some(&ev));
+        }
+        assert!(!u.is_active());
+        // Radar 1's plots on a line that does not fit (a zigzag far over the noise): no evidence.
+        let mut z = TrackSplit::new();
+        for i in 0..8i64 {
+            let north = if i % 2 == 0 { 0.0 } else { 3000.0 };
+            z.observe_with(1, 2 * i * S, P, &plot(200.0 * i as f64, north), Some(&ev));
+        }
+        assert!(!z.is_active());
+        // With four, the third observation raises.
+        let mut w = TrackSplit::new();
+        assert_eq!(run(&mut w, 0, 6, &ev), SplitEdge::Raised);
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn evidence_gone_stale_or_ended_does_not_hold_the_flag_up() {
+        let mut ev = SplitEvidence::new();
+        for i in 0..3 {
+            ev.note(2, 5 * i * S, P, &rej(900.0));
+        }
+        let mut t = fed_by_one(4);
+        let at = |i: i64| (2 * i * S, plot(200.0 * i as f64, 0.0));
+        for i in 4..7 {
+            let (t_ns, pl) = at(i);
+            t.observe_with(1, t_ns, P, &pl, Some(&ev));
+        }
+        assert!(t.is_active());
+        // The evidence last spoke at 10 s: at 46 s it is three scans old and holds; a millisecond
+        // later it is stale, and with one radar only the flag clears.
+        let held = t;
+        assert_eq!(t.expire_with(46 * S, Some(&ev)), SplitEdge::Same);
+        assert!(t.is_active() && t.frees(2));
+        assert_eq!(t.expire_with(46 * S + MS, Some(&ev)), SplitEdge::Cleared);
+        assert!(!t.is_active() && !t.frees(2));
+        // Without the evidence the same record clears at once.
+        let mut u = held;
+        assert_eq!(u.expire(14 * S), SplitEdge::Cleared);
+        // An applied plot of radar 2 ends its run: the next observation clears the flag.
+        let mut v = held;
+        ev.applied(2);
+        let (t_ns, pl) = at(8);
+        assert_eq!(
+            v.observe_with(1, t_ns, P, &pl, Some(&ev)).edge,
+            SplitEdge::Cleared
+        );
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn the_radar_silent_past_its_limit_ends_the_evidence_of_the_flag() {
+        let mut ev = SplitEvidence::new();
+        for i in 0..3 {
+            ev.note(2, 5 * i * S, P, &rej(900.0));
+        }
+        // Radar 2's plots keep coming; radar 1, the one that feeds the track, stops at 12 s.
+        let mut t = fed_by_one(7);
+        assert!(!t.is_active());
+        for i in 4..7 {
+            t.observe_with(1, 2 * i * S, P, &plot(200.0 * i as f64, 0.0), Some(&ev));
+        }
+        assert!(t.is_active());
+        ev.note(2, 40 * S, P, &rej(900.0));
+        // Radar 1 last spoke at 12 s: at 48 s it is within three scans, at 48.001 s it has gone.
+        assert_eq!(t.expire_with(48 * S, Some(&ev)), SplitEdge::Same);
+        assert_eq!(t.expire_with(48 * S + MS, Some(&ev)), SplitEdge::Cleared);
     }
 }
