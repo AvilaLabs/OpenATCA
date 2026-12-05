@@ -356,5 +356,7 @@ pub const GATE_MANEUVER_MAX_DT_S: f64 = 6.0;
 /// assigned only if nothing better wants either side.
 pub const RESCUED_COST_FRACTION: f64 = 0.999;
 
-/// Measurement only: which release of a held plot is tried (0 starved track alone, 1 both tracks starved, 2 disjoint radars and agreeing positions).
-pub const RELEASE_VARIANT: u8 = 1;
+/// Measurement only: which release of a held plot is tried (0 starved track alone, 1 both tracks starved, 3 both starved and positions agree, 4 never).
+pub const RELEASE_VARIANT: u8 = 4;
+/// Measurement only: a radar-only candidate near a young track of another radar joins it.
+pub const BIRTH_DEDUPE: bool = true;

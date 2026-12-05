@@ -52,6 +52,7 @@
 //! The per-key bookkeeping is two fixed-capacity hash tables (`fixed_map.rs`, [`KEY_TABLE_SLOTS`]
 //! slots each, made at start); the tracker allocates nothing after construction.
 
+use crate::fusion_params::BIRTH_DEDUPE;
 use core::ops::{Deref, DerefMut};
 
 use oa_geo::aeqd::{frame_new, project, unproject, Frame};
@@ -415,6 +416,8 @@ pub struct FusionStats {
     pub cand_started: u64,
     pub cand_joined: u64,
     pub cand_confirmed: u64,
+    /// Measurement only: candidates whose plots went to a young track of another radar.
+    pub birth_deduped: u64,
     pub cand_expired: u64,
     /// Legacy aggregate: unassigned plots whose candidate conversion returned any `RadarError`.
     /// The name is retained for output compatibility; reason-specific counts are in the two
@@ -924,6 +927,8 @@ pub struct Fusion {
     hold_run_max: usize,
     /// The radars of the last 8 plots applied to each radar-only track (measurement only).
     recent_radars: std::collections::BTreeMap<u32, std::collections::VecDeque<u16>>,
+    /// Measurement only: the decision time of each radar-only track's birth.
+    born_ns: std::collections::BTreeMap<u32, i64>,
     /// Per radar-only track: each radar's run of Mode 3/A codes on the plots the track took, for
     /// the code-conflict flag ([`crate::code_conflict`]). At most [`CODE_RECORDS_MAX`] records
     /// whatever the track capacity (about 0.8 MB); records of ended tracks are dropped when the
@@ -1159,6 +1164,7 @@ fn fusion_new_profile(
         hold_run: FixedMap::new(KEY_TABLE_SLOTS),
         hold_run_max: MAX_ASSOC_TRACKS,
         recent_radars: std::collections::BTreeMap::new(),
+        born_ns: std::collections::BTreeMap::new(),
         codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
         codes_max: CODE_RECORDS_MAX,
         plot_scan: (0..plot_scan_maps)
@@ -3611,6 +3617,13 @@ fn release_variant(f: &Fusion, key: u32, alt: u32, radar: usize, p: &RadarPlot) 
     match RELEASE_VARIANT {
         0 => starved(key),
         1 => starved(key) && alt != FORENSIC_NONE && starved(alt),
+        3 => {
+            starved(key)
+                && alt != FORENSIC_NONE
+                && starved(alt)
+                && positions_agree(f, key, alt, p.time_ns, p.range_m)
+        }
+        4 => false,
         _ => {
             if alt == FORENSIC_NONE {
                 return false;
@@ -3621,30 +3634,41 @@ fn release_variant(f: &Fusion, key: u32, alt: u32, radar: usize, p: &RadarPlot) 
             if x.len() < 3 || y.len() < 3 || x.iter().any(|r| y.contains(r)) {
                 return false;
             }
-            let (Ok((rx, _, _)), Ok((ry, _, _))) = (
-                tracker_predict_checked(&f.tracker, key, p.time_ns),
-                tracker_predict_checked(&f.tracker, alt, p.time_ns),
-            ) else {
-                return false;
-            };
-            let m_per_e7 = 0.011_119_5;
-            let north = f64::from(ry.lat_e7 - rx.lat_e7) * m_per_e7;
-            let east = f64::from(ry.lon_e7 - rx.lon_e7)
-                * m_per_e7
-                * (f64::from(rx.lat_e7) * 1e-7).to_radians().cos();
-            let bias = 2.0
-                * (REG_PRIOR_SIGMA_RANGE_M.powi(2)
-                    + (p.range_m * REG_PRIOR_SIGMA_AZ_DEG.to_radians()).powi(2));
-            let c = |i: usize| f64::from(rx.pos_cov_m2[i]) + f64::from(ry.pos_cov_m2[i]);
-            let (cee, cen, cnn) = (c(0) + bias, c(1), c(2) + bias);
-            let det = cee * cnn - cen * cen;
-            if det <= 0.0 {
-                return false;
-            }
-            let chi2 = (cnn * east * east - 2.0 * cen * east * north + cee * north * north) / det;
-            chi2 <= 18.4
+            positions_agree(f, key, alt, p.time_ns, p.range_m)
         }
     }
+}
+
+/// Measurement only: whether the predicted positions of two tracks at `t_ns` agree within their
+/// covariances plus twice the registration prior bias at `range_m` (chi-square 18.4).
+fn positions_agree(f: &Fusion, a: u32, b: u32, t_ns: i64, range_m: f64) -> bool {
+    let (Ok((rx, _, _)), Ok((ry, _, _))) = (
+        tracker_predict_checked(&f.tracker, a, t_ns),
+        tracker_predict_checked(&f.tracker, b, t_ns),
+    ) else {
+        return false;
+    };
+    chi2_agree(
+        (rx.lat_e7, rx.lon_e7, rx.pos_cov_m2),
+        (ry.lat_e7, ry.lon_e7, ry.pos_cov_m2),
+        range_m,
+    )
+}
+
+fn chi2_agree(x: (i32, i32, [f32; 3]), y: (i32, i32, [f32; 3]), range_m: f64) -> bool {
+    let m_per_e7 = 0.011_119_5;
+    let north = f64::from(y.0 - x.0) * m_per_e7;
+    let east = f64::from(y.1 - x.1) * m_per_e7 * (f64::from(x.0) * 1e-7).to_radians().cos();
+    let bias = 2.0
+        * (REG_PRIOR_SIGMA_RANGE_M.powi(2)
+            + (range_m * REG_PRIOR_SIGMA_AZ_DEG.to_radians()).powi(2));
+    let c = |i: usize| f64::from(x.2[i]) + f64::from(y.2[i]);
+    let (cee, cen, cnn) = (c(0) + bias, c(1), c(2) + bias);
+    let det = cee * cnn - cen * cen;
+    if det <= 0.0 {
+        return false;
+    }
+    (cnn * east * east - 2.0 * cen * east * north + cee * north * north) / det <= 18.4
 }
 
 fn hold_note(f: &mut Fusion, key: u32, radar: u16, run: u8) {
@@ -5002,6 +5026,47 @@ fn copy_rows_from(src: &TrackOutput, from_ns: i64, except_key: Option<u32>, dst:
     }
 }
 
+/// Measurement only: an existing radar-only track of another radar, tentative or under 3 scans old,
+/// whose predicted position agrees with candidate `c` (chi-square 18.4). None if the candidate's
+/// radar has plots on that track (it would see two aircraft).
+fn young_twin(f: &Fusion, radar: usize, c: &Cand) -> Option<u32> {
+    let n = usize::from(c.n);
+    let m = c.meas.get(n.checked_sub(1)?)?;
+    let site = f.sites.get(radar)?;
+    let t = m.toa_ns;
+    let m_per_e7 = 0.011_119_5;
+    let dn = (f64::from(m.lat_e7) * 1e-7 - site.lat_deg) * 111_195.0;
+    let de =
+        (f64::from(m.lon_e7) * 1e-7 - site.lon_deg) * 111_195.0 * site.lat_deg.to_radians().cos();
+    let range = dn.hypot(de);
+    let _ = m_per_e7;
+    let young_ns = 3 * site.period_ns;
+    let mut best: Option<(u32, i64)> = None;
+    for (&k, &born) in &f.born_ns {
+        if t.saturating_sub(born) > young_ns {
+            continue;
+        }
+        if f.recent_radars
+            .get(&k)
+            .is_some_and(|q| q.contains(&(radar as u16)))
+        {
+            continue;
+        }
+        let Ok((row, _, _)) = tracker_predict_checked(&f.tracker, k, t) else {
+            continue;
+        };
+        if chi2_agree(
+            (row.lat_e7, row.lon_e7, row.pos_cov_m2),
+            (m.lat_e7, m.lon_e7, m.pos_cov_m2),
+            range,
+        ) && best.is_none_or(|b| born < b.1)
+        {
+            best = Some((k, born));
+        }
+    }
+    best.map(|b| b.0)
+}
+
 fn start_candidate(f: &mut Fusion, radar: usize, addr: u32, m: Measurement, label: u32, scan: i64) {
     if f.cands.len() >= MAX_CANDIDATES {
         f.stats.cand_capacity += 1;
@@ -5041,6 +5106,16 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         (key, Some(serial))
     };
     let n = usize::from(c.n);
+    let (key, serial) = match (BIRTH_DEDUPE && c.addr == NO_ADDR)
+        .then(|| young_twin(f, radar, c))
+        .flatten()
+    {
+        Some(twin) => {
+            f.stats.birth_deduped += 1;
+            (twin, None)
+        }
+        None => (key, serial),
+    };
     let before = tracker_stats(&f.tracker).capacity_refused;
     // The plots are replayed into a scratch table and only rows at or after the confirming
     // plot go to the real output: nothing, not even a retroactive tick, precedes the decision.
@@ -5063,6 +5138,7 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
     }
     if let Some(serial) = serial {
         f.next_serial = serial;
+        f.born_ns.insert(key, decision_ns);
     }
     f.stats.cand_confirmed += 1;
     for _ in 0..n {
