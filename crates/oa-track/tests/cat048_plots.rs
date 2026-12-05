@@ -720,7 +720,7 @@ fn sensorsims_cat048_for_each_profile_decodes_to_the_encoders_quantised_values()
             assert_eq!(o.plot.addr, want_addr, "{} addr {i}", prof.name);
             with_addr += usize::from(p.addr != NONE_ADDR);
             let ms = p.time_ns.div_euclid(1_000_000).rem_euclid(86_400_000);
-            let tod = ((ms * 128 + 500) / 1000) as i64;
+            let tod = (ms * 128 + 500) / 1000;
             let day = p.time_ns.div_euclid(DAY) * DAY;
             assert_eq!(o.plot.time_ns, day + tod * TICK, "{} time {i}", prof.name);
             assert_eq!(o.plot.label, NO_ADDR);
