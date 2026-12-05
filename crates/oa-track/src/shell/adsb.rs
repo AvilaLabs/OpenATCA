@@ -44,12 +44,11 @@ pub const REM_STALE: usize = oa_truth::REM_STALE;
 pub const REM_SOURCE: usize = oa_truth::REM_SOURCE;
 
 use crate::params::{
-    BARO_QUANT_FT, DEFAULT_NACV, NACV_VEL_SIGMA_MPS, POS_SIGMA_SCALE, TIME_SIGMA_S,
-    UNKNOWN_POSITION_EPU_M, UNKNOWN_VEL_SIGMA_MPS, VEL_LAG_S,
+    BARO_QUANT_FT, DEFAULT_NACV, NACV_VEL_SIGMA_MPS, POS_SIGMA_SCALE, UNKNOWN_POSITION_EPU_M,
+    UNKNOWN_VEL_SIGMA_MPS, VEL_LAG_S,
 };
 use crate::types::{
-    Measurement, M_ALT_GEOMETRIC, M_HAS_VEL, M_LOW_QUALITY, M_TIME_CLASS_SHIFT,
-    NONE_I32 as NONE_ALT, NO_IDENT,
+    Measurement, M_ALT_GEOMETRIC, M_HAS_VEL, M_LOW_QUALITY, NONE_I32 as NONE_ALT, NO_IDENT,
 };
 
 const MPS_PER_KT: f64 = 0.514_444_444_444;
@@ -366,11 +365,11 @@ pub fn adsb_measurements_with_cache_indexed(
                     NO_IDENT
                 }
             },
-            flags: (if position.low_quality {
+            flags: if position.low_quality {
                 M_LOW_QUALITY
             } else {
                 0
-            }) | time_class_of(row.source),
+            },
             category: row.category,
             vel_lag_s: 0.0,
         };
@@ -409,17 +408,6 @@ pub fn adsb_measurements_with_cache_indexed(
         out.push((i as usize, m));
     }
     (out, stats)
-}
-
-/// The timing class bits of a report from the ADS-B source `source` (`oa_adsb` source order): one
-/// more than the index, and none for an index the table does not cover.
-fn time_class_of(source: u8) -> u8 {
-    let class = source.saturating_add(1);
-    if usize::from(class) < TIME_SIGMA_S.len() {
-        class << M_TIME_CLASS_SHIFT
-    } else {
-        0
-    }
 }
 
 /// What admission decided about one report's position.

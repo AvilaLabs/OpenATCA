@@ -168,10 +168,6 @@ pub struct PositionAccuracy {
     /// The report fails the 14 CFR 91.227 bar (NACp under 8, NIC under 7, SIL under 3, version
     /// under 2, any of them unknown, or a source that is not ADS-B). It is tracked all the same.
     pub low_quality: bool,
-    /// The timing class of the report's source (`oa_track::M_TIME_CLASS_MASK` of the measurement's
-    /// flags, shifted down); 0 for none. Carried between the adapter and the session in one process
-    /// only: it is not in the text event or the input log, which read it back as 0.
-    pub time_class: u8,
 }
 
 impl PositionAccuracy {
@@ -183,7 +179,6 @@ impl PositionAccuracy {
         vel_lag_ms: 0,
         has_velocity: true,
         low_quality: true,
-        time_class: 0,
     };
     /// A fixed 10 m and 2 m/s accuracy that passes the bar: for fixtures and tests that need a
     /// precise source. No recording or live path uses it.
@@ -193,7 +188,6 @@ impl PositionAccuracy {
         vel_lag_ms: 0,
         has_velocity: true,
         low_quality: false,
-        time_class: 0,
     };
 
     /// The smallest accepted position sigma, millimetres: 1 m, under the NACp 11 bound (3 m at
@@ -542,7 +536,6 @@ fn parse_accuracy_group(group: &[&str]) -> Result<PositionAccuracy, InputError> 
             "OK" => false,
             _ => return Err(InputError::InvalidInteger),
         },
-        time_class: 0,
     };
     if !accuracy.is_valid() {
         return Err(InputError::InvalidInteger);

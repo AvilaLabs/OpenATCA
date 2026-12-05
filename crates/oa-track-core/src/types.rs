@@ -61,13 +61,6 @@ pub const M_ALT_GEOMETRIC: u8 = 2;
 /// tracked all the same; the track's rows carry [`O_LOW_QUALITY`] and [`O_UNCERTAIN`] until a
 /// report that passes the bar is applied.
 pub const M_LOW_QUALITY: u8 = 4;
-/// [`Measurement::flags`]: bits 3 to 6 hold the report's timing class, 0 for none (radar, or a source
-/// whose timing has not been measured), else one more than the ADS-B source index of the report
-/// (`oa_adsb` source order). It selects [`crate::params::TIME_SIGMA_S`], the 1-sigma error of the
-/// report's time of applicability, which widens the position gate along the track.
-pub const M_TIME_CLASS_SHIFT: u8 = 3;
-/// The bits of [`Measurement::flags`] that hold the timing class.
-pub const M_TIME_CLASS_MASK: u8 = 0b1111 << M_TIME_CLASS_SHIFT;
 
 /// One sensor measurement: the interface radar plugs into later. `toa_ns` is the time of
 /// applicability (Unix ns), never the arrival time.

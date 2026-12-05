@@ -2796,11 +2796,6 @@ fn surveillance_stage_event_at_cutoff(
     Ok(())
 }
 
-/// The timing class of a report, in the measurement flags' bits.
-fn time_class_flags(accuracy: &crate::input::PositionAccuracy) -> u8 {
-    (accuracy.time_class << oa_track::M_TIME_CLASS_SHIFT) & oa_track::M_TIME_CLASS_MASK
-}
-
 pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(), String> {
     surveillance_stage_event(s, event).map_err(|error| error.message().to_owned())?;
     match event.kind {
@@ -2846,8 +2841,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                     M_LOW_QUALITY
                 } else {
                     0
-                })
-                | time_class_flags(&accuracy);
+                });
             tracker_update(
                 &mut s.tracker,
                 &Measurement {
@@ -10219,7 +10213,6 @@ mod tests {
             vel_lag_ms: 0,
             has_velocity: true,
             low_quality,
-            time_class: 0,
         }
     }
 

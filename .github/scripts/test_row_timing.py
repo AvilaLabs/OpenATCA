@@ -21,23 +21,16 @@ def evidence() -> dict[str, tuple[int, float]]:
     return {name: (int(n), float(sigma)) for name, n, sigma in rows}
 
 
-def table() -> list[float]:
+def table() -> float:
     text = PARAMS.read_text()
-    body = re.search(r"pub const TIME_SIGMA_S: \[f64; (\d+)\] = \[(.*?)\];", text, re.S)
+    body = re.search(r"pub const TIME_SIGMA_S: f64 = ([0-9.]+);", text)
     assert body, "TIME_SIGMA_S not found"
-    values = [float(v) for v in body.group(2).replace("\n", " ").split(",") if v.strip()]
-    assert len(values) == int(body.group(1))
-    return values
+    return float(body.group(1))
 
 
 class RowTiming(unittest.TestCase):
-    def test_table_is_the_evidence_by_source_index_and_zero_elsewhere(self) -> None:
-        values, found = table(), evidence()
-        self.assertEqual(len(values), len(mrt.SOURCES) + 1)
-        self.assertEqual(values[0], 0.0)
-        for index, name in enumerate(mrt.SOURCES):
-            want = found[name][1] if name in found else 0.0
-            self.assertEqual(values[index + 1], want, name)
+    def test_the_param_is_the_direct_adsb_value_of_the_evidence(self) -> None:
+        self.assertEqual(table(), evidence()["adsb_icao"][1])
 
     def test_evidence_sources_have_enough_rows(self) -> None:
         for name, (rows, _) in evidence().items():

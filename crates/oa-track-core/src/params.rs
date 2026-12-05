@@ -151,18 +151,17 @@ pub const VEL_GATE_CHI2: f64 = 400.0;
 /// 85 %), chosen before the 2026-11-15 validation was seen; a forged 2 km report is accepted at
 /// 10 s of gap instead of 12 s.
 pub const GATE_MANOEUVRE_MPS2: f64 = 5.0;
-/// The 1-sigma error of a report's time of applicability, seconds, by timing class
-/// ([`crate::types::M_TIME_CLASS_SHIFT`]; class 0 is none, class `k` is ADS-B source index `k - 1`: 0
-/// adsb_icao, 1 adsb_icao_nt, 2 adsr_icao, 3 tisb_icao, 4 adsc, 5 mlat, 6 other, 7 mode_s, 8
-/// adsb_other, 9 adsr_other, 10 tisb_trackfile, 11 tisb_other, 12 mode_ac, 13 unknown). A source
-/// whose timing was not measured, and radar, is 0. Measured on the 2026-11-17 21:00Z adsb.lol hour by
-/// `.github/scripts/measure_row_timing.py`; the values and the rows behind them are pinned in
-/// `docs/assurance/evidence/row-timing-adsblol-2026.11.17-2100Z.txt` (a test checks they agree).
-/// The gate allows `(sigma * speed)^2` of position variance on top of the manoeuvre allowance, so a
-/// report that is as late or early as its source usually is does not read as a jump.
-pub const TIME_SIGMA_S: [f64; 15] = [
-    0.0, 0.073, 0.0, 0.216, 0.197, 0.0, 0.396, 0.0, 0.0, 0.192, 0.0, 0.322, 0.241, 0.0, 0.0,
-];
+/// The 1-sigma error of the time of applicability of an ADS-B position report, seconds. The
+/// gate allows `(sigma * speed)^2` of position variance on top of the manoeuvre allowance, so a
+/// report that is as early or late as direct ADS-B usually is does not read as a jump. Applied to
+/// a measurement that carries a velocity ([`crate::types::M_HAS_VEL`]), which a radar plot never
+/// does, so it is the same for a live report and a replayed one. The value is the direct ADS-B
+/// (`adsb_icao`) one measured on the 2026-11-17 21:00Z adsb.lol hour by
+/// `.github/scripts/measure_row_timing.py` and pinned in
+/// `docs/assurance/evidence/row-timing-adsblol-2026.11.17-2100Z.txt`, which also gives the other
+/// sources (rebroadcast and MLAT rows are noisier, 0.19 to 0.40 s, so this under-widens for them,
+/// the safe side); a test checks the value against that file.
+pub const TIME_SIGMA_S: f64 = 0.073;
 /// A report that passes the position gate but lies farther than this, metres, from the track's
 /// predicted position is applied but marked unconfirmed, with the state from before it kept for a
 /// rollback, until the track's next report decides it (RT-239). A fixed distance: it does not
