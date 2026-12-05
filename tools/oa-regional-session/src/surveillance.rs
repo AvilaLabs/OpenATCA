@@ -2796,6 +2796,15 @@ fn surveillance_stage_event_at_cutoff(
     Ok(())
 }
 
+/// Adds the shadow-scan checks the tracker made since `before` to the step's stage counts.
+fn note_shadow_scans(tracker: &oa_track::Tracker, before: (u64, u64)) {
+    let after = oa_track::tracker_shadow_scan_counts(tracker);
+    stage_clock::count_shadow(
+        after.0.saturating_sub(before.0),
+        after.1.saturating_sub(before.1),
+    );
+}
+
 pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(), String> {
     surveillance_stage_event(s, event).map_err(|error| error.message().to_owned())?;
     match event.kind {
@@ -2869,11 +2878,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 &mut s.drain,
             );
             let after = *tracker_stats(&s.tracker);
-            let shadow_after = oa_track::tracker_shadow_scan_counts(&s.tracker);
-            stage_clock::count_shadow(
-                shadow_after.0.saturating_sub(shadow_before.0),
-                shadow_after.1.saturating_sub(shadow_before.1),
-            );
+            note_shadow_scans(&s.tracker, shadow_before);
             s.loss
                 .note_measurement(&before, &after, event.identity.aircraft_address);
             // Clock epochs and filter/slot reconstruction invalidate a cached altitude's
