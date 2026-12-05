@@ -2272,10 +2272,47 @@ fn duplicates_holds_and_plot_gaps_report() {
         run.stats.links_broken,
     );
     all += &format!(
-        "twin search: none in gate {} several {} one and another candidate {}\n",
+        "twin search: none in gate {} tracks disagree {} formation {}\n",
         run.stats.twin_none, run.stats.twin_multi, run.stats.twin_other
     );
     all += &format!("CHI {}\n", oa_track::fusion::chi_summary(&run.chi));
+    for r in run
+        .chi
+        .iter()
+        .filter(|r| (r.kind == 1 && r.chi_prior <= 2.0) || (r.kind == 0 && r.chi_prior > 10.0))
+    {
+        let at = |label: u32| {
+            feed.radar_target.get(label as usize).map(|&ti| {
+                let (x, y) = ts[ti].flight.at(r.t_ns as f64 / 1e9);
+                (ti, x, y, ts[ti].flight.alt_ft)
+            })
+        };
+        let (a, b) = (at(r.cand_label), at(r.track_label));
+        let sep = match (a, b) {
+            (Some(a), Some(b)) => format!(
+                "{:.0} m apart, {} ft apart, targets {} and {}",
+                (a.1 - b.1).hypot(a.2 - b.2),
+                (i64::from(a.3) - i64::from(b.3)).abs(),
+                a.0,
+                b.0
+            ),
+            _ => "no truth".to_string(),
+        };
+        all += &format!(
+            "TRACE {} t {:.0} s radar {} against track of radar {} labels {} vs {}: chi_prior {:.2} chi_reg {:.2} dist {:.0} m sqrt cov {:.0} m registered {} | {sep}\n",
+            if r.kind == 0 { "twin" } else { "wrong" },
+            r.t_ns as f64 / 1e9,
+            r.radar,
+            r.other,
+            r.cand_label,
+            r.track_label,
+            r.chi_prior,
+            r.chi_reg,
+            r.dist_m,
+            r.cov_m2.sqrt(),
+            r.registered
+        );
+    }
     all += &format!(
         "plots: held {} forced {} unassigned {}\n",
         run.stats.held, run.stats.held_forced, run.stats.unassigned

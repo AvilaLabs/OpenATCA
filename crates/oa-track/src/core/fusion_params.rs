@@ -360,4 +360,4 @@ pub const RESCUED_COST_FRACTION: f64 = 0.999;
 pub const RELEASE_VARIANT: u8 = 4;
 /// Measurement only: 0 off, 1 a radar-only candidate near a young track of another radar joins it
 /// at birth, 2 it is linked to it and merged after 3 agreeing scans of each.
-pub const BIRTH_MODE: u8 = 0;
+pub const BIRTH_MODE: u8 = 1;

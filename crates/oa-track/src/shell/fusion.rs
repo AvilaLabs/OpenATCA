@@ -939,6 +939,8 @@ pub struct Fusion {
     born_ns: std::collections::BTreeMap<u32, i64>,
     /// Measurement only: delayed joins (design B) and the keys merged away.
     links: Vec<Link>,
+    /// Measurement only: each radar's plots of the last 3 scans, (time, lat_e7, lon_e7).
+    recent_plots: Vec<std::collections::VecDeque<(i64, i32, i32)>>,
     /// Measurement only: the truth labels of the plots each radar-only track took.
     key_labels: std::collections::BTreeMap<u32, std::collections::BTreeSet<u32>>,
     /// Measurement only: the chi-square of each anonymous birth to its true twin and to the nearest wrong track.
@@ -1181,6 +1183,7 @@ fn fusion_new_profile(
         recent_radars: std::collections::BTreeMap::new(),
         born_ns: std::collections::BTreeMap::new(),
         links: Vec::new(),
+        recent_plots: Vec::new(),
         key_labels: std::collections::BTreeMap::new(),
         chi_log: Vec::new(),
         merged_away: std::collections::BTreeSet::new(),
@@ -3703,12 +3706,15 @@ fn chi2_gate(x: (i32, i32, [f32; 3]), y: (i32, i32, [f32; 3]), bias: f64, gate: 
 /// Position variance of a radar's registration bias at `range_m`: its estimate's variance once
 /// the radar has registered residuals, the prior where it has not.
 fn bias_var(f: &Fusion, radar: usize, range_m: f64) -> f64 {
+    let (pr, pa) = (
+        REG_PRIOR_SIGMA_RANGE_M.powi(2),
+        REG_PRIOR_SIGMA_AZ_DEG.powi(2),
+    );
     let (vr, va) = match f.reg.get(radar) {
-        Some(r) if f.cfg.registration && r.used >= 10 => (r.var_range_m2, r.var_az_deg2),
-        _ => (
-            REG_PRIOR_SIGMA_RANGE_M.powi(2),
-            REG_PRIOR_SIGMA_AZ_DEG.powi(2),
-        ),
+        Some(r) if f.cfg.registration && r.used >= 10 => {
+            (r.var_range_m2.max(pr), r.var_az_deg2.max(pa))
+        }
+        _ => (pr, pa),
     };
     vr + (range_m * va.max(0.0).sqrt().to_radians()).powi(2)
 }
@@ -3796,6 +3802,9 @@ pub struct ChiRow {
     pub bias_prior_m2: f32,
     /// Both radars have at least 10 residuals used.
     pub registered: bool,
+    /// The candidate's truth label and the track's first one.
+    pub cand_label: u32,
+    pub track_label: u32,
     /// Seconds from the track's birth to this candidate's decision.
     pub age_s: f32,
 }
@@ -3956,6 +3965,8 @@ fn log_birth_chi(f: &mut Fusion, radar: usize, c: &Cand) {
             bias_reg_m2: bias_reg as f32,
             bias_prior_m2: bias_prior as f32,
             registered: reg_ok(radar) && reg_ok(other),
+            cand_label: label,
+            track_label: labels.iter().next().copied().unwrap_or(NO_ADDR),
             age_s: (t.saturating_sub(f.born_ns.get(&k).copied().unwrap_or(t)) as f64 / 1e9) as f32,
         };
         let slot = if is_twin { &mut twin } else { &mut wrong };
@@ -4640,6 +4651,28 @@ fn initiate(
     let (Some(&g), Some(&s)) = (f.geoms.get(radar), f.sites.get(radar)) else {
         return;
     };
+    if BIRTH_MODE == 1 {
+        if f.recent_plots.len() <= radar {
+            f.recent_plots.resize_with(radar + 1, Default::default);
+        }
+        let mut latest = i64::MIN;
+        for p in plots {
+            if let Ok(c) = plot_convert(&g, &s, p, &NO_BIAS, None, p.addr) {
+                latest = latest.max(p.time_ns);
+                if let Some(q) = f.recent_plots.get_mut(radar) {
+                    q.push_back((p.time_ns, c.m.lat_e7, c.m.lon_e7));
+                }
+            }
+        }
+        if let Some(q) = f.recent_plots.get_mut(radar) {
+            while q
+                .front()
+                .is_some_and(|x| x.0 < latest.saturating_sub(3 * s.period_ns))
+            {
+                q.pop_front();
+            }
+        }
+    }
     let before = f.cfg.init_diagnostics.then_some((
         f.stats.init_work,
         f.stats.init_tests,
@@ -5329,11 +5362,12 @@ fn copy_rows_from(src: &TrackOutput, from_ns: i64, except_key: Option<u32>, dst:
     }
 }
 
-/// Measurement only: the one existing radar-only track of another radar, tentative or under 3
-/// scans old, whose predicted position agrees with candidate `c` at chi-square 9.21 with the
-/// registration bias covariance (the prior where a radar is not registered). None if the
-/// candidate's radar has plots on that track (it would see two aircraft), or if any other young
-/// track or candidate of another radar is also inside the gate (ambiguity means two).
+/// Measurement only: the existing radar-only track of another radar, born within 36 s, whose
+/// predicted position agrees with candidate `c` at chi-square 5.0 (bias: the prior, or the larger
+/// of the registered and prior variances where registered). Every track inside the gate must also
+/// agree pairwise; no join if a radar (the candidate's or a track's) had two plots inside the gate
+/// around the candidate in one of the last 3 scans. Returns the earliest-born track and why not:
+/// 0 none in the gate, 1 the tracks inside disagree, 2 a formation, 3 joined.
 fn young_twin(f: &Fusion, radar: usize, c: &Cand) -> (Option<u32>, u8) {
     let n = usize::from(c.n);
     let (Some(m), Some(site)) = (
@@ -5350,10 +5384,9 @@ fn young_twin(f: &Fusion, radar: usize, c: &Cand) -> (Option<u32>, u8) {
         dn.hypot(de)
     };
     let own_bias = bias_var(f, radar, range_of(site));
-    let young_ns = 3 * site.period_ns;
-    let mut inside: Vec<u32> = Vec::new();
+    let mut inside: Vec<(u32, i64, usize, OutRow)> = Vec::new();
     for (&k, &born) in &f.born_ns {
-        if t.saturating_sub(born) > young_ns {
+        if t.saturating_sub(born) > 36_000_000_000 {
             continue;
         }
         let Some(q) = f.recent_radars.get(&k) else {
@@ -5374,38 +5407,60 @@ fn young_twin(f: &Fusion, radar: usize, c: &Cand) -> (Option<u32>, u8) {
             (row.lat_e7, row.lon_e7, row.pos_cov_m2),
             (m.lat_e7, m.lon_e7, m.pos_cov_m2),
             own_bias + other_bias,
-            9.21,
+            5.0,
         ) {
-            inside.push(k);
+            inside.push((k, born, other, row));
         }
     }
-    let mut others = 0usize;
-    for c2 in &f.cands {
-        let n2 = usize::from(c2.n);
-        let Some(m2) = n2.checked_sub(1).and_then(|i| c2.meas.get(i)) else {
+    if inside.is_empty() {
+        return (None, 0);
+    }
+    for i in 0..inside.len() {
+        for j in i + 1..inside.len() {
+            let (a, b) = (&inside[i], &inside[j]);
+            let bias = bias_var(f, a.2, range_of(f.sites.get(a.2).unwrap_or(site)))
+                + bias_var(f, b.2, range_of(f.sites.get(b.2).unwrap_or(site)));
+            if !chi2_gate(
+                (a.3.lat_e7, a.3.lon_e7, a.3.pos_cov_m2),
+                (b.3.lat_e7, b.3.lon_e7, b.3.pos_cov_m2),
+                bias,
+                5.0,
+            ) {
+                return (None, 1);
+            }
+        }
+    }
+    // A radar with two plots inside the gate around the candidate in one scan sees two objects.
+    let mut radars: Vec<usize> = vec![radar];
+    radars.extend(inside.iter().map(|x| x.2));
+    radars.sort_unstable();
+    radars.dedup();
+    for r in radars {
+        let (Some(q), Some(rs)) = (f.recent_plots.get(r), f.sites.get(r)) else {
             continue;
         };
-        if c2.addr != NO_ADDR || usize::from(c2.radar) == radar || n2 == 0 {
-            continue;
+        let var = (f64::from(m.pos_cov_m2[0]) + f64::from(m.pos_cov_m2[2])) / 2.0
+            + bias_var(f, r, range_of(rs));
+        let reach = (5.0 * var).sqrt();
+        let mut scans: std::collections::BTreeMap<i64, u32> = std::collections::BTreeMap::new();
+        for &(pt, la, lo) in q {
+            if pt > t || pt < t.saturating_sub(3 * rs.period_ns) {
+                continue;
+            }
+            let dn = f64::from(la - m.lat_e7) * 0.011_119_5;
+            let de = f64::from(lo - m.lon_e7)
+                * 0.011_119_5
+                * (f64::from(m.lat_e7) * 1e-7).to_radians().cos();
+            if dn.hypot(de) <= reach {
+                *scans.entry(pt / rs.period_ns.max(1)).or_default() += 1;
+            }
         }
-        let Some(s2) = f.sites.get(usize::from(c2.radar)) else {
-            continue;
-        };
-        if chi2_gate(
-            (m2.lat_e7, m2.lon_e7, m2.pos_cov_m2),
-            (m.lat_e7, m.lon_e7, m.pos_cov_m2),
-            own_bias + bias_var(f, usize::from(c2.radar), range_of(s2)),
-            9.21,
-        ) {
-            others += 1;
+        if scans.values().any(|n| *n >= 2) {
+            return (None, 2);
         }
     }
-    match (inside.len(), others) {
-        (0, _) => (None, 0),
-        (1, 0) => (Some(inside[0]), 3),
-        (1, _) => (None, 2),
-        _ => (None, 1),
-    }
+    let best = inside.iter().min_by_key(|x| x.1).map(|x| x.0);
+    (best, 3)
 }
 
 fn start_candidate(f: &mut Fusion, radar: usize, addr: u32, m: Measurement, label: u32, scan: i64) {
