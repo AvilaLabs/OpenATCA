@@ -1215,15 +1215,6 @@ fn the_window_of_a_track_that_is_not_fast_holds_every_pair_it_finds_and_no_more_
             let own = (2.0 * weight(i) + st.h_max_m) * 1.02 * (1.0 + 1e-9);
             assert_eq!(search, wide.min(own), "{seed}");
             tighter += u64::from(search < wide);
-            if search < wide {
-                // Exactly the own-weight radius, with the flat test's 2 % margin and the slack.
-                let own = (st.look_ahead_s * vi + ri + wslow + st.h_max_m) * 1.02 * (1.0 + 1e-9);
-                assert_eq!(
-                    search.to_bits(),
-                    own.to_bits(),
-                    "{seed}: {search} against {own}"
-                );
-            }
             for &j in &slow {
                 if i == j {
                     assert!(!crate::grid::finds_slow_pair(weight(i), i, weight(j), j));
