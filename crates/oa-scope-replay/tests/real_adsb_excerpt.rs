@@ -444,20 +444,22 @@ fn check_no_track_lost(a: &Run) {
     // Reports scored against a track, and those that could not be.
     // The scored (25,683 to 25,702) and jump-rejected (73 to 39 plus 15 restarted) counts changed
     // for the same reason (resync_consistent_k 2); the compared total did not.
+    // The timing term (OA-TRK-341) moved the outcomes of 14 reports of 7 aircraft: scored 25,702 to
+    // 25,711, jump-rejected 39 to 32, restarted 15 to 13; the compared total did not change.
     let count = |o| a.compared.iter().filter(|c| c.outcome == o).count();
     assert_eq!(
         count(Outcome::Applied),
-        25_702,
+        25_711,
         "compared and applied (scored)"
     );
     assert_eq!(
         count(Outcome::JumpRejected),
-        39,
+        32,
         "compared, position innovation too large (not scored)"
     );
     assert_eq!(
         count(Outcome::Resynced),
-        15,
+        13,
         "compared, position innovation too large and the filter restarted at the report (not scored)"
     );
     assert_eq!(
@@ -473,7 +475,7 @@ fn check_no_track_lost(a: &Run) {
     );
     assert_eq!(
         a.errors.len(),
-        25_702,
+        25_711,
         "errors scored: the applied reports only"
     );
     assert_eq!(
@@ -504,8 +506,9 @@ fn check_accuracy(a: &Run) {
     // p99 and the maximum are pinned to a micrometre (the float maths is not bit-reproducible
     // across platforms). The maximum, 4868.39 m (address a0b43c, 181 s into the window), is a
     // report applied 88 s after its track's previous update, as an unconfirmed move.
+    // The timing term (OA-TRK-341) moved the p99 from 195.751503 to 195.893751 m; the maximum did not move.
     let (p99, max) = (pct(&a.errors, 99), *a.errors.last().unwrap());
-    assert!((p99 - 195.751_503_460_054_17).abs() < 1e-6, "p99 {p99}");
+    assert!((p99 - 195.893_750_720_696_26).abs() < 1e-6, "p99 {p99}");
     assert!((max - 4_868.393_710_025_901).abs() < 1e-6, "max {max}");
     assert_eq!(
         a.stats.moves_unconfirmed, 36,
@@ -543,12 +546,15 @@ fn check_innovation_consistency(a: &Run) {
         }
     }
     // (bin, reports, share outside); a bin of fewer than `MIN_BIN` reports has no share.
+    // The timing term (OA-TRK-341) moved four bins: ALL 25,702 to 25,711 (share 0.025523 to 0.026214),
+    // NACp / ADS-B 23,382 to 23,391 (0.027885 to 0.028643), age 2-5s 6,877 to 6,875 (0.024720 to
+    // 0.024727), age <2s 9,827 to 9,838 (0.044673 to 0.046453); the other bins did not move.
     let pinned: &[(&str, usize, Option<f64>)] = &[
-        ("ALL", 25_702, Some(0.025_523_305_579_332_35)),
-        ("NACp / ADS-B", 23_382, Some(0.027_884_697_630_656_06)),
-        ("age 2-5s", 6_877, Some(0.024_720_081_430_856_477)),
+        ("ALL", 25_711, Some(0.026_214_460_736_649_684)),
+        ("NACp / ADS-B", 23_391, Some(0.028_643_495_361_463_81)),
+        ("age 2-5s", 6_875, Some(0.024_727_272_727_272_726)),
         ("age 5-9s", 3_495, Some(0.006_008_583_690_987_125)),
-        ("age <2s", 9_827, Some(0.044_672_840_134_323_8)),
+        ("age <2s", 9_838, Some(0.046_452_531_002_236_23)),
         ("age >=9s", 5_503, Some(0.004_724_695_620_570_598)),
         ("no NACp / ADS-B", 435, Some(0.004_597_701_149_425_287)),
         ("no NACp / ADS-R", 1_579, Some(0.000_633_312_222_925_902_5)),
