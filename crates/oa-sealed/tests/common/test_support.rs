@@ -6,3 +6,10 @@ pub fn scratch(name: &str) -> PathBuf {
     std::fs::create_dir_all(&directory).unwrap();
     directory
 }
+
+/// The data directory beside the repository, which a developer's own tests may use when
+/// `OPENATCA_DATA` is not set. Shipped code has no such default.
+#[allow(dead_code)]
+pub fn default_data_root() -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openatca-data")
+}

@@ -5,9 +5,10 @@ name: cross-host reproducible build
 # The release artifact is the static musl build (no glibc version dependency), so only musl is
 # compared; the glibc build stays a developer build and is built by ci.yml.
 # The same-host cold-clone replay is recorded separately; this is the cross-host check.
-# The compile itself runs in one fixed directory with one fixed cargo home on both hosts:
-# oa-sealed embeds the build directory through CARGO_MANIFEST_DIR, and the path-remap flags name
-# the cargo home. Checkouts, homes and images differ.
+# The compile runs in one fixed directory with one fixed cargo home on both hosts: the path-remap
+# flags name them and must be byte-identical. oa-sealed no longer embeds the build directory; the
+# measure workflow's libc_compare job checks a build without remapping for it. Checkouts, homes and
+# images differ.
 on:
   workflow_dispatch:
   schedule:

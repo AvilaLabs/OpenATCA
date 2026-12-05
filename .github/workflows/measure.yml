@@ -20,10 +20,15 @@ on:
         description: Also run the head side with --memory --stages and attach the per-structure report
         required: false
         default: 'false'
+      libc_compare:
+        description: Instead of the base/head measurement, build regional-scale-load for gnu and musl on one runner and compare three runs each
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   scale-memory:
+    if: ${{ !inputs.libc_compare }}
     strategy:
       fail-fast: false
       matrix:
@@ -102,3 +107,55 @@ jobs:
         with:
           name: memory-report
           path: memory-report.tsv
+  # One runner, both targets, so the only difference between the two sides is the C library. This is
+  # a dispatch input on this file, not a new workflow file, because a workflow can only be
+  # dispatched on a branch once its file is on main, and this file already is. Synthetic data only.
+  libc-compare:
+    if: ${{ inputs.libc_compare }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal --target x86_64-unknown-linux-gnu --target x86_64-unknown-linux-musl
+          rustup default 1.89.0
+      - name: Build regional-scale-load for gnu and musl, no path remapping
+        run: |
+          set -euo pipefail
+          for t in x86_64-unknown-linux-gnu x86_64-unknown-linux-musl; do
+            cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load --target "$t"
+          done
+      - name: No build path in either binary
+        run: |
+          set -euo pipefail
+          for t in x86_64-unknown-linux-gnu x86_64-unknown-linux-musl; do
+            n=$(grep -a -c -F "$GITHUB_WORKSPACE" "target/$t/release/regional-scale-load" || true)
+            echo "$t: lines holding the checkout directory $GITHUB_WORKSPACE: $n" | tee -a "$GITHUB_STEP_SUMMARY"
+            test "$n" = 0
+          done
+      - name: Three runs each, alternating, 10,000 aircraft, CONUS, 600 s
+        run: |
+          set -euo pipefail
+          printf '| run | target | wall | peak resident KiB |\n|---|---|---|---|\n' | tee -a "$GITHUB_STEP_SUMMARY"
+          for i in 1 2 3; do
+            for t in x86_64-unknown-linux-gnu x86_64-unknown-linux-musl; do
+              /usr/bin/time -v "target/$t/release/regional-scale-load" --variant conus --aircraft 10000 --seconds 600 \
+                > "$RUNNER_TEMP/$t-$i.out" 2> "$RUNNER_TEMP/$t-$i.err"
+              hwm=$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/$t-$i.err" | awk '{print $NF}')
+              wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/$t-$i.err" | awk '{print $NF}')
+              printf '| %s | %s | %s | %s |\n' "$i" "$t" "$wall" "$hwm" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
+      - name: Stage table, once each
+        run: |
+          set -euo pipefail
+          for t in x86_64-unknown-linux-gnu x86_64-unknown-linux-musl; do
+            target/$t/release/regional-scale-load --variant conus --aircraft 10000 --seconds 600 --stages \
+              > "$RUNNER_TEMP/$t-stages.out" 2> "$RUNNER_TEMP/$t-stages.err"
+            { echo "### Stages, $t"; echo '```'; cat "$RUNNER_TEMP/$t-stages.out" "$RUNNER_TEMP/$t-stages.err"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
