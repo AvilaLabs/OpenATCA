@@ -1016,6 +1016,35 @@ fn set_aside_row(
     }
 }
 
+/// The error with its line number turned from a line of the radar-stripped text into the line of
+/// the recording file.
+fn file_lines(error: CliError, side: &oa_regional_session::radar_input::RadarSide) -> CliError {
+    let file = |line: usize| {
+        usize::try_from(side.file_line(u64::try_from(line).unwrap_or(u64::MAX))).unwrap_or(line)
+    };
+    match error {
+        CliError::BadLine {
+            line,
+            error,
+            accounting,
+        } => CliError::BadLine {
+            line: file(line),
+            error,
+            accounting,
+        },
+        CliError::Ordering {
+            line,
+            message,
+            accounting,
+        } => CliError::Ordering {
+            line: file(line),
+            message,
+            accounting,
+        },
+        other => other,
+    }
+}
+
 fn cursor_total(cursor: &oa_regional_session::SessionCursor) -> u64 {
     session_total_events(cursor)
 }
@@ -1168,7 +1197,7 @@ fn run() -> Result<(), CliError> {
             };
             let mut altitude_out_of_range = 0;
             let mut aside = oa_regional_session::operator::SetAsideRows::default();
-            let frames = parse_input_counted(
+            let frames = match parse_input_counted(
                 radar
                     .as_ref()
                     .map_or(bytes.as_slice(), |r| r.core_text().as_bytes()),
@@ -1176,8 +1205,20 @@ fn run() -> Result<(), CliError> {
                 max_events_per_receipt,
                 &mut altitude_out_of_range,
                 &mut aside,
-            )?;
+            ) {
+                Ok(frames) => frames,
+                // A line the session names is a line of the file the technician holds.
+                Err(error) => {
+                    return Err(match &radar {
+                        Some(side) => file_lines(error, side),
+                        None => error,
+                    })
+                }
+            };
             if let Some(side) = &radar {
+                for (row, _) in &mut aside.rows {
+                    row.line = side.file_line(row.line);
+                }
                 let radar_aside = side.set_aside();
                 aside.rows.splice(0..0, radar_aside.rows.iter().copied());
                 aside.unlisted = aside.unlisted.saturating_add(radar_aside.unlisted);
