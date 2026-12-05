@@ -56,6 +56,8 @@ static SPLIT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 /// Live track-scans and those with the statistic over its threshold, from the warm-up on.
 static SPLIT_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static SPLIT_OVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Output rows with the radars-split flag, from the warm-up on.
+static SPLIT_FLAG_ROWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 const SITES: usize = 64;
 const COLS: usize = 8;
@@ -587,6 +589,9 @@ fn run_world(
             for i in 0..out.addr.len() {
                 if out.flags[i] & oa_track::O_RADARS_SPLIT != 0 {
                     flagged.insert(out.addr[i]);
+                    if timed_scan(sec) {
+                        SPLIT_FLAG_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
             }
             output_clear(&mut out);
@@ -2217,6 +2222,31 @@ fn close_pair_each_seen_by_one_radar_report() {
     panic!("{all}");
 }
 
+/// The radars-split detector's counters of a run: onsets, keys that carried the flag, and what
+/// became of the plots association did not apply (used as evidence, or ignored, by reason).
+fn split_text(run: &Run, rows: u64) -> String {
+    let s = &run.split;
+    format!(
+        "flag: onsets {}, keys flagged {}, output rows flagged {rows}; rejected plots used: gate {} held {} (ended runs {}); ignored: late {} invalid {} capacity {} addressed {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {}",
+        s.onsets,
+        run.flagged.len(),
+        s.reject_used_gate,
+        s.reject_used_held,
+        s.reject_ended_runs,
+        s.reject_ignored_late,
+        s.reject_ignored_invalid,
+        s.reject_ignored_capacity,
+        s.reject_ignored_addressed,
+        s.reject_ignored_no_track,
+        s.reject_ignored_lost_assignment,
+        s.reject_ignored_other_track,
+        s.reject_ignored_no_record,
+        s.reject_ignored_unusable,
+        s.reject_ignored_out_of_order,
+        s.reject_ignored_table_full,
+    )
+}
+
 fn timed_scan(sec: i64) -> bool {
     sec >= WARM_UP_S
 }
@@ -2235,11 +2265,13 @@ fn radar_split_mixed_world_report() {
         SPLIT_MODE.store(mode, Relaxed);
         SPLIT_SCANS.store(0, Relaxed);
         SPLIT_OVER.store(0, Relaxed);
+        SPLIT_FLAG_ROWS.store(0, Relaxed);
         let (audit, run) = run_case(300, 120, &[72, 96, 120]);
         let (scans, over) = (SPLIT_SCANS.load(Relaxed), SPLIT_OVER.load(Relaxed));
         all += &format!(
-            "=== detector {name}: statistic over its threshold on {over} of {scans} track-scans = {:.2} per 1000\n{}\n",
+            "=== detector {name}: statistic over its threshold on {over} of {scans} track-scans = {:.2} per 1000; {}\n{}\n",
             1000.0 * over as f64 / scans.max(1) as f64,
+            split_text(&run, SPLIT_FLAG_ROWS.load(Relaxed)),
             report(300, 240, &audit, &run)
         );
     }
@@ -2271,6 +2303,7 @@ fn planted_pairs_run(mode: u8) -> String {
     SPLIT_MODE.store(mode, Relaxed);
     SPLIT_SCANS.store(0, Relaxed);
     SPLIT_OVER.store(0, Relaxed);
+    SPLIT_FLAG_ROWS.store(0, Relaxed);
     let w = world(SITES, COLS);
     let mut ts = build_targets(300, 0xC0FFEE);
     let first_planted = ts.len();
@@ -2395,7 +2428,8 @@ fn planted_pairs_run(mode: u8) -> String {
     }
     SPLIT_MODE.store(0, Relaxed);
     format!(
-        "detector mode {mode} (the report's own target count and bound are the 300-target world's; 340 targets flown): planted pairs on one key {hidden}/20; plots on a key not its commonest aircraft's {wrong}; label changes within a key {switches}; statistic over its threshold {over}/{scans} track-scans\n{table}{}",
+        "detector mode {mode} (the report's own target count and bound are the 300-target world's; 340 targets flown): planted pairs on one key {hidden}/20; plots on a key not its commonest aircraft's {wrong}; label changes within a key {switches}; statistic over its threshold {over}/{scans} track-scans; {}\n{table}{}",
+        split_text(&run, SPLIT_FLAG_ROWS.load(Relaxed)),
         report(300, 240, &audit, &run)
     )
 }
