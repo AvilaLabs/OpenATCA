@@ -9562,3 +9562,5 @@ mod tests {
 
 #[cfg(test)]
 mod prefilter_tests;
+#[cfg(test)]
+mod queue_fair_tests;
