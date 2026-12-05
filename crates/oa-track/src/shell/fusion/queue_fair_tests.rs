@@ -229,6 +229,7 @@ fn the_measured_overload_of_2_dec_is_spread() {
 
 const RADARS: usize = 4;
 const PER_RADAR: usize = 20;
+const BY_RADAR: usize = 144;
 
 fn plot(r: usize, i: usize, sec: usize, mode_a: u16) -> RadarPlot {
     RadarPlot {
@@ -245,6 +246,8 @@ fn plot(r: usize, i: usize, sec: usize, mode_a: u16) -> RadarPlot {
 /// What a plot run left: per radar, the seconds in which it lost plots and how many.
 struct PlotRun {
     lost: Vec<Vec<(usize, usize)>>,
+    /// Per plot (radar x 20 + its number), the seconds it was lost in.
+    lost_plot: Vec<Vec<usize>>,
     stats: FusionStats,
 }
 
@@ -259,12 +262,20 @@ fn run_plots(queue: usize, code_of: &dyn Fn(usize, usize) -> u16) -> PlotRun {
     f.pending_max = queue;
     let mut out = output_new(1 << 18);
     let mut lost = vec![Vec::new(); RADARS];
+    let mut lost_plot = vec![Vec::new(); RADARS * PER_RADAR];
     for sec in 0..SECONDS {
+        let mut waiting_plots = BTreeSet::new();
         for r in 0..RADARS {
             let rows: Vec<RadarPlot> = (0..PER_RADAR)
                 .map(|i| plot(r, i, sec, code_of(r, i)))
                 .collect();
             assert!(fusion_plots_for_sensor(&mut f, r as u16 + 1, &rows));
+        }
+        waiting_plots.extend(f.pend_plots.iter().map(|p| p.plot.label as usize));
+        for (k, seconds) in lost_plot.iter_mut().enumerate() {
+            if !waiting_plots.contains(&k) {
+                seconds.push(sec);
+            }
         }
         for (r, seconds) in lost.iter_mut().enumerate() {
             let waiting = f.pend_plots.iter().filter(|p| usize::from(p.radar) == r);
@@ -277,6 +288,7 @@ fn run_plots(queue: usize, code_of: &dyn Fn(usize, usize) -> u16) -> PlotRun {
     }
     PlotRun {
         lost,
+        lost_plot,
         stats: *fusion_stats(&f),
     }
 }
@@ -285,14 +297,176 @@ fn no_code(_: usize, _: usize) -> u16 {
     NONE_CODE
 }
 
+/// Times a plot was lost in the second after it was lost, over all plots; and the same for
+/// radars (a radar loses in a second when any of its plots does).
+fn consecutive_plot_losses(r: &PlotRun) -> (usize, usize) {
+    let by_plot = r
+        .lost_plot
+        .iter()
+        .map(|l| l.windows(2).filter(|w| w[1] == w[0] + 1).count())
+        .sum();
+    let by_radar = r
+        .lost
+        .iter()
+        .map(|l| l.windows(2).filter(|w| w[1].0 == w[0].0 + 1).count())
+        .sum();
+    (by_plot, by_radar)
+}
+
 // REQ: OA-TRK-291, OA-TRK-421
 #[test]
-fn the_last_radar_loses_its_plots_every_second_before_the_fix() {
-    // 4 radars x 20 plots = 80 a second into 64 places: 16 lost a second, 2,880 in all.
+fn plot_losses_are_spread_over_every_radar_and_never_two_seconds_running() {
+    // 4 radars x 20 plots = 80 a second into 64 places: 16 lost a second, 2,880 in all, a share
+    // of 0.2. Before the fix the last radar lost 16 of its 20 every second and the others none.
     let r = run_plots(QUEUE, &no_code);
+    let s = r.stats;
+    assert_eq!(s.pending_overflow, 16 * SECONDS as u64);
+    assert_eq!(
+        s.pending_overflow,
+        s.pending_plot_displaced + s.pending_plot_refused + s.pending_plot_protected_refused
+    );
+    // The circle is 80 places and each second takes the next 16 of it, so every plot place is
+    // lost once in 5 seconds, 36 times in 180, and never two seconds running. Every radar loses
+    // 720 of its 3,600 plots, the same as the others.
+    let per_radar: Vec<usize> = r
+        .lost
+        .iter()
+        .map(|l| l.iter().map(|&(_, n)| n).sum())
+        .collect();
+    assert_eq!(per_radar, vec![720; RADARS]);
+    assert!(r.lost_plot.iter().all(|l| l.len() == 36));
+    // A radar's 20 places are 20 steps of the circle and a second takes 16, so a radar is hit
+    // in two seconds running 144 times in the 180 (a stretch of 16 can start in one radar and
+    // end in the next, or take 16 and then 4 of one radar's 20); it never loses more than 16 of
+    // its 20 in one second, where before the fix the last radar lost 16 every second and the
+    // others none. What the rotation guarantees is per place: no plot place is lost twice
+    // running.
+    let (by_plot, by_radar) = consecutive_plot_losses(&r);
+    assert_eq!(by_plot, 0);
+    assert_eq!(by_radar, BY_RADAR);
+    assert!(r.lost.iter().flatten().all(|&(_, n)| n <= 16));
+    assert_eq!(s.pending_plot_protected_refused, 0);
+    // The addressed queue is untouched by plot losses.
+    assert_eq!(s.pending_displaced + s.pending_refused, 0);
+}
+
+// REQ: OA-TRK-291, OA-TRK-421
+#[test]
+fn emergency_code_plots_survive_a_plot_overload() {
+    // Every radar's plot 5 (and the last radar's plots 18 and 19, in the refused tail) carries
+    // an emergency Mode A code.
+    let code = |r: usize, i: usize| match (r, i) {
+        (_, 5) => 0o7700,
+        (3, 18) => 0o7500,
+        (3, 19) => 0o7600,
+        _ => NONE_CODE,
+    };
+    let r = run_plots(QUEUE, &code);
+    assert_eq!(r.stats.pending_plot_emergency_lost, 0);
     assert_eq!(r.stats.pending_overflow, 16 * SECONDS as u64);
-    // The last radar's newest 16 plots go every second; the other three lose nothing.
-    assert_eq!(r.lost[3].len(), SECONDS);
-    assert!(r.lost[3].iter().all(|&(_, n)| n == 16));
-    assert!(r.lost[..3].iter().all(Vec::is_empty));
+    assert_eq!(r.stats.pending_plot_protected_refused, 0);
+}
+
+// REQ: OA-TRK-291, OA-TRK-421
+#[test]
+fn the_same_plots_give_the_same_drops() {
+    let a = run_plots(QUEUE, &no_code);
+    let b = run_plots(QUEUE, &no_code);
+    assert_eq!(a.lost, b.lost);
+    assert_eq!(a.stats, b.stats);
+}
+
+// REQ: OA-TRK-291, OA-TRK-421
+#[test]
+fn under_capacity_no_plot_is_dropped() {
+    let r = run_plots(80, &no_code);
+    assert_eq!(r.stats.pending_overflow, 0);
+    assert_eq!(
+        r.stats.pending_plot_displaced + r.stats.pending_plot_refused,
+        0
+    );
+    assert!(r.lost.iter().all(Vec::is_empty));
+}
+
+/// What the layer made of what it was given: output, tracker counters.
+fn outcome(f: &Fusion, out: TrackOutput) -> (TrackOutput, crate::types::TrackerStats) {
+    (out, *fusion_tracker_stats(f))
+}
+
+fn fresh(queue: usize, radars: usize) -> Fusion {
+    let sites: Vec<RadarSite> = (1..=radars as u16)
+        .map(|sensor| RadarSite { sensor, ..SITE })
+        .collect();
+    let cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
+    let mut f = fusion_new_network(&cfg, &sites).unwrap();
+    f.pending_max = queue;
+    f
+}
+
+// REQ: OA-TRK-291, OA-TRK-421
+#[test]
+fn a_displaced_place_does_not_change_the_result_against_the_same_reports_in_arrival_order() {
+    // Fusion sorts what is ready by (time, then place in the queue) before it applies a bucket,
+    // so a displaced place changes the order only of reports with the very same time. This is
+    // the worst case: every report of a second has the same time. The reference is a roomy queue
+    // given the reports that survived the overloaded queue, in arrival order.
+    let mut over = fresh(QUEUE, 1);
+    let mut roomy = fresh(1024, 1);
+    let (mut out_a, mut out_b) = (output_new(1 << 18), output_new(1 << 18));
+    for sec in 0..30usize {
+        for i in 0..80 {
+            let mut m = report(i, sec, NO_IDENT);
+            m.toa_ns = sec as i64 * NS_PER_S;
+            fusion_adsb(&mut over, &m);
+        }
+        let mut kept: Vec<Measurement> = over.pend_adsb.clone();
+        kept.sort_by_key(|m| m.addr);
+        assert_eq!(kept.len(), QUEUE);
+        for m in &kept {
+            fusion_adsb(&mut roomy, m);
+        }
+        let until = (sec as i64 + 1) * NS_PER_S;
+        fusion_advance(&mut over, until, &mut out_a);
+        fusion_advance(&mut roomy, until, &mut out_b);
+    }
+    assert!(over.stats.pending_overflow > 0);
+    assert_eq!(roomy.stats.pending_overflow, 0);
+    assert!(outcome(&over, out_a) == outcome(&roomy, out_b));
+}
+
+// REQ: OA-TRK-291, OA-TRK-421
+#[test]
+fn a_displaced_plot_place_does_not_change_the_result_against_arrival_order() {
+    // As above for plots: every plot of a radar in a second has the same time, so the order of
+    // equal-time plots is the order of the places. 4 radars x 20 plots into 64 places.
+    let mut over = fresh(QUEUE, RADARS);
+    let mut roomy = fresh(1024, RADARS);
+    let (mut out_a, mut out_b) = (output_new(1 << 18), output_new(1 << 18));
+    for sec in 0..30usize {
+        for r in 0..RADARS {
+            let rows: Vec<RadarPlot> = (0..PER_RADAR)
+                .map(|i| RadarPlot {
+                    time_ns: sec as i64 * NS_PER_S + r as i64 * 100_000,
+                    ..plot(r, i, sec, NONE_CODE)
+                })
+                .collect();
+            assert!(fusion_plots_for_sensor(&mut over, r as u16 + 1, &rows));
+        }
+        let mut kept: Vec<PendPlot> = over.pend_plots.clone();
+        kept.sort_by_key(|p| (p.radar, p.plot.label));
+        assert_eq!(kept.len(), QUEUE);
+        for p in &kept {
+            assert!(fusion_plots_for_sensor(
+                &mut roomy,
+                p.radar + 1,
+                std::slice::from_ref(&p.plot)
+            ));
+        }
+        let until = (sec as i64 + 1) * NS_PER_S;
+        fusion_advance(&mut over, until, &mut out_a);
+        fusion_advance(&mut roomy, until, &mut out_b);
+    }
+    assert!(over.stats.pending_overflow > 0);
+    assert_eq!(roomy.stats.pending_overflow, 0);
+    assert!(outcome(&over, out_a) == outcome(&roomy, out_b));
 }

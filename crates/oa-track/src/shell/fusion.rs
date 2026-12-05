@@ -315,8 +315,8 @@ pub struct FusionStats {
     pub plots_refused: u64,
     /// Plots dropped because their bucket was already processed.
     pub late: u64,
-    /// Inputs dropped because the pending queue was full: every one is counted here and under
-    /// exactly one of the next three reasons (addressed inputs; plots are all refused).
+    /// Inputs dropped because a pending queue was full, addressed inputs and plots together:
+    /// every one is counted here and under exactly one of the three reasons of its queue.
     pub pending_overflow: u64,
     /// Addressed inputs: an older waiting report was displaced by a newer one, in the rotation
     /// that spreads the losses over the aircraft.
@@ -329,6 +329,13 @@ pub struct FusionStats {
     /// Addressed inputs lost that carried an emergency code (7500, 7600, 7700): only a new one
     /// refused with no ordinary report to displace.
     pub pending_emergency_lost: u64,
+    /// The same four for plots (`pending_overflow` is the sum over both queues): an older
+    /// waiting plot displaced, the new plot refused in its turn, the new plot refused for want
+    /// of an ordinary plot to displace, and plots lost that carried an emergency Mode A code.
+    pub pending_plot_displaced: u64,
+    pub pending_plot_refused: u64,
+    pub pending_plot_protected_refused: u64,
+    pub pending_plot_emergency_lost: u64,
     pub applied_hard: u64,
     pub applied_assoc: u64,
     /// Plots held for ambiguity.
@@ -807,6 +814,37 @@ fn radar_workspace_new(max_tracks: usize) -> RadarWorkspace {
     }
 }
 
+/// Moves the inputs of `queue` that are `ready` to `sorted`, with their arrival numbers, and
+/// keeps the others in order, renumbered from 0 in the order they kept. A ready input the
+/// buffer has no room for stays and is returned in the count of those refused.
+fn drain_ready<T: Copy>(
+    queue: &mut Vec<T>,
+    seq: &mut Vec<u32>,
+    sorted: &mut Vec<(u32, T)>,
+    ready: &dyn Fn(&T) -> bool,
+) -> u64 {
+    let (mut kept, mut refused) = (0usize, 0u64);
+    for at in 0..queue.len() {
+        let (Some(&x), Some(&q)) = (queue.get(at), seq.get(at)) else {
+            break;
+        };
+        if ready(&x) {
+            if push_within(sorted, (q, x)) {
+                continue;
+            }
+            refused += 1;
+        }
+        if let (Some(slot), Some(n)) = (queue.get_mut(kept), seq.get_mut(kept)) {
+            *slot = x;
+            *n = kept as u32;
+        }
+        kept += 1;
+    }
+    queue.truncate(kept);
+    seq.truncate(kept);
+    refused
+}
+
 /// Pushes within the capacity the vector was made with; `false`, with nothing pushed, at it.
 fn push_within<T>(v: &mut Vec<T>, x: T) -> bool {
     if v.len() < v.capacity() {
@@ -840,14 +878,18 @@ pub struct Fusion {
     /// Inputs waiting for their bucket, made with [`MAX_PENDING`] each (a full queue counts
     /// `pending_overflow`).
     pend_adsb: Vec<Measurement>,
-    /// Where the next overflow of `pend_adsb` falls in the rotation over the waiting reports and
-    /// the ones refused (see `shed_adsb`).
-    shed_cursor: usize,
-    /// Addressed inputs lost to a full queue since the queue was last drained, and in the drain
-    /// before that: the second sizes the rotation's circle.
-    shed_now: u64,
-    shed_prev: u64,
+    /// The arrival number of each waiting addressed input, place for place: the tie-break of the
+    /// sort at the drain. A displaced place gets the number of the input that took it, so equal
+    /// times are applied in arrival order whatever was displaced.
+    seq_adsb: Vec<u32>,
+    next_adsb: u32,
+    /// The rotation that spreads the losses of `pend_adsb` (see [`shed`]).
+    shed_adsb: Shed,
     pend_plots: Vec<PendPlot>,
+    /// The same for `pend_plots`.
+    seq_plots: Vec<u32>,
+    next_plots: u32,
+    shed_plots: Shed,
     /// The inputs ready at one call, in arrival order with their place in the queue (so an
     /// unstable sort gives the order of a stable one), and then in time order: [`READY_MAX`].
     sort_a: Vec<(u32, Measurement)>,
@@ -1082,9 +1124,12 @@ fn fusion_new_profile(
         pairs_max,
         reg_pub_ns: sites.iter().map(|_| i64::MIN).collect(),
         pend_adsb: Vec::with_capacity(pending_max),
-        shed_cursor: 0,
-        shed_now: 0,
-        shed_prev: 0,
+        seq_adsb: Vec::with_capacity(pending_max),
+        next_adsb: 0,
+        shed_adsb: Shed::default(),
+        seq_plots: Vec::with_capacity(pending_max),
+        next_plots: 0,
+        shed_plots: Shed::default(),
         pend_plots: Vec::with_capacity(pending_max),
         sort_a: Vec::with_capacity(pending_max),
         sort_p: Vec::with_capacity(pending_max),
@@ -1198,6 +1243,8 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     add::<i64>(&mut total, f.reg_pub_ns.capacity());
     add::<Measurement>(&mut total, f.pend_adsb.capacity());
     add::<PendPlot>(&mut total, f.pend_plots.capacity());
+    add::<u32>(&mut total, f.seq_adsb.capacity());
+    add::<u32>(&mut total, f.seq_plots.capacity());
     add::<(u32, Measurement)>(&mut total, f.sort_a.capacity());
     add::<(u32, PendPlot)>(&mut total, f.sort_p.capacity());
     add::<Measurement>(&mut total, f.ready_a.capacity());
@@ -1366,6 +1413,8 @@ pub fn fusion_buffers(f: &Fusion) -> Vec<(usize, usize)> {
     v.extend([
         of(&f.pend_adsb),
         of(&f.pend_plots),
+        of(&f.seq_adsb),
+        of(&f.seq_plots),
         of(&f.sort_a),
         of(&f.sort_p),
         of(&f.ready_a),
@@ -1512,10 +1561,32 @@ pub fn fusion_adsb(f: &mut Fusion, m: &Measurement) {
         return;
     }
     if f.pend_adsb.len() >= f.pending_max {
-        shed_adsb(f, m);
+        let emergency = is_emergency_code(m.ident);
+        let r = shed(&mut f.pend_adsb, &mut f.shed_adsb, m, &|w| {
+            is_emergency_code(w.ident)
+        });
+        let st = &mut f.stats;
+        st.pending_overflow += 1;
+        match r {
+            Shed1::Displaced(_) => st.pending_displaced += 1,
+            Shed1::Refused => st.pending_refused += 1,
+            Shed1::Protected => {
+                st.pending_protected_refused += 1;
+                st.pending_emergency_lost += u64::from(emergency);
+            }
+        }
+        if let Shed1::Displaced(i) = r {
+            if let Some(q) = f.seq_adsb.get_mut(i) {
+                *q = f.next_adsb;
+            }
+            f.next_adsb = f.next_adsb.saturating_add(1);
+            f.pend_min_bucket = f.pend_min_bucket.min(bucket_of(f, m.toa_ns));
+        }
         return;
     }
     f.pend_adsb.push(*m);
+    f.seq_adsb.push(f.next_adsb);
+    f.next_adsb = f.next_adsb.saturating_add(1);
     f.stats.pending_peak = f.stats.pending_peak.max(f.pend_adsb.len() as u64);
     f.pend_min_bucket = f.pend_min_bucket.min(bucket_of(f, m.toa_ns));
 }
@@ -1525,62 +1596,83 @@ fn is_emergency_code(ident: u16) -> bool {
     matches!(ident, 0o7500 | 0o7600 | 0o7700)
 }
 
-/// The first waiting report from `start` on (wrapping, at most [`SHED_SCAN_MAX`] looked at) that
+/// Where a full queue's rotation stands (see [`shed`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct Shed {
+    /// The next step round the circle.
+    cursor: usize,
+    /// Losses since the queue was last drained, and in the drain before: the second sizes the
+    /// circle.
+    now: u64,
+    prev: u64,
+}
+
+/// What a loss was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shed1 {
+    /// An older waiting input was displaced by the new one, which took the place.
+    Displaced(usize),
+    /// The new input was refused in its turn.
+    Refused,
+    /// The new input was refused because every waiting input in reach was an emergency code.
+    Protected,
+}
+
+/// The first waiting input from `start` on (wrapping, at most [`SHED_SCAN_MAX`] looked at) that
 /// is not an emergency code.
-fn shed_victim(queue: &[Measurement], start: usize) -> Option<usize> {
+fn shed_victim<T>(queue: &[T], start: usize, emergency: &dyn Fn(&T) -> bool) -> Option<usize> {
     let len = queue.len();
     if len == 0 {
         return None;
     }
     (0..len.min(SHED_SCAN_MAX))
         .map(|step| start.saturating_add(step) % len)
-        .find(|&i| queue.get(i).is_some_and(|w| !is_emergency_code(w.ident)))
+        .find(|&i| queue.get(i).is_some_and(|w| !emergency(w)))
 }
 
-/// A report arrives at a full queue: one report is lost, chosen by a rotation, not by arrival.
+/// An input arrives at a full queue: one input is lost, chosen by a rotation, not by arrival.
 ///
-/// Reports arrive in the same order every second, so dropping the newest (the tail) takes the
-/// same aircraft every second. Instead `shed_cursor` goes round a circle of the queue's places
-/// followed by as many more as were lost in the last drain (the places of the reports that did
+/// Inputs arrive in the same order every second (an aircraft's reports in address order, a
+/// radar's plots radar after radar), so dropping the newest (the tail) takes the same aircraft
+/// or the same radar every second. Instead the cursor goes round a circle of the queue's places
+/// followed by as many more as were lost in the last drain (the places of the inputs that did
 /// not fit), one step for each loss and carried from second to second. A step on a queue place
-/// displaces the report waiting there (the new one takes its place); a step beyond the queue
-/// refuses the new report. With losses a share of the offered reports, each second's losses are
-/// the next stretch of the circle, so no aircraft loses in two seconds running and every aircraft
-/// loses about the same share. The rotation reads only the queue and the count of losses, so the
-/// same input gives the same drops on every machine.
+/// displaces the input waiting there (the new one takes its place); a step beyond the queue
+/// refuses the new input. With losses a share of the offered inputs, each second's losses are
+/// the next stretch of the circle, so nothing loses in two seconds running and everything loses
+/// about the same share. The rotation reads only the queue and the count of losses, so the same
+/// input gives the same drops on every machine.
 ///
-/// A report with an emergency code (7500, 7600, 7700) is dropped last: it is never displaced
-/// while an ordinary report within [`SHED_SCAN_MAX`] places can be, and a new one takes such a
-/// place even where the rotation would refuse it. The measurement carries the Mode A code only;
+/// An input with an emergency code (7500, 7600, 7700) is dropped last: it is never displaced
+/// while an ordinary input within [`SHED_SCAN_MAX`] places can be, and a new one takes such a
+/// place even where the rotation would refuse it. A report carries the Mode A code only;
 /// whether an aircraft has an active alert is known above this layer, so it is not used here.
-fn shed_adsb(f: &mut Fusion, m: &Measurement) {
-    f.stats.pending_overflow += 1;
-    f.shed_now = f.shed_now.saturating_add(1);
-    let len = f.pend_adsb.len();
+fn shed<T: Copy>(queue: &mut [T], st: &mut Shed, new: &T, emergency: &dyn Fn(&T) -> bool) -> Shed1 {
+    st.now = st.now.saturating_add(1);
+    let len = queue.len();
     let circle = len
-        .saturating_add(usize::try_from(f.shed_prev).unwrap_or(usize::MAX))
+        .saturating_add(usize::try_from(st.prev).unwrap_or(usize::MAX))
         .max(1);
-    let at = f.shed_cursor % circle;
-    f.shed_cursor = (at + 1) % circle;
-    let emergency = is_emergency_code(m.ident);
+    let at = st.cursor % circle;
+    st.cursor = (at + 1) % circle;
     let victim = if at < len {
-        shed_victim(&f.pend_adsb, at)
-    } else if emergency {
-        shed_victim(&f.pend_adsb, at % len.max(1))
+        shed_victim(queue, at, emergency)
+    } else if emergency(new) {
+        shed_victim(queue, at % len.max(1), emergency)
     } else {
-        // This report's turn to be refused.
-        f.stats.pending_refused += 1;
-        return;
+        // This input's turn to be refused.
+        return Shed1::Refused;
     };
-    let slot = victim.and_then(|i| f.pend_adsb.get_mut(i));
-    let Some(slot) = slot else {
-        f.stats.pending_protected_refused += 1;
-        f.stats.pending_emergency_lost += u64::from(emergency);
-        return;
+    let Some(i) = victim else {
+        return Shed1::Protected;
     };
-    *slot = *m;
-    f.stats.pending_displaced += 1;
-    f.pend_min_bucket = f.pend_min_bucket.min(bucket_of(f, m.toa_ns));
+    match queue.get_mut(i) {
+        Some(slot) => {
+            *slot = *new;
+            Shed1::Displaced(i)
+        }
+        None => Shed1::Protected,
+    }
 }
 
 /// Offers one radar's plots. Plots refused by validation are counted and dropped.
@@ -1595,11 +1687,34 @@ pub fn fusion_plots(f: &mut Fusion, radar: usize, plots: &[RadarPlot]) {
             f.stats.plots_refused += 1;
             continue;
         }
+        let pend = PendPlot { radar: r, plot: *p };
         if f.pend_plots.len() >= f.pending_max {
-            f.stats.pending_overflow += 1;
+            let emergency = is_emergency_code(p.mode_a);
+            let res = shed(&mut f.pend_plots, &mut f.shed_plots, &pend, &|w| {
+                is_emergency_code(w.plot.mode_a)
+            });
+            let st = &mut f.stats;
+            st.pending_overflow += 1;
+            match res {
+                Shed1::Displaced(_) => st.pending_plot_displaced += 1,
+                Shed1::Refused => st.pending_plot_refused += 1,
+                Shed1::Protected => {
+                    st.pending_plot_protected_refused += 1;
+                    st.pending_plot_emergency_lost += u64::from(emergency);
+                }
+            }
+            if let Shed1::Displaced(i) = res {
+                if let Some(q) = f.seq_plots.get_mut(i) {
+                    *q = f.next_plots;
+                }
+                f.next_plots = f.next_plots.saturating_add(1);
+                f.pend_min_bucket = f.pend_min_bucket.min(bucket_of(f, p.time_ns));
+            }
             continue;
         }
-        f.pend_plots.push(PendPlot { radar: r, plot: *p });
+        f.pend_plots.push(pend);
+        f.seq_plots.push(f.next_plots);
+        f.next_plots = f.next_plots.saturating_add(1);
         f.stats.pending_peak = f.stats.pending_peak.max(f.pend_plots.len() as u64);
         f.pend_min_bucket = f.pend_min_bucket.min(bucket_of(f, p.time_ns));
     }
@@ -1683,28 +1798,20 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
     sort_p.clear();
     ready_a.clear();
     ready_p.clear();
-    let (mut seq, mut refused) = (0u32, 0u64);
-    f.pend_adsb.retain(|m| {
-        seq += 1;
-        if m.toa_ns.div_euclid(b) < complete && push_within(&mut sort_a, (seq, *m)) {
-            return false;
-        }
-        refused += u64::from(m.toa_ns.div_euclid(b) < complete);
-        true
+    let mut refused = drain_ready(&mut f.pend_adsb, &mut f.seq_adsb, &mut sort_a, &|m| {
+        m.toa_ns.div_euclid(b) < complete
     });
-    seq = 0;
-    f.pend_plots.retain(|p| {
-        seq += 1;
-        if p.plot.time_ns.div_euclid(b) < complete && push_within(&mut sort_p, (seq, *p)) {
-            return false;
-        }
-        refused += u64::from(p.plot.time_ns.div_euclid(b) < complete);
-        true
+    refused += drain_ready(&mut f.pend_plots, &mut f.seq_plots, &mut sort_p, &|p| {
+        p.plot.time_ns.div_euclid(b) < complete
     });
+    f.next_adsb = u32::try_from(f.pend_adsb.len()).unwrap_or(u32::MAX);
+    f.next_plots = u32::try_from(f.pend_plots.len()).unwrap_or(u32::MAX);
     f.stats.scratch_full += refused;
-    if f.shed_now > 0 {
-        f.shed_prev = f.shed_now;
-        f.shed_now = 0;
+    for st in [&mut f.shed_adsb, &mut f.shed_plots] {
+        if st.now > 0 {
+            st.prev = st.now;
+            st.now = 0;
+        }
     }
     f.pend_min_bucket = f
         .pend_adsb
