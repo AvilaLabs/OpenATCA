@@ -110,7 +110,7 @@ pub fn stage_table(result: &RunResult) -> String {
             for (name, pick) in PASS_ROWS {
                 let mut values: Vec<u64> = frames
                     .iter()
-                    .map(|f| f.pass_counts.get(pass).map_or(0, |p| u64::from(pick(p))))
+                    .map(|f| f.pass_counts.get(pass).map_or(0, pick))
                     .collect();
                 if values.iter().all(|v| *v == 0) {
                     continue;
@@ -160,20 +160,38 @@ pub fn stage_table(result: &RunResult) -> String {
 }
 
 /// One counter of a declutter pass: its label and how to read it.
-type PassRow = (&'static str, fn(&crate::stage_clock::PassCounts) -> u32);
+type PassRow = (&'static str, fn(&crate::stage_clock::PassCounts) -> u64);
 
 /// The counters of a declutter pass, as rows of the stage output.
-const PASS_ROWS: [PassRow; 5] = [
-    ("blocks handled", |p| p.groups),
+const PASS_ROWS: [PassRow; 11] = [
+    ("blocks handled", |p| u64::from(p.groups)),
     (
         "clear-place search skipped, flag kept from the pass before",
-        |p| p.skipped_by_kept_flag,
+        |p| u64::from(p.skipped_by_kept_flag),
     ),
-    ("every place found taken afresh", |p| p.taken_afresh),
+    ("every place found taken afresh", |p| {
+        u64::from(p.taken_afresh)
+    }),
     ("came in with a flag from the pass before", |p| {
-        p.flagged_before
+        u64::from(p.flagged_before)
     }),
     ("flag unusable, a block placed before it differed", |p| {
-        p.flag_lost_to_placed
+        u64::from(p.flag_lost_to_placed)
+    }),
+    ("places tested for every place taken", |p| {
+        u64::from(p.taken_probes)
+    }),
+    ("places tested for a clear one", |p| {
+        u64::from(p.clear_probes)
+    }),
+    ("places scored for the shortened block", |p| {
+        u64::from(p.scored_probes)
+    }),
+    ("pass time, microseconds", |p| p.pass_ns / 1_000),
+    ("  of it the every-place-taken test, microseconds", |p| {
+        p.taken_ns / 1_000
+    }),
+    ("  of it choosing the block, microseconds", |p| {
+        p.choose_ns / 1_000
     }),
 ];
