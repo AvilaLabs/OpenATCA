@@ -4082,6 +4082,7 @@ struct RejectCounts {
     ignored_invalid: u64,
     ignored_capacity: u64,
     ignored_addressed: u64,
+    ignored_no_track_yet: u64,
     ignored_no_track: u64,
     ignored_lost_assignment: u64,
     ignored_other_track: u64,
@@ -4127,7 +4128,9 @@ pub struct SplitStats {
     pub reject_ignored_capacity: u64,
     /// A Mode S plot that did not match its address's track, or was a second for it.
     pub reject_ignored_addressed: u64,
-    /// No track was tested against the plot (none within the coarse window).
+    /// There was no live track at all (the plot is one of those the first track is made of).
+    pub reject_ignored_no_track_yet: u64,
+    /// Live tracks exist and none is within the coarse window of the plot.
     pub reject_ignored_no_track: u64,
     /// Some track gated the plot and the assignment went elsewhere.
     pub reject_ignored_lost_assignment: u64,
@@ -4222,6 +4225,7 @@ pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
             reject_ignored_invalid: s.rejects.ignored_invalid,
             reject_ignored_capacity: s.rejects.ignored_capacity,
             reject_ignored_addressed: s.rejects.ignored_addressed,
+            reject_ignored_no_track_yet: s.rejects.ignored_no_track_yet,
             reject_ignored_no_track: s.rejects.ignored_no_track,
             reject_ignored_lost_assignment: s.rejects.ignored_lost_assignment,
             reject_ignored_other_track: s.rejects.ignored_other_track,
@@ -4515,6 +4519,7 @@ fn nearest_track(
         return None;
     }
     *searched += 1;
+    let live = tracker_live_iter(&f.tracker).next().is_some();
     let prho = p.range_m - bias.range_m;
     let paz = (p.az_deg - bias.az_deg).rem_euclid(360.0);
     let window = evidence_window_m(s, prho);
@@ -4536,7 +4541,12 @@ fn nearest_track(
         .filter(|(d, _)| *d <= window)
         .min_by(|x, y| oa_math::cmp_canon_f64(x.0, y.0).then(x.1.cmp(&y.1)));
     if nearest.is_none() {
-        st.rejects.ignored_no_track = st.rejects.ignored_no_track.saturating_add(1);
+        let n = if live {
+            &mut st.rejects.ignored_no_track
+        } else {
+            &mut st.rejects.ignored_no_track_yet
+        };
+        *n = n.saturating_add(1);
     }
     nearest.map(|(_, key)| key)
 }

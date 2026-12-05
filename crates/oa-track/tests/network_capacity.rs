@@ -2227,7 +2227,7 @@ fn close_pair_each_seen_by_one_radar_report() {
 fn split_text(run: &Run, rows: u64) -> String {
     let s = &run.split;
     format!(
-        "flag: onsets {}, keys flagged {}, output rows flagged {rows}; rejected plots used: unassigned {} held {} (ended runs {}); ignored: late {} invalid {} capacity {} addressed {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {} feeding {} search cap {}",
+        "flag: onsets {}, keys flagged {}, output rows flagged {rows}; rejected plots used: unassigned {} held {} (ended runs {}); ignored: late {} invalid {} capacity {} addressed {} no track yet {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {} feeding {} search cap {}",
         s.onsets,
         run.flagged.len(),
         s.reject_used_unassigned,
@@ -2237,6 +2237,7 @@ fn split_text(run: &Run, rows: u64) -> String {
         s.reject_ignored_invalid,
         s.reject_ignored_capacity,
         s.reject_ignored_addressed,
+        s.reject_ignored_no_track_yet,
         s.reject_ignored_no_track,
         s.reject_ignored_lost_assignment,
         s.reject_ignored_other_track,

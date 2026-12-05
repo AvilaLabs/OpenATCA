@@ -1208,7 +1208,7 @@ fn the_window_is_three_nautical_miles_or_three_times_the_95_percent_error() {
 // REQ: OA-TRK-431
 #[test]
 fn the_nearest_track_is_found_in_the_window_and_the_plots_that_end_here_are_counted() {
-    let mut f = fusion();
+    let mut f = fed_fusion(&mut output_new(1 << 12));
     let tracks = [
         track_at(KEY + 2, 50_000.0, 90.05),
         track_at(KEY + 1, 50_000.0, 90.01),
@@ -1391,5 +1391,35 @@ fn the_registration_bias_is_taken_off_the_plot_before_the_search() {
     assert_eq!(
         nearest_track(&mut f, &tracks, &[], 0, &q, (&bias, &s), &mut 0),
         Some(KEY + 2)
+    );
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn a_plot_with_no_live_track_at_all_is_counted_apart_from_one_with_no_track_near() {
+    let p = plot_at(50_000.0, 90.0);
+    let s = SITE;
+    let none = [track_at(KEY + 4, 80_000.0, 90.0)];
+    // The tracker has no track: the plot is one the first track is made of.
+    let mut f = fusion();
+    assert_eq!(
+        nearest_track(&mut f, &none, &[], 0, &p, (&NO_BIAS, &s), &mut 0),
+        None
+    );
+    let st = fusion_split_stats(&f);
+    assert_eq!(
+        (st.reject_ignored_no_track_yet, st.reject_ignored_no_track),
+        (1, 0)
+    );
+    // A live track, none within the window.
+    let mut f = fed_fusion(&mut output_new(1 << 12));
+    assert_eq!(
+        nearest_track(&mut f, &none, &[], 0, &p, (&NO_BIAS, &s), &mut 0),
+        None
+    );
+    let st = fusion_split_stats(&f);
+    assert_eq!(
+        (st.reject_ignored_no_track_yet, st.reject_ignored_no_track),
+        (0, 1)
     );
 }

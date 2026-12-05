@@ -78,6 +78,10 @@ struct Outcome {
     aircraft: usize,
     /// First row second after the second aircraft's start with the flag, relative to its start.
     flag_after_s: Option<i64>,
+    /// The second the flag first went up, and the second from which the run has had fewer live
+    /// tracks than aircraft up to its end (an aircraft hidden), if it has.
+    flag_sec: Option<i64>,
+    hidden_since: Option<i64>,
     /// First second the statistic of any track was above each threshold, relative to the start.
     stat_after_s: [Option<i64>; 5],
     /// Track-scans (live tracks at each second from 40 s) and those with the flag up.
@@ -269,6 +273,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             o.flagged_rows += usize::from(flags & O_RADARS_SPLIT != 0);
             if flags & O_RADARS_SPLIT != 0 && o.flag_after_s.is_none() {
                 o.flag_after_s = Some(sec - start_s);
+                o.flag_sec = Some(sec);
             }
             o.rows.push((
                 out.t_ns[i],
@@ -289,6 +294,14 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             } else if sec >= COVER_FROM_S {
                 o.uncovered_s += i64::from(!ok);
             }
+        }
+        if sec >= start_s {
+            let hidden = tracker_live(fusion_tracker(&f)).len() < labels.len();
+            o.hidden_since = match (hidden, o.hidden_since) {
+                (true, None) => Some(sec),
+                (true, kept) => kept,
+                (false, _) => None,
+            };
         }
         if sec >= 40 {
             for (k, _) in tracker_live(fusion_tracker(&f)) {
@@ -441,9 +454,34 @@ fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
         1000.0 * fl as f64 / rows.max(1) as f64,
         outs.iter().map(|o| o.freed_plots).sum::<u64>(),
     );
+    // The true miss: of the runs with an aircraft hidden (fewer live tracks than aircraft at the
+    // end), those the flag never went up in; the median time from hiding to the flag in the rest;
+    // and the runs with nothing hidden that the flag went up in.
+    let hid: Vec<&Outcome> = outs.iter().filter(|o| o.hidden_since.is_some()).collect();
+    let missed = hid.iter().filter(|o| o.flag_sec.is_none()).count();
+    let mut gaps: Vec<i64> = hid
+        .iter()
+        .filter_map(|o| Some((o.flag_sec? - o.hidden_since?).max(0)))
+        .collect();
+    gaps.sort_unstable();
+    let median = match gaps.len() {
+        0 => "none".to_string(),
+        n if n % 2 == 1 => format!("{} s", gaps[n / 2]),
+        n => format!("{:.1} s", (gaps[n / 2 - 1] + gaps[n / 2]) as f64 / 2.0),
+    };
+    let clear = outs.len() - hid.len();
+    let false_up = outs
+        .iter()
+        .filter(|o| o.hidden_since.is_none() && o.flag_sec.is_some())
+        .count();
+    text += &format!(
+        "\n    true miss: hidden in {} of {n} runs, never flagged in {missed} of those; median time from hiding to the flag {median} over {} flagged; flag up in {false_up} of {clear} runs with nothing hidden",
+        hid.len(),
+        gaps.len(),
+    );
     let sum = |f: fn(&SplitStats) -> u64| outs.iter().map(|o| f(&o.stats)).sum::<u64>();
     text += &format!(
-        "\n    rejected plots used: unassigned {} held {} (ended runs {}); ignored: late {} invalid {} capacity {} addressed {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {} feeding {} search cap {}",
+        "\n    rejected plots used: unassigned {} held {} (ended runs {}); ignored: late {} invalid {} capacity {} addressed {} no track yet {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {} feeding {} search cap {}",
         sum(|s| s.reject_used_unassigned),
         sum(|s| s.reject_used_held),
         sum(|s| s.reject_ended_runs),
@@ -451,6 +489,7 @@ fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
         sum(|s| s.reject_ignored_invalid),
         sum(|s| s.reject_ignored_capacity),
         sum(|s| s.reject_ignored_addressed),
+        sum(|s| s.reject_ignored_no_track_yet),
         sum(|s| s.reject_ignored_no_track),
         sum(|s| s.reject_ignored_lost_assignment),
         sum(|s| s.reject_ignored_other_track),
