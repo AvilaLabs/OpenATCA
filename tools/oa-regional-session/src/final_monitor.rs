@@ -36,7 +36,8 @@ pub enum FinalMonitorStatus {
 pub enum FinalMonitorDegradation {
     /// The frame carries no tracker product: the surveillance feed is lost or withheld.
     SurveillanceUnavailable,
-    /// A track's uncertainty exceeds the pair's adapted clearance.
+    /// A track that could be in the zone has an uncertainty above the pair's adapted clearance,
+    /// so it is not monitored; the other tracks are.
     UnusableUncertainty,
     /// A selected prediction is 4.8 s old or older.
     StalePrediction,
@@ -82,6 +83,9 @@ pub struct RegionalFinalMonitorPair {
     pub status: FinalMonitorStatus,
     /// Tracks on the pair's final segment handed to the monitor.
     pub tracks: u16,
+    /// Tracks left out of the evaluation, and shown as not monitored, because their uncertainty
+    /// exceeds the pair's adapted clearance.
+    pub unusable_uncertainty: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +193,7 @@ struct PairFrame {
     degraded: Vec<RegionalFinalMonitorDegradedTrack>,
     timing: Option<RegionalFinalMonitorTiming>,
     tracks: u16,
+    unusable_uncertainty: u16,
 }
 
 /// The session's monitor: every adapted pair, or none.
@@ -429,13 +434,17 @@ impl ConfiguredPair {
                 .collect(),
             timing,
             tracks: u16::try_from(feed.len()).unwrap_or(u16::MAX),
+            unusable_uncertainty: 0,
         }
     }
 
     /// One frame for this pair. An aircraft whose newest prediction input is older than 4.8 s is
     /// degraded on its own: it is left out of the evaluation and listed, so a stale aircraft can
     /// neither suppress the alerts of a fresh one nor be shown as healthy. The fresh aircraft are
-    /// evaluated and any alert they have is kept.
+    /// evaluated and any alert they have is kept. An aircraft whose uncertainty is above the
+    /// pair's adapted clearance is treated the same way, counted by itself, so one report of poor
+    /// quality cannot blind the monitor for the others. The pair is then not shown healthy when
+    /// such an aircraft could be in the zone.
     fn evaluate(
         &mut self,
         time_ns: i64,
@@ -452,38 +461,55 @@ impl ConfiguredPair {
         let Ok(now_ns) = u64::try_from(time_ns) else {
             return self.degrade(FinalMonitorDegradation::InvalidPrediction, &feed, None);
         };
-        let (stale, fresh): (Vec<FeedTrack>, Vec<FeedTrack>) = feed
+        let (stale, live): (Vec<FeedTrack>, Vec<FeedTrack>) = feed
             .iter()
             .partition(|track| prediction_age_ns(now_ns, track) > core::DEGRADED_AFTER_NS);
+        let (unusable, fresh): (Vec<FeedTrack>, Vec<FeedTrack>) = live
+            .iter()
+            .partition(|track| uncertainty_unusable(&self.pair, track.r95_m));
         let mut result = self.evaluate_fresh(now_ns, &fresh);
-        if stale.is_empty() {
+        if stale.is_empty() && unusable.is_empty() {
             return result;
         }
-        let oldest = stale
-            .iter()
-            .map(|track| prediction_age_ns(now_ns, track))
-            .max()
-            .unwrap_or(0);
-        result.timing = longer(
-            result.timing,
-            Some(RegionalFinalMonitorTiming {
-                observed_input_interval_ns: 0,
-                observed_evaluation_interval_ns: 0,
-                prediction_age_ns: oldest,
-            }),
-        );
+        if !stale.is_empty() {
+            let oldest = stale
+                .iter()
+                .map(|track| prediction_age_ns(now_ns, track))
+                .max()
+                .unwrap_or(0);
+            result.timing = longer(
+                result.timing,
+                Some(RegionalFinalMonitorTiming {
+                    observed_input_interval_ns: 0,
+                    observed_evaluation_interval_ns: 0,
+                    prediction_age_ns: oldest,
+                }),
+            );
+        }
         if result.status == FinalMonitorStatus::Available {
-            result.status = FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePrediction);
+            if !stale.is_empty() {
+                result.status =
+                    FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePrediction);
+            } else if unusable.iter().any(|track| near_ntz(&self.pair, track)) {
+                result.status =
+                    FinalMonitorStatus::Degraded(FinalMonitorDegradation::UnusableUncertainty);
+            }
         }
         result.tracks = u16::try_from(feed.len()).unwrap_or(u16::MAX);
+        result.unusable_uncertainty = u16::try_from(unusable.len()).unwrap_or(u16::MAX);
         result
             .degraded
-            .extend(stale.iter().map(|track| RegionalFinalMonitorDegradedTrack {
-                address: track.address,
-                pair_id: self.pair.id,
-                lat_e7: track.lat_e7,
-                lon_e7: track.lon_e7,
-            }));
+            .extend(
+                stale
+                    .iter()
+                    .chain(&unusable)
+                    .map(|track| RegionalFinalMonitorDegradedTrack {
+                        address: track.address,
+                        pair_id: self.pair.id,
+                        lat_e7: track.lat_e7,
+                        lon_e7: track.lon_e7,
+                    }),
+            );
         result
     }
 
@@ -536,6 +562,7 @@ impl ConfiguredPair {
                 degraded: Vec::new(),
                 timing,
                 tracks: u16::try_from(rows).unwrap_or(u16::MAX),
+                unusable_uncertainty: 0,
             };
         }
         PairFrame {
@@ -544,8 +571,27 @@ impl ConfiguredPair {
             degraded: Vec::new(),
             timing,
             tracks: u16::try_from(rows).unwrap_or(u16::MAX),
+            unusable_uncertainty: 0,
         }
     }
+}
+
+/// Whether a track's uncertainty is too large for the core to judge it: above the pair's adapted
+/// clearance. A value at the clearance is judged; the core refuses the same values above it.
+fn uncertainty_unusable(pair: &core::FinalPair, r95_m: f64) -> bool {
+    r95_m > pair.max_r95_m
+}
+
+/// The margin the core adds to the zone half-width and the track's R95 when it asks whether the
+/// track is inside the zone.
+const NTZ_MARGIN_M: f64 = 1.5;
+
+/// Whether a track that cannot be judged could be in the zone: its R95 envelope, widened as the
+/// core widens it, reaches the zone on either side of the middle line.
+fn near_ntz(pair: &core::FinalPair, track: &FeedTrack) -> bool {
+    let across = (track.east_m - pair.origin.east_m) * pair.normal_east
+        + (track.north_m - pair.origin.north_m) * pair.normal_north;
+    across.abs() <= pair.ntz_half_width_m + track.r95_m + NTZ_MARGIN_M
 }
 
 /// How old a track's newest prediction input is at `now_ns`.
@@ -812,6 +858,7 @@ impl FinalMonitorSession {
                 id: configured.pair.id,
                 status: result.status,
                 tracks: result.tracks,
+                unusable_uncertainty: result.unusable_uncertainty,
             });
             if out.status == FinalMonitorStatus::Available {
                 out.status = result.status;
@@ -928,6 +975,7 @@ mod tests {
     use super::test_support::{kord_model, model_with_thresholds};
     use super::*;
     use oa_runway::adaptation::final_adaptation_parse;
+    use oa_runway::plane::Local;
 
     const BODY: &[u8] = b"OAFM-1\nfacility=ZAU\npair=KORD,27L,27R,ntz_ft=2000,lookahead_ms=10000,update_ms=1000,min_separation_ft=3100,extension_m=10000\n";
 
@@ -1250,6 +1298,189 @@ mod tests {
                 result.status
             );
         }
+    }
+
+    /// A track `across_m` from the pair's middle line (positive toward the second course) and
+    /// `along_m` along it, flying across the zone, in the pair's own plane.
+    fn at_offset(pair: &core::FinalPair, address: u32, across_m: f64, r95_m: f64) -> FeedTrack {
+        let east_m = pair.origin.east_m + pair.normal_east * across_m;
+        let north_m = pair.origin.north_m + pair.normal_north * across_m;
+        FeedTrack {
+            address,
+            east_m,
+            north_m,
+            velocity_east_mps: 0.0,
+            velocity_north_mps: 0.0,
+            r95_m,
+            lat_e7: 0,
+            lon_e7: 0,
+            newest_source_ns: 0,
+        }
+    }
+
+    /// A tracker row at the middle line of the first KORD pair, `across_m` off it.
+    fn row_at(pair: &ConfiguredPair, address: u32, across_m: f64, r95_mm: u32) -> ObservedTrack {
+        let track = at_offset(&pair.pair, address, across_m, 0.0);
+        let geo = oa_runway::plane::to_geo(
+            &pair.plane,
+            Local {
+                east_m: track.east_m,
+                north_m: track.north_m,
+            },
+        )
+        .unwrap();
+        let mut row = observed(
+            address,
+            (geo.lat_deg * 1.0e7).round() as i32,
+            (geo.lon_deg * 1.0e7).round() as i32,
+            100_000_000_000,
+        );
+        row.east_mmps = 0;
+        row.r95_mm = r95_mm;
+        row
+    }
+
+    // Mutation killed: let one target of unusable uncertainty refuse the whole pair, so another
+    // aircraft's warning is lost; or fail to list and count the excluded target.
+    // REQ: OA-RWY-030
+    #[test]
+    fn one_target_of_unusable_uncertainty_does_not_blind_the_monitor_for_the_others() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        let mut session =
+            FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+        let pair = &mut session.pairs[0];
+        assert!(pair.pair.max_r95_m < 900.0);
+        // Aircraft 5 is inside the zone with a good position; aircraft 9 reports 900 m, above this pair's limit.
+        let rows = [
+            row_at(pair, 5, 0.0, 20_000),
+            row_at(pair, 9, 100.0, 900_000),
+        ];
+        let result = pair.evaluate(100_000_000_000, &rows, false);
+        let alerts: Vec<_> = result
+            .alerts
+            .iter()
+            .map(|a| (a.address, a.severity))
+            .collect();
+        assert_eq!(alerts, [(5, core::FinalSeverity::Warning)]);
+        let listed: Vec<_> = result.degraded.iter().map(|d| d.address).collect();
+        assert_eq!(listed, [9]);
+        assert_eq!(result.unusable_uncertainty, 1);
+        assert_eq!(result.tracks, 2);
+        // The excluded aircraft is itself inside the zone: not all clear.
+        assert_eq!(
+            result.status,
+            FinalMonitorStatus::Degraded(FinalMonitorDegradation::UnusableUncertainty)
+        );
+    }
+
+    // Mutation killed: degrade the pair for an excluded target far from the zone, or lose the
+    // exclusion count or marker for it.
+    // REQ: OA-RWY-030
+    #[test]
+    fn an_excluded_target_far_from_the_zone_is_marked_and_counted_but_the_pair_stays_available() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        let mut session =
+            FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+        let pair = &mut session.pairs[0];
+        let half = pair.pair.ntz_half_width_m;
+        let far = half + 900.0 + 1.5 + 50.0;
+        let rows = [row_at(pair, 5, 0.0, 20_000), row_at(pair, 9, far, 900_000)];
+        let result = pair.evaluate(100_000_000_000, &rows, false);
+        assert_eq!(result.alerts.len(), 1);
+        assert_eq!(result.status, FinalMonitorStatus::Available);
+        assert_eq!(result.degraded.len(), 1);
+        assert_eq!(result.degraded[0].address, 9);
+        assert_eq!(result.unusable_uncertainty, 1);
+        // With no other aircraft the excluded one alone cannot give an alert either.
+        let alone = pair.evaluate(101_000_000_000, &[row_at(pair, 9, far, 900_000)], false);
+        assert!(alone.alerts.is_empty());
+        assert_eq!(alone.degraded.len(), 1);
+    }
+
+    // Mutation killed: count a stale aircraft as excluded for uncertainty too, give the stale
+    // reason up for the uncertainty one, or count only one of several excluded aircraft.
+    // REQ: OA-RWY-030
+    #[test]
+    fn stale_and_uncertain_aircraft_are_each_listed_once_and_counted_by_their_own_reason() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        let mut session =
+            FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+        let pair = &mut session.pairs[0];
+        let now = 100_000_000_000;
+        let mut stale_and_uncertain = row_at(pair, 7, 0.0, 900_000);
+        stale_and_uncertain.newest_source_ns = now - 5_000_000_000;
+        let rows = [
+            row_at(pair, 5, 0.0, 20_000),
+            stale_and_uncertain,
+            row_at(pair, 8, 50.0, 900_000),
+            row_at(pair, 9, -50.0, 900_000),
+        ];
+        let result = pair.evaluate(now, &rows, false);
+        assert_eq!(
+            result.status,
+            FinalMonitorStatus::Degraded(FinalMonitorDegradation::StalePrediction)
+        );
+        assert_eq!(result.unusable_uncertainty, 2);
+        assert_eq!(result.tracks, 4);
+        let mut listed: Vec<_> = result.degraded.iter().map(|d| d.address).collect();
+        listed.sort_unstable();
+        assert_eq!(listed, [7, 8, 9]);
+        assert_eq!(result.alerts.len(), 1);
+    }
+
+    // Mutation killed: shift the uncertainty limit by one step either way, or compare with a
+    // wrong operator.
+    // REQ: OA-RWY-016
+    #[test]
+    fn the_uncertainty_limit_is_exact() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        let session =
+            FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+        let pair = session.pairs[0].pair;
+        let limit = pair.max_r95_m;
+        assert!(!uncertainty_unusable(&pair, limit));
+        assert!(!uncertainty_unusable(&pair, limit - 0.001));
+        assert!(uncertainty_unusable(
+            &pair,
+            f64::from_bits(limit.to_bits() + 1)
+        ));
+        assert!(uncertainty_unusable(&pair, limit + 0.001));
+        // Through the whole pair: a millimetre either side of the limit in the tracker's unit.
+        let mut session = session;
+        let below = (limit * 1000.0).floor() as u32;
+        let pair = &mut session.pairs[0];
+        let ok = pair.evaluate(100_000_000_000, &[row_at(pair, 5, 0.0, below)], false);
+        assert_eq!((ok.unusable_uncertainty, ok.alerts.len()), (0, 1));
+        let over = pair.evaluate(101_000_000_000, &[row_at(pair, 5, 0.0, below + 1)], false);
+        assert_eq!((over.unusable_uncertainty, over.alerts.len()), (1, 0));
+    }
+
+    // Mutation killed: move the near-zone limit, ignore the uncertainty or the margin, or test
+    // one side of the middle line only.
+    // REQ: OA-RWY-030
+    #[test]
+    fn an_excluded_target_is_near_the_zone_out_to_its_uncertainty_envelope() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        let session =
+            FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+        let pair = session.pairs[0].pair;
+        let edge = pair.ntz_half_width_m + 400.0 + 1.5;
+        for side in [1.0, -1.0] {
+            assert!(near_ntz(
+                &pair,
+                &at_offset(&pair, 9, side * (edge - 0.01), 400.0)
+            ));
+            assert!(!near_ntz(
+                &pair,
+                &at_offset(&pair, 9, side * (edge + 0.01), 400.0)
+            ));
+        }
+        // A larger uncertainty widens it; a smaller one narrows it.
+        assert!(near_ntz(&pair, &at_offset(&pair, 9, edge + 50.0, 460.0)));
+        assert!(!near_ntz(
+            &pair,
+            &at_offset(&pair, 9, edge - 50.0 + 1.0, 340.0)
+        ));
     }
 
     // Mutation killed: list an aircraft that already alerts, or list one aircraft twice.

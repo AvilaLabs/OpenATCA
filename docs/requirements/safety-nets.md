@@ -869,6 +869,16 @@ alone.
   - **Degraded.** An aircraft with no prediction update for more than 4.8 s is degraded on its own,
     marked `L`, and counted on the `FINAL DEGRADED` strip heading while it stays stale. The mark
     clears when its reports resume.
+  - **Uncertainty.** An aircraft whose position uncertainty (R95) is above the pair's adapted clearance
+    is left out of the zone evaluation on its own and is never allowed to stop the evaluation of
+    another aircraft: the others are judged and alert as usual. The excluded aircraft is marked `L`,
+    listed in the frame and counted in the pair's result as not monitored for uncertainty. A value
+    equal to the clearance is judged. When the excluded aircraft's uncertainty envelope reaches the
+    zone, the pair is reported degraded (never clear); otherwise it stays available. The core's
+    refusal of such a row (OA-RWY-016) is unchanged. Tested by
+    `one_target_of_unusable_uncertainty_does_not_blind_the_monitor_for_the_others`,
+    `an_excluded_target_far_from_the_zone_is_marked_and_counted_but_the_pair_stays_available`,
+    `the_uncertainty_limit_is_exact` and `an_excluded_target_is_near_the_zone_out_to_its_uncertainty_envelope`.
   - **Display.** The strip heading, the per-aircraft `W` marker and the NTZ band agree in every frame.
     An aircraft that alerts in two pairs is shown once, at the worse severity. Final-monitor text is an
     obstacle to data blocks, and blocks that cannot be placed are counted.
