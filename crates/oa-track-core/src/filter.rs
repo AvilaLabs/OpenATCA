@@ -630,7 +630,7 @@ fn apply(
             return reject_jump(f, m, stats, cfg);
         }
         // A fixed distance, not the covariance's: the gate widens with the gap, this does not.
-        if cfg.confirm_moves && move_is_large(pred_miss_m(&pred, zx, zy), cfg.confirm_move_m) {
+        if cfg.confirm_moves && nis > 13.816 && move_is_large(pred_miss_m(&pred, zx, zy), cfg.confirm_move_m) {
             return Applied::Large;
         }
         stats.nis_sum += nis;
