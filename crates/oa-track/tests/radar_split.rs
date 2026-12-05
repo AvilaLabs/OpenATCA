@@ -443,8 +443,8 @@ fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
     );
     let sum = |f: fn(&SplitStats) -> u64| outs.iter().map(|o| f(&o.stats)).sum::<u64>();
     text += &format!(
-        "\n    rejected plots used: gate {} held {} (ended runs {}); ignored: late {} invalid {} capacity {} addressed {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {}",
-        sum(|s| s.reject_used_gate),
+        "\n    rejected plots used: unassigned {} held {} (ended runs {}); ignored: late {} invalid {} capacity {} addressed {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {} feeding {} search cap {}",
+        sum(|s| s.reject_used_unassigned),
         sum(|s| s.reject_used_held),
         sum(|s| s.reject_ended_runs),
         sum(|s| s.reject_ignored_late),
@@ -458,6 +458,8 @@ fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
         sum(|s| s.reject_ignored_unusable),
         sum(|s| s.reject_ignored_out_of_order),
         sum(|s| s.reject_ignored_table_full),
+        sum(|s| s.reject_ignored_feeding),
+        sum(|s| s.reject_ignored_search_cap),
     );
     for (i, t) in TS.iter().enumerate() {
         let above: u64 = outs.iter().map(|o| o.above[i]).sum();
@@ -571,7 +573,7 @@ fn a_second_aircraft_the_gate_leaves_out_reaches_the_evidence_only_with_the_dete
         bias: 0.0,
     };
     let on = run(c, 3, Mode::Flag);
-    assert!(on.stats.reject_used_gate > 0, "{:?}", on.stats);
+    assert!(on.stats.reject_used_unassigned > 0, "{:?}", on.stats);
     // Nothing the detector counts is a plot it moved: the rows are the same with it off.
     let off = run(c, 3, Mode::Off);
     assert_eq!(off.rows, on.rows);
