@@ -400,6 +400,10 @@ fn feed(w: &mut DigestWriter, value: &FeedStatus) {
         FeedState::Disconnected => w.u8(8),
         FeedState::CoverageLimited => w.u8(9),
         FeedState::InvalidHealth => w.u8(10),
+        FeedState::RegistrationSuspect { events } => {
+            w.u8(11);
+            w.u64(*events);
+        }
     }
 }
 

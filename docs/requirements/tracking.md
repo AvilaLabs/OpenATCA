@@ -551,24 +551,42 @@
   degree of the truth, and two references alone teach nothing. Through the fusion layer, two of eight
   ADS-B aircraft displaced 200 m leave the estimate within 20 m.
   - **A majority that lies the same.** References displaced by one common amount have no spread and
-    agree with each other, so the tests above cannot refuse them. An update that would move the
-    estimate by more than three of its own standard deviations while two new radar-only tracks have
-    appeared on that radar within 120 s is not applied; a large move kept while none were about is
+    agree with each other, so the tests above cannot refuse them. A new radar-only track counts only if
+    its first plot lies where the plots of a dissenting reference fall: a stable current reference whose
+    mean residual is more than three standard deviations from the estimate, whose ADS-B track is, at that
+    moment, as far from the plot as its own residual says, within four standard deviations of the
+    residual's error. Those are plots of a reference aircraft that the radar and the ADS-B no longer agree
+    about, left over without a track; an aircraft with no transponder is not counted. An update that
+    would move the estimate by more than three of its own standard deviations while two such tracks
+    have appeared on that radar within 120 s is not applied; a large move kept while none were about is
     taken back, to the estimate before it, if two appear after it within ten minutes. Either raises the
-    suspect state of the radar, counted, and no update is applied until `reg_clear_suspect` is called;
-    the estimate stays the last good one, and the published history repeats it. Once an axis has been
-    in use for an hour with a deviation of 10 m (0.02 degree), it moves at most 2 m (0.002 degree) a
-    minute from where it stood at the start of the minute, and each step cut back is counted. The 2 m is
-    a guess, eight times the model's one-sigma drift of 0.25 m a minute; no measured radar bias history
-    exists here. A realigned radar is followed at that rate after the hour, and not at all while the
-    state is suspect.
+    suspect state of the radar, counted, and withholds every update; the estimate stays the last good
+    one, and the published history repeats it. Suspect clears by itself when for ten minutes
+    (`REG_SUSPECT_CLEAR_NS`) no such track has started and at least twenty residuals of agreeing
+    references since (four references of five scans) hold together, their spread within three times the
+    residual's own noise on both axes, as a stable reference's must; each such track restarts the ten
+    minutes. The held alignment is then applied by the ordinary update, through the rate limit. Ten
+    minutes is the hold above: a displaced reference is stable after five scans and its track forms
+    after three more plots, about two minutes on a 12 s radar, so the ten minutes is five times the time
+    a displaced reference needs to show, and the time for an aircraft entering coverage to do the same.
+    It is a guess, and the scenario tests report the time. Once an axis has been in use for an hour with
+    a deviation of 10 m (0.02 degree), it moves at most 2 m (0.002 degree) a minute from where it stood
+    at the start of the minute, and each step cut back is counted. The 2 m is a guess, eight times the
+    model's one-sigma drift of 0.25 m a minute; no measured radar bias history exists here. A realigned
+    radar is followed at that rate after the hour (as soon as the estimate has restarted and its deviation
+    is above 10 m, at once), and not at all while the state is suspect. A radar in use for less than an
+    hour has no rate limit, so a lie that every reference tells and that leaves no track near a dissenting
+    reference for ten minutes is accepted then and taken back again if tracks start after it.
   - **Through the fusion layer.** Five of eight reference aircraft displaced 1 km outward leave the
     published bias at its prior (the 80 m bias is not learned; the radar-only track is as far off as
-    with registration off, 49 m east and 75 m north against 44 m and 81 m, and no persistent ghost track
-    appears where six do with it off); at 2 km no residual is used; a lie growing 50 m a minute to 2 km
-    over forty minutes leaves the bias at 48 m against 80 m, the radar-only track within 30 m of its
-    registration-off error. Without the new limits the 1 km lie pulled the bias to -893 m and displaced
-    the radar-only track by 959 m.
+    with registration off, and no persistent ghost track appears where six do with it off); suspect
+    clears after 600 s and the lie is accepted and taken back again in the 24 minutes of the test; at 2
+    km no residual is used; a lie growing 50 m a minute to 2 km leaves the bias at 48 m against 80 m,
+    suspect raised and never cleared while it goes on. A real step of 300 m after ninety minutes is
+    followed in 111 s with nothing suspect. Without the limits the 1 km lie pulled the bias to -893 m and
+    displaced the radar-only track by 959 m.
+  - **Shown.** A suspect radar is shown as `REG SUSPECT <radar> <count>` wherever the scope shows radar
+    health (OA-DSP-073).
 - **OA-TRK-075** A step change of a radar's bias (a realignment, 50 m and 0.05 degree to 200 m and 0.2
   degree) is followed within a few scans of the references: a CUSUM over the residuals that passed the
   agreement test restarts the estimate at their mean, counted and published with each estimate; an honest

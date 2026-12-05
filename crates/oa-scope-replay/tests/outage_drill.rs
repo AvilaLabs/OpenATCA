@@ -1627,7 +1627,10 @@ impl Drill {
             .zip(&list.texts.len)
             .map(|(&start, &len)| &list.text[start as usize..start as usize + len as usize])
             .filter(|s| {
-                s.starts_with("FEED ") || s.starts_with("PICTURE ") || s.starts_with("MSAW ")
+                s.starts_with("FEED ")
+                    || s.starts_with("PICTURE ")
+                    || s.starts_with("MSAW ")
+                    || s.starts_with("REG SUSPECT ")
             })
             .collect();
         if let Some(expected) = expected_warnings {
@@ -2920,7 +2923,12 @@ fn warning_count(scope: &Replay) -> usize {
             let end = start.saturating_add(len as usize);
             scope.list.text.get(start..end)
         })
-        .filter(|s| s.starts_with("FEED ") || s.starts_with("PICTURE ") || s.starts_with("MSAW "))
+        .filter(|s| {
+            s.starts_with("FEED ")
+                || s.starts_with("PICTURE ")
+                || s.starts_with("MSAW ")
+                || s.starts_with("REG SUSPECT ")
+        })
         .count()
 }
 
@@ -3015,6 +3023,43 @@ fn radar_processing_loss_appears_on_a_fresh_scope() {
     d.frame(1, &["FEED RADAR COVERAGE LIMITED"]);
     let colour = palette::bytes_of(palette::ALERT).unwrap();
     assert!(d.scope.buf.chunks_exact(4).any(|pixel| pixel == colour));
+}
+
+// REQ: OA-DSP-073
+#[test]
+fn a_suspect_radar_registration_appears_on_a_fresh_scope_with_its_count() {
+    use oa_scope_replay::adapt::registration_suspect_notice;
+    use oa_track::registration::reg_new_with;
+
+    let mut st = reg_new_with(4, 4 * S);
+    assert!(registration_suspect_notice(3, &st).is_none());
+    st.suspect = true;
+    st.suspect_events = 2;
+    let notice = registration_suspect_notice(3, &st).unwrap();
+    assert_eq!(notice.name, *b"R3\0\0\0\0\0\0");
+    assert_eq!(notice.state, FeedState::RegistrationSuspect { events: 2 });
+    // The number of the radar is in full, up to seven digits, and the count is the raised count.
+    assert_eq!(
+        registration_suspect_notice(0, &st).unwrap().name,
+        *b"R0\0\0\0\0\0\0"
+    );
+    assert_eq!(
+        registration_suspect_notice(1_234_567, &st).unwrap().name,
+        *b"R1234567"
+    );
+
+    let mut d = Drill::new();
+    for net in NETS {
+        state_report(&mut d.states, net, NetReport::Running, EPOCH, EPOCH).unwrap();
+    }
+    d.warmup();
+    d.offer(A, 1, 0);
+    d.offer(B, 2, 0);
+    d.frame(0, &[]);
+    d.feeds[1] = notice;
+    d.offer(A, 1, 1);
+    d.offer(B, 2, 1);
+    d.frame(1, &["REG SUSPECT R3 2"]);
 }
 
 // This is a process fault injection over synthetic records; it does not claim production

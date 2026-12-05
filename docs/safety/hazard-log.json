@@ -13563,6 +13563,51 @@
           "test_name": "the_rate_limit_and_suspect_figures_are_the_stated_ones"
         },
         {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_real_step_of_three_hundred_metres_after_ninety_minutes_is_followed_without_suspect"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_dissenter_is_a_reference_more_than_three_sigma_from_the_estimate"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "only_current_stable_references_with_enough_residuals_can_dissent"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "suspect_clears_after_exactly_ten_quiet_minutes"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "suspect_needs_twenty_residuals_of_agreeing_references_to_clear"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "suspect_clears_only_if_the_residuals_hold_together_on_both_axes"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_track_at_a_dissenting_plot_restarts_the_quiet_of_a_suspect_radar_only"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "clearing_forgets_the_births_and_the_anchor_and_counts_only_a_suspect_radar"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_quiet_suspect_radar_accepts_the_alignment_its_references_agree_on"
+        },
+        {
           "requirement_id": "OA-TRK-075",
           "file": "crates/oa-track/src/core/registration.rs",
           "test_name": "a_step_change_of_the_radar_bias_is_followed"

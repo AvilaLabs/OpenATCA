@@ -45,10 +45,13 @@
 //! references displaced by the same amount agree with each other and with the radar's bias, as
 //! far as the residuals can say. Two further limits bound that case. An update that would move the
 //! estimate by more than [`REG_SUSPECT_SIGMAS`] of its own standard deviation while
-//! [`REG_SUSPECT_BIRTHS`] new radar-only tracks have appeared on the radar within the reference
-//! window (aircraft the radar sees that the ADS-B tracks no longer explain) is not applied: the
-//! last estimate stays, [`RegState::suspect`] is raised and counted in
-//! [`RegState::suspect_events`]; no update is applied until [`reg_clear_suspect`]. And
+//! [`REG_SUSPECT_BIRTHS`] new radar-only tracks have started within the reference window where a
+//! dissenting reference's plots fall ([`reg_dissenters`]; aircraft with no transponder do not count)
+//! is not applied: the last estimate stays, [`RegState::suspect`] is raised and counted in
+//! [`RegState::suspect_events`], and no update is applied. Suspect clears by itself
+//! ([`REG_SUSPECT_CLEAR_NS`] with no such track and [`REG_SUSPECT_CLEAR_RESIDUALS`] residuals of
+//! agreeing references that hold together; each such track restarts the wait) or by
+//! [`reg_clear_suspect`], and the held alignment is then applied by the ordinary update. And
 //! once an axis is established ([`REG_RATE_ARM_SIGMA_M`], in use for [`REG_RATE_ARM_NS`]) it moves at most
 //! [`REG_RATE_LIMIT_RANGE_M_PER_MIN`] (azimuth [`REG_RATE_LIMIT_AZ_DEG_PER_MIN`]) a minute; each
 //! clipped step is counted in [`RegState::rate_clipped`].
@@ -85,7 +88,8 @@ use crate::core::fusion_params::{
     REG_RATE_ARM_SIGMA_AZ_DEG, REG_RATE_ARM_SIGMA_M, REG_RATE_LIMIT_AZ_DEG_PER_MIN,
     REG_RATE_LIMIT_RANGE_M_PER_MIN, REG_RATE_WINDOW_NS, REG_REF_MEMORY, REG_REF_MIN_SAMPLES,
     REG_REF_SLOTS, REG_REF_SLOTS_MAX, REG_REF_STALE_SCANS, REG_REF_WINDOW_NS, REG_STABLE_SCANS,
-    REG_STABLE_SIGMAS, REG_SUSPECT_BIRTHS, REG_SUSPECT_HOLD_NS, REG_SUSPECT_SIGMAS,
+    REG_STABLE_SIGMAS, REG_SUSPECT_BIRTHS, REG_SUSPECT_CLEAR_NS, REG_SUSPECT_CLEAR_RESIDUALS,
+    REG_SUSPECT_HOLD_NS, REG_SUSPECT_SIGMAS,
 };
 use crate::core::radar::{polar_of, Bias, RadarGeom, RadarPlot, RadarSite, FT_M};
 
@@ -174,10 +178,30 @@ pub struct RegState {
     pub suspect: bool,
     /// Updates withheld while suspect, the one that raised it included.
     pub suspect_held: u64,
+    /// Times suspect cleared by itself, a quiet [`REG_SUSPECT_CLEAR_NS`] with the references'
+    /// residuals agreeing (see [`reg_offer`]), or by [`reg_clear_suspect`].
+    pub suspect_cleared: u64,
+    /// When suspect was last raised, Unix ns, and how long the last episode that cleared lasted, ns;
+    /// `i64::MIN` for never.
+    pub suspect_raised_ns: i64,
+    pub suspect_episode_ns: i64,
     /// Steps of the estimate cut back by the rate limit, either axis.
     pub rate_clipped: u64,
-    /// Times of the newest radar-only tracks, oldest first; `i64::MIN` for none.
+    /// Times of the newest radar-only tracks that started where a dissenting reference's plots
+    /// fall (see [`reg_dissenters`]), oldest first; `i64::MIN` for none.
     births: [i64; REG_SUSPECT_BIRTHS],
+    /// Since when the radar has been quiet while suspect: the time it was raised or the last such
+    /// track, Unix ns; `i64::MIN` when not suspect.
+    quiet_ns: i64,
+    /// The residuals of agreeing references since then: count, and mean and sum of squared
+    /// deviations (Welford) of range then azimuth, and the sum of their variances.
+    sup_n: u32,
+    sup_mean_r: f64,
+    sup_m2_r: f64,
+    sup_mean_a: f64,
+    sup_m2_a: f64,
+    sup_var_r: f64,
+    sup_var_a: f64,
     /// The estimate as it stood before the last update that moved it by more than
     /// [`REG_SUSPECT_SIGMAS`] with no new radar-only tracks about, and when; kept for
     /// [`REG_SUSPECT_HOLD_NS`] so that tracks appearing afterwards can take the move back.
@@ -254,8 +278,19 @@ pub fn reg_new_with(slots: usize, scan_ns: i64) -> RegState {
         suspect_events: 0,
         suspect: false,
         suspect_held: 0,
+        suspect_cleared: 0,
+        suspect_raised_ns: i64::MIN,
+        suspect_episode_ns: i64::MIN,
         rate_clipped: 0,
         births: [i64::MIN; REG_SUSPECT_BIRTHS],
+        quiet_ns: i64::MIN,
+        sup_n: 0,
+        sup_mean_r: 0.0,
+        sup_m2_r: 0.0,
+        sup_mean_a: 0.0,
+        sup_m2_a: 0.0,
+        sup_var_r: 0.0,
+        sup_var_a: 0.0,
         anchor: None,
         in_use_ns: i64::MIN,
         rate_t_ns: i64::MIN,
@@ -299,7 +334,7 @@ pub fn reg_sample(r: &RegState, t_ns: i64) -> RegSample {
 }
 
 /// Wraps a difference of azimuths in degrees to `[-180, 180)`.
-fn wrap180(d: f64) -> f64 {
+pub(crate) fn wrap180(d: f64) -> f64 {
     let w = oa_math::rem_euclid(d, 360.0);
     if w >= 180.0 {
         w - 360.0
@@ -597,6 +632,8 @@ pub fn reg_offer(r: &mut RegState, t_ns: i64, key: u32, z: &Residual) -> RegOutc
     }
     if r.suspect {
         r.suspect_held += 1;
+        fold_support(r, z);
+        clear_if_quiet(r, t_ns);
         return RegOutcome::Suspect;
     }
     let before = Estimate::of(r);
@@ -623,8 +660,7 @@ pub fn reg_offer(r: &mut RegState, t_ns: i64, key: u32, z: &Residual) -> RegOutc
         if let Some(s) = r.refs.get_mut(at) {
             s.seeded &= !seeded_now;
         }
-        r.suspect = true;
-        r.suspect_events += 1;
+        raise_suspect(r, t_ns);
         r.suspect_held += 1;
         return RegOutcome::Suspect;
     }
@@ -692,15 +728,129 @@ impl Estimate {
     }
 }
 
-/// Clears the suspect state (an operator's decision that the references can be trusted again).
+/// Clears the suspect state (an operator's decision that the references can be trusted again,
+/// or the quiet of [`REG_SUSPECT_CLEAR_NS`]); the next residuals are applied as from any estimate.
 pub fn reg_clear_suspect(r: &mut RegState) {
-    r.suspect = false;
-    r.anchor = None;
+    clear_suspect(r, r.t_ns);
 }
 
-/// Notes that a new radar-only track appeared on this radar at `t_ns` (an aircraft the radar
-/// sees and no ADS-B track explains).
+fn clear_suspect(r: &mut RegState, t_ns: i64) {
+    if r.suspect {
+        r.suspect_cleared += 1;
+        r.suspect_episode_ns = t_ns.saturating_sub(r.suspect_raised_ns);
+    }
+    r.suspect = false;
+    r.anchor = None;
+    r.births = [i64::MIN; REG_SUSPECT_BIRTHS];
+    reset_support(r, i64::MIN);
+}
+
+/// Raises suspect at `t_ns`: counted, and the quiet starts now.
+fn raise_suspect(r: &mut RegState, t_ns: i64) {
+    r.suspect = true;
+    r.suspect_events += 1;
+    r.suspect_raised_ns = t_ns;
+    reset_support(r, t_ns);
+}
+
+/// Starts the quiet at `t_ns` with no residuals counted.
+fn reset_support(r: &mut RegState, t_ns: i64) {
+    r.quiet_ns = t_ns;
+    r.sup_n = 0;
+    r.sup_mean_r = 0.0;
+    r.sup_m2_r = 0.0;
+    r.sup_mean_a = 0.0;
+    r.sup_m2_a = 0.0;
+    r.sup_var_r = 0.0;
+    r.sup_var_a = 0.0;
+}
+
+/// Folds a residual of an agreeing reference into the support of the new alignment.
+fn fold_support(r: &mut RegState, z: &Residual) {
+    r.sup_n = r.sup_n.saturating_add(1);
+    let n = f64::from(r.sup_n);
+    let dr = z.range_m - r.sup_mean_r;
+    r.sup_mean_r += dr / n;
+    r.sup_m2_r += dr * (z.range_m - r.sup_mean_r);
+    let da = wrap180(z.az_deg - r.sup_mean_a);
+    r.sup_mean_a += da / n;
+    r.sup_m2_a += da * wrap180(z.az_deg - r.sup_mean_a);
+    r.sup_var_r += z.var_range_m2;
+    r.sup_var_a += z.var_az_deg2;
+}
+
+/// Clears suspect when no track has started where a dissenting reference's plots fall for
+/// [`REG_SUSPECT_CLEAR_NS`], and the agreeing references' residuals since (at least
+/// [`REG_SUSPECT_CLEAR_RESIDUALS`]) hold together: their spread within [`REG_STABLE_SIGMAS`] of
+/// the residual's own noise, as a stable reference's must, so the references say the same thing
+/// about the radar. The held alignment is then applied by the ordinary update and its limits.
+fn clear_if_quiet(r: &mut RegState, t_ns: i64) {
+    if r.quiet_ns == i64::MIN
+        || t_ns.saturating_sub(r.quiet_ns) < REG_SUSPECT_CLEAR_NS
+        || r.sup_n < REG_SUSPECT_CLEAR_RESIDUALS
+    {
+        return;
+    }
+    let n = f64::from(r.sup_n);
+    let dof = n - 1.0;
+    let sd_r = oa_ieee::sqrt(oa_math::max_f64(r.sup_m2_r, 0.0) / dof);
+    let sd_a = oa_ieee::sqrt(oa_math::max_f64(r.sup_m2_a, 0.0) / dof);
+    if sd_r <= REG_STABLE_SIGMAS * oa_ieee::sqrt(r.sup_var_r / n)
+        && sd_a <= REG_STABLE_SIGMAS * oa_ieee::sqrt(r.sup_var_a / n)
+    {
+        clear_suspect(r, t_ns);
+    }
+}
+
+/// A reference whose residuals disagree with the estimate, and where its plots fall.
+// A7.2: transient value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dissenter {
+    pub key: u32,
+    /// What its plots differ from the reference track by, beyond what the estimate removes.
+    pub range_m: f64,
+    pub az_deg: f64,
+    /// A plot of it is near that place within these, [`REG_GATE_SIGMAS`] standard deviations of
+    /// a residual's own error.
+    pub tol_range_m: f64,
+    pub tol_az_deg: f64,
+}
+
+/// The current stable references (seen within [`REG_REF_WINDOW_NS`] of `t_ns`) whose mean residual
+/// is more than [`REG_SUSPECT_SIGMAS`] standard deviations from the estimate on either axis.
+/// A new radar-only track starting where one of these reference aircraft's plots fall, offset
+/// from its ADS-B track by [`Dissenter::range_m`] and [`Dissenter::az_deg`], is an orphaned plot
+/// of an aircraft the radar and its ADS-B no longer agree about, not ordinary traffic.
+pub fn reg_dissenters(r: &RegState, t_ns: i64) -> impl Iterator<Item = Dissenter> + '_ {
+    r.refs.iter().filter_map(move |s| {
+        if s.key == crate::core::types::NO_ADDR
+            || s.n < REG_REF_MIN_SAMPLES
+            || !s.stable
+            || t_ns.saturating_sub(s.t_ns) > REG_REF_WINDOW_NS
+        {
+            return None;
+        }
+        let (mvr, mva) = mean_var(s);
+        let range_m = s.range_m - r.range_m;
+        let az_deg = wrap180(s.az_deg - r.az_deg);
+        let far = range_m.abs() > REG_SUSPECT_SIGMAS * oa_ieee::sqrt(r.var_range_m2 + mvr)
+            || az_deg.abs() > REG_SUSPECT_SIGMAS * oa_ieee::sqrt(r.var_az_deg2 + mva);
+        far.then_some(Dissenter {
+            key: s.key,
+            range_m,
+            az_deg,
+            tol_range_m: REG_GATE_SIGMAS * oa_ieee::sqrt(s.var_range_m2),
+            tol_az_deg: REG_GATE_SIGMAS * oa_ieee::sqrt(s.var_az_deg2),
+        })
+    })
+}
+
+/// Notes that a new radar-only track started at `t_ns` where a dissenting reference's plots fall
+/// (see [`reg_dissenters`]). While suspect it restarts the quiet.
 pub fn reg_note_birth(r: &mut RegState, t_ns: i64) {
+    if r.suspect {
+        reset_support(r, t_ns);
+    }
     r.births.rotate_left(1);
     if let Some(last) = r.births.last_mut() {
         *last = t_ns;
@@ -738,8 +888,7 @@ fn take_back_if_ghosts(r: &mut RegState, t_ns: i64) {
         if let Some((_, back)) = r.anchor.take() {
             back.restore(r);
         }
-        r.suspect = true;
-        r.suspect_events += 1;
+        raise_suspect(r, t_ns);
     }
 }
 
@@ -1953,5 +2102,196 @@ mod tests {
         assert_eq!(REG_SUSPECT_SIGMAS, 3.0);
         assert_eq!(REG_SUSPECT_HOLD_NS, 600 * NS_PER_S);
         assert_eq!(REG_STABLE_SIGMAS, 3.0);
+    }
+    /// A state whose estimate has no variance and whose four references have the means given.
+    fn dissent_state(means: [(f64, f64); 4]) -> RegState {
+        let mut r = reg_new_with(4, 5_000_000_000);
+        r.var_range_m2 = 0.0;
+        r.var_az_deg2 = 0.0;
+        r.refs = means
+            .iter()
+            .enumerate()
+            .map(|(i, (a, b))| full_ref(i as u32 + 1, *a, *b))
+            .collect();
+        r
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_dissenter_is_a_reference_more_than_three_sigma_from_the_estimate() {
+        // A residual mean of ten references over their variance 1,000 is 100 m^2 (10 m) and
+        // 0.01 deg^2 (0.1 deg): the limits are 30 m and 0.3 deg from an estimate of no variance.
+        let r = dissent_state([(30.0, 0.0), (30.001, 0.0), (-30.001, 0.0), (0.0, 0.0)]);
+        let keys: Vec<u32> = reg_dissenters(&r, 0).map(|d| d.key).collect();
+        assert_eq!(keys, vec![2, 3]);
+        let r = dissent_state([(0.0, 0.3), (0.0, 0.300_1), (0.0, -0.300_1), (0.0, 359.9)]);
+        let keys: Vec<u32> = reg_dissenters(&r, 0).map(|d| d.key).collect();
+        assert_eq!(keys, vec![2, 3]);
+        // What it reports: the mean beyond the estimate, wrapped, and the plot tolerance.
+        let mut r = dissent_state([(100.0, 359.0), (40.0, 1.0), (40.0, 1.0), (40.0, 1.0)]);
+        r.range_m = 40.0;
+        r.az_deg = 1.0;
+        let d: Vec<Dissenter> = reg_dissenters(&r, 0).collect();
+        assert_eq!(d.len(), 1);
+        assert_eq!((d[0].key, d[0].range_m, d[0].az_deg), (1, 60.0, -2.0));
+        assert_eq!(d[0].tol_range_m, REG_GATE_SIGMAS * oa_ieee::sqrt(1_000.0));
+        assert_eq!(d[0].tol_az_deg, REG_GATE_SIGMAS * oa_ieee::sqrt(0.1));
+        // The estimate's own variance widens the limit: 60 m is three times the root of 300 + 100.
+        let mut r = dissent_state([(60.0, 0.0); 4]);
+        r.var_range_m2 = 300.0;
+        assert_eq!(reg_dissenters(&r, 0).count(), 0);
+        r.var_range_m2 = 299.9;
+        assert_eq!(reg_dissenters(&r, 0).count(), 4);
+        // And likewise the azimuth's: 0.6 deg is three times the root of 0.03 + 0.01.
+        let mut r = dissent_state([(0.0, 0.6); 4]);
+        r.var_az_deg2 = 0.031;
+        assert_eq!(reg_dissenters(&r, 0).count(), 0);
+        r.var_az_deg2 = 0.029;
+        assert_eq!(reg_dissenters(&r, 0).count(), 4);
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn only_current_stable_references_with_enough_residuals_can_dissent() {
+        let mut r = dissent_state([(500.0, 0.0), (500.0, 0.0), (500.0, 0.0), (500.0, 0.0)]);
+        r.refs[0].stable = false;
+        r.refs[1].n = REG_REF_MIN_SAMPLES - 1;
+        r.refs[2].key = crate::core::types::NO_ADDR;
+        assert_eq!(
+            reg_dissenters(&r, 0).map(|d| d.key).collect::<Vec<_>>(),
+            vec![4]
+        );
+        // Current up to the window, inclusive.
+        assert_eq!(reg_dissenters(&r, REG_REF_WINDOW_NS).count(), 1);
+        assert_eq!(reg_dissenters(&r, REG_REF_WINDOW_NS + 1).count(), 0);
+    }
+
+    /// A suspect state raised at `at`, with `n` residuals of `a` range and `b` azimuth either side
+    /// of nothing folded in.
+    fn suspect_with_support(at: i64, n: u32, a: f64, b: f64) -> RegState {
+        let mut r = reg_new_with(4, 5_000_000_000);
+        raise_suspect(&mut r, at);
+        for i in 0..n {
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            fold_support(&mut r, &resid_of(sign * a, 100.0, sign * b, 0.01));
+        }
+        r
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn suspect_clears_after_exactly_ten_quiet_minutes() {
+        assert_eq!(REG_SUSPECT_CLEAR_NS, 600 * NS_PER_S);
+        let at = 7 * NS_PER_S;
+        let mut r = suspect_with_support(at, 20, 1.0, 0.001);
+        clear_if_quiet(&mut r, at + REG_SUSPECT_CLEAR_NS - 1);
+        assert!(r.suspect);
+        clear_if_quiet(&mut r, at + REG_SUSPECT_CLEAR_NS);
+        assert!(!r.suspect);
+        assert_eq!((r.suspect_cleared, r.suspect_events), (1, 1));
+        assert_eq!(r.suspect_raised_ns, at);
+        assert_eq!(r.suspect_episode_ns, REG_SUSPECT_CLEAR_NS);
+        assert_eq!((r.sup_n, r.quiet_ns), (0, i64::MIN));
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn suspect_needs_twenty_residuals_of_agreeing_references_to_clear() {
+        assert_eq!(REG_SUSPECT_CLEAR_RESIDUALS, 20);
+        let late = REG_SUSPECT_CLEAR_NS;
+        let mut r = suspect_with_support(0, 19, 1.0, 0.001);
+        clear_if_quiet(&mut r, late);
+        assert!(r.suspect);
+        fold_support(&mut r, &resid_of(-1.0, 100.0, -0.001, 0.01));
+        clear_if_quiet(&mut r, late);
+        assert!(!r.suspect);
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn suspect_clears_only_if_the_residuals_hold_together_on_both_axes() {
+        // Twenty residuals alternating by plus and minus `a` have a spread of a * sqrt(20 / 19);
+        // the limit is three times the root of their mean variance: 30 m and 0.3 deg.
+        let late = REG_SUSPECT_CLEAR_NS;
+        for (a, b, clears) in [
+            (29.0, 0.0, true),
+            (30.0, 0.0, false),
+            (0.0, 0.29, true),
+            (0.0, 0.30, false),
+        ] {
+            let mut r = suspect_with_support(0, 20, a, b);
+            clear_if_quiet(&mut r, late);
+            assert_eq!(!r.suspect, clears, "{a} m {b} deg");
+        }
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_track_at_a_dissenting_plot_restarts_the_quiet_of_a_suspect_radar_only() {
+        let mut r = suspect_with_support(0, 25, 1.0, 0.001);
+        reg_note_birth(&mut r, 400 * NS_PER_S);
+        assert_eq!((r.quiet_ns, r.sup_n), (400 * NS_PER_S, 0));
+        // Ten minutes from the raise is not ten quiet minutes any more.
+        for i in 0..25 {
+            fold_support(
+                &mut r,
+                &resid_of(if i % 2 == 0 { 1.0 } else { -1.0 }, 100.0, 0.0, 0.01),
+            );
+        }
+        clear_if_quiet(&mut r, REG_SUSPECT_CLEAR_NS);
+        assert!(r.suspect);
+        clear_if_quiet(&mut r, 400 * NS_PER_S + REG_SUSPECT_CLEAR_NS);
+        assert!(!r.suspect);
+        // A radar that is not suspect keeps no quiet.
+        let mut q = reg_new_with(4, 5_000_000_000);
+        reg_note_birth(&mut q, 9);
+        assert_eq!((q.quiet_ns, q.sup_n), (i64::MIN, 0));
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn clearing_forgets_the_births_and_the_anchor_and_counts_only_a_suspect_radar() {
+        let mut r = reg_new_with(4, 5_000_000_000);
+        reg_note_birth(&mut r, 1);
+        r.anchor = Some((1, Estimate::of(&r)));
+        reg_clear_suspect(&mut r);
+        assert_eq!(r.suspect_cleared, 0);
+        assert_eq!(r.suspect_episode_ns, i64::MIN);
+        assert!(r.anchor.is_none());
+        assert!(!births_recent(&r, 2));
+        raise_suspect(&mut r, 5);
+        r.t_ns = 25;
+        reg_clear_suspect(&mut r);
+        assert_eq!((r.suspect_cleared, r.suspect_episode_ns), (1, 20));
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_quiet_suspect_radar_accepts_the_alignment_its_references_agree_on() {
+        let z = resid_of(900.0, 100.0, 0.0, 0.01);
+        let mut r = lied_state(900.0);
+        reg_note_birth(&mut r, NS_PER_S);
+        reg_note_birth(&mut r, 2 * NS_PER_S);
+        assert_eq!(reg_offer(&mut r, 3 * NS_PER_S, 1, &z), RegOutcome::Suspect);
+        // Four references go on saying the same thing every five seconds.
+        let mut t = 3 * NS_PER_S;
+        let mut k = 0u32;
+        while r.suspect {
+            t += 5 * NS_PER_S;
+            k += 1;
+            assert_eq!(
+                reg_offer(&mut r, t, k % 4 + 1, &z),
+                RegOutcome::Suspect,
+                "{k}"
+            );
+            assert!(t < 3 * NS_PER_S + REG_SUSPECT_CLEAR_NS + 10 * NS_PER_S);
+        }
+        assert!(t >= 3 * NS_PER_S + REG_SUSPECT_CLEAR_NS);
+        assert_eq!(r.suspect_cleared, 1);
+        // The next residual is applied by the ordinary update.
+        t += 5 * NS_PER_S;
+        assert_ne!(reg_offer(&mut r, t, 1, &z), RegOutcome::Suspect);
+        assert!(r.range_m > 800.0, "{}", r.range_m);
+        assert!(!r.suspect && r.anchor.is_some());
     }
 }

@@ -15,6 +15,7 @@ use oa_display::safety::{FeedState, FeedStatus};
 use oa_feed::health::{FeedHealth, STATE_CONNECTED, STATE_DISCONNECTED, STATE_UNKNOWN};
 use oa_track::fusion::FusionStats;
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
+use oa_track::registration::RegState;
 use oa_track::{
     r95_m_of, TrackOutput, O_COAST, O_CODE_CONFLICT, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
     O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED,
@@ -141,6 +142,36 @@ pub fn radar_work_notice(previous: &FusionStats, current: &FusionStats) -> Optio
     Some(FeedStatus {
         name: *b"RADAR\0\0\0",
         state,
+    })
+}
+
+/// The scope banner of radar number `radar` (its place in the fusion's site list) when its
+/// registration is suspect: held on its last good estimate (OA-TRK-074), with the number of times
+/// it has been raised; `None` when it is not. The feed name is `R` and the number.
+pub fn registration_suspect_notice(radar: usize, st: &RegState) -> Option<FeedStatus> {
+    if !st.suspect {
+        return None;
+    }
+    // The number in seven decimal digits, right aligned, then without its leading zeros.
+    let mut digits = [b'0'; 7];
+    let mut n = radar;
+    for d in digits.iter_mut().rev() {
+        *d = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    let zeros = digits.iter().take(6).take_while(|d| **d == b'0').count();
+    let mut name = [0u8; 8];
+    for (slot, c) in name
+        .iter_mut()
+        .zip(core::iter::once(&b'R').chain(digits.iter().skip(zeros)))
+    {
+        *slot = *c;
+    }
+    Some(FeedStatus {
+        name,
+        state: FeedState::RegistrationSuspect {
+            events: st.suspect_events,
+        },
     })
 }
 
