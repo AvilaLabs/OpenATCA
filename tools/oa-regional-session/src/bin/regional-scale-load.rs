@@ -18,7 +18,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago]]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago]]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -34,6 +34,8 @@ struct Args {
     memory: bool,
     heap: bool,
     stages: bool,
+    /// Print where the wall time went (setup, frames, the rest) on the error stream.
+    phases: bool,
     /// Measure recovery from the input log in this new directory (the first variant only).
     recovery: Option<PathBuf>,
     /// Keep the log and its evidence after a matching `--recovery`.
@@ -72,6 +74,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         memory: false,
         heap: false,
         stages: false,
+        phases: false,
         recovery: None,
         keep: false,
         recovery_replay: None,
@@ -117,6 +120,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--memory" => out.memory = true,
             "--heap" => out.heap = true,
             "--default-profile" => out.default_profile = true,
+            "--phases" => out.phases = true,
             "--stages" => {
                 out.stages = true;
                 out.ca_reference = true;
@@ -247,7 +251,32 @@ fn input_response(args: &Args, dir: &Path) -> ExitCode {
     }
 }
 
+/// Where the wall time of a run went, on one line for the error stream: from `main` to the start of
+/// the run, the setup, the frame loop (the steps themselves and the rest, which is the load
+/// generator and the sampling between steps), and from the end of the loop to now. The process's
+/// own start and exit are outside it: an outer timer's wall less `main total` is that.
+fn phase_line(
+    result: &oa_regional_session::scale_run::RunResult,
+    to_run_s: f64,
+    run_returned: f64,
+    started: std::time::Instant,
+) -> String {
+    let loop_s = result.wall_s - result.setup_s;
+    let steps_s = result.frames.iter().map(|f| f.step_ns as f64).sum::<f64>() / 1.0e9;
+    format!(
+        "phases s: main to run {:.3}, setup {:.3}, frames {:.3} (steps {:.3}, between steps {:.3}), after last frame {:.3}, main total {:.3}",
+        to_run_s,
+        result.setup_s,
+        loop_s,
+        steps_s,
+        loop_s - steps_s,
+        started.elapsed().as_secs_f64() - run_returned,
+        started.elapsed().as_secs_f64()
+    )
+}
+
 fn main() -> ExitCode {
+    let process_started = std::time::Instant::now();
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(message) => {
@@ -302,6 +331,7 @@ fn main() -> ExitCode {
         };
     }
     for variant in args.variants {
+        let to_run_s = process_started.elapsed().as_secs_f64();
         let config = RunConfig {
             load: LoadSpec {
                 seed: args.seed,
@@ -335,9 +365,16 @@ fn main() -> ExitCode {
         };
         match result {
             Ok((result, memory)) => {
+                let run_returned = process_started.elapsed().as_secs_f64();
                 println!("{}", report(&result));
                 if args.stages {
                     println!("{}", stage_table(&result));
+                }
+                if args.phases {
+                    eprintln!(
+                        "{}",
+                        phase_line(&result, to_run_s, run_returned, process_started)
+                    );
                 }
                 if let Some(memory) = memory {
                     println!("{}", memory.to_tsv());
