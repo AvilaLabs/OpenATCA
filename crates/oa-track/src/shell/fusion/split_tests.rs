@@ -1193,3 +1193,32 @@ fn the_bias_cross_term_enters_the_offset_test_at_45_degrees() {
     assert_eq!(ends(368.0), 0);
     assert_eq!(ends(375.0), 1);
 }
+
+// REQ: OA-TRK-431
+#[test]
+fn the_plots_not_applied_take_a_place_in_the_events_and_a_full_list_is_counted() {
+    let mut out = output_new(1 << 12);
+    // Three plots far apart, none near a track: all three are unassigned and are told to the
+    // detector. The list has room for one event: the other two are counted as refused.
+    let mut f = fusion();
+    f.evs = Vec::with_capacity(1);
+    let cap = f.evs.capacity();
+    let plots: Vec<RadarPlot> = [(20_000.0, 10.0), (40_000.0, 100.0), (60_000.0, 200.0)]
+        .iter()
+        .enumerate()
+        .map(|(i, &(range_m, az_deg))| RadarPlot {
+            time_ns: 10_000_000_000 + i as i64 * 1_000_000,
+            ..plot_at(range_m, az_deg)
+        })
+        .collect();
+    fusion_plots(&mut f, 0, &plots);
+    fusion_advance(&mut f, 1_000_000_000_000, &mut out);
+    assert_eq!(f.stats.scratch_full, 3 - cap as u64);
+    // With the detector off none of them is an event.
+    let mut g = fusion();
+    fusion_set_radar_split(&mut g, false, false);
+    g.evs = Vec::with_capacity(1);
+    fusion_plots(&mut g, 0, &plots);
+    fusion_advance(&mut g, 1_000_000_000_000, &mut out);
+    assert_eq!(g.stats.scratch_full, 0);
+}
