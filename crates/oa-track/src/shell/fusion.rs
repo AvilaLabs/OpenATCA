@@ -5586,7 +5586,8 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         _ => (key, serial),
     };
     let skip_before = if serial.is_none() && c.addr == NO_ADDR {
-        tracker_predict_checked(&f.tracker, key, i64::MAX).map_or(i64::MIN, |(_, _, last)| last)
+        let at = c.meas.get(n.saturating_sub(1)).map_or(0, |m| m.toa_ns);
+        tracker_predict_checked(&f.tracker, key, at).map_or(i64::MIN, |(_, _, last)| last)
     } else {
         i64::MIN
     };
