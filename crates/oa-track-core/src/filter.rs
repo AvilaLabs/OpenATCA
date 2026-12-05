@@ -555,7 +555,7 @@ pub(crate) fn filter_row_distance_m(a: &OutRow, b: &OutRow) -> f64 {
 /// (`a` m/s^2 over `dt` s) and by the report's own timing error (an ADS-B report's, which carries a velocity,
 /// sigma times the speed, which moves it along the track). The widening is for the gate only, never the update.
 fn gate_variance(r: &[f64; 3], a: f64, dt: f64, m: &Measurement, pred: &HFilter) -> [f64; 3] {
-    let half = 0.5 * a.max(0.0) * dt * dt;
+    let half = 0.5 * oa_math::max_f64(a, 0.0) * dt * dt;
     let sigma_t = if m.flags & M_HAS_VEL != 0 {
         crate::params::TIME_SIGMA_S
     } else {
