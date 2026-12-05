@@ -2893,6 +2893,15 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                     sequence: event.sequence,
                 },
             )?;
+            diag_measurement(
+                event.identity.aircraft_address,
+                event.source_ns,
+                latitude_e7,
+                longitude_e7,
+                accuracy.pos_sigma_mm,
+                &before,
+                &after,
+            );
             if measurement_rejected(before, after) {
                 s.measurement_rejections = s.measurement_rejections.saturating_add(1);
             } else if after.applied > before.applied
@@ -2984,6 +2993,78 @@ fn apply_ground_unknown_event(s: &mut Surveillance, event: &NormalizedEvent) {
         sequence: event.sequence,
     };
     advance_if_newer(s, address, order, GroundEvidence::Unknown);
+}
+
+// DIAG (row w2-43 investigation, not for main): one line per rejected or restarted measurement, with the
+// implied speed from the address's previous report, and the first reports of each address with a large sigma.
+fn diag_measurement(
+    addr: u32,
+    src_ns: i64,
+    lat_e7: i32,
+    lon_e7: i32,
+    sigma_mm: u32,
+    before: &TrackerStats,
+    after: &TrackerStats,
+) {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static PREV: RefCell<HashMap<u32, (i64, i32, i32)>> = RefCell::new(HashMap::new());
+        static WIDE: RefCell<HashMap<u32, u32>> = RefCell::new(HashMap::new());
+    }
+    let prev = PREV.with(|p| p.borrow_mut().insert(addr, (src_ns, lat_e7, lon_e7)));
+    let implied_kt = prev.map(|(t, la, lo)| {
+        let dt = (src_ns - t) as f64 / 1e9;
+        let dlat = f64::from(lat_e7 - la) * 1e-7 * 60.0;
+        let dlon = f64::from(lon_e7 - lo) * 1e-7 * 60.0 * (f64::from(lat_e7) * 1e-7).to_radians().cos();
+        let nm = (dlat * dlat + dlon * dlon).sqrt();
+        (dt, if dt > 0.0 { nm / dt * 3600.0 } else { f64::NAN })
+    });
+    if sigma_mm >= 5_000_000 {
+        let n = WIDE.with(|w| {
+            let mut w = w.borrow_mut();
+            let c = w.entry(addr).or_insert(0);
+            *c += 1;
+            *c
+        });
+        if n <= 3 {
+            eprintln!("DIAG_WIDE addr {addr:06x} src_ns {src_ns} sigma_mm {sigma_mm}");
+        }
+    }
+    let refused: Vec<u64> = after
+        .refused
+        .iter()
+        .zip(before.refused.iter())
+        .map(|(a, b)| a - b)
+        .collect();
+    let init = after.init_window_expired - before.init_window_expired;
+    let inv = after.init_implausible - before.init_implausible;
+    let kinds = [
+        ("duplicates", after.duplicates - before.duplicates),
+        ("late_window", after.late_window - before.late_window),
+        ("late_ring", after.late_ring - before.late_ring),
+        ("jump_rejected", after.jump_rejected - before.jump_rejected),
+        ("numerical_refused", after.numerical_refused - before.numerical_refused),
+        ("capacity_refused", after.capacity_refused - before.capacity_refused),
+        ("init_window_expired", init),
+        ("init_implausible", inv),
+        ("resyncs", after.resyncs - before.resyncs),
+    ];
+    let hit: Vec<String> = kinds
+        .iter()
+        .filter(|(_, d)| *d > 0)
+        .map(|(n, d)| format!("{n}={d}"))
+        .collect();
+    let refused_hit = refused.iter().any(|d| *d > 0);
+    if !hit.is_empty() || refused_hit {
+        eprintln!(
+            "DIAG_MEAS addr {addr:06x} src_ns {src_ns} lat_e7 {lat_e7} lon_e7 {lon_e7} sigma_mm {sigma_mm} prev_dt_s {} implied_kt {} reasons {} refused {:?}",
+            implied_kt.map_or(f64::NAN, |x| x.0),
+            implied_kt.map_or(f64::NAN, |x| x.1),
+            hit.join(","),
+            refused
+        );
+    }
 }
 
 fn measurement_rejected(before: TrackerStats, after: TrackerStats) -> bool {

@@ -203,6 +203,7 @@ fn load(st: &mut CaState, rows: &[CaTrack], stats: &mut CycleStats) -> u64 {
                 if r.is_finite() && r > cap {
                     above_cap += 1;
                 }
+                eprintln!("DIAG_R95 addr {:06x} r95_m {} finite {}", o.addr, o.r95_m, r.is_finite());
                 o.r95_m = cap as f32;
                 stats.r95_clamped += 1;
             }
