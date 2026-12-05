@@ -21,6 +21,26 @@ const ALL: [Stage; STAGE_COUNT] = [
     Stage::Declutter,
     Stage::Raster,
     Stage::Digest,
+    Stage::Plan,
+    Stage::ApplyEvents,
+    Stage::FrameSetup,
+    Stage::FinishOther,
+    Stage::FlightRows,
+    Stage::ControllerViews,
+    Stage::FlightData,
+    Stage::FinalMonitor,
+    Stage::ConflictProbe,
+    Stage::PresentControls,
+    Stage::FrameAssembly,
+    Stage::SurveillanceEvents,
+    Stage::DeclutterControls,
+    Stage::RasterControls,
+    Stage::Brightness,
+    Stage::ControlsRows,
+    Stage::ControlsTail,
+    Stage::ScopeOverlays,
+    Stage::ScopeTail,
+    Stage::DigestControls,
 ];
 
 fn totals(pairs: &[(Stage, u64)]) -> [u64; STAGE_COUNT] {
@@ -38,7 +58,7 @@ fn stage_clock_names_follow_the_stage_order() {
     for (at, stage) in ALL.iter().enumerate() {
         assert_eq!(stage_index(*stage), at);
     }
-    assert_eq!(STAGE_COUNT, 8);
+    assert_eq!(STAGE_COUNT, 28);
     assert_eq!(
         STAGE_NAMES[stage_index(Stage::TrackerAdvance)],
         "tracker advance"
@@ -53,6 +73,31 @@ fn stage_clock_names_follow_the_stage_order() {
     assert_eq!(STAGE_NAMES[stage_index(Stage::Declutter)], "declutter");
     assert_eq!(STAGE_NAMES[stage_index(Stage::Raster)], "raster");
     assert_eq!(STAGE_NAMES[stage_index(Stage::Digest)], "digest");
+    let added = [
+        (Stage::Plan, "plan"),
+        (Stage::ApplyEvents, "apply events"),
+        (Stage::FrameSetup, "frame setup"),
+        (Stage::FinishOther, "finish, other"),
+        (Stage::FlightRows, "flight rows"),
+        (Stage::ControllerViews, "controller views"),
+        (Stage::FlightData, "flight data"),
+        (Stage::FinalMonitor, "final monitor + CRDA"),
+        (Stage::ConflictProbe, "conflict probe"),
+        (Stage::PresentControls, "present controls, other"),
+        (Stage::FrameAssembly, "frame assembly"),
+        (Stage::SurveillanceEvents, "surveillance events"),
+        (Stage::DeclutterControls, "declutter, controls redraw"),
+        (Stage::RasterControls, "raster, controls redraw"),
+        (Stage::Brightness, "brightness, controls redraw"),
+        (Stage::ControlsRows, "controls rows"),
+        (Stage::ControlsTail, "controls tail"),
+        (Stage::ScopeOverlays, "scope overlays"),
+        (Stage::ScopeTail, "scope tail"),
+        (Stage::DigestControls, "digest, controls redraw"),
+    ];
+    for (stage, name) in added {
+        assert_eq!(STAGE_NAMES[stage_index(stage)], name);
+    }
 }
 
 // REQ: OA-REG-070

@@ -32,6 +32,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
+use crate::stage_clock::{self, Stage};
+
 const DEFAULT_SESSION_NAMESPACE: u16 = 1;
 const QUARANTINE_CLOCK_DOMAIN_ID: u32 = 1;
 /// C7 budget for one full-key search through the bounded (at most 8192-key) sorted view ledger.
@@ -3129,6 +3131,7 @@ fn execute(
     let source_only_phase = !batch.events.is_empty() && batch.events.iter().all(is_phase_candidate);
     let mut pending_unmatched_phases = 0u64;
     let mut pending_stale_phases = 0u64;
+    let apply_mark = stage_clock::enter(Stage::ApplyEvents);
     for event in &batch.events {
         let item_started = Instant::now();
         let phase_stage = if is_phase_candidate(event) {
@@ -3267,9 +3270,11 @@ fn execute(
         }
 
         let route_stage = route::route_stage_event(&runtime.routes, &runtime.model, event)?;
+        let stage_mark = stage_clock::enter(Stage::SurveillanceEvents);
         let surveillance_stage = phase_stage.unwrap_or_else(|| {
             surveillance::surveillance_stage_event(&runtime.surveillance, event)
         });
+        stage_clock::leave(stage_mark);
         let adapter_refusal = flight::flight_stage_adapter_refusal(&runtime.flights, event);
         let mut reasons = match order_result {
             Ok(()) => 0,
@@ -3372,10 +3377,14 @@ fn execute(
         // Classification above is needed for cutoff budgeting and audit. Keep the consumer-side
         // recheck because surveillance_event is also a standalone public boundary; preflight
         // classification must not weaken validation at the state mutation point.
-        surveillance::surveillance_event(&mut runtime.surveillance, event)
-            .map_err(|error| format!("accepted surveillance commit invariant: {error}"))?;
+        let commit_mark = stage_clock::enter(Stage::SurveillanceEvents);
+        let committed = surveillance::surveillance_event(&mut runtime.surveillance, event);
+        stage_clock::leave(commit_mark);
+        committed.map_err(|error| format!("accepted surveillance commit invariant: {error}"))?;
         flight::flight_commit_order(&mut order_cursor, event);
     }
+    stage_clock::leave(apply_mark);
+    let setup_mark = stage_clock::enter(Stage::FrameSetup);
     prepared
         .finalize_audit()
         .map_err(|error| format!("cutoff audit accounting: {error:?}"))?;
@@ -3444,6 +3453,7 @@ fn execute(
         .take()
         .unwrap_or_else(|| Box::new(RuntimeFrameBuffers::new(&runtime.profile)));
     buffers.clear();
+    stage_clock::leave(setup_mark);
     let (mut surveillance, current_flight_views, views) = {
         let mut views = std::mem::take(&mut buffers.flight_views);
         let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));
@@ -3535,6 +3545,7 @@ fn execute(
             cutoff_ms: flight_cutoff_ms,
         };
         let route_on = surveillance::route_conform_enabled(&runtime.surveillance);
+        let finish_mark = stage_clock::enter(Stage::FinishOther);
         let surveillance = surveillance::surveillance_finish_with_route_conform(
             &mut runtime.surveillance,
             None,
@@ -3543,7 +3554,9 @@ fn execute(
             &mut select_traffic_detail,
             track_health_period_ns,
             route_on.then_some(&mut route_source as &mut dyn crate::route_conform::RouteSource),
-        )?;
+        );
+        stage_clock::leave(finish_mark);
+        let surveillance = surveillance?;
         (surveillance, current_flight_views.into_inner(), views)
     };
     runtime.frame_sequence = next_frame_sequence;
@@ -3568,6 +3581,7 @@ fn execute(
         performance.map_or(0, |rows| rows.len().min(runtime.profile.max_flights)),
     );
     let mut flight_correlation = FlightCorrelationSummary::default();
+    let rows_mark = stage_clock::enter(Stage::FlightRows);
     for (index, observed) in surveillance.tracks.iter().enumerate() {
         let current = current_flight_views
             .get(index)
@@ -3693,6 +3707,7 @@ fn execute(
         }
         flights.push(row);
     }
+    stage_clock::leave(rows_mark);
     // The controller views are built in the spare buffer and swapped in only when they are whole:
     // a refusal leaves the views of the last frame, as it did, and the spare is dropped with the
     // buffers.
@@ -3701,6 +3716,7 @@ fn execute(
         runtime.test_fail_view_build = false;
         return Err("test fault: controller views refused".into());
     }
+    let views_mark = stage_clock::enter(Stage::ControllerViews);
     commands::current_views_into(
         &runtime.views,
         &flights,
@@ -3713,6 +3729,8 @@ fn execute(
     buffers.flight_views = views;
     buffers.current = current_flight_views;
     runtime.frame_buffers = Some(buffers);
+    stage_clock::leave(views_mark);
+    let data_mark = stage_clock::enter(Stage::FlightData);
     runtime.observed.clone_from(&surveillance.tracks);
     if runtime.known_flights.len() > MAX_FLIGHT_DATA_VIEW_WORK {
         return Err("flight-data view work budget exceeded before frame assembly".into());
@@ -3753,11 +3771,15 @@ fn execute(
     flight_correlation.positive_address_claims_for_runtime_centre =
         u32::try_from(flight_data.iter().filter(|view| view.address > 0).count())
             .unwrap_or(u32::MAX);
+    stage_clock::leave(data_mark);
+    let monitor_mark = stage_clock::enter(Stage::FinalMonitor);
     runtime.final_monitor_display = runtime.final_monitor.evaluate(&surveillance);
     if let Some(crda) = runtime.crda.as_deref_mut() {
         crda.evaluate(&surveillance);
         surveillance::surveillance_set_crda(&mut runtime.surveillance, crda.frame());
     }
+    stage_clock::leave(monitor_mark);
+    let probe_mark = stage_clock::enter(Stage::ConflictProbe);
     let conflict_probe = {
         let mut workspace = runtime
             .probe_workspace
@@ -3771,53 +3793,61 @@ fn execute(
             runtime.frame_sequence,
             (&runtime.sua_volumes, runtime.sua_not_loaded),
             &mut workspace,
-        )?
+        )
     };
+    stage_clock::leave(probe_mark);
+    let conflict_probe = conflict_probe?;
     if let Some(cycle) = conflict_probe.as_ref() {
         runtime.probe_pairs_not_evaluated = match cycle.state {
             ProbeState::Complete => 0,
             ProbeState::Degraded { shortfall } => shortfall,
         };
     }
+    let present_mark = stage_clock::enter(Stage::PresentControls);
     if runtime.profile.surveillance.render_scope {
-        surveillance.frame_sha256 = present_runtime_controls(runtime)?;
+        let digest = present_runtime_controls(runtime);
+        stage_clock::leave(present_mark);
+        surveillance.frame_sha256 = digest?;
         surveillance.warnings = surveillance::surveillance_current_warnings(&runtime.surveillance)?;
+    } else {
+        stage_clock::leave(present_mark);
     }
+    let assembly_mark = stage_clock::enter(Stage::FrameAssembly);
+    let frame = RegionalFrame {
+        sequence: runtime.frame_sequence,
+        input,
+        phase_candidates_dropped: 0,
+        cutoff_audit: audit,
+        surveillance,
+        automation,
+        flight_operations,
+        flights,
+        vertical_profiles,
+        flight_data,
+        flight_data_as_of,
+        flight_data_unavailable,
+        flight_correlation,
+        conflict_probe,
+        flight_report: flight::flight_driver_report(&runtime.flights),
+        refused_legacy_route_events: runtime.routes.rejected_legacy_routes,
+        controller_views: runtime.views.clone(),
+        controller_dispatches,
+        controller_outcome: oa_display::interaction::command_outcome(&runtime.interaction),
+        controller_selection_kind: oa_display::interaction::selection_kind(&runtime.interaction),
+        controller_selected_address: oa_display::interaction::selected_address(
+            &runtime.interaction,
+        ),
+        controller_selection: oa_display::interaction::selected_identity(&runtime.interaction),
+        console_text: runtime.console_text.clone(),
+        quarantine: RuntimeQuarantineReport {
+            records: quarantine_records,
+            source_stats: quarantine_stats(&runtime.quarantine_queue)?,
+        },
+        final_monitor: runtime.final_monitor_display.checkpoint()?,
+    };
+    stage_clock::leave(assembly_mark);
     Ok(ExecutedCutoff {
-        frame: Some(RegionalFrame {
-            sequence: runtime.frame_sequence,
-            input,
-            phase_candidates_dropped: 0,
-            cutoff_audit: audit,
-            surveillance,
-            automation,
-            flight_operations,
-            flights,
-            vertical_profiles,
-            flight_data,
-            flight_data_as_of,
-            flight_data_unavailable,
-            flight_correlation,
-            conflict_probe,
-            flight_report: flight::flight_driver_report(&runtime.flights),
-            refused_legacy_route_events: runtime.routes.rejected_legacy_routes,
-            controller_views: runtime.views.clone(),
-            controller_dispatches,
-            controller_outcome: oa_display::interaction::command_outcome(&runtime.interaction),
-            controller_selection_kind: oa_display::interaction::selection_kind(
-                &runtime.interaction,
-            ),
-            controller_selected_address: oa_display::interaction::selected_address(
-                &runtime.interaction,
-            ),
-            controller_selection: oa_display::interaction::selected_identity(&runtime.interaction),
-            console_text: runtime.console_text.clone(),
-            quarantine: RuntimeQuarantineReport {
-                records: quarantine_records,
-                source_stats: quarantine_stats(&runtime.quarantine_queue)?,
-            },
-            final_monitor: runtime.final_monitor_display.checkpoint()?,
-        }),
+        frame: Some(frame),
         audit,
     })
 }
@@ -3913,7 +3943,10 @@ fn regional_step_inner(
     if runtime.failed {
         return Err("session failed; reconstruct from the admitted input prefix".into());
     }
-    let plan = refuse_before_mutation(runtime, batch, performance)?;
+    let plan_mark = stage_clock::enter(Stage::Plan);
+    let plan = refuse_before_mutation(runtime, batch, performance);
+    stage_clock::leave(plan_mark);
+    let plan = plan?;
     // From here the step applies its items in place. Any `Err` is an invariant failure after the
     // first item: the session is failed, never served partly applied (OA-REG-018).
     let result = apply_cutoff(runtime, batch, performance, plan);

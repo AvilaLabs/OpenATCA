@@ -28,9 +28,50 @@ pub enum Stage {
     Declutter,
     Raster,
     Digest,
+    /// The refusal checks and plan before the step changes anything.
+    Plan,
+    /// Applying the cutoff's events to the flight, route and surveillance state.
+    ApplyEvents,
+    /// Closing the cutoff, the notices, the feed states and the frame buffers.
+    FrameSetup,
+    /// The surveillance frame finish, less the stages inside it.
+    FinishOther,
+    /// The per-track flight evidence rows: view lookup and trajectory issue.
+    FlightRows,
+    /// The controller views built and swapped in.
+    ControllerViews,
+    /// The copy of the observed tracks and the flight-data views.
+    FlightData,
+    /// The final monitor and the CRDA ghosts.
+    FinalMonitor,
+    /// The conflict probe cycle.
+    ConflictProbe,
+    /// Drawing the controls and the final-monitor markers over the frame, less the stages inside.
+    PresentControls,
+    /// Building the published frame record (the clones it holds).
+    FrameAssembly,
+    /// The surveillance state's staging and application of each event of the cutoff.
+    SurveillanceEvents,
+    /// The block placement of the controls redraw (the third declutter pass).
+    DeclutterControls,
+    /// The raster of the controls redraw.
+    RasterControls,
+    /// The session brightness applied to the controls redraw.
+    Brightness,
+    /// The controls redraw's interaction, tool, status, ownership and final-monitor rows.
+    ControlsRows,
+    /// The controls redraw's label yield, unplaced marks, CRDA ghosts and notices.
+    ControlsTail,
+    /// The frame's alert overlay, data age, status band and MSAW markers (between the two
+    /// declutter passes).
+    ScopeOverlays,
+    /// The frame's label yield, first reports and overlay base, after the second declutter.
+    ScopeTail,
+    /// The digest of the controls redraw.
+    DigestControls,
 }
 
-pub const STAGE_COUNT: usize = 8;
+pub const STAGE_COUNT: usize = 28;
 
 /// The row name of each stage in the stage table, indexed by [`stage_index`].
 pub const STAGE_NAMES: [&str; STAGE_COUNT] = [
@@ -42,6 +83,26 @@ pub const STAGE_NAMES: [&str; STAGE_COUNT] = [
     "declutter",
     "raster",
     "digest",
+    "plan",
+    "apply events",
+    "frame setup",
+    "finish, other",
+    "flight rows",
+    "controller views",
+    "flight data",
+    "final monitor + CRDA",
+    "conflict probe",
+    "present controls, other",
+    "frame assembly",
+    "surveillance events",
+    "declutter, controls redraw",
+    "raster, controls redraw",
+    "brightness, controls redraw",
+    "controls rows",
+    "controls tail",
+    "scope overlays",
+    "scope tail",
+    "digest, controls redraw",
 ];
 
 pub fn stage_index(stage: Stage) -> usize {
@@ -125,6 +186,7 @@ pub fn is_enabled() -> bool {
 pub fn begin_step() {
     if is_enabled() {
         RECORDER.with(|r| r.set(EMPTY));
+        PASSES.with(|p| p.set(([PassCounts::default(); PASS_SLOTS], 0)));
     }
 }
 
@@ -170,5 +232,53 @@ pub fn take() -> [u64; STAGE_COUNT] {
             ..r
         });
         r.totals_ns
+    })
+}
+
+/// How many declutter passes a step keeps counts for; a later pass is not counted.
+pub const PASS_SLOTS: usize = 4;
+
+/// What one declutter pass did with the blocks' taken-place flags: the blocks it handled, the
+/// blocks whose clear-place search was skipped on a flag kept from the pass before, and the
+/// blocks it found taken afresh (and then skipped). Counts only; nothing reads them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PassCounts {
+    pub groups: u32,
+    pub skipped_by_kept_flag: u32,
+    pub taken_afresh: u32,
+    /// Blocks that came into the pass with a flag from the pass before.
+    pub flagged_before: u32,
+    /// Of those, the blocks whose flag could not be used because a block placed before them
+    /// differed from the pass before (the symbols were the same).
+    pub flag_lost_to_placed: u32,
+}
+
+thread_local! {
+    static PASSES: Cell<([PassCounts; PASS_SLOTS], usize)> =
+        const { Cell::new(([PassCounts { groups: 0, skipped_by_kept_flag: 0, taken_afresh: 0, flagged_before: 0, flag_lost_to_placed: 0 }; PASS_SLOTS], 0)) };
+}
+
+/// Records one declutter pass of this step. Off, this does nothing.
+pub fn count_pass(counts: PassCounts) {
+    if !is_enabled() {
+        return;
+    }
+    PASSES.with(|cell| {
+        let (mut slots, used) = cell.get();
+        if let Some(slot) = slots.get_mut(used) {
+            *slot = counts;
+        }
+        cell.set((slots, used.saturating_add(1)));
+    });
+}
+
+/// The pass counts since the last `take_passes`, in the order the passes ran; clears them.
+pub fn take_passes() -> [PassCounts; PASS_SLOTS] {
+    if !is_enabled() {
+        return [PassCounts::default(); PASS_SLOTS];
+    }
+    PASSES.with(|cell| {
+        let (slots, _) = cell.replace(([PassCounts::default(); PASS_SLOTS], 0));
+        slots
     })
 }

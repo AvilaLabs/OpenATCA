@@ -87,6 +87,7 @@ fn sample(step_ns: u64, stage_ns: [u64; STAGE_COUNT]) -> FrameSample {
         wait_ns: 0,
         ca_reference_ns: 0,
         stage_ns,
+        pass_counts: Default::default(),
         peak_rss_kib: 0,
         tracks: 0,
         tentative: 0,
@@ -133,33 +134,33 @@ fn row<'a>(table: &'a str, name: &str) -> Vec<&'a str> {
 #[test]
 fn scale_stage_table_lists_each_stage_and_the_rest_of_the_step() {
     let warm = sample(9_000_000, [1_000_000; STAGE_COUNT]);
-    let a = sample(
-        100_000,
-        [1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 7_000, 8_000],
-    );
-    let b = sample(
-        200_000,
-        [
-            10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000, 80_000,
-        ],
-    );
+    let ramp = |unit: u64| {
+        let mut out = [0u64; STAGE_COUNT];
+        for (at, ns) in out.iter_mut().enumerate() {
+            *ns = (at as u64 + 1) * unit;
+        }
+        out
+    };
+    let a = sample(1_000_000, ramp(1_000));
+    let b = sample(2_000_000, ramp(10_000));
     let table = stage_table(&result_of(vec![warm, a, b]));
-    // The warm-up frame is left out; the window total of the step is 300 us.
-    assert_eq!(row(&table, "step, wall")[4], "300");
+    // The warm-up frame is left out; the window total of the step is 3,000 us.
+    assert_eq!(row(&table, "step, wall")[4], "3000");
     for (at, name) in STAGE_NAMES.iter().enumerate() {
         let cells = row(&table, name);
         assert_eq!(cells[4], ((at as u64 + 1) * 11).to_string(), "{name}");
         assert_eq!(
             cells[5],
-            ((at as u64 + 1) * 11 * 1000 / 300).to_string(),
+            ((at as u64 + 1) * 11 * 1000 / 3000).to_string(),
             "{name}"
         );
     }
-    // 100 us less 36 us, and 200 us less 360 us (the stages ran past the step: zero).
+    // 1,000 us less the 406 us of the first frame's 28 stages (1 + 2 + ... + 28 us), and 2,000 us
+    // less 4,060 us (the stages ran past the step: zero).
     let outside = row(&table, OUTSIDE_STAGES);
-    assert_eq!(outside[4], "64");
+    assert_eq!(outside[4], "594");
     assert_eq!(outside[1], "0");
-    assert_eq!(outside[3], "64");
+    assert_eq!(outside[3], "594");
     // Every stage is bracketed: no trailer, and the table ends the way the CI job reads it.
     assert!(!table.contains("not bracketed"));
     assert_eq!(UNBRACKETED.iter().count(), 0);

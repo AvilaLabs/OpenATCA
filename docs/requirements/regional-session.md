@@ -188,8 +188,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   resident memory by mapping, and attributes it to the named buffers by address. `--stages`
   prints each stage's time by traffic level. `--stages` also turns on the stage clock, which
   brackets the stages inside one step: the tracker advance, row preparation, conflict alert, MSAW,
-  scope build, declutter, raster and digest. It prints one row per stage and a row for the step
-  time that is in no stage, so the rows add up to the step. A bracket inside another is charged to
+  scope build, declutter, raster and digest, and the step's other parts (plan, applying events, frame
+  setup, the finish, flight rows, controller views, flight data, final monitor, conflict probe,
+  the controls redraw and its own placement, raster and digest, frame assembly). It prints one row
+  per stage and a row for the step time that is in no stage, so the rows add up to the step. It
+  also prints, per declutter pass, how many blocks were handled, how many skipped the clear-place
+  search on a flag kept from the pass before, and how many were found with every place taken. A bracket inside another is charged to
   the inner stage only, so no time is counted twice. With the clock off a bracket reads one flag
   and no clock. The CI time-budget check judges each stage row against the merge base by its
   share of the step, and reports without judging a stage the base does not print. The sampler and
