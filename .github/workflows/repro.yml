@@ -6,9 +6,9 @@ name: cross-host reproducible build
 # compared; the glibc build stays a developer build and is built by ci.yml.
 # The same-host cold-clone replay is recorded separately; this is the cross-host check.
 # The compile runs in one fixed directory with one fixed cargo home on both hosts: the path-remap
-# flags name them and must be byte-identical. oa-sealed no longer embeds the build directory; the
-# measure workflow's libc_compare job checks a build without remapping for it. Checkouts, homes and
-# images differ.
+# flags name them and must be byte-identical. oa-sealed no longer embeds the build directory.
+# After the build, every file of the artifact is searched for the checkout, build, cargo and rustup
+# directories, and the run fails if any is found. Checkouts, homes and images differ.
 on:
   workflow_dispatch:
   schedule:
@@ -81,6 +81,35 @@ jobs:
           cp target/wasm32-unknown-unknown/release/oa_demo_wasm.wasm "$out/oa-demo-wasm"
           extra=(--extra "oa-demo-wasm=$out/oa-demo-wasm")
           python3 .github/scripts/repro_xhost.py hash --release-dir "$out" --out "$out/hashes.json" "${extra[@]}" | tee "$out/hashes.txt"
+      # Every file of the shipped artifact (each binary and the wasm demo), whole, so every section and
+      # the debug info, is searched for the absolute directories of the build. Workspace-relative paths
+      # such as crates/x/src/y.rs are allowed. Host b builds with another HOME, so both are named.
+      - name: No absolute build path in the artifact
+        env:
+          BUILD_HOME: ${{ matrix.build_home }}
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/repro-out"
+          bad=0
+          dirs=(/opt/openatca-build "$GITHUB_WORKSPACE" "$HOME/.cargo" "$HOME/.rustup")
+          if [[ -n "$BUILD_HOME" ]]; then dirs+=("$BUILD_HOME/.cargo" "$BUILD_HOME/.rustup"); fi
+          if [[ -n "${RUSTUP_HOME:-}" ]]; then dirs+=("$RUSTUP_HOME"); fi
+          for f in "$out"/*; do
+            case "$f" in *.json|*.txt) continue ;; esac
+            for dir in "${dirs[@]}"; do
+              n=$(grep -a -c -F "$dir" "$f" || true)
+              echo "$(basename "$f"): lines holding $dir: $n" | tee -a "$GITHUB_STEP_SUMMARY"
+              if [[ "$n" != 0 ]]; then
+                bad=1
+                grep -a -o -E "[[:print:]]{0,40}$dir[[:print:]]{0,90}" "$f" | sort -u | head -10 | sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
+                for sec in $(readelf -SW "$f" 2>/dev/null | sed -E 's/^ *\[ *[0-9]+\] +//' | awk '$2 ~ /^(PROGBITS|NOTE)$/ {print $1}'); do
+                  objcopy -O binary --only-section="$sec" "$f" "$RUNNER_TEMP/sec.bin" 2>/dev/null || continue
+                  if [[ "$(grep -a -c -F "$dir" "$RUNNER_TEMP/sec.bin" || true)" != 0 ]]; then echo "    in section $sec" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+                done
+              fi
+            done
+          done
+          exit "$bad"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: repro-${{ matrix.host }}-${{ matrix.target }}
