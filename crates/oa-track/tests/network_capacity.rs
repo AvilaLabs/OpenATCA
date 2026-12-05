@@ -2284,6 +2284,16 @@ fn duplicates_holds_and_plot_gaps_report() {
         run.stats.twin_none, run.stats.twin_multi, run.stats.twin_other, run.stats.twin_alt, run.stats.twin_code, run.stats.twin_code_equal
     );
     all += &format!("CHI {}\n", oa_track::fusion::chi_summary(&run.chi));
+    all += &format!(
+        "late_ring by site: plots {} confirm replays {}\n",
+        run.stats.late_plot, run.stats.late_confirm
+    );
+    for l in &run.late {
+        all += &format!(
+            "LATE key {} plot {} ms after birth, newest update {} ms after the plot, how {}\n",
+            l.0, l.1, l.2, l.3
+        );
+    }
     for r in run
         .chi
         .iter()
