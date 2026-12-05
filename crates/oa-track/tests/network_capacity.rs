@@ -2262,6 +2262,10 @@ fn duplicates_holds_and_plot_gaps_report() {
         run.identity.extra, run.identity.extra_twin_of_live, run.identity.multi_label_keys
     );
     all += &format!(
+        "births: radar-only tracks started {} candidate births joined to a young track {}\n",
+        run.stats.cand_confirmed, run.stats.birth_deduped
+    );
+    all += &format!(
         "plots: held {} forced {} unassigned {}\n",
         run.stats.held, run.stats.held_forced, run.stats.unassigned
     );
