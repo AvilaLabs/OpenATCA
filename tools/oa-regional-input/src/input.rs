@@ -438,6 +438,16 @@ pub fn altitude_in_bounds(altitude_ft: i32) -> bool {
     (ALTITUDE_MIN_FT..=ALTITUDE_MAX_FT).contains(&altitude_ft)
 }
 
+/// The largest vertical rate of a position report that is used, feet per minute, either way: the
+/// bound the tracker's validation refuses a whole measurement over. A rate outside it is dropped and
+/// the position and altitude are kept.
+pub const VERTICAL_RATE_MAX_FPM: i32 = 30_000;
+
+/// True if `rate_fpm` is within plus or minus [`VERTICAL_RATE_MAX_FPM`].
+pub fn vertical_rate_in_bounds(rate_fpm: i32) -> bool {
+    (-VERTICAL_RATE_MAX_FPM..=VERTICAL_RATE_MAX_FPM).contains(&rate_fpm)
+}
+
 fn valid_lat_lon(lat: i32, lon: i32) -> bool {
     (-900_000_000..=900_000_000).contains(&lat) && (-1_800_000_000..=1_800_000_000).contains(&lon)
 }
@@ -934,7 +944,8 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
 mod tests {
     use super::{
         altitude_in_bounds, is_valid_centre_code, parse_event_line, parse_event_line_counted,
-        InputError, ALTITUDE_MAX_FT, ALTITUDE_MIN_FT,
+        vertical_rate_in_bounds, InputError, ALTITUDE_MAX_FT, ALTITUDE_MIN_FT,
+        VERTICAL_RATE_MAX_FPM,
     };
     use crate::recordings::serialize_recorded_events;
 
@@ -942,6 +953,19 @@ mod tests {
         format!(
             "v1\t2000000000\t1000000000\t1\tSURVEILLANCE\t0\tabcdef\tZAU1\tPOS\t410000000\t-870000000\t{altitude}\t123\t-456\t500"
         )
+    }
+
+    // REQ: OA-REG-027
+    #[test]
+    fn the_vertical_rate_bound_is_30000_either_way_inclusive() {
+        assert_eq!(VERTICAL_RATE_MAX_FPM, 30_000);
+        assert!(vertical_rate_in_bounds(30_000));
+        assert!(vertical_rate_in_bounds(-30_000));
+        assert!(vertical_rate_in_bounds(0));
+        assert!(!vertical_rate_in_bounds(30_001));
+        assert!(!vertical_rate_in_bounds(-30_001));
+        assert!(!vertical_rate_in_bounds(128_456));
+        assert!(!vertical_rate_in_bounds(i32::MIN));
     }
 
     // REQ: OA-REG-027
