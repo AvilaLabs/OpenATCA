@@ -9445,6 +9445,8 @@ mod tests {
         want.extend([
             of(&f.pend_adsb),
             of(&f.pend_plots),
+            of(&f.seq_adsb),
+            of(&f.seq_plots),
             of(&f.sort_a),
             of(&f.sort_p),
             of(&f.ready_a),
