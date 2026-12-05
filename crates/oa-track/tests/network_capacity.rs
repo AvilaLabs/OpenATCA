@@ -2693,3 +2693,5 @@ macro_rules! diag_double_case {
     };
 }
 diag_double_case!(diag_double_m4_seed0, true, 0xC0FFEE, 6);
+diag_double_case!(diag_double_m4_seed1, true, 0x1111, 6);
+diag_double_case!(diag_double_m4_seed2, true, 0x2222, 6);
