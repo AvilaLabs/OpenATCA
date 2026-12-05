@@ -99,6 +99,11 @@
   (2,048 bytes per binding slot; overflow is `Limit` on namespace bindings). Every namespace
   comparison uses the expanded URI: duplicate expanded attribute names, the reserved `xml` and
   `xmlns` bindings, and what `resolve_*_ns` returns, which a decoder reads with `ns_uri_bytes`.
+- **OA-XML-030** Whether a whitespace-only run is layout or data is decided in linear time: the walk over the
+  comments and whitespace that follow it stops at the next markup or text, and every later run that ends
+  inside that walk takes its answer, so each input byte is walked over at most once and a message of
+  `max_input_bytes` of ` <!---->` repeated costs the same per byte as any other. The work is counted in tests,
+  not timed.
 
 ### SCDS feed frames (oa-feed)
 
