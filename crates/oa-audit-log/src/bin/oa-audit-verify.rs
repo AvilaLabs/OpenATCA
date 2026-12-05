@@ -584,7 +584,7 @@ fn watch_usage() -> &'static str {
 }
 
 fn watch_help() -> &'static str {
-    "watch mode polls every 1s and re-reads a stable, sealed regular checkpoint config. Format: OA-AUDIT-WATCH-V1, generation=<u64>, count=<u64>, tail=<64 lowercase hex>, refresh_ms=<0..86400000>, one field per line. The checkpoint pair is an operator-supplied external trust input, not authenticated or HSM-backed. A lagging/ahead checkpoint and incomplete record are pending/race statuses, not proof of tampering. refresh_ms=0 disables stale-checkpoint alarms; a positive value requires the publisher to advance generation as a heartbeat even during a quiet log. Polls cap at 86400, runtime at 24h, expected count at max-records (<=65536) plus one record for longer-log refusal, and output at 1MiB. Only exact checkpoint verification reports a verified count; mismatches never expose a computed head."
+    "watch mode polls every 1s and re-reads a stable, sealed regular checkpoint config. Format: OA-AUDIT-WATCH-V1, generation=<u64>, count=<u64>, tail=<64 lowercase hex>, refresh_ms=<0..86400000>, one field per line. The checkpoint pair is an operator-supplied external trust input, not authenticated or HSM-backed. A lagging/ahead checkpoint and an incomplete record are pending/race statuses, not proof of tampering, except that an incomplete record seen on three polls in a row raises the chain-broken alarm. refresh_ms=0 disables stale-checkpoint alarms; a positive value requires the publisher to advance generation as a heartbeat even during a quiet log. Polls cap at 86400, runtime at 24h, expected count at max-records (<=65536) plus one record for longer-log refusal, and output at 1MiB. Only exact checkpoint verification reports a verified count; mismatches never expose a computed head."
 }
 
 #[cfg(test)]
@@ -879,5 +879,16 @@ mod tests {
         let mut bytes = MAX_OUTPUT_BYTES - 2;
         assert!(write_bounded_line(&mut bytes, "long").is_err());
         assert_eq!(bytes, MAX_OUTPUT_BYTES - 2);
+    }
+
+    // REQ: OA-AUDIT-013
+    #[test]
+    fn watch_help_says_a_lasting_incomplete_record_raises_the_chain_alarm() {
+        let help = watch_help();
+        assert!(help.starts_with("watch mode polls every 1s"));
+        assert!(help.contains(
+            "an incomplete record are pending/race statuses, not proof of tampering, except that an incomplete record seen on three polls in a row raises the chain-broken alarm."
+        ));
+        assert!(help.ends_with("never expose a computed head."));
     }
 }

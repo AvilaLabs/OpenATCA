@@ -22,6 +22,11 @@ const ALARM_ROLE_ACTION: u64 = 2;
 const ALARM_STALE_CONFIG: u64 = 3;
 const ALARM_CHECKPOINT_DIVERGED: u64 = 4;
 const ALARM_MONITOR_UNAVAILABLE: u64 = 5;
+/// Polls in a row that a condition may be seen before it is more than a race with an append:
+/// a checkpoint ahead of or unmatched by the log, or a partial trailing record. One append is a
+/// single write, so a reader that catches it half done sees the whole record on its next poll;
+/// three polls (the poller is driven once a second) allow for a slow writer and no more.
+const RACE_POLLS: u8 = 3;
 const REASON_CHAIN_BROKEN: u16 = 0xA101;
 const REASON_ROLE_ACTION: u16 = 0xA102;
 const REASON_STALE_CONFIG: u16 = 0xA103;
@@ -147,6 +152,7 @@ pub struct WatchPoller {
     generation_seen_ns: i64,
     mismatch_signature: Option<(u64, WatchStatus, Option<Checkpoint>)>,
     mismatch_count: u8,
+    incomplete_count: u8,
     active: [bool; ALARM_COUNT],
     alarms: [Alarm; ALARM_COUNT],
     alarm_generations: [u32; ALARM_COUNT],
@@ -163,6 +169,7 @@ impl WatchPoller {
             generation_seen_ns: 0,
             mismatch_signature: None,
             mismatch_count: 0,
+            incomplete_count: 0,
             active: [false; ALARM_COUNT],
             alarms: [EMPTY_ALARM; ALARM_COUNT],
             alarm_generations: [0; ALARM_COUNT],
@@ -248,11 +255,23 @@ impl WatchPoller {
             self.mismatch_signature = None;
             self.mismatch_count = 0;
         }
-        let divergence = self.mismatch_count >= 3;
+        let divergence = self.mismatch_count >= RACE_POLLS;
+        // A partial trailing record that is still there after RACE_POLLS polls is not an append in
+        // progress: truncating the log or rewriting it and leaving one stray byte would otherwise
+        // hide the break as `pending`. It raises the chain alarm, which clears only on a fresh
+        // exact verification.
+        self.incomplete_count = if sample.status == WatchStatus::IncompleteRecord {
+            self.incomplete_count.saturating_add(1)
+        } else {
+            0
+        };
+        let incomplete_persists = self.incomplete_count >= RACE_POLLS;
         let fresh = sample.status == WatchStatus::Valid;
         let [old_chain, old_role, old_stale, old_divergence, old_unavailable] = self.active;
         self.active = [
-            sample.status == WatchStatus::ChainBroken || (!fresh && old_chain),
+            sample.status == WatchStatus::ChainBroken
+                || incomplete_persists
+                || (!fresh && old_chain),
             sample.status == WatchStatus::WrongRoleAction || (!fresh && old_role),
             stale || (generation.is_none() && old_stale),
             divergence || (!fresh && old_divergence),
@@ -805,6 +824,147 @@ mod tests {
         );
         fs::remove_file(&config_path).expect("remove symlink");
         fs::remove_file(&target).expect("remove target");
+        fs::remove_file(&log).expect("remove log");
+    }
+
+    fn append_stray_byte(log: &Path) {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(log)
+            .expect("open log");
+        file.write_all(b"x").expect("append one byte");
+    }
+
+    fn chain_alarm_state(snapshot: &WatchSnapshot) -> Option<AlarmState> {
+        snapshot.alarms.first().map(|alarm| alarm.state)
+    }
+
+    // REQ: OA-AUDIT-013
+    #[test]
+    fn a_partial_trailing_record_that_lasts_three_polls_raises_the_chain_alarm() {
+        let log = temp_path("lasting-partial-log");
+        let config_path = temp_path("lasting-partial-config");
+        fs::write(&log, b"").expect("empty log");
+        let one = append_synthetic_event(&log, genesis());
+        write_config(&config_path, 1, one);
+        append_stray_byte(&log);
+        let mut poller = WatchPoller::new(8).expect("bounded poller");
+        let first = poller.poll(&log, &config_path, 0).expect("first poll");
+        let second = poller.poll(&log, &config_path, 1).expect("second poll");
+        // Two polls are a race with an append, as before: pending, no alarm.
+        for snapshot in [&first, &second] {
+            assert_eq!(snapshot.status, WatchStatus::IncompleteRecord);
+            assert_eq!(chain_alarm_state(snapshot), Some(AlarmState::Empty));
+            assert!(snapshot.transitions.iter().all(Option::is_none));
+        }
+        // The third poll in a row raises the alarm a chain break raises.
+        let third = poller.poll(&log, &config_path, 2).expect("third poll");
+        assert_eq!(third.status, WatchStatus::IncompleteRecord);
+        assert_eq!(chain_alarm_state(&third), Some(AlarmState::Active));
+        let raised = third
+            .transitions
+            .first()
+            .copied()
+            .flatten()
+            .expect("raised");
+        assert!(raised.raised);
+        assert_eq!(raised.reason_code, REASON_CHAIN_BROKEN);
+        assert_eq!(raised.severity, AlarmSeverity::Critical);
+        assert_eq!(third.verified_count, None);
+        // It stays up while the byte stays, and no other alarm is raised for it.
+        let fourth = poller.poll(&log, &config_path, 3).expect("fourth poll");
+        assert_eq!(chain_alarm_state(&fourth), Some(AlarmState::Active));
+        assert!(fourth.transitions.iter().all(Option::is_none));
+        assert_eq!(
+            fourth
+                .alarms
+                .iter()
+                .filter(|alarm| alarm.state == AlarmState::Active)
+                .count(),
+            1
+        );
+        // Taking the byte away is a fresh exact verification and clears it.
+        let bytes = fs::read(&log).expect("read log");
+        fs::write(
+            &log,
+            bytes.get(..bytes.len() - 1).expect("without the byte"),
+        )
+        .expect("restore log");
+        let recovered = poller.poll(&log, &config_path, 4).expect("recovered poll");
+        assert_eq!(recovered.status, WatchStatus::Valid);
+        assert_eq!(chain_alarm_state(&recovered), Some(AlarmState::Empty));
+        assert!(recovered
+            .transitions
+            .first()
+            .copied()
+            .flatten()
+            .is_some_and(|event| !event.raised));
+        fs::remove_file(&config_path).expect("remove config");
+        fs::remove_file(&log).expect("remove log");
+    }
+
+    // REQ: OA-AUDIT-013
+    #[test]
+    fn a_truncated_log_with_one_added_byte_raises_the_alarm_too() {
+        let log = temp_path("truncate-and-pad-log");
+        let config_path = temp_path("truncate-and-pad-config");
+        fs::write(&log, b"").expect("empty log");
+        let one = append_synthetic_event(&log, genesis());
+        let two = append_synthetic_event(&log, one);
+        write_config(&config_path, 1, two);
+        // Cut the last record off, leave a stray byte after the first.
+        let bytes = fs::read(&log).expect("read log");
+        let record_len = bytes.len() / 2;
+        fs::write(&log, bytes.get(..record_len).expect("first record")).expect("truncate");
+        append_stray_byte(&log);
+        let mut poller = WatchPoller::new(8).expect("bounded poller");
+        for at in 0..2 {
+            let snapshot = poller.poll(&log, &config_path, at).expect("poll");
+            assert_eq!(snapshot.status, WatchStatus::IncompleteRecord);
+            assert_eq!(chain_alarm_state(&snapshot), Some(AlarmState::Empty));
+        }
+        let third = poller.poll(&log, &config_path, 2).expect("third poll");
+        assert_eq!(chain_alarm_state(&third), Some(AlarmState::Active));
+        assert!(!third.checkpoint_diverged);
+        fs::remove_file(&config_path).expect("remove config");
+        fs::remove_file(&log).expect("remove log");
+    }
+
+    // REQ: OA-AUDIT-013
+    #[test]
+    fn the_polls_of_a_partial_record_must_be_consecutive() {
+        let log = temp_path("consecutive-partial-log");
+        let config_path = temp_path("consecutive-partial-config");
+        fs::write(&log, b"").expect("empty log");
+        let one = append_synthetic_event(&log, genesis());
+        write_config(&config_path, 1, one);
+        let clean = fs::read(&log).expect("read log");
+        let mut poller = WatchPoller::new(8).expect("bounded poller");
+        let mut at = 0;
+        // Two polls mid-append, one clean, then two more: never three in a row.
+        for padded in [true, true, false, true, true, false, true, true] {
+            fs::write(&log, &clean).expect("clean log");
+            if padded {
+                append_stray_byte(&log);
+            }
+            let snapshot = poller.poll(&log, &config_path, at).expect("poll");
+            at += 1;
+            assert_eq!(
+                snapshot.status,
+                if padded {
+                    WatchStatus::IncompleteRecord
+                } else {
+                    WatchStatus::Valid
+                }
+            );
+            assert_eq!(
+                chain_alarm_state(&snapshot),
+                Some(AlarmState::Empty),
+                "poll {at}"
+            );
+        }
+        fs::remove_file(&config_path).expect("remove config");
         fs::remove_file(&log).expect("remove log");
     }
 }

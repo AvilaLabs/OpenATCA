@@ -1144,7 +1144,8 @@
     "OA-TRK-431",
     "OA-XML-030",
     "OA-XML-030",
-    "OA-NASR-007"
+    "OA-NASR-007",
+    "OA-AUDIT-013"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -8032,7 +8033,8 @@
         "OA-FEED-197",
         "OA-REG-076",
         "OA-REG-077",
-        "OA-REG-078"
+        "OA-REG-078",
+        "OA-AUDIT-013"
       ],
       "source_refs": [
         {
@@ -8491,6 +8493,21 @@
           "requirement_id": "OA-REG-078",
           "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
           "test_name": "input_log_stages_are_measured_at_a_small_size"
+        },
+        {
+          "requirement_id": "OA-AUDIT-013",
+          "file": "crates/oa-audit-log/src/shell/watch.rs",
+          "test_name": "a_partial_trailing_record_that_lasts_three_polls_raises_the_chain_alarm"
+        },
+        {
+          "requirement_id": "OA-AUDIT-013",
+          "file": "crates/oa-audit-log/src/shell/watch.rs",
+          "test_name": "a_truncated_log_with_one_added_byte_raises_the_alarm_too"
+        },
+        {
+          "requirement_id": "OA-AUDIT-013",
+          "file": "crates/oa-audit-log/src/shell/watch.rs",
+          "test_name": "the_polls_of_a_partial_record_must_be_consecutive"
         }
       ],
       "proof_refs": []
@@ -21233,6 +21250,12 @@
       "function": "navigation_and_adaptation_data",
       "hazard_id": "HZ-AIRSPACE-001",
       "rationale": "Engineering safety candidate: this register clause constrains navigation_and_adaptation_data; failure can contribute to the stated hazard. Register clause: A structure file is read in time that grows in step with its rows: a column listed twice for one file (after its name is trimmed) is found by a lookup among the names already read for that file, not by a scan of its columns, and is refused with the line of the second row and the file and column named."
+    },
+    {
+      "id": "OA-AUDIT-013",
+      "function": "migration_comparison_and_safety_evidence",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "Engineering safety candidate: this register clause constrains migration_comparison_and_safety_evidence; failure can contribute to the stated hazard. Register clause: A partial trailing record in the audit log is a race with an append for two polls and an alarm from the third: the `WatchPoller` counts consecutive polls whose status is `IncompleteRecord`, and at three (`RACE_POLLS`, the same bound as the checkpoint-divergence debounce, because both are a reader catching an append half done and one append is a single write) raises the chain-broken alarm, critical, with the status still `IncompleteRecord`. A poll with any other status resets the count. The alarm clears only on a fresh exact verification (OA-AUDIT-011), so a log truncated or rewritten with a stray byte left after it cannot stay `pending` for good."
     }
   ],
   "unresolved_requirement_assessments": []

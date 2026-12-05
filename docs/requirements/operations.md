@@ -172,6 +172,13 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   A one-shot query is an observation, not continuous monitoring. The checkpoint publisher and
   principal origin remain unauthenticated caller claims, and this feature provides no RMM
   transport, persistent alarm history, authenticated identity, or migration gate.
+- **OA-AUDIT-013** A partial trailing record in the audit log is a race with an append for two polls and an
+  alarm from the third: the `WatchPoller` counts consecutive polls whose status is `IncompleteRecord`, and at
+  three (`RACE_POLLS`, the same bound as the checkpoint-divergence debounce, because both are a reader
+  catching an append half done and one append is a single write) raises the chain-broken alarm, critical, with
+  the status still `IncompleteRecord`. A poll with any other status resets the count. The alarm clears only on
+  a fresh exact verification (OA-AUDIT-011), so a log truncated or rewritten with a stray byte left after it
+  cannot stay `pending` for good.
 
 ## Release build (A1)
 
