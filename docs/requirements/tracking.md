@@ -134,6 +134,21 @@
     `init_window_extended`.
   - **Evidence.** On scored scenarios where a garbled address recurs on a real track in 30% of its
     reports, the window adds no false track.
+- **OA-TRK-434** The guard of OA-TRK-418 gives the same answer, and finds the same confirmed track,
+  as predicting every confirmed track, while it predicts only those that could be within 926 m.
+  - **Bound.** A confirmed track is passed over only when the report lies farther than 926 m plus
+    twice a proven bound on how far the track's prediction can move from its first model's position
+    in that time (the speed of the fastest cubature point of each model, the position spread, and
+    the mixing, as derived at `h_reach_m`), plus 1 m. Any non-finite value, a negative time step or
+    variance, a time step past the drop age, or a single-model comparison filter is predicted in
+    full.
+  - **Evidence.** Both ways agree on 60,000 random filters (turning, accelerating, coasting to the
+    drop age, singular and huge covariances), on a 1,600-aircraft scene with 500 garbled addresses,
+    and on 10,500 tracks with 700 garbled addresses (7.0 million passed over, 0 differences). Test
+    builds run both ways on every call.
+  - **Work.** On the busiest minute of the real whole-US clip the guard's worst event fell from
+    10.2 ms to 2.5 ms, and the 99th percentile of the step's event stage from about 27 ms to about
+    13 ms. Tracks passed over and tracks predicted are counted per step.
 - **OA-TRK-419** The fusion network profile takes up to 68 work units of 8 radars (544 sources), keeps
   each radar's own sensor id, and keys sources past 255 apart from those below.
   - **Across units.** An aircraft whose plots move from one unit's radars to another's keeps one
