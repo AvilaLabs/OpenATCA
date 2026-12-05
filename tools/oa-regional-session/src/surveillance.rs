@@ -10720,7 +10720,11 @@ mod tests {
             }
             assert_eq!(surveillance_stage_event(&s, &event), Ok(()), "{rate}");
             surveillance_event(&mut s, &event).expect("position event");
-            assert_eq!(surveillance_vertical_rate_out_of_range(&s), u64::from(!kept), "{rate}");
+            assert_eq!(
+                surveillance_vertical_rate_out_of_range(&s),
+                u64::from(!kept),
+                "{rate}"
+            );
             assert_eq!(s.altitude_out_of_range, 0, "{rate}");
             assert_eq!(tracker_stats(&s.tracker).started, 1, "{rate}");
             assert_eq!(tracker_stats(&s.tracker).refused, [0; 7], "{rate}");
