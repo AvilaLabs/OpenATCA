@@ -1421,11 +1421,11 @@ fn flat_codestream(w: u32, h: u32) -> Vec<u8> {
     c
 }
 
-/// A message of `ni` x `nj` points whose data section is `codestream` at 8 bits per value.
-fn j2k_message(ni: u32, nj: u32, codestream: &[u8]) -> Vec<u8> {
+/// A lat/lon section 3 of `ni` x `nj` points.
+fn latlon_grid(ni: u32, nj: u32) -> Vec<u8> {
     let span_i = (i64::from(ni) - 1) * 10_000;
     let span_j = (i64::from(nj) - 1) * 10_000;
-    let grid = sect3_latlon(&LatLonSpec {
+    sect3_latlon(&LatLonSpec {
         ni,
         nj,
         la1_micro: 45_000_000,
@@ -1435,7 +1435,12 @@ fn j2k_message(ni: u32, nj: u32, codestream: &[u8]) -> Vec<u8> {
         di_micro: 10_000,
         dj_micro: 10_000,
         scan: 0,
-    });
+    })
+}
+
+/// A message of `ni` x `nj` points whose data section is `codestream` at 8 bits per value.
+fn j2k_message(ni: u32, nj: u32, codestream: &[u8]) -> Vec<u8> {
+    let grid = latlon_grid(ni, nj);
     let p = encode_jpeg2000(codestream, ni * nj, 0.0, 0, 0, 8, 0);
     simple_message(grid, temp_product(500), &p, sect6(None, false))
 }
@@ -1574,4 +1579,53 @@ fn a_missing_fixed_surface_value_is_none_not_zero() {
     let m = simple_message(small_grid(), sect, &p, sect6(None, false));
     let l = decode_message(&m).unwrap()[0].level;
     assert_eq!((l.kind, l.value), (1, None));
+}
+
+/// Two fields: the first of 12 points with a bitmap of 7 set bits, the second on a grid of
+/// `ni` x `nj` points that reuses that bitmap (indicator 254).
+fn reused_bitmap_message(ni: u32, nj: u32) -> Vec<u8> {
+    let bits: Vec<bool> = (0..12).map(|k| k < 7).collect();
+    let p = encode_simple(&[1, 2, 3, 4, 5, 6, 7], 0.0, 0, 0);
+    message(
+        0,
+        &[
+            sect1(2026, 11, 14, 18),
+            latlon_grid(4, 3),
+            temp_product(500),
+            p.sect5.clone(),
+            sect6(Some(&bits), false),
+            p.sect7.clone(),
+            latlon_grid(ni, nj),
+            temp_product(250),
+            p.sect5.clone(),
+            sect6(None, true),
+            p.sect7.clone(),
+        ],
+    )
+}
+
+// REQ: OA-GRIB-064
+#[test]
+fn an_earlier_bitmap_is_reused_only_on_a_grid_of_the_same_point_count() {
+    let refused =
+        Grib2Error::BadBitmap("the earlier bitmap covers another number of points than the grid");
+    // Same count on another shape (12 x 1, 2 x 6) is the same bitmap and is accepted.
+    for (ni, nj) in [(4, 3), (12, 1), (2, 6)] {
+        let f = decode_message(&reused_bitmap_message(ni, nj)).unwrap();
+        assert_eq!(f.len(), 2, "{ni} x {nj}");
+        assert_eq!(f[1].values.len(), 12, "{ni} x {nj}");
+        assert_eq!(f[1].missing_count, 5, "{ni} x {nj}");
+    }
+    // One point more or fewer, and the grid that would expand a 16 Mi bitmap on a 1 x 1 field.
+    for (ni, nj) in [(13, 1), (1, 11), (11, 1), (1, 1), (3, 3), (4, 4)] {
+        assert_eq!(
+            decode_message(&reused_bitmap_message(ni, nj)),
+            Err(refused.clone()),
+            "{ni} x {nj}"
+        );
+    }
+    // The stream decoder skips the second message's field and counts it.
+    let d = decode_stream(&reused_bitmap_message(1, 1));
+    assert!(d.fields.is_empty());
+    assert_eq!(d.skipped.len(), 1);
 }
