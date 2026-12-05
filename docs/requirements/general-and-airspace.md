@@ -252,6 +252,9 @@
 - **OA-NASR-005** Parses STAR and DP route structure with transitions and airport/runway
   associations.
 - **OA-NASR-006** Parses class airspace designations per airport.
+- **OA-NASR-007** A structure file is read in time that grows in step with its rows: a column listed twice for
+  one file (after its name is trimmed) is found by a lookup among the names already read for that file, not by
+  a scan of its columns, and is refused with the line of the second row and the file and column named.
 
 ### CIFP (oa-arinc424)
 
