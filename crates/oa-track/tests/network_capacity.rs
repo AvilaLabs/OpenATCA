@@ -33,21 +33,24 @@ use oa_geo::aeqd::{project, unproject};
 use oa_sensorsim::prng::Rng;
 use oa_track::fusion::{
     fusion_adsb, fusion_advance, fusion_assign_log, fusion_config, fusion_forensics,
-    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor, fusion_stats,
-    fusion_tracker, fusion_tracker_config, fusion_tracker_stats, AssignLog, AssocForensics, Fusion,
-    FusionStats, FORENSIC_APPLIED, FORENSIC_HELD, FORENSIC_REFUSED, FORENSIC_UNASSIGNED,
+    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor,
+    fusion_set_shadow_check, fusion_stats, fusion_tracker, fusion_tracker_config,
+    fusion_tracker_stats, AssignLog, AssocForensics, Fusion, FusionStats, FORENSIC_APPLIED,
+    FORENSIC_HELD, FORENSIC_REFUSED, FORENSIC_UNASSIGNED,
 };
 use oa_track::radar::RadarPlot;
 use oa_track::DEFAULT_CONFIG;
 use oa_track::{
-    output_clear, to_e7, tracker_live, tracker_predict, Measurement, TrackerStats, NONE_I32,
-    NO_IDENT, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, RADAR_KEY_BASE,
+    output_clear, to_e7, tracker_live, tracker_predict, tracker_shadow_check_counts, Measurement,
+    TrackerStats, NONE_I32, NO_IDENT, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, RADAR_KEY_BASE,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 /// One fusion of 64 sites reserves gigabytes; the runs take turns.
 static HEAVY: Mutex<()> = Mutex::new(());
+/// Set by the shadow-scan test: every fusion built while it is set checks its shadow scans.
+static SHADOW_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const SITES: usize = 64;
 const COLS: usize = 8;
@@ -499,6 +502,8 @@ struct Run {
     first_track: (f64, f64, usize),
     /// Per target, the ADS-B reports the full pending queue refused.
     adsb_lost: Vec<u32>,
+    /// The tracker's shadow-scan check: scans compared and scans that differed.
+    shadow_checks: (u64, u64),
     /// Only for a diagnostic run: the assignment log, the forensics and each live track's place
     /// at every second.
     diag: Option<Diag>,
@@ -535,6 +540,10 @@ fn run_world(
 ) -> Run {
     let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = capacity_fusion(&w.sites, diag);
+    fusion_set_shadow_check(
+        &mut f,
+        SHADOW_CHECK.load(std::sync::atomic::Ordering::Relaxed),
+    );
     let mut trail = Vec::new();
     let mut adsb_lost = vec![0u32; ts.len()];
     let owned_bytes = fusion_network_owned_bytes(&f);
@@ -587,6 +596,7 @@ fn run_world(
         identity: identity_audit(&f, ts, feed, run_s * NS),
         rss_mib: peak_rss_mib(),
         adsb_lost,
+        shadow_checks: tracker_shadow_check_counts(fusion_tracker(&f)),
         first_track: first_track_times(&f, ts, feed),
         diag: diag.then(|| Diag {
             assign: fusion_assign_log(&f).clone(),
@@ -868,18 +878,15 @@ fn full_capacity_10500_targets_with_64_radars() {
 #[test]
 #[ignore = "size: 10,500 targets; run in release with --ignored --nocapture"]
 fn the_shadow_scan_bound_agrees_with_the_full_scan_at_10500_targets() {
-    use oa_track::{SHADOW_SCAN_CHECK, SHADOW_SCAN_CHECKED, SHADOW_SCAN_MISMATCHES};
     use std::sync::atomic::Ordering::Relaxed;
-    SHADOW_SCAN_CHECK.store(true, Relaxed);
-    let _ = run_case(10_500, 180, &[72, 120, 180]);
-    SHADOW_SCAN_CHECK.store(false, Relaxed);
+    SHADOW_CHECK.store(true, Relaxed);
+    let (_, run) = run_case(10_500, 180, &[72, 120, 180]);
+    SHADOW_CHECK.store(false, Relaxed);
     println!(
-        "world: shadow scans compared {} passed over {} mismatches {}",
-        SHADOW_SCAN_CHECKED[0].load(Relaxed),
-        SHADOW_SCAN_CHECKED[1].load(Relaxed),
-        SHADOW_SCAN_MISMATCHES.load(Relaxed)
+        "world: shadow scans compared {} mismatches {}",
+        run.shadow_checks.0, run.shadow_checks.1
     );
-    assert_eq!(SHADOW_SCAN_MISMATCHES.load(Relaxed), 0);
+    assert_eq!(run.shadow_checks.1, 0);
     // The world asked for no scan at all, so the same check is run on a tracker that does.
     shadow_scans_of_a_10500_track_tracker_agree_with_the_full_scan();
 }
@@ -891,10 +898,9 @@ fn the_shadow_scan_bound_agrees_with_the_full_scan_at_10500_targets() {
 /// the test above, after its world, so the process-wide counts of the two do not mix.
 fn shadow_scans_of_a_10500_track_tracker_agree_with_the_full_scan() {
     use oa_track::{
-        output_new, tracker_new, tracker_shadow_scan_counts, tracker_stats, tracker_update,
-        SHADOW_SCAN_CHECK, SHADOW_SCAN_CHECKED, SHADOW_SCAN_MISMATCHES,
+        output_new, tracker_new, tracker_set_shadow_check, tracker_shadow_check_counts,
+        tracker_shadow_scan_counts, tracker_stats, tracker_update,
     };
-    use std::sync::atomic::Ordering::Relaxed;
     let w = world(SITES, COLS);
     let ts = build_targets(10_500, 0xC0FFEE);
     let mut rng = Rng::from_seed(0x5EED);
@@ -944,26 +950,26 @@ fn shadow_scans_of_a_10500_track_tracker_agree_with_the_full_scan() {
     };
     let mut t = tracker_new(&cfg).unwrap();
     let mut out = output_new(cfg.out_capacity);
-    SHADOW_SCAN_CHECK.store(true, Relaxed);
+    tracker_set_shadow_check(&mut t, true);
     for (n, m) in events.iter().enumerate() {
         tracker_update(&mut t, m, &mut out);
         if n % 5_000 == 0 {
             output_clear(&mut out);
         }
     }
-    SHADOW_SCAN_CHECK.store(false, Relaxed);
     let (skipped, full) = tracker_shadow_scan_counts(&t);
+    let (compared, mismatches) = tracker_shadow_check_counts(&t);
     println!(
-        "tracker: shadow scans compared (in all) {} candidates passed over {} full {} extended {} mismatches {}",
-        SHADOW_SCAN_CHECKED[0].load(Relaxed),
+        "tracker: shadow scans compared {} candidates passed over {} full {} extended {} mismatches {}",
+        compared,
         skipped,
         full,
         tracker_stats(&t).init_window_extended,
-        SHADOW_SCAN_MISMATCHES.load(Relaxed)
+        mismatches
     );
-    assert!(SHADOW_SCAN_CHECKED[0].load(Relaxed) > 300);
+    assert!(compared > 300);
     assert!(skipped > 100 * full.max(1));
-    assert_eq!(SHADOW_SCAN_MISMATCHES.load(Relaxed), 0);
+    assert_eq!(mismatches, 0);
 }
 
 /// The report of every size and each radar flight with more than one key, for reading; it

@@ -1379,6 +1379,12 @@ pub fn fusion_tracker(f: &Fusion) -> &Tracker {
     &f.tracker
 }
 
+/// Turns the tracker's shadow-scan check on or off (see `tracker_set_shadow_check`). Test
+/// support: it changes no result, it only makes the tracker also run the full scan.
+pub fn fusion_set_shadow_check(f: &mut Fusion, on: bool) {
+    oa_track_core::tracker_set_shadow_check(&mut f.tracker, on);
+}
+
 /// Radar `radar`'s current estimate and its published history; `None` for a bad index.
 pub fn fusion_registration(f: &Fusion, radar: usize) -> Option<(&RegState, &[RegSample])> {
     Some((f.reg.get(radar)?, f.reg_hist.get(radar)?.as_slice()))

@@ -120,6 +120,12 @@ pub struct Tracker {
     /// prediction for, ever. Measurement only: nothing reads them to decide.
     shadow_skipped: u64,
     shadow_full: u64,
+    /// When set, each shadow scan also runs the full scan and counts a difference (a test build
+    /// always does). Off in a product build; set by [`tracker_set_shadow_check`].
+    shadow_check: bool,
+    /// Scans the check compared, and the ones where the first track found differed (always 0).
+    shadow_checked: u64,
+    shadow_mismatches: u64,
     // Per-track columns (struct-of-arrays), indexed by slot.
     key: Vec<u32>,
     /// Last valid source-observed Mode 3/A code by stable track key; no code is an explicit
@@ -210,6 +216,9 @@ pub fn tracker_checkpoint(t: &Tracker) -> Option<Tracker> {
         active: t.active,
         shadow_skipped: t.shadow_skipped,
         shadow_full: t.shadow_full,
+        shadow_check: t.shadow_check,
+        shadow_checked: t.shadow_checked,
+        shadow_mismatches: t.shadow_mismatches,
         key: crate::checkpoint_vec(&t.key, t.key.len())?,
         ident: crate::checkpoint_vec(&t.ident, t.ident.len())?,
         ident_ns: crate::checkpoint_vec(&t.ident_ns, t.ident_ns.len())?,
@@ -328,6 +337,9 @@ pub fn tracker_new(cfg: &TrackerConfig) -> Result<Tracker, TrackError> {
         active: 0,
         shadow_skipped: 0,
         shadow_full: 0,
+        shadow_check: false,
+        shadow_checked: 0,
+        shadow_mismatches: 0,
         key: vec![NO_ADDR; n],
         ident: vec![NO_IDENT; n],
         ident_ns: vec![NO_IDENT_NS; n],
@@ -1282,40 +1294,16 @@ fn shadow_scan(t: &Tracker, slot: usize, m: &Measurement, bounded: bool) -> Shad
     scan
 }
 
-/// Counts, over the process, the scans where the bounded and the full scan gave a different first
-/// track. Always zero; a test reads it.
-#[doc(hidden)]
-pub static SHADOW_SCAN_MISMATCHES: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
-
-/// Counts, over the process, the scans [`SHADOW_SCAN_CHECK`] compared, and the candidates the
-/// bound passed over in them.
-#[doc(hidden)]
-pub static SHADOW_SCAN_CHECKED: [core::sync::atomic::AtomicU64; 2] = [
-    core::sync::atomic::AtomicU64::new(0),
-    core::sync::atomic::AtomicU64::new(0),
-];
-
-/// When set, every shadow scan also runs the full scan and counts a difference in
-/// [`SHADOW_SCAN_MISMATCHES`]. Off in a product build: for tests that drive a whole tracker.
-#[doc(hidden)]
-pub static SHADOW_SCAN_CHECK: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
-
 /// Whether `m` lies within [`SHADOW_RADIUS_M`] of the predicted position of a confirmed track of
-/// another address at its time. The bounded scan decides; a test build, and any run with
-/// [`SHADOW_SCAN_CHECK`] set, also runs the full scan and requires the same first track.
+/// another address at its time. The bounded scan decides; a test build, and a tracker with
+/// [`tracker_set_shadow_check`] on, also runs the full scan and requires the same first track.
 fn shadows_confirmed_track(t: &mut Tracker, slot: usize, m: &Measurement) -> bool {
     let scan = shadow_scan(t, slot, m, true);
-    if cfg!(test) || SHADOW_SCAN_CHECK.load(core::sync::atomic::Ordering::Relaxed) {
+    if cfg!(test) || t.shadow_check {
         let full = shadow_scan(t, slot, m, false);
-        SHADOW_SCAN_CHECKED[0].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        SHADOW_SCAN_CHECKED[1].fetch_add(
-            u64::from(scan.skipped),
-            core::sync::atomic::Ordering::Relaxed,
-        );
+        t.shadow_checked = t.shadow_checked.saturating_add(1);
         if full.first != scan.first {
-            SHADOW_SCAN_MISMATCHES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            t.shadow_mismatches = t.shadow_mismatches.saturating_add(1);
         }
         #[cfg(test)]
         assert_eq!(
@@ -1326,6 +1314,18 @@ fn shadows_confirmed_track(t: &mut Tracker, slot: usize, m: &Measurement) -> boo
     t.shadow_skipped = t.shadow_skipped.saturating_add(u64::from(scan.skipped));
     t.shadow_full = t.shadow_full.saturating_add(u64::from(scan.full));
     scan.first.is_some()
+}
+
+/// Turns on, or off, the check that runs the full shadow scan beside the bounded one on every
+/// call. For tests that drive a whole tracker; a test build always checks.
+pub fn tracker_set_shadow_check(t: &mut Tracker, on: bool) {
+    t.shadow_check = on;
+}
+
+/// How many scans the check compared and how many of them found another first track than the
+/// bounded scan did, since the tracker began. The second is always 0.
+pub fn tracker_shadow_check_counts(t: &Tracker) -> (u64, u64) {
+    (t.shadow_checked, t.shadow_mismatches)
 }
 
 /// How many confirmed tracks the shadow scan passed over by the reach bound, and how many it ran
