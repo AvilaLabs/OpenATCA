@@ -833,3 +833,33 @@ fn a_file_with_a_second_hard_link_is_refused_when_opened() {
     fs::write(&one, b"x").unwrap();
     assert!(g.open(&one).is_ok());
 }
+
+// REQ: OA-BLD-001
+#[test]
+fn the_reproducible_build_workflow_scans_the_artifact_for_build_machine_paths_and_fails_on_any() {
+    let workflow = include_str!("../../../.github/workflows/repro.yml");
+    // The released target is the static musl build, built on two images.
+    assert!(workflow.contains("target: x86_64-unknown-linux-musl, image: ubuntu-22.04"));
+    assert!(workflow.contains("target: x86_64-unknown-linux-musl, image: ubuntu-24.04"));
+    // The scan names the build, checkout, cargo and rustup directories, reads each artifact file
+    // whole (every section), and turns any hit into a failed run.
+    let step = workflow
+        .split("- name: No absolute build path in the artifact")
+        .nth(1)
+        .and_then(|rest| rest.split("- uses: actions/upload-artifact").next())
+        .unwrap();
+    for needle in [
+        "/opt/openatca-build",
+        "$GITHUB_WORKSPACE",
+        "$HOME/.cargo",
+        "$HOME/.rustup",
+        "grep -a -c -F \"$dir\" \"$f\"",
+        "exit \"$bad\"",
+    ] {
+        assert!(step.contains(needle), "{needle}");
+    }
+    // The scan runs before the artifact is uploaded.
+    assert!(
+        workflow.find("No absolute build path in the artifact") < workflow.find("upload-artifact")
+    );
+}
