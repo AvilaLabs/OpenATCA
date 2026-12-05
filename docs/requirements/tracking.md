@@ -156,6 +156,26 @@
   radars. Registration history keeps 10,080 samples, a full day plus a margin.
   An input over any of these caps is refused and counted per source, and the pending and pair peaks
   are published, so a busier hour shows before it overflows.
+- **OA-TRK-433** When the fusion layer's addressed-report queue or plot queue is full, its losses
+  are spread instead of falling on the same aircraft or radar every second.
+  - **Rule.** While a queue has room nothing changes. Once it is full, each new input is one loss,
+    taken by a cursor that steps once per loss around a circle of the queue's places plus as many
+    places as were lost at the last drain, and carries over from second to second. A step on a
+    queue place displaces the input waiting there and the new one takes its place. A step past the
+    queue refuses the new input. Inputs are applied in arrival order whatever was displaced, so a
+    displacement changes nothing but which inputs are lost.
+  - **Fairness.** While under half of a second's inputs are lost, no queue place is lost in two
+    seconds running and every place loses the same share. A radar whose plots arrive together can
+    lose most of one second's plots, but not every second. Measured with 4 radars of 20 plots a
+    second into 64 places, each radar lost exactly 20% over 180 s, against one radar losing 80%
+    every second before.
+  - **Emergencies.** An input whose Mode A code is 7500, 7600 or 7700 is never displaced while an
+    ordinary one lies within 64 places of the cursor, and a new one takes such a place even where
+    the cursor would refuse it. With only emergencies in reach it is refused and counted. Alert
+    state is not visible at this layer and gives no protection.
+  - **Counts.** Every loss is counted by queue and reason (displaced, refused, refused because only
+    emergencies were in reach) and their total is the existing overflow count. Lost emergency
+    inputs are counted apart. The same input gives the same losses on every machine.
 - **OA-TRK-422** The track scorecard compares published track rows with true flight paths every 6 s
   and reports horizontal and vertical position error (p50, p95, p99, nearest rank), time to first
   track, drops, false tracks, identity swaps and duplicate tracks per aircraft.
