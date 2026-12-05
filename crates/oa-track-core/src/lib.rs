@@ -50,8 +50,9 @@ pub use tracker::{
     tracker_log, tracker_log_clear, tracker_log_tables_mut, tracker_moves_active, tracker_new,
     tracker_newest_update_ns, tracker_note_radar_disagreement, tracker_predict,
     tracker_predict_checked, tracker_predict_for_association, tracker_set_code_conflict,
-    tracker_set_expected_interval, tracker_snapshot_at, tracker_stats, tracker_update,
-    AltitudeForecast, TrackSnap, Tracker, TrackerBuffers,
+    tracker_set_expected_interval, tracker_shadow_scan_counts, tracker_snapshot_at, tracker_stats,
+    tracker_update, AltitudeForecast, TrackSnap, Tracker, TrackerBuffers, SHADOW_SCAN_CHECK,
+    SHADOW_SCAN_CHECKED, SHADOW_SCAN_MISMATCHES,
 };
 pub use types::{
     check_config, ident_conflict_emergency, ident_conflict_level, log_new, output_clear,

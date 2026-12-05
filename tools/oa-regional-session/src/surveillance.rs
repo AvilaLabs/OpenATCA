@@ -2831,6 +2831,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 _ => (altitude_ft, vertical_rate_fpm),
             };
             let before = *tracker_stats(&s.tracker);
+            let shadow_before = oa_track::tracker_shadow_scan_counts(&s.tracker);
             // The report's own noise (never a fixed value), in variances of metres squared.
             let pos_sigma_m = f64::from(accuracy.pos_sigma_mm) / 1000.0;
             let vel_sigma_mps = f64::from(accuracy.vel_sigma_mmps) / 1000.0;
@@ -2868,6 +2869,11 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 &mut s.drain,
             );
             let after = *tracker_stats(&s.tracker);
+            let shadow_after = oa_track::tracker_shadow_scan_counts(&s.tracker);
+            stage_clock::count_shadow(
+                shadow_after.0.saturating_sub(shadow_before.0),
+                shadow_after.1.saturating_sub(shadow_before.1),
+            );
             s.loss
                 .note_measurement(&before, &after, event.identity.aircraft_address);
             // Clock epochs and filter/slot reconstruction invalidate a cached altitude's
