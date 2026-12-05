@@ -1290,7 +1290,7 @@ fn a_pair_of_the_heaviest_tracks_that_are_not_fast_is_found_at_the_edge_of_its_w
             for step in 0..260 {
                 let mut g = Lcg(43);
                 let c = config();
-                let d = f64::from(reach) * 1.005;
+                let d = reach * 1.005;
                 let (la, lo) = (0.003 * f64::from(step), 0.0004 * f64::from(step));
                 let per_deg = 111_194.9;
                 let (lb, lc) = if dir == 0 {
@@ -1545,12 +1545,16 @@ fn a_work_budget_at_the_whole_scan_reaches_every_track_and_one_below_does_not() 
             };
             let finder = |k: &Cand| {
                 let (i, j) = (k.i, k.j);
-                if fast(j) && !fast(i) {
-                    j
-                } else if !fast(i)
-                    && !fast(j)
-                    && crate::grid::finds_slow_pair(weight(j), j as usize, weight(i), i as usize)
-                {
+                let by_j = (fast(j) && !fast(i))
+                    || (!fast(i)
+                        && !fast(j)
+                        && crate::grid::finds_slow_pair(
+                            weight(j),
+                            j as usize,
+                            weight(i),
+                            i as usize,
+                        ));
+                if by_j {
                     j
                 } else {
                     i
