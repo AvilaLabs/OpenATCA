@@ -578,7 +578,8 @@ pub(crate) fn filter_row_distance_m(a: &OutRow, b: &OutRow) -> f64 {
 /// The standard deviation, metres, the gate adds for a velocity change the report shows: half the
 /// difference between the report's velocity and the predicted one over the gap, the difference at
 /// most [`GATE_VEL_CHANGE_MPS2`] over the gap. Zero for a report with no velocity, one that is not
-/// finite, and a gap that is not over 0 and at most [`GATE_VEL_CHANGE_MAX_GAP_S`].
+/// finite, and a gap over [`GATE_VEL_CHANGE_MAX_GAP_S`] or not a number (the gap is never negative:
+/// the caller's is the time since the last applied update, not under 0).
 fn vel_change_sigma_m(dt: f64, m: &Measurement, pred: &HFilter) -> f64 {
     if m.flags & M_HAS_VEL == 0 {
         return 0.0;
@@ -590,7 +591,7 @@ fn vel_change_sigma_m(dt: f64, m: &Measurement, pred: &HFilter) -> f64 {
     if !dv.is_finite() {
         return 0.0;
     }
-    if !(dt > 0.0 && dt <= crate::params::GATE_VEL_CHANGE_MAX_GAP_S) {
+    if !(dt <= crate::params::GATE_VEL_CHANGE_MAX_GAP_S) {
         return 0.0;
     }
     0.5 * oa_math::min_f64(dv, crate::params::GATE_VEL_CHANGE_MPS2 * dt) * dt
@@ -1671,11 +1672,37 @@ mod tests {
         // No velocity on the report, no gap, a negative gap, no change: none.
         assert_eq!(change_sigma(50.0, 2.0, 0), 0.0);
         assert_eq!(change_sigma(50.0, 0.0, M_HAS_VEL), 0.0);
-        assert_eq!(change_sigma(50.0, -1.0, M_HAS_VEL), 0.0);
         assert_eq!(change_sigma(0.0, 2.0, M_HAS_VEL), 0.0);
         // A velocity that is not a number or not finite widens nothing.
         assert_eq!(change_sigma(f32::NAN, 2.0, M_HAS_VEL), 0.0);
         assert_eq!(change_sigma(f32::INFINITY, 2.0, M_HAS_VEL), 0.0);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_velocity_change_is_measured_against_the_predicted_velocity_in_both_components() {
+        // The straight model predicts (3, 4) m/s. A report with that velocity changed nothing, at any
+        // gap up to 3 s; one 6 east and 8 north off it, in any combination of signs, is 10 m/s: 5 m
+        // at 1 s, 15 m at 3 s.
+        let mut h = still_track(41.9, -88.3).h;
+        h.m[0].x[2] = 3.0;
+        h.m[0].x[3] = 4.0;
+        let sigma = |ve: f32, vn: f32, dt: f64| {
+            let mut m = meas(41.9, -88.3, 0, [0.0; 3]);
+            m.flags = M_HAS_VEL;
+            m.vel_east_mps = ve;
+            m.vel_north_mps = vn;
+            vel_change_sigma_m(dt, &m, &h)
+        };
+        assert_eq!(sigma(3.0, 4.0, 1.0), 0.0);
+        assert_eq!(sigma(3.0, 4.0, 3.0), 0.0);
+        for (ve, vn) in [(9.0, 12.0), (-3.0, -4.0), (9.0, -4.0), (-3.0, 12.0)] {
+            let dv = (f64::from(ve) - 3.0).hypot(f64::from(vn) - 4.0);
+            assert_eq!(sigma(ve, vn, 1.0), 0.5 * dv * 1.0, "{ve} {vn}");
+            assert_eq!(sigma(ve, vn, 3.0), 0.5 * dv * 3.0, "{ve} {vn}");
+        }
+        assert_eq!(sigma(9.0, 12.0, 1.0), 5.0);
+        assert_eq!(sigma(-3.0, -4.0, 3.0), 0.5 * 10.0 * 3.0);
     }
 
     // REQ: OA-TRK-341
