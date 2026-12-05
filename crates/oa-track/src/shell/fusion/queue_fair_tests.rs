@@ -11,6 +11,7 @@
 )]
 
 use super::*;
+use crate::radar::NONE_CODE;
 use crate::types::{DEFAULT_CONFIG, M_HAS_VEL, NO_IDENT};
 use std::collections::BTreeSet;
 
@@ -224,4 +225,74 @@ fn the_measured_overload_of_2_dec_is_spread() {
     assert!(worst(&r) <= 6, "worst {}", worst(&r));
     assert_eq!(consecutive_losses(&r), 0);
     assert!(r.lost.iter().all(|l| !l.is_empty()));
+}
+
+const RADARS: usize = 4;
+const PER_RADAR: usize = 20;
+
+fn plot(r: usize, i: usize, sec: usize, mode_a: u16) -> RadarPlot {
+    RadarPlot {
+        time_ns: sec as i64 * NS_PER_S + r as i64 * 100_000 + i as i64 * 1_000,
+        range_m: 30_000.0 + 100.0 * i as f64,
+        az_deg: 10.0 * i as f64,
+        alt_ft: 20_000,
+        addr: NO_ADDR,
+        label: (r * PER_RADAR + i) as u32,
+        mode_a,
+    }
+}
+
+/// What a plot run left: per radar, the seconds in which it lost plots and how many.
+struct PlotRun {
+    lost: Vec<Vec<(usize, usize)>>,
+    stats: FusionStats,
+}
+
+/// [`RADARS`] radars each deliver [`PER_RADAR`] plots a second, radar after radar, for
+/// [`SECONDS`] seconds, into a queue of `queue` places; `code_of` gives a plot's Mode A code.
+fn run_plots(queue: usize, code_of: &dyn Fn(usize, usize) -> u16) -> PlotRun {
+    let sites: Vec<RadarSite> = (1..=RADARS as u16)
+        .map(|sensor| RadarSite { sensor, ..SITE })
+        .collect();
+    let cfg = fusion_config(fusion_tracker_config(&DEFAULT_CONFIG, &sites));
+    let mut f = fusion_new_network(&cfg, &sites).unwrap();
+    f.pending_max = queue;
+    let mut out = output_new(1 << 18);
+    let mut lost = vec![Vec::new(); RADARS];
+    for sec in 0..SECONDS {
+        for r in 0..RADARS {
+            let rows: Vec<RadarPlot> = (0..PER_RADAR)
+                .map(|i| plot(r, i, sec, code_of(r, i)))
+                .collect();
+            assert!(fusion_plots_for_sensor(&mut f, r as u16 + 1, &rows));
+        }
+        for (r, seconds) in lost.iter_mut().enumerate() {
+            let waiting = f.pend_plots.iter().filter(|p| usize::from(p.radar) == r);
+            let n = PER_RADAR - waiting.count();
+            if n > 0 {
+                seconds.push((sec, n));
+            }
+        }
+        fusion_advance(&mut f, (sec as i64 + 1) * NS_PER_S, &mut out);
+    }
+    PlotRun {
+        lost,
+        stats: *fusion_stats(&f),
+    }
+}
+
+fn no_code(_: usize, _: usize) -> u16 {
+    NONE_CODE
+}
+
+// REQ: OA-TRK-291, OA-TRK-421
+#[test]
+fn the_last_radar_loses_its_plots_every_second_before_the_fix() {
+    // 4 radars x 20 plots = 80 a second into 64 places: 16 lost a second, 2,880 in all.
+    let r = run_plots(QUEUE, &no_code);
+    assert_eq!(r.stats.pending_overflow, 16 * SECONDS as u64);
+    // The last radar's newest 16 plots go every second; the other three lose nothing.
+    assert_eq!(r.lost[3].len(), SECONDS);
+    assert!(r.lost[3].iter().all(|&(_, n)| n == 16));
+    assert!(r.lost[..3].iter().all(Vec::is_empty));
 }
