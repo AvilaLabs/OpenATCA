@@ -421,6 +421,7 @@ fn decode_accuracy(dec: &mut Dec<'_>) -> Result<PositionAccuracy, CodecError> {
         vel_lag_ms: dec.u32()?,
         has_velocity: dec.bool()?,
         low_quality: dec.bool()?,
+        time_class: 0,
     })
 }
 

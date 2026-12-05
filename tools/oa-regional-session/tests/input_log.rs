@@ -509,6 +509,7 @@ fn other_kinds() -> Vec<oa_regional_session::EventKind> {
                 vel_lag_ms: 2,
                 has_velocity: true,
                 low_quality: true,
+                time_class: 0,
             },
             squawk: Some(0o7700),
         },

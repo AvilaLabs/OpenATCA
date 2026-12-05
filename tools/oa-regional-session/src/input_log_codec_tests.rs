@@ -437,6 +437,7 @@ fn accuracy(low: bool) -> PositionAccuracy {
         vel_lag_ms: 120,
         has_velocity: true,
         low_quality: low,
+        time_class: 0,
     }
 }
 

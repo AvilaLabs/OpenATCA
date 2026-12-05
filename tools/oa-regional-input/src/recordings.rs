@@ -2014,6 +2014,8 @@ fn accuracy_of(measurement: &oa_track::Measurement) -> Option<PositionAccuracy> 
         },
         has_velocity,
         low_quality: measurement.flags & oa_track::M_LOW_QUALITY != 0,
+        time_class: (measurement.flags & oa_track::M_TIME_CLASS_MASK)
+            >> oa_track::M_TIME_CLASS_SHIFT,
     };
     accuracy.is_valid().then_some(accuracy)
 }

@@ -583,6 +583,23 @@ fn apply(
         } else {
             r
         };
+        // The report's own timing error moves it along the track by sigma_t times the speed; like
+        // the manoeuvre allowance it widens the gate only.
+        let r_gate = {
+            let class = usize::from(
+                (m.flags & crate::types::M_TIME_CLASS_MASK) >> crate::types::M_TIME_CLASS_SHIFT,
+            );
+            let sigma_t = crate::params::TIME_SIGMA_S
+                .get(class)
+                .copied()
+                .unwrap_or(0.0);
+            let along = sigma_t * oa_math::hypot(pred.m[0].x[2], pred.m[0].x[3]);
+            [
+                r_gate[0] + along * along,
+                r_gate[1],
+                r_gate[2] + along * along,
+            ]
+        };
         let gate = if f.h_mode == 0 {
             h_gate_d2(&pred, &[zx, zy], &r_gate)
         } else if a > 0.0 {
@@ -1509,6 +1526,52 @@ mod tests {
         let mut h = f0;
         filter_replay(&mut h, &m, &mut TrackerStats::default(), &plain);
         assert_eq!(g, h);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn a_timing_class_widens_the_gate_by_its_sigma_times_the_speed_and_not_the_update() {
+        // A track flying east at 200 m/s and a report 1 s later that is 60 m ahead of the straight
+        // line: a time error of 0.3 s at that speed. Refused with no class and with a class whose
+        // sigma is 0 (adsb_icao_nt, a class past the table), accepted with the direct ADS-B class
+        // (0.073 s, 14.6 m, a gate variance of 213 m^2) and the rebroadcast class (0.216 s), and
+        // updated exactly as the plain gate would have updated it.
+        let (lat, lon) = (41.9, -88.3);
+        let mut m0 = meas(lat, lon, 0, [25.0, 0.0, 25.0]);
+        m0.flags = M_HAS_VEL;
+        m0.vel_east_mps = 200.0;
+        m0.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+        let f0 = filter_init(&m0, 0);
+        let (la, lo) = unproject(&frame_new(lat, lon), 260.0, 0.0).unwrap();
+        let at = |class: u8| {
+            let mut m = meas(la, lo, 1, [25.0, 0.0, 25.0]);
+            m.flags = (class << crate::types::M_TIME_CLASS_SHIFT) & crate::types::M_TIME_CLASS_MASK;
+            m
+        };
+        let plain = vg(f64::INFINITY);
+        let apply_to = |class: u8| {
+            let mut f = f0;
+            let r = filter_apply(&mut f, &at(class), &mut TrackerStats::default(), &plain);
+            (r, f)
+        };
+        for refused in [0u8, 2, 15] {
+            assert_eq!(apply_to(refused).0, Applied::Rejected, "class {refused}");
+        }
+        for accepted in [1u8, 3] {
+            assert_eq!(apply_to(accepted).0, Applied::Yes, "class {accepted}");
+        }
+        let mut h = f0;
+        filter_replay(&mut h, &at(0), &mut TrackerStats::default(), &plain);
+        assert_eq!(apply_to(1).1, h);
+        // 100 m ahead (0.5 s) is beyond what the direct class allows: 213 m^2 more variance is not enough.
+        let (la2, lo2) = unproject(&frame_new(lat, lon), 300.0, 0.0).unwrap();
+        let mut far = meas(la2, lo2, 1, [25.0, 0.0, 25.0]);
+        far.flags = 1 << crate::types::M_TIME_CLASS_SHIFT;
+        let mut g = f0;
+        assert_eq!(
+            filter_apply(&mut g, &far, &mut TrackerStats::default(), &plain),
+            Applied::Rejected
+        );
     }
 
     // REQ: OA-TRK-342
