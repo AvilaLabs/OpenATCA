@@ -363,9 +363,9 @@ struct Tagged {
     dup: bool,
 }
 
-fn run(c: Cell, seed: u64) -> Tagged {
+/// The world and the cell's plots, drawn as `radar_split.rs` draws them so a seed means the same radars.
+fn cell_plots(c: &Cell, rng: &mut Rng) -> (World, Vec<Vec<RadarPlot>>) {
     let mut w = world(16, 8);
-    let mut rng = Rng::from_seed(seed);
     let radars = [c.pair.0, c.pair.1];
     for _ in &radars {
         let _ = (rng.unit(), rng.unit());
@@ -403,13 +403,24 @@ fn run(c: Cell, seed: u64) -> Tagged {
             if c.vis[label as usize] & (1 << i) == 0 {
                 continue;
             }
-            plots[site].extend(plots_of(&w, &c, site, label, off, &errs[i], &mut rng));
+            plots[site].extend(plots_of(&w, c, site, label, off, &errs[i], rng));
         }
         for k in 0..NEIGH {
-            plots[site].extend(plots_of(&w, &c, site, 100 + k, off, &errs[i], &mut rng));
+            plots[site].extend(plots_of(&w, c, site, 100 + k, off, &errs[i], rng));
         }
         plots[site].sort_by_key(|p| p.time_ns);
     }
+    (w, plots)
+}
+
+fn run(c: Cell, seed: u64) -> Tagged {
+    let mut rng = Rng::from_seed(seed);
+    let (w, plots) = cell_plots(&c, &mut rng);
+    let n_ac = if matches!(c.sc, Sc::Pair { .. }) {
+        2
+    } else {
+        1
+    };
     let mut tc = oa_track::fusion::fusion_tracker_config(&oa_track::DEFAULT_CONFIG, &w.sites);
     tc.out_capacity = 1 << 18;
     tc.max_tracks = 4096;
