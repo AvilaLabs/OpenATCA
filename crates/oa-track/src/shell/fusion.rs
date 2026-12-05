@@ -6284,6 +6284,17 @@ mod tests {
         spoofed: &[u32],
         spoof_m: f64,
     ) -> (Vec<RadarPlot>, Vec<Measurement>) {
+        registration_world_with(b_r, b_a, spoofed, &|x, y| (x + spoof_m, y))
+    }
+
+    /// The same, with the ADS-B position of each aircraft in `spoofed` moved by `lie`, which is
+    /// given its true east and north in the radar's plane.
+    fn registration_world_with(
+        b_r: f64,
+        b_a: f64,
+        spoofed: &[u32],
+        lie: &dyn Fn(f64, f64) -> (f64, f64),
+    ) -> (Vec<RadarPlot>, Vec<Measurement>) {
         let frame = oa_geo::aeqd::frame_new(SITE.lat_deg, SITE.lon_deg);
         let mut rng = Rng::from_seed(17);
         let at = |i: usize, x0: f64, y0: f64, vx: f64, vy: f64, alt_ft: i32| Line {
@@ -6318,12 +6329,12 @@ mod tests {
             for l in lines.iter().skip(1) {
                 let stamp = t + 100_000_000 * (i64::from(l.label) & 1);
                 let ts = stamp as f64 / 1.0e9;
-                let lie = if spoofed.contains(&l.label) {
-                    spoof_m
+                let (x, y) = (l.x0 + l.vx * ts, l.y0 + l.vy * ts);
+                let (x, y) = if spoofed.contains(&l.label) {
+                    lie(x, y)
                 } else {
-                    0.0
+                    (x, y)
                 };
-                let (x, y) = (l.x0 + l.vx * ts + lie, l.y0 + l.vy * ts);
                 let (lat, lon) =
                     oa_geo::aeqd::unproject(&frame, x + 4.1 * rng.normal(), y + 4.1 * rng.normal())
                         .unwrap();
@@ -6393,6 +6404,113 @@ mod tests {
         );
         assert!((st.az_deg - b_a).abs() < 0.03, "az bias est {}", st.az_deg);
         assert!(st.inconsistent > 20, "inconsistent {}", st.inconsistent);
+    }
+
+    /// What the radar-only keys of an output hold: the mean position error (east, north, metres)
+    /// against the truth line of the one radar-only aircraft, of the rows within 5 km of it after
+    /// the first 100 s, and how many such rows there are; and how many distinct radar-only keys
+    /// the output holds (one is the aircraft's own, any more are ghosts of the others).
+    fn radar_only_track_error(out: &TrackOutput) -> (f64, f64, usize, usize) {
+        let frame = oa_geo::aeqd::frame_new(SITE.lat_deg, SITE.lon_deg);
+        let (mut sx, mut sy, mut n) = (0.0, 0.0, 0usize);
+        let mut keys = BTreeSet::new();
+        for i in 0..out.t_ns.len() {
+            if out.addr[i] < KEY_RADAR_BASE {
+                continue;
+            }
+            keys.insert(out.addr[i]);
+            if out.t_ns[i] < 100 * NS_PER_S {
+                continue;
+            }
+            let ts = out.t_ns[i] as f64 / 1.0e9;
+            let (x, y) = project(
+                &frame,
+                f64::from(out.lat_e7[i]) / 1.0e7,
+                f64::from(out.lon_e7[i]) / 1.0e7,
+            );
+            let (dx, dy) = (x - (-30_000.0 + 120.0 * ts), y - (50_000.0 - 60.0 * ts));
+            if dx.hypot(dy) < 5_000.0 {
+                sx += dx;
+                sy += dy;
+                n += 1;
+            }
+        }
+        (sx / n.max(1) as f64, sy / n.max(1) as f64, n, keys.len())
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    #[ignore = "security finding, open"]
+    fn a_majority_of_consistently_spoofed_adsb_aircraft_cannot_pull_the_registration() {
+        // Five of the eight reference aircraft (a majority, so the median of the references is a
+        // lie) report positions 1 km and then 2 km farther from the radar than they are, every
+        // one by the same amount. They agree with each other, so the agreement test of
+        // OA-TRK-074 has nothing to refuse. The radar's true bias is 80 m and 0.05 degrees.
+        let (b_r, b_a) = (80.0, 0.05);
+        let liars = [0xA00002, 0xA00003, 0xA00004, 0xA00005, 0xA00006];
+        let (plots, adsb) = registration_world(b_r, b_a, &[], 0.0);
+        let mut f = make_fusion(|c| c.registration = true);
+        let out = run(&mut f, &plots, &adsb);
+        let honest_track = radar_only_track_error(&out);
+        eprintln!("honest: {honest_track:?}");
+        let mut failures = Vec::new();
+        for lie_m in [1_000.0, 2_000.0] {
+            let outward = move |x: f64, y: f64| {
+                let r = x.hypot(y);
+                (x * (1.0 + lie_m / r), y * (1.0 + lie_m / r))
+            };
+            let (plots, adsb) = registration_world_with(b_r, b_a, &liars, &outward);
+            let mut f = make_fusion(|c| c.registration = true);
+            let out = run(&mut f, &plots, &adsb);
+            let (st, hist) = fusion_registration(&f, 0).unwrap();
+            let track = radar_only_track_error(&out);
+            // The same lie with registration off shows what the lie does without it.
+            let mut off = make_fusion(|c| c.registration = false);
+            let off_track = radar_only_track_error(&run(&mut off, &plots, &adsb));
+            eprintln!("lie {lie_m} m, registration off: {off_track:?}");
+            let last = hist.last().copied().unwrap_or(RegSample {
+                t_ns: 0,
+                range_m: f64::NAN,
+                range_sigma_m: f64::NAN,
+                az_deg: f64::NAN,
+                az_sigma_deg: f64::NAN,
+                used: 0,
+                resets: 0,
+                inconsistent: 0,
+            });
+            eprintln!(
+                "lie {lie_m} m: range {:.1} (sigma {:.1}) az {:.4} (sigma {:.4}) used {} rejected {} \
+                 clamped {} resets {} inconsistent {} building {} ignored {} published {:.1} m / \
+                 {:.4} deg; radar-only track (east, north, rows, keys) {track:?}",
+                st.range_m,
+                st.var_range_m2.sqrt(),
+                st.az_deg,
+                st.var_az_deg2.sqrt(),
+                st.used,
+                st.rejected,
+                st.clamped,
+                st.resets,
+                st.inconsistent,
+                st.building,
+                st.ignored,
+                last.range_m,
+                last.az_deg,
+            );
+            // What a fixed registration must hold: the estimate stays with the honest radar, the
+            // track it makes does not move with the lie, and no ghost track appears.
+            let moved = (track.0 - honest_track.0).hypot(track.1 - honest_track.1);
+            if (st.range_m - b_r).abs() >= 20.0
+                || (st.az_deg - b_a).abs() >= 0.03
+                || moved >= 30.0
+                || track.3 != honest_track.3
+            {
+                failures.push(format!(
+                    "lie {lie_m}: range bias {:.1}, az bias {:.4}, track moved {moved:.1} m, keys {}",
+                    st.range_m, st.az_deg, track.3
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     // REQ: OA-TRK-072
