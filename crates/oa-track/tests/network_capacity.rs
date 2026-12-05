@@ -507,6 +507,10 @@ struct Run {
     /// Only for a diagnostic run: the assignment log, the forensics and each live track's place
     /// at every second.
     diag: Option<Diag>,
+    /// Keys that carried the radars-split flag (`O_RADARS_SPLIT`) on any output row, and the
+    /// detector's counters.
+    flagged: BTreeSet<u32>,
+    split: oa_track::fusion::SplitStats,
 }
 
 struct Diag {
@@ -551,6 +555,7 @@ fn run_world(
     let mut out = big_output();
     let mut timing = Timing::default();
     let mut snap_rows = Vec::new();
+    let mut flagged: BTreeSet<u32> = BTreeSet::new();
     for sec in 0..run_s {
         let timed = sec >= WARM_UP_S;
         let mut step_cpu_sum = 0;
@@ -570,6 +575,11 @@ fn run_world(
             let cpu1 = thread_cpu_ns();
             fusion_advance(&mut f, until, &mut out);
             let cpu2 = thread_cpu_ns();
+            for i in 0..out.addr.len() {
+                if out.flags[i] & oa_track::O_RADARS_SPLIT != 0 {
+                    flagged.insert(out.addr[i]);
+                }
+            }
             output_clear(&mut out);
             if timed {
                 timing.submit_cpu += cpu1.saturating_sub(cpu0);
@@ -611,6 +621,8 @@ fn run_world(
             forensics: fusion_forensics(&f).clone(),
             trail,
         }),
+        flagged,
+        split: oa_track::fusion::fusion_split_stats(&f),
     }
 }
 
@@ -2285,3 +2297,120 @@ fn radar_split_planted_pairs_report() {
     let all: Vec<String> = (0..3u8).map(planted_pairs_run).collect();
     panic!("{}", all.join("\n=====\n"));
 }
+
+/// 20 close radar-only pairs flown into the 10,500-target world, both aircraft of a pair seen by
+/// every radar that covers them: how many pairs the tracker resolves, how many stay on one key and
+/// how many of those carry the radars-split flag, and the flagged keys that carry no planted
+/// aircraft. `far` puts the pairs 110 km from their row of radars, where the cross-beam error is
+/// large, and otherwise 20 km.
+fn planted_network_run(sep_nm: f64, far: bool, seed: u64) -> String {
+    let w = world(SITES, COLS);
+    let mut ts = build_targets(10_500, seed);
+    let first = ts.len();
+    let north = if far { 110_000.0 } else { 20_000.0 };
+    for k in 0..20usize {
+        let (row, col) = (k % 8, (k / 8) * 2 + 1);
+        let s = row * COLS + col;
+        let x0 = (w.xy[s].0 + w.xy[s + 1].0) / 2.0 - 13_000.0;
+        let y0 = w.xy[s].1 + north;
+        for (j, off) in [0.0, sep_nm * 1852.0].into_iter().enumerate() {
+            ts.push(Target {
+                kind: Kind::RadarOnly,
+                flight: Flight {
+                    x0,
+                    y0: y0 + off,
+                    vx: SPEED_MPS,
+                    vy: 0.0,
+                    alt_ft: 45_000,
+                    t0_s: 0.0,
+                    t1_s: 0.0,
+                },
+                addr: ADDR_BASE + (first + 2 * k + j) as u32,
+            });
+        }
+    }
+    let mut feed = build_feed(&w, &ts, 180);
+    let run = run_world(&w, &ts, &mut feed, 180, &[180], true);
+    let a = &run.diag.as_ref().unwrap().assign;
+    // Per key, the plots it took from each target from 100 s on.
+    let mut by_key: BTreeMap<u32, BTreeMap<usize, usize>> = BTreeMap::new();
+    let mut by_target: BTreeMap<usize, BTreeMap<u32, usize>> = BTreeMap::new();
+    for i in 0..a.key.len() {
+        if a.t_ns[i] < 100 * NS {
+            continue;
+        }
+        let Some(&t) = feed.radar_target.get(a.label[i] as usize) else {
+            continue;
+        };
+        *by_key.entry(a.key[i]).or_default().entry(t).or_default() += 1;
+        *by_target.entry(t).or_default().entry(a.key[i]).or_default() += 1;
+    }
+    let top = |t: usize| {
+        by_target.get(&t).and_then(|m| {
+            m.iter()
+                .max_by_key(|(k, c)| (**c, std::cmp::Reverse(**k)))
+                .map(|(k, _)| *k)
+        })
+    };
+    let (mut hidden, mut hidden_tagged, mut split, mut split_tagged) = (0, 0, 0, 0);
+    for k in 0..20usize {
+        let (ka, kb) = (top(first + 2 * k), top(first + 2 * k + 1));
+        if ka.is_none() || kb.is_none() {
+            continue;
+        }
+        let tagged = run.flagged.contains(&ka.unwrap()) || run.flagged.contains(&kb.unwrap());
+        if ka == kb {
+            hidden += 1;
+            hidden_tagged += usize::from(tagged);
+        } else {
+            split += 1;
+            split_tagged += usize::from(tagged);
+        }
+    }
+    // Flagged keys: carry planted aircraft or only others.
+    let (mut on_planted, mut on_others, mut others_single) = (0usize, 0usize, 0usize);
+    for k in &run.flagged {
+        let planted = by_key.get(k).is_some_and(|m| m.keys().any(|&t| t >= first));
+        if planted {
+            on_planted += 1;
+        } else {
+            on_others += 1;
+            others_single += usize::from(
+                by_key
+                    .get(k)
+                    .is_some_and(|m| m.values().filter(|&&c| c >= 3).count() == 1),
+            );
+        }
+    }
+    let live_radar: usize = run
+        .snaps
+        .last()
+        .map_or(0, |s| s.n.saturating_sub(s.tracked));
+    format!(
+        "sep {sep_nm} NM {} seed {seed:#x}: pairs resolved to two keys {split} (tagged {split_tagged}), on one key {hidden} (tagged {hidden_tagged}); flagged keys {} = on planted aircraft {on_planted} + on others {on_others} (of those, one target with at least 3 plots {others_single}); detector onsets {} table_full {} (missing at 180 s {live_radar})\n",
+        if far { "far" } else { "near" },
+        run.flagged.len(),
+        run.split.onsets,
+        run.split.table_full
+    )
+}
+
+macro_rules! planted_net_case {
+    ($name:ident, $sep:expr) => {
+        #[test]
+        #[ignore = "report: 20 planted pairs in the 10,500-target world, near and far, 3 seeds; always fails to print"]
+        fn $name() {
+            let mut all = String::new();
+            for far in [false, true] {
+                for seed in [0xC0FFEEu64, 0x1111, 0x2222] {
+                    all += &planted_network_run($sep, far, seed);
+                }
+            }
+            panic!("\n{all}");
+        }
+    };
+}
+planted_net_case!(planted_net_0_3_nm, 0.3);
+planted_net_case!(planted_net_0_5_nm, 0.5);
+planted_net_case!(planted_net_1_0_nm, 1.0);
+planted_net_case!(planted_net_1_5_nm, 1.5);
