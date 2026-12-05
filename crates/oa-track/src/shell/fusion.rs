@@ -818,6 +818,13 @@ fn plot_offset(row: &OutRow, m: &Measurement) -> ([f64; 2], [f64; 3]) {
     ([x, y], [z[0] + p[0], z[1] + p[1], z[2] + p[2]])
 }
 
+/// Whether a track the plot lies `dh` from (horizontal chi-square) rejected it at the gate and is
+/// nearer than the one held (`kind`, `held_dh`): the first is always kept, a later one only when
+/// nearer, and none after a track gated the plot.
+fn rej_replaces(kind: u8, held_dh: f32, dh: f32) -> bool {
+    kind == RJ_NONE || (kind == RJ_GATE && dh < held_dh)
+}
+
 /// One candidate pair's by-products, kept so the winner needs no recomputation. A7.2: transient.
 #[derive(Debug, Clone, Copy)]
 struct PairInfo {
@@ -3044,7 +3051,7 @@ fn assoc_plot(
         } else if let Some(d) = ra.dec.get_mut(j) {
             // Of the tracks that rejected the plot at the gate, the one it lies nearest.
             let dh = pc.dh as f32;
-            if d.rej.kind == RJ_NONE || (d.rej.kind == RJ_GATE && dh < d.rej.dh) {
+            if rej_replaces(d.rej.kind, d.rej.dh, dh) {
                 let ([east, north], c) = plot_offset(&row, &conv.m);
                 d.rej = Rej {
                     kind: RJ_GATE,
@@ -3948,21 +3955,19 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
     let split_on = f.split.is_some();
     for (r, rs) in f.rscratch.iter().enumerate() {
         for (j, dj) in rs.dec.iter().enumerate() {
-            if dj.kind == D_APPLY {
-                let ev = Ev {
-                    t: dj.m.toa_ns,
-                    src: 1,
-                    radar: r,
-                    idx: r * 1_000_000 + j,
-                };
-                full += u64::from(!push_within(&mut evs, ev));
+            // An applied plot, or (with the detector on) a plot not applied, which is told to the
+            // radars-split detector in its turn, after the applied plots of the same time.
+            let when = if dj.kind == D_APPLY {
+                Some((dj.m.toa_ns, 1))
             } else if split_on {
-                // A plot not applied is told to the radars-split detector in its turn, after the
-                // applied plots of the same time.
-                let Some(p) = rs.plots.get(j) else { continue };
+                rs.plots.get(j).map(|p| (p.time_ns, 2))
+            } else {
+                None
+            };
+            if let Some((t, src)) = when {
                 let ev = Ev {
-                    t: p.time_ns,
-                    src: 2,
+                    t,
+                    src,
                     radar: r,
                     idx: r * 1_000_000 + j,
                 };
