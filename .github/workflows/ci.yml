@@ -520,6 +520,40 @@ jobs:
             echo "::error::peak resident ${hwm} KiB is over the ${MEMORY_LIMIT_KIB} KiB limit (row w2-10)"
             exit 1
           fi
+      # Row w2-43: one real recorded adsb.lol hour (validation/real-hour) through the same program, with its own
+      # limit pinned beside the file. Same job as the synthetic load so the build is shared. The download is
+      # refused unless its SHA-256 is the pinned one. A missing release is only forgiven on a wip branch.
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          status=0
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path" || status=$?
+          if (( status == 3 )) && [[ "$GITHUB_REF" == refs/heads/wip/* ]]; then
+            echo "::notice::the real-hour release is not published yet; skipped on this wip branch"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          (( status == 0 )) || exit "$status"
+          echo "present=true" >> "$GITHUB_OUTPUT"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Peak memory of the real recorded hour is under its limit
+        if: ${{ steps.real-hour.outputs.present == 'true' }}
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v target/release/regional-scale-load --clip "$CLIP" --stages \
+            > "$RUNNER_TEMP/real.out" 2> "$RUNNER_TEMP/real.err"
+          hwm=$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/real.err" | awk '{print $NF}')
+          wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/real.err" | awk '{print $NF}')
+          printf 'real hour: peak resident %s KiB, wall %s\n' "$hwm" "$wall" | tee -a "$GITHUB_STEP_SUMMARY"
+          allow=()
+          if [[ "$GITHUB_REF" == refs/heads/wip/* ]]; then allow=(--allow-unset); fi
+          python3 .github/scripts/real_hour.py check-peak "$hwm" "${allow[@]}" | tee -a "$GITHUB_STEP_SUMMARY" \
+            || { echo "::error::real-hour peak resident ${hwm} KiB is over its limit in validation/real-hour/PIN (row w2-43)"; exit 1; }
   # The requirements register (docs/requirements/) promises results are the same bits on every IEEE-754 machine (oa-math). The
   # golden-digest tests run here on a second architecture (aarch64) to prove it.
   arm:
