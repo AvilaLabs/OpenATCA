@@ -172,3 +172,18 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   A one-shot query is an observation, not continuous monitoring. The checkpoint publisher and
   principal origin remain unauthenticated caller claims, and this feature provides no RMM
   transport, persistent alarm history, authenticated identity, or migration gate.
+
+## Release build (A1)
+
+- **OA-BLD-001** The released binaries are the static musl build, and two builds of one commit
+  are identical byte for byte.
+  - **Check.** `.github/workflows/repro.yml` builds every product binary and the browser demo in
+    release on two runner images, from different checkout paths and home directories, and fails
+    unless every SHA-256 matches. It names each differing binary with its ELF sections and first
+    differing offsets. It runs on every train and weekly.
+  - **No build-machine paths.** The released binaries name no checkout directory, cargo home or
+    toolchain home of the machine that built them. The same workflow scans every section of them
+    and fails on any. Panic locations name source files relative to the workspace.
+  - **Speed.** Measured 4 Dec on one GitHub runner, 10,000 aircraft for 600 s: the musl build's
+    frames took about 6 to 10% longer than the glibc build's, and its peak memory was about 9%
+    lower (47.8 MB against 53.0 MB). The glibc build stays a developer build.
