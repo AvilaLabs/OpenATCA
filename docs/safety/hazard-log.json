@@ -5735,6 +5735,11 @@
           "test_name": "one_target_of_unusable_uncertainty_does_not_blind_the_monitor_for_the_others"
         },
         {
+          "requirement_id": "OA-RWY-030",
+          "file": "tools/oa-regional-session/src/final_monitor.rs",
+          "test_name": "rows_above_the_core_capacity_are_left_out_farthest_first_and_never_blind_the_pair"
+        },
+        {
           "requirement_id": "OA-REG-073",
           "file": "tools/oa-regional-session/tests/conflict_probe.rs",
           "test_name": "a_degraded_probe_cycle_reaches_the_safety_banner_text"
