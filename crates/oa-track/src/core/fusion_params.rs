@@ -355,3 +355,6 @@ pub const GATE_MANEUVER_MAX_DT_S: f64 = 6.0;
 /// manoeuvre allowance (and of any pair costing more): just under the gate, so that it is
 /// assigned only if nothing better wants either side.
 pub const RESCUED_COST_FRACTION: f64 = 0.999;
+
+/// Measurement only: which release of a held plot is tried (0 starved track alone, 1 both tracks starved, 2 disjoint radars and agreeing positions).
+pub const RELEASE_VARIANT: u8 = 1;

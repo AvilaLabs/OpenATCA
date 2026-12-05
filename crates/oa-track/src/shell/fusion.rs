@@ -91,8 +91,8 @@ use crate::fusion_params::{
     NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX, RADAR_DISAGREE_SCANS, RADAR_INIT_M,
     RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX, REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS,
     REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES, REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS,
-    REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX, RESCUED_COST_FRACTION, SHED_SCAN_MAX,
-    WIDE_TRACKS_MAX,
+    REG_PRIOR_SIGMA_AZ_DEG, REG_PRIOR_SIGMA_RANGE_M, REG_PUBLISH_NS, REG_REF_SLOTS,
+    REG_REF_SLOTS_MAX, RELEASE_VARIANT, RESCUED_COST_FRACTION, SHED_SCAN_MAX, WIDE_TRACKS_MAX,
 };
 use crate::params::{ALT_BASE_SIGMA_FT, NS_PER_S, OOO_WINDOW_NS};
 use crate::radar::{
@@ -922,6 +922,8 @@ pub struct Fusion {
     hold_run: FixedMap<(u32, u16), HoldRun>,
     /// Entries of `hold_run` kept at most (a field so a test can lower it).
     hold_run_max: usize,
+    /// The radars of the last 8 plots applied to each radar-only track (measurement only).
+    recent_radars: std::collections::BTreeMap<u32, std::collections::VecDeque<u16>>,
     /// Per radar-only track: each radar's run of Mode 3/A codes on the plots the track took, for
     /// the code-conflict flag ([`crate::code_conflict`]). At most [`CODE_RECORDS_MAX`] records
     /// whatever the track capacity (about 0.8 MB); records of ended tracks are dropped when the
@@ -1156,6 +1158,7 @@ fn fusion_new_profile(
         init_wide_max: INIT_WIDE_MAX,
         hold_run: FixedMap::new(KEY_TABLE_SLOTS),
         hold_run_max: MAX_ASSOC_TRACKS,
+        recent_radars: std::collections::BTreeMap::new(),
         codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
         codes_max: CODE_RECORDS_MAX,
         plot_scan: (0..plot_scan_maps)
@@ -3291,12 +3294,12 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
             // radar takes the plot whatever its run says: the run is kept per track and radar,
             // and two duplicate tracks of one aircraft take turns as the assigned one, so
             // neither run reaches HOLD_MAX_RUN while both coast.
-            let starved = f.sites.get(radar).is_some_and(|site| {
-                tracker_predict_checked(&f.tracker, key, p.time_ns).is_ok_and(|(_, _, last)| {
-                    p.time_ns.saturating_sub(last)
-                        >= HOLD_STARVED_SCANS.saturating_mul(site.period_ns)
-                })
-            });
+            let alt_key = assoc_alternate_pair(&f.assoc)
+                .get(a)
+                .and_then(|ix| pairs.get(*ix as usize))
+                .and_then(|pair| tracks.get(pair.track as usize))
+                .map_or(FORENSIC_NONE, |track| track.key);
+            let starved = release_variant(f, key, alt_key, radar, p);
             if hold_run < HOLD_MAX_RUN && !starved {
                 hold_note(f, key, r8, hold_run + 1);
                 f.stats.held += 1;
@@ -3400,6 +3403,7 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
             },
         );
         f.hold_run.remove(&(key, r8));
+        note_recent_radar(f, key, r8);
         let resid = (f.cfg.registration && reg_eligible(f, key, &info.row, p))
             .then(|| residual_for(f, radar, &info.row, p))
             .flatten();
@@ -3579,6 +3583,70 @@ fn refuse_association_source(f: &mut Fusion, radar: usize) {
 
 /// Records a run of `run` held plots of `radar` on `key`, in the bucket being processed. In a full
 /// table the entry touched longest ago goes (the lowest key among those), counted.
+/// Measurement only: the radars of the last 8 plots applied to a radar-only track.
+fn note_recent_radar(f: &mut Fusion, key: u32, radar: u16) {
+    if key < KEY_RADAR_BASE {
+        return;
+    }
+    let q = f.recent_radars.entry(key).or_default();
+    q.push_back(radar);
+    if q.len() > 8 {
+        q.pop_front();
+    }
+}
+
+/// Measurement only: whether a held plot of `radar` assigned to `key`, with competitor `alt`, is
+/// released. Variant 1: both tracks have gone `HOLD_STARVED_SCANS` scans of that radar without a
+/// plot. Variant 2: the radars of the last 8 plots of the two tracks are disjoint and their
+/// predicted positions agree within the tracks' covariances plus the radars' prior bias.
+fn release_variant(f: &Fusion, key: u32, alt: u32, radar: usize, p: &RadarPlot) -> bool {
+    let Some(site) = f.sites.get(radar) else {
+        return false;
+    };
+    let starved = |k: u32| {
+        tracker_predict_checked(&f.tracker, k, p.time_ns).is_ok_and(|(_, _, last)| {
+            p.time_ns.saturating_sub(last) >= HOLD_STARVED_SCANS.saturating_mul(site.period_ns)
+        })
+    };
+    match RELEASE_VARIANT {
+        0 => starved(key),
+        1 => starved(key) && alt != FORENSIC_NONE && starved(alt),
+        _ => {
+            if alt == FORENSIC_NONE {
+                return false;
+            }
+            let (Some(x), Some(y)) = (f.recent_radars.get(&key), f.recent_radars.get(&alt)) else {
+                return false;
+            };
+            if x.len() < 3 || y.len() < 3 || x.iter().any(|r| y.contains(r)) {
+                return false;
+            }
+            let (Ok((rx, _, _)), Ok((ry, _, _))) = (
+                tracker_predict_checked(&f.tracker, key, p.time_ns),
+                tracker_predict_checked(&f.tracker, alt, p.time_ns),
+            ) else {
+                return false;
+            };
+            let m_per_e7 = 0.011_119_5;
+            let north = f64::from(ry.lat_e7 - rx.lat_e7) * m_per_e7;
+            let east = f64::from(ry.lon_e7 - rx.lon_e7)
+                * m_per_e7
+                * (f64::from(rx.lat_e7) * 1e-7).to_radians().cos();
+            let bias = 2.0
+                * (REG_PRIOR_SIGMA_RANGE_M.powi(2)
+                    + (p.range_m * REG_PRIOR_SIGMA_AZ_DEG.to_radians()).powi(2));
+            let c = |i: usize| f64::from(rx.pos_cov_m2[i]) + f64::from(ry.pos_cov_m2[i]);
+            let (cee, cen, cnn) = (c(0) + bias, c(1), c(2) + bias);
+            let det = cee * cnn - cen * cen;
+            if det <= 0.0 {
+                return false;
+            }
+            let chi2 = (cnn * east * east - 2.0 * cen * east * north + cee * north * north) / det;
+            chi2 <= 18.4
+        }
+    }
+}
+
 fn hold_note(f: &mut Fusion, key: u32, radar: u16, run: u8) {
     let at = (key, radar);
     if !f.hold_run.contains_key(&at) && f.hold_run.len() >= f.hold_run_max {
@@ -4997,6 +5065,9 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         f.next_serial = serial;
     }
     f.stats.cand_confirmed += 1;
+    for _ in 0..n {
+        note_recent_radar(f, key, c.radar);
+    }
     for i in 0..n {
         let Some(m) = c.meas.get(i) else { continue };
         let label = c.label.get(i).copied().unwrap_or(NO_ADDR);
