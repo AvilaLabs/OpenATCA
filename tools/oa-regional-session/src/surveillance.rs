@@ -5524,11 +5524,11 @@ struct BlockGroup {
     center: (i32, i32),
     original: TextBounds,
     original_lengths: [u8; MAX_BLOCK_LINES],
-    /// Whether `dead` was worked out, and if so whether every one of the block's candidate
-    /// places is off the view or touches a symbol ([`symbols_block_every_candidate`]); only
-    /// trusted while the symbols and the view are those it was worked out against.
-    dead_known: bool,
-    dead: bool,
+    /// 0, or one more than the number of placed blocks (of the pass that set it) that, with the
+    /// symbols and the view, took every candidate place of the block ([`every_place_is_taken`]);
+    /// only trusted while the symbols and the view are those it was worked out against and those
+    /// placed blocks are still placed.
+    taken_by: u16,
 }
 // A7: packed 44-byte per-target record; +8 bytes are the six original u8 text lengths (the most rows a
 // block has: the callsign, the altitude, the tags, line 3 and Mode A, and a row for the alert tag)
@@ -5654,9 +5654,9 @@ trait BlockObstacles {
     fn ordinary_overlap(&self, candidate: TextBounds, with_map: bool) -> i64;
     /// Whether warning text, a placed block or a symbol overlaps `bounds`.
     fn blocked(&self, bounds: TextBounds) -> bool;
-    /// Whether a symbol overlaps `bounds`: the part of [`BlockObstacles::blocked`] that does not
-    /// depend on the warning text or the placed blocks.
-    fn symbol_blocks(&self, bounds: TextBounds) -> bool;
+    /// Whether a symbol or a placed block overlaps `bounds`: [`BlockObstacles::blocked`] but for
+    /// the warning text.
+    fn symbol_or_placed_blocks(&self, bounds: TextBounds) -> bool;
 }
 
 /// The obstacles as the exhaustive placement tests them: every one, in turn.
@@ -5691,10 +5691,15 @@ impl BlockObstacles for BruteScene<'_> {
             }))
     }
 
-    fn symbol_blocks(&self, bounds: TextBounds) -> bool {
-        self.symbols
+    fn symbol_or_placed_blocks(&self, bounds: TextBounds) -> bool {
+        self.obstacles
+            .placed
             .iter()
-            .any(|&center| overlap_area(bounds, symbol_bounds(center)) > 0)
+            .any(|obstacle| overlap_area(bounds, *obstacle) > 0)
+            || self
+                .symbols
+                .iter()
+                .any(|&center| overlap_area(bounds, symbol_bounds(center)) > 0)
     }
 
     fn blocked(&self, bounds: TextBounds) -> bool {
@@ -5750,8 +5755,11 @@ impl BlockObstacles for GridScene<'_> {
             .saturating_add(labels)
     }
 
-    fn symbol_blocks(&self, bounds: TextBounds) -> bool {
+    fn symbol_or_placed_blocks(&self, bounds: TextBounds) -> bool {
         self.grid.symbol_in_whole_cell(bounds)
+            || self
+                .grid
+                .any_overlap(BLOCK_KIND_PLACED, bounds, self.placed, |b| *b)
             || self.grid.symbol_sum(bounds) > 0
             || self
                 .grid
@@ -5927,11 +5935,11 @@ fn placement_view(projection: &Projection) -> TextBounds {
 }
 
 /// Whether every candidate place of a block `width` by `height` about `center` (the 16 base
-/// places and the 8 of the outer ring, as [`first_clear_block_bounds`] tries them) is either not
-/// wholly in the view or has a symbol on it. Then none is clear whatever the warning text and the
-/// placed blocks are, so the first clear place is none, in every pass with these symbols and this
-/// view (its top inset, width and height).
-fn symbols_block_every_candidate(
+/// places and the 8 of the outer ring, as [`first_clear_block_bounds`] tries them) is not wholly
+/// in the view, or has a symbol or a placed block on it. Then none is clear whatever the warning
+/// text is. It stays so in a pass with the same symbols and view (top inset, width, height) and
+/// the same placed blocks first, since a place taken by a block stays taken while that block is.
+fn every_place_is_taken(
     center: (i32, i32),
     width: i32,
     height: i32,
@@ -5965,7 +5973,7 @@ fn symbols_block_every_candidate(
         };
         let outside =
             overlap_area(candidate, candidate).saturating_sub(overlap_area(candidate, view));
-        outside != 0 || scene.symbol_blocks(candidate)
+        outside != 0 || scene.symbol_or_placed_blocks(candidate)
     };
     BLOCK_PLACEMENT_DIRECTIONS.into_iter().all(|(dx, dy)| {
         BLOCK_PLACEMENT_BASE_DISTANCES_PX
@@ -6262,8 +6270,7 @@ fn collect_block_groups(
             center,
             original,
             original_lengths,
-            dead_known: false,
-            dead: false,
+            taken_by: 0,
         });
     }
     groups.sort_unstable_by_key(|group| group.address);
@@ -6452,8 +6459,8 @@ fn choose_renderable_block(
     place_renderable_block(group, list, projection, &scene, false)
 }
 
-/// `dead`: a symbol overlaps every candidate place ([`symbols_block_every_candidate`]), so the
-/// search for a clear place is skipped; it would find none.
+/// `dead`: every candidate place is taken ([`every_place_is_taken`]), so the search for a clear
+/// place is skipped; it would find none.
 fn place_renderable_block(
     group: &BlockGroup,
     list: &DisplayList,
@@ -6816,14 +6823,19 @@ fn declutter_blocks(
     for (id, &(_, bounds)) in map_rows.iter().enumerate() {
         grid.insert(BLOCK_KIND_LABEL, id, bounds)?;
     }
-    let mut placed = Vec::with_capacity(groups.len());
+    // The blocks the last pass placed, and how many of them the blocks placed so far repeat in
+    // order; taken apart so that this pass's list is the next one's.
+    let mut placed = std::mem::take(&mut grid.spare_placed);
+    placed.clear();
+    placed.reserve(groups.len());
+    let mut agree = 0usize;
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
     *counts = BlockCounts::default();
     #[cfg(test)]
     let mut grid_dead_reused = 0usize;
     for group in groups {
-        let dead_flags;
+        let taken_by;
         let choice = {
             let scene = GridScene {
                 grid,
@@ -6834,26 +6846,31 @@ fn declutter_blocks(
                 #[cfg(test)]
                 centers: &symbols,
             };
-            // Whether a symbol is on every candidate place of the block: worked out when the
-            // symbols are new, or the block's flag is not; kept from the last pass only while the
-            // symbol table was kept, which is when its boxes, and so these centres, are the same.
-            let (known, dead) = if symbols_kept && group.dead_known {
+            // Whether every place of the block is taken: kept from the last pass while its
+            // symbols and view are these (the table was kept) and the blocks that took the
+            // places are placed again, which is when this pass's first `taken_by - 1` placed
+            // blocks are the last pass's; worked out afresh otherwise.
+            let kept_for = usize::from(group.taken_by).checked_sub(1);
+            let (dead, flag) = if symbols_kept && kept_for.is_some_and(|m| agree >= m) {
                 #[cfg(test)]
                 {
-                    grid_dead_reused += usize::from(group.dead);
+                    grid_dead_reused += usize::from(!scene.grid.no_dead_skip);
                 }
-                (true, group.dead)
+                (true, group.taken_by)
             } else {
                 let width = group.original.x1 - group.original.x0;
                 let height = group.original.y1 - group.original.y0;
-                (
-                    true,
-                    symbols_block_every_candidate(group.center, width, height, &scene, projection),
-                )
+                let flag = if every_place_is_taken(group.center, width, height, &scene, projection)
+                {
+                    u16::try_from(placed.len() + 1).unwrap_or(0)
+                } else {
+                    0
+                };
+                (flag != 0, flag)
             };
             #[cfg(test)]
             let dead = dead && !scene.grid.no_dead_skip;
-            dead_flags = (known, dead);
+            taken_by = flag;
             choose_block(&group, list, projection, &scene, dead)?
         };
         let updated = match choice {
@@ -6879,6 +6896,9 @@ fn declutter_blocks(
                     .ok_or("map label yield count overflow")?;
                 grid.insert(BLOCK_KIND_PLACED, placed.len(), bounds)?;
                 placed.push(bounds);
+                if agree + 1 == placed.len() && grid.prev_placed.get(agree) == Some(&bounds) {
+                    agree += 1;
+                }
                 bounds
             }
             BlockChoice::NotPlaced => {
@@ -6897,12 +6917,12 @@ fn declutter_blocks(
         };
         updated_groups.push(BlockGroup {
             original: updated,
-            dead_known: dead_flags.0,
-            dead: dead_flags.1,
+            taken_by,
             ..group
         });
     }
     *cached_groups = updated_groups;
+    grid.spare_placed = std::mem::replace(&mut grid.prev_placed, placed);
     #[cfg(test)]
     {
         grid.dead_skipped += grid_dead_reused;
@@ -16092,18 +16112,17 @@ mod tests {
         }
     }
 
-    // Mutation killed: calling a block dead when one candidate place has no symbol on it, leaving
-    // out the outer ring or a base place, or treating the warning text or a placed block as a
-    // reason.
-    // Derivation: where a symbol overlaps all 24 candidate places of a block (16 base places, 8 in
-    // the outer ring) no place is clear, so the first clear place is none whatever the placed
-    // blocks and warning text are; on random scenes every dead block has none, and a block with
-    // a single place left open is not dead. A symbol 19 px across at the block's own corner of
-    // each place cannot be dead alone: the scenes below put a symbol on every place of some
-    // blocks and leave one place bare on others.
+    // Mutation killed: calling a block dead when one candidate place is open, leaving out the
+    // outer ring or a base place, counting the warning text as a reason, or not counting a place
+    // off the view.
+    // Derivation: where the view, a symbol or a placed block takes all 24 candidate places of a
+    // block (16 base places, 8 in the outer ring) no place is clear; on random scenes every dead
+    // block has no clear place, and a block with a single place left open is not dead. The
+    // scenes below put a symbol on every place of a block and leave one place bare in turn (a
+    // bare place off the view is still taken).
     // REQ: OA-REG-019
     #[test]
-    fn a_block_with_a_symbol_on_every_candidate_place_has_no_clear_place() {
+    fn a_block_with_every_candidate_place_taken_has_no_clear_place() {
         let projection = block_projection();
         let mut state = 0xdead_u64;
         let (mut dead_seen, mut live_seen) = (0usize, 0usize);
@@ -16146,7 +16165,7 @@ mod tests {
                     lcg_range(&mut state, 20, 190),
                     lcg_range(&mut state, 10, 60),
                 );
-                let dead = symbols_block_every_candidate(center, w, h, &scene, &projection);
+                let dead = every_place_is_taken(center, w, h, &scene, &projection);
                 let clear = first_clear_block_bounds(center, w, h, &scene, &projection);
                 if dead {
                     dead_seen += 1;
@@ -16154,7 +16173,8 @@ mod tests {
                 } else {
                     live_seen += 1;
                 }
-                // The symbols alone decide it: the same answer with no placed block.
+                // A place taken by a symbol or the view stays taken without the placed blocks;
+                // one taken by a placed block does not, so only this direction holds.
                 let bare = BruteScene {
                     obstacles: BlockPlacementObstacles {
                         placed: &[],
@@ -16163,10 +16183,9 @@ mod tests {
                     symbols: &symbols,
                     labels: &[],
                 };
-                assert_eq!(
-                    dead,
-                    symbols_block_every_candidate(center, w, h, &bare, &projection)
-                );
+                if every_place_is_taken(center, w, h, &bare, &projection) {
+                    assert!(dead);
+                }
             }
         }
         assert!(
@@ -16224,17 +16243,20 @@ mod tests {
             });
             let off_view = bare_place.is_some_and(|b| overlap_area(b, b) != overlap_area(b, view));
             assert_eq!(
-                symbols_block_every_candidate(center, w, h, &scene, &projection),
+                every_place_is_taken(center, w, h, &scene, &projection),
                 left_out == 24 || off_view,
                 "place {left_out} left bare"
             );
         }
     }
 
-    // Mutation killed: trusting a block's flag from an earlier pass, or never using it.
-    // Derivation: over the synthetic scenes the three passes with the flags taken from the pass
-    // before leave the same display lists, counts, yields and groups as the three with every
-    // block searched afresh, and the crowded scenes do take flags from an earlier pass.
+    // Mutation killed: trusting a block's flag from an earlier pass when the placed blocks that
+    // took its places are not placed again, or never using it.
+    // Derivation: over the synthetic scenes (dense ones with many blocks placed and unplaced,
+    // blocks along the edges, warning text over the blocks in passes 2 and 3) the three passes
+    // with the flags taken from the pass before leave the same display lists, counts, yields and
+    // groups as the three with every block searched afresh, and the crowded scenes do take
+    // flags from an earlier pass.
     // REQ: OA-REG-019
     #[test]
     fn skipping_the_blocks_known_to_be_boxed_in_leaves_every_pass_unchanged() {

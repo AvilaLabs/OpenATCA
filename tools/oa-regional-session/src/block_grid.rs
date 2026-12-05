@@ -95,6 +95,10 @@ pub(crate) struct BlockGrid {
     /// Tests: lay blocks out with the exhaustive placement instead of the index.
     #[cfg(test)]
     pub(crate) exhaustive: bool,
+    /// The blocks the last finished pass placed, in order, and the list that pass's successor
+    /// fills; grown on first use, never beyond the pass's group count.
+    pub(crate) prev_placed: Vec<TextBounds>,
+    pub(crate) spare_placed: Vec<TextBounds>,
     /// Tests: place every block as if no block were known to have a symbol on all its candidate
     /// places.
     #[cfg(test)]
@@ -198,6 +202,8 @@ impl BlockGrid {
             text_entries,
             cols: 1,
             rows: 1,
+            prev_placed: Vec::new(),
+            spare_placed: Vec::new(),
             #[cfg(test)]
             exhaustive: false,
             #[cfg(test)]
