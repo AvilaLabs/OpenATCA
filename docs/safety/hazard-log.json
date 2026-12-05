@@ -1521,6 +1521,12 @@
       "register_clause": "The retained FIXM decoder classifies no root, other local root names, a MessageCollection with a non-NAS namespace, and the supported NAS MessageCollection with bounded categories and without retaining raw names or namespaces."
     },
     {
+      "id": "OA-BLD-001",
+      "function": "release_build_reproducibility",
+      "rationale": "This governs how the released binaries are built and checked, an engineering build-integrity requirement, not an aviation decision function.",
+      "register_clause": "The released binaries are the static musl build, and two builds of one commit are identical byte for byte."
+    },
+    {
       "id": "OA-CORE-001",
       "function": "guarded_archive_path_policy",
       "rationale": "This is a caller path-access policy for private archives, not a rule for decoding or applying aviation data.",
