@@ -150,6 +150,30 @@ mod data_root_tests {
 
     // REQ: OA-SEAL-001
     #[test]
+    fn a_root_that_is_set_but_unusable_is_refused_for_what_it_is_not_as_unset() {
+        let missing = test_support::scratch("set-but-missing").join("no-such-root");
+        // Set through OPENATCA_DATA, no default.
+        let guard = Sealed::with_list_using_data_root(LIST, None, Some(missing.clone().into()));
+        assert!(guard.broken && !guard.root_unset);
+        let why = guard.check(Path::new("/tmp/anything")).unwrap_err().why;
+        assert!(
+            why.contains("OA-SEAL-001") && !why.contains("not set"),
+            "{why}"
+        );
+        assert!(super::start_warning(&guard).is_none_or(|w| !w.contains("not set")));
+        // Given only as the default (the repository's own tests).
+        let guard = Sealed::with_list_using_data_root_and_default(LIST, None, None, &missing);
+        assert!(guard.broken && !guard.root_unset);
+        // Given as the list's root, with neither the setting nor a default.
+        let guard = Sealed::with_list_and_default_root(LIST, Some(&missing), None, None);
+        assert!(guard.broken && !guard.root_unset);
+        // Unset everywhere is the only case named as unset.
+        let guard = Sealed::with_list_and_default_root(LIST, None, None, None);
+        assert!(guard.broken && guard.root_unset);
+    }
+
+    // REQ: OA-SEAL-001
+    #[test]
     fn the_compiled_in_list_is_the_file_byte_for_byte() {
         let scratch = test_support::scratch("list-bytes");
         let root = scratch.join("root");
