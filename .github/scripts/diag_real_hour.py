@@ -4,18 +4,20 @@ import collections
 import re
 import sys
 
-KV = re.compile(r"(\w+) (\S+)")
+def kv(text):
+    t = text.split()[1:]
+    return dict(zip(t[0::2], t[1::2]))
 frames, r95, meas, wide = [], [], [], {}
 for line in open(sys.argv[1], errors="replace"):
     if line.startswith("DIAG_FRAME"):
-        frames.append(dict(KV.findall(line)))
+        frames.append(kv(line))
     elif line.startswith("DIAG_R95"):
-        r95.append(dict(KV.findall(line)))
+        r95.append(kv(line))
     elif line.startswith("DIAG_WIDE"):
-        d = dict(KV.findall(line))
+        d = kv(line)
         wide.setdefault(d["addr"], []).append(d["sigma_mm"])
     elif line.startswith("DIAG_MEAS"):
-        d = dict(KV.findall(line.split(" reasons ")[0]))
+        d = kv(line.split(" reasons ")[0])
         tail = line.split(" reasons ")[1]
         d["reasons"] = tail.split(" refused ")[0].strip()
         d["refused"] = tail.split(" refused ")[1].strip()
