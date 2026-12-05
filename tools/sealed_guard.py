@@ -32,7 +32,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 LIST_PATH = Path(__file__).resolve().parent.parent / "crates" / "oa-sealed" / "sealed_paths.txt"
-DEFAULT_DATA_ROOT = LIST_PATH.parent / "../../../openatca-data"
 DATA_ROOT_SENTINEL = ".openatca-data-root"
 DATA_ROOT_SENTINEL_BYTES = b"openatca-data-root-v1\n"
 MAX_LINKS = 40
@@ -276,6 +275,7 @@ class Guard:
     """The guard for one data root; production code uses `production()`."""
 
     def __init__(self, text: str | None = None, root: str | os.PathLike | None = None):
+        self.root_unset = False
         try:
             r, self.entries, self.days, self.windows = parse_list(_list_text() if text is None else text)
             self.broken = False
@@ -290,7 +290,13 @@ class Guard:
                 self.broken = True
                 self.root = ""
                 return
-            r = configured if configured is not None else os.fspath(DEFAULT_DATA_ROOT)
+            if configured is None:
+                # No default: the data root is `$OPENATCA_DATA` and nothing else.
+                self.broken = True
+                self.root_unset = True
+                self.root = ""
+                return
+            r = configured
             if not os.path.isabs(r):
                 self.broken = True
                 self.root = ""
@@ -361,6 +367,11 @@ class Guard:
         given = os.fspath(path)
         if isinstance(given, bytes):
             given = os.fsdecode(given)
+        if self.root_unset:
+            raise SealedError(
+                f"{given}: refused by OA-SEAL-001: the data root is not set, so nothing is read; "
+                "set OPENATCA_DATA to the absolute path of the data directory"
+            )
         if self.broken:
             raise SealedError(f"{given}: refused by OA-SEAL-001: the sealed list does not parse, so nothing is read")
         try:
@@ -467,6 +478,9 @@ class Guard:
 def start_warning(g: Guard) -> str | None:
     """The warning a tool prints at start when the list seals every instant: a list that does not
     parse (which also refuses every sealed path) or has no window line; None otherwise."""
+    if g.root_unset:
+        return ("data root not set: every timed row is dropped and every path refused; "
+                "set OPENATCA_DATA to the absolute path of the data directory")
     if g.broken:
         return "seal list does not parse: every timed row is dropped and every sealed path refused"
     if not g.windows:

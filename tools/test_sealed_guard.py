@@ -33,18 +33,21 @@ class SealedGuardTests(unittest.TestCase):
         self.root = fake_root(self.base)
         self.g = sealed_guard.Guard(root=self.root)
 
-    def test_configured_data_root_defaults_to_repository_relative_and_refuses_real_paths(self):
-        expected = sealed_guard._resolve(os.fspath(sealed_guard.DEFAULT_DATA_ROOT))
-        self.assertEqual(expected, sealed_guard._resolve(
-            os.fspath(Path(__file__).resolve().parents[2] / "openatca-data")
-        ))
+    def test_unset_data_root_has_no_default_and_refuses_by_name(self):
+        self.assertFalse(hasattr(sealed_guard, "DEFAULT_DATA_ROOT"))
         with patch.dict(os.environ):
             os.environ.pop("OPENATCA_DATA", None)
-            with patch.object(sealed_guard, "DEFAULT_DATA_ROOT", self.root):
-                guard = sealed_guard.Guard()
-            self.assertEqual(guard.root, str(self.root.resolve()))
-            with self.assertRaises(sealed_guard.SealedError):
-                guard.check(self.root / "derived/public/2026.11.20.synthetic.oaf")
+            guard = sealed_guard.Guard()
+        self.assertTrue(guard.broken)
+        self.assertTrue(guard.in_window(0))
+        with self.assertRaises(sealed_guard.SealedError) as raised:
+            guard.check(self.root / "derived/public/2026.11.20.synthetic.oaf")
+        text = str(raised.exception)
+        self.assertIn("OA-SEAL-001", text)
+        self.assertIn("the data root is not set", text)
+        self.assertIn("set OPENATCA_DATA to the absolute path of the data directory", text)
+        self.assertNotIn("does not parse", text)
+        self.assertIn("OPENATCA_DATA", sealed_guard.start_warning(guard))
 
     def test_configured_data_root_override_is_resolved_before_refusal_check(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -77,16 +80,6 @@ class SealedGuardTests(unittest.TestCase):
         with patch.dict(os.environ, {"OPENATCA_DATA": "relative-data"}):
             guard = sealed_guard.Guard()
             self.assertTrue(guard.broken)
-
-    def test_wrong_default_root_without_override_fails_closed(self):
-        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ):
-            os.environ.pop("OPENATCA_DATA", None)
-            with patch.object(sealed_guard, "DEFAULT_DATA_ROOT", Path(temporary) / "missing"):
-                guard = sealed_guard.Guard()
-            self.assertTrue(guard.broken)
-            self.assertTrue(guard.in_window(0))
-            with self.assertRaises(sealed_guard.SealedError):
-                guard.check(Path(temporary) / "ordinary.txt")
 
     def test_configured_roots_require_a_regular_exact_sentinel(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -309,7 +302,7 @@ class SealedGuardTests(unittest.TestCase):
             err = io.StringIO()
             real = sealed_guard.Guard
             guard_patch = (mock.patch.object(sealed_guard, "Guard", lambda: real(text=text, root=self.root))
-                           if text is not None else mock.patch.object(sealed_guard, "DEFAULT_DATA_ROOT", self.root))
+                           if text is not None else mock.patch.dict(os.environ, {"OPENATCA_DATA": str(self.root)}))
             with guard_patch:
                 with contextlib.redirect_stderr(err):
                     sealed_guard.production.__wrapped__()
