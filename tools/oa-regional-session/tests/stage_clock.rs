@@ -277,14 +277,25 @@ fn the_stage_clock_on_and_off_gives_identical_frames_and_evidence() {
             let inside: u64 = sample.stage_ns.iter().sum();
             assert!(inside > 0);
             assert!(inside <= sample.step_ns);
-            // The two stages every step runs.
+            // The stage every step runs.
             assert!(sample.stage_ns[stage_index(Stage::PrepareRows)] > 0);
-            assert!(sample.stage_ns[stage_index(Stage::Digest)] > 0);
+            // The frame is drawn and digested once, by the controls redraw: the finish's own
+            // raster and digest stages run only where there is no scope to draw.
+            assert_eq!(
+                sample.stage_ns[stage_index(Stage::Digest)] > 0,
+                !render,
+                "Digest render {render}"
+            );
+            assert_eq!(
+                sample.stage_ns[stage_index(Stage::DigestControls)] > 0,
+                render,
+                "DigestControls render {render}"
+            );
             // The stages a drawn run with terrain adds, and that a plain run leaves at zero.
             for stage in [
                 Stage::ScopeBuild,
                 Stage::Declutter,
-                Stage::Raster,
+                Stage::RasterControls,
                 Stage::Msaw,
             ] {
                 assert_eq!(
