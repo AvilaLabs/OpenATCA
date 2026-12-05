@@ -252,6 +252,45 @@ pub struct PassCounts {
     /// Of those, the blocks whose flag could not be used because a block placed before them
     /// differed from the pass before (the symbols were the same).
     pub flag_lost_to_placed: u32,
+    /// Candidate places tested for "every place taken", places tested for a clear one, and
+    /// places scored (the shortened block's placement): counts of the questions asked of the
+    /// scene, the same on every run.
+    pub taken_probes: u32,
+    pub clear_probes: u32,
+    pub scored_probes: u32,
+    /// Nanoseconds of the pass in the whole, in the "every place taken" test and in choosing the
+    /// block (clear place, shortening); zero unless the recorder is on.
+    pub pass_ns: u64,
+    pub taken_ns: u64,
+    pub choose_ns: u64,
+}
+
+impl PassCounts {
+    pub const ZERO: PassCounts = PassCounts {
+        groups: 0,
+        skipped_by_kept_flag: 0,
+        taken_afresh: 0,
+        flagged_before: 0,
+        flag_lost_to_placed: 0,
+        taken_probes: 0,
+        clear_probes: 0,
+        scored_probes: 0,
+        pass_ns: 0,
+        taken_ns: 0,
+        choose_ns: 0,
+    };
+}
+
+/// The clock for a timed piece of a pass: `Some` when the recorder is on.
+pub fn clock() -> Option<Instant> {
+    is_enabled().then(Instant::now)
+}
+
+/// Nanoseconds since `clock()` returned `start`; zero for a clock that was off.
+pub fn since_ns(start: Option<Instant>) -> u64 {
+    start.map_or(0, |at| {
+        u64::try_from(at.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    })
 }
 
 /// What the tracker's shadow scans of one step did: confirmed tracks passed over by the reach
@@ -265,7 +304,7 @@ pub struct ShadowCounts {
 thread_local! {
     static SHADOW: Cell<ShadowCounts> = const { Cell::new(ShadowCounts { skipped: 0, full: 0 }) };
     static PASSES: Cell<([PassCounts; PASS_SLOTS], usize)> =
-        const { Cell::new(([PassCounts { groups: 0, skipped_by_kept_flag: 0, taken_afresh: 0, flagged_before: 0, flag_lost_to_placed: 0 }; PASS_SLOTS], 0)) };
+        const { Cell::new(([PassCounts::ZERO; PASS_SLOTS], 0)) };
 }
 
 /// Records one declutter pass of this step. Off, this does nothing.

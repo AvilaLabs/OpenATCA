@@ -61,6 +61,26 @@ struct Entry {
 
 /// The index. `heads` holds, for each kind and cell, the newest entry of a chain through
 /// `entries`; both are allocated at construction and never grow.
+/// The places of one block that the view or a symbol takes: one bit for each candidate place, and
+/// the size of the block the bits were made for (a block of another size has other places).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlaceMask {
+    pub(crate) taken: u32,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+}
+
+impl PlaceMask {
+    /// The record of a block's places (`None`: not known this pass, which no block matches).
+    pub(crate) fn of(taken: Option<u32>, (width, height): (i32, i32)) -> Self {
+        Self {
+            taken: taken.unwrap_or(0),
+            width: if taken.is_some() { width } else { -1 },
+            height,
+        }
+    }
+}
+
 pub(crate) struct BlockGrid {
     heads: Vec<u32>,
     /// The summed-area table of the symbol boxes (see [`BlockGrid::add_symbol`]); empty when the
@@ -99,6 +119,11 @@ pub(crate) struct BlockGrid {
     /// fills; grown on first use, never beyond the pass's group count.
     pub(crate) prev_placed: Vec<TextBounds>,
     pub(crate) spare_placed: Vec<TextBounds>,
+    /// The places of each block (in the pass's block order) taken by the view or a symbol, as the
+    /// last finished pass knew them, and the list that pass's successor fills; kept for a pass
+    /// with the same symbols and view (the table was kept).
+    pub(crate) prev_masks: Vec<PlaceMask>,
+    pub(crate) spare_masks: Vec<PlaceMask>,
     /// Tests: place every block as if no block were known to have a symbol on all its candidate
     /// places.
     #[cfg(test)]
@@ -204,6 +229,8 @@ impl BlockGrid {
             rows: 1,
             prev_placed: Vec::new(),
             spare_placed: Vec::new(),
+            prev_masks: Vec::new(),
+            spare_masks: Vec::new(),
             #[cfg(test)]
             exhaustive: false,
             #[cfg(test)]
