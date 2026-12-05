@@ -796,14 +796,25 @@ This check is a library. No product binary runs it yet, and it never removes or 
     figures are the test's. Two aircraft too close for the radars' plot noise and bias are not seen (seen from
     radars 226 NM away, nothing under about 1 NM); the report in `crates/oa-track/tests/radar_split.rs` gives the
     rates. The flag is above the low byte, so the canonical row, the output digest and spill files don't hold it.
-  - **Evidence (5 Dec 2026).** Measured when the detector was told of every plot offered to the track, applied or
-    not, and not yet measured again with applied plots only. At 10,500 targets and 64 radars over 180 s on 3 seeds, no track was flagged, so no
-    single aircraft was flagged in about 20,600 radar-only track-minutes; with 20 close radar-only pairs planted at
-    0.3, 0.5, 1 and 1.5 NM, near and far, all 480 pairs kept two tracks, so none needed the flag. In the 672-cell
-    study (200 seeds each) a lone aircraft was flagged in 84 of 9,600 runs (0.9%, worst a turn with radar error
-    near the radars, 47 of 800), and the flag showed on 2,982 of the 33,538 runs where one track stood for two
-    aircraft (8.9%). The rest are pairs whose plots lie inside the radars' noise and bias; it is a hint, not a
-    detector of every merged pair.
+  - **Evidence (5 Dec 2026).** Measured with the detector told of every plot offered to the track, applied or
+    not (before), and again with applied plots only (after), by the same `radar_split_report` on GitHub (2 seed
+    sets of 200 runs per cell, 88 cells, flagging only; before run 47550207280, after run 47550216501). Lone
+    aircraft (single, turn, turn 3, climb and crossing, radar bias x0, x1 and x2, 12,000 runs): the flag rose in 8
+    runs before and in 8 after (0.07%). Two aircraft on one track (pairs 100 m to 1.5 NM and 2778 m apart, 5,600
+    runs): the flag rose in 901 before (16.1%) and 709 after (12.7%). The loss is where the second aircraft's
+    plots are refused by the tracker's gate and so no longer reach the detector: the pair 926 m apart seen by the
+    near radars, 95 of 200 runs before and 1 after (first seed set), and the pair 2778 m apart seen by the far
+    radars, 137 before and 123 after; the pair 556 m apart near is 200 of 200 in both. In the 300-target
+    mixed world (240 s, 64 radars) no track-scan was over the threshold, before or after; with 20 planted pairs
+    the scans over the threshold in flagging mode were 1,649 of 59,304 before and 1,449 after (runs 47550214060
+    and 47550223529), and the pairs on one key stayed 13 of 20 with the detector off or flagging. The per-track
+    tag-alert report (`tag_alerts_report`, 100 runs per cell) is the same before and after, with no tagged
+    track in either. Before this change, at 10,500 targets and 64 radars over 180 s on 3 seeds no track was
+    flagged, so no single aircraft was flagged in about 20,600 radar-only track-minutes, and in the 672-cell
+    study (200 seeds each) a lone aircraft was flagged in 84 of 9,600 runs (0.9%) and the flag showed on 2,982 of
+    the 33,538 runs where one track stood for two aircraft (8.9%); those two studies have not been run again. The
+    rest are pairs whose plots lie inside the radars' noise and bias; it is a hint, not a detector of every
+    merged pair.
 - **OA-TRK-430** A tracker output table made with `output_new_with_meas` carries one more column, `meas_ns`, with one
   entry per row: the time of the newest measurement the tracker applied to the track when it wrote the row, taken
   from the track's own last-update time. A measurement the tracker refused (position gate, plausibility, a failed
