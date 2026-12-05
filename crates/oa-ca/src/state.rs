@@ -148,6 +148,13 @@ const MIN_VOLUME_H_M: f64 = 926.0;
 const MIN_VOLUME_V_FT: f64 = 200.0;
 const NS_PER_S: f64 = 1.0e9;
 
+/// The 95 % radius cap of the production alert configurations, metres: the largest the
+/// configuration check allows, a tenth of the solver's radius bound. A track's radius above it is
+/// held to it and counted (`CycleStats::r95_clamped`). Every production configuration reads this
+/// one value; 100 km covers the radii of the real recorded hour but for 55 of 6,266 row-frames
+/// (OA-CA-004).
+pub const R95_CAP_M: f64 = MAX_RADIUS_M / 10.0;
+
 // The proofs of the solvers (`solve`, proofs module) hold for inputs within the bounds stated
 // there. What the configuration check and the row check allow must be inside them, so each proof's
 // input assumption is met by the production values: a relative velocity component is at most
@@ -156,7 +163,7 @@ const NS_PER_S: f64 = 1.0e9;
 // allowances for a coasting track.
 const _: () = {
     assert!(2.0 * MAX_SPEED_LIMIT_MPS <= MAX_REL_SPEED_MPS);
-    assert!(MAX_VOLUME_H_M + 2.0 * (MAX_RADIUS_M / 10.0) <= MAX_RADIUS_M);
+    assert!(MAX_VOLUME_H_M + 2.0 * R95_CAP_M <= MAX_RADIUS_M);
     assert!(2.0 * MAX_ABS_ALT_FT <= MAX_ALT_FT);
     assert!(MAX_VOLUME_V_FT + 2.0 * COAST_V_ALLOWANCE_FT <= MAX_ALT_FT);
 };
@@ -241,7 +248,7 @@ pub fn ca_check(c: &CaConfig) -> Result<(), &'static str> {
     if !(pos(c.max_speed_mps) && c.max_speed_mps <= MAX_SPEED_LIMIT_MPS) {
         return Err("max_speed_mps");
     }
-    if !(pos(c.r95_cap_m) && c.r95_cap_m <= MAX_RADIUS_M / 10.0) {
+    if !(pos(c.r95_cap_m) && c.r95_cap_m <= R95_CAP_M) {
         return Err("r95_cap_m");
     }
     if !(c.grid_band_m.is_finite() && (1_000.0..=MAX_COORD_M).contains(&c.grid_band_m)) {
@@ -489,7 +496,7 @@ mod checkpoint_tests {
             work_budget: 100_000,
             eval_budget: 10_000,
             max_speed_mps: 700.0,
-            r95_cap_m: 20_000.0,
+            r95_cap_m: crate::R95_CAP_M,
             grid_band_m: 10_000.0,
             default_volume: volume,
             volumes: [volume; MAX_VOLUMES],
