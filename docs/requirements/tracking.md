@@ -542,11 +542,33 @@
   the ambiguity and pair-lookup passes are one pass over the pairs, so 20,000 plots over 20,000 tracks are
   associated in under 3 s in a debug build (the quadratic scans took over 3 s of that alone and grow with
   the square), and a call that finds no input ready does not scan the queue.
-- **OA-TRK-074** Radar registration uses a reference aircraft only after it has made several residuals and
-  at least four distinct references are current, and only when its mean residual agrees with the median of
-  the others'; a few references that misreport their position (two of twelve, 250 m) do not move the
-  estimate, which stays within 10 m and 0.015 degree of the truth, and two references alone teach nothing.
-  Through the fusion layer, two of eight ADS-B aircraft displaced 200 m leave the estimate within 20 m.
+- **OA-TRK-074** Radar registration uses a reference aircraft only after it has made five residuals
+  (`REG_STABLE_SCANS`) whose spread, the plot against its ADS-B position, is within three times the
+  residual's own standard deviation, so that a reference whose position drifts or jumps against the
+  radar's plots never counts; at least four distinct such references must be current, and a reference is
+  used only when its mean residual agrees with the median of the others'. A few references that misreport
+  their position (two of twelve, 250 m) do not move the estimate, which stays within 10 m and 0.015
+  degree of the truth, and two references alone teach nothing. Through the fusion layer, two of eight
+  ADS-B aircraft displaced 200 m leave the estimate within 20 m.
+  - **A majority that lies the same.** References displaced by one common amount have no spread and
+    agree with each other, so the tests above cannot refuse them. An update that would move the
+    estimate by more than three of its own standard deviations while two new radar-only tracks have
+    appeared on that radar within 120 s is not applied; a large move kept while none were about is
+    taken back, to the estimate before it, if two appear after it within ten minutes. Either raises the
+    suspect state of the radar, counted, and no update is applied until `reg_clear_suspect` is called;
+    the estimate stays the last good one, and the published history repeats it. Once an axis has been
+    in use for an hour with a deviation of 10 m (0.02 degree), it moves at most 2 m (0.002 degree) a
+    minute from where it stood at the start of the minute, and each step cut back is counted. The 2 m is
+    a guess, eight times the model's one-sigma drift of 0.25 m a minute; no measured radar bias history
+    exists here. A realigned radar is followed at that rate after the hour, and not at all while the
+    state is suspect.
+  - **Through the fusion layer.** Five of eight reference aircraft displaced 1 km outward leave the
+    published bias at its prior (the 80 m bias is not learned; the radar-only track is as far off as
+    with registration off, 49 m east and 75 m north against 44 m and 81 m, and no persistent ghost track
+    appears where six do with it off); at 2 km no residual is used; a lie growing 50 m a minute to 2 km
+    over forty minutes leaves the bias at 48 m against 80 m, the radar-only track within 30 m of its
+    registration-off error. Without the new limits the 1 km lie pulled the bias to -893 m and displaced
+    the radar-only track by 959 m.
 - **OA-TRK-075** A step change of a radar's bias (a realignment, 50 m and 0.05 degree to 200 m and 0.2
   degree) is followed within a few scans of the references: a CUSUM over the residuals that passed the
   agreement test restarts the estimate at their mean, counted and published with each estimate; an honest
