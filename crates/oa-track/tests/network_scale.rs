@@ -48,6 +48,8 @@ fn design_b(f: &mut oa_track::fusion::Fusion) {
         oa_track::fusion::fusion_set_local_maybe(f);
         // 2: the gate as well (a radar pair is split only while calibrated, with the table guard).
         oa_track::fusion::fusion_set_local_gated(f, mode == 2);
+        // 3: plots fused unless the track is contested.
+        oa_track::fusion::fusion_set_local_contested(f, mode == 3);
     }
 }
 
@@ -987,6 +989,47 @@ fn b_gated_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
 fn b_gated_noisy_twins_are_not_starved_of_plots() {
     let seeds = twin_seeds();
     DESIGN_B.with(|d| d.set(2));
+    let mut bad = Vec::new();
+    for seed in seeds {
+        let (x, y) = scatter_start(seed);
+        let r = noisy_run(&[noisy_flight(x, y)]);
+        let g = internal_gaps(&r.assign);
+        let worst = g.values().map(|v| v.0).fold(0, i64::max);
+        if worst > TWIN_GAP_MAX_NS {
+            bad.push(format!(
+                "seed {seed}: {} keys, longest gap {:.1} s, limit {} s",
+                g.len(),
+                worst as f64 / 1e9,
+                TWIN_GAP_MAX_NS / NS
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The three starvation tests with plots fused unless the track is contested (`DESIGN_B` 3).
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, contested gate and may-be-two on: run on GitHub with --ignored"]
+fn b_contested_twins_of_one_aircraft_are_not_starved_of_plots() {
+    DESIGN_B.with(|d| d.set(3));
+    starvation_twins_of_one_aircraft_are_not_starved_of_plots();
+}
+
+// REQ: OA-TRK-076, OA-TRK-175
+#[test]
+#[ignore = "known limit, contested gate and may-be-two on: run on GitHub with --ignored"]
+fn b_contested_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
+    DESIGN_B.with(|d| d.set(3));
+    starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes();
+}
+
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, contested gate and may-be-two on: run on GitHub with --ignored"]
+fn b_contested_noisy_twins_are_not_starved_of_plots() {
+    let seeds = twin_seeds();
+    DESIGN_B.with(|d| d.set(3));
     let mut bad = Vec::new();
     for seed in seeds {
         let (x, y) = scatter_start(seed);

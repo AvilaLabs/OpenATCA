@@ -86,6 +86,10 @@ struct LocalTrack {
     born: bool,
     near_n: u8,
     near: [u32; BIRTH_NEAR_MAX],
+    /// Contested (mode 7): another track, not its own twin, was within the pair gate in the last
+    /// [`CONTEST_HOLD_NS`].
+    contested: bool,
+    last_other_ns: i64,
 }
 
 impl LocalTrack {
@@ -104,6 +108,8 @@ impl LocalTrack {
             born: false,
             near_n: 0,
             near: [NO_ADDR; BIRTH_NEAR_MAX],
+            contested: false,
+            last_other_ns: i64::MIN,
         }
     }
 
@@ -144,6 +150,11 @@ pub(super) struct LocalState {
     /// Plots are split into local tracks only for a calibrated radar pair, and only while live
     /// tracks are under [`GATE_TABLE_SHARE`] of the table ([`fusion_set_local_gated`]).
     gate: bool,
+    /// Plots stay fused unless the track is contested ([`fusion_set_local_contested`]).
+    contest: bool,
+    contest_c: ContestStats,
+    /// Keys with another aircraft's track in the pair gate, this pass.
+    near_keys: Vec<u32>,
     /// The pass now running is a forced one (a track was just confirmed): it makes no "apart"
     /// latch, as the new track's few plots would latch a pair of one aircraft distinct for life.
     forcing: bool,
@@ -336,7 +347,34 @@ pub struct LocalStats {
     pub maybe: MaybeStats,
     /// The gate's decisions (see [`fusion_set_local_gated`]).
     pub gate: GateStats,
+    /// The contested gate's counters (see [`fusion_set_local_contested`]).
+    pub contest: ContestStats,
 }
+
+/// What the contested gate counted. All zero while it is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ContestStats {
+    /// Tracks contested after the last pass, and the most at any pass.
+    pub now: u64,
+    pub peak: u64,
+    /// Tracks that became contested, and that stopped being.
+    pub entries: u64,
+    pub exits: u64,
+    /// Local tracks joined back when a contest ended.
+    pub joined_back: u64,
+    /// Decisions: plots withheld (split), left fused because the track was not contested, and
+    /// left fused because live tracks were at or over the table share.
+    pub split: u64,
+    pub fused_uncontested: u64,
+    pub refused_table: u64,
+    /// Neighbour checks not made because a pass used up its budget.
+    pub checks_refused: u64,
+}
+
+/// The time a track stays contested after the last other aircraft's track within the pair gate.
+const CONTEST_HOLD_NS: i64 = 10_000_000_000;
+/// Neighbour checks at most in one contest sweep.
+const CONTEST_CHECKS_MAX: usize = 4_000_000;
 
 /// What the gate decided, per track and radar and bucket in which the radar's plots met a track
 /// of another radar. All zero while the gate is off.
@@ -375,6 +413,9 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
             count: None,
             maybe: None,
             gate: false,
+            contest: false,
+            contest_c: ContestStats::default(),
+            near_keys: Vec::new(),
             forcing: false,
             live: core::cell::Cell::new(0),
             gate_n: [const { core::cell::Cell::new(0) }; 3],
@@ -885,6 +926,12 @@ pub fn fusion_local_stats(f: &Fusion) -> LocalStats {
             refused: s.refused,
             cal: s.cal.as_ref().map_or_else(CalStats::default, |c| c.c),
             count: s.count.as_ref().map_or_else(CountStats::default, |c| c.c),
+            contest: ContestStats {
+                split: s.gate_n[0].get(),
+                fused_uncontested: s.gate_n[1].get(),
+                refused_table: s.gate_n[2].get(),
+                ..s.contest_c
+            },
             gate: GateStats {
                 split: s.gate_n[0].get(),
                 fused_uncalibrated: s.gate_n[1].get(),
@@ -916,14 +963,27 @@ pub(super) fn local_withholds(f: &Fusion, key: u32, radar: usize) -> bool {
     if e.has(r) {
         return false;
     }
-    if !st.gate {
-        return true;
-    }
     let bump = |i: usize| {
         if let Some(c) = st.gate_n.get(i) {
             c.set(c.get().saturating_add(1));
         }
     };
+    if st.contest {
+        if !e.contested {
+            bump(1);
+            return false;
+        }
+        let limit = f.cfg.tracker.max_tracks;
+        if st.live.get().saturating_mul(10) >= limit.saturating_mul(GATE_TABLE_TENTHS) {
+            bump(2);
+            return false;
+        }
+        bump(0);
+        return true;
+    }
+    if !st.gate {
+        return true;
+    }
     // Split only a calibrated pair; until then, and when calibration is lost, fuse as without
     // local tracks.
     let (lo, hi) = if e.owner < r {
@@ -958,6 +1018,19 @@ pub(super) fn local_withholds(f: &Fusion, key: u32, radar: usize) -> bool {
 pub fn fusion_set_local_gated(f: &mut Fusion, on: bool) {
     if let Some(st) = f.local.as_mut() {
         st.gate = on && st.cal.is_some();
+    }
+}
+
+/// Turns the contested gate on, after [`fusion_set_local_tracks`] (and, for the join and the
+/// may-be-two group, [`fusion_set_local_calibrated`] and [`fusion_set_local_maybe`]): a radar-only
+/// track's plots stay fused as without local tracks unless the track is contested, that is, a
+/// track that is not its own twin (another owner within the join distance) is within the pair
+/// gate, or was in the last 10 s. While contested each radar keeps a local track of its own, as
+/// with local tracks on, while live tracks are under nine tenths of the table. When a contest
+/// ends the twins are joined back, the oldest key keeping the track. Off unless called.
+pub fn fusion_set_local_contested(f: &mut Fusion, on: bool) {
+    if let Some(st) = f.local.as_mut() {
+        st.contest = on;
     }
 }
 
@@ -1065,6 +1138,10 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
         }
     }
     st.pts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut ended: Vec<u32> = Vec::new();
+    if st.contest {
+        contest_sweep(st, now_ns, &mut ended);
+    }
     if st.maybe.is_some() {
         note_births(st, now_ns);
     }
@@ -1113,11 +1190,106 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
             }
         }
     }
+    // A contest that ended: the twins of the track are joined back, the oldest key keeping it.
+    for k in &ended {
+        let Some(&(xa, ya, _)) = st.pts.iter().find(|p| p.2 == *k) else {
+            continue;
+        };
+        let owner = st.table.get(k).map_or(NO_RADAR, |e| e.owner);
+        let twins: Vec<u32> = st
+            .pts
+            .iter()
+            .filter(|(xb, yb, kb)| {
+                kb != k
+                    && oa_ieee::sqrt((xb - xa) * (xb - xa) + (yb - ya) * (yb - ya)) <= st.join_m
+                    && st
+                        .table
+                        .get(kb)
+                        .is_some_and(|e| e.owner != owner && !e.has(owner))
+            })
+            .map(|p| p.2)
+            .collect();
+        for t in twins {
+            let (older, younger) = if *k < t { (*k, t) } else { (t, *k) };
+            joins.push((older, younger));
+            st.contest_c.joined_back = st.contest_c.joined_back.saturating_add(1);
+        }
+    }
     for (older, younger) in joins {
         join(f, st, older, younger);
     }
     if st.maybe.is_some() {
         maybe_finish(f, st, now_ns);
+    }
+}
+
+/// The contested sweep of a pass over the tracks sorted by east position: marks the tracks with
+/// another aircraft's track in the pair gate, sets each track's contested flag (kept
+/// [`CONTEST_HOLD_NS`] after the last such neighbour) and counts entries and exits. The keys whose
+/// contest ended go to `ended`. A neighbour of another owner within the join distance is the
+/// track's own twin and does not contest it.
+fn contest_sweep(st: &mut LocalState, now_ns: i64, ended: &mut Vec<u32>) {
+    st.near_keys.clear();
+    let gate = CAL_GATE_M;
+    let mut checks = 0usize;
+    'sweep: for i in 0..st.pts.len() {
+        let Some(&(xa, ya, ka)) = st.pts.get(i) else {
+            continue;
+        };
+        let oa = st.table.get(&ka).map_or(NO_RADAR, |e| e.owner);
+        for j in (i + 1)..st.pts.len() {
+            let Some(&(xb, yb, kb)) = st.pts.get(j) else {
+                break;
+            };
+            if xb - xa > gate {
+                break;
+            }
+            checks += 1;
+            if checks > CONTEST_CHECKS_MAX {
+                st.contest_c.checks_refused = st.contest_c.checks_refused.saturating_add(1);
+                break 'sweep;
+            }
+            if (yb - ya).abs() > gate {
+                continue;
+            }
+            let d = oa_ieee::sqrt((xb - xa) * (xb - xa) + (yb - ya) * (yb - ya));
+            if d > gate {
+                continue;
+            }
+            let ob = st.table.get(&kb).map_or(NO_RADAR, |e| e.owner);
+            if oa != ob && d <= st.join_m {
+                continue;
+            }
+            st.near_keys.push(ka);
+            st.near_keys.push(kb);
+        }
+    }
+    st.near_keys.sort_unstable();
+    st.near_keys.dedup();
+    let keys: Vec<u32> = st.pts.iter().map(|p| p.2).collect();
+    let mut now_n = 0u64;
+    for k in keys {
+        let near = st.near_keys.binary_search(&k).is_ok();
+        let Some(e) = st.table.get_mut(&k) else {
+            continue;
+        };
+        if near {
+            e.last_other_ns = now_ns;
+        }
+        let contested = now_ns.saturating_sub(e.last_other_ns) <= CONTEST_HOLD_NS;
+        if contested && !e.contested {
+            st.contest_c.entries = st.contest_c.entries.saturating_add(1);
+        }
+        if !contested && e.contested {
+            st.contest_c.exits = st.contest_c.exits.saturating_add(1);
+            ended.push(k);
+        }
+        e.contested = contested;
+        now_n += u64::from(contested);
+    }
+    st.contest_c.now = now_n;
+    if now_n > st.contest_c.peak {
+        st.contest_c.peak = now_n;
     }
 }
 

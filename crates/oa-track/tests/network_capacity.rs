@@ -544,8 +544,12 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fus
     if mode >= 4 {
         oa_track::fusion::fusion_set_local_calibrated(&mut f, 8, 0.25 * 1852.0);
     }
-    if mode >= 5 {
+    if mode == 5 || mode == 6 {
         oa_track::fusion::fusion_set_local_gated(&mut f, true);
+    }
+    if mode == 7 {
+        oa_track::fusion::fusion_set_local_maybe(&mut f);
+        oa_track::fusion::fusion_set_local_contested(&mut f, true);
     }
     if mode == 4 || mode == 6 {
         oa_track::fusion::fusion_set_local_maybe(&mut f);
@@ -2347,6 +2351,10 @@ fn fdist(v: &mut [f64]) -> String {
 /// each of `snaps` the live tracks by kind, per target, the extras and the missing targets, with
 /// the position error by kind of track. Text.
 fn diag_counts(mode: u8, limit: usize, reg: bool, snaps: &[i64]) -> String {
+    diag_counts_seed(mode, limit, reg, 0xC0FFEE, snaps)
+}
+
+fn diag_counts_seed(mode: u8, limit: usize, reg: bool, seed: u64, snaps: &[i64]) -> String {
     use std::sync::atomic::Ordering::Relaxed;
     let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
     SPLIT_MODE.store(mode, Relaxed);
@@ -2354,7 +2362,7 @@ fn diag_counts(mode: u8, limit: usize, reg: bool, snaps: &[i64]) -> String {
     REG_ON.store(reg, Relaxed);
     let (n, run_s) = (10_500usize, 180i64);
     let w = world(SITES, COLS);
-    let ts = build_targets(n, 0xC0FFEE);
+    let ts = build_targets(n, seed);
     let mut feed = build_feed(&w, &ts, run_s);
     let mut f = capacity_fusion(&w.sites, false);
     let mut out = big_output();
@@ -2548,8 +2556,8 @@ fn diag_counts(mode: u8, limit: usize, reg: bool, snaps: &[i64]) -> String {
         );
         let l = oa_track::fusion::fusion_local_stats(&f);
         text += &format!(
-            "   local: joins {} unjoins {} refused {} calibrated pairs now {} maybe {:?}\n   cal {:?}\n   gate {:?}\n",
-            l.joins, l.unjoins, l.refused, cal_now.len(), l.maybe, l.cal, l.gate
+            "   local: joins {} unjoins {} refused {} calibrated pairs now {} maybe {:?}\n   cal {:?}\n   gate {:?}\n   contest {:?}\n",
+            l.joins, l.unjoins, l.refused, cal_now.len(), l.maybe, l.cal, l.gate, l.contest
         );
     }
     let mut firsts: Vec<i64> = first_cal.values().copied().collect();
@@ -2612,3 +2620,25 @@ diag_case!(diag_m5_regon, 5, true);
 diag_case!(diag_m6_regon, 6, true);
 diag_case!(diag_m5_regoff, 5, false);
 diag_case!(diag_m6_regoff, 6, false);
+
+macro_rules! diag_seed_case {
+    ($name:ident, $mode:expr, $reg:expr, $seed:expr) => {
+        #[test]
+        #[ignore = "report: one 10,500-target run, always fails to print"]
+        fn $name() {
+            panic!(
+                "{}",
+                diag_counts_seed($mode, 12_288, $reg, $seed, &[72, 120, 180])
+            );
+        }
+    };
+}
+diag_case!(diag_m7_regon, 7, true);
+diag_case!(diag_m7_regoff, 7, false);
+diag_seed_case!(diag_m0_regon_seed1, 0, true, 0x1111);
+diag_seed_case!(diag_m0_regon_seed2, 0, true, 0x2222);
+diag_seed_case!(diag_m0_regoff_seed0, 0, false, 0xC0FFEE);
+diag_seed_case!(diag_m0_regoff_seed1, 0, false, 0x1111);
+diag_seed_case!(diag_m0_regoff_seed2, 0, false, 0x2222);
+diag_seed_case!(diag_m7_regon_seed1, 7, true, 0x1111);
+diag_seed_case!(diag_m7_regon_seed2, 7, true, 0x2222);

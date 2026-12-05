@@ -70,6 +70,8 @@ enum Mode {
     Count(u16),
     /// The calibrated join (this many plots in a window) with the may-be-two group on top.
     Maybe(usize),
+    /// [`Mode::Maybe`] with plots fused unless the track is contested (mode 7 of the capacity runs).
+    Contested(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -552,6 +554,12 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(3.0);
             oa_track::fusion::fusion_set_local_count(&mut f, n, gate_nm * NM, |_, _, _, _| true);
+        }
+        Mode::Contested(win) => {
+            fusion_set_local_tracks(&mut f, true, 0.25 * NM);
+            oa_track::fusion::fusion_set_local_calibrated(&mut f, win, 0.25 * NM);
+            oa_track::fusion::fusion_set_local_maybe(&mut f);
+            oa_track::fusion::fusion_set_local_contested(&mut f, true);
         }
         Mode::Maybe(win) => {
             fusion_set_local_tracks(&mut f, true, 0.25 * NM);
@@ -1543,6 +1551,7 @@ fn local_tracks_report() {
                     "free" => Mode::Free,
                     "reg" => Mode::LocalReg(400.0),
                     "maybe" => Mode::Maybe(8),
+                    "contested" => Mode::Contested(8),
                     v if v.starts_with("count") => Mode::Count(v[5..].parse().unwrap()),
                     v if v.starts_with("cal") => Mode::Cal(v[3..].parse().unwrap()),
                     v => Mode::Local(v.parse().unwrap()),
