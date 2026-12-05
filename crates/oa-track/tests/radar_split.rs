@@ -360,12 +360,10 @@ const NO_ERRS: Errs = Errs {
 
 /// The radar's plots of aircraft `label`, every `period_s` from 10 s plus `offset_ns`, `delay` scans
 /// later for a delayed aircraft, to 300 s, with the radar's noise and bias.
-#[allow(clippy::too_many_arguments)]
 fn plots_of(
     w: &World,
     c: &Cell,
-    site: usize,
-    label: u32,
+    (site, label): (usize, u32),
     (offset_ns, delay): (i64, i64),
     bias: (f64, f64),
     e: &Errs,
@@ -413,9 +411,50 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
     run_with(c, seed, mode, false)
 }
 
-/// [`run`], optionally keeping a per-second trace of a Converge run.
-#[allow(clippy::too_many_lines)]
-fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
+/// One second's ADS-B reports of the registration cells' reference neighbours.
+fn feed_neighbours(f: &mut Fusion, w: &World, c: &Cell, until: i64, rng: &mut Rng) {
+    for k in 0..neigh() {
+        let toa = until - NS / 2;
+        let (x, y, alt) = truth(w, c, 100 + k, toa as f64 / 1e9);
+        let (lat, lon) =
+            unproject(&w.frame, x + 5.0 * rng.normal(), y + 5.0 * rng.normal()).unwrap();
+        let var = 10.0f32 * 10.0;
+        oa_track::fusion::fusion_adsb(
+            f,
+            &oa_track::Measurement {
+                toa_ns: toa,
+                pos_cov_m2: [var, 0.0, var],
+                vel_cov_m2s2: [0.0; 3],
+                vel_east_mps: 0.0,
+                vel_north_mps: 0.0,
+                lat_e7: oa_track::to_e7(lat).unwrap(),
+                lon_e7: oa_track::to_e7(lon).unwrap(),
+                alt_ft: alt,
+                vrate_fpm: oa_track::NONE_I32,
+                addr: NEIGH_ADDR + 100 + k,
+                alt_quant_ft: 25,
+                sensor: 900,
+                ident: oa_track::NO_IDENT,
+                flags: 0,
+                category: 0,
+                vel_lag_s: 0.0,
+            },
+        );
+    }
+}
+
+/// A cell's world, its random stream after the draws, its plots, each radar's bias and errors,
+/// and the labels of its aircraft.
+struct Setup {
+    w: World,
+    rng: Rng,
+    plots: Vec<Vec<RadarPlot>>,
+    bias: Vec<(f64, f64)>,
+    errs: Vec<Errs>,
+    labels: &'static [u32],
+}
+
+fn setup(c: &Cell, seed: u64) -> Setup {
     let mut w = world(16, 8);
     let mut rng = Rng::from_seed(seed);
     let radars = [c.pair.0, c.pair.1];
@@ -473,9 +512,8 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             let delay = i64::from(label == 1 && c.kind == Kind::Pair);
             plots[site].extend(plots_of(
                 &w,
-                &c,
-                site,
-                label,
+                c,
+                (site, label),
                 (off, delay),
                 bias[i],
                 &errs[i],
@@ -486,9 +524,8 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             for k in 0..neigh() {
                 plots[site].extend(plots_of(
                     &w,
-                    &c,
-                    site,
-                    100 + k,
+                    c,
+                    (site, 100 + k),
                     (off, 0),
                     bias[i],
                     &errs[i],
@@ -499,7 +536,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         if joiner && i == 0 {
             let from = sim().join_at.unwrap_or(0) * NS;
             plots[site].extend(
-                plots_of(&w, &c, site, 2, (off, 0), bias[i], &errs[i], &mut rng)
+                plots_of(&w, c, (site, 2), (off, 0), bias[i], &errs[i], &mut rng)
                     .into_iter()
                     .filter(|p| p.time_ns >= from),
             );
@@ -507,6 +544,28 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         degrade(&mut plots[site], i, &mut rng);
         plots[site].sort_by_key(|p| p.time_ns);
     }
+    Setup {
+        w,
+        rng,
+        plots,
+        bias,
+        errs,
+        labels,
+    }
+}
+
+/// [`run`], optionally keeping a per-second trace of a Converge run.
+#[allow(clippy::too_many_lines)]
+fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
+    let Setup {
+        w,
+        mut rng,
+        plots,
+        bias,
+        errs,
+        labels,
+    } = setup(&c, seed);
+    let radars = [c.pair.0, c.pair.1];
     let run_s = if matches!(c.kind, Kind::Converge | Kind::Lone) {
         420
     } else {
@@ -547,34 +606,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             next[si] = to;
         }
         if c.reg {
-            for k in 0..neigh() {
-                let toa = until - NS / 2;
-                let (x, y, alt) = truth(&w, &c, 100 + k, toa as f64 / 1e9);
-                let (lat, lon) =
-                    unproject(&w.frame, x + 5.0 * rng.normal(), y + 5.0 * rng.normal()).unwrap();
-                let var = 10.0f32 * 10.0;
-                oa_track::fusion::fusion_adsb(
-                    &mut f,
-                    &oa_track::Measurement {
-                        toa_ns: toa,
-                        pos_cov_m2: [var, 0.0, var],
-                        vel_cov_m2s2: [0.0; 3],
-                        vel_east_mps: 0.0,
-                        vel_north_mps: 0.0,
-                        lat_e7: oa_track::to_e7(lat).unwrap(),
-                        lon_e7: oa_track::to_e7(lon).unwrap(),
-                        alt_ft: alt,
-                        vrate_fpm: oa_track::NONE_I32,
-                        addr: NEIGH_ADDR + 100 + k,
-                        alt_quant_ft: 25,
-                        sensor: 900,
-                        ident: oa_track::NO_IDENT,
-                        flags: 0,
-                        category: 0,
-                        vel_lag_s: 0.0,
-                    },
-                );
-            }
+            feed_neighbours(&mut f, &w, &c, until, &mut rng);
         }
         fusion_advance(&mut f, until, &mut out);
         if c.reg && [60, 120, 180, 300].contains(&sec) {

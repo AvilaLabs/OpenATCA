@@ -2186,3 +2186,96 @@ fn close_pair_each_seen_by_one_radar_report() {
     }
     panic!("{all}");
 }
+
+/// Read `name` from the environment as a number, decimal or `0x` hexadecimal.
+fn env_num(name: &str, default: u64) -> u64 {
+    std::env::var(name).ok().map_or(default, |v| {
+        v.strip_prefix("0x").map_or_else(
+            || v.parse().unwrap(),
+            |h| u64::from_str_radix(h, 16).unwrap(),
+        )
+    })
+}
+
+/// The duplicate radar-only tracks of one aircraft, the plots held, and the longest gap without
+/// an applied plot per radar flight, for one world (`N` targets, default 10,500; `SEED`; `RUN_S`,
+/// default 180). The fusion is the default one as on main. Report only; always fails, to print.
+// REQ: OA-TRK-291
+#[test]
+#[ignore = "report-only: duplicates, holds and plot gaps in the capacity world, always fails to print"]
+fn duplicates_holds_and_plot_gaps_report() {
+    let n = env_num("N", 10_500) as usize;
+    let seed = env_num("SEED", 0xC0FFEE);
+    let run_s = env_num("RUN_S", 180) as i64;
+    let w = world(SITES, COLS);
+    let ts = build_targets(n, seed);
+    let mut feed = build_feed(&w, &ts, run_s);
+    let run = run_world(&w, &ts, &mut feed, run_s, &[72, 96, run_s], true);
+    let d = run.diag.as_ref().unwrap();
+    let mut applied: BTreeMap<u32, Vec<i64>> = BTreeMap::new();
+    for i in 0..d.assign.key.len() {
+        applied
+            .entry(d.assign.label[i])
+            .or_default()
+            .push(d.assign.t_ns[i]);
+    }
+    // Per flight, the gaps between its applied plots from the first to the run's end.
+    let mut worst: Vec<(i64, usize, bool)> = Vec::new();
+    for (label, target) in feed.radar_target.iter().enumerate() {
+        let times = applied.get(&(label as u32)).cloned().unwrap_or_default();
+        let mut times = times;
+        times.sort_unstable();
+        let first = times.first().copied().unwrap_or(0);
+        let mut gap = 0;
+        let mut prev = first;
+        for &t in times.iter().skip(1).chain([&(run_s * NS)]) {
+            gap = gap.max(t - prev);
+            prev = t;
+        }
+        worst.push((
+            gap / NS,
+            *target,
+            matches!(ts[*target].kind, Kind::RadarOnly),
+        ));
+    }
+    let count_over = |lim: i64, only_radar: bool| {
+        worst
+            .iter()
+            .filter(|g| g.0 > lim && (!only_radar || g.2))
+            .count()
+    };
+    let max_of = |only_radar: bool| {
+        worst
+            .iter()
+            .filter(|g| !only_radar || g.2)
+            .map(|g| g.0)
+            .max()
+            .unwrap_or(0)
+    };
+    let radar_only = worst.iter().filter(|g| g.2).count();
+    let mut all = format!(
+        "##### {n} targets, seed {seed:#x}, {run_s} s\n{}",
+        size_line(n, &run)
+    );
+    all += &format!(
+        "duplicates: live extras {} (twin of a live aircraft {}); keys with plots of two flights {}\n",
+        run.identity.extra, run.identity.extra_twin_of_live, run.identity.multi_label_keys
+    );
+    all += &format!(
+        "plots: held {} forced {} unassigned {}\n",
+        run.stats.held, run.stats.held_forced, run.stats.unassigned
+    );
+    all += &format!(
+        "longest gap without an applied plot, radar flights {} (radar-only targets {radar_only}): max {} s (radar-only {} s); flights over 36 s {} (radar-only {}), over 48 s {} ({}), over 60 s {} ({})\n",
+        worst.len(),
+        max_of(false),
+        max_of(true),
+        count_over(36, false),
+        count_over(36, true),
+        count_over(48, false),
+        count_over(48, true),
+        count_over(60, false),
+        count_over(60, true),
+    );
+    panic!("\n{all}");
+}
