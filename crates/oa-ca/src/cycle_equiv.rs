@@ -1234,7 +1234,7 @@ fn the_window_of_a_track_that_is_not_fast_holds_every_pair_radius_it_can_be_in_a
 #[test]
 fn a_pair_of_the_heaviest_tracks_that_are_not_fast_is_found_at_the_edge_of_its_window() {
     // Forty fast tracks far to the north make the pair, a slow one and the heaviest of the rest
-    // (a 15 km 95 % radius), the tracks that are not fast: the window of the first is made for
+    // (an 8 km 95 % radius), the tracks that are not fast: the window of the first is made for
     // exactly this pair's radius. The second is 0.5 % beyond the radius, in the margin, at every
     // position in a cell, along a parallel and a meridian. The oracle finds it (the comparison
     // inside `both`); so must this.
@@ -1243,7 +1243,7 @@ fn a_pair_of_the_heaviest_tracks_that_are_not_fast_is_found_at_the_edge_of_its_w
         for step in 0..260 {
             let mut g = Lcg(43);
             let c = config();
-            let reach = 120.0 * (200.0 + 250.0) + 5_000.0 + 1_000.0 + 15_000.0;
+            let reach = 120.0 * (200.0 + 250.0) + 5_000.0 + 1_000.0 + 8_000.0;
             let d = reach * 1.005;
             let (la, lo) = (0.003 * f64::from(step), 0.0004 * f64::from(step));
             let per_deg = 111_194.9;
@@ -1256,7 +1256,7 @@ fn a_pair_of_the_heaviest_tracks_that_are_not_fast_is_found_at_the_edge_of_its_w
             let mut b = still(&mut g, lb, lc, 2, 9_000.0);
             a.r95_m = 1_000.0;
             a.vel_east_mps = 200.0;
-            b.r95_m = 15_000.0;
+            b.r95_m = 8_000.0;
             b.vel_east_mps = 250.0;
             let mut rows = vec![a, b];
             for k in 0..40u32 {
