@@ -212,6 +212,19 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   event-count limit, a receipt out of order, a sealed time, or a source time after its receipt still
   stops the run. The `run` command and operator replay follow this; the strict parser is
   unchanged.
+  - **Every reader.** The `stage` command, the recorded-hour reader (its check before the run and
+    its streaming pass alike) and the radar rows of a version-2 recording follow the same rule. A
+    radar row that does not parse is set aside as `RadarBadRow`, or as `RadarRowTooLong` when it is
+    over the 768-byte line limit, and is shown on the strip in the same way. Radar rows come first in
+    the list of 128, then the other rows, and the rest are counted.
+  - **Line numbers.** Every set-aside row and every message that names a line gives the line's number
+    in the file as read, counting the header and any radar rows, so a technician finds it in the file
+    they hold.
+  - **Stage report.** The `stage` command's report carries `rows_set_aside <n>` and one
+    `row_set_aside <line> <kind>` line for each row listed, and only when a row was set aside; the
+    report of a clean input is unchanged byte for byte.
+  - **Limits.** A single line that is not UTF-8 still stops the run, since each reader takes the whole
+    file as UTF-8.
 - **OA-REG-073** Every 5 frames the session runs the conflict probe over the active flights' 20-minute
   trajectories. It reports a pair in loss when the two flights are predicted within 9,260 m and 1,000 ft
   at the same instant. One cycle does at most a fixed amount of work, set from the measured cost of the
