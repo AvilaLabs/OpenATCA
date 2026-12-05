@@ -216,17 +216,25 @@ fn offset_ms(base_ns: i64, t_ns: i64) -> Option<i32> {
 /// A fit of one axis: the value at the evaluation time and its variance.
 type AxisFit = (f64, f64);
 
-/// Weighted least squares of `pts` = (dt s, value, variance) with a polynomial of `degree` (1 or
-/// 2) in dt: (value at dt = 0, its variance, chi-square, degrees of freedom).
+/// Weighted least squares of `pts` = (dt, value, variance) with a polynomial of `degree` (1 or 2)
+/// in dt: (value at dt = 0, its variance, chi-square, degrees of freedom). The value, variance
+/// and chi-square do not depend on the unit of dt (a scaled time axis spans the same
+/// polynomials), so the caller's milliseconds are used as they are.
+///
+/// A singular system (a determinant of zero, or NaN) needs no check of its own: the value, the
+/// chi-square or the variance then comes out as infinity or NaN and the last line refuses it; a
+/// determinant that rounds negative gives a variance that is not above zero.
 fn wls(pts: &[(f64, f64, f64)], degree: usize) -> Option<(f64, f64, f64, usize)> {
     let dof = pts.len().checked_sub(degree + 1)?;
     let (mut s0, mut s1, mut s2, mut s3, mut s4) = (0.0, 0.0, 0.0, 0.0, 0.0);
     let (mut r0, mut r1, mut r2) = (0.0, 0.0, 0.0);
     for &(dt, x, var) in pts {
-        if !(var > 0.0 && var.is_finite()) {
+        let w = 1.0 / var;
+        // Zero, negative, infinite and NaN variances all give a weight that is not a positive
+        // finite number.
+        if !(w > 0.0 && w.is_finite()) {
             return None;
         }
-        let w = 1.0 / var;
         let (d2, d3, d4) = (dt * dt, dt * dt * dt, dt * dt * dt * dt);
         s0 += w;
         s1 += w * dt;
@@ -239,9 +247,6 @@ fn wls(pts: &[(f64, f64, f64)], degree: usize) -> Option<(f64, f64, f64, usize)>
     }
     let (a, b, c, var_a) = if degree == 1 {
         let det = s0 * s2 - s1 * s1;
-        if det.is_nan() || det <= 0.0 {
-            return None;
-        }
         (
             (r0 * s2 - s1 * r1) / det,
             (s0 * r1 - s1 * r0) / det,
@@ -250,9 +255,6 @@ fn wls(pts: &[(f64, f64, f64)], degree: usize) -> Option<(f64, f64, f64, usize)>
         )
     } else {
         let det = s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s3 * s2) + s2 * (s1 * s3 - s2 * s2);
-        if det.is_nan() || det.abs() <= 0.0 {
-            return None;
-        }
         let da = r0 * (s2 * s4 - s3 * s3) - s1 * (r1 * s4 - s3 * r2) + s2 * (r1 * s3 - s2 * r2);
         let db = s0 * (r1 * s4 - s3 * r2) - r0 * (s1 * s4 - s3 * s2) + s2 * (s1 * r2 - r1 * s2);
         let dc = s0 * (s2 * r2 - r1 * s3) - s1 * (s1 * r2 - r1 * s2) + r0 * (s1 * s3 - s2 * s2);
@@ -265,7 +267,7 @@ fn wls(pts: &[(f64, f64, f64)], degree: usize) -> Option<(f64, f64, f64, usize)>
             e * e / var
         })
         .sum();
-    (chi2.is_finite() && var_a > 0.0 && var_a.is_finite()).then_some((a, var_a, chi2, dof))
+    (chi2.is_finite() && var_a > 0.0).then_some((a, var_a, chi2, dof))
 }
 
 /// The fit of one axis of one radar's plots at `tc_ms`: the line, or the quadratic when the
@@ -277,7 +279,7 @@ fn axis_fit(plots: &[PlotRec], axis: usize, tc_ms: i32) -> Option<AxisFit> {
         let x = *p.pos.get(axis)?;
         let v = *p.var.get(axis)?;
         *slot = (
-            (f64::from(p.t_ms) - f64::from(tc_ms)) / 1000.0,
+            f64::from(p.t_ms) - f64::from(tc_ms),
             f64::from(x),
             f64::from(v),
         );
@@ -292,6 +294,13 @@ fn axis_fit(plots: &[PlotRec], axis: usize, tc_ms: i32) -> Option<AxisFit> {
         }
     }
     None
+}
+
+/// Whether `v` is above zero (false for NaN). Written as an ordering so that a value of exactly
+/// zero, for which the quotient after it is infinite or NaN and refused anyway, has no
+/// comparison of its own.
+fn positive(v: f64) -> bool {
+    v.partial_cmp(&0.0) == Some(core::cmp::Ordering::Greater)
 }
 
 /// The pair statistic of two radars' fits, `None` when the pair has no evidence (too few plots in
@@ -310,11 +319,15 @@ fn pair_stat(a: &RadarFit, b: &RadarFit) -> Option<f64> {
     let [cee, cen, cnn] = b.bias.map(f64::from);
     let c = [ae.1 + be.1 + bee + cee, ben + cen, an.1 + bn.1 + bnn + cnn];
     let det = c[0] * c[2] - c[1] * c[1];
-    if !(det > 0.0 && c[0] > 0.0) {
+    // A covariance that is not positive definite (a determinant or a leading term that is not
+    // above zero, or NaN) gives no statistic.
+    if !(positive(det) && positive(c[0])) {
         return None;
     }
     let chi2 = (d[0] * d[0] * c[2] - 2.0 * d[0] * d[1] * c[1] + d[1] * d[1] * c[0]) / det;
-    (chi2.is_finite() && chi2 >= 0.0).then_some(chi2)
+    // The inputs are f32 values, whose products and quotients here cannot overflow an f64, so
+    // the only non-finite statistic is NaN, which this comparison refuses.
+    (chi2 >= 0.0).then_some(chi2)
 }
 
 impl TrackSplit {
@@ -358,6 +371,13 @@ impl TrackSplit {
     /// statistic of the last [`SPLIT_PERSIST`] observations, 0 before there have been that many.
     pub fn stat_run(&self) -> f64 {
         self.stat_run
+    }
+
+    /// The newest plot held for `radar`, east and north in the record's frame, metres (tests).
+    #[cfg(test)]
+    pub(crate) fn newest_pos(&self, radar: u16) -> Option<[f32; 2]> {
+        let fit = self.slots.iter().find(|s| s.radar == radar)?;
+        fit.held().last().map(|p| p.pos)
     }
 
     /// Radars with a slot in use.
@@ -426,7 +446,8 @@ impl TrackSplit {
                 };
                 fresh = true;
             }
-            if s.len == 0 || now >= s.last_ms() {
+            // An empty slot's newest time is the least there is, so the first plot always fits.
+            if now >= s.last_ms() {
                 let rec = PlotRec {
                     t_ms: now,
                     pos: [plot.east_m as f32, plot.north_m as f32],
@@ -470,9 +491,7 @@ impl TrackSplit {
         let mut rest = self.slots.as_slice();
         while let Some((a, others)) = rest.split_first() {
             for b in others {
-                if a.radar == FREE_RADAR || b.radar == FREE_RADAR {
-                    continue;
-                }
+                // A free slot holds no plots, so a pair with one has no evidence.
                 let Some(chi2) = pair_stat(a, b) else {
                     continue;
                 };
@@ -490,18 +509,14 @@ impl TrackSplit {
             self.last_stats = [0.0; 3];
         }
         let [x, y, z] = self.last_stats;
-        let lo = if x < y { x } else { y };
-        self.stat_run = if lo < z { lo } else { z };
+        self.stat_run = x.min(y).min(z);
         let conflict = best > SPLIT_RAISE_CHI2;
         if conflict {
             self.run = self.run.saturating_add(1);
             self.calm = 0;
             if let Some((ra, ba, rb, bb)) = best_pair {
-                self.freed = if ba > bb || (ba == bb && ra > rb) {
-                    ra
-                } else {
-                    rb
-                };
+                // Radars in one record are born in distinct order, so the later is never a tie.
+                self.freed = if ba > bb { ra } else { rb };
             }
             if self.active {
                 return SplitEdge::Same;
@@ -760,5 +775,655 @@ mod tests {
             "{}",
             t.stat_run()
         );
+    }
+
+    // Exact-value tests of the pieces (RULESET E7). Expected numbers are worked out in rationals
+    // from the normal equations of the weighted fit, `(sum w dt^(i+j)) c = sum w x dt^i`.
+
+    fn close(got: f64, want: f64) {
+        let tol = 1e-12 * want.abs().max(1.0);
+        assert!((got - want).abs() <= tol, "got {got}, want {want}");
+    }
+
+    #[test]
+    fn the_limits_are_the_1e_4_quantiles_for_one_to_six_degrees_of_freedom() {
+        let want = [15.14, 18.42, 21.11, 23.51, 25.74, 27.86];
+        for (i, w) in want.iter().enumerate() {
+            assert_eq!(chi2_limit(i + 1), Some(*w), "dof {}", i + 1);
+        }
+        assert_eq!(chi2_limit(0), None);
+        assert_eq!(chi2_limit(7), None);
+    }
+
+    #[test]
+    fn the_bias_covariance_at_45_degrees_has_the_cross_term() {
+        // Along the beam 50 m (2,500 m^2), across it 100 km * 0.05 degrees.
+        let across = (100_000.0 * 0.05f64.to_radians()).powi(2);
+        let b = bias_cov(100_000.0, 45.0);
+        close(b[0], (2500.0 + across) / 2.0);
+        close(b[1], (2500.0 - across) / 2.0);
+        close(b[2], (2500.0 + across) / 2.0);
+        // At 30 degrees: s^2 = 1/4, c^2 = 3/4, s c = sqrt(3)/4.
+        let b = bias_cov(100_000.0, 30.0);
+        close(b[0], 2500.0 / 4.0 + across * 0.75);
+        close(b[1], (2500.0 - across) * 3.0f64.sqrt() / 4.0);
+        close(b[2], 2500.0 * 0.75 + across / 4.0);
+    }
+
+    #[test]
+    fn wls_gives_the_fit_value_variance_chi_square_and_degrees_of_freedom_exactly() {
+        // Line through four unequal points: a = 374/135, var 58/135, chi2 293/135, dof 2.
+        let pts = [
+            (-1.0, 1.0, 1.0),
+            (0.0, 4.0, 2.0),
+            (2.0, 5.0, 1.0),
+            (3.0, 9.0, 4.0),
+        ];
+        let (a, v, c, dof) = wls(&pts, 1).unwrap();
+        close(a, 374.0 / 135.0);
+        close(v, 58.0 / 135.0);
+        close(c, 293.0 / 135.0);
+        assert_eq!(dof, 2);
+        // The same points with a quadratic: a = 44/17, var 18/17, chi2 36/17, dof 1.
+        let (a, v, c, dof) = wls(&pts, 2).unwrap();
+        close(a, 44.0 / 17.0);
+        close(v, 18.0 / 17.0);
+        close(c, 36.0 / 17.0);
+        assert_eq!(dof, 1);
+        // Three points and a line: a = 29/14, var 5/14, chi2 25/14, dof 1.
+        let (a, v, c, dof) = wls(&[(-1.0, 2.0, 1.0), (0.0, 1.0, 1.0), (2.0, 4.0, 1.0)], 1).unwrap();
+        close(a, 29.0 / 14.0);
+        close(v, 5.0 / 14.0);
+        close(c, 25.0 / 14.0);
+        assert_eq!(dof, 1);
+        // Points on the curve 1 + 2 dt + 3 dt^2: a = 1, chi2 = 0, var 1985/2908 whatever the values.
+        let curve = [
+            (-2.0, 9.0, 1.0),
+            (-1.0, 2.0, 2.0),
+            (0.0, 1.0, 1.0),
+            (1.0, 6.0, 4.0),
+            (3.0, 34.0, 1.0),
+        ];
+        let (a, v, c, dof) = wls(&curve, 2).unwrap();
+        close(a, 1.0);
+        close(v, 1985.0 / 2908.0);
+        assert!(c.abs() < 1e-9, "{c}");
+        assert_eq!(dof, 2);
+        // Nudge the middle point: the fit moves to 7419/5816 and the chi-square to 16927/11632.
+        let off = [
+            (-2.0, 11.0, 1.0),
+            (-1.0, 2.5, 2.0),
+            (0.0, 1.0, 1.0),
+            (1.0, 7.0, 4.0),
+            (3.0, 29.0, 1.0),
+        ];
+        let (a, v, c, dof) = wls(&off, 2).unwrap();
+        close(a, 7419.0 / 5816.0);
+        close(v, 1985.0 / 2908.0);
+        close(c, 16927.0 / 11632.0);
+        assert_eq!(dof, 2);
+        // The unit of dt does not matter: a thousand times the dt, the same fit.
+        let ms: Vec<_> = off.iter().map(|&(t, x, v)| (t * 1000.0, x, v)).collect();
+        let (a2, v2, c2, _) = wls(&ms, 2).unwrap();
+        close(a2, a);
+        close(v2, v);
+        close(c2, c);
+    }
+
+    #[test]
+    fn wls_refuses_what_it_cannot_fit() {
+        let ok = [
+            (-1.0, 1.0, 1.0),
+            (0.0, 4.0, 2.0),
+            (2.0, 5.0, 1.0),
+            (3.0, 9.0, 4.0),
+        ];
+        assert!(wls(&ok, 1).is_some());
+        // Too few points: a line needs two (no degree of freedom left), a quadratic three.
+        assert!(wls(&ok[..1], 1).is_none());
+        assert!(wls(&ok[..2], 2).is_none());
+        assert_eq!(wls(&ok[..2], 1).unwrap().3, 0);
+        assert_eq!(wls(&ok[..3], 2).unwrap().3, 0);
+        // A variance that is zero, negative, infinite or NaN refuses the whole fit, each in turn.
+        for bad in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+            for degree in [1, 2] {
+                let mut pts = ok;
+                pts[2].2 = bad;
+                assert!(wls(&pts, degree).is_none(), "{bad} {degree}");
+            }
+        }
+        // One negative variance among positive ones is not averaged away.
+        let mut pts = [
+            (-2.0, 1.0, 1.0),
+            (-1.0, 2.0, 1.0),
+            (0.0, 3.0, 1.0),
+            (1.0, 5.0, 1.0),
+            (2.0, 4.0, -0.5),
+        ];
+        assert!(wls(&pts, 1).is_none());
+        pts[4].2 = 1.0;
+        assert!(wls(&pts, 1).is_some());
+        // All plots at one time: no slope, no fit.
+        let same = [
+            (1.0, 1.0, 1.0),
+            (1.0, 2.0, 1.0),
+            (1.0, 3.0, 1.0),
+            (1.0, 4.0, 1.0),
+        ];
+        assert!(wls(&same, 1).is_none());
+        assert!(wls(&same, 2).is_none());
+        // Plots so close in time that the sum of squares of dt underflows to zero, with weights
+        // that keep the sum of dt: the variance of the value comes out as -0.0, not above zero.
+        let tiny = [(1e-170, 1.0, 1e-10), (1e-170, 2.0, 1e-10)];
+        assert!(wls(&tiny, 1).is_none());
+        // A chi-square that overflows to infinity is refused although the variance is fine.
+        let huge = [
+            (-1.0, 1e200, 1.0),
+            (0.0, -1e200, 1.0),
+            (1.0, 1e200, 1.0),
+            (2.0, 0.0, 1.0),
+        ];
+        assert!(wls(&huge, 1).is_none());
+        // A point of infinite variance adds nothing and is no fault of the others: it is refused,
+        // as a weight of zero.
+        let mut inf = ok;
+        inf[1].2 = f64::INFINITY;
+        assert!(wls(&inf, 1).is_none());
+    }
+
+    fn rec(t_ms: i32, e: f32, n: f32, ve: f32, vn: f32) -> PlotRec {
+        PlotRec {
+            t_ms,
+            pos: [e, n],
+            var: [ve, vn],
+        }
+    }
+
+    #[test]
+    fn axis_fit_takes_the_line_when_it_is_good_and_the_quadratic_when_it_is_not() {
+        let fit = |pts: &[(i32, f32, f32)], tc: i32| {
+            let recs: Vec<PlotRec> = pts
+                .iter()
+                .map(|&(t, x, v)| rec(t, x, 0.0, v, 1.0))
+                .collect();
+            axis_fit(&recs, 0, tc)
+        };
+        // Four unequal points, line chi2 293/135 is under the limit for two degrees of freedom
+        // (18.42): the line's value and variance are returned, not the quadratic's.
+        let l1 = [
+            (-1000, 1.0, 1.0),
+            (0, 4.0, 2.0),
+            (2000, 5.0, 1.0),
+            (3000, 9.0, 4.0),
+        ];
+        let (a, v) = fit(&l1, 0).unwrap();
+        close(a, 374.0 / 135.0);
+        close(v, 58.0 / 135.0);
+        // The same evaluated 1 s later: the line's value moves by its slope.
+        let (a1, v1) = fit(&l1, 1000).unwrap();
+        assert!(a1 != a && v1 != v);
+        // Seven plots on a line (five degrees of freedom) are fitted; 1.5 s of dt is not special.
+        let seven: Vec<(i32, f32, f32)> = (0..7)
+            .map(|k| (k * 1000, 3.0 + 2.0 * k as f32, 1.0))
+            .collect();
+        let (a, v) = fit(&seven, 3000).unwrap();
+        close(a, 9.0);
+        close(v, 1.0 / 7.0);
+        // Five plots on a curve: the line fails, the quadratic is exact there.
+        let q1 = [
+            (-2000, 9.0, 1.0),
+            (-1000, 2.0, 2.0),
+            (0, 1.0, 1.0),
+            (1000, 6.0, 4.0),
+            (3000, 34.0, 1.0),
+        ];
+        let (a, v) = fit(&q1, 0).unwrap();
+        close(a, 1.0);
+        close(v, 1985.0 / 2908.0);
+        // The curve with one wild point: neither fit is good, nothing is returned.
+        let mut bad = q1;
+        bad[3].1 = 600.0;
+        assert!(fit(&bad, 0).is_none());
+        // Two plots, or none, cannot be fitted.
+        assert!(fit(&l1[..2], 0).is_none());
+        assert!(fit(&[], 0).is_none());
+        // The north axis is read as well as the east.
+        let recs: Vec<PlotRec> = l1.iter().map(|&(t, x, v)| rec(t, 0.0, x, 1.0, v)).collect();
+        close(axis_fit(&recs, 1, 0).unwrap().0, 374.0 / 135.0);
+        assert!(axis_fit(&recs, 2, 0).is_none());
+    }
+
+    fn radar_fit(
+        radar: u16,
+        born: u32,
+        at: &[(i32, f32, f32)],
+        var: [f32; 2],
+        bias: [f32; 3],
+    ) -> RadarFit {
+        let mut f = RadarFit {
+            radar,
+            born,
+            period_ms: 12_000,
+            bias,
+            ..FREE_FIT
+        };
+        for (slot, &(t, e, n)) in f.plots.iter_mut().zip(at) {
+            *slot = rec(t, e, n, var[0], var[1]);
+        }
+        f.len = at.len() as u8;
+        f
+    }
+
+    /// Two radars' plots at 0, 2, 4 and 6 s on straight lines: radar one east 100 + 4 dt and north
+    /// 50 - 2 dt with variances 4 and 16, radar two east 40 + dt and north 10 + 3 dt with
+    /// variances 12 and 8 (dt from 3 s). The fits at 3 s differ by (60, 40) and have variances
+    /// 1 and 4 (radar one), 3 and 2 (radar two).
+    fn lines(bias_a: [f32; 3], bias_b: [f32; 3]) -> (RadarFit, RadarFit) {
+        let t = [0, 2000, 4000, 6000];
+        let a: Vec<_> = t
+            .iter()
+            .zip([88.0, 96.0, 104.0, 112.0])
+            .zip([56.0, 52.0, 48.0, 44.0])
+            .map(|((&t, e), n)| (t, e, n))
+            .collect();
+        let b: Vec<_> = t
+            .iter()
+            .zip([37.0, 39.0, 41.0, 43.0])
+            .zip([1.0, 7.0, 13.0, 19.0])
+            .map(|((&t, e), n)| (t, e, n))
+            .collect();
+        (
+            radar_fit(1, 0, &a, [4.0, 16.0], bias_a),
+            radar_fit(2, 1, &b, [12.0, 8.0], bias_b),
+        )
+    }
+
+    #[test]
+    fn the_pair_statistic_carries_each_covariance_term_exactly() {
+        // c = [4 + bee, ben, 6 + bnn] with the two radars' bias terms added; chi2 =
+        // (60^2 c2 - 2 60 40 c1 + 40^2 c0) / (c0 c2 - c1^2).
+        let cases: [([f32; 3], [f32; 3], f64); 8] = [
+            ([0.0; 3], [0.0; 3], 3500.0 / 3.0),
+            ([9.0, 0.0, 0.0], [0.0; 3], 21200.0 / 39.0),
+            ([0.0, 3.0, 0.0], [0.0; 3], 2720.0 / 3.0),
+            ([0.0, 0.0, 7.0], [0.0; 3], 13300.0 / 13.0),
+            ([0.0; 3], [5.0, 0.0, 0.0], 2000.0 / 3.0),
+            ([0.0; 3], [0.0, 2.0, 0.0], 920.0),
+            ([0.0; 3], [0.0, 0.0, 11.0], 16900.0 / 17.0),
+            ([2.0, 3.0, 5.0], [7.0, 11.0, 13.0], 10000.0 / 29.0),
+        ];
+        for (ba, bb, want) in cases {
+            let (a, b) = lines(ba, bb);
+            close(pair_stat(&a, &b).unwrap(), want);
+            // The order of the two radars does not matter.
+            close(pair_stat(&b, &a).unwrap(), want);
+        }
+    }
+
+    #[test]
+    fn a_covariance_that_is_not_positive_definite_gives_no_statistic() {
+        // Bias terms that leave c = [1, 2, 1] (determinant -3): the quotient of the two negatives
+        // for the difference (60, 40) is +1466.7, which must not be taken for a statistic.
+        let (a, b) = lines([-1.5, 1.0, -2.5], [-1.5, 1.0, -2.5]);
+        assert!(pair_stat(&a, &b).is_none());
+        // c = [4, 2, 1]: determinant exactly zero.
+        let (a, b) = lines([0.0, 1.0, -2.5], [0.0, 1.0, -2.5]);
+        assert!(pair_stat(&a, &b).is_none());
+        // A negative-definite covariance (c0 and c2 at -8, determinant 64) with no difference
+        // between the fits would give a statistic of zero: still none.
+        let flat = |r: u16, born: u32, bias: [f32; 3]| {
+            radar_fit(
+                r,
+                born,
+                &[
+                    (0, 1.0, 1.0),
+                    (2000, 1.0, 1.0),
+                    (4000, 1.0, 1.0),
+                    (6000, 1.0, 1.0),
+                ],
+                [4.0, 4.0],
+                bias,
+            )
+        };
+        let (a, b) = (flat(1, 0, [-5.0, 0.0, -5.0]), flat(2, 1, [-5.0, 0.0, -5.0]));
+        assert!(pair_stat(&a, &b).is_none());
+        // The same radars with positive bias are a pair with a statistic of zero.
+        let (a, b) = (flat(1, 0, [5.0, 0.0, 5.0]), flat(2, 1, [5.0, 0.0, 5.0]));
+        assert_eq!(pair_stat(&a, &b), Some(0.0));
+    }
+
+    #[test]
+    fn a_pair_needs_four_plots_of_each_radar_inside_the_common_span() {
+        let grid = |t0: i32, step: i32, n: usize| -> Vec<(i32, f32, f32)> {
+            (0..n as i32)
+                .map(|k| (t0 + k * step, 10.0 + k as f32, 5.0))
+                .collect()
+        };
+        // Radar two every second from 0, eight plots; radar one 1 s, 3 s, 5 s, 7 s: four inside
+        // 1 s to 7 s for each. Exactly four is enough.
+        let two = radar_fit(2, 1, &grid(0, 1000, 8), [1.0, 1.0], [0.0; 3]);
+        let one4 = radar_fit(1, 0, &grid(1000, 2000, 4), [1.0, 1.0], [0.0; 3]);
+        assert!(pair_stat(&one4, &two).is_some());
+        assert!(pair_stat(&two, &one4).is_some());
+        // Radar one's first three plots: three inside, whichever side it is on.
+        let one3 = radar_fit(1, 0, &grid(1000, 2000, 3), [1.0, 1.0], [0.0; 3]);
+        assert!(pair_stat(&one3, &two).is_none());
+        assert!(pair_stat(&two, &one3).is_none());
+        // Spans that do not meet.
+        let late = radar_fit(1, 0, &grid(20_000, 1000, 5), [1.0, 1.0], [0.0; 3]);
+        assert!(pair_stat(&late, &two).is_none());
+        // A radar with one axis that fits neither line nor curve gives nothing.
+        let mut wild = one4;
+        wild.plots[1].pos[1] = 5000.0;
+        assert!(pair_stat(&wild, &two).is_none());
+        wild.plots[1].pos = [5000.0, 5.0];
+        assert!(pair_stat(&wild, &two).is_none());
+        assert!(pair_stat(&two, &wild).is_none());
+    }
+
+    /// Two radars with four plots each at 0, 2, 4 and 6 s, flat in east at `ea` and `eb` and in
+    /// north at zero, plot variance 1 each way, bias covariances `[ba, 0, 0]` and `[bb, 0, 0]`.
+    /// The fits have variance 1/4 each, so with no bias the statistic is `2 (ea - eb)^2`.
+    fn flat_pair(ea: f32, eb: f32, ba: f32, bb: f32) -> TrackSplit {
+        let at = |e: f32| [0, 2000, 4000, 6000].map(|t| (t, e, 0.0));
+        let mut s = TrackSplit::new();
+        s.slots[0] = radar_fit(1, 0, &at(ea), [1.0, 1.0], [ba, 0.0, 0.0]);
+        s.slots[1] = radar_fit(2, 1, &at(eb), [1.0, 1.0], [bb, 0.0, 0.0]);
+        s
+    }
+
+    fn stat_of(t: &TrackSplit) -> f64 {
+        pair_stat(&t.slots[0], &t.slots[1]).unwrap()
+    }
+
+    // The covariance 0.5 + bias with bias 0.3695652186870575 and -1.2957530604040812e-9 (both
+    // exactly f32) is 0.8695652173913044, and 8 / (that / 2) is exactly the double 18.4; the
+    // neighbours below move that covariance by one unit in the last place.
+    const BIAS_A: f32 = 3.6956522e-01;
+    const BIAS_B_ON: f32 = -1.2957531e-09;
+    const BIAS_B_OVER: f32 = -1.2957532e-09;
+    const BIAS_B_UNDER: f32 = -1.295753e-09;
+
+    #[test]
+    fn the_flag_is_raised_above_18_4_and_not_at_it() {
+        assert_eq!(SPLIT_RAISE_CHI2, 18.4);
+        assert_eq!(f64::from(BIAS_A), 0.369_565_218_687_057_5);
+        assert_eq!(f64::from(BIAS_B_ON), -1.295_753_060_404_081_2e-9);
+        assert_eq!(f64::from(BIAS_B_OVER), -1.295_753_171_426_383_7e-9);
+        assert_eq!(f64::from(BIAS_B_UNDER), -1.295_752_949_381_778_8e-9);
+        let on = flat_pair(4.0, 0.0, BIAS_A, BIAS_B_ON);
+        let over = flat_pair(4.0, 0.0, BIAS_A, BIAS_B_OVER);
+        let under = flat_pair(4.0, 0.0, BIAS_A, BIAS_B_UNDER);
+        assert_eq!(stat_of(&on), 18.4);
+        assert!(stat_of(&over) > 18.4, "{}", stat_of(&over));
+        assert!(stat_of(&under) < 18.4, "{}", stat_of(&under));
+        // At it and under it, three observations raise nothing; over it, the third does.
+        for mut t in [on, under] {
+            for _ in 0..5 {
+                assert_eq!(t.judge(), SplitEdge::Same);
+            }
+            assert!(!t.is_active());
+        }
+        let mut t = over;
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.judge(), SplitEdge::Raised);
+        assert!(t.is_active());
+    }
+
+    /// Sets the east of every plot of slot `i` (the track's two radars flat, `gap` m apart).
+    fn set_east(t: &mut TrackSplit, i: usize, e: f32) {
+        for p in &mut t.slots[i].plots {
+            p.pos[0] = e;
+        }
+    }
+
+    const APART: f32 = 5.0; // statistic 2 * 25 = 50
+    const SAME: f32 = 0.0; // statistic 0
+
+    #[test]
+    fn three_observations_in_a_row_raise_it_and_one_calm_one_starts_the_count_again() {
+        let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
+        assert_eq!(stat_of(&t), 50.0);
+        let mut seen = Vec::new();
+        for gap in [APART, APART, SAME, APART, APART] {
+            set_east(&mut t, 0, gap);
+            seen.push(t.judge());
+        }
+        assert_eq!(seen, [SplitEdge::Same; 5]);
+        assert!(!t.is_active());
+        set_east(&mut t, 0, APART);
+        assert_eq!(t.judge(), SplitEdge::Raised);
+        assert!(t.is_active());
+        // Further disagreement is not a new edge.
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert!(t.is_active());
+    }
+
+    #[test]
+    fn three_calm_observations_in_a_row_clear_it_and_a_disagreement_starts_the_count_again() {
+        let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
+        for _ in 0..2 {
+            t.judge();
+        }
+        assert_eq!(t.judge(), SplitEdge::Raised);
+        set_east(&mut t, 0, SAME);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        // A disagreement in between: the calm count starts again.
+        set_east(&mut t, 0, APART);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        set_east(&mut t, 0, SAME);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert!(t.is_active());
+        assert_eq!(t.judge(), SplitEdge::Cleared);
+        assert!(!t.is_active());
+        assert!(!t.frees(1) && !t.frees(2));
+        assert_eq!(t.freed, FREE_RADAR);
+        // Cleared stays cleared.
+        assert_eq!(t.judge(), SplitEdge::Same);
+    }
+
+    #[test]
+    fn fewer_than_two_radars_clear_it_at_once_and_two_radars_wait_for_the_count() {
+        let mut t = flat_pair(SAME, 0.0, 0.0, 0.0);
+        t.active = true;
+        // Two radars agreeing: the first calm observation does not clear.
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert!(t.is_active());
+        // One radar left: cleared at once, with the count at one.
+        t.slots[1] = FREE_FIT;
+        assert_eq!(t.radars_held(), 1);
+        assert_eq!(t.judge(), SplitEdge::Cleared);
+        assert!(!t.is_active());
+        // One radar with the flag set and nothing to compare.
+        let mut t = flat_pair(SAME, 0.0, 0.0, 0.0);
+        t.slots[1] = FREE_FIT;
+        t.active = true;
+        assert_eq!(t.judge(), SplitEdge::Cleared);
+    }
+
+    #[test]
+    fn the_radar_freed_is_the_one_born_later_whichever_slot_it_is_in() {
+        let freed_of = |first: u16, second: u16, born: [u32; 2]| {
+            let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
+            t.slots[0].radar = first;
+            t.slots[0].born = born[0];
+            t.slots[1].radar = second;
+            t.slots[1].born = born[1];
+            for _ in 0..3 {
+                t.judge();
+            }
+            assert!(t.is_active());
+            t
+        };
+        let t = freed_of(5, 3, [0, 1]);
+        assert!(t.frees(3) && !t.frees(5));
+        let t = freed_of(5, 3, [1, 0]);
+        assert!(t.frees(5) && !t.frees(3));
+        let t = freed_of(3, 5, [1, 0]);
+        assert!(t.frees(3) && !t.frees(5));
+        // Three radars: the pairs (1, 2) and (1, 3) tie; the first of them, with the radar born
+        // second, decides.
+        let mut t = flat_pair(0.0, APART, 0.0, 0.0);
+        t.slots[2] = t.slots[1];
+        t.slots[2].radar = 3;
+        t.slots[2].born = 2;
+        for _ in 0..3 {
+            t.judge();
+        }
+        assert!(t.frees(2) && !t.frees(3) && !t.frees(1));
+    }
+
+    #[test]
+    fn the_least_of_the_last_three_statistics_is_what_the_threshold_has_to_be_under() {
+        // The track's own statistic is 50 (its pair 5 m apart); the two before it are set.
+        for (q, r, want) in [
+            (10.0, 30.0, 10.0),
+            (30.0, 10.0, 10.0),
+            (10.0, 90.0, 10.0),
+            (90.0, 10.0, 10.0),
+            (60.0, 90.0, 50.0),
+            (90.0, 60.0, 50.0),
+        ] {
+            let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
+            t.last_stats = [0.0, q, r];
+            t.judge();
+            assert_eq!(t.last_stats, [q, r, 50.0]);
+            assert_eq!(t.stat_run(), want, "{q} {r}");
+            assert_eq!(t.stat_run, t.stat_run());
+        }
+        // No pair with evidence: the history is zeroed.
+        let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
+        t.slots[1] = FREE_FIT;
+        t.last_stats = [1.0, 2.0, 3.0];
+        t.judge();
+        assert_eq!(t.last_stats, [0.0; 3]);
+        assert_eq!(t.stat_run(), 0.0);
+    }
+
+    #[test]
+    fn the_radar_to_free_is_forgotten_when_the_disagreement_ends_before_the_flag_rose() {
+        let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
+        t.judge();
+        t.judge();
+        assert_eq!(t.freed, 2);
+        set_east(&mut t, 0, SAME);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.freed, FREE_RADAR);
+        assert!(!t.frees(2));
+    }
+
+    fn ignored(radar: u16, plot: &SplitPlot, period_ns: i64) -> bool {
+        let mut t = TrackSplit::new();
+        let obs = t.observe(radar, 0, period_ns, plot);
+        obs.edge == SplitEdge::Same && !obs.evicted && t.radars_held() == 0
+    }
+
+    #[test]
+    fn a_plot_with_anything_unusable_is_ignored_and_a_good_one_is_taken() {
+        let good = plot(1.0, 2.0);
+        assert!(!ignored(1, &good, P));
+        assert!(ignored(FREE_RADAR, &good, P));
+        assert!(ignored(1, &plot(f64::NAN, 0.0), P));
+        assert!(ignored(1, &plot(0.0, f64::INFINITY), P));
+        for k in 0..3 {
+            let mut p = good;
+            p.cov[k] = f64::NAN;
+            assert!(ignored(1, &p, P), "cov {k}");
+            let mut p = good;
+            p.bias[k] = f64::NEG_INFINITY;
+            assert!(ignored(1, &p, P), "bias {k}");
+        }
+        // Each variance must be above zero on its own; the cross term may be anything finite.
+        for (k, v) in [(0, 0.0), (0, -1.0), (2, 0.0), (2, -1.0)] {
+            let mut p = good;
+            p.cov[k] = v;
+            assert!(ignored(1, &p, P), "cov {k} {v}");
+        }
+        let mut p = good;
+        p.cov[1] = -50.0;
+        assert!(!ignored(1, &p, P));
+        // A scan period of under a millisecond, zero or negative is no evidence.
+        for period in [0, -P, 999_999] {
+            assert!(ignored(1, &good, period), "{period}");
+        }
+        assert!(!ignored(1, &good, MS));
+    }
+
+    #[test]
+    fn a_radar_silent_for_more_than_three_of_its_scans_is_dropped_at_the_next_plot() {
+        let mut t = TrackSplit::new();
+        t.observe(2, 0, P, &plot(0.0, 0.0));
+        // Exactly three scans (36 s) of silence: still held. One millisecond more: dropped.
+        t.observe(1, 36_000 * MS, P, &plot(0.0, 0.0));
+        assert_eq!(t.radars_held(), 2);
+        let mut t = TrackSplit::new();
+        t.observe(2, 0, P, &plot(0.0, 0.0));
+        t.observe(1, 36_001 * MS, P, &plot(0.0, 0.0));
+        assert_eq!(t.radars_held(), 1);
+        assert!(t.slots.iter().all(|s| s.radar != 2));
+    }
+
+    #[test]
+    fn a_plot_older_than_the_radars_newest_is_ignored_and_one_at_the_same_time_is_kept() {
+        let mut t = TrackSplit::new();
+        t.observe(1, 10_000 * MS, P, &plot(1.0, 0.0));
+        t.observe(1, 5_000 * MS, P, &plot(2.0, 0.0));
+        assert_eq!(t.slots[0].len, 1);
+        assert_eq!(t.slots[0].plots[0].pos[0], 1.0);
+        t.observe(1, 10_000 * MS, P, &plot(3.0, 0.0));
+        assert_eq!(t.slots[0].len, 2);
+        // Eight plots are kept, the oldest dropping out.
+        for k in 1..=9 {
+            t.observe(1, (10_000 + k * 1000) * MS, P, &plot(10.0 + k as f64, 0.0));
+        }
+        assert_eq!(t.slots[0].len as usize, SPLIT_PLOTS);
+        assert_eq!(t.slots[0].plots[SPLIT_PLOTS - 1].pos[0], 19.0);
+        assert_eq!(t.slots[0].plots[0].pos[0], 12.0);
+    }
+
+    #[test]
+    fn the_origin_is_none_until_set() {
+        let mut t = TrackSplit::new();
+        assert_eq!(t.origin_e7(), None);
+        t.set_origin_e7((123_456_789, -987_654_321));
+        assert_eq!(t.origin_e7(), Some((123_456_789, -987_654_321)));
+    }
+
+    #[test]
+    fn a_radar_that_replaces_a_silent_one_in_a_lower_slot_is_the_later_born_and_is_freed() {
+        // Radars 1 and 2 feed the track (slots 0 and 1); radar 1 stops and is dropped; radar 7
+        // takes slot 0 and flies 900 m from radar 2's path. Radar 7 was born later and is freed
+        // although radar 2 sits in the higher slot.
+        let mut t = TrackSplit::new();
+        let at = |r: i64, i: i64| {
+            (
+                1200.0 * i as f64 + 100.0 * r as f64,
+                if r == 7 { -450.0 } else { 450.0 },
+            )
+        };
+        let mut edges = Vec::new();
+        for i in 0..40 {
+            for r in [1i64, 2, 7] {
+                if (r == 1 && i >= 8) || (r == 7 && i < 12) {
+                    continue;
+                }
+                let (e, n) = at(r, i);
+                let o = t.observe(r as u16, i * P + r * 1000 * MS, P, &plot(e, n));
+                if o.edge != SplitEdge::Same {
+                    edges.push((i, r, o.edge));
+                }
+            }
+        }
+        assert_eq!(
+            edges.iter().filter(|e| e.2 == SplitEdge::Raised).count(),
+            1,
+            "{edges:?}"
+        );
+        assert!(t.is_active());
+        assert!(t.frees(7), "{:?}", t.slots.map(|s| (s.radar, s.born)));
+        assert!(!t.frees(2));
     }
 }

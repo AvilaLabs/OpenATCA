@@ -887,12 +887,13 @@ pub fn tracker_set_code_conflict(t: &mut Tracker, key: u32, on: bool) -> bool {
     let Some(slot) = lookup(t, key) else {
         return false;
     };
-    let held = col(&t.code_conflict, slot, 0) & !MARK_CODE;
-    put(
-        &mut t.code_conflict,
-        slot,
-        held | (u8::from(on) * MARK_CODE),
-    );
+    let marks = col(&t.code_conflict, slot, 0);
+    let marks = if on {
+        marks | MARK_CODE
+    } else {
+        marks & !MARK_CODE
+    };
+    put(&mut t.code_conflict, slot, marks);
     true
 }
 
@@ -903,12 +904,13 @@ pub fn tracker_set_radars_split(t: &mut Tracker, key: u32, on: bool) -> bool {
     let Some(slot) = lookup(t, key) else {
         return false;
     };
-    let held = col(&t.code_conflict, slot, 0) & !MARK_SPLIT;
-    put(
-        &mut t.code_conflict,
-        slot,
-        held | (u8::from(on) * MARK_SPLIT),
-    );
+    let marks = col(&t.code_conflict, slot, 0);
+    let marks = if on {
+        marks | MARK_SPLIT
+    } else {
+        marks & !MARK_SPLIT
+    };
+    put(&mut t.code_conflict, slot, marks);
     true
 }
 
@@ -2958,6 +2960,59 @@ mod tests {
         assert_ne!(cleared & O_TICK, 0);
         assert!(!tracker_set_code_conflict(&mut t, ADDR + 1, true));
         assert_eq!(flags_of(&mut t) & O_CODE_CONFLICT, 0);
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn the_radars_split_and_code_conflict_marks_are_independent_bits_with_their_own_flags() {
+        // Derivation: the marks share one byte, bit 0 for the code conflict and bit 1 for the
+        // radars split. Each setter changes its own bit only (a second set leaves it set, a clear
+        // of a bit not set changes nothing), and a row carries O_CODE_CONFLICT for bit 0 and
+        // O_RADARS_SPLIT for bit 1, in no other combination.
+        let c = cfg(1, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        let first = at(0, 0, 100.0);
+        tracker_update(&mut t, &first, &mut out);
+        let slot = lookup(&t, ADDR).unwrap();
+        let mut now = first.toa_ns;
+        let both = O_CODE_CONFLICT | O_RADARS_SPLIT;
+        let mut check = |t: &mut Tracker, byte: u8, flags: u16| {
+            assert_eq!(t.code_conflict[slot], byte);
+            now += S;
+            crate::types::output_clear(&mut out);
+            tracker_advance(t, now, &mut out);
+            let i = out.addr.iter().position(|&a| a == ADDR).unwrap();
+            assert_eq!(out.flags[i] & both, flags, "byte {byte}");
+            assert_ne!(out.flags[i] & O_TICK, 0);
+        };
+        check(&mut t, 0, 0);
+        assert!(tracker_set_radars_split(&mut t, ADDR, true));
+        check(&mut t, 2, O_RADARS_SPLIT);
+        // Setting it again leaves it set.
+        assert!(tracker_set_radars_split(&mut t, ADDR, true));
+        check(&mut t, 2, O_RADARS_SPLIT);
+        assert!(tracker_set_code_conflict(&mut t, ADDR, true));
+        check(&mut t, 3, both);
+        assert!(tracker_set_code_conflict(&mut t, ADDR, true));
+        check(&mut t, 3, both);
+        assert!(tracker_set_radars_split(&mut t, ADDR, false));
+        check(&mut t, 1, O_CODE_CONFLICT);
+        // Clearing a bit that is not set changes nothing.
+        assert!(tracker_set_radars_split(&mut t, ADDR, false));
+        check(&mut t, 1, O_CODE_CONFLICT);
+        assert!(tracker_set_code_conflict(&mut t, ADDR, false));
+        check(&mut t, 0, 0);
+        assert!(tracker_set_code_conflict(&mut t, ADDR, false));
+        check(&mut t, 0, 0);
+        assert!(tracker_set_radars_split(&mut t, ADDR, true));
+        check(&mut t, 2, O_RADARS_SPLIT);
+        assert!(tracker_set_code_conflict(&mut t, ADDR, true));
+        assert!(tracker_set_radars_split(&mut t, ADDR, false));
+        check(&mut t, 1, O_CODE_CONFLICT);
+        assert!(!tracker_set_radars_split(&mut t, ADDR + 1, true));
+        assert!(!tracker_set_code_conflict(&mut t, ADDR + 1, true));
+        check(&mut t, 1, O_CODE_CONFLICT);
     }
 
     #[test]
