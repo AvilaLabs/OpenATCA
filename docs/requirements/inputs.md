@@ -1059,6 +1059,10 @@ Manual on Codes (FM 92 GRIB) and NCEP's public GRIB2 documentation. Pure core; n
   real input has 12.9 points per byte; reading the inventory (`inspect_stream`) is not limited.
 - **OA-GRIB-062** A fixed-surface level whose value is missing decodes as absent (`None`), and crosses
   the C ABI as NaN; it is never 0.
+- **OA-GRIB-063** A template 5.40 field is refused for its size before any of its samples are decoded: the
+  codestream header is read first, and a field whose codestream declares a signed image, another depth than
+  the bits per value, or other than exactly its point count (`width * height`, either side of it) is refused
+  with `BadPacking`, so the work budget charged for the grid's points is the most the decoder is asked to do.
 
 ## JPEG 2000 decoder (oa-j2k)
 

@@ -298,17 +298,23 @@ fn unpack_jpeg2000(rp: &Repr, payload: &[u8], n: usize) -> Result<Vec<u32>, Grib
     if rp.nbits == 0 {
         return Ok(vec![0; n]);
     }
-    let img = oa_j2k::decode(payload).map_err(Grib2Error::Jpeg2000)?;
-    if img.signed || img.bits != rp.nbits {
+    // The codestream's header is read first, and the field refused when it declares another
+    // depth or another number of samples than the sections do: the work budget was charged for
+    // `n` points, and the decoder allocates and transforms every sample the header declares.
+    let siz = oa_j2k::header::parse(payload)
+        .map_err(Grib2Error::Jpeg2000)?
+        .siz;
+    if siz.signed || siz.bits != rp.nbits {
         return Err(Grib2Error::BadPacking(
             "JPEG 2000 sample depth differs from the bits per value",
         ));
     }
-    if u64::from(img.width) * u64::from(img.height) != n as u64 {
+    if u64::from(siz.x1 - siz.x0) * u64::from(siz.y1 - siz.y0) != n as u64 {
         return Err(Grib2Error::BadPacking(
             "JPEG 2000 image size differs from the point count",
         ));
     }
+    let img = oa_j2k::decode(payload).map_err(Grib2Error::Jpeg2000)?;
     // The decoder has clipped to 0 .. 2^bits - 1, so every sample is a valid packed value.
     Ok(img.samples.iter().map(|&s| s as u32).collect())
 }
