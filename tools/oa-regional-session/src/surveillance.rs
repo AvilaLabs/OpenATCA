@@ -1587,8 +1587,6 @@ pub struct SurveillanceFrame {
     pub ground_transitions_unmatched: u64,
     pub ground_transitions_stale: u64,
     pub duplicate_rows_replaced: u32,
-    /// What the may-be-two setting did this frame and so far (all zero with it off).
-    pub maybe_two: crate::maybe_two::MaybeTwoCounts,
     pub displayed: u32,
     pub off_map: u32,
     pub warnings: Vec<String>,
@@ -3655,6 +3653,12 @@ pub fn surveillance_set_maybe_two(s: &mut Surveillance, on: bool) {
     s.maybe_two.set_on(on);
 }
 
+/// What the may-be-two setting did in the last frame and so far (all zero with it off). Read here
+/// and not carried in the frame, whose text is in recorded digests.
+pub fn surveillance_maybe_two_counts(s: &Surveillance) -> crate::maybe_two::MaybeTwoCounts {
+    s.maybe_two.counts()
+}
+
 /// Gives the setting the fusion's groups over the live `keys` for the coming frame; nothing with
 /// the setting off.
 pub fn surveillance_feed_maybe_two(
@@ -5453,7 +5457,6 @@ fn surveillance_finish_with_policy(
         ground_transitions_unmatched: s.ground_transitions_unmatched,
         ground_transitions_stale: s.ground_transitions_stale,
         duplicate_rows_replaced,
-        maybe_two: s.maybe_two.counts(),
         displayed,
         off_map,
         warnings,
