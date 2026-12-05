@@ -647,7 +647,13 @@
   is applied at the new clock, real tracks are rebuilt and output continues. Output rows after a step back
   carry earlier times than rows before it.
 - **OA-TRK-197** A stale batch from one slow sensor while another delivers in-window data never steps the
-  clock back (an accepted measurement ends the run of late refusals).
+  clock back (an accepted measurement ends the run of late refusals). A run of late refusals steps the
+  clock back only if it comes from at least `min(2, n)` distinct sensors, `n` the live sensors (those
+  that delivered within the drop age of the clock), so one sensor's back-dated burst never steps back a
+  clock that two sensors keep. The sensors of the run that made the last confirmed step forward are not
+  counted in `n` while the clock is within the drop age of that step (the gate keeps the step's time and
+  those sensors; a step back clears them), so a clock they put ahead can still be stepped back by the
+  real sensors (OA-TRK-200).
 - **OA-TRK-198** Proved (Kani, `gate_accept_is_within_window_and_limit`): an accepted measurement is never
   more than the step limit ahead of the clock nor older than the out-of-order window.
 - **OA-TRK-199** Confirmation delays measurements, it does not lose them: the far-ahead measurements of a
