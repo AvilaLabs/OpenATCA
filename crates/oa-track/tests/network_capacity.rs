@@ -2456,6 +2456,33 @@ fn diag_counts(mode: u8, limit: usize, snaps: &[i64]) -> String {
             .filter(|(i, _)| per_target[*i] == (0, 0))
             .count();
         text += &format!("   targets with no live key: {none}\n");
+        {
+            let mut keys_hist = [0usize; 8];
+            let mut cover_hist = [0usize; 8];
+            let mut by_cover = [(0usize, 0usize); 8]; // (targets, radar keys) by sites covering
+            for (i, t) in ts
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.kind == Kind::RadarOnly)
+            {
+                let (x, y) = t.flight.at(t_s as f64);
+                let cov =
+                    w.xy.iter()
+                        .filter(|&&(sx, sy)| {
+                            let d = ((x - sx).powi(2) + (y - sy).powi(2)).sqrt();
+                            (MIN_RANGE_M + RANGE_MARGIN_M..=RANGE_M - RANGE_MARGIN_M).contains(&d)
+                        })
+                        .count()
+                        .min(7);
+                keys_hist[per_target[i].1.min(7)] += 1;
+                cover_hist[cov] += 1;
+                by_cover[cov].0 += 1;
+                by_cover[cov].1 += per_target[i].1;
+            }
+            text += &format!(
+                "   radar-only targets by number of radar keys 0..7+: {keys_hist:?}\n   radar-only targets by number of radars covering 0..7+: {cover_hist:?}\n   (targets, radar keys) by radars covering: {by_cover:?}\n"
+            );
+        }
         // Missing: no fresh confirmed key. Formed = the target's plots went to some key ever.
         let mut ever: BTreeSet<usize> = BTreeSet::new();
         for m in votes.values() {
