@@ -30,13 +30,15 @@
 //! message for stdds) for a message time in one, before it touches any counter or row, and drops
 //! the document whole, counting only its messages.
 //!
-//! The list on disk is compared with the compiled-in one when a *reader* starts (see
-//! [`Sealed::production`]): a build whose list differs from `sealed_paths.txt` fails closed, and the
-//! fix is to rebuild. Capture and write-only paths (the `oa-feed` recorder, which records and
-//! never computes on what it reads) use [`Sealed::production_embedded`] and [`refuse_io_embedded`]
-//! instead: they check against the compiled-in list and skip the comparison, so recording never
-//! stops because the list file changed. A running recorder keeps the list it was built with until it
-//! is restarted on a rebuilt binary; the readers of what it recorded refuse until they are rebuilt.
+//! The list is part of the program: a binary carries it and never looks for the list file, or for
+//! the directory it was built in, at run time. [`Sealed::production`] and
+//! [`Sealed::production_embedded`] are the same guard, and [`refuse_io_embedded`] checks against
+//! it. A test compares the compiled-in list with the file byte for byte, so a list edit that is
+//! not in the build is found by the tests. [`production_guard`] still compares a list file with
+//! a compiled-in text for a tool that has the file, and fails closed when they differ.
+//!
+//! The data root is `$OPENATCA_DATA`, an absolute path, and nothing else: there is no default. With
+//! the variable unset the guard is closed and every refusal says to set `OPENATCA_DATA`.
 //!
 //! Requirements: OA-SEAL-001 and the following, in docs/requirements/measurement-and-simulation.md.
 
@@ -53,17 +55,13 @@ use std::sync::OnceLock;
 /// The list file, compiled in.
 pub const LIST: &str = include_str!("../sealed_paths.txt");
 
-/// Where [`LIST`] was read from at build time. At run time the guard compares the file there, if
-/// there is one, with the compiled-in text ([`production_guard`]).
-const LIST_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sealed_paths.txt");
-const DEFAULT_DATA_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../openatca-data");
 const DATA_ROOT_SENTINEL: &str = ".openatca-data-root";
 const DATA_ROOT_SENTINEL_BYTES: &[u8] = b"openatca-data-root-v1\n";
 
 fn configured_root(
     root: &Path,
     data_root: Option<std::ffi::OsString>,
-    default_data_root: &Path,
+    default_data_root: Option<&Path>,
 ) -> Result<PathBuf, ()> {
     if root == Path::new("$OPENATCA_DATA") {
         return match data_root {
@@ -72,7 +70,7 @@ fn configured_root(
                 path.is_absolute().then_some(path).ok_or(())
             }
             Some(_) => Err(()),
-            None => Ok(default_data_root.to_path_buf()),
+            None => default_data_root.map(Path::to_path_buf).ok_or(()),
         };
     }
     if root.is_absolute() {
@@ -108,7 +106,7 @@ mod test_support {
 )]
 mod data_root_tests {
     use super::test_support;
-    use super::{Sealed, DATA_ROOT_SENTINEL, DEFAULT_DATA_ROOT, LIST};
+    use super::{Sealed, DATA_ROOT_SENTINEL, LIST};
     use std::path::Path;
 
     fn assert_fail_closed(guard: &Sealed, outside: &Path) {
@@ -118,19 +116,59 @@ mod data_root_tests {
         assert_eq!(guard.drop_window(), oa_time_window::DropWindow::all_time());
     }
 
+    // REQ: OA-SEAL-001
     #[test]
-    fn default_root_is_relative_to_the_repository_sibling() {
-        assert_eq!(
-            std::path::PathBuf::from(DEFAULT_DATA_ROOT),
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openatca-data")
+    fn an_unset_root_has_no_default_and_the_refusal_names_the_setting() {
+        assert!(super::configured_root(Path::new("$OPENATCA_DATA"), None, None).is_err());
+        let guard = Sealed::with_list_using_data_root(LIST, None, None);
+        assert_fail_closed(&guard, &test_support::scratch("unset-root").join("outside"));
+        let why = guard.check(Path::new("/tmp/anything")).unwrap_err().why;
+        assert!(
+            why.contains("OA-SEAL-001") && why.contains("OPENATCA_DATA"),
+            "{why}"
         );
+        assert!(
+            why.contains("not set") && !why.contains("does not parse"),
+            "{why}"
+        );
+        let said = super::start_warning(&guard).unwrap();
+        assert!(said.contains("OPENATCA_DATA"), "{said}");
+        // An empty or relative value stays refused, as before.
+        for bad in ["", "relative/data"] {
+            let guard = Sealed::with_list_using_data_root(LIST, None, Some(bad.into()));
+            assert!(guard.broken);
+        }
+        // The repository's own tests reach the sibling data directory only through test support.
         let configured = super::configured_root(
             Path::new("$OPENATCA_DATA"),
             None,
-            Path::new(DEFAULT_DATA_ROOT),
+            Some(&test_support::default_data_root()),
         )
         .unwrap();
-        assert_eq!(configured, Path::new(DEFAULT_DATA_ROOT));
+        assert_eq!(configured, test_support::default_data_root());
+    }
+
+    // REQ: OA-SEAL-001
+    #[test]
+    fn the_compiled_in_list_is_the_file_byte_for_byte() {
+        let on_disk =
+            std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/sealed_paths.txt")).unwrap();
+        assert_eq!(LIST.as_bytes(), on_disk.as_slice());
+    }
+
+    // REQ: OA-SEAL-001
+    #[test]
+    fn the_production_guard_reads_no_list_file_and_names_no_build_directory() {
+        // The shipped source carries no manifest directory: the build tree is not a path the
+        // binary can look at.
+        let src = include_str!("lib.rs");
+        let shipped = &src[..src.find("#[cfg(test)]\nfn list_without_window").unwrap()];
+        let needle = ["CARGO", "_MANIFEST", "_DIR"].concat();
+        assert!(!shipped.contains(&needle));
+        assert!(std::ptr::eq(
+            Sealed::production(),
+            Sealed::production_embedded()
+        ));
     }
 
     #[test]
@@ -219,7 +257,7 @@ fn list_hash(bytes: &[u8]) -> String {
 /// list the binary was built with is not the list on disk, and the guard fails closed (every path
 /// refused, every instant sealed) with a warning on `warn` naming both hashes. A file that is
 /// absent (an installed binary, a copied one) leaves the embedded list in force.
-fn production_guard(embedded: &str, path: &Path, warn: &mut dyn io::Write) -> Sealed {
+pub fn production_guard(embedded: &str, path: &Path, warn: &mut dyn io::Write) -> Sealed {
     // seal-allow: the guard's own list file, compared with the compiled-in copy
     match fs::read(path) {
         Ok(disk) if disk != embedded.as_bytes() => {
@@ -665,8 +703,10 @@ pub struct Walk {
 pub struct Sealed {
     list: List,
     root: PathBuf,
-    /// The compiled-in list did not parse: every path is refused.
+    /// The compiled-in list did not parse, or the data root is unusable: every path is refused.
     broken: bool,
+    /// `$OPENATCA_DATA` is not set (and no root was given): the refusal says what to set.
+    root_unset: bool,
 }
 
 fn names(p: &Path) -> Vec<String> {
@@ -714,14 +754,14 @@ fn resolve(path: &Path, depth: usize) -> Result<PathBuf, ()> {
 
 impl Sealed {
     /// The guard for the compiled-in list and the real data root, built once (production).
+    /// The compiled-in list is the only list; no list file is read. Closed when `OPENATCA_DATA` is
+    /// not set to a usable data root.
     pub fn production() -> &'static Sealed {
-        static PRODUCTION: OnceLock<Sealed> = OnceLock::new();
-        PRODUCTION.get_or_init(|| production_guard(LIST, Path::new(LIST_PATH), &mut io::stderr()))
+        Self::production_embedded()
     }
 
-    /// The guard for the compiled-in list alone, with no comparison against the list file on disk.
-    /// For capture and write-only paths, which must keep recording when the list file changes
-    /// (the readers fail closed instead, see [`Sealed::production`]). Built once.
+    /// The guard for the compiled-in list, the same guard as [`Sealed::production`], kept under
+    /// this name for the capture and write-only paths. Built once.
     pub fn production_embedded() -> &'static Sealed {
         static EMBEDDED: OnceLock<Sealed> = OnceLock::new();
         EMBEDDED.get_or_init(|| Sealed::with_list(LIST, None))
@@ -743,25 +783,35 @@ impl Sealed {
         root: Option<&Path>,
         data_root: Option<std::ffi::OsString>,
     ) -> Sealed {
-        Self::with_list_using_data_root_and_default(
-            text,
-            root,
-            data_root,
-            Path::new(DEFAULT_DATA_ROOT),
-        )
+        Self::with_list_and_default_root(text, root, data_root, None)
     }
 
+    /// As [`Sealed::with_list_using_data_root`] with a root for when the variable is unset; for
+    /// the repository's own tests only.
+    #[cfg(test)]
     fn with_list_using_data_root_and_default(
         text: &str,
         root: Option<&Path>,
         data_root: Option<std::ffi::OsString>,
         default_data_root: &Path,
     ) -> Sealed {
+        Self::with_list_and_default_root(text, root, data_root, Some(default_data_root))
+    }
+
+    fn with_list_and_default_root(
+        text: &str,
+        root: Option<&Path>,
+        data_root: Option<std::ffi::OsString>,
+        default_data_root: Option<&Path>,
+    ) -> Sealed {
         match parse_list(text) {
             Ok(mut list) => {
                 if let Some(r) = root {
                     list.root = r.to_path_buf();
                 }
+                let root_unset = data_root.is_none()
+                    && default_data_root.is_none()
+                    && list.root == Path::new("$OPENATCA_DATA");
                 let configured =
                     configured_root(&list.root, data_root, default_data_root).unwrap_or_default();
                 let root = if configured.as_os_str().is_empty() {
@@ -774,12 +824,14 @@ impl Sealed {
                         list,
                         root,
                         broken: true,
+                        root_unset,
                     };
                 }
                 Sealed {
                     list,
                     root,
                     broken: false,
+                    root_unset: false,
                 }
             }
             Err(_) => Sealed {
@@ -791,6 +843,7 @@ impl Sealed {
                 },
                 root: PathBuf::new(),
                 broken: true,
+                root_unset: false,
             },
         }
     }
@@ -804,10 +857,14 @@ impl Sealed {
     /// accepted (a walk descends into it and skips the sealed names).
     fn check_with(&self, path: &Path, walking: bool) -> Result<(), Refusal> {
         if self.broken {
+            let why = if self.root_unset {
+                "refused by OA-SEAL-001: the data root is not set, so nothing is read; set OPENATCA_DATA to the absolute path of the data directory"
+            } else {
+                "refused by OA-SEAL-001: the sealed list does not parse, so nothing is read"
+            };
             return Err(Refusal {
                 path: path.to_path_buf(),
-                why: "refused by OA-SEAL-001: the sealed list does not parse, so nothing is read"
-                    .into(),
+                why: why.into(),
             });
         }
         match resolve(path, 0) {
@@ -1203,7 +1260,9 @@ impl DamagedGate {
 /// The warning a tool prints at start when the list seals every instant: a list with no `window`
 /// line, or one that does not parse (which also refuses every sealed path); `None` otherwise.
 pub fn start_warning(guard: &Sealed) -> Option<&'static str> {
-    if guard.broken {
+    if guard.root_unset {
+        Some("data root not set: every timed row is dropped and every path refused; set OPENATCA_DATA to the absolute path of the data directory")
+    } else if guard.broken {
         Some("seal list does not parse: every timed row is dropped and every sealed path refused")
     } else if guard.windows().is_empty() {
         Some("seal list has no window: every timed row is dropped")
