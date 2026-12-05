@@ -425,6 +425,30 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   - **Evidence.** On that hour, reports refused as jumps fell from 15,405 to 9,794 and filter
     restarts from 5,069 to 4,149; the median, 95th and 99th percentile position miss stayed at
     9.4, 89.3 and 357 m.
+  - **Velocity change.** For a report that carries a velocity, at a gap of 0 to 3 s since the
+    track's last applied update, the gate decision also adds `(0.5 dv dt)^2` to the along- and
+    cross-track variance, `dv` the distance between the report's velocity and the straight model's
+    predicted velocity, held to `GATE_VEL_CHANGE_MPS2` (30 m/s^2) times `dt`. A manoeuvre that began
+    since the last update shows in the report's velocity before the track's state has caught up;
+    the term lets the gate allow what that change over the gap moves the aircraft. A velocity
+    that is not finite, a report without one and a gap over 3 s (`GATE_VEL_CHANGE_MAX_GAP_S`)
+    add nothing. The largest the term allows is 15 `dt`^2 m of standard deviation: a gate radius
+    of 79 m at a gap of 1 s and 709 m at 3 s (5.25 sigma, the gate's 27.6), under the 926 m of
+    an unmarked move, and none beyond 3 s. A forged report 2 km off a steady track, with any
+    velocity, is refused at gaps of 1 and 3 s as without the velocity, and at 10 s and 40 s the
+    term is none, so it gets what it would get with the velocity unchanged (tested). Past about
+    10 s the turn model's spread leaves a 2 km report little margin, which is why the term stops
+    at 3 s. The update is the same as without the term.
+  - **Evidence of the velocity change.** On the same hour, reports refused as jumps fell from
+    9,819 to 7,335 and filter restarts from 4,164 to 1,738; the median, 95th and 99th percentile
+    position miss, to 2 m, stayed at 9, 87 and 379 m before and 9, 85 and 377 m after. Tried at
+    10 m/s^2 (uncapped in gap): 8,350 and 2,361; at 30 m/s^2: 7,279 and 1,282 before the 3 s
+    limit; 11 m/s^2 is the median lateral acceleration of the refused reports. The forged-report
+    tests (`reanchor`, `large_move`) pass unchanged.
+  - **Limit of the velocity change.** About a tenth of the refused reports have a gap over 3 s
+    and are not helped. The refused reports are mostly real aircraft (90 % lie within 40 m of the
+    line between their neighbouring reports) whose turn the track has not yet learned; the term
+    lets them in, it does not teach the turn model the turn.
   - **Limits.** Rebroadcast and MLAT rows are noisier (0.19 to 0.40 s), so the term under-widens
     for them. An ADS-B report without a velocity gets no term.
 - **OA-TRK-342** The tracker can re-anchor on a run of rejected reports that agree with each other
