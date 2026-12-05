@@ -186,10 +186,15 @@ pub fn store_add_with(
             vrate_fpm,
             flags,
         };
-        let known = store.by_addr.contains_key(&addr);
+        // An address whose rows `store_reset` cleared and that has none yet is not known: it counts
+        // for no address of the table, as it would not in a store built from nothing.
+        let known = store.by_addr.get(&addr).is_some_and(|v| !v.t_ns.is_empty());
         if !known && store.by_addr.len() >= caps.addresses {
-            st.address_table_full += 1;
-            continue;
+            store_drop_unused(store);
+            if store.by_addr.len() >= caps.addresses {
+                st.address_table_full += 1;
+                continue;
+            }
         }
         let v = store.by_addr.entry(addr).or_default();
         if v.t_ns.len() >= caps.rows_per_address {
@@ -216,6 +221,61 @@ pub fn store_add_with(
         st.kept += 1;
     }
     Ok(st)
+}
+
+/// Empties the store of its rows for the next frame but keeps the room its columns grew to, so the
+/// next frame's rows go in without allocating. What a store holds after [`store_add`] and
+/// [`store_finish`] on a reset store, and [`store_drop_unused`], is what a store built from nothing
+/// holds, whatever the store held before (when no address is given room for no rows).
+pub fn store_reset(store: &mut RowStore) {
+    for v in store.by_addr.values_mut() {
+        v.t_ns.clear();
+        v.ident.clear();
+        v.ident_ns.clear();
+        v.meas_lag_ms.clear();
+        v.ident_conflict.clear();
+        v.lat_e7.clear();
+        v.lon_e7.clear();
+        v.alt_ft.clear();
+        v.r95_m.clear();
+        v.gs_dkt.clear();
+        v.track_ddeg.clear();
+        v.vrate_fpm.clear();
+        v.flags.clear();
+        v.reacq_t.clear();
+    }
+    store.rows = 0;
+}
+
+/// Takes out the addresses with no rows (those a reset store kept room for and the frame did not
+/// give a row), which frees their columns.
+pub fn store_drop_unused(store: &mut RowStore) {
+    store.by_addr.retain(|_, v| !v.t_ns.is_empty());
+}
+
+/// The bytes the store's columns have room for.
+pub fn store_reserved_bytes(store: &RowStore) -> usize {
+    use std::mem::size_of;
+    store
+        .by_addr
+        .values()
+        .map(|v| {
+            v.t_ns.capacity() * size_of::<i64>()
+                + v.ident.capacity() * size_of::<u16>()
+                + v.ident_ns.capacity() * size_of::<i64>()
+                + v.meas_lag_ms.capacity() * size_of::<u32>()
+                + v.ident_conflict.capacity() * size_of::<u8>()
+                + v.lat_e7.capacity() * size_of::<i32>()
+                + v.lon_e7.capacity() * size_of::<i32>()
+                + v.alt_ft.capacity() * size_of::<i32>()
+                + v.r95_m.capacity() * size_of::<f32>()
+                + v.gs_dkt.capacity() * size_of::<u16>()
+                + v.track_ddeg.capacity() * size_of::<u16>()
+                + v.vrate_fpm.capacity() * size_of::<i16>()
+                + v.flags.capacity() * size_of::<u16>()
+                + v.reacq_t.capacity() * size_of::<i64>()
+        })
+        .sum()
 }
 
 /// `col` reordered by `order` (the old index of each new position); false, with `col` unchanged,
@@ -355,7 +415,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
     use super::*;
-    use crate::core::rows::AddrRows;
+    use crate::core::rows::{store_addresses, store_rows, AddrRows};
 
     /// Rows of one address in time order 3, 1, 2, every column carrying the row's own number.
     fn unsorted() -> AddrRows {
@@ -466,5 +526,206 @@ mod tests {
         bad.flags.push(0);
         let mut s = store_of(bad);
         assert_eq!(store_finish(&mut s), 1);
+    }
+
+    /// A pseudo-random sequence for the frames below.
+    fn next(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *state >> 33
+    }
+
+    /// The columns of one random frame: rows over a pool of addresses, out of time order, some
+    /// before the window, some with a bad identity, a bad speed or no altitude.
+    #[allow(clippy::type_complexity)]
+    fn random_frame(
+        state: &mut u64,
+        pool: u64,
+    ) -> Vec<(
+        i64,
+        u32,
+        u16,
+        i64,
+        u8,
+        i32,
+        i32,
+        f32,
+        f32,
+        f64,
+        f32,
+        i16,
+        u16,
+        i64,
+    )> {
+        let n = next(state) % 60;
+        (0..n)
+            .map(|_| {
+                let r = next(state);
+                let bad_identity = r % 11 == 0;
+                (
+                    i64::try_from(next(state) % 40).unwrap_or(0),
+                    u32::try_from(next(state) % pool).unwrap_or(0) + 1,
+                    if bad_identity { 0o7777 + 1 } else { 0o1200 },
+                    5,
+                    0,
+                    i32::try_from(next(state) % 1_000_000).unwrap_or(0),
+                    i32::try_from(next(state) % 1_000_000).unwrap_or(0),
+                    if r % 13 == 0 { f32::NAN } else { 100.0 },
+                    -30.0,
+                    if r % 17 == 0 { f64::NAN } else { 300.0 },
+                    30_000.0,
+                    0,
+                    (if r % 5 == 0 { RF_REACQUIRED } else { 0 })
+                        | (if r % 3 == 0 { RF_HAS_ALT } else { 0 }),
+                    i64::try_from(next(state) % 40).unwrap_or(0),
+                )
+            })
+            .collect()
+    }
+
+    fn add_frame(
+        store: &mut RowStore,
+        rows: &[(
+            i64,
+            u32,
+            u16,
+            i64,
+            u8,
+            i32,
+            i32,
+            f32,
+            f32,
+            f64,
+            f32,
+            i16,
+            u16,
+            i64,
+        )],
+        caps: &StoreCaps,
+    ) -> StoreStats {
+        let col = |f: fn(
+            &(
+                i64,
+                u32,
+                u16,
+                i64,
+                u8,
+                i32,
+                i32,
+                f32,
+                f32,
+                f64,
+                f32,
+                i16,
+                u16,
+                i64,
+            ),
+        ) -> i64|
+         -> Vec<i64> { rows.iter().map(f).collect() };
+        let t_ns = col(|r| r.0);
+        let addr: Vec<u32> = rows.iter().map(|r| r.1).collect();
+        let ident: Vec<u16> = rows.iter().map(|r| r.2).collect();
+        let ident_ns = col(|r| r.3);
+        let ident_conflict: Vec<u8> = rows.iter().map(|r| r.4).collect();
+        let lat: Vec<i32> = rows.iter().map(|r| r.5).collect();
+        let lon: Vec<i32> = rows.iter().map(|r| r.6).collect();
+        let ve: Vec<f32> = rows.iter().map(|r| r.7).collect();
+        let vn: Vec<f32> = rows.iter().map(|r| r.8).collect();
+        let r95: Vec<f64> = rows.iter().map(|r| r.9).collect();
+        let alt: Vec<f32> = rows.iter().map(|r| r.10).collect();
+        let vr: Vec<i16> = rows.iter().map(|r| r.11).collect();
+        let flags: Vec<u16> = rows.iter().map(|r| r.12).collect();
+        let meas = col(|r| r.13);
+        let cols = RowColumns {
+            t_ns: &t_ns,
+            addr: &addr,
+            ident: &ident,
+            ident_ns: &ident_ns,
+            ident_conflict: &ident_conflict,
+            lat_e7: &lat,
+            lon_e7: &lon,
+            vel_east_mps: &ve,
+            vel_north_mps: &vn,
+            r95_m: &r95,
+            alt_ft: &alt,
+            vrate_fpm: &vr,
+            flags: &flags,
+            meas_ns: Some(&meas),
+        };
+        store_add_with(store, &cols, 10, caps).expect("the frame fits the store")
+    }
+
+    // A store kept from frame to frame holds, after each frame, what a store built from nothing
+    // holds: the same rows in the same order, the same addresses, the same counts of what was
+    // refused, whatever the frames before it held, and with the tables small enough to be full.
+    // REQ: OA-DSP-099
+    #[test]
+    fn a_kept_store_holds_what_a_fresh_one_holds_after_every_random_frame() {
+        let small = StoreCaps {
+            addresses: 12,
+            rows_per_address: 2,
+            rows: 1_000,
+        };
+        for (caps, pool) in [(STORE_CAPS, 30u64), (small, 30), (small, 8), (small, 100)] {
+            let mut state = 0x5eed_u64 ^ pool;
+            let mut kept = RowStore::default();
+            let (mut refused, mut shrank, mut regrown) = (0u64, false, false);
+            let mut reserved = 0usize;
+            for frame in 0..300 {
+                let rows = random_frame(&mut state, pool);
+                let mut fresh = RowStore::default();
+                let want = add_frame(&mut fresh, &rows, &caps);
+                assert_eq!(store_finish(&mut fresh), 0);
+                store_reset(&mut kept);
+                let got = add_frame(&mut kept, &rows, &caps);
+                assert_eq!(store_finish(&mut kept), 0);
+                store_drop_unused(&mut kept);
+                assert_eq!(got, want, "frame {frame}, caps {caps:?}");
+                // Compared by what they print: a NaN column value is not equal to itself.
+                assert!(
+                    format!("{kept:?}") == format!("{fresh:?}"),
+                    "frame {frame}, caps {caps:?}"
+                );
+                refused += got.address_table_full + got.address_rows_full;
+                let now = store_reserved_bytes(&kept);
+                shrank |= now < reserved;
+                regrown |= now > reserved;
+                reserved = now;
+            }
+            // The small tables were full in some frames, and the kept room went both ways.
+            assert!(
+                caps.addresses == STORE_CAPS.addresses || refused > 0,
+                "{caps:?} {pool}"
+            );
+            assert!(shrank && regrown, "{caps:?} {pool}");
+        }
+    }
+
+    // Resetting keeps the room: the same frame again adds no room, and a store nothing was ever
+    // added to has none.
+    // REQ: OA-DSP-099
+    #[test]
+    fn a_reset_store_keeps_the_room_its_columns_grew_to() {
+        let mut state = 7u64;
+        let mut kept = RowStore::default();
+        assert_eq!(store_reserved_bytes(&kept), 0);
+        let rows = random_frame(&mut state, 20);
+        let rows: Vec<_> = rows.into_iter().filter(|r| r.0 >= 10).collect();
+        add_frame(&mut kept, &rows, &STORE_CAPS);
+        assert_eq!(store_finish(&mut kept), 0);
+        let grown = store_reserved_bytes(&kept);
+        assert!(grown > 0);
+        store_reset(&mut kept);
+        assert_eq!(store_rows(&kept), 0);
+        assert_eq!(store_reserved_bytes(&kept), grown);
+        add_frame(&mut kept, &rows, &STORE_CAPS);
+        assert_eq!(store_finish(&mut kept), 0);
+        assert_eq!(store_reserved_bytes(&kept), grown);
+        // An address with no row this frame is dropped with its room.
+        store_reset(&mut kept);
+        store_drop_unused(&mut kept);
+        assert_eq!(store_addresses(&kept), 0);
+        assert_eq!(store_reserved_bytes(&kept), 0);
     }
 }
