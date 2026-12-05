@@ -1,0 +1,11 @@
+# The one real recorded hour the memory and time checks run beside the synthetic worst case (row w2-43).
+# Read by .github/scripts/real_hour.py; checked against README.md by .github/scripts/test_real_hour.py.
+# The asset is not in git: it is a release asset of the data-only release named by tag.
+tag=data-adsblol-2026.11.17-2100Z
+asset=adsblol-2026.11.17-2100Z-conus.oaf.zst
+sha256_asset=d67c66788f0ac88f31b33ac6f4fcae5543bd4e07d9c482cd608763e53fd07d77
+sha256_oaf=2d79f793c2cfd4e9e2c32c897b0e4e2659668eaf5ad7cb79157fb93c6fce5354
+bytes_asset=90336879
+bytes_oaf=360614480
+# Peak resident KiB limit of the real hour: 51,116 KiB measured on GitHub (measure run 47461109990) x 56000/52544 = 54,478.08, rounded up to the next 1000.
+memory_limit_kib=55000

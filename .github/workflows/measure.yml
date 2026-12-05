@@ -24,6 +24,10 @@ on:
         description: Instead of the base/head measurement, build regional-scale-load for gnu and musl on one runner and compare three runs each
         type: boolean
         default: false
+      real_hour:
+        description: Also run the real recorded hour (validation/real-hour) and give its stage table, wall time and peak memory
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -153,3 +157,51 @@ jobs:
               > "$RUNNER_TEMP/$t-stages.out" 2> "$RUNNER_TEMP/$t-stages.err"
             { echo "### Stages, $t"; echo '```'; cat "$RUNNER_TEMP/$t-stages.out" "$RUNNER_TEMP/$t-stages.err"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           done
+
+  # Row w2-43: the real recorded adsb.lol hour next to the synthetic worst case, on the head commit only.
+  real-hour:
+    if: ${{ inputs.real_hour }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Measure the real recorded hour
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v target/release/regional-scale-load --clip "$CLIP" --stages \
+            > "$RUNNER_TEMP/real.out" 2> "$RUNNER_TEMP/real.err"
+          hwm=$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/real.err" | awk '{print $NF}')
+          wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/real.err" | awk '{print $NF}')
+          {
+            printf 'real hour: peak resident %s KiB (%s MiB), wall %s\n' "$hwm" "$((hwm / 1024))" "$wall"
+            echo '```'
+            cat "$RUNNER_TEMP/real.out"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
