@@ -342,7 +342,7 @@ impl SplitEvidence {
         let hold = i64::from(run.period_ms)
             .saturating_mul(CODE_SILENT_SCANS)
             .saturating_mul(MS);
-        if run.n > 0 && t_ns.saturating_sub(run.last_ns) > hold {
+        if t_ns.saturating_sub(run.last_ns) > hold {
             run.n = 0;
         }
         run.period_ms = period_ms;
