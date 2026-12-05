@@ -144,6 +144,9 @@ pub(super) struct LocalState {
     /// Plots are split into local tracks only for a calibrated radar pair, and only while live
     /// tracks are under [`GATE_TABLE_SHARE`] of the table ([`fusion_set_local_gated`]).
     gate: bool,
+    /// The pass now running is a forced one (a track was just confirmed): it makes no "apart"
+    /// latch, as the new track's few plots would latch a pair of one aircraft distinct for life.
+    forcing: bool,
     /// Live tracks at the last pass, for the table guard.
     live: core::cell::Cell<usize>,
     /// Decisions of the gate: split, fused for want of a calibrated pair, fused for the table.
@@ -372,6 +375,7 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
             count: None,
             maybe: None,
             gate: false,
+            forcing: false,
             live: core::cell::Cell::new(0),
             gate_n: [const { core::cell::Cell::new(0) }; 3],
         })
@@ -1015,7 +1019,9 @@ pub(super) fn local_pass_forced(f: &mut Fusion, now_ns: i64) {
         return;
     };
     st.last_pass_ns = now_ns;
+    st.forcing = true;
     run_pass(f, &mut st, now_ns);
+    st.forcing = false;
     f.local = Some(st);
 }
 
@@ -1091,7 +1097,9 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
                 continue;
             }
             if xb - xa > window || (yb - ya).abs() > window {
-                note_apart(st, (ka, kb));
+                if !st.forcing {
+                    note_apart(st, (ka, kb));
+                }
                 continue;
             }
             if tests >= LOCAL_TESTS_MAX {
