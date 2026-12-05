@@ -4070,7 +4070,7 @@ fn count_freed_plots(
 /// take: the plot's position minus the track's predicted position at the plot's time, in metres
 /// east and north, with the plot's covariance. Reads the tracker and changes only the detector.
 fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p: &RadarPlot) {
-    if key < KEY_RADAR_BASE || key == NO_ADDR || f.split.is_none() {
+    if key < KEY_RADAR_BASE || key == NO_ADDR {
         return;
     }
     let Some(period_ns) = f.sites.get(radar).map(|s| s.period_ns) else {
@@ -10001,3 +10001,5 @@ mod tests {
 mod prefilter_tests;
 #[cfg(test)]
 mod queue_fair_tests;
+#[cfg(test)]
+mod split_tests;
