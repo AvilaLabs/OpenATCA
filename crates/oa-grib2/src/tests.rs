@@ -1408,6 +1408,91 @@ fn declared_points_without_input_behind_them_are_refused_before_decoding() {
     }
 }
 
+/// `J2K_FLAT_4096` re-declared as a `w` x `h` image (SIZ image and tile size); the six empty
+/// packets are unchanged.
+fn flat_codestream(w: u32, h: u32) -> Vec<u8> {
+    let mut c = J2K_FLAT_4096.to_vec();
+    for at in [8, 24] {
+        c[at..at + 4].copy_from_slice(&w.to_be_bytes());
+    }
+    for at in [12, 28] {
+        c[at..at + 4].copy_from_slice(&h.to_be_bytes());
+    }
+    c
+}
+
+/// A message of `ni` x `nj` points whose data section is `codestream` at 8 bits per value.
+fn j2k_message(ni: u32, nj: u32, codestream: &[u8]) -> Vec<u8> {
+    let span_i = (i64::from(ni) - 1) * 10_000;
+    let span_j = (i64::from(nj) - 1) * 10_000;
+    let grid = sect3_latlon(&LatLonSpec {
+        ni,
+        nj,
+        la1_micro: 45_000_000,
+        lo1_micro: 0,
+        la2_micro: 45_000_000 - span_j,
+        lo2_micro: span_i,
+        di_micro: 10_000,
+        dj_micro: 10_000,
+        scan: 0,
+    });
+    let p = encode_jpeg2000(codestream, ni * nj, 0.0, 0, 0, 8, 0);
+    simple_message(grid, temp_product(500), &p, sect6(None, false))
+}
+
+// REQ: OA-GRIB-063
+#[test]
+fn a_codestream_must_declare_exactly_the_fields_point_count() {
+    let size_err = Grib2Error::BadPacking("JPEG 2000 image size differs from the point count");
+    // The point count itself decodes: 4 x 3 declared, 12 points, and the swapped 3 x 4 too.
+    for (w, h) in [(4, 3), (3, 4), (12, 1), (1, 12)] {
+        let f = &decode_message(&j2k_message(4, 3, &flat_codestream(w, h))).unwrap()[0];
+        assert_eq!(f.values.len(), 12, "{w} x {h}");
+        assert!(f.values.iter().all(|&v| v == 128.0), "{w} x {h}");
+    }
+    // One point more or fewer in the codestream is refused, whichever side it is on.
+    for (w, h) in [(4, 4), (13, 1), (1, 11), (2, 5), (3, 3), (1, 1)] {
+        let r = decode_message(&j2k_message(4, 3, &flat_codestream(w, h)));
+        assert_eq!(r, Err(size_err.clone()), "{w} x {h}");
+    }
+}
+
+// REQ: OA-GRIB-063
+#[test]
+fn a_codestream_larger_than_the_grid_is_refused_without_being_decoded() {
+    let size_err = Grib2Error::BadPacking("JPEG 2000 image size differs from the point count");
+    // A 1 x 1 grid is charged one point; its 112-byte codestream declares 16 Mi samples.
+    let m = j2k_message(1, 1, &J2K_FLAT_4096);
+    assert_eq!(decode_message(&m), Err(size_err.clone()));
+    // So many of them in one stream are each refused, and none is decoded.
+    let stream: Vec<u8> = (0..5).flat_map(|_| m.iter().copied()).collect();
+    let d = decode_stream(&stream);
+    assert!(d.fields.is_empty());
+    assert_eq!(d.skipped.len(), 5);
+    assert!(d.skipped.iter().all(|s| s.error == size_err));
+    // Proof that the size is read before the samples are: the body below makes decoding fail
+    // (checked on the codestream itself), yet the field is refused for its size, not for that.
+    let mut bad = J2K_FLAT_4096;
+    let at = bad.len() - 8;
+    bad[at..at + 6].fill(0xFF);
+    assert!(oa_j2k::decode(&bad).is_err());
+    assert_eq!(decode_message(&j2k_message(1, 1, &bad)), Err(size_err));
+}
+
+// REQ: OA-GRIB-063
+#[test]
+fn the_bit_depth_is_refused_before_the_size() {
+    // 8-bit samples in a field of 7 bits per value and of the wrong size: the depth comes first.
+    let p = encode_jpeg2000(&flat_codestream(4, 4), 12, 0.0, 0, 0, 7, 0);
+    let m = simple_message(small_grid(), temp_product(500), &p, sect6(None, false));
+    assert_eq!(
+        decode_message(&m),
+        Err(Grib2Error::BadPacking(
+            "JPEG 2000 sample depth differs from the bits per value"
+        ))
+    );
+}
+
 // REQ: OA-GRIB-060
 #[test]
 fn the_point_budget_is_shared_by_the_messages_of_one_call() {
