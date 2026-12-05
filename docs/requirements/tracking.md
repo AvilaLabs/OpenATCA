@@ -845,7 +845,7 @@ This check is a library. No product binary runs it yet, and it never removes or 
     merged pair.
   - **Evidence with rejected plots (5 Dec 2026).** The same reports on GitHub, with the evidence of rejected plots
     (new) against the build of the line above (old, `origin/main` c47e0cb), flagging only. `radar_split_report`
-    (old run 47566682918, new 47567901559, same seeds): lone aircraft, 8 of 12,000 runs old and 8 new (0.07%); two
+    (old run 47566682918, new 47571386487, same seeds): lone aircraft, 8 of 12,000 runs old and 8 new (0.07%); two
     aircraft on one track, 709 of 5,600 old (12.7%) and 749 new (13.4%). The worst cell, the pair 926 m apart seen
     by the near radars, was 1 of 200 old and 26 new in the first seed set, and 0 old and 11 new in the second (95
     of 200 with every plot offered, before applied plots only); the far radars' pair 2778 m apart 123 old and 125
@@ -854,10 +854,10 @@ This check is a library. No product binary runs it yet, and it never removes or 
     cells 2,553 gate-rejected and 1,167 held plots used (1,981 of them within reach of the prediction, which ends
     a run and is no evidence), 28,000 ignored with no track near and 50 with no track record; no plot ignored as
     late, refused, deferred, addressed, lost to another assignment or out of order. Mixed world, 300 targets, 64
-    radars, 240 s (old run 47568341570, new 47568362460): the statistic over its threshold on 0 of 18,360
+    radars, 240 s (old run 47568341570, new 47571394613): the statistic over its threshold on 0 of 18,360
     track-scans old and new, and no track flagged, old or new. 20 planted pairs (old run 47568350107, new
-    47568372069): 13 of 20 pairs on one key in both, 19 keys flagged on 1,854 output rows old and new, 1,449 of 59,304 track-scans over the threshold old and new (486 of 60,464 with
-    freeing, old and new). The per-track tag-alert report (old run 47566704095, new 47567925987) is the same, with
+    47571402837): 13 of 20 pairs on one key in both, 19 keys flagged on 1,854 output rows old and new, 1,449 of 59,304 track-scans over the threshold old and new (486 of 60,464 with
+    freeing, old and new). The per-track tag-alert report (old run 47566704095, new 47571411068) is the same, with
     no tagged track in either. The rejected plots recover little of what applied plots only lost: more than half
     of the plots that reached the evidence in the pair cells (1,981 of 3,720) lay within reach of the track's
     prediction and so are no evidence, and 28,000 more had no track near to be tested against.
