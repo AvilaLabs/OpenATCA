@@ -41,6 +41,16 @@ pub struct Parser {
     // Expanded namespace URIs (those with a reference in them); `ns_buf_len` bytes are used.
     ns_buf: Vec<u8>,
     ns_buf_len: usize,
+    // The last `data_follows` walk: it stopped at `follow_end` with answer `follow_data`. Every
+    // later whitespace run ending at or before that offset sits in the same run of comments and
+    // whitespace, so it gets the same answer without a walk (O(n) over the input, not O(n^2)).
+    // `follow_end` is 0 when there is no walk to reuse (a whitespace run ends at 1 at the
+    // earliest). `follow_work` counts the bytes the walks passed over and `follow_walks` the walks;
+    // tests read both.
+    follow_end: usize,
+    follow_data: bool,
+    follow_work: usize,
+    follow_walks: usize,
 }
 
 /// A table of capacity `cap` made with `try_reserve_exact`, so an allocation failure is an
@@ -108,6 +118,10 @@ impl Parser {
             attr_uri: table(limits.max_attrs_per_elem, LimitKind::AttributesPerElement)?,
             ns_buf: ns_buf(limits.max_ns_bindings)?,
             ns_buf_len: 0,
+            follow_end: 0,
+            follow_data: false,
+            follow_work: 0,
+            follow_walks: 0,
             limits,
         })
     }
@@ -203,6 +217,9 @@ impl Parser {
         self.bindings.clear();
         self.attr_uri.clear();
         self.ns_buf_len = 0;
+        self.follow_end = 0;
+        self.follow_work = 0;
+        self.follow_walks = 0;
     }
 }
 
@@ -745,29 +762,45 @@ fn text(p: &mut Parser, input: &[u8], pos: usize, after_data: bool) -> Result<us
     let layout = flags & F_REF == 0
         && sub(input, pos, end).iter().all(|&b| is_ws(b))
         && !after_data
-        && !data_follows(input, end);
+        && !data_follows_cached(p, input, end);
     if !layout {
         push_text(p, pos, span(pos, end), flags != 0)?;
     }
     Ok(end)
 }
 
+/// `data_follows` with the last walk reused: a whitespace run that ends at or before the offset
+/// where the last walk stopped lies inside the comments and whitespace that walk passed, so its
+/// answer is the same. Each input byte is walked over at most once.
+fn data_follows_cached(p: &mut Parser, input: &[u8], pos: usize) -> bool {
+    if pos <= p.follow_end {
+        return p.follow_data;
+    }
+    let (data, stop) = data_follows(input, pos);
+    p.follow_walks += 1;
+    p.follow_work += stop - pos;
+    p.follow_end = stop;
+    p.follow_data = data;
+    data
+}
+
 /// Whether the next content after `pos`, skipping comments and further whitespace, is text or a
 /// CDATA section. (Whitespace in a run that ends at a comment is judged with the run after it.)
-fn data_follows(input: &[u8], mut pos: usize) -> bool {
+/// Returns the answer and the offset where the walk stopped.
+fn data_follows(input: &[u8], mut pos: usize) -> (bool, usize) {
     loop {
         if starts(input, pos, b"<!--") {
             match comment(input, pos) {
                 Ok(next) => pos = next,
-                Err(_) => return false,
+                Err(_) => return (false, pos),
             }
         } else if starts(input, pos, b"<![CDATA[") {
-            return true;
+            return (true, pos);
         } else {
             match at(input, pos) {
                 Some(b) if is_ws(b) => pos += 1,
-                Some(b'<') | None => return false,
-                Some(_) => return true,
+                Some(b'<') | None => return (false, pos),
+                Some(_) => return (true, pos),
             }
         }
     }
@@ -1237,8 +1270,87 @@ fn attribute(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use crate::decode::is_xml_char;
+    use crate::{Limits, Parser};
+
+    /// Parses `src` and returns (walks, bytes walked, text nodes stored).
+    #[allow(clippy::unwrap_used)]
+    fn follow_cost(p: &mut Parser, src: &str) -> (usize, usize, usize) {
+        p.parse(src.as_bytes()).unwrap();
+        (p.follow_walks, p.follow_work, p.text_span.len())
+    }
+
+    fn chain(n: usize, tail: &str) -> String {
+        format!("<r>{}{tail}</r>", " <!---->".repeat(n))
+    }
+
+    // REQ: OA-XML-030
+    #[test]
+    fn whitespace_between_comments_is_walked_once() {
+        let mut p = Parser::new(Limits::default()).unwrap();
+        // One walk from the first run to the end tag, 8 bytes per link less the run's own space.
+        for n in [1, 2, 3, 100, 200, 400] {
+            assert_eq!(
+                follow_cost(&mut p, &chain(n, "")),
+                (1, 8 * n - 1, 0),
+                "n = {n}"
+            );
+        }
+        // The work doubles with the input, never quadruples.
+        let (_, w1, _) = follow_cost(&mut p, &chain(1000, ""));
+        let (_, w2, _) = follow_cost(&mut p, &chain(2000, ""));
+        assert_eq!((w1, w2), (7999, 15_999));
+    }
+
+    // REQ: OA-XML-030
+    #[test]
+    fn a_walk_reaches_data_and_its_answer_is_reused() {
+        let mut p = Parser::new(Limits::default()).unwrap();
+        // The text at the end makes every whitespace run data: n runs and the text, one walk.
+        for n in [1, 2, 50] {
+            assert_eq!(
+                follow_cost(&mut p, &chain(n, "x")),
+                (1, 8 * n - 1, n + 1),
+                "n = {n}"
+            );
+        }
+        // CDATA at the end is data too.
+        assert_eq!(follow_cost(&mut p, &chain(3, "<![CDATA[y]]>")), (1, 23, 4));
+        // An unterminated comment ends the walk with `false` at the comment.
+        let bad = " <!---->".repeat(3) + " <!--";
+        assert!(p.parse(format!("<r>{bad}").as_bytes()).is_err());
+        assert_eq!((p.follow_walks, p.follow_work), (1, 24));
+    }
+
+    // REQ: OA-XML-030
+    #[test]
+    fn a_run_that_ends_where_the_walk_stopped_is_not_walked_again() {
+        let mut p = Parser::new(Limits::default()).unwrap();
+        // The second run ends at the `<` of the end tag, exactly where the first walk stopped.
+        assert_eq!(follow_cost(&mut p, "<r> <!----> </r>"), (1, 8, 0));
+        // A run past the stop is walked afresh: element, then a new chain.
+        assert_eq!(
+            follow_cost(&mut p, "<r> <!----><a/> <!----></r>"),
+            (2, 7 + 7, 0)
+        );
+        // Text between the chains is data for the first run and not for the second.
+        assert_eq!(
+            follow_cost(&mut p, "<r> <!---->t<a/> <!----></r>"),
+            (2, 7 + 7, 2)
+        );
+    }
+
+    // REQ: OA-XML-030
+    #[test]
+    fn no_walk_state_survives_into_the_next_parse() {
+        let mut p = Parser::new(Limits::default()).unwrap();
+        // The first document leaves a walk that stopped at offset 12, answer `data`.
+        assert_eq!(follow_cost(&mut p, "<r> <!----> x</r>").2, 2);
+        // The second has layout whitespace at offset 4 and must not be told it is data.
+        assert_eq!(follow_cost(&mut p, "<r> <!----></r>"), (1, 7, 0));
+    }
 
     // REQ: OA-XML-008
     #[test]
