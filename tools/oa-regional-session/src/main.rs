@@ -1177,6 +1177,17 @@ fn run() -> Result<(), CliError> {
                 &mut altitude_out_of_range,
                 &mut aside,
             )?;
+            if let Some(side) = &radar {
+                let radar_aside = side.set_aside();
+                aside.rows.splice(0..0, radar_aside.rows.iter().copied());
+                aside.unlisted = aside.unlisted.saturating_add(radar_aside.unlisted);
+                let cap = oa_regional_session::runtime::MAX_REJECTED_ROWS;
+                let over = aside.rows.len().saturating_sub(cap);
+                aside.rows.truncate(cap);
+                aside.unlisted = aside
+                    .unlisted
+                    .saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
+            }
             write_report(&output, &frames, altitude_out_of_range, &aside)?;
             if let Some(side) = &radar {
                 let path = output.join("radar-input.tsv");

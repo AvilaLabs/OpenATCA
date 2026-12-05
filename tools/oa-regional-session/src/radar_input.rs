@@ -612,6 +612,8 @@ pub struct RadarSide {
     core: String,
     rows: Vec<RowRef>,
     arena: Vec<u8>,
+    /// Radar rows that did not parse, set aside by line and kind (never their text).
+    set_aside: crate::operator::SetAsideRows,
 }
 
 /// A file name with no directory part, so the table is always beside the recording.
@@ -686,6 +688,7 @@ fn split_capped(
     let mut arena: Vec<u8> = Vec::new();
     let mut prior = 0i64;
     let mut line_no = 2usize;
+    let mut set_aside = crate::operator::SetAsideRows::default();
     for piece in pieces {
         line_no += 1;
         let line = piece.trim_end_matches(['\r', '\n']);
@@ -693,7 +696,24 @@ fn split_capped(
             core.push_str(piece);
             continue;
         }
-        let row = parse_row(line, line_no)?;
+        let row = match parse_row(line, line_no) {
+            Ok(row) => row,
+            Err(error) => {
+                let kind = match error {
+                    RadarInputError::RowTooLong { .. } => crate::input::InputError::RadarRowTooLong,
+                    _ => crate::input::InputError::RadarBadRow,
+                };
+                if set_aside.rows.len() < crate::runtime::MAX_REJECTED_ROWS {
+                    let line = u64::try_from(line_no).unwrap_or(u64::MAX);
+                    set_aside
+                        .rows
+                        .push((crate::runtime::RejectedRow { line, kind }, 0));
+                } else {
+                    set_aside.unlisted = set_aside.unlisted.saturating_add(1);
+                }
+                continue;
+            }
+        };
         if oa_sealed::in_sealed_window(row.receipt_ns) {
             return Err(RadarInputError::SealedTimestamp { line: line_no });
         }
@@ -732,6 +752,7 @@ fn split_capped(
         core,
         rows,
         arena,
+        set_aside,
     })
 }
 
@@ -757,6 +778,12 @@ impl RadarSide {
     /// The text the session reads: `OA-RS<TAB>1` and every ordinary row, byte for byte.
     pub fn core_text(&self) -> &str {
         &self.core
+    }
+
+    /// The radar rows that did not parse and were set aside (the first
+    /// `MAX_REJECTED_ROWS` by line and kind, the rest counted).
+    pub fn set_aside(&self) -> &crate::operator::SetAsideRows {
+        &self.set_aside
     }
 
     /// Radar rows in the recording.

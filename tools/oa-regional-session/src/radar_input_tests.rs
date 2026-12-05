@@ -381,18 +381,8 @@ fn every_refusal_stops_the_session_before_it_starts() {
             .unwrap_err(),
         RadarInputError::SitesFile("gone".to_owned())
     );
-    // Malformed radar row, receipt regression, and a sealed timestamp.
-    let e = err(
-        recording(&table, &good, &["RADAR\tx\t1\t0\taabbcc".to_owned()]),
-        &table,
-    );
-    assert_eq!(
-        e,
-        RadarInputError::BadRow {
-            line: 3,
-            why: "receipt is not a non-negative decimal"
-        }
-    );
+    // A malformed radar row is set aside by line and kind (see the set-aside tests); a receipt
+    // regression and a sealed timestamp still stop the split.
     let early = serialize_row(&row(T0 - 1, 1, 0, block(1, 0, T0, 2000, None)));
     assert_eq!(
         err(recording(&table, &good, &[r1.clone(), early]), &table),
@@ -1123,5 +1113,121 @@ fn frame_totals_count_every_service_type_across_sensors() {
     assert_eq!(
         line.split('\t').skip(3).collect::<Vec<_>>(),
         ["2", "2", "0", "0", "8", "0", "2", "3", "3", "0"]
+    );
+}
+
+/// Three good radar rows, one second apart.
+fn aside_good_rows() -> Vec<String> {
+    (0..3)
+        .map(|i| {
+            serialize_row(&row(
+                T0 + i * 1_000_000_000,
+                1,
+                0,
+                block(1, 0, T0, 2000, None),
+            ))
+        })
+        .collect()
+}
+
+fn aside_split(rows: &[String]) -> Result<RadarSide, RadarInputError> {
+    let table = sites_text(&[A]);
+    split(
+        &recording(&table, &sha_hex(table.as_bytes()), rows),
+        loader(&table),
+    )
+}
+
+/// Every output of the side: its core text, rows and the totals of what the session reads.
+fn aside_outputs(side: &RadarSide) -> (String, Vec<Option<RadarRow>>, String) {
+    let rows = (0..side.rows.len()).map(|i| side.row(i)).collect();
+    (side.core_text().to_owned(), rows, side.totals_tsv())
+}
+
+// A radar row that does not parse is set aside by line and kind, no text, and every other row,
+// the core text and the totals are what the same file without it gives.
+// REQ: OA-REG-072
+#[test]
+fn a_bad_radar_row_is_set_aside_by_line_and_every_output_is_alike() {
+    use crate::input::InputError;
+    let good = aside_good_rows();
+    let clean = aside_split(&good).unwrap();
+    assert!(clean.set_aside().rows.is_empty() && clean.set_aside().unlisted == 0);
+    let faults = [
+        ("RADAR\t1\t1\t0".to_owned(), InputError::RadarBadRow),
+        ("RADAR\tx\t1\t0\taabbcc".to_owned(), InputError::RadarBadRow),
+        (
+            "RADAR\t1\t256\t0\taabbcc".to_owned(),
+            InputError::RadarBadRow,
+        ),
+        ("RADAR\t1\t1\t0\tzzzzzz".to_owned(), InputError::RadarBadRow),
+        (
+            format!(
+                "RADAR\t{}",
+                "9".repeat(crate::input::MAX_EVENT_LINE_BYTES - 6)
+            ),
+            InputError::RadarBadRow,
+        ),
+        (
+            format!(
+                "RADAR\t{}",
+                "9".repeat(crate::input::MAX_EVENT_LINE_BYTES - 6 + 1)
+            ),
+            InputError::RadarRowTooLong,
+        ),
+    ];
+    for (fault, kind) in &faults {
+        // Before the first row (line 3), in the middle (line 5) and after the last (line 6).
+        for at in [0usize, 2, 3] {
+            let mut rows = good.clone();
+            rows.insert(at, fault.clone());
+            let side = aside_split(&rows).unwrap();
+            let line = (at + 3) as u64;
+            assert_eq!(side.set_aside().unlisted, 0);
+            assert_eq!(
+                side.set_aside().rows,
+                vec![(crate::runtime::RejectedRow { line, kind: *kind }, 0)]
+            );
+            assert_eq!(aside_outputs(&side), aside_outputs(&clean));
+        }
+    }
+}
+
+// The listed bound is 128 rows: 127 and 128 are all listed, 129 lists 128 and counts one.
+// REQ: OA-REG-072
+#[test]
+fn set_aside_radar_rows_stop_listing_at_the_bound_and_are_counted_beyond_it() {
+    let good = aside_good_rows();
+    let clean = aside_outputs(&aside_split(&good).unwrap());
+    let bound = crate::runtime::MAX_REJECTED_ROWS;
+    for bad in [bound - 1, bound, bound + 1, bound + 2] {
+        let mut rows = vec![good[0].clone()];
+        rows.extend((0..bad).map(|_| "RADAR\tbad".to_owned()));
+        rows.extend_from_slice(&good[1..]);
+        let side = aside_split(&rows).unwrap();
+        let lines: Vec<u64> = side.set_aside().rows.iter().map(|(r, _)| r.line).collect();
+        assert_eq!(lines, (4..4 + bad.min(bound) as u64).collect::<Vec<_>>());
+        assert_eq!(side.set_aside().unlisted, (bad - bad.min(bound)) as u64);
+        assert_eq!(aside_outputs(&side), clean);
+    }
+}
+
+// The header, a receipt regression and a sealed time still stop the split.
+// REQ: OA-REG-072
+#[test]
+fn a_bad_radar_header_or_order_still_stops_after_a_row_is_set_aside() {
+    let mut good = aside_good_rows();
+    good.insert(1, "RADAR\tbad".to_owned());
+    good.swap(0, 2);
+    assert_eq!(
+        aside_split(&good).unwrap_err(),
+        RadarInputError::ReceiptRegression { line: 5 }
+    );
+    let table = sites_text(&[A]);
+    let text = recording(&table, &sha_hex(table.as_bytes()), &aside_good_rows())
+        .replacen("OA-RS\t2", "OA-RS\t3", 1);
+    assert_eq!(
+        split(&text, loader(&table)).unwrap_err(),
+        RadarInputError::BadHeader
     );
 }
