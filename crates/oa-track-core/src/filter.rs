@@ -551,6 +551,26 @@ pub(crate) fn filter_row_distance_m(a: &OutRow, b: &OutRow) -> f64 {
     oa_math::hypot(e, n)
 }
 
+/// The position variance the gate tests against: the report's, widened by the manoeuvre allowance
+/// (`a` m/s^2 over `dt` s) and by the report's own timing error (its class's sigma times the
+/// speed, which moves it along the track). The widening is for the gate only, never the update.
+fn gate_variance(r: &[f64; 3], a: f64, dt: f64, m: &Measurement, pred: &HFilter) -> [f64; 3] {
+    let half = if a > 0.0 { 0.5 * a * dt * dt } else { 0.0 };
+    let class = usize::from(
+        (m.flags & crate::types::M_TIME_CLASS_MASK) >> crate::types::M_TIME_CLASS_SHIFT,
+    );
+    let sigma_t = crate::params::TIME_SIGMA_S
+        .get(class)
+        .copied()
+        .unwrap_or(0.0);
+    let along = sigma_t * oa_math::hypot(pred.m[0].x[2], pred.m[0].x[3]);
+    [
+        r[0] + half * half + along * along,
+        r[1],
+        r[2] + half * half + along * along,
+    ]
+}
+
 fn apply(
     f: &mut Filter,
     m: &Measurement,
@@ -575,31 +595,8 @@ fn apply(
     let r = pos_cov(m, &from_true);
     if gated {
         let nis = h_pos_nis(&pred, &[zx, zy], &r);
-        // The manoeuvre allowance widens the gate only, never the update.
         let a = cfg.gate_manoeuvre_mps2;
-        let r_gate = if a > 0.0 {
-            let half = 0.5 * a * dt * dt;
-            [r[0] + half * half, r[1], r[2] + half * half]
-        } else {
-            r
-        };
-        // The report's own timing error moves it along the track by sigma_t times the speed; like
-        // the manoeuvre allowance it widens the gate only.
-        let r_gate = {
-            let class = usize::from(
-                (m.flags & crate::types::M_TIME_CLASS_MASK) >> crate::types::M_TIME_CLASS_SHIFT,
-            );
-            let sigma_t = crate::params::TIME_SIGMA_S
-                .get(class)
-                .copied()
-                .unwrap_or(0.0);
-            let along = sigma_t * oa_math::hypot(pred.m[0].x[2], pred.m[0].x[3]);
-            [
-                r_gate[0] + along * along,
-                r_gate[1],
-                r_gate[2] + along * along,
-            ]
-        };
+        let r_gate = gate_variance(&r, a, dt, m, &pred);
         let gate = if f.h_mode == 0 {
             h_gate_d2(&pred, &[zx, zy], &r_gate)
         } else if a > 0.0 {
