@@ -1773,7 +1773,11 @@ fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
         }
         if implausible(t, slot, m) {
             t.stats.init_implausible += 1;
+            // The restart keeps the first report's time, so reports that never agree cannot hold
+            // the track open forever: the window expires and is counted (`init_window_expired`).
+            let first_ns = col(&t.first_ns, slot, 0);
             return if track_begin(t, slot, m) {
+                put(&mut t.first_ns, slot, first_ns);
                 Step::Begun
             } else {
                 Step::NumericalRefused
@@ -3949,6 +3953,45 @@ mod tests {
             0,
             "a later advance must not duplicate the report-time row"
         );
+    }
+
+    // Kills mutations: an implausible restart of a tentative track resets the first report's time
+    // (so the window never expires) or keeps it past the window; the window is judged at its
+    // exact edge (a report at the window is inside it, one nanosecond later is not).
+    // REQ: OA-TRK-011
+    #[test]
+    fn implausible_restarts_keep_the_first_time_so_the_window_expires_and_is_counted() {
+        let c = cfg(2, 0);
+        let w = c.init_confirm_window_ns;
+        let far = 90_000_000;
+        let a = at(0, 0, 100.0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        let first = a.toa_ns;
+        tracker_update(&mut t, &a, &mut out);
+        let mut b = at(0, far, 100.0);
+        b.toa_ns = first + S;
+        tracker_update(&mut t, &b, &mut out);
+        // Back at the window's edge: implausible after b, inside the window.
+        let mut edge = at(0, 0, 100.0);
+        edge.toa_ns = first + w;
+        tracker_update(&mut t, &edge, &mut out);
+        let st = tracker_stats(&t);
+        assert_eq!((st.init_implausible, st.init_window_expired), (2, 0));
+        let slot = lookup(&t, ADDR).unwrap();
+        assert_eq!(col(&t.first_ns, slot, 0), first);
+        assert_eq!(
+            (col(&t.hits, slot, 0), col(&t.last_ns, slot, 0)),
+            (1, edge.toa_ns)
+        );
+        // One nanosecond past the window: expired, counted, and the window starts again there.
+        let mut late = at(0, far, 100.0);
+        late.toa_ns = first + w + 1;
+        tracker_update(&mut t, &late, &mut out);
+        let st = tracker_stats(&t);
+        assert_eq!((st.init_implausible, st.init_window_expired), (2, 1));
+        assert_eq!(col(&t.first_ns, slot, 0), late.toa_ns);
+        assert_eq!(st.confirmed, 0);
     }
 
     // REQ: OA-TRK-230

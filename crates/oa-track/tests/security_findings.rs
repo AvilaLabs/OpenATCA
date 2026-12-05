@@ -72,7 +72,6 @@ fn forged_addresses_cannot_lock_a_real_aircraft_out_of_the_table() {
 /// Finding F5: forged reports under a real address keep its tentative track restarting.
 // REQ: OA-TRK-011
 #[test]
-#[ignore = "security finding, open"]
 fn forged_reports_under_a_real_address_cannot_keep_it_from_confirming() {
     let cfg = big_config();
     let mut t = tracker_new(&cfg).unwrap();
