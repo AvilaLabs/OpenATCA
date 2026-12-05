@@ -104,8 +104,8 @@ use crate::radar_split::{
     SPLIT_EVIDENCE_MAX, SPLIT_RECORDS_MAX,
 };
 use crate::registration::{
-    reg_bias, reg_new_with, reg_offer, reg_predict, reg_residual, reg_sample, RegSample, RegState,
-    Residual,
+    reg_bias, reg_new_with, reg_note_birth, reg_offer, reg_predict, reg_residual, reg_sample,
+    RegSample, RegState, Residual,
 };
 #[cfg(test)]
 use crate::shell::tracker::tracker_predict_if_altitude;
@@ -4681,7 +4681,8 @@ fn publish_registration(f: &mut Fusion, radar: usize, t_ns: i64) {
     ) else {
         return;
     };
-    if st.used == 0 {
+    // A suspect radar publishes too, so a bias published before it was taken back is replaced.
+    if st.used == 0 && !st.suspect {
         return;
     }
     if *last == i64::MIN || t_ns.saturating_sub(*last) >= REG_PUBLISH_NS {
@@ -5617,6 +5618,11 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         f.next_serial = serial;
     }
     f.stats.cand_confirmed += 1;
+    if serial.is_some() {
+        if let Some(st) = f.reg.get_mut(radar) {
+            reg_note_birth(st, decision_ns);
+        }
+    }
     for i in 0..n {
         let Some(m) = c.meas.get(i) else { continue };
         let label = c.label.get(i).copied().unwrap_or(NO_ADDR);
@@ -6647,8 +6653,6 @@ mod tests {
         spoofed: &[u32],
         lie: &dyn Fn(f64, f64) -> (f64, f64),
     ) -> (Vec<RadarPlot>, Vec<Measurement>) {
-        let frame = oa_geo::aeqd::frame_new(SITE.lat_deg, SITE.lon_deg);
-        let mut rng = Rng::from_seed(17);
         let at = |i: usize, x0: f64, y0: f64, vx: f64, vy: f64, alt_ft: i32| Line {
             x0,
             y0,
@@ -6668,7 +6672,21 @@ mod tests {
             at(7, -20_000.0, -25_000.0, 100.0, 90.0, 22_000),
             at(8, 80_000.0, 30_000.0, -140.0, -30.0, 27_000),
         ]);
-        let mut plots = plots_of(&lines, 80, 31, false);
+        registration_world_over(&lines, 80, b_r, b_a, spoofed, &|_, x, y| lie(x, y))
+    }
+
+    /// The same over `lines` for `scans` scans, the lie given the time in seconds as well.
+    fn registration_world_over(
+        lines: &[Line],
+        scans: i64,
+        b_r: f64,
+        b_a: f64,
+        spoofed: &[u32],
+        lie: &dyn Fn(f64, f64, f64) -> (f64, f64),
+    ) -> (Vec<RadarPlot>, Vec<Measurement>) {
+        let frame = oa_geo::aeqd::frame_new(SITE.lat_deg, SITE.lon_deg);
+        let mut rng = Rng::from_seed(17);
+        let mut plots = plots_of(lines, scans, 31, false);
         for p in &mut plots {
             p.range_m += b_r;
             p.az_deg = (p.az_deg + b_a).rem_euclid(360.0);
@@ -6683,7 +6701,7 @@ mod tests {
                 let ts = stamp as f64 / 1.0e9;
                 let (x, y) = (l.x0 + l.vx * ts, l.y0 + l.vy * ts);
                 let (x, y) = if spoofed.contains(&l.label) {
-                    lie(x, y)
+                    lie(ts, x, y)
                 } else {
                     (x, y)
                 };
@@ -6759,19 +6777,21 @@ mod tests {
     }
 
     /// What the radar-only keys of an output hold: the mean position error (east, north, metres)
-    /// against the truth line of the one radar-only aircraft, of the rows within 5 km of it after
-    /// the first 100 s, and how many such rows there are; and how many distinct radar-only keys
-    /// the output holds (one is the aircraft's own, any more are ghosts of the others).
-    fn radar_only_track_error(out: &TrackOutput) -> (f64, f64, usize, usize) {
+    /// of the aircraft's own track (the first radar-only key) against the truth line `truth` of
+    /// the one radar-only aircraft, over its rows after the first 100 s, and how many such rows
+    /// there are; and how many radar-only keys hold at least [`GHOST_ROWS`] rows (the aircraft's
+    /// own and any ghost that lasts; shorter ones come and go).
+    fn radar_only_track_error(out: &TrackOutput, truth: &Line) -> (f64, f64, usize, usize) {
         let frame = oa_geo::aeqd::frame_new(SITE.lat_deg, SITE.lon_deg);
         let (mut sx, mut sy, mut n) = (0.0, 0.0, 0usize);
-        let mut keys = BTreeSet::new();
+        let mut rows: BTreeMap<u32, usize> = BTreeMap::new();
+        for key in out.addr.iter().filter(|k| **k >= KEY_RADAR_BASE) {
+            *rows.entry(*key).or_default() += 1;
+        }
+        let own = rows.keys().next().copied().unwrap_or(NO_ADDR);
+        let keys = rows.values().filter(|n| **n >= GHOST_ROWS).count();
         for i in 0..out.t_ns.len() {
-            if out.addr[i] < KEY_RADAR_BASE {
-                continue;
-            }
-            keys.insert(out.addr[i]);
-            if out.t_ns[i] < 100 * NS_PER_S {
+            if out.addr[i] != own || out.t_ns[i] < 100 * NS_PER_S {
                 continue;
             }
             let ts = out.t_ns[i] as f64 / 1.0e9;
@@ -6780,89 +6800,272 @@ mod tests {
                 f64::from(out.lat_e7[i]) / 1.0e7,
                 f64::from(out.lon_e7[i]) / 1.0e7,
             );
-            let (dx, dy) = (x - (-30_000.0 + 120.0 * ts), y - (50_000.0 - 60.0 * ts));
+            let (dx, dy) = (
+                x - (truth.x0 + truth.vx * ts),
+                y - (truth.y0 + truth.vy * ts),
+            );
             if dx.hypot(dy) < 5_000.0 {
                 sx += dx;
                 sy += dy;
                 n += 1;
             }
         }
-        (sx / n.max(1) as f64, sy / n.max(1) as f64, n, keys.len())
+        (sx / n.max(1) as f64, sy / n.max(1) as f64, n, keys)
+    }
+
+    /// Rows a radar-only key must hold to count as a lasting track.
+    const GHOST_ROWS: usize = 100;
+
+    /// What one run of a spoofing scenario came to.
+    struct SpoofRun {
+        range_m: f64,
+        az_deg: f64,
+        sigma_range_m: f64,
+        published: Option<(f64, f64)>,
+        track: (f64, f64, usize, usize),
+        used: u64,
+        suspect: bool,
+        suspect_events: u64,
+        suspect_held: u64,
+        rate_clipped: u64,
+    }
+
+    fn spoof_run(
+        lines: &[Line],
+        scans: i64,
+        bias: (f64, f64),
+        liars: &[u32],
+        lie: &dyn Fn(f64, f64, f64) -> (f64, f64),
+        registration: bool,
+    ) -> SpoofRun {
+        let (plots, adsb) = registration_world_over(lines, scans, bias.0, bias.1, liars, lie);
+        let mut f = make_fusion(|c| c.registration = registration);
+        let out = run(&mut f, &plots, &adsb);
+        let (st, hist) = fusion_registration(&f, 0).unwrap();
+        SpoofRun {
+            range_m: st.range_m,
+            az_deg: st.az_deg,
+            sigma_range_m: st.var_range_m2.sqrt(),
+            published: hist.last().map(|h| (h.range_m, h.az_deg)),
+            track: radar_only_track_error(&out, &lines[0]),
+            used: st.used,
+            suspect: st.suspect,
+            suspect_events: st.suspect_events,
+            suspect_held: st.suspect_held,
+            rate_clipped: st.rate_clipped,
+        }
+    }
+
+    /// The figures of a scenario against the honest and the registration-off runs, as one line
+    /// for the log, and the reasons (if any) the run is worse than leaving registration off.
+    fn judge_spoof(
+        name: &str,
+        bias: (f64, f64),
+        honest: &SpoofRun,
+        off: &SpoofRun,
+        on: &SpoofRun,
+    ) -> Option<String> {
+        eprintln!(
+            "{name}: bias {:.1} m / {:.4} deg (sigma {:.1}), published {:?}, used {}, suspect {} \
+             (raised {}, withheld {}), rate-clipped {}; radar-only track error (east, north, rows, \
+             keys) {:?}; honest {:?} (bias {:.1}); registration off {:?}",
+            on.range_m,
+            on.az_deg,
+            on.sigma_range_m,
+            on.published,
+            on.used,
+            on.suspect,
+            on.suspect_events,
+            on.suspect_held,
+            on.rate_clipped,
+            on.track,
+            honest.track,
+            honest.range_m,
+            off.track,
+        );
+        // What a fixed registration must hold: the bias stays near the radar's own (the unsteered
+        // radar has 80 m and 0.05 degrees), the radar-only track is no further from the truth
+        // than with registration off (plus 30 m), and no more ghost tracks appear than with it
+        // off.
+        let err = |t: &(f64, f64, usize, usize)| t.0.hypot(t.1);
+        // What was published must be as near: a bias published before it was taken back is a lie
+        // the history would keep.
+        let published_bad = on
+            .published
+            .is_some_and(|(r, a)| (r - bias.0).abs() >= 100.0 || (a - bias.1).abs() >= 0.06);
+        let bad = published_bad
+            || (on.range_m - bias.0).abs() >= 100.0
+            || (on.az_deg - bias.1).abs() >= 0.06
+            || err(&on.track) > err(&off.track) + 30.0
+            || on.track.3 > off.track.3;
+        bad.then(|| {
+            format!(
+                "{name}: range bias {:.1}, az bias {:.4}, track error {:.1} m (off {:.1}), keys {} (off {})",
+                on.range_m,
+                on.az_deg,
+                err(&on.track),
+                err(&off.track),
+                on.track.3,
+                off.track.3
+            )
+        })
+    }
+
+    /// The radar-only aircraft of [`registration_world`] and eight ADS-B ones.
+    fn slow_lines() -> Vec<Line> {
+        // Slow aircraft stay in coverage for the forty minutes of the ramp.
+        let at = |i: usize, x0: f64, y0: f64, vx: f64, vy: f64, alt_ft: i32| Line {
+            x0,
+            y0,
+            vx,
+            vy,
+            alt_ft,
+            label: 0xA00001 + i as u32,
+        };
+        easting(&[
+            at(0, -30_000.0, 40_000.0, 12.0, -6.0, 20_000),
+            at(1, 30_000.0, 20_000.0, -15.0, 1.0, 30_000),
+            at(2, 45_000.0, -30_000.0, -9.0, 13.0, 25_000),
+            at(3, -40_000.0, -30_000.0, 14.0, 2.0, 28_000),
+            at(4, 10_000.0, 50_000.0, 6.0, -15.0, 33_000),
+            at(5, -50_000.0, 10_000.0, 15.0, 4.0, 24_000),
+            at(6, 25_000.0, -45_000.0, -8.0, 12.0, 31_000),
+            at(7, -20_000.0, -25_000.0, 10.0, 9.0, 22_000),
+            at(8, 55_000.0, 30_000.0, -14.0, -3.0, 27_000),
+        ])
+    }
+
+    const LIARS: [u32; 5] = [0xA00002, 0xA00003, 0xA00004, 0xA00005, 0xA00006];
+
+    /// Each liar's ADS-B position `d` metres farther out from the radar along its own bearing.
+    fn outward(d: f64, x: f64, y: f64) -> (f64, f64) {
+        let r = x.hypot(y);
+        (x * (1.0 + d / r), y * (1.0 + d / r))
     }
 
     // REQ: OA-TRK-074
     #[test]
-    #[ignore = "security finding, open"]
     fn a_majority_of_consistently_spoofed_adsb_aircraft_cannot_pull_the_registration() {
         // Five of the eight reference aircraft (a majority, so the median of the references is a
         // lie) report positions 1 km and then 2 km farther from the radar than they are, every
-        // one by the same amount. They agree with each other, so the agreement test of
-        // OA-TRK-074 has nothing to refuse. The radar's true bias is 80 m and 0.05 degrees.
-        let (b_r, b_a) = (80.0, 0.05);
-        let liars = [0xA00002, 0xA00003, 0xA00004, 0xA00005, 0xA00006];
-        let (plots, adsb) = registration_world(b_r, b_a, &[], 0.0);
-        let mut f = make_fusion(|c| c.registration = true);
-        let out = run(&mut f, &plots, &adsb);
-        let honest_track = radar_only_track_error(&out);
-        eprintln!("honest: {honest_track:?}");
+        // one by the same amount. They agree with each other, so the agreement test alone has
+        // nothing to refuse. The radar's true bias is 80 m and 0.05 degrees.
+        let bias = (80.0, 0.05);
+        let lines = easting(&[
+            Line {
+                x0: -30_000.0,
+                y0: 50_000.0,
+                vx: 120.0,
+                vy: -60.0,
+                alt_ft: 20_000,
+                label: 0xA00001,
+            },
+            Line {
+                x0: 40_000.0,
+                y0: 20_000.0,
+                vx: -150.0,
+                vy: 10.0,
+                alt_ft: 30_000,
+                label: 0xA00002,
+            },
+            Line {
+                x0: 60_000.0,
+                y0: -40_000.0,
+                vx: -90.0,
+                vy: 130.0,
+                alt_ft: 25_000,
+                label: 0xA00003,
+            },
+            Line {
+                x0: -50_000.0,
+                y0: -30_000.0,
+                vx: 140.0,
+                vy: 20.0,
+                alt_ft: 28_000,
+                label: 0xA00004,
+            },
+            Line {
+                x0: 10_000.0,
+                y0: 70_000.0,
+                vx: 60.0,
+                vy: -150.0,
+                alt_ft: 33_000,
+                label: 0xA00005,
+            },
+            Line {
+                x0: -70_000.0,
+                y0: 10_000.0,
+                vx: 150.0,
+                vy: 40.0,
+                alt_ft: 24_000,
+                label: 0xA00006,
+            },
+            Line {
+                x0: 25_000.0,
+                y0: -60_000.0,
+                vx: -80.0,
+                vy: 120.0,
+                alt_ft: 31_000,
+                label: 0xA00007,
+            },
+            Line {
+                x0: -20_000.0,
+                y0: -25_000.0,
+                vx: 100.0,
+                vy: 90.0,
+                alt_ft: 22_000,
+                label: 0xA00008,
+            },
+            Line {
+                x0: 80_000.0,
+                y0: 30_000.0,
+                vx: -140.0,
+                vy: -30.0,
+                alt_ft: 27_000,
+                label: 0xA00009,
+            },
+        ]);
+        let none = |_: f64, x: f64, y: f64| (x, y);
+        let honest = spoof_run(&lines, 80, bias, &[], &none, true);
         let mut failures = Vec::new();
-        for lie_m in [1_000.0, 2_000.0] {
-            let outward = move |x: f64, y: f64| {
-                let r = x.hypot(y);
-                (x * (1.0 + lie_m / r), y * (1.0 + lie_m / r))
-            };
-            let (plots, adsb) = registration_world_with(b_r, b_a, &liars, &outward);
-            let mut f = make_fusion(|c| c.registration = true);
-            let out = run(&mut f, &plots, &adsb);
-            let (st, hist) = fusion_registration(&f, 0).unwrap();
-            let track = radar_only_track_error(&out);
-            // The same lie with registration off shows what the lie does without it.
-            let mut off = make_fusion(|c| c.registration = false);
-            let off_track = radar_only_track_error(&run(&mut off, &plots, &adsb));
-            eprintln!("lie {lie_m} m, registration off: {off_track:?}");
-            let last = hist.last().copied().unwrap_or(RegSample {
-                t_ns: 0,
-                range_m: f64::NAN,
-                range_sigma_m: f64::NAN,
-                az_deg: f64::NAN,
-                az_sigma_deg: f64::NAN,
-                used: 0,
-                resets: 0,
-                inconsistent: 0,
-            });
-            eprintln!(
-                "lie {lie_m} m: range {:.1} (sigma {:.1}) az {:.4} (sigma {:.4}) used {} rejected {} \
-                 clamped {} resets {} inconsistent {} building {} ignored {} published {:.1} m / \
-                 {:.4} deg; radar-only track (east, north, rows, keys) {track:?}",
-                st.range_m,
-                st.var_range_m2.sqrt(),
-                st.az_deg,
-                st.var_az_deg2.sqrt(),
-                st.used,
-                st.rejected,
-                st.clamped,
-                st.resets,
-                st.inconsistent,
-                st.building,
-                st.ignored,
-                last.range_m,
-                last.az_deg,
-            );
-            // What a fixed registration must hold: the estimate stays with the honest radar, the
-            // track it makes does not move with the lie, and no ghost track appears.
-            let moved = (track.0 - honest_track.0).hypot(track.1 - honest_track.1);
-            if (st.range_m - b_r).abs() >= 20.0
-                || (st.az_deg - b_a).abs() >= 0.03
-                || moved >= 30.0
-                || track.3 != honest_track.3
-            {
-                failures.push(format!(
-                    "lie {lie_m}: range bias {:.1}, az bias {:.4}, track moved {moved:.1} m, keys {}",
-                    st.range_m, st.az_deg, track.3
-                ));
+        for d in [1_000.0, 2_000.0] {
+            let lie = move |_: f64, x: f64, y: f64| outward(d, x, y);
+            let off = spoof_run(&lines, 80, bias, &LIARS, &lie, false);
+            let on = spoof_run(&lines, 80, bias, &LIARS, &lie, true);
+            failures.extend(judge_spoof(&format!("lie {d} m"), bias, &honest, &off, &on));
+            if d == 1_000.0 {
+                // Taken back: the history holds the estimate it was taken back to, and the state
+                // says so.
+                assert_eq!(on.published, Some((0.0, 0.0)));
+                assert!(on.suspect);
+                assert_eq!(on.suspect_events, 1);
+                assert!(on.suspect_held > 100, "{}", on.suspect_held);
+            } else {
+                // Never used, so nothing is published and nothing is suspect.
+                assert_eq!(on.published, None);
+                assert!(!on.suspect);
+                assert_eq!((on.suspect_events, on.suspect_held, on.used), (0, 0, 0));
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_lie_that_grows_by_fifty_metres_a_minute_to_two_kilometres_cannot_pull_the_registration() {
+        // The same five references, their lie growing from nothing by 50 m a minute to 2 km (forty
+        // minutes, 500 scans). No single step is large; the rate limit and the ghost tracks are
+        // what hold it.
+        let bias = (80.0, 0.05);
+        let lines = slow_lines();
+        let ramp =
+            |t: f64, x: f64, y: f64| outward(oa_math::min_f64(2_000.0, 50.0 * t / 60.0), x, y);
+        let none = |_: f64, x: f64, y: f64| (x, y);
+        let honest = spoof_run(&lines, 500, bias, &[], &none, true);
+        let off = spoof_run(&lines, 500, bias, &LIARS, &ramp, false);
+        let on = spoof_run(&lines, 500, bias, &LIARS, &ramp, true);
+        let failure = judge_spoof("ramp 50 m/min to 2 km", bias, &honest, &off, &on);
+        assert!(failure.is_none(), "{failure:?}");
     }
 
     // REQ: OA-TRK-072

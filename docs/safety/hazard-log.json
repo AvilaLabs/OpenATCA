@@ -13473,6 +13473,96 @@
           "test_name": "spoofed_adsb_aircraft_cannot_shift_the_registration_of_a_radar"
         },
         {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_majority_of_consistently_spoofed_adsb_aircraft_cannot_pull_the_registration"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_lie_that_grows_by_fifty_metres_a_minute_to_two_kilometres_cannot_pull_the_registration"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_reference_is_judged_on_exactly_five_residuals"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_spread_of_a_block_is_steady_up_to_three_times_the_residual_noise"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_block_keeps_the_running_mean_and_squared_deviations_of_each_axis"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_withheld_update_gives_back_the_seed_it_took_and_only_that"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_step_at_the_same_instant_stays_in_the_window_and_one_back_in_time_opens_a_new_one"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_reference_that_is_not_steady_is_not_counted_or_counted_on"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_large_move_with_new_radar_only_tracks_about_is_withheld_and_latches"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_large_move_with_no_tracks_about_stands_until_they_appear_within_the_hold"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_move_is_large_when_it_passes_three_of_its_own_standard_deviations"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "new_tracks_count_as_about_when_two_are_within_the_reference_window"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_kept_move_is_taken_back_only_by_tracks_after_it_and_within_the_hold"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_range_bias_moves_at_most_two_metres_a_minute_once_established"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_azimuth_bias_moves_at_most_two_thousandths_of_a_degree_a_minute"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_rate_limit_arms_after_an_hour_in_use_and_at_ten_metres_of_deviation"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_rate_limit_counts_from_the_start_of_each_minute"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_rate_limit_and_suspect_figures_are_the_stated_ones"
+        },
+        {
           "requirement_id": "OA-TRK-075",
           "file": "crates/oa-track/src/core/registration.rs",
           "test_name": "a_step_change_of_the_radar_bias_is_followed"
@@ -19880,7 +19970,7 @@
       "id": "OA-TRK-074",
       "function": "surveillance_time_gates_and_track_lifecycle",
       "hazard_id": "HZ-SURV-TIME-001",
-      "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Radar registration uses a reference aircraft only after it has made several residuals and at least four distinct references are current, and only when its mean residual agrees with the median of the others'; a few references that misreport their position (two of twelve, 250 m) do not move the estimate, which stays within 10 m and 0.015 degree of the truth, and two references alone teach nothing. Through the fusion layer, two of eight ADS-B aircraft displaced 200 m leave the estimate within 20 m."
+      "rationale": "Engineering safety candidate: this register clause constrains surveillance_time_gates_and_track_lifecycle; failure can contribute to the stated hazard. Register clause: Radar registration uses a reference aircraft only after it has made five steady residuals and at least four distinct references are current, and only when its mean residual agrees with the median of the others'; a few references that misreport their position (two of twelve, 250 m) do not move the estimate, which stays within 10 m and 0.015 degree of the truth, and two references alone teach nothing. Through the fusion layer, two of eight ADS-B aircraft displaced 200 m leave the estimate within 20 m."
     },
     {
       "id": "OA-TRK-075",

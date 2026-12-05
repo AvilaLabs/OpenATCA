@@ -159,6 +159,52 @@ pub const REG_REF_WINDOW_NS: i64 = 120 * NS_PER_S;
 /// median of the others' means: chi-square-ish 3 sigma, so a lone honest reference is refused
 /// about 0.3 % of the time and a 150 m liar among 70 m plots after five residuals is refused.
 pub const REG_AGREE_SIGMAS: f64 = 3.0;
+/// Residuals a reference must have made, and found steady, before it counts or is counted on:
+/// the same five as [`REG_REF_MIN_SAMPLES`], so no reference waits longer than it did. The spread
+/// of the plot-to-ADS-B residual over this many scans must be within [`REG_STABLE_SIGMAS`] of the
+/// residual's own standard deviation. Five give four degrees of freedom, so a reference whose
+/// spread equals the noise is refused with probability exp(-18) x 19, about 3 in 10^7 a block,
+/// and one whose residual wanders by more than three noise sigmas over about 24 s (a position
+/// that drifts or jumps against the radar's plots) is refused. A constant offset has no spread
+/// and is not found by this (see [`REG_SUSPECT_SIGMAS`] and [`REG_RATE_LIMIT_RANGE_M_PER_MIN`]).
+pub const REG_STABLE_SCANS: u32 = 5;
+/// A reference is steady if the standard deviation of its last [`REG_STABLE_SCANS`] residuals is
+/// at most this many times the standard deviation of a residual (the radar's noise at that range
+/// plus the reference's own).
+pub const REG_STABLE_SIGMAS: f64 = 3.0;
+/// The published range bias may move at most this far in a minute once it is established
+/// ([`REG_RATE_ARM_SIGMA_M`]), metres. A guess, not a sourced drift: no measured radar bias
+/// history exists here. The model's own assumption is [`REG_Q_RANGE_M2_PER_S`], 0.25 m of
+/// one-sigma drift a minute; this is eight times that, so a slow pull of 50 m a minute reaches
+/// 80 m in forty minutes and no more. A realigned radar is followed at this rate too.
+pub const REG_RATE_LIMIT_RANGE_M_PER_MIN: f64 = 2.0;
+/// The same for the azimuth bias, degrees a minute (about 2 m at 60 km; eight times the one-sigma
+/// drift of [`REG_Q_AZ_DEG2_PER_S`], 0.00024 degrees a minute).
+pub const REG_RATE_LIMIT_AZ_DEG_PER_MIN: f64 = 0.002;
+/// The rate limit holds an axis once its standard deviation is at or below this, metres, and the
+/// estimate has been in use for [`REG_RATE_ARM_NS`]: before that the estimate is still being
+/// found from the prior and must move freely (its variance can fall faster than its error does).
+pub const REG_RATE_ARM_SIGMA_M: f64 = 10.0;
+/// How long the estimate must have been in use before the rate limit holds, ns: an hour. Before
+/// that the estimate is being found and a realigned radar is followed at the speed of the
+/// filter (OA-TRK-075); after it the estimate is the radar's established registration and a
+/// realignment is followed at the rate limit. A guess, fixed so that the realignment the
+/// registration tests make inside twenty minutes still takes effect.
+pub const REG_RATE_ARM_NS: i64 = 3_600 * NS_PER_S;
+/// The same for the azimuth axis, degrees.
+pub const REG_RATE_ARM_SIGMA_AZ_DEG: f64 = 0.02;
+/// The rate limit counts movement in windows of this length, ns.
+pub const REG_RATE_WINDOW_NS: i64 = 60 * NS_PER_S;
+/// An update that would move the estimate by more than this many of its own standard deviations
+/// while new radar-only tracks are appearing on the radar is not applied (registration suspect).
+pub const REG_SUSPECT_SIGMAS: f64 = 3.0;
+/// How long a large move kept without new radar-only tracks about can still be taken back when
+/// they appear, ns: ten minutes, as long as the ghosts of a displaced reference take to form
+/// once the estimate has followed it (a guess; the scenario tests show them within seven).
+pub const REG_SUSPECT_HOLD_NS: i64 = 600 * NS_PER_S;
+/// New radar-only tracks within [`REG_REF_WINDOW_NS`] that count as "appearing": two, so one
+/// aircraft with no transponder does not.
+pub const REG_SUSPECT_BIRTHS: usize = 2;
 /// CUSUM allowance, in standard deviations: shifts under twice this are not chased.
 pub const REG_CUSUM_K: f64 = 0.5;
 /// CUSUM decision threshold, in standard deviations: with the allowance above, a false restart

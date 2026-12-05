@@ -36,6 +36,23 @@
 //!    disagrees is counted in [`RegState::inconsistent`] and not used. The median is robust to
 //!    a minority of references: with [`REG_MIN_REFS`] references one can lie.
 //!
+//! # What a consistent lie needs, and what stops it
+//!
+//! A reference counts only after it has made [`REG_STABLE_SCANS`] residuals whose spread is
+//! within [`REG_STABLE_SIGMAS`] of the residual's own noise (the plot against the ADS-B
+//! position, the radar's own view of that aircraft). That refuses a reference whose position
+//! drifts or jumps against the radar's plots. It cannot refuse a constant offset: a majority of
+//! references displaced by the same amount agree with each other and with the radar's bias, as
+//! far as the residuals can say. Two further limits bound that case. An update that would move the
+//! estimate by more than [`REG_SUSPECT_SIGMAS`] of its own standard deviation while
+//! [`REG_SUSPECT_BIRTHS`] new radar-only tracks have appeared on the radar within the reference
+//! window (aircraft the radar sees that the ADS-B tracks no longer explain) is not applied: the
+//! last estimate stays, [`RegState::suspect`] is raised and counted in
+//! [`RegState::suspect_events`]; no update is applied until [`reg_clear_suspect`]. And
+//! once an axis is established ([`REG_RATE_ARM_SIGMA_M`], in use for [`REG_RATE_ARM_NS`]) it moves at most
+//! [`REG_RATE_LIMIT_RANGE_M_PER_MIN`] (azimuth [`REG_RATE_LIMIT_AZ_DEG_PER_MIN`]) a minute; each
+//! clipped step is counted in [`RegState::rate_clipped`].
+//!
 //! A radar that is realigned steps its true bias, after which every residual is far from an
 //! estimate whose variance has shrunk to a metre or two, and the Kalman filter moves a few
 //! percent of a metre per update: it would never recover. A CUSUM per axis ([`REG_CUSUM_K`],
@@ -64,8 +81,11 @@
 use crate::core::fusion_params::{
     REG_AGREE_SIGMAS, REG_CUSUM_CLIP, REG_CUSUM_H, REG_CUSUM_K, REG_DEFAULT_SCAN_NS,
     REG_GATE_SIGMAS, REG_LIMIT_AZ_DEG, REG_LIMIT_RANGE_M, REG_MIN_REFS, REG_PRIOR_SIGMA_AZ_DEG,
-    REG_PRIOR_SIGMA_RANGE_M, REG_Q_AZ_DEG2_PER_S, REG_Q_RANGE_M2_PER_S, REG_REF_MEMORY,
-    REG_REF_MIN_SAMPLES, REG_REF_SLOTS, REG_REF_SLOTS_MAX, REG_REF_STALE_SCANS, REG_REF_WINDOW_NS,
+    REG_PRIOR_SIGMA_RANGE_M, REG_Q_AZ_DEG2_PER_S, REG_Q_RANGE_M2_PER_S, REG_RATE_ARM_NS,
+    REG_RATE_ARM_SIGMA_AZ_DEG, REG_RATE_ARM_SIGMA_M, REG_RATE_LIMIT_AZ_DEG_PER_MIN,
+    REG_RATE_LIMIT_RANGE_M_PER_MIN, REG_RATE_WINDOW_NS, REG_REF_MEMORY, REG_REF_MIN_SAMPLES,
+    REG_REF_SLOTS, REG_REF_SLOTS_MAX, REG_REF_STALE_SCANS, REG_REF_WINDOW_NS, REG_STABLE_SCANS,
+    REG_STABLE_SIGMAS, REG_SUSPECT_BIRTHS, REG_SUSPECT_HOLD_NS, REG_SUSPECT_SIGMAS,
 };
 use crate::core::radar::{polar_of, Bias, RadarGeom, RadarPlot, RadarSite, FT_M};
 
@@ -87,6 +107,15 @@ pub struct RegRef {
     pub var_az_deg2: f64,
     /// The reference's mean (all the residuals it made before it qualified) has been used.
     pub seeded: bool,
+    /// The reference's last completed block of [`REG_STABLE_SCANS`] residuals was steady.
+    pub stable: bool,
+    /// Residuals in the block being counted.
+    pub block_n: u8,
+    /// Running mean and sum of squared deviations (Welford) of the block, range then azimuth.
+    pub block_mean_r: f32,
+    pub block_m2_r: f32,
+    pub block_mean_a: f32,
+    pub block_m2_a: f32,
 }
 
 const EMPTY_REF: RegRef = RegRef {
@@ -98,6 +127,12 @@ const EMPTY_REF: RegRef = RegRef {
     var_range_m2: 0.0,
     var_az_deg2: 0.0,
     seeded: false,
+    stable: false,
+    block_n: 0,
+    block_mean_r: 0.0,
+    block_m2_r: 0.0,
+    block_mean_a: 0.0,
+    block_m2_a: 0.0,
 };
 
 /// A one-sided and a two-sided CUSUM of one axis. Plain data (A1); A7.2: cold struct.
@@ -130,6 +165,29 @@ pub struct RegState {
     pub resets: u64,
     /// Residuals from aircraft that found every reference slot held by a live reference.
     pub ignored: u64,
+    /// Times registration was raised suspect: an update that would have moved the estimate by
+    /// more than [`REG_SUSPECT_SIGMAS`] while new radar-only tracks were appearing, or such tracks
+    /// appearing after a large move.
+    pub suspect_events: u64,
+    /// Registration is suspect: updates are withheld (counted in [`Self::suspect_held`]) and the
+    /// estimate is the last good one, until [`reg_clear_suspect`] is called.
+    pub suspect: bool,
+    /// Updates withheld while suspect, the one that raised it included.
+    pub suspect_held: u64,
+    /// Steps of the estimate cut back by the rate limit, either axis.
+    pub rate_clipped: u64,
+    /// Times of the newest radar-only tracks, oldest first; `i64::MIN` for none.
+    births: [i64; REG_SUSPECT_BIRTHS],
+    /// The estimate as it stood before the last update that moved it by more than
+    /// [`REG_SUSPECT_SIGMAS`] with no new radar-only tracks about, and when; kept for
+    /// [`REG_SUSPECT_HOLD_NS`] so that tracks appearing afterwards can take the move back.
+    anchor: Option<(i64, Estimate)>,
+    /// Time of the first update applied, Unix ns; `i64::MIN` before it.
+    in_use_ns: i64,
+    /// Start of the rate-limit window and the estimate at that start.
+    rate_t_ns: i64,
+    rate0_range_m: f64,
+    rate0_az_deg: f64,
     /// The reference slots, all allocated when the estimator is made.
     refs: Vec<RegRef>,
     /// Scratch of the agreement test (four columns of one slot count each).
@@ -193,6 +251,16 @@ pub fn reg_new_with(slots: usize, scan_ns: i64) -> RegState {
         inconsistent: 0,
         resets: 0,
         ignored: 0,
+        suspect_events: 0,
+        suspect: false,
+        suspect_held: 0,
+        rate_clipped: 0,
+        births: [i64::MIN; REG_SUSPECT_BIRTHS],
+        anchor: None,
+        in_use_ns: i64::MIN,
+        rate_t_ns: i64::MIN,
+        rate0_range_m: 0.0,
+        rate0_az_deg: 0.0,
         refs: vec![EMPTY_REF; slots],
         scratch: vec![0.0; 4 * slots],
         stale_ns: i64::from(REG_REF_STALE_SCANS).saturating_mul(scan_ns.max(1)),
@@ -340,6 +408,9 @@ pub enum RegOutcome {
     /// Not used: every reference slot is held by an aircraft that is still making residuals, so
     /// this aircraft was not taken as a reference (counted in [`RegState::ignored`]).
     Ignored,
+    /// Not used: the estimate would have moved by more than [`REG_SUSPECT_SIGMAS`] while new
+    /// radar-only tracks were appearing; the last estimate stands ([`RegState::suspect`]).
+    Suspect,
 }
 
 /// The median of `v[..n]` (reordered); `n` at least 1.
@@ -403,8 +474,37 @@ fn note_reference(r: &mut RegState, t_ns: i64, key: u32, z: &Residual) -> Option
             s.var_az_deg2 += (z.var_az_deg2 - s.var_az_deg2) / m;
         }
         s.t_ns = t_ns;
+        fold_spread(s, z);
     }
     Some(at)
+}
+
+/// Folds `z` into the reference's block of residuals; when the block holds [`REG_STABLE_SCANS`],
+/// decides whether its spread is steady and starts the next block.
+fn fold_spread(s: &mut RegRef, z: &Residual) {
+    s.block_n = s.block_n.saturating_add(1);
+    let n = f64::from(s.block_n);
+    let dr = z.range_m - f64::from(s.block_mean_r);
+    let mean_r = f64::from(s.block_mean_r) + dr / n;
+    s.block_m2_r = (f64::from(s.block_m2_r) + dr * (z.range_m - mean_r)) as f32;
+    s.block_mean_r = mean_r as f32;
+    let da = wrap180(z.az_deg - f64::from(s.block_mean_a));
+    let mean_a = f64::from(s.block_mean_a) + da / n;
+    s.block_m2_a = (f64::from(s.block_m2_a) + da * wrap180(z.az_deg - mean_a)) as f32;
+    s.block_mean_a = mean_a as f32;
+    if u32::from(s.block_n) < REG_STABLE_SCANS {
+        return;
+    }
+    let dof = n - 1.0;
+    let sd_r = oa_ieee::sqrt(oa_math::max_f64(f64::from(s.block_m2_r), 0.0) / dof);
+    let sd_a = oa_ieee::sqrt(oa_math::max_f64(f64::from(s.block_m2_a), 0.0) / dof);
+    s.stable = sd_r <= REG_STABLE_SIGMAS * oa_ieee::sqrt(z.var_range_m2)
+        && sd_a <= REG_STABLE_SIGMAS * oa_ieee::sqrt(z.var_az_deg2);
+    s.block_n = 0;
+    s.block_mean_r = 0.0;
+    s.block_m2_r = 0.0;
+    s.block_mean_a = 0.0;
+    s.block_m2_a = 0.0;
 }
 
 /// The reference in slot `at` agrees with the median of the other current references (at least
@@ -429,6 +529,7 @@ fn agrees_in(r: &RegState, scratch: &mut [f64], t_ns: i64, at: usize) -> Option<
         if i == at
             || s.key == crate::core::types::NO_ADDR
             || s.n < REG_REF_MIN_SAMPLES
+            || !s.stable
             || t_ns - s.t_ns > REG_REF_WINDOW_NS
         {
             continue;
@@ -473,11 +574,15 @@ pub fn reg_offer(r: &mut RegState, t_ns: i64, key: u32, z: &Residual) -> RegOutc
         return RegOutcome::Gated;
     }
     reg_predict(r, t_ns);
+    take_back_if_ghosts(r, t_ns);
     let Some(at) = note_reference(r, t_ns, key, z) else {
         r.ignored += 1;
         return RegOutcome::Ignored;
     };
-    let enough = r.refs.get(at).is_some_and(|s| s.n >= REG_REF_MIN_SAMPLES);
+    let enough = r
+        .refs
+        .get(at)
+        .is_some_and(|s| s.n >= REG_REF_MIN_SAMPLES && s.stable);
     let verdict = if enough { agrees(r, t_ns, at) } else { None };
     match verdict {
         None => {
@@ -490,6 +595,11 @@ pub fn reg_offer(r: &mut RegState, t_ns: i64, key: u32, z: &Residual) -> RegOutc
         }
         Some(true) => {}
     }
+    if r.suspect {
+        r.suspect_held += 1;
+        return RegOutcome::Suspect;
+    }
+    let before = Estimate::of(r);
     let reset = cusum_step(r, z);
     // The first residual used from a reference is its mean so far: the residuals it made while
     // it was being checked are not thrown away.
@@ -503,14 +613,167 @@ pub fn reg_offer(r: &mut RegState, t_ns: i64, key: u32, z: &Residual) -> RegOutc
             var_az_deg2: va,
         }
     });
-    if reg_update(r, t_ns, seed.as_ref().unwrap_or(z)) {
-        if reset {
-            RegOutcome::Reset
-        } else {
-            RegOutcome::Used
+    let seeded_now = seed.is_some();
+    if !reg_update(r, t_ns, seed.as_ref().unwrap_or(z)) {
+        return RegOutcome::Gated;
+    }
+    let far = moved_far(r, &before);
+    if far && (r.suspect || births_recent(r, t_ns)) {
+        before.restore(r);
+        if let Some(s) = r.refs.get_mut(at) {
+            s.seeded &= !seeded_now;
         }
+        r.suspect = true;
+        r.suspect_events += 1;
+        r.suspect_held += 1;
+        return RegOutcome::Suspect;
+    }
+    if far {
+        // A large move with no new radar-only tracks about: kept, and held to be taken back if
+        // some appear within the hold.
+        r.anchor.get_or_insert((t_ns, before.clone()));
+    }
+    if r.in_use_ns == i64::MIN {
+        r.in_use_ns = t_ns;
+    }
+    rate_limit(r, &before, t_ns);
+    if reset {
+        RegOutcome::Reset
     } else {
-        RegOutcome::Gated
+        RegOutcome::Used
+    }
+}
+
+/// What an update can change in the estimate, kept to put it back.
+#[derive(Debug, Clone, PartialEq)]
+struct Estimate {
+    range_m: f64,
+    var_range_m2: f64,
+    az_deg: f64,
+    var_az_deg2: f64,
+    used: u64,
+    rejected: u64,
+    clamped: u64,
+    resets: u64,
+    cs_r: Cusum,
+    cs_a: Cusum,
+    cs: (u32, f64, f64, f64, f64),
+}
+
+impl Estimate {
+    fn of(r: &RegState) -> Self {
+        Self {
+            range_m: r.range_m,
+            var_range_m2: r.var_range_m2,
+            az_deg: r.az_deg,
+            var_az_deg2: r.var_az_deg2,
+            used: r.used,
+            rejected: r.rejected,
+            clamped: r.clamped,
+            resets: r.resets,
+            cs_r: r.cs_r,
+            cs_a: r.cs_a,
+            cs: (r.cs_n, r.cs_sum_r, r.cs_sum_a, r.cs_var_r, r.cs_var_a),
+        }
+    }
+
+    fn restore(&self, r: &mut RegState) {
+        r.range_m = self.range_m;
+        r.var_range_m2 = self.var_range_m2;
+        r.az_deg = self.az_deg;
+        r.var_az_deg2 = self.var_az_deg2;
+        r.used = self.used;
+        r.rejected = self.rejected;
+        r.clamped = self.clamped;
+        r.resets = self.resets;
+        r.cs_r = self.cs_r;
+        r.cs_a = self.cs_a;
+        (r.cs_n, r.cs_sum_r, r.cs_sum_a, r.cs_var_r, r.cs_var_a) = self.cs;
+    }
+}
+
+/// Clears the suspect state (an operator's decision that the references can be trusted again).
+pub fn reg_clear_suspect(r: &mut RegState) {
+    r.suspect = false;
+    r.anchor = None;
+}
+
+/// Notes that a new radar-only track appeared on this radar at `t_ns` (an aircraft the radar
+/// sees and no ADS-B track explains).
+pub fn reg_note_birth(r: &mut RegState, t_ns: i64) {
+    r.births.rotate_left(1);
+    if let Some(last) = r.births.last_mut() {
+        *last = t_ns;
+    }
+}
+
+/// True if [`REG_SUSPECT_BIRTHS`] radar-only tracks appeared within [`REG_REF_WINDOW_NS`] of
+/// `t_ns`.
+fn births_recent(r: &RegState, t_ns: i64) -> bool {
+    r.births.first().is_some_and(|oldest| {
+        *oldest != i64::MIN && t_ns.saturating_sub(*oldest) <= REG_REF_WINDOW_NS
+    })
+}
+
+/// Whether the update just made moved the estimate by more than [`REG_SUSPECT_SIGMAS`] of its
+/// standard deviation before it, on either axis.
+fn moved_far(r: &RegState, before: &Estimate) -> bool {
+    (r.range_m - before.range_m).abs() > REG_SUSPECT_SIGMAS * oa_ieee::sqrt(before.var_range_m2)
+        || (r.az_deg - before.az_deg).abs() > REG_SUSPECT_SIGMAS * oa_ieee::sqrt(before.var_az_deg2)
+}
+
+/// A large move kept without new radar-only tracks about is taken back when [`REG_SUSPECT_BIRTHS`]
+/// of them appear after it and within its [`REG_SUSPECT_HOLD_NS`]; after the hold it stands.
+fn take_back_if_ghosts(r: &mut RegState, t_ns: i64) {
+    let Some((since, _)) = r.anchor.as_ref() else {
+        return;
+    };
+    let since = *since;
+    if t_ns.saturating_sub(since) > REG_SUSPECT_HOLD_NS {
+        r.anchor = None;
+        return;
+    }
+    let after = r.births.first().is_some_and(|oldest| *oldest > since);
+    if after && births_recent(r, t_ns) {
+        if let Some((_, back)) = r.anchor.take() {
+            back.restore(r);
+        }
+        r.suspect = true;
+        r.suspect_events += 1;
+    }
+}
+
+/// Holds each established axis to its step per minute from where it stood when the window opened.
+fn rate_limit(r: &mut RegState, before: &Estimate, t_ns: i64) {
+    if r.rate_t_ns == i64::MIN || t_ns < r.rate_t_ns || t_ns - r.rate_t_ns >= REG_RATE_WINDOW_NS {
+        r.rate_t_ns = t_ns;
+        r.rate0_range_m = before.range_m;
+        r.rate0_az_deg = before.az_deg;
+    }
+    if t_ns.saturating_sub(r.in_use_ns) < REG_RATE_ARM_NS {
+        return;
+    }
+    if oa_ieee::sqrt(before.var_range_m2) <= REG_RATE_ARM_SIGMA_M {
+        let held = oa_math::clamp_f64(
+            r.range_m,
+            r.rate0_range_m - REG_RATE_LIMIT_RANGE_M_PER_MIN,
+            r.rate0_range_m + REG_RATE_LIMIT_RANGE_M_PER_MIN,
+        );
+        if held != r.range_m {
+            r.range_m = held;
+            r.rate_clipped += 1;
+        }
+    }
+    if oa_ieee::sqrt(before.var_az_deg2) <= REG_RATE_ARM_SIGMA_AZ_DEG {
+        let held = oa_math::clamp_f64(
+            r.az_deg,
+            r.rate0_az_deg - REG_RATE_LIMIT_AZ_DEG_PER_MIN,
+            r.rate0_az_deg + REG_RATE_LIMIT_AZ_DEG_PER_MIN,
+        );
+        if held != r.az_deg {
+            r.az_deg = held;
+            r.rate_clipped += 1;
+        }
     }
 }
 
@@ -588,6 +851,7 @@ pub fn height_of_ft(alt_ft: f64) -> f64 {
 )]
 mod tests {
     use super::*;
+    use crate::core::params::NS_PER_S;
     use crate::core::radar::{polar_to_geodetic, radar_geom, NONE_CODE};
     use oa_sensorsim::prng::Rng;
 
@@ -955,6 +1219,12 @@ mod tests {
             var_range_m2: 1_000.0,
             var_az_deg2: 0.1,
             seeded: false,
+            stable: true,
+            block_n: 0,
+            block_mean_r: 0.0,
+            block_m2_r: 0.0,
+            block_mean_a: 0.0,
+            block_m2_a: 0.0,
         }
     }
 
@@ -1263,5 +1533,425 @@ mod tests {
             "{}",
             z.var_az_deg2
         );
+    }
+
+    /// A residual with the given spread-test inputs: one residual's variances 100 m^2 (10 m) and
+    /// 4 deg^2 (2 degrees), so the steady limits are 30 m and 6 degrees.
+    fn spread_z(range_m: f64, az_deg: f64) -> Residual {
+        resid_of(range_m, 100.0, az_deg, 4.0)
+    }
+
+    /// A block of `n` residuals alternating `a_r` and `a_a` either side of zero, starting positive.
+    fn block_of(n: u32, a_r: f64, a_a: f64) -> RegRef {
+        let mut s = EMPTY_REF;
+        for k in 0..n {
+            let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+            fold_spread(&mut s, &spread_z(sign * a_r, sign * a_a));
+        }
+        s
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_reference_is_judged_on_exactly_five_residuals() {
+        assert_eq!(REG_STABLE_SCANS, 5);
+        // Four steady residuals do not make a block; the fifth does, and starts the next.
+        let four = block_of(4, 0.0, 0.0);
+        assert!(!four.stable);
+        assert_eq!(four.block_n, 4);
+        let five = block_of(5, 0.0, 0.0);
+        assert!(five.stable);
+        assert_eq!(five.block_n, 0);
+        assert_eq!((five.block_mean_r, five.block_m2_r), (0.0, 0.0));
+        // A sixth residual opens the next block; the verdict stands until it completes.
+        let mut six = five;
+        fold_spread(&mut six, &spread_z(1_000.0, 0.0));
+        assert!(six.stable);
+        assert_eq!(six.block_n, 1);
+        // An unsteady block marks the reference unsteady, and a steady one after it clears that.
+        let mut s = block_of(5, 100.0, 0.0);
+        assert!(!s.stable);
+        for _ in 0..5 {
+            fold_spread(&mut s, &spread_z(0.0, 0.0));
+        }
+        assert!(s.stable);
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn the_block_keeps_the_running_mean_and_squared_deviations_of_each_axis() {
+        // 10, 20, 60 m: mean 30, deviations -20, -10, 30, so 1,400 m^2. Azimuths 1, 2, 6 degrees:
+        // mean 3, deviations -2, -1, 3, so 14 degrees^2.
+        let mut s = EMPTY_REF;
+        for (r, a) in [(10.0, 1.0), (20.0, 2.0), (60.0, 6.0)] {
+            fold_spread(&mut s, &spread_z(r, a));
+        }
+        assert_eq!((s.block_mean_r, s.block_m2_r), (30.0, 1_400.0));
+        assert_eq!((s.block_mean_a, s.block_m2_a), (3.0, 14.0));
+        assert_eq!(s.block_n, 3);
+        // The azimuth is taken across north: 359 and 1 degree are 2 apart, mean 0.
+        let mut s = EMPTY_REF;
+        fold_spread(&mut s, &spread_z(0.0, 359.0));
+        fold_spread(&mut s, &spread_z(0.0, 1.0));
+        assert_eq!((s.block_mean_a, s.block_m2_a), (0.0, 2.0));
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn the_spread_of_a_block_is_steady_up_to_three_times_the_residual_noise() {
+        // Five values +a, -a, +a, -a, +a have a sample standard deviation of a sqrt(1.2), so the
+        // 30 m limit (3 x 10 m) is a = 27.386 m and the 6 degree limit (3 x 2 degrees) is 5.477.
+        assert!(block_of(5, 27.3, 0.0).stable);
+        assert!(!block_of(5, 27.5, 0.0).stable);
+        assert!(block_of(5, 0.0, 5.46).stable);
+        assert!(!block_of(5, 0.0, 5.49).stable);
+        // Both axes must be steady.
+        assert!(block_of(5, 27.3, 5.46).stable);
+        assert!(!block_of(5, 27.3, 5.49).stable);
+        assert!(!block_of(5, 27.5, 5.46).stable);
+        // The limit is on the spread, not the mean: a constant offset is steady however large.
+        let mut s = EMPTY_REF;
+        for _ in 0..5 {
+            fold_spread(&mut s, &spread_z(900.0, 0.5));
+        }
+        assert!(s.stable);
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_reference_that_is_not_steady_is_not_counted_or_counted_on() {
+        // Four references agreeing at 100 m; the first is not steady, so it is not used and the
+        // others do not count it among themselves.
+        let mut r = reg_new_with(4, 5_000_000_000);
+        r.refs = vec![
+            RegRef {
+                stable: false,
+                ..full_ref(1, 100.0, 0.0)
+            },
+            full_ref(2, 100.0, 0.0),
+            full_ref(3, 100.0, 0.0),
+            full_ref(4, 100.0, 0.0),
+        ];
+        let z = resid_of(100.0, 100.0, 0.0, 0.01);
+        assert_eq!(reg_offer(&mut r, 0, 1, &z), RegOutcome::Building);
+        assert_eq!(reg_offer(&mut r, 0, 2, &z), RegOutcome::Building);
+        assert_eq!(r.used, 0);
+        // Steady, the same references are used.
+        r.refs[0].stable = true;
+        assert_eq!(reg_offer(&mut r, 0, 1, &z), RegOutcome::Used);
+    }
+
+    /// A state whose references are four steady ones all at `lie` metres.
+    fn lied_state(lie: f64) -> RegState {
+        let mut r = reg_new_with(4, 5_000_000_000);
+        r.refs = (1..=4).map(|k| full_ref(k, lie, 0.0)).collect();
+        r
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_large_move_with_new_radar_only_tracks_about_is_withheld_and_latches() {
+        let z = resid_of(900.0, 100.0, 0.0, 0.01);
+        let mut r = lied_state(900.0);
+        reg_note_birth(&mut r, 1_000_000_000);
+        reg_note_birth(&mut r, 2_000_000_000);
+        assert_eq!(reg_offer(&mut r, 3_000_000_000, 1, &z), RegOutcome::Suspect);
+        assert_eq!((r.range_m, r.var_range_m2, r.used), (0.0, 62_500.0, 0));
+        assert_eq!((r.suspect, r.suspect_events, r.suspect_held), (true, 1, 1));
+        // Latched: the next residual is withheld however small its move, and counted, not
+        // raised again.
+        let small = resid_of(900.0, 100.0, 0.0, 0.01);
+        assert_eq!(
+            reg_offer(&mut r, 4_000_000_000, 2, &small),
+            RegOutcome::Suspect
+        );
+        assert_eq!((r.suspect_events, r.suspect_held, r.used), (1, 2, 0));
+        // Cleared by the operator, an update inside the limit is used again.
+        reg_clear_suspect(&mut r);
+        assert!(!r.suspect);
+        // (A move of 900 m is inside three deviations of a wide estimate.)
+        r.var_range_m2 = 1.0e12;
+        assert_eq!(
+            reg_offer(&mut r, 5_000_000_000, 3, &small),
+            RegOutcome::Used
+        );
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_withheld_update_gives_back_the_seed_it_took_and_only_that() {
+        let z = resid_of(900.0, 100.0, 0.0, 0.01);
+        for already_seeded in [false, true] {
+            let mut r = lied_state(900.0);
+            r.refs[0].seeded = already_seeded;
+            reg_note_birth(&mut r, 1_000_000_000);
+            reg_note_birth(&mut r, 2_000_000_000);
+            assert_eq!(reg_offer(&mut r, 3_000_000_000, 1, &z), RegOutcome::Suspect);
+            // Its mean was not used, so it is seeded only if it was before.
+            assert_eq!(r.refs[0].seeded, already_seeded);
+        }
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_large_move_with_no_tracks_about_stands_until_they_appear_within_the_hold() {
+        let z = resid_of(900.0, 100.0, 0.0, 0.01);
+        let mut r = lied_state(900.0);
+        reg_note_birth(&mut r, 1_000_000_000);
+        // One birth is not enough: the move is kept and the estimate before it is held.
+        assert_eq!(reg_offer(&mut r, 3_000_000_000, 1, &z), RegOutcome::Used);
+        assert!(r.range_m > 800.0, "{}", r.range_m);
+        assert_eq!(r.anchor.as_ref().map(|(t, _)| *t), Some(3_000_000_000));
+        // Two births after the move take it back at the next offer.
+        reg_note_birth(&mut r, 3_500_000_000);
+        reg_note_birth(&mut r, 4_000_000_000);
+        assert_eq!(reg_offer(&mut r, 5_000_000_000, 2, &z), RegOutcome::Suspect);
+        assert_eq!((r.range_m, r.var_range_m2), (0.0, 62_500.0));
+        assert!(r.suspect && r.anchor.is_none());
+        assert_eq!(r.suspect_events, 1);
+        assert_eq!(r.used, 0);
+    }
+
+    /// The estimate moved from `start` by `dr` metres, with `sigma` metres of deviation before.
+    fn moved(start: f64, dr: f64, sigma: f64) -> bool {
+        let mut r = reg_new();
+        r.range_m = start;
+        r.var_range_m2 = sigma * sigma;
+        r.var_az_deg2 = 1.0;
+        let before = Estimate::of(&r);
+        r.range_m += dr;
+        moved_far(&r, &before)
+    }
+
+    /// The same on the azimuth axis, with 2 degrees of deviation (a limit of 6).
+    fn moved_az(start: f64, da: f64) -> bool {
+        let mut r = reg_new();
+        r.az_deg = start;
+        r.var_range_m2 = 100.0;
+        r.var_az_deg2 = 4.0;
+        let before = Estimate::of(&r);
+        r.az_deg += da;
+        moved_far(&r, &before)
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_move_is_large_when_it_passes_three_of_its_own_standard_deviations() {
+        for start in [0.0, 100.0, -100.0] {
+            assert!(!moved(start, 30.0, 10.0));
+            assert!(!moved(start, -30.0, 10.0));
+            assert!(moved(start, 30.000_1, 10.0));
+            assert!(moved(start, -30.000_1, 10.0));
+            assert!(!moved(start, 0.0, 10.0));
+        }
+        // The azimuth axis has its own: 3 of its 2 degrees of deviation.
+        for start in [0.0, 1.0, -1.0] {
+            assert!(!moved_az(start, 6.0));
+            assert!(!moved_az(start, -6.0));
+            assert!(moved_az(start, 6.000_1));
+            assert!(moved_az(start, -6.000_1));
+            assert!(!moved_az(start, 0.0));
+        }
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn new_tracks_count_as_about_when_two_are_within_the_reference_window() {
+        assert_eq!(REG_SUSPECT_BIRTHS, 2);
+        let mut r = reg_new();
+        assert!(!births_recent(&r, 0));
+        reg_note_birth(&mut r, 1_000);
+        assert!(!births_recent(&r, 1_000));
+        reg_note_birth(&mut r, 2_000);
+        // The older of the two sets the window, and it is inclusive.
+        assert!(births_recent(&r, 1_000 + REG_REF_WINDOW_NS));
+        assert!(!births_recent(&r, 1_000 + REG_REF_WINDOW_NS + 1));
+        // A third pushes the oldest out.
+        reg_note_birth(&mut r, 3_000);
+        assert!(births_recent(&r, 2_000 + REG_REF_WINDOW_NS));
+        assert!(!births_recent(&r, 2_000 + REG_REF_WINDOW_NS + 1));
+    }
+
+    /// A move taken back needs the tracks to appear after it: `births` and a move at `since`.
+    fn taken_back(since: i64, births: [i64; 2], now: i64) -> bool {
+        let mut r = reg_new();
+        r.range_m = 500.0;
+        let mut before = reg_new();
+        before.range_m = 7.0;
+        r.anchor = Some((since, Estimate::of(&before)));
+        for b in births {
+            reg_note_birth(&mut r, b);
+        }
+        take_back_if_ghosts(&mut r, now);
+        r.suspect
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_kept_move_is_taken_back_only_by_tracks_after_it_and_within_the_hold() {
+        let ten = 10 * NS_PER_S;
+        assert!(taken_back(ten, [ten + 1, ten + 2], ten + 3));
+        // The older birth must be after the move, strictly.
+        assert!(!taken_back(ten, [ten, ten + 2], ten + 3));
+        // The hold is inclusive: at exactly the hold the move can still be taken back.
+        let end = ten + REG_SUSPECT_HOLD_NS;
+        assert!(taken_back(ten, [end - 2, end - 1], end));
+        assert!(!taken_back(ten, [end - 1, end], end + 1));
+        // Taken back, the estimate is the held one.
+        let mut r = reg_new();
+        r.range_m = 500.0;
+        let mut before = reg_new();
+        before.range_m = 7.0;
+        r.anchor = Some((ten, Estimate::of(&before)));
+        reg_note_birth(&mut r, ten + 1);
+        reg_note_birth(&mut r, ten + 2);
+        take_back_if_ghosts(&mut r, ten + 3);
+        assert_eq!(r.range_m, 7.0);
+        assert!(r.anchor.is_none());
+        assert_eq!(r.suspect_events, 1);
+    }
+
+    /// A state in use since time 0 whose estimate is `range_m` and `az_deg` with the deviations
+    /// at the arming limits, and the rate limit applied to a move to `new_range` / `new_az` at
+    /// `t_ns`; returns the state after.
+    fn limited_at(t_ns: i64, new_range: f64, new_az: f64, var: (f64, f64)) -> RegState {
+        let mut r = reg_new();
+        r.in_use_ns = 0;
+        r.var_range_m2 = var.0;
+        r.var_az_deg2 = var.1;
+        let before = Estimate::of(&r);
+        r.range_m = new_range;
+        r.az_deg = new_az;
+        rate_limit(&mut r, &before, t_ns);
+        r
+    }
+
+    fn armed_var() -> (f64, f64) {
+        (
+            REG_RATE_ARM_SIGMA_M * REG_RATE_ARM_SIGMA_M,
+            REG_RATE_ARM_SIGMA_AZ_DEG * REG_RATE_ARM_SIGMA_AZ_DEG,
+        )
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn the_range_bias_moves_at_most_two_metres_a_minute_once_established() {
+        assert_eq!(REG_RATE_LIMIT_RANGE_M_PER_MIN, 2.0);
+        let t = REG_RATE_ARM_NS;
+        // Exactly the limit passes; past it is held to it, either way, and counted.
+        let r = limited_at(t, 2.0, 0.0, armed_var());
+        assert_eq!((r.range_m, r.rate_clipped), (2.0, 0));
+        let r = limited_at(t, 2.000_1, 0.0, armed_var());
+        assert_eq!((r.range_m, r.rate_clipped), (2.0, 1));
+        let r = limited_at(t, -2.0, 0.0, armed_var());
+        assert_eq!((r.range_m, r.rate_clipped), (-2.0, 0));
+        let r = limited_at(t, -2.000_1, 0.0, armed_var());
+        assert_eq!((r.range_m, r.rate_clipped), (-2.0, 1));
+        // A step that is not a move at all is not a clip.
+        let r = limited_at(t, 0.0, 0.0, armed_var());
+        assert_eq!(r.rate_clipped, 0);
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn the_azimuth_bias_moves_at_most_two_thousandths_of_a_degree_a_minute() {
+        assert_eq!(REG_RATE_LIMIT_AZ_DEG_PER_MIN, 0.002);
+        let t = REG_RATE_ARM_NS;
+        let r = limited_at(t, 0.0, 0.002, armed_var());
+        assert_eq!((r.az_deg, r.rate_clipped), (0.002, 0));
+        let r = limited_at(t, 0.0, 0.002_1, armed_var());
+        assert_eq!((r.az_deg, r.rate_clipped), (0.002, 1));
+        let r = limited_at(t, 0.0, -0.002_1, armed_var());
+        assert_eq!((r.az_deg, r.rate_clipped), (-0.002, 1));
+        // Both axes past their limits are two clips.
+        let r = limited_at(t, 5.0, 0.5, armed_var());
+        assert_eq!((r.range_m, r.az_deg, r.rate_clipped), (2.0, 0.002, 2));
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn the_rate_limit_arms_after_an_hour_in_use_and_at_ten_metres_of_deviation() {
+        let (vr, va) = armed_var();
+        // One nanosecond short of the hour nothing is held; at the hour it is.
+        let r = limited_at(REG_RATE_ARM_NS - 1, 50.0, 0.5, (vr, va));
+        assert_eq!((r.range_m, r.az_deg, r.rate_clipped), (50.0, 0.5, 0));
+        let r = limited_at(REG_RATE_ARM_NS, 50.0, 0.5, (vr, va));
+        assert_eq!((r.range_m, r.az_deg, r.rate_clipped), (2.0, 0.002, 2));
+        // At 10 m and 0.02 degree it holds; a hair above, that axis moves freely.
+        let r = limited_at(REG_RATE_ARM_NS, 50.0, 0.5, (vr * 1.000_001, va));
+        assert_eq!((r.range_m, r.az_deg, r.rate_clipped), (50.0, 0.002, 1));
+        let r = limited_at(REG_RATE_ARM_NS, 50.0, 0.5, (vr, va * 1.000_001));
+        assert_eq!((r.range_m, r.az_deg, r.rate_clipped), (2.0, 0.5, 1));
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn the_rate_limit_counts_from_the_start_of_each_minute() {
+        let t0 = REG_RATE_ARM_NS;
+        let mut r = reg_new();
+        r.in_use_ns = 0;
+        r.var_range_m2 = 1.0;
+        r.var_az_deg2 = 1.0e-6;
+        // First step of the window: from 0 to 1.5 is inside it.
+        let before = Estimate::of(&r);
+        r.range_m = 1.5;
+        rate_limit(&mut r, &before, t0);
+        assert_eq!((r.range_m, r.rate_clipped), (1.5, 0));
+        // Later in the same minute the limit is still from 0, so 1.5 -> 3 holds at 2.
+        let before = Estimate::of(&r);
+        r.range_m = 3.0;
+        rate_limit(&mut r, &before, t0 + REG_RATE_WINDOW_NS - 1);
+        assert_eq!((r.range_m, r.rate_clipped), (2.0, 1));
+        // At a full minute a new window opens from where the estimate stood.
+        let before = Estimate::of(&r);
+        r.range_m = 4.0;
+        rate_limit(&mut r, &before, t0 + REG_RATE_WINDOW_NS);
+        assert_eq!((r.range_m, r.rate_clipped), (4.0, 1));
+        let before = Estimate::of(&r);
+        r.range_m = 9.0;
+        rate_limit(&mut r, &before, t0 + REG_RATE_WINDOW_NS + 1);
+        // From where it stood when this window opened (2), not from where it was last.
+        assert_eq!((r.range_m, r.rate_clipped), (4.0, 2));
+        assert_eq!(REG_RATE_WINDOW_NS, 60 * NS_PER_S);
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_step_at_the_same_instant_stays_in_the_window_and_one_back_in_time_opens_a_new_one() {
+        let t0 = REG_RATE_ARM_NS;
+        let start = |r: &mut RegState| {
+            r.in_use_ns = 0;
+            r.var_range_m2 = 1.0;
+            r.var_az_deg2 = 1.0e-6;
+            let before = Estimate::of(r);
+            r.range_m = 1.5;
+            rate_limit(r, &before, t0);
+            assert_eq!((r.range_m, r.rate_clipped), (1.5, 0));
+        };
+        // At the same instant the window is the same: 1.5 -> 3.0 is held at 2.
+        let mut r = reg_new();
+        start(&mut r);
+        let before = Estimate::of(&r);
+        r.range_m = 3.0;
+        rate_limit(&mut r, &before, t0);
+        assert_eq!((r.range_m, r.rate_clipped), (2.0, 1));
+        // A step stamped earlier than the window opens a new one from where the estimate stood.
+        let mut r = reg_new();
+        start(&mut r);
+        let before = Estimate::of(&r);
+        r.range_m = 3.0;
+        rate_limit(&mut r, &before, t0 - 1);
+        assert_eq!((r.range_m, r.rate_clipped), (3.0, 0));
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn the_rate_limit_and_suspect_figures_are_the_stated_ones() {
+        assert_eq!(REG_RATE_ARM_NS, 3_600 * NS_PER_S);
+        assert_eq!(REG_RATE_ARM_SIGMA_M, 10.0);
+        assert_eq!(REG_RATE_ARM_SIGMA_AZ_DEG, 0.02);
+        assert_eq!(REG_SUSPECT_SIGMAS, 3.0);
+        assert_eq!(REG_SUSPECT_HOLD_NS, 600 * NS_PER_S);
+        assert_eq!(REG_STABLE_SIGMAS, 3.0);
     }
 }
