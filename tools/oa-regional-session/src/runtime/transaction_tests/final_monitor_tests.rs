@@ -939,6 +939,10 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // (OA-TRK-341): 7 aircraft keep reports that were refused as jumps; no frame hash of the 300 changes,
 // the same 437 pairs alert on the same frames, and one alert's time to loss of separation moves by
 // under 4 ms and its separation by under 0.3 m. Old digest 59783b3e...4757.
+// Re-recorded (approved by Connor Avila, 5 Dec 2026) for the 100 km conflict alert radius cap
+// (OA-CA-004, was 20 km): one alert is gained, 0xa3ccf7 with 0xa588da from 62 s (frames 61 to 66,
+// 6 frames differ in their alerts); no track row and no tracker counter changes, and 14 frame
+// hashes differ (frames 52 to 65); the 300th frame's hash is unchanged. Old digest 8896586d...2d76.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -950,6 +954,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "8896586dab5a127752e10c44204ff54f9c6ade2f7af8735266ca5856a2964d76"
+        "66b0d29556d2941df0b697444b1150165e6266fda5930b03beb5570242bd0999"
     );
 }

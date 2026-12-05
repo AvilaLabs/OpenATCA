@@ -1316,7 +1316,7 @@ fn demo_ca_config() -> oa_ca::CaConfig {
         work_budget: 1_000_000,
         eval_budget: pairs,
         max_speed_mps: 700.0,
-        r95_cap_m: 20_000.0,
+        r95_cap_m: oa_ca::R95_CAP_M,
         grid_band_m: 20_000.0,
         default_volume: volume,
         volumes: [volume; oa_ca::MAX_VOLUMES],

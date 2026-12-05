@@ -73,7 +73,7 @@ pub fn replay_ca_new(max_targets: usize, stale_ns: i64) -> Result<ReplayCa, &'st
         work_budget: 50_000_000,
         eval_budget: pairs,
         max_speed_mps: 700.0,
-        r95_cap_m: 20_000.0,
+        r95_cap_m: oa_ca::R95_CAP_M,
         grid_band_m: 20_000.0,
         default_volume: volume,
         volumes: [volume; MAX_VOLUMES],

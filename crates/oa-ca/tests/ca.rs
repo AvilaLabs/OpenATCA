@@ -265,6 +265,44 @@ fn a_poor_track_widens_the_horizontal_minimum_by_its_95_percent_radius() {
 
 // REQ: OA-CA-004
 #[test]
+fn the_production_cap_is_100_km_and_the_check_allows_no_more() {
+    assert_eq!(R95_CAP_M, 100_000.0);
+    assert_eq!(R95_CAP_M, MAX_RADIUS_M / 10.0);
+    let at = |cap: f64| CaConfig {
+        r95_cap_m: cap,
+        ..cfg()
+    };
+    assert!(ca_check(&at(R95_CAP_M)).is_ok());
+    assert_eq!(ca_check(&at(R95_CAP_M + 1.0)).unwrap_err(), "r95_cap_m");
+    assert_eq!(ca_check(&at(R95_CAP_M * 2.0)).unwrap_err(), "r95_cap_m");
+}
+
+// REQ: OA-CA-004
+#[test]
+fn a_radius_is_held_to_the_cap_only_above_it() {
+    // At the production cap, a radius of 99,999 m and exactly 100,000 m is used as it is and not
+    // counted; 100,001 m is held to the cap and counted once. A lone row is enough.
+    let c = CaConfig {
+        r95_cap_m: R95_CAP_M,
+        ..cfg()
+    };
+    for (radius, clamped) in [
+        (99_999.0_f32, 0),
+        (100_000.0, 0),
+        (100_001.0, 1),
+        (250_000.0, 1),
+    ] {
+        let mut row = trk(1, 0.0, 0.0, 200.0, 0.0, 10_000.0);
+        row.r95_m = radius;
+        let mut r = rig_with(&c);
+        let out = step(&mut r, 0, &[row]);
+        assert_eq!(out.stats.r95_clamped, clamped, "radius {radius}");
+        assert_eq!(out.input_short, clamped, "radius {radius}");
+    }
+}
+
+// REQ: OA-CA-004
+#[test]
 fn radius_capping_alone_is_reported_without_suppressing_healthy_pair_evaluation() {
     // Two independent head-on pairs: one healthy pair and one with a radius above the configured
     // cap. The rows remain usable, the healthy pair is still evaluated, and only the cap is

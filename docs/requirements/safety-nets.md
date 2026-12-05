@@ -164,6 +164,21 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-CA-004** The horizontal minimum of a pair is the volume's plus both tracks' 95 % radii (a poor
   track widens the alert and never hides it); a row whose radius is not finite, is negative or is over the
   configured cap takes the cap and is counted.
+  - The production cap is `R95_CAP_M` (`oa-ca`), 100 km, the largest the configuration check allows (a
+    tenth of the solver's radius bound); the regional session, the scope replay and the demo engine all read
+    that one constant. It was 20 km. A poor track widens the alert and never hides it, so a cap that
+    held a track's radius below its own uncertainty checked that aircraft with a smaller radius than the
+    tracker said: an unconfirmed move (RT-239) widens a row to cover the old path and the new position, and
+    a coasting track with no velocity grows by the 150 m/s prior. The EUROCONTROL STCA specification
+    (SPEC-0108) and its guidance (GUID-123, Table 3-2) leave the handling of track quality to the
+    system, so the choice is this system's, and the rule above decides it.
+  - Evidence, the real recorded hour of 17 November 2026 21:00Z (adsb.lol), 20 km against 100 km: row-frames held
+    to the cap 6,266 to 55; alerts (pair and start) 103,320 to 104,256 (+0.9 %, 1,079 new and 143 lost
+    because an alert's start moved); 509 more distinct pairs ever alerted and none lost; alerts open at
+    once p50 457 to 461, p99 530 to 554; the grid work of a cycle p50 413,581 to 414,313 (+0.2 %); the
+    pair candidates of a cycle p50 12,206 to 12,209.
+  - The limit: a row whose radius is over 100 km is still held to 100 km and counted (`r95_clamped`): 55
+    row-frames of that hour, the largest 144 km. A radius exactly at the cap is not.
 - **OA-CA-005** The vertical minimum is widened by a named constant (100 ft) for each aircraft whose
   track is coasting or uncertain; the alert carries the coasting, uncertain, radar-only and
   identity-unconfirmed flags of either track.
