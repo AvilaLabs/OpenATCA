@@ -8055,6 +8055,54 @@ mod tests {
         }
     }
 
+    // REQ: OA-TRK-341
+    #[test]
+    fn a_radar_plot_measurement_never_carries_a_velocity() {
+        // The gate's timing term (`TIME_SIGMA_S`) is applied to a measurement with `M_HAS_VEL`,
+        // which is how core tells an ADS-B report from a radar plot. A radar plot carries no
+        // velocity, no velocity lag and no ADS-B category; a radar input that does must widen its
+        // own gate on purpose, not by this flag.
+        let geom = radar_geom(&SITE);
+        for (range_m, az_deg, addr) in [
+            (30_000.0, 60.0, NO_ADDR),
+            (45_000.0, 270.0, 0x00A0_0001),
+            (60_000.0, 0.5, 0x00FF_FFFF),
+        ] {
+            let p = RadarPlot {
+                time_ns: NS_PER_S,
+                range_m,
+                az_deg,
+                alt_ft: 20_000,
+                addr: NO_ADDR,
+                mode_a: NONE_CODE,
+                label: 7,
+            };
+            let m = plot_convert(&geom, &SITE, &p, &NO_BIAS, None, addr)
+                .unwrap()
+                .m;
+            assert_eq!(
+                m.flags & crate::types::M_HAS_VEL,
+                0,
+                "{range_m} m {az_deg} deg"
+            );
+            assert_eq!(m.vel_lag_s, 0.0);
+            assert_eq!(m.vel_cov_m2s2, [0.0; 3]);
+            assert_eq!(m.category, 0);
+        }
+        // And no non-test line of the plot conversion or of this module's measurement sources
+        // sets the flag.
+        for (name, text) in [
+            ("radar.rs", include_str!("../core/radar.rs")),
+            ("fusion.rs", include_str!("fusion.rs")),
+        ] {
+            let code = text.split("\n#[cfg(test)]\n#[allow(").next().unwrap();
+            assert!(
+                !code.contains("M_HAS_VEL"),
+                "{name} sets M_HAS_VEL outside tests"
+            );
+        }
+    }
+
     // REQ: OA-TRK-323
     #[test]
     fn two_radars_starting_cold_keep_unidentified_hypotheses() {

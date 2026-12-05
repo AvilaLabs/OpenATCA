@@ -575,6 +575,24 @@ pub(crate) fn filter_row_distance_m(a: &OutRow, b: &OutRow) -> f64 {
     oa_math::hypot(e, n)
 }
 
+/// The position variance the gate tests against: the report's, widened by the manoeuvre allowance
+/// (`a` m/s^2 over `dt` s) and by the report's own timing error (an ADS-B report's, which carries a velocity,
+/// sigma times the speed, which moves it along the track). The widening is for the gate only, never the update.
+fn gate_variance(r: &[f64; 3], a: f64, dt: f64, m: &Measurement, pred: &HFilter) -> [f64; 3] {
+    let half = 0.5 * oa_math::max_f64(a, 0.0) * dt * dt;
+    let sigma_t = if m.flags & M_HAS_VEL != 0 {
+        crate::params::TIME_SIGMA_S
+    } else {
+        0.0
+    };
+    let along = sigma_t * oa_math::hypot(pred.m[0].x[2], pred.m[0].x[3]);
+    [
+        r[0] + half * half + along * along,
+        r[1],
+        r[2] + half * half + along * along,
+    ]
+}
+
 fn apply(
     f: &mut Filter,
     m: &Measurement,
@@ -599,14 +617,8 @@ fn apply(
     let r = pos_cov(m, &from_true);
     if gated {
         let nis = h_pos_nis(&pred, &[zx, zy], &r);
-        // The manoeuvre allowance widens the gate only, never the update.
         let a = cfg.gate_manoeuvre_mps2;
-        let r_gate = if a > 0.0 {
-            let half = 0.5 * a * dt * dt;
-            [r[0] + half * half, r[1], r[2] + half * half]
-        } else {
-            r
-        };
+        let r_gate = gate_variance(&r, a, dt, m, &pred);
         let gate = if f.h_mode == 0 {
             h_gate_d2(&pred, &[zx, zy], &r_gate)
         } else if a > 0.0 {
@@ -1533,6 +1545,75 @@ mod tests {
         let mut h = f0;
         filter_replay(&mut h, &m, &mut TrackerStats::default(), &plain);
         assert_eq!(g, h);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_timing_term_widens_the_gate_of_a_report_with_a_velocity_and_not_the_update() {
+        // A track flying east at 200 m/s and a report 1 s later that is 60 m ahead of the straight
+        // line: a time error of 0.3 s at that speed. Refused when the report has no velocity (a
+        // radar plot), accepted when it has one (ADS-B: sigma 0.073 s is 14.6 m, 213 m^2 of gate
+        // variance) and updated exactly as the plain gate would have updated it; 100 m ahead is
+        // beyond what the term allows.
+        let (lat, lon) = (41.9, -88.3);
+        let mut m0 = meas(lat, lon, 0, [25.0, 0.0, 25.0]);
+        m0.flags = M_HAS_VEL;
+        m0.vel_east_mps = 200.0;
+        m0.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+        let f0 = filter_init(&m0, 0);
+        let at = |ahead_m: f64, flags: u8| {
+            let (la, lo) = unproject(&frame_new(lat, lon), 200.0 + ahead_m, 0.0).unwrap();
+            let mut m = meas(la, lo, 1, [25.0, 0.0, 25.0]);
+            m.flags = flags;
+            m.vel_east_mps = 200.0;
+            m.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+            m
+        };
+        let plain = vg(f64::INFINITY);
+        let apply_to = |m: &Measurement| {
+            let mut f = f0;
+            let r = filter_apply(&mut f, m, &mut TrackerStats::default(), &plain);
+            (r, f)
+        };
+        assert_eq!(apply_to(&at(60.0, 0)).0, Applied::Rejected);
+        assert_eq!(apply_to(&at(60.0, M_HAS_VEL)).0, Applied::Yes);
+        assert_eq!(apply_to(&at(100.0, M_HAS_VEL)).0, Applied::Rejected);
+        let mut h = f0;
+        filter_replay(
+            &mut h,
+            &at(60.0, M_HAS_VEL),
+            &mut TrackerStats::default(),
+            &plain,
+        );
+        assert_eq!(apply_to(&at(60.0, M_HAS_VEL)).1, h);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_gate_variance_adds_the_manoeuvre_and_timing_terms_exactly() {
+        // 3 m/s^2 over 4 s is 24 m (576 m^2); 0.073 s at 5 m/s (a 3-4-5 velocity) is 0.365 m.
+        let mut h = still_track(41.9, -88.3).h;
+        h.m[0].x[2] = 3.0;
+        h.m[0].x[3] = 4.0;
+        let r = [10.0, 1.0, 20.0];
+        let along2 = (crate::params::TIME_SIGMA_S * 5.0) * (crate::params::TIME_SIGMA_S * 5.0);
+        let with = |flags: u8, a: f64| {
+            let mut m = meas(41.9, -88.3, 0, [0.0; 3]);
+            m.flags = flags;
+            gate_variance(&r, a, 4.0, &m, &h)
+        };
+        let close = |got: [f64; 3], want: [f64; 3]| {
+            assert!(
+                got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9),
+                "{got:?} {want:?}"
+            );
+        };
+        close(with(0, 0.0), r);
+        close(with(0, 3.0), [586.0, 1.0, 596.0]);
+        close(with(M_HAS_VEL, 0.0), [10.0 + along2, 1.0, 20.0 + along2]);
+        close(with(M_HAS_VEL, 3.0), [586.0 + along2, 1.0, 596.0 + along2]);
+        // A negative allowance is none.
+        close(with(0, -3.0), r);
     }
 
     // REQ: OA-TRK-342
