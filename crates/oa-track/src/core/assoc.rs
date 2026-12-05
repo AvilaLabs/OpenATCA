@@ -243,11 +243,7 @@ fn assoc_scratch_new_inner(
         n_plots: 0,
         pair_of: vec![NONE; max_plots],
         amb: vec![false; max_plots],
-        alternate_pair: if collect_metadata {
-            vec![NONE; max_plots]
-        } else {
-            Vec::new()
-        },
+        alternate_pair: vec![NONE; max_plots],
         component_size: if collect_metadata {
             vec![0; max_plots]
         } else {
@@ -997,12 +993,10 @@ pub fn ambiguous_pairs(sc: &mut AssocScratch, pairs: &[Pair], margin: f64) {
         sc.other[k] = f64::INFINITY;
         sc.amb[k] = false;
     }
-    if sc.collect_metadata {
-        for k in 0..n {
-            sc.alternate_pair[k] = NONE;
-        }
+    for k in 0..n {
+        sc.alternate_pair[k] = NONE;
     }
-    if sc.collect_metadata {
+    if true {
         for (pair_ix, p) in pairs.iter().enumerate() {
             let j = p.plot as usize;
             if j >= n || sc.plot_track[j] == NONE {
