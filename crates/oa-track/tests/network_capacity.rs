@@ -54,6 +54,9 @@ static SPLIT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 static SPLIT_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static SPLIT_OVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The tracker's table limit of the capacity runs; a diagnostic run may raise it.
+static TABLE_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(12_288);
+
 const SITES: usize = 64;
 const COLS: usize = 8;
 /// Half the side of the box the sites span, m: (8 - 1) / 2 spacings.
@@ -520,7 +523,7 @@ struct Diag {
 fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fusion {
     let mut tc = fusion_tracker_config(&DEFAULT_CONFIG, sites);
     tc.out_capacity = 1 << 18;
-    tc.max_tracks = 12_288;
+    tc.max_tracks = TABLE_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
     let mut cfg = fusion_config(tc);
     cfg.registration = false;
     cfg.log_assign = true;
@@ -2302,4 +2305,233 @@ fn planted_pairs_run(mode: u8) -> String {
 fn radar_split_planted_pairs_report() {
     let all: Vec<String> = [0u8, 2, 3].into_iter().map(planted_pairs_run).collect();
     panic!("{}", all.join("\n=====\n"));
+}
+
+/// Percentile text of counts.
+fn dist(v: &mut [usize]) -> String {
+    v.sort_unstable();
+    if v.is_empty() {
+        return "none".into();
+    }
+    let q = |p: usize| v[((v.len() * p).div_ceil(100)).saturating_sub(1)];
+    format!(
+        "n {} p50 {} p95 {} max {}",
+        v.len(),
+        q(50),
+        q(95),
+        v[v.len() - 1]
+    )
+}
+
+fn fdist(v: &mut [f64]) -> String {
+    v.sort_by(|a, b| a.total_cmp(b));
+    format!(
+        "n {} p50 {:.0} p95 {:.0} max {:.0}",
+        v.len(),
+        percentile(v, 50),
+        percentile(v, 95),
+        v.last().copied().unwrap_or(f64::NAN)
+    )
+}
+
+/// One diagnostic run of the 10,500-target world at `mode` (`SPLIT_MODE`) and table `limit`: at
+/// each of `snaps` the live tracks by kind, per target, the extras and the missing targets, with
+/// the position error by kind of track. Text.
+fn diag_counts(mode: u8, limit: usize, snaps: &[i64]) -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _turn = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    SPLIT_MODE.store(mode, Relaxed);
+    TABLE_LIMIT.store(limit, Relaxed);
+    let (n, run_s) = (10_500usize, 180i64);
+    let w = world(SITES, COLS);
+    let ts = build_targets(n, 0xC0FFEE);
+    let mut feed = build_feed(&w, &ts, run_s);
+    let mut f = capacity_fusion(&w.sites, false);
+    let mut out = big_output();
+    let mut text = format!("=== mode {mode} limit {limit}\n");
+    for sec in 0..run_s {
+        for q in 0..4usize {
+            let until = sec * NS + (q as i64 + 1) * NS / 4;
+            for m in &adsb_reports(&w, &ts, &mut feed, sec, q) {
+                fusion_adsb(&mut f, m);
+            }
+            submit_plots(&mut f, &w, &mut feed, until);
+            fusion_advance(&mut f, until, &mut out);
+            output_clear(&mut out);
+        }
+        let t_s = sec + 1;
+        let live = tracker_live(fusion_tracker(&f));
+        if t_s % 20 == 0 {
+            let (tent, conf) = oa_track::tracker_counts(fusion_tracker(&f));
+            text += &format!(
+                "t={t_s}: live confirmed {} tentative {} (limit {limit})\n",
+                conf, tent
+            );
+        }
+        if !snaps.contains(&t_s) {
+            continue;
+        }
+        // The target of each key: its own address, or the commonest target of its plots.
+        let log = fusion_assign_log(&f);
+        let mut votes: BTreeMap<u32, BTreeMap<usize, u32>> = BTreeMap::new();
+        for i in 0..log.key.len() {
+            if let Some(&t) = feed.radar_target.get(log.label[i] as usize) {
+                *votes.entry(log.key[i]).or_default().entry(t).or_default() += 1;
+            }
+        }
+        let target_of = |k: u32| -> Option<usize> {
+            if k < RADAR_KEY_BASE {
+                let i = k.checked_sub(ADDR_BASE)? as usize;
+                return (i < ts.len()).then_some(i);
+            }
+            votes
+                .get(&k)
+                .and_then(|m| m.iter().max_by_key(|e| *e.1).map(|e| *e.0))
+        };
+        let (mut addressed, mut radar, mut unknown) = (0usize, 0usize, 0usize);
+        let mut per_target = vec![(0usize, 0usize); ts.len()]; // (addressed keys, radar keys)
+        let mut errs_addr = Vec::new();
+        let mut errs_radar = Vec::new();
+        let t_ns = t_s * NS;
+        for &(k, _) in &live {
+            let Some(i) = target_of(k) else {
+                unknown += 1;
+                continue;
+            };
+            if k < RADAR_KEY_BASE {
+                addressed += 1;
+                per_target[i].0 += 1;
+            } else {
+                radar += 1;
+                per_target[i].1 += 1;
+            }
+            if let Some((row, true, last)) = tracker_predict(fusion_tracker(&f), k, t_ns) {
+                if t_ns - last <= FRESH_NS {
+                    let (x, y) = project(
+                        &w.frame,
+                        f64::from(row.lat_e7) / 1e7,
+                        f64::from(row.lon_e7) / 1e7,
+                    );
+                    let (tx, ty) = ts[i].flight.at(t_s as f64);
+                    let e = ((x - tx).powi(2) + (y - ty).powi(2)).sqrt();
+                    if k < RADAR_KEY_BASE {
+                        errs_addr.push(e);
+                    } else {
+                        errs_radar.push(e);
+                    }
+                }
+            }
+        }
+        text += &format!(
+            "-- t={t_s}: live {} = addressed {addressed} + radar-only {radar} + no target {unknown}\n",
+            live.len()
+        );
+        for (name, kind) in [
+            ("both", Kind::Both),
+            ("adsb-only", Kind::AdsbOnly),
+            ("radar-only", Kind::RadarOnly),
+        ] {
+            let sel: Vec<(usize, usize)> = ts
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.kind == kind)
+                .map(|(i, _)| per_target[i])
+                .collect();
+            let mut all: Vec<usize> = sel.iter().map(|p| p.0 + p.1).collect();
+            let mut rad: Vec<usize> = sel.iter().map(|p| p.1).collect();
+            let extra: usize = match kind {
+                Kind::RadarOnly => sel.iter().map(|p| (p.1 + p.0).saturating_sub(1)).sum(),
+                _ => sel.iter().map(|p| p.1).sum(),
+            };
+            text += &format!(
+                "   {name}: {} targets; live keys per target {}; radar-only keys per target {}; extra keys {extra}\n",
+                sel.len(),
+                dist(&mut all),
+                dist(&mut rad)
+            );
+        }
+        let none = ts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| per_target[*i] == (0, 0))
+            .count();
+        text += &format!("   targets with no live key: {none}\n");
+        // Missing: no fresh confirmed key. Formed = the target's plots went to some key ever.
+        let mut ever: BTreeSet<usize> = BTreeSet::new();
+        for m in votes.values() {
+            ever.extend(m.keys().copied());
+        }
+        let snap = snapshot(&f, &w, &ts, &feed, t_ns);
+        let mut never = 0usize;
+        let mut stale = 0usize;
+        for (i, t) in ts.iter().enumerate() {
+            let fresh = (per_target[i].0 + per_target[i].1) > 0
+                && {
+                    let mut keys: Vec<u32> = Vec::new();
+                    if t.kind != Kind::RadarOnly {
+                        keys.push(t.addr);
+                    }
+                    keys.extend(
+                        live.iter()
+                            .map(|l| l.0)
+                            .filter(|&k| k >= RADAR_KEY_BASE && target_of(k) == Some(i)),
+                    );
+                    keys.iter().any(|&k| {
+                    matches!(tracker_predict(fusion_tracker(&f), k, t_ns), Some((_, true, last)) if t_ns - last <= FRESH_NS)
+                })
+                };
+            if fresh {
+                continue;
+            }
+            if t.kind == Kind::RadarOnly && !ever.contains(&i) {
+                never += 1;
+            } else {
+                stale += 1;
+            }
+        }
+        text += &format!(
+            "   missing {} of {}: radar-only never given a key {never}; had a key, none fresh and confirmed {stale}; capacity_refused so far {}\n   position error of the fresh first key: {}\n   error by track kind, addressed {} | radar-only {}\n",
+            snap.n - snap.tracked,
+            snap.n,
+            fusion_tracker_stats(&f).capacity_refused,
+            format!("p50 {:.1} p95 {:.1} worst {:.0}", snap.p50_m, snap.p95_m, snap.worst_m),
+            fdist(&mut errs_addr),
+            fdist(&mut errs_radar)
+        );
+        let l = oa_track::fusion::fusion_local_stats(&f);
+        text += &format!(
+            "   local: joins {} unjoins {} refused {} maybe {:?}\n",
+            l.joins, l.unjoins, l.refused, l.maybe
+        );
+    }
+    SPLIT_MODE.store(0, Relaxed);
+    TABLE_LIMIT.store(12_288, Relaxed);
+    text
+}
+
+/// Where design B spends the table at 10,500 targets: B off (mode 0), B alone (3), B and the
+/// may-be-two group (4), and mode 4 with the table limit raised to 40,000 (these tests only).
+/// Report only, always fails to print; run each alone by its name.
+#[test]
+#[ignore = "report: one 10,500-target run, always fails to print"]
+fn diag_b_off() {
+    panic!("{}", diag_counts(0, 12_288, &[72, 120, 180]));
+}
+
+#[test]
+#[ignore = "report: one 10,500-target run, always fails to print"]
+fn diag_b_only() {
+    panic!("{}", diag_counts(3, 12_288, &[72, 120, 180]));
+}
+
+#[test]
+#[ignore = "report: one 10,500-target run, always fails to print"]
+fn diag_b_maybe_limit12288() {
+    panic!("{}", diag_counts(4, 12_288, &[72, 120, 180]));
+}
+
+#[test]
+#[ignore = "report: one 10,500-target run, always fails to print"]
+fn diag_b_maybe_limit40000() {
+    panic!("{}", diag_counts(4, 40_000, &[72, 120, 180]));
 }
