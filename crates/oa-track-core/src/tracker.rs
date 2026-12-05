@@ -64,8 +64,9 @@ use oa_adsb_model::{
 use crate::confirm::{confirm_window_ns, move_is_large, resolve_decide, Resolve, Seen, NO_VOTE_NS};
 use crate::filter::{
     filter_altitude_forecast, filter_apply, filter_association_output_checked, filter_init,
-    filter_miss_m, filter_out_of_reach, filter_output, filter_output_checked, filter_replay,
-    filter_restart, filter_row_distance_m, Applied, Filter,
+    filter_miss_m, filter_out_of_reach, filter_output, filter_output_checked,
+    filter_plausible_after_last, filter_replay, filter_restart, filter_row_distance_m, Applied,
+    Filter,
 };
 use crate::hfilter::{h_combine, HFilter};
 use crate::params::{
@@ -1773,6 +1774,10 @@ enum Step {
     Rejected,
     /// Too many rejections in a row: the filter started again at the measurement.
     Resynced,
+    /// As [`Step::Resynced`], at a report that is not plausible after the track's last applied
+    /// position (OA-TRK-342): the caller keeps the state from before it as the track's rollback
+    /// point, as for a [`Step::Moved`].
+    ResyncMoved,
     /// The filter refused a numerical prediction; callers roll back the update.
     NumericalRefused,
     /// Applied, and a move of more than `confirm_move_m` (RT-239): the caller keeps the state
@@ -1831,6 +1836,7 @@ fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
         };
         &local
     };
+    let before = f;
     let mut verdict = filter_apply(&mut f, m, &mut t.stats, cfg);
     let moved = verdict == Applied::Large;
     if moved {
@@ -1892,7 +1898,13 @@ fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
             set_last(t, slot, m.toa_ns);
             put(&mut t.hits, slot, 1);
             put(&mut t.updates, slot, 1);
-            Step::Resynced
+            // A run of refusals that re-anchors a confirmed track on a report it could not have
+            // flown to is a move as a large one is (RT-239): held until a second report decides.
+            if want && !moved && !filter_plausible_after_last(&before, m) {
+                Step::ResyncMoved
+            } else {
+                Step::Resynced
+            }
         }
     }
 }
@@ -1908,6 +1920,11 @@ fn settle(t: &mut Tracker, slot: usize, step: Step, out: &mut TrackOutput) -> bo
         }
         // A restart is its own outcome, counted in `resyncs` by the filter, not also as applied.
         Step::Resynced => emit_if_confirmed(t, slot, out),
+        // Counted in `resyncs` by the filter, and as an unconfirmed move.
+        Step::ResyncMoved => {
+            t.stats.moves_unconfirmed += 1;
+            emit_if_confirmed(t, slot, out);
+        }
         Step::Moved => {
             t.stats.applied += 1;
             t.stats.moves_unconfirmed += 1;
@@ -2013,7 +2030,7 @@ fn update_in_order_held(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut
         Resolve::Undecided => {
             t.hold_on = true;
             let step = update_in_order_ending(t, slot, m, out, Some(MoveEnd::Undecided));
-            if step == Step::Moved {
+            if matches!(step, Step::Moved | Step::ResyncMoved) {
                 // A large move of its own: the track stays marked with the original snapshot;
                 // the first move's outcome is that it stands.
                 t.stats.moves_undecided += 1;
@@ -2074,7 +2091,7 @@ fn update_in_order_ending(
     }
     if matches!(
         step,
-        Step::Applied | Step::Begun | Step::Resynced | Step::Moved
+        Step::Applied | Step::Begun | Step::Resynced | Step::Moved | Step::ResyncMoved
     ) {
         update_observed_ident(t, slot, m);
     }
@@ -2082,7 +2099,9 @@ fn update_in_order_ending(
     match (step, ending) {
         // The state from before the move is the rollback point (the update's own checkpoint);
         // every row from here on is marked.
-        (Step::Moved, _) => start_move(t, slot, &snap_of_txn(&snapshot), m, m.toa_ns),
+        (Step::Moved | Step::ResyncMoved, _) => {
+            start_move(t, slot, &snap_of_txn(&snapshot), m, m.toa_ns)
+        }
         (Step::Applied, Some(why)) => end_move(t, slot, why),
         // The track began again or the filter was re-synchronised: nothing of the move's
         // old path is left to compare with.
@@ -2260,7 +2279,9 @@ fn update_late(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut TrackOut
                 t.stats.applied += 1;
                 t.stats.refiltered += 1;
             }
-            Step::Resynced | Step::Begun | Step::Rejected | Step::Moved => disturbed = true,
+            Step::Resynced | Step::ResyncMoved | Step::Begun | Step::Rejected | Step::Moved => {
+                disturbed = true
+            }
             Step::NumericalRefused => {
                 restore_track_txn(t, slot, transaction);
                 restore_output_txn(out, output);
@@ -2269,7 +2290,7 @@ fn update_late(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut TrackOut
         }
         if matches!(
             step,
-            Step::Applied | Step::Begun | Step::Resynced | Step::Moved
+            Step::Applied | Step::Begun | Step::Resynced | Step::Moved | Step::ResyncMoved
         ) {
             update_observed_ident(t, slot, cm);
         }
