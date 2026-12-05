@@ -591,7 +591,7 @@ fn vel_change_sigma_m(dt: f64, m: &Measurement, pred: &HFilter) -> f64 {
     if !dv.is_finite() {
         return 0.0;
     }
-    if !(dt <= crate::params::GATE_VEL_CHANGE_MAX_GAP_S) {
+    if dt.is_nan() || dt > crate::params::GATE_VEL_CHANGE_MAX_GAP_S {
         return 0.0;
     }
     0.5 * oa_math::min_f64(dv, crate::params::GATE_VEL_CHANGE_MPS2 * dt) * dt
@@ -1672,6 +1672,7 @@ mod tests {
         // No velocity on the report, no gap, a negative gap, no change: none.
         assert_eq!(change_sigma(50.0, 2.0, 0), 0.0);
         assert_eq!(change_sigma(50.0, 0.0, M_HAS_VEL), 0.0);
+        assert_eq!(change_sigma(50.0, f64::NAN, M_HAS_VEL), 0.0);
         assert_eq!(change_sigma(0.0, 2.0, M_HAS_VEL), 0.0);
         // A velocity that is not a number or not finite widens nothing.
         assert_eq!(change_sigma(f32::NAN, 2.0, M_HAS_VEL), 0.0);
