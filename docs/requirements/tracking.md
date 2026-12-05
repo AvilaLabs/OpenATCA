@@ -48,7 +48,10 @@
     (`ADSB_CONFIRM_WINDOW_NS`), readsb's own coverage-gap definition, so aircraft that report
     less often than every second still confirm.
   - **Restarts.** A lone report expires. A second report after the window restarts the track, and
-    so does a second report implying more than 700 kt. Each case is counted.
+    so does a second report implying more than 700 kt. Each case is counted. A restart for
+    implausibility keeps the first report's time, so reports that never agree cannot keep the
+    track open: the window expires from the first report and is counted in `init_window_expired`
+    (the count of tracks not shown, OA-REG-037).
 - **OA-TRK-012** A silent track is flagged coasting from the first tick more than 3 expected intervals
   after its last update (104 s for a last update at 100 s) and dropped, logged and its slot freed at the
   first tick more than 60 s after it (no tick after 160 s).
