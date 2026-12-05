@@ -16834,8 +16834,9 @@ mod tests {
         assert_eq!(session.meas_age_s, [0, 45, MEAS_AGE_99_PLUS, 0, 0]);
     }
 
-    // A row with the tracker's code-conflict flag (512, above the low byte) reaches the session's
-    // scope as the two-aircraft tag on its own row, and a row without it does not. The session does
+    // A row with the tracker's code-conflict flag (512, above the low byte) or its radars-split flag
+    // (1024) reaches the session's scope as the two-aircraft tag on its own row, and a row without
+    // either does not. The session does
     // not run radar fusion yet, so no live row carries the flag today; the mapping is in place.
     // REQ: OA-DSP-131
     #[test]
@@ -16844,9 +16845,11 @@ mod tests {
         let now = 1_000 * S;
         let mut snapshot = output_new(8);
         let mut tracks = Vec::new();
-        for (k, &(address, flags)) in
-            (0..).zip(&[(0x20_u32, 0_u16), (0x21, oa_track::O_CODE_CONFLICT)])
-        {
+        for (k, &(address, flags)) in (0..).zip(&[
+            (0x20_u32, 0_u16),
+            (0x21, oa_track::O_CODE_CONFLICT),
+            (0x22, oa_track::O_RADARS_SPLIT),
+        ]) {
             let mut row = rate_row(O_HAS_ALT | flags, 0.0, 1.0);
             row.t_ns = now;
             row.addr = address;
@@ -16885,7 +16888,7 @@ mod tests {
         )
         .expect("scope frame");
         let shown = targets_columns(&s.scope.set);
-        assert_eq!(shown.addr, [0x20, 0x21]);
+        assert_eq!(shown.addr, [0x20, 0x21, 0x22]);
         assert_eq!(
             shown.flags[0] & oa_display::core::traffic::T_TWO_AIRCRAFT,
             0
@@ -16894,7 +16897,11 @@ mod tests {
             shown.flags[1] & oa_display::core::traffic::T_TWO_AIRCRAFT,
             oa_display::core::traffic::T_TWO_AIRCRAFT
         );
-        assert_eq!(rows_equal(&s, "2AC?"), 1);
+        assert_eq!(
+            shown.flags[2] & oa_display::core::traffic::T_TWO_AIRCRAFT,
+            oa_display::core::traffic::T_TWO_AIRCRAFT
+        );
+        assert_eq!(rows_equal(&s, "2AC?"), 2);
     }
 
     /// The text of every data-block row of the scope list.

@@ -17,7 +17,8 @@ use oa_track::fusion::FusionStats;
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
     r95_m_of, TrackOutput, O_COAST, O_CODE_CONFLICT, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
-    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED, O_UNCERTAIN,
+    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED,
+    O_UNCERTAIN,
 };
 
 /// Caller-supplied feed freshness limits. The slow threshold is inclusive for `Slow`; the lost
@@ -194,6 +195,7 @@ pub fn row_flags(o: u16) -> u16 {
         (O_MOVE_UNCONFIRMED, RF_MOVE_UNCONFIRMED),
         (O_IDENTITY_UNCONFIRMED, RF_IDENTITY_UNCONFIRMED),
         (O_CODE_CONFLICT, RF_CODE_CONFLICT),
+        (O_RADARS_SPLIT, RF_CODE_CONFLICT),
         (O_LOW_QUALITY, RF_LOW_QUALITY),
     ] {
         if o & from != 0 {
