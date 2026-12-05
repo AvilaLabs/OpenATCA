@@ -33,6 +33,10 @@ print(f"rows {len(r95)}, distinct aircraft {len(addrs)}, finite {sum(r['finite']
 vals = sorted(float(r["r95_m"]) for r in r95 if r["finite"] == "true")
 if vals:
     print("r95 m min/p50/p90/max:", vals[0], vals[len(vals) // 2], vals[int(len(vals) * .9)], vals[-1])
+print("coasting:", collections.Counter(r["coast"] for r in r95), "uncertain flag:", collections.Counter(r["uncertain"] for r in r95))
+ages = sorted(float(r["age_s"]) for r in r95)
+if ages:
+    print("seconds since the aircraft's newest report min/p50/p90/max:", ages[0], ages[len(ages) // 2], ages[int(len(ages) * .9)], ages[-1])
 print("top aircraft (rows):", addrs.most_common(12))
 per = collections.Counter(addrs.values())
 print("aircraft by number of clamped frames (count:aircraft):", sorted(per.items())[:15], "...")
