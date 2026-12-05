@@ -108,7 +108,7 @@ fn consecutive_losses(r: &Run) -> usize {
         .sum()
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn losses_are_spread_over_every_aircraft_and_never_two_seconds_running() {
     let r = run(80, QUEUE, &plain);
@@ -126,7 +126,7 @@ fn losses_are_spread_over_every_aircraft_and_never_two_seconds_running() {
     assert_eq!(consecutive_losses(&r), 0);
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn every_loss_is_counted_under_one_reason() {
     let r = run(80, QUEUE, &plain);
@@ -144,7 +144,7 @@ fn every_loss_is_counted_under_one_reason() {
     assert_eq!(s.pending_emergency_lost, 0);
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn emergency_code_reports_survive_an_overload_that_drops_others() {
     // Eight aircraft squawk an emergency code, spread over the queue and the refused tail: 3, 9,
@@ -165,7 +165,7 @@ fn emergency_code_reports_survive_an_overload_that_drops_others() {
     assert_eq!(others, 2_880);
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn a_queue_of_nothing_but_emergencies_refuses_new_reports_and_counts_them() {
     // 64 emergencies fill the queue; one more of each kind arrives.
@@ -185,7 +185,7 @@ fn a_queue_of_nothing_but_emergencies_refuses_new_reports_and_counts_them() {
     assert_eq!(s.pending_displaced + s.pending_refused, 0);
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn the_same_input_gives_the_same_drops() {
     let a = run(80, QUEUE, &plain);
@@ -195,7 +195,7 @@ fn the_same_input_gives_the_same_drops() {
     assert!(a.out == b.out);
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn under_capacity_nothing_is_dropped_and_the_output_is_unchanged() {
     // 60 reports a second fit 64 places. The reference queue is 1,024 places: where nothing is
@@ -214,7 +214,7 @@ fn under_capacity_nothing_is_dropped_and_the_output_is_unchanged() {
     assert_eq!(full.stats.pending_overflow, 0);
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn the_measured_overload_of_2_dec_is_spread() {
     // 8,400 reports a second into 8,192 places: 208 lost a second. Measured then: the same 208
@@ -313,7 +313,7 @@ fn consecutive_plot_losses(r: &PlotRun) -> (usize, usize) {
     (by_plot, by_radar)
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn plot_losses_are_spread_over_every_radar_and_never_two_seconds_running() {
     // 4 radars x 20 plots = 80 a second into 64 places: 16 lost a second, 2,880 in all, a share
@@ -350,7 +350,7 @@ fn plot_losses_are_spread_over_every_radar_and_never_two_seconds_running() {
     assert_eq!(s.pending_displaced + s.pending_refused, 0);
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn emergency_code_plots_survive_a_plot_overload() {
     // Every radar's plot 5 (and the last radar's plots 18 and 19, in the refused tail) carries
@@ -367,7 +367,7 @@ fn emergency_code_plots_survive_a_plot_overload() {
     assert_eq!(r.stats.pending_plot_protected_refused, 0);
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn the_same_plots_give_the_same_drops() {
     let a = run_plots(QUEUE, &no_code);
@@ -376,7 +376,7 @@ fn the_same_plots_give_the_same_drops() {
     assert_eq!(a.stats, b.stats);
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn under_capacity_no_plot_is_dropped() {
     let r = run_plots(80, &no_code);
@@ -403,7 +403,7 @@ fn fresh(queue: usize, radars: usize) -> Fusion {
     f
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn a_displaced_place_does_not_change_the_result_against_the_same_reports_in_arrival_order() {
     // Fusion sorts what is ready by (time, then place in the queue) before it applies a bucket,
@@ -434,7 +434,7 @@ fn a_displaced_place_does_not_change_the_result_against_the_same_reports_in_arri
     assert!(outcome(&over, out_a) == outcome(&roomy, out_b));
 }
 
-// REQ: OA-TRK-291, OA-TRK-421
+// REQ: OA-TRK-291, OA-TRK-421, OA-TRK-433
 #[test]
 fn a_displaced_plot_place_does_not_change_the_result_against_arrival_order() {
     // As above for plots: every plot of a radar in a second has the same time, so the order of
