@@ -3796,6 +3796,8 @@ pub struct ChiRow {
     pub bias_prior_m2: f32,
     /// Both radars have at least 10 residuals used.
     pub registered: bool,
+    /// Seconds from the track's birth to this candidate's decision.
+    pub age_s: f32,
 }
 
 /// Measurement only: the births' chi-square rows.
@@ -3847,6 +3849,17 @@ pub fn chi_summary(rows: &[ChiRow]) -> String {
     let mut br = col(0, &|r| r.bias_reg_m2.sqrt());
     let mut bp = col(0, &|r| r.bias_prior_m2.sqrt());
     let reg = rows.iter().filter(|r| r.kind == 0 && r.registered).count();
+    let mut age = col(0, &|r| r.age_s);
+    let mut wage = col(1, &|r| r.age_s);
+    s += &format!(
+        "twin age s p50 {:.0} p90 {:.0} max {:.0}, young (<=36 s) {} of {}; wrong track age p50 {:.0}; ",
+        pct(&mut age.clone(), 0.5),
+        pct(&mut age.clone(), 0.9),
+        pct(&mut age, 1.0),
+        rows.iter().filter(|r| r.kind == 0 && r.age_s <= 36.0).count(),
+        rows.iter().filter(|r| r.kind == 0).count(),
+        pct(&mut wage, 0.5)
+    );
     s += &format!(
         "twin distance p50 {:.0} p90 {:.0} m; sqrt(cov sum) p50 {:.0}; sqrt(bias reg) p50 {:.0}; sqrt(bias prior) p50 {:.0}; twins with both radars registered {reg}",
         pct(&mut d, 0.5),
@@ -3943,6 +3956,7 @@ fn log_birth_chi(f: &mut Fusion, radar: usize, c: &Cand) {
             bias_reg_m2: bias_reg as f32,
             bias_prior_m2: bias_prior as f32,
             registered: reg_ok(radar) && reg_ok(other),
+            age_s: (t.saturating_sub(f.born_ns.get(&k).copied().unwrap_or(t)) as f64 / 1e9) as f32,
         };
         let slot = if is_twin { &mut twin } else { &mut wrong };
         if slot.is_none_or(|b| rec.chi_prior < b.chi_prior) {
