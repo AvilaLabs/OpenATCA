@@ -1,0 +1,3 @@
+[build]
+# Keeps the checkout directory out of binaries built without path remapping; see the script.
+rustc-wrapper = "tools/rustc-wrapper.sh"
