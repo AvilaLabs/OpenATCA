@@ -3887,15 +3887,6 @@ fn append_current_track_row(
     if row.flags & O_IDENTITY_UNCONFIRMED != 0 {
         ca_flags |= F_IDENTITY_UNCONFIRMED;
     }
-    if !(radius.is_finite() && (0.0..=20_000.0).contains(&radius)) {
-        eprintln!(
-            "DIAG_R95 addr {address:06x} r95_m {radius} finite {} coast {} uncertain {} age_s {}",
-            radius.is_finite(),
-            row.flags & O_COAST != 0,
-            row.flags & O_UNCERTAIN != 0,
-            (time_ns - source_ns) as f64 / 1e9
-        );
-    }
     let ca_rate = known_vrate_fpm(&row);
     if ca_rate.is_nan() {
         prepared.ca_rate_unknown_rows = prepared.ca_rate_unknown_rows.saturating_add(1);
