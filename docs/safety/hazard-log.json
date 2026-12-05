@@ -19706,7 +19706,7 @@
       "id": "OA-TRK-015",
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
-      "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Capacities are bounded and overflow is counted: reports of aircraft beyond the track capacity are refused and counted one by one, output rows past the table capacity are counted, and track log entries past the log capacity are counted."
+      "rationale": "Engineering safety candidate: this register clause constrains plot_to_track_association_and_identity; failure can contribute to the stated hazard. Register clause: Capacities are bounded and overflow is counted: reports of aircraft beyond the track capacity are refused and counted one by one, output rows past the table capacity are counted, and track log entries past the log capacity are counted. A full table refuses new tracks and counts them, and the condition is visible to the controller (OA-REG-037: `TRACKS NOT SHOWN <n>` in every frame that has a refusal). Limit: a flood of fresh forged addresses can hold every free slot for up to the confirmation window (60 s for an ICAO address), and real newcomers are refused and counted meanwhile. Ending a tentative track for room does not fix this, since it also ends tracks of real aircraft that could still confirm. A fix needs a way to tell real newcomers from forged ones at admission, which is open."
     },
     {
       "id": "OA-TRK-016",

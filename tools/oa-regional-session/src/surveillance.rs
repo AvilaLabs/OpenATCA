@@ -14485,6 +14485,28 @@ mod tests {
         }
     }
 
+    // Derivation: the tracker table holds 2 tracks, aircraft 0 and 1 hold them, and aircraft 2 is
+    // refused in each of frames 1 to 4 (one event per frame). The strip must say `TRACKS NOT SHOWN 1`
+    // in every one of them, not once, with the count of that frame (1 refusal, not a running total);
+    // the first frame without a refusal has no notice.
+    // REQ: OA-TRK-015, OA-REG-037
+    #[test]
+    fn a_full_table_shows_the_notice_in_every_frame_that_has_a_refusal() {
+        let mut s = loss_session(2);
+        for t_s in 1..=4 {
+            let frame = loss_frame(&mut s, t_s, &[(0, 1), (1, 1), (2, 1)]);
+            assert_eq!(frame.tracker_stats_delta.capacity_refused, 1, "frame {t_s}");
+            assert_eq!(frame.track_loss.tracks_not_shown, 1, "frame {t_s}");
+            assert!(
+                drawn_colour(&s, "TRACKS NOT SHOWN 1").is_some(),
+                "notice at frame {t_s}"
+            );
+        }
+        let clean = loss_frame(&mut s, 5, &[(0, 1), (1, 1)]);
+        assert_eq!(clean.track_loss.tracks_not_shown, 0);
+        assert_eq!(drawn_colour(&s, "TRACKS NOT SHOWN 1"), None);
+    }
+
     // Derivation: aircraft 0 and 1 confirm in frames 1 and 2 and have rows in frame 3. With the
     // frame-time row of aircraft 0 lost (the fault the cross-check is for) a live confirmed track
     // has no row: 1 counted, 0 events behind it, so the notice reads 1 and both nets read degraded

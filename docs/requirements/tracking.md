@@ -61,7 +61,13 @@
   equal across runs and across a different table capacity).
 - **OA-TRK-015** Capacities are bounded and overflow is counted: reports of aircraft beyond the track
   capacity are refused and counted one by one, output rows past the table capacity are counted, and track
-  log entries past the log capacity are counted.
+  log entries past the log capacity are counted. A full table refuses new tracks and counts them, and the
+  condition is visible to the controller (OA-REG-037: `TRACKS NOT SHOWN <n>` in every frame that has a
+  refusal). Limit: a flood of fresh forged addresses can hold every free slot for up to the confirmation
+  window (60 s for an ICAO address), and real newcomers are refused and counted meanwhile. Ending a
+  tentative track for room does not fix this, since it also ends tracks of real aircraft that could still
+  confirm (measured on the sparse ghost scenario of the ICAO window scoring test). A fix needs a way to
+  tell real newcomers from forged ones at admission, which is open.
 - **OA-TRK-016** Two aircraft crossing 120 m apart keep their own addresses and each stays within 50 m
   of its own truth: identity is the address, never the kinematics.
 - **OA-TRK-017** After the tracker is built, every tracker-owned vector keeps its capacity through a run with
