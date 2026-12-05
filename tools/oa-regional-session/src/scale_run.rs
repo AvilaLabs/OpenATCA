@@ -96,6 +96,8 @@ pub struct FrameSample {
     /// What each declutter pass of the step did with the taken-place flags; all zero when the
     /// stage clock is off.
     pub pass_counts: [stage_clock::PassCounts; stage_clock::PASS_SLOTS],
+    /// The tracker's shadow-scan checks this step: passed over by the reach bound, and full.
+    pub shadow: stage_clock::ShadowCounts,
     /// Peak resident memory of the process so far, KiB (`VmHWM`).
     pub peak_rss_kib: u64,
     pub tracks: u32,
@@ -410,6 +412,7 @@ pub fn measure_step(
     let step_ns = u64::try_from(before.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let stage_ns = stage_clock::take();
     let pass_counts = stage_clock::take_passes();
+    let shadow = stage_clock::take_shadow();
     let (cpu_after, wait_after) = thread_times_ns();
     let sample = FrameSample {
         second,
@@ -420,6 +423,7 @@ pub fn measure_step(
         ca_reference_ns: 0,
         stage_ns,
         pass_counts,
+        shadow,
         peak_rss_kib: peak_rss_kib(),
         tracks: u32::try_from(frame.surveillance.tracks.len()).unwrap_or(u32::MAX),
         tentative: frame.surveillance.tentative_tracks,

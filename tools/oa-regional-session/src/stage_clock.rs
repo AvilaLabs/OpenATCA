@@ -187,6 +187,7 @@ pub fn begin_step() {
     if is_enabled() {
         RECORDER.with(|r| r.set(EMPTY));
         PASSES.with(|p| p.set(([PassCounts::default(); PASS_SLOTS], 0)));
+        SHADOW.with(|s| s.set(ShadowCounts::default()));
     }
 }
 
@@ -253,7 +254,16 @@ pub struct PassCounts {
     pub flag_lost_to_placed: u32,
 }
 
+/// What the tracker's shadow scans of one step did: confirmed tracks passed over by the reach
+/// bound, and ones the full prediction ran for. Counts only; nothing reads them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShadowCounts {
+    pub skipped: u64,
+    pub full: u64,
+}
+
 thread_local! {
+    static SHADOW: Cell<ShadowCounts> = const { Cell::new(ShadowCounts { skipped: 0, full: 0 }) };
     static PASSES: Cell<([PassCounts; PASS_SLOTS], usize)> =
         const { Cell::new(([PassCounts { groups: 0, skipped_by_kept_flag: 0, taken_afresh: 0, flagged_before: 0, flag_lost_to_placed: 0 }; PASS_SLOTS], 0)) };
 }
@@ -270,6 +280,28 @@ pub fn count_pass(counts: PassCounts) {
         }
         cell.set((slots, used.saturating_add(1)));
     });
+}
+
+/// Adds shadow-scan checks to this step's. Off, this does nothing.
+pub fn count_shadow(skipped: u64, full: u64) {
+    if !is_enabled() || (skipped == 0 && full == 0) {
+        return;
+    }
+    SHADOW.with(|cell| {
+        let now = cell.get();
+        cell.set(ShadowCounts {
+            skipped: now.skipped.saturating_add(skipped),
+            full: now.full.saturating_add(full),
+        });
+    });
+}
+
+/// The shadow-scan counts since the last `take_shadow`; clears them.
+pub fn take_shadow() -> ShadowCounts {
+    if !is_enabled() {
+        return ShadowCounts::default();
+    }
+    SHADOW.with(|cell| cell.replace(ShadowCounts::default()))
 }
 
 /// The pass counts since the last `take_passes`, in the order the passes ran; clears them.

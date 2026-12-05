@@ -122,6 +122,26 @@ pub fn stage_table(result: &RunResult) -> String {
             }
         }
     }
+    if frames
+        .iter()
+        .any(|f| f.shadow.skipped != 0 || f.shadow.full != 0)
+    {
+        counts.push_str(
+            "# tracker shadow scans of a step, confirmed tracks checked (p50, p99, max over the window)\ncheck\tp50\tp99\tmax\n",
+        );
+        type ShadowRow = (&'static str, fn(&crate::scale_run::FrameSample) -> u64);
+        let rows: [ShadowRow; 2] = [
+            ("passed over by the reach bound", |f| f.shadow.skipped),
+            ("full prediction run", |f| f.shadow.full),
+        ];
+        for (name, pick) in rows {
+            let mut values: Vec<u64> = frames.iter().map(pick).collect();
+            let p50 = percentile(&mut values, 50);
+            let p99 = percentile(&mut values, 99);
+            let max = values.last().copied().unwrap_or(0);
+            counts.push_str(&format!("{name}\t{p50}\t{p99}\t{max}\n"));
+        }
+    }
     let mut out = String::from(
         "# stage times over the measured window, microseconds\nstage\tp50_us\tp99_us\tmax_us\ttotal_us\tshare_of_step_wall_permille\n",
     );
@@ -139,8 +159,10 @@ pub fn stage_table(result: &RunResult) -> String {
     out
 }
 
+type PassRow = (&'static str, fn(&crate::stage_clock::PassCounts) -> u32);
+
 /// The counters of a declutter pass, as rows of the stage output.
-const PASS_ROWS: [(&str, fn(&crate::stage_clock::PassCounts) -> u32); 5] = [
+const PASS_ROWS: [PassRow; 5] = [
     ("blocks handled", |p| p.groups),
     (
         "clear-place search skipped, flag kept from the pass before",

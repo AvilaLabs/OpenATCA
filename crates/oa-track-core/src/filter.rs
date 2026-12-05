@@ -31,7 +31,7 @@ use oa_geo::aeqd::{
 use crate::confirm::move_is_large;
 use crate::hfilter::{
     dwell_decay, h_change_frame, h_combine, h_gate_d2, h_init, h_pos_moments, h_pos_nis, h_predict,
-    h_predict_pos_moments, h_update, h_vel_gate_d2, HFilter, VelMeas,
+    h_predict_pos_moments, h_reach_m, h_update, h_vel_gate_d2, HFilter, VelMeas,
 };
 use crate::params::{
     ALT_BASE_SIGMA_FT, ALT_GATE_SIGMAS, GATE_CHI2, NS_PER_S, PLAUSIBLE_SLACK_M, RESYNC_AFTER,
@@ -542,6 +542,30 @@ pub(crate) fn filter_miss_m(f: &Filter, m: &Measurement) -> f64 {
     };
     let (zx, zy) = project(&frame, deg(m.lat_e7), deg(m.lon_e7));
     pred_miss_m(&pred, zx, zy)
+}
+
+/// True only when `m` is provably farther than `radius_m` from the position [`filter_miss_m`]
+/// measures it from: its distance from the filter's first-model position, less twice the reach
+/// bound [`h_reach_m`] and a metre, is still over the radius. False means "not shown": the full
+/// prediction decides. Reads only. False too for the single-model comparison filters, a negative
+/// or non-finite `dt`, one past `coast_limit_s`, or anything the bound cannot cover.
+pub(crate) fn filter_out_of_reach(
+    f: &Filter,
+    m: &Measurement,
+    radius_m: f64,
+    coast_limit_s: f64,
+) -> bool {
+    let dt = i64::max(m.toa_ns - f.t_ns, 0) as f64 / NS_PER_S as f64;
+    if f.h_mode != 0 || !dt.is_finite() || dt > coast_limit_s || !radius_m.is_finite() {
+        return false;
+    }
+    let Some(reach) = h_reach_m(&f.h, dt, dwell_decay(dt)) else {
+        return false;
+    };
+    let frame = filter_frame(f);
+    let (zx, zy) = project(&frame, deg(m.lat_e7), deg(m.lon_e7));
+    let away = oa_math::hypot(zx - f.h.m[0].x[0], zy - f.h.m[0].x[1]);
+    away.is_finite() && away - 2.0 * reach - 1.0 > radius_m
 }
 
 /// The distance between two output rows' positions, metres.

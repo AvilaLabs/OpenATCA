@@ -64,8 +64,8 @@ use oa_adsb_model::{
 use crate::confirm::{confirm_window_ns, move_is_large, resolve_decide, Resolve, Seen, NO_VOTE_NS};
 use crate::filter::{
     filter_altitude_forecast, filter_apply, filter_association_output_checked, filter_init,
-    filter_miss_m, filter_output, filter_output_checked, filter_replay, filter_restart,
-    filter_row_distance_m, Applied, Filter,
+    filter_miss_m, filter_out_of_reach, filter_output, filter_output_checked, filter_replay,
+    filter_restart, filter_row_distance_m, Applied, Filter,
 };
 use crate::hfilter::{h_combine, HFilter};
 use crate::params::{
@@ -116,6 +116,10 @@ pub struct Tracker {
     /// One past the highest slot ever used (the scan bound).
     high: usize,
     active: usize,
+    /// Confirmed tracks the shadow scan passed over by the reach bound, and ones it ran the full
+    /// prediction for, ever. Measurement only: nothing reads them to decide.
+    shadow_skipped: u64,
+    shadow_full: u64,
     // Per-track columns (struct-of-arrays), indexed by slot.
     key: Vec<u32>,
     /// Last valid source-observed Mode 3/A code by stable track key; no code is an explicit
@@ -204,6 +208,8 @@ pub fn tracker_checkpoint(t: &Tracker) -> Option<Tracker> {
         next_tick_ns: t.next_tick_ns,
         high: t.high,
         active: t.active,
+        shadow_skipped: t.shadow_skipped,
+        shadow_full: t.shadow_full,
         key: crate::checkpoint_vec(&t.key, t.key.len())?,
         ident: crate::checkpoint_vec(&t.ident, t.ident.len())?,
         ident_ns: crate::checkpoint_vec(&t.ident_ns, t.ident_ns.len())?,
@@ -320,6 +326,8 @@ pub fn tracker_new(cfg: &TrackerConfig) -> Result<Tracker, TrackError> {
         next_tick_ns: i64::MIN,
         high: 0,
         active: 0,
+        shadow_skipped: 0,
+        shadow_full: 0,
         key: vec![NO_ADDR; n],
         ident: vec![NO_IDENT; n],
         ident_ns: vec![NO_IDENT_NS; n],
@@ -1228,19 +1236,102 @@ fn implausible(t: &Tracker, slot: usize, m: &Measurement) -> bool {
     jump_verdict(&pair, CAP_ORDINARY_KT) != JumpVerdict::Plausible
 }
 
-/// Whether `m` lies within [`SHADOW_RADIUS_M`] of the predicted position of a confirmed track of
-/// another address at its time: an aircraft already tracked under its own address, reported again
+/// What one scan for a shadowed track found, and how it found it.
+struct ShadowScan {
+    /// The slot of the first confirmed track (of another address) whose predicted position at
+    /// `m`'s time is within [`SHADOW_RADIUS_M`] of `m`, if any.
+    first: Option<usize>,
+    /// Candidates passed over because `m` is provably out of reach of them
+    /// ([`filter_out_of_reach`]).
+    skipped: u32,
+    /// Candidates whose full prediction ran ([`filter_miss_m`]).
+    full: u32,
+}
+
+/// The first confirmed track of another address whose predicted position at `m`'s time is within
+/// [`SHADOW_RADIUS_M`] of `m`: an aircraft already tracked under its own address, reported again
 /// under a garbled one. Scans the confirmed tracks; only the rare pair past the plain window asks.
-fn shadows_confirmed_track(t: &Tracker, slot: usize, m: &Measurement) -> bool {
+/// With `bounded`, a track `m` is provably out of reach of ([`filter_out_of_reach`]) is passed
+/// over without the full prediction; the answer, and the first track found, are the same as
+/// without it.
+fn shadow_scan(t: &Tracker, slot: usize, m: &Measurement, bounded: bool) -> ShadowScan {
     let key = col(&t.key, slot, NO_ADDR);
-    (0..t.high).any(|s| {
-        s != slot
-            && col(&t.state, s, FREE) == CONFIRMED
-            && col(&t.key, s, NO_ADDR) != key
-            && t.cur
-                .get(s)
-                .is_some_and(|f| filter_miss_m(f, m) <= SHADOW_RADIUS_M)
-    })
+    let coast_limit_s = t.cfg.drop_after_ns as f64 / NS_PER_S as f64;
+    let mut scan = ShadowScan {
+        first: None,
+        skipped: 0,
+        full: 0,
+    };
+    for s in 0..t.high {
+        if s == slot || col(&t.state, s, FREE) != CONFIRMED || col(&t.key, s, NO_ADDR) == key {
+            continue;
+        }
+        let Some(f) = t.cur.get(s) else {
+            continue;
+        };
+        if bounded && filter_out_of_reach(f, m, SHADOW_RADIUS_M, coast_limit_s) {
+            scan.skipped += 1;
+            continue;
+        }
+        scan.full += 1;
+        if filter_miss_m(f, m) <= SHADOW_RADIUS_M {
+            scan.first = Some(s);
+            break;
+        }
+    }
+    scan
+}
+
+/// Counts, over the process, the scans where the bounded and the full scan gave a different first
+/// track. Always zero; a test reads it.
+#[doc(hidden)]
+pub static SHADOW_SCAN_MISMATCHES: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// Counts, over the process, the scans [`SHADOW_SCAN_CHECK`] compared, and the candidates the
+/// bound passed over in them.
+#[doc(hidden)]
+pub static SHADOW_SCAN_CHECKED: [core::sync::atomic::AtomicU64; 2] = [
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+];
+
+/// When set, every shadow scan also runs the full scan and counts a difference in
+/// [`SHADOW_SCAN_MISMATCHES`]. Off in a product build: for tests that drive a whole tracker.
+#[doc(hidden)]
+pub static SHADOW_SCAN_CHECK: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Whether `m` lies within [`SHADOW_RADIUS_M`] of the predicted position of a confirmed track of
+/// another address at its time. The bounded scan decides; a test build, and any run with
+/// [`SHADOW_SCAN_CHECK`] set, also runs the full scan and requires the same first track.
+fn shadows_confirmed_track(t: &mut Tracker, slot: usize, m: &Measurement) -> bool {
+    let scan = shadow_scan(t, slot, m, true);
+    if cfg!(test) || SHADOW_SCAN_CHECK.load(core::sync::atomic::Ordering::Relaxed) {
+        let full = shadow_scan(t, slot, m, false);
+        SHADOW_SCAN_CHECKED[0].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        SHADOW_SCAN_CHECKED[1].fetch_add(
+            u64::from(scan.skipped),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        if full.first != scan.first {
+            SHADOW_SCAN_MISMATCHES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
+        #[cfg(test)]
+        assert_eq!(
+            full.first, scan.first,
+            "the bounded shadow scan found another track"
+        );
+    }
+    t.shadow_skipped = t.shadow_skipped.saturating_add(u64::from(scan.skipped));
+    t.shadow_full = t.shadow_full.saturating_add(u64::from(scan.full));
+    scan.first.is_some()
+}
+
+/// How many confirmed tracks the shadow scan passed over by the reach bound, and how many it ran
+/// the full prediction for, since the tracker began. A measurement; nothing reads it to decide.
+pub fn tracker_shadow_scan_counts(t: &Tracker) -> (u64, u64) {
+    (t.shadow_skipped, t.shadow_full)
 }
 
 /// Adds an applied measurement's printed category to the track's.
@@ -2358,6 +2449,8 @@ fn update_late_marked(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut T
 
 #[cfg(kani)]
 mod proofs;
+#[cfg(test)]
+mod shadow_tests;
 
 /// The first tick of the grid at or after `at_ns`. `at_ns` and the tick are bounded
 /// (`TIME_LIMIT_NS`, `MAX_TICK_NS`): no overflow.
