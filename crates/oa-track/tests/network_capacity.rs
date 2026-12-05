@@ -1303,6 +1303,11 @@ fn size_line(n: usize, r: &Run) -> String {
     let first = r.snaps.first();
     let last = r.snaps.last();
     let refused: u64 = loss_counters(r).iter().map(|c| c.1).sum();
+    let refused_by: Vec<String> = loss_counters(r)
+        .iter()
+        .filter(|c| c.1 > 0)
+        .map(|c| format!("{} {}", c.0, c.1))
+        .collect();
     let rot = r.timing.seconds.max(1) as f64 / 12.0;
     let cpu = |ns: u64| ns as f64 * 1e-9 / rot;
     let worst = r
@@ -1319,7 +1324,7 @@ fn size_line(n: usize, r: &Run) -> String {
         "{n:>6}: untracked@72s {:>3}, untracked@end {:>3}, swapped keys {}, extras {}, \
          worst error {:.0} m ({}), p95@end {:.1} m, refused {refused}, held {}, forced {}, \
          bad extras {}, extras that twin a live aircraft {}, \
-         CPU/rotation {:.3} s, reserved {:.1} MiB, RSS {:.0} MiB\n",
+         CPU/rotation {:.3} s, reserved {:.1} MiB, RSS {:.0} MiB; refused by {:?}\n",
         first.map_or(0, |s| s.n - s.tracked),
         last.map_or(0, |s| s.n - s.tracked),
         r.identity.multi_label_keys,
@@ -1334,6 +1339,7 @@ fn size_line(n: usize, r: &Run) -> String {
         cpu(r.timing.submit_cpu + r.timing.advance_cpu),
         r.owned_bytes as f64 / 1_048_576.0,
         r.rss_mib,
+        refused_by,
     )
 }
 
@@ -2272,8 +2278,8 @@ fn duplicates_holds_and_plot_gaps_report() {
         run.stats.links_broken,
     );
     all += &format!(
-        "twin search: none in gate {} tracks disagree {} formation {}\n",
-        run.stats.twin_none, run.stats.twin_multi, run.stats.twin_other
+        "twin search: none in gate {} tracks disagree {} formation {} altitude {} code {} joined with equal code {}\n",
+        run.stats.twin_none, run.stats.twin_multi, run.stats.twin_other, run.stats.twin_alt, run.stats.twin_code, run.stats.twin_code_equal
     );
     all += &format!("CHI {}\n", oa_track::fusion::chi_summary(&run.chi));
     for r in run

@@ -136,6 +136,9 @@ struct Outcome {
     joined: u64,
     blocked_disagree: u64,
     blocked_formation: u64,
+    blocked_alt: u64,
+    blocked_code: u64,
+    equal_code: u64,
     /// Presented level, from [`COVER_FROM_S`] (a track in a may-be-two group counts as shown):
     /// aircraft-seconds with no live fresh track within 1 NM (hidden), one-aircraft seconds with
     /// two plain tracks within 1 NM (duplicates), one-aircraft seconds with a tagged group within
@@ -664,6 +667,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     let st = oa_track::fusion::fusion_stats(&f);
     (o.joined, o.blocked_disagree, o.blocked_formation) =
         (st.birth_deduped, st.twin_multi, st.twin_other);
+    (o.blocked_alt, o.blocked_code, o.equal_code) = (st.twin_alt, st.twin_code, st.twin_code_equal);
     let a = fusion_assign_log(&f);
     let mut by_key: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
     for i in 0..a.key.len() {
@@ -895,10 +899,13 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
         outs.iter().flat_map(|o| o.chi.iter().copied()).collect();
     let chi = oa_track::fusion::chi_summary(&all_chi);
     format!(
-        "{name} | {mname} | n {n} | CHI {chi} | JOIN joined {} blocked-disagree {} blocked-formation {} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | hidden-last {}\n",
+        "{name} | {mname} | n {n} | CHI {chi} | JOIN joined {} blocked-disagree {} blocked-formation {} blocked-altitude {} blocked-code {} joined-equal-code {} | hidden runs {hidden} secs {secs} extra-at-end runs {extra} | nolabel runs {nl_runs} secs {nl} far runs {fr_runs} secs {fr} | dup runs {} secs {dup_secs} | wrong joins {} | switches {} swapped keys {} | err p50 {:.0} p95 {:.0} | hidden-last {}\n",
         outs.iter().map(|o| o.joined).sum::<u64>(),
         outs.iter().map(|o| o.blocked_disagree).sum::<u64>(),
         outs.iter().map(|o| o.blocked_formation).sum::<u64>(),
+        outs.iter().map(|o| o.blocked_alt).sum::<u64>(),
+        outs.iter().map(|o| o.blocked_code).sum::<u64>(),
+        outs.iter().map(|o| o.equal_code).sum::<u64>(),
         dups.len(),
         outs.iter().map(|o| o.wrong_joins).sum::<usize>(),
         outs.iter().map(|o| o.switches).sum::<usize>(),

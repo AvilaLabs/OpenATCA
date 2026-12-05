@@ -424,6 +424,10 @@ pub struct FusionStats {
     pub twin_none: u64,
     pub twin_multi: u64,
     pub twin_other: u64,
+    pub twin_alt: u64,
+    pub twin_code: u64,
+    /// Joins where both sides carried the same Mode 3/A code.
+    pub twin_code_equal: u64,
     pub links_merged: u64,
     pub links_broken: u64,
     pub cand_expired: u64,
@@ -5367,7 +5371,8 @@ fn copy_rows_from(src: &TrackOutput, from_ns: i64, except_key: Option<u32>, dst:
 /// of the registered and prior variances where registered). Every track inside the gate must also
 /// agree pairwise; no join if a radar (the candidate's or a track's) had two plots inside the gate
 /// around the candidate in one of the last 3 scans. Returns the earliest-born track and why not:
-/// 0 none in the gate, 1 the tracks inside disagree, 2 a formation, 3 joined.
+/// 0 none in the gate, 1 the tracks inside disagree, 2 a formation, 3 joined, 4 altitude missing or too far
+/// apart, 5 codes differ, 6 joined with equal codes on both sides.
 fn young_twin(f: &Fusion, radar: usize, c: &Cand) -> (Option<u32>, u8) {
     let n = usize::from(c.n);
     let (Some(m), Some(site)) = (
@@ -5459,8 +5464,30 @@ fn young_twin(f: &Fusion, radar: usize, c: &Cand) -> (Option<u32>, u8) {
             return (None, 2);
         }
     }
+    // Positive evidence: both altitudes valid and within 300 ft plus the climb allowed over the
+    // scan period; a code present on both sides must agree.
+    let mut equal_code = false;
+    for x in &inside {
+        let (row, other) = (&x.3, x.2);
+        let climb = f
+            .sites
+            .get(other)
+            .map_or(0.0, |s| CAND_MAX_VRATE_FPS * s.period_ns as f64 * 1e-9);
+        if m.alt_ft == NONE_I32
+            || row.flags & O_HAS_ALT == 0
+            || (f64::from(row.alt_ft) - f64::from(m.alt_ft)).abs() > CAND_ALT_SLACK_FT + climb
+        {
+            return (None, 4);
+        }
+        if m.ident != NO_IDENT && row.ident != NO_IDENT {
+            if m.ident != row.ident {
+                return (None, 5);
+            }
+            equal_code = true;
+        }
+    }
     let best = inside.iter().min_by_key(|x| x.1).map(|x| x.0);
-    (best, 3)
+    (best, if equal_code { 6 } else { 3 })
 }
 
 fn start_candidate(f: &mut Fusion, radar: usize, addr: u32, m: Measurement, label: u32, scan: i64) {
@@ -5514,6 +5541,9 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         0 => f.stats.twin_none += 1,
         1 => f.stats.twin_multi += 1,
         2 => f.stats.twin_other += 1,
+        4 => f.stats.twin_alt += 1,
+        5 => f.stats.twin_code += 1,
+        6 => f.stats.twin_code_equal += 1,
         _ => {}
     }
     let (key, serial) = match twin {
