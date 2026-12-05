@@ -360,8 +360,6 @@ pub struct ContestStats {
     /// Tracks that became contested, and that stopped being.
     pub entries: u64,
     pub exits: u64,
-    /// Local tracks joined back when a contest ended.
-    pub joined_back: u64,
     /// Decisions: plots withheld (split), left fused because the track was not contested, and
     /// left fused because live tracks were at or over the table share.
     pub split: u64,
@@ -1030,10 +1028,10 @@ pub fn fusion_set_local_gated(f: &mut Fusion, on: bool) {
 /// Turns the contested gate on, after [`fusion_set_local_tracks`] (and, for the join and the
 /// may-be-two group, [`fusion_set_local_calibrated`] and [`fusion_set_local_maybe`]): a radar-only
 /// track's plots stay fused as without local tracks unless the track is contested, that is, a
-/// track that is not its own twin (another owner within the join distance) is within the pair
-/// gate, or was in the last 10 s. While contested each radar keeps a local track of its own, as
-/// with local tracks on, while live tracks are under nine tenths of the table. When a contest
-/// ends the twins are joined back, the oldest key keeping the track. Off unless called.
+/// other track, its own twin included, is within the pair gate, or was in the last 10 s. While contested each radar keeps a local track of its own, as
+/// with local tracks on, while live tracks are under nine tenths of the table. The twins are joined
+/// by the calibrated join, the oldest key keeping the track; a contest ends only when no track is
+/// within the gate. Off unless called.
 pub fn fusion_set_local_contested(f: &mut Fusion, on: bool) {
     if let Some(st) = f.local.as_mut() {
         st.contest = on;
@@ -1151,9 +1149,8 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
         }
     }
     st.pts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    let mut ended: Vec<u32> = Vec::new();
     if st.contest {
-        contest_sweep(st, now_ns, &mut ended);
+        contest_sweep(st, now_ns);
     }
     if st.maybe.is_some() && skip & 1 == 0 {
         note_births(st, now_ns);
@@ -1203,31 +1200,6 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
             }
         }
     }
-    // A contest that ended: the twins of the track are joined back, the oldest key keeping it.
-    for k in &ended {
-        let Some(&(xa, ya, _)) = st.pts.iter().find(|p| p.2 == *k) else {
-            continue;
-        };
-        let owner = st.table.get(k).map_or(NO_RADAR, |e| e.owner);
-        let twins: Vec<u32> = st
-            .pts
-            .iter()
-            .filter(|(xb, yb, kb)| {
-                kb != k
-                    && oa_ieee::sqrt((xb - xa) * (xb - xa) + (yb - ya) * (yb - ya)) <= st.join_m
-                    && st
-                        .table
-                        .get(kb)
-                        .is_some_and(|e| e.owner != owner && !e.has(owner))
-            })
-            .map(|p| p.2)
-            .collect();
-        for t in twins {
-            let (older, younger) = if *k < t { (*k, t) } else { (t, *k) };
-            joins.push((older, younger));
-            st.contest_c.joined_back = st.contest_c.joined_back.saturating_add(1);
-        }
-    }
     for (older, younger) in joins {
         join(f, st, older, younger);
     }
@@ -1238,10 +1210,9 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
 
 /// The contested sweep of a pass over the tracks sorted by east position: marks the tracks with
 /// another aircraft's track in the pair gate, sets each track's contested flag (kept
-/// [`CONTEST_HOLD_NS`] after the last such neighbour) and counts entries and exits. The keys whose
-/// contest ended go to `ended`. A neighbour of another owner within the join distance is the
-/// track's own twin and does not contest it.
-fn contest_sweep(st: &mut LocalState, now_ns: i64, ended: &mut Vec<u32>) {
+/// [`CONTEST_HOLD_NS`] after the last such neighbour) and counts entries and exits.  A twin (another owner's track within the join distance) is a
+/// neighbour like any other, so twins stay split until the calibrated join joins them.
+fn contest_sweep(st: &mut LocalState, now_ns: i64) {
     st.near_keys.clear();
     let gate = CAL_GATE_M;
     let mut checks = 0usize;
@@ -1249,7 +1220,6 @@ fn contest_sweep(st: &mut LocalState, now_ns: i64, ended: &mut Vec<u32>) {
         let Some(&(xa, ya, ka)) = st.pts.get(i) else {
             continue;
         };
-        let oa = st.table.get(&ka).map_or(NO_RADAR, |e| e.owner);
         for j in (i + 1)..st.pts.len() {
             let Some(&(xb, yb, kb)) = st.pts.get(j) else {
                 break;
@@ -1267,10 +1237,6 @@ fn contest_sweep(st: &mut LocalState, now_ns: i64, ended: &mut Vec<u32>) {
             }
             let d = oa_ieee::sqrt((xb - xa) * (xb - xa) + (yb - ya) * (yb - ya));
             if d > gate {
-                continue;
-            }
-            let ob = st.table.get(&kb).map_or(NO_RADAR, |e| e.owner);
-            if oa != ob && d <= st.join_m {
                 continue;
             }
             st.near_keys.push(ka);
@@ -1295,7 +1261,6 @@ fn contest_sweep(st: &mut LocalState, now_ns: i64, ended: &mut Vec<u32>) {
         }
         if !contested && e.contested {
             st.contest_c.exits = st.contest_c.exits.saturating_add(1);
-            ended.push(k);
         }
         e.contested = contested;
         now_n += u64::from(contested);
