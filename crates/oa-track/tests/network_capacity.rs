@@ -55,6 +55,8 @@ static SPLIT_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 static SPLIT_OVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The tracker's table limit of the capacity runs; a diagnostic run may raise it.
+/// Refusals of the local tables at the last snapshot of the last `diag_counts_seed` run.
+static LAST_REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static TABLE_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(12_288);
 
 /// Registration of the radars' biases on, for a diagnostic run.
@@ -2559,6 +2561,15 @@ fn diag_counts_seed(mode: u8, limit: usize, reg: bool, seed: u64, snaps: &[i64])
             "   local: joins {} unjoins {} refused {} calibrated pairs now {} maybe {:?}\n   cal {:?}\n   gate {:?}\n   contest {:?}\n",
             l.joins, l.unjoins, l.refused, cal_now.len(), l.maybe, l.cal, l.gate, l.contest
         );
+        let by = oa_track::fusion::fusion_local_bytes(&f);
+        text += &format!(
+            "   bytes: local table {} calibration {} may-be-two {}; refused: table {} records {} pairs {} edges {}\n",
+            by[0], by[1], by[2], l.refused, l.cal.rec_refused, l.cal.pair_refused, l.maybe.edge_refused
+        );
+        LAST_REFUSED.store(
+            l.refused + l.cal.rec_refused + l.cal.pair_refused + l.maybe.edge_refused,
+            Relaxed,
+        );
     }
     let mut firsts: Vec<i64> = first_cal.values().copied().collect();
     firsts.sort_unstable();
@@ -2642,3 +2653,43 @@ diag_seed_case!(diag_m0_regoff_seed1, 0, false, 0x1111);
 diag_seed_case!(diag_m0_regoff_seed2, 0, false, 0x2222);
 diag_seed_case!(diag_m7_regon_seed1, 7, true, 0x1111);
 diag_seed_case!(diag_m7_regon_seed2, 7, true, 0x2222);
+
+/// Mode 4 (B, calibrated join, may-be-two) with the local tables doubled together from the shipped
+/// sizes until no table refuses at 180 s, the track table at 16,384. Each step prints its sizes.
+/// Report only, always fails to print.
+fn diag_double(reg: bool, seed: u64, steps: u32) -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut text = String::new();
+    for k in 0..steps {
+        let m = 1usize << k;
+        let sizes = [4096 * m, 8192 * m, 256 * m, 256 * m];
+        for (slot, v) in oa_track::fusion::LOCAL_SIZES.iter().zip(sizes) {
+            slot.store(v, Relaxed);
+        }
+        text += &format!(
+            "##### step {k}: local table {} window records {} may-be-two pairs {} ghosts {}\n",
+            sizes[0], sizes[1], sizes[2], sizes[3]
+        );
+        text += &diag_counts_seed(4, 16_384, reg, seed, &[60, 72, 90, 120, 150, 180]);
+        let left = LAST_REFUSED.load(Relaxed);
+        text += &format!("##### step {k} refusals at 180 s: {left}\n");
+        if left == 0 {
+            break;
+        }
+    }
+    for slot in &oa_track::fusion::LOCAL_SIZES {
+        slot.store(0, Relaxed);
+    }
+    text
+}
+
+macro_rules! diag_double_case {
+    ($name:ident, $reg:expr, $seed:expr, $steps:expr) => {
+        #[test]
+        #[ignore = "report: doubles the local tables, always fails to print"]
+        fn $name() {
+            panic!("{}", diag_double($reg, $seed, $steps));
+        }
+    };
+}
+diag_double_case!(diag_double_m4_seed0, true, 0xC0FFEE, 6);

@@ -152,6 +152,7 @@ pub(super) struct LocalState {
     gate: bool,
     /// Plots stay fused unless the track is contested ([`fusion_set_local_contested`]).
     contest: bool,
+    table_max: usize,
     contest_c: ContestStats,
     /// Keys with another aircraft's track in the pair gate, this pass.
     near_keys: Vec<u32>,
@@ -189,6 +190,8 @@ struct Edge {
 
 /// The may-be-two pairs, the pairs seen apart and the marks set in the tracker.
 struct Maybe {
+    edges_max: usize,
+    ghosts_max: usize,
     edges: Vec<Edge>,
     /// Pairs seen apart, with the two tracks' owner radars (older high, younger low).
     apart: FixedMap<PairKey, u32>,
@@ -294,6 +297,7 @@ struct Verdict {
 
 /// The calibrated join: window records of addressed and radar-only tracks, the pair table.
 struct Cal {
+    recs_max: usize,
     window: usize,
     delta_m: f64,
     recs: FixedMap<(u32, u16), WinRec>,
@@ -375,6 +379,27 @@ pub struct ContestStats {
 #[doc(hidden)]
 pub static FORCED_SKIP: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
+/// Test-only table sizes, read when a table is made (zero keeps the shipped size): the local
+/// track table, the window records, the may-be-two pairs, the ended-partner ghosts. For measuring
+/// what the shipped sizes cost at 10,500 targets; nothing in the crate sets it.
+#[doc(hidden)]
+pub static LOCAL_SIZES: [core::sync::atomic::AtomicUsize; 4] = [
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+];
+
+fn sized(i: usize, shipped: usize) -> usize {
+    match LOCAL_SIZES
+        .get(i)
+        .map_or(0, |v| v.load(core::sync::atomic::Ordering::Relaxed))
+    {
+        0 => shipped,
+        n => n,
+    }
+}
+
 /// The time a track stays contested after the last other aircraft's track within the pair gate.
 const CONTEST_HOLD_NS: i64 = 10_000_000_000;
 /// Neighbour checks at most in one contest sweep.
@@ -400,6 +425,7 @@ pub const GATE_TABLE_TENTHS: usize = 9;
 /// radars' fits, after 3 sigma, that still counts as one aircraft. Off by default and nothing in
 /// the crate turns it on. Call before any plot is fed.
 pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
+    let table_max = sized(0, SPLIT_RECORDS_MAX);
     f.local = (on && join_m.is_finite() && join_m > 0.0).then(|| {
         if f.split.is_none() {
             fusion_set_radar_split(f, true, false);
@@ -407,8 +433,8 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
         Box::new(LocalState {
             join_m,
             registered: false,
-            table: FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2)),
-            pts: Vec::with_capacity(SPLIT_RECORDS_MAX),
+            table: FixedMap::new(table_max.saturating_mul(2)),
+            pts: Vec::with_capacity(table_max),
             last_pass_ns: i64::MIN,
             joins: 0,
             unjoins: 0,
@@ -418,6 +444,7 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
             maybe: None,
             gate: false,
             contest: false,
+            table_max,
             contest_c: ContestStats::default(),
             near_keys: Vec::new(),
             forcing: false,
@@ -451,15 +478,18 @@ pub fn fusion_set_local_count(f: &mut Fusion, scans: u16, gate_m: f64, cover: Co
 pub fn fusion_set_local_maybe(f: &mut Fusion) {
     if let Some(st) = f.local.as_mut() {
         if st.cal.is_some() {
+            let (edges_max, ghosts_max) = (sized(2, MAYBE_EDGES_MAX), sized(3, GHOSTS_MAX));
             st.maybe = Some(Box::new(Maybe {
-                edges: Vec::with_capacity(MAYBE_EDGES_MAX),
+                edges_max,
+                ghosts_max,
+                edges: Vec::with_capacity(edges_max),
                 apart: FixedMap::new(APART_MAX * 2),
-                ghosts: Vec::with_capacity(GHOSTS_MAX),
-                marks: Vec::with_capacity(2 * MAYBE_EDGES_MAX),
-                next: Vec::with_capacity(2 * MAYBE_EDGES_MAX),
-                keys: Vec::with_capacity(2 * MAYBE_EDGES_MAX),
-                parent: Vec::with_capacity(2 * MAYBE_EDGES_MAX),
-                size: Vec::with_capacity(2 * MAYBE_EDGES_MAX),
+                ghosts: Vec::with_capacity(ghosts_max),
+                marks: Vec::with_capacity(2 * edges_max),
+                next: Vec::with_capacity(2 * edges_max),
+                keys: Vec::with_capacity(2 * edges_max),
+                parent: Vec::with_capacity(2 * edges_max),
+                size: Vec::with_capacity(2 * edges_max),
                 c: MaybeStats::default(),
             }));
         }
@@ -516,10 +546,12 @@ pub fn fusion_maybe_pairs(f: &Fusion, keys: &[u32], out: &mut Vec<(u32, u32)>) -
 pub fn fusion_set_local_calibrated(f: &mut Fusion, window: usize, delta_m: f64) {
     if let Some(st) = f.local.as_mut() {
         if delta_m.is_finite() && delta_m > 0.0 {
+            let recs_max = sized(1, CAL_RECORDS_MAX);
             st.cal = Some(Box::new(Cal {
+                recs_max,
                 window: window.clamp(4, 4 * WIN_PLOTS),
                 delta_m,
-                recs: FixedMap::new(CAL_RECORDS_MAX * 2),
+                recs: FixedMap::new(recs_max * 2),
                 pairs: FixedMap::new(CAL_PAIRS_MAX * 2),
                 verdicts: Vec::with_capacity(CAL_VERDICTS_MAX),
                 scratch: Vec::new(),
@@ -546,7 +578,7 @@ pub(super) fn local_note_plot(f: &mut Fusion, key: u32, radar: usize, m: &Measur
     }
     let k = (key, r);
     if !cal.recs.contains_key(&k) {
-        if cal.recs.len() >= CAL_RECORDS_MAX {
+        if cal.recs.len() >= cal.recs_max {
             let tracker = &f.tracker;
             cal.recs.retain(|(kk, _), _| tracker_has_key(tracker, *kk));
         }
@@ -555,7 +587,7 @@ pub(super) fn local_note_plot(f: &mut Fusion, key: u32, radar: usize, m: &Measur
             origin_e7: (m.lat_e7, m.lon_e7),
             base_ns: m.toa_ns,
         };
-        if cal.recs.len() >= CAL_RECORDS_MAX || !cal.recs.insert(k, rec) {
+        if cal.recs.len() >= cal.recs_max || !cal.recs.insert(k, rec) {
             cal.c.rec_refused = cal.c.rec_refused.saturating_add(1);
             return;
         }
@@ -920,6 +952,27 @@ pub(super) fn local_bias_cov(f: &Fusion, radar: usize, range_m: f64, az_deg: f64
     bias_cov(range_m, az_deg)
 }
 
+/// Bytes the local tables hold, from their slot sizes: the local track table, the window records,
+/// the pair verdicts and calibrations, and the may-be-two edges, ghosts and apart table. For
+/// reporting what a table size costs; zeros with local tracks off.
+pub fn fusion_local_bytes(f: &Fusion) -> [usize; 4] {
+    let Some(st) = f.local.as_ref() else {
+        return [0; 4];
+    };
+    let table = st.table.slots.len() * core::mem::size_of_val(&st.table.slots[..1])
+        + st.pts.capacity() * core::mem::size_of::<(f64, f64, u32)>();
+    let cal = st.cal.as_ref().map_or(0, |c| {
+        c.recs.slots.len() * core::mem::size_of_val(&c.recs.slots[..1])
+            + c.pairs.slots.len() * core::mem::size_of_val(&c.pairs.slots[..1])
+    });
+    let maybe = st.maybe.as_ref().map_or(0, |m| {
+        m.edges.capacity() * core::mem::size_of::<Edge>()
+            + m.ghosts.capacity() * core::mem::size_of::<(u32, u16, i64)>()
+            + m.apart.slots.len() * core::mem::size_of_val(&m.apart.slots[..1])
+    });
+    [table, cal, maybe, 0]
+}
+
 /// Local tracks' counters.
 pub fn fusion_local_stats(f: &Fusion) -> LocalStats {
     f.local
@@ -1063,11 +1116,11 @@ pub(super) fn local_note_owner(f: &mut Fusion, key: u32, radar: usize) {
     let Ok(r) = u16::try_from(radar) else {
         return;
     };
-    if st.table.len() >= SPLIT_RECORDS_MAX {
+    if st.table.len() >= st.table_max {
         let tracker = &f.tracker;
         st.table.retain(|k, _| tracker_has_key(tracker, *k));
     }
-    if st.table.len() >= SPLIT_RECORDS_MAX || !st.table.insert(key, LocalTrack::new(r)) {
+    if st.table.len() >= st.table_max || !st.table.insert(key, LocalTrack::new(r)) {
         st.refused = st.refused.saturating_add(1);
     }
 }
@@ -1143,7 +1196,7 @@ fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
             lon0 = lon;
             cos_lat = oa_math::cos(lat.to_radians());
         }
-        if st.pts.len() < SPLIT_RECORDS_MAX {
+        if st.pts.len() < st.table_max {
             st.pts
                 .push(((lon - lon0) * M_PER_DEG * cos_lat, lat * M_PER_DEG, *k));
         }
@@ -1396,7 +1449,7 @@ fn maybe_decide(m: &mut Maybe, (older, younger): (u32, u32), consistent: bool, a
         .find(|e| e.older == older && e.younger == younger)
     {
         e.seen = true;
-    } else if m.edges.len() < MAYBE_EDGES_MAX {
+    } else if m.edges.len() < m.edges_max {
         m.edges.push(Edge {
             older,
             younger,
@@ -1507,7 +1560,7 @@ fn maybe_finish(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
     m.ghosts.retain(|g| now_ns.saturating_sub(g.2) <= GHOST_NS);
     for (k, v) in m.apart.iter() {
         let (a, b) = (tracker_has_key(tracker, k.0), tracker_has_key(tracker, k.1));
-        if a != b && m.ghosts.len() < GHOSTS_MAX {
+        if a != b && m.ghosts.len() < m.ghosts_max {
             // The radar of the ended track: the older's is the high half.
             let (live, dead_radar) = if a {
                 (k.0, (*v & 0xffff) as u16)

@@ -42,6 +42,16 @@ thread_local! {
 /// Turns design B and the may-be-two group on in `f` when the thread's switch is set.
 fn design_b(f: &mut oa_track::fusion::Fusion) {
     let mode = DESIGN_B.with(Cell::get);
+    // 4: mode 1 with the local tables eight times the shipped sizes (read when a table is made).
+    for (slot, v) in oa_track::fusion::LOCAL_SIZES
+        .iter()
+        .zip([4096usize, 8192, 256, 256])
+    {
+        slot.store(
+            if mode == 4 { 8 * v } else { 0 },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
     if mode > 0 {
         oa_track::fusion::fusion_set_local_tracks(f, true, 400.0);
         oa_track::fusion::fusion_set_local_calibrated(f, 8, 0.25 * 1852.0);
@@ -1028,8 +1038,12 @@ fn b_contested_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
 #[test]
 #[ignore = "known limit, contested gate and may-be-two on: run on GitHub with --ignored"]
 fn b_contested_noisy_twins_are_not_starved_of_plots() {
+    noisy_twins_with(3);
+}
+
+fn noisy_twins_with(mode: u8) {
     let seeds = twin_seeds();
-    DESIGN_B.with(|d| d.set(3));
+    DESIGN_B.with(|d| d.set(mode));
     let mut bad = Vec::new();
     for seed in seeds {
         let (x, y) = scatter_start(seed);
@@ -1046,4 +1060,28 @@ fn b_contested_noisy_twins_are_not_starved_of_plots() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The three starvation tests with mode 4's local tables eight times the shipped sizes.
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, tables eight times the shipped sizes: run on GitHub with --ignored"]
+fn b_sized_twins_of_one_aircraft_are_not_starved_of_plots() {
+    DESIGN_B.with(|d| d.set(4));
+    starvation_twins_of_one_aircraft_are_not_starved_of_plots();
+}
+
+// REQ: OA-TRK-076, OA-TRK-175
+#[test]
+#[ignore = "known limit, tables eight times the shipped sizes: run on GitHub with --ignored"]
+fn b_sized_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
+    DESIGN_B.with(|d| d.set(4));
+    starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes();
+}
+
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, tables eight times the shipped sizes: run on GitHub with --ignored"]
+fn b_sized_noisy_twins_are_not_starved_of_plots() {
+    noisy_twins_with(4);
 }
