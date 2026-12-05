@@ -434,7 +434,7 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   last (counted as a resync). A run of forged reports that the aircraft could not have flown to
   since its last applied report never re-anchors the track unmarked. The same holds for the
   `RESYNC_AFTER` (5) refusals in a row, which need not agree with each other: when the report that
-  completes them is not plausible after the track's last applied position, a confirmed track
+  completes them is not plausible after the track's last applied position, a confirmed track with no move under way
   restarts there as an unconfirmed move (OA-TRK-347): counted in `resyncs` and in
   `moves_unconfirmed`, its rows carry `O_MOVE_UNCONFIRMED` and the old path is kept as its rollback
   point, until the track's next report decides it (OA-TRK-348), so a track that was truly lost

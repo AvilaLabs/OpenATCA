@@ -1904,7 +1904,8 @@ fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
             put(&mut t.updates, slot, 1);
             // A run of refusals that re-anchors a confirmed track on a report it could not have
             // flown to is a move as a large one is (RT-239): held until a second report decides.
-            if want && !moved && !filter_plausible_after_last(&before, m) {
+            // A track that already has a move keeps the rule of OA-TRK-349 (a resync ends it).
+            if want && !moved && !move_active(t, slot) && !filter_plausible_after_last(&before, m) {
                 Step::ResyncMoved
             } else {
                 Step::Resynced
@@ -2034,7 +2035,7 @@ fn update_in_order_held(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut
         Resolve::Undecided => {
             t.hold_on = true;
             let step = update_in_order_ending(t, slot, m, out, Some(MoveEnd::Undecided));
-            if matches!(step, Step::Moved | Step::ResyncMoved) {
+            if step == Step::Moved {
                 // A large move of its own: the track stays marked with the original snapshot;
                 // the first move's outcome is that it stands.
                 t.stats.moves_undecided += 1;
