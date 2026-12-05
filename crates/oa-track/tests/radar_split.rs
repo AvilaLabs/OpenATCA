@@ -18,7 +18,7 @@ use oa_geo::aeqd::{project, unproject};
 use oa_sensorsim::prng::Rng;
 use oa_track::fusion::{
     fusion_advance, fusion_assign_log, fusion_plots_for_sensor, fusion_set_radar_split,
-    fusion_split_stat, fusion_split_stats, fusion_tracker, Fusion,
+    fusion_split_stat, fusion_split_stats, fusion_tracker, Fusion, SplitStats,
 };
 use oa_track::radar::RadarPlot;
 use oa_track::{output_clear, tracker_live, tracker_predict, O_RADARS_SPLIT};
@@ -93,6 +93,8 @@ struct Outcome {
     wrong_plots: usize,
     switches: usize,
     freed_plots: u64,
+    /// The detector's counters at the end, with the rejected-plot figures.
+    stats: SplitStats,
     trace: String,
     /// Lone and Converge only: seconds from [`COVER_FROM_S`] with fewer than two live tracks each within 1 NM of its own
     /// aircraft, and runs that did not have both at 60 s.
@@ -304,7 +306,8 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         }
     }
     o.live = tracker_live(fusion_tracker(&f)).len();
-    o.freed_plots = fusion_split_stats(&f).freed_plots;
+    o.stats = fusion_split_stats(&f);
+    o.freed_plots = o.stats.freed_plots;
     let a = fusion_assign_log(&f);
     let mut by_key: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
     for i in 0..a.key.len() {
@@ -438,6 +441,24 @@ fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
         1000.0 * fl as f64 / rows.max(1) as f64,
         outs.iter().map(|o| o.freed_plots).sum::<u64>(),
     );
+    let sum = |f: fn(&SplitStats) -> u64| outs.iter().map(|o| f(&o.stats)).sum::<u64>();
+    text += &format!(
+        "\n    rejected plots used: gate {} held {} (ended runs {}); ignored: late {} invalid {} capacity {} addressed {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {}",
+        sum(|s| s.reject_used_gate),
+        sum(|s| s.reject_used_held),
+        sum(|s| s.reject_ended_runs),
+        sum(|s| s.reject_ignored_late),
+        sum(|s| s.reject_ignored_invalid),
+        sum(|s| s.reject_ignored_capacity),
+        sum(|s| s.reject_ignored_addressed),
+        sum(|s| s.reject_ignored_no_track),
+        sum(|s| s.reject_ignored_lost_assignment),
+        sum(|s| s.reject_ignored_other_track),
+        sum(|s| s.reject_ignored_no_record),
+        sum(|s| s.reject_ignored_unusable),
+        sum(|s| s.reject_ignored_out_of_order),
+        sum(|s| s.reject_ignored_table_full),
+    );
     for (i, t) in TS.iter().enumerate() {
         let above: u64 = outs.iter().map(|o| o.above[i]).sum();
         text += &format!(
@@ -538,6 +559,23 @@ fn a_single_aircraft_without_bias_raises_no_flag() {
         assert_eq!(o.flagged_rows, 0, "seed {seed}");
         assert_eq!(o.live, 1, "seed {seed}");
     }
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn a_second_aircraft_the_gate_leaves_out_reaches_the_evidence_only_with_the_detector_on() {
+    let c = Cell {
+        kind: Kind::Pair,
+        pair: near(),
+        sep_m: 0.5 * NM,
+        bias: 0.0,
+    };
+    let on = run(c, 3, Mode::Flag);
+    assert!(on.stats.reject_used_gate > 0, "{:?}", on.stats);
+    // Nothing the detector counts is a plot it moved: the rows are the same with it off.
+    let off = run(c, 3, Mode::Off);
+    assert_eq!(off.rows, on.rows);
+    assert_eq!(off.stats, SplitStats::default());
 }
 
 #[allow(dead_code)]
