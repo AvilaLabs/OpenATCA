@@ -96,7 +96,9 @@
 - **OA-TRK-027** The retained tracker resynchronization path emits exactly one current report-time row: it
   carries the resynchronization report time and address, uses the horizontal filter state initialized from
   that report and the vertical channel of OA-TRK-414,
-  increments the resynchronization count once, and is not duplicated by a later tick. Current verification:
+  increments the resynchronization count once, and is not duplicated by a later tick. When the
+  report is not plausible after the track's last applied position (OA-TRK-342) the row also carries
+  `O_MOVE_UNCONFIRMED` and the widened covariance of OA-TRK-347. Current verification:
   `confirmed_in_order_resync_emits_only_its_current_report_row`
   (`crates/oa-track-core/src/tracker.rs:3097-3159`).
 - **OA-TRK-414** By default a track resynchronizes after two consecutive rejected reports, each
