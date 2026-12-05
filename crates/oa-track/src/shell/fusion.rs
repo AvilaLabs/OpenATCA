@@ -929,9 +929,9 @@ pub struct Fusion {
     /// `code_conflict_table_full` and reads as unchecked ([`fusion_code_check`]).
     codes: FixedMap<u32, TrackCodes>,
     codes_max: usize,
-    /// The radars-split detector ([`crate::radar_split`]): `None` until a caller turns it on with
-    /// [`fusion_set_radar_split`], and then it costs one fixed table and one prediction per applied
-    /// plot of a radar-only track. Nothing in the default configuration turns it on.
+    /// The radars-split detector ([`crate::radar_split`]): on from `fusion_new`, flagging only, and
+    /// then it costs one fixed table and one prediction per applied plot of a radar-only track.
+    /// [`fusion_set_radar_split`] turns it off, or on with freeing.
     split: Option<SplitState>,
     /// Per (key, radar): the time of that radar's newest plot the track took. A radar gives one
     /// plot per aircraft per scan, so a candidate of that radar whose latest plot is in a scan the
@@ -1162,7 +1162,7 @@ fn fusion_new_profile(
         hold_run_max: MAX_ASSOC_TRACKS,
         codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
         codes_max: CODE_RECORDS_MAX,
-        split: None,
+        split: Some(split_state_new(false)),
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
@@ -3971,18 +3971,29 @@ pub struct SplitStats {
 /// [`crate::types::O_RADARS_SPLIT`] on a radar-only track whose radars' plots lie apart, and
 /// changes nothing else. With `free_plots` as well, the plots of the later radar of a flagged
 /// track are not offered to that track in association and stay free, so that radar's own
-/// candidate can form; no other gate or assignment changes. Both are off by default and nothing
-/// in the crate turns them on. Off, the detector's table is dropped and the output is as if it
+/// candidate can form; no other gate or assignment changes. The flag is on from `fusion_new`;
+/// freeing is off unless asked for. Off, the detector's table is dropped and the output is as if it
 /// never existed. Call before any plot is fed.
 pub fn fusion_set_radar_split(f: &mut Fusion, on: bool, free_plots: bool) {
-    f.split = on.then(|| SplitState {
+    f.split = on.then(|| split_state_new(free_plots));
+}
+
+fn split_state_new(free_plots: bool) -> SplitState {
+    SplitState {
         table: FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2)),
         free_plots,
         onsets: 0,
         evicted: 0,
         table_full: 0,
         freed_plots: 0,
-    });
+    }
+}
+
+/// Bytes the radars-split detector's table holds (zero with it off), from its slot size.
+pub fn fusion_split_bytes(f: &Fusion) -> usize {
+    f.split.as_ref().map_or(0, |s| {
+        s.table.slots.len() * core::mem::size_of_val(&s.table.slots[..1])
+    })
 }
 
 /// The radars-split detector's counters.
