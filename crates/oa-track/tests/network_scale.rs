@@ -29,8 +29,24 @@ use oa_track::fusion_params::{
 };
 use oa_track::radar::{polar_of, radar_geom, RadarPlot, RadarSite, FT_M, NONE_CODE};
 use oa_track::{output_new, tracker_live, TrackOutput, DEFAULT_CONFIG, NO_ADDR};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+
+thread_local! {
+    /// Design B with the calibrated join and the may-be-two group (row w1-10), for the starvation
+    /// tests that have a `b_on_` twin. Off unless that twin sets it; per test thread.
+    static DESIGN_B: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Turns design B and the may-be-two group on in `f` when the thread's switch is set.
+fn design_b(f: &mut oa_track::fusion::Fusion) {
+    if DESIGN_B.with(Cell::get) {
+        oa_track::fusion::fusion_set_local_tracks(f, true, 400.0);
+        oa_track::fusion::fusion_set_local_calibrated(f, 8, 0.25 * 1852.0);
+        oa_track::fusion::fusion_set_local_maybe(f);
+    }
+}
 
 /// The 543-site fusions reserve about 7 GB each; the tests that build one take turns.
 static HEAVY: Mutex<()> = Mutex::new(());
@@ -525,6 +541,7 @@ fn two_unit_scans(crafts: &[Craft], b_offset_ns: i64, t_end_s: i64, scans: i64) 
         }
     }
     let mut f = network_fusion(&w.sites, true, 4096);
+    design_b(&mut f);
     let mut out = big_output();
     drive(&mut f, &w, &plots, t_end_s, &mut out);
     TwoUnitRun {
@@ -789,6 +806,7 @@ struct Noisy {
 fn noisy_run(flights: &[Flight]) -> Noisy {
     let w = world(64, 8);
     let mut f = network_fusion(&w.sites, true, 4096);
+    design_b(&mut f);
     let (plots, _) = world_plots(&w, flights, &|_, _| false);
     let mut out = big_output();
     drive(&mut f, &w, &plots, NOISY_END_S, &mut out);
@@ -845,6 +863,49 @@ fn starvation_noisy_twins_are_not_starved_of_plots() {
             TWIN_GAP_MAX_NS / NS
         );
     }
+}
+
+/// The three starvation tests with design B and the may-be-two group on, their limits unchanged.
+/// The noisy one takes the seeds that have twins with it off, so both runs see the same seeds.
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, design B and may-be-two on: run on GitHub with --ignored"]
+fn b_on_twins_of_one_aircraft_are_not_starved_of_plots() {
+    DESIGN_B.with(|d| d.set(true));
+    starvation_twins_of_one_aircraft_are_not_starved_of_plots();
+}
+
+// REQ: OA-TRK-076, OA-TRK-175
+#[test]
+#[ignore = "known limit, design B and may-be-two on: run on GitHub with --ignored"]
+fn b_on_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
+    DESIGN_B.with(|d| d.set(true));
+    starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes();
+}
+
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, design B and may-be-two on: run on GitHub with --ignored"]
+fn b_on_noisy_twins_are_not_starved_of_plots() {
+    let seeds = twin_seeds();
+    DESIGN_B.with(|d| d.set(true));
+    // Every seed is run and every failure listed, to compare with the run that stops at the first.
+    let mut bad = Vec::new();
+    for seed in seeds {
+        let (x, y) = scatter_start(seed);
+        let r = noisy_run(&[noisy_flight(x, y)]);
+        let g = internal_gaps(&r.assign);
+        let worst = g.values().map(|v| v.0).fold(0, i64::max);
+        if worst > TWIN_GAP_MAX_NS {
+            bad.push(format!(
+                "seed {seed}: {} keys, longest gap {:.1} s, limit {} s",
+                g.len(),
+                worst as f64 / 1e9,
+                TWIN_GAP_MAX_NS / NS
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// The noisy twin and pair runs: per seed the keys and their longest gaps for one aircraft; for

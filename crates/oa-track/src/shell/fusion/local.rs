@@ -906,6 +906,22 @@ pub(super) fn local_pass(f: &mut Fusion, now_ns: i64) {
     f.local = Some(st);
 }
 
+/// Whether the may-be-two group is on.
+pub(super) fn local_has_maybe(st: &LocalState) -> bool {
+    st.maybe.is_some()
+}
+
+/// A pass now whatever the time since the last, which then counts as the last: the next one is a
+/// [`LOCAL_PASS_NS`] after it.
+pub(super) fn local_pass_forced(f: &mut Fusion, now_ns: i64) {
+    let Some(mut st) = f.local.take() else {
+        return;
+    };
+    st.last_pass_ns = now_ns;
+    run_pass(f, &mut st, now_ns);
+    f.local = Some(st);
+}
+
 fn run_pass(f: &mut Fusion, st: &mut LocalState, now_ns: i64) {
     let tracker = &f.tracker;
     st.table.retain(|k, _| tracker_has_key(tracker, *k));

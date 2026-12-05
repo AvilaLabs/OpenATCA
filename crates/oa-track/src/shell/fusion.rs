@@ -127,7 +127,10 @@ pub use local::{
     fusion_set_local_registered, fusion_set_local_tracks, CalStats, CountStats, CoverFn,
     LocalStats, MaybeStats, MAYBE_EDGES_MAX, MAYBE_GROUP_MAX,
 };
-use local::{local_bias_cov, local_note_owner, local_note_plot, local_pass, local_withholds};
+use local::{
+    local_bias_cov, local_has_maybe, local_note_owner, local_note_plot, local_pass,
+    local_pass_forced, local_withholds,
+};
 
 /// Association rule of the run: exact global nearest neighbour, or the plain nearest neighbour
 /// of the baseline.
@@ -3595,6 +3598,33 @@ struct Ev {
 }
 
 fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out: &mut TrackOutput) {
+    // With the may-be-two group on, a track confirmed in this bucket is seen by the group pass
+    // before the bucket ends, so the pair is in the table on the first cycle the nets see both
+    // tracks (the pass otherwise waits for the next plots, up to a second later).
+    let confirmed = f
+        .local
+        .as_ref()
+        .is_some_and(|l| local_has_maybe(l))
+        .then(|| crate::tracker_counts(&f.tracker).1);
+    process_bucket_inner(f, adsb, plots, out);
+    if let Some(before) = confirmed {
+        if crate::tracker_counts(&f.tracker).1 > before {
+            let now = plots
+                .iter()
+                .map(|p| p.plot.time_ns)
+                .max()
+                .unwrap_or(i64::MIN);
+            local_pass_forced(f, now);
+        }
+    }
+}
+
+fn process_bucket_inner(
+    f: &mut Fusion,
+    adsb: &[Measurement],
+    plots: &[PendPlot],
+    out: &mut TrackOutput,
+) {
     f.stats.reg_clamped = f.reg.iter().map(|r| r.clamped).sum();
     f.stats.processed += (adsb.len() + plots.len()) as u64;
     // Group plots by radar, keeping time order, in each radar's scratch.

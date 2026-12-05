@@ -398,6 +398,9 @@ struct Seen {
     tag_last: usize,
     drawn_max: usize,
     tag_max: usize,
+    /// The second the first group was in the table, and the second after the last one.
+    first_group_s: i64,
+    last_group_s: i64,
 }
 
 #[derive(Default)]
@@ -660,6 +663,12 @@ fn run(c: Cell, seed: u64, mode: Mode) -> Res {
             seen.groups = oa_track::fusion::fusion_maybe_pairs(&f, &keys, &mut groups);
             seen.groups_max = seen.groups_max.max(seen.groups);
             seen.group_cycles += u64::from(seen.groups > 0);
+            if seen.groups > 0 {
+                if seen.first_group_s == 0 {
+                    seen.first_group_s = sec;
+                }
+                seen.last_group_s = sec;
+            }
             // Targets drawn: live tracks not shown under another; `2AC?` on the presenters.
             let fl = |r: &Row| flags_of.get(&r.addr).copied().unwrap_or(0);
             let drawn = rows.iter().filter(|r| fl(r) & O_SHOWN_UNDER == 0).count();
@@ -1028,28 +1037,43 @@ fn the_truth_run_of_a_descent_warns_before_it_reaches_the_floor() {
 }
 
 // Row w1-10: the tracker's own may-be-two groups give the table, as the session's setting does.
-// Seed 3 is a seed on which the two tracks of the one aircraft are still a group at the end.
+// The pair is in the table on the first cycle both tracks reach the nets, so one aircraft never
+// alerts against itself, not even for one cycle. Per seed: (cycles in a group, the second the
+// group first held, the second it last held, targets drawn and `2AC?` tags at the end). A group
+// that ends at 202 s, 286 s or 282 s is the two tracks joining into one untagged target, 168, 252
+// and 248 s after it formed.
 // REQ: OA-CA-015
 #[test]
-fn one_aircraft_seen_by_two_radars_is_one_tagged_target_with_one_instant_of_self_alert() {
+fn one_aircraft_seen_by_two_radars_never_alerts_against_itself() {
     let c = Cell {
         sc: Sc::Level,
         pair: (8, 9),
         vis: [3, 0],
     };
-    let r = run(c, 3, Mode::Maybe);
-    // One target drawn and one `2AC?` at the end; the group held for 265 of the cycles.
-    assert_eq!((r.seen.drawn_last, r.seen.tag_last), (1, 1));
-    assert_eq!((r.seen.groups_max, r.seen.group_cycles), (1, 265));
-    // The table kept the pair from being evaluated in those 265 cycles, with no row refused.
-    assert_eq!((r.skipped, r.refused), (265, 0));
-    // The gap against the aim of no self alert: in the cycle before the group exists, 35 s, the
-    // two tracks alert against each other and the alert ends in the same cycle. The tracker
-    // without the groups (`Mode::Plain`) has no alert, as it joins them at once.
-    let ca: Vec<(f64, f64, u8)> = r.ca.iter().map(|a| (a.start_s, a.end_s, a.kind)).collect();
-    assert_eq!(ca, vec![(35.0, 35.0, 0)]);
-    assert!(run(c, 3, Mode::Plain).ca.is_empty());
-    assert!(r.ms.is_empty());
+    let want = [
+        (168, 35, 202, 1, 0),
+        (168, 35, 202, 1, 0),
+        (266, 35, 300, 1, 1),
+        (252, 35, 286, 1, 0),
+        (248, 35, 282, 1, 0),
+        (266, 35, 300, 1, 1),
+    ];
+    for (seed, w) in (1..=6u64).zip(want) {
+        let r = run(c, seed, Mode::Maybe);
+        assert!(r.ca.is_empty(), "seed {seed}");
+        assert!(r.ms.is_empty(), "seed {seed}");
+        assert_eq!(r.refused, 0, "seed {seed}");
+        assert_eq!(r.skipped, w.0, "seed {seed}");
+        let got = (
+            r.seen.group_cycles,
+            r.seen.first_group_s,
+            r.seen.last_group_s,
+            r.seen.drawn_last,
+            r.seen.tag_last,
+        );
+        assert_eq!(got, w, "seed {seed}");
+        assert!(run(c, seed, Mode::Plain).ca.is_empty(), "seed {seed}");
+    }
 }
 
 // REQ: OA-MSAW-010

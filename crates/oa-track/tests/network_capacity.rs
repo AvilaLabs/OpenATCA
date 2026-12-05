@@ -530,8 +530,13 @@ fn capacity_fusion(sites: &[oa_track::radar::RadarSite], forensics: bool) -> Fus
     if mode > 0 {
         oa_track::fusion::fusion_set_radar_split(&mut f, true, mode == 2);
     }
-    if mode == 3 {
+    if mode >= 3 {
         oa_track::fusion::fusion_set_local_tracks(&mut f, true, 400.0);
+    }
+    // Mode 4: design B with the calibrated join and the may-be-two group (row w1-10).
+    if mode == 4 {
+        oa_track::fusion::fusion_set_local_calibrated(&mut f, 8, 0.25 * 1852.0);
+        oa_track::fusion::fusion_set_local_maybe(&mut f);
     }
     f
 }
@@ -880,6 +885,16 @@ fn capacity_5000_targets_with_64_radars() {
 fn full_capacity_10500_targets_with_64_radars() {
     let (audit, run) = run_case(10_500, 180, &[72, 120, 180]);
     assert_run(10_500, &audit, &run, &report(10_500, 180, &audit, &run));
+}
+
+/// [`full_capacity_10500_targets_with_64_radars`] with design B and the may-be-two group on
+/// (`SPLIT_MODE` 4), its limits unchanged. Run it alone, as the mode is shared by the file.
+// REQ: OA-TRK-291, OA-TRK-419
+#[test]
+#[ignore = "known limit, design B and may-be-two on: run alone, on GitHub, with --ignored"]
+fn capacity_10500_targets_64_radars_design_b_maybe_two() {
+    SPLIT_MODE.store(4, std::sync::atomic::Ordering::Relaxed);
+    full_capacity_10500_targets_with_64_radars();
 }
 
 /// The report of every size and each radar flight with more than one key, for reading; it
