@@ -189,12 +189,9 @@ pub fn store_add_with(
         // An address whose rows `store_reset` cleared and that has none yet is not known: it counts
         // for no address of the table, as it would not in a store built from nothing.
         let known = store.by_addr.get(&addr).is_some_and(|v| !v.t_ns.is_empty());
-        if !known && store.by_addr.len() >= caps.addresses {
-            store_drop_unused(store);
-            if store.by_addr.len() >= caps.addresses {
-                st.address_table_full += 1;
-                continue;
-            }
+        if !known && !room_for_address(store, caps) {
+            st.address_table_full += 1;
+            continue;
         }
         let v = store.by_addr.entry(addr).or_default();
         if v.t_ns.len() >= caps.rows_per_address {
@@ -221,6 +218,16 @@ pub fn store_add_with(
         st.kept += 1;
     }
     Ok(st)
+}
+
+/// Whether the table has room for one more address, taking out the addresses with no rows first
+/// when it has none.
+fn room_for_address(store: &mut RowStore, caps: &StoreCaps) -> bool {
+    if store.by_addr.len() < caps.addresses {
+        return true;
+    }
+    store_drop_unused(store);
+    store.by_addr.len() < caps.addresses
 }
 
 /// Empties the store of its rows for the next frame but keeps the room its columns grew to, so the
@@ -528,21 +535,8 @@ mod tests {
         assert_eq!(store_finish(&mut s), 1);
     }
 
-    /// A pseudo-random sequence for the frames below.
-    fn next(state: &mut u64) -> u64 {
-        *state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        *state >> 33
-    }
-
-    /// The columns of one random frame: rows over a pool of addresses, out of time order, some
-    /// before the window, some with a bad identity, a bad speed or no altitude.
-    #[allow(clippy::type_complexity)]
-    fn random_frame(
-        state: &mut u64,
-        pool: u64,
-    ) -> Vec<(
+    /// One row of a random frame, a value for each column of [`RowColumns`] in turn.
+    type Raw = (
         i64,
         u32,
         u16,
@@ -557,7 +551,19 @@ mod tests {
         i16,
         u16,
         i64,
-    )> {
+    );
+
+    /// A pseudo-random sequence for the frames below.
+    fn next(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *state >> 33
+    }
+
+    /// The columns of one random frame: rows over a pool of addresses, out of time order, some
+    /// before the window, some with a bad identity, a bad speed or no altitude.
+    fn random_frame(state: &mut u64, pool: u64) -> Vec<Raw> {
         let n = next(state) % 60;
         (0..n)
             .map(|_| {
@@ -584,45 +590,8 @@ mod tests {
             .collect()
     }
 
-    fn add_frame(
-        store: &mut RowStore,
-        rows: &[(
-            i64,
-            u32,
-            u16,
-            i64,
-            u8,
-            i32,
-            i32,
-            f32,
-            f32,
-            f64,
-            f32,
-            i16,
-            u16,
-            i64,
-        )],
-        caps: &StoreCaps,
-    ) -> StoreStats {
-        let col = |f: fn(
-            &(
-                i64,
-                u32,
-                u16,
-                i64,
-                u8,
-                i32,
-                i32,
-                f32,
-                f32,
-                f64,
-                f32,
-                i16,
-                u16,
-                i64,
-            ),
-        ) -> i64|
-         -> Vec<i64> { rows.iter().map(f).collect() };
+    fn add_frame(store: &mut RowStore, rows: &[Raw], caps: &StoreCaps) -> StoreStats {
+        let col = |f: fn(&Raw) -> i64| -> Vec<i64> { rows.iter().map(f).collect() };
         let t_ns = col(|r| r.0);
         let addr: Vec<u32> = rows.iter().map(|r| r.1).collect();
         let ident: Vec<u16> = rows.iter().map(|r| r.2).collect();
@@ -670,7 +639,7 @@ mod tests {
         for (caps, pool) in [(STORE_CAPS, 30u64), (small, 30), (small, 8), (small, 100)] {
             let mut state = 0x5eed_u64 ^ pool;
             let mut kept = RowStore::default();
-            let (mut refused, mut shrank, mut regrown) = (0u64, false, false);
+            let (mut refused, mut table_full, mut shrank, mut regrown) = (0u64, 0u64, false, false);
             let mut reserved = 0usize;
             for frame in 0..300 {
                 let rows = random_frame(&mut state, pool);
@@ -688,6 +657,7 @@ mod tests {
                     "frame {frame}, caps {caps:?}"
                 );
                 refused += got.address_table_full + got.address_rows_full;
+                table_full += got.address_table_full;
                 let now = store_reserved_bytes(&kept);
                 shrank |= now < reserved;
                 regrown |= now > reserved;
@@ -699,6 +669,10 @@ mod tests {
                 "{caps:?} {pool}"
             );
             assert!(shrank && regrown, "{caps:?} {pool}");
+            assert!(
+                caps.addresses == STORE_CAPS.addresses || table_full > 0 || pool < 12,
+                "{caps:?} {pool}"
+            );
         }
     }
 
@@ -727,5 +701,33 @@ mod tests {
         store_drop_unused(&mut kept);
         assert_eq!(store_addresses(&kept), 0);
         assert_eq!(store_reserved_bytes(&kept), 0);
+    }
+
+    // The room is the sum of every column's capacity times its element: ten of each is 47 bytes a
+    // row (the thirteen columns) and 8 more for the reacquired time.
+    // REQ: OA-DSP-099
+    #[test]
+    fn the_room_of_a_store_is_every_columns_capacity_times_its_element() {
+        let mut s = RowStore::default();
+        let ten = |n: usize| AddrRows {
+            t_ns: Vec::with_capacity(n),
+            ident: Vec::with_capacity(n),
+            ident_ns: Vec::with_capacity(n),
+            meas_lag_ms: Vec::with_capacity(n),
+            ident_conflict: Vec::with_capacity(n),
+            lat_e7: Vec::with_capacity(n),
+            lon_e7: Vec::with_capacity(n),
+            alt_ft: Vec::with_capacity(n),
+            r95_m: Vec::with_capacity(n),
+            gs_dkt: Vec::with_capacity(n),
+            track_ddeg: Vec::with_capacity(n),
+            vrate_fpm: Vec::with_capacity(n),
+            flags: Vec::with_capacity(n),
+            reacq_t: Vec::with_capacity(n),
+        };
+        s.by_addr.insert(1, ten(10));
+        assert_eq!(store_reserved_bytes(&s), 10 * (47 + 8));
+        s.by_addr.insert(2, ten(3));
+        assert_eq!(store_reserved_bytes(&s), 13 * (47 + 8));
     }
 }
