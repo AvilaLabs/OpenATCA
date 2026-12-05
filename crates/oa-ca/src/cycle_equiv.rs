@@ -1210,6 +1210,10 @@ fn the_window_of_a_track_that_is_not_fast_holds_every_pair_it_finds_and_no_more_
             let search = crate::grid::slow_search_radius(st, vi, ri, vslow, rslow, weight(i));
             let wide = crate::grid::cheap_radius(st, vi, vslow, ri, rslow);
             assert!(search <= wide, "{seed}: {search} over {wide}");
+            // The radius is exactly twice the weight and the horizontal minimum, the flat
+            // test's margin and the slack, or the old one where that is less.
+            let own = (2.0 * weight(i) + st.h_max_m) * 1.02 * (1.0 + 1e-9);
+            assert_eq!(search, wide.min(own), "{seed}");
             tighter += u64::from(search < wide);
             for &j in &slow {
                 if i == j {
