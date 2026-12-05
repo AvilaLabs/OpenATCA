@@ -4067,7 +4067,17 @@ mod tests {
             .expect("the resync report must have a representable state");
         assert_eq!(out.lat_e7[i], expected.lat_e7);
         assert_eq!(out.lon_e7[i], expected.lon_e7);
-        assert_eq!(out.pos_cov_m2[i], expected.pos_cov_m2);
+        // The report is 0.1 degrees (about 11.1 km) off the applied path, so the resync is held as
+        // an unconfirmed move (OA-TRK-342, RT-239): the row carries the flag and its position
+        // covariance is widened until its 95% radius covers the old path. Re-recorded on 5 Dec
+        // with Connor's approval from the filter's own [25, 0, 25]; about 11.19 km at 95%.
+        assert_ne!(
+            out.flags[i] & O_MOVE_UNCONFIRMED,
+            0,
+            "the resync row is an unconfirmed move"
+        );
+        assert_eq!(out.pos_cov_m2[i], [20_905_362.0, 0.0, 20_905_362.0]);
+        assert!(r95_m(&out.pos_cov_m2[i]) > 11_100.0);
         assert_eq!(out.vel_cov_m2s2[i], expected.vel_cov_m2s2);
         assert_eq!(out.mu_h[i], expected.mu_h);
 
