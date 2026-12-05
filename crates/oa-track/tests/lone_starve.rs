@@ -19,8 +19,8 @@ use network_world::*;
 use oa_geo::aeqd::{project, unproject};
 use oa_sensorsim::prng::Rng;
 use oa_track::fusion::{
-    fusion_advance, fusion_assign_log, fusion_config, fusion_forensics, fusion_new_network,
-    fusion_plots_for_sensor, fusion_stats, fusion_tracker, fusion_tracker_config,
+    fusion_advance, fusion_config, fusion_forensics, fusion_new_network, fusion_plots_for_sensor,
+    fusion_stats, fusion_tracker, fusion_tracker_config,
 };
 use oa_track::radar::{polar_of, radar_geom, RadarPlot, FT_M, NONE_CODE};
 use oa_track::{output_clear, tracker_live, tracker_predict, DEFAULT_CONFIG, NO_ADDR};
@@ -178,14 +178,8 @@ fn run(geom: &str, seed: u64, end_s: i64, window: i64, verbose: bool) -> Hidden 
             7 => "INIT",
             _ => "?",
         };
-        let log = fusion_assign_log(&f);
-        let mut keys_by_t: std::collections::BTreeMap<(i64, u16), u32> = Default::default();
-        for i in 0..log.key.len() {
-            keys_by_t.insert((log.t_ns[i], 0), log.key[i]);
-        }
-        let _ = keys_by_t;
         report += "plot rows (t radar action selected cost alternate cost ambiguous hold_run held forced):\n";
-        let mut shown = |lo: i64, hi: i64, report: &mut String| {
+        let shown = |lo: i64, hi: i64, report: &mut String| {
             for i in 0..fo.t_ns.len() {
                 let ts = fo.t_ns[i] / NS;
                 if ts >= lo && ts <= hi {
@@ -253,9 +247,10 @@ fn lone_aircraft_gaps() {
             last += h.last_dup;
         }
         msg += &format!(
-            "HIDDEN {geom} {a}-{b}: {} of {}: {hidden:?}\n",
+            "HIDDEN {geom} {a}-{b}: {} of {}: {hidden:?}; DUP runs {dup_runs} seconds {dups} mean last {}\n",
             hidden.len(),
-            b - a + 1
+            b - a + 1,
+            last / dup_runs.max(1) as i64
         );
     }
     if let Ok(list) = std::env::var("SEEDS") {
