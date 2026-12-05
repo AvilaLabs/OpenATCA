@@ -52,7 +52,7 @@
 //! The per-key bookkeeping is two fixed-capacity hash tables (`fixed_map.rs`, [`KEY_TABLE_SLOTS`]
 //! slots each, made at start); the tracker allocates nothing after construction.
 
-use crate::fusion_params::BIRTH_DEDUPE;
+use crate::fusion_params::BIRTH_MODE;
 use core::ops::{Deref, DerefMut};
 
 use oa_geo::aeqd::{frame_new, project, unproject, Frame};
@@ -418,6 +418,10 @@ pub struct FusionStats {
     pub cand_confirmed: u64,
     /// Measurement only: candidates whose plots went to a young track of another radar.
     pub birth_deduped: u64,
+    /// Measurement only: delayed joins linked, merged after 3 agreeing scans, and broken.
+    pub links_made: u64,
+    pub links_merged: u64,
+    pub links_broken: u64,
     pub cand_expired: u64,
     /// Legacy aggregate: unassigned plots whose candidate conversion returned any `RadarError`.
     /// The name is retained for output compatibility; reason-specific counts are in the two
@@ -929,6 +933,9 @@ pub struct Fusion {
     recent_radars: std::collections::BTreeMap<u32, std::collections::VecDeque<u16>>,
     /// Measurement only: the decision time of each radar-only track's birth.
     born_ns: std::collections::BTreeMap<u32, i64>,
+    /// Measurement only: delayed joins (design B) and the keys merged away.
+    links: Vec<Link>,
+    merged_away: std::collections::BTreeSet<u32>,
     /// Per radar-only track: each radar's run of Mode 3/A codes on the plots the track took, for
     /// the code-conflict flag ([`crate::code_conflict`]). At most [`CODE_RECORDS_MAX`] records
     /// whatever the track capacity (about 0.8 MB); records of ended tracks are dropped when the
@@ -1165,6 +1172,8 @@ fn fusion_new_profile(
         hold_run_max: MAX_ASSOC_TRACKS,
         recent_radars: std::collections::BTreeMap::new(),
         born_ns: std::collections::BTreeMap::new(),
+        links: Vec::new(),
+        merged_away: std::collections::BTreeSet::new(),
         codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
         codes_max: CODE_RECORDS_MAX,
         plot_scan: (0..plot_scan_maps)
@@ -2034,6 +2043,9 @@ fn tracks_at_within(
         .take(MAX_ASSOC_TRACKS)
         .enumerate()
     {
+        if f.merged_away.contains(&key) {
+            continue;
+        }
         if filter {
             if let Some(Some(place)) = f
                 .snap
@@ -3410,6 +3422,7 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         );
         f.hold_run.remove(&(key, r8));
         note_recent_radar(f, key, r8);
+        link_observe(f, key, p, radar);
         let resid = (f.cfg.registration && reg_eligible(f, key, &info.row, p))
             .then(|| residual_for(f, radar, &info.row, p))
             .flatten();
@@ -3656,19 +3669,101 @@ fn positions_agree(f: &Fusion, a: u32, b: u32, t_ns: i64, range_m: f64) -> bool 
 }
 
 fn chi2_agree(x: (i32, i32, [f32; 3]), y: (i32, i32, [f32; 3]), range_m: f64) -> bool {
-    let m_per_e7 = 0.011_119_5;
-    let north = f64::from(y.0 - x.0) * m_per_e7;
-    let east = f64::from(y.1 - x.1) * m_per_e7 * (f64::from(x.0) * 1e-7).to_radians().cos();
     let bias = 2.0
         * (REG_PRIOR_SIGMA_RANGE_M.powi(2)
             + (range_m * REG_PRIOR_SIGMA_AZ_DEG.to_radians()).powi(2));
+    chi2_gate(x, y, bias, 18.4)
+}
+
+/// Whether two positions agree within their covariances plus `bias` (m2, on each axis) at the
+/// chi-square `gate`.
+fn chi2_gate(x: (i32, i32, [f32; 3]), y: (i32, i32, [f32; 3]), bias: f64, gate: f64) -> bool {
+    let m_per_e7 = 0.011_119_5;
+    let north = f64::from(y.0 - x.0) * m_per_e7;
+    let east = f64::from(y.1 - x.1) * m_per_e7 * (f64::from(x.0) * 1e-7).to_radians().cos();
     let c = |i: usize| f64::from(x.2[i]) + f64::from(y.2[i]);
     let (cee, cen, cnn) = (c(0) + bias, c(1), c(2) + bias);
     let det = cee * cnn - cen * cen;
     if det <= 0.0 {
         return false;
     }
-    (cnn * east * east - 2.0 * cen * east * north + cee * north * north) / det <= 18.4
+    (cnn * east * east - 2.0 * cen * east * north + cee * north * north) / det <= gate
+}
+
+/// Position variance of a radar's registration bias at `range_m`: its estimate's variance once
+/// the radar has registered residuals, the prior where it has not.
+fn bias_var(f: &Fusion, radar: usize, range_m: f64) -> f64 {
+    let (vr, va) = match f.reg.get(radar) {
+        Some(r) if f.cfg.registration && r.used >= 10 => (r.var_range_m2, r.var_az_deg2),
+        _ => (
+            REG_PRIOR_SIGMA_RANGE_M.powi(2),
+            REG_PRIOR_SIGMA_AZ_DEG.powi(2),
+        ),
+    };
+    vr + (range_m * va.max(0.0).sqrt().to_radians()).powi(2)
+}
+
+/// Measurement only: a delayed join of two radar-only tracks of one aircraft (design B).
+#[derive(Debug, Clone, Copy)]
+struct Link {
+    a: u32,
+    b: u32,
+    agree_a: u8,
+    agree_b: u8,
+    /// 0 linked, 1 merged (b is left out of the association), 2 broken for good.
+    state: u8,
+}
+
+/// Measurement only: after a plot of `radar` is applied to `key`, tests its link, if any. Inside
+/// the gate the plot counts for its side; outside it the link is broken for good; 3 agreeing plots
+/// of each side merge the pair.
+fn link_observe(f: &mut Fusion, key: u32, p: &RadarPlot, radar: usize) {
+    for i in 0..f.links.len() {
+        let Some(l) = f.links.get(i).copied() else {
+            continue;
+        };
+        if l.state != 0 || (l.a != key && l.b != key) {
+            continue;
+        }
+        let (Ok((ra, _, _)), Ok((rb, _, _))) = (
+            tracker_predict_checked(&f.tracker, l.a, p.time_ns),
+            tracker_predict_checked(&f.tracker, l.b, p.time_ns),
+        ) else {
+            continue;
+        };
+        let other = if key == l.a { l.b } else { l.a };
+        let other_radar = f
+            .recent_radars
+            .get(&other)
+            .and_then(|q| q.back())
+            .map_or(radar, |r| usize::from(*r));
+        let bias = bias_var(f, radar, p.range_m) + bias_var(f, other_radar, p.range_m);
+        let inside = chi2_gate(
+            (ra.lat_e7, ra.lon_e7, ra.pos_cov_m2),
+            (rb.lat_e7, rb.lon_e7, rb.pos_cov_m2),
+            bias,
+            9.21,
+        );
+        let Some(l) = f.links.get_mut(i) else {
+            continue;
+        };
+        if !inside {
+            l.state = 2;
+            f.stats.links_broken += 1;
+            continue;
+        }
+        if key == l.a {
+            l.agree_a = l.agree_a.saturating_add(1);
+        } else {
+            l.agree_b = l.agree_b.saturating_add(1);
+        }
+        if l.agree_a >= 3 && l.agree_b >= 3 {
+            l.state = 1;
+            let b = l.b;
+            f.merged_away.insert(b);
+            f.stats.links_merged += 1;
+        }
+    }
 }
 
 fn hold_note(f: &mut Fusion, key: u32, radar: u16, run: u8) {
@@ -5026,45 +5121,74 @@ fn copy_rows_from(src: &TrackOutput, from_ns: i64, except_key: Option<u32>, dst:
     }
 }
 
-/// Measurement only: an existing radar-only track of another radar, tentative or under 3 scans old,
-/// whose predicted position agrees with candidate `c` (chi-square 18.4). None if the candidate's
-/// radar has plots on that track (it would see two aircraft).
+/// Measurement only: the one existing radar-only track of another radar, tentative or under 3
+/// scans old, whose predicted position agrees with candidate `c` at chi-square 9.21 with the
+/// registration bias covariance (the prior where a radar is not registered). None if the
+/// candidate's radar has plots on that track (it would see two aircraft), or if any other young
+/// track or candidate of another radar is also inside the gate (ambiguity means two).
 fn young_twin(f: &Fusion, radar: usize, c: &Cand) -> Option<u32> {
     let n = usize::from(c.n);
     let m = c.meas.get(n.checked_sub(1)?)?;
     let site = f.sites.get(radar)?;
     let t = m.toa_ns;
-    let m_per_e7 = 0.011_119_5;
-    let dn = (f64::from(m.lat_e7) * 1e-7 - site.lat_deg) * 111_195.0;
-    let de =
-        (f64::from(m.lon_e7) * 1e-7 - site.lon_deg) * 111_195.0 * site.lat_deg.to_radians().cos();
-    let range = dn.hypot(de);
-    let _ = m_per_e7;
+    let range_of = |s: &RadarSite| {
+        let dn = (f64::from(m.lat_e7) * 1e-7 - s.lat_deg) * 111_195.0;
+        let de =
+            (f64::from(m.lon_e7) * 1e-7 - s.lon_deg) * 111_195.0 * s.lat_deg.to_radians().cos();
+        dn.hypot(de)
+    };
+    let own_bias = bias_var(f, radar, range_of(site));
     let young_ns = 3 * site.period_ns;
-    let mut best: Option<(u32, i64)> = None;
+    let mut inside: Vec<u32> = Vec::new();
     for (&k, &born) in &f.born_ns {
         if t.saturating_sub(born) > young_ns {
             continue;
         }
-        if f.recent_radars
-            .get(&k)
-            .is_some_and(|q| q.contains(&(radar as u16)))
-        {
+        let Some(q) = f.recent_radars.get(&k) else {
+            continue;
+        };
+        if q.contains(&(radar as u16)) {
             continue;
         }
+        let other = q.back().map_or(radar, |r| usize::from(*r));
+        let other_bias = f
+            .sites
+            .get(other)
+            .map_or(own_bias, |s| bias_var(f, other, range_of(s)));
         let Ok((row, _, _)) = tracker_predict_checked(&f.tracker, k, t) else {
             continue;
         };
-        if chi2_agree(
+        if chi2_gate(
             (row.lat_e7, row.lon_e7, row.pos_cov_m2),
             (m.lat_e7, m.lon_e7, m.pos_cov_m2),
-            range,
-        ) && best.is_none_or(|b| born < b.1)
-        {
-            best = Some((k, born));
+            own_bias + other_bias,
+            9.21,
+        ) {
+            inside.push(k);
         }
     }
-    best.map(|b| b.0)
+    let mut others = 0usize;
+    for c2 in &f.cands {
+        let n2 = usize::from(c2.n);
+        let Some(m2) = n2.checked_sub(1).and_then(|i| c2.meas.get(i)) else {
+            continue;
+        };
+        if c2.addr != NO_ADDR || usize::from(c2.radar) == radar || n2 == 0 {
+            continue;
+        }
+        let Some(s2) = f.sites.get(usize::from(c2.radar)) else {
+            continue;
+        };
+        if chi2_gate(
+            (m2.lat_e7, m2.lon_e7, m2.pos_cov_m2),
+            (m.lat_e7, m.lon_e7, m.pos_cov_m2),
+            own_bias + bias_var(f, usize::from(c2.radar), range_of(s2)),
+            9.21,
+        ) {
+            others += 1;
+        }
+    }
+    (inside.len() == 1 && others == 0).then(|| inside[0])
 }
 
 fn start_candidate(f: &mut Fusion, radar: usize, addr: u32, m: Measurement, label: u32, scan: i64) {
@@ -5106,15 +5230,20 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         (key, Some(serial))
     };
     let n = usize::from(c.n);
-    let (key, serial) = match (BIRTH_DEDUPE && c.addr == NO_ADDR)
+    let twin = (BIRTH_MODE != 0 && c.addr == NO_ADDR)
         .then(|| young_twin(f, radar, c))
-        .flatten()
-    {
-        Some(twin) => {
+        .flatten();
+    let (key, serial) = match twin {
+        Some(twin) if BIRTH_MODE == 1 => {
             f.stats.birth_deduped += 1;
             (twin, None)
         }
-        None => (key, serial),
+        _ => (key, serial),
+    };
+    let skip_before = if serial.is_none() && c.addr == NO_ADDR {
+        tracker_predict_checked(&f.tracker, key, i64::MAX).map_or(i64::MIN, |(_, _, last)| last)
+    } else {
+        i64::MIN
     };
     let before = tracker_stats(&f.tracker).capacity_refused;
     // The plots are replayed into a scratch table and only rows at or after the confirming
@@ -5125,6 +5254,9 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         let Some(mut m) = c.meas.get(i).copied() else {
             continue;
         };
+        if m.toa_ns < skip_before {
+            continue;
+        }
         m.addr = key;
         tracker_update(&mut f.tracker, &m, &mut f.scratch);
     }
@@ -5141,6 +5273,16 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         f.born_ns.insert(key, decision_ns);
     }
     f.stats.cand_confirmed += 1;
+    if let (Some(twin), 2) = (twin, BIRTH_MODE) {
+        f.stats.links_made += 1;
+        f.links.push(Link {
+            a: twin,
+            b: key,
+            agree_a: 0,
+            agree_b: 0,
+            state: 0,
+        });
+    }
     for _ in 0..n {
         note_recent_radar(f, key, c.radar);
     }

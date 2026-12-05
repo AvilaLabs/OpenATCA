@@ -358,5 +358,6 @@ pub const RESCUED_COST_FRACTION: f64 = 0.999;
 
 /// Measurement only: which release of a held plot is tried (0 starved track alone, 1 both tracks starved, 3 both starved and positions agree, 4 never).
 pub const RELEASE_VARIANT: u8 = 4;
-/// Measurement only: a radar-only candidate near a young track of another radar joins it.
-pub const BIRTH_DEDUPE: bool = true;
+/// Measurement only: 0 off, 1 a radar-only candidate near a young track of another radar joins it
+/// at birth, 2 it is linked to it and merged after 3 agreeing scans of each.
+pub const BIRTH_MODE: u8 = 1;
