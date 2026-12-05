@@ -11,8 +11,8 @@ mod common;
 
 use common::*;
 use oa_track::{
-    output_new, tracker_live, tracker_new, tracker_stats, tracker_update, Measurement,
-    TrackerConfig, DEFAULT_CONFIG,
+    output_len, output_new, tracker_live, tracker_moves_active, tracker_new, tracker_stats,
+    tracker_update, Measurement, TrackerConfig, DEFAULT_CONFIG, M_HAS_VEL, O_MOVE_UNCONFIRMED,
 };
 
 const S: i64 = 1_000_000_000;
@@ -103,11 +103,11 @@ fn forged_reports_under_a_real_address_cannot_keep_it_from_confirming() {
     );
 }
 
-/// Finding F6: five refused reports in a row re-anchor a confirmed track anywhere.
+/// Finding F6: five refused reports in a row that the aircraft could not have flown to restart a
+/// confirmed track, which is then held as an unconfirmed move and rolled back by the old path.
 // REQ: OA-TRK-342
 #[test]
-#[ignore = "security finding, open"]
-fn five_refused_reports_that_do_not_agree_never_re_anchor_a_confirmed_track() {
+fn five_refused_reports_that_do_not_agree_hold_the_restarted_track_as_a_move() {
     let cfg = big_config();
     let mut t = tracker_new(&cfg).unwrap();
     let mut out = output_new(cfg.out_capacity);
@@ -117,18 +117,62 @@ fn five_refused_reports_that_do_not_agree_never_re_anchor_a_confirmed_track() {
     }
     assert_eq!(tracker_stats(&t).confirmed, 1);
     let before = *tracker_stats(&t);
+    assert_eq!(tracker_moves_active(&t), 0);
     // Five reports, each some 700 km from the one before: none could have been flown to.
     for k in 1..=5 {
         let real = aircraft(REAL, 20.0 + f64::from(k), &mut rng);
         let f = displaced(&real, if k % 2 == 0 { 3.0 } else { -3.0 });
         tracker_update(&mut t, &f, &mut out);
+        let st = tracker_stats(&t);
+        if k < 5 {
+            assert_eq!((st.resyncs, st.moves_unconfirmed), (0, 0));
+        } else {
+            assert_eq!(st.resyncs - before.resyncs, 1);
+            assert_eq!(st.moves_unconfirmed - before.moves_unconfirmed, 1);
+        }
     }
-    let after = tracker_stats(&t);
-    assert_eq!(
-        after.resyncs, before.resyncs,
-        "re-anchored on forged reports"
-    );
-    assert_eq!(after.jump_rejected - before.jump_rejected, 5);
+    assert_eq!(tracker_moves_active(&t), 1);
+    let last = output_len(&out) - 1;
+    assert_ne!(out.flags[last] & O_MOVE_UNCONFIRMED, 0);
+    // The aircraft's own reports: the first is the old path's vote, the second rolls the move back.
+    for s in [26.0, 28.0] {
+        tracker_update(&mut t, &aircraft(REAL, s, &mut rng), &mut out);
+    }
+    let st = tracker_stats(&t);
+    assert_eq!(st.moves_rolled_back - before.moves_rolled_back, 1);
+    assert_eq!(tracker_moves_active(&t), 0);
+    let last = output_len(&out) - 1;
+    assert_eq!(out.flags[last] & O_MOVE_UNCONFIRMED, 0);
+    let man = Manoeuvre::straight(200.0, 45.0).at(28.0, 0.0, 0.0);
+    assert!(pos_err(&frame0(), &out, last, &man) < 500.0);
+}
+
+/// A restart after five refusals at a report the aircraft could have flown to since its last
+/// applied report (a long gap) is not held as a move.
+// REQ: OA-TRK-342
+#[test]
+fn five_refused_reports_that_are_possible_after_the_last_applied_one_restart_unmarked() {
+    let cfg = big_config();
+    let mut t = tracker_new(&cfg).unwrap();
+    let mut out = output_new(cfg.out_capacity);
+    let mut rng = Rng(3);
+    for s in 0..=20 {
+        tracker_update(&mut t, &aircraft(REAL, f64::from(s), &mut rng), &mut out);
+    }
+    let before = *tracker_stats(&t);
+    // 20 s on, five reports 6 km north or south of the track, 12 km from each other in 1 s: the
+    // gate refuses them, no two agree, each is within reach of the last applied report.
+    for k in 0..5 {
+        let real = aircraft(REAL, 28.0 + f64::from(k), &mut rng);
+        let mut f = displaced(&real, if k % 2 == 0 { 0.036 } else { -0.036 });
+        // No velocity: the speed rule judges the displacement alone.
+        f.flags &= !M_HAS_VEL;
+        tracker_update(&mut t, &f, &mut out);
+    }
+    let st = tracker_stats(&t);
+    assert_eq!(st.resyncs - before.resyncs, 1);
+    assert_eq!(st.moves_unconfirmed, before.moves_unconfirmed);
+    assert_eq!(tracker_moves_active(&t), 0);
 }
 
 /// Finding F7: one sensor's back-dated burst steps the clock back and drops every live track.

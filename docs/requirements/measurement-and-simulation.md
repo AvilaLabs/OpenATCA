@@ -432,7 +432,13 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   each plausible after the previous rejected one by the speed rule (`oa_adsb::jump_verdict`), and
   the last also plausible after the track's last applied position, the filter restarts at the
   last (counted as a resync). A run of forged reports that the aircraft could not have flown to
-  since its last applied report never re-anchors the track.
+  since its last applied report never re-anchors the track unmarked. The same holds for the
+  `RESYNC_AFTER` (5) refusals in a row, which need not agree with each other: when the report that
+  completes them is not plausible after the track's last applied position, a confirmed track
+  restarts there as an unconfirmed move (OA-TRK-347): counted in `resyncs` and in
+  `moves_unconfirmed`, its rows carry `O_MOVE_UNCONFIRMED` and the old path is kept as its rollback
+  point, until the track's next report decides it (OA-TRK-348), so a track that was truly lost
+  recovers on the second report and a forged place is rolled back by the genuine ones.
 - **OA-TRK-343** A confirmed track emits its row at every tick while it is alive, coasting or not: no row is
   withheld for its uncertainty. A row whose 95% horizontal uncertainty radius (the semi-major axis
   of the 95% ellipse of its position covariance, `r95_m_of`) is over `coast_max_r95_m` (926 m by
