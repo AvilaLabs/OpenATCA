@@ -57,6 +57,31 @@ def main(argv):
             f"\t{' '.join(f'{r:.3f}' for r in ratios)}\t{statistics.median(ratios):.3f}"
             f"\t{min(ratios):.3f}\t{max(ratios):.3f}"
         )
+    # A stage that the head splits into parts of its own (rows named "<stage>, <part>" that the base
+    # does not have) is compared as a whole: the head's stage plus its new parts, summed from their
+    # p50 and p99, against the base's stage.
+    extra = [n for n in side["head"][0] if n not in side["base"][0]]
+    for name in names:
+        parts = [n for n in extra if n.startswith(name + ", ")]
+        if not parts:
+            continue
+        b = [r[name] for r in side["base"]]
+        h = [
+            (
+                sum(r[x][0] for x in [name, *parts] if x in r),
+                sum(r[x][1] for x in [name, *parts] if x in r),
+            )
+            for r in side["head"]
+        ]
+        ratios = [hh[0] / bb[0] for bb, hh in zip(b, h) if bb[0] > 0]
+        print(
+            f"{name} (head: with its new parts)\t{statistics.median(x[0] for x in b):.0f}\t{statistics.median(x[1] for x in b):.0f}"
+            f"\t{statistics.median(x[0] for x in h):.0f}\t{statistics.median(x[1] for x in h):.0f}"
+            f"\t{' '.join(f'{r:.3f}' for r in ratios)}\t{statistics.median(ratios):.3f}"
+            f"\t{min(ratios):.3f}\t{max(ratios):.3f}"
+        )
+        for part in parts:
+            print(f"  {part}\t\t\t{statistics.median(r[part][0] for r in side['head'] if part in r):.0f}\t{statistics.median(r[part][1] for r in side['head'] if part in r):.0f}")
     same = True
     for k in range(1, n + 1):
         b, h = d / f"base-{k}", d / f"head-{k}"
