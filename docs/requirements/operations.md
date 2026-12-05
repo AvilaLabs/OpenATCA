@@ -179,6 +179,10 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   the status still `IncompleteRecord`. A poll with any other status resets the count. The alarm clears only on
   a fresh exact verification (OA-AUDIT-011), so a log truncated or rewritten with a stray byte left after it
   cannot stay `pending` for good.
+- **OA-AUDIT-014** The principal registry parser refuses a row that would be the 129th with
+  `TooManyPrincipals`, before it moves any entry, whether the id of that row sorts before, between or
+  after the ids already held, in both the V1 and the V2 format. A table of exactly 128 rows in any
+  order is accepted; the refusal never depends on where the extra id sorts.
 
 ## Release build (A1)
 

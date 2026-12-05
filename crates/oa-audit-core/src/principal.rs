@@ -205,6 +205,10 @@ pub fn parse_principal_registry(bytes: &[u8]) -> Result<PrincipalRegistry, Regis
             .position(|entry| entry.principal_id > principal_id)
             .unwrap_or(registry.len());
         let old_len = registry.len();
+        // Refuse before any shift: the copy writes one entry past the end of the table.
+        if old_len >= MAX_PRINCIPAL_REGISTRY_ROWS {
+            return Err(RegistryError::TooManyPrincipals);
+        }
         if index < old_len {
             let destination = index
                 .checked_add(1)
@@ -491,6 +495,117 @@ mod tests {
             parse_principal_registry(rows.get(..len).ok_or(RegistryError::BadHeaderOrFraming)?,),
             Err(RegistryError::TooManyPrincipals)
         );
+        Ok(())
+    }
+
+    /// Writes a registry of `count` rows into `buf`. Row `k` carries the id `scrambled(k)`, so the
+    /// base rows arrive out of order; row `count - 1` carries `last_id` when it is given.
+    fn build_registry(
+        buf: &mut [u8],
+        explicit_status: bool,
+        count: usize,
+        last_id: Option<u64>,
+    ) -> Result<usize, RegistryError> {
+        let header = if explicit_status {
+            PRINCIPAL_REGISTRY_V2_HEADER
+        } else {
+            PRINCIPAL_REGISTRY_V1_HEADER
+        };
+        let mut len = header.len();
+        buf.get_mut(..len)
+            .ok_or(RegistryError::TooLarge)?
+            .copy_from_slice(header);
+        for row in 0..count {
+            let id = match last_id {
+                Some(id) if row + 1 == count => id,
+                _ => scrambled_id(row),
+            };
+            let mut digits = [0_u8; 20];
+            let mut digit_count = 0;
+            let mut value = id;
+            while value > 0 {
+                let digit =
+                    u8::try_from(value % 10).map_err(|_| RegistryError::InvalidPrincipalId)?;
+                *digits
+                    .get_mut(digit_count)
+                    .ok_or(RegistryError::InvalidPrincipalId)? = b'0' + digit;
+                digit_count += 1;
+                value /= 10;
+            }
+            for digit in digits
+                .get(..digit_count)
+                .ok_or(RegistryError::InvalidPrincipalId)?
+                .iter()
+                .rev()
+            {
+                *buf.get_mut(len).ok_or(RegistryError::TooLarge)? = *digit;
+                len += 1;
+            }
+            let part: &[u8] = if explicit_status {
+                b"\tmonitor\tenabled\n"
+            } else {
+                b"\tmonitor\n"
+            };
+            let end = len + part.len();
+            buf.get_mut(len..end)
+                .ok_or(RegistryError::TooLarge)?
+                .copy_from_slice(part);
+            len = end;
+        }
+        Ok(len)
+    }
+
+    /// Even ids 12..=266 in a fixed order that is neither ascending nor descending (37 is
+    /// coprime with 128), so inserts land at the front, the middle and the back.
+    fn scrambled_id(row: usize) -> u64 {
+        (row as u64 * 37 % 128) * 2 + 12
+    }
+
+    // REQ: OA-AUDIT-014
+    #[test]
+    fn local_registry_accepts_exactly_the_full_table_of_unsorted_rows() -> Result<(), RegistryError>
+    {
+        for explicit_status in [false, true] {
+            let mut buf = [0_u8; MAX_PRINCIPAL_REGISTRY_BYTES];
+            let len = build_registry(&mut buf, explicit_status, MAX_PRINCIPAL_REGISTRY_ROWS, None)?;
+            let registry =
+                parse_principal_registry(buf.get(..len).ok_or(RegistryError::TooLarge)?)?;
+            assert_eq!(registry.len(), MAX_PRINCIPAL_REGISTRY_ROWS);
+            let mut expected = 12_u64;
+            for index in 0..MAX_PRINCIPAL_REGISTRY_ROWS {
+                let record = registry
+                    .entries
+                    .get(index)
+                    .ok_or(RegistryError::TooManyPrincipals)?;
+                assert_eq!(record.principal_id, expected);
+                assert_eq!(registry.lookup(expected), Some(*record));
+                expected += 2;
+            }
+        }
+        Ok(())
+    }
+
+    // REQ: OA-AUDIT-014
+    #[test]
+    fn local_registry_refuses_a_row_past_the_full_table_wherever_its_id_sorts(
+    ) -> Result<(), RegistryError> {
+        // 1 sorts before every base id, 139 between two of them, 1000 after all of them.
+        for explicit_status in [false, true] {
+            for extra in [1_u64, 139, 1000] {
+                let mut buf = [0_u8; MAX_PRINCIPAL_REGISTRY_BYTES];
+                let len = build_registry(
+                    &mut buf,
+                    explicit_status,
+                    MAX_PRINCIPAL_REGISTRY_ROWS + 1,
+                    Some(extra),
+                )?;
+                assert_eq!(
+                    parse_principal_registry(buf.get(..len).ok_or(RegistryError::TooLarge)?),
+                    Err(RegistryError::TooManyPrincipals),
+                    "extra id {extra}, explicit status {explicit_status}"
+                );
+            }
+        }
         Ok(())
     }
 }
