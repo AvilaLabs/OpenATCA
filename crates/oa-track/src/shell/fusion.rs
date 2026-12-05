@@ -946,6 +946,8 @@ pub struct Fusion {
     born_ns: std::collections::BTreeMap<u32, i64>,
     /// Measurement only: delayed joins (design B) and the keys merged away.
     links: Vec<Link>,
+    /// Measurement only: the newest Mode 3/A code seen on each key's plots.
+    key_code: std::collections::BTreeMap<u32, u16>,
     /// Measurement only: first late_ring refusals, (key, plot age since birth ms, newest update minus plot ms, how).
     late_log: Vec<(u32, i64, i64, u8)>,
     /// Measurement only: each radar's plots of the last 3 scans, (time, lat_e7, lon_e7).
@@ -1192,6 +1194,7 @@ fn fusion_new_profile(
         recent_radars: std::collections::BTreeMap::new(),
         born_ns: std::collections::BTreeMap::new(),
         links: Vec::new(),
+        key_code: std::collections::BTreeMap::new(),
         late_log: Vec::new(),
         recent_plots: Vec::new(),
         key_labels: std::collections::BTreeMap::new(),
@@ -4297,6 +4300,9 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             note_plot_scan(f, dj.key, e.radar, p.time_ns);
             refresh_expected(f, dj.key, p.time_ns);
             note_plot_code(f, dj.key, e.radar, &p);
+            if dj.m.ident != NO_IDENT {
+                f.key_code.insert(dj.key, dj.m.ident);
+            }
         }
     }
     f.evs = evs;
@@ -5504,8 +5510,9 @@ fn young_twin(f: &Fusion, radar: usize, c: &Cand) -> (Option<u32>, u8) {
         {
             return (None, 4);
         }
-        if m.ident != NO_IDENT && row.ident != NO_IDENT {
-            if m.ident != row.ident {
+        let track_code = f.key_code.get(&x.0).copied();
+        if let (true, Some(tc)) = (m.ident != NO_IDENT, track_code) {
+            if m.ident != tc {
                 return (None, 5);
             }
             equal_code = true;
@@ -5596,6 +5603,9 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
             continue;
         }
         m.addr = key;
+        if m.ident != NO_IDENT {
+            f.key_code.insert(key, m.ident);
+        }
         let late0 = tracker_stats(&f.tracker).late_ring;
         tracker_update(&mut f.tracker, &m, &mut f.scratch);
         f.stats.late_confirm += tracker_stats(&f.tracker).late_ring - late0;
