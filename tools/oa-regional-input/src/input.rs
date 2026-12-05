@@ -311,6 +311,10 @@ pub enum InputError {
     InvalidFeedState,
     SourceEventMismatch,
     SealedTimestamp,
+    /// A radar row of a version-2 recording that does not parse.
+    RadarBadRow,
+    /// A radar row over the protocol's line limit.
+    RadarRowTooLong,
 }
 // A7.2: cold enum, size guard waived; one parser result.
 

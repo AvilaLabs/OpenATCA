@@ -349,3 +349,70 @@ fn input_staging_reports_the_same_and_adds_the_radar_totals() {
     assert_eq!(lines[4], "END\t9\t1");
     fs::remove_dir_all(root).unwrap();
 }
+
+// A radar row that does not parse is set aside by its line and the run goes on: the first frame's
+// strip names it, the staged report lists it, and every other picture and the radar frames match
+// the run without it.
+// REQ: OA-REG-072
+#[test]
+fn a_bad_radar_row_is_set_aside_and_the_session_goes_on() {
+    let _serial = CLI_PROCESS_LOCK.lock().unwrap();
+    let root = scratch("aside");
+    let exe = install(&root);
+    let clean_text = v2_text(&digest());
+    // The bad row goes right after the sites row, which is line 2, so it is line 3.
+    let (head, tail) = clean_text.split_once("sites.tsv\n").unwrap();
+    let dirty_text = format!("{head}sites.tsv\nRADAR\tx\t1\t0\taabbcc\n{tail}");
+    let mut outs = Vec::new();
+    for (name, text) in [
+        ("clean", clean_text.as_str()),
+        ("dirty", dirty_text.as_str()),
+    ] {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("sites.tsv"), SITES).unwrap();
+        fs::write(dir.join("radar.tsv"), text).unwrap();
+        let out = root.join(format!("{name}-out"));
+        let r = run(
+            &exe,
+            &["run", "--synthetic-model"],
+            &dir.join("radar.tsv"),
+            &out,
+        );
+        assert!(
+            r.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        let staged = root.join(format!("{name}-stage"));
+        let r = run(&exe, &["stage"], &dir.join("radar.tsv"), &staged);
+        assert!(
+            r.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        outs.push((out, staged));
+    }
+    let first = fs::read_to_string(outs[1].0.join("frame-0001.txt")).unwrap();
+    assert!(first.contains("REFUSED LINE 3 INPUT INVALID"), "{first}");
+    let report = fs::read_to_string(outs[1].1.join("session-report.tsv")).unwrap();
+    assert!(report.contains("rows_set_aside\t1\nrow_set_aside\t3\tRadarBadRow\n"));
+    let mut compared = 0;
+    for entry in fs::read_dir(&outs[0].0).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().to_string();
+        if (name.ends_with(".ppm") && name != "frame-0001.ppm") || name == "radar-frames.tsv" {
+            assert_eq!(
+                fs::read(outs[0].0.join(&name)).unwrap(),
+                fs::read(outs[1].0.join(&name)).unwrap(),
+                "{name}"
+            );
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 10);
+    assert_eq!(
+        fs::read(outs[0].1.join("radar-input.tsv")).unwrap(),
+        fs::read(outs[1].1.join("radar-input.tsv")).unwrap()
+    );
+    fs::remove_dir_all(root).unwrap();
+}

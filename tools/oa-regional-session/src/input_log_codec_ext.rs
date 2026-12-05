@@ -621,7 +621,7 @@ pub fn decode_ctl(dec: &mut Dec<'_>) -> Result<CtlCommand, CodecError> {
     })
 }
 
-const INPUT_ERRORS: [InputError; 18] = [
+const INPUT_ERRORS: [InputError; 20] = [
     InputError::RowTooLong,
     InputError::BadFieldCount,
     InputError::BadVersion,
@@ -640,6 +640,8 @@ const INPUT_ERRORS: [InputError; 18] = [
     InputError::InvalidFeedState,
     InputError::SourceEventMismatch,
     InputError::SealedTimestamp,
+    InputError::RadarBadRow,
+    InputError::RadarRowTooLong,
 ];
 
 pub fn encode_input_error(enc: &mut Enc, error: InputError) {

@@ -1804,6 +1804,13 @@ fn admit_session_input<'a>(
                 first_receipt_ns,
             )
         };
+    // Radar rows that did not parse come first: they are set aside before any frame, and the
+    // runtime keeps its own 128 and counts the rest.
+    if let Some(side) = request.radar {
+        let aside = side.set_aside();
+        rejected_rows.splice(0..0, aside.rows.iter().copied());
+        rejected_unlisted = rejected_unlisted.saturating_add(aside.unlisted);
+    }
     Ok(SessionAdmission {
         rejected_rows,
         rejected_unlisted,
