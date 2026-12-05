@@ -770,8 +770,28 @@ This check is a library. No product binary runs it yet, and it never removes or 
   flagging only, in every fusion made by `fusion_new` and `fusion_new_network`; `fusion_set_radar_split` turns it
   off, or adds freeing.
   - **Applied plots only.** A plot the tracker refused, rejected, held or dropped as late, or began a new track
-    with, is not an applied plot and is not used: it enters neither the fit nor any count. The detector is told of a
-    plot after the tracker has taken it.
+    with, is not an applied plot and is not used in the fit or in the count of applied plots. The detector is told of
+    an applied plot after the tracker has taken it.
+  - **Rejected plots.** A plot that association gate-rejected or held as ambiguous, whose nearest track (of the
+    tracks whose gate it was tested against, the one with the least horizontal chi-square) is a radar-only track
+    with a record, is noted per radar in a second record of that track, apart from the applied plots: its offset
+    from the track's predicted position and the covariance of the offset (the plot's, the prediction's and twice
+    the radar's registration bias at the plot). It counts toward a run of its radar when the offset is above 18.4
+    on that covariance (the plot lies apart from the prediction) and, after the first, the difference from the
+    run's newest plot is not above 18.4 on the sum of their covariances (they agree); an apart plot that does not
+    agree starts a run of one, a plot not above 18.4 ends the run, and so does an applied plot of the radar. A run
+    silent for more than `RADAR_DISAGREE_SCANS` of its radar's scans starts again. The flag may rise on this
+    evidence only when a run of one radar is 3 plots long and not silent for more than that, and a different
+    radar has at least 4 applied plots on the track whose fit is good on both axes; it then rises or stays up on
+    the same 3 applied plots in a row as for two radars' applied plots, and the radar of the run is the one that
+    `free_plots` leaves free. It clears when the evidence or that radar's applied plots no longer hold and fewer
+    than two radars have applied plots, or as before. A rejected plot never moves a track or the mark: the mark is
+    set only after an applied plot, by the same call as before, and is cleared on restore, switch-off and
+    coast as before. Late plots, plots refused by validation or conversion, plots deferred at a work or pair limit,
+    Mode S plots that missed their address's track and plots with no track near, or that a track gated and the
+    assignment gave to another plot, are never evidence; nor are plots whose nearest track is not radar-only, has
+    no record, or whose value cannot be judged. Each plot used and each plot ignored is counted by its reason
+    (`fusion_split_stats`).
   - **The mark.** While a track's record is raised, the track's mark is restated after each applied plot, so a
     restart of the track (which clears its marks) cannot leave a raised track unmarked past the next one. It is
     cleared when the track coasts past the silence limit, when a fusion takes a restored tracker
@@ -787,11 +807,19 @@ This check is a library. No product binary runs it yet, and it never removes or 
     of raised keys (4,096 keys, 16,384 bytes) are counted in the fusion's footprint (`fusion_network_owned_bytes`)
     and in its buffer list. A full table is swept for
     records of tracks that are gone at most once per bucket; between sweeps a plot of a track with no record is
-    refused at once.
+    refused at once. The rejected-plot evidence adds 8,192 slots of 336 bytes, 2,752,512 bytes, made with the
+    fusion whether or not the detector is on (so the footprint the detector adds when on is as before) and counted
+    in `fusion_network_owned_bytes` but not in the buffer list, and 32 bytes in each decision and in each entry of a
+    source's hard list, 64 bytes for each plot of a source's bucket capacity (32,768 bytes a source in the network
+    profile, 512 plots; 1,048,576 bytes a source otherwise), also counted there.
   - **Counts.** `fusion_split_stats` counts onsets, evicted radar slots, tracks left without a record (at most
     4,096 are followed), sweeps of the table and freed plots: each plot of a radar's bucket that lies inside the coarse window of a track whose
     plots of that radar are left free, counted once however many such tracks it lies in. Off, or with `free_plots` unset,
-    that count stays 0.
+    that count stays 0. The rejected plots used (`reject_used_gate`, `reject_used_held`, of which
+    `reject_ended_runs` lay within reach and ended a run) and ignored (`reject_ignored_late`, `_invalid`,
+    `_capacity`, `_addressed`, `_no_track`, `_lost_assignment`, `_other_track`, `_no_record`, `_unusable`,
+    `_out_of_order`, `_table_full`) and `reject_evidence_evicted` (a fifth radar's run taking the place of another's)
+    are counted while the detector is on.
   - **Limits.** The repository gives no figure for the bias registration leaves, so the 50 m and 0.05 degree
     figures are the test's. Two aircraft too close for the radars' plot noise and bias are not seen (seen from
     radars 226 NM away, nothing under about 1 NM); the report in `crates/oa-track/tests/radar_split.rs` gives the
@@ -815,6 +843,24 @@ This check is a library. No product binary runs it yet, and it never removes or 
     the 33,538 runs where one track stood for two aircraft (8.9%); those two studies have not been run again. The
     rest are pairs whose plots lie inside the radars' noise and bias; it is a hint, not a detector of every
     merged pair.
+  - **Evidence with rejected plots (5 Dec 2026).** The same reports on GitHub, with the evidence of rejected plots
+    (new) against the build of the line above (old, `origin/main` c47e0cb), flagging only. `radar_split_report`
+    (old run 47566682918, new 47567901559, same seeds): lone aircraft, 8 of 12,000 runs old and 8 new (0.07%); two
+    aircraft on one track, 709 of 5,600 old (12.7%) and 749 new (13.4%). The worst cell, the pair 926 m apart seen
+    by the near radars, was 1 of 200 old and 26 new in the first seed set, and 0 old and 11 new in the second (95
+    of 200 with every plot offered, before applied plots only); the far radars' pair 2778 m apart 123 old and 125
+    new, and 132 and 134 in the second set; every other cell is the same old and new (the near pair 556 m 200 and
+    199 of 200, the far pair 1852 m 26 and 27). Rejected plots over the 88 cells and 2 seed sets: for the pair
+    cells 2,553 gate-rejected and 1,167 held plots used (1,981 of them within reach of the prediction, which ends
+    a run and is no evidence), 28,000 ignored with no track near and 50 with no track record; no plot ignored as
+    late, refused, deferred, addressed, lost to another assignment or out of order. Mixed world, 300 targets, 64
+    radars, 240 s (old run 47568341570, new 47568362460): the statistic over its threshold on 0 of 18,360
+    track-scans old and new, and no track flagged, old or new. 20 planted pairs (old run 47568350107, new
+    47568372069): 13 of 20 pairs on one key in both, 19 keys flagged on 1,854 output rows old and new, 1,449 of 59,304 track-scans over the threshold old and new (486 of 60,464 with
+    freeing, old and new). The per-track tag-alert report (old run 47566704095, new 47567925987) is the same, with
+    no tagged track in either. The rejected plots recover little of what applied plots only lost: more than half
+    of the plots that reached the evidence in the pair cells (1,981 of 3,720) lay within reach of the track's
+    prediction and so are no evidence, and 28,000 more had no track near to be tested against.
 - **OA-TRK-430** A tracker output table made with `output_new_with_meas` carries one more column, `meas_ns`, with one
   entry per row: the time of the newest measurement the tracker applied to the track when it wrote the row, taken
   from the track's own last-update time. A measurement the tracker refused (position gate, plausibility, a failed
