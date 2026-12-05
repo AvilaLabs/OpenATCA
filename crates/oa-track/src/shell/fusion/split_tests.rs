@@ -1289,3 +1289,107 @@ fn a_plot_no_track_took_reaches_the_evidence_through_the_whole_association() {
     fusion_advance(&mut g, 1_000_000_000_000, &mut out);
     assert_eq!(g.stats.scratch_full, 0);
 }
+
+// REQ: OA-TRK-431
+#[test]
+fn only_plots_with_something_to_tell_become_events_and_only_with_the_detector_on() {
+    let run = |on: bool, addr_on: bool, plots: &[RadarPlot]| {
+        let mut out = output_new(1 << 12);
+        let mut f = fed_fusion(&mut out);
+        f.cfg.use_address = addr_on;
+        fusion_set_radar_split(&mut f, on, false);
+        f.evs = Vec::with_capacity(1);
+        fusion_plots(&mut f, 1, plots);
+        fusion_advance(&mut f, 1_000_000_000_000, &mut out);
+        (f.stats.scratch_full, fusion_split_stats(&f))
+    };
+    let t = 8 * SCAN + 1_000_000_000;
+    // A plot far from every track gated by none: no event, so counted as no track alone.
+    let far = RadarPlot {
+        time_ns: t,
+        ..plot_at(200_000.0, 10.0)
+    };
+    let (full, st) = run(true, true, &[far, far, far]);
+    assert_eq!(
+        (
+            full,
+            st.reject_ignored_no_track,
+            st.reject_ignored_other_track
+        ),
+        (0, 3, 0)
+    );
+    // An addressed plot no track took is an event with addresses on, and not with them off.
+    let addressed = RadarPlot {
+        addr: 0xA0_0001,
+        ..far
+    };
+    let (full, st) = run(true, true, &[addressed, addressed, addressed]);
+    assert_eq!((full, st.reject_ignored_addressed), (3 - 1, 1));
+    let (full, st) = run(true, false, &[addressed, addressed, addressed]);
+    assert_eq!((full, st.reject_ignored_addressed), (0, 0));
+    assert_eq!(run(false, true, &[addressed, addressed, addressed]).0, 0);
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn the_sweep_runs_only_when_full_and_once_a_bucket() {
+    let mut out = output_new(1 << 12);
+    let mut f = fed_fusion(&mut out);
+    // Not full: an entry of a track with no record stays.
+    f.split
+        .as_mut()
+        .unwrap()
+        .evidence
+        .insert(KEY_RADAR_BASE + 9_999, SplitEvidence::new());
+    reject_far(&mut f, 8, -2500.0);
+    assert_eq!(f.split.as_ref().unwrap().evidence.len(), 2);
+    // Full of tracks with no record, and already swept in this bucket: refused.
+    let mut g = fed_fusion(&mut out);
+    let buckets = g.stats.buckets;
+    let st = g.split.as_mut().unwrap();
+    for k in 0..SPLIT_EVIDENCE_MAX as u32 {
+        assert!(st
+            .evidence
+            .insert(KEY_RADAR_BASE + 10_000 + k, SplitEvidence::new()));
+    }
+    st.evidence_swept_at = buckets;
+    reject_far(&mut g, 8, -2500.0);
+    let stats = fusion_split_stats(&g);
+    assert_eq!(
+        (
+            stats.reject_ignored_table_full,
+            stats.reject_used_unassigned
+        ),
+        (1, 0)
+    );
+    assert_eq!(g.split.as_ref().unwrap().evidence.len(), SPLIT_EVIDENCE_MAX);
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn the_registration_bias_is_taken_off_the_plot_before_the_search() {
+    let mut f = fusion();
+    let s = SITE;
+    let p = plot_at(56_000.0, 100.0);
+    let bias = Bias {
+        range_m: 6_000.0,
+        az_deg: 10.0,
+        var_range_m2: 0.0,
+        var_az_deg2: 0.0,
+    };
+    let tracks = [track_at(KEY + 1, 50_000.0, 90.0)];
+    let found = nearest_track(&mut f, &tracks, &[], 0, &p, (&bias, &s), &mut 0);
+    assert_eq!(found, Some(KEY + 1));
+    // The azimuth wraps: 5 degrees with a bias of 10 is 355, near a track at 355.
+    let q = plot_at(50_000.0, 5.0);
+    let bias = Bias {
+        range_m: 0.0,
+        az_deg: 10.0,
+        ..bias
+    };
+    let tracks = [track_at(KEY + 2, 50_000.0, 355.0)];
+    assert_eq!(
+        nearest_track(&mut f, &tracks, &[], 0, &q, (&bias, &s), &mut 0),
+        Some(KEY + 2)
+    );
+}

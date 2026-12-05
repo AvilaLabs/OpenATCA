@@ -625,9 +625,9 @@ impl TrackSplit {
         fit.held().last().map(|p| p.pos)
     }
 
-    /// Whether `radar` has applied plots on the track that have not gone silent.
+    /// Whether `radar` has a slot, so applied plots, on the track.
     pub fn is_fed_by(&self, radar: u16) -> bool {
-        self.slots.iter().any(|s| s.radar == radar && s.len > 0)
+        self.slots.iter().any(|s| s.radar == radar)
     }
 
     /// Radars with a slot in use.
