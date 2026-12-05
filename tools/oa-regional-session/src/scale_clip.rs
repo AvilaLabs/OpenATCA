@@ -375,21 +375,6 @@ impl Stepper<'_> {
         second: i64,
     ) -> bool {
         let s = &frame.surveillance;
-        if s.ca_input_short > 0 || s.track_loss.tracks_not_shown > 0 {
-            let c = &s.ca_stats;
-            eprintln!(
-                "DIAG_FRAME second {second} input_short {} rows_bad {} duplicate {} high_lat {} r95_clamped {} lost_upstream {} not_shown {} basis {:?} live_without_row {}",
-                s.ca_input_short,
-                c.rows_bad,
-                c.rows_duplicate,
-                c.rows_high_lat,
-                c.r95_clamped,
-                c.rows_lost_upstream,
-                s.track_loss.tracks_not_shown,
-                s.track_loss.basis,
-                s.track_loss.live_without_row,
-            );
-        }
         let msaw = s.msaw.as_ref().map(|m| MsawFacts {
             open: m.open.len() as u64,
             closed: m.closed.len() as u64,

@@ -153,15 +153,3 @@ jobs:
             cat "$RUNNER_TEMP/real.out"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: DIAG summary of the loss rows (row w2-43 investigation)
-        if: ${{ always() }}
-        run: |
-          python3 .github/scripts/diag_real_hour.py "$RUNNER_TEMP/real.err" | tee -a "$GITHUB_STEP_SUMMARY"
-          gzip -k "$RUNNER_TEMP/real.err"
-      - name: DIAG stderr
-        if: ${{ always() }}
-        # Pinned to the commit the CI workflow uses.
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: real-hour-diag
-          path: ${{ runner.temp }}/real.err.gz
