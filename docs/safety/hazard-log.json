@@ -3877,7 +3877,7 @@
       "id": "OA-TRK-027",
       "function": "offline_tracker_metrics_and_bench_adapter",
       "rationale": "Offline scoring and its acceptance thresholds do not select operational tracks or alerts. The retained tagged test covers report-time tracker resynchronization only; the former benchmark thresholds have historical source attribution and no current verification credit. The removed synthetic-clip benchmark acceptance values (four-second confirmation, under-25-metre RMS position error, populated classes, and one-second T5) are historical source only, not current verification.",
-      "register_clause": "The retained tracker test checks resynchronization output: exactly one current report-time row carries the resync report time and address and the reinitialized filter state, the resynchronization count increases once, and a later tick does not duplicate the row."
+      "register_clause": "The retained tracker test checks resynchronization output: exactly one current report-time row carries the resync report time and address and the reinitialized filter state, the resynchronization count increases once, and a later tick does not duplicate the row; a report that is not plausible after the track's last applied position also marks the row as an unconfirmed move and widens its covariance (OA-TRK-342, OA-TRK-347)."
     },
     {
       "id": "OA-TRK-040",
