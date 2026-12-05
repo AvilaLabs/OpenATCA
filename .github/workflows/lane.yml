@@ -23,7 +23,7 @@ on:
         type: boolean
         default: false
       clippy:
-        description: Also run clippy on the same packages (the workspace's deny-level lints fail it; warn-level lints are reported, as CI's baseline gate decides those)
+        description: Also run clippy on the same packages with the flags of CI's check job, so any warning fails it except too_many_lines and too_many_arguments, which CI's baseline gate decides
         type: boolean
         default: true
 permissions:
@@ -79,4 +79,5 @@ jobs:
           set -euo pipefail
           pkgs=()
           for c in $CRATES; do pkgs+=(-p "$c"); done
-          cargo +1.89.0 clippy --locked --all-targets "${pkgs[@]}"
+          # The same flags as the check job in ci.yml: a lint that passes here passes there.
+          cargo +1.89.0 clippy --locked --all-targets "${pkgs[@]}" -- -D warnings --force-warn clippy::too_many_lines --force-warn clippy::too_many_arguments
