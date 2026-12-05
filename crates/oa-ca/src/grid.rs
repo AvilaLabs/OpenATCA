@@ -274,42 +274,35 @@ pub(crate) fn reach_of_slow(st: &CaState) -> (f64, f64, f64) {
     (cut, vslow, rslow)
 }
 
-/// The largest weight of the tracks that are not fast (`cut` is [`reach_of_slow`]'s): no track
-/// that is not fast reaches further than this, whereas `vslow` and `rslow` come from two
-/// different tracks and so add up to more than any one of them has.
-pub(crate) fn weight_of_slow(st: &CaState, cut: f64) -> f64 {
-    let mut slowest = 0.0f64;
-    for (k, o) in st.obs.iter().enumerate() {
-        let w = weight(st, st.speed.get(k).copied().unwrap_or(0.0), o.r95_m);
-        if w > cut {
-            continue;
-        }
-        slowest = oa_math::max_f64(slowest, w);
-    }
-    slowest
-}
-
 /// How far, relative to the radius, a window is made wider than the sum of the two weights asks:
 /// the sum is made in another order than the pair test's, and differs from it in the last digits.
 const WINDOW_SLACK: f64 = 1.0 + 1e-9;
 
-/// The radius the window of a track that is not fast is made for: the track's own weight, the
-/// largest weight of the others that are not fast and the horizontal minimum, with the flat
-/// test's margin. Every pair such a track can be in has a radius within it (a pair's radius is
-/// the sum of its two weights and the horizontal minimum), and it never exceeds the radius made
-/// from `vslow` and `rslow`, which it is cut to.
+/// The radius the window of a track that is not fast is made for: twice the track's own weight
+/// and the horizontal minimum, with the flat test's margin. The track finds only the pairs with a
+/// track that is not fast and weighs no more ([`finds_slow_pair`]), and the radius of such a pair
+/// is the sum of its two weights and the horizontal minimum, so the window holds every pair the
+/// track finds. It never exceeds the radius made from `vslow` and `rslow`, which it is cut to.
 pub(crate) fn slow_search_radius(
     st: &CaState,
     vi: f64,
     ri: f64,
     vslow: f64,
     rslow: f64,
-    wslow: f64,
+    own_weight: f64,
 ) -> f64 {
     let wide = cheap_radius(st, vi, vslow, ri, rslow);
-    let own = (st.look_ahead_s * vi + ri + wslow + st.h_max_m) * CHEAP_MARGIN * WINDOW_SLACK;
+    let own = (2.0 * own_weight + st.h_max_m) * CHEAP_MARGIN * WINDOW_SLACK;
     // `min_f64` leaves `wide` for a NaN `own`, which no pair radius is (a NaN pair finds nothing).
     oa_math::min_f64(wide, own)
+}
+
+/// Whether track `i`, of weight `wi`, finds its pair with track `j`, of weight `wj`, when neither
+/// is fast: the one that weighs more finds it, and the lower number if the weights are alike. So
+/// every such pair (without a NaN weight, whose pair is never within its radius) is found by
+/// exactly one of the two, and the one that finds it has the wider window.
+pub(crate) fn finds_slow_pair(wi: f64, i: usize, wj: f64, j: usize) -> bool {
+    wj < wi || (wj == wi && j > i)
 }
 
 /// Tests the pair of tracks `lo < hi`: the flat or chord separation against the pair's own
@@ -369,9 +362,10 @@ fn scan_pair(st: &mut CaState, stats: &mut CycleStats, lo: usize, hi: usize) {
 /// track's speed and 95 % radius taken as the largest there is. Left so, one fast or uncertain
 /// track would stretch every window. Instead the few tracks with the widest reach (`FAST_TRACKS`,
 /// [`reach_of_slow`]) are fast, and a track that is not fast looks only for tracks that are not
-/// fast and have a higher number, with the largest speed and radius of those; a fast track looks
-/// for every track that is not fast and every fast one with a higher number, with the largest of
-/// all. Each pair is then found once, by the track that has the wider reach of the two or, if
+/// fast and weigh less (or weigh the same and have a higher number: [`finds_slow_pair`]), with
+/// its own weight as the other's greatest; a fast track looks for every track that is not fast and
+/// every fast one with a higher number, with the largest speed and radius of all. Each pair is then
+/// found once, by the track that has the wider reach of the two or, if
 /// both are alike, by the lower number, and its window holds the other track, because the window
 /// of a track holds every track within the radius it was made for, whichever of the two the pair
 /// test takes the latitude from (the bands it covers hold both, and the cosine the longitude
@@ -392,19 +386,19 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
         .map(|o| f64::from(o.r95_m))
         .fold(0.0f64, oa_math::max_f64);
     let (cut, vslow, rslow) = reach_of_slow(st);
-    let wslow = weight_of_slow(st, cut);
     let budget = st.cfg.work_budget;
     let mut work = 0u64;
     'tracks: for i in 0..n {
         let (Some(oi), Some(vi)) = (st.obs.get(i).copied(), st.speed.get(i).copied()) else {
             break;
         };
-        let fast_i = weight(st, vi, oi.r95_m) > cut;
+        let wi = weight(st, vi, oi.r95_m);
+        let fast_i = wi > cut;
         let ri = f64::from(oi.r95_m);
         let search = if fast_i {
             cheap_radius(st, vi, vmax, ri, rmax)
         } else {
-            slow_search_radius(st, vi, ri, vslow, rslow, wslow)
+            slow_search_radius(st, vi, ri, vslow, rslow, wi)
         };
         let rdeg = search / M_PER_DEG_LOW;
         let la = lat_band(st, oi.lat_deg);
@@ -478,23 +472,19 @@ pub(crate) fn grid_scan(st: &mut CaState, stats: &mut CycleStats) {
                     work += 1;
                     p += 1;
                     let j = (key & 0xFFFF_FFFF) as usize;
-                    // A track that is not fast leaves every lower number, and itself, to the
-                    // track that finds the pair, without looking at them.
-                    if !fast_i && j <= i {
-                        continue;
-                    }
                     let Some(oj) = st.obs.get(j) else {
                         continue;
                     };
-                    let fast_j =
-                        weight(st, st.speed.get(j).copied().unwrap_or(0.0), oj.r95_m) > cut;
-                    // The finder: the one that is fast if only one is; else the lower number
-                    // (here `j` is above `i` if neither is fast; two fast tracks can be one).
+                    let wj = weight(st, st.speed.get(j).copied().unwrap_or(0.0), oj.r95_m);
+                    let fast_j = wj > cut;
+                    // The finder: the one that is fast if only one is; of two that are not fast
+                    // the one that weighs more (the lower number if alike); two fast tracks can
+                    // be one, and `j` is above `i` for the finder.
                     let mine = match (fast_i, fast_j) {
                         (true, false) => true,
                         (false, true) => false,
                         (true, true) => j > i,
-                        (false, false) => true,
+                        (false, false) => finds_slow_pair(wi, i, wj, j),
                     };
                     if mine {
                         scan_pair(st, stats, i.min(j), i.max(j));
