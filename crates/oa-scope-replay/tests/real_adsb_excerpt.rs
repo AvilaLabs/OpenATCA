@@ -360,9 +360,12 @@ fn check_refusals(a: &Run) {
     // applied (27,085 to 27,103), jump_rejected (73 to 39) and resyncs (1 to 15) changed because
     // resync_consistent_k is now 2 in DEFAULT_CONFIG (consistent refusals restart the filter) and
     // a restart is now counted in `resyncs` only, not also as a jump rejection and as applied.
+    // Then applied 27,103 to 27,112, jump_rejected 39 to 32 and resyncs 15 to 13 (approved by
+    // Connor Avila, 5 Dec 2026): the position gate's timing term (OA-TRK-341) keeps 14 reports of 7
+    // aircraft (a7243c, a06293, a6aec4, a1a9bc, a83be8, acc5cd, a06f83) that were refused as jumps.
     // The tracker's refusals and rejections, by reason.
     assert_eq!(st.offered, 27_271, "measurements offered");
-    assert_eq!(st.applied, 27_103, "measurements applied to a filter");
+    assert_eq!(st.applied, 27_112, "measurements applied to a filter");
     let mut refused = BTreeMap::new();
     for (i, n) in st.refused.iter().enumerate() {
         if *n > 0 {
@@ -379,7 +382,7 @@ fn check_refusals(a: &Run) {
         "same time and sensor as the newest update"
     );
     assert_eq!(
-        st.jump_rejected, 39,
+        st.jump_rejected, 32,
         "position innovation too large, not applied"
     );
     assert_eq!(
@@ -391,7 +394,7 @@ fn check_refusals(a: &Run) {
         "geometric altitudes not used"
     );
     assert_eq!(
-        st.resyncs, 15,
+        st.resyncs, 13,
         "filters re-initialised: after repeated rejections or consistent ones, or a failed update"
     );
     assert_eq!(st.late_window + st.late_ring, 0, "reports too old to apply");
@@ -589,7 +592,8 @@ fn five_minutes_of_real_adsb_traffic_track_with_every_loss_counted() {
     assert_eq!(a.hash, b.hash);
     assert_eq!(a.errors, b.errors);
     assert_eq!(
-        a.hash, "e1662f9e4afb2204874db13f9187bb9f48bb695573a83e81e6b0fe59d472c0a1",
+        a.hash, "c429f56a498ddfb4add2fc89119d51515a0a8ea23e9460c69ae930ef184c5db3",
+        // Changed from e1662f9e... for the gate's timing term (OA-TRK-341, approved 5 Dec 2026).
         // Changed from 4fc49b57... because resync_consistent_k is now 2 in DEFAULT_CONFIG, and again
         // (7c41f0b7... to dffc770f...) because a resync now carries a vertical channel that agrees,
         // and again because the window of a tentative track of an ICAO address is now the drop age

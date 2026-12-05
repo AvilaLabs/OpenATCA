@@ -935,6 +935,10 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // the track held its 196.65 s position; now only the rate is dropped and the 216.18 s report is
 // kept. Frames 217 to 300 differ in that track's source time, position (about 30 m) and r95
 // (1,457,568 mm to 10,069 mm at frame 217); no frame hash of the 300 changes. Old digest 5c032bb5...1149.
+// Re-recorded (approved by Connor Avila, 5 Dec 2026) for the position gate's timing term
+// (OA-TRK-341): 7 aircraft keep reports that were refused as jumps; no frame hash of the 300 changes,
+// the same 437 pairs alert on the same frames, and one alert's time to loss of separation moves by
+// under 4 ms and its separation by under 0.3 m. Old digest 59783b3e...4757.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -946,6 +950,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "59783b3e8618ecb7ffb36c1c5b32f71a5dff778297217fa4d742dfb81a694757"
+        "8896586dab5a127752e10c44204ff54f9c6ade2f7af8735266ca5856a2964d76"
     );
 }
