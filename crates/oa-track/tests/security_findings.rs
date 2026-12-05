@@ -134,7 +134,6 @@ fn five_refused_reports_that_do_not_agree_never_re_anchor_a_confirmed_track() {
 /// Finding F7: one sensor's back-dated burst steps the clock back and drops every live track.
 // REQ: OA-TRK-197
 #[test]
-#[ignore = "security finding, open"]
 fn one_sensors_back_dated_burst_does_not_step_the_clock_back() {
     let mut t = tracker_new(&big_config()).unwrap();
     let mut out = output_new(1 << 20);

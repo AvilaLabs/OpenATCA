@@ -15,8 +15,9 @@
 //! source cannot make it; when only the measurement's own track and sensor are live there is
 //! nothing to protect and it steps at once. The way back from a clock that is wrong-ahead is the
 //! same idea mirrored: a run of late refusals that spans time, is long, and is not one sensor's or
-//! one aircraft's; sensors live only because of data ahead of that run's real time do not count
-//! towards the sensors it needs. The tracker keeps the held measurements of a run and applies
+//! one aircraft's; it needs `min(2, live sensors)` of the live sensors, but the sensors that made
+//! the last confirmed step forward (while the clock is within the drop age of it) do not count
+//! towards that number. The tracker keeps the held measurements of a run and applies
 //! them when it confirms: confirmation delays data, it does not lose it.
 
 use crate::params::CLOCK_STEP_CONFIRM;
@@ -189,9 +190,9 @@ struct Live {
     tracks: usize,
     /// Live sensors (accepted within the drop age of the clock).
     sensors: usize,
-    /// Live sensors that count towards a step back: those whose newest accepted time is no later
-    /// than the late run's newest time plus the window. A sensor live only because of data ahead
-    /// of the real time is the suspect, and must not raise the bar for the real ones.
+    /// Live sensors that count towards a step back: every live sensor, except those that made the
+    /// last confirmed step forward while the clock is within the drop age of it. A sensor that put
+    /// the clock ahead is the suspect, and must not raise the bar for the real ones.
     sensors_back: usize,
     /// Every live track is the measurement's own address (or there is none) and every live
     /// sensor is its own sensor (or there is none): only its own track is at stake.
@@ -220,6 +221,11 @@ pub struct GateState {
     /// Table entries reused while the table was full (the least recently accepted sensor lost
     /// its place).
     pub evicted: u64,
+    /// The time the clock took at the last confirmed step forward (`i64::MIN`: none, or undone by
+    /// a step back), and the sensors of the run that made it.
+    step_ns: i64,
+    step_sensor: [u16; RUN_BUF],
+    step_used: [bool; RUN_BUF],
 }
 
 /// A gate with nothing seen.
@@ -230,6 +236,9 @@ pub fn gate_new() -> GateState {
         sensor_ns: [i64::MIN; SENSOR_TABLE],
         sensor_used: [false; SENSOR_TABLE],
         evicted: 0,
+        step_ns: i64::MIN,
+        step_sensor: [0; RUN_BUF],
+        step_used: [false; RUN_BUF],
     }
 }
 
@@ -246,17 +255,24 @@ pub fn gate_live_sensors(g: &GateState, clock_ns: i64, drop_ns: i64) -> usize {
     n
 }
 
-/// Live sensors as [`gate_live_sensors`], counting only those whose newest accepted time is at
-/// most `cap_ns`.
-fn live_sensors_upto(g: &GateState, clock_ns: i64, drop_ns: i64, cap_ns: i64) -> usize {
+/// Live sensors as [`gate_live_sensors`], without those that made the last confirmed step forward
+/// while the clock is still within the drop age of it (a clock they may have put ahead is the
+/// suspect, and must not raise the bar for the real sensors). Any other time, every live sensor.
+fn live_sensors_back(g: &GateState, clock_ns: i64, drop_ns: i64) -> usize {
     let floor = clock_ns.saturating_sub(drop_ns);
+    let after_step = g.step_ns != i64::MIN && clock_ns <= g.step_ns.saturating_add(drop_ns);
     let mut n = 0;
     for i in 0..SENSOR_TABLE {
-        if g.sensor_used.get(i) == Some(&true)
-            && g.sensor_ns
-                .get(i)
-                .is_some_and(|&ns| ns >= floor && ns <= cap_ns)
-        {
+        let live = g.sensor_used.get(i) == Some(&true)
+            && g.sensor_ns.get(i).is_some_and(|&ns| ns >= floor);
+        let id = g.sensor_id.get(i);
+        let mut made_step = false;
+        for j in 0..RUN_BUF {
+            if after_step && g.step_used.get(j) == Some(&true) && g.step_sensor.get(j) == id {
+                made_step = true;
+            }
+        }
+        if live && !made_step {
             n += 1;
         }
     }
@@ -352,27 +368,30 @@ pub fn gate_decide(
     let live_sensors = gate_live_sensors(g, clock_ns, cfg.drop_ns);
     let own_sensor_only = live_sensors == 0
         || (live_sensors == 1 && sensor_is_live(g, clock_ns, cfg.drop_ns, sensor));
-    let back_newest = if g.runs.back.n > 0 {
-        g.runs.back.newest_ns.max(toa)
-    } else {
-        toa
-    };
     let live = Live {
         tracks: live_tracks,
         sensors: live_sensors,
-        sensors_back: live_sensors_upto(
-            g,
-            clock_ns,
-            cfg.drop_ns,
-            back_newest.saturating_add(cfg.ooo_ns),
-        ),
+        sensors_back: live_sensors_back(g, clock_ns, cfg.drop_ns),
         alone: own_addr_only && own_sensor_only,
     };
+    let mut run = g.runs.fwd;
+    if run.n == 0 || toa < run.last_ns.saturating_sub(cfg.ooo_ns) {
+        run = EMPTY_RUN;
+    }
     let v = runs_decide(&mut g.runs, cfg, clock_ns, toa, addr, sensor, &live);
     match v {
         Verdict::Late | Verdict::Held => {}
-        Verdict::Accept | Verdict::StepForward => sensor_note(g, sensor, toa),
+        Verdict::Accept => sensor_note(g, sensor, toa),
+        Verdict::StepForward => {
+            // The sensors of the run that moved the clock, this measurement's among them.
+            run.push(toa, addr, sensor);
+            g.step_ns = toa;
+            g.step_sensor = run.sensor;
+            g.step_used = run.used;
+            sensor_note(g, sensor, toa);
+        }
         Verdict::StepBack { to_ns } => {
+            g.step_ns = i64::MIN;
             // What the forged or faulty clock's sensors delivered is in the future of the new one.
             for i in 0..SENSOR_TABLE {
                 if g.sensor_ns.get(i).is_some_and(|&ns| ns > to_ns) {
@@ -785,5 +804,172 @@ mod tests {
             assert!(gate_live_sensors(&g, later, drop_ns) <= got, "case {case}");
         }
         assert!(none_live > 0 && all_live > 100, "{none_live} {all_live}");
+    }
+
+    const NS: i64 = 1_000_000_000;
+    const CFG: GateCfg = GateCfg {
+        limit_ns: 10 * NS,
+        ooo_ns: 10 * NS,
+        drop_ns: 60 * NS,
+    };
+
+    /// Accepts one measurement of sensor `sensor` at `toa` (an address of its own).
+    fn feed(
+        g: &mut GateState,
+        clock: &mut i64,
+        toa: i64,
+        addr: u32,
+        sensor: u16,
+        tracks: usize,
+    ) -> Verdict {
+        let v = gate_decide(g, &CFG, *clock, toa, addr, sensor, tracks, false);
+        match v {
+            Verdict::Accept | Verdict::StepForward => *clock = (*clock).max(toa),
+            Verdict::StepBack { to_ns } => *clock = to_ns,
+            Verdict::Late | Verdict::Held => {}
+        }
+        v
+    }
+
+    /// The verdicts of a back-dated burst (six records, three addresses, spanning the window, all
+    /// older than the window) from `sensors` in turn, with the clock at `clock`.
+    fn burst(g: &mut GateState, clock: i64, sensors: &[u16]) -> Vec<Verdict> {
+        let mut c = clock;
+        (0..6)
+            .map(|k| {
+                let toa = clock - 30 * NS + 2 * NS * i64::from(k as u32);
+                feed(
+                    g,
+                    &mut c,
+                    toa,
+                    0xA0 + k as u32 % 3,
+                    sensors[k % sensors.len()],
+                    3,
+                )
+            })
+            .collect()
+    }
+
+    // Kills mutation: the step back asks for no spread of sensors when the clock was not stepped
+    // (the spread is min(2, live sensors) over all live sensors), or asks for one more.
+    // REQ: OA-TRK-197
+    #[test]
+    fn a_late_burst_needs_two_sensors_when_two_are_live_and_the_clock_was_not_stepped() {
+        let mut g = gate_new();
+        let mut clock = i64::MIN;
+        for s in [1u16, 2] {
+            feed(&mut g, &mut clock, 100 * NS, 7, s, 3);
+        }
+        let one = burst(&mut g, clock, &[9]);
+        assert!(one.iter().all(|v| *v == Verdict::Late), "{one:?}");
+        let mut g = gate_new();
+        let mut clock = i64::MIN;
+        for s in [1u16, 2] {
+            feed(&mut g, &mut clock, 100 * NS, 7, s, 3);
+        }
+        let two = burst(&mut g, clock, &[9, 10]);
+        assert_eq!(two[5], Verdict::StepBack { to_ns: 80 * NS });
+        assert!(two[..5].iter().all(|v| *v == Verdict::Late), "{two:?}");
+        // One live sensor wants one distinct sensor of the burst.
+        let mut g = gate_new();
+        let mut clock = i64::MIN;
+        feed(&mut g, &mut clock, 100 * NS, 7, 1, 3);
+        let one = burst(&mut g, clock, &[9]);
+        assert_eq!(one[5], Verdict::StepBack { to_ns: 80 * NS });
+    }
+
+    /// Sensors 1, 7 and 8 live with the clock at 130 s, after sensors 7 and 8 confirmed a step
+    /// forward to it; then the clock is advanced to `at` seconds by all three. The gate and clock.
+    fn after_step(at: i64) -> (GateState, i64) {
+        let mut g = gate_new();
+        let mut clock = i64::MIN;
+        feed(&mut g, &mut clock, 100 * NS, 1, 1, 3);
+        assert_eq!(feed(&mut g, &mut clock, 131 * NS, 11, 7, 3), Verdict::Held);
+        assert_eq!(feed(&mut g, &mut clock, 132 * NS, 12, 8, 3), Verdict::Held);
+        assert_eq!(
+            feed(&mut g, &mut clock, 133 * NS, 13, 7, 3),
+            Verdict::StepForward
+        );
+        // The held ones are applied at the new clock, as the tracker does.
+        gate_note_applied(&mut g, 7, 131 * NS);
+        gate_note_applied(&mut g, 8, 132 * NS);
+        let mut t = 133;
+        while t < at {
+            t = (t + 10).min(at);
+            for s in [1u16, 7, 8] {
+                assert_eq!(feed(&mut g, &mut clock, t * NS, 20, s, 3), Verdict::Accept);
+            }
+        }
+        (g, clock)
+    }
+
+    // Kills mutations: the sensors that made a step forward count as live for the step back; the
+    // record outlasts the drop age (or ends one tick early); the completing measurement's sensor
+    // is left out of the record.
+    // REQ: OA-TRK-197
+    #[test]
+    fn the_sensors_that_made_a_step_forward_do_not_count_for_the_step_back_within_the_drop_age() {
+        // Live: 1 (real), 7 and 8 (made the step). One distinct sensor of the burst is enough.
+        for at in [133, 150, 193] {
+            let (mut g, clock) = after_step(at);
+            assert_eq!(clock, at * NS);
+            assert_eq!(gate_live_sensors(&g, clock, CFG.drop_ns), 3, "at {at}");
+            let v = burst(&mut g, clock, &[9]);
+            assert_eq!(
+                v[5],
+                Verdict::StepBack {
+                    to_ns: clock - 20 * NS
+                },
+                "at {at}"
+            );
+        }
+        // One second past the drop age of the step the record no longer applies: all three count.
+        let (mut g, clock) = after_step(194);
+        let v = burst(&mut g, clock, &[9]);
+        assert!(v.iter().all(|x| *x == Verdict::Late), "{v:?}");
+        let (mut g, clock) = after_step(194);
+        let v = burst(&mut g, clock, &[9, 10]);
+        assert!(matches!(v[5], Verdict::StepBack { .. }), "{v:?}");
+    }
+
+    // Kills mutation: a step back leaves the record of the step forward in place.
+    // REQ: OA-TRK-197
+    #[test]
+    fn a_step_back_clears_the_record_of_the_step_forward() {
+        let (mut g, clock) = after_step(150);
+        let v = burst(&mut g, clock, &[9]);
+        let to = clock - 20 * NS;
+        assert_eq!(v[5], Verdict::StepBack { to_ns: to });
+        // At the new clock sensors 1, 7 and 8 are live again (their times are past it) or not:
+        // the sensors of the table above the new clock are dropped, so only sensor 9 is live.
+        assert_eq!(g.step_ns, i64::MIN);
+    }
+
+    // Kills mutation: a far-ahead run that was broken before the step still has its sensors in
+    // the record.
+    // REQ: OA-TRK-197
+    #[test]
+    fn only_the_sensors_of_the_run_that_made_the_step_are_in_the_record() {
+        let mut g = gate_new();
+        let mut clock = i64::MIN;
+        feed(&mut g, &mut clock, 100 * NS, 1, 1, 3);
+        // A far-ahead record from sensor 5, then a run that starts again 20 s earlier.
+        assert_eq!(feed(&mut g, &mut clock, 150 * NS, 5, 5, 3), Verdict::Held);
+        assert_eq!(feed(&mut g, &mut clock, 130 * NS, 11, 7, 3), Verdict::Held);
+        assert_eq!(feed(&mut g, &mut clock, 131 * NS, 12, 8, 3), Verdict::Held);
+        assert_eq!(
+            feed(&mut g, &mut clock, 132 * NS, 13, 7, 3),
+            Verdict::StepForward
+        );
+        let sensors: Vec<u16> = (0..RUN_BUF)
+            .filter(|&i| g.step_used[i])
+            .map(|i| g.step_sensor[i])
+            .collect();
+        assert!(sensors.contains(&7) && sensors.contains(&8), "{sensors:?}");
+        assert!(
+            !sensors.contains(&5) && !sensors.contains(&1),
+            "{sensors:?}"
+        );
+        assert_eq!(g.step_ns, 132 * NS);
     }
 }
