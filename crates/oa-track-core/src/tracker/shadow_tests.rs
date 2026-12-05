@@ -497,7 +497,10 @@ fn the_reach_bound_has_the_value_its_derivation_gives_on_hand_computed_filters()
     let m0 = model_at([6.0, 8.0, 3.0, 4.0, 0.0], [9.0, 16.0, 4.0, 0.0]);
     let m1 = model_at([9.0, 12.0, 6.0, 8.0, 0.0], [16.0, 9.0, 1.0, 0.0]);
     let mixed = two(m0, m1, [0.25, 0.75]);
-    near(h_reach_m(&mixed, 3.0, 1.0), 0.25 * 15.0 + 0.75 * (35.0 + 8.0 * r));
+    near(
+        h_reach_m(&mixed, 3.0, 1.0),
+        0.25 * 15.0 + 0.75 * (35.0 + 8.0 * r),
+    );
     // Probabilities that do not sum to one add `|sum - 1| |p0|` (p0 is 10 m from the origin).
     let short = two(m0, m1, [0.5, 0.25]);
     near(
@@ -574,7 +577,10 @@ fn the_reach_bound_equals_an_independent_evaluation_over_random_filters() {
         match (got, want) {
             (Some(g), Some(w)) => {
                 some += 1;
-                assert!((g - w).abs() <= 1.0e-9 * w.abs().max(1.0), "draw {n}: {g} {w}");
+                assert!(
+                    (g - w).abs() <= 1.0e-9 * w.abs().max(1.0),
+                    "draw {n}: {g} {w}"
+                );
             }
             (None, None) => {}
             other => panic!("draw {n}: {other:?}"),
