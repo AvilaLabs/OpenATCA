@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::filter::filter_init;
-use crate::hfilter::{dwell_decay, h_predict, HModel};
+use crate::hfilter::{dwell_decay, h_predict, h_reach_m, HModel};
 use crate::linalg::{M5, V5};
 use crate::types::{output_clear, output_new, DEFAULT_CONFIG, M_HAS_VEL};
 use oa_geo::aeqd::{frame_new, unproject};
@@ -447,4 +447,316 @@ fn the_reach_bound_itself_covers_the_predicted_mean_without_its_margin() {
     }
     // The bound is not vacuous: in a good share of draws the mean moves a fifth of it or more.
     assert!(tight > 2_000, "{tight}");
+}
+
+/// A model at `x` with the given diagonal, and nothing else in its covariance.
+fn model_at(x: V5, diag: [f64; 4]) -> HModel {
+    let mut p: M5 = [[0.0; 5]; 5];
+    for (k, d) in diag.iter().enumerate() {
+        p[k][k] = *d;
+    }
+    HModel { x, p }
+}
+
+fn two(m0: HModel, m1: HModel, mu: [f64; 2]) -> HFilter {
+    HFilter { m: [m0, m1], mu }
+}
+
+fn near(got: Option<f64>, want: f64) {
+    let got = got.expect("a bound");
+    assert!(
+        (got - want).abs() <= 1.0e-12 * want.abs().max(1.0),
+        "got {got} want {want}"
+    );
+}
+
+// REQ: OA-TRK-434
+#[test]
+fn the_reach_bound_has_the_value_its_derivation_gives_on_hand_computed_filters() {
+    let r = 5.0f64.sqrt();
+    // `u = 1` is no change of model (the transition is the identity), `u = 0` swaps them.
+    // Straight only: the reference position is the first model's, so 10 m/s * ... = 20 m in 2 s.
+    let straight = two(
+        model_at([3.0, 4.0, 6.0, 8.0, 0.0], [0.0; 4]),
+        model_at([0.0; 5], [0.0; 4]),
+        [1.0, 0.0],
+    );
+    near(h_reach_m(&straight, 2.0, 1.0), 20.0);
+    // No time: the bound is the offset alone.
+    near(h_reach_m(&straight, 0.0, 1.0), 0.0);
+    // Turn only: offset 5 + 2 * 10 m/s, and the cubature points' spread
+    // sqrt(5) * (sqrt(4 + 5) + 2 * sqrt(9 + 16)).
+    let turn = two(
+        model_at([0.0; 5], [0.0; 4]),
+        model_at([3.0, 4.0, 6.0, 8.0, 0.0], [4.0, 5.0, 9.0, 16.0]),
+        [0.0, 1.0],
+    );
+    near(h_reach_m(&turn, 2.0, 1.0), 25.0 + 13.0 * r);
+    // Both, weighted: p0 = (6, 8); the straight model is 3 s * 5 m/s = 15 m on; the turn model
+    // is 5 m off, goes 3 s * 10 m/s, and spreads sqrt(5) * (sqrt(25) + 3 * sqrt(1)).
+    let m0 = model_at([6.0, 8.0, 3.0, 4.0, 0.0], [9.0, 16.0, 4.0, 0.0]);
+    let m1 = model_at([9.0, 12.0, 6.0, 8.0, 0.0], [16.0, 9.0, 1.0, 0.0]);
+    let mixed = two(m0, m1, [0.25, 0.75]);
+    near(h_reach_m(&mixed, 3.0, 1.0), 0.25 * 15.0 + 0.75 * (35.0 + 8.0 * r));
+    // Probabilities that do not sum to one add `|sum - 1| |p0|` (p0 is 10 m from the origin).
+    let short = two(m0, m1, [0.5, 0.25]);
+    near(
+        h_reach_m(&short, 3.0, 1.0),
+        0.5 * 15.0 + 0.25 * (35.0 + 8.0 * r) + 0.25 * 10.0,
+    );
+    let long = two(m0, m1, [0.5, 0.75]);
+    near(
+        h_reach_m(&long, 3.0, 1.0),
+        0.5 * 15.0 + 0.75 * (35.0 + 8.0 * r) + 0.25 * 10.0,
+    );
+    // `u = 0` swaps the models: the first is now the second's state (offset 5, 10 m/s) with no
+    // spread, and the second is the first's (15 m on, and the spread of its covariance).
+    near(
+        h_reach_m(&mixed, 3.0, 0.0),
+        0.75 * 35.0 + 0.25 * (15.0 + r * (5.0 + 3.0 * 2.0)),
+    );
+}
+
+/// The bound as the derivation states it, written out for each model with the weights spelled
+/// from the transition's closed form.
+fn reach_reference(h: &HFilter, dt: f64, u: f64) -> Option<f64> {
+    let (s0, s1) = (u.powi(6), u.powi(15));
+    let pi = [[s0, 1.0 - s0], [1.0 - s1, s1]];
+    let p0 = (h.m[0].x[0], h.m[0].x[1]);
+    let mut total = 0.0;
+    let mut sum = 0.0;
+    for j in 0..2 {
+        let c = pi[0][j] * h.mu[0] + pi[1][j] * h.mu[1];
+        let w = if c > 0.0 {
+            [pi[0][j] * h.mu[0] / c, pi[1][j] * h.mu[1] / c]
+        } else {
+            [1.0, 0.0]
+        };
+        let mean = |k: usize| w[0] * h.m[0].x[k] + w[1] * h.m[1].x[k];
+        let var = |k: usize| {
+            (0..2)
+                .map(|i| w[i] * (h.m[i].p[k][k] + (h.m[i].x[k] - mean(k)).powi(2)))
+                .sum::<f64>()
+        };
+        if (0..4).any(|k| var(k) < 0.0 || !var(k).is_finite()) {
+            return None;
+        }
+        let mut reach = (mean(0) - p0.0).hypot(mean(1) - p0.1) + dt * mean(2).hypot(mean(3));
+        if j == 1 {
+            reach += 5.0f64.sqrt() * ((var(0) + var(1)).sqrt() + dt * (var(2) + var(3)).sqrt());
+        }
+        total += c.abs() * reach;
+        sum += c;
+    }
+    total += (sum - 1.0).abs() * p0.0.hypot(p0.1);
+    total.is_finite().then_some(total)
+}
+
+// REQ: OA-TRK-434
+#[test]
+fn the_reach_bound_equals_an_independent_evaluation_over_random_filters() {
+    let mut rng = Rng(0x0DDB_1A5E_5BAD_5EED);
+    let mut some = 0u32;
+    for n in 0..20_000 {
+        let mut f = random_filter(&mut rng).h;
+        if n % 4 == 0 {
+            // Probabilities that do not sum to one.
+            f.mu = [rng.next(), rng.next()];
+        }
+        let dt = rng.range(0.0, 90.0);
+        let u = if n % 3 == 0 {
+            rng.range(0.0, 1.0)
+        } else {
+            dwell_decay(dt)
+        };
+        let want = reach_reference(&f, dt, u);
+        let got = h_reach_m(&f, dt, u);
+        match (got, want) {
+            (Some(g), Some(w)) => {
+                some += 1;
+                assert!((g - w).abs() <= 1.0e-9 * w.abs().max(1.0), "draw {n}: {g} {w}");
+            }
+            (None, None) => {}
+            other => panic!("draw {n}: {other:?}"),
+        }
+    }
+    assert!(some > 15_000, "{some}");
+}
+
+// REQ: OA-TRK-434
+#[test]
+fn the_reach_bound_refuses_what_it_cannot_bound_and_nothing_else() {
+    let m = |diag: [f64; 4]| model_at([3.0, 4.0, 6.0, 8.0, 0.0], diag);
+    let ok = two(m([0.0; 4]), m([0.0; 4]), [1.0, 0.0]);
+    // A zero covariance is a covariance (the diagonal test is strict).
+    assert!(h_reach_m(&ok, 2.0, 1.0).is_some());
+    // A negative or non-finite step, or decay.
+    for dt in [-1.0, -1.0e-9, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(h_reach_m(&ok, dt, 1.0), None, "dt {dt}");
+    }
+    assert!(h_reach_m(&ok, 0.0, 1.0).is_some());
+    for u in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(h_reach_m(&ok, 2.0, u), None, "u {u}");
+    }
+    // A diagonal entry that is negative, NaN or infinite in the model the first weights take,
+    // whichever of the four it is, and even where its model's own reach does not use it.
+    for k in 0..4 {
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            let mut d = [1.0; 4];
+            d[k] = bad;
+            let neg = two(m(d), m([1.0; 4]), [0.0, 1.0]);
+            assert_eq!(h_reach_m(&neg, 2.0, 1.0), None, "{k} {bad}");
+            let neg = two(m([1.0; 4]), m(d), [0.0, 1.0]);
+            assert_eq!(h_reach_m(&neg, 2.0, 1.0), None, "{k} {bad}");
+        }
+    }
+    // A negative entry whose pair sum is still positive is refused by its own test.
+    let mut d = [5.0; 4];
+    d[0] = -1.0;
+    assert_eq!(h_reach_m(&two(m(d), m(d), [1.0, 0.0]), 2.0, 1.0), None);
+}
+
+// REQ: OA-TRK-434
+#[test]
+fn a_report_is_out_of_reach_just_past_the_bound_and_not_at_it() {
+    let mut rng = Rng(11);
+    let mut f = random_filter(&mut rng);
+    f.h_mode = 0;
+    f.h = two(
+        model_at([3.0, 4.0, 6.0, 8.0, 0.0], [0.0; 4]),
+        model_at([0.0; 5], [0.0; 4]),
+        [1.0, 0.0],
+    );
+    // Over 2 s the bound is 20 m: out of reach is the distance less 41 m (twice the bound and a
+    // metre) over the radius.
+    let edge = SHADOW_RADIUS_M + 41.0;
+    for (past, out) in [(0.25, true), (-0.25, false), (50.0, true), (-50.0, false)] {
+        let m = report_at(&f, 2.0, 3.0 + edge + past, 4.0);
+        assert_eq!(
+            filter_out_of_reach(&f, &m, SHADOW_RADIUS_M, COAST_S),
+            out,
+            "{past}"
+        );
+        let m = report_at(&f, 2.0, 3.0, 4.0 - edge - past);
+        assert_eq!(
+            filter_out_of_reach(&f, &m, SHADOW_RADIUS_M, COAST_S),
+            out,
+            "{past}"
+        );
+    }
+    // The coast limit itself is bounded; a hundredth of a second past it is not.
+    let far = report_at(&f, COAST_S, 1.0e6, 1.0e6);
+    assert!(filter_out_of_reach(&f, &far, SHADOW_RADIUS_M, COAST_S));
+    let late = report_at(&f, COAST_S + 0.01, 1.0e6, 1.0e6);
+    assert!(!filter_out_of_reach(&f, &late, SHADOW_RADIUS_M, COAST_S));
+    // A radius that is not finite is not bounded.
+    assert!(!filter_out_of_reach(&f, &far, f64::NAN, COAST_S));
+    assert!(!filter_out_of_reach(&f, &far, f64::INFINITY, COAST_S));
+}
+
+/// Three tracks 100 km apart under their own addresses: slots 0 and 1 confirmed, slot 2 (one
+/// report) tentative. Their last reports are at 5 s.
+fn three_tracks() -> (Tracker, f64) {
+    let mut t = tracker_new(&TrackerConfig {
+        max_tracks: 8,
+        out_capacity: 256,
+        ..DEFAULT_CONFIG
+    })
+    .unwrap();
+    let mut out = output_new(256);
+    let lon = |k: f64| -98.0 + k * 1.05;
+    let mut events = Vec::new();
+    for s in 0..6 {
+        let ts = f64::from(s);
+        for (k, addr) in [0x10_0001u32, 0x10_0002].into_iter().enumerate() {
+            events.push(scene_report(
+                ts,
+                (31.0, lon(k as f64)),
+                (100.0 * ts, 0.0),
+                (100.0, 0.0),
+                addr,
+            ));
+        }
+    }
+    events.push(scene_report(
+        5.0,
+        (31.0, lon(2.0)),
+        (0.0, 0.0),
+        (100.0, 0.0),
+        0x10_0003,
+    ));
+    events.sort_by_key(|m| m.toa_ns);
+    for m in &events {
+        tracker_update(&mut t, m, &mut out);
+    }
+    let states: Vec<_> = (0..3).map(|s| col(&t.state, s, FREE)).collect();
+    assert_eq!(
+        states,
+        [CONFIRMED, CONFIRMED, TENTATIVE],
+        "the scene's tracks"
+    );
+    (t, lon(1.0))
+}
+
+// REQ: OA-TRK-434
+#[test]
+fn the_shadow_scan_looks_at_the_confirmed_tracks_of_other_addresses_and_only_those() {
+    let (t, lon1) = three_tracks();
+    // A report of another address far from both, 5 s after their last: from slot 0 only slot 1 is
+    // looked at (not the scanning slot, not the tentative slot 2), and the bound passes it over.
+    let far = scene_report(10.0, (40.0, -80.0), (0.0, 0.0), (100.0, 0.0), 0x10_0009);
+    let scan = shadow_scan(&t, 0, &far, true);
+    assert_eq!((scan.first, scan.skipped, scan.full), (None, 1, 0));
+    // The full scan runs the prediction for it instead, and the others the same way.
+    let scan = shadow_scan(&t, 0, &far, false);
+    assert_eq!((scan.first, scan.skipped, scan.full), (None, 0, 1));
+    let scan = shadow_scan(&t, 1, &far, true);
+    assert_eq!((scan.first, scan.skipped, scan.full), (None, 1, 0));
+    // From a slot that is none of them both confirmed tracks are looked at.
+    let scan = shadow_scan(&t, 5, &far, true);
+    assert_eq!((scan.first, scan.skipped, scan.full), (None, 2, 0));
+    // A report on top of slot 1's predicted position (500 m on at 100 m/s) is found, by the full
+    // prediction, and by both scans the same.
+    let on = scene_report(10.0, (31.0, lon1), (1_000.0, 20.0), (100.0, 0.0), 0x10_0009);
+    for bounded in [true, false] {
+        let scan = shadow_scan(&t, 0, &on, bounded);
+        assert_eq!((scan.first, scan.skipped, scan.full), (Some(1), 0, 1));
+    }
+}
+
+// REQ: OA-TRK-434
+#[test]
+fn the_scan_bounds_a_track_only_within_the_coast_limit_in_whole_seconds() {
+    let (mut t, _) = three_tracks();
+    // The limit is the drop time in seconds: 60 s by default. A report 5 s on is bounded, one 70 s
+    // on (past the limit) goes to the full prediction.
+    let far = |at: f64| scene_report(at, (40.0, -80.0), (0.0, 0.0), (100.0, 0.0), 0x10_0009);
+    let scan = shadow_scan(&t, 0, &far(10.0), true);
+    assert_eq!((scan.skipped, scan.full), (1, 0));
+    let scan = shadow_scan(&t, 0, &far(75.0), true);
+    assert_eq!((scan.skipped, scan.full), (0, 1));
+    // A drop time of 7.5 s has a limit of 7.5: the report at 10 s (5 s on) is inside it, one at
+    // 15 s (10 s on) is not.
+    t.cfg.drop_after_ns = 7_500_000_000;
+    let scan = shadow_scan(&t, 0, &far(10.0), true);
+    assert_eq!((scan.skipped, scan.full), (1, 0));
+    let scan = shadow_scan(&t, 0, &far(15.0), true);
+    assert_eq!((scan.skipped, scan.full), (0, 1));
+}
+
+// REQ: OA-TRK-434
+#[test]
+fn the_check_counts_every_scan_it_compares_and_every_difference_it_finds() {
+    let (mut t, _) = three_tracks();
+    assert_eq!(tracker_shadow_check_counts(&t), (0, 0));
+    let far = scene_report(10.0, (40.0, -80.0), (0.0, 0.0), (100.0, 0.0), 0x10_0009);
+    assert!(!shadows_confirmed_track(&mut t, 0, &far));
+    assert_eq!(tracker_shadow_check_counts(&t), (1, 0));
+    assert!(!shadows_confirmed_track(&mut t, 0, &far));
+    assert!(!shadows_confirmed_track(&mut t, 1, &far));
+    assert_eq!(tracker_shadow_check_counts(&t), (3, 0));
+    assert_eq!(tracker_shadow_scan_counts(&t), (3, 0));
+    // The second figure is the mismatches the tracker holds, not a constant.
+    t.shadow_mismatches = 4;
+    assert_eq!(tracker_shadow_check_counts(&t), (3, 4));
 }

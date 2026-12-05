@@ -615,7 +615,10 @@ pub(crate) fn h_predict(h: &HFilter, dt: f64, u: f64, mode: u8) -> Option<HFilte
 /// The caller multiplies the result by two and adds a metre before using it, for the rounding of
 /// all of the above.
 pub(crate) fn h_reach_m(h: &HFilter, dt: f64, u: f64) -> Option<f64> {
-    if !dt.is_finite() || dt < 0.0 || !u.is_finite() {
+    // A negative `dt` would shorten the reach, so it is refused. A `dt` or `u` that is not finite
+    // needs no check of its own: it makes the weights, the speeds or the reach NaN or infinite in
+    // every case, and the total, which is refused below unless finite, is then too.
+    if dt < 0.0 {
         return None;
     }
     let pi = h_transition(u);
