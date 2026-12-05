@@ -555,7 +555,7 @@ pub(crate) fn filter_row_distance_m(a: &OutRow, b: &OutRow) -> f64 {
 /// (`a` m/s^2 over `dt` s) and by the report's own timing error (an ADS-B report's, which carries a velocity,
 /// sigma times the speed, which moves it along the track). The widening is for the gate only, never the update.
 fn gate_variance(r: &[f64; 3], a: f64, dt: f64, m: &Measurement, pred: &HFilter) -> [f64; 3] {
-    let half = if a > 0.0 { 0.5 * a * dt * dt } else { 0.0 };
+    let half = 0.5 * a.max(0.0) * dt * dt;
     let sigma_t = if m.flags & M_HAS_VEL != 0 {
         crate::params::TIME_SIGMA_S
     } else {
@@ -1562,6 +1562,34 @@ mod tests {
             &plain,
         );
         assert_eq!(apply_to(&at(60.0, M_HAS_VEL)).1, h);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_gate_variance_adds_the_manoeuvre_and_timing_terms_exactly() {
+        // 3 m/s^2 over 4 s is 24 m (576 m^2); 0.073 s at 5 m/s (a 3-4-5 velocity) is 0.365 m.
+        let mut h = still_track(41.9, -88.3).h;
+        h.m[0].x[2] = 3.0;
+        h.m[0].x[3] = 4.0;
+        let r = [10.0, 1.0, 20.0];
+        let along2 = (crate::params::TIME_SIGMA_S * 5.0) * (crate::params::TIME_SIGMA_S * 5.0);
+        let with = |flags: u8, a: f64| {
+            let mut m = meas(41.9, -88.3, 0, [0.0; 3]);
+            m.flags = flags;
+            gate_variance(&r, a, 4.0, &m, &h)
+        };
+        let close = |got: [f64; 3], want: [f64; 3]| {
+            assert!(
+                got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9),
+                "{got:?} {want:?}"
+            );
+        };
+        close(with(0, 0.0), r);
+        close(with(0, 3.0), [586.0, 1.0, 596.0]);
+        close(with(M_HAS_VEL, 0.0), [10.0 + along2, 1.0, 20.0 + along2]);
+        close(with(M_HAS_VEL, 3.0), [586.0 + along2, 1.0, 596.0 + along2]);
+        // A negative allowance is none.
+        close(with(0, -3.0), r);
     }
 
     // REQ: OA-TRK-342
