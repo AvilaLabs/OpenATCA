@@ -162,6 +162,25 @@ pub const GATE_MANOEUVRE_MPS2: f64 = 5.0;
 /// sources (rebroadcast and MLAT rows are noisier, 0.19 to 0.40 s, so this under-widens for them,
 /// the safe side); a test checks the value against that file.
 pub const TIME_SIGMA_S: f64 = 0.073;
+/// The largest acceleration, m/s^2 (3 g), by which a report's own velocity may differ from the
+/// track's predicted velocity and still widen the position gate. A manoeuvre that began since the
+/// track's last update shows in the report's velocity before the track's state has caught up; the
+/// gate then allows the position error that half that velocity change over the gap makes
+/// (`0.5 * dv * dt`, `dv` the velocity difference, at most this times the gap), added to the
+/// variance for the decision only, never to the update. Applied to a measurement that carries a
+/// velocity ([`crate::types::M_HAS_VEL`]). Measured on the 2026-11-17 21:00Z adsb.lol hour at 10
+/// and 30: refused reports 9,819 to 8,350 and 7,279 and restarts 4,164 to 2,361 and 1,282 with the
+/// position miss unchanged; 30 is the tighter turns of helicopters and light aircraft, 11 m/s^2
+/// being the median lateral acceleration of the refused reports.
+pub const GATE_VEL_CHANGE_MPS2: f64 = 30.0;
+/// The longest gap, seconds, the velocity-change widening applies to; past it there is none. At
+/// 3 s the term is at most `0.5 * 30 * 3 * 3` = 135 m of standard deviation, 709 m of gate radius at
+/// the gate's 5.25 sigma, under the 926 m a move may go unmarked ([`CONFIRM_MOVE_M`]). Past about
+/// 10 s the turn model's own spread leaves a forged 2 km report little margin (a forged velocity
+/// change with a 10 s gap was let through marked, where the plain gate refused it), so a longer gap
+/// is left to the manoeuvre allowance. A tenth of the refused reports of the real hour had a gap
+/// over 3 s.
+pub const GATE_VEL_CHANGE_MAX_GAP_S: f64 = 3.0;
 /// A report that passes the position gate but lies farther than this, metres, from the track's
 /// predicted position is applied but marked unconfirmed, with the state from before it kept for a
 /// rollback, until the track's next report decides it (RT-239). A fixed distance: it does not

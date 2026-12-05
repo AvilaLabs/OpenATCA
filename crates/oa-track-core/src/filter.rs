@@ -575,9 +575,31 @@ pub(crate) fn filter_row_distance_m(a: &OutRow, b: &OutRow) -> f64 {
     oa_math::hypot(e, n)
 }
 
+/// The standard deviation, metres, the gate adds for a velocity change the report shows: half the
+/// difference between the report's velocity and the predicted one over the gap, the difference at
+/// most [`GATE_VEL_CHANGE_MPS2`] over the gap. Zero for a report with no velocity, one that is not
+/// finite, and a gap that is not over 0 and at most [`GATE_VEL_CHANGE_MAX_GAP_S`].
+fn vel_change_sigma_m(dt: f64, m: &Measurement, pred: &HFilter) -> f64 {
+    if m.flags & M_HAS_VEL == 0 {
+        return 0.0;
+    }
+    let dv = oa_math::hypot(
+        f64::from(m.vel_east_mps) - pred.m[0].x[2],
+        f64::from(m.vel_north_mps) - pred.m[0].x[3],
+    );
+    if !dv.is_finite() {
+        return 0.0;
+    }
+    if !(dt > 0.0 && dt <= crate::params::GATE_VEL_CHANGE_MAX_GAP_S) {
+        return 0.0;
+    }
+    0.5 * oa_math::min_f64(dv, crate::params::GATE_VEL_CHANGE_MPS2 * dt) * dt
+}
+
 /// The position variance the gate tests against: the report's, widened by the manoeuvre allowance
 /// (`a` m/s^2 over `dt` s) and by the report's own timing error (an ADS-B report's, which carries a velocity,
-/// sigma times the speed, which moves it along the track). The widening is for the gate only, never the update.
+/// sigma times the speed, which moves it along the track) and by the velocity change the report shows
+/// ([`vel_change_sigma_m`]). The widening is for the gate only, never the update.
 fn gate_variance(r: &[f64; 3], a: f64, dt: f64, m: &Measurement, pred: &HFilter) -> [f64; 3] {
     let half = 0.5 * oa_math::max_f64(a, 0.0) * dt * dt;
     let sigma_t = if m.flags & M_HAS_VEL != 0 {
@@ -586,10 +608,11 @@ fn gate_variance(r: &[f64; 3], a: f64, dt: f64, m: &Measurement, pred: &HFilter)
         0.0
     };
     let along = sigma_t * oa_math::hypot(pred.m[0].x[2], pred.m[0].x[3]);
+    let turn = vel_change_sigma_m(dt, m, pred);
     [
-        r[0] + half * half + along * along,
+        r[0] + half * half + along * along + turn * turn,
         r[1],
-        r[2] + half * half + along * along,
+        r[2] + half * half + along * along + turn * turn,
     ]
 }
 
@@ -1600,6 +1623,9 @@ mod tests {
         let with = |flags: u8, a: f64| {
             let mut m = meas(41.9, -88.3, 0, [0.0; 3]);
             m.flags = flags;
+            // The predicted velocity, so the velocity-change term is none here.
+            m.vel_east_mps = 3.0;
+            m.vel_north_mps = 4.0;
             gate_variance(&r, a, 4.0, &m, &h)
         };
         let close = |got: [f64; 3], want: [f64; 3]| {
@@ -1614,6 +1640,168 @@ mod tests {
         close(with(M_HAS_VEL, 3.0), [586.0 + along2, 1.0, 596.0 + along2]);
         // A negative allowance is none.
         close(with(0, -3.0), r);
+    }
+
+    /// The velocity-change term for a track at rest and a report of velocity `dv` east at gap `dt`.
+    fn change_sigma(dv: f32, dt: f64, flags: u8) -> f64 {
+        let h = still_track(41.9, -88.3).h;
+        let mut m = meas(41.9, -88.3, 0, [0.0; 3]);
+        m.flags = flags;
+        m.vel_east_mps = dv;
+        vel_change_sigma_m(dt, &m, &h)
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_velocity_change_term_is_half_the_change_over_the_gap_and_stops_at_the_cap() {
+        use crate::params::{GATE_VEL_CHANGE_MAX_GAP_S, GATE_VEL_CHANGE_MPS2};
+        assert_eq!(GATE_VEL_CHANGE_MPS2, 30.0);
+        assert_eq!(GATE_VEL_CHANGE_MAX_GAP_S, 3.0);
+        // Below the cap at a 2 s gap (60 m/s): 0.5 * 10 * 2.
+        assert_eq!(change_sigma(10.0, 2.0, M_HAS_VEL), 10.0);
+        assert_eq!(change_sigma(59.0, 2.0, M_HAS_VEL), 59.0);
+        // At the cap, and above it (held to it).
+        assert_eq!(change_sigma(60.0, 2.0, M_HAS_VEL), 60.0);
+        assert_eq!(change_sigma(61.0, 2.0, M_HAS_VEL), 60.0);
+        assert_eq!(change_sigma(1.0e6, 2.0, M_HAS_VEL), 60.0);
+        // The gap counts to 3 s (90 m/s is 135 m there) and not past it.
+        assert_eq!(change_sigma(1.0e6, 3.0, M_HAS_VEL), 135.0);
+        assert_eq!(change_sigma(1.0e6, 3.001, M_HAS_VEL), 0.0);
+        assert_eq!(change_sigma(1.0e6, 40.0, M_HAS_VEL), 0.0);
+        // No velocity on the report, no gap, a negative gap, no change: none.
+        assert_eq!(change_sigma(50.0, 2.0, 0), 0.0);
+        assert_eq!(change_sigma(50.0, 0.0, M_HAS_VEL), 0.0);
+        assert_eq!(change_sigma(50.0, -1.0, M_HAS_VEL), 0.0);
+        assert_eq!(change_sigma(0.0, 2.0, M_HAS_VEL), 0.0);
+        // A velocity that is not a number or not finite widens nothing.
+        assert_eq!(change_sigma(f32::NAN, 2.0, M_HAS_VEL), 0.0);
+        assert_eq!(change_sigma(f32::INFINITY, 2.0, M_HAS_VEL), 0.0);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_gate_variance_adds_the_velocity_change_term_exactly() {
+        // A track at rest, a report with 20 m/s east at a 2 s gap: 0.5 * 20 * 2 = 20 m, 400 m^2,
+        // on both diagonal entries and nowhere else; the timing term is none at rest.
+        let h = still_track(41.9, -88.3).h;
+        let mut m = meas(41.9, -88.3, 0, [0.0; 3]);
+        m.flags = M_HAS_VEL;
+        m.vel_east_mps = 20.0;
+        let r = [10.0, 1.0, 20.0];
+        assert_eq!(gate_variance(&r, 0.0, 2.0, &m, &h), [410.0, 1.0, 420.0]);
+        m.flags = 0;
+        assert_eq!(gate_variance(&r, 0.0, 2.0, &m, &h), r);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_velocity_change_widens_the_gate_of_a_manoeuvre_and_not_the_update() {
+        // A track flying east at 200 m/s; 2 s later the aircraft has begun a turn and is 180 m to
+        // the north of the straight line, its velocity 200 east and 45 north. Refused with the
+        // velocity unchanged, accepted with the velocity it has, and updated as the plain gate
+        // would have updated it.
+        let (lat, lon) = (41.9, -88.3);
+        let mut m0 = meas(lat, lon, 0, [25.0, 0.0, 25.0]);
+        m0.flags = M_HAS_VEL;
+        m0.vel_east_mps = 200.0;
+        m0.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+        let f0 = filter_init(&m0, 0);
+        let at = |north_m: f64, vn: f32| {
+            let (la, lo) = unproject(&frame_new(lat, lon), 400.0, north_m).unwrap();
+            let mut m = meas(la, lo, 2, [25.0, 0.0, 25.0]);
+            m.flags = M_HAS_VEL;
+            m.vel_east_mps = 200.0;
+            m.vel_north_mps = vn;
+            m.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+            m
+        };
+        let plain = vg(f64::INFINITY);
+        let apply_to = |m: &Measurement| {
+            let mut f = f0;
+            let r = filter_apply(&mut f, m, &mut TrackerStats::default(), &plain);
+            (r, f)
+        };
+        assert_eq!(apply_to(&at(180.0, 0.0)).0, Applied::Rejected);
+        assert_eq!(apply_to(&at(180.0, 45.0)).0, Applied::Yes);
+        // The most it earns at a 2 s gap is 60 m/s of change, 60 m of deviation: 300 m is within
+        // it with any velocity, 400 m is not, however large the velocity claimed.
+        assert_eq!(apply_to(&at(300.0, 1000.0)).0, Applied::Yes);
+        assert_eq!(apply_to(&at(400.0, 1000.0)).0, Applied::Rejected);
+        let mut h = f0;
+        filter_replay(
+            &mut h,
+            &at(180.0, 45.0),
+            &mut TrackerStats::default(),
+            &plain,
+        );
+        assert_eq!(apply_to(&at(180.0, 45.0)).1, h);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn a_forged_two_kilometre_jump_with_a_forged_velocity_is_held_as_without_it_at_every_gap() {
+        // A track flying east at 200 m/s; a report on the straight line plus 2 km north, carrying
+        // a velocity change as large as a forger likes. The extra it earns is at most 709 m of gate
+        // radius, so it is refused at gaps of 1 and 3 s as without the velocity, and at 10 s and 40 s the term
+        // is none: it gets what it would get with the velocity unchanged.
+        let (lat, lon) = (41.9, -88.3);
+        let mut m0 = meas(lat, lon, 0, [25.0, 0.0, 25.0]);
+        m0.flags = M_HAS_VEL;
+        m0.vel_east_mps = 200.0;
+        m0.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+        let f0 = filter_init(&m0, 0);
+        let forged = |gap_s: i64, vn: f32, ve: f32| {
+            let (la, lo) = unproject(&frame_new(lat, lon), 200.0 * gap_s as f64, 2000.0).unwrap();
+            let mut m = meas(la, lo, gap_s, [25.0, 0.0, 25.0]);
+            m.flags = M_HAS_VEL;
+            m.vel_east_mps = ve;
+            m.vel_north_mps = vn;
+            m.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+            m
+        };
+        let plain = vg(f64::INFINITY);
+        let shipped = crate::types::DEFAULT_CONFIG;
+        for gap in [1_i64, 3, 10, 40] {
+            for cfg in [plain, shipped] {
+                let outcome = |m: &Measurement| {
+                    let mut f = f0;
+                    let mut st = TrackerStats::default();
+                    let r = filter_apply(&mut f, m, &mut st, &cfg);
+                    (r, st.jump_rejected)
+                };
+                let unchanged = outcome(&forged(gap, 0.0, 200.0));
+                if gap <= 3 {
+                    assert_eq!(unchanged.0, Applied::Rejected, "gap {gap}");
+                }
+                for (vn, ve) in [
+                    (2000.0 / gap as f32, 200.0),
+                    (500.0, -300.0),
+                    (1.0e4, 1.0e4),
+                ] {
+                    assert_eq!(
+                        outcome(&forged(gap, vn, ve)),
+                        unchanged,
+                        "gap {gap} velocity ({ve}, {vn})"
+                    );
+                }
+            }
+        }
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_largest_extra_gate_radius_the_velocity_change_allows_is_709_metres_and_none_past_3_s() {
+        // The radius the term alone gives the gate at each gap, at the gate's chi-square of 27.6
+        // (5.25 sigma), for the largest velocity change the cap lets count: under the 926 m of an
+        // unmarked move at 3 s and none past it, so a forged 2 km report gets nothing from it at 10 s or 40 s.
+        let radius =
+            |gap: f64| crate::params::GATE_CHI2.sqrt() * change_sigma(1.0e6, gap, M_HAS_VEL);
+        let got: Vec<i64> = [1.0, 3.0, 10.0, 40.0]
+            .iter()
+            .map(|g| radius(*g).round() as i64)
+            .collect();
+        assert_eq!(got, [79, 709, 0, 0]);
+        assert!(radius(3.0) < crate::params::CONFIRM_MOVE_M);
     }
 
     // REQ: OA-TRK-342
