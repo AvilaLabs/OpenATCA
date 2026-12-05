@@ -425,6 +425,9 @@ pub struct FusionStats {
     pub twin_multi: u64,
     pub twin_other: u64,
     pub twin_alt: u64,
+    /// Measurement only: late_ring refusals by site, a plot of a bucket and a confirm replay.
+    pub late_plot: u64,
+    pub late_confirm: u64,
     pub twin_code: u64,
     /// Joins where both sides carried the same Mode 3/A code.
     pub twin_code_equal: u64,
@@ -943,6 +946,8 @@ pub struct Fusion {
     born_ns: std::collections::BTreeMap<u32, i64>,
     /// Measurement only: delayed joins (design B) and the keys merged away.
     links: Vec<Link>,
+    /// Measurement only: first late_ring refusals, (key, plot age since birth ms, newest update minus plot ms, how).
+    late_log: Vec<(u32, i64, i64, u8)>,
     /// Measurement only: each radar's plots of the last 3 scans, (time, lat_e7, lon_e7).
     recent_plots: Vec<std::collections::VecDeque<(i64, i32, i32)>>,
     /// Measurement only: the truth labels of the plots each radar-only track took.
@@ -1187,6 +1192,7 @@ fn fusion_new_profile(
         recent_radars: std::collections::BTreeMap::new(),
         born_ns: std::collections::BTreeMap::new(),
         links: Vec::new(),
+        late_log: Vec::new(),
         recent_plots: Vec::new(),
         key_labels: std::collections::BTreeMap::new(),
         chi_log: Vec::new(),
@@ -3814,6 +3820,10 @@ pub struct ChiRow {
 }
 
 /// Measurement only: the births' chi-square rows.
+pub fn fusion_late_log(f: &Fusion) -> &[(u32, i64, i64, u8)] {
+    &f.late_log
+}
+
 pub fn fusion_chi_log(f: &Fusion) -> &[ChiRow] {
     &f.chi_log
 }
@@ -4267,7 +4277,22 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             let (Some(&dj), Some(&p)) = (rs.dec.get(j), rs.plots.get(j)) else {
                 continue;
             };
+            let late0 = tracker_stats(&f.tracker).late_ring;
             tracker_update(&mut f.tracker, &dj.m, out);
+            if tracker_stats(&f.tracker).late_ring > late0 {
+                f.stats.late_plot += 1;
+                if f.late_log.len() < 64 {
+                    let last = tracker_predict_checked(&f.tracker, dj.key, i64::MAX)
+                        .map_or(i64::MIN, |(_, _, l)| l);
+                    let born = f.born_ns.get(&dj.key).copied().unwrap_or(i64::MIN);
+                    f.late_log.push((
+                        dj.key,
+                        (dj.m.toa_ns - born) / 1_000_000,
+                        (last - dj.m.toa_ns) / 1_000_000,
+                        dj.how,
+                    ));
+                }
+            }
             log_assign(f, p.time_ns, dj.key, p.label, e.radar as u16, dj.how);
             note_plot_scan(f, dj.key, e.radar, p.time_ns);
             refresh_expected(f, dj.key, p.time_ns);
@@ -5571,7 +5596,9 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
             continue;
         }
         m.addr = key;
+        let late0 = tracker_stats(&f.tracker).late_ring;
         tracker_update(&mut f.tracker, &m, &mut f.scratch);
+        f.stats.late_confirm += tracker_stats(&f.tracker).late_ring - late0;
     }
     let capacity_refused = tracker_stats(&f.tracker).capacity_refused > before;
     if !tracker_has_key(&f.tracker, key) {

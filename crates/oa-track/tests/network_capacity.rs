@@ -490,6 +490,7 @@ fn identity_audit(f: &Fusion, ts: &[Target], feed: &Feed, t_ns: i64) -> Identity
 
 struct Run {
     chi: Vec<oa_track::fusion::ChiRow>,
+    late: Vec<(u32, i64, i64, u8)>,
     snaps: Vec<Snap>,
     timing: Timing,
     stats: FusionStats,
@@ -591,6 +592,7 @@ fn run_world(
         snaps: snap_rows,
         timing,
         chi: oa_track::fusion::fusion_chi_log(&f).to_vec(),
+        late: oa_track::fusion::fusion_late_log(&f).to_vec(),
         stats: *fusion_stats(&f),
         tstats: *fusion_tracker_stats(&f),
         owned_bytes,
