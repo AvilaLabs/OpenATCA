@@ -32,7 +32,8 @@ use oa_scope_replay::store::*;
 use oa_sha256::to_hex;
 use oa_track::{
     output_new, TrackOutput, O_COAST, O_CODE_CONFLICT, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
-    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN,
+    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK,
+    O_UNCERTAIN,
 };
 
 const ORD: (i32, i32) = (419_786_000, -879_048_000);
@@ -3488,6 +3489,46 @@ fn every_tracker_doubt_flag_reaches_the_target_as_its_own_flag() {
     let shown = targets_columns(&set);
     let expected: Vec<u16> = pairs.iter().map(|(_, _, target)| *target).collect();
     assert_eq!(shown.flags, expected.as_slice());
+}
+
+// The radars-split flag (1024, above the low byte) shows as the same two-aircraft tag as the code
+// conflict, on its own row bit, and a row with neither shows none.
+// REQ: OA-DSP-131
+// REQ: OA-TRK-431
+#[test]
+fn the_radars_split_flag_shows_as_the_two_aircraft_tag() {
+    assert_eq!(O_RADARS_SPLIT, 1024);
+    assert_eq!(row_flags(O_RADARS_SPLIT), RF_CODE_CONFLICT);
+    assert_eq!(
+        row_flags(O_RADARS_SPLIT | O_TICK | O_HAS_ALT),
+        RF_CODE_CONFLICT | RF_HAS_ALT
+    );
+    assert_eq!(row_flags(O_TICK), 0);
+    let mut o = output_new(8);
+    for (k, tracker) in [0u16, O_RADARS_SPLIT, O_CODE_CONFLICT].iter().enumerate() {
+        push(
+            &mut o,
+            T0,
+            k as u32 + 1,
+            ORD,
+            (0.0, 0.0),
+            f32::NAN,
+            COV,
+            O_TICK | tracker,
+        );
+    }
+    let store = store_of(&o);
+    let mut set = targets_new(8).unwrap();
+    targets_at(
+        &store,
+        &Callsigns::default(),
+        T0,
+        &DEFAULT_CONVERT,
+        &proj(),
+        &mut set,
+    );
+    let shown = targets_columns(&set);
+    assert_eq!(shown.flags, [0, T_TWO_AIRCRAFT, T_TWO_AIRCRAFT].as_slice());
 }
 
 // A tracker rate is shown only when the tracker stands behind it: the row has an altitude and the

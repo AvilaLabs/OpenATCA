@@ -38,7 +38,7 @@ use oa_track_core::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_live_iter, tracker_new,
     tracker_predict, tracker_update, Measurement, TrackOutput, Tracker, TrackerConfig,
     DEFAULT_CONFIG, M_HAS_VEL, O_COAST, O_CODE_CONFLICT, O_HAS_ALT, O_IDENTITY_UNCONFIRMED,
-    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_UNCERTAIN, RATE_KNOWN_MAX_STD_FPS,
+    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_UNCERTAIN, RATE_KNOWN_MAX_STD_FPS,
 };
 use oa_workstation::{
     execute_prototype_entry, position_new, Context, Coordination, EntryReceipt, Position, R_SIDE,
@@ -1258,6 +1258,7 @@ fn target_flags(o: u16) -> u16 {
         (O_MOVE_UNCONFIRMED, T_MOVE_UNCONFIRMED),
         (O_IDENTITY_UNCONFIRMED, T_IDENTITY_UNCONFIRMED),
         (O_CODE_CONFLICT, T_TWO_AIRCRAFT),
+        (O_RADARS_SPLIT, T_TWO_AIRCRAFT),
         (O_LOW_QUALITY, T_LOW_QUALITY),
     ] {
         if o & from != 0 {
@@ -1893,11 +1894,12 @@ mod tests {
     };
     use oa_track_core::{
         O_COAST, O_CODE_CONFLICT, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
-        O_MOVE_UNCONFIRMED, O_TICK, O_UNCERTAIN,
+        O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_TICK, O_UNCERTAIN,
     };
 
     // Every tracker doubt reaches the target as its own bit, `O_CODE_CONFLICT` (512, above the low
-    // byte) as the two-aircraft bit; the tick and altitude bits are no doubt.
+    // byte) and `O_RADARS_SPLIT` (1024) both as the two-aircraft bit; the tick and altitude bits
+    // are no doubt.
     // REQ: OA-DSP-131
     #[test]
     fn each_tracker_doubt_flag_maps_to_its_own_target_bit() {
@@ -1907,6 +1909,7 @@ mod tests {
             (O_MOVE_UNCONFIRMED, T_MOVE_UNCONFIRMED),
             (O_IDENTITY_UNCONFIRMED, T_IDENTITY_UNCONFIRMED),
             (O_CODE_CONFLICT, T_TWO_AIRCRAFT),
+            (O_RADARS_SPLIT, T_TWO_AIRCRAFT),
             (O_LOW_QUALITY, T_LOW_QUALITY),
         ];
         assert_eq!(O_CODE_CONFLICT, 512);
