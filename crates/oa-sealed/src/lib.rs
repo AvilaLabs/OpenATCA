@@ -151,9 +151,16 @@ mod data_root_tests {
     // REQ: OA-SEAL-001
     #[test]
     fn the_compiled_in_list_is_the_file_byte_for_byte() {
-        let on_disk =
-            std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/sealed_paths.txt")).unwrap();
+        let scratch = test_support::scratch("list-bytes");
+        let root = scratch.join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(DATA_ROOT_SENTINEL), b"openatca-data-root-v1\n").unwrap();
+        let guard = Sealed::with_list_using_data_root(LIST, None, Some(root.into_os_string()));
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("sealed_paths.txt");
+        let mut on_disk = Vec::new();
+        std::io::Read::read_to_end(&mut guard.open(&file).unwrap(), &mut on_disk).unwrap();
         assert_eq!(LIST.as_bytes(), on_disk.as_slice());
+        std::fs::remove_dir_all(scratch).unwrap();
     }
 
     // REQ: OA-SEAL-001
