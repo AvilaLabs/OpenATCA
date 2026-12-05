@@ -614,6 +614,9 @@ pub struct RadarSide {
     arena: Vec<u8>,
     /// Radar rows that did not parse, set aside by line and kind (never their text).
     set_aside: crate::operator::SetAsideRows,
+    /// The file line of each line of the core text after its header, so a line number the
+    /// session reports names the line in the file the technician holds.
+    core_lines: Vec<u32>,
 }
 
 /// A file name with no directory part, so the table is always beside the recording.
@@ -688,12 +691,14 @@ fn split_capped(
     let mut arena: Vec<u8> = Vec::new();
     let mut prior = 0i64;
     let mut line_no = 2usize;
+    let mut core_lines: Vec<u32> = Vec::new();
     let mut set_aside = crate::operator::SetAsideRows::default();
     for piece in pieces {
         line_no += 1;
         let line = piece.trim_end_matches(['\r', '\n']);
         if !line.starts_with(ROW_TAG) || line.as_bytes().get(ROW_TAG.len()) != Some(&b'\t') {
             core.push_str(piece);
+            core_lines.push(u32::try_from(line_no).unwrap_or(u32::MAX));
             continue;
         }
         let row = match parse_row(line, line_no) {
@@ -753,6 +758,7 @@ fn split_capped(
         rows,
         arena,
         set_aside,
+        core_lines,
     })
 }
 
@@ -784,6 +790,16 @@ impl RadarSide {
     /// `MAX_REJECTED_ROWS` by line and kind, the rest counted).
     pub fn set_aside(&self) -> &crate::operator::SetAsideRows {
         &self.set_aside
+    }
+
+    /// The line of the recording file that line `core_line` (1 is the header) of the core text
+    /// came from; a line past the core text is returned as given.
+    pub fn file_line(&self, core_line: u64) -> u64 {
+        core_line
+            .checked_sub(2)
+            .and_then(|at| usize::try_from(at).ok())
+            .and_then(|at| self.core_lines.get(at))
+            .map_or(core_line, |line| u64::from(*line))
     }
 
     /// Radar rows in the recording.

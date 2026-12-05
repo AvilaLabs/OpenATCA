@@ -416,3 +416,79 @@ fn a_bad_radar_row_is_set_aside_and_the_session_goes_on() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+// A line number the session reports is a line of the file the technician holds: an ordinary row
+// after radar rows is named by its place in the version-2 file, not in the text without the radar
+// rows, in the run's strip, the staged report and a stopping message.
+// REQ: OA-REG-072
+#[test]
+fn a_bad_ordinary_row_after_radar_rows_is_named_by_its_file_line() {
+    let _serial = CLI_PROCESS_LOCK.lock().unwrap();
+    let root = scratch("fileline");
+    let exe = install(&root);
+    let clean = v2_text(&digest());
+    let mut lines: Vec<&str> = clean.lines().collect();
+    // Radar rows come before and between the ordinary rows, and three lines follow the bad row.
+    let at = lines.len() - 3;
+    assert!(
+        lines[..at]
+            .iter()
+            .filter(|l| l.starts_with("RADAR\t"))
+            .count()
+            >= 4
+    );
+    lines.insert(at, "bad");
+    let file_line = at + 1;
+    // The first ordinary row again, long after its receipt: the order break stops the stage.
+    let late = BASE.lines().nth(1).unwrap();
+    for (name, row, stops) in [("aside", "bad", false), ("stop", late, true)] {
+        let mut file = lines.clone();
+        file[at] = row;
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("sites.tsv"), SITES).unwrap();
+        fs::write(dir.join("radar.tsv"), file.join("\n") + "\n").unwrap();
+        let input = dir.join("radar.tsv");
+        let staged = run(
+            &exe,
+            &["stage"],
+            &input,
+            &root.join(format!("{name}-stage")),
+        );
+        if stops {
+            let stderr = String::from_utf8_lossy(&staged.stderr);
+            assert!(!staged.status.success());
+            assert!(
+                stderr.contains(&format!("receipt time moved backward at line {file_line};")),
+                "{stderr}"
+            );
+            continue;
+        }
+        assert!(staged.status.success());
+        let report = fs::read_to_string(
+            root.join(format!("{name}-stage"))
+                .join("session-report.tsv"),
+        )
+        .unwrap();
+        assert!(
+            report.contains(&format!("row_set_aside\t{file_line}\tBadFieldCount\n")),
+            "{report}"
+        );
+        let out = root.join(format!("{name}-out"));
+        let r = run(&exe, &["run", "--synthetic-model"], &input, &out);
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let strips: String = fs::read_dir(&out)
+            .unwrap()
+            .filter_map(|e| {
+                let p = e.unwrap().path();
+                p.extension().is_some_and(|x| x == "txt").then_some(p)
+            })
+            .map(|p| fs::read_to_string(p).unwrap())
+            .collect();
+        assert!(
+            strips.contains(&format!("REFUSED LINE {file_line} INPUT INVALID")),
+            "no strip names line {file_line}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
