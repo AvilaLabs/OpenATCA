@@ -4371,6 +4371,25 @@ fn measurement_times(snapshot: &TrackOutput, tracks: &[ObservedTrack]) -> Vec<i6
         .collect()
 }
 
+/// Draws the scope list and digests the frame, or leaves both to the controls redraw. With the
+/// redraw to follow in this step nothing reads this raster or its digest: the redraw cuts the list
+/// back to the base just captured, adds the controls and draws the whole list again, and its digest
+/// replaces this one before the frame leaves the step.
+fn raster_and_digest_unless_deferred(s: &mut Surveillance) -> Result<[u8; 32], String> {
+    if s.defer_raster_to_controls {
+        return Ok([0; 32]);
+    }
+    let raster_mark = stage_clock::enter(Stage::Raster);
+    let rastered = replay_raster(&mut s.scope);
+    stage_clock::leave(raster_mark);
+    rastered.map_err(err)?;
+    apply_session_brightness(s)?;
+    let digest_mark = stage_clock::enter(Stage::Digest);
+    let digest = frame_digest(&s.scope.spec, &s.scope.buf);
+    stage_clock::leave(digest_mark);
+    digest.map_err(err)
+}
+
 fn render_scope_frame(
     s: &mut Surveillance,
     context: ScopeRenderContext<'_>,
@@ -4509,22 +4528,7 @@ fn render_scope_frame(
     append_unplaced_marks(&mut s.scope.list, &counts)?;
     append_data_block_notice(s)?;
     stage_clock::leave(scope_tail_mark);
-    // With the controls redraw to follow in this step, nothing reads this raster or its digest:
-    // the redraw cuts the list back to the base just captured, adds the controls and draws the
-    // whole list again, and its digest replaces this one before the frame leaves the step.
-    let digest = if s.defer_raster_to_controls {
-        [0; 32]
-    } else {
-        let raster_mark = stage_clock::enter(Stage::Raster);
-        let rastered = replay_raster(&mut s.scope);
-        stage_clock::leave(raster_mark);
-        rastered.map_err(err)?;
-        apply_session_brightness(s)?;
-        let digest_mark = stage_clock::enter(Stage::Digest);
-        let digest = frame_digest(&s.scope.spec, &s.scope.buf);
-        stage_clock::leave(digest_mark);
-        digest.map_err(err)?
-    };
+    let digest = raster_and_digest_unless_deferred(s)?;
     let warnings = surveillance_current_warnings(s)?;
     Ok(ScopeRenderOutput {
         ca_overlay,
