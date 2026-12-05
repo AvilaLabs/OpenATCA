@@ -84,6 +84,26 @@ pub const CAND_ALT_SLACK_FT: f64 = 300.0;
 /// Limit: candidates alive at once, 16,384.
 pub const MAX_CANDIDATES: usize = 16_384;
 
+// ---- Birth join (DRAFT, off unless `fusion_set_birth_join`) ----------------------------------
+
+/// A candidate joins a young track of another radar only inside this chi-square (2 degrees of
+/// freedom) of their forecast positions, with the radars' bias variances added.
+pub const JOIN_CHI2: f64 = 5.0;
+/// Only a track confirmed this long before the candidate's newest plot can be joined, ns.
+pub const JOIN_AGE_NS: i64 = 36 * NS_PER_S;
+/// A join is watched, and undone on a divergence, for this long, ns.
+pub const JOIN_UNDO_NS: i64 = 60 * NS_PER_S;
+/// A track holding the candidate's code within this distance makes the code shared, metres.
+pub const JOIN_DUP_RADIUS_M: f64 = 100_000.0;
+/// Scans of the formation test: any one radar with two plots inside the gate in one of them.
+pub const JOIN_FORMATION_SCANS: i64 = 3;
+/// Joins watched at once; a join that finds the table full is refused (counted).
+pub const JOINS_MAX: usize = 256;
+/// Plots kept for the formation test, over all radars (a ring; one too old is a blind join).
+pub const JOIN_PLOTS_MAX: usize = 32_768;
+/// Plots in a row with one code that count on a track (the candidate's last two likewise).
+pub const JOIN_CODE_RUN: u8 = 2;
+
 // ---- Registration ---------------------------------------------------------------------
 
 /// Prior standard deviation of a radar's range bias, metres. An assumption: no sourced bias

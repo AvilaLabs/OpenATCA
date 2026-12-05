@@ -1423,3 +1423,20 @@ fn a_plot_with_no_live_track_at_all_is_counted_apart_from_one_with_no_track_near
         (0, 1)
     );
 }
+
+#[test]
+fn a_raised_radars_split_flag_undoes_a_join_of_the_track_and_frees_the_joined_radars_plots() {
+    let mut f = fusion();
+    fusion_set_birth_join(&mut f, true);
+    birth_join::join_record(&mut f, KEY, 1, 0, 0o4321);
+    assert!(f.split.as_mut().unwrap().table.insert(KEY, raised_record()));
+    // A join of another track is not touched, and a plot after the window is not watched.
+    birth_join::join_record(&mut f, KEY + 1, 1, 0, 0o4321);
+    birth_join::join_watch_split(&mut f, KEY, 120_000_000_000);
+    assert!(!birth_join::join_frees(&f, KEY, 1));
+    birth_join::join_watch_split(&mut f, KEY, 10_000_000_000);
+    assert!(birth_join::join_frees(&f, KEY, 1));
+    assert!(!birth_join::join_frees(&f, KEY, 0));
+    assert!(!birth_join::join_frees(&f, KEY + 1, 1));
+    assert_eq!(fusion_stats(&f).join_undone_split, 1);
+}

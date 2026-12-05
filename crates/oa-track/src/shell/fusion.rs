@@ -317,6 +317,23 @@ impl<T, const N: usize> DerefMut for RadarStatsArray<T, N> {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FusionStats {
     pub adsb_in: u64,
+    /// Birth join (DRAFT; [`fusion_set_birth_join`]): candidates joined to a young track of
+    /// another radar, and the candidates that were not, by the first test they failed.
+    pub join_made: u64,
+    pub join_blocked_none: u64,
+    pub join_blocked_disagree: u64,
+    pub join_blocked_formation: u64,
+    pub join_blocked_altitude: u64,
+    pub join_blocked_code_differs: u64,
+    pub join_blocked_no_code: u64,
+    pub join_blocked_code_shared: u64,
+    pub join_blocked_blind: u64,
+    /// Joins made while the watch table was full (not watched).
+    pub join_table_full: u64,
+    /// Joins undone: the radars-split flag rose, a later code differed, a later altitude was off.
+    pub join_undone_split: u64,
+    pub join_undone_code: u64,
+    pub join_undone_altitude: u64,
     /// Addressed inputs refused before queuing because they claim a non-aircraft key.
     pub adsb_address_refused: u64,
     pub plots_in: u64,
@@ -1002,6 +1019,8 @@ pub struct Fusion {
     /// back to them whenever it reaches the tracker's capacity).
     keyinfo: FixedMap<u32, KeyInfo>,
     cands: Vec<Cand>,
+    /// The birth join's tables; `None` (the default) with it off ([`fusion_set_birth_join`]).
+    birth_join: Option<birth_join::JoinState>,
     next_serial: u32,
     stats: FusionStats,
     network_profile: bool,
@@ -1225,6 +1244,7 @@ fn fusion_new_profile(
         brute_coarse: false,
         keyinfo: FixedMap::new(KEY_TABLE_SLOTS),
         cands: Vec::with_capacity(MAX_CANDIDATES),
+        birth_join: None,
         next_serial: 0,
         stats,
         network_profile,
@@ -1333,6 +1353,7 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     let _ = keyinfo_addr;
     add::<Option<(u32, KeyInfo)>>(&mut total, keyinfo_slots);
     add::<Cand>(&mut total, f.cands.capacity());
+    total = total.saturating_add(fusion_birth_join_bytes(f) as u128);
     add::<RadarTrackRec>(&mut total, f.tracks.capacity());
     add::<RegSample>(&mut total, f.reg_hist.iter().map(Vec::capacity).sum());
     let refs = f.reg.len().saturating_mul(f.cfg.reg_ref_slots);
@@ -2662,7 +2683,9 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
         // `tracks` and `skip` are made with the same capacity.
         push_within(
             &mut skip,
-            taken.binary_search(&t.key).is_ok() || split_frees(f, t.key, radar),
+            taken.binary_search(&t.key).is_ok()
+                || split_frees(f, t.key, radar)
+                || birth_join::join_frees(f, t.key, radar),
         );
     }
     count_freed_plots(f, radar, &tracks, &plots, &anon, &bias);
@@ -3850,9 +3873,11 @@ struct Ev {
 /// marks, which a raised record then puts back.
 fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &mut TrackOutput) {
     let before = tracker_stats(&f.tracker).applied;
+    birth_join::join_watch_plot(f, dj.key, radar, p, &dj.m);
     tracker_update(&mut f.tracker, &dj.m, out);
     if tracker_stats(&f.tracker).applied > before {
         note_plot_residual(f, dj.key, radar, &dj.m, p);
+        birth_join::join_watch_split(f, dj.key, p.time_ns);
     }
     log_assign(f, p.time_ns, dj.key, p.label, radar as u16, dj.how);
     note_plot_scan(f, dj.key, radar, p.time_ns);
@@ -4012,6 +4037,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                 let share = f.init_work_left.checked_div(radars_left).unwrap_or(0);
                 let held_for_later_radars = f.init_work_left - share;
                 f.init_work_left = share;
+                birth_join::join_note_plots(f, r, &rs.plots);
                 initiate(f, r, &rs.plots, &rs.dec, out);
                 f.init_work_left += held_for_later_radars;
                 radars_left = radars_left.saturating_sub(1);
@@ -4591,11 +4617,24 @@ fn note_plot_code(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
     if key < KEY_RADAR_BASE || key == NO_ADDR {
         return;
     }
+    note_code(
+        f,
+        key,
+        radar,
+        (p.mode_a != NONE_CODE).then_some(p.mode_a),
+        p.time_ns,
+    );
+}
+
+/// [`note_plot_code`] for a code and a time (a plot's, or a replayed candidate's).
+fn note_code(f: &mut Fusion, key: u32, radar: usize, code: Option<u16>, t_ns: i64) {
+    if key < KEY_RADAR_BASE || key == NO_ADDR {
+        return;
+    }
     let Some(period_ns) = f.sites.get(radar).map(|s| s.period_ns) else {
         return;
     };
     let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
-    let code = (p.mode_a != NONE_CODE).then_some(p.mode_a);
     if !f.codes.contains_key(&key) {
         // A track with no record only needs one for a code that could count.
         if !code.is_some_and(code_is_discrete) {
@@ -4613,7 +4652,7 @@ fn note_plot_code(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
     let Some(entry) = f.codes.get_mut(&key) else {
         return;
     };
-    let obs = entry.observe(radar16, code, p.time_ns, period_ns);
+    let obs = entry.observe(radar16, code, t_ns, period_ns);
     if obs.evicted {
         f.stats.code_conflict_slot_evicted = f.stats.code_conflict_slot_evicted.saturating_add(1);
     }
@@ -5639,6 +5678,23 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         (key, Some(serial))
     };
     let n = usize::from(c.n);
+    let (key, serial, joined) = match (c.addr == NO_ADDR && f.birth_join.is_some())
+        .then(|| birth_join::find_twin(f, radar, c))
+    {
+        Some((Some(twin), _)) => (twin, None, true),
+        Some((None, block)) => {
+            birth_join::count_block(f, block);
+            (key, serial, false)
+        }
+        None => (key, serial, false),
+    };
+    // A joined candidate's plots older than the track's newest update are not replayed.
+    let skip_before = if joined {
+        let at = c.meas.get(n.saturating_sub(1)).map_or(0, |m| m.toa_ns);
+        tracker_predict_checked(&f.tracker, key, at).map_or(i64::MIN, |(_, _, last)| last)
+    } else {
+        i64::MIN
+    };
     let before = tracker_stats(&f.tracker).capacity_refused;
     // The plots are replayed into a scratch table and only rows at or after the confirming
     // plot go to the real output: nothing, not even a retroactive tick, precedes the decision.
@@ -5648,6 +5704,9 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         let Some(mut m) = c.meas.get(i).copied() else {
             continue;
         };
+        if m.toa_ns < skip_before {
+            continue;
+        }
         m.addr = key;
         tracker_update(&mut f.tracker, &m, &mut f.scratch);
     }
@@ -5661,6 +5720,20 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
     }
     if let Some(serial) = serial {
         f.next_serial = serial;
+    }
+    if f.birth_join.is_some() && c.addr == NO_ADDR {
+        for m in c.meas.iter().take(n) {
+            note_code(
+                f,
+                key,
+                radar,
+                (m.ident != NO_IDENT).then_some(m.ident),
+                m.toa_ns,
+            );
+        }
+        if let Some(m) = c.meas.get(n.saturating_sub(1)).filter(|_| joined) {
+            birth_join::join_record(f, key, radar, m.toa_ns, m.ident);
+        }
     }
     f.stats.cand_confirmed += 1;
     if serial.is_some() && born_at_dissenting_plots(f, radar, c) {
@@ -5714,9 +5787,10 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
     }
     let first = c.meas.first().map_or(0, |m| m.toa_ns);
     let last = c.meas.get(n.saturating_sub(1)).map_or(0, |m| m.toa_ns);
-    if f.tracks.len() >= f.track_rec_max {
+    // A joined candidate adds no record: the track it joined keeps its own.
+    if !joined && f.tracks.len() >= f.track_rec_max {
         f.stats.track_rec_overflow += 1;
-    } else {
+    } else if !joined {
         f.tracks.push(RadarTrackRec {
             key,
             radar: radar as u16,
@@ -10943,7 +11017,172 @@ mod tests {
         assert_eq!(f.codes.len(), 1);
         assert_eq!(fusion_stats(&f).code_conflict_table_full, 0);
     }
+
+    // ---- the birth join (DRAFT) ----------------------------------------------------------------
+
+    const JOIN_CODE: u16 = 0o4321;
+
+    /// One aircraft seen by both radars: radar 0 (the west site) and radar 1 (the east site).
+    /// `codes` and `alts` are those of radar 0 and radar 1 (`None` no code, or no altitude).
+    fn one_aircraft(codes: (Option<u16>, Option<u16>), alts: (i32, i32), join: bool) -> Fusion {
+        let line = || Line {
+            x0: 20_000.0,
+            y0: 25_000.0,
+            vx: -140.0,
+            vy: 30.0,
+            alt_ft: 20_000,
+            label: 1,
+        };
+        let mut pa = plots_of_site(&SITE, &[line()], 24, 3, false);
+        let mut pb = plots_of_site(&SITE_EAST, &[line()], 24, 103, false);
+        for p in &mut pa {
+            p.alt_ft = alts.0;
+            p.mode_a = codes.0.unwrap_or(NONE_CODE);
+        }
+        for p in &mut pb {
+            p.alt_ft = alts.1;
+            p.mode_a = codes.1.unwrap_or(NONE_CODE);
+        }
+        let mut f = make_fusion_sites(&[SITE, SITE_EAST], 64);
+        fusion_set_birth_join(&mut f, join);
+        run_two(&mut f, &pa, &pb);
+        f
+    }
+
+    /// Radar-only tracks the run made (a joined candidate makes none).
+    fn live(f: &Fusion) -> usize {
+        f.tracks.len()
+    }
+
+    #[test]
+    fn the_birth_join_is_off_by_default_and_costs_nothing() {
+        let f = one_aircraft((Some(JOIN_CODE), Some(JOIN_CODE)), (20_000, 20_000), false);
+        assert!(f.birth_join.is_none());
+        assert_eq!(fusion_birth_join_bytes(&f), 0);
+        assert_eq!(fusion_stats(&f).join_made, 0);
+    }
+
+    #[test]
+    fn one_aircraft_on_one_discrete_code_gets_one_track_with_the_join_on() {
+        let off = one_aircraft((Some(JOIN_CODE), Some(JOIN_CODE)), (20_000, 20_000), false);
+        let on = one_aircraft((Some(JOIN_CODE), Some(JOIN_CODE)), (20_000, 20_000), true);
+        assert_eq!(live(&off), 2);
+        assert_eq!(live(&on), 1);
+        assert_eq!(fusion_stats(&on).join_made, 1);
+        assert!(fusion_birth_join_bytes(&on) > 0);
+    }
+
+    #[test]
+    fn no_code_a_shared_code_or_two_codes_is_no_join() {
+        for (codes, name) in [
+            ((None, None), "no code"),
+            ((Some(0o1200), Some(0o1200)), "1200"),
+            ((Some(0o2000), Some(0o2000)), "ends in 00"),
+            ((Some(JOIN_CODE), None), "one side"),
+        ] {
+            let f = one_aircraft(codes, (20_000, 20_000), true);
+            assert_eq!(live(&f), 2, "{name}");
+            assert_eq!(fusion_stats(&f).join_made, 0, "{name}");
+            assert!(fusion_stats(&f).join_blocked_no_code > 0, "{name}");
+        }
+        let f = one_aircraft((Some(JOIN_CODE), Some(0o1234)), (20_000, 20_000), true);
+        assert_eq!(live(&f), 2);
+        assert_eq!(fusion_stats(&f).join_made, 0);
+    }
+
+    #[test]
+    fn a_missing_or_distant_altitude_is_no_join_whatever_the_code() {
+        // A radar with no altitude makes no candidate at all, so nothing is left to join.
+        let f = one_aircraft((Some(JOIN_CODE), Some(JOIN_CODE)), (20_000, NONE_ALT), true);
+        assert_eq!(fusion_stats(&f).join_made, 0);
+        assert_eq!(live(&f), 1);
+        let f = one_aircraft((Some(JOIN_CODE), Some(JOIN_CODE)), (20_000, 23_000), true);
+        assert_eq!(fusion_stats(&f).join_made, 0);
+        assert!(fusion_stats(&f).join_blocked_altitude > 0);
+        let f = one_aircraft((Some(JOIN_CODE), Some(JOIN_CODE)), (20_000, 20_200), true);
+        assert_eq!(fusion_stats(&f).join_made, 1);
+    }
+
+    #[test]
+    fn two_aircraft_a_scan_apart_on_one_code_each_in_one_radar_are_not_one_track_when_far() {
+        // 6 km apart is outside the gate: both radars keep their own track.
+        let line = |dy: f64, label: u32| Line {
+            x0: 20_000.0,
+            y0: 25_000.0 + dy,
+            vx: -140.0,
+            vy: 30.0,
+            alt_ft: 20_000,
+            label,
+        };
+        let mut pa = plots_of_site(&SITE, &[line(0.0, 1)], 24, 3, false);
+        let mut pb = plots_of_site(&SITE_EAST, &[line(6_000.0, 2)], 24, 103, false);
+        for p in pa.iter_mut().chain(pb.iter_mut()) {
+            p.mode_a = JOIN_CODE;
+        }
+        let mut f = make_fusion_sites(&[SITE, SITE_EAST], 64);
+        fusion_set_birth_join(&mut f, true);
+        run_two(&mut f, &pa, &pb);
+        assert_eq!(fusion_stats(&f).join_made, 0);
+        assert_eq!(live(&f), 2);
+    }
+
+    #[test]
+    fn a_join_is_undone_by_another_discrete_code_and_its_plots_are_freed() {
+        let mut f = make_fusion_sites(&[SITE, SITE_EAST], 64);
+        fusion_set_birth_join(&mut f, true);
+        let key = KEY_RADAR_BASE + 1;
+        birth_join::join_record(&mut f, key, 1, 0, JOIN_CODE);
+        assert!(!birth_join::join_frees(&f, key, 1));
+        let mut m = adsb_fix(key, 10 * NS_PER_S);
+        m.alt_ft = 20_000;
+        let mut p = RadarPlot {
+            time_ns: 10 * NS_PER_S,
+            range_m: 50_000.0,
+            az_deg: 90.0,
+            alt_ft: 20_000,
+            addr: NO_ADDR,
+            label: 1,
+            mode_a: JOIN_CODE,
+        };
+        // The same code, or no code: the join stands.
+        birth_join::join_watch_plot(&mut f, key, 1, &p, &m);
+        p.mode_a = NONE_CODE;
+        birth_join::join_watch_plot(&mut f, key, 1, &p, &m);
+        // A plot of another radar is not the joined radar's.
+        p.mode_a = 0o1234;
+        birth_join::join_watch_plot(&mut f, key, 0, &p, &m);
+        assert!(!birth_join::join_frees(&f, key, 1));
+        // Another discrete code from the joined radar undoes it.
+        birth_join::join_watch_plot(&mut f, key, 1, &p, &m);
+        assert!(birth_join::join_frees(&f, key, 1));
+        assert!(!birth_join::join_frees(&f, key, 0));
+        assert_eq!(fusion_stats(&f).join_undone_code, 1);
+        // After the undo window nothing is watched any more.
+        birth_join::join_record(&mut f, key + 1, 1, 0, JOIN_CODE);
+        p.time_ns = 61 * NS_PER_S;
+        birth_join::join_watch_plot(&mut f, key + 1, 1, &p, &m);
+        assert!(!birth_join::join_frees(&f, key + 1, 1));
+    }
+
+    #[test]
+    fn the_watch_table_is_bounded_and_counts_the_joins_it_could_not_watch() {
+        let mut f = make_fusion_sites(&[SITE, SITE_EAST], 64);
+        fusion_set_birth_join(&mut f, true);
+        let cap = f.birth_join.as_ref().unwrap().joins_capacity();
+        for i in 0..(crate::fusion_params::JOINS_MAX as u32 + 10) {
+            birth_join::join_record(&mut f, KEY_RADAR_BASE + i, 1, 0, JOIN_CODE);
+        }
+        assert_eq!(f.birth_join.as_ref().unwrap().joins_capacity(), cap);
+        assert_eq!(fusion_stats(&f).join_table_full, 10);
+        assert_eq!(
+            fusion_stats(&f).join_made,
+            crate::fusion_params::JOINS_MAX as u64 + 10
+        );
+    }
 }
+
+mod birth_join;
+pub use birth_join::{fusion_birth_join_bytes, fusion_set_birth_join};
 
 #[cfg(test)]
 mod prefilter_tests;
