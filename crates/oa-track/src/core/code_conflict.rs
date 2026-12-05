@@ -144,6 +144,33 @@ impl TrackCodes {
         self.slots.iter().filter(|s| s.radar != FREE_RADAR).count()
     }
 
+    /// The one discrete code that every radar's current run carries, if some radar's run is at
+    /// least `min_run` plots long and no radar with a run carries another.
+    pub fn agreed_code(&self, min_run: u8) -> Option<u16> {
+        let mut code = None;
+        let mut long = false;
+        for s in self
+            .slots
+            .iter()
+            .filter(|s| s.radar != FREE_RADAR && s.run > 0)
+        {
+            if code.is_some_and(|c| c != s.code) {
+                return None;
+            }
+            code = Some(s.code);
+            long |= s.run >= min_run;
+        }
+        code.filter(|_| long)
+    }
+
+    /// The one discrete code that any radar's run carries, whatever its length.
+    pub fn any_code(&self) -> Option<u16> {
+        self.slots
+            .iter()
+            .find(|s| s.radar != FREE_RADAR && s.run > 0)
+            .map(|s| s.code)
+    }
+
     /// Notes a plot of `radar` at `t_ns` applied to the track. `code` is the plot's Mode 3/A code
     /// or `None` when it has none (the decoder leaves a garbled or unvalidated code out).
     /// `period_ns` is the radar's scan period (a period under a millisecond or over about 49
@@ -598,5 +625,32 @@ mod tests {
         let mut c = TrackCodes::new();
         c.observe(1, Some(A), 0, 999_999);
         assert_eq!(c.radars_held(), 0);
+    }
+
+    #[test]
+    fn the_agreed_code_is_the_one_every_run_carries_once_one_run_is_long_enough() {
+        let mut c = TrackCodes::new();
+        assert_eq!(c.agreed_code(2), None);
+        assert_eq!(c.any_code(), None);
+        // A plot with no code and a code that is not discrete leave the record empty.
+        c.observe(0, None, 0, 4_800 * MS);
+        c.observe(0, Some(0o1200), 0, 4_800 * MS);
+        assert_eq!(c.any_code(), None);
+        c.observe(0, Some(A), 0, 4_800 * MS);
+        assert_eq!((c.agreed_code(1), c.agreed_code(2)), (Some(A), None));
+        c.observe(0, Some(A), 4_800 * MS, 4_800 * MS);
+        assert_eq!(c.agreed_code(2), Some(A));
+        // A second radar on the same code keeps it; on another code there is no agreed code.
+        c.observe(1, Some(A), 5_000 * MS, 4_800 * MS);
+        assert_eq!(c.agreed_code(2), Some(A));
+        c.observe(1, Some(B), 9_800 * MS, 4_800 * MS);
+        assert_eq!(c.agreed_code(1), None);
+        assert_eq!(c.any_code(), Some(A));
+        // A plot with no code ends a radar's run.
+        let mut d = TrackCodes::new();
+        d.observe(0, Some(A), 0, 4_800 * MS);
+        d.observe(0, Some(A), 4_800 * MS, 4_800 * MS);
+        d.observe(0, None, 9_600 * MS, 4_800 * MS);
+        assert_eq!(d.agreed_code(1), None);
     }
 }
