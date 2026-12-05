@@ -270,6 +270,17 @@ fn now_ns() -> i64 {
         .unwrap_or(0)
 }
 
+/// The line that says how many refused frames the replay counted but did not list.
+fn unlisted_note(rep: &oa_feed::replay::Report) -> Option<String> {
+    (rep.errors_unlisted != 0).then(|| {
+        format!(
+            "{} more refused frames not listed (the first {} are above; all are in the frame error count)",
+            rep.errors_unlisted,
+            rep.errors.len()
+        )
+    })
+}
+
 fn replay(files: &[PathBuf]) -> ExitCode {
     // Frames, not rows: a frame received in a sealed window is left out of the health record.
     // Printed when this function returns, on every exit, an error included.
@@ -286,6 +297,9 @@ fn replay(files: &[PathBuf]) -> ExitCode {
     };
     for fe in &rep.errors {
         println!("file={} {}", fe.file, fe.error);
+    }
+    if let Some(note) = unlisted_note(&rep) {
+        println!("{note}");
     }
     for note in &rep.gzip {
         match &note.kind {
@@ -1097,8 +1111,8 @@ mod tests {
 
     use super::{
         cutoff_source, deferral_warning, drain, finalize_reader, judge,
-        should_latch_recording_failure, try_send_from_reader, turn_plan, DrainOptions, Msg,
-        SendAttempt, SourceGate, TurnPlan, Verdict, Work,
+        should_latch_recording_failure, try_send_from_reader, turn_plan, unlisted_note,
+        DrainOptions, Msg, SendAttempt, SourceGate, TurnPlan, Verdict, Work,
     };
     use oa_feed::record::{format_recording, Format, Recorder};
     use oa_feed::{
@@ -1382,5 +1396,19 @@ mod tests {
         let error = finalize_reader(&mut partial_reader, &mut partial_health, false).unwrap();
         assert!(matches!(error.kind, ErrorKind::Truncated { .. }));
         assert_eq!(partial_health.frame_errors, 1);
+    }
+
+    // REQ: OA-FEED-199
+    #[test]
+    fn the_replay_says_how_many_refused_frames_it_did_not_list() {
+        let cap = oa_feed::replay::MAX_KEPT_FILE_ERRORS;
+        let stubs = |errors: usize| std::io::Cursor::new(b"OAF1".repeat(errors + 7));
+        let r = oa_feed::replay::replay_sources(vec![stubs(cap)]).unwrap();
+        assert_eq!(unlisted_note(&r), None);
+        let r = oa_feed::replay::replay_sources(vec![stubs(cap + 3)]).unwrap();
+        assert_eq!(
+            unlisted_note(&r).as_deref(),
+            Some("3 more refused frames not listed (the first 1000 are above; all are in the frame error count)")
+        );
     }
 }
