@@ -427,6 +427,29 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
     9.4, 89.3 and 357 m.
   - **Limits.** Rebroadcast and MLAT rows are noisier (0.19 to 0.40 s), so the term under-widens
     for them. An ADS-B report without a velocity gets no term.
+  - **Velocity change.** For a report that carries a velocity, at a gap over 0 and at most 3 s
+    (`ACCEL_MAX_GAP_S`) since the track's last applied update, whose velocity lies farther from the
+    predicted velocity than 9.21 (`ACCEL_NIS_CHI2`, the 99 % point of two degrees of freedom) in
+    normalised squared distance, through the report's own declared velocity covariance, and not
+    farther than the velocity gate's, the step to that report is predicted again with the white
+    acceleration density `a^2 dt` (m^2/s^3) added to every model, so the covariance the gate and
+    the update use grows by what that velocity change implies. `a` is the straight model's
+    velocity change over the gap divided by the gap, held to `ACCEL_CAP_MPS2`, 22.5 m/s^2: the
+    horizontal acceleration of a level coordinated turn at the 2.5 limit manoeuvring load factor of
+    a transport category aeroplane (14 CFR 25.337(b)), `g sqrt(2.5^2 - 1)` = 22.47 m/s^2; the
+    longitudinal limits (about 3 m/s^2 in take-off, about 5 m/s^2 braking) are lower. The most a
+    forged velocity can add is therefore a velocity variance of `(22.5 dt)^2` and a position
+    variance of `22.5^2 dt^4 / 3` (116 m of standard deviation at 3 s), and nothing past 3 s or
+    for a velocity the velocity gate drops. A report without a velocity, with one that is not
+    finite, or whose velocity is as the filter expects adds nothing. A forged report 2 km off a
+    steady track, with any velocity, is held at gaps of 1, 3, 10 and 40 s as without it (refused,
+    or applied marked and rolled back; tested).
+  - **Evidence of the velocity change.** On the 2026-11-17 21:00Z adsb.lol hour, reports refused as
+    jumps fell from 9,819 to 6,627 and filter restarts from 4,164 to 2,149; the median, 95th and
+    99th percentile position miss, to 2 m, went from 9, 87 and 379 m to 9, 85 and 367 m. On the
+    five-minute excerpt the share of reports outside the innovation's 95 % radius stayed under 5 %
+    in every bin (age under 2 s 0.0465 before and after). The filter's time per report did not
+    change (2.55 microseconds before, 2.55 after). Capped at 10 m/s^2 instead: 7,372 and 2,478.
 - **OA-TRK-342** The tracker can re-anchor on a run of rejected reports that agree with each other
   (`resync_consistent_k`, 0 = off, else 2 to 5): after that many consecutive rejected reports,
   each plausible after the previous rejected one by the speed rule (`oa_adsb::jump_verdict`), and

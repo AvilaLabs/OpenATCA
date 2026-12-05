@@ -285,6 +285,11 @@ fn cholesky_with_omega_variance(original: &M5, omega_variance: f64) -> Option<M5
 /// The original covariance determines the mean; its floored version determines the covariance
 /// spread, centered on the original mean. Returns `None` for invalid input or non-finite results.
 fn ct_predict(m: &HModel, dt: f64) -> Option<HModel> {
+    ct_predict_q(m, dt, H_Q_CT)
+}
+
+/// [`ct_predict`] with the white acceleration density `q` (m^2/s^3) in place of [`H_Q_CT`].
+fn ct_predict_q(m: &HModel, dt: f64, q: f64) -> Option<HModel> {
     if !dt.is_finite() || dt < 0.0 || m.x.iter().any(|v| !v.is_finite()) {
         return None;
     }
@@ -347,7 +352,7 @@ fn ct_predict(m: &HModel, dt: f64) -> Option<HModel> {
             }
         }
     }
-    add_accel_noise(&mut p, dt, H_Q_CT);
+    add_accel_noise(&mut p, dt, q);
     add_to(&mut p, 4, 4, H_Q_OMEGA * dt);
     p = symmetrise(&p);
     if p.iter().flatten().any(|v| !v.is_finite()) {
@@ -562,18 +567,30 @@ fn h_mix(h: &HFilter, u: f64) -> ([HModel; 2], [f64; 2]) {
 /// `mu` is the predicted model probability. In IMM mode, `None` reports an invalid CT covariance
 /// or non-finite mapped moment; callers must surface that failure.
 pub(crate) fn h_predict(h: &HFilter, dt: f64, u: f64, mode: u8) -> Option<HFilter> {
+    h_predict_with(h, dt, u, mode, 0.0)
+}
+
+/// [`h_predict`] with `extra_q` (m^2/s^3, not under 0) added to the white acceleration density of
+/// every model: the process noise a report's own velocity change asks for.
+pub(crate) fn h_predict_with(
+    h: &HFilter,
+    dt: f64,
+    u: f64,
+    mode: u8,
+    extra_q: f64,
+) -> Option<HFilter> {
     if mode != 0 {
         // Single straight-model filter (the comparison baseline): no mixing, no turn model.
         return Some(HFilter {
-            m: [cv_predict(&h.m[0], dt, cv_only_q(mode)), h.m[1]],
+            m: [cv_predict(&h.m[0], dt, cv_only_q(mode) + extra_q), h.m[1]],
             mu: [1.0, 0.0],
         });
     }
     let (mixed, c) = h_mix(h, u);
     Some(HFilter {
         m: [
-            cv_predict(&mixed[0], dt, H_Q_CV),
-            ct_predict(&mixed[1], dt)?,
+            cv_predict(&mixed[0], dt, H_Q_CV + extra_q),
+            ct_predict_q(&mixed[1], dt, H_Q_CT + extra_q)?,
         ],
         mu: c,
     })

@@ -31,11 +31,11 @@ use oa_geo::aeqd::{
 use crate::confirm::move_is_large;
 use crate::hfilter::{
     dwell_decay, h_change_frame, h_combine, h_gate_d2, h_init, h_pos_moments, h_pos_nis, h_predict,
-    h_predict_pos_moments, h_reach_m, h_update, h_vel_gate_d2, HFilter, VelMeas,
+    h_predict_pos_moments, h_predict_with, h_reach_m, h_update, h_vel_gate_d2, HFilter, VelMeas,
 };
 use crate::params::{
-    ALT_BASE_SIGMA_FT, ALT_GATE_SIGMAS, GATE_CHI2, NS_PER_S, PLAUSIBLE_SLACK_M, RESYNC_AFTER,
-    VRATE_VAR_FPS2, V_PRIOR_RATE_STD_FPS,
+    ACCEL_CAP_MPS2, ACCEL_MAX_GAP_S, ACCEL_NIS_CHI2, ALT_BASE_SIGMA_FT, ALT_GATE_SIGMAS, GATE_CHI2,
+    NS_PER_S, PLAUSIBLE_SLACK_M, RESYNC_AFTER, VRATE_VAR_FPS2, V_PRIOR_RATE_STD_FPS,
 };
 use crate::types::{
     to_e7, Measurement, OutRow, PredictError, TrackerConfig, TrackerStats, M_ALT_GEOMETRIC,
@@ -585,6 +585,52 @@ pub(crate) fn filter_row_distance_m(a: &OutRow, b: &OutRow) -> f64 {
     oa_math::hypot(e, n)
 }
 
+/// The white acceleration density, m^2/s^3, to add to the process noise of the step that ends at a
+/// report, from the velocity change the report shows. None (zero) unless the report carries a
+/// velocity, the gap `dt` is over 0 and at most [`ACCEL_MAX_GAP_S`], and the velocity's normalised
+/// squared distance from the predicted velocity, through the report's own declared velocity
+/// covariance, is above [`ACCEL_NIS_CHI2`]. Then the acceleration the change implies, the
+/// straight model's velocity change over the gap, is held to [`ACCEL_CAP_MPS2`], and the density is
+/// the one whose velocity variance over the gap is that acceleration's change squared:
+/// `q = a^2 dt`. A velocity the report claims can widen the covariance by no more than that.
+fn accel_extra_q(dt: f64, vel: Option<VelMeas>, pred: &HFilter, vel_gate_chi2: f64) -> f64 {
+    let Some((v, vr, lag)) = vel else {
+        return 0.0;
+    };
+    if !(dt > 0.0 && dt <= ACCEL_MAX_GAP_S) {
+        return 0.0;
+    }
+    let nis = h_vel_gate_d2(pred, &v, &vr, lag);
+    // A velocity the velocity gate drops (a stale or default one) is no evidence of an acceleration.
+    if nis.is_nan() || nis <= ACCEL_NIS_CHI2 || nis > vel_gate_chi2 {
+        return 0.0;
+    }
+    let dv = oa_math::hypot(v[0] - pred.m[0].x[2], v[1] - pred.m[0].x[3]);
+    if !dv.is_finite() {
+        return 0.0;
+    }
+    let a = oa_math::min_f64(dv / dt, ACCEL_CAP_MPS2);
+    a * a * dt
+}
+
+/// `pred`, the plain prediction over `dt`, or the one with the process noise [`accel_extra_q`]
+/// asks for when the report's velocity shows a change; `None` if that prediction fails.
+fn predict_for_velocity(
+    f: &Filter,
+    dt: f64,
+    u: f64,
+    vel: Option<VelMeas>,
+    pred: HFilter,
+    cfg: &TrackerConfig,
+) -> Option<HFilter> {
+    let extra_q = accel_extra_q(dt, vel, &pred, cfg.vel_gate_chi2);
+    if extra_q > 0.0 {
+        h_predict_with(&f.h, dt, u, f.h_mode, extra_q)
+    } else {
+        Some(pred)
+    }
+}
+
 /// The position variance the gate tests against: the report's, widened by the manoeuvre allowance
 /// (`a` m/s^2 over `dt` s) and by the report's own timing error (an ADS-B report's, which carries a velocity,
 /// sigma times the speed, which moves it along the track). The widening is for the gate only, never the update.
@@ -623,6 +669,13 @@ fn apply(
     // at the frame's antipode, past the chart, is a jump: counted as one.
     let Some(from_true) = try_frame_from_true(&frame, zx, zy) else {
         return reject_jump(f, m, stats, cfg);
+    };
+    // A velocity that has changed by more than the covariance allows asks for the process noise
+    // that change needs: the step is predicted again with it, so the gate and the update both
+    // test against the uncertainty the model now admits to.
+    let Some(pred) = predict_for_velocity(f, dt, u, vel_of(m, &from_true), pred, cfg) else {
+        stats.numerical_refused = stats.numerical_refused.saturating_add(1);
+        return Applied::NumericalRefused;
     };
     let r = pos_cov(m, &from_true);
     if gated {
@@ -1658,6 +1711,223 @@ mod tests {
         run.rej_t_ns = 9 * NS_PER_S;
         (run.rej_lat_e7, run.rej_lon_e7) = (at(4_300.0, 9).lat_e7, at(4_300.0, 9).lon_e7);
         assert!(!filter_plausible_after_last(&run, &at(4_330.0, 10)));
+    }
+
+    /// The straight and turn models' prediction from a track at rest, whose velocity variance is
+    /// 1 m^2/s^2, over `dt` s, and the extra density a report of velocity `v` (variance 1) asks of it.
+    fn accel_case(v: [f64; 2], dt: f64) -> (HFilter, f64) {
+        let h = still_track(41.9, -88.3).h;
+        let pred = h_predict(&h, dt, dwell_decay(dt), 0).expect("valid prediction");
+        let q = accel_extra_q(dt, Some((v, [1.0, 0.0, 1.0], 0.0)), &pred, f64::INFINITY);
+        (pred, q)
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_extra_process_noise_is_the_implied_acceleration_squared_times_the_gap_and_stops_at_the_cap(
+    ) {
+        use crate::params::{ACCEL_CAP_MPS2, ACCEL_MAX_GAP_S, ACCEL_NIS_CHI2};
+        assert_eq!(ACCEL_CAP_MPS2, 22.5);
+        assert_eq!(ACCEL_MAX_GAP_S, 3.0);
+        // 99 % point of two degrees of freedom: exp(-9.21 / 2) = 0.01.
+        assert!((oa_math::exp(-0.5 * ACCEL_NIS_CHI2) - 0.01).abs() < 1e-12);
+        // 10 m/s east in 2 s is 5 m/s^2: q = 25 * 2.
+        assert_eq!(accel_case([10.0, 0.0], 2.0).1, 50.0);
+        assert_eq!(accel_case([0.0, 10.0], 2.0).1, 50.0);
+        // The components combine: (6, 8) is 10 m/s.
+        assert_eq!(accel_case([6.0, 8.0], 2.0).1, 50.0);
+        assert_eq!(accel_case([-6.0, -8.0], 2.0).1, 50.0);
+        // At the cap (45 m/s in 2 s is 22.5 m/s^2) and above it, held to it.
+        assert_eq!(accel_case([45.0, 0.0], 2.0).1, 22.5 * 22.5 * 2.0);
+        assert_eq!(accel_case([44.0, 0.0], 2.0).1, 22.0 * 22.0 * 2.0);
+        assert_eq!(accel_case([46.0, 0.0], 2.0).1, 22.5 * 22.5 * 2.0);
+        assert_eq!(accel_case([1.0e9, 1.0e9], 2.0).1, 22.5 * 22.5 * 2.0);
+        assert_eq!(accel_case([1.0e9, 0.0], 1.0).1, 22.5 * 22.5);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_extra_process_noise_needs_a_velocity_change_over_the_99_percent_point_and_a_gap_to_3_s()
+    {
+        use crate::params::{ACCEL_MAX_GAP_S, ACCEL_NIS_CHI2};
+        // The velocity at which the normalised squared distance is the point: found by bisection
+        // on the gate's own distance, so the edge is the edge of the code and not of a formula.
+        let h = still_track(41.9, -88.3).h;
+        let pred = h_predict(&h, 2.0, dwell_decay(2.0), 0).expect("valid prediction");
+        let d2 = |v: f64| h_vel_gate_d2(&pred, &[v, 0.0], &[1.0, 0.0, 1.0], 0.0);
+        let (mut lo, mut hi) = (0.0_f64, 100.0_f64);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if d2(mid) > ACCEL_NIS_CHI2 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let at = |v: f64| {
+            accel_extra_q(
+                2.0,
+                Some(([v, 0.0], [1.0, 0.0, 1.0], 0.0)),
+                &pred,
+                f64::INFINITY,
+            )
+        };
+        assert_eq!(at(lo), 0.0);
+        assert!(at(hi) > 0.0);
+        assert_eq!(at(lo * 0.999), 0.0);
+        assert!(at(hi * 1.001) > 0.0);
+        // A change that is a fifth of the covariance's own spread learns nothing, a large one does.
+        assert_eq!(at(1.0), 0.0);
+        assert_eq!(at(0.0), 0.0);
+        // The gap: counted up to 3 s, not past it, never at 0 or not a number.
+        for (dt, learns) in [
+            (0.5, true),
+            (3.0, true),
+            (ACCEL_MAX_GAP_S, true),
+            (3.001, false),
+            (10.0, false),
+            (40.0, false),
+            (0.0, false),
+            (f64::NAN, false),
+            (-1.0, false),
+        ] {
+            let pred = h_predict(&h, 2.0, dwell_decay(2.0), 0).expect("valid prediction");
+            let q = accel_extra_q(
+                dt,
+                Some(([1.0e3, 0.0], [1.0, 0.0, 1.0], 0.0)),
+                &pred,
+                f64::INFINITY,
+            );
+            assert_eq!(q > 0.0, learns, "gap {dt}");
+        }
+        // A velocity the velocity gate drops earns nothing: the gate's own distance, at the edge.
+        let big = hi * 1.5;
+        let nis_big = d2(big);
+        assert!(nis_big > ACCEL_NIS_CHI2);
+        let q_at =
+            |gate: f64| accel_extra_q(2.0, Some(([big, 0.0], [1.0, 0.0, 1.0], 0.0)), &pred, gate);
+        assert!(q_at(nis_big) > 0.0);
+        assert_eq!(q_at(nis_big * (1.0 - 1e-9)), 0.0);
+        assert!(q_at(f64::INFINITY) > 0.0);
+        // No velocity on the report, or one that is not a number or not finite: nothing.
+        assert_eq!(accel_extra_q(2.0, None, &pred, f64::INFINITY), 0.0);
+        let bad =
+            |v: [f64; 2]| accel_extra_q(2.0, Some((v, [1.0, 0.0, 1.0], 0.0)), &pred, f64::INFINITY);
+        assert_eq!(bad([f64::NAN, 0.0]), 0.0);
+        assert_eq!(bad([0.0, f64::NAN]), 0.0);
+        assert_eq!(bad([f64::INFINITY, 0.0]), 0.0);
+        assert_eq!(bad([0.0, f64::NEG_INFINITY]), 0.0);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_velocity_change_is_measured_from_the_straight_models_predicted_velocity() {
+        // The straight model predicts (3, 4) m/s; (9, 12) is 6 east and 8 north off it, 10 m/s,
+        // 5 m/s^2 over 2 s, and (3, 4) itself is no change.
+        let mut h = still_track(41.9, -88.3).h;
+        h.m[0].x[2] = 3.0;
+        h.m[0].x[3] = 4.0;
+        h.m[1].x[2] = 3.0;
+        h.m[1].x[3] = 4.0;
+        let pred = h_predict(&h, 2.0, dwell_decay(2.0), 0).expect("valid prediction");
+        let q =
+            |v: [f64; 2]| accel_extra_q(2.0, Some((v, [1.0, 0.0, 1.0], 0.0)), &pred, f64::INFINITY);
+        assert_eq!(q([3.0, 4.0]), 0.0);
+        assert_eq!(q([9.0, 12.0]), 50.0);
+        assert_eq!(q([-3.0, -4.0]), 50.0);
+        assert_eq!(q([9.0, -4.0]), 50.0);
+        assert_eq!(q([-3.0, 12.0]), 50.0);
+        // 7 m/s east of it: 3.5 m/s^2 over 2 s, q = 12.25 * 2.
+        assert_eq!(q([10.0, 4.0]), 24.5);
+        assert_eq!(q([3.0, 11.0]), 24.5);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn a_forged_velocity_widens_the_covariance_by_no_more_than_the_cap_allows_and_not_past_3_s() {
+        // The widest it can make the position variance of either model over the gap is the cap's
+        // q dt^3 / 3 = a^2 dt^4 / 3 (the density the cap allows is a^2 dt): exact at 1 and 3 s,
+        // none at 10 and 40.
+        let h = still_track(41.9, -88.3).h;
+        for (dt, extra) in [(1.0, true), (3.0, true), (10.0, false), (40.0, false)] {
+            let plain = h_predict(&h, dt, dwell_decay(dt), 0).expect("valid prediction");
+            let q = accel_extra_q(
+                dt,
+                Some(([1.0e4, -1.0e4], [1.0, 0.0, 1.0], 0.0)),
+                &plain,
+                f64::INFINITY,
+            );
+            let wide = h_predict_with(&h, dt, dwell_decay(dt), 0, q).expect("valid prediction");
+            let bound = 22.5 * 22.5 * dt * dt * dt * dt / 3.0;
+            for j in 0..2 {
+                let grew = wide.m[j].p[0][0] - plain.m[j].p[0][0];
+                if extra {
+                    assert!(
+                        (grew - bound).abs() <= 1e-9 * bound,
+                        "model {j} gap {dt}: {grew} vs {bound}"
+                    );
+                } else {
+                    assert_eq!(grew, 0.0, "model {j} gap {dt}");
+                }
+                // The velocity variance grows by (a dt)^2 and no more.
+                let vgrew = wide.m[j].p[2][2] - plain.m[j].p[2][2];
+                let vbound = if extra { 22.5 * 22.5 * dt * dt } else { 0.0 };
+                assert!(
+                    (vgrew - vbound).abs() <= 1e-9 * (1.0 + vbound),
+                    "model {j} gap {dt}: {vgrew}"
+                );
+            }
+        }
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn a_forged_two_kilometre_jump_with_a_forged_velocity_is_held_at_every_gap() {
+        // A track flying east at 200 m/s; a report on the straight line plus 2 km north, carrying a
+        // velocity change as large as a forger likes. The process noise it earns is at most the
+        // cap's (about 116 m of position sigma at 3 s, 600 m of gate radius): the report is still
+        // not applied as a plain update, as without the velocity, at 1, 3, 10 and 40 s.
+        let (lat, lon) = (41.9, -88.3);
+        let mut m0 = meas(lat, lon, 0, [25.0, 0.0, 25.0]);
+        m0.flags = M_HAS_VEL;
+        m0.vel_east_mps = 200.0;
+        m0.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+        let f0 = filter_init(&m0, 0);
+        let forged = |gap_s: i64, vn: f32, ve: f32| {
+            let (la, lo) = unproject(&frame_new(lat, lon), 200.0 * gap_s as f64, 2000.0).unwrap();
+            let mut m = meas(la, lo, gap_s, [25.0, 0.0, 25.0]);
+            m.flags = M_HAS_VEL;
+            m.vel_east_mps = ve;
+            m.vel_north_mps = vn;
+            m.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+            m
+        };
+        let plain = vg(f64::INFINITY);
+        let shipped = crate::types::DEFAULT_CONFIG;
+        for gap in [1_i64, 3, 10, 40] {
+            for cfg in [plain, shipped] {
+                let outcome = |m: &Measurement| {
+                    let mut f = f0;
+                    let mut st = TrackerStats::default();
+                    let r = filter_apply(&mut f, m, &mut st, &cfg);
+                    (r, st.jump_rejected)
+                };
+                let unchanged = outcome(&forged(gap, 0.0, 200.0));
+                assert_ne!(unchanged.0, Applied::Yes, "gap {gap}");
+                for (vn, ve) in [
+                    (2000.0 / gap as f32, 200.0),
+                    (500.0, -300.0),
+                    (1.0e4, 1.0e4),
+                    (-1.0e4, 1.0e4),
+                ] {
+                    assert_eq!(
+                        outcome(&forged(gap, vn, ve)),
+                        unchanged,
+                        "gap {gap} velocity ({ve}, {vn})"
+                    );
+                }
+            }
+        }
     }
 
     // REQ: OA-TRK-342

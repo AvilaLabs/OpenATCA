@@ -162,6 +162,22 @@ pub const GATE_MANOEUVRE_MPS2: f64 = 5.0;
 /// sources (rebroadcast and MLAT rows are noisier, 0.19 to 0.40 s, so this under-widens for them,
 /// the safe side); a test checks the value against that file.
 pub const TIME_SIGMA_S: f64 = 0.073;
+/// The largest acceleration, m/s^2, the process noise learns from a report's velocity change.
+/// Transport category aeroplanes are limited to a manoeuvring load factor of 2.5 or more (14 CFR
+/// 25.337(b), the limit at the heaviest weights; 3.8 at the lightest), which in a level coordinated
+/// turn is `g sqrt(n^2 - 1)` = 22.47 m/s^2 across the track; the longitudinal limits are far lower
+/// (take-off about 3 m/s^2, rejected-take-off and reverse-thrust braking about 5 m/s^2), so the
+/// lateral figure bounds the vector. Rounded up to 22.5. A report may widen the covariance by
+/// no more than this allows, whatever velocity it claims.
+pub const ACCEL_CAP_MPS2: f64 = 22.5;
+/// The velocity change a report shows widens the process noise only when its normalised squared
+/// distance from the predicted velocity, through the report's own declared velocity covariance,
+/// is above this: chi-square, 2 degrees of freedom, 99 % point (`-2 ln 0.01`).
+pub const ACCEL_NIS_CHI2: f64 = 9.210_340_371_976_184;
+/// No process noise is learned from a velocity change over a gap longer than this, seconds: the
+/// change over a long gap is not an acceleration the next report can test, and a forged velocity
+/// would earn most there. The same bound as the gate's allowance in a coast has no use for.
+pub const ACCEL_MAX_GAP_S: f64 = 3.0;
 /// A report that passes the position gate but lies farther than this, metres, from the track's
 /// predicted position is applied but marked unconfirmed, with the state from before it kept for a
 /// rollback, until the track's next report decides it (RT-239). A fixed distance: it does not
