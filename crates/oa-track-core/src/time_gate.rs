@@ -999,8 +999,11 @@ mod tests {
         assert_eq!(gate_live_sensors(&g, clock, drop_ns), 1);
         // A slot that was dropped (unused) keeps its recent time and does not count.
         gate_note_applied(&mut g, 3, 195 * NS);
-        let slot = (0..SENSOR_TABLE).find(|&i| g.sensor_id[i] == 3 && g.sensor_used[i]);
-        g.sensor_used[slot.unwrap()] = false;
+        for i in 0..SENSOR_TABLE {
+            if g.sensor_id[i] == 3 {
+                g.sensor_used[i] = false;
+            }
+        }
         assert_eq!(live_sensors_back(&g, clock, drop_ns), 1);
         // The edge of the drop age is inside it.
         assert_eq!(live_sensors_back(&g, 160 * NS, 60 * NS), 2);
