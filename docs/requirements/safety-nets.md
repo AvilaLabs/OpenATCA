@@ -551,6 +551,16 @@ FAA value.
   - **Published.** Every frame publishes the CIFP's name, digest, airports, areas and corridors, and
     each count of what was left out or defaulted. A corridor the net's configuration has no room for,
     or that the core refuses, is counted and not given to it.
+- **OA-MSAW-093** A projected path point whose longitude passes 180 degrees (OA-MSAW-015) is carried
+  across the antimeridian by whole turns of 360 degrees: east of 180 it is west of the line, west of
+  -180 it is east of it, as the conflict alert does for a midpoint. A path never sits on the line
+  after passing it, so the terrain and obstacle lookups of its later points are made on the far
+  side. A longitude inside -180 to 180 is not changed, so a path that does not cross gives the points
+  it gave before, and 180 and -180 stay as given.
+  - **Far side.** The terrain tiles are 3DEP tiles of the western hemisphere only: a point west of
+    the line reads its tile, and a point or lookup box east of it has no tile, which is no terrain
+    coverage, counted and listed by OA-MSAW-004 and never read as clear. A corridor whose threshold
+    lies across the line from a point does not match it.
 
 ## M5 — Terrain and obstacles
 

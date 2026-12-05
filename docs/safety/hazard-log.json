@@ -1070,6 +1070,7 @@
     "OA-TRK-419",
     "OA-TRK-420",
     "OA-MSAW-092",
+    "OA-MSAW-093",
     "OA-DSP-101",
     "OA-DSP-102",
     "OA-DSP-103",
@@ -11147,7 +11148,8 @@
         "OA-MSAW-082",
         "OA-MSAW-083",
         "OA-MSAW-084",
-        "OA-MSAW-092"
+        "OA-MSAW-092",
+        "OA-MSAW-093"
       ],
       "source_refs": [
         {
@@ -11495,6 +11497,36 @@
           "requirement_id": "OA-MSAW-092",
           "file": "tools/oa-regional-session/src/msaw_provider/cifp_load_tests.rs",
           "test_name": "cifp_settings_need_a_loaded_cifp_and_the_margin_is_never_taken"
+        },
+        {
+          "requirement_id": "OA-MSAW-093",
+          "file": "crates/oa-msaw/tests/msaw.rs",
+          "test_name": "an_eastbound_path_across_the_antimeridian_wraps_its_longitude_to_the_west"
+        },
+        {
+          "requirement_id": "OA-MSAW-093",
+          "file": "crates/oa-msaw/tests/msaw.rs",
+          "test_name": "a_westbound_path_across_the_antimeridian_wraps_its_longitude_to_the_east"
+        },
+        {
+          "requirement_id": "OA-MSAW-093",
+          "file": "crates/oa-msaw/tests/msaw.rs",
+          "test_name": "a_point_at_exactly_180_degrees_is_kept_and_the_next_one_east_of_it_wraps"
+        },
+        {
+          "requirement_id": "OA-MSAW-093",
+          "file": "crates/oa-msaw/tests/msaw.rs",
+          "test_name": "a_longitude_is_carried_across_the_line_by_whole_turns_and_only_outside_the_range"
+        },
+        {
+          "requirement_id": "OA-MSAW-093",
+          "file": "crates/oa-msaw/tests/msaw.rs",
+          "test_name": "a_path_that_does_not_cross_the_antimeridian_is_projected_as_before"
+        },
+        {
+          "requirement_id": "OA-MSAW-093",
+          "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
+          "test_name": "terrain_west_of_the_antimeridian_is_read_and_the_east_side_is_counted_as_no_coverage"
         }
       ],
       "proof_refs": [
@@ -20817,6 +20849,12 @@
       "function": "minimum_safe_altitude_warning",
       "hazard_id": "HZ-MSAW-001",
       "rationale": "A wrong, swapped or damaged CIFP would put airport areas and approach corridors in the wrong place and change terrain-warning floors; the session refuses it by digest and parse checks, and every default or omission is counted and published."
+    },
+    {
+      "id": "OA-MSAW-093",
+      "function": "minimum_safe_altitude_warning",
+      "hazard_id": "HZ-MSAW-001",
+      "rationale": "A path point that stayed on the 180 degree line after a track crossed it would have its terrain and obstacle floors looked up in the wrong place and could hide a predicted terrain conflict; the longitude is carried across the line, a path that does not cross is unchanged, and a lookup with no tile on the far side is counted as no coverage and never read as clear."
     },
     {
       "id": "OA-DSP-101",
