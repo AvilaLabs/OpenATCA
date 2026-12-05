@@ -41,7 +41,7 @@ use oa_scope_replay::frame::{
     ReplayConfig, ReplaySafety,
 };
 use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
-use oa_scope_replay::store::{store_add, store_finish};
+use oa_scope_replay::store::{store_add, store_drop_unused, store_finish, store_reset};
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_live_iter,
@@ -425,6 +425,9 @@ pub struct Surveillance {
     traffic_blocks: Vec<BlockGroup>,
     /// The index the declutter pass looks obstacles up in; sized once, cleared every pass.
     block_grid: BlockGrid,
+    /// The rows the scope build reads, kept from frame to frame for the room their columns grew
+    /// to; emptied and filled again every frame.
+    scope_rows: RowStore,
     /// Addresses (strictly increasing) whose traffic detail is `SymbolOnly` in the current frame:
     /// the renderer draws their symbol and no data block, so block collection expects none.
     symbol_only_targets: Vec<u32>,
@@ -567,6 +570,13 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         &s.alerts.items,
     );
     rows.vec(RUNTIME, "altitude-loss event log", &s.events.items);
+    rows.lower_bound(
+        RUNTIME,
+        "scope row store (columns kept between frames)",
+        1,
+        oa_scope_replay::store::store_reserved_bytes(&s.scope_rows),
+        "BTreeMap of per-address columns: the columns' room, in bytes; node overhead not visible",
+    );
     rows.vec(
         RUNTIME,
         "declutter place masks (BlockGrid.prev_masks, spare_masks)",
@@ -895,6 +905,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             source.traffic_blocks.capacity(),
         )?,
         block_grid: source.block_grid.empty_like()?,
+        scope_rows: RowStore::default(),
         ctl: source.ctl.clone(),
         symbol_only_targets: crate::checkpoint::clone_vec(
             &source.symbol_only_targets,
@@ -1961,6 +1972,7 @@ pub fn surveillance_new_with_profile_and_ca(
         priority_text_start: None,
         defer_raster_to_controls: false,
         traffic_blocks: Vec::new(),
+        scope_rows: RowStore::default(),
         block_grid: BlockGrid::new(
             if profile.render_scope {
                 profile.max_tracks
@@ -4449,7 +4461,8 @@ fn render_scope_frame(
     context: ScopeRenderContext<'_>,
 ) -> Result<ScopeRenderOutput, String> {
     let build_mark = stage_clock::enter(Stage::ScopeBuild);
-    let mut store = RowStore::default();
+    let mut store = std::mem::take(&mut s.scope_rows);
+    store_reset(&mut store);
     let rows_mark = stage_clock::enter(Stage::ScopeRows);
     if context.include_surveillance {
         let mut buf = ColumnBuf::default();
@@ -4461,10 +4474,13 @@ fn render_scope_frame(
         let store_mark = stage_clock::enter(Stage::ScopeStore);
         let stats = store_add(&mut store, &cols, context.time_ns).map_err(err)?;
         if stats.kept != stats.rows_in || store_finish(&mut store) != 0 {
+            s.scope_rows = store;
             return Err("scope input snapshot lost rows".into());
         }
         stage_clock::leave(store_mark);
     }
+    // The addresses of earlier frames that have no row now go, with their room.
+    store_drop_unused(&mut store);
     stage_clock::leave(rows_mark);
     let newest_track = tracker_newest_update_ns(&s.tracker);
     let ca_inhibited = crate::alert_control::inhibited_addresses(
@@ -4473,6 +4489,7 @@ fn render_scope_frame(
         context.time_ns,
     );
     let built = build_scope(s, &store, &context, newest_track, &ca_inhibited);
+    s.scope_rows = store;
     stage_clock::leave(build_mark);
     let info = built?;
     let safety_stats = info
