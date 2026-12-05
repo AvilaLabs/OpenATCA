@@ -3992,7 +3992,10 @@ fn split_state_new(free_plots: bool) -> SplitState {
 /// Bytes the radars-split detector's table holds (zero with it off), from its slot size.
 pub fn fusion_split_bytes(f: &Fusion) -> usize {
     f.split.as_ref().map_or(0, |s| {
-        s.table.slots.len() * core::mem::size_of_val(&s.table.slots[..1])
+        s.table
+            .slots
+            .first()
+            .map_or(0, |slot| s.table.slots.len() * core::mem::size_of_val(slot))
     })
 }
 
