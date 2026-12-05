@@ -3546,6 +3546,12 @@ fn execute(
         };
         let route_on = surveillance::route_conform_enabled(&runtime.surveillance);
         let finish_mark = stage_clock::enter(Stage::FinishOther);
+        // The controls redraw below draws and digests the frame of record (it is run whenever
+        // the scope is rendered), so the finish need not draw it first.
+        surveillance::surveillance_defer_raster_to_controls(
+            &mut runtime.surveillance,
+            runtime.profile.surveillance.render_scope,
+        );
         let surveillance = surveillance::surveillance_finish_with_route_conform(
             &mut runtime.surveillance,
             None,
@@ -3555,6 +3561,7 @@ fn execute(
             track_health_period_ns,
             route_on.then_some(&mut route_source as &mut dyn crate::route_conform::RouteSource),
         );
+        surveillance::surveillance_defer_raster_to_controls(&mut runtime.surveillance, false);
         stage_clock::leave(finish_mark);
         let surveillance = surveillance?;
         (surveillance, current_flight_views.into_inner(), views)

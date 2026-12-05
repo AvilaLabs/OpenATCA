@@ -418,6 +418,10 @@ pub struct Surveillance {
     /// next probe cycle sets it again.
     probe_banner: oa_display::core::safety::ProbeBanner,
     priority_text_start: Option<usize>,
+    /// Set by the runtime around a frame finish that the controls redraw follows in the same
+    /// step: the finish then leaves the raster, the brightness and the digest to that redraw,
+    /// which draws the whole list again and is the frame of record.
+    defer_raster_to_controls: bool,
     traffic_blocks: Vec<BlockGroup>,
     /// The index the declutter pass looks obstacles up in; sized once, cleared every pass.
     block_grid: BlockGrid,
@@ -872,6 +876,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         ownership: source.ownership,
         probe_banner: source.probe_banner,
         priority_text_start: source.priority_text_start,
+        defer_raster_to_controls: false,
         traffic_blocks: crate::checkpoint::clone_vec(
             &source.traffic_blocks,
             source.traffic_blocks.capacity(),
@@ -1939,6 +1944,7 @@ pub fn surveillance_new_with_profile_and_ca(
         ownership: None,
         probe_banner: oa_display::core::safety::ProbeBanner::default(),
         priority_text_start: None,
+        defer_raster_to_controls: false,
         traffic_blocks: Vec::new(),
         block_grid: BlockGrid::new(
             if profile.render_scope {
@@ -4497,16 +4503,23 @@ fn render_scope_frame(
     append_unplaced_marks(&mut s.scope.list, &counts)?;
     append_data_block_notice(s)?;
     stage_clock::leave(scope_tail_mark);
-    let raster_mark = stage_clock::enter(Stage::Raster);
-    let rastered = replay_raster(&mut s.scope);
-    stage_clock::leave(raster_mark);
-    rastered.map_err(err)?;
-    apply_session_brightness(s)?;
+    // With the controls redraw to follow in this step, nothing reads this raster or its digest:
+    // the redraw cuts the list back to the base just captured, adds the controls and draws the
+    // whole list again, and its digest replaces this one before the frame leaves the step.
+    let digest = if s.defer_raster_to_controls {
+        [0; 32]
+    } else {
+        let raster_mark = stage_clock::enter(Stage::Raster);
+        let rastered = replay_raster(&mut s.scope);
+        stage_clock::leave(raster_mark);
+        rastered.map_err(err)?;
+        apply_session_brightness(s)?;
+        let digest_mark = stage_clock::enter(Stage::Digest);
+        let digest = frame_digest(&s.scope.spec, &s.scope.buf);
+        stage_clock::leave(digest_mark);
+        digest.map_err(err)?
+    };
     let warnings = surveillance_current_warnings(s)?;
-    let digest_mark = stage_clock::enter(Stage::Digest);
-    let digest = frame_digest(&s.scope.spec, &s.scope.buf);
-    stage_clock::leave(digest_mark);
-    let digest = digest.map_err(err)?;
     Ok(ScopeRenderOutput {
         ca_overlay,
         safety_stats,
@@ -7072,6 +7085,13 @@ pub fn surveillance_present_controls(
 
 /// Set the conflict probe's state the next presentation puts on the safety banner (pairs left
 /// unevaluated, special-use volumes not loaded). Not a frame; the next presentation draws it.
+/// Leaves the raster, the brightness and the digest of the next frame finish to the controls
+/// redraw that follows it (the runtime's step), or takes that back. Only the runtime sets this,
+/// around its own finish call, and clears it after.
+pub(crate) fn surveillance_defer_raster_to_controls(s: &mut Surveillance, defer: bool) {
+    s.defer_raster_to_controls = defer;
+}
+
 pub(crate) fn surveillance_set_probe_banner(
     s: &mut Surveillance,
     banner: oa_display::core::safety::ProbeBanner,
@@ -13681,6 +13701,29 @@ mod tests {
         let again = surveillance_present_controls_with_mode(&mut s, &interaction, normal, "")
             .expect("the same controls through the mode presenter");
         assert_eq!(digest, again);
+    }
+
+    // Mutation killed: let the deferred finish leave the controls redraw with a stale or missing
+    // base, or let the deferral stay on after the finish.
+    // REQ: OA-DSP-094
+    #[test]
+    fn a_finish_that_defers_its_raster_gives_the_same_controls_frame() {
+        let interaction = oa_display::interaction::interaction_new();
+        let mut frames = Vec::new();
+        for defer in [false, true] {
+            let mut s = new_surveillance();
+            for step in 1..=3 {
+                surveillance_begin(&mut s, step * SECOND_NS).expect("begin scan");
+                surveillance_defer_raster_to_controls(&mut s, defer);
+                let frame = surveillance_finish(&mut s, None).expect("frame");
+                surveillance_defer_raster_to_controls(&mut s, false);
+                assert_eq!(frame.frame_sha256 == [0; 32], defer);
+                let digest = surveillance_present_controls(&mut s, &interaction, "")
+                    .expect("plain controls");
+                frames.push((digest, s.scope.buf.clone()));
+            }
+        }
+        assert_eq!(frames[..3], frames[3..]);
     }
 
     // Mutation killed: leave the lost-surveillance notice at the 7 px mode-row size, draw it for
