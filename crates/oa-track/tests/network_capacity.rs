@@ -57,6 +57,8 @@ static SPLIT_OVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// The tracker's table limit of the capacity runs; a diagnostic run may raise it.
 /// Refusals of the local tables at the last snapshot of the last `diag_counts_seed` run.
 static LAST_REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Seconds the diagnostic runs feed (180 unless a report test sets it).
+static RUN_S: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(180);
 static TABLE_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(12_288);
 
 /// Registration of the radars' biases on, for a diagnostic run.
@@ -2362,7 +2364,8 @@ fn diag_counts_seed(mode: u8, limit: usize, reg: bool, seed: u64, snaps: &[i64])
     SPLIT_MODE.store(mode, Relaxed);
     TABLE_LIMIT.store(limit, Relaxed);
     REG_ON.store(reg, Relaxed);
-    let (n, run_s) = (10_500usize, 180i64);
+    let n = 10_500usize;
+    let run_s = RUN_S.load(Relaxed);
     let w = world(SITES, COLS);
     let ts = build_targets(n, seed);
     let mut feed = build_feed(&w, &ts, run_s);
@@ -2719,4 +2722,26 @@ fn diag_tests(reg: bool, seed: u64, steps: u32) -> String {
 #[ignore = "report: raises the pair tests of a pass, always fails to print"]
 fn diag_tests_m4_seed0() {
     panic!("{}", diag_tests(true, 0xC0FFEE, 4));
+}
+
+/// `diag_tests` at one setting (the pair tests unbounded) run for 420 s: does a join come once the
+/// pairs have had time for three observations after calibration.
+#[test]
+#[ignore = "report: 420 s run, always fails to print"]
+fn diag_long_m4_seed0() {
+    use std::sync::atomic::Ordering::Relaxed;
+    RUN_S.store(420, Relaxed);
+    for (slot, v) in
+        oa_track::fusion::LOCAL_SIZES
+            .iter()
+            .zip([65_536usize, 131_072, 4096, 4096, 262_144])
+    {
+        slot.store(v, Relaxed);
+    }
+    let text = diag_counts_seed(4, 16_384, true, 0xC0FFEE, &[120, 180, 240, 300, 360, 420]);
+    RUN_S.store(180, Relaxed);
+    for slot in &oa_track::fusion::LOCAL_SIZES {
+        slot.store(0, Relaxed);
+    }
+    panic!("{text}");
 }
