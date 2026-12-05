@@ -1051,6 +1051,34 @@ fn exact_fit_banner_counts_hidden_targets_without_adding_an_overflow_row() {
     assert_eq!(list.rects.y1, vec![144 * 16]);
 }
 
+// A full banner that adds no counting row is counted against the box it has, not the taller one
+// the counting row would make: a target in the row below it is under the taller box only.
+// Mutations killed: the count of the banner as it stands taken from the box of one more row, or
+// from the count made for that taller box.
+// REQ: OA-DSP-071
+#[test]
+fn a_full_banner_counts_the_targets_under_its_own_box_and_not_under_one_more_row() {
+    let (states, inhibits, mut feeds) = well();
+    feeds[0].state = FeedState::Slow { age_ms: 1_000 };
+    feeds[1].state = FeedState::Lost { age_ms: 2_000 };
+    let projection = projection_new(ORD.0, ORD.1, 20.0, 800, 200, LEGEND_STRIP_PX).unwrap();
+    for (y_px, expected_under) in [(116, 1), (152, 0)] {
+        let (lat_e7, lon_e7) = unproject(&projection, 20 * 16, y_px * 16).unwrap();
+        let mut targets = targets_new(1).unwrap();
+        let mut one = target();
+        one.lat_e7 = lat_e7;
+        one.lon_e7 = lon_e7;
+        targets_push(&mut targets, &one).unwrap();
+        let mut context = scene(&states, &inhibits, &feeds);
+        context.targets = &targets;
+        let mut list = list_new(safety_caps()).unwrap();
+        let stats = build_safety(&mut list, &projection, &context).unwrap();
+        assert_eq!(stats.banner_lines, 2, "{y_px}");
+        assert_eq!(stats.targets_under_banner, expected_under, "{y_px}");
+        assert_eq!(list.rects.y1, vec![144 * 16], "{y_px}");
+    }
+}
+
 // Mutations killed: remove `inhibition_areas_line` output, or reverse the
 // `inhibitions_unplaced > 0` consumer condition.
 // REQ: OA-DSP-071
