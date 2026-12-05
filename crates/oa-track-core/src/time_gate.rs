@@ -972,4 +972,59 @@ mod tests {
         );
         assert_eq!(g.step_ns, 132 * NS);
     }
+
+    /// A gate with sensors 1, 2 and 3 last accepted at `times`, and a step forward at `step_ns`
+    /// made by sensor 2 alone.
+    fn stepped(times: [i64; 3], step_ns: i64) -> GateState {
+        let mut g = gate_new();
+        for (s, t) in [1u16, 2, 3].into_iter().zip(times) {
+            gate_note_applied(&mut g, s, t);
+        }
+        g.step_ns = step_ns;
+        g.step_sensor[0] = 2;
+        g.step_used[0] = true;
+        g
+    }
+
+    // Kills mutation: a sensor counts as live if it is used or recent, not both.
+    // REQ: OA-TRK-197
+    #[test]
+    fn the_live_sensors_for_the_step_back_are_the_used_ones_inside_the_drop_age() {
+        let drop_ns = 60 * NS;
+        let clock = 200 * NS;
+        let mut g = gate_new();
+        gate_note_applied(&mut g, 1, 190 * NS);
+        gate_note_applied(&mut g, 2, 100 * NS);
+        assert_eq!(live_sensors_back(&g, clock, drop_ns), 1);
+        assert_eq!(gate_live_sensors(&g, clock, drop_ns), 1);
+        // A slot that was dropped (unused) keeps its recent time and does not count.
+        gate_note_applied(&mut g, 3, 195 * NS);
+        let slot = (0..SENSOR_TABLE).find(|&i| g.sensor_id[i] == 3 && g.sensor_used[i]);
+        g.sensor_used[slot.unwrap()] = false;
+        assert_eq!(live_sensors_back(&g, clock, drop_ns), 1);
+        // The edge of the drop age is inside it.
+        assert_eq!(live_sensors_back(&g, 160 * NS, 60 * NS), 2);
+        assert_eq!(live_sensors_back(&g, 161 * NS, 60 * NS), 1);
+    }
+
+    // Kills mutation: the sensor that made the step is matched by inequality, so every other
+    // live sensor is left out of the count instead of it.
+    // REQ: OA-TRK-197
+    #[test]
+    fn only_the_sensor_that_made_the_step_is_left_out_of_the_live_count_within_the_drop_age() {
+        let drop_ns = 60 * NS;
+        let g = stepped([190 * NS, 191 * NS, 192 * NS], 150 * NS);
+        let clock = 200 * NS;
+        assert_eq!(gate_live_sensors(&g, clock, drop_ns), 3);
+        assert_eq!(live_sensors_back(&g, clock, drop_ns), 2);
+        // At the last tick of the step's drop age the record still applies, one later it does not.
+        assert_eq!(live_sensors_back(&g, 210 * NS, drop_ns), 2);
+        assert_eq!(live_sensors_back(&g, 210 * NS + 1, drop_ns), 3);
+        // A stale step sensor is not live to begin with, the other two still count.
+        let g = stepped([190 * NS, 100 * NS, 192 * NS], 150 * NS);
+        assert_eq!(live_sensors_back(&g, clock, drop_ns), 2);
+        // With no step on record every live sensor counts.
+        let g = stepped([190 * NS, 191 * NS, 192 * NS], i64::MIN);
+        assert_eq!(live_sensors_back(&g, clock, drop_ns), 3);
+    }
 }

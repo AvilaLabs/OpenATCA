@@ -4095,6 +4095,56 @@ mod tests {
         );
     }
 
+    /// A confirmed track refused `RESYNC_AFTER` times in a row by reports 0.1 degrees away, the
+    /// last of which restarts it. The stats before the run, the stats after, and the row of the
+    /// restarting report.
+    fn far_resync(c: &TrackerConfig) -> (TrackerStats, TrackerStats, u16, TrackOutput) {
+        let mut t = tracker_new(c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        tracker_update(&mut t, &at(0, 0, 25.0), &mut out);
+        tracker_update(&mut t, &at(1, 0, 25.0), &mut out);
+        assert!(tracker_is_confirmed(&t, ADDR));
+        crate::types::output_clear(&mut out);
+        let before = *tracker_stats(&t);
+        let mut report = at(2, 1_000_000, 25.0);
+        for rejection in 0..crate::params::RESYNC_AFTER {
+            report.toa_ns = 1_000 * S + (2 + i64::from(rejection)) * S;
+            tracker_update(&mut t, &report, &mut out);
+        }
+        let flags = out.flags.last().copied().unwrap();
+        (before, *tracker_stats(&t), flags, out)
+    }
+
+    // Kills mutation: the unconfirmed move of a resync held as a move is counted by multiplying
+    // (a count of 0 stays 0) instead of adding one.
+    // REQ: OA-TRK-342
+    #[test]
+    fn a_resync_held_as_a_move_counts_exactly_one_unconfirmed_move() {
+        let mut c = cfg(2, 0);
+        c.tick_ns = 60 * S;
+        let (before, after, flags, out) = far_resync(&c);
+        assert_eq!(before.moves_unconfirmed, 0);
+        assert_eq!(after.moves_unconfirmed, before.moves_unconfirmed + 1);
+        assert_eq!(after.resyncs, before.resyncs + 1);
+        assert_eq!(out.t_ns.len(), 1);
+        assert_ne!(flags & O_MOVE_UNCONFIRMED, 0);
+    }
+
+    // Kills mutation: a resync is held as a move although the rule is off (the conditions of
+    // OA-TRK-342 are joined by "or"): the count and the flag stay clear.
+    // REQ: OA-TRK-349
+    #[test]
+    fn a_resync_with_the_move_rule_off_is_no_unconfirmed_move() {
+        let mut c = cfg(2, 0);
+        c.tick_ns = 60 * S;
+        c.confirm_moves = false;
+        let (before, after, flags, out) = far_resync(&c);
+        assert_eq!(after.resyncs, before.resyncs + 1);
+        assert_eq!(after.moves_unconfirmed, 0);
+        assert_eq!(out.t_ns.len(), 1);
+        assert_eq!(flags & O_MOVE_UNCONFIRMED, 0);
+    }
+
     // Kills mutations: an implausible restart of a tentative track resets the first report's time
     // (so the window never expires) or keeps it past the window; the window is judged at its
     // exact edge (a report at the window is inside it, one nanosecond later is not).
