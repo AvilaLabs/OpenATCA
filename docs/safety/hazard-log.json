@@ -1066,6 +1066,7 @@
     "OA-TRK-416",
     "OA-TRK-417",
     "OA-TRK-418",
+    "OA-TRK-434",
     "OA-TRK-419",
     "OA-TRK-420",
     "OA-MSAW-092",
@@ -11773,6 +11774,7 @@
         "OA-REG-032",
         "OA-REG-033",
         "OA-TRK-418",
+        "OA-TRK-434",
         "OA-TRK-419",
         "OA-TRK-420",
         "OA-DSP-119",
@@ -12195,6 +12197,36 @@
           "requirement_id": "OA-TRK-418",
           "file": "crates/oa-track-core/src/types.rs",
           "test_name": "check_config_bounds_the_icao_window_and_the_speed_bound_exactly"
+        },
+        {
+          "requirement_id": "OA-TRK-434",
+          "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+          "test_name": "a_track_the_reach_bound_passes_over_is_never_one_the_full_prediction_would_find"
+        },
+        {
+          "requirement_id": "OA-TRK-434",
+          "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+          "test_name": "a_report_inside_the_radius_of_the_predicted_position_is_never_skipped_however_far_it_is"
+        },
+        {
+          "requirement_id": "OA-TRK-434",
+          "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+          "test_name": "the_reach_bound_falls_through_where_it_cannot_bound"
+        },
+        {
+          "requirement_id": "OA-TRK-434",
+          "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+          "test_name": "the_bounded_scan_finds_the_same_first_track_as_the_full_one_over_a_busy_scene"
+        },
+        {
+          "requirement_id": "OA-TRK-434",
+          "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+          "test_name": "a_mismatch_between_the_scans_is_counted"
+        },
+        {
+          "requirement_id": "OA-TRK-434",
+          "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
+          "test_name": "the_reach_bound_itself_covers_the_predicted_mean_without_its_margin"
         },
         {
           "requirement_id": "OA-TRK-419",
@@ -20642,6 +20674,12 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "A longer confirmation window could turn a garbled address into a false target; the guard and the scored ghost case keep the window from adding false tracks while sparse reporters are shown."
+    },
+    {
+      "id": "OA-TRK-434",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "Passing over a confirmed track that could be the reporting aircraft would let a garbled address become a false target; the guard skips only tracks proven out of reach, with a twofold margin, and test builds check every call against the full prediction."
     },
     {
       "id": "OA-TRK-419",
