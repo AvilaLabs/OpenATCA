@@ -651,7 +651,8 @@ fn freed_plots_counts_the_plots_freeing_leaves_out_and_is_zero_otherwise() {
     let freed: Vec<u64> = (1..=3)
         .map(|seed| run(c, seed, Mode::Free).freed_plots)
         .collect();
-    assert_eq!(freed, [4, 4, 5]);
+    // Was [4, 4, 5]: the detector now sees applied plots only, so it raises later.
+    assert_eq!(freed, [3, 3, 3]);
     for seed in 1..=3 {
         assert_eq!(run(c, seed, Mode::Off).freed_plots, 0, "off, seed {seed}");
         assert_eq!(
