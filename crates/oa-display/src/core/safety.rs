@@ -947,20 +947,34 @@ fn widest(b: &Banner) -> i32 {
 
 /// Targets whose symbol is under the box (opaque, so they are hidden by it).
 fn targets_under(set: &TargetSet, proj: &Projection, bx: (i32, i32, i32, i32)) -> u32 {
+    targets_under_two(set, proj, bx, bx).0
+}
+
+/// [`targets_under`] for two boxes at once, each target projected once: the counts under `first`
+/// and under `second`.
+fn targets_under_two(
+    set: &TargetSet,
+    proj: &Projection,
+    first: (i32, i32, i32, i32),
+    second: (i32, i32, i32, i32),
+) -> (u32, u32) {
     let c = targets_columns(set);
-    let n = c
-        .lat_e7
-        .iter()
-        .zip(c.lon_e7)
-        .filter_map(
-            |(&la, &lo)| match crate::core::traffic::map_position(proj, la, lo) {
-                crate::core::traffic::MapPos::On(point) => Some(point),
-                _ => None,
-            },
-        )
-        .filter(|&(x, y)| x >= bx.0 && x <= bx.2 && y >= bx.1 && y <= bx.3)
-        .count();
-    u32::try_from(n).unwrap_or(u32::MAX)
+    let inside = |bx: (i32, i32, i32, i32), (x, y): (i32, i32)| {
+        x >= bx.0 && x <= bx.2 && y >= bx.1 && y <= bx.3
+    };
+    let (mut under_first, mut under_second) = (0usize, 0usize);
+    for (&la, &lo) in c.lat_e7.iter().zip(c.lon_e7) {
+        if let crate::core::traffic::MapPos::On(point) =
+            crate::core::traffic::map_position(proj, la, lo)
+        {
+            under_first += usize::from(inside(first, point));
+            under_second += usize::from(inside(second, point));
+        }
+    }
+    (
+        u32::try_from(under_first).unwrap_or(u32::MAX),
+        u32::try_from(under_second).unwrap_or(u32::MAX),
+    )
 }
 
 /// Clamps the banner to the frame, counts what the box hides and draws it.
@@ -987,16 +1001,21 @@ fn banner_draw(
         return Ok(());
     }
     // Targets under the box, counted against the box with the counting line itself.
-    let under = targets_under(
+    // The box of the banner as it stands is counted in the same pass: it is the final box unless
+    // the counting line is added, which is when it is counted again.
+    let (under, under_as_is) = targets_under_two(
         targets,
         proj,
         box_of(b.n + 1, widest(b).max(text_width_units(30)), layout),
+        box_of(b.n, widest(b), layout),
     );
     if under > 0 && b.n < fit {
         targets_under_line(tb, under);
         banner_add(b, tb, st);
+        st.targets_under_banner = targets_under(targets, proj, box_of(b.n, widest(b), layout));
+    } else {
+        st.targets_under_banner = under_as_is;
     }
-    st.targets_under_banner = targets_under(targets, proj, box_of(b.n, widest(b), layout));
     st.banner_lines = u32::try_from(b.n).unwrap_or(u32::MAX);
     let (x0, y0, x1, y1) = box_of(b.n, widest(b), layout);
     push_rect(l, (x0, y0), (x1, y1), palette::BACKGROUND, LAYER_BANNER_BG)?;
@@ -1799,6 +1818,76 @@ mod banner_tests {
             visible_text_ink,
             "legacy banner glyph pixels remain visible"
         );
+    }
+
+    // Counting the targets under two boxes in one pass gives what two passes give: each box has
+    // targets on every side of each of its four edges, and a target off the map is under neither.
+    // REQ: OA-REG-020
+    #[test]
+    fn targets_under_two_boxes_are_the_counts_of_each_box_alone() {
+        let proj = projection_new(410_000_000, -870_000_000, 100.0, 800, 600, 40)
+            .expect("synthetic projection is valid");
+        let mut targets = targets_new(600).expect("target capacity is valid");
+        let mut at = |x_px: i32, y_px: i32, addr: u32| {
+            let (lat_e7, lon_e7) =
+                unproject(&proj, x_px * 16, y_px * 16).expect("synthetic target projects");
+            targets_push(
+                &mut targets,
+                &Target {
+                    lat_e7,
+                    lon_e7,
+                    alt_ft: 20_000,
+                    addr,
+                    ident_age_s: u32::MAX,
+                    r95_m: 0.0,
+                    trail: [(0, 0); crate::core::traffic::MAX_TRAIL],
+                    callsign: [0; 8],
+                    track_ddeg: NO_U16,
+                    gs_dkt: NO_U16,
+                    reacq_age_s: NO_REACQ,
+                    meas_age_s: 0,
+                    ident: NO_IDENT,
+                    flags: 0,
+                    vrate_fpm: 0,
+                    trail_len: 0,
+                    ident_state: IDENT_UNKNOWN,
+                },
+            )
+            .expect("synthetic target is valid");
+        };
+        // A grid of targets across the map, so any box holds several.
+        let mut addr = 0x00ab_0000;
+        for y in (50..=590).step_by(20) {
+            for x in (10..=790).step_by(40) {
+                at(x, y, addr);
+                addr += 1;
+            }
+        }
+        let boxes = [
+            (100 * 16, 100 * 16, 300 * 16, 200 * 16),
+            (100 * 16, 100 * 16, 300 * 16 - 1, 200 * 16),
+            (100 * 16 + 1, 100 * 16, 300 * 16, 200 * 16 - 1),
+            (0, 0, 800 * 16, 600 * 16),
+            (50 * 16, 70 * 16, 50 * 16, 70 * 16),
+            (-5, -5, -1, -1),
+        ];
+        for first in boxes {
+            for second in boxes {
+                let (a, b) = targets_under_two(&targets, &proj, first, second);
+                assert_eq!(a, targets_under(&targets, &proj, first), "{first:?}");
+                assert_eq!(b, targets_under(&targets, &proj, second), "{second:?}");
+            }
+        }
+        // The counts are real: the whole frame holds every target, the box on one target one.
+        assert_eq!(
+            targets_under(&targets, &proj, (0, 0, 800 * 16, 600 * 16)),
+            u32::try_from(targets_columns(&targets).addr.len()).unwrap_or(0)
+        );
+        assert_eq!(
+            targets_under(&targets, &proj, (50 * 16, 70 * 16, 50 * 16, 70 * 16)),
+            1
+        );
+        assert_eq!(targets_under(&targets, &proj, (-5, -5, -1, -1)), 0);
     }
 
     // Mutation: retaining the legacy compact y baselines must fail these actual presenter rows.
