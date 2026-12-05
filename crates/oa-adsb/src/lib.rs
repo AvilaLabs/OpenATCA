@@ -131,7 +131,7 @@ mod frames;
 mod summary;
 mod trace;
 
-pub use archive::{scan_archive, scan_archive_counted, ScanEnd, ScanError, ScanResult};
+pub use archive::{printable, scan_archive, scan_archive_counted, ScanEnd, ScanError, ScanResult};
 pub use frames::{
     decode_payload, decode_payload_lenient, decode_payload_lenient_with_dropped, encode_payload,
     frame_ranges, payload_record_count, PayloadCounts, PayloadError, DEFAULT_FRAME_MS,

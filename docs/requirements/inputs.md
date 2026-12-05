@@ -897,6 +897,10 @@ the SFDPS `gufi` (they are different kinds of value, survey).
 - **OA-ADSB-159** The archive scan counts trace and other entries (a cut entry is not a trace entry), keeps
   at most 16 refusal messages while counting every refusal, refuses an entry over the trace size limit unread,
   and applies the gzip ratio limit only above 1 MiB of output.
+- **OA-ADSB-178** Text that came from an archive (a tar entry name, a refusal reason) reaches the terminal or a
+  log only through `printable`: every character outside printable ASCII (0x20 to 0x7e), control characters,
+  DEL, C1, bidirectional overrides and all other non-ASCII included, is written as `\u{..}`, so an entry name
+  cannot send escape sequences to the operator. The stored refusal messages and the `TRUNCATED` line use it.
 - **OA-ADSB-160** `parse_iso` reads `YYYY-MM-DDTHH:MM:SSZ` to the exact Unix second and refuses an out-of-range
   month, day, hour, minute or second (a leap second 60 is the next minute) and any other shape.
 - **OA-ADSB-173** An `ADS3` payload (the magic the writer uses) carries NIC_baro in byte 79 as NIC_baro plus one (0

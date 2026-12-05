@@ -725,3 +725,39 @@ fn clip_prints_the_drop_line_when_the_tar_layer_fails_after_rows_were_dropped() 
     assert!(err.contains("sealed-window rows dropped: 3"), "{err}");
     assert!(!out.exists());
 }
+
+// REQ: OA-ADSB-178
+#[test]
+fn clip_binary_prints_archive_entry_names_without_control_characters() {
+    let name = "./tr\u{1b}[2K\u{1b}]52;c;QQ==\u{7}/trace_full_abcdef.json";
+    let exe = env!("CARGO_BIN_EXE_oa-adsb-clip");
+    let out = tmp("escape.oaf");
+    let so = out.to_str().unwrap();
+    let want = "./tr\\u{1b}[2K\\u{1b}]52;c;QQ==\\u{7}/trace_full_abcdef.json";
+    // A refused entry (not gzip) of a complete archive, then the same entry cut short.
+    let mut whole = Vec::new();
+    tar_entry(&mut whole, name, b"not gzip, not json");
+    whole.resize(whole.len() + 2 * BLOCK, 0);
+    let mut cut = Vec::new();
+    cut.extend_from_slice(&tar_header(name, 4 * BLOCK, b'0'));
+    cut.extend_from_slice(&[7u8; 100]);
+    for (label, bytes) in [("whole", whole), ("cut", cut)] {
+        let tarfile = tmp(&format!("escape-{label}.tar"));
+        std::fs::write(&tarfile, &bytes).unwrap();
+        let o = clip_cmd(exe, &["--out", so, tarfile.to_str().unwrap()]);
+        assert!(
+            o.stderr
+                .iter()
+                .all(|&b| b == b'\n' || (b' '..=b'~').contains(&b)),
+            "{label}: {:?}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains(want), "{label}: {err}");
+        if label == "whole" {
+            assert!(err.contains(&format!("refused: {want}: ")), "{err}");
+        } else {
+            assert!(err.contains(&format!("entry `{want}`")), "{err}");
+        }
+    }
+}

@@ -178,6 +178,23 @@ pub fn scan_archive_counted<R: Read, E>(
 
 fn note(res: &mut ScanResult, name: &str, why: &str) {
     if res.error_samples.len() < MAX_ERROR_SAMPLES {
-        res.error_samples.push(format!("{name}: {why}"));
+        res.error_samples
+            .push(format!("{}: {}", printable(name), printable(why)));
     }
+}
+
+/// `s` with every character that is not printable ASCII (a control character, DEL, anything
+/// above 0x7e) written as `\u{..}`, so text that came from an archive can reach a terminal or a
+/// log without sending it control sequences. Printable ASCII, backslash included, is unchanged,
+/// so the result is unchanged by a second call.
+pub fn printable(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if (' '..='~').contains(&c) {
+            out.push(c);
+        } else {
+            out.extend(c.escape_unicode());
+        }
+    }
+    out
 }
