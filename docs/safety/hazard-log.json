@@ -5768,6 +5768,11 @@
           "test_name": "a_gap_longer_than_4_8_seconds_is_degraded_per_aircraft_and_on_the_strip"
         },
         {
+          "requirement_id": "OA-RWY-030",
+          "file": "tools/oa-regional-session/src/final_monitor.rs",
+          "test_name": "one_target_of_unusable_uncertainty_does_not_blind_the_monitor_for_the_others"
+        },
+        {
           "requirement_id": "OA-REG-073",
           "file": "tools/oa-regional-session/tests/conflict_probe.rs",
           "test_name": "a_degraded_probe_cycle_reaches_the_safety_banner_text"
