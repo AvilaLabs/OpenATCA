@@ -139,6 +139,7 @@ pub(super) struct LocalState {
     pts: Vec<(f64, f64, u32)>,
     last_pass_ns: i64,
     joins: u64,
+    join_log: Vec<(u32, u32)>,
     unjoins: u64,
     refused: u64,
     /// The calibrated join, when on ([`fusion_set_local_calibrated`]).
@@ -299,6 +300,9 @@ struct Verdict {
 /// The calibrated join: window records of addressed and radar-only tracks, the pair table.
 struct Cal {
     recs_max: usize,
+    persist_n: u8,
+    spacing_mul: u64,
+    ref_div: u32,
     window: usize,
     delta_m: f64,
     recs: FixedMap<(u32, u16), WinRec>,
@@ -333,6 +337,14 @@ pub struct CalStats {
     pub latched_refusals: u64,
     /// Radar pairs with a table now.
     pub pairs: u64,
+    /// Pair tests skipped because too few plots had come since the last counted observation.
+    pub stamp_waits: u64,
+    /// Same observations that took the first, the second and the third-or-later place in a run.
+    pub run1: u64,
+    pub run2: u64,
+    pub run3: u64,
+    /// Same observations dropped because another younger track held the older's count slot.
+    pub slot_busy: u64,
 }
 
 /// What local tracks have counted. All zero while it is off.
@@ -381,10 +393,15 @@ pub struct ContestStats {
 pub static FORCED_SKIP: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 /// Test-only table sizes, read when a table is made (zero keeps the shipped size): the local
-/// track table, the window records, the may-be-two pairs, the ended-partner ghosts, the pair tests of a pass. For measuring
+/// track table, the window records, the may-be-two pairs, the ended-partner ghosts, the pair tests of a pass, the observations that join (3), the
+/// spacing of observations in windows (2), and the share of addressed tracks that keep window
+/// records as references (1 in n; 1). For measuring
 /// what the shipped sizes cost at 10,500 targets; nothing in the crate sets it.
 #[doc(hidden)]
-pub static LOCAL_SIZES: [core::sync::atomic::AtomicUsize; 5] = [
+pub static LOCAL_SIZES: [core::sync::atomic::AtomicUsize; 8] = [
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
     core::sync::atomic::AtomicUsize::new(0),
     core::sync::atomic::AtomicUsize::new(0),
     core::sync::atomic::AtomicUsize::new(0),
@@ -439,6 +456,7 @@ pub fn fusion_set_local_tracks(f: &mut Fusion, on: bool, join_m: f64) {
             pts: Vec::with_capacity(table_max),
             last_pass_ns: i64::MIN,
             joins: 0,
+            join_log: Vec::new(),
             unjoins: 0,
             refused: 0,
             cal: None,
@@ -552,9 +570,13 @@ pub fn fusion_set_local_calibrated(f: &mut Fusion, window: usize, delta_m: f64) 
             let recs_max = sized(1, CAL_RECORDS_MAX);
             st.cal = Some(Box::new(Cal {
                 recs_max,
+                persist_n: u8::try_from(sized(5, usize::from(LOCAL_PERSIST)))
+                    .unwrap_or(LOCAL_PERSIST),
+                spacing_mul: sized(6, 2) as u64,
+                ref_div: u32::try_from(sized(7, 1)).unwrap_or(1).max(1),
                 window: window.clamp(4, 4 * WIN_PLOTS),
                 delta_m,
-                recs: FixedMap::new(recs_max * 2),
+                recs: FixedMap::new(recs_max + recs_max / 4),
                 pairs: FixedMap::new(CAL_PAIRS_MAX * 2),
                 verdicts: Vec::with_capacity(CAL_VERDICTS_MAX),
                 scratch: Vec::new(),
@@ -577,6 +599,9 @@ pub(super) fn local_note_plot(f: &mut Fusion, key: u32, radar: usize, m: &Measur
         return;
     };
     if key == NO_ADDR || (key >= KEY_RADAR_BASE && !st.table.contains_key(&key)) {
+        return;
+    }
+    if key < KEY_RADAR_BASE && key % cal.ref_div != 0 {
         return;
     }
     let k = (key, r);
@@ -815,9 +840,11 @@ fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_n
     let dv = vi.and_then(|i| cal.verdicts.get(i).copied());
     let d_stamp = dv.map_or(0, |v| v.stamp);
     let d_run = dv.map_or(0, |v| v.run);
-    let fresh_same = same_run == 0 || stamp_now >= same_stamp.saturating_add(2 * wnd);
+    let fresh_same = same_run == 0
+        || stamp_now >= same_stamp.saturating_add(cal.spacing_mul.saturating_mul(wnd));
     let fresh_dist = d_run == 0 || stamp_now >= d_stamp.saturating_add(2 * wnd);
     if !(fresh_same && fresh_dist) {
+        cal.c.stamp_waits = cal.c.stamp_waits.saturating_add(1);
         return false;
     }
     let Some((say, stamp)) = cal_say(f, cal, (older, &ea), (younger, &eb), now_ns) else {
@@ -882,6 +909,7 @@ fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_n
                     && e.pend_key != NO_ADDR
                     && tracker_has_key(&f.tracker, e.pend_key)
                 {
+                    cal.c.slot_busy = cal.c.slot_busy.saturating_add(1);
                     return false;
                 }
                 e.pend_key = younger;
@@ -889,7 +917,12 @@ fn cal_try_pair(f: &Fusion, st: &mut LocalState, older: u32, younger: u32, now_n
             }
             e.pend_stamp = stamp;
             e.pend_run = e.pend_run.saturating_add(1);
-            e.pend_run >= LOCAL_PERSIST
+            match e.pend_run {
+                1 => cal.c.run1 = cal.c.run1.saturating_add(1),
+                2 => cal.c.run2 = cal.c.run2.saturating_add(1),
+                _ => cal.c.run3 = cal.c.run3.saturating_add(1),
+            }
+            e.pend_run >= cal.persist_n
         }
     }
 }
@@ -974,6 +1007,12 @@ pub fn fusion_local_bytes(f: &Fusion) -> [usize; 4] {
             + m.apart.slots.len() * core::mem::size_of_val(&m.apart.slots[..1])
     });
     [table, cal, maybe, 0]
+}
+
+/// The joins so far as (older key, younger key), up to 200,000. For tests that check them
+/// against the truth.
+pub fn fusion_local_join_log(f: &Fusion) -> &[(u32, u32)] {
+    f.local.as_ref().map_or(&[], |s| &s.join_log)
 }
 
 /// Local tracks' counters.
@@ -1784,6 +1823,9 @@ fn join(f: &mut Fusion, st: &mut LocalState, older: u32, younger: u32) {
     tracker_end_key(&mut f.tracker, younger);
     st.table.remove(&younger);
     st.joins = st.joins.saturating_add(1);
+    if st.join_log.len() < 200_000 {
+        st.join_log.push((older, younger));
+    }
 }
 
 /// The tracks of the pass (other than `a` and `b`) within `gate_m` of `(x, y)` that have a plot

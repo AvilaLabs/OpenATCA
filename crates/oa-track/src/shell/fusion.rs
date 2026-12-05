@@ -122,8 +122,8 @@ use crate::types::{
 
 mod local;
 pub use local::{
-    fusion_local_bytes, fusion_local_calibrated_pairs, fusion_local_stats, fusion_maybe_members,
-    fusion_maybe_pairs, fusion_maybe_presenter, fusion_set_local_calibrated,
+    fusion_local_bytes, fusion_local_calibrated_pairs, fusion_local_join_log, fusion_local_stats,
+    fusion_maybe_members, fusion_maybe_pairs, fusion_maybe_presenter, fusion_set_local_calibrated,
     fusion_set_local_contested, fusion_set_local_count, fusion_set_local_gated,
     fusion_set_local_maybe, fusion_set_local_registered, fusion_set_local_tracks, CalStats,
     ContestStats, CountStats, CoverFn, GateStats, LocalStats, MaybeStats, FORCED_SKIP,

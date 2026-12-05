@@ -2372,6 +2372,7 @@ fn diag_counts_seed(mode: u8, limit: usize, reg: bool, seed: u64, snaps: &[i64])
     let mut f = capacity_fusion(&w.sites, false);
     let mut out = big_output();
     let mut text = format!("=== mode {mode} limit {limit} registration {reg}\n");
+    let mut first_join: Option<i64> = None;
     let mut first_cal: BTreeMap<(u16, u16), i64> = BTreeMap::new();
     let mut was_cal: BTreeSet<(u16, u16)> = BTreeSet::new();
     let mut cal_lost = 0usize;
@@ -2387,6 +2388,9 @@ fn diag_counts_seed(mode: u8, limit: usize, reg: bool, seed: u64, snaps: &[i64])
             output_clear(&mut out);
         }
         let t_s = sec + 1;
+        if first_join.is_none() && oa_track::fusion::fusion_local_stats(&f).joins > 0 {
+            first_join = Some(t_s);
+        }
         let live = tracker_live(fusion_tracker(&f));
         oa_track::fusion::fusion_local_calibrated_pairs(&f, &mut cal_now);
         for p in &cal_now {
@@ -2422,6 +2426,26 @@ fn diag_counts_seed(mode: u8, limit: usize, reg: bool, seed: u64, snaps: &[i64])
                 .get(&k)
                 .and_then(|m| m.iter().max_by_key(|e| *e.1).map(|e| *e.0))
         };
+        // Keys that took at least 3 plots from each of two targets, and joins whose two keys
+        // mostly carried different targets.
+        let merged = votes
+            .values()
+            .filter(|m| m.values().filter(|&&c| c >= 3).count() >= 2)
+            .count();
+        let top = |k: u32| -> Option<usize> {
+            votes
+                .get(&k)
+                .and_then(|m| m.iter().max_by_key(|e| *e.1).map(|e| *e.0))
+        };
+        let jl = oa_track::fusion::fusion_local_join_log(&f);
+        let wrong = jl
+            .iter()
+            .filter(|(a, b)| matches!((top(*a), top(*b)), (Some(x), Some(y)) if x != y))
+            .count();
+        text += &format!(
+            "   merged keys {merged}; joins logged {} wrong {wrong}\n",
+            jl.len()
+        );
         let (mut addressed, mut radar, mut unknown) = (0usize, 0usize, 0usize);
         let mut per_target = vec![(0usize, 0usize); ts.len()]; // (addressed keys, radar keys)
         let mut errs_addr = Vec::new();
@@ -2583,6 +2607,7 @@ fn diag_counts_seed(mode: u8, limit: usize, reg: bool, seed: u64, snaps: &[i64])
         firsts.get(firsts.len().saturating_sub(1) / 2),
         firsts.last()
     );
+    text += &format!("first join at {first_join:?} s\n");
     SPLIT_MODE.store(0, Relaxed);
     TABLE_LIMIT.store(12_288, Relaxed);
     REG_ON.store(false, Relaxed);
@@ -2745,3 +2770,56 @@ fn diag_long_m4_seed0() {
     }
     panic!("{text}");
 }
+
+/// Round 7: mode 4 at 420 s with the join persistence and the reference tables changed (test
+/// switches only), one seed, each variant after the other. Variants: z is B off, a the shipped
+/// persistence (3 observations 2 windows apart), b 3 observations 1 window apart, c 2 observations
+/// 1 window apart, d, e and f are b with 1 in 4, 16 and 64 addressed tracks kept as references and
+/// smaller tables. Report only, always fails to print.
+fn diag_r7(seed: u64, variants: &str) -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut text = String::new();
+    RUN_S.store(420, Relaxed);
+    for v in variants.chars() {
+        // table, records, edges, ghosts, tests, persist, spacing, reference divisor
+        let sizes: [usize; 8] = match v {
+            'a' => [65_536, 131_072, 4096, 4096, 65_536, 3, 2, 1],
+            'b' => [65_536, 131_072, 4096, 4096, 65_536, 3, 1, 1],
+            'c' => [65_536, 131_072, 4096, 4096, 65_536, 2, 1, 1],
+            'd' => [16_384, 24_576, 4096, 4096, 65_536, 3, 1, 4],
+            'e' => [16_384, 12_288, 4096, 4096, 65_536, 3, 1, 16],
+            _ => [16_384, 12_288, 4096, 4096, 65_536, 3, 1, 64],
+        };
+        for (slot, x) in oa_track::fusion::LOCAL_SIZES.iter().zip(sizes) {
+            slot.store(x, Relaxed);
+        }
+        let mode = if v == 'z' { 0 } else { 4 };
+        text += &format!("##### variant {v} seed {seed:#x} sizes {sizes:?}\n");
+        text += &diag_counts_seed(
+            mode,
+            16_384,
+            true,
+            seed,
+            &[60, 90, 120, 180, 240, 300, 360, 420],
+        );
+    }
+    RUN_S.store(180, Relaxed);
+    for slot in &oa_track::fusion::LOCAL_SIZES {
+        slot.store(0, Relaxed);
+    }
+    text
+}
+
+macro_rules! diag_r7_case {
+    ($name:ident, $seed:expr, $variants:expr) => {
+        #[test]
+        #[ignore = "report: 420 s runs, always fails to print"]
+        fn $name() {
+            panic!("{}", diag_r7($seed, $variants));
+        }
+    };
+}
+diag_r7_case!(r7_seed0_zabc, 0xC0FFEE, "zabc");
+diag_r7_case!(r7_seed1_zabc, 0x1111, "zabc");
+diag_r7_case!(r7_seed2_zabc, 0x2222, "zabc");
+diag_r7_case!(r7_seed0_def, 0xC0FFEE, "def");

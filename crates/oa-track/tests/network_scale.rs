@@ -42,15 +42,16 @@ thread_local! {
 /// Turns design B and the may-be-two group on in `f` when the thread's switch is set.
 fn design_b(f: &mut oa_track::fusion::Fusion) {
     let mode = DESIGN_B.with(Cell::get);
-    // 4: mode 1 with the local tables eight times the shipped sizes (read when a table is made).
-    for (slot, v) in oa_track::fusion::LOCAL_SIZES
-        .iter()
-        .zip([4096usize, 8192, 256, 256, 4096])
-    {
-        slot.store(
-            if mode == 4 { 8 * v } else { 0 },
-            std::sync::atomic::Ordering::Relaxed,
-        );
+    // 4: mode 1 with the local tables eight times the shipped sizes (read when a table is made);
+    // 5: the join after 3 observations one window apart; 6: after 2 observations one window apart.
+    let knobs: [usize; 8] = match mode {
+        4 => [32_768, 65_536, 2048, 2048, 32_768, 0, 0, 0],
+        5 => [0, 0, 0, 0, 0, 3, 1, 0],
+        6 => [0, 0, 0, 0, 0, 2, 1, 0],
+        _ => [0; 8],
+    };
+    for (slot, v) in oa_track::fusion::LOCAL_SIZES.iter().zip(knobs) {
+        slot.store(v, std::sync::atomic::Ordering::Relaxed);
     }
     if mode > 0 {
         oa_track::fusion::fusion_set_local_tracks(f, true, 400.0);
@@ -1084,4 +1085,52 @@ fn b_sized_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
 #[ignore = "known limit, tables eight times the shipped sizes: run on GitHub with --ignored"]
 fn b_sized_noisy_twins_are_not_starved_of_plots() {
     noisy_twins_with(4);
+}
+
+/// The three starvation tests with the join after 3 observations one window apart.
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, 3 observations one window apart: run on GitHub with --ignored"]
+fn b_p31_twins_of_one_aircraft_are_not_starved_of_plots() {
+    DESIGN_B.with(|d| d.set(5));
+    starvation_twins_of_one_aircraft_are_not_starved_of_plots();
+}
+
+// REQ: OA-TRK-076, OA-TRK-175
+#[test]
+#[ignore = "known limit, 3 observations one window apart: run on GitHub with --ignored"]
+fn b_p31_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
+    DESIGN_B.with(|d| d.set(5));
+    starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes();
+}
+
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, 3 observations one window apart: run on GitHub with --ignored"]
+fn b_p31_noisy_twins_are_not_starved_of_plots() {
+    noisy_twins_with(5);
+}
+
+/// The three starvation tests with the join after 2 observations one window apart.
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, 2 observations one window apart: run on GitHub with --ignored"]
+fn b_p21_twins_of_one_aircraft_are_not_starved_of_plots() {
+    DESIGN_B.with(|d| d.set(6));
+    starvation_twins_of_one_aircraft_are_not_starved_of_plots();
+}
+
+// REQ: OA-TRK-076, OA-TRK-175
+#[test]
+#[ignore = "known limit, 2 observations one window apart: run on GitHub with --ignored"]
+fn b_p21_close_real_aircraft_keep_their_own_plots_for_five_minutes() {
+    DESIGN_B.with(|d| d.set(6));
+    starvation_close_real_aircraft_keep_their_own_plots_for_five_minutes();
+}
+
+// REQ: OA-TRK-175, OA-TRK-291
+#[test]
+#[ignore = "known limit, 2 observations one window apart: run on GitHub with --ignored"]
+fn b_p21_noisy_twins_are_not_starved_of_plots() {
+    noisy_twins_with(6);
 }

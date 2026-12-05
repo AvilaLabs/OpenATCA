@@ -1484,13 +1484,21 @@ fn local_line(name: &str, mname: &str, c: Cell, mode: Mode, set: u64) -> String 
 #[test]
 #[ignore = "report: 200 seeds per cell, always fails to print"]
 fn local_tracks_report() {
+    for (i, name) in [(5usize, "PERSIST"), (6, "SPACING")] {
+        if let Some(v) = std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            oa_track::fusion::LOCAL_SIZES[i].store(v, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     if let Some(m) = std::env::var("SIZEMUL")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
     {
         for (slot, v) in oa_track::fusion::LOCAL_SIZES
             .iter()
-            .zip([4096usize, 8192, 256, 256, 4096])
+            .zip([4096usize, 8192, 256, 256, 4096, 0, 0, 0])
         {
             slot.store(m * v, std::sync::atomic::Ordering::Relaxed);
         }
