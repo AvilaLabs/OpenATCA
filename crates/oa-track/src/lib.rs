@@ -54,7 +54,7 @@ pub use oa_track_core::{
     tracker_live_iter, tracker_log, tracker_log_clear, tracker_log_tables_mut,
     tracker_moves_active, tracker_new, tracker_newest_update_ns, tracker_note_radar_disagreement,
     tracker_predict, tracker_predict_checked, tracker_set_code_conflict,
-    tracker_set_expected_interval, tracker_shadow_scan_counts, tracker_snapshot_at, tracker_stats,
-    tracker_update, Filter, HFilter, HModel, TrackSnap, Tracker, TrackerBuffers, VFilter, VModel,
-    SHADOW_SCAN_CHECK, SHADOW_SCAN_CHECKED, SHADOW_SCAN_MISMATCHES,
+    tracker_set_expected_interval, tracker_set_shadow_check, tracker_shadow_check_counts,
+    tracker_shadow_scan_counts, tracker_snapshot_at, tracker_stats, tracker_update, Filter,
+    HFilter, HModel, TrackSnap, Tracker, TrackerBuffers, VFilter, VModel,
 };

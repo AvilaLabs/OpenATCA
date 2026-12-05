@@ -418,10 +418,9 @@ fn a_mismatch_between_the_scans_is_counted() {
     assert!(track_begin(&mut t, 0, &m));
     let scan = shadow_scan(&t, 0, &m, true);
     assert_eq!((scan.first, scan.skipped, scan.full), (None, 0, 0));
-    assert_eq!(
-        SHADOW_SCAN_MISMATCHES.load(core::sync::atomic::Ordering::Relaxed),
-        0
-    );
+    // A test build checks every call: one scan compared, no difference.
+    assert!(!shadows_confirmed_track(&mut t, 0, &m));
+    assert_eq!(tracker_shadow_check_counts(&t), (1, 0));
 }
 
 // REQ: OA-TRK-434
