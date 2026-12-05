@@ -4456,6 +4456,27 @@ fn raster_and_digest_unless_deferred(s: &mut Surveillance) -> Result<[u8; 32], S
     digest.map_err(err)
 }
 
+/// Adds the frame's rows to `store` (emptied for the frame) for the scope build, unless the frame
+/// has no surveillance.
+fn fill_scope_rows(store: &mut RowStore, context: &ScopeRenderContext<'_>) -> Result<(), String> {
+    if !context.include_surveillance {
+        return Ok(());
+    }
+    let mut buf = ColumnBuf::default();
+    let mut cols = row_columns(context.snapshot, &mut buf);
+    let measured_mark = stage_clock::enter(Stage::ScopeMeasured);
+    let meas_ns = measurement_times(context.snapshot, context.tracks);
+    stage_clock::leave(measured_mark);
+    cols.meas_ns = Some(&meas_ns);
+    let store_mark = stage_clock::enter(Stage::ScopeStore);
+    let stats = store_add(store, &cols, context.time_ns).map_err(err)?;
+    if stats.kept != stats.rows_in || store_finish(store) != 0 {
+        return Err("scope input snapshot lost rows".into());
+    }
+    stage_clock::leave(store_mark);
+    Ok(())
+}
+
 fn render_scope_frame(
     s: &mut Surveillance,
     context: ScopeRenderContext<'_>,
@@ -4464,20 +4485,9 @@ fn render_scope_frame(
     let mut store = std::mem::take(&mut s.scope_rows);
     store_reset(&mut store);
     let rows_mark = stage_clock::enter(Stage::ScopeRows);
-    if context.include_surveillance {
-        let mut buf = ColumnBuf::default();
-        let mut cols = row_columns(context.snapshot, &mut buf);
-        let measured_mark = stage_clock::enter(Stage::ScopeMeasured);
-        let meas_ns = measurement_times(context.snapshot, context.tracks);
-        stage_clock::leave(measured_mark);
-        cols.meas_ns = Some(&meas_ns);
-        let store_mark = stage_clock::enter(Stage::ScopeStore);
-        let stats = store_add(&mut store, &cols, context.time_ns).map_err(err)?;
-        if stats.kept != stats.rows_in || store_finish(&mut store) != 0 {
-            s.scope_rows = store;
-            return Err("scope input snapshot lost rows".into());
-        }
-        stage_clock::leave(store_mark);
+    if let Err(e) = fill_scope_rows(&mut store, &context) {
+        s.scope_rows = store;
+        return Err(e);
     }
     // The addresses of earlier frames that have no row now go, with their room.
     store_drop_unused(&mut store);
