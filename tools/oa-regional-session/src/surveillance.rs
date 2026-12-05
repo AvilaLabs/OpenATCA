@@ -4431,6 +4431,7 @@ fn render_scope_frame(
     );
     stage_clock::leave(declutter_mark);
     let mut map_labels_yielded = first_yield?;
+    let overlays_mark = stage_clock::enter(Stage::ScopeOverlays);
     let appended_text_start = s.scope.list.texts.x.len();
     let names = current_callsigns(s, context.tracks);
     let ca_overlay = render_ca_overlay_and_list(s, &context, &names)?;
@@ -4455,6 +4456,7 @@ fn render_scope_frame(
         context.tracks,
         &names,
     )?;
+    stage_clock::leave(overlays_mark);
     let declutter_mark = stage_clock::enter(Stage::Declutter);
     let second_yield = declutter_blocks(
         &mut s.scope.list,
@@ -4471,6 +4473,7 @@ fn render_scope_frame(
         &mut s.block_grid,
     );
     stage_clock::leave(declutter_mark);
+    let scope_tail_mark = stage_clock::enter(Stage::ScopeTail);
     map_labels_yielded = map_labels_yielded
         .checked_add(second_yield?)
         .ok_or("map label yield count overflow")?;
@@ -4493,6 +4496,7 @@ fn render_scope_frame(
     // After the base is taken: the present-controls pass cuts back to it and marks again.
     append_unplaced_marks(&mut s.scope.list, &counts)?;
     append_data_block_notice(s)?;
+    stage_clock::leave(scope_tail_mark);
     let raster_mark = stage_clock::enter(Stage::Raster);
     let rastered = replay_raster(&mut s.scope);
     stage_clock::leave(raster_mark);
@@ -6823,6 +6827,7 @@ fn declutter_blocks(
     placed.clear();
     placed.reserve(groups.len());
     let mut agree = 0usize;
+    let mut pass_counts = stage_clock::PassCounts::default();
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
     *counts = BlockCounts::default();
@@ -6845,11 +6850,18 @@ fn declutter_blocks(
             // places are placed again, which is when this pass's first `taken_by - 1` placed
             // blocks are the last pass's; worked out afresh otherwise.
             let kept_for = usize::from(group.taken_by).checked_sub(1);
+            if kept_for.is_some() {
+                pass_counts.flagged_before += 1;
+                if symbols_kept && !kept_for.is_some_and(|m| agree >= m) {
+                    pass_counts.flag_lost_to_placed += 1;
+                }
+            }
             let (dead, flag) = if symbols_kept && kept_for.is_some_and(|m| agree >= m) {
                 #[cfg(test)]
                 {
                     grid_dead_reused += usize::from(!scene.grid.no_dead_skip);
                 }
+                pass_counts.skipped_by_kept_flag += 1;
                 (true, group.taken_by)
             } else {
                 let width = group.original.x1 - group.original.x0;
@@ -6860,6 +6872,7 @@ fn declutter_blocks(
                 } else {
                     0
                 };
+                pass_counts.taken_afresh += u32::from(flag != 0);
                 (flag != 0, flag)
             };
             #[cfg(test)]
@@ -6915,8 +6928,11 @@ fn declutter_blocks(
             ..group
         });
     }
+    let updated_groups_len = updated_groups.len();
     *cached_groups = updated_groups;
     grid.spare_placed = std::mem::replace(&mut grid.prev_placed, placed);
+    pass_counts.groups = u32::try_from(updated_groups_len).unwrap_or(u32::MAX);
+    stage_clock::count_pass(pass_counts);
     #[cfg(test)]
     {
         grid.dead_skipped += grid_dead_reused;
@@ -7143,6 +7159,7 @@ fn surveillance_present_controls_inner(
     s.presentation_updates += 1;
     truncate_to_overlay_base(list, base);
     s.overlay_base = Some(base);
+    let rows_mark = stage_clock::enter(Stage::ControlsRows);
     oa_display::interaction::present_interaction(
         interaction,
         &mut s.scope.list,
@@ -7203,10 +7220,12 @@ fn surveillance_present_controls_inner(
     } else {
         None
     };
+    stage_clock::leave(rows_mark);
     let priority_text_start = s
         .priority_text_start
         .ok_or("missing priority text start for rendered frame")?;
     let mut counts = BlockCounts::default();
+    let controls_declutter_mark = stage_clock::enter(Stage::DeclutterControls);
     let traffic_yielded = declutter_blocks(
         &mut s.scope.list,
         &BlockPass {
@@ -7220,9 +7239,12 @@ fn surveillance_present_controls_inner(
         &mut s.traffic_blocks,
         &mut counts,
         &mut s.block_grid,
-    )?;
+    );
+    stage_clock::leave(controls_declutter_mark);
+    let traffic_yielded = traffic_yielded?;
     s.data_blocks_not_placed = counts.not_placed;
     s.data_blocks_decluttered = counts.decluttered;
+    let tail_mark = stage_clock::enter(Stage::ControlsTail);
     append_unplaced_marks(&mut s.scope.list, &counts)?;
     let newly_yielded =
         yield_map_labels_against_appended_text(&mut s.scope.list, priority_text_start)?;
@@ -7235,9 +7257,19 @@ fn surveillance_present_controls_inner(
     force_data_blocks(s);
     append_crda_ghosts(s)?;
     append_data_block_notice(s)?;
-    replay_raster(&mut s.scope).map_err(err)?;
-    apply_session_brightness(s)?;
-    let digest = frame_digest(&s.scope.spec, &s.scope.buf).map_err(err)?;
+    stage_clock::leave(tail_mark);
+    let controls_raster_mark = stage_clock::enter(Stage::RasterControls);
+    let rastered = replay_raster(&mut s.scope);
+    stage_clock::leave(controls_raster_mark);
+    rastered.map_err(err)?;
+    let brightness_mark = stage_clock::enter(Stage::Brightness);
+    let brightened = apply_session_brightness(s);
+    stage_clock::leave(brightness_mark);
+    brightened?;
+    let controls_digest_mark = stage_clock::enter(Stage::DigestControls);
+    let digest = frame_digest(&s.scope.spec, &s.scope.buf);
+    stage_clock::leave(controls_digest_mark);
+    let digest = digest.map_err(err)?;
     s.failed = false;
     Ok((digest, final_monitor_stats))
 }

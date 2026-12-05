@@ -100,6 +100,28 @@ pub fn stage_table(result: &RunResult) -> String {
         let outside: Vec<u64> = frames.iter().map(outside_stages_ns).collect();
         rows.push((OUTSIDE_STAGES, stage_stats(&outside)));
     }
+    let mut counts = String::new();
+    if frames
+        .iter()
+        .any(|f| f.pass_counts.iter().any(|p| p.groups != 0))
+    {
+        counts.push_str("# declutter passes of a step, blocks (p50, p99, max over the window)\npass\tcounter\tp50\tp99\tmax\n");
+        for pass in 0..crate::stage_clock::PASS_SLOTS {
+            for (name, pick) in PASS_ROWS {
+                let mut values: Vec<u64> = frames
+                    .iter()
+                    .map(|f| f.pass_counts.get(pass).map_or(0, |p| u64::from(pick(p))))
+                    .collect();
+                if values.iter().all(|v| *v == 0) {
+                    continue;
+                }
+                let p50 = percentile(&mut values, 50);
+                let p99 = percentile(&mut values, 99);
+                let max = values.last().copied().unwrap_or(0);
+                counts.push_str(&format!("{}\t{name}\t{p50}\t{p99}\t{max}\n", pass + 1));
+            }
+        }
+    }
     let mut out = String::from(
         "# stage times over the measured window, microseconds\nstage\tp50_us\tp99_us\tmax_us\ttotal_us\tshare_of_step_wall_permille\n",
     );
@@ -113,5 +135,22 @@ pub fn stage_table(result: &RunResult) -> String {
             permille(s.total_us, wall.total_us)
         ));
     }
+    out.push_str(&counts);
     out
 }
+
+/// The counters of a declutter pass, as rows of the stage output.
+const PASS_ROWS: [(&str, fn(&crate::stage_clock::PassCounts) -> u32); 5] = [
+    ("blocks handled", |p| p.groups),
+    (
+        "clear-place search skipped, flag kept from the pass before",
+        |p| p.skipped_by_kept_flag,
+    ),
+    ("every place found taken afresh", |p| p.taken_afresh),
+    ("came in with a flag from the pass before", |p| {
+        p.flagged_before
+    }),
+    ("flag unusable, a block placed before it differed", |p| {
+        p.flag_lost_to_placed
+    }),
+];
