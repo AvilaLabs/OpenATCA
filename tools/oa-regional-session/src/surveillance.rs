@@ -3933,7 +3933,7 @@ fn append_current_track_row(
     }
     if !(radius.is_finite() && (0.0..=20_000.0).contains(&radius)) {
         eprintln!(
-            "DIAG_R95 addr {address:06x} r95_m {radius} finite {} coast {} uncertain {} age_s {}",
+            "DIAG_R95 t {time_ns} addr {address:06x} r95_m {radius} finite {} coast {} uncertain {} age_s {}",
             radius.is_finite(),
             row.flags & O_COAST != 0,
             row.flags & O_UNCERTAIN != 0,
