@@ -7,10 +7,20 @@
 # It is bash, not sh: dash drops environment variables whose names are not shell identifiers, and
 # cargo sets CARGO_BIN_EXE_regional-scale-load for the tests of a binary with a hyphen in its name.
 # Flags set by a caller (RUSTFLAGS) come later on the command line and take precedence.
-rustc="$1"
+# `cargo clippy` chains its driver in front: the wrapper then gets `clippy-driver rustc args...`,
+# and the flags must go after the rustc path that follows the driver.
+tool="$1"
 shift
+lead=()
+case "$tool" in
+  *clippy-driver*)
+    lead=("$1")
+    shift
+    ;;
+esac
 here="$(pwd -P)"
-if [ "$here" = "$PWD" ]; then
-  exec "$rustc" "--remap-path-prefix=$here=" "$@"
+flags=("--remap-path-prefix=$here=")
+if [ "$here" != "$PWD" ]; then
+  flags+=("--remap-path-prefix=$PWD=")
 fi
-exec "$rustc" "--remap-path-prefix=$here=" "--remap-path-prefix=$PWD=" "$@"
+exec "$tool" "${lead[@]}" "${flags[@]}" "$@"
