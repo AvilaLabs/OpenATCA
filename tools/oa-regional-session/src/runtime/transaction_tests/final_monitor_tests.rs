@@ -930,6 +930,11 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // 300th frame hash a0d48ab0..., those of the base before any of them (checked).
 // Re-recorded for the conflict probe: the safety stats in the frame text gained the probe_lines count;
 // with that field hidden the digest above is reproduced, and the 300th frame's hash is unchanged.
+// Re-recorded (approved by Connor Avila, 4 Dec 2026) for the vertical-rate bound: three position
+// reports of 0xa69bb8 carry a vertical rate outside +/-30,000 ft/min. They were refused whole, so
+// the track held its 196.65 s position; now only the rate is dropped and the 216.18 s report is
+// kept. Frames 217 to 300 differ in that track's source time, position (about 30 m) and r95
+// (1,457,568 mm to 10,069 mm at frame 217); no frame hash of the 300 changes. Old digest 5c032bb5...1149.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -941,6 +946,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "5c032bb58af5f815dd69ca3ebc81c9cda11178204facc6ddc6000377de361149"
+        "59783b3e8618ecb7ffb36c1c5b32f71a5dff778297217fa4d742dfb81a694757"
     );
 }
