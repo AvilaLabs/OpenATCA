@@ -33,6 +33,10 @@ pub const REPLAY_LIMITS: InflateLimits = InflateLimits {
     ratio_exempt_bytes: RATIO_EXEMPT_BYTES,
 };
 
+/// Limit: refused frames a replay keeps in its report, so a recording of nothing but bad frames
+/// cannot grow it without bound. Every refusal past it is counted in `Report::errors_unlisted`
+/// (and in the health record's `frame_errors`), never dropped unseen.
+pub const MAX_KEPT_FILE_ERRORS: usize = 1000;
 /// Maximum distinct UTC hour buckets in a rate measurement. This bounds memory even when a
 /// damaged or synthetic input carries widely separated timestamps.
 pub const MAX_RATE_HOUR_BUCKETS: usize = 100_000;
@@ -166,13 +170,32 @@ pub struct Report {
     pub files: usize,
     /// Bytes of frame data read (decoded bytes, for a compressed file).
     pub bytes: u64,
-    /// Every refused frame.
+    /// The first [`MAX_KEPT_FILE_ERRORS`] refused frames.
     pub errors: Vec<FileError>,
+    /// Refused frames past [`MAX_KEPT_FILE_ERRORS`]: counted here, not listed.
+    pub errors_unlisted: u64,
     /// Every truncated or damaged compressed file.
     pub gzip: Vec<GzNote>,
     /// Frames left out of `health` because their receive time is in a sealed window
     /// (OA-SEAL-014); counted, not hidden.
     pub sealed_window_dropped: u64,
+}
+
+/// The refused frames of a replay: the first [`MAX_KEPT_FILE_ERRORS`] kept, the rest counted.
+#[derive(Default)]
+struct ErrorList {
+    kept: Vec<FileError>,
+    unlisted: u64,
+}
+
+impl ErrorList {
+    fn push(&mut self, e: FileError) {
+        if self.kept.len() < MAX_KEPT_FILE_ERRORS {
+            self.kept.push(e);
+        } else {
+            self.unlisted = self.unlisted.saturating_add(1);
+        }
+    }
 }
 
 /// How one source is being read.
@@ -256,7 +279,7 @@ fn replay_sources_counted_inner<R: Read>(
     mut rate: Option<&mut HourlyRateMeter>,
 ) -> io::Result<Report> {
     let mut health = FeedHealth::new();
-    let mut errors = Vec::new();
+    let mut errors = ErrorList::default();
     let mut gzip = Vec::new();
     let mut bytes = 0u64;
     // Bytes of the frames dropped for their time in a sealed window: not counted in `bytes`,
@@ -383,7 +406,8 @@ fn replay_sources_counted_inner<R: Read>(
         health,
         files,
         bytes: bytes.saturating_sub(gated),
-        errors,
+        errors: errors.kept,
+        errors_unlisted: errors.unlisted,
         gzip,
         sealed_window_dropped: *sealed,
     })
@@ -394,7 +418,7 @@ fn replay_sources_counted_inner<R: Read>(
 fn feed_frames(
     reader: &mut FrameReader<'_>,
     health: &mut FeedHealth,
-    errors: &mut Vec<FileError>,
+    errors: &mut ErrorList,
     sealed: (&mut u64, &mut u64),
     file: usize,
     data: &[u8],
@@ -424,7 +448,7 @@ fn feed_frames(
 fn drain(
     r: &mut FrameReader<'_>,
     h: &mut FeedHealth,
-    errors: &mut Vec<FileError>,
+    errors: &mut ErrorList,
     sealed: (&mut u64, &mut u64),
     file: usize,
     rate: &mut Option<&mut HourlyRateMeter>,
@@ -609,5 +633,52 @@ mod rate_tests {
         assert_eq!(measured.observed_hours, 2);
         assert_eq!(measured.max_observed_hour_frame_bytes, 40);
         assert_eq!(measured.edge_hours_may_be_partial, 2);
+    }
+}
+
+#[cfg(test)]
+mod error_list_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{replay_sources, MAX_KEPT_FILE_ERRORS};
+    use std::io::Cursor;
+
+    /// A recording of `errors` refused frames and nothing else: a run of `OAF1` stubs, each an
+    /// unknown kind once a header's 32 bytes follow it, and the last one cut short.
+    fn stubs(errors: usize) -> Cursor<Vec<u8>> {
+        let stubs = if errors == 0 { 0 } else { errors + 7 };
+        Cursor::new(b"OAF1".repeat(stubs))
+    }
+
+    // REQ: OA-FEED-199
+    #[test]
+    fn refused_frames_are_listed_up_to_the_cap_and_counted_beyond_it() {
+        assert_eq!(MAX_KEPT_FILE_ERRORS, 1000);
+        for (n, listed, unlisted) in [
+            (0, 0, 0),
+            (1, 1, 0),
+            (MAX_KEPT_FILE_ERRORS - 1, MAX_KEPT_FILE_ERRORS - 1, 0),
+            (MAX_KEPT_FILE_ERRORS, MAX_KEPT_FILE_ERRORS, 0),
+            (MAX_KEPT_FILE_ERRORS + 1, MAX_KEPT_FILE_ERRORS, 1),
+            (MAX_KEPT_FILE_ERRORS + 2500, MAX_KEPT_FILE_ERRORS, 2500),
+        ] {
+            let r = replay_sources(vec![stubs(n)]).unwrap();
+            assert_eq!(r.errors.len(), listed, "{n} refused frames");
+            assert_eq!(r.errors_unlisted, unlisted, "{n} refused frames");
+            // Every refusal is in the health count whether it is listed or not.
+            assert_eq!(r.health.frame_errors, n as u64, "{n} refused frames");
+        }
+    }
+
+    // REQ: OA-FEED-199
+    #[test]
+    fn the_cap_is_shared_by_all_the_files_of_one_replay() {
+        let half = MAX_KEPT_FILE_ERRORS / 2;
+        let r = replay_sources(vec![stubs(half), stubs(half), stubs(7)]).unwrap();
+        assert_eq!(r.errors.len(), MAX_KEPT_FILE_ERRORS);
+        assert_eq!(r.errors_unlisted, 7);
+        // The ones kept are the first ones: the third file's are not among them.
+        assert!(r.errors.iter().all(|e| e.file < 2));
+        assert_eq!(r.health.frame_errors, (MAX_KEPT_FILE_ERRORS + 7) as u64);
     }
 }

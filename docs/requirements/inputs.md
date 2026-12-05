@@ -353,6 +353,10 @@ under RULESET F6 and is verified by its live run, not by the cargo tests.
   `[from, to)`, byte for byte, to a new file. It refuses an inverted window, a damaged or
   truncated frame, an existing output file and a window that overlaps a sealed window, and leaves
   no output on failure.
+- **OA-FEED-199** `oa-feed replay` keeps the first 1,000 refused frames (`MAX_KEPT_FILE_ERRORS`) across all the
+  files of a run and prints them; every refusal past that is counted in `Report::errors_unlisted` and in the
+  health record's frame error count, and the run says how many were not listed and exits non-zero, so a
+  recording of nothing but bad frames cannot grow the report and no refusal goes uncounted.
 - **OA-DEF-001** Compresses to a raw RFC 1951 DEFLATE stream that the oa-zip inflater decodes to
   exactly the input, at levels 1 to 9 (others are clamped), for empty input, one byte, all-same
   bytes, random bytes and data at 32 KiB, 64 KiB and buffer-slide boundaries (each +-1).
