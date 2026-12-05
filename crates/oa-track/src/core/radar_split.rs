@@ -308,7 +308,8 @@ fn positive(v: f64) -> bool {
 fn pair_stat(a: &RadarFit, b: &RadarFit) -> Option<f64> {
     let lo = a.first_ms().max(b.first_ms());
     let hi = a.last_ms().min(b.last_ms());
-    if hi < lo || a.inside(lo, hi) < SPLIT_OVERLAP_PLOTS || b.inside(lo, hi) < SPLIT_OVERLAP_PLOTS {
+    // Spans that do not meet hold no plot of either radar, so they fall under the count below.
+    if a.inside(lo, hi) < SPLIT_OVERLAP_PLOTS || b.inside(lo, hi) < SPLIT_OVERLAP_PLOTS {
         return None;
     }
     let tc = i32::try_from(i64::div_euclid(i64::from(lo) + i64::from(hi), 2)).ok()?;
@@ -515,7 +516,8 @@ impl TrackSplit {
             self.run = self.run.saturating_add(1);
             self.calm = 0;
             if let Some((ra, ba, rb, bb)) = best_pair {
-                // Radars in one record are born in distinct order, so the later is never a tie.
+                // Radars in one record are born in distinct order; on a tie (the counter saturated) the
+                // second of the pair is taken.
                 self.freed = if ba > bb { ra } else { rb };
             }
             if self.active {
@@ -1263,6 +1265,9 @@ mod tests {
         let t = freed_of(5, 3, [1, 0]);
         assert!(t.frees(5) && !t.frees(3));
         let t = freed_of(3, 5, [1, 0]);
+        assert!(t.frees(3) && !t.frees(5));
+        // A tie in birth order takes the second of the pair.
+        let t = freed_of(5, 3, [7, 7]);
         assert!(t.frees(3) && !t.frees(5));
         // Three radars: the pairs (1, 2) and (1, 3) tie; the first of them, with the radar born
         // second, decides.
