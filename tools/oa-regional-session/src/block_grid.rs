@@ -124,6 +124,9 @@ pub(crate) struct BlockGrid {
     /// with the same symbols and view (the table was kept).
     pub(crate) prev_masks: Vec<PlaceMask>,
     pub(crate) spare_masks: Vec<PlaceMask>,
+    /// The symbols of the unplaced blocks that held a tag, as the pass left them; the next pass
+    /// refills the same buffer.
+    pub(crate) spare_marks: Vec<(i32, i32)>,
     /// Tests: place every block as if no block were known to have a symbol on all its candidate
     /// places.
     #[cfg(test)]
@@ -231,6 +234,7 @@ impl BlockGrid {
             spare_placed: Vec::new(),
             prev_masks: Vec::new(),
             spare_masks: Vec::new(),
+            spare_marks: Vec::new(),
             #[cfg(test)]
             exhaustive: false,
             #[cfg(test)]

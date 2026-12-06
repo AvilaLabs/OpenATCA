@@ -400,6 +400,8 @@ pub struct Surveillance {
     frame_scratch: Option<FrameScratch>,
     /// The frame's address index buffers, kept like `frame_scratch`.
     frame_index: Option<FrameIndex>,
+    /// The callsigns the frame's conflict and terrain lists read, refilled each frame in place.
+    names_scratch: CaNames,
     overlay_base: Option<OverlayBase>,
     presentation_updates: usize,
     map_labels_yielded: usize,
@@ -585,6 +587,16 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         RUNTIME,
         "declutter place masks (BlockGrid.prev_masks, spare_masks)",
         &s.block_grid.spare_masks,
+    );
+    rows.vec(
+        RUNTIME,
+        "frame callsign rows (names_scratch)",
+        &s.names_scratch.rows,
+    );
+    rows.vec(
+        RUNTIME,
+        "declutter unplaced marks (BlockGrid.spare_marks)",
+        &s.block_grid.spare_marks,
     );
     rows.fixed(RUNTIME, "CA state table (StateTable, inline)", &s.states);
     rows.fixed(RUNTIME, "inhibit table (boxed)", &*s.inhibits);
@@ -888,6 +900,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         failed: source.failed,
         frame_scratch: None,
         frame_index: None,
+        names_scratch: CaNames::new(),
         overlay_base: source.overlay_base,
         presentation_updates: source.presentation_updates,
         map_labels_yielded: source.map_labels_yielded,
@@ -2063,6 +2076,7 @@ pub fn surveillance_new_with_profile_and_ca(
         failed: false,
         frame_scratch: None,
         frame_index: None,
+        names_scratch: CaNames::new(),
         overlay_base: None,
         presentation_updates: 0,
         map_labels_yielded: 0,
@@ -3489,8 +3503,42 @@ fn msaw_doubt(flags: u16) -> bool {
     flags & MSAW_DOUBT_FLAGS != 0
 }
 
-/// Callsigns of the tracks by address, as far as they are current evidence.
-type CaNames = BTreeMap<u32, [u8; 8]>;
+/// Callsigns of the tracks by address, as far as they are current evidence: one row per address,
+/// ascending, so a frame refills the same buffer and a lookup is a binary search.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CaNames {
+    rows: Vec<(u32, [u8; 8])>,
+}
+
+impl CaNames {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the callsign of `address`, replacing an earlier one as a map insert does.
+    fn insert(&mut self, address: u32, callsign: [u8; 8]) {
+        match self.rows.last() {
+            Some(&(last, _)) if last >= address => {}
+            _ => {
+                self.rows.push((address, callsign));
+                return;
+            }
+        }
+        match self.rows.binary_search_by_key(&address, |row| row.0) {
+            Ok(at) => {
+                if let Some(row) = self.rows.get_mut(at) {
+                    row.1 = callsign;
+                }
+            }
+            Err(at) => self.rows.insert(at, (address, callsign)),
+        }
+    }
+
+    fn get(&self, address: &u32) -> Option<&[u8; 8]> {
+        let at = self.rows.binary_search_by_key(address, |row| row.0).ok()?;
+        self.rows.get(at).map(|row| &row.1)
+    }
+}
 
 /// The identity of an aircraft in a CA label or list row: its callsign, else its address in hex.
 fn ca_identity(names: &CaNames, address: u32) -> String {
@@ -4730,7 +4778,8 @@ fn render_scope_frame(
     let mut map_labels_yielded = first_yield?;
     let overlays_mark = stage_clock::enter(Stage::ScopeOverlays);
     let appended_text_start = s.scope.list.texts.x.len();
-    let names = current_callsigns(s, context.tracks);
+    let mut names = std::mem::take(&mut s.names_scratch);
+    current_callsigns_into(&mut names, s, context.tracks);
     let ca_overlay = render_ca_overlay_and_list(s, &context, &names)?;
     // The data time and its age against the session clock, whether or not surveillance is shown.
     oa_display::core::safety::build_data_age_with(
@@ -4753,6 +4802,7 @@ fn render_scope_frame(
         context.tracks,
         &names,
     )?;
+    s.names_scratch = names;
     stage_clock::leave(overlays_mark);
     let declutter_mark = stage_clock::enter(Stage::Declutter);
     let second_yield = declutter_blocks(
@@ -4792,6 +4842,7 @@ fn render_scope_frame(
     s.overlay_base = Some(capture_overlay_base(&s.scope.list)?);
     // After the base is taken: the present-controls pass cuts back to it and marks again.
     append_unplaced_marks(&mut s.scope.list, &counts)?;
+    keep_marks(&mut counts, &mut s.block_grid);
     append_data_block_notice(s)?;
     stage_clock::leave(scope_tail_mark);
     let digest = raster_and_digest_unless_deferred(s)?;
@@ -4810,16 +4861,17 @@ fn render_scope_frame(
 
 /// The callsign of each track whose callsign evidence is from the track's newest report: older
 /// evidence names no aircraft, and the label falls back to the address.
-fn current_callsigns(s: &Surveillance, tracks: &[ObservedTrack]) -> CaNames {
-    tracks
-        .iter()
-        .filter_map(|track| {
-            s.track_callsigns
-                .get(&track.address)
-                .filter(|evidence| evidence.source_ns == track.newest_source_ns)
-                .map(|evidence| (track.address, evidence.callsign))
-        })
-        .collect()
+fn current_callsigns_into(names: &mut CaNames, s: &Surveillance, tracks: &[ObservedTrack]) {
+    names.rows.clear();
+    for track in tracks {
+        if let Some(evidence) = s
+            .track_callsigns
+            .get(&track.address)
+            .filter(|evidence| evidence.source_ns == track.newest_source_ns)
+        {
+            names.insert(track.address, evidence.callsign);
+        }
+    }
 }
 
 fn push_status_band(s: &mut Surveillance) -> Result<(), String> {
@@ -5833,6 +5885,21 @@ struct BlockCounts {
     not_placed: usize,
     decluttered: usize,
     unplaced_marks: Vec<(i32, i32)>,
+}
+
+/// Starts a pass's counts from nothing, in the buffer the last frame's marks were kept in.
+fn begin_counts(counts: &mut BlockCounts, grid: &mut BlockGrid) {
+    let mut marks = std::mem::take(&mut grid.spare_marks);
+    marks.clear();
+    *counts = BlockCounts {
+        unplaced_marks: marks,
+        ..BlockCounts::default()
+    };
+}
+
+/// Keeps the pass's marks buffer, emptied of its use, for the next frame's pass.
+fn keep_marks(counts: &mut BlockCounts, grid: &mut BlockGrid) {
+    grid.spare_marks = std::mem::take(&mut counts.unplaced_marks);
 }
 
 /// Draws the dashed outline of every symbol whose block could not be placed and held a doubt tag
@@ -7374,7 +7441,7 @@ fn declutter_blocks(
     masks.reserve(groups.len());
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
-    *counts = BlockCounts::default();
+    begin_counts(counts, grid);
     #[cfg(test)]
     let mut grid_dead_reused = 0usize;
     for (index, group) in groups.into_iter().enumerate() {
@@ -7806,6 +7873,7 @@ fn surveillance_present_controls_inner(
     s.data_blocks_decluttered = counts.decluttered;
     let tail_mark = stage_clock::enter(Stage::ControlsTail);
     append_unplaced_marks(&mut s.scope.list, &counts)?;
+    keep_marks(&mut counts, &mut s.block_grid);
     let newly_yielded =
         yield_map_labels_against_appended_text(&mut s.scope.list, priority_text_start)?;
     s.map_labels_yielded = s
@@ -17532,6 +17600,113 @@ mod tests {
     }
     // The frame's scratch buffers are emptied for the next frame as a new set is: no rows, no
     // overflow count, the same room.
+    // The callsign rows behave as the map they replaced: insert in any order, a later insert of an
+    // address replaces the callsign, a lookup finds exactly what was inserted. Mutation killed: a
+    // wrong order test in `insert` (a descending run would then be unsorted), the replace branch,
+    // and the search key.
+    // REQ: OA-REG-081
+    #[test]
+    fn the_callsign_rows_equal_the_map_they_replaced_for_any_insert_order() {
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..200u32 {
+            let mut rows = CaNames::new();
+            let mut map: BTreeMap<u32, [u8; 8]> = BTreeMap::new();
+            for _ in 0..(round % 40) {
+                let address = (next() % 64) as u32;
+                let callsign = [(next() % 250) as u8 + 1; 8];
+                rows.insert(address, callsign);
+                map.insert(address, callsign);
+            }
+            assert_eq!(
+                rows.rows,
+                map.iter().map(|(a, c)| (*a, *c)).collect::<Vec<_>>()
+            );
+            for address in 0..70u32 {
+                assert_eq!(rows.get(&address), map.get(&address), "address {address}");
+            }
+        }
+        let mut descending = CaNames::new();
+        for address in [9u32, 5, 7, 5] {
+            descending.insert(address, [address as u8; 8]);
+        }
+        assert_eq!(
+            descending.rows,
+            [(5, [5; 8]), (7, [7; 8]), (9, [9; 8])],
+            "ascending, one row an address"
+        );
+    }
+
+    // A frame refills the callsign buffer where it lies: the same room and address after a second
+    // fill of the same size, and only the tracks whose callsign evidence is from their newest
+    // report are in it. Mutation killed: building a new buffer, and dropping the source-time test.
+    // REQ: OA-REG-081
+    #[test]
+    fn a_frame_refills_the_callsign_rows_in_place_with_current_evidence_only() {
+        let mut s = surveillance_new_with_profile(
+            test_model(),
+            test_config(100.0),
+            DEFAULT_SURVEILLANCE_PROFILE,
+        )
+        .expect("session");
+        let evidence = |source_ns| TrackCallsignEvidence {
+            callsign: *b"ABC123  ",
+            source_ns,
+        };
+        s.track_callsigns.insert(7, evidence(10));
+        s.track_callsigns.insert(8, evidence(20));
+        let track = |address, newest_source_ns| ObservedTrack {
+            state_ns: 0,
+            newest_source_ns,
+            address,
+            lat_e7: 0,
+            lon_e7: 0,
+            altitude_ft: 0,
+            vertical_rate_fpm: 0,
+            east_mmps: 0,
+            north_mmps: 0,
+            r95_mm: 0,
+        };
+        let tracks = [track(7, 10), track(8, 21), track(9, 10)];
+        let mut names = CaNames::new();
+        current_callsigns_into(&mut names, &s, &tracks);
+        assert_eq!(names.rows, [(7, *b"ABC123  ")]);
+        names.rows.reserve(32);
+        let at = names.rows.as_ptr();
+        current_callsigns_into(&mut names, &s, &tracks);
+        assert_eq!((names.rows.as_ptr(), names.rows.len()), (at, 1));
+    }
+
+    // The marks buffer of a declutter pass is the one the last frame kept: emptied, same room.
+    // Mutation killed: starting from a new vector, and keeping a new one.
+    // REQ: OA-REG-081
+    #[test]
+    fn the_declutter_marks_buffer_is_kept_between_frames_and_starts_empty() {
+        let mut grid = BlockGrid::new(4, 64, 64, BLOCK_GRID_TEXT_ENTRIES).expect("grid");
+        grid.spare_marks = Vec::with_capacity(16);
+        grid.spare_marks.push((1, 2));
+        let at = grid.spare_marks.as_ptr();
+        let mut counts = BlockCounts {
+            not_placed: 5,
+            decluttered: 6,
+            unplaced_marks: vec![(9, 9)],
+        };
+        begin_counts(&mut counts, &mut grid);
+        assert_eq!((counts.not_placed, counts.decluttered), (0, 0));
+        assert!(counts.unplaced_marks.is_empty() && grid.spare_marks.capacity() == 0);
+        assert_eq!(counts.unplaced_marks.as_ptr(), at);
+        counts.unplaced_marks.push((3, 4));
+        keep_marks(&mut counts, &mut grid);
+        assert_eq!(grid.spare_marks, [(3, 4)]);
+        assert_eq!(grid.spare_marks.as_ptr(), at);
+        assert!(counts.unplaced_marks.is_empty());
+    }
+
     // REQ: OA-REG-061, OA-REG-064
     #[test]
     fn the_frame_scratch_is_cleared_to_a_new_ones_state_and_keeps_its_room() {
