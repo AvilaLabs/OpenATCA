@@ -1143,6 +1143,7 @@
     "OA-FLT-064",
     "OA-DSP-130",
     "OA-FLT-065",
+    "OA-FLT-066",
     "OA-DSP-131",
     "OA-TRK-431",
     "OA-XML-030",
@@ -7847,7 +7848,8 @@
         "OA-UI-024",
         "OA-UI-025",
         "OA-UI-026",
-        "OA-DSP-112"
+        "OA-DSP-112",
+        "OA-FLT-066"
       ],
       "source_refs": [
         {
@@ -8020,6 +8022,66 @@
           "requirement_id": "OA-DSP-112",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "an_ownership_line_that_does_not_fit_is_left_out_and_reported_not_an_error"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "without_a_registry_sign_in_is_refused_and_nothing_else_moves"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "a_controller_signs_in_and_out_and_the_actor_follows_the_position"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "a_relief_hands_the_position_over_in_one_record_and_loses_nothing_owned"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "preferences_are_restored_on_sign_in_and_saved_on_sign_out"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "a_setting_the_running_scope_cannot_take_is_named_as_not_applied"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "an_unreadable_preference_file_is_named_by_line_and_never_rewritten"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "a_bad_registry_or_a_preference_file_without_one_stops_the_start"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "a_replay_given_another_registry_or_none_is_refused"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/src/signin_tests.rs",
+          "test_name": "a_registry_is_strict_text_refused_by_line"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/src/signin_tests.rs",
+          "test_name": "a_preference_file_reads_back_and_refuses_anything_else_by_line"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/src/signin_tests.rs",
+          "test_name": "the_sign_in_words_are_read_or_left_to_the_other_commands"
+        },
+        {
+          "requirement_id": "OA-FLT-066",
+          "file": "tools/oa-regional-session/src/signin_tests.rs",
+          "test_name": "the_log_record_round_trips_and_refuses_what_it_did_not_write"
         }
       ],
       "proof_refs": []
@@ -21522,6 +21584,12 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "A code bank read loosely or replayed under another file, a code shown for a flight that does not hold it, or a refusal to give a code left unseen, or a code held by a flight that ended, would show a controller a wrong or missing beacon code."
+    },
+    {
+      "id": "OA-FLT-066",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "A position taken by the wrong controller, a relief that leaves a position empty or unrecorded, a replay under another registry, or a preference that moves a safety setting would let an entry or a scope setting be attributed to or made by someone who did not hold the position."
     },
     {
       "id": "OA-DSP-131",

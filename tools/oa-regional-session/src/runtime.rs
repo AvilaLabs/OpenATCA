@@ -376,6 +376,8 @@ pub struct RegionalRuntime {
     /// The sectors and which position holds each; present only when the run gave a sector config
     /// (OA-FLT-063).
     sectors: Option<Box<crate::sectors::SectorSession>>,
+    /// Who holds each position; present only when the run gave a controller registry (OA-FLT-066).
+    signin: Option<Box<crate::signin::SignInSession>>,
     /// The converging-runway ghosts; present only when the run gave a CRDA config (OA-DSP-130).
     crda: Option<Box<crate::crda_session::CrdaSession>>,
     /// The digest of the beacon code bank file the run loaded (OA-FLT-065); `None` when it gave
@@ -663,6 +665,7 @@ impl RegionalRuntime {
             entry_stamp: self.entry_stamp,
             holds: self.holds.clone(),
             sectors: self.sectors.clone(),
+            signin: self.signin.clone(),
             crda: self.crda.clone(),
             code_bank_sha256: self.code_bank_sha256,
             log_stopped: self.log_stopped,
@@ -2462,6 +2465,85 @@ pub fn regional_sector_position_known(
         .map(|sectors| sectors.has_position(position))
 }
 
+/// Gives the session its controllers from the caller's registry (OA-FLT-066). Without this every
+/// sign-in command is refused and nothing is reserved. A second call is refused.
+pub fn regional_enable_signin(
+    runtime: &mut RegionalRuntime,
+    registry: &crate::signin::ControllerRegistry,
+) -> Result<(), String> {
+    if runtime.signin.is_some() {
+        return Err("controller registry is already set".into());
+    }
+    runtime.signin = Some(Box::new(crate::signin::SignInSession::new(registry)));
+    Ok(())
+}
+
+/// The digest of the controller registry the session runs under, `None` without one.
+pub fn regional_signin_config_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    runtime.signin.as_deref().map(|s| s.config_sha256())
+}
+
+/// The controller signed in at a position (unit 1 or 2); `None` when nobody is, or the run gave
+/// no registry.
+pub fn regional_signin_holder(runtime: &RegionalRuntime, unit: u32) -> Option<[u8; 8]> {
+    runtime.signin.as_deref().and_then(|s| s.held_by(unit))
+}
+
+/// The scope settings now, as a controller's preferences hold them.
+pub fn regional_current_preferences(runtime: &RegionalRuntime) -> crate::signin::Preferences {
+    surveillance::surveillance_current_preferences(&runtime.surveillance)
+}
+
+/// Takes one sign-in command on the session's entry chain, then gives the scope the brightness it
+/// calls for. Refused, unaudited, when the session keeps no chain. See [`crate::signin`].
+pub fn regional_signin(
+    runtime: &mut RegionalRuntime,
+    command: &crate::signin::SignInCommand,
+) -> Result<crate::signin::SignInReceipt, crate::signin::SignInRefusal> {
+    use crate::signin::{SignInRefusal, SignInRequest, NOT_CONFIGURED};
+    let refusal = |reason: &str| SignInRefusal {
+        reason: reason.to_owned(),
+        audited: false,
+    };
+    if runtime.failed {
+        return Err(refusal("session failed; reconstruct before a sign-in"));
+    }
+    if let SignInRequest::Config { sha256 } = &command.request {
+        let Some(signin) = runtime.signin.as_deref() else {
+            return Err(refusal(NOT_CONFIGURED));
+        };
+        signin.check_config(sha256).map_err(|r| refusal(&r))?;
+        return Ok(crate::signin::SignInReceipt {
+            audit_sequence: 0,
+            outgoing: None,
+            incoming: None,
+            saved: None,
+            not_applied: Vec::new(),
+            brightness_pct: None,
+        });
+    }
+    let Some(mut audit) = runtime.entry_audit.take() else {
+        return Err(refusal("no audit chain for this session"));
+    };
+    let current = regional_current_preferences(runtime);
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let result = crate::signin::run(&mut runtime.signin, &current, clock, &mut audit, command);
+    runtime.entry_audit = Some(audit);
+    let taken = result?;
+    // The record is on the chain; the brightness follows it. A value the display would refuse
+    // cannot reach here: the file's parser and the position's own run all passed its check.
+    if let Err(reason) =
+        surveillance::surveillance_set_brightness(&mut runtime.surveillance, taken.brightness_pct)
+    {
+        return Err(SignInRefusal {
+            reason: format!("brightness refused after the record: {reason}"),
+            audited: true,
+        });
+    }
+    runtime.profile.surveillance.brightness_pct = taken.brightness_pct;
+    Ok(taken.receipt)
+}
+
 /// Gives the session its converging-runway ghosts from the caller's config (OA-DSP-130). Without
 /// this nothing is evaluated or reserved. A second call is refused, and so is a pair whose region
 /// does not fit its local plane.
@@ -2969,6 +3051,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         entry_stamp: crate::entry_audit::Stamp::default(),
         holds: None,
         sectors: None,
+        signin: None,
         crda: None,
         code_bank_sha256: None,
         log_stopped: None,

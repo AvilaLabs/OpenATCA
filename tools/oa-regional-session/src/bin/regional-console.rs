@@ -8,6 +8,8 @@ fn main() {
         let files = oa_regional_session::operator::ConsoleFiles {
             sector_config: options.sector_config.as_deref(),
             code_bank: options.code_bank.as_deref(),
+            controllers: options.controllers.as_deref(),
+            preferences: options.preferences.as_deref(),
         };
         match options.mode {
             oa_regional_session::operator::ConsoleMode::Script(script) => {

@@ -1,0 +1,758 @@
+//! Sign-in per position on the operated console (shell, OA-FLT-066): a named controller takes a
+//! local position, hands it over at a relief and signs out, each recorded on the entry chain
+//! before it takes effect, and the controller's own scope preferences are restored on the way in
+//! and saved on the way out.
+//!
+//! * The controllers come from the caller (`--controllers FILE`): one `controller NAME` line each.
+//!   Without it every sign-in command is refused with [`NOT_CONFIGURED`], nothing is reserved,
+//!   no byte is logged and the console takes `ACTOR` as it always did. No controller, name or
+//!   preference has a default.
+//! * A position is a local unit (1 or 2). At most one controller holds a position and a controller
+//!   holds at most one. With sign-in configured, `ACTOR n` is refused until a controller is signed
+//!   in at unit n, and a sign-out of the actor's unit clears the actor.
+//! * A relief is one record: the outgoing controller signs out and the incoming one signs in as a
+//!   single step that is wholly taken or wholly refused. It touches no sector, hold, handoff,
+//!   alert control or flight, so what the position owned is the same before and after; only who
+//!   holds the position changes, and the record names both.
+//! * Preferences are only settings the scope already has: brightness, the viewing profile, range
+//!   and centre. Safety settings are not in the file's grammar. Brightness is applied at once; a
+//!   profile, range or centre that the running scope cannot change is named in the record as not
+//!   applied. A controller with no saved preferences, and every position after a sign-out, has the
+//!   position's own brightness (the one the run started with).
+//! * The live console reads and writes the preference file; the log carries what was restored, so
+//!   a replay reads no file and reaches the same state.
+
+use crate::alert_control::AlertControlAudit;
+use crate::holds::clean;
+use crate::sectors::{name_text, parse_name};
+use oa_audit_core::{Action, Event};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+/// The reason every command gets when the run gave no controller registry.
+pub const NOT_CONFIGURED: &str = "sign-in not configured";
+
+/// The most bytes a controller registry may hold.
+pub const MAX_REGISTRY_BYTES: usize = 16 * 1024;
+
+/// The most controllers a registry may name.
+pub const MAX_CONTROLLERS: usize = 256;
+
+/// The most bytes a preference file may hold.
+pub const MAX_PREFERENCE_BYTES: usize = 64 * 1024;
+
+/// The local positions: units 1 and 2.
+pub const POSITIONS: usize = 2;
+
+/// A controller's name: one to eight capital letters or digits, zero filled.
+pub type ControllerName = [u8; 8];
+
+/// The controllers a run knows, as the caller wrote them.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControllerRegistry {
+    sha256: [u8; 32],
+    names: Vec<ControllerName>,
+}
+
+impl ControllerRegistry {
+    pub fn sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    pub fn names(&self) -> &[ControllerName] {
+        &self.names
+    }
+
+    pub fn contains(&self, name: &ControllerName) -> bool {
+        self.names.contains(name)
+    }
+}
+
+/// Reads a controller registry: one `controller NAME` line each, blank lines and lines starting
+/// `#` skipped. Any other line, a repeated name, a name that is not one to eight capital letters
+/// or digits, a registry with no controller, more than [`MAX_CONTROLLERS`] and a file over
+/// [`MAX_REGISTRY_BYTES`] are refused with the line number.
+pub fn parse_registry(bytes: &[u8]) -> Result<ControllerRegistry, String> {
+    if bytes.len() > MAX_REGISTRY_BYTES {
+        return Err(format!(
+            "controller registry is {} bytes, over the {MAX_REGISTRY_BYTES} allowed",
+            bytes.len()
+        ));
+    }
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| "controller registry is not text".to_owned())?;
+    let mut names: Vec<ControllerName> = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let number = index.saturating_add(1);
+        let fail = |reason: String| format!("controller registry line {number}: {reason}");
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        if fields.first().is_none_or(|first| first.starts_with('#')) {
+            continue;
+        }
+        match fields.as_slice() {
+            ["controller", name] => {
+                let id = parse_name(name).map_err(fail)?;
+                if names.contains(&id) {
+                    return Err(fail(format!("controller {} is repeated", clean(name, 8))));
+                }
+                if names.len() >= MAX_CONTROLLERS {
+                    return Err(fail(format!("more than {MAX_CONTROLLERS} controllers")));
+                }
+                names.push(id);
+            }
+            _ => {
+                return Err(fail(format!(
+                    "not `controller NAME`: {}",
+                    clean(line.trim(), 40)
+                )))
+            }
+        }
+    }
+    if names.is_empty() {
+        return Err("controller registry names no controller".into());
+    }
+    names.sort_unstable();
+    Ok(ControllerRegistry {
+        sha256: oa_sha256::sha256(bytes),
+        names,
+    })
+}
+
+/// The scope settings a controller may keep. Each is absent until the controller has one.
+// A7.2: cold struct, size guard waived; one per sign-in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Preferences {
+    /// Display brightness, percent (a step the display accepts).
+    pub brightness_pct: Option<u8>,
+    /// The viewing profile: pixel pitch in micrometres and viewing distance in millimetres.
+    pub profile: Option<(u16, u16)>,
+    /// The range in whole nautical miles.
+    pub range_nm: Option<u16>,
+    /// The centre of the view, latitude and longitude in 1e-7 degree.
+    pub centre: Option<(i32, i32)>,
+}
+
+/// The largest range a preference may hold, nautical miles.
+const MAX_RANGE_NM: u16 = 1_000;
+
+fn parse_number<T: std::str::FromStr>(text: &str, what: &str) -> Result<T, String> {
+    text.parse::<T>()
+        .map_err(|_| format!("{what} is not a whole number in range: {}", clean(text, 14)))
+}
+
+/// One setting line of a controller's block, checked against the scope's own limits.
+fn set_preference(prefs: &mut Preferences, fields: &[&str]) -> Result<(), String> {
+    match fields {
+        ["brightness", pct] => {
+            let percent = parse_number::<u8>(pct, "brightness")?;
+            oa_display::core::profile::brightness_new(percent)
+                .map_err(|error| format!("brightness refused: {error:?}"))?;
+            set_once(&mut prefs.brightness_pct, percent, "brightness")
+        }
+        ["profile", pitch, distance] => {
+            let (pitch, distance) = (
+                parse_number::<u16>(pitch, "pixel pitch")?,
+                parse_number::<u16>(distance, "viewing distance")?,
+            );
+            oa_display::core::profile::profile_new(pitch, distance)
+                .map_err(|error| format!("profile refused: {error:?}"))?;
+            set_once(&mut prefs.profile, (pitch, distance), "profile")
+        }
+        ["range", nm] => {
+            let range = parse_number::<u16>(nm, "range")?;
+            if !(1..=MAX_RANGE_NM).contains(&range) {
+                return Err(format!("range must be 1 to {MAX_RANGE_NM} nautical miles"));
+            }
+            set_once(&mut prefs.range_nm, range, "range")
+        }
+        ["centre", lat, lon] => {
+            let (lat, lon) = (
+                parse_number::<i32>(lat, "latitude")?,
+                parse_number::<i32>(lon, "longitude")?,
+            );
+            if !(-900_000_000..=900_000_000).contains(&lat)
+                || !(-1_800_000_000..=1_800_000_000).contains(&lon)
+            {
+                return Err("centre is outside the globe".into());
+            }
+            set_once(&mut prefs.centre, (lat, lon), "centre")
+        }
+        _ => Err(format!(
+            "not a setting the scope keeps (brightness, profile, range, centre): {}",
+            clean(&fields.join(" "), 40)
+        )),
+    }
+}
+
+fn set_once<T>(slot: &mut Option<T>, value: T, what: &str) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!("{what} is repeated"));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+/// The preferences of every controller that has any, kept in one local file.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PreferenceFile {
+    entries: BTreeMap<ControllerName, Preferences>,
+}
+
+impl PreferenceFile {
+    pub fn get(&self, name: &ControllerName) -> Option<Preferences> {
+        self.entries.get(name).copied()
+    }
+
+    pub fn set(&mut self, name: ControllerName, prefs: Preferences) {
+        self.entries.insert(name, prefs);
+    }
+
+    /// The file text: one block per controller in name order, which [`parse_preferences`] reads
+    /// back to the same file.
+    pub fn to_text(&self) -> String {
+        let mut text = String::new();
+        for (name, prefs) in &self.entries {
+            let _ = writeln!(text, "controller {}", name_text(name));
+            if let Some(pct) = prefs.brightness_pct {
+                let _ = writeln!(text, "brightness {pct}");
+            }
+            if let Some((pitch, distance)) = prefs.profile {
+                let _ = writeln!(text, "profile {pitch} {distance}");
+            }
+            if let Some(range) = prefs.range_nm {
+                let _ = writeln!(text, "range {range}");
+            }
+            if let Some((lat, lon)) = prefs.centre {
+                let _ = writeln!(text, "centre {lat} {lon}");
+            }
+            text.push('\n');
+        }
+        text
+    }
+}
+
+/// Reads a preference file: `controller NAME` opens a block, and the lines `brightness PCT`,
+/// `profile PITCH_UM DISTANCE_MM`, `range NM` and `centre LAT_E7 LON_E7` set that controller's
+/// settings, each at most once. Blank lines and lines starting `#` are skipped. A setting before
+/// any controller, any other line (which includes every safety setting), a repeated controller or
+/// setting, a controller the registry does not name, a value the scope would refuse and a file over
+/// [`MAX_PREFERENCE_BYTES`] are refused with the line number.
+pub fn parse_preferences(
+    bytes: &[u8],
+    registry: &ControllerRegistry,
+) -> Result<PreferenceFile, String> {
+    if bytes.len() > MAX_PREFERENCE_BYTES {
+        return Err(format!(
+            "preference file is {} bytes, over the {MAX_PREFERENCE_BYTES} allowed",
+            bytes.len()
+        ));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "preference file is not text".to_owned())?;
+    let mut file = PreferenceFile::default();
+    let mut open: Option<(ControllerName, Preferences)> = None;
+    for (index, line) in text.lines().enumerate() {
+        let number = index.saturating_add(1);
+        let fail = |reason: String| format!("preference file line {number}: {reason}");
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        if fields.first().is_none_or(|first| first.starts_with('#')) {
+            continue;
+        }
+        if let ["controller", name] = fields.as_slice() {
+            let id = parse_name(name).map_err(fail)?;
+            if !registry.contains(&id) {
+                return Err(fail(format!(
+                    "controller {} is not in the registry",
+                    clean(name, 8)
+                )));
+            }
+            if let Some((closed, prefs)) = open.take() {
+                file.entries.insert(closed, prefs);
+            }
+            if file.entries.contains_key(&id) {
+                return Err(fail(format!("controller {} is repeated", clean(name, 8))));
+            }
+            open = Some((id, Preferences::default()));
+            continue;
+        }
+        let Some((_, prefs)) = open.as_mut() else {
+            return Err(fail("a setting before any controller".into()));
+        };
+        set_preference(prefs, &fields).map_err(fail)?;
+    }
+    if let Some((closed, prefs)) = open.take() {
+        file.entries.insert(closed, prefs);
+    }
+    Ok(file)
+}
+
+/// What a sign-in command asks.
+// A7.2: cold enum, size guard waived; one per command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignInRequest {
+    /// The digest of the registry file, logged first so a replay given another is refused.
+    Config { sha256: [u8; 32] },
+    /// `controller` takes the position; `restore` is their saved preferences, if they have any.
+    SignIn {
+        controller: ControllerName,
+        restore: Option<Preferences>,
+    },
+    /// The controller at the position leaves it; the position's own settings return.
+    SignOut,
+    /// The controller at the position leaves and `incoming` takes it, in one step.
+    Relief {
+        incoming: ControllerName,
+        restore: Option<Preferences>,
+    },
+}
+
+/// One sign-in command: the position (unit), the session time it is dated and the request.
+// A7.2: cold struct, size guard waived; one per command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignInCommand {
+    pub principal: u64,
+    pub time_ns: i64,
+    pub request: SignInRequest,
+}
+
+/// What an accepted command did.
+// A7.2: cold struct, size guard waived; one per command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignInReceipt {
+    pub audit_sequence: u64,
+    pub outgoing: Option<ControllerName>,
+    pub incoming: Option<ControllerName>,
+    /// The outgoing controller's settings as the scope had them, to be saved.
+    pub saved: Option<Preferences>,
+    /// The settings of the restored preferences that the running scope cannot take now.
+    pub not_applied: Vec<&'static str>,
+    /// The brightness the scope now has.
+    pub brightness_pct: Option<u8>,
+}
+
+/// A refused command and why.
+// A7.2: cold struct, size guard waived; one per refusal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignInRefusal {
+    pub reason: String,
+    /// True when an audit record of the refusal was appended.
+    pub audited: bool,
+}
+
+fn refuse(reason: impl Into<String>) -> SignInRefusal {
+    SignInRefusal {
+        reason: reason.into(),
+        audited: false,
+    }
+}
+
+/// Who holds each position, kept by the runtime.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone, Debug)]
+pub struct SignInSession {
+    sha256: [u8; 32],
+    names: Vec<ControllerName>,
+    held: [Option<ControllerName>; POSITIONS],
+    /// The scope's settings when the first command came: the position's own.
+    own: Option<Preferences>,
+}
+
+impl SignInSession {
+    pub fn new(registry: &ControllerRegistry) -> Self {
+        Self {
+            sha256: registry.sha256,
+            names: registry.names.clone(),
+            held: [None; POSITIONS],
+            own: None,
+        }
+    }
+
+    pub fn config_sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    /// Whether the log was written under the registry this session has.
+    pub fn check_config(&self, logged: &[u8; 32]) -> Result<(), String> {
+        if *logged == self.sha256 {
+            Ok(())
+        } else {
+            Err(format!(
+                "the log was written under controller registry {} and this session has {}",
+                oa_sha256::to_hex(logged),
+                oa_sha256::to_hex(&self.sha256)
+            ))
+        }
+    }
+
+    /// The controller at a position (unit 1 or 2).
+    pub fn held_by(&self, unit: u32) -> Option<ControllerName> {
+        let at = usize::try_from(unit).ok()?.checked_sub(1)?;
+        self.held.get(at).copied().flatten()
+    }
+}
+
+/// The text of a position's holder for a console row or a record.
+fn holder_text(name: Option<ControllerName>) -> String {
+    name.map_or_else(|| "NONE".to_owned(), |name| name_text(&name))
+}
+
+fn preferences_text(prefs: Option<Preferences>) -> String {
+    let Some(prefs) = prefs else {
+        return "none".into();
+    };
+    let mut text = String::new();
+    if let Some(pct) = prefs.brightness_pct {
+        let _ = write!(text, "brightness={pct} ");
+    }
+    if let Some((pitch, distance)) = prefs.profile {
+        let _ = write!(text, "profile={pitch}/{distance} ");
+    }
+    if let Some(range) = prefs.range_nm {
+        let _ = write!(text, "range={range} ");
+    }
+    if let Some((lat, lon)) = prefs.centre {
+        let _ = write!(text, "centre={lat}/{lon} ");
+    }
+    if text.is_empty() {
+        "none".into()
+    } else {
+        text.trim_end().to_owned()
+    }
+}
+
+/// What a command would change, worked out on the state as it is.
+struct Plan {
+    held: [Option<ControllerName>; POSITIONS],
+    own: Preferences,
+    outgoing: Option<ControllerName>,
+    incoming: Option<ControllerName>,
+    saved: Option<Preferences>,
+    not_applied: Vec<&'static str>,
+    brightness_pct: Option<u8>,
+}
+
+fn unit_slot(unit: u64) -> Result<usize, String> {
+    usize::try_from(unit)
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .filter(|at| *at < POSITIONS)
+        .ok_or_else(|| "the position must be unit 1 or 2".to_owned())
+}
+
+/// The settings `restore` holds that the running scope (`current`) cannot take.
+fn not_applied(restore: &Preferences, current: &Preferences) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if restore.profile.is_some() && restore.profile != current.profile {
+        out.push("PROFILE");
+    }
+    if restore.range_nm.is_some() && restore.range_nm != current.range_nm {
+        out.push("RANGE");
+    }
+    if restore.centre.is_some() && restore.centre != current.centre {
+        out.push("CENTRE");
+    }
+    out
+}
+
+fn plan(
+    session: &SignInSession,
+    current: &Preferences,
+    cmd: &SignInCommand,
+) -> Result<Plan, String> {
+    let slot = unit_slot(cmd.principal)?;
+    let own = session.own.unwrap_or(*current);
+    let mut held = session.held;
+    let outgoing = held.get(slot).copied().flatten();
+    let check_incoming = |name: &ControllerName| -> Result<(), String> {
+        if !session.names.contains(name) {
+            return Err(format!(
+                "{} is not in the controller registry",
+                name_text(name)
+            ));
+        }
+        for (other, holder) in session.held.iter().enumerate() {
+            if *holder == Some(*name) && other != slot {
+                return Err(format!(
+                    "{} is already signed in at unit {}",
+                    name_text(name),
+                    other.saturating_add(1)
+                ));
+            }
+        }
+        Ok(())
+    };
+    let (incoming, restore, saved) = match &cmd.request {
+        SignInRequest::Config { .. } => return Err("not a sign-in".into()),
+        SignInRequest::SignIn {
+            controller,
+            restore,
+        } => {
+            check_incoming(controller)?;
+            if let Some(holder) = outgoing {
+                return Err(format!(
+                    "unit {} is held by {}: use RELIEF",
+                    cmd.principal,
+                    name_text(&holder)
+                ));
+            }
+            (Some(*controller), *restore, None)
+        }
+        SignInRequest::SignOut => {
+            if outgoing.is_none() {
+                return Err(format!(
+                    "no controller is signed in at unit {}",
+                    cmd.principal
+                ));
+            }
+            (None, None, Some(*current))
+        }
+        SignInRequest::Relief { incoming, restore } => {
+            let Some(holder) = outgoing else {
+                return Err(format!(
+                    "no controller is signed in at unit {} to relieve",
+                    cmd.principal
+                ));
+            };
+            if holder == *incoming {
+                return Err(format!(
+                    "{} already holds unit {}",
+                    name_text(incoming),
+                    cmd.principal
+                ));
+            }
+            check_incoming(incoming)?;
+            (Some(*incoming), *restore, Some(*current))
+        }
+    };
+    if let Some(at) = held.get_mut(slot) {
+        *at = incoming;
+    }
+    // The settings the scope has after: the restored brightness, or the position's own.
+    let brightness_pct = restore.map_or(own.brightness_pct, |prefs| {
+        prefs.brightness_pct.or(own.brightness_pct)
+    });
+    let not_applied = restore
+        .as_ref()
+        .map(|prefs| not_applied(prefs, current))
+        .unwrap_or_default();
+    Ok(Plan {
+        held,
+        own,
+        outgoing,
+        incoming,
+        saved,
+        not_applied,
+        brightness_pct,
+    })
+}
+
+fn audit_event(
+    cmd: &SignInCommand,
+    time_ns: u64,
+    role: oa_audit_core::Role,
+    outcome: Result<&Plan, &str>,
+) -> Result<Event, String> {
+    let kind = match &cmd.request {
+        SignInRequest::Config { .. } => "config",
+        SignInRequest::SignIn { .. } => "sign-in",
+        SignInRequest::SignOut => "sign-out",
+        SignInRequest::Relief { .. } => "relief",
+    };
+    let mut details = String::from("SIGN-IN-V1\n");
+    let _ = write!(details, "unit\t{}\nevent\t{kind}\n", cmd.principal);
+    match outcome {
+        Ok(plan) => {
+            let _ = write!(
+                details,
+                "result\taccepted\noutgoing\t{}\nincoming\t{}\nsaved\t{}\nnot_applied\t{}\nbrightness\t{}\n",
+                holder_text(plan.outgoing),
+                holder_text(plan.incoming),
+                preferences_text(plan.saved),
+                if plan.not_applied.is_empty() {
+                    "none".to_owned()
+                } else {
+                    plan.not_applied.join(",")
+                },
+                plan.brightness_pct
+                    .map_or_else(|| "none".to_owned(), |pct| pct.to_string()),
+            );
+            if let SignInRequest::SignIn { restore, .. } | SignInRequest::Relief { restore, .. } =
+                &cmd.request
+            {
+                let _ = writeln!(details, "restored\t{}", preferences_text(*restore));
+            }
+        }
+        Err(reason) => {
+            let _ = write!(
+                details,
+                "result\trefused\nrefusal\t{}\n",
+                clean(reason, 160)
+            );
+        }
+    }
+    let target_text = format!("SIGNIN unit={} {kind}", cmd.principal);
+    let (target, target_len) = oa_audit_core::target(target_text.as_bytes())
+        .map_err(|error| format!("sign-in audit target: {error:?}"))?;
+    let (details, details_len) = oa_audit_core::details(details.as_bytes())
+        .map_err(|error| format!("sign-in audit details: {error:?}"))?;
+    let event = Event {
+        principal: cmd.principal,
+        role,
+        action: Action::ControllerEntry,
+        target,
+        target_len,
+        time_ns,
+        details,
+        details_len,
+    };
+    oa_audit_core::validate_event(&event)
+        .map_err(|error| format!("sign-in audit event: {error:?}"))?;
+    Ok(event)
+}
+
+/// What the runtime does once the record is on the chain: the state to keep, and the brightness
+/// to give the scope.
+// A7.2: cold struct, size guard waived; one per command.
+pub(crate) struct Taken {
+    pub receipt: SignInReceipt,
+    pub brightness_pct: Option<u8>,
+}
+
+/// Runs one sign-in, sign-out or relief. `current` is the scope's settings now and `clock_ns` the
+/// session clock (a command may not be dated before it). Refusals in order: principal or time not
+/// positive and not a local unit, principal not allowed, a time in a sealed window (not audited:
+/// there is no role to record or no chain to record on); then, each audited as refused, no
+/// registry given, a time before the session clock, and the command's own (an unknown controller,
+/// a position held or empty, a controller held elsewhere). The record is appended first; only when
+/// it is on the chain does the state change.
+pub(crate) fn run(
+    session: &mut Option<Box<SignInSession>>,
+    current: &Preferences,
+    clock_ns: Option<i64>,
+    audit: &mut AlertControlAudit,
+    cmd: &SignInCommand,
+) -> Result<Taken, SignInRefusal> {
+    if cmd.principal == 0 || cmd.time_ns <= 0 {
+        return Err(refuse("audit principal and timestamp must be positive"));
+    }
+    if matches!(cmd.request, SignInRequest::Config { .. }) {
+        return Err(refuse("a registry digest is not a sign-in"));
+    }
+    unit_slot(cmd.principal).map_err(refuse)?;
+    let role =
+        oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
+            .map_err(|error| refuse(format!("sign-in principal refused: {error:?}")))?;
+    let time_ns = u64::try_from(cmd.time_ns).map_err(|_| refuse("command time overflows"))?;
+    if oa_sealed::in_sealed_window(cmd.time_ns) {
+        return Err(refuse("command time is in a sealed window"));
+    }
+    let outcome = match session.as_deref() {
+        None => Err(NOT_CONFIGURED.to_owned()),
+        Some(_) if clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
+            Err("the command is dated before the session clock".to_owned())
+        }
+        Some(live) => plan(live, current, cmd),
+    };
+    let event = audit_event(cmd, time_ns, role, outcome.as_ref().map_err(String::as_str))
+        .map_err(refuse)?;
+    match oa_audit_log::shell::append_receipt(&audit.audit_log, audit.checkpoint, event) {
+        Ok((checkpoint, receipt)) => {
+            audit.checkpoint = checkpoint;
+            match outcome {
+                Ok(plan) => {
+                    if let Some(live) = session.as_deref_mut() {
+                        live.held = plan.held;
+                        live.own = Some(plan.own);
+                    }
+                    Ok(Taken {
+                        brightness_pct: plan.brightness_pct,
+                        receipt: SignInReceipt {
+                            audit_sequence: receipt.sequence(),
+                            outgoing: plan.outgoing,
+                            incoming: plan.incoming,
+                            saved: plan.saved,
+                            not_applied: plan.not_applied,
+                            brightness_pct: plan.brightness_pct,
+                        },
+                    })
+                }
+                Err(reason) => Err(SignInRefusal {
+                    reason,
+                    audited: true,
+                }),
+            }
+        }
+        Err(error) => Err(match outcome {
+            // The record is not on the chain, so the command does not take effect.
+            Ok(_) => refuse(format!("sign-in audit append: {error:?}")),
+            Err(reason) => refuse(format!(
+                "{reason}; the refusal could not be audited: {error:?}"
+            )),
+        }),
+    }
+}
+
+/// What the console says of a taken command.
+pub fn receipt_line(unit: u32, kind: &str, receipt: &SignInReceipt) -> String {
+    let mut line = format!(
+        "{kind} UNIT {unit} {} TO {} AUDIT {}",
+        holder_text(receipt.outgoing),
+        holder_text(receipt.incoming),
+        receipt.audit_sequence
+    );
+    if !receipt.not_applied.is_empty() {
+        let _ = write!(line, " NOT APPLIED {}", receipt.not_applied.join(" "));
+    }
+    line
+}
+
+/// A console sign-in action.
+// A7.2: cold enum, size guard waived; one per console row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInAction {
+    SignIn {
+        unit: u32,
+        controller: ControllerName,
+    },
+    SignOut {
+        unit: u32,
+    },
+    Relief {
+        unit: u32,
+        controller: ControllerName,
+    },
+}
+
+/// Reads `SIGNIN unit NAME`, `SIGNOUT unit` and `RELIEF unit NAME`; `None` when the words are
+/// none of these.
+pub fn parse_signin(fields: &[&str]) -> Option<Result<SignInAction, String>> {
+    let verb = *fields.first()?;
+    if !["SIGNIN", "SIGNOUT", "RELIEF"].contains(&verb) {
+        return None;
+    }
+    let unit = |text: &str| -> Result<u32, String> {
+        match text.parse::<u32>() {
+            Ok(unit @ 1..=2) => Ok(unit),
+            _ => Err(format!("{verb} takes unit 1 or 2")),
+        }
+    };
+    Some(match fields {
+        ["SIGNIN", u, name] => unit(u).and_then(|unit| {
+            parse_name(name)
+                .map(|controller| SignInAction::SignIn { unit, controller })
+                .map_err(|_| {
+                    "SIGNIN takes a controller of one to eight capital letters or digits".to_owned()
+                })
+        }),
+        ["SIGNOUT", u] => unit(u).map(|unit| SignInAction::SignOut { unit }),
+        ["RELIEF", u, name] => unit(u).and_then(|unit| {
+            parse_name(name)
+                .map(|controller| SignInAction::Relief { unit, controller })
+                .map_err(|_| {
+                    "RELIEF takes a controller of one to eight capital letters or digits".to_owned()
+                })
+        }),
+        _ => Err("SIGNIN unit NAME, SIGNOUT unit or RELIEF unit NAME".to_owned()),
+    })
+}

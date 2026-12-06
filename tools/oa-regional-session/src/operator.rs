@@ -99,6 +99,8 @@ pub enum Action {
     Hold(crate::hold_console::HoldAction),
     /// A sector list, plan, move or undo (OA-FLT-063).
     Sectors(crate::sector_console::SectorAction),
+    /// A sign-in, sign-out or relief at a position (OA-FLT-066).
+    SignIn(crate::signin::SignInAction),
     Quit,
 }
 
@@ -169,6 +171,10 @@ pub struct ConsoleOptions {
     pub sector_config: Option<PathBuf>,
     /// The facility's beacon code bank file (OA-FLT-065); without it no flight is given a code.
     pub code_bank: Option<PathBuf>,
+    /// The controller registry file (OA-FLT-066); without it there is no sign-in.
+    pub controllers: Option<PathBuf>,
+    /// The file the controllers' scope preferences are kept in; needs the registry.
+    pub preferences: Option<PathBuf>,
 }
 
 /// The optional files a console run is given, by path (A7.2: cold shell configuration).
@@ -176,6 +182,8 @@ pub struct ConsoleOptions {
 pub struct ConsoleFiles<'a> {
     pub sector_config: Option<&'a Path>,
     pub code_bank: Option<&'a Path>,
+    pub controllers: Option<&'a Path>,
+    pub preferences: Option<&'a Path>,
 }
 
 /// A7.2: cold explicit device configuration, checked before device access.
@@ -203,6 +211,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
     let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
     let mut code_bank = None;
+    let (mut controllers, mut preferences) = (None, None);
     let mut index = 0usize;
     while index < args.len() {
         let key = args.get(index).ok_or("missing option")?.as_str();
@@ -212,6 +221,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
                 .map(String::as_str)
                 .ok_or_else(|| format!("{key} requires a value"))
         };
+        let path = |i: &mut usize| value(i).map(PathBuf::from);
         match key {
             "--input" if input.is_none() => input = Some(PathBuf::from(value(&mut index)?)),
             "--out" if output.is_none() => output = Some(PathBuf::from(value(&mut index)?)),
@@ -268,12 +278,10 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--hold-max-efc-ahead-s" if hold_ahead_ns.is_none() => {
                 hold_ahead_ns = Some(hold_seconds_ns(key, value(&mut index)?)?);
             }
-            "--sector-config" if sector_config.is_none() => {
-                sector_config = Some(PathBuf::from(value(&mut index)?))
-            }
-            "--code-bank" if code_bank.is_none() => {
-                code_bank = Some(PathBuf::from(value(&mut index)?))
-            }
+            "--sector-config" if sector_config.is_none() => sector_config = Some(path(&mut index)?),
+            "--code-bank" if code_bank.is_none() => code_bank = Some(path(&mut index)?),
+            "--controllers" if controllers.is_none() => controllers = Some(path(&mut index)?),
+            "--preferences" if preferences.is_none() => preferences = Some(path(&mut index)?),
             "--idle" => idle = parse_idle(value(&mut index)?)?,
             _ => return Err(format!("unknown, duplicated or misplaced option: {key}")),
         }
@@ -324,6 +332,9 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             idle_limit_seconds: idle,
         }
     };
+    if preferences.is_some() && controllers.is_none() {
+        return Err("--preferences needs --controllers".into());
+    }
     Ok(ConsoleOptions {
         input,
         output,
@@ -333,6 +344,8 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         holds,
         sector_config,
         code_bank,
+        controllers,
+        preferences,
     })
 }
 
@@ -447,6 +460,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     }
     if let Some(parsed) = crate::sector_console::parse_sectors(&fields) {
         return parsed.map(Action::Sectors);
+    }
+    if let Some(parsed) = crate::signin::parse_signin(&fields) {
+        return parsed.map(Action::SignIn);
     }
     match fields.as_slice() {
         ["NEXT"] => Ok(Action::Next),
@@ -1169,6 +1185,8 @@ struct SessionRunner {
     next_action: u64,
     selected: Option<SelectedTarget>,
     actor: Option<u32>,
+    /// The controller registry and the preferences file; none when the run gave no registry.
+    signin: Option<SignInConsole>,
     queue: Vec<PendingCommand>,
     /// The flight of the last accepted entry, so `UNDO` can name it without a new selection.
     last_entry: Option<PendingCommand>,
@@ -1422,6 +1440,10 @@ impl SessionRunner {
         match action {
             Action::Next => self.advance(ordinal)?,
             Action::Select(address) => self.select(address, ordinal)?,
+            Action::Actor(unit) if self.signin_blocks_actor(unit) => {
+                let reason = format!("ACTOR {unit}: no controller is signed in at unit {unit}");
+                self.refusal(ordinal, &reason)?;
+            }
             Action::Actor(unit) => {
                 self.actor = Some(unit);
                 let note = self.sector_scope(unit);
@@ -1444,6 +1466,7 @@ impl SessionRunner {
             Action::CaControl(entry) => self.ca_control_entry(&entry, ordinal, stamp)?,
             Action::Hold(hold) => self.hold(hold, ordinal, stamp)?,
             Action::Sectors(action) => self.sectors(action, ordinal, stamp)?,
+            Action::SignIn(action) => self.signin_action(action, ordinal, stamp)?,
             Action::Quit => {
                 // Typed at the console, a QUIT that cannot end the session is refused on the
                 // console row and the session goes on; the end-of-session checks stay fatal.
@@ -1922,6 +1945,131 @@ impl SessionRunner {
             shown.push_str(&format!(" | +{hidden} MORE"));
         }
         self.update_overlay(&shown, ordinal, stamp)
+    }
+
+    /// Whether `ACTOR unit` is refused: the run has controllers and none is signed in there.
+    fn signin_blocks_actor(&self, unit: u32) -> bool {
+        self.signin.is_some()
+            && crate::runtime::regional_signin_holder(&self.runtime, unit).is_none()
+    }
+
+    /// Logs the digest of the controller registry once at the start, so a replay given another
+    /// file is refused by name at the first record. Nothing without a registry: no byte is logged.
+    fn log_signin_config(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_signin_config_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        let command = crate::signin::SignInCommand {
+            principal: 0,
+            time_ns: 0,
+            request: crate::signin::SignInRequest::Config { sha256 },
+        };
+        match self.input(&LogInput::SignIn(command))?.outcome {
+            Outcome::SignIn(outcome) => outcome.map(|_| ()).map_err(|refusal| refusal.reason),
+            _ => Err("unexpected evidence for the controller registry".into()),
+        }
+    }
+
+    /// A sign-in, sign-out or relief. It is dated by the session clock of the current frame and
+    /// audited with the log's record of it. A controller's saved preferences go in with the
+    /// command, so the log carries what the scope was given; the outgoing controller's are
+    /// written to the file once the record is taken, and never over a file that could not be read.
+    fn signin_action(
+        &mut self,
+        action: crate::signin::SignInAction,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        use crate::signin::{SignInAction, SignInCommand, SignInRequest};
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, "SIGNIN requires a completed current frame");
+        };
+        let now_ns = frame.surveillance.time_ns;
+        let Some(console) = self.signin.as_ref() else {
+            return self.refusal(ordinal, crate::signin::NOT_CONFIGURED);
+        };
+        let saved_of = |name: &crate::signin::ControllerName| {
+            console.file.as_ref().ok().and_then(|file| file.get(name))
+        };
+        let (kind, unit, request) = match action {
+            SignInAction::SignIn { unit, controller } => (
+                "SIGNIN",
+                unit,
+                SignInRequest::SignIn {
+                    controller,
+                    restore: saved_of(&controller),
+                },
+            ),
+            SignInAction::SignOut { unit } => ("SIGNOUT", unit, SignInRequest::SignOut),
+            SignInAction::Relief { unit, controller } => (
+                "RELIEF",
+                unit,
+                SignInRequest::Relief {
+                    incoming: controller,
+                    restore: saved_of(&controller),
+                },
+            ),
+        };
+        let unreadable = console.file.as_ref().err().cloned();
+        let command = SignInCommand {
+            principal: u64::from(unit),
+            time_ns: now_ns,
+            request,
+        };
+        let applied = self.input(&LogInput::SignIn(command))?;
+        let Outcome::SignIn(outcome) = applied.outcome else {
+            let line = format!("{kind} REFUSED: unexpected evidence");
+            return self.update_overlay(&line, ordinal, stamp);
+        };
+        let line = match *outcome {
+            Ok(receipt) => {
+                let mut line = crate::signin::receipt_line(unit, kind, &receipt);
+                if kind == "SIGNOUT" && self.actor == Some(unit) {
+                    self.actor = None;
+                }
+                if let (Some(outgoing), Some(saved)) = (receipt.outgoing, receipt.saved) {
+                    if let Some(note) = self.save_preferences(outgoing, saved) {
+                        line.push_str(" | ");
+                        line.push_str(&note);
+                    }
+                }
+                if let (Some(reason), true) = (unreadable, receipt.incoming.is_some()) {
+                    line.push_str(" | PREFERENCES NOT RESTORED: ");
+                    line.push_str(&reason);
+                }
+                line
+            }
+            Err(refusal) => format!("{kind} REFUSED: {}", refusal.reason),
+        };
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "SIGNIN\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
+    }
+
+    /// Keeps `saved` as `name`'s preferences, in the file when the run has one. The reason it
+    /// could not, when it could not; a file that was unreadable at the start is never rewritten.
+    fn save_preferences(
+        &mut self,
+        name: crate::signin::ControllerName,
+        saved: crate::signin::Preferences,
+    ) -> Option<String> {
+        let console = self.signin.as_mut()?;
+        let file = match console.file.as_mut() {
+            Ok(file) => file,
+            Err(reason) => {
+                return Some(format!("PREFERENCES NOT SAVED: file unreadable: {reason}"))
+            }
+        };
+        file.set(name, saved);
+        let path = console.path.as_deref()?;
+        write_preferences(path, file)
+            .err()
+            .map(|reason| format!("PREFERENCES NOT SAVED: {reason}"))
     }
 
     /// Tells a session that has sectors which position this console is: the position named as the
@@ -2721,7 +2869,23 @@ fn init_runner(
     batches: Vec<RecordedBatch>,
     input_log: Option<&Path>,
 ) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
-    init_runner_with_holds(output, model_source, batches, input_log, None, None, None)
+    init_runner_with_holds(
+        output,
+        model_source,
+        batches,
+        input_log,
+        None,
+        Loaded::default(),
+    )
+}
+
+/// The files a run was given, read and checked.
+#[derive(Clone, Copy, Default)]
+// A7.2: cold struct, size guard waived; one per run.
+struct Loaded<'a> {
+    sectors: Option<&'a crate::sectors::SectorConfig>,
+    code_bank: Option<&'a crate::code_bank_session::CodeBankConfig>,
+    signin: Option<&'a SignInSetup>,
 }
 
 /// As [`init_runner`], with the caller's hold limits when it gave them.
@@ -2731,9 +2895,13 @@ fn init_runner_with_holds(
     batches: Vec<RecordedBatch>,
     input_log: Option<&Path>,
     holds: Option<oa_hold::Config>,
-    sectors: Option<&crate::sectors::SectorConfig>,
-    code_bank: Option<&crate::code_bank_session::CodeBankConfig>,
+    loaded: Loaded<'_>,
 ) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
+    let Loaded {
+        sectors,
+        code_bank,
+        signin,
+    } = loaded;
     oa_sealed::refuse(output)?;
     let cfg = console_config();
     let (runtime, model_label, local_activation, processor_report) = match model_source {
@@ -2846,6 +3014,9 @@ fn init_runner_with_holds(
     if let Some(config) = code_bank {
         crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
     }
+    if let Some(setup) = signin {
+        crate::runtime::regional_enable_signin(&mut runtime, &setup.registry)?;
+    }
     crate::runtime::regional_print_start_memory(&mut runtime);
     let mut log = input_log
         .map(|path| FileLog::create(path, model_sha))
@@ -2862,6 +3033,7 @@ fn init_runner_with_holds(
         next_action: 0,
         selected: None,
         actor: None,
+        signin: signin.map(SignInConsole::new),
         queue: Vec::with_capacity(MAX_OPERATOR_QUEUE),
         last_entry: None,
         recent_results: Vec::new(),
@@ -2882,6 +3054,7 @@ fn init_runner_with_holds(
     };
     runner.log_sector_config()?;
     runner.log_code_bank()?;
+    runner.log_signin_config()?;
     Ok((runner, model_sha, executable_sha))
 }
 
@@ -2997,6 +3170,82 @@ pub fn run_script_session(
     run_script_session_with_holds(input, output, model_source, script, input_log, None)
 }
 
+/// The controller registry and the preference file a run was given (OA-FLT-066).
+// A7.2: cold struct, size guard waived; one per run.
+pub(crate) struct SignInSetup {
+    registry: crate::signin::ControllerRegistry,
+    preferences: Option<PathBuf>,
+}
+
+/// The console's own view of sign-in: the registry, where the preferences are kept and what was
+/// read from there at the start (the reason when it could not be read).
+struct SignInConsole {
+    path: Option<PathBuf>,
+    file: Result<crate::signin::PreferenceFile, String>,
+}
+
+impl SignInConsole {
+    fn new(setup: &SignInSetup) -> Self {
+        let file = match setup.preferences.as_deref() {
+            None => Ok(crate::signin::PreferenceFile::default()),
+            Some(path) => read_preferences(path, &setup.registry),
+        };
+        Self {
+            path: setup.preferences.clone(),
+            file,
+        }
+    }
+}
+
+/// The preference file, read through the guard and checked. A file that is not there yet is an
+/// empty one (the first sign-out creates it); one that cannot be read or does not parse is the
+/// reason, naming the line.
+fn read_preferences(
+    path: &Path,
+    registry: &crate::signin::ControllerRegistry,
+) -> Result<crate::signin::PreferenceFile, String> {
+    oa_sealed::refuse(path)?;
+    if !path.try_exists().is_ok_and(|exists| exists) {
+        return Ok(crate::signin::PreferenceFile::default());
+    }
+    let bytes = crate::cli::read_guarded(path, crate::signin::MAX_PREFERENCE_BYTES)?;
+    crate::signin::parse_preferences(&bytes, registry)
+}
+
+/// Writes the preference file whole: a new file beside it, then the rename over it, so the file
+/// is the old one or the new one and never half of either.
+fn write_preferences(path: &Path, file: &crate::signin::PreferenceFile) -> Result<(), String> {
+    oa_sealed::refuse(path)?;
+    let mut name = path.as_os_str().to_owned();
+    name.push(".new");
+    let beside = PathBuf::from(name);
+    // seal-allow: removes this run's own leftover temporary file after the path refusal.
+    match std::fs::remove_file(&beside) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    write_new(&beside, file.to_text().as_bytes())?;
+    // seal-allow: renames the file just written over the preference file the caller named.
+    std::fs::rename(&beside, path).map_err(|e| e.to_string())
+}
+
+/// The controller registry the caller named, read through the guard and checked, with the
+/// preference file's path, or none. A preference file with no registry is refused.
+fn load_signin(files: &ConsoleFiles<'_>) -> Result<Option<SignInSetup>, String> {
+    let Some(path) = files.controllers else {
+        if files.preferences.is_some() {
+            return Err("--preferences needs --controllers".into());
+        }
+        return Ok(None);
+    };
+    let bytes = crate::cli::read_guarded(path, crate::signin::MAX_REGISTRY_BYTES)?;
+    Ok(Some(SignInSetup {
+        registry: crate::signin::parse_registry(&bytes)?,
+        preferences: files.preferences.map(Path::to_path_buf),
+    }))
+}
+
 /// The sector config the caller named, read through the guard and checked, or none.
 fn load_sector_config(path: Option<&Path>) -> Result<Option<crate::sectors::SectorConfig>, String> {
     path.map(|path| {
@@ -3043,6 +3292,7 @@ pub fn run_script_session_with_sectors(
     let files = ConsoleFiles {
         sector_config,
         code_bank: None,
+        ..ConsoleFiles::default()
     };
     run_script_session_with_files(
         input,
@@ -3067,6 +3317,7 @@ pub fn run_script_session_with_files(
 ) -> Result<(), String> {
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
+    let signin = load_signin(files)?;
     let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
     let input_sha = oa_sha256::sha256(&input_bytes);
     let mut set_aside = SetAsideRows::default();
@@ -3080,8 +3331,11 @@ pub fn run_script_session_with_files(
         batches,
         input_log,
         holds,
-        sectors.as_ref(),
-        code_bank.as_ref(),
+        Loaded {
+            sectors: sectors.as_ref(),
+            code_bank: code_bank.as_ref(),
+            signin: signin.as_ref(),
+        },
     )?;
     runner.set_aside = set_aside;
     let result = (|| {
@@ -3295,6 +3549,7 @@ pub fn run_device_session_with_sectors(
     let files = ConsoleFiles {
         sector_config,
         code_bank: None,
+        ..ConsoleFiles::default()
     };
     run_device_session_with_files(
         input,
@@ -3319,6 +3574,7 @@ pub fn run_device_session_with_files(
 ) -> Result<(), String> {
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
+    let signin = load_signin(files)?;
     let NativeConsoleConfig {
         drm,
         tty,
@@ -3339,8 +3595,11 @@ pub fn run_device_session_with_files(
         batches,
         input_log,
         holds,
-        sectors.as_ref(),
-        code_bank.as_ref(),
+        Loaded {
+            sectors: sectors.as_ref(),
+            code_bank: code_bank.as_ref(),
+            signin: signin.as_ref(),
+        },
     )?;
     runner.set_aside = set_aside;
     let mut display = oa_display_present::open_kms(drm, tty, connector)
@@ -3694,6 +3953,7 @@ fn replay_runtime(
     holds: Option<oa_hold::Config>,
     sectors: Option<&crate::sectors::SectorConfig>,
     code_bank: Option<&crate::code_bank_session::CodeBankConfig>,
+    signin: Option<&SignInSetup>,
 ) -> Result<RegionalRuntime, String> {
     let mut runtime = replay_runtime_unheld(model_source)?;
     if let Some(config) = holds {
@@ -3704,6 +3964,9 @@ fn replay_runtime(
     }
     if let Some(config) = code_bank {
         crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
+    }
+    if let Some(setup) = signin {
+        crate::runtime::regional_enable_signin(&mut runtime, &setup.registry)?;
     }
     Ok(runtime)
 }
@@ -3768,6 +4031,7 @@ pub fn replay_input_log_with_sectors(
     let files = ConsoleFiles {
         sector_config,
         code_bank: None,
+        ..ConsoleFiles::default()
     };
     replay_input_log_with_files(log, model_source, check, holds, &files)
 }
@@ -3784,7 +4048,14 @@ pub fn replay_input_log_with_files(
 ) -> Result<String, String> {
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
-    let runtime = replay_runtime(model_source, holds, sectors.as_ref(), code_bank.as_ref())?;
+    let signin = load_signin(files)?;
+    let runtime = replay_runtime(
+        model_source,
+        holds,
+        sectors.as_ref(),
+        code_bank.as_ref(),
+        signin.as_ref(),
+    )?;
     crate::cli::replay_runtime_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
 }
 

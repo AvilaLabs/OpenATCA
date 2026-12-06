@@ -71,6 +71,7 @@ fn run(bank: Option<&Path>) -> Result<(String, PathBuf, PathBuf), String> {
     let files = ConsoleFiles {
         sector_config: None,
         code_bank: bank,
+        ..ConsoleFiles::default()
     };
     let result = run_script_session_with_files(
         &input,
@@ -140,6 +141,7 @@ fn a_controller_reads_a_flights_code_and_sees_a_refusal_on_the_row() {
     let same = ConsoleFiles {
         sector_config: None,
         code_bank: Some(&bank),
+        ..ConsoleFiles::default()
     };
     let report =
         replay_input_log_with_files(&log, &ModelSource::Synthetic, Some(&evidence), None, &same)
@@ -157,6 +159,7 @@ fn a_controller_reads_a_flights_code_and_sees_a_refusal_on_the_row() {
     let other_files = ConsoleFiles {
         sector_config: None,
         code_bank: Some(&other),
+        ..ConsoleFiles::default()
     };
     let wrong = replay_input_log_with_files(
         &log,
