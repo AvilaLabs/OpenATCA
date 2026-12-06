@@ -1326,6 +1326,20 @@ pub fn doubt_tags_present(flags: u16) -> bool {
     flags & DOUBT_FLAGS != 0
 }
 
+/// Clears `flag` on every target of the set; returns how many carried it. For a caller that fills
+/// the set from a source whose flags it does not want drawn (the raw fallback draws bare
+/// positions).
+pub fn targets_unmark(set: &mut TargetSet, flag: u16) -> usize {
+    let mut cleared = 0;
+    for flags in set.flags.iter_mut() {
+        if *flags & flag != 0 {
+            *flags &= !flag;
+            cleared += 1;
+        }
+    }
+    cleared
+}
+
 /// Sets `flag` on every target whose address is in `addrs` (sorted not required); returns how many
 /// targets it marked. Only the marks the shell owns (such as [`T_CA_INHIBITED`]) are set this way.
 pub fn targets_mark(set: &mut TargetSet, addrs: &[u32], flag: u16) -> usize {

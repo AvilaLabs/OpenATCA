@@ -725,6 +725,7 @@ fn product_text(product: crate::surveillance::ProductAvailability) -> String {
                     "OPERATOR_FLIGHT_DATA_ONLY",
                 ProductUnavailableReason::SurveillanceFeedUnavailable => "SURVEILLANCE_FEED",
                 ProductUnavailableReason::FusionUnavailable => "FUSION_UNAVAILABLE",
+                ProductUnavailableReason::TrackingFailed => "TRACKING_FAILED",
             }
         ),
     }

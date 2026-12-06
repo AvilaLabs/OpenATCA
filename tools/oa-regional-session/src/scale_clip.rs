@@ -45,6 +45,8 @@ pub struct ClipArgs {
     pub to_s: Option<i64>,
     pub snaps: Vec<i64>,
     pub chicago: bool,
+    /// `--inject-tracker-failure FROM,TO`: the drill of the raw picture.
+    pub drill: Option<crate::scale_drill::Drill>,
 }
 
 fn clip_number(value: Option<String>, flag: &str) -> Result<i64, String> {
@@ -74,6 +76,12 @@ impl ClipArgs {
                         .push(clip_number(Some(part.to_string()), "--snap")?);
                 }
             }
+            "--inject-tracker-failure" => {
+                let text = rest
+                    .next()
+                    .ok_or("--inject-tracker-failure needs FROM,TO")?;
+                self.drill = Some(crate::scale_drill::Drill::parse(&text)?);
+            }
             "--view" => match rest.next().as_deref() {
                 Some("conus") => self.chicago = false,
                 Some("chicago") => self.chicago = true,
@@ -96,6 +104,8 @@ pub struct ClipConfig {
     pub chicago: bool,
     pub snaps: Vec<i64>,
     pub out: Option<PathBuf>,
+    /// The drill of the raw picture, when asked for.
+    pub drill: Option<crate::scale_drill::Drill>,
     /// Print one progress line every ten seconds to standard error.
     pub progress: bool,
     /// Read every structure's size after each frame (`--memory`).
@@ -190,6 +200,10 @@ pub struct ClipTotals {
     pub warnings: BTreeMap<String, u64>,
     pub last_warning: String,
     pub snapped: Vec<i64>,
+    /// What the scope did in each frame, when the drill runs.
+    pub drill_frames: Vec<crate::scale_drill::DrillFrame>,
+    /// The drill's counts and changes, and its verdict, once the run is over.
+    pub drill_report: Option<Result<String, String>>,
 }
 
 /// What a frame says that the totals keep.
@@ -333,6 +347,12 @@ impl Stepper<'_> {
             events,
         };
         let index = u32::try_from(second - self.config.from_s).unwrap_or(u32::MAX);
+        if let Some(drill) = &self.config.drill {
+            crate::runtime::regional_inject_tracker_failure(
+                &mut self.runtime,
+                drill.failing(second),
+            );
+        }
         let (sample, frame) = measure_step(
             &mut self.runtime,
             &batch,
@@ -363,6 +383,16 @@ impl Stepper<'_> {
         if let Some(heap) = self.heap.as_mut() {
             let runtime = &self.runtime;
             heap.sample(|| crate::scale_memory::heap_spans(runtime, Some(&frame)));
+        }
+        if self.config.drill.is_some() {
+            self.totals.drill_frames.push(crate::scale_drill::observe(
+                second,
+                &frame,
+                crate::runtime::regional_raw_fallback(&self.runtime)
+                    .counts()
+                    .active,
+                usize::try_from(sample.events).unwrap_or(usize::MAX),
+            ));
         }
         let busiest = self.record(&frame, sample, second);
         self.snapshots(second, index, busiest)
@@ -465,7 +495,16 @@ pub fn run_clip_events(
         }
         None => None,
     };
-    let totals = stepper.totals;
+    let mut totals = stepper.totals;
+    if let Some(drill) = &config.drill {
+        let state = crate::runtime::regional_raw_fallback(&stepper.runtime);
+        let lines = crate::scale_drill::log_lines(state.counts(), state.log());
+        totals.drill_report = Some(
+            crate::scale_drill::verdict(&totals.drill_frames, drill)
+                .map(|text| lines.clone() + &text)
+                .map_err(|text| lines + &text),
+        );
+    }
     let result = RunResult {
         config: RunConfig {
             load: LoadSpec {
@@ -674,6 +713,11 @@ pub fn run_clip_report(config: &ClipConfig, clip: &Path) -> Result<String, Strin
         fs::write(&path, frames_csv(&run.totals.frames)).map_err(|e| e.to_string())?;
     }
     let mut text = clip_report(&run, config);
+    match &run.totals.drill_report {
+        Some(Ok(drill)) => text.push_str(drill),
+        Some(Err(drill)) => return Err(format!("{text}\n{drill}")),
+        None => {}
+    }
     if let Some(memory) = &run.memory {
         text.push_str(&memory.to_tsv());
     }
@@ -724,6 +768,7 @@ mod tests {
             msaw: false,
             chicago: false,
             snaps: Vec::new(),
+            drill: None,
             out: None,
             progress: false,
             memory: false,
