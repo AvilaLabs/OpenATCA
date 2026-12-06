@@ -565,7 +565,8 @@
     (`REG_SUSPECT_CLEAR_NS`) no such track has started and at least twenty residuals of agreeing
     references since (four references of five scans) hold together, their spread within three times the
     residual's own noise on both axes, as a stable reference's must; each such track restarts the ten
-    minutes. The held alignment is then applied by the ordinary update, through the rate limit. Ten
+    minutes. The held alignment is then applied by the ordinary update, through the rate limit, which
+    holds for an hour after each clear on any radar, whatever its time in use or deviation. Ten
     minutes is the hold above: a displaced reference is stable after five scans and its track forms
     after three more plots, about two minutes on a 12 s radar, so the ten minutes is five times the time
     a displaced reference needs to show, and the time for an aircraft entering coverage to do the same.
@@ -574,14 +575,15 @@
     at the start of the minute, and each step cut back is counted. The 2 m is a guess, eight times the
     model's one-sigma drift of 0.25 m a minute; no measured radar bias history exists here. A realigned
     radar is followed at that rate after the hour (as soon as the estimate has restarted and its deviation
-    is above 10 m, at once), and not at all while the state is suspect. A radar in use for less than an
-    hour has no rate limit, so a lie that every reference tells and that leaves no track near a dissenting
-    reference for ten minutes is accepted then and taken back again if tracks start after it.
+    is above 10 m, at once), and not at all while the state is suspect. Outside that hour a radar in use for
+    less than an hour has no rate limit, so a first move on a cold radar is kept until tracks start at a
+    dissenting reference's plots and take it back; a lie that every reference tells and that leaves no
+    such track for ten minutes is then walked to at 2 m a minute and stopped by the next one.
   - **Through the fusion layer.** Five of eight reference aircraft displaced 1 km outward leave the
     published bias at its prior (the 80 m bias is not learned; the radar-only track is as far off as
     with registration off, and no persistent ghost track appears where six do with it off); suspect
-    clears after 600 s and the lie is accepted and taken back again in the 24 minutes of the test (the
-    published bias is more than 100 m off for 52 s of them); a lie 0.8 degree sideways around the radar is
+    clears after 600 s and the lie is then walked to at 2 m a minute, not jumped to (the published bias
+    is more than 100 m off for 28 s, the first seconds before any track has started); a lie 0.8 degree sideways around the radar is
     held the same way by its offset in azimuth; at 2 km no residual is used; a lie growing 50 m a minute to 2 km leaves the bias at 48 m against 80 m,
     suspect raised and never cleared while it goes on. A real step of 300 m after ninety minutes is
     followed in 111 s with nothing suspect. Without the limits the 1 km lie pulled the bias to -893 m and

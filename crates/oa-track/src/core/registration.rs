@@ -206,6 +206,10 @@ pub struct RegState {
     /// [`REG_SUSPECT_SIGMAS`] with no new radar-only tracks about, and when; kept for
     /// [`REG_SUSPECT_HOLD_NS`] so that tracks appearing afterwards can take the move back.
     anchor: Option<(i64, Estimate)>,
+    /// Until when the rate limit holds whatever the time in use and the deviation, Unix ns: an
+    /// hour after suspect last cleared, so the alignment it let through is walked to, not jumped
+    /// to; `i64::MIN` for never.
+    limited_until_ns: i64,
     /// Time of the first update applied, Unix ns; `i64::MIN` before it.
     in_use_ns: i64,
     /// Start of the rate-limit window and the estimate at that start.
@@ -292,6 +296,7 @@ pub fn reg_new_with(slots: usize, scan_ns: i64) -> RegState {
         sup_var_r: 0.0,
         sup_var_a: 0.0,
         anchor: None,
+        limited_until_ns: i64::MIN,
         in_use_ns: i64::MIN,
         rate_t_ns: i64::MIN,
         rate0_range_m: 0.0,
@@ -738,6 +743,7 @@ fn clear_suspect(r: &mut RegState, t_ns: i64) {
     if r.suspect {
         r.suspect_cleared += 1;
         r.suspect_episode_ns = t_ns.saturating_sub(r.suspect_raised_ns);
+        r.limited_until_ns = t_ns.saturating_add(REG_RATE_ARM_NS);
     }
     r.suspect = false;
     r.anchor = None;
@@ -906,10 +912,14 @@ fn rate_limit(r: &mut RegState, before: &Estimate, t_ns: i64) {
         r.rate0_range_m = before.range_m;
         r.rate0_az_deg = before.az_deg;
     }
-    if t_ns.saturating_sub(r.in_use_ns) < REG_RATE_ARM_NS {
+    // After a suspect clear the limit holds at once, on any radar: the alignment that suspect held
+    // back is walked to at the limit, and a track that starts at the references' plots meanwhile
+    // stops the walk.
+    let forced = t_ns < r.limited_until_ns;
+    if !forced && t_ns.saturating_sub(r.in_use_ns) < REG_RATE_ARM_NS {
         return;
     }
-    if oa_ieee::sqrt(before.var_range_m2) <= REG_RATE_ARM_SIGMA_M {
+    if forced || oa_ieee::sqrt(before.var_range_m2) <= REG_RATE_ARM_SIGMA_M {
         let held = oa_math::clamp_f64(
             r.range_m,
             r.rate0_range_m - REG_RATE_LIMIT_RANGE_M_PER_MIN,
@@ -920,7 +930,7 @@ fn rate_limit(r: &mut RegState, before: &Estimate, t_ns: i64) {
             r.rate_clipped += 1;
         }
     }
-    if oa_ieee::sqrt(before.var_az_deg2) <= REG_RATE_ARM_SIGMA_AZ_DEG {
+    if forced || oa_ieee::sqrt(before.var_az_deg2) <= REG_RATE_ARM_SIGMA_AZ_DEG {
         let held = oa_math::clamp_f64(
             r.az_deg,
             r.rate0_az_deg - REG_RATE_LIMIT_AZ_DEG_PER_MIN,
@@ -2298,7 +2308,8 @@ mod tests {
         // The next residual is applied by the ordinary update.
         t += 5 * NS_PER_S;
         assert_ne!(reg_offer(&mut r, t, 1, &z), RegOutcome::Suspect);
-        assert!(r.range_m > 800.0, "{}", r.range_m);
+        // Out of a clear the move is walked at the limit, on a radar with no time in use.
+        assert_eq!(r.range_m, REG_RATE_LIMIT_RANGE_M_PER_MIN);
         assert!(!r.suspect && r.anchor.is_some());
     }
     // REQ: OA-TRK-074
@@ -2351,5 +2362,50 @@ mod tests {
         assert!((r.sup_var_a - 0.2).abs() < 1e-12, "{}", r.sup_var_a);
         clear_if_quiet(&mut r, REG_SUSPECT_CLEAR_NS);
         assert!(!r.suspect);
+    }
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_move_out_of_a_suspect_clear_is_limited_on_a_cold_radar_for_an_hour() {
+        // A radar with no time in use and a wide estimate, as at a cold start.
+        let cold = |t_ns: i64| {
+            let mut r = reg_new_with(4, 5_000_000_000);
+            r.in_use_ns = t_ns;
+            raise_suspect(&mut r, t_ns);
+            r.t_ns = t_ns + REG_SUSPECT_CLEAR_NS;
+            reg_clear_suspect(&mut r);
+            r
+        };
+        let at = 1_000 * NS_PER_S;
+        let t = at + REG_SUSPECT_CLEAR_NS;
+        assert_eq!(cold(at).limited_until_ns, t + REG_RATE_ARM_NS);
+        // A big move at once is cut to two metres and 0.002 degree, both counted.
+        let mut r = cold(at);
+        let before = Estimate::of(&r);
+        (r.range_m, r.az_deg) = (900.0, 1.5);
+        rate_limit(&mut r, &before, t);
+        assert_eq!((r.range_m, r.az_deg, r.rate_clipped), (2.0, 0.002, 2));
+        // The next minute walks another step from where it stood, not more.
+        let before = Estimate::of(&r);
+        (r.range_m, r.az_deg) = (900.0, 1.5);
+        rate_limit(&mut r, &before, t + REG_RATE_WINDOW_NS);
+        assert_eq!((r.range_m, r.az_deg, r.rate_clipped), (4.0, 0.004, 4));
+        // Held to the last instant of the hour, and not after it.
+        let mut r = cold(at);
+        let before = Estimate::of(&r);
+        r.range_m = 900.0;
+        rate_limit(&mut r, &before, t + REG_RATE_ARM_NS - 1);
+        assert_eq!(r.range_m, 2.0);
+        let mut r = cold(at);
+        let before = Estimate::of(&r);
+        r.range_m = 900.0;
+        rate_limit(&mut r, &before, t + REG_RATE_ARM_NS);
+        assert_eq!(r.range_m, 900.0);
+        // A radar that never was suspect keeps the hour of arming.
+        let mut r = reg_new_with(4, 5_000_000_000);
+        r.in_use_ns = t;
+        let before = Estimate::of(&r);
+        r.range_m = 900.0;
+        rate_limit(&mut r, &before, t);
+        assert_eq!(r.range_m, 900.0);
     }
 }

@@ -13628,6 +13628,11 @@
           "test_name": "a_majority_displaced_sideways_is_held_by_the_offset_in_azimuth"
         },
         {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_move_out_of_a_suspect_clear_is_limited_on_a_cold_radar_for_an_hour"
+        },
+        {
           "requirement_id": "OA-TRK-075",
           "file": "crates/oa-track/src/core/registration.rs",
           "test_name": "a_step_change_of_the_radar_bias_is_followed"
