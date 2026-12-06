@@ -401,9 +401,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Callsign.** The scope's callsign table holds, for each displayed track, the callsign of the track's newest
     report. A track whose newest report carried none, or whose callsign evidence is older than that report, has
     none, so its block shows the address; a flight plan's callsign still replaces either. The table is kept
-    current each frame and is not part of a checkpoint.
+    current as the evidence changes. A report counts as its track's newest when its source time is its own
+    track's newest update (not the newest of all tracks, which other aircraft's reports can put ahead of it).
   - **Tests.** `surveillance/tag_audit.rs` (every class, the exact tolerances and the 32 px edge) and
-    `scale_clip.rs` (the flags, the refusal without `--render`, strict against report mode), and `surveillance.rs` (a moved block's leader line, the callsign table following the reports).
+    `scale_clip.rs` (the flags, the refusal without `--render`, strict against report mode), and
+    `surveillance.rs` (a moved block's leader line, the callsign table following the reports).
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
   a time.
   - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each

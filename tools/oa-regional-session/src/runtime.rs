@@ -4040,7 +4040,7 @@ pub fn regional_pixels(runtime: &RegionalRuntime) -> Result<&[u8], String> {
 }
 
 /// What the last frame drew for every displayed target and its leader lines, for the tag
-/// association audit (OA-REG-082); none when the scope is not drawn or the session failed.
+/// association audit (OA-REG-085); none when the scope is not drawn or the session failed.
 pub fn regional_drawn_blocks(
     runtime: &RegionalRuntime,
 ) -> Option<(

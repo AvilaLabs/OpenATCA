@@ -45,10 +45,11 @@ use oa_scope_replay::store::{
 };
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
-    output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_live_iter,
-    tracker_new, tracker_newest_update_ns, tracker_stats, tracker_update, Measurement, OutRow,
-    TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG, M_HAS_VEL, M_LOW_QUALITY, NONE_I32,
-    NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
+    output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_last_update_ns,
+    tracker_live_iter, tracker_new, tracker_newest_update_ns, tracker_stats, tracker_update,
+    Measurement, OutRow, TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG, M_HAS_VEL,
+    M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
+    O_UNCERTAIN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
@@ -2988,7 +2989,12 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                     s.track_measurement_seen_ns = Some(accepted);
                 }
                 s.track_down = false;
-                if accepted == event.source_ns {
+                // The report is the track's newest when the track's own newest update is its time;
+                // the tracker's newest of all is the newest of other tracks too, which reports of
+                // other aircraft arriving out of source order make later than this one.
+                if tracker_last_update_ns(&s.tracker, event.identity.aircraft_address)
+                    == Some(event.source_ns)
+                {
                     if let Some(callsign) = track_callsign {
                         let address = event.identity.aircraft_address;
                         let conflicts = s
@@ -7427,7 +7433,8 @@ fn declutter_blocks(
                         .ok_or("shortened data block count overflow")?;
                 }
                 let bounds = block_bounds(list, start, shown_end)?;
-                if chosen != group.original {
+                // A shortened block keeps its place but loses rows, so its box ends nearer the symbol.
+                if chosen != group.original || matches!(choice, BlockChoice::Shortened(_)) {
                     reattach_leader(list, &mut leaders, pass, &group, bounds);
                 }
                 yielded = yielded
@@ -11169,6 +11176,53 @@ mod tests {
         let missing_evidence = finish_with_call_sign_evidence(&mut s)?;
         assert!(missing_evidence.iter().all(Option::is_none));
         assert!(!s.track_callsigns.contains_key(&address));
+        Ok(())
+    }
+
+    // A report is judged against its own track's newest update, not the newest of every track:
+    // reports of other aircraft arrive with later source times, and the callsign of a report that
+    // is its track's newest is still taken (and one without a callsign still removes it), so a
+    // block shows what its address last reported.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_callsign_is_taken_from_the_tracks_newest_report_when_other_tracks_are_ahead(
+    ) -> Result<(), String> {
+        let mut s = surveillance_new_with_profile(
+            test_model(),
+            test_config(100.0),
+            DEFAULT_SURVEILLANCE_PROFILE,
+        )?;
+        let (a, b) = (0x123456, 0x654321);
+        let mut seq = 0;
+        let mut send =
+            |s: &mut Surveillance, source_s: i64, address, callsign| -> Result<(), String> {
+                seq += 1;
+                let receipt = (20 + seq) * SECOND_NS;
+                surveillance_begin(s, receipt)?;
+                let mut event = position(receipt, source_s * SECOND_NS, address, seq as u64);
+                if let EventKind::Position { track_callsign, .. } = &mut event.kind {
+                    *track_callsign = callsign;
+                }
+                surveillance_event(s, &event)?;
+                finish_with_call_sign_evidence(s).map(|_| ())
+            };
+        send(&mut s, 11, a, Some(*b"UAL111\0\0"))?;
+        send(&mut s, 12, a, Some(*b"UAL111\0\0"))?;
+        // Another aircraft's newer report puts the newest of all tracks at 20 s.
+        send(&mut s, 20, b, None)?;
+        // This aircraft's next reports are the newest of its own track and older than 20 s.
+        send(&mut s, 13, a, Some(*b"UAL222\0\0"))?;
+        assert_eq!(
+            s.track_callsigns.get(&a).map(|held| held.callsign),
+            None,
+            "a changed callsign is a conflict and removes the evidence"
+        );
+        send(&mut s, 14, a, Some(*b"UAL222\0\0"))?;
+        let held = s.track_callsigns.get(&a).copied();
+        assert_eq!(held.map(|held| held.callsign), Some(*b"UAL222\0\0"));
+        assert_eq!(held.map(|held| held.source_ns), Some(14 * SECOND_NS));
+        send(&mut s, 15, a, None)?;
+        assert!(!s.track_callsigns.contains_key(&a));
         Ok(())
     }
 
