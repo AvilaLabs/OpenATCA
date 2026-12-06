@@ -200,6 +200,28 @@ pub struct ClipTotals {
     pub warnings: BTreeMap<String, u64>,
     pub last_warning: String,
     pub snapped: Vec<i64>,
+    /// One sample per drawn frame: what the placer did to the data blocks.
+    pub blocks: Vec<BlockSample>,
+}
+
+/// What the placer did to one frame's data blocks. A7.2: cold struct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockSample {
+    pub second: i64,
+    /// Blocks drawn, and the pairs of them whose text rows intersect.
+    pub drawn: u32,
+    pub pairs: u32,
+    /// Of those pairs, the ones with a block of an aircraft in a CA or MSAW alert.
+    pub alert_pairs: u32,
+    /// Blocks left off the scope, and blocks placed shortened.
+    pub not_placed: u32,
+    pub decluttered: u32,
+    /// Aircraft in a CA or MSAW alert that are drawn, and of them the ones with an overlap.
+    pub alert_blocks: u32,
+    pub alert_blocks_overlapped: u32,
+    /// Blocks with text on the scope, and of the aircraft in an alert the ones that have one.
+    pub shown: u32,
+    pub alert_blocks_shown: u32,
 }
 
 /// What a frame says that the totals keep.
@@ -396,6 +418,43 @@ impl Stepper<'_> {
             msaw,
             warnings: &s.warnings,
         };
+        let alerts: std::collections::BTreeSet<u32> = s
+            .ca_open
+            .iter()
+            .flat_map(|a| [a.addr_a, a.addr_b])
+            .chain(s.msaw.iter().flat_map(|m| m.open.iter().map(|a| a.addr)))
+            .collect();
+        if self.config.render && second - self.config.from_s >= i64::from(self.config.warmup_s) {
+            if let Ok(evidence) = crate::runtime::regional_block_overlaps(&self.runtime) {
+                let overlapped: std::collections::BTreeSet<u32> = evidence
+                    .pairs
+                    .iter()
+                    .flat_map(|&(a, b)| [a, b])
+                    .filter(|a| alerts.contains(a))
+                    .collect();
+                let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+                self.totals.blocks.push(BlockSample {
+                    second,
+                    drawn: evidence.drawn,
+                    pairs: count(evidence.pairs.len()),
+                    alert_pairs: count(
+                        evidence
+                            .pairs
+                            .iter()
+                            .filter(|(a, b)| alerts.contains(a) || alerts.contains(b))
+                            .count(),
+                    ),
+                    not_placed: evidence.not_placed,
+                    decluttered: evidence.decluttered,
+                    alert_blocks: count(alerts.len()),
+                    alert_blocks_overlapped: count(overlapped.len()),
+                    shown: count(evidence.shown.len()),
+                    alert_blocks_shown: count(
+                        evidence.shown.iter().filter(|a| alerts.contains(a)).count(),
+                    ),
+                });
+            }
+        }
         self.totals.add_frame(&facts, sample, second)
     }
 
@@ -633,6 +692,54 @@ pub fn clip_report(run: &ClipRun, config: &ClipConfig) -> String {
         "whole window live tracks: {}\n",
         four(&mut tracks)
     ));
+    if !t.blocks.is_empty() {
+        let col = |pick: fn(&BlockSample) -> u32| -> Vec<u64> {
+            t.blocks.iter().map(|b| u64::from(pick(b))).collect()
+        };
+        for (name, mut v) in [
+            ("blocks drawn per frame", col(|b| b.drawn)),
+            (
+                "block pairs with intersecting rows per frame",
+                col(|b| b.pairs),
+            ),
+            (
+                "  of them with an aircraft in a CA or MSAW alert",
+                col(|b| b.alert_pairs),
+            ),
+            ("blocks with text on the scope per frame", col(|b| b.shown)),
+            (
+                "  of them for an aircraft in a CA or MSAW alert",
+                col(|b| b.alert_blocks_shown),
+            ),
+            ("blocks left off the scope per frame", col(|b| b.not_placed)),
+            ("blocks placed shortened per frame", col(|b| b.decluttered)),
+            (
+                "aircraft in a CA or MSAW alert per frame",
+                col(|b| b.alert_blocks),
+            ),
+            (
+                "  of them in an overlapping block",
+                col(|b| b.alert_blocks_overlapped),
+            ),
+        ] {
+            out.push_str(&format!(
+                "{name}: min {}  p50 {}  p95 {}  max {}\n",
+                v.iter().copied().min().unwrap_or(0),
+                percentile(&mut v, 50),
+                percentile(&mut v, 95),
+                v.iter().copied().max().unwrap_or(0)
+            ));
+        }
+        out.push_str(&format!(
+            "frames with a block overlap {} of {}; frames with an alerted block overlapped {}\n",
+            t.blocks.iter().filter(|b| b.pairs > 0).count(),
+            t.blocks.len(),
+            t.blocks
+                .iter()
+                .filter(|b| b.alert_blocks_overlapped > 0)
+                .count()
+        ));
+    }
     out.push_str(&format!(
         "peak live tracks {} (second {}, displayed {})\n",
         t.peak_tracks, t.peak_tracks_second, t.peak_tracks_displayed

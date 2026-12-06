@@ -665,13 +665,13 @@ pub fn block_sizes(
     out.dedup_by_key(|b| b.address);
 }
 
-/// How many pairs of data blocks have text rows whose boxes intersect. A row's box is the
-/// bounds of its text ([`font::text_block_bounds_px`]) less its own 2 px margin, so two rows that
-/// only touch do not count. This is the frame check for blocks: a pair counts once, however many
-/// of its rows meet. A7.1: the scratch is one box per block row, allocated per call (a
-/// measurement, not a frame path).
-pub fn block_row_overlaps(list: &DisplayList, spans: &BlockSpans) -> u32 {
-    let mut blocks: Vec<(Vec<[i32; 4]>, [i32; 4])> = Vec::new();
+/// The pairs of data blocks, by index in the target set, whose text rows have boxes that
+/// intersect, in order. A row's box is the bounds of its text ([`font::text_block_bounds_px`]) less
+/// its own 2 px margin, so two rows that only touch do not meet, and a row with no text has no box.
+/// This is the frame check for blocks: a pair is listed once, however many of its rows meet. A7.1:
+/// the scratch is one box per block row, allocated per call (a measurement, not a frame path).
+pub fn block_row_overlap_pairs(list: &DisplayList, spans: &BlockSpans) -> Vec<(usize, usize)> {
+    let mut blocks: Vec<(usize, Vec<[i32; 4]>, [i32; 4])> = Vec::new();
     for index in 0..spans.rows.len() {
         let Some((first, rows)) = block_span(spans, index) else {
             continue;
@@ -679,6 +679,9 @@ pub fn block_row_overlaps(list: &DisplayList, spans: &BlockSpans) -> u32 {
         let mut boxes = Vec::with_capacity(rows);
         let mut hull = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
         for ink in (first..first + rows).filter_map(|row| row_ink(list, row)) {
+            if ink[0] >= ink[2] {
+                continue;
+            }
             hull = [
                 hull[0].min(ink[0]),
                 hull[1].min(ink[1]),
@@ -688,19 +691,25 @@ pub fn block_row_overlaps(list: &DisplayList, spans: &BlockSpans) -> u32 {
             boxes.push(ink);
         }
         if !boxes.is_empty() {
-            blocks.push((boxes, hull));
+            blocks.push((index, boxes, hull));
         }
     }
-    let mut pairs = 0u32;
-    for (i, (a, ha)) in blocks.iter().enumerate() {
-        for (b, hb) in blocks.iter().skip(i + 1) {
+    let mut pairs = Vec::new();
+    for (i, (ia, a, ha)) in blocks.iter().enumerate() {
+        for (ib, b, hb) in blocks.iter().skip(i + 1) {
             if boxes_overlap(ha, hb) && a.iter().any(|ra| b.iter().any(|rb| boxes_overlap(ra, rb)))
             {
-                pairs = pairs.saturating_add(1);
+                pairs.push((*ia, *ib));
             }
         }
     }
     pairs
+}
+
+/// How many pairs of data blocks have text rows whose boxes intersect
+/// ([`block_row_overlap_pairs`]).
+pub fn block_row_overlaps(list: &DisplayList, spans: &BlockSpans) -> u32 {
+    u32::try_from(block_row_overlap_pairs(list, spans).len()).unwrap_or(u32::MAX)
 }
 
 /// Number of targets in the set.

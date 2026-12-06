@@ -4317,6 +4317,18 @@ pub fn regional_pixels(runtime: &RegionalRuntime) -> Result<&[u8], String> {
     surveillance::surveillance_pixels(&runtime.surveillance)
 }
 
+/// The block evidence of the last frame ([`surveillance::BlockOverlapEvidence`]).
+pub fn regional_block_overlaps(
+    runtime: &RegionalRuntime,
+) -> Result<surveillance::BlockOverlapEvidence, String> {
+    if runtime.failed {
+        return Err("no block evidence after session failure".into());
+    }
+    Ok(surveillance::surveillance_block_overlaps(
+        &runtime.surveillance,
+    ))
+}
+
 pub fn regional_frame_spec(
     runtime: &RegionalRuntime,
 ) -> Result<oa_display::raster::FrameSpec, String> {

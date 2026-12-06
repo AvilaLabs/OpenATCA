@@ -7652,6 +7652,48 @@ pub(crate) fn feed_statuses_with_track_period(
 }
 
 /// Pixels are borrowed only while the completed immutable frame is being published by the shell.
+/// What the last frame's data blocks look like to a measurement: the pairs (by address) whose text
+/// rows intersect, the blocks drawn, and what the placer left off or shortened.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlockOverlapEvidence {
+    pub pairs: Vec<(u32, u32)>,
+    pub drawn: u32,
+    /// The addresses of the blocks with at least one row of text on the scope.
+    pub shown: Vec<u32>,
+    pub not_placed: u32,
+    pub decluttered: u32,
+}
+
+/// The block evidence of the last frame ([`BlockOverlapEvidence`]). Read only; allocates.
+pub fn surveillance_block_overlaps(s: &Surveillance) -> BlockOverlapEvidence {
+    let addr = targets_columns(&s.scope.set).addr;
+    let at = |index: usize| addr.get(index).copied().unwrap_or(0);
+    let spans = &s.scope.spans;
+    BlockOverlapEvidence {
+        pairs: oa_display::core::traffic::block_row_overlap_pairs(&s.scope.list, spans)
+            .into_iter()
+            .map(|(a, b)| (at(a), at(b)))
+            .collect(),
+        drawn: u32::try_from(
+            (0..addr.len())
+                .filter(|&i| oa_display::core::traffic::block_span(spans, i).is_some())
+                .count(),
+        )
+        .unwrap_or(u32::MAX),
+        shown: (0..addr.len())
+            .filter(|&i| {
+                oa_display::core::traffic::block_span(spans, i).is_some_and(|(first, rows)| {
+                    (first..first + rows)
+                        .any(|row| s.scope.list.texts.len.get(row).is_some_and(|&n| n > 0))
+                })
+            })
+            .map(at)
+            .collect(),
+        not_placed: u32::try_from(s.data_blocks_not_placed).unwrap_or(u32::MAX),
+        decluttered: u32::try_from(s.data_blocks_decluttered).unwrap_or(u32::MAX),
+    }
+}
+
 pub fn surveillance_pixels(s: &Surveillance) -> Result<&[u8], String> {
     if !s.profile.render_scope || s.frames == 0 || s.failed || !s.completed {
         return Err("no publishable pixels for an incomplete or failed frame".into());
