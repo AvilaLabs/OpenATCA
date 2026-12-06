@@ -28,9 +28,9 @@
 use oa_display::core::coast_list::CoastEntry;
 use oa_display::core::project::Projection;
 use oa_display::core::traffic::{
-    map_position, position_valid, targets_push, MapPos, Target, TargetSet, IDENT_CONFLICT,
-    IDENT_OBSERVED, IDENT_UNKNOWN, MAX_REACQ_AGE_S, MAX_TRAIL, MEAS_AGE_99_PLUS, MEAS_OLD_S,
-    NO_ALT, NO_IDENT, NO_IDENT_NS, NO_REACQ, NO_U16, T_COAST, T_CS_CONFLICT,
+    map_position, position_valid, targets_push_at, targets_seal_screen, MapPos, Target, TargetSet,
+    IDENT_CONFLICT, IDENT_OBSERVED, IDENT_UNKNOWN, MAX_REACQ_AGE_S, MAX_TRAIL, MEAS_AGE_99_PLUS,
+    MEAS_OLD_S, NO_ALT, NO_IDENT, NO_IDENT_NS, NO_REACQ, NO_U16, T_COAST, T_CS_CONFLICT,
     T_IDENTITY_UNCONFIRMED, T_LOW_QUALITY, T_MEASUREMENT_AGE_UNKNOWN, T_MEASUREMENT_OLD,
     T_MOVE_UNCONFIRMED, T_RADAR_DISAGREES, T_TWO_AIRCRAFT, T_UNCERTAIN,
 };
@@ -718,8 +718,8 @@ pub fn targets_at(
             st.ended += 1;
             continue;
         }
-        match map_position(proj, row.lat_e7, row.lon_e7) {
-            MapPos::On(_) => {}
+        let screen = match map_position(proj, row.lat_e7, row.lon_e7) {
+            MapPos::On(point) => point,
             MapPos::Off => {
                 st.off_map += 1;
                 continue;
@@ -732,12 +732,14 @@ pub fn targets_at(
                 st.unprojectable += 1;
                 continue;
             }
-        }
+        };
         let t = target_of(v, &row, addr, calls, t_ns, cfg, &mut st);
-        // A refusal is counted by the set and shown on the frame.
-        if targets_push(set, &t).is_ok() {
+        // A refusal is counted by the set and shown on the frame. The target's place on the
+        // screen goes in with it, for the steps of the frame that follow.
+        if targets_push_at(set, &t, screen).is_ok() {
             st.added += 1;
         }
     }
+    targets_seal_screen(set, proj);
     st
 }

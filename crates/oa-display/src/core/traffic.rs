@@ -390,7 +390,37 @@ pub struct TargetSet {
     trail_lon_e7: Vec<i32>,
     /// Tracks holding each code ([`CODE_SPACE`] entries): the observed, fresh, discrete ones.
     code_count: Vec<u32>,
+    /// Where each target is on the screen, kept from the build of the set (see [`ScreenCache`]).
+    screen: ScreenCache,
 }
+
+/// The screen position of each target (1/16 pixel), made once when the set is built and read by
+/// the later steps of the same frame instead of projecting the target again. A position is
+/// read only while the set is as it was when the positions were made (`generation`) and the
+/// projection is the one they were made with; otherwise the reader projects the target itself, so a
+/// frame is the same with or without this.
+// A7.2: cold struct (columns), size guard waived.
+#[derive(Clone, Debug, Default)]
+struct ScreenCache {
+    x16: Vec<i32>,
+    y16: Vec<i32>,
+    /// Counts every change of the set's targets or their positions ([`targets_clear`],
+    /// [`targets_push`], [`targets_push_at`]). Flags are not positions: [`targets_mark`] does not
+    /// count.
+    generation: u64,
+    /// The projection and generation the positions were last made for ([`targets_seal_screen`]).
+    sealed: Option<(Projection, u64)>,
+}
+
+/// A derived copy: two sets are equal when their targets are, whatever positions they carry.
+impl PartialEq for ScreenCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+/// A screen position that was not made (the target was pushed without one): read as absent.
+const NO_SCREEN: i32 = i32::MIN;
 
 /// Codes of four octal digits.
 const CODE_SPACE: usize = 0o10000;
@@ -421,6 +451,12 @@ pub fn targets_checkpoint(source: &TargetSet) -> Option<TargetSet> {
         trail_lat_e7: crate::core::checkpoint_vec(&source.trail_lat_e7, trail_capacity)?,
         trail_lon_e7: crate::core::checkpoint_vec(&source.trail_lon_e7, trail_capacity)?,
         code_count: crate::core::checkpoint_vec(&source.code_count, CODE_SPACE)?,
+        screen: ScreenCache {
+            x16: crate::core::checkpoint_vec(&source.screen.x16, source.capacity)?,
+            y16: crate::core::checkpoint_vec(&source.screen.y16, source.capacity)?,
+            generation: source.screen.generation,
+            sealed: source.screen.sealed,
+        },
     })
 }
 
@@ -446,6 +482,10 @@ pub struct TargetColumns<'a> {
     pub trail_len: &'a [u8],
     pub trail_lat_e7: &'a [i32],
     pub trail_lon_e7: &'a [i32],
+    /// The screen position of each target, 1/16 pixel, or `i32::MIN` for a target pushed without
+    /// one ([`targets_screen`] reads them only when they are current).
+    pub screen_x16: &'a [i32],
+    pub screen_y16: &'a [i32],
 }
 
 /// An empty set with room for `capacity` targets; the only allocation. A capacity over
@@ -476,6 +516,12 @@ pub fn targets_new(capacity: usize) -> Result<TargetSet, DisplayError> {
         trail_lat_e7: Vec::with_capacity(trail),
         trail_lon_e7: Vec::with_capacity(trail),
         code_count: alloc_codes(),
+        screen: ScreenCache {
+            x16: Vec::with_capacity(capacity),
+            y16: Vec::with_capacity(capacity),
+            generation: 0,
+            sealed: None,
+        },
     })
 }
 
@@ -580,6 +626,8 @@ pub fn targets_columns(s: &TargetSet) -> TargetColumns<'_> {
         trail_len: &s.trail_len,
         trail_lat_e7: &s.trail_lat_e7,
         trail_lon_e7: &s.trail_lon_e7,
+        screen_x16: &s.screen.x16,
+        screen_y16: &s.screen.y16,
     }
 }
 
@@ -606,6 +654,46 @@ pub fn targets_clear(s: &mut TargetSet) {
     s.trail_lat_e7.clear();
     s.trail_lon_e7.clear();
     s.code_count.fill(0);
+    s.screen.x16.clear();
+    s.screen.y16.clear();
+    s.screen.generation = s.screen.generation.wrapping_add(1);
+    s.screen.sealed = None;
+}
+
+/// Records that the screen positions pushed with the targets are those of `proj` for the set as
+/// it is now: any later push or clear makes them stale.
+pub fn targets_seal_screen(s: &mut TargetSet, proj: &Projection) {
+    s.screen.sealed = Some((*proj, s.screen.generation));
+}
+
+/// The screen positions of the targets, in set order, when they are current: made with `proj`
+/// for the set as it is (no push or clear since they were sealed). A target pushed without a
+/// position has `i32::MIN` in both columns. `None` when they are not current, which tells the
+/// caller to project the targets itself.
+pub fn targets_screen<'a>(s: &'a TargetSet, proj: &Projection) -> Option<(&'a [i32], &'a [i32])> {
+    let (sealed_for, generation) = s.screen.sealed?;
+    (generation == s.screen.generation
+        && sealed_for == *proj
+        && s.screen.x16.len() == s.lat_e7.len()
+        && s.screen.y16.len() == s.lat_e7.len())
+    .then_some((&s.screen.x16, &s.screen.y16))
+}
+
+/// Where target `i` is on the map: its screen position when `screen` (from [`targets_screen`])
+/// holds one, else [`map_position`] of its latitude and longitude.
+pub(crate) fn target_map_position(
+    screen: Option<(&[i32], &[i32])>,
+    proj: &Projection,
+    i: usize,
+    lat_e7: i32,
+    lon_e7: i32,
+) -> MapPos {
+    if let Some((&x, &y)) = screen.and_then(|(xs, ys)| xs.get(i).zip(ys.get(i))) {
+        if x != NO_SCREEN && y != NO_SCREEN {
+            return MapPos::On((x, y));
+        }
+    }
+    map_position(proj, lat_e7, lon_e7)
 }
 
 /// True when `lat_e7`, `lon_e7` is a position on the globe (within 90 and 180 degrees).
@@ -652,6 +740,25 @@ fn malformed(t: &Target) -> Option<&'static str> {
 /// Adds a target, or refuses it and counts it: at capacity the call returns
 /// [`TrafficError::Full`], a target that is not valid [`TrafficError::Malformed`].
 pub fn targets_push(s: &mut TargetSet, t: &Target) -> Result<(), TrafficError> {
+    push_target(s, t, None)
+}
+
+/// [`targets_push`] with the target's screen position (1/16 pixel) as the projection of the set
+/// gives it, which [`targets_screen`] hands to the later steps of the frame once
+/// [`targets_seal_screen`] has been called.
+pub fn targets_push_at(
+    s: &mut TargetSet,
+    t: &Target,
+    screen: (i32, i32),
+) -> Result<(), TrafficError> {
+    push_target(s, t, Some(screen))
+}
+
+fn push_target(
+    s: &mut TargetSet,
+    t: &Target,
+    screen: Option<(i32, i32)>,
+) -> Result<(), TrafficError> {
     if s.lat_e7.len() >= s.capacity {
         s.refused_full = s.refused_full.saturating_add(1);
         return Err(TrafficError::Full {
@@ -685,6 +792,10 @@ pub fn targets_push(s: &mut TargetSet, t: &Target) -> Result<(), TrafficError> {
     // Checked above: at most MAX_TRAIL (16).
     let n = usize::from(t.trail_len);
     s.trail_len.push(t.trail_len);
+    let (x16, y16) = screen.unwrap_or((NO_SCREEN, NO_SCREEN));
+    s.screen.x16.push(x16);
+    s.screen.y16.push(y16);
+    s.screen.generation = s.screen.generation.wrapping_add(1);
     for k in 0..MAX_TRAIL {
         let (la, lo) = if k < n {
             t.trail.get(k).copied().unwrap_or((0, 0))
@@ -2554,6 +2665,7 @@ fn build_traffic_inner(
         ..TrafficStats::default()
     };
     let mut tb = text_new();
+    let screen = targets_screen(set, proj);
     for i in 0..set.lat_e7.len() {
         let Some(mut t) = scalars_at(set, i) else {
             stats.inconsistent += 1;
@@ -2570,7 +2682,7 @@ fn build_traffic_inner(
         if duplicate {
             stats.duplicate_code_tracks = stats.duplicate_code_tracks.saturating_add(1);
         }
-        let c = match map_position(proj, t.lat, t.lon) {
+        let c = match target_map_position(screen, proj, i, t.lat, t.lon) {
             MapPos::On(c) => c,
             MapPos::Off => {
                 stats.off_screen += 1;
