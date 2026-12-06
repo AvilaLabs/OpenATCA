@@ -99,6 +99,11 @@ struct Outcome {
     transient_hidden: bool,
     /// What the flag sat on, for a run that flagged: see [`FlagClass`].
     flag_class: FlagClass,
+    /// The key the flag first went up on, and the plots of the other aircraft the tracker did not apply
+    /// on it in the 36 s before and applied on any other key.
+    flag_key: Option<u32>,
+    flag_unapplied: usize,
+    flag_elsewhere: usize,
     /// First second the statistic of any track was above each threshold, relative to the start.
     stat_after_s: [Option<i64>; 5],
     /// Track-scans (live tracks at each second from 40 s) and those with the flag up.
@@ -253,6 +258,27 @@ fn note_holding(o: &mut Outcome, a: &oa_track::fusion::AssignLog) {
             o.transient_hidden |= run >= 3;
         }
     }
+    if let (Some(fs), Some(key)) = (o.flag_sec, o.flag_key) {
+        // The plots of the aircraft that is not the flagged key's commonest in the 36 s before.
+        let counts = |applied: bool, on_key: bool| {
+            let mut n = [0usize; 2];
+            for i in 0..a.key.len() {
+                let ok = (a.how[i] & oa_track::fusion::HOW_UNAPPLIED == 0) == applied;
+                if ok
+                    && (a.key[i] == key) == on_key
+                    && a.t_ns[i] <= fs * NS
+                    && a.t_ns[i] > (fs - 36) * NS
+                {
+                    n[(a.label[i] as usize).min(1)] += 1;
+                }
+            }
+            n
+        };
+        let on = counts(true, true);
+        let other = usize::from(on[1] >= on[0]);
+        o.flag_unapplied = counts(false, true)[other];
+        o.flag_elsewhere = counts(true, false)[other];
+    }
     if let Some(fs) = o.flag_sec {
         let held = applied_in_36s(a, fs * NS);
         let strong = |l: usize| {
@@ -371,6 +397,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             if flags & O_RADARS_SPLIT != 0 && o.flag_after_s.is_none() {
                 o.flag_after_s = Some(sec - start_s);
                 o.flag_sec = Some(sec);
+                o.flag_key = Some(out.addr[i]);
             }
             o.rows.push((
                 out.t_ns[i],
@@ -588,6 +615,19 @@ fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
         class(FlagClass::Untracked),
         class(FlagClass::OwnTracks),
         class(FlagClass::Unclear),
+    );
+    let own: Vec<&Outcome> = outs
+        .iter()
+        .filter(|o| o.hidden_since.is_none() && o.flag_class == FlagClass::OwnTracks)
+        .collect();
+    let mean = |f: fn(&Outcome) -> usize| {
+        own.iter().map(|o| f(o)).sum::<usize>() as f64 / own.len().max(1) as f64
+    };
+    text += &format!(
+        "\n    on own tracks: of the other aircraft's plots in the 36 s before the flag, mean {:.1} not applied on the flagged key and {:.1} applied on another key (over {} runs)",
+        mean(|o| o.flag_unapplied),
+        mean(|o| o.flag_elsewhere),
+        own.len()
     );
     let sum = |f: fn(&SplitStats) -> u64| outs.iter().map(|o| f(&o.stats)).sum::<u64>();
     text += &format!(
