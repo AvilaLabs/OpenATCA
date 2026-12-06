@@ -533,8 +533,23 @@ pub(crate) fn fill_rect(c: &mut Canvas<'_>, bytes: [u8; 4], x0: i64, y0: i64, x1
     let (ya, yb) = (y0.min(y1), y0.max(y1));
     let left = ((xa + 8) >> 4).max(0);
     let right = ((xb + 8) >> 4).min(c.w);
-    let top = ((ya + 8) >> 4).max(c.lo);
-    let bottom = ((yb + 8) >> 4).min(c.hi);
+    // Only the rows of the canvas's window (the whole frame, or a band of it).
+    let top = {
+        let row = (ya + 8) >> 4;
+        if row < c.lo {
+            c.lo
+        } else {
+            row
+        }
+    };
+    let bottom = {
+        let row = (yb + 8) >> 4;
+        if row > c.hi {
+            c.hi
+        } else {
+            row
+        }
+    };
     if left >= right || top >= bottom {
         return;
     }

@@ -66,6 +66,8 @@ pub struct Incremental {
     brightness: Option<Brightness>,
     /// The hasher's state before row `MARK_ROWS * k` of the frame last hashed, for each `k`.
     marks: Vec<Sha256>,
+    /// How many states `marks` has room for (made once; a push never passes it).
+    marks_rows: usize,
     marks_valid: bool,
     /// The first pixel row changed since the digest was last taken.
     dirty_from: usize,
@@ -74,17 +76,15 @@ pub struct Incremental {
     wholes: u64,
 }
 
-/// Bytes the state holds, for the memory report.
+/// Bytes the hasher's state takes in [`Incremental::marks`].
+const MARK_BYTES: usize = 120;
+const _: () = assert!(core::mem::size_of::<Sha256>() == MARK_BYTES);
+
+/// Bytes the state holds, for the memory report: a hash, a span and a layer for each row of each
+/// table, room for as many hits, and the saved states.
 pub fn incremental_bytes(inc: &Incremental) -> usize {
-    let tables: usize = (0..TABLES)
-        .map(|t| {
-            inc.hash.get(t).map_or(0, |v| v.capacity() * 8)
-                + inc.span.get(t).map_or(0, |v| v.capacity() * 4)
-                + inc.layer.get(t).map_or(0, Vec::capacity)
-                + inc.hits.get(t).map_or(0, |v| v.capacity() * 4)
-        })
-        .sum();
-    tables + inc.marks.capacity() * std::mem::size_of::<Sha256>()
+    let rows: usize = inc.hash.iter().map(Vec::len).sum();
+    rows * (8 + 4 + 1 + 4) + inc.marks_rows * MARK_BYTES
 }
 
 /// How many redraws drew a band and how many drew the whole list.
@@ -128,9 +128,10 @@ pub fn incremental_new(caps: &ListCaps, spec: &FrameSpec) -> Result<Incremental,
                 .map_err(|_| RenderError::BadFrame("incremental state could not be allocated"))?;
         }
     }
+    let marks_rows = spec.height as usize / MARK_ROWS + 2;
     let mut marks = Vec::new();
     marks
-        .try_reserve_exact(spec.height as usize / MARK_ROWS + 2)
+        .try_reserve_exact(marks_rows)
         .map_err(|_| RenderError::BadFrame("incremental state could not be allocated"))?;
     Ok(Incremental {
         hash,
@@ -142,6 +143,7 @@ pub fn incremental_new(caps: &ListCaps, spec: &FrameSpec) -> Result<Incremental,
         spec: *spec,
         brightness: None,
         marks,
+        marks_rows,
         marks_valid: false,
         dirty_from: 0,
         bands: 0,
@@ -400,6 +402,8 @@ fn redraw_band(
     for t in 0..TABLES {
         let x = inc.hits.get_mut(t)?;
         x.clear();
+        // Room was made for one hit per row of the table, and a push never passes it.
+        let room = inc.hash.get(t)?.len();
         let (layers, spans) = (inc.layer.get(t)?, inc.span.get(t)?);
         for i in 0..*inc.len.get(t)? {
             let (layer, span) = (*layers.get(i)?, *spans.get(i)?);
@@ -407,7 +411,7 @@ fn redraw_band(
                 continue;
             }
             if unpack_span(span).is_some_and(|(a, b)| a <= hi && b >= lo) {
-                if x.len() == x.capacity() {
+                if x.len() >= room {
                     return None;
                 }
                 x.push(i as u32);
@@ -480,7 +484,7 @@ pub fn frame_digest_incremental(
         .enumerate()
         .skip(mark * MARK_ROWS)
     {
-        if y > mark * MARK_ROWS && y % MARK_ROWS == 0 && inc.marks.len() < inc.marks.capacity() {
+        if y > mark * MARK_ROWS && y % MARK_ROWS == 0 && inc.marks.len() < inc.marks_rows {
             inc.marks.push(h.clone());
         }
         let visible = row

@@ -657,12 +657,8 @@ pub fn measure(config: &ResponseConfig, dir: &Path) -> Result<ResponseReport, St
     measure_with(config, dir, Fault::None)
 }
 
-/// As [`measure`], with `fault` put into the measuring path.
-pub fn measure_with(
-    config: &ResponseConfig,
-    dir: &Path,
-    fault: Fault,
-) -> Result<ResponseReport, String> {
+/// Refuses a run that cannot be measured.
+fn check_config(config: &ResponseConfig) -> Result<(), String> {
     let run = config.run;
     if run.seconds == 0 || run.seconds > MAX_INTERVALS {
         return Err(format!("intervals must be 1..={MAX_INTERVALS}"));
@@ -673,6 +669,17 @@ pub fn measure_with(
     if run.load.aircraft < 2 {
         return Err("the audited entry needs two aircraft".into());
     }
+    Ok(())
+}
+
+/// As [`measure`], with `fault` put into the measuring path.
+pub fn measure_with(
+    config: &ResponseConfig,
+    dir: &Path,
+    fault: Fault,
+) -> Result<ResponseReport, String> {
+    check_config(config)?;
+    let run = config.run;
     let load = ScaleLoad::new(run.load);
     let addresses = load.addresses();
     let (Some(&first), Some(&other)) = (addresses.first(), addresses.get(1)) else {
@@ -801,20 +808,7 @@ pub fn measure_with(
         }
         samples.push(sample);
     }
-    let mut audit_records = 0u64;
-    if let Some(checkpoint) = crate::runtime::regional_entry_checkpoint(&console.runtime) {
-        oa_audit_log::shell::read_records(&dir.join(AUDIT_FILE), checkpoint, &mut |_| {
-            audit_records += 1;
-        })
-        .map_err(|error| format!("audit file: {error:?}"))?;
-    }
-    let summary = console.log.finish();
-    if let Some(stop) = &summary.stop {
-        return Err(format!(
-            "the log stopped after {} records: {}",
-            stop.records, stop.reason
-        ));
-    }
+    let audit_records = close_log(&console.runtime, console.log, dir)?;
     setups.sort_unstable();
     Ok(ResponseReport {
         variant: run.load.variant.name(),
@@ -832,6 +826,29 @@ pub fn measure_with(
         redraws: crate::runtime::regional_redraw_counts(&console.runtime),
         digests_after: config.digests_after,
     })
+}
+
+/// Counts the records on the entry audit chain and closes the log; the log must not have stopped.
+fn close_log(
+    runtime: &crate::runtime::RegionalRuntime,
+    log: FileLog,
+    dir: &Path,
+) -> Result<u64, String> {
+    let mut audit_records = 0u64;
+    if let Some(checkpoint) = crate::runtime::regional_entry_checkpoint(runtime) {
+        oa_audit_log::shell::read_records(&dir.join(AUDIT_FILE), checkpoint, &mut |_| {
+            audit_records += 1;
+        })
+        .map_err(|error| format!("audit file: {error:?}"))?;
+    }
+    let summary = log.finish();
+    if let Some(stop) = &summary.stop {
+        return Err(format!(
+            "the log stopped after {} records: {}",
+            stop.records, stop.reason
+        ));
+    }
+    Ok(audit_records)
 }
 
 /// Times what the console does with a changed frame before the flip: the copy into the centre of
