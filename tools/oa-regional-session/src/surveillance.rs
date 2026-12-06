@@ -9236,9 +9236,10 @@ mod tests {
         let mut s = surveillance_new(test_model(), test_config(100.0))?;
         let base = 1_893_456_780 * SECOND_NS;
         let mut sequence = 0u64;
-        // An aircraft at 200 m/s east for 20 s, a gap, then two reports 1,500 m north of the line:
-        // the second restarts the filter (a resync), which drops what the session kept of it.
-        for second in (0..=20i64).chain(35..=37) {
+        // An aircraft at 200 m/s east for 20 s, then five reports 1,500 m north of the line: the
+        // tracker refuses four as jumps and restarts its filter at the fifth (a resync), which
+        // drops what the session kept of the aircraft.
+        for second in 0..=25i64 {
             let time = base + (second + 1) * SECOND_NS;
             sequence += 1;
             surveillance_begin(&mut s, time)?;
@@ -9254,18 +9255,19 @@ mod tests {
             {
                 *east_mmps = 200_000;
                 *longitude_e7 = -870_000_000 + (200.0 * second as f64 / 0.008_3) as i32;
-                if second >= 35 {
+                if second >= 21 {
                     *latitude_e7 += 134_893;
                 }
-                if second == 37 {
+                if second == 25 {
                     *vertical_rate_fpm = Some(-19_264);
                 }
             }
             surveillance_event(&mut s, &event)?;
             surveillance_finish(&mut s, None)?;
         }
-        let time = base + 38 * SECOND_NS;
-        assert_eq!(tracker_stats(&s.tracker).resyncs, 1);
+        let time = base + 26 * SECOND_NS;
+        let stats = *tracker_stats(&s.tracker);
+        assert_eq!(stats.resyncs, 1, "{stats:?}");
         assert_eq!(s.baro_seen[&7].source_ns, time);
         assert_eq!(s.fast_rates[&7].source_ns, time);
         Ok(())
