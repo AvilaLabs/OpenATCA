@@ -56,6 +56,18 @@ pub const AF_GROUND_CLOSED: u16 = 256;
 /// radius instead.
 pub const COAST_V_ALLOWANCE_FT: f64 = 100.0;
 
+/// The bound on the vertical rate of an aircraft whose rate is unknown, feet per minute, for a
+/// configuration that has no adaptation of its own (OA-CA-064): above the 99.99th percentile
+/// (9,300) of the rate of altitude change between consecutive reports 4 to 20 s apart on the 17
+/// November 2026 public hour, measured by `regional-nuisance` (run 47627488872). A default, not a
+/// limit of the data ([`MAX_ABS_VRATE_FPM`]).
+pub const DEFAULT_VRATE_BOUND_FPM: f64 = 10_000.0;
+
+/// [`CaTrack::alt_age_ds`] of a track whose altitude time is not known: the greatest age, which
+/// gives the widest span (an unknown-rate pair is then tested horizontally only, as without the
+/// bound).
+pub const ALT_AGE_UNKNOWN_DS: u16 = u16::MAX;
+
 /// Largest altitude magnitude a row may carry, feet; a row beyond it is refused as bad. A
 /// data-sanity bound, so that the vertical solver's stated bounds hold.
 pub const MAX_ABS_ALT_FT: f64 = 1.0e5;

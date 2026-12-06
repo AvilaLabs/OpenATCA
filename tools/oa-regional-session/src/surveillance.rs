@@ -1689,6 +1689,22 @@ fn note_baro_evidence(s: &mut Surveillance, address: u32, source_ns: i64, alt_ft
     }
 }
 
+/// The age at `time_ns` of the newest accepted altitude of `address`, in tenths of a second
+/// rounded up (OA-CA-064). An aircraft with no evidence (none accepted, none kept, or one dated
+/// after `time_ns`) is as old as the count goes, which gives the widest span. Position-only
+/// reports do not make an altitude younger.
+fn altitude_age_ds(s: &Surveillance, address: u32, time_ns: i64) -> u16 {
+    let Some(evidence) = s.baro_seen.get(&address) else {
+        return u16::MAX;
+    };
+    match time_ns.checked_sub(evidence.source_ns) {
+        Some(age) if age >= 0 => {
+            u16::try_from(age.saturating_add(99_999_999) / 100_000_000).unwrap_or(u16::MAX)
+        }
+        _ => u16::MAX,
+    }
+}
+
 /// Drops the evidence older than any consumer accepts at `now_ns`.
 fn prune_baro_evidence(baro_seen: &mut BTreeMap<u32, BaroEvidence>, now_ns: i64) {
     baro_seen.retain(|_, evidence| {
@@ -2678,11 +2694,9 @@ fn degrade_for_development_settings(
     .map_err(|e| format!("conflict-alert development-settings report refused: {e:?}"))
 }
 
-/// The most a track of unknown vertical rate may move toward another aircraft, feet per minute
-/// (OA-CA-064): 10,000, above the 99.99th percentile (9,300) of the rate of altitude change between
-/// consecutive reports 4 to 20 s apart on the 17 November 2026 public hour, measured by
-/// `regional-nuisance`; an adaptation default, not a limit of the data (`MAX_ABS_VRATE_FPM`).
-pub const CA_VRATE_BOUND_FPM: f64 = 10_000.0;
+/// The bound of the regional session: the conflict alert default (`oa_ca::DEFAULT_VRATE_BOUND_FPM`,
+/// OA-CA-064).
+pub const CA_VRATE_BOUND_FPM: f64 = oa_ca::DEFAULT_VRATE_BOUND_FPM;
 
 fn default_regional_volume() -> Volume {
     // Synthetic development settings, retained in the run manifest. They are not FAA minima.
@@ -4003,10 +4017,7 @@ fn append_current_track_row(
         vrate_fpm: ca_rate,
         flags: ca_flags,
         ground: ground_state_for_track(&s.ground_transitions, address, time_ns),
-        alt_age_ds: u16::try_from(
-            ((time_ns - source_ns).max(0) / 100_000_000).min(i64::from(u16::MAX)),
-        )
-        .unwrap_or(u16::MAX),
+        alt_age_ds: altitude_age_ds(s, address, time_ns),
     });
     if s.msaw.is_some() {
         append_msaw_track(s, time_ns, address, row, radius, prepared)?;
@@ -8550,6 +8561,93 @@ mod tests {
                 assert_eq!((ca, msaw), (-600.0, -600.0));
             }
         }
+    }
+
+    // REQ: OA-CA-064
+    #[test]
+    fn the_age_of_the_altitude_is_that_of_the_altitude_not_of_the_newest_report(
+    ) -> Result<(), String> {
+        let mut s = surveillance_new(test_model(), test_config(100.0))?;
+        let base = 1_893_456_780 * SECOND_NS;
+        for second in 1..=2i64 {
+            let time = base + second * SECOND_NS;
+            surveillance_begin(&mut s, time)?;
+            let mut event = position(time, time, 7, u64::try_from(second).map_err(|_| "second")?);
+            event.identity.flight_gufi = 7;
+            surveillance_event(&mut s, &event)?;
+            surveillance_finish(&mut s, None)?;
+        }
+        // Position-only reports (no altitude, no rate) every second to second 40.
+        for second in 3..=40i64 {
+            let time = base + second * SECOND_NS;
+            surveillance_begin(&mut s, time)?;
+            let mut event = position(time, time, 7, u64::try_from(second).map_err(|_| "second")?);
+            if let EventKind::Position {
+                altitude_ft,
+                vertical_rate_fpm,
+                ..
+            } = &mut event.kind
+            {
+                *altitude_ft = None;
+                *vertical_rate_fpm = None;
+            }
+            surveillance_event(&mut s, &event)?;
+            surveillance_finish(&mut s, None)?;
+        }
+        // The tracker's newest report is the 40 s one; the altitude is that of 2 s.
+        assert_eq!(tracker_newest_update_ns(&s.tracker), base + 40 * SECOND_NS);
+        assert_eq!(altitude_age_ds(&s, 7, base + 40 * SECOND_NS), 380);
+        // Rounded up to the tenth, never down, and zero only at the altitude's own time.
+        assert_eq!(altitude_age_ds(&s, 7, base + 2 * SECOND_NS), 0);
+        assert_eq!(altitude_age_ds(&s, 7, base + 2 * SECOND_NS + 1), 1);
+        assert_eq!(
+            altitude_age_ds(&s, 7, base + 2 * SECOND_NS + 100_000_000),
+            1
+        );
+        assert_eq!(
+            altitude_age_ds(&s, 7, base + 2 * SECOND_NS + 100_000_001),
+            2
+        );
+        // An aircraft with no accepted altitude, or one dated later than the frame, is as old as
+        // the count goes, and so is one older than the count.
+        assert_eq!(altitude_age_ds(&s, 8, base + 40 * SECOND_NS), u16::MAX);
+        assert_eq!(altitude_age_ds(&s, 7, base + SECOND_NS), u16::MAX);
+        let limit = base + 2 * SECOND_NS + 65_535 * 100_000_000;
+        assert_eq!(altitude_age_ds(&s, 7, limit), 65_535);
+        assert_eq!(altitude_age_ds(&s, 7, limit + 1), u16::MAX);
+        // The row built for the frame carries it.
+        let newest = [LiveRow {
+            address: 7,
+            order: 0,
+            newest_ns: base + 40 * SECOND_NS,
+        }];
+        let row = rate_row(O_HAS_ALT, -600.0, 180.0);
+        let mut out = output_new(1);
+        oa_track::output_push(&mut out, &row);
+        let mut prepared = PreparedFrameRows {
+            snapshot: output_new(1),
+            ca_rows: Vec::new(),
+            tracks: Vec::new(),
+            flags: Vec::new(),
+            msaw_rows: Vec::new(),
+            msaw_altitude_source_unknown: 0,
+            ca_rate_unknown_rows: 0,
+            msaw_rate_unknown_rows: 0,
+            duplicate_rows_replaced: 0,
+            live_without_row: Vec::new(),
+            live_now: Vec::new(),
+        };
+        append_current_track_row(
+            &s,
+            base + 40 * SECOND_NS,
+            &out,
+            &newest,
+            7,
+            0,
+            &mut prepared,
+        )?;
+        assert_eq!(prepared.ca_rows[0].alt_age_ds, 380);
+        Ok(())
     }
 
     // A horizontal resync where the altitude also jumped restarts the vertical channel: the row
