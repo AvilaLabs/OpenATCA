@@ -36,17 +36,46 @@ impl Rig {
     /// The next message of `kind`, the next number, at source time `next` ms.
     fn send(&mut self, kind: Kind) -> NamFlightResult {
         let number = self.next;
+        self.send_for(kind, context(i64::from(number), 100 + number))
+    }
+
+    /// The next message of `kind` for the plan `context` names.
+    fn send_for(&mut self, kind: Kind, context: NamFlightContext) -> NamFlightResult {
+        let message = message(kind, self.next);
+        self.send_message(message, context)
+    }
+
+    /// `message`, given the next number, for the plan `context` names.
+    fn send_message(&mut self, mut message: Message, context: NamFlightContext) -> NamFlightResult {
+        message.header.id.number = self.next;
         self.next += 1;
-        receive(
+        let bytes = frame(&encode(&message).expect("encodes")).expect("frames");
+        let (session, applied) = nam_flight_receive(
             &mut self.runtime,
             &mut self.flights,
             &mut self.routes,
             &mut self.ingress,
-            kind,
-            number,
-            context(i64::from(number), 100 + number),
+            &bytes,
+            u64::from(message.header.id.number) + 2,
+            context,
             &self.model,
+            &[],
+            Profile::Core,
         )
+        .expect("normal NAM ingress path");
+        assert!(session.accepted.is_some());
+        applied.expect("session token reaches flight application")
+    }
+
+    /// An EST whose Field 14 is replaced.
+    fn est_with(point: &str, time: Hhmm, cleared: model::Cleared) -> Message {
+        let mut est = message(Kind::Est, 1);
+        let field = est.f14.as_mut().expect("EST Field 14");
+        field.point = point.into();
+        field.time = time;
+        field.cleared = cleared;
+        field.crossing = None;
+        est
     }
 
     fn estimate(&self) -> Option<BoundaryEstimate> {
@@ -62,7 +91,10 @@ fn point_text(estimate: &BoundaryEstimate) -> &str {
 #[test]
 fn an_est_is_kept_with_its_exact_data_and_changes_no_flight_route_or_plan() {
     let mut rig = Rig::new();
-    assert!(rig.send(Kind::Fpl).applied);
+    {
+        let r = rig.send(Kind::Fpl);
+        assert!(r.applied, "{:?}", r.rejection);
+    }
     let plans = rig.runtime.plans.clone();
     let report = crate::flight::flight_driver_report(&rig.flights);
     let revisions = rig.routes.revisions.len();
@@ -99,7 +131,10 @@ fn an_est_is_kept_with_its_exact_data_and_changes_no_flight_route_or_plan() {
 #[test]
 fn a_later_est_or_abi_replaces_the_estimate_of_the_plan() {
     let mut rig = Rig::new();
-    assert!(rig.send(Kind::Fpl).applied);
+    {
+        let r = rig.send(Kind::Fpl);
+        assert!(r.applied, "{:?}", r.rejection);
+    }
     assert!(rig.send(Kind::Est).applied);
     assert!(rig.send(Kind::Abi).applied);
     let kept = rig.estimate().expect("the estimate is kept");
@@ -133,7 +168,10 @@ fn an_estimate_for_an_unknown_or_cancelled_plan_is_refused_and_a_cancel_ends_it(
     assert_eq!(none.rejection, Some(NamFlightReject::UnknownPlan));
     assert_eq!(none.reply.header.kind, Kind::Lrm);
     assert_eq!(nam_flight_estimate_count(&rig.runtime), 0);
-    assert!(rig.send(Kind::Fpl).applied);
+    {
+        let r = rig.send(Kind::Fpl);
+        assert!(r.applied, "{:?}", r.rejection);
+    }
     assert!(rig.send(Kind::Abi).applied);
     assert!(rig.estimate().is_some());
     // A cancel takes the estimate with the plan, and a later one is refused.
@@ -175,7 +213,10 @@ fn an_estimate_without_a_field_14_or_with_a_point_too_long_is_refused_and_one_th
 #[test]
 fn an_est_out_of_order_is_refused_and_leaves_the_estimate_as_it_was() {
     let mut rig = Rig::new();
-    assert!(rig.send(Kind::Fpl).applied);
+    {
+        let r = rig.send(Kind::Fpl);
+        assert!(r.applied, "{:?}", r.rejection);
+    }
     assert!(rig.send(Kind::Abi).applied);
     let before = rig.estimate();
     // The same number again is a duplicate to the session and is not applied.
@@ -230,4 +271,210 @@ fn the_same_messages_give_the_same_estimate_replies_and_checkpoint() {
     let mut bare = Rig::new();
     bare.send(Kind::Fpl);
     assert_eq!(run().2, bare.runtime.plans);
+}
+
+fn other_plan(number: u16) -> NamFlightContext {
+    capacity_context(1, i64::from(number), 100 + number)
+}
+
+fn other_key() -> FlightKey {
+    capacity_context(1, 0, 0).key
+}
+
+fn other_plan_id() -> [u8; 12] {
+    capacity_context(1, 0, 0).plan_id
+}
+
+fn hhmm(hour: u8, minute: u8) -> Hhmm {
+    Hhmm { hour, minute }
+}
+
+// REQ: OA-NAM-040
+#[test]
+fn two_plans_keep_their_own_estimates_through_replace_and_cancel_of_one() {
+    let mut rig = Rig::new();
+    {
+        let r = rig.send(Kind::Fpl);
+        assert!(r.applied, "{:?}", r.rejection);
+    }
+    let n = rig.next;
+    assert!(rig.send_for(Kind::Fpl, other_plan(n)).applied);
+    let level = |n| model::Cleared::Level(model::Level::FlightLevel(n));
+    let n = rig.next;
+    let a = rig.send_message(
+        Rig::est_with("AAA", hhmm(10, 1), level(310)),
+        context(i64::from(n), 100 + n),
+    );
+    assert!(a.applied);
+    let n = rig.next;
+    let b = rig.send_message(Rig::est_with("BBB", hhmm(11, 2), level(330)), other_plan(n));
+    assert!(b.applied);
+    let b_est = || nam_flight_estimate(&rig.runtime, other_key(), other_plan_id());
+    assert_eq!(nam_flight_estimate_count(&rig.runtime), 2);
+    assert_eq!(
+        rig.estimate().map(|e| e.point_text().to_owned()),
+        Some("AAA".into())
+    );
+    assert_eq!(
+        b_est().map(|e| e.point_text().to_owned()),
+        Some("BBB".into())
+    );
+    // An estimate for the first plan replaces only its own.
+    let before_b = b_est();
+    let n = rig.next;
+    assert!(
+        rig.send_message(
+            Rig::est_with("CCC", hhmm(12, 3), level(350)),
+            context(i64::from(n), 100 + n)
+        )
+        .applied
+    );
+    assert_eq!(
+        rig.estimate().map(|e| e.point_text().to_owned()),
+        Some("CCC".into())
+    );
+    assert_eq!(rig.estimate().map(|e| e.time), Some(hhmm(12, 3)));
+    assert_eq!(
+        nam_flight_estimate(&rig.runtime, other_key(), other_plan_id()),
+        before_b
+    );
+    assert_eq!(nam_flight_estimate_count(&rig.runtime), 2);
+    // A cancel of the first plan takes only its estimate.
+    assert!(rig.send(Kind::Cnl).applied);
+    assert_eq!(rig.estimate(), None);
+    assert_eq!(
+        nam_flight_estimate(&rig.runtime, other_key(), other_plan_id()),
+        before_b
+    );
+    assert_eq!(nam_flight_estimate_count(&rig.runtime), 1);
+    // The second plan's estimate is not reachable through the first plan's identity.
+    assert_eq!(
+        nam_flight_estimate(&rig.runtime, GUFI_KEY(), other_plan_id()),
+        None
+    );
+    assert_eq!(nam_flight_estimate(&rig.runtime, other_key(), PLAN), None);
+}
+
+// REQ: OA-NAM-040
+#[test]
+fn a_block_level_and_a_crossing_are_kept_exactly_for_est_and_abi() {
+    let mut rig = Rig::new();
+    {
+        let r = rig.send(Kind::Fpl);
+        assert!(r.applied, "{:?}", r.rejection);
+    }
+    let mut est = Rig::est_with(
+        "HML",
+        hhmm(20, 42),
+        model::Cleared::Block {
+            flight_level: true,
+            low: 300,
+            high: 350,
+        },
+    );
+    est.f14.as_mut().expect("EST Field 14").crossing =
+        Some((model::Level::FlightLevel(310), model::Condition::AtOrAbove));
+    let context = context(2, 102);
+    assert!(rig.send_message(est, context).applied);
+    let kept = rig.estimate().expect("kept");
+    assert_eq!(
+        kept.cleared,
+        model::Cleared::Block {
+            flight_level: true,
+            low: 300,
+            high: 350
+        }
+    );
+    assert_eq!(
+        kept.crossing,
+        Some((model::Level::FlightLevel(310), model::Condition::AtOrAbove))
+    );
+    assert_eq!((kept.kind, kept.number), (Kind::Est, 2));
+    let mut abi = message(Kind::Abi, 1);
+    abi.f14.as_mut().expect("ABI Field 14").crossing =
+        Some((model::Level::Altitude(120), model::Condition::AtOrBelow));
+    assert!(rig.send_message(abi, self::context(3, 103)).applied);
+    let kept = rig.estimate().expect("kept");
+    assert_eq!(
+        kept.crossing,
+        Some((model::Level::Altitude(120), model::Condition::AtOrBelow))
+    );
+    assert_eq!((kept.kind, kept.number), (Kind::Abi, 3));
+}
+
+// REQ: OA-NAM-040
+#[test]
+fn a_point_the_codec_refuses_never_reaches_the_estimate_and_an_invalid_context_is_refused() {
+    let mut rig = Rig::new();
+    {
+        let r = rig.send(Kind::Fpl);
+        assert!(r.applied, "{:?}", r.rejection);
+    }
+    assert!(rig.send(Kind::Est).applied);
+    let before = rig.estimate().expect("kept");
+    // A point of 17 characters is refused by the NAM codec before any session can deliver it, so
+    // the held estimate is as it was. (`from_message` also refuses it, tested above.)
+    let mut long = message(Kind::Est, rig.next);
+    long.f14.as_mut().expect("EST Field 14").point = "A".repeat(MAX_POINT_TEXT + 1);
+    assert_eq!(
+        encode(&long).map_err(|error| error.kind),
+        Err(oa_nam::ErrorKind::BoundaryPoint)
+    );
+    assert_eq!(rig.estimate(), Some(before));
+    // An EST with an invalid flight context is refused with a correlated LRM and keeps it too.
+    let mut bad = context(10, 301);
+    bad.key.gufi = 0;
+    let result = rig.send_for(Kind::Est, bad);
+    assert!(!result.applied);
+    assert_eq!(
+        result.rejection,
+        Some(NamFlightReject::MissingOrInvalidContext)
+    );
+    assert_eq!(result.reply.header.kind, Kind::Lrm);
+    assert_eq!(
+        result.reply.header.reference.map(|id| id.number),
+        Some(rig.next - 1)
+    );
+    assert_eq!(rig.estimate(), Some(before));
+}
+
+// REQ: OA-NAM-040
+#[test]
+fn a_chg_of_the_route_or_the_estimate_drops_the_estimate_and_any_other_chg_keeps_it() {
+    // A CHG of the callsign only, and a CHG of the estimate (Field 14) only.
+    let chg_of = |amended: &[u8]| {
+        let mut chg = parse(amended).expect("CHG parses");
+        chg.header.id = message(Kind::Chg, 1).header.id;
+        chg
+    };
+    let callsign =
+        || chg_of(b"(CHGKZMP/CZWG776KZMP/CZWG603-AAL72-KSEA2042-CYOW-RMK/TEXT-07/AAL73)");
+    let estimate =
+        || chg_of(b"(CHGKZMP/CZWG776KZMP/CZWG603-AAL72-KSEA2042-CYOW-RMK/TEXT-14/HML/2042F350)");
+    // The fixture CHG amends Field 15.
+    let mut rig = Rig::new();
+    {
+        let r = rig.send(Kind::Fpl);
+        assert!(r.applied, "{:?}", r.rejection);
+    }
+    assert!(rig.send(Kind::Est).applied);
+    assert!(rig.estimate().is_some());
+    assert!(rig.send(Kind::Chg).applied);
+    assert_eq!(rig.estimate(), None, "a route change drops it");
+    assert_eq!(nam_flight_estimate_count(&rig.runtime), 0);
+    // The next EST refreshes it.
+    assert!(rig.send(Kind::Est).applied);
+    assert!(rig.estimate().is_some());
+    // A CHG of Field 14 drops it.
+    let result = rig.send_message(estimate(), context(20, 120));
+    assert!(result.applied, "{:?}", result.rejection);
+    assert_eq!(rig.estimate(), None, "an estimate change drops it");
+    // A CHG of anything else keeps it.
+    assert!(rig.send(Kind::Est).applied);
+    let held = rig.estimate();
+    assert!(held.is_some());
+    let result = rig.send_message(callsign(), context(30, 130));
+    assert!(result.applied, "{:?}", result.rejection);
+    assert_eq!(rig.estimate(), held, "another change keeps it");
+    assert_eq!(nam_flight_estimate_count(&rig.runtime), 1);
 }

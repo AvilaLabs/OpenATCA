@@ -4998,6 +4998,18 @@
       "id": "NAM-MIS-NOT-CONSUMED",
       "revisit": true,
       "detail": "A NAM MIS (miscellaneous text for the controller) is refused with the manual-coordination LRM like every kind the adapter does not take, so its text is not shown to anyone. Revisit after 0.1.0: carry it to a controller-visible notice row. Mitigates HZ-FLIGHTDATA-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-ABI-AFTER-HANDOVER-STORED",
+      "revisit": true,
+      "detail": "An ABI (advance boundary information) is meant for the receiving centre before handover, but the NAM flight runtime holds no handover state, so OA-NAM-040 stores an ABI for any held plan even after the flight has been handed over. Revisit after 0.1.0: refuse or ignore an ABI once the plan's flight is handed over. Mitigates HZ-FLIGHTDATA-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-ESTIMATE-NO-DATE",
+      "revisit": true,
+      "detail": "The boundary estimate time of OA-NAM-040 is an hour and minute as the message wrote it, with no date and no midnight context, so an estimate across midnight or one that is a day old cannot be told from a current one. Revisit after 0.1.0: resolve it against the receipt time and expire it. Mitigates HZ-FLIGHTDATA-001 when closed."
     }
   ],
   "hazards": [

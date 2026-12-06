@@ -57,6 +57,18 @@ impl BoundaryEstimate {
     }
 }
 
+/// Whether a CHG makes the held estimate stale. A change of the route (Field 15, which carries the
+/// level) or of the estimate data itself (Field 14) does, and the next EST refreshes it; any other
+/// change keeps it.
+pub(super) fn change_makes_stale(message: &Message) -> bool {
+    message.f22.iter().any(|amendment| {
+        matches!(
+            amendment.data,
+            model::AmendData::F15(_) | model::AmendData::F14(_)
+        )
+    })
+}
+
 /// One plan's estimate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct EstimateRow {

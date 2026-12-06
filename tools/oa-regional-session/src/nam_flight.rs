@@ -534,6 +534,9 @@ pub fn nam_flight_apply(
                     }
                 }
             }
+            if estimate::change_makes_stale(message) {
+                runtime.drop_estimate(context.key, context.plan_id);
+            }
         }
         Kind::Cnl => {
             if let Some(index) = plan_index {

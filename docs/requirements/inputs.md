@@ -1484,11 +1484,17 @@ raw bytes. The decisions where the specification leaves room are listed in the `
   ends it. A point that is empty or longer than 16 bytes, or a message with no Field 14, is refused as malformed. An
   accepted delivery gives a correlated LAM. An estimate changes no flight, route revision or filed plan, and is copied
   with the runtime at a checkpoint; the same messages give the same estimate and the same replies. The estimate is read
-  through `nam_flight_estimate`; nothing on the scope shows it yet.
+  through `nam_flight_estimate`; nothing on the scope shows it yet. A CHG that amends Field 15 (the route and its
+  level) or Field 14 drops the plan's estimate, because it is then stale and the next EST refreshes it; a CHG that
+  amends neither keeps it. Two plans with different keys and plan IDs keep their own estimates, and a replace or a
+  cancel of one leaves the other's as it was.
   - **Tests.** `tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs`.
   - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries NAM-ESTIMATE-NOT-SHOWN,
     NAM-ABI-AMENDMENTS-NOT-APPLIED and NAM-MIS-NOT-CONSUMED). The estimate is not read by any display or probe, the
-    Field 22 amendments of an ABI are not applied, and a MIS is refused like any kind the adapter does not take.
+    Field 22 amendments of an ABI are not applied, and a MIS is refused like any kind the adapter does not take. Two
+    further holes (`revisit: true`, NAM-ABI-AFTER-HANDOVER-STORED and NAM-ESTIMATE-NO-DATE) record that an ABI is
+    stored after the flight has been handed over, because the runtime holds no handover state yet, and that the
+    estimate time is an hour and minute with no date or midnight context.
 
 ## ACC-to-ACC framed-byte peer fixture (A7)
 - **OA-A7-001** Two active facility sessions exchange Rev G RTI, RLA, RTA and LAM messages through
