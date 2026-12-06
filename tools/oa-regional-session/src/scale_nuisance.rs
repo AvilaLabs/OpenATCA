@@ -142,7 +142,18 @@ pub fn run_clip_probed(
     let why_path = std::env::var_os("OA_CA_WHY");
     let mut why = String::from("addr_a\taddr_b\tstart_s\talt_a\talt_b\trate_a\trate_b\tage_a_ds\tage_b_ds\tbound_a\tbound_b\tflags_a\tflags_b\trq4_a\trq4_b\twould2k\twould3k\twould4k\twould6k\twould8k\n");
     if why_path.is_some() {
-        crate::runtime::regional_ca_why_enable(&mut runtime);
+        let watch: Vec<(u32, u32)> = std::env::var("OA_CA_WATCH")
+            .unwrap_or_default()
+            .split(';')
+            .filter_map(|p| {
+                let (a, b) = p.split_once(',')?;
+                Some((
+                    u32::from_str_radix(a, 16).ok()?,
+                    u32::from_str_radix(b, 16).ok()?,
+                ))
+            })
+            .collect();
+        crate::runtime::regional_ca_why_enable(&mut runtime, &watch);
     }
     let mut previous_rows = 0u64;
     let mut index = 0u32;

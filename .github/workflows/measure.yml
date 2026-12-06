@@ -292,6 +292,7 @@ jobs:
         env:
           CLIP: ${{ steps.real-hour.outputs.clip }}
           OA_CA_WHY: nuisance-why.tsv
+          OA_CA_WATCH: 'a5579d,ab62b1;a6361f,a76d37;ae0078,ae0081;ad0f1e,12b290e'
         run: |
           set -euo pipefail
           probe=()

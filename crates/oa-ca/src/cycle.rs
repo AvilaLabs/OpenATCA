@@ -548,6 +548,26 @@ fn evaluate(
             }
         }
         st.why_alt = would;
+        let (wa, wb) = if oi.addr <= oj.addr {
+            (oi.addr, oj.addr)
+        } else {
+            (oj.addr, oi.addr)
+        };
+        if st.why_watch.contains(&(wa, wb)) {
+            let (a, b) = if oi.addr <= oj.addr {
+                (oi, oj)
+            } else {
+                (oj, oi)
+            };
+            let mut would = would;
+            would[0] = predicted.is_some();
+            st.why.push(crate::state::WhyRec {
+                a,
+                b,
+                start_ns: t_ns,
+                would,
+            });
+        }
     }
     let Some(p) = predicted else {
         return true;

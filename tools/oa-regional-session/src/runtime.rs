@@ -3240,8 +3240,8 @@ pub fn regional_ca_run_settings(runtime: &RegionalRuntime) -> surveillance::CaRu
 }
 
 /// Scratch measurement (not for merge).
-pub fn regional_ca_why_enable(runtime: &mut RegionalRuntime) {
-    surveillance::surveillance_ca_why_enable(&mut runtime.surveillance);
+pub fn regional_ca_why_enable(runtime: &mut RegionalRuntime, watch: &[(u32, u32)]) {
+    surveillance::surveillance_ca_why_enable(&mut runtime.surveillance, watch);
 }
 
 /// Scratch measurement (not for merge).

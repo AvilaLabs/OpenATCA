@@ -94,6 +94,7 @@ pub struct CaState {
     pub(crate) why_on: bool,
     pub(crate) why: Vec<WhyRec>,
     pub(crate) why_alt: [bool; 5],
+    pub(crate) why_watch: Vec<(u32, u32)>,
 }
 
 /// Scratch measurement: the two tracks of an alert at its first cycle, and whether the pair would
@@ -107,8 +108,9 @@ pub struct WhyRec {
 }
 
 /// Turns the scratch measurement on.
-pub fn ca_why_enable(st: &mut CaState) {
+pub fn ca_why_enable(st: &mut CaState, watch: &[(u32, u32)]) {
     st.why_on = true;
+    st.why_watch = watch.to_vec();
 }
 
 /// Takes the records made since the last call.
@@ -150,6 +152,7 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         why_on: state.why_on,
         why: state.why.clone(),
         why_alt: state.why_alt,
+        why_watch: state.why_watch.clone(),
     })
 }
 
@@ -393,6 +396,7 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
         why_on: false,
         why: Vec::new(),
         why_alt: [false; 5],
+        why_watch: Vec::new(),
     })
 }
 

@@ -2737,8 +2737,8 @@ pub fn regional_ca_config(profile: SurveillanceProfile, preset: Option<&CaPreset
 }
 
 /// Scratch measurement (not for merge): turns on the record of why each alert opened.
-pub fn surveillance_ca_why_enable(s: &mut Surveillance) {
-    oa_ca::ca_why_enable(&mut s.ca);
+pub fn surveillance_ca_why_enable(s: &mut Surveillance, watch: &[(u32, u32)]) {
+    oa_ca::ca_why_enable(&mut s.ca, watch);
 }
 
 /// Scratch measurement (not for merge): the records made since the last call.
