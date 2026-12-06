@@ -40,7 +40,10 @@ use oa_scope_replay::frame::{
     ReplayConfig, ReplaySafety,
 };
 use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
-use oa_scope_replay::store::{store_add_output, store_drop_unused, store_finish, store_reset};
+use oa_scope_replay::store::{
+    callsigns_len, callsigns_remove, callsigns_retain, callsigns_set, store_add_output,
+    store_drop_unused, store_finish, store_reset,
+};
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_live_iter,
@@ -445,6 +448,9 @@ pub struct Surveillance {
     tracks_dropped_in_outage: u64,
     baro_table_full: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
+    /// The callsign each displayed track last reported, as the scope's targets read it; kept
+    /// current by [`sync_scope_callsigns`] and not part of a checkpoint.
+    scope_callsigns: Callsigns,
     /// The altitude conformance memory of each track with an assigned or interim altitude, by
     /// address and never more than the profile's track capacity; an entry goes with its track, so
     /// a slot the tracker reuses starts from nothing.
@@ -925,6 +931,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
         track_callsigns: source.track_callsigns.clone(),
+        scope_callsigns: Callsigns::default(),
         alt_conform: source.alt_conform.clone(),
         alt_raised: source.alt_raised.clone(),
         notice_alt: source.notice_alt.clone(),
@@ -1920,6 +1927,7 @@ pub fn surveillance_new_with_profile_and_ca(
         tracks_dropped_in_outage: 0,
         baro_table_full: 0,
         track_callsigns: BTreeMap::new(),
+        scope_callsigns: Callsigns::default(),
         alt_conform: BTreeMap::new(),
         alt_raised: BTreeMap::new(),
         notice_alt: Vec::new(),
@@ -4401,6 +4409,30 @@ fn check_displayed_tracks_scan(
     Ok(())
 }
 
+/// Brings the scope's callsign table to what each track last reported: the callsign of the track's
+/// newest report, and none (so the block shows the address) when the track's newest report had
+/// none or the evidence is older than it, which is what a callsign the address stopped sending
+/// leaves behind. Allocates only for an address new to the table.
+fn sync_scope_callsigns(
+    table: &mut Callsigns,
+    evidence: &BTreeMap<u32, TrackCallsignEvidence>,
+    tracks: &[ObservedTrack],
+) {
+    for track in tracks {
+        match evidence
+            .get(&track.address)
+            .filter(|held| held.source_ns == track.newest_source_ns)
+        {
+            Some(held) => callsigns_set(table, track.address, held.source_ns, held.callsign),
+            None => callsigns_remove(table, track.address),
+        }
+    }
+    if callsigns_len(table) > tracks.len().saturating_mul(2).saturating_add(64) {
+        let live: std::collections::BTreeSet<u32> = tracks.iter().map(|t| t.address).collect();
+        callsigns_retain(table, |address| live.contains(&address));
+    }
+}
+
 /// The scope frame of the observed tracks: the targets of `store`, the safety layer, the
 /// ownership line and the `ALT` tags of the frame's altitude deviations.
 fn build_scope(
@@ -4411,7 +4443,8 @@ fn build_scope(
     ca_inhibited: &[u32],
 ) -> Result<oa_scope_replay::frame::FrameInfo, String> {
     let prepare_mark = stage_clock::enter(Stage::ScopePrepare);
-    let convert = replay_prepare(&mut s.scope, store, &Callsigns::default(), context.time_ns);
+    sync_scope_callsigns(&mut s.scope_callsigns, &s.track_callsigns, context.tracks);
+    let convert = replay_prepare(&mut s.scope, store, &s.scope_callsigns, context.time_ns);
     stage_clock::leave(prepare_mark);
     let marks_mark = stage_clock::enter(Stage::ScopeMarks);
     let mut scene = if context.include_surveillance {
@@ -7219,6 +7252,110 @@ fn block_size(group: &BlockGroup) -> (i32, i32) {
     )
 }
 
+/// The leader lines of a list by the cell their start lies in, built when a block first moves.
+struct LeaderIndex {
+    cells: BTreeMap<(i32, i32), Vec<usize>>,
+}
+
+/// Cell side of [`LeaderIndex`], 1/16 pixel (32 px).
+const LEADER_CELL: i32 = 16 * 32;
+/// A block's own leader line starts this far from its symbol centre (the traffic build's leader
+/// start), pixels, within a pixel of rounding.
+const LEADER_START_FROM_SYMBOL_PX: f64 = 8.0;
+
+impl LeaderIndex {
+    fn new(list: &DisplayList) -> Self {
+        let mut cells: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
+        for (row, &layer) in list.lines.layer.iter().enumerate() {
+            if layer != oa_display::core::traffic::LAYER_LEADER {
+                continue;
+            }
+            if let (Some(&x), Some(&y)) = (list.lines.x0.get(row), list.lines.y0.get(row)) {
+                cells
+                    .entry((x.div_euclid(LEADER_CELL), y.div_euclid(LEADER_CELL)))
+                    .or_default()
+                    .push(row);
+            }
+        }
+        Self { cells }
+    }
+
+    /// The leader line of the block of `group`: it starts about [`LEADER_START_FROM_SYMBOL_PX`]
+    /// from the symbol centre and ends at the block's current (unmoved) box.
+    fn find(&self, list: &DisplayList, group: &BlockGroup) -> Option<usize> {
+        let (cx, cy) = group.center;
+        let (kx, ky) = (cx.div_euclid(LEADER_CELL), cy.div_euclid(LEADER_CELL));
+        let near_box = |(x, y): (i32, i32)| {
+            let b = group.original;
+            let gap = |p: i32, lo: i32, hi: i32| (lo * 16 - p).max(p - hi * 16).max(0);
+            oa_math::hypot(f64::from(gap(x, b.x0, b.x1)), f64::from(gap(y, b.y0, b.y1)))
+                <= 6.0 * 16.0
+        };
+        for x in kx - 1..=kx + 1 {
+            for y in ky - 1..=ky + 1 {
+                for &row in self.cells.get(&(x, y)).into_iter().flatten() {
+                    let (Some(&x0), Some(&y0), Some(&x1), Some(&y1)) = (
+                        list.lines.x0.get(row),
+                        list.lines.y0.get(row),
+                        list.lines.x1.get(row),
+                        list.lines.y1.get(row),
+                    ) else {
+                        continue;
+                    };
+                    let from = oa_math::hypot(f64::from(x0 - cx), f64::from(y0 - cy)) / 16.0;
+                    if (from - LEADER_START_FROM_SYMBOL_PX).abs() <= 1.0 && near_box((x1, y1)) {
+                        return Some(row);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// After a block moved, runs its leader line from the symbol to the moved block: it starts at the
+/// leader's start distance from the symbol centre on the way to the nearest point of the block's
+/// box and ends there. A block within that distance of its symbol needs no line, so the line is
+/// drawn at that point with no length. A block with no leader line of its own gets none.
+fn reattach_leader(
+    list: &mut DisplayList,
+    index: &mut Option<LeaderIndex>,
+    group: &BlockGroup,
+    moved: TextBounds,
+) {
+    let index = index.get_or_insert_with(|| LeaderIndex::new(list));
+    let Some(row) = index.find(list, group) else {
+        return;
+    };
+    let (cx, cy) = group.center;
+    let near = (
+        cx.clamp(moved.x0 * 16, moved.x1 * 16),
+        cy.clamp(moved.y0 * 16, moved.y1 * 16),
+    );
+    let (dx, dy) = (f64::from(near.0 - cx), f64::from(near.1 - cy));
+    let length = oa_math::hypot(dx, dy);
+    let start_16 = LEADER_START_FROM_SYMBOL_PX * 16.0;
+    let from = if length <= start_16 {
+        near
+    } else {
+        let k = start_16 / length;
+        (
+            cx + oa_ieee::round(dx * k) as i32,
+            cy + oa_ieee::round(dy * k) as i32,
+        )
+    };
+    for (column, value) in [
+        (&mut list.lines.x0, from.0),
+        (&mut list.lines.y0, from.1),
+        (&mut list.lines.x1, near.0),
+        (&mut list.lines.y1, near.1),
+    ] {
+        if let Some(slot) = column.get_mut(row) {
+            *slot = value;
+        }
+    }
+}
+
 fn declutter_blocks(
     list: &mut DisplayList,
     pass: &BlockPass<'_>,
@@ -7258,6 +7395,7 @@ fn declutter_blocks(
     masks.reserve(groups.len());
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
+    let mut leaders: Option<LeaderIndex> = None;
     *counts = BlockCounts::default();
     #[cfg(test)]
     let mut grid_dead_reused = 0usize;
@@ -7329,6 +7467,9 @@ fn declutter_blocks(
                         .ok_or("shortened data block count overflow")?;
                 }
                 let bounds = block_bounds(list, start, shown_end)?;
+                if chosen != group.original {
+                    reattach_leader(list, &mut leaders, &group, bounds);
+                }
                 yielded = yielded
                     .checked_add(yield_map_labels_in_bounds(
                         list,
@@ -12150,6 +12291,173 @@ mod tests {
             &mut groups,
             first_after,
         );
+    }
+
+    // Two full blocks that overlap are laid out apart; each leader line must then run from its own
+    // symbol to the block's new place (it used to stay where the block was drawn first, joined to
+    // nothing). Derivation: the leader starts 8 px from the symbol centre on the way to the block's
+    // box and ends on the box, so its end is within a pixel of the box and its start 8 px out.
+    // REQ: OA-DSP-100
+    #[test]
+    fn a_moved_block_keeps_a_leader_line_from_its_symbol_to_it() {
+        use oa_display::core::list::{list_new, ListCaps};
+        use oa_display::core::project::projection_new;
+        use oa_display::core::traffic::{
+            build_traffic, caps_add, targets_new, targets_push, traffic_caps, Target,
+            IDENT_UNKNOWN, LAYER_LEADER, NO_IDENT, NO_REACQ, NO_U16,
+        };
+        let projection = projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 104)
+            .expect("synthetic 180 NM view");
+        let mut targets = targets_new(2).expect("two target slots");
+        for (address, latitude, callsign) in [
+            (0x123456, 410_000_000, *b"UAL001\0\0"),
+            (0x123457, 410_000_100, *b"UAL002\0\0"),
+        ] {
+            let target = Target {
+                lat_e7: latitude,
+                lon_e7: -870_000_000,
+                alt_ft: 20_000,
+                addr: address,
+                ident_age_s: u32::MAX,
+                r95_m: f32::NAN,
+                trail: [(0, 0); oa_display::core::traffic::MAX_TRAIL],
+                callsign,
+                track_ddeg: NO_U16,
+                gs_dkt: NO_U16,
+                reacq_age_s: NO_REACQ,
+                meas_age_s: 0,
+                ident: NO_IDENT,
+                flags: 0,
+                vrate_fpm: 0,
+                trail_len: 0,
+                ident_state: IDENT_UNKNOWN,
+            };
+            targets_push(&mut targets, &target).expect("well-formed target");
+        }
+        let style = TrafficStyle {
+            leader_len: 1,
+            ..DEFAULT_STYLE
+        };
+        let caps = caps_add(
+            &traffic_caps(2, &style).expect("traffic list capacity"),
+            &ListCaps {
+                lines: 0,
+                rects: 0,
+                circles: 0,
+                polylines: 0,
+                poly_vertices: 0,
+                texts: 0,
+                text_bytes: 0,
+            },
+        )
+        .expect("capacity");
+        let mut list = list_new(caps).expect("bounded display list");
+        build_traffic(&mut list, &projection, &oa_geo::wgs84(), &targets, &style)
+            .expect("initial traffic render");
+        let leader_count = |list: &DisplayList| {
+            list.lines
+                .layer
+                .iter()
+                .filter(|&&layer| layer == LAYER_LEADER)
+                .count()
+        };
+        let leaders_before = leader_count(&list);
+        assert!(leaders_before >= 2, "each target has its leader line");
+        let mut groups = Vec::new();
+        let mut counts = BlockCounts::default();
+        declutter_scope_blocks(
+            &mut list,
+            &projection,
+            &targets_columns(&targets),
+            &[],
+            &mut groups,
+            None,
+            &mut counts,
+        )
+        .expect("layout all visible traffic blocks");
+        assert_eq!(leader_count(&list), leaders_before);
+        for (group, latitude) in groups.iter().zip([410_000_000, 410_000_100]) {
+            let (start, end) = block_group_text_span(group).expect("span");
+            let bounds = block_bounds(&list, start, end).expect("bounds");
+            let centre = project(&projection, latitude, -870_000_000).expect("projects");
+            let joined = (0..list.lines.x0.len()).any(|i| {
+                if list.lines.layer[i] != LAYER_LEADER {
+                    return false;
+                }
+                let (x0, y0) = (list.lines.x0[i], list.lines.y0[i]);
+                let (x1, y1) = (list.lines.x1[i], list.lines.y1[i]);
+                let from =
+                    oa_math::hypot(f64::from(x0 - centre.0), f64::from(y0 - centre.1)) / 16.0;
+                let gap = |p: i32, lo: i32, hi: i32| (lo * 16 - p).max(p - hi * 16).max(0);
+                let to = oa_math::hypot(
+                    f64::from(gap(x1, bounds.x0, bounds.x1)),
+                    f64::from(gap(y1, bounds.y0, bounds.y1)),
+                ) / 16.0;
+                from <= 8.5 && to <= 1.0
+            });
+            assert!(
+                joined,
+                "a leader line joins the symbol to its block {bounds:?}"
+            );
+        }
+    }
+
+    // The scope's callsign table follows each track's newest report: its callsign while the newest
+    // report carried it, none (the block shows the address) when the evidence is older than the
+    // report or gone, so a callsign the address stopped sending does not stay on the block.
+    // REQ: OA-REG-085
+    #[test]
+    fn the_scope_callsigns_follow_what_each_track_last_reported() {
+        use oa_scope_replay::rows::callsign_at;
+        let track = |address: u32, newest_source_ns: i64| ObservedTrack {
+            state_ns: 0,
+            newest_source_ns,
+            address,
+            lat_e7: 0,
+            lon_e7: 0,
+            altitude_ft: 0,
+            vertical_rate_fpm: 0,
+            east_mmps: 0,
+            north_mmps: 0,
+            r95_mm: 0,
+        };
+        let held = |callsign: &[u8; 8], source_ns| TrackCallsignEvidence {
+            callsign: *callsign,
+            source_ns,
+        };
+        let mut evidence = BTreeMap::new();
+        evidence.insert(1, held(b"UAL123\0\0", 50));
+        evidence.insert(2, held(b"DAL9\0\0\0\0", 40));
+        let tracks = [track(1, 50), track(2, 60), track(3, 70)];
+        let mut table = Callsigns::default();
+        sync_scope_callsigns(&mut table, &evidence, &tracks);
+        let at = |table: &Callsigns, address| callsign_at(table, address, 100);
+        assert_eq!(at(&table, 1).callsign, *b"UAL123\0\0");
+        assert!(!at(&table, 1).conflict);
+        // Track 2's evidence is older than its newest report, track 3 has none.
+        assert_eq!(at(&table, 2).callsign, [0; 8]);
+        assert_eq!(at(&table, 3).callsign, [0; 8]);
+        // The callsign changes with the evidence, and goes when the evidence does.
+        evidence.insert(1, held(b"UAL456\0\0", 55));
+        sync_scope_callsigns(
+            &mut table,
+            &evidence,
+            &[track(1, 55), track(2, 60), track(3, 70)],
+        );
+        assert_eq!(at(&table, 1).callsign, *b"UAL456\0\0");
+        evidence.remove(&1);
+        sync_scope_callsigns(&mut table, &evidence, &[track(1, 56)]);
+        assert_eq!(at(&table, 1).callsign, [0; 8]);
+        assert_eq!(callsigns_len(&table), 0);
+        // Addresses that left the tracks are dropped once the table is well over their number.
+        for address in 100..200 {
+            evidence.insert(address, held(b"X1\0\0\0\0\0\0", 5));
+        }
+        let many: Vec<_> = (100..200).map(|a| track(a, 5)).collect();
+        sync_scope_callsigns(&mut table, &evidence, &many);
+        assert_eq!(callsigns_len(&table), 100);
+        sync_scope_callsigns(&mut table, &evidence, &[track(100, 5)]);
+        assert_eq!(callsigns_len(&table), 1);
     }
 
     /// The centred `CA <A>/<B>` labels on the connectors (the list rows are right aligned).

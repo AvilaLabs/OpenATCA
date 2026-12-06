@@ -395,8 +395,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     symbol, and how many reports put one address two places no aircraft could have flown between (over 1,500
     knots and 1 nm), which is evidence that two aircraft share an address. The owner mark and tag rows are not identities. A block the declutter hid shows no text and is counted as hidden, not as detached. The audit only
     reads the frame: no frame, hash or decision changes with it on.
+  - **Leader.** When the declutter moves a block it moves the block's leader line with it: the line runs from
+    8 px out of the symbol centre, on the way to the nearest point of the moved block, to that point (and has
+    no length when the block is within 8 px of the symbol). Every drawn block is joined to its symbol.
+  - **Callsign.** The scope's callsign table holds, for each displayed track, the callsign of the track's newest
+    report. A track whose newest report carried none, or whose callsign evidence is older than that report, has
+    none, so its block shows the address; a flight plan's callsign still replaces either. The table is kept
+    current each frame and is not part of a checkpoint.
   - **Tests.** `surveillance/tag_audit.rs` (every class, the exact tolerances and the 32 px edge) and
-    `scale_clip.rs` (the flags, the refusal without `--render`, strict against report mode).
+    `scale_clip.rs` (the flags, the refusal without `--render`, strict against report mode), and `surveillance.rs` (a moved block's leader line, the callsign table following the reports).
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
   a time.
   - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each

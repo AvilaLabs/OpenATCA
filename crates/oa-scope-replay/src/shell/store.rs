@@ -402,6 +402,44 @@ fn add_row(
     stats.kept += 1;
 }
 
+/// Holds `callsign` as the one callsign of `addr`, heard at `t_ns`: what the address last reported,
+/// for a caller that keeps the table current frame by frame. Nothing is allocated for an address
+/// that already has a row. A callsign that starts with NUL is none, and removes the address.
+pub fn callsigns_set(calls: &mut Callsigns, addr: u32, t_ns: i64, callsign: [u8; 8]) {
+    if callsign.first().is_none_or(|&b| b == 0) {
+        callsigns_remove(calls, addr);
+        return;
+    }
+    let held = calls.by_addr.entry(addr).or_default();
+    if held.t_ns.as_slice() == [t_ns]
+        && held.callsign.as_slice() == [callsign]
+        && held.conflict.as_slice() == [false]
+    {
+        return;
+    }
+    held.t_ns.clear();
+    held.callsign.clear();
+    held.conflict.clear();
+    held.t_ns.push(t_ns);
+    held.callsign.push(callsign);
+    held.conflict.push(false);
+}
+
+/// Forgets the callsign of `addr`.
+pub fn callsigns_remove(calls: &mut Callsigns, addr: u32) {
+    calls.by_addr.remove(&addr);
+}
+
+/// Addresses with a callsign.
+pub fn callsigns_len(calls: &Callsigns) -> usize {
+    calls.by_addr.len()
+}
+
+/// Keeps the addresses `keep` accepts.
+pub fn callsigns_retain(calls: &mut Callsigns, mut keep: impl FnMut(u32) -> bool) {
+    calls.by_addr.retain(|&addr, _| keep(addr));
+}
+
 /// Whether the table has room for one more address, taking out the addresses with no rows first
 /// when it has none.
 fn room_for_address(store: &mut RowStore, caps: &StoreCaps) -> bool {
