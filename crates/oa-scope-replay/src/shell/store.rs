@@ -7,13 +7,16 @@
 //! [`callsigns_build_with`]) so that a test can use small ones; the production values are the
 //! constants of the core.
 
+use crate::adapt::{row_flags, row_vrate_fpm};
 use crate::core::rows::{
     alt_to_ft, meas_lag_of, velocity_of, CallsignStats, Callsigns, Row, RowColumns, RowStore,
     RowsError, StoreStats, MAX_CALLSIGN_REPORTS, MAX_ROWS_PER_ADDRESS, MAX_STORE_ADDRESSES,
     MAX_STORE_ROWS, RF_HAS_ALT, RF_REACQUIRED,
 };
 use oa_display::core::traffic::{NO_ALT, NO_U16};
-use oa_track::{ident_conflict_emergency, IDENT_CONFLICT_MAX, NO_IDENT, NO_IDENT_NS};
+use oa_track::{
+    ident_conflict_emergency, r95_m_of, TrackOutput, IDENT_CONFLICT_MAX, NO_IDENT, NO_IDENT_NS,
+};
 
 /// The capacities of the store: addresses, rows of one address, rows in all.
 // A7.2: cold struct, size guard waived (one per run).
@@ -128,96 +131,275 @@ pub fn store_add_with(
             st.missing_column += 1;
             continue;
         };
-        if t_ns < keep_from_ns {
-            st.before_window += 1;
-            continue;
-        }
-        let unavailable = ident == NO_IDENT && ident_ns == NO_IDENT_NS && ident_conflict == 0;
-        let conflicted = ident == NO_IDENT
-            && ident_ns != NO_IDENT_NS
-            && (1..=IDENT_CONFLICT_MAX).contains(&ident_conflict);
-        let observed = ident <= 0o7777 && ident_ns != NO_IDENT_NS && ident_conflict == 0;
-        if !(unavailable || conflicted || observed) {
-            st.invalid_identity = st.invalid_identity.saturating_add(1);
-            continue;
-        }
-        st.velocity_not_finite += u64::from(!ve.is_finite() || !vn.is_finite());
-        let (gs_dkt, track_ddeg) = velocity_of(ve, vn);
-        if gs_dkt >= NO_U16 - 1 {
-            st.speed_clamped += 1;
-        }
-        let alt_ft = if flags & RF_HAS_ALT != 0 {
-            if alt.is_finite() {
-                let (a, clamped) = alt_to_ft(alt);
-                st.alt_clamped += u64::from(clamped);
-                a
-            } else {
-                st.alt_not_finite += 1;
-                NO_ALT
-            }
-        } else {
-            NO_ALT
-        };
-        let r95_m = if r95.is_finite() && r95 <= f64::from(f32::MAX) {
-            r95 as f32
-        } else {
-            st.r95_bad += 1;
-            f32::NAN
-        };
-        // A conflict carries the emergency code among the conflicting ones (or `NO_IDENT`), so the
-        // display can mark it instead of hiding it.
-        let ident = if conflicted {
-            ident_conflict_emergency(ident_conflict)
-        } else {
-            ident
-        };
-        let row = Row {
-            t_ns,
-            ident,
-            ident_ns,
-            meas_lag_ms: meas_lag_of(t_ns, meas_ns),
-            ident_conflict,
-            lat_e7,
-            lon_e7,
-            alt_ft,
-            r95_m,
-            gs_dkt,
-            track_ddeg,
-            vrate_fpm,
-            flags,
-        };
-        // An address whose rows `store_reset` cleared and that has none yet is not known: it counts
-        // for no address of the table, as it would not in a store built from nothing.
-        let known = store.by_addr.get(&addr).is_some_and(|v| !v.t_ns.is_empty());
-        if !known && !room_for_address(store, caps) {
-            st.address_table_full += 1;
-            continue;
-        }
-        let v = store.by_addr.entry(addr).or_default();
-        if v.t_ns.len() >= caps.rows_per_address {
-            st.address_rows_full += 1;
-            continue;
-        }
-        v.t_ns.push(row.t_ns);
-        v.ident.push(row.ident);
-        v.ident_ns.push(row.ident_ns);
-        v.meas_lag_ms.push(row.meas_lag_ms);
-        v.ident_conflict.push(row.ident_conflict);
-        v.lat_e7.push(row.lat_e7);
-        v.lon_e7.push(row.lon_e7);
-        v.alt_ft.push(row.alt_ft);
-        v.r95_m.push(row.r95_m);
-        v.gs_dkt.push(row.gs_dkt);
-        v.track_ddeg.push(row.track_ddeg);
-        v.vrate_fpm.push(row.vrate_fpm);
-        v.flags.push(row.flags);
-        if row.flags & RF_REACQUIRED != 0 {
-            v.reacq_t.push(row.t_ns);
-        }
-        store.rows += 1;
-        st.kept += 1;
+        add_row(
+            store,
+            caps,
+            &mut st,
+            keep_from_ns,
+            RawRow {
+                t_ns,
+                addr,
+                ident,
+                ident_ns,
+                ident_conflict,
+                lat_e7,
+                lon_e7,
+                ve,
+                vn,
+                r95,
+                alt,
+                vrate_fpm,
+                flags,
+                meas_ns,
+            },
+        );
     }
     Ok(st)
+}
+
+/// [`store_add`] straight from a tracker output: each row's radius, vertical rate and flags are
+/// worked out as it goes in, with no column copied first, and the stored result is the one
+/// [`store_add`] gives for the columns [`crate::adapt::row_columns`] would make of `out`, with
+/// `meas_ns` as the measurement time of each row (`None`: none known). The column lengths and the
+/// room left are checked before any row is read, with the names `row_columns` columns would have.
+pub fn store_add_output(
+    store: &mut RowStore,
+    out: &TrackOutput,
+    meas_ns: Option<&[i64]>,
+    keep_from_ns: i64,
+) -> Result<StoreStats, RowsError> {
+    let caps = &STORE_CAPS;
+    let n = out.t_ns.len();
+    check_len("addr", out.addr.len(), n)?;
+    check_len("ident", out.ident.len(), n)?;
+    check_len("ident_ns", out.ident_ns.len(), n)?;
+    check_len("ident_conflict", out.ident_conflict.len(), n)?;
+    check_len("lat_e7", out.lat_e7.len(), n)?;
+    check_len("lon_e7", out.lon_e7.len(), n)?;
+    check_len("vel_east_mps", out.vel_east_mps.len(), n)?;
+    check_len("vel_north_mps", out.vel_north_mps.len(), n)?;
+    check_len("r95_m", out.pos_cov_m2.len(), n)?;
+    check_len("alt_ft", out.alt_ft.len(), n)?;
+    // The rate column is as long as the shortest of the three it is made from.
+    let vrate_len = out
+        .flags
+        .len()
+        .min(out.vrate_fpm.len())
+        .min(out.vrate_var_fps2.len());
+    check_len("vrate_fpm", vrate_len, n)?;
+    check_len("flags", out.flags.len(), n)?;
+    meas_ns.map_or(Ok(()), |m| check_len("meas_ns", m.len(), n))?;
+    let wanted = out.t_ns.iter().filter(|&&t| t >= keep_from_ns).count();
+    if store.rows.saturating_add(wanted) > caps.rows {
+        return Err(RowsError::TooMany {
+            what: "stored tracker rows",
+            wanted: store.rows.saturating_add(wanted),
+            max: caps.rows,
+        });
+    }
+    let mut st = StoreStats {
+        rows_in: n as u64,
+        ..StoreStats::default()
+    };
+    for i in 0..n {
+        let (
+            Some(&t_ns),
+            Some(&addr),
+            Some(&ident),
+            Some(&ident_ns),
+            Some(&ident_conflict),
+            Some(&lat_e7),
+            Some(&lon_e7),
+            Some(&ve),
+            Some(&vn),
+            Some(pos_cov),
+            Some(&alt),
+            Some(&o_flags),
+            Some(&rate),
+            Some(&rate_var),
+            Some(meas_ns),
+        ) = (
+            out.t_ns.get(i),
+            out.addr.get(i),
+            out.ident.get(i),
+            out.ident_ns.get(i),
+            out.ident_conflict.get(i),
+            out.lat_e7.get(i),
+            out.lon_e7.get(i),
+            out.vel_east_mps.get(i),
+            out.vel_north_mps.get(i),
+            out.pos_cov_m2.get(i),
+            out.alt_ft.get(i),
+            out.flags.get(i),
+            out.vrate_fpm.get(i),
+            out.vrate_var_fps2.get(i),
+            meas_ns.map_or(Some(0), |m| m.get(i).copied()),
+        )
+        else {
+            st.missing_column += 1;
+            continue;
+        };
+        add_row(
+            store,
+            caps,
+            &mut st,
+            keep_from_ns,
+            RawRow {
+                t_ns,
+                addr,
+                ident,
+                ident_ns,
+                ident_conflict,
+                lat_e7,
+                lon_e7,
+                ve,
+                vn,
+                r95: r95_m_of(pos_cov),
+                alt,
+                vrate_fpm: row_vrate_fpm(o_flags, rate, rate_var),
+                flags: row_flags(o_flags),
+                meas_ns,
+            },
+        );
+    }
+    Ok(st)
+}
+
+/// One input row as the values [`add_row`] reads, from either column source.
+struct RawRow {
+    t_ns: i64,
+    addr: u32,
+    ident: u16,
+    ident_ns: i64,
+    ident_conflict: u8,
+    lat_e7: i32,
+    lon_e7: i32,
+    ve: f32,
+    vn: f32,
+    r95: f64,
+    alt: f32,
+    vrate_fpm: i16,
+    flags: u16,
+    meas_ns: i64,
+}
+
+/// Adds one row to the store, or counts why not in `stats`.
+fn add_row(
+    store: &mut RowStore,
+    caps: &StoreCaps,
+    stats: &mut StoreStats,
+    keep_from_ns: i64,
+    raw: RawRow,
+) {
+    let RawRow {
+        t_ns,
+        addr,
+        ident,
+        ident_ns,
+        ident_conflict,
+        lat_e7,
+        lon_e7,
+        ve,
+        vn,
+        r95,
+        alt,
+        vrate_fpm,
+        flags,
+        meas_ns,
+    } = raw;
+    if t_ns < keep_from_ns {
+        stats.before_window += 1;
+        return;
+    }
+    let unavailable = ident == NO_IDENT && ident_ns == NO_IDENT_NS && ident_conflict == 0;
+    let conflicted = ident == NO_IDENT
+        && ident_ns != NO_IDENT_NS
+        && (1..=IDENT_CONFLICT_MAX).contains(&ident_conflict);
+    let observed = ident <= 0o7777 && ident_ns != NO_IDENT_NS && ident_conflict == 0;
+    if !(unavailable || conflicted || observed) {
+        stats.invalid_identity = stats.invalid_identity.saturating_add(1);
+        return;
+    }
+    stats.velocity_not_finite += u64::from(!ve.is_finite() || !vn.is_finite());
+    let (gs_dkt, track_ddeg) = velocity_of(ve, vn);
+    if gs_dkt >= NO_U16 - 1 {
+        stats.speed_clamped += 1;
+    }
+    let alt_ft = if flags & RF_HAS_ALT != 0 {
+        if alt.is_finite() {
+            let (a, clamped) = alt_to_ft(alt);
+            stats.alt_clamped += u64::from(clamped);
+            a
+        } else {
+            stats.alt_not_finite += 1;
+            NO_ALT
+        }
+    } else {
+        NO_ALT
+    };
+    let r95_m = if r95.is_finite() && r95 <= f64::from(f32::MAX) {
+        r95 as f32
+    } else {
+        stats.r95_bad += 1;
+        f32::NAN
+    };
+    // A conflict carries the emergency code among the conflicting ones (or `NO_IDENT`), so the
+    // display can mark it instead of hiding it.
+    let ident = if conflicted {
+        ident_conflict_emergency(ident_conflict)
+    } else {
+        ident
+    };
+    let row = Row {
+        t_ns,
+        ident,
+        ident_ns,
+        meas_lag_ms: meas_lag_of(t_ns, meas_ns),
+        ident_conflict,
+        lat_e7,
+        lon_e7,
+        alt_ft,
+        r95_m,
+        gs_dkt,
+        track_ddeg,
+        vrate_fpm,
+        flags,
+    };
+    // An address whose rows `store_reset` cleared and that has none yet is not known: it counts
+    // for no address of the table, as it would not in a store built from nothing. With room left in
+    // the table the address is taken either way, in one lookup.
+    let v = if store.by_addr.len() < caps.addresses {
+        store.by_addr.entry(addr).or_default()
+    } else {
+        let known = store.by_addr.get(&addr).is_some_and(|v| !v.t_ns.is_empty());
+        if !known && !room_for_address(store, caps) {
+            stats.address_table_full += 1;
+            return;
+        }
+        store.by_addr.entry(addr).or_default()
+    };
+    if v.t_ns.len() >= caps.rows_per_address {
+        stats.address_rows_full += 1;
+        return;
+    }
+    v.t_ns.push(row.t_ns);
+    v.ident.push(row.ident);
+    v.ident_ns.push(row.ident_ns);
+    v.meas_lag_ms.push(row.meas_lag_ms);
+    v.ident_conflict.push(row.ident_conflict);
+    v.lat_e7.push(row.lat_e7);
+    v.lon_e7.push(row.lon_e7);
+    v.alt_ft.push(row.alt_ft);
+    v.r95_m.push(row.r95_m);
+    v.gs_dkt.push(row.gs_dkt);
+    v.track_ddeg.push(row.track_ddeg);
+    v.vrate_fpm.push(row.vrate_fpm);
+    v.flags.push(row.flags);
+    if row.flags & RF_REACQUIRED != 0 {
+        v.reacq_t.push(row.t_ns);
+    }
+    store.rows += 1;
+    stats.kept += 1;
 }
 
 /// Whether the table has room for one more address, taking out the addresses with no rows first

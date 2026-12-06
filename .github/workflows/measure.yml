@@ -277,3 +277,26 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/ab_stages.py "$RUNNER_TEMP/ab" 5 | tee -a "$GITHUB_STEP_SUMMARY"
+      # Growth of the scope-input stages with aircraft count, both sides on the synthetic load,
+      # drawn. The synthetic load writes no frames, so the two sides' reports before the stage
+      # table (counts and the digests of what was drawn) are compared instead.
+      - name: Growth with aircraft count
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/growth"
+          for n in 2500 5000 10000; do
+            for side in base head; do
+              "$RUNNER_TEMP/bin-$side" --variant conus --aircraft "$n" --seconds 120 --render --stages \
+                > "$RUNNER_TEMP/growth/$side-$n.out" 2> "$RUNNER_TEMP/growth/$side-$n.err"
+              sed -n '/^# stage times/q;p' "$RUNNER_TEMP/growth/$side-$n.out" > "$RUNNER_TEMP/growth/$side-$n.report"
+            done
+            for side in base head; do
+              echo "== $side, $n aircraft" | tee -a "$GITHUB_STEP_SUMMARY"
+              grep -E '^(stage|step, wall|prepare rows|scope build|scope build, (rows|measurement times|row store))\t' "$RUNNER_TEMP/growth/$side-$n.out" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+            if diff "$RUNNER_TEMP/growth/base-$n.report" "$RUNNER_TEMP/growth/head-$n.report" > "$RUNNER_TEMP/growth/$n.diff"; then
+              echo "reports identical at $n aircraft" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              { echo "reports DIFFER at $n aircraft"; head -40 "$RUNNER_TEMP/growth/$n.diff"; } | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          done

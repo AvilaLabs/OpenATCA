@@ -35,13 +35,12 @@ use oa_display::core::traffic::{
 };
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
-use oa_scope_replay::adapt::{row_columns, ColumnBuf};
 use oa_scope_replay::frame::{
     replay_build_prepared, replay_new_with_top_inset, replay_prepare, replay_raster, Replay,
     ReplayConfig, ReplaySafety,
 };
 use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
-use oa_scope_replay::store::{store_add, store_drop_unused, store_finish, store_reset};
+use oa_scope_replay::store::{store_add_output, store_drop_unused, store_finish, store_reset};
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_live_iter,
@@ -4323,6 +4322,48 @@ fn check_displayed_tracks(
     lon_e7: &[i32],
     tracks: &[ObservedTrack],
 ) -> Result<(), String> {
+    if !(addresses_ascending(addr) && tracks_ascending(tracks)) {
+        return check_displayed_tracks_keyed(addr, lat_e7, lon_e7, tracks);
+    }
+    // Both sides ascend, so one forward pass pairs them; an address appears once among the tracks,
+    // so the track found is the first of its address.
+    let mut at = 0;
+    for (i, &address) in addr.iter().enumerate() {
+        while tracks.get(at).is_some_and(|track| track.address < address) {
+            at += 1;
+        }
+        let track = tracks
+            .get(at)
+            .filter(|track| track.address == address)
+            .ok_or("scope/CA identity mismatch")?;
+        if required(lat_e7, i)? != track.lat_e7 || required(lon_e7, i)? != track.lon_e7 {
+            return Err("scope/CA position mismatch".into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether `addr` never falls from one row to the next (a repeat allowed).
+fn addresses_ascending(addr: &[u32]) -> bool {
+    addr.iter().zip(addr.iter().skip(1)).all(|(a, b)| a <= b)
+}
+
+/// Whether the addresses of `tracks` strictly rise, so each appears once.
+fn tracks_ascending(tracks: &[ObservedTrack]) -> bool {
+    tracks
+        .iter()
+        .zip(tracks.iter().skip(1))
+        .all(|(a, b)| a.address < b.address)
+}
+
+/// [`check_displayed_tracks`] for columns or tracks out of address order: a table of the first
+/// track of each address. The answer is the same.
+fn check_displayed_tracks_keyed(
+    addr: &[u32],
+    lat_e7: &[i32],
+    lon_e7: &[i32],
+    tracks: &[ObservedTrack],
+) -> Result<(), String> {
     let mut first: BTreeMap<u32, (i32, i32)> = BTreeMap::new();
     for track in tracks {
         first
@@ -4338,7 +4379,7 @@ fn check_displayed_tracks(
     Ok(())
 }
 
-/// The scan this replaced, kept as the oracle of its test.
+/// The scan the table replaced, kept as the oracle of its test.
 #[cfg(test)]
 fn check_displayed_tracks_scan(
     addr: &[u32],
@@ -4426,15 +4467,39 @@ fn build_scope(
 /// The time of the newest measurement applied to each snapshot row's track (OA-DSP-099); a row
 /// without a track in the session's list has none (0), which the scope shows as `OLD?`.
 fn measurement_times(snapshot: &TrackOutput, tracks: &[ObservedTrack]) -> Vec<i64> {
-    let measured: BTreeMap<u32, i64> = tracks
-        .iter()
-        .map(|track| (track.address, track.newest_source_ns))
-        .collect();
-    snapshot
-        .addr
-        .iter()
-        .map(|address| measured.get(address).copied().unwrap_or(0))
-        .collect()
+    let mut times = Vec::with_capacity(snapshot.addr.len());
+    measurement_times_into(&mut times, snapshot, tracks);
+    times
+}
+
+/// [`measurement_times`] into `times` (emptied first). With the rows and the tracks in address
+/// order, one forward pass pairs them and nothing else is built; otherwise a table of the last
+/// track of each address is.
+fn measurement_times_into(times: &mut Vec<i64>, snapshot: &TrackOutput, tracks: &[ObservedTrack]) {
+    times.clear();
+    if !(addresses_ascending(&snapshot.addr) && tracks_ascending(tracks)) {
+        let measured: BTreeMap<u32, i64> = tracks
+            .iter()
+            .map(|track| (track.address, track.newest_source_ns))
+            .collect();
+        times.extend(
+            snapshot
+                .addr
+                .iter()
+                .map(|address| measured.get(address).copied().unwrap_or(0)),
+        );
+        return;
+    }
+    let mut at = 0;
+    times.extend(snapshot.addr.iter().map(|&address| {
+        while tracks.get(at).is_some_and(|track| track.address < address) {
+            at += 1;
+        }
+        tracks
+            .get(at)
+            .filter(|track| track.address == address)
+            .map_or(0, |track| track.newest_source_ns)
+    }));
 }
 
 /// Draws the scope list and digests the frame, or leaves both to the controls redraw. With the
@@ -4462,14 +4527,12 @@ fn fill_scope_rows(store: &mut RowStore, context: &ScopeRenderContext<'_>) -> Re
     if !context.include_surveillance {
         return Ok(());
     }
-    let mut buf = ColumnBuf::default();
-    let mut cols = row_columns(context.snapshot, &mut buf);
     let measured_mark = stage_clock::enter(Stage::ScopeMeasured);
     let meas_ns = measurement_times(context.snapshot, context.tracks);
     stage_clock::leave(measured_mark);
-    cols.meas_ns = Some(&meas_ns);
     let store_mark = stage_clock::enter(Stage::ScopeStore);
-    let stats = store_add(store, &cols, context.time_ns).map_err(err)?;
+    let stats =
+        store_add_output(store, context.snapshot, Some(&meas_ns), context.time_ns).map_err(err)?;
     if stats.kept != stats.rows_in || store_finish(store) != 0 {
         return Err("scope input snapshot lost rows".into());
     }
@@ -8092,6 +8155,8 @@ mod tests {
     use oa_airspace::core::model::{self, Model};
     use oa_ca::{ca_cycle, AIRBORNE};
     use oa_display::core::alert_markers::MarkerState;
+    use oa_scope_replay::adapt::{row_columns, ColumnBuf};
+    use oa_scope_replay::store::store_add;
 
     const SPARSE_TEST_ADDRESS: u32 = 0x00ab_cdef;
 
@@ -8212,6 +8277,97 @@ mod tests {
                 check_displayed_tracks_scan(&addr, &lat, &lon, &tracks)
             );
         }
+    }
+
+    // The table build of the measurement times, kept as the oracle of the merge.
+    fn measurement_times_table(snapshot: &TrackOutput, tracks: &[ObservedTrack]) -> Vec<i64> {
+        let measured: BTreeMap<u32, i64> = tracks
+            .iter()
+            .map(|track| (track.address, track.newest_source_ns))
+            .collect();
+        snapshot
+            .addr
+            .iter()
+            .map(|address| measured.get(address).copied().unwrap_or(0))
+            .collect()
+    }
+
+    // REQ: OA-REG-061
+    #[test]
+    fn the_displayed_target_check_and_the_measurement_times_equal_their_tables_on_sorted_input() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as u32
+        };
+        for case in 0..10_000 {
+            // Strictly rising track addresses, rows rising with repeats, now and then a mismatch,
+            // a short column, an empty side, or a break of the order.
+            let mut tracks = Vec::new();
+            let mut address = 0;
+            for _ in 0..next(9) {
+                address += 1 + next(3);
+                let mut t = track_at(address, next(3) as i32, next(3) as i32);
+                t.newest_source_ns = i64::from(next(50)) + 1;
+                tracks.push(t);
+            }
+            if case % 7 == 0 && tracks.len() > 1 {
+                tracks.swap(0, 1);
+            }
+            if case % 11 == 0 {
+                if let Some(first) = tracks.first().copied() {
+                    tracks.push(first);
+                }
+            }
+            let mut addr = Vec::new();
+            let mut a = 0;
+            for _ in 0..next(8) {
+                a += next(3);
+                addr.push(a);
+            }
+            if case % 5 == 0 && addr.len() > 1 {
+                addr.swap(0, 1);
+            }
+            let shown = addr.len();
+            let pick = |next: &mut dyn FnMut(u64) -> u32, rows: &[ObservedTrack], lat: bool| {
+                let len = if next(9) == 0 {
+                    shown.saturating_sub(1)
+                } else {
+                    shown
+                };
+                (0..len)
+                    .map(|i| {
+                        let hit = addr
+                            .get(i)
+                            .and_then(|a| rows.iter().find(|t| t.address == *a));
+                        match (hit, next(6) == 0) {
+                            (Some(t), false) if lat => t.lat_e7,
+                            (Some(t), false) => t.lon_e7,
+                            _ => next(3) as i32,
+                        }
+                    })
+                    .collect::<Vec<i32>>()
+            };
+            let lat = pick(&mut next, &tracks, true);
+            let lon = pick(&mut next, &tracks, false);
+            assert_eq!(
+                check_displayed_tracks(&addr, &lat, &lon, &tracks),
+                check_displayed_tracks_scan(&addr, &lat, &lon, &tracks),
+                "{addr:?} {tracks:?}"
+            );
+            let mut out = output_new(addr.len().max(1));
+            out.addr.extend_from_slice(&addr);
+            assert_eq!(
+                measurement_times(&out, &tracks),
+                measurement_times_table(&out, &tracks)
+            );
+        }
+        // Empty sets.
+        let out = output_new(1);
+        assert!(measurement_times(&out, &[]).is_empty());
+        assert_eq!(check_displayed_tracks(&[], &[], &[], &[]), Ok(()));
     }
 
     // The rate bound is 5 ft/s, so a variance of 25 (ft/s)^2 is the largest known one.
