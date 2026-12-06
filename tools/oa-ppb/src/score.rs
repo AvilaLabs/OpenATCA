@@ -219,7 +219,7 @@ pub struct Pct {
 }
 
 pub fn pct(mut v: Vec<f64>) -> Pct {
-    v.sort_by(oa_math::cmp_canon_f64);
+    v.sort_by(|a, b| oa_math::cmp_canon_f64(*a, *b));
     let at = |p: f64| {
         let i = ((p * v.len() as f64).ceil() as usize).saturating_sub(1);
         v.get(i).copied().unwrap_or(f64::NAN)
