@@ -325,12 +325,29 @@ fn worst_scene_with(
     // The overlay base is where the control redraw starts over: it keeps these rows.
     s.overlay_base = None;
     let ca0 = s.scope.list.texts.x.len();
-    render_ca_list_with(&mut s.scope.list, &proj, &pairs, &names, 3, &s.sizes).expect("CA list");
+    render_ca_list_with(
+        &mut s.scope.list,
+        &proj,
+        &pairs,
+        &names,
+        3,
+        &mut ListScratch::default(),
+        &s.sizes,
+    )
+    .expect("CA list");
     let ca1 = s.scope.list.texts.x.len();
     let entries: Vec<MsawListEntry> = (0..12)
         .map(|i| entry(0x100 + i, MarkerState::Warning, true, MsawPlace::NoPosition))
         .collect();
-    render_msaw_list_with(&mut s.scope.list, &proj, &entries, &names, &s.sizes).expect("MSAW list");
+    render_msaw_list_with(
+        &mut s.scope.list,
+        &proj,
+        &entries,
+        &names,
+        &mut ListScratch::default(),
+        &s.sizes,
+    )
+    .expect("MSAW list");
     let la1 = s.scope.list.texts.x.len();
     let (coast0, coast1) = draw_full_coast_list(&mut s);
     set_log_stopped_notice(&mut s, Some(9_999_999));
@@ -756,12 +773,29 @@ fn full_lists_at(px: u8, inset: u32) -> (Vec<ListRow>, Vec<ListRow>) {
     })
     .expect("list");
     let pairs = vec![(alert, CaPairState::NoPosition); 12];
-    render_ca_list_with(&mut list, &proj, &pairs, &names, 3, &sizes).expect("CA list");
+    render_ca_list_with(
+        &mut list,
+        &proj,
+        &pairs,
+        &names,
+        3,
+        &mut ListScratch::default(),
+        &sizes,
+    )
+    .expect("CA list");
     let first_msaw = list.texts.x.len();
     let entries: Vec<MsawListEntry> = (0..12)
         .map(|i| entry(0x100 + i, MarkerState::Warning, true, MsawPlace::NoPosition))
         .collect();
-    render_msaw_list_with(&mut list, &proj, &entries, &names, &sizes).expect("MSAW list");
+    render_msaw_list_with(
+        &mut list,
+        &proj,
+        &entries,
+        &names,
+        &mut ListScratch::default(),
+        &sizes,
+    )
+    .expect("MSAW list");
     let rows = |range: std::ops::Range<usize>| {
         range
             .map(|r| (list.texts.x[r], list.texts.y[r], list.texts.size[r]))
@@ -845,7 +879,16 @@ fn the_alert_lists_hold_the_same_rows_in_the_same_order_at_every_size() {
         })
         .unwrap();
         let pairs = vec![(alert, CaPairState::OffMap); 12];
-        let stats = render_ca_list_with(&mut list, &proj, &pairs, &names, 0, &sizes).unwrap();
+        let stats = render_ca_list_with(
+            &mut list,
+            &proj,
+            &pairs,
+            &names,
+            0,
+            &mut ListScratch::default(),
+            &sizes,
+        )
+        .unwrap();
         let texts: Vec<String> = (0..list.texts.x.len())
             .map(|r| text_at(&list, r).to_owned())
             .collect();
