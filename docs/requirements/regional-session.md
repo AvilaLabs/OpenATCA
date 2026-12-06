@@ -461,6 +461,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   are judged on the last recorded report of each aircraft, not on the tracker, and the table prints every
   class rule. It changes nothing the session presents. The `nuisance` input of `.github/workflows/measure.yml`
   runs it on the real recorded hour; it is a report and gates nothing.
+- **OA-REG-086** The per-track flight view rows of a cutoff hold a place in a table of the corroborated flight
+  views, not the 336-byte view each, so a track with no flight costs one small row (at most 48 bytes, where it
+  cost 376) and 12,288 rows are well under a megabyte. The runtime keeps the table between cutoffs with the
+  other frame buffers and empties it before each cutoff. Frames, digests and every refusal are unchanged.
+  Evidence: on the real recorded hour (`measure.yml`, `real_hour`, three runs) the peak resident memory fell
+  from 54,676, 54,864 and 54,972 KiB to 52,384, 52,500 and 52,480 KiB.
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
   a time.
   - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each
