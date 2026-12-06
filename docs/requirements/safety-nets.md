@@ -476,7 +476,7 @@ FAA value.
   rate that closes most would bring the pair inside the limit and ends when the slowest closing rate that still
   reaches it would leave it (the end of the look-ahead if the range holds a rate that closes arbitrarily slowly).
   So every pair that a known rate in the range would have alerted is alerted, starting no later; no alert is
-  dropped or delayed for a rate within the bound. A rate beyond the bound is not covered, and a pair that only
+  dropped or delayed for a rate within the bound. An aircraft of unknown rate also may have moved since its newest report: the separation is taken as known only to within the bound times the age of that report (`CaTrack.alt_age_ds`, tenths of a second, the track's time less its newest report's, and zero for an aircraft of known rate), the pair is tested from the separation nearest level that this allows, and a pair that can lose separation at all is in loss until the end of the look-ahead. A rate beyond the bound is not covered, and a pair that only
   such a rate would bring inside the limit is no longer alerted when its rate is unknown. The alert still
   carries `RATE_UNKNOWN`, and its `v_eff_ft` is the limit applied. A pair with either altitude unknown keeps
   the horizontal-only test of OA-CA-006, flagged `ALT_UNKNOWN`. `vrate_bound_fpm` must be positive and below
@@ -492,25 +492,30 @@ FAA value.
   `both_unknown_rates_are_bounded_at_twice_the_rate`, `a_known_rate_counts_in_the_bound_of_the_pair`,
   `a_transport_emergency_descent_with_no_rate_is_alerted_and_so_is_its_known_twin`,
   `an_unknown_altitude_keeps_the_horizontal_only_test`, `the_bounded_span_holds_the_span_of_every_rate_in_the_range`
-  `the_bounded_prediction_misses_vertically_by_the_rate_that_closes_most` and
+  `the_bounded_prediction_misses_vertically_by_the_rate_that_closes_most`,
+  `an_altitude_known_only_to_its_age_widens_the_span_from_the_nearest_separation`,
+  `a_stale_altitude_of_an_unknown_rate_track_brings_a_distant_pair_into_the_alert` and
   `the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate` (`crates/oa-ca/tests/ca.rs`).
   - Measured on recorded traffic (a measurement, not a limit; `regional-nuisance` of OA-REG-084 on the hour and
-    preset of the OA-CA-063 measurement; run 47623404781 of commit 613ce57 without the bound, run 47628277859 of
-    commit 95010ea with it at 10,000 ft/min). Alerts raised fall from 446,446 to 325,368 (2,948 to 2,149 an hour
-    per 100 aircraft). Loss 45,803 to 45,790, near 59,369 to 59,053, unverifiable 32,370 to 26,658, nuisance
-    308,904 to 193,867 (69.2 % to 59.6 % of the alerts). By recorded altitude difference at the first second, the
-    alerts at 12,000 ft and over fall from 133,800 to 38,997, those at 6,000 to under 12,000 ft from 65,527 to
-    55,227, and those at 3,000 to under 6,000 ft from 52,055 to 48,432. Alert by alert (pair and overlap,
-    `nuisance-alerts.tsv` of each run): of the 45,803 loss alerts without the bound, 45,776 have an alert of the
-    same pair with it that starts no later, 16 have none and 11 start later; of the 59,369 near alerts, 357 have
-    none and 59 start later. All 27 loss alerts concerned carry `RATE_UNKNOWN`. They were described cycle by
-    cycle at the cycle of the first alert (run 47627488872, `nuisance-probe.txt`, at 8,000 ft/min): in each the
-    tracker's altitude difference was within 550 ft of the recorded one (where the recorded one was known), the alert was raised horizontally
-    only with the pair at or just inside the edge of its own horizontal limit and separating (26 of 35 within 600 m
-    of the limit), and the recorded loss, where it fell in the 135 s sampled (24 of the 35), came 15 to 105 s later, after the pair had come back together
-    horizontally, which no straight-line prediction at the first cycle contains. Five of the 35 involved a recorded
-    descent faster than 8,000 ft/min (one aircraft at 8,400 to 8,850 sustained); six had a track altitude 13 to
-    38 s old on a coasting track, so that an unknown rate could have moved it by the difference.
+    preset of the OA-CA-063 measurement; run 47629840958 of commit ca1ca6c without the bound, run 47629843066
+    of commit 5ef01a7 with it at 10,000 ft/min and the age of the altitude). Alerts raised fall from 446,446 to
+    341,187 (2,948 to 2,253 an hour per 100 aircraft). Loss 45,803 to 45,791, near 59,369 to 59,290,
+    unverifiable 32,370 to 28,061, nuisance 308,904 to 208,045 (69.2 % to 61.0 % of the alerts). By recorded
+    altitude difference at the first second, the alerts at 12,000 ft and over fall from 133,800 to 47,209, those
+    at 6,000 to under 12,000 ft from 65,527 to 57,965, and those at 3,000 to under 6,000 ft from 52,055 to 49,834.
+    Per alert of the earlier measure, 45,784 of the 45,803 loss alerts have an alert of the same pair that starts
+    no later, 11 have none and 8 start later; the alert of main on those pairs was a horizontal coincidence at
+    the edge of its limit (diagnosis in the run 47627488872 `nuisance-probe.txt`), so the condition is judged
+    per loss of separation in the recorded reports. 30,521 events (a run of seconds, none 10 s from the next, in
+    which the pair is inside both nominal minima; 6,834 marked as at the classifier's edge: 2 s or less, or never
+    deeper than 90 % of a minimum). Of those, 22,204 had an alert of the pair open at onset or ended within 120 s
+    before it, in main, and the same 22,204 with the bound; none that main warned is unwarned with it, and 8,317
+    were warned by neither (1,055 of them edge events). Warning time to the latest alert chain member, main and
+    bound alike: median 49 s, 10th percentile 8 s, 5th percentile 3 s, minimum 0; to the earliest alert of the
+    chain (alerts within 120 s of each other): median 123 s, 10th 24 s, 5th 9 s, minimum 0, the same in both.
+    Four events have a shorter warning to the latest alert with the bound (by 1 to 11 s), one of them to 0 s
+    (a1f109 and a9ed9a, 5 s at 95 % of the altitude limit); 15 have a shorter warning to the earliest alert, by
+    31 to 311 s, because the bound removed an earlier link of the chain, two of them to a warning under 30 s.
 - **OA-MSAW-001** A configuration out of range is refused with the name of the key; every table is
   allocated whole at the start and a capacity above its bound is refused.
 - **OA-MSAW-002** Aircraft on the ground are excluded and counted.
