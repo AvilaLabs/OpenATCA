@@ -295,4 +295,27 @@
     shown once, the text cut before it (an earlier notice in either form is taken out, and a text that only contains ` | NO CODE` is kept whole), and gone when every live flight has a code. On the regional session's
     track-loss row it is the last part and the first to give way, only when n is above zero. n is a running count of
     the flight driver, not a scan of the table. The request counter stays in the driver's counters and the evidence.
+- **OA-FLT-066** The operated console signs a named controller in and out at each of its two local positions, from
+  `--controllers FILE`, and keeps each controller's scope preferences in `--preferences FILE`. Without the registry no
+  command is taken (`sign-in not configured`), `ACTOR` is as it was, and no byte of a frame, log or digest moves.
+  Sign-in names who holds a position; it authenticates no one, and the entry audit records keep naming the unit.
+  - **Registry.** One `controller NAME` line each (one to eight capital letters or digits), blank lines and `#` lines
+    skipped, at most 16 KiB and 256 names, read once through the guard. A line of another form, a repeated or bad name,
+    a file that is not text and an empty registry stop the start, the reason naming the line.
+  - **Commands.** `SIGNIN unit NAME`, `SIGNOUT unit` and `RELIEF unit NAME` for unit 1 or 2. A controller holds at most
+    one position; a position has at most one controller. SIGNIN at a held position, SIGNOUT or RELIEF at an empty one,
+    a controller held elsewhere, one not in the registry and a relief to the controller already there are refused with
+    the reason. With a registry, `ACTOR unit` is refused until a controller holds that unit, and SIGNOUT clears it.
+  - **Relief.** One command and one audit record name the outgoing and the incoming controller; the position is never
+    empty between them. It moves no sector, hold, handoff or flight: what the position owns is as it was.
+  - **Audit and log.** Every accepted or refused command is a controller-entry audit record (`SIGN-IN-V1`), appended
+    before the holder changes; a command whose record cannot be appended changes nothing. Input record 30 carries the
+    command with the preferences it restores; record 30 with the registry digest comes first, so a replay given another
+    registry, or none, is refused. A replay reads no file.
+  - **Preferences.** The settings the scope has: brightness, viewing profile (pitch, distance), range and centre. They
+    are saved to the file on SIGNOUT or RELIEF and restored on SIGNIN or RELIEF. Brightness is applied at once; the
+    others are fixed once the scope runs, so the receipt names them `NOT APPLIED`. A controller with none gets the
+    position's own settings. No safety setting is read, kept or changed. The file is strict text (`controller NAME`
+    then `brightness`, `profile`, `range`, `centre` lines, each once, values the scope would take); an unreadable file
+    is refused by line, sign-in goes on with the position's own settings and says so, and that file is never rewritten.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

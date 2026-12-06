@@ -7,6 +7,7 @@ use crate::holds::{HoldCommand, HoldFields, HoldRequest};
 use crate::input::InputError;
 use crate::input_log_codec::{decode_key, encode_key, CodecError, Dec, Enc};
 use crate::sectors::{SectorCommand, SectorRequest};
+use crate::signin::{Preferences, SignInCommand, SignInRequest};
 use oa_audit_core::Role;
 use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
 use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
@@ -527,6 +528,107 @@ pub fn decode_sector_command(dec: &mut Dec<'_>) -> Result<SectorCommand, CodecEr
         tag => return Err(CodecError::UnknownTag("sector request", tag)),
     };
     Ok(SectorCommand {
+        principal,
+        time_ns,
+        request,
+    })
+}
+
+fn encode_preferences(enc: &mut Enc, prefs: &Preferences) {
+    enc.u8(u8::from(prefs.brightness_pct.is_some())
+        | u8::from(prefs.profile.is_some()) << 1
+        | u8::from(prefs.range_nm.is_some()) << 2
+        | u8::from(prefs.centre.is_some()) << 3);
+    enc.u8(prefs.brightness_pct.unwrap_or(0));
+    let (pitch, distance) = prefs.profile.unwrap_or((0, 0));
+    enc.u16(pitch);
+    enc.u16(distance);
+    enc.u16(prefs.range_nm.unwrap_or(0));
+    let (lat, lon) = prefs.centre.unwrap_or((0, 0));
+    enc.i32(lat);
+    enc.i32(lon);
+}
+
+/// Preferences as written: a field absent has its bytes zero, so one reading has one writing.
+fn decode_preferences(dec: &mut Dec<'_>) -> Result<Preferences, CodecError> {
+    let present = dec.u8()?;
+    if present > 0b1111 {
+        return Err(CodecError::BadValue("preference fields"));
+    }
+    let (brightness, pitch, distance, range) = (dec.u8()?, dec.u16()?, dec.u16()?, dec.u16()?);
+    let (lat, lon) = (dec.i32()?, dec.i32()?);
+    let has = |bit: u8| present & (1 << bit) != 0;
+    let zero = (has(0) || brightness == 0)
+        && (has(1) || (pitch == 0 && distance == 0))
+        && (has(2) || range == 0)
+        && (has(3) || (lat == 0 && lon == 0));
+    if !zero {
+        return Err(CodecError::BadValue("preference bytes of an absent field"));
+    }
+    Ok(Preferences {
+        brightness_pct: has(0).then_some(brightness),
+        profile: has(1).then_some((pitch, distance)),
+        range_nm: has(2).then_some(range),
+        centre: has(3).then_some((lat, lon)),
+    })
+}
+
+fn encode_restore(enc: &mut Enc, restore: &Option<Preferences>) {
+    enc.bool(restore.is_some());
+    encode_preferences(enc, &restore.unwrap_or_default());
+}
+
+fn decode_restore(dec: &mut Dec<'_>) -> Result<Option<Preferences>, CodecError> {
+    let has = dec.bool()?;
+    let prefs = decode_preferences(dec)?;
+    if !has && prefs != Preferences::default() {
+        return Err(CodecError::BadValue("restore bytes of an absent value"));
+    }
+    Ok(has.then_some(prefs))
+}
+
+pub fn encode_signin_command(enc: &mut Enc, command: &SignInCommand) {
+    enc.u64(command.principal);
+    enc.i64(command.time_ns);
+    match &command.request {
+        SignInRequest::Config { sha256 } => {
+            enc.u8(0);
+            enc.raw(sha256);
+        }
+        SignInRequest::SignIn {
+            controller,
+            restore,
+        } => {
+            enc.u8(1);
+            enc.raw(controller);
+            encode_restore(enc, restore);
+        }
+        SignInRequest::SignOut => enc.u8(2),
+        SignInRequest::Relief { incoming, restore } => {
+            enc.u8(3);
+            enc.raw(incoming);
+            encode_restore(enc, restore);
+        }
+    }
+}
+
+pub fn decode_signin_command(dec: &mut Dec<'_>) -> Result<SignInCommand, CodecError> {
+    let principal = dec.u64()?;
+    let time_ns = dec.i64()?;
+    let request = match dec.u8()? {
+        0 => SignInRequest::Config { sha256: dec.arr()? },
+        1 => SignInRequest::SignIn {
+            controller: dec.arr()?,
+            restore: decode_restore(dec)?,
+        },
+        2 => SignInRequest::SignOut,
+        3 => SignInRequest::Relief {
+            incoming: dec.arr()?,
+            restore: decode_restore(dec)?,
+        },
+        tag => return Err(CodecError::UnknownTag("sign-in request", tag)),
+    };
+    Ok(SignInCommand {
         principal,
         time_ns,
         request,

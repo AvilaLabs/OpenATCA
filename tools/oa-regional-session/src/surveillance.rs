@@ -7822,6 +7822,31 @@ pub fn surveillance_set_position(
     Ok(())
 }
 
+/// The scope settings a controller may keep, as the session has them now (OA-FLT-066).
+pub(crate) fn surveillance_current_preferences(s: &Surveillance) -> crate::signin::Preferences {
+    let proj = &s.scope.view.proj;
+    crate::signin::Preferences {
+        brightness_pct: s.profile.brightness_pct,
+        profile: s.profile.pitch_um.zip(s.profile.distance_mm),
+        range_nm: Some(oa_ieee::round(proj.range_nm).clamp(1.0, f64::from(u16::MAX)) as u16),
+        centre: Some((proj.centre_lat_e7, proj.centre_lon_e7)),
+    }
+}
+
+/// Gives the session a brightness while it runs: the next frame is drawn at it. Refused, with
+/// nothing changed, when the display would refuse the value.
+pub(crate) fn surveillance_set_brightness(
+    s: &mut Surveillance,
+    brightness_pct: Option<u8>,
+) -> Result<(), String> {
+    if let Some(percent) = brightness_pct {
+        oa_display::core::profile::brightness_new(percent)
+            .map_err(|e| format!("brightness refused: {e:?}"))?;
+    }
+    s.profile.brightness_pct = brightness_pct;
+    Ok(())
+}
+
 /// Sets the ownership line the next control redraw draws; none removes it.
 pub(crate) fn surveillance_set_ownership(s: &mut Surveillance, ownership: Option<OwnershipLine>) {
     s.ownership = ownership;

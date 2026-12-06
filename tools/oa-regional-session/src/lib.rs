@@ -87,6 +87,9 @@ pub mod sector_console;
 pub mod sectors;
 #[cfg(test)]
 mod sectors_tests;
+pub mod signin;
+#[cfg(test)]
+mod signin_tests;
 pub mod stage_clock;
 mod strip_row;
 pub mod surveillance;
