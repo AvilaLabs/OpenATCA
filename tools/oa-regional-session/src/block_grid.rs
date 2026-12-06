@@ -208,6 +208,32 @@ fn cell_index(v: i32, cells: usize) -> usize {
     usize::try_from(v.max(0) / BLOCK_GRID_CELL_PX).map_or(last, |cell| cell.min(last))
 }
 
+/// One row of the sweep of [`BlockGrid::finish_symbols`]: `row` holds the difference array on the
+/// way in and the summed-area table on the way out; `count` is the first sum's row above, left as
+/// this row's; `previous` is the finished row above (empty for the first row). Returns every
+/// second-sum cell ORed together, so a sum that passed `i32::MAX` shows as a set sign bit.
+fn sweep_row(row: &mut [i32], count: &mut [i32], previous: &[i32]) -> i32 {
+    let (mut run_count, mut run_sum, mut reached) = (0i32, 0i32, 0i32);
+    if previous.is_empty() {
+        for (cell, up) in row.iter_mut().zip(count.iter_mut()) {
+            run_count = run_count.wrapping_add(*cell);
+            *up = up.wrapping_add(run_count);
+            run_sum = run_sum.wrapping_add(*up);
+            *cell = run_sum;
+            reached |= run_sum;
+        }
+    } else {
+        for ((cell, up), above) in row.iter_mut().zip(count.iter_mut()).zip(previous) {
+            run_count = run_count.wrapping_add(*cell);
+            *up = up.wrapping_add(run_count);
+            run_sum = run_sum.wrapping_add(*up);
+            *cell = run_sum.wrapping_add(*above);
+            reached |= *cell;
+        }
+    }
+    reached
+}
+
 impl BlockGrid {
     /// An index for a scope `width` by `height` pixels and up to `max_tracks` targets, with room
     /// for `text_entries` listings of warning text and map labels.
@@ -515,33 +541,26 @@ impl BlockGrid {
             .get_mut(..w)
             .ok_or("data block index count row is narrower than the table")?;
         count.fill(0);
+        let mut reached = 0i32;
         for r in 0..h {
             let (above, rest) = table.split_at_mut(r * w);
             let row = rest
                 .get_mut(..w)
                 .ok_or("data block index table row is missing")?;
-            let previous = r.checked_sub(1).and_then(|p| above.get(p * w..));
-            let (mut run_count, mut run_sum) = (0i32, 0i32);
-            for (x, cell) in row.iter_mut().enumerate() {
-                run_count = run_count
-                    .checked_add(*cell)
-                    .ok_or("data block index table sum overflow")?;
-                let up = count
-                    .get_mut(x)
-                    .ok_or("data block index table row is missing")?;
-                *up = up
-                    .checked_add(run_count)
-                    .ok_or("data block index table sum overflow")?;
-                run_sum = run_sum
-                    .checked_add(*up)
-                    .ok_or("data block index table sum overflow")?;
-                *cell = match previous.and_then(|p| p.get(x)) {
-                    Some(&above_cell) => run_sum
-                        .checked_add(above_cell)
-                        .ok_or("data block index table sum overflow")?,
-                    None => run_sum,
-                };
-            }
+            let previous = match r.checked_sub(1) {
+                Some(p) => above
+                    .get(p * w..)
+                    .ok_or("data block index table row is missing")?,
+                None => &[],
+            };
+            reached |= sweep_row(row, count, previous);
+        }
+        // The counts are never negative, so every sum only grows with the rows and the columns
+        // and no row adds as much as 2^27 to a cell: a sum past `i32::MAX` is a set sign bit in
+        // the cell it reaches, and the sweep adds without checking. The error is the one a
+        // checked add gave.
+        if reached < 0 {
+            return Err("data block index table sum overflow".into());
         }
         Ok(())
     }
@@ -1438,6 +1457,73 @@ mod tests {
                 let got = grid.symbol_sum(query)
                     + grid.overlap_sum(BLOCK_KIND_SYMBOL, query, &boxes, |b| *b);
                 assert_eq!(got, want, "{count} symbols, query {query:?}");
+            }
+        }
+    }
+
+    /// The sweep as it was written with a checked add at every step.
+    fn checked_sweep(table: &mut [i32], w: usize, h: usize) -> Result<(), String> {
+        let mut count = vec![0i32; w];
+        for r in 0..h {
+            let (above, rest) = table.split_at_mut(r * w);
+            let row = &mut rest[..w];
+            let previous = r.checked_sub(1).and_then(|p| above.get(p * w..));
+            let (mut run_count, mut run_sum) = (0i32, 0i32);
+            for (x, cell) in row.iter_mut().enumerate() {
+                run_count = run_count.checked_add(*cell).ok_or("overflow")?;
+                let up = &mut count[x];
+                *up = up.checked_add(run_count).ok_or("overflow")?;
+                run_sum = run_sum.checked_add(*up).ok_or("overflow")?;
+                *cell = match previous.and_then(|p| p.get(x)) {
+                    Some(&a) => run_sum.checked_add(a).ok_or("overflow")?,
+                    None => run_sum,
+                };
+            }
+        }
+        Ok(())
+    }
+
+    // The unchecked sweep gives the table the checked one gave, cell for cell, and refuses a sum
+    // past `i32::MAX` as the checked one did.
+    // REQ: OA-REG-019
+    #[test]
+    fn the_unchecked_sweep_equals_the_checked_one_and_still_refuses_an_overflow() {
+        let mut s = 0x2545_F491_4F6C_DD1D_u64;
+        for (w, h, symbols) in [(200u32, 150u32, 40usize), (800, 600, 400), (97, 61, 900)] {
+            let mut grid = BlockGrid::new(2000, w, h, 100).unwrap();
+            grid.begin(w, h).unwrap();
+            grid.clear_table().unwrap();
+            for _ in 0..symbols {
+                let b = rect(&mut s);
+                grid.add_symbol(b).unwrap();
+            }
+            let (tw, th) = (grid.sat_w, grid.sat_h);
+            let mut reference = grid.sat.clone();
+            checked_sweep(&mut reference[..tw * th], tw, th).unwrap();
+            grid.finish_symbols().unwrap();
+            assert_eq!(grid.sat, reference, "{w}x{h}");
+        }
+        // 3,000 symbols over the whole frame sum to 1.44e9, under the limit; 6,000 to 2.88e9.
+        for (symbols, fits) in [(3000usize, true), (6000, false)] {
+            let mut grid = BlockGrid::new(7000, 800, 600, 100).unwrap();
+            grid.begin(800, 600).unwrap();
+            grid.clear_table().unwrap();
+            let all = TextBounds {
+                x0: 0,
+                y0: 0,
+                x1: 800,
+                y1: 600,
+            };
+            for _ in 0..symbols {
+                grid.add_symbol(all).unwrap();
+            }
+            let (tw, th) = (grid.sat_w, grid.sat_h);
+            let mut reference = grid.sat.clone();
+            let checked = checked_sweep(&mut reference[..tw * th], tw, th);
+            assert_eq!(checked.is_ok(), fits);
+            assert_eq!(grid.finish_symbols().is_ok(), fits);
+            if fits {
+                assert_eq!(grid.sat, reference);
             }
         }
     }

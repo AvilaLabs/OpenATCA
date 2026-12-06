@@ -298,6 +298,7 @@ jobs:
                   --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 ${{ inputs.response_stages == 'true' && '--stages' || '' }} ${{ inputs.response_digests_after == 'true' && '--digests-after' || '' }} > "$out" || status=1
                 { echo "### $size, $aircraft aircraft, run $run"; echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
                 echo "== $size $aircraft run $run"; grep -E '^(kind|query|refused|display-only|audited)[[:space:]]' "$out" || true
+                grep -E '^(setup_median_ms|late_cutoffs|redraws)' "$out" || true
                 if [[ "${{ inputs.response_stages }}" == true ]]; then python3 -I .github/scripts/response_breakdown.py "$out"; fi
               done
             done
