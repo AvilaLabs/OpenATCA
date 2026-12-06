@@ -1081,7 +1081,7 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Small frames.** Where there is no room below the rows the notice stays centred over them. It is never left out, and
     a frame is never refused for it.
   - **Refused entries.** A QUIT the console cannot honour is refused on the console row with its reason, and the session
-    goes on.
+    goes on. The same holds for the other limits of the console (OA-REG-082).
   - **Check.** Tests list every overlap of text, boxes and alert rings of different owners in worst-case frames from
     778 x 600 to 1920 x 1080. No other text covers an alert in them.
   - **Open.** A data block can be drawn over the stamp line, and an alert mark can stand under an alert list row. The

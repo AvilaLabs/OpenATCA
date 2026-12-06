@@ -46,6 +46,16 @@ pub const ENTRY_AUDIT_FILE: &str = "entry-audit.log";
 /// 128 MiB.
 const MAX_ENTRY_AUDIT_BYTES: usize = 134_217_728;
 pub const MAX_OPERATOR_JOURNAL_BYTES: usize = 16 * 1024 * 1024;
+/// Journal room one entry may need. An entry starts only with this much room left below
+/// [`JOURNAL_CLOSE_ROOM`]'s line, so a full journal refuses the entry rather than let it take
+/// effect unlogged. One entry writes a few rows of at most a few hundred bytes each.
+const JOURNAL_ENTRY_ROOM: usize = 256 * 1024;
+/// Journal room kept for the QUIT that ends the session. Event and refusal rows stop before it.
+const JOURNAL_CLOSE_ROOM: usize = 4096;
+/// Console redraws one entry may make (the longest, a take or a list, makes at most four).
+const PRESENTATION_ENTRY_UPDATES: usize = 8;
+/// The last console redraws, kept for the rows that refuse an entry and for input-loss notices.
+const PRESENTATION_REFUSAL_RESERVE: usize = 128;
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXECUTABLE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_FRAME_REPORT_BYTES: usize = 512 * 1024;
@@ -1078,6 +1088,54 @@ fn is_idle_input_timeout(error: &oa_display_present::InputDeviceError) -> bool {
     *error == oa_display_present::InputDeviceError::Timeout
 }
 
+/// The limit an entry ran into. The entry is refused; the session goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Limit {
+    Actions,
+    Presentation,
+    Journal,
+}
+
+impl Limit {
+    /// The console row text: what was refused and what the technician does next.
+    fn row(self, refused: u64) -> String {
+        match self {
+            Self::Actions => format!(
+                "ACTION LIMIT {MAX_SCRIPT_ACTIONS} REACHED; {refused} REFUSED; QUIT AND START A NEW SESSION"
+            ),
+            Self::Presentation => format!(
+                "PRESENTATION BUDGET FULL; {refused} REFUSED; QUIT AND START A NEW SESSION"
+            ),
+            Self::Journal => format!(
+                "JOURNAL FULL; {refused} REFUSED, NOT LOGGED; ROTATE THE JOURNAL"
+            ),
+        }
+    }
+}
+
+/// Entries refused at each limit, and journal rows dropped because the journal had no room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LimitCounts {
+    actions: u64,
+    presentation: u64,
+    journal: u64,
+    rows_dropped: u64,
+}
+
+impl LimitCounts {
+    fn slot(&mut self, limit: Limit) -> &mut u64 {
+        match limit {
+            Limit::Actions => &mut self.actions,
+            Limit::Presentation => &mut self.presentation,
+            Limit::Journal => &mut self.journal,
+        }
+    }
+
+    fn refused(&self) -> [u64; 3] {
+        [self.actions, self.presentation, self.journal]
+    }
+}
+
 struct SessionRunner {
     runtime: RegionalRuntime,
     local_activation: Option<oa_adapt::local_inventory::LocalActivation>,
@@ -1101,6 +1159,8 @@ struct SessionRunner {
     output: PathBuf,
     settings_sha256: [u8; 32],
     console_redraws: usize,
+    /// Entries refused at a limit, by kind, and the rows dropped from a full journal.
+    limits: LimitCounts,
     wall_start: Instant,
     input_loss_unresolved: bool,
     /// Every state-changing call goes through here: to the input log first, when there is one.
@@ -1143,9 +1203,108 @@ impl SessionRunner {
         Ok(())
     }
 
-    fn action(&mut self, action: Action, stamp: ClockStamp) -> Result<bool, String> {
+    /// The limit that stops an entry starting now, if any. A QUIT is never held by a limit.
+    fn entry_limit(&self, quit: bool) -> Option<Limit> {
+        if quit {
+            return None;
+        }
         if self.next_action >= MAX_SCRIPT_ACTIONS as u64 {
-            return Err("operator session exceeds 4096 actions".into());
+            return Some(Limit::Actions);
+        }
+        if self.console_redraws + PRESENTATION_ENTRY_UPDATES
+            > crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE
+        {
+            return Some(Limit::Presentation);
+        }
+        if self.journal_closing() {
+            return Some(Limit::Journal);
+        }
+        None
+    }
+
+    fn journal_closing(&self) -> bool {
+        operator_journal_bytes(&self.journal).len() + JOURNAL_ENTRY_ROOM + JOURNAL_CLOSE_ROOM
+            > MAX_OPERATOR_JOURNAL_BYTES
+    }
+
+    /// Why a QUIT typed now cannot end the session, if it cannot.
+    fn quit_blocker(&self) -> Option<&'static str> {
+        if !self.queue.is_empty() {
+            Some("QUIT with queued local commands is unresolved")
+        } else if self.input_loss_unresolved {
+            Some("QUIT before evdev resynchronization is incomplete")
+        } else {
+            None
+        }
+    }
+
+    /// Refuses the one entry that ran into `limit`: counted, journaled while the journal has room,
+    /// and drawn on the console row at the first refusal and at each doubling of the count (the
+    /// redraws are bounded by the reserve, not by how often the entry is tried). Nothing about
+    /// the entry is applied and no input is logged for it.
+    fn refuse_at_limit(&mut self, limit: Limit) -> Result<(), String> {
+        let count = self.limits.slot(limit);
+        *count = count.saturating_add(1);
+        let refused = *count;
+        let ordinal = self.next_action;
+        let row = limit.row(refused);
+        self.journal_event(format!("REFUSAL\t{ordinal}\t{row}\n"))?;
+        if refused.is_power_of_two() {
+            self.refusal_row(&row, ordinal)?;
+        }
+        Ok(())
+    }
+
+    /// A journal row that is not an entry's own: dropped, and counted, when the journal has no
+    /// room left before the QUIT's. Never an error.
+    fn journal_event(&mut self, row: String) -> Result<(), String> {
+        let room = MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM;
+        if operator_journal_bytes(&self.journal).len() + row.len() > room {
+            self.limits.rows_dropped = self.limits.rows_dropped.saturating_add(1);
+            return Ok(());
+        }
+        operator_journal_push(&mut self.journal, row)
+    }
+
+    /// Draws `text` on the console row from the redraws kept in reserve. When none is left, or
+    /// the scope has no frame yet, the text goes to the terminal and the row keeps its last text.
+    fn refusal_row(&mut self, text: &str, ordinal: u64) -> Result<(), String> {
+        let spent = self.console_redraws >= crate::surveillance::MAX_PRESENTATION_UPDATES;
+        if self.current_frame.is_some() && !spent {
+            let stamp = clock_stamp(self.wall_start)?;
+            let safe = crate::code_bank_session::with_notice(
+                &text.replace(|c: char| !(c.is_ascii_graphic() || c == ' '), "?"),
+                crate::runtime::regional_no_code_notice(&self.runtime).as_deref(),
+                128,
+            );
+            self.console_redraws += 1;
+            if let Ok(digest) = self.control(&LogInput::Console(safe.clone()))? {
+                self.journal_event(format!(
+                    "CONSOLE\t{ordinal}\t{}\t{}\t{}\t{}\n",
+                    stamp.wall_ms,
+                    stamp.monotonic_ns,
+                    safe,
+                    oa_sha256::to_hex(&digest)
+                ))?;
+                return Ok(());
+            }
+        }
+        writeln!(std::io::stdout(), "REFUSED: {text}").map_err(|e| e.to_string())
+    }
+
+    fn action(&mut self, action: Action, stamp: ClockStamp) -> Result<bool, String> {
+        if let Some(limit) = self.entry_limit(matches!(action, Action::Quit)) {
+            self.refuse_at_limit(limit)?;
+            return Ok(false);
+        }
+        // With the journal at its close room a QUIT that cannot end the session is refused
+        // without a row of its own, so repeated tries cannot use up the room the real QUIT needs.
+        if matches!(action, Action::Quit) && self.journal_closing() {
+            if let Some(reason) = self.quit_blocker() {
+                self.journal_event(format!("REFUSAL\t{}\t{reason}\n", self.next_action))?;
+                self.refusal_row(reason, self.next_action)?;
+                return Ok(false);
+            }
         }
         self.next_action = self
             .next_action
@@ -1206,13 +1365,20 @@ impl SessionRunner {
             Action::Quit => {
                 // Typed at the console, a QUIT that cannot end the session is refused on the
                 // console row and the session goes on; the end-of-session checks stay fatal.
-                if !self.queue.is_empty() {
-                    self.refusal(ordinal, "QUIT with queued local commands is unresolved")?;
+                if let Some(reason) = self.quit_blocker() {
+                    self.refusal(ordinal, reason)?;
                     return Ok(false);
                 }
-                if self.input_loss_unresolved {
-                    self.refusal(ordinal, "QUIT before evdev resynchronization is incomplete")?;
-                    return Ok(false);
+                let counts = self.limits;
+                if counts != LimitCounts::default() {
+                    let [actions, presentation, journal] = counts.refused();
+                    operator_journal_push(
+                        &mut self.journal,
+                        format!(
+                            "LIMIT_REFUSALS\t{actions}\t{presentation}\t{journal}\t{}\n",
+                            counts.rows_dropped
+                        ),
+                    )?;
                 }
                 operator_journal_push(
                     &mut self.journal,
@@ -2241,12 +2407,14 @@ impl SessionRunner {
                 reason.replace(['\t', '\n'], " ")
             ),
         )?;
-        if self.current_frame.is_some() {
+        let ordinary_left = self.console_redraws
+            < crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE;
+        if self.current_frame.is_some() && ordinary_left {
             self.update_overlay(reason, ordinal, clock_stamp(self.wall_start)?)?;
+            Ok(())
         } else {
-            writeln!(std::io::stdout(), "REFUSED: {reason}").map_err(|e| e.to_string())?;
+            self.refusal_row(reason, ordinal)
         }
-        Ok(())
     }
 
     fn update_overlay(
@@ -2271,21 +2439,51 @@ impl SessionRunner {
             .collect::<String>();
         let safe = crate::code_bank_session::with_notice(&sanitized, notice.as_deref(), 128);
         let digest = self.control(&LogInput::Console(safe.clone()))??;
-        operator_journal_push(
-            &mut self.journal,
-            format!(
-                "CONSOLE\t{ordinal}\t{}\t{}\t{}\t{}\n",
-                stamp.wall_ms,
-                stamp.monotonic_ns,
-                safe,
-                oa_sha256::to_hex(&digest)
-            ),
-        )?;
+        // A typed line is echoed with the journal full too; the row is then dropped and counted.
+        self.journal_event(format!(
+            "CONSOLE\t{ordinal}\t{}\t{}\t{}\t{}\n",
+            stamp.wall_ms,
+            stamp.monotonic_ns,
+            safe,
+            oa_sha256::to_hex(&digest)
+        ))?;
         Ok(())
     }
 
+    /// A status line that is not an entry's result (VT and input-loss notices): dropped, and
+    /// counted, when no ordinary redraw is left.
+    fn notice_overlay(
+        &mut self,
+        text: &str,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        if self.console_redraws
+            >= crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE
+        {
+            let count = self.limits.slot(Limit::Presentation);
+            *count = count.saturating_add(1);
+            return Ok(());
+        }
+        self.update_overlay(text, ordinal, stamp)
+    }
+
+    /// Shows the typed line. When the redraws an entry needs are not left, the key is refused
+    /// (counted, row drawn at the first and each doubling) and `false` is returned.
+    fn echo_line(&mut self, line: &str, stamp: ClockStamp) -> Result<bool, String> {
+        if self.entry_limit(false) == Some(Limit::Presentation) {
+            self.refuse_at_limit(Limit::Presentation)?;
+            return Ok(false);
+        }
+        self.update_overlay(&format!(">{line}"), self.next_action, stamp)?;
+        Ok(true)
+    }
+
     fn reserve_presentation_update(&mut self) -> Result<(), String> {
-        if self.console_redraws >= crate::surveillance::MAX_PRESENTATION_UPDATES {
+        // The last redraws are kept for the rows that refuse an entry (see `refusal_row`).
+        if self.console_redraws
+            >= crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE
+        {
             return Err("console presentation update budget exhausted".into());
         }
         self.console_redraws = self
@@ -2348,8 +2546,8 @@ impl SessionRunner {
     }
 
     fn reject_input(&mut self, reason: &str, stamp: ClockStamp) -> Result<(), String> {
-        if self.next_action >= MAX_SCRIPT_ACTIONS as u64 {
-            return Err("operator session exceeds 4096 actions".into());
+        if let Some(limit) = self.entry_limit(false) {
+            return self.refuse_at_limit(limit);
         }
         self.next_action = self
             .next_action
@@ -2562,6 +2760,7 @@ fn init_runner_with_holds(
         output: output.to_path_buf(),
         settings_sha256,
         console_redraws: 0,
+        limits: LimitCounts::default(),
         wall_start: start,
         input_loss_unresolved: false,
         log,
@@ -3118,13 +3317,13 @@ pub fn run_device_session_with_files(
                             .current_frame
                             .as_ref()
                             .map_or(0, |frame| frame.surveillance.time_ns);
-                        operator_journal_push(&mut runner.journal, format!("VT_RELEASE\t{discarded_commands}\t{pending_bytes}\t{cutoff}\t{}\t{}\t{}\n",
+                        runner.journal_event(format!("VT_RELEASE\t{discarded_commands}\t{pending_bytes}\t{cutoff}\t{}\t{}\t{}\n",
                         inactive_discarded, stamp.wall_ms, stamp.monotonic_ns))?;
                         if let Some(digest) = clear_digest {
-                            operator_journal_push(
-                                &mut runner.journal,
-                                format!("VT_CLEAR_SELECTION\t{}\n", oa_sha256::to_hex(&digest)),
-                            )?;
+                            runner.journal_event(format!(
+                                "VT_CLEAR_SELECTION\t{}\n",
+                                oa_sha256::to_hex(&digest)
+                            ))?;
                         }
                         was_active = false;
                     }
@@ -3153,21 +3352,18 @@ pub fn run_device_session_with_files(
                         .current_frame
                         .as_ref()
                         .map_or(0, |frame| frame.surveillance.time_ns);
-                    operator_journal_push(
-                        &mut runner.journal,
-                        format!(
-                            "VT_REACQUIRE\t{inactive_discarded}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                            snapshot.discarded_records,
-                            snapshot.relative_motion_lost,
-                            oa_sha256::to_hex(&input_snapshot_key_sha256(&snapshot)),
-                            cutoff,
-                            stamp.wall_ms,
-                            stamp.monotonic_ns
-                        ),
-                    )?;
+                    runner.journal_event(format!(
+                        "VT_REACQUIRE\t{inactive_discarded}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                        snapshot.discarded_records,
+                        snapshot.relative_motion_lost,
+                        oa_sha256::to_hex(&input_snapshot_key_sha256(&snapshot)),
+                        cutoff,
+                        stamp.wall_ms,
+                        stamp.monotonic_ns
+                    ))?;
                     inactive_discarded = 0;
                     was_active = true;
-                    runner.update_overlay("VT REACQUIRED; READY", runner.next_action, stamp)?;
+                    runner.notice_overlay("VT REACQUIRED; READY", runner.next_action, stamp)?;
                     continue;
                 }
                 let read_wait_ms = key_read_wait_ms(records_since_present);
@@ -3221,19 +3417,16 @@ pub fn run_device_session_with_files(
                                 .current_frame
                                 .as_ref()
                                 .map_or(0, |frame| frame.surveillance.time_ns);
-                            operator_journal_push(
-                                &mut runner.journal,
-                                format!(
-                                    "INPUT_RESYNC\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                                    snapshot.discarded_records,
-                                    snapshot.relative_motion_lost,
-                                    oa_sha256::to_hex(&input_snapshot_key_sha256(&snapshot)),
-                                    cutoff,
-                                    stamp.wall_ms,
-                                    stamp.monotonic_ns
-                                ),
-                            )?;
-                            runner.update_overlay(
+                            runner.journal_event(format!(
+                                "INPUT_RESYNC\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                                snapshot.discarded_records,
+                                snapshot.relative_motion_lost,
+                                oa_sha256::to_hex(&input_snapshot_key_sha256(&snapshot)),
+                                cutoff,
+                                stamp.wall_ms,
+                                stamp.monotonic_ns
+                            ))?;
+                            runner.notice_overlay(
                                 "INPUT RESYNCHRONIZED; READY",
                                 runner.next_action,
                                 stamp,
@@ -3247,18 +3440,15 @@ pub fn run_device_session_with_files(
                                 .current_frame
                                 .as_ref()
                                 .map_or(0, |frame| frame.surveillance.time_ns);
-                            operator_journal_push(
-                                &mut runner.journal,
-                                format!(
-                                    "INPUT_RESYNC\t{}\t{}\t{}\t{}\t{}\n",
-                                    record.snapshot.discarded_records,
-                                    record.snapshot.relative_motion_lost,
-                                    cutoff,
-                                    stamp.wall_ms,
-                                    stamp.monotonic_ns
-                                ),
-                            )?;
-                            runner.update_overlay(
+                            runner.journal_event(format!(
+                                "INPUT_RESYNC\t{}\t{}\t{}\t{}\t{}\n",
+                                record.snapshot.discarded_records,
+                                record.snapshot.relative_motion_lost,
+                                cutoff,
+                                stamp.wall_ms,
+                                stamp.monotonic_ns
+                            ))?;
+                            runner.notice_overlay(
                                 "INPUT RESYNCHRONIZED",
                                 runner.next_action,
                                 clock_stamp(start)?,
@@ -3272,15 +3462,12 @@ pub fn run_device_session_with_files(
                                 last_input = Instant::now();
                             }
                             if runner.input_loss_unresolved {
-                                operator_journal_push(
-                                    &mut runner.journal,
-                                    format!(
-                                        "INPUT_IGNORED\t{}\t{}\t{}\n",
-                                        runner.next_action.saturating_add(1),
-                                        record.event.kind,
-                                        record.event.code
-                                    ),
-                                )?;
+                                runner.journal_event(format!(
+                                    "INPUT_IGNORED\t{}\t{}\t{}\n",
+                                    runner.next_action.saturating_add(1),
+                                    record.event.kind,
+                                    record.event.code
+                                ))?;
                                 continue;
                             }
                             if record.event.kind == oa_display_present::EV_KEY
@@ -3326,23 +3513,17 @@ pub fn run_device_session_with_files(
                                     }
                                 }
                             }
-                            if !line.is_empty() {
-                                runner.update_overlay(
-                                    &format!(">{line}"),
-                                    runner.next_action,
-                                    clock_stamp(start)?,
-                                )?;
+                            if !line.is_empty() && !runner.echo_line(&line, clock_stamp(start)?)? {
+                                // The typed line cannot be shown, so it is not kept to be entered.
+                                line.clear();
                             }
                         }
                         oa_display_present::InputRecordKind::Discarded => {
-                            operator_journal_push(
-                                &mut runner.journal,
-                                format!(
-                                    "INPUT_DISCARDED\t{}\t{}\n",
-                                    runner.next_action.saturating_add(1),
-                                    record.snapshot.discarded_records
-                                ),
-                            )?;
+                            runner.journal_event(format!(
+                                "INPUT_DISCARDED\t{}\t{}\n",
+                                runner.next_action.saturating_add(1),
+                                record.snapshot.discarded_records
+                            ))?;
                         }
                         oa_display_present::InputRecordKind::SyncReport => {}
                     },
@@ -4954,6 +5135,149 @@ mod entry_console_tests {
         assert!(rows(&journal(&runner), "CONSOLE")
             .iter()
             .any(|row| row.contains("QUIT before evdev resynchronization is incomplete")));
+        let _ = fs::remove_dir_all(output);
+    }
+
+    /// A runner with a frame shown, ready for typed entries.
+    fn ready(name: &str) -> (SessionRunner, PathBuf) {
+        let (mut runner, output) = runner(name);
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        (runner, output)
+    }
+
+    fn pad_journal_to(runner: &mut SessionRunner, bytes: usize) {
+        let have = operator_journal_bytes(&runner.journal).len();
+        assert!(have <= bytes);
+        operator_journal_push(&mut runner.journal, "X".repeat(bytes - have)).unwrap();
+        assert_eq!(operator_journal_bytes(&runner.journal).len(), bytes);
+    }
+
+    // Derivation: the limit is 4,096 numbered entries. With 4,094 made, the 4,095th and 4,096th
+    // are taken (ACTOR sets the unit); the 4,097th is refused and does not change the unit,
+    // takes no ordinal, is counted, and is drawn on the console row with what to do next. The
+    // session is still running (`action` returns false), further tries are refused alike, and a
+    // QUIT still ends it.
+    // REQ: OA-REG-082
+    #[test]
+    fn the_4097th_action_is_refused_and_the_session_goes_on() {
+        let (mut runner, output) = ready("limit-actions");
+        runner.next_action = 4_094;
+        run(&mut runner, 0, "ACTOR 1");
+        assert_eq!((runner.next_action, runner.actor), (4_095, Some(1)));
+        run(&mut runner, 0, "ACTOR 2");
+        assert_eq!((runner.next_action, runner.actor), (4_096, Some(2)));
+        run(&mut runner, 0, "ACTOR 1");
+        assert_eq!((runner.next_action, runner.actor), (4_096, Some(2)));
+        assert_eq!(runner.limits.refused(), [1, 0, 0]);
+        let text = journal(&runner);
+        assert!(rows(&text, "CONSOLE").iter().any(|row| row
+            .contains("ACTION LIMIT 4096 REACHED; 1 REFUSED; QUIT AND START A NEW SESSION")));
+        run(&mut runner, 0, "ACTOR 1");
+        assert_eq!(runner.limits.refused(), [2, 0, 0]);
+        assert!(runner.action(Action::Quit, stamp(0)).unwrap());
+        let text = journal(&runner);
+        assert!(text.contains("LIMIT_REFUSALS\t2\t0\t0\t0\n"));
+        assert!(text.contains("QUIT\t4097\t"));
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: an entry makes at most PRESENTATION_ENTRY_UPDATES (8) redraws and the last
+    // PRESENTATION_REFUSAL_RESERVE (128) of the 8,192 are kept for refusal rows, so an entry
+    // starts while 8,056 or fewer are used and is refused from 8,057. The refusal row itself is
+    // drawn from the reserve; with all 8,192 used the text goes to the terminal and nothing ends.
+    // REQ: OA-REG-082
+    #[test]
+    fn the_presentation_budget_edge_refuses_the_entry_and_the_session_goes_on() {
+        let (mut runner, output) = ready("limit-presentation");
+        runner.console_redraws = 8_056;
+        run(&mut runner, 0, "ACTOR 1");
+        assert_eq!((runner.actor, runner.console_redraws), (Some(1), 8_057));
+        runner.console_redraws = 8_057;
+        run(&mut runner, 0, "ACTOR 2");
+        assert_eq!(runner.actor, Some(1));
+        assert_eq!(runner.limits.refused(), [0, 1, 0]);
+        assert_eq!(runner.console_redraws, 8_058);
+        assert!(rows(&journal(&runner), "CONSOLE")
+            .iter()
+            .any(|row| row
+                .contains("PRESENTATION BUDGET FULL; 1 REFUSED; QUIT AND START A NEW SESSION")));
+        runner.console_redraws = 8_192;
+        run(&mut runner, 0, "ACTOR 2");
+        run(&mut runner, 0, "ACTOR 2");
+        assert_eq!(
+            (runner.limits.refused(), runner.console_redraws),
+            ([0, 3, 0], 8_192)
+        );
+        assert_eq!(runner.actor, Some(1));
+        assert!(runner.action(Action::Quit, stamp(0)).unwrap());
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: an entry starts only with JOURNAL_ENTRY_ROOM (262,144) plus JOURNAL_CLOSE_ROOM
+    // (4,096) bytes free: at 16,777,216 - 266,240 bytes it is taken; one byte more and it is
+    // refused, unlogged and not applied. Rows that are not an entry's own are dropped and counted
+    // from 16,777,216 - 4,096 on, the QUIT's room is never used by them, and the QUIT ends the
+    // session. A journal over its limit (not reachable, but checked) is refused alike.
+    // REQ: OA-REG-082
+    #[test]
+    fn a_journal_one_byte_short_of_full_exactly_full_and_over_refuses_without_logging() {
+        let edge = MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_ENTRY_ROOM - JOURNAL_CLOSE_ROOM;
+        let (mut runner, output) = ready("limit-journal-edge");
+        pad_journal_to(&mut runner, edge);
+        run(&mut runner, 0, "ACTOR 1");
+        assert_eq!(
+            (runner.actor, runner.limits.refused()),
+            (Some(1), [0, 0, 0])
+        );
+        let (mut runner, output2) = ready("limit-journal-over-by-one");
+        pad_journal_to(&mut runner, edge + 1);
+        let before = operator_journal_bytes(&runner.journal).len();
+        run(&mut runner, 0, "ACTOR 1");
+        assert_eq!((runner.actor, runner.next_action), (None, 2));
+        assert_eq!(runner.limits.refused(), [0, 0, 1]);
+        assert!(operator_journal_bytes(&runner.journal).len() > before);
+        assert!(
+            journal(&runner).contains("JOURNAL FULL; 1 REFUSED, NOT LOGGED; ROTATE THE JOURNAL")
+        );
+        let (mut runner, output3) = ready("limit-journal-full");
+        pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM);
+        run(&mut runner, 0, "ACTOR 1");
+        run(&mut runner, 0, "ACTOR 1");
+        assert_eq!((runner.actor, runner.limits.refused()), (None, [0, 0, 2]));
+        assert_eq!(
+            operator_journal_bytes(&runner.journal).len(),
+            MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM
+        );
+        assert!(runner.limits.rows_dropped >= 2);
+        assert!(runner.action(Action::Quit, stamp(0)).unwrap());
+        assert!(operator_journal_bytes(&runner.journal).len() <= MAX_OPERATOR_JOURNAL_BYTES);
+        let (mut runner, output4) = ready("limit-journal-over");
+        pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES);
+        run(&mut runner, 0, "ACTOR 1");
+        assert_eq!((runner.actor, runner.limits.refused()), (None, [0, 0, 1]));
+        for dir in [output, output2, output3, output4] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    // Derivation: with the journal at its close room, a QUIT that cannot end the session writes no
+    // row of its own, so trying it again and again leaves the room the real QUIT needs.
+    // REQ: OA-REG-082
+    #[test]
+    fn a_refused_quit_does_not_use_the_close_room_of_a_full_journal() {
+        let (mut runner, output) = ready("limit-quit-closing");
+        runner.input_loss_unresolved = true;
+        pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM);
+        for _ in 0..200 {
+            run(&mut runner, 0, "QUIT");
+        }
+        assert_eq!(
+            operator_journal_bytes(&runner.journal).len(),
+            MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM
+        );
+        runner.input_loss_unresolved = false;
+        assert!(runner.action(Action::Quit, stamp(0)).unwrap());
         let _ = fs::remove_dir_all(output);
     }
 
