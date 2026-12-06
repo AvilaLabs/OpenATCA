@@ -22,11 +22,18 @@ pub const NEIGHBOUR_HIGH: u8 = 10;
 pub const NEIGHBOUR_LOW: u8 = 11;
 /// Live targets: the position symbol, velocity leader and data block (light mint).
 pub const TARGET: u8 = 12;
+/// An offered handoff on the ownership line: lavender. FAA Blue (Table 5.13.1-I) is too close to
+/// the ARTCC HIGH sky blue, so this is not a table colour; it is not an alert, caution or
+/// critical item (5.2, 5.13.1).
+pub const HANDOFF_OFFERED: u8 = 13;
+/// An accepted handoff on the ownership line (FAA-HF-STD-010A Table 5.13.1-I Magenta, which the
+/// standard assigns no meaning, so it is clear of the alert, caution and map roles).
+pub const HANDOFF_ACCEPTED: u8 = 14;
 
 /// Map colours avoid the alert and caution hues: FAA-HF-STD-010A 5.2 reserves orange/amber for
 /// alerts (5.2c) and yellow for cautions (5.2d), so no map role is red, orange or yellow.
 ///
-/// XRGB8888 values: `0x00RRGGBB`. Entries 13 to 15 are reserved and black.
+/// XRGB8888 values: `0x00RRGGBB`. Entry 15 is reserved and black.
 pub const PALETTE: [u32; PALETTE_LEN] = [
     0x000B_0F14, // background
     0x00E8_EDF2, // text
@@ -41,8 +48,8 @@ pub const PALETTE: [u32; PALETTE_LEN] = [
     0x002F_6F96, // neighbour ARTCC HIGH (dim sky blue)
     0x0089_5170, // neighbour ARTCC LOW (dim reddish purple: ARTCC LOW at 0.67 per channel)
     0x007F_E0B0, // target (light mint: apart from every data colour under all three deficiencies)
-    0,
-    0,
+    0x00AA_77DD, // handoff offered (lavender)
+    0x00D8_22FF, // handoff accepted (FAA-HF-STD-010A Magenta)
     0,
 ];
 
@@ -83,7 +90,7 @@ pub const fn form_of(i: u8) -> Option<Form> {
             width: 1,
             dashed: false,
         },
-        TARGET | FIX | AIRPORT => Form::Symbol,
+        TARGET | FIX | AIRPORT | HANDOFF_OFFERED | HANDOFF_ACCEPTED => Form::Symbol,
         ALERT => Form::Any,
         _ => return None,
     })
@@ -172,6 +179,8 @@ mod tests {
             ("dim text", DIM_TEXT),
             ("alert", ALERT),
             ("target", TARGET),
+            ("handoff offered", HANDOFF_OFFERED),
+            ("handoff accepted", HANDOFF_ACCEPTED),
         ] {
             let c = contrast(BACKGROUND, i);
             assert!(c >= 4.5, "{name} has contrast {c:.2}:1");
@@ -219,6 +228,8 @@ mod tests {
             FIX,
             AIRPORT,
             ALERT,
+            HANDOFF_OFFERED,
+            HANDOFF_ACCEPTED,
         ];
         for (kind, m) in [
             ("normal", identity),
@@ -292,6 +303,8 @@ mod tests {
             ("neighbour HIGH", NEIGHBOUR_HIGH),
             ("neighbour LOW", NEIGHBOUR_LOW),
             ("target", TARGET),
+            ("handoff offered", HANDOFF_OFFERED),
+            ("handoff accepted", HANDOFF_ACCEPTED),
         ] {
             let c = uv(i);
             if uv_dist(c, D65) < 0.005 {
@@ -302,6 +315,69 @@ mod tests {
                 assert!(d >= MIN_UV, "{name} is only {d:.3} from {rname} in u'v'");
             }
         }
+    }
+
+    /// CIE 1976 L*u*v* of palette entry `i` with the white point at sRGB white (Y = 1) and the D65
+    /// chromaticity of FAA-HF-STD-010A 5.7.
+    fn luv(i: u8) -> [f64; 3] {
+        let [r, g, b] = rgb(i).map(linear);
+        let x = 0.412_456_4 * r + 0.357_576_1 * g + 0.180_437_5 * b;
+        let y = 0.212_672_9 * r + 0.715_152_2 * g + 0.072_175_0 * b;
+        let z = 0.019_333_9 * r + 0.119_192_0 * g + 0.950_304_1 * b;
+        let d = x + 15.0 * y + 3.0 * z;
+        let l = if y > 216.0 / 24_389.0 {
+            116.0 * y.cbrt() - 16.0
+        } else {
+            24_389.0 / 27.0 * y
+        };
+        [
+            l,
+            13.0 * l * (4.0 * x / d - 0.1978),
+            13.0 * l * (9.0 * y / d - 0.4683),
+        ]
+    }
+
+    // FAA-HF-STD-010A 5.7: the colour difference of targets to be searched for is at least 28 in
+    // CIELUV. Plain (not size-corrected) differences are checked here; the size correction needs the
+    // rendered stimulus size and the viewing distance.
+    // REQ: OA-DSP-016
+    #[test]
+    fn handoff_colours_are_28_cieluv_from_every_map_and_alert_colour() {
+        let others = [
+            TEXT,
+            ARTCC_HIGH,
+            ARTCC_LOW,
+            AIRWAY,
+            FIX,
+            AIRPORT,
+            DIM_TEXT,
+            ALERT,
+            NEIGHBOUR_HIGH,
+            NEIGHBOUR_LOW,
+            TARGET,
+        ];
+        for new in [HANDOFF_OFFERED, HANDOFF_ACCEPTED] {
+            for other in others
+                .into_iter()
+                .chain([HANDOFF_OFFERED, HANDOFF_ACCEPTED])
+            {
+                if other == new {
+                    continue;
+                }
+                let d = dist(luv(new), luv(other));
+                assert!(d >= 28.0, "{new} is only {d:.1} CIELUV from {other}");
+            }
+        }
+    }
+
+    // The accepted handoff is the Magenta of FAA-HF-STD-010A Table 5.13.1-I; the offered one is not
+    // a table colour (see [`HANDOFF_OFFERED`]).
+    // REQ: OA-DSP-016
+    #[test]
+    fn handoff_colours_are_the_ones_chosen() {
+        assert_eq!(PALETTE[usize::from(HANDOFF_OFFERED)], 0x00AA_77DD);
+        assert_eq!(PALETTE[usize::from(HANDOFF_ACCEPTED)], 0x00D8_22FF);
+        assert_eq!(PALETTE[15], 0);
     }
 
     // REQ: OA-DSP-016

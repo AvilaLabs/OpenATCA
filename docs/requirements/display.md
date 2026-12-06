@@ -973,6 +973,9 @@ frame of their feed has been fed (as the ADS-B table is).
   `OFFERED TO <unit>`, `ACCEPTED BY <unit>`, or an offer refused as stale for its frame. An owner or
   handoff in doubt, an owner never stated, a unit that cannot be drawn and a flight no longer held
   read `OWNER <unit>?`, `OWNER ?`, `OWNER NONE`, `HANDOFF ?` and `NOT IN VIEW`, never a missing line.
+  The offered and accepted phases have colours of their own, lavender and the FAA Magenta of
+  FAA-HF-STD-010A Table 5.13.1-I, each at least 28 apart in CIELUV (5.7) from every map and alert
+  colour and from each other, and the words `OFFERED TO` and `ACCEPTED BY` carry the phase without colour (5.2).
   The line follows the flight across frames until another is selected, the operator deselects, input
   is lost or the flight is gone; commands still need a fresh selection. It is an overlay only: a frame
   without a selection is the same bits, and a line that does not fit is left out and reported.

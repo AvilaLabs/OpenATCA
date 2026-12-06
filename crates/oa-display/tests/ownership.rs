@@ -68,12 +68,12 @@ fn owner_offer_acceptance_and_stale_delivery_have_distinct_pixel_evidence() {
         (
             status(OwnershipPhase::Offered { to: id("ZMP34") }, "ZAU12"),
             "FLIGHT DAL56 OWNER ZAU12 | OFFERED TO ZMP34",
-            palette::ARTCC_HIGH,
+            palette::HANDOFF_OFFERED,
         ),
         (
             status(OwnershipPhase::Accepted { by: id("ZMP34") }, "ZAU12"),
             "FLIGHT DAL56 OWNER ZAU12 | ACCEPTED BY ZMP34",
-            palette::FIX,
+            palette::HANDOFF_ACCEPTED,
         ),
         (
             status(OwnershipPhase::StaleOffer { to: id("ZAU12") }, "ZMP34"),
