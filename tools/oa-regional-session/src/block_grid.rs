@@ -127,6 +127,8 @@ pub(crate) struct BlockGrid {
     /// The symbols of the unplaced blocks that held a tag, as the pass left them; the next pass
     /// refills the same buffer.
     pub(crate) spare_marks: Vec<(i32, i32)>,
+    /// The text bounds a declutter or yield pass lists, refilled by each pass.
+    pub(crate) text: TextScratch,
     /// Tests: place every block as if no block were known to have a symbol on all its candidate
     /// places.
     #[cfg(test)]
@@ -139,6 +141,15 @@ pub(crate) struct BlockGrid {
 /// A 64-bit check over the four edges of every box, in order: each edge is mixed in with a
 /// multiply by the golden-ratio constant and a fold of the high half into the low, so a moved box
 /// or a swapped pair changes it.
+/// The lists of text bounds a pass builds from the display list: the higher-priority text, the map
+/// labels with their rows, and the symbols' boxes. Emptied before each use; kept between frames.
+#[derive(Default)]
+pub(crate) struct TextScratch {
+    pub(crate) priority: Vec<TextBounds>,
+    pub(crate) map_rows: Vec<(usize, TextBounds)>,
+    pub(crate) symbol_boxes: Vec<TextBounds>,
+}
+
 pub(crate) fn boxes_check(boxes: &[TextBounds]) -> u64 {
     let mut h = 0x9E37_79B9_7F4A_7C15u64;
     for b in boxes {
@@ -235,6 +246,7 @@ impl BlockGrid {
             prev_masks: Vec::new(),
             spare_masks: Vec::new(),
             spare_marks: Vec::new(),
+            text: TextScratch::default(),
             #[cfg(test)]
             exhaustive: false,
             #[cfg(test)]
