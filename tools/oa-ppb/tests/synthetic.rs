@@ -315,6 +315,6 @@ fn the_same_world_with_ads_b_is_keyed_by_address_and_scored_alike() {
     assert_eq!(rep.duplicate_sum, 0, "{text}");
     assert_eq!(rep.swaps, 0, "{text}");
     assert!(rep.error_m.p95 < 200.0, "{text}");
-    assert!(res.out.addr.iter().any(|a| *a == 0xa00001));
+    assert!(res.out.addr.contains(&0xa00001));
     let _ = (NONE_ALT, NONE_CODE);
 }

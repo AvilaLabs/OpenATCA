@@ -93,7 +93,7 @@ pub fn fit_scan(v: &[(f64, f64)]) -> Option<(f64, f64, f64)> {
 }
 
 fn median(v: &mut [f64]) -> f64 {
-    v.sort_by(oa_math::cmp_canon_f64);
+    v.sort_by(|a, b| oa_math::cmp_canon_f64(*a, *b));
     v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
 }
 
