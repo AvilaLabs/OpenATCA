@@ -1029,8 +1029,12 @@ mod tests {
                 "{extra} extra fields"
             );
         }
-        let max = format!("{valid}\tSRCMSG\t1");
-        assert!(parse_event_line(&max).is_ok());
+        // A trailer on a position is refused by its kind, with the fields counted past it.
+        let trailer = format!("{valid}\tSRCMSG\t1");
+        assert_eq!(
+            parse_event_line(&trailer).unwrap_err(),
+            InputError::InvalidOperation
+        );
     }
 
     // REQ: OA-REG-072
