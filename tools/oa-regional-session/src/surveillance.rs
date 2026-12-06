@@ -7048,10 +7048,29 @@ fn text_row_bounds_for(list: &DisplayList, row: usize, text: &str) -> Result<Tex
 }
 
 fn collect_map_text_rows(list: &DisplayList) -> Result<Vec<(usize, TextBounds)>, String> {
+    let mut map_rows = Vec::new();
+    fill_map_text_rows(list, &mut map_rows)?;
+    Ok(map_rows)
+}
+
+/// The map text rows of the list, in the grid's buffer kept from the last pass.
+fn take_map_rows(
+    list: &DisplayList,
+    grid: &mut BlockGrid,
+) -> Result<Vec<(usize, TextBounds)>, String> {
+    let mut map_rows = std::mem::take(&mut grid.spare_map_rows);
+    fill_map_text_rows(list, &mut map_rows)?;
+    Ok(map_rows)
+}
+
+fn fill_map_text_rows(
+    list: &DisplayList,
+    map_rows: &mut Vec<(usize, TextBounds)>,
+) -> Result<(), String> {
     if list.texts.x.len() > 100_000 || !display_list_columns_consistent(list) {
         return Err("scope text evidence budget exceeded".into());
     }
-    let mut map_rows = Vec::with_capacity(list.texts.x.len());
+    map_rows.clear();
     for row in 0..list.texts.x.len() {
         let layer = *list.texts.layer.get(row).ok_or("missing text layer")?;
         if !map_text_layer(layer) || text_at(list, row).is_empty() {
@@ -7059,7 +7078,7 @@ fn collect_map_text_rows(list: &DisplayList) -> Result<Vec<(usize, TextBounds)>,
         }
         map_rows.push((row, text_row_bounds(list, row)?));
     }
-    Ok(map_rows)
+    Ok(())
 }
 
 fn collect_priority_text_bounds(
@@ -7844,7 +7863,7 @@ fn declutter_blocks(
     };
     let priority_obstacles =
         collect_priority_text_bounds(list, pass.obstacle_start.unwrap_or(0), pass.keep_out)?;
-    let mut map_rows = collect_map_text_rows(list)?;
+    let mut map_rows = take_map_rows(list, grid)?;
     let symbols: Vec<_> = groups.iter().map(|group| group.center).collect();
     let symbol_boxes: Vec<_> = symbols.iter().map(|&at| symbol_bounds(at)).collect();
     grid.begin_keeping_symbols(projection.width, projection.height)?;
@@ -7981,6 +8000,7 @@ fn declutter_blocks(
     }
     join_tag_only_blocks(list, pass, &mut leaders)?;
     grid.spare_leaders = std::mem::take(&mut leaders.rows);
+    grid.spare_map_rows = map_rows;
     let updated_groups_len = updated_groups.len();
     *cached_groups = updated_groups;
     grid.spare_placed = std::mem::replace(&mut grid.prev_placed, placed);
