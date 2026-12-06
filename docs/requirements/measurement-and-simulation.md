@@ -925,7 +925,7 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   one at half their scoring times; they are never truth.
 - **OA-PPB-011** The scorecard prints, for each capture of a list kept locally (name, file and ADS-B
   sensor names on a line, tab separated), the position median and 95th percentile, the update
-  probability (share of flights meeting the limit and the lowest flight), the strong swaps by gap,
+  probability for the 5 NM (6 s) and 3 NM (5 s) services (the share of flights meeting the limit and the lowest flight of each), the strong swaps by gap,
   the aircraft with a duplicate, the aircraft never tracked, the gaps over the gap limit, R20 per
   hour against the ADS-B truth, against ADS-B plus STARS, and read literally (duplicates counted as
   false, tracks without a code left out), and the wandering keys, those with at least 5 jumps
