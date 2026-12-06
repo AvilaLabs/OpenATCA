@@ -9,6 +9,10 @@
 # The early finite-input guards stay in product code.
 exclude_re = [
   '\bproofs::',
+  # With registration off no residual is offered (the offer loop of `offer_registration` is
+  # behind the same switch), so computing the eligibility and residual of a plot first changes
+  # no output; it is only the cost the switch spares.
+  '^crates/oa-track/src/shell/fusion\.rs:\d+:43: replace && with \|\| in assoc_prepare$',
   '^crates/oa-runway/src/plane\.rs:161:(30|56): replace \|\| with && in true_velocity_to_local$',
   '^crates/oa-runway/src/plane\.rs:171:(34|55): replace && with \|\| in true_velocity_to_local$',
   '^crates/oa-runway/src/plane\.rs:171:(49|71): replace > with >= in true_velocity_to_local$',

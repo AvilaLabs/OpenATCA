@@ -7105,6 +7105,77 @@ mod tests {
 
     // REQ: OA-TRK-444
     #[test]
+    fn an_offset_below_the_step_is_not_published_and_a_return_to_zero_is_published_once() {
+        let mut f = make_fusion(|_| {});
+        let t = 100 * NS_PER_S;
+        assert!(f.reg_hist.first().is_some_and(Vec::is_empty));
+        // Nothing used, not suspect, an offset a sixteenth short of the step: nothing to publish.
+        f.reg[0].time_s = REG_TIME_DEADBAND_S - 0.015_625;
+        publish_registration(&mut f, 0, t);
+        assert!(f.reg_hist[0].is_empty());
+        // At the step it is published, with the offset.
+        f.reg[0].time_s = REG_TIME_DEADBAND_S;
+        publish_registration(&mut f, 0, t);
+        assert_eq!(f.reg_hist[0].len(), 1);
+        assert_eq!(f.reg_hist[0][0].time_s, REG_TIME_DEADBAND_S);
+        // Back to zero: published once more (the last sample was an offset), after the interval.
+        f.reg[0].time_s = 0.0;
+        publish_registration(&mut f, 0, t + REG_PUBLISH_NS);
+        assert_eq!(f.reg_hist[0].len(), 2);
+        assert_eq!(f.reg_hist[0][1].time_s, 0.0);
+        // And then nothing, with nothing used and no offset.
+        publish_registration(&mut f, 0, t + 2 * REG_PUBLISH_NS);
+        assert_eq!(f.reg_hist[0].len(), 2);
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn a_plot_met_while_an_offset_is_pending_teaches_the_estimates_nothing_and_is_counted_building()
+    {
+        let mut f = make_fusion(|_| {});
+        // 150 observations of a lag of a second, of aircraft at two speeds so that the bias and
+        // the offset can be told apart: the fit asks for -1 s and the offset in use is 0.
+        for i in 0..150i64 {
+            let v = if i % 2 == 0 { 40.0f32 } else { 80.0 };
+            let o = TimeObs {
+                radial_m: -v,
+                var_radial_m2: 1.0,
+                az_rad: -v * 1.0e-5,
+                var_az_rad2: 1.0e-8,
+                v_radial_mps: v,
+                v_az_radps: v * 1.0e-5,
+            };
+            reg_time_offer(&mut f.reg[0], 400 * NS_PER_S + i * NS_PER_S, &o);
+        }
+        assert!(crate::registration::reg_time_pending(&f.reg[0]));
+        let m = adsb_fix(0xA00001, 0);
+        let z = Residual {
+            range_m: 3.0,
+            var_range_m2: 25.0,
+            az_deg: 0.0,
+            var_az_deg2: 0.01,
+        };
+        let dec = Decision {
+            kind: D_APPLY,
+            key: m.addr,
+            how: HOW_ASSOC,
+            m,
+            resid: Some(z),
+            tobs: None,
+        };
+        let rs = RadarScratch {
+            plots: vec![mode_s_plot_at(m.addr, 550 * NS_PER_S, 0)],
+            dec: vec![dec],
+            ..RadarScratch::default()
+        };
+        let before = (f.reg[0].building, f.reg[0].used, f.reg[0].rejected);
+        offer_registration(&mut f, 0, &rs);
+        assert_eq!(f.reg[0].building, before.0 + 1);
+        assert_eq!((f.reg[0].used, f.reg[0].rejected), (before.1, before.2));
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
     fn a_radars_plots_are_stamped_by_its_time_offset_only_with_registration_on_and_an_offset() {
         let lines = registration_lines();
         let plot = *plots_of(&lines, 4, 31, false).last().unwrap();

@@ -12947,11 +12947,6 @@
         {
           "requirement_id": "OA-TRK-444",
           "file": "crates/oa-track/src/core/registration.rs",
-          "test_name": "a_reference_slower_than_fifty_metres_a_second_gives_no_time_observation"
-        },
-        {
-          "requirement_id": "OA-TRK-444",
-          "file": "crates/oa-track/src/core/registration.rs",
           "test_name": "the_observation_is_of_the_offset_itself_whether_or_not_it_is_in_use"
         },
         {
@@ -12972,11 +12967,6 @@
         {
           "requirement_id": "OA-TRK-444",
           "file": "crates/oa-track/src/core/registration.rs",
-          "test_name": "the_offset_in_use_is_a_whole_number_of_sixteenths_of_a_second"
-        },
-        {
-          "requirement_id": "OA-TRK-444",
-          "file": "crates/oa-track/src/core/registration.rs",
           "test_name": "the_scope_warning_is_raised_at_exactly_its_bounds"
         },
         {
@@ -12992,27 +12982,47 @@
         {
           "requirement_id": "OA-TRK-444",
           "file": "crates/oa-track/src/core/registration.rs",
-          "test_name": "the_range_and_azimuth_estimates_wait_for_an_offset_that_is_a_step_away_and_are_cleared_once"
+          "test_name": "the_time_observation_is_the_residual_over_the_elevation_with_the_offset_added_back"
         },
         {
           "requirement_id": "OA-TRK-444",
           "file": "crates/oa-track/src/core/registration.rs",
-          "test_name": "a_fit_with_too_few_residuals_or_too_wide_a_deviation_holds_nothing_back"
+          "test_name": "the_fit_is_the_solution_of_the_three_by_three_normal_equations"
         },
         {
           "requirement_id": "OA-TRK-444",
           "file": "crates/oa-track/src/core/registration.rs",
-          "test_name": "a_time_observation_is_refused_unless_every_part_of_it_is_finite_and_positive"
+          "test_name": "an_observation_adds_its_weighted_terms_and_the_sums_decay_with_the_time_constant"
         },
         {
           "requirement_id": "OA-TRK-444",
           "file": "crates/oa-track/src/core/registration.rs",
-          "test_name": "a_fit_that_is_not_positive_definite_or_not_finite_is_refused"
+          "test_name": "an_observation_is_refused_at_six_deviations_of_the_fit_once_it_holds_a_hundred"
         },
         {
           "requirement_id": "OA-TRK-444",
           "file": "crates/oa-track/src/core/registration.rs",
-          "test_name": "an_observation_older_than_the_newest_neither_moves_the_fit_clock_nor_decays_it"
+          "test_name": "the_estimates_are_cleared_by_the_distance_from_the_offset_they_learned_under"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_first_solve_moves_nothing_and_a_minute_moves_half_a_second"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_warning_is_counted_once_a_rise_and_never_when_nothing_is_wrong"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "an_offset_below_the_step_is_not_published_and_a_return_to_zero_is_published_once"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_plot_met_while_an_offset_is_pending_teaches_the_estimates_nothing_and_is_counted_building"
         }
       ],
       "proof_refs": [

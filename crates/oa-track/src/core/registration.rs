@@ -617,15 +617,15 @@ fn time_fit(r: &RegState) -> Option<TimeFit> {
 /// [`REG_TIME_GATE_SIGMAS`] of the fit's own last solution (a wrong association). The fit's sums
 /// decay with [`REG_TIME_TAU_NS`].
 pub fn reg_time_offer(r: &mut RegState, t_ns: i64, o: &TimeObs) {
-    if r.ls_t_ns != i64::MIN && t_ns > r.ls_t_ns {
-        let k = oa_math::exp(-((t_ns - r.ls_t_ns) as f64) / REG_TIME_TAU_NS as f64);
+    // An observation no newer than the newest decays nothing (it is added at the newest time).
+    if r.ls_t_ns != i64::MIN {
+        let dt_ns = oa_math::max_f64(t_ns.saturating_sub(r.ls_t_ns) as f64, 0.0);
+        let k = oa_math::exp(-dt_ns / REG_TIME_TAU_NS as f64);
         for x in &mut r.ls {
             *x *= k;
         }
     }
-    if r.ls_t_ns == i64::MIN || t_ns > r.ls_t_ns {
-        r.ls_t_ns = t_ns;
-    }
+    r.ls_t_ns = r.ls_t_ns.max(t_ns);
     if r.ls_first_ns == i64::MIN {
         r.ls_first_ns = t_ns;
     }
@@ -744,14 +744,13 @@ fn restart_axes(r: &mut RegState) {
 /// [`REG_LIMIT_TIME_S`]. Raises the scope warning when a bias is beyond its bound. Returns whether
 /// the applied offset changed.
 pub fn reg_time_apply(r: &mut RegState, t_ns: i64) -> bool {
-    let dt_s = if r.time_solved_ns == i64::MIN || t_ns <= r.time_solved_ns {
+    // The first solve has no time behind it, and one at an earlier time than the last none.
+    let dt_s = if r.time_solved_ns == i64::MIN {
         0.0
     } else {
-        (t_ns - r.time_solved_ns) as f64 / 1.0e9
+        oa_math::max_f64(t_ns.saturating_sub(r.time_solved_ns) as f64, 0.0) / 1.0e9
     };
-    if r.time_solved_ns == i64::MIN || t_ns > r.time_solved_ns {
-        r.time_solved_ns = t_ns;
-    }
+    r.time_solved_ns = r.time_solved_ns.max(t_ns);
     let mut changed = false;
     let mut fit_time = None;
     if let Some(fit) = time_fit(r) {
@@ -2847,6 +2846,226 @@ mod tests {
         assert_eq!(r.ls[0], 2.0 * w, "an older one is added undecayed");
         reg_time_offer(&mut r, 110 * NS_PER_S, &o);
         assert_eq!(r.ls_t_ns, 110 * NS_PER_S);
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_time_observation_is_the_residual_over_the_elevation_with_the_offset_added_back() {
+        let g = radar_geom(&SITE);
+        let (lat, lon, h) = (SITE.lat_deg + 0.1, SITE.lon_deg + 0.1, 9_000.0);
+        let (vel, applied) = ([120.0, 80.0], 0.5);
+        let z = Residual {
+            range_m: 40.0,
+            var_range_m2: 36.0,
+            az_deg: 0.02,
+            var_az_deg2: 0.0009,
+        };
+        let o = reg_time_obs(&g, &z, lat, lon, h, vel, applied).unwrap();
+        let (rho, az) = polar_of(&g, lat, lon, h);
+        let dh = h - g.height_m;
+        let ground = oa_ieee::sqrt(rho * rho - dh * dh);
+        let cos_e = ground / rho;
+        assert!(cos_e > 0.5 && cos_e < 0.95, "{cos_e}");
+        let (st, ct) = oa_math::sin_cos(az.to_radians());
+        let (v_r, v_t) = (vel[0] * st + vel[1] * ct, vel[0] * ct - vel[1] * st);
+        let rad = core::f64::consts::PI / 180.0;
+        let near = |got: f32, want: f64| {
+            let got = f64::from(got);
+            assert!(
+                (got - want).abs() <= 1.0e-6 * want.abs().max(1.0e-6),
+                "{got} against {want}"
+            );
+        };
+        near(o.radial_m, z.range_m / cos_e + v_r * applied);
+        near(o.var_radial_m2, z.var_range_m2 / (cos_e * cos_e));
+        near(o.az_rad, z.az_deg * rad + v_t / ground * applied);
+        near(o.var_az_rad2, z.var_az_deg2 * rad * rad);
+        near(o.v_radial_mps, v_r);
+        near(o.v_az_radps, v_t / ground);
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_fit_is_the_solution_of_the_three_by_three_normal_equations() {
+        let mut r = reg_new();
+        r.ls = [
+            40.0, 3.0, 5.0e6, -1.0e3, 90.0, 12.0, 2.0e3, 70.0, 150.0, 5.0e3,
+        ];
+        let [a00, a02, a11, a12, a22, b0, b1, b2, n, sq] = r.ls;
+        let p0 = 1.0 / (REG_PRIOR_SIGMA_RANGE_M * REG_PRIOR_SIGMA_RANGE_M);
+        let pa = REG_PRIOR_SIGMA_AZ_DEG.to_radians();
+        let p1 = 1.0 / (pa * pa);
+        let p2 = 1.0 / (REG_TIME_PRIOR_SIGMA_S * REG_TIME_PRIOR_SIGMA_S);
+        let m = [
+            [a00 + p0, 0.0, a02],
+            [0.0, a11 + p1, a12],
+            [a02, a12, a22 + p2],
+        ];
+        let det = |m: [[f64; 3]; 3]| {
+            m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+        };
+        let b = [b0, b1, b2];
+        let d = det(m);
+        let solve = |k: usize| {
+            let mut c = m;
+            for (i, row) in c.iter_mut().enumerate() {
+                row[k] = b[i];
+            }
+            det(c) / d
+        };
+        let (br, ba, l) = (solve(0), solve(1), solve(2));
+        // The variance of the offset is the corner of the inverse: the minor over the determinant.
+        let var_l = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / d;
+        let chi2 = sq - (br * b0 + ba * b1 + l * b2);
+        let fit = time_fit(&r).unwrap();
+        let close = |got: f64, want: f64| {
+            assert!(
+                (got - want).abs() <= 1.0e-9 * want.abs().max(1.0),
+                "{got} against {want}"
+            )
+        };
+        close(fit.l, l);
+        close(fit.range_m, br);
+        close(fit.az_rad, ba);
+        close(fit.sigma, oa_ieee::sqrt(var_l));
+        close(fit.chi2_dof, chi2 / (2.0 * n - 3.0));
+        assert!(chi2 > 0.0, "the test has a misfit to find");
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn an_observation_adds_its_weighted_terms_and_the_sums_decay_with_the_time_constant() {
+        let o = TimeObs {
+            radial_m: 12.5,
+            var_radial_m2: 4.0,
+            az_rad: 0.125,
+            var_az_rad2: 0.0625,
+            v_radial_mps: 20.0,
+            v_az_radps: 0.5,
+        };
+        let mut r = reg_new();
+        reg_time_offer(&mut r, 0, &o);
+        // wr = 1/4 and wt = 16.
+        let one = [0.25, 5.0, 16.0, 8.0, 104.0, 3.125, 2.0, 63.5, 1.0, 39.3125];
+        assert_eq!(r.ls, one);
+        assert_eq!((r.ls_t_ns, r.ls_first_ns), (0, 0));
+        reg_time_offer(&mut r, REG_TIME_TAU_NS, &o);
+        let k = oa_math::exp(-1.0);
+        for (got, one) in r.ls.iter().zip(one) {
+            assert!(
+                (got - (k * one + one)).abs() <= 1.0e-12 * (k * one + one),
+                "{got}"
+            );
+        }
+        assert_eq!((r.ls_t_ns, r.ls_first_ns), (REG_TIME_TAU_NS, 0));
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn an_observation_is_refused_at_six_deviations_of_the_fit_once_it_holds_a_hundred() {
+        let mut r = reg_new();
+        r.ls = [
+            60.0, -30.0, 4.0e5, -2.0e3, 90.0, 300.0, 40.0, 25.0, 100.0, 5.0e3,
+        ];
+        let fit = time_fit(&r).unwrap();
+        let (vr, vt) = (40.0f32, 0.002f32);
+        let (var_r, var_t) = (16.0f32, 4.0e-6f32);
+        let centre_r = fit.range_m + f64::from(vr) * fit.l;
+        let centre_t = fit.az_rad + f64::from(vt) * fit.l;
+        let offered = |r: &RegState, dr: f64, dt: f64| {
+            let o = TimeObs {
+                radial_m: (centre_r + dr * 4.0) as f32,
+                var_radial_m2: var_r,
+                az_rad: (centre_t + dt * 0.002) as f32,
+                var_az_rad2: var_t,
+                v_radial_mps: vr,
+                v_az_radps: vt,
+            };
+            let mut c = r.clone();
+            reg_time_offer(&mut c, 1, &o);
+            c.time_rejected
+        };
+        for sign in [-1.0, 1.0] {
+            assert_eq!(offered(&r, sign * 5.9, 0.0), 0);
+            assert_eq!(offered(&r, sign * 6.1, 0.0), 1);
+            assert_eq!(offered(&r, 0.0, sign * 5.9), 0);
+            assert_eq!(offered(&r, 0.0, sign * 6.1), 1);
+        }
+        // Under a hundred it takes anything; at a hundred it does not.
+        r.ls[8] = REG_TIME_MIN_SAMPLES - 1.0;
+        assert_eq!(offered(&r, 6.1, 0.0), 0);
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_estimates_are_cleared_by_the_distance_from_the_offset_they_learned_under() {
+        // Learned under one second; the fit asks for 1.125, an eighth away: nothing is cleared.
+        let mut r = settling(1.125, 100.0);
+        (r.time_s, r.time_learned_s) = (1.0, 1.0);
+        assert!(!reg_time_settle(&mut r));
+        assert_eq!((r.range_m, r.time_restarts), (50.0, 0));
+        // 1.25 is a quarter away: cleared.
+        let mut r = settling(1.25, 100.0);
+        (r.time_s, r.time_learned_s) = (1.0, 1.0);
+        assert!(!reg_time_settle(&mut r));
+        assert_eq!((r.range_m, r.time_restarts), (0.0, 1));
+        // The offset in use, settled, an eighth from the one learned under: not cleared; a quarter: cleared.
+        let mut r = settling(1.125, 100.0);
+        (r.time_s, r.time_learned_s) = (1.125, 1.0);
+        assert!(reg_time_settle(&mut r));
+        assert_eq!(
+            (r.range_m, r.time_restarts, r.time_learned_s),
+            (50.0, 0, 1.0)
+        );
+        let mut r = settling(1.25, 100.0);
+        (r.time_s, r.time_learned_s) = (1.25, 1.0);
+        assert!(reg_time_settle(&mut r));
+        assert_eq!(
+            (r.range_m, r.time_restarts, r.time_learned_s),
+            (0.0, 1, 1.25)
+        );
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_first_solve_moves_nothing_and_a_minute_moves_half_a_second() {
+        let mut r = time_fit_of(63.75, 1.0, 100.0);
+        assert!(!reg_time_apply(&mut r, 0));
+        assert_eq!((r.time_s, r.time_rate_clipped, r.time_changes), (0.0, 0, 0));
+        // A solve at an earlier time than the last has no time behind it either.
+        assert!(!reg_time_apply(&mut r, -10 * NS_PER_S));
+        assert_eq!(r.time_s, 0.0);
+        assert!(reg_time_apply(&mut r, 60 * NS_PER_S));
+        assert_eq!((r.time_s, r.time_rate_clipped, r.time_changes), (0.5, 1, 1));
+        // The same time again, and an earlier one, move nothing.
+        assert!(!reg_time_apply(&mut r, 60 * NS_PER_S));
+        assert!(!reg_time_apply(&mut r, 30 * NS_PER_S));
+        assert_eq!(r.time_s, 0.5);
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_warning_is_counted_once_a_rise_and_never_when_nothing_is_wrong() {
+        let mut r = reg_new();
+        reg_time_apply(&mut r, 0);
+        assert_eq!((r.warn, r.warn_events), (false, 0));
+        r.range_m = REG_WARN_RANGE_M;
+        reg_time_apply(&mut r, NS_PER_S);
+        assert_eq!((r.warn, r.warn_events), (true, 1));
+        reg_time_apply(&mut r, 2 * NS_PER_S);
+        assert_eq!(
+            (r.warn, r.warn_events),
+            (true, 1),
+            "not counted again while it stays"
+        );
+        r.range_m = 0.0;
+        reg_time_apply(&mut r, 3 * NS_PER_S);
+        assert_eq!((r.warn, r.warn_events), (false, 1));
+        r.az_deg = REG_WARN_AZ_DEG;
+        reg_time_apply(&mut r, 4 * NS_PER_S);
+        assert_eq!((r.warn, r.warn_events), (true, 2));
     }
 
     /// A fit asking for `l` seconds with the range and azimuth estimates holding a bias.
