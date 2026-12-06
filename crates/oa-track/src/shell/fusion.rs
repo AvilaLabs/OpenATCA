@@ -155,6 +155,9 @@ const D_MISMATCH: u8 = 4;
 /// An unmatched anonymous plot whose gates were incomplete at a work or pair limit.
 /// Initiation leaves it alone because the missing gates might have found a match.
 const D_DEFERRED: u8 = 5;
+/// A plot the association gave to a track and the tracker rejected as a jump: noted only to the
+/// radars-split detector's rejected-plot evidence of that track, as a held plot is.
+const D_UNAPPLIED: u8 = 6;
 
 /// Why the fusion layer refused its configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3853,11 +3856,20 @@ struct Ev {
 /// if the tracker applied it, and after it has: a restart inside the update clears the track's
 /// marks, which a raised record then puts back.
 fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &mut TrackOutput) {
-    let before = tracker_stats(&f.tracker).applied;
+    let before = tracker_stats(&f.tracker);
+    let (before, jumps) = (before.applied, before.jump_rejected);
     tracker_update(&mut f.tracker, &dj.m, out);
-    let applied = tracker_stats(&f.tracker).applied > before;
+    let after = tracker_stats(&f.tracker);
+    let (applied, jumped) = (after.applied > before, after.jump_rejected > jumps);
     if applied {
         note_plot_residual(f, dj.key, radar, &dj.m, p);
+    } else if jumped {
+        // An assigned plot the tracker found too far to be the same object: evidence of a second.
+        let unapplied = Decision {
+            kind: D_UNAPPLIED,
+            ..*dj
+        };
+        note_rejected_plot(f, &unapplied, radar, p);
     }
     let how = if applied {
         dj.how
@@ -4093,6 +4105,7 @@ struct RejectCounts {
     ignored_feeding: u64,
     ignored_search_cap: u64,
     used_held: u64,
+    used_unapplied: u64,
     ignored_late: u64,
     ignored_invalid: u64,
     ignored_capacity: u64,
@@ -4135,6 +4148,9 @@ pub struct SplitStats {
     /// Plots held for ambiguity against a radar-only track with a record that were noted to its
     /// rejected-plot evidence.
     pub reject_used_held: u64,
+    /// Plots the association gave to a radar-only track with a record that the tracker rejected as
+    /// a jump, noted to its rejected-plot evidence.
+    pub reject_used_unapplied: u64,
     /// Plots not applied that are never evidence, by reason. Dropped as late.
     pub reject_ignored_late: u64,
     /// Refused by validation or conversion.
@@ -4236,6 +4252,7 @@ pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
             reject_ignored_feeding: s.rejects.ignored_feeding,
             reject_ignored_search_cap: s.rejects.ignored_search_cap,
             reject_used_held: s.rejects.used_held,
+            reject_used_unapplied: s.rejects.used_unapplied,
             reject_ignored_late: s.rejects.ignored_late,
             reject_ignored_invalid: s.rejects.ignored_invalid,
             reject_ignored_capacity: s.rejects.ignored_capacity,
@@ -4388,7 +4405,7 @@ fn note_rejected_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot
     let addressed = f.cfg.use_address && p.addr != NO_ADDR;
     let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
     let period_ns = f.sites.get(radar).map(|s| s.period_ns);
-    let held = dj.kind == D_HELD;
+    let held = matches!(dj.kind, D_HELD | D_UNAPPLIED);
     let key = dj.key;
     let buckets = f.stats.buckets;
     let Some(st) = f.split.as_mut() else {
@@ -4477,10 +4494,10 @@ fn note_rejected_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot
         }
     };
     if kept {
-        let n = if held {
-            &mut counts.used_held
-        } else {
-            &mut counts.used_unassigned
+        let n = match dj.kind {
+            D_UNAPPLIED => &mut counts.used_unapplied,
+            D_HELD => &mut counts.used_held,
+            _ => &mut counts.used_unassigned,
         };
         *n = n.saturating_add(1);
     }

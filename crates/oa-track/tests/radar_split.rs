@@ -591,9 +591,10 @@ fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
     );
     let sum = |f: fn(&SplitStats) -> u64| outs.iter().map(|o| f(&o.stats)).sum::<u64>();
     text += &format!(
-        "\n    rejected plots used: unassigned {} held {} (ended runs {}); ignored: late {} invalid {} capacity {} addressed {} no track yet {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {} feeding {} search cap {}",
+        "\n    rejected plots used: unassigned {} held {} unapplied {} (ended runs {}); ignored: late {} invalid {} capacity {} addressed {} no track yet {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {} feeding {} search cap {}",
         sum(|s| s.reject_used_unassigned),
         sum(|s| s.reject_used_held),
+        sum(|s| s.reject_used_unapplied),
         sum(|s| s.reject_ended_runs),
         sum(|s| s.reject_ignored_late),
         sum(|s| s.reject_ignored_invalid),
