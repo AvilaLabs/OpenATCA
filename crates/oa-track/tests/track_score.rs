@@ -1415,3 +1415,94 @@ fn esassp_distinct_covering_periods_past_four_are_counted_together() {
     assert_eq!(v.outside_slower[0], (12 * NS, 6));
     assert_eq!(v.outside_slower[1], (0, 0));
 }
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_a_detection_exactly_30_s_away_covers_and_a_zero_period_covers_nothing() {
+    // Scoring times 0, 6 and 12 s. A 30 s radar plot at -18 s covers all three (12 s is exactly
+    // 30 s away); one nanosecond earlier it misses 12 s. A plot at 42 s covers 12 s only, and one
+    // nanosecond later nothing. A slower radar is listed with its period.
+    let ps = [path(1, 0.0, 0, 12)];
+    let (_, o) = tracked_with_skips(&[&[]], 12);
+    let one = |t_ns: i64, period_ns: i64| {
+        let d = Detection {
+            id: 1,
+            t_ns: T0 + t_ns,
+            period_ns,
+        };
+        cover_card(&ps, &o, &[d]).pu[0]
+    };
+    let v = one(-18 * NS, 30 * NS);
+    assert_eq!((v.outside_slower[0], v.outside_none), ((30 * NS, 3), 0));
+    let v = one(42 * NS, 30 * NS);
+    assert_eq!((v.outside_slower[0], v.outside_none), ((30 * NS, 1), 2));
+    let v = one(-18 * NS - 1, 30 * NS);
+    assert_eq!((v.outside_slower[0], v.outside_none), ((30 * NS, 2), 1));
+    let v = one(42 * NS + 1, 30 * NS);
+    assert_eq!((v.outside_slower, v.outside_none), ([(0, 0); 4], 3));
+    // A radar whose period is zero covers nothing, not even its own instant.
+    let v = one(6 * NS, 0);
+    assert_eq!((v.outside_slower, v.outside_none), ([(0, 0); 4], 3));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_a_hole_in_the_truth_ends_a_run_of_covered_times() {
+    // Truth 0 to 60 s and 120 to 180 s, tracked and covered throughout: 9 portions in the first
+    // run, 9 in the second (the 60 s between them are no portions).
+    let p = path(1, 0.0, 0, 60);
+    let q = Path {
+        from_s: 120,
+        to_s: 180,
+        ..p
+    };
+    let mut o = out();
+    follow_updates(&mut o, 1, &p, &[]);
+    follow_updates(&mut o, 1, &q, &[]);
+    let mut t = truth_of(&[p]);
+    t.extend(truth_of(&[q]));
+    let c = score_tracks(&t, &o, &DEFAULT_PARAMS);
+    assert_eq!((c.esassp.pu[0].nt, c.esassp.pu[0].nr), (18, 18));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_one_portion_is_a_portion() {
+    // Truth 0 to 12 s centred on a report at 0 s: exactly [3, 9) fits (and [9, 15) does not).
+    let (ps, o) = tracked_with_skips(&[&[]], 12);
+    let v = score(&ps, &o).esassp.pu[0];
+    assert_eq!((v.nt, v.nr, v.flights), (1, 1, 1));
+    // Truth 0 to 8 s: [3, 9) ends one second past the truth: no portion.
+    let (ps, o) = tracked_with_skips(&[&[]], 8);
+    let v = score(&ps, &o).esassp.pu[0];
+    assert_eq!((v.nt, v.flights), (0, 0));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_the_first_report_that_centres_the_portions_is_the_first_inside_the_cover() {
+    // Covered only from 30 s (4.6 s radar plots every 6 s from 30 to 120 s). A report at 2 s lies
+    // outside the cover; the reports from 33 s every 6 s are the first inside it: portions
+    // [30, 36) to [114, 120), 15 of them, each with a report. Centred on the report at 2 s the
+    // portions would be 14.
+    let p = path(1, 0.0, 0, 120);
+    let mut o = out();
+    follow_with(&mut o, 1, &p, (2, 2, 1), EXACT, true);
+    follow_with(&mut o, 1, &p, (33, 117, 6), EXACT, true);
+    let d = dets_every(1, 30, 120, 6, 4_600_000_000);
+    let e = cover_card(&[p], &o, &d);
+    assert_eq!((e.pu[0].nt, e.pu[0].nr), (15, 15));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_outside_periods_listed_are_only_those_with_times_outside() {
+    let ps = [path(1, 0.0, 0, 120)];
+    let d = dets_every(1, 0, 120, 6, 12 * NS);
+    let text = score_tracks_cover(&truth_of(&ps), &[], &d, &out(), &DEFAULT_PARAMS).render("o");
+    assert!(
+        text.contains("covered only by 12.0 s radars 21, no radar 0"),
+        "{text}"
+    );
+    assert!(!text.contains(" 0.0 s radars"), "{text}");
+}

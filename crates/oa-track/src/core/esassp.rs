@@ -445,21 +445,21 @@ fn cover_period(dets: &[(i64, i64)], t: i64) -> Option<i64> {
 }
 
 /// Runs of consecutive covered times of `pts` (scored ones), as `(first, last)` times.
-fn cover_runs(pts: &[&GridPt], covered: &[bool], step_ns: i64) -> Vec<(i64, i64)> {
+/// A new life segment of the truth (`seg_start`: a hole larger than the scoring step) starts a new
+/// run.
+fn cover_runs(pts: &[&GridPt], covered: &[bool]) -> Vec<(i64, i64)> {
     let mut runs: Vec<(i64, i64)> = Vec::new();
-    let mut prev: Option<i64> = None;
+    let mut prev_covered = false;
     for (g, &c) in pts.iter().zip(covered) {
         if !c {
-            prev = None;
+            prev_covered = false;
             continue;
         }
-        match (runs.last_mut(), prev) {
-            (Some(r), Some(p)) if !g.seg_start && g.t_ns.saturating_sub(p) <= step_ns => {
-                r.1 = g.t_ns;
-            }
+        match runs.last_mut() {
+            Some(r) if prev_covered && !g.seg_start => r.1 = g.t_ns,
             _ => runs.push((g.t_ns, g.t_ns)),
         }
-        prev = Some(g.t_ns);
+        prev_covered = true;
     }
     runs
 }
@@ -626,7 +626,7 @@ fn flight_services(
             }
             covered.push(ok);
         }
-        let runs = cover_runs(&scored, &covered, i.step_ns);
+        let runs = cover_runs(&scored, &covered);
         let f = flight_pu(&runs, ev, &det_times, *mi);
         a.nt += f.nt;
         a.nr += f.nr;
