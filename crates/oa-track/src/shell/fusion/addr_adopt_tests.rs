@@ -17,7 +17,7 @@ use super::*;
 use crate::assoc::Pair;
 use crate::fusion_params::{
     ADOPT_ALT_FT, ADOPT_CHI2, ADOPT_LOG_MAX, ADOPT_MAX_M, ADOPT_PAIRS_MAX, ADOPT_PAIR_AGE_NS,
-    ADOPT_RUN,
+    ADOPT_RENAMES_MAX, ADOPT_RUN,
 };
 use crate::shell::tracker::{tracker_held_code, tracker_live};
 use crate::types::{output_len, M_HAS_VEL, NO_IDENT};
@@ -153,8 +153,9 @@ fn the_constants_have_the_values_the_requirement_states() {
     assert_eq!(ADOPT_MAX_M, 1_852.0);
     assert_eq!(ADOPT_ALT_FT, 300.0);
     assert_eq!(ADOPT_RUN, 3);
-    assert_eq!(ADOPT_PAIRS_MAX, 64);
-    assert_eq!(ADOPT_LOG_MAX, 1024);
+    assert_eq!(ADOPT_PAIRS_MAX, 48);
+    assert_eq!(ADOPT_RENAMES_MAX, 4);
+    assert_eq!(ADOPT_LOG_MAX, 32);
     assert_eq!(ADOPT_PAIR_AGE_NS, 36_000_000_000);
 }
 
@@ -928,7 +929,7 @@ fn the_tables_reserve_what_the_adoption_counts_and_nothing_when_it_is_off() {
         + a.log_capacity() * core::mem::size_of::<AdoptRecord>()
         + a.renames_capacity() * core::mem::size_of::<(u32, u32)>();
     assert_eq!(fusion_addr_adopt_bytes(&f), expected);
-    assert!(a.log_capacity() >= ADOPT_LOG_MAX && a.renames_capacity() >= 32);
+    assert!(a.log_capacity() >= ADOPT_LOG_MAX && a.renames_capacity() >= ADOPT_RENAMES_MAX);
     assert!(a.pairs_capacity() >= ADOPT_PAIRS_MAX);
     assert!(expected > 0 && AdoptState::pair_size() > 0);
     let mut g = make_fusion(|_| {});
@@ -981,4 +982,115 @@ fn a_pair_retires_a_handle_at_the_base_and_never_an_address_key() {
     assert_eq!(g.stats.adopt_retired, 0);
     assert!(tracker_has_key(&g.tracker, 0xA2_0000) && tracker_has_key(&g.tracker, ADDR));
     assert!(state_pairs(&g).is_empty());
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_full_record_or_a_full_bucket_refuses_the_taking_and_counts_it() {
+    // The renames of the bucket full: the fifth taking is refused, the track keeps its handle.
+    let mut f = make_fusion(|_| {});
+    for i in 0..=ADOPT_RENAMES_MAX as u32 {
+        live_track(
+            &mut f,
+            KEY_RADAR_BASE + 100 + i,
+            CODE,
+            20_000 + 1_000 * i as i32,
+        );
+    }
+    for i in 0..ADOPT_RENAMES_MAX as u32 {
+        let m = report(0xA4_0000 + i, 12.0, 0.0, 20_000 + 1_000 * i as i32, CODE);
+        adopt_on_report(&mut f, &m);
+    }
+    assert_eq!(f.stats.adopt_taken, ADOPT_RENAMES_MAX as u64);
+    assert_eq!(f.stats.adopt_renames_full, 0);
+    let last = ADOPT_RENAMES_MAX as u32;
+    let m = report(
+        0xA4_0000 + last,
+        12.0,
+        0.0,
+        20_000 + 1_000 * last as i32,
+        CODE,
+    );
+    adopt_on_report(&mut f, &m);
+    assert_eq!(f.stats.adopt_taken, ADOPT_RENAMES_MAX as u64);
+    assert_eq!((f.stats.adopt_renames_full, f.stats.adopt_log_full), (1, 0));
+    assert!(tracker_has_key(&f.tracker, KEY_RADAR_BASE + 100 + last));
+    // The record full: the taking is refused and counted under the record, and a later bucket,
+    // after the consumer has emptied it, takes.
+    let mut g = make_fusion(|_| {});
+    live_track(&mut g, R, CODE, 20_000);
+    for i in 0..ADOPT_LOG_MAX {
+        record(
+            &mut g,
+            ADOPT_TAKEN,
+            KEY_RADAR_BASE + 900,
+            ADDR + 1,
+            i as i64,
+        );
+    }
+    let m = report(ADDR, 12.0, 0.0, 20_000, CODE);
+    adopt_on_report(&mut g, &m);
+    assert_eq!((g.stats.adopt_taken, g.stats.adopt_log_full), (0, 1));
+    assert_eq!(g.stats.adopt_renames_full, 0);
+    assert!(tracker_has_key(&g.tracker, R));
+    fusion_clear_adoptions(&mut g);
+    adopt_new_bucket(&mut g);
+    adopt_on_report(&mut g, &m);
+    assert_eq!(g.stats.adopt_taken, 1);
+    assert!(tracker_has_key(&g.tracker, ADDR));
+    // Both full: counted once, under the record.
+    let mut h = make_fusion(|_| {});
+    live_track(&mut h, R, CODE, 20_000);
+    for i in 0..ADOPT_LOG_MAX {
+        record(
+            &mut h,
+            ADOPT_TAKEN,
+            KEY_RADAR_BASE + 900,
+            ADDR + 1,
+            i as i64,
+        );
+    }
+    for i in 0..ADOPT_RENAMES_MAX as u32 {
+        h.adopt
+            .as_mut()
+            .unwrap()
+            .push_rename_for_test(KEY_RADAR_BASE + 700 + i, 0xA5_0000 + i);
+    }
+    adopt_on_report(&mut h, &report(ADDR, 12.0, 0.0, 20_000, CODE));
+    assert_eq!(
+        (
+            h.stats.adopt_taken,
+            h.stats.adopt_log_full,
+            h.stats.adopt_renames_full
+        ),
+        (0, 1, 0)
+    );
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_full_record_keeps_a_ready_pair_until_it_is_emptied() {
+    let mut f = make_fusion(|_| {});
+    live_track(&mut f, R, CODE, 20_000);
+    live_track(&mut f, ADDR, CODE, 20_000);
+    for i in 0..ADOPT_LOG_MAX {
+        record(
+            &mut f,
+            ADOPT_TAKEN,
+            KEY_RADAR_BASE + 900,
+            ADDR + 1,
+            i as i64,
+        );
+    }
+    for k in 1..=3 {
+        follow(&mut f, k * 5 * NS, R, ADDR, true);
+    }
+    retire_ready(&mut f);
+    assert_eq!((f.stats.adopt_retired, f.stats.adopt_log_full), (0, 1));
+    assert!(tracker_has_key(&f.tracker, R));
+    assert_eq!(state_pairs(&f).len(), 1);
+    fusion_clear_adoptions(&mut f);
+    retire_ready(&mut f);
+    assert_eq!(f.stats.adopt_retired, 1);
+    assert!(!tracker_has_key(&f.tracker, R));
 }
