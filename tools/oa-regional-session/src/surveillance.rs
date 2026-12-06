@@ -50,6 +50,7 @@ use oa_track::{
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 /// The largest aircraft key: 24 address bits plus the non-ICAO bit 24 (`oa_adsb::NON_ICAO`). An
 /// anonymous address is tracked under its own key, never equal to an ICAO address.
@@ -404,6 +405,8 @@ pub struct Surveillance {
     names_scratch: CaNames,
     /// The frame's block tags, assigned altitudes and ownership, refilled each frame in place.
     scene_scratch: SceneMarks,
+    /// The CA and MSAW lists' rows and text, kept like `frame_scratch`.
+    list_scratch: ListScratch,
     overlay_base: Option<OverlayBase>,
     presentation_updates: usize,
     map_labels_yielded: usize,
@@ -595,6 +598,39 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         "frame callsign rows (names_scratch)",
         &s.names_scratch.rows,
     );
+    let lists = &s.list_scratch;
+    rows.lower_bound(
+        RUNTIME,
+        "CA and MSAW list text (list_scratch.text)",
+        1,
+        lists.text.capacity(),
+        "the row buffer's room, in bytes",
+    );
+    rows.vec(
+        RUNTIME,
+        "CA and MSAW list order (ca_order)",
+        &lists.ca_order,
+    );
+    rows.vec(
+        RUNTIME,
+        "CA and MSAW list order (msaw_order)",
+        &lists.msaw_order,
+    );
+    rows.vec(
+        RUNTIME,
+        "CA overlay positions (list_scratch)",
+        &lists.positions,
+    );
+    rows.vec(RUNTIME, "CA pair states (list_scratch)", &lists.states);
+    rows.vec(RUNTIME, "CA pairs (list_scratch)", &lists.pairs);
+    rows.vec(
+        RUNTIME,
+        "MSAW markers with doubt (list_scratch)",
+        &lists.marked,
+    );
+    rows.vec(RUNTIME, "MSAW markers (list_scratch)", &lists.markers);
+    rows.vec(RUNTIME, "MSAW doubts (list_scratch)", &lists.doubts);
+    rows.vec(RUNTIME, "MSAW list entries (list_scratch)", &lists.entries);
     rows.vec(
         RUNTIME,
         "frame block tags (scene_scratch.alerts)",
@@ -925,6 +961,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         frame_index: None,
         names_scratch: CaNames::new(),
         scene_scratch: SceneMarks::default(),
+        list_scratch: ListScratch::default(),
         overlay_base: source.overlay_base,
         presentation_updates: source.presentation_updates,
         map_labels_yielded: source.map_labels_yielded,
@@ -2102,6 +2139,7 @@ pub fn surveillance_new_with_profile_and_ca(
         frame_index: None,
         names_scratch: CaNames::new(),
         scene_scratch: SceneMarks::default(),
+        list_scratch: ListScratch::default(),
         overlay_base: None,
         presentation_updates: 0,
         map_labels_yielded: 0,
@@ -3505,6 +3543,25 @@ fn increment_ca_overlay(count: &mut u32) -> Result<(), String> {
     Ok(())
 }
 
+/// The rows and text the CA and MSAW lists and overlays build each frame, held between frames and
+/// refilled in place; each column is emptied before use.
+#[derive(Default)]
+struct ListScratch {
+    /// One row of list text at a time.
+    text: String,
+    /// The order of the CA pairs and of the MSAW alerts, as indexes into their slices.
+    ca_order: Vec<u32>,
+    msaw_order: Vec<u32>,
+    /// The projected place of each track, by address.
+    positions: Vec<(u32, Option<(i32, i32)>)>,
+    states: Vec<CaPairState>,
+    pairs: Vec<(oa_ca::Alert, CaPairState)>,
+    marked: Vec<(oa_display::core::alert_markers::AlertMarker, bool)>,
+    markers: Vec<oa_display::core::alert_markers::AlertMarker>,
+    doubts: Vec<bool>,
+    entries: Vec<MsawListEntry>,
+}
+
 /// What became of one active CA pair on the scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CaPairState {
@@ -3566,10 +3623,10 @@ impl CaNames {
 }
 
 /// The identity of an aircraft in a CA label or list row: its callsign, else its address in hex.
-fn ca_identity(names: &CaNames, address: u32) -> String {
+fn push_ca_identity(out: &mut String, names: &CaNames, address: u32) {
     let callsign = names.get(&address).copied().unwrap_or([0; 8]);
     let label = oa_display::core::alert_markers::identity_label(&callsign, address);
-    oa_display::core::text::text_str(&label).to_owned()
+    out.push_str(oa_display::core::text::text_str(&label));
 }
 
 /// One conflict connector from `a` to `b`: a solid line, or when `doubt` is set 16 dashes that
@@ -3617,16 +3674,21 @@ fn render_ca_overlay(
     tracks: &[ObservedTrack],
     states: &mut Vec<CaPairState>,
 ) -> Result<CaOverlayStats, String> {
-    render_ca_overlay_with(list, projection, alerts, tracks, states, &TEXT_SIZES_TODAY)
+    render_ca_overlay_with(
+        list,
+        projection,
+        (alerts, tracks),
+        (states, &mut Vec::new()),
+        &TEXT_SIZES_TODAY,
+    )
 }
 
 /// [`render_ca_overlay`] with the `CA` label drawn at `sizes.pair_label`.
 fn render_ca_overlay_with(
     list: &mut oa_display::core::list::DisplayList,
     projection: &oa_display::core::project::Projection,
-    alerts: &[oa_ca::Alert],
-    tracks: &[ObservedTrack],
-    states: &mut Vec<CaPairState>,
+    (alerts, tracks): (&[oa_ca::Alert], &[ObservedTrack]),
+    (states, positions): (&mut Vec<CaPairState>, &mut Vec<(u32, Option<(i32, i32)>)>),
     sizes: &TextSizes,
 ) -> Result<CaOverlayStats, String> {
     let mut stats = CaOverlayStats {
@@ -3638,7 +3700,8 @@ fn render_ca_overlay_with(
     }
     let rect = scope_rect(projection).ok_or("invalid scope bounds for CA overlay")?;
     let mut dashed_connectors = 0usize;
-    let mut positions = Vec::with_capacity(tracks.len());
+    positions.clear();
+    positions.reserve(tracks.len());
     for track in tracks {
         positions.push((
             track.address,
@@ -3709,19 +3772,28 @@ struct CaListStats {
 
 /// One row of the CA list: `<A>/<B>`, a `?` when any doubt flag of the alert is set, and why the
 /// pair cannot be seen on the scope, if it cannot.
-fn ca_list_row(alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) -> String {
+fn write_ca_list_row(out: &mut String, alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) {
     let tag = match state {
         CaPairState::Drawn => "",
         CaPairState::OffMap => " OFF MAP",
         CaPairState::NoPosition => " NO POSITION",
         CaPairState::Suppressed => " SUPPRESSED",
     };
-    format!(
-        "{}/{}{}{tag}",
-        ca_identity(names, alert.addr_a),
-        ca_identity(names, alert.addr_b),
-        if ca_doubt(alert.flags) { "?" } else { "" }
-    )
+    push_ca_identity(out, names, alert.addr_a);
+    out.push('/');
+    push_ca_identity(out, names, alert.addr_b);
+    if ca_doubt(alert.flags) {
+        out.push('?');
+    }
+    out.push_str(tag);
+}
+
+/// [`write_ca_list_row`] into a new string.
+#[cfg(test)]
+fn ca_list_row(alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) -> String {
+    let mut out = String::new();
+    write_ca_list_row(&mut out, alert, state, names);
+    out
 }
 
 /// The CA list: a heading `CA <n>` (n the total active pairs, drawn or not) and one row for each
@@ -3745,6 +3817,7 @@ fn render_ca_list(
         pairs,
         names,
         doubt_solid,
+        &mut ListScratch::default(),
         &TEXT_SIZES_TODAY,
     )
 }
@@ -3756,6 +3829,7 @@ fn render_ca_list_with(
     pairs: &[(oa_ca::Alert, CaPairState)],
     names: &CaNames,
     doubt_solid: u32,
+    scratch: &mut ListScratch,
     sizes: &TextSizes,
 ) -> Result<CaListStats, String> {
     let pitch = alert_list_pitch(sizes.alert_list)?;
@@ -3763,27 +3837,24 @@ fn render_ca_list_with(
     if pairs.is_empty() {
         return Ok(CaListStats::default());
     }
-    let mut order: Vec<&(oa_ca::Alert, CaPairState)> = pairs.iter().collect();
+    let order = &mut scratch.ca_order;
+    order.clear();
+    order.extend(0..total);
     // Stable: pairs that cannot be drawn first, each group in alert order.
-    order.sort_by_key(|(_, state)| matches!(state, CaPairState::Drawn));
+    order.sort_by_key(|&at| {
+        pairs
+            .get(at as usize)
+            .is_some_and(|(_, state)| matches!(state, CaPairState::Drawn))
+    });
     let listed = order.len().min(CA_LIST_ROWS);
     let not_listed = u32::try_from(order.len() - listed).map_err(|_| "CA list overflow")?;
-    let heading = if not_listed == 0 {
-        format!("CA {total}")
-    } else {
-        format!("CA {total} (+{not_listed} NOT LISTED)")
-    };
     let x = (i32::try_from(projection.width).map_err(|_| "scope width")? - CA_LIST_MARGIN_PX) * 16;
     let top = i32::try_from(projection.top_inset).map_err(|_| "scope inset")? + CA_LIST_MARGIN_PX;
-    let note = (doubt_solid > 0).then(|| format!("CA DOUBT NOT DASHED {doubt_solid}"));
-    let texts = std::iter::once(heading).chain(note).chain(
-        order
-            .iter()
-            .take(listed)
-            .map(|(alert, state)| ca_list_row(alert, *state, names)),
-    );
-    for (row, text) in texts.enumerate() {
-        let y = top + i32::try_from(row).map_err(|_| "CA list row")? * pitch;
+    let text = &mut scratch.text;
+    let mut row = 0i32;
+    let mut put = |list: &mut oa_display::core::list::DisplayList, text: &str| {
+        let y = top + row * pitch;
+        row += 1;
         oa_display::core::list::push_text(
             list,
             (x, y * 16),
@@ -3791,9 +3862,28 @@ fn render_ca_list_with(
             oa_display::core::list::ALIGN_RIGHT,
             oa_display::core::palette::ALERT,
             CA_LABEL_LAYER,
-            &text,
+            text,
         )
-        .map_err(err)?;
+        .map_err(err)
+    };
+    text.clear();
+    if not_listed == 0 {
+        write!(text, "CA {total}")
+    } else {
+        write!(text, "CA {total} (+{not_listed} NOT LISTED)")
+    }
+    .map_err(|_| "CA list text")?;
+    put(list, text)?;
+    if doubt_solid > 0 {
+        text.clear();
+        write!(text, "CA DOUBT NOT DASHED {doubt_solid}").map_err(|_| "CA list text")?;
+        put(list, text)?;
+    }
+    for &at in order.iter().take(listed) {
+        let (alert, state) = pairs.get(at as usize).ok_or("CA list order")?;
+        text.clear();
+        write_ca_list_row(text, alert, *state, names);
+        put(list, text)?;
     }
     Ok(CaListStats { total, not_listed })
 }
@@ -4470,31 +4560,45 @@ fn render_ca_overlay_and_list(
     if !context.include_surveillance {
         return Ok(None);
     }
-    let mut states = Vec::with_capacity(context.ca_presented.len());
+    let mut scratch = std::mem::take(&mut s.list_scratch);
+    scratch.states.clear();
+    scratch.states.reserve(context.ca_presented.len());
     let stats = render_ca_overlay_with(
         &mut s.scope.list,
         &s.scope.view.proj,
-        context.ca_presented,
-        context.tracks,
-        &mut states,
+        (context.ca_presented, context.tracks),
+        (&mut scratch.states, &mut scratch.positions),
         &s.sizes,
     )?;
-    let mut pairs: Vec<_> = context.ca_presented.iter().copied().zip(states).collect();
+    scratch.pairs.clear();
+    scratch.pairs.extend(
+        context
+            .ca_presented
+            .iter()
+            .copied()
+            .zip(scratch.states.iter().copied()),
+    );
+    let pairs = &mut scratch.pairs;
     pairs.extend(
         context
             .ca_suppressed_open
             .iter()
             .map(|alert| (*alert, CaPairState::Suppressed)),
     );
-    let doubt_solid = ca_doubt_solid(&pairs)?;
-    render_ca_list_with(
+    let doubt_solid = ca_doubt_solid(pairs)?;
+    let pairs = std::mem::take(&mut scratch.pairs);
+    let listed = render_ca_list_with(
         &mut s.scope.list,
         &s.scope.view.proj,
         &pairs,
         names,
         doubt_solid,
+        &mut scratch,
         &s.sizes,
-    )?;
+    );
+    scratch.pairs = pairs;
+    s.list_scratch = scratch;
+    listed?;
     Ok(Some(stats))
 }
 
@@ -5338,18 +5442,26 @@ fn msaw_state_word(state: oa_display::core::alert_markers::MarkerState) -> &'sta
 
 /// One row of the MSAW list: identity, state, a `?` when any doubt flag is set, and why the
 /// marker cannot be drawn, if it cannot.
+fn write_msaw_list_row(out: &mut String, entry: &MsawListEntry, names: &CaNames) {
+    push_ca_identity(out, names, entry.address);
+    out.push(' ');
+    out.push_str(msaw_state_word(entry.state));
+    if entry.doubt {
+        out.push('?');
+    }
+    out.push_str(match entry.place {
+        MsawPlace::OnMap => "",
+        MsawPlace::OffMap => " OFF MAP",
+        MsawPlace::NoPosition => " NO POSITION",
+    });
+}
+
+/// [`write_msaw_list_row`] into a new string.
+#[cfg(test)]
 fn msaw_list_row(entry: &MsawListEntry, names: &CaNames) -> String {
-    format!(
-        "{} {}{}{}",
-        ca_identity(names, entry.address),
-        msaw_state_word(entry.state),
-        if entry.doubt { "?" } else { "" },
-        match entry.place {
-            MsawPlace::OnMap => "",
-            MsawPlace::OffMap => " OFF MAP",
-            MsawPlace::NoPosition => " NO POSITION",
-        }
-    )
+    let mut out = String::new();
+    write_msaw_list_row(&mut out, entry, names);
+    out
 }
 
 /// The MSAW list, at the top left of the scope below the status band: a heading `LA <n>` (n the
@@ -5364,7 +5476,14 @@ fn render_msaw_list(
     entries: &[MsawListEntry],
     names: &CaNames,
 ) -> Result<CaListStats, String> {
-    render_msaw_list_with(list, projection, entries, names, &TEXT_SIZES_TODAY)
+    render_msaw_list_with(
+        list,
+        projection,
+        entries,
+        names,
+        &mut ListScratch::default(),
+        &TEXT_SIZES_TODAY,
+    )
 }
 
 /// [`render_msaw_list`] with the rows at `sizes.alert_list` on the pitch that follows it.
@@ -5373,6 +5492,7 @@ fn render_msaw_list_with(
     projection: &oa_display::core::project::Projection,
     entries: &[MsawListEntry],
     names: &CaNames,
+    scratch: &mut ListScratch,
     sizes: &TextSizes,
 ) -> Result<CaListStats, String> {
     let pitch = alert_list_pitch(sizes.alert_list)?;
@@ -5381,31 +5501,27 @@ fn render_msaw_list_with(
     if entries.is_empty() {
         return Ok(CaListStats::default());
     }
-    let mut order: Vec<&MsawListEntry> = entries.iter().collect();
+    let order = &mut scratch.msaw_order;
+    order.clear();
+    order.extend(0..total);
     // Stable: no marker first, then warnings and protection losses before cautions.
-    order.sort_by_key(|entry| {
-        (
-            entry.place == MsawPlace::OnMap,
-            entry.state == MarkerState::Caution,
-        )
+    order.sort_by_key(|&at| {
+        entries.get(at as usize).map_or((false, false), |entry| {
+            (
+                entry.place == MsawPlace::OnMap,
+                entry.state == MarkerState::Caution,
+            )
+        })
     });
     let listed = order.len().min(MSAW_LIST_ROWS);
     let not_listed = u32::try_from(order.len() - listed).map_err(|_| "MSAW list overflow")?;
-    let heading = if not_listed == 0 {
-        format!("LA {total}")
-    } else {
-        format!("LA {total} (+{not_listed} NOT LISTED)")
-    };
     let x = CA_LIST_MARGIN_PX * 16;
     let top = i32::try_from(projection.top_inset).map_err(|_| "scope inset")? + CA_LIST_MARGIN_PX;
-    let texts = std::iter::once(heading).chain(
-        order
-            .iter()
-            .take(listed)
-            .map(|entry| msaw_list_row(entry, names)),
-    );
-    for (row, text) in texts.enumerate() {
-        let y = top + i32::try_from(row).map_err(|_| "MSAW list row")? * pitch;
+    let text = &mut scratch.text;
+    let mut row = 0i32;
+    let mut put = |list: &mut oa_display::core::list::DisplayList, text: &str| {
+        let y = top + row * pitch;
+        row += 1;
         oa_display::core::list::push_text(
             list,
             (x, y * 16),
@@ -5413,9 +5529,23 @@ fn render_msaw_list_with(
             oa_display::core::list::ALIGN_LEFT,
             oa_display::core::palette::ALERT,
             CA_LABEL_LAYER,
-            &text,
+            text,
         )
-        .map_err(err)?;
+        .map_err(err)
+    };
+    text.clear();
+    if not_listed == 0 {
+        write!(text, "LA {total}")
+    } else {
+        write!(text, "LA {total} (+{not_listed} NOT LISTED)")
+    }
+    .map_err(|_| "MSAW list text")?;
+    put(list, text)?;
+    for &at in order.iter().take(listed) {
+        let entry = entries.get(at as usize).ok_or("MSAW list order")?;
+        text.clear();
+        write_msaw_list_row(text, entry, names);
+        put(list, text)?;
     }
     Ok(CaListStats { total, not_listed })
 }
@@ -5434,8 +5564,11 @@ fn append_msaw_markers(
         return Ok(None);
     };
     use oa_display::core::alert_markers::{AlertMarker, MarkerState, NO_POSITION_E7};
-    let mut markers = Vec::with_capacity(frame.open.len());
-    let mut entries = Vec::with_capacity(frame.open.len());
+    let mut scratch = std::mem::take(&mut s.list_scratch);
+    scratch.marked.clear();
+    scratch.marked.reserve(frame.open.len());
+    scratch.entries.clear();
+    scratch.entries.reserve(frame.open.len());
     for alert in &frame.open {
         let position = tracks.iter().find(|track| track.address == alert.addr);
         let state = if frame.stats.is_none() || alert.end_reason != oa_msaw::END_CLEAR {
@@ -5447,7 +5580,7 @@ fn append_msaw_markers(
             }
         };
         let doubt = msaw_doubt(alert.flags);
-        markers.push((
+        scratch.marked.push((
             AlertMarker {
                 address: alert.addr,
                 lat_e7: position.map_or(NO_POSITION_E7, |track| track.lat_e7),
@@ -5458,7 +5591,7 @@ fn append_msaw_markers(
             },
             doubt,
         ));
-        entries.push(MsawListEntry {
+        scratch.entries.push(MsawListEntry {
             address: alert.addr,
             state,
             doubt,
@@ -5477,14 +5610,19 @@ fn append_msaw_markers(
             },
         });
     }
-    markers.sort_by_key(|(marker, _)| marker.address);
-    entries.sort_by_key(|entry| entry.address);
-    let (markers, doubts): (Vec<_>, Vec<_>) = markers.into_iter().unzip();
+    scratch.marked.sort_by_key(|(marker, _)| marker.address);
+    scratch.entries.sort_by_key(|entry| entry.address);
+    scratch.markers.clear();
+    scratch.doubts.clear();
+    for &(marker, doubt) in &scratch.marked {
+        scratch.markers.push(marker);
+        scratch.doubts.push(doubt);
+    }
     let stats = oa_display::core::alert_markers::append_alert_markers_with_doubt_with(
         &mut s.scope.list,
         &s.scope.view.proj,
-        &markers,
-        &doubts,
+        &scratch.markers,
+        &scratch.doubts,
         s.msaw_marker_budget,
         oa_display::core::alert_markers::ProducerRefusalCounts {
             caution: frame.open_table_refused_caution,
@@ -5493,13 +5631,18 @@ fn append_msaw_markers(
         &s.sizes,
     )
     .map_err(err)?;
-    render_msaw_list_with(
+    let entries = std::mem::take(&mut scratch.entries);
+    let listed = render_msaw_list_with(
         &mut s.scope.list,
         &s.scope.view.proj,
         &entries,
         names,
+        &mut scratch,
         &s.sizes,
-    )?;
+    );
+    scratch.entries = entries;
+    s.list_scratch = scratch;
+    listed?;
     Ok(Some(stats))
 }
 
@@ -14166,6 +14309,82 @@ mod tests {
         // The named constants are the ones tested above.
         assert_eq!(CA_DOUBT_FLAGS, 1 | 64 | 2 | 4 | 16);
         assert_eq!(MSAW_DOUBT_FLAGS, 1 | 2 | 4 | 16 | 256);
+    }
+
+    // The lists drawn through a scratch that an earlier, larger frame used are the lists drawn
+    // through a new one, and the scratch keeps its room. Mutation killed: not clearing the order,
+    // the row text or the heading buffer, and a stale length from the first frame.
+    // REQ: OA-REG-081
+    #[test]
+    fn a_reused_list_scratch_draws_the_lists_a_new_one_does() {
+        let (s, alert, _) = pair_session();
+        let proj = &s.scope.view.proj;
+        let mut names = CaNames::new();
+        names.insert(0x10, callsign("AAL1"));
+        let pair = |a: u32, state| {
+            (
+                oa_ca::Alert {
+                    addr_a: a,
+                    addr_b: a + 1,
+                    ..alert
+                },
+                state,
+            )
+        };
+        let big = [
+            pair(0x10, CaPairState::Drawn),
+            pair(0x20, CaPairState::OffMap),
+            pair(0x30, CaPairState::NoPosition),
+            pair(0x40, CaPairState::Suppressed),
+            pair(0x50, CaPairState::Drawn),
+        ];
+        let small = [
+            pair(0x60, CaPairState::Drawn),
+            pair(0x70, CaPairState::OffMap),
+        ];
+        let draw = |pairs: &[(oa_ca::Alert, CaPairState)], scratch: &mut ListScratch| {
+            let mut list = oa_display::list::list_new(oa_display::list::ListCaps {
+                lines: 0,
+                rects: 0,
+                circles: 0,
+                polylines: 0,
+                poly_vertices: 0,
+                texts: 16,
+                text_bytes: 1024,
+            })
+            .expect("list");
+            let stats = render_ca_list_with(
+                &mut list,
+                proj,
+                pairs,
+                &names,
+                2,
+                scratch,
+                &TEXT_SIZES_TODAY,
+            )
+            .expect("draws");
+            (stats, list_texts(&list))
+        };
+        let mut reused = ListScratch::default();
+        let first = draw(&big, &mut reused);
+        assert_eq!(first, draw(&big, &mut ListScratch::default()));
+        let room = (reused.text.capacity(), reused.ca_order.capacity());
+        let second = draw(&small, &mut reused);
+        assert_eq!(second, draw(&small, &mut ListScratch::default()));
+        assert_eq!(
+            second.1,
+            [
+                "CA 2",
+                "CA DOUBT NOT DASHED 2",
+                "000070/000071 OFF MAP",
+                "000060/000061"
+            ]
+        );
+        assert_eq!(
+            (reused.text.capacity(), reused.ca_order.capacity()),
+            room,
+            "the second frame fits the room of the first"
+        );
     }
 
     // Mutation killed: drop a pair that cannot be drawn from the list, mis-sort the problem pairs
