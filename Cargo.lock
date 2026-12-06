@@ -358,8 +358,11 @@ dependencies = [
 name = "oa-ppb"
 version = "0.0.1"
 dependencies = [
+ "oa-ca",
  "oa-geo",
  "oa-math",
+ "oa-regional-session",
+ "oa-safety",
  "oa-sealed",
  "oa-track",
 ]

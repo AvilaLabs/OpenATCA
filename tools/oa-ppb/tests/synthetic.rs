@@ -160,6 +160,7 @@ fn world() -> (Capture, f64) {
         refs: Vec::new(),
         pending_refs: Vec::new(),
         callsigns: BTreeMap::new(),
+        flights: BTreeMap::new(),
         plane,
         counts: ReadCounts::default(),
         ads_sites: vec![1],
@@ -335,4 +336,36 @@ fn the_same_world_with_ads_b_is_keyed_by_address_and_scored_alike() {
     assert!(rep.error_m.p95 < 200.0, "{text}");
     assert!(res.out.addr.contains(&0xa00001));
     let _ = (NONE_ALT, NONE_CODE);
+}
+
+// REQ: OA-PPB-012
+#[test]
+fn the_fused_tracks_of_both_runs_hold_the_flights_for_the_incident_replay() {
+    use oa_ppb::incident::{analyse, Params};
+    use oa_ppb::truth::Truth;
+    let (cap, _) = world();
+    let map = PlaneMap::fit(REF.0, REF.1, &cap.plane).unwrap();
+    let fits = fit_sites(&cap, &map);
+    let truth = Truth::new(&cap.ads, &cap.callsigns, &cap.flights);
+    let params = Params {
+        h_m: 5556.0,
+        v_ft: 1000.0,
+        event_ns: T0 + 450 * NS,
+        window_ns: 120 * NS,
+        pair: Some((0xa00001, 0xa00002)),
+        subject: None,
+        event_pos: None,
+    };
+    for (with_ads, own) in [(false, false), (true, true)] {
+        let res = run(&cap, &fits, false, with_ads).unwrap();
+        let a = analyse(&res.out, &truth, &params).unwrap();
+        // The two flights are 60 NM apart at the event: held, never alerted.
+        assert!(a.held.seconds >= 200, "{:?}", a.held);
+        assert!(a.held.both >= a.held.seconds * 9 / 10, "{:?}", a.held);
+        assert_eq!(a.held.at_event, Some((true, true)), "{:?}", a.held);
+        assert_eq!(a.held.own_a > 0, own, "{:?}", a.held);
+        assert!(a.pair_alerts.is_empty());
+        assert_eq!((a.work_short, a.log_overflow), (0, 0));
+        assert!(a.tracks_max >= 4, "{}", a.tracks_max);
+    }
 }

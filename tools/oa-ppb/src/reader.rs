@@ -89,6 +89,20 @@ pub struct StarsRef {
     pub alt_ft: i32,
 }
 
+/// A position of a flight the STARS track records name by its flight identification but give no
+/// aircraft address (a helicopter that is radar only, or ADS-B without an address). Plain data (A1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlightPoint {
+    pub time_ns: i64,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    /// Mode C in feet, or [`NONE_ALT`].
+    pub alt_ft: i32,
+}
+
+/// One point is kept per flight identification and this long (one second), ns.
+pub const FLIGHT_THIN_NS: i64 = 1_000_000_000;
+
 /// A point of the plane map's fit: plane position and the latitude and longitude beside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlaneSample {
@@ -167,6 +181,8 @@ pub struct Capture {
     /// never truth.
     pub pending_refs: Vec<StarsRef>,
     pub callsigns: BTreeMap<u32, String>,
+    /// Positions of flights named by identification on track records without an address.
+    pub flights: BTreeMap<String, Vec<FlightPoint>>,
     pub plane: Vec<PlaneSample>,
     pub counts: ReadCounts,
     /// Header indexes of the ADS-B sensors.
@@ -349,7 +365,43 @@ impl State<'_> {
         });
     }
 
+    fn flight_point(&mut self, row: &Row<'_>) {
+        let (Some(lat_deg), Some(lon_deg)) = (row.lat_deg, row.lon_deg) else {
+            return;
+        };
+        let mut scratch = SensorCounts::default();
+        let alt_ft = alt_of(row.mode_c, &mut scratch);
+        let list = self
+            .cap
+            .flights
+            .entry(row.flight_id.to_owned())
+            .or_default();
+        if list
+            .last()
+            .is_some_and(|p| row.time_ns.saturating_sub(p.time_ns) < FLIGHT_THIN_NS)
+        {
+            return;
+        }
+        list.push(FlightPoint {
+            time_ns: row.time_ns,
+            lat_deg,
+            lon_deg,
+            alt_ft,
+        });
+    }
+
     fn track_line(&mut self, row: &Row<'_>, site: usize) {
+        if !row.flight_id.is_empty() {
+            match row.icao {
+                Some(icao) => {
+                    self.cap
+                        .callsigns
+                        .entry(icao)
+                        .or_insert_with(|| row.flight_id.to_owned());
+                }
+                None => self.flight_point(row),
+            }
+        }
         let c = &mut self.cap.counts;
         c.track_rows += 1;
         if let Some(sc) = c.per_sensor.get_mut(site) {
@@ -479,6 +531,7 @@ pub fn read_capture<R: BufRead>(r: &mut R, opts: &Options) -> Result<Capture, He
             refs: Vec::new(),
             pending_refs: Vec::new(),
             callsigns: BTreeMap::new(),
+            flights: BTreeMap::new(),
             plane: Vec::new(),
             counts: ReadCounts {
                 per_sensor: vec![SensorCounts::default(); n],

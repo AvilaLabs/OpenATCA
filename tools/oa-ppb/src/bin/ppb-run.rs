@@ -6,6 +6,9 @@
 //! ppb-run score   FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME] [--calibrate] [--only withheld|included]
 //! ppb-run card LIST
 //! ppb-run card-diff BEFORE AFTER
+//! ppb-run incident FILE --ads NAME[,NAME] (--aircraft CALLSIGN|0xADDR [--with CALLSIGN|0xADDR] | --event TIME)
+//!                  [--from TIME] [--to TIME] [--h-nm 3] [--v-ft 1000] [--pre-min 12] [--post-min 5] [--window-min 5]
+//! ppb-run incident FILE --ads NAME --find TEXT
 //! ```
 //!
 //! `card` prints the scorecard of each capture of LIST (lines of name, file and ADS-B names
@@ -16,6 +19,7 @@
 //! files are read, never copied; the report quotes no row.
 
 use oa_ppb::card;
+use oa_ppb::incident_cmd;
 use oa_ppb::inspect::{counts_report, sites_report};
 use oa_ppb::plane::PlaneMap;
 use oa_ppb::reader::{read_capture, Options};
@@ -78,7 +82,12 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let path = args
         .get(1)
-        .ok_or("usage: ppb-run (inspect|score) FILE [options]")?;
+        .ok_or("usage: ppb-run (inspect|score|incident) FILE [options]")?;
+    if cmd == "incident" {
+        let parsed = incident_cmd::parse(args.get(2..).unwrap_or(&[]))?;
+        print!("{}", incident_cmd::command(path, &parsed)?);
+        return Ok(());
+    }
     let mut opts = Options::default();
     let (mut calibrate, mut only) = (false, String::new());
     let mut it = args.iter().skip(2);

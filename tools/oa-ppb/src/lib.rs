@@ -6,6 +6,8 @@
 pub mod calendar;
 pub mod card;
 pub mod header;
+pub mod incident;
+pub mod incident_cmd;
 pub mod inspect;
 pub mod plane;
 pub mod reader;
@@ -13,3 +15,4 @@ pub mod row;
 pub mod run;
 pub mod score;
 pub mod sites;
+pub mod truth;
