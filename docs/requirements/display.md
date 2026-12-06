@@ -1169,6 +1169,17 @@ frame of their feed has been fed (as the ADS-B table is).
     and from the width of the longest row (14 characters) at the size, so the list is never cut by the frame or
     overlapped by an alert list, the notice, the stamp line or the status area. Entries and their order do not change
     with the size.
+  - **Band.** When the radar rectangle left under the band would be at least 320 px tall (the height it has at
+    800 x 600 today), the two alert lists stand in a band of their own under the status strip, and the band is part of the
+    scope's top inset: the radar rectangle, its centre and its range begin under it, so no list row stands on traffic
+    and no traffic element is drawn in the band. The band is reserved whether or not a list has rows, so the picture
+    does not move when an alert opens. Its height is the list margin (8 px), the ten rows of the longer list at the row
+    pitch, and the 4 px gap above the furniture: 172 px at 10 px, 202 px at 13 px and 252 px at 17 px. Frames that would
+    leave less than 320 px keep the lists where they were, drawn over the radar picture, and every minimum frame size
+    (OA-DSP-078 and the fit checks) is unchanged; there the rows can overlap traffic and pair labels. A test at
+    1920 x 1080 with 10 and 17 px profiles draws both lists full, with `OFF MAP` rows, and fails on any two rows whose
+    boxes intersect, on a row outside the band, and on any trail, leader, symbol, data block, connector or pair label
+    drawn in it, including for aircraft whose position lies above the radar rectangle.
   - **Fit.** The frame check has a row kind for the alert lists, both full (the conflict list's heading, note and eight rows;
     the terrain list's heading and eight rows), with its width (two columns of 38 characters) and height. The coast
     list, full (ten rows), has a row kind of its own, last in the check, with its width (8 px and 14 characters) and the

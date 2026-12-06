@@ -2361,6 +2361,53 @@ pub(crate) fn furniture_layout_with(top_inset_px: u32, sizes: &TextSizes) -> Fur
     }
 }
 
+/// The radar rectangle is at least this tall, pixels, for the alert lists to be given a band of
+/// their own: the height it has at 800 x 600 today. A frame that would leave less keeps the lists
+/// drawn over the radar picture as they were (OA-DSP-129).
+const ALERT_BAND_MIN_RADAR_PX: u32 = 320;
+
+/// The band under the status strip that holds the two alert lists: their margin, the rows of the
+/// longer list (the conflict list's heading, doubt note and eight rows) at the pitch of `size`, and
+/// the gap the furniture stands below them.
+fn alert_list_band_px(sizes: &TextSizes) -> Result<u32, String> {
+    let pitch = alert_list_pitch(sizes.alert_list)?;
+    let rows = i32::try_from(1 + 1 + CA_LIST_ROWS).map_err(|_| "alert list band rows")?;
+    let band = CA_LIST_MARGIN_PX
+        .checked_add(pitch.checked_mul(rows).ok_or("alert list band overflows")?)
+        .and_then(|b| b.checked_add(FURNITURE_GAP_PX))
+        .ok_or("alert list band overflows")?;
+    u32::try_from(band).map_err(|_| "alert list band overflows".to_owned())
+}
+
+/// The scope's top inset for a frame `frame_height` tall: the status plan's, and when the radar
+/// rectangle under the band would still be [`ALERT_BAND_MIN_RADAR_PX`] tall, the band of the
+/// alert lists as well. The band is reserved whether or not a list has rows, so the radar picture
+/// does not jump when an alert opens; no list row then stands on traffic and no traffic stands
+/// under a list row.
+fn scope_top_inset_px(sizes: &TextSizes, frame_height: u32) -> Result<u32, String> {
+    let status = regional_status_plan_for(sizes)?.top_inset_px();
+    let with_band = status
+        .checked_add(alert_list_band_px(sizes)?)
+        .ok_or("alert list band overflows")?;
+    Ok(
+        if frame_height.saturating_sub(with_band) >= ALERT_BAND_MIN_RADAR_PX {
+            with_band
+        } else {
+            status
+        },
+    )
+}
+
+/// The first pixel row of the alert lists: the status plan's inset, or the scope's own inset when
+/// that is smaller. With the band reserved the lists stand in it.
+fn alert_list_band_top(
+    proj: &oa_display::core::project::Projection,
+    sizes: &TextSizes,
+) -> Result<i32, String> {
+    let status = regional_status_plan_for(sizes)?.top_inset_px();
+    i32::try_from(proj.top_inset.min(status)).map_err(|_| "scope inset".to_owned())
+}
+
 /// The row pitch of the alert lists at text size `size`: 16 px at 10, growing with the size.
 fn alert_list_pitch(size: u8) -> Result<i32, String> {
     oa_display::core::alert_list::pitch_px(size)
@@ -2476,7 +2523,7 @@ fn new_regional_scope(
             style: traffic_style_for(profile)?,
             convert: DEFAULT_CONVERT,
         },
-        status_plan.top_inset_px(),
+        scope_top_inset_px(&TEXT_SIZES_TODAY, profile.frame_height)?,
     )
     .map_err(err)?;
     scope.view.layers = profile.map_layers;
@@ -3550,6 +3597,27 @@ fn ca_identity(names: &CaNames, address: u32) -> String {
     oa_display::core::text::text_str(&label).to_owned()
 }
 
+/// The segment `a` to `b` cut where it crosses the pixel row `floor` (in sixteenths), keeping the
+/// part at or under it. A segment wholly under it, or wholly above it, is returned as it is.
+fn clip_below(a: (i32, i32), b: (i32, i32), floor: i32) -> ((i32, i32), (i32, i32)) {
+    let cut = |inside: (i32, i32), outside: (i32, i32)| {
+        let (dy_all, dy_in) = (
+            i64::from(outside.1) - i64::from(inside.1),
+            i64::from(floor) - i64::from(inside.1),
+        );
+        if dy_all == 0 {
+            return outside;
+        }
+        let x = i64::from(inside.0) + (i64::from(outside.0) - i64::from(inside.0)) * dy_in / dy_all;
+        (x as i32, floor)
+    };
+    match (a.1 < floor, b.1 < floor) {
+        (true, false) => (cut(b, a), b),
+        (false, true) => (a, cut(a, b)),
+        _ => (a, b),
+    }
+}
+
 /// One conflict connector from `a` to `b`: a solid line, or when `doubt` is set 16 dashes that
 /// start on `a` and end on `b`, so both look alike from end to end.
 fn push_ca_connector(
@@ -3646,7 +3714,15 @@ fn render_ca_overlay_with(
         if dashed {
             dashed_connectors += 1;
         }
-        push_ca_connector(list, point_a, point_b, dashed)?;
+        // With the alert lists in their band, a connector never reaches up into it.
+        let in_band = regional_status_plan_for(sizes)
+            .is_ok_and(|plan| projection.top_inset > plan.top_inset_px());
+        let (from, to) = if in_band {
+            clip_below(point_a, point_b, rect.1)
+        } else {
+            (point_a, point_b)
+        };
+        push_ca_connector(list, from, to, dashed)?;
         let mid_x = ((i64::from(point_a.0) + i64::from(point_b.0)) / 2) as i32;
         let mid_y = ((i64::from(point_a.1) + i64::from(point_b.1)) / 2) as i32;
         let label_x = mid_x.clamp(rect.0, rect.2);
@@ -3752,7 +3828,7 @@ fn render_ca_list_with(
         format!("CA {total} (+{not_listed} NOT LISTED)")
     };
     let x = (i32::try_from(projection.width).map_err(|_| "scope width")? - CA_LIST_MARGIN_PX) * 16;
-    let top = i32::try_from(projection.top_inset).map_err(|_| "scope inset")? + CA_LIST_MARGIN_PX;
+    let top = alert_list_band_top(projection, sizes)? + CA_LIST_MARGIN_PX;
     let note = (doubt_solid > 0).then(|| format!("CA DOUBT NOT DASHED {doubt_solid}"));
     let texts = std::iter::once(heading).chain(note).chain(
         order
@@ -5366,7 +5442,7 @@ fn render_msaw_list_with(
         format!("LA {total} (+{not_listed} NOT LISTED)")
     };
     let x = CA_LIST_MARGIN_PX * 16;
-    let top = i32::try_from(projection.top_inset).map_err(|_| "scope inset")? + CA_LIST_MARGIN_PX;
+    let top = alert_list_band_top(projection, sizes)? + CA_LIST_MARGIN_PX;
     let texts = std::iter::once(heading).chain(
         order
             .iter()
@@ -7928,7 +8004,7 @@ fn append_lost_notice(
         u32::from(size) + 2,
     );
     let list_pitch = alert_list_pitch(sizes.alert_list)?;
-    let first_row_y = (inset + CA_LIST_MARGIN_PX) * 16;
+    let first_row_y = (alert_list_band_top(proj, sizes)? + CA_LIST_MARGIN_PX) * 16;
     let mut clear_top: Option<i32> = None;
     for row in 0..list.texts.x.len() {
         // Only the rows of the two alert lists: their size and layer, at their own columns and on
@@ -8000,8 +8076,13 @@ pub fn surveillance_set_position(
         )?;
     }
     if s.profile.render_scope {
-        oa_scope_replay::frame::replay_set_position(&mut s.scope, sizes, style, inset)
-            .map_err(err)?;
+        oa_scope_replay::frame::replay_set_position(
+            &mut s.scope,
+            sizes,
+            style,
+            scope_top_inset_px(&sizes, s.profile.frame_height)?,
+        )
+        .map_err(err)?;
         if s.profile.furniture {
             s.scope.furniture_tops_px = Some((layout.coast_top_px, layout.status_top_px));
         }
@@ -14137,6 +14218,242 @@ mod tests {
         assert_eq!(MSAW_DOUBT_FLAGS, 1 | 2 | 4 | 16 | 256);
     }
 
+    /// The padded bounds of every text row of `list`, less the rows' own 2 px margin.
+    fn ink_boxes(list: &DisplayList) -> Vec<(usize, TextBounds)> {
+        (0..list.texts.x.len())
+            .map(|row| {
+                let b = text_row_bounds(list, row).expect("row bounds");
+                (
+                    row,
+                    TextBounds {
+                        x0: b.x0 + 2,
+                        y0: b.y0 + 2,
+                        x1: b.x1 - 2,
+                        y1: b.y1 - 2,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// The first two rows of `list` whose boxes intersect, if any: the frame check for rows.
+    fn first_intersecting_rows(list: &DisplayList) -> Option<(usize, usize)> {
+        let boxes = ink_boxes(list);
+        for (i, (a, ba)) in boxes.iter().enumerate() {
+            for (b, bb) in boxes.iter().skip(i + 1) {
+                if ba.x0 < bb.x1 && bb.x0 < ba.x1 && ba.y0 < bb.y1 && bb.y0 < ba.y1 {
+                    return Some((*a, *b));
+                }
+            }
+        }
+        None
+    }
+
+    /// The highest pixel row at or under `from_px` (the foot of the status strip, whose own rows
+    /// share these layers) that any traffic element of `list` reaches: trails, leaders, symbols,
+    /// data blocks (layers 7 to 10), the conflict connectors and the pair labels. `None` for none.
+    fn highest_traffic_px(list: &DisplayList, from_px: i32) -> Option<i32> {
+        use oa_display::core::traffic::{LAYER_BLOCK, LAYER_TRAIL};
+        let traffic =
+            |layer: u8| (LAYER_TRAIL..=LAYER_BLOCK).contains(&layer) || layer == CA_CONNECTOR_LAYER;
+        let mut top: Option<i32> = None;
+        let mut take = |y16: i32| {
+            let px = y16.div_euclid(16);
+            if px >= from_px {
+                top = Some(top.map_or(px, |t| t.min(px)));
+            }
+        };
+        for i in 0..list.lines.y0.len() {
+            if traffic(list.lines.layer[i]) {
+                take(list.lines.y0[i].min(list.lines.y1[i]));
+            }
+        }
+        for i in 0..list.circles.y.len() {
+            if traffic(list.circles.layer[i]) {
+                take(list.circles.y[i] - list.circles.r[i]);
+            }
+        }
+        for i in 0..list.polylines.start.len() {
+            if traffic(list.polylines.layer[i]) {
+                let start = list.polylines.start[i] as usize;
+                for v in start..start + list.polylines.len[i] as usize {
+                    take(list.poly_y[v]);
+                }
+            }
+        }
+        for row in 0..list.texts.x.len() {
+            let layer = list.texts.layer[row];
+            if traffic(layer) || (layer == CA_LABEL_LAYER && text_at(list, row) == "CA") {
+                take(text_row_bounds(list, row).expect("row bounds").y0 * 16);
+            }
+        }
+        top
+    }
+
+    // The frame check for a frame that has the band: the alert lists, full and with OFF MAP rows,
+    // stand in the band at the reference size and at 17 px with no two rows intersecting (the
+    // check finds a crossing when there is one), and no traffic element of a frame with traffic
+    // reaches up into the band, even for aircraft whose position lies above the radar rectangle.
+    // REQ: OA-DSP-129
+    #[test]
+    fn full_alert_lists_stand_in_their_band_clear_of_traffic_at_10_and_17_px() -> Result<(), String>
+    {
+        use oa_scope_replay::position::{position_sizes, PositionSettings};
+        let big = SurveillanceProfile {
+            frame_width: 1920,
+            frame_height: 1080,
+            ..DEFAULT_SURVEILLANCE_PROFILE
+        };
+        let caps = oa_display::list::ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 64,
+            text_bytes: 4096,
+        };
+        // The check itself: rows one pitch apart at size 10 are clear, 4 px apart are not.
+        let mut crossing = oa_display::list::list_new(caps).map_err(err)?;
+        for y in [100, 116, 120] {
+            oa_display::core::list::push_text(
+                &mut crossing,
+                (80 * 16, y * 16),
+                10,
+                oa_display::core::list::ALIGN_LEFT,
+                oa_display::core::palette::ALERT,
+                CA_LABEL_LAYER,
+                "ABCDEFGH",
+            )
+            .map_err(err)?;
+        }
+        assert_eq!(first_intersecting_rows(&crossing), Some((1, 2)));
+        for (pitch_um, distance_mm, size, band) in [(350, 500, 10u8, 172u32), (250, 600, 17, 252)] {
+            let settings = PositionSettings {
+                pitch_um,
+                distance_mm,
+                brightness_pct: None,
+            };
+            let sizes = position_sizes(&settings)?;
+            assert_eq!(sizes.alert_list, size);
+            let mut s = surveillance_new_with_profile(test_model(), test_config(100.0), big)?;
+            surveillance_set_position(&mut s, &settings)?;
+            let status = regional_status_plan_for(&sizes)?.top_inset_px();
+            let proj = s.scope.view.proj;
+            assert_eq!(proj.top_inset, status + band, "{size} px");
+            // Traffic: two aircraft close together at the centre, one inside the range near the
+            // top edge of the radar rectangle, and one beyond it.
+            for time in [SECOND_NS, 2 * SECOND_NS] {
+                surveillance_begin(&mut s, time)?;
+                // 1.4 degrees of latitude is about 84 NM of the 100 NM range, 2.2 about 132.
+                for (address, lat_e7) in [
+                    (0x123456, 410_000_000),
+                    (0x123457, 410_050_000),
+                    (0x123458, 410_000_000 + 14_000_000),
+                    (0x123459, 410_000_000 + 22_000_000),
+                ] {
+                    let mut event = position(time, time, address, u64::try_from(time).unwrap());
+                    event.identity.flight_gufi = u128::from(address);
+                    if let EventKind::Position { latitude_e7, .. } = &mut event.kind {
+                        *latitude_e7 = lat_e7;
+                    }
+                    surveillance_event(&mut s, &event)?;
+                }
+                surveillance_finish(&mut s, None)?;
+            }
+            let frame_top = highest_traffic_px(&s.scope.list, i32::try_from(status).unwrap())
+                .expect("the frame has traffic");
+            let top = i32::try_from(proj.top_inset).unwrap();
+            assert!(
+                frame_top >= top,
+                "{size} px: traffic reaches {frame_top}, radar top {top}"
+            );
+            // The lists, full: 12 pairs and 12 terrain entries, every one OFF MAP and doubted.
+            let (_, alert, _) = pair_session();
+            let mut list = oa_display::list::list_new(caps).map_err(err)?;
+            let names = CaNames::new();
+            let pairs: Vec<_> = (0..12u32)
+                .map(|i| {
+                    (
+                        oa_ca::Alert {
+                            addr_a: 0x1000_0000 + i,
+                            addr_b: 0x2000_0000 + i,
+                            flags: oa_ca::AF_COAST,
+                            ..alert
+                        },
+                        CaPairState::OffMap,
+                    )
+                })
+                .collect();
+            render_ca_list_with(&mut list, &proj, &pairs, &names, 3, &sizes)?;
+            let entries: Vec<_> = (0..12u32)
+                .map(|i| MsawListEntry {
+                    address: 0x3000_0000 + i,
+                    state: oa_display::core::alert_markers::MarkerState::Warning,
+                    doubt: true,
+                    place: MsawPlace::OffMap,
+                })
+                .collect();
+            render_msaw_list_with(&mut list, &proj, &entries, &names, &sizes)?;
+            let shown = list_texts(&list);
+            assert!(shown.iter().any(|r| r.ends_with("? OFF MAP")), "{shown:?}");
+            assert!(shown[0].starts_with("CA 12 (+4 NOT LISTED)"), "{shown:?}");
+            // CA: heading, doubt note and eight rows; terrain: heading and eight rows.
+            assert_eq!(shown.len(), 10 + 9, "{shown:?}");
+            assert_eq!(first_intersecting_rows(&list), None, "{size} px: {shown:?}");
+            // Every row stands in the band: under the status strip, above the radar rectangle.
+            for (row, b) in ink_boxes(&list) {
+                let status = i32::try_from(status).unwrap();
+                assert!(
+                    b.y0 >= status && b.y1 <= top,
+                    "{size} px row {row}: {b:?} band {status}..{top}"
+                );
+                assert!(
+                    b.x0 >= 0 && b.x1 <= 1920,
+                    "{size} px row {row} is cut by the frame"
+                );
+            }
+            // And no row reaches the radar rectangle where the traffic of the frame is.
+            assert!(
+                frame_top
+                    >= ink_boxes(&list)
+                        .iter()
+                        .map(|(_, b)| b.y1)
+                        .max()
+                        .unwrap_or(0)
+            );
+        }
+        Ok(())
+    }
+
+    // A connector is cut at the foot of the band, in sixteenths, and only where it crosses it.
+    // REQ: OA-DSP-129
+    #[test]
+    fn a_connector_is_cut_where_it_crosses_the_foot_of_the_band() {
+        assert_eq!(
+            clip_below((100, 1600), (100, 0), 800),
+            ((100, 1600), (100, 800))
+        );
+        // At a slant, either way round: halfway up, so halfway across.
+        assert_eq!(
+            clip_below((0, 1600), (400, 0), 800),
+            ((0, 1600), (200, 800))
+        );
+        assert_eq!(
+            clip_below((400, 0), (0, 1600), 800),
+            ((200, 800), (0, 1600))
+        );
+        // A point on the floor row is under it; wholly under or wholly above is left alone.
+        assert_eq!(clip_below((0, 800), (0, 1600), 800), ((0, 800), (0, 1600)));
+        assert_eq!(
+            clip_below((0, 900), (50, 1000), 800),
+            ((0, 900), (50, 1000))
+        );
+        assert_eq!(clip_below((0, 100), (50, 700), 800), ((0, 100), (50, 700)));
+        // One row above the floor is cut to it.
+        assert_eq!(clip_below((0, 1601), (0, 799), 800), ((0, 1601), (0, 800)));
+    }
+
     // Mutation killed: drop a pair that cannot be drawn from the list, mis-sort the problem pairs
     // behind the drawn ones, or mis-count the heading at the row limit.
     // REQ: OA-DSP-091
@@ -14640,9 +14957,11 @@ mod tests {
             ),
             (17, 17, 17)
         );
+        // The 1920 x 1080 frame leaves a radar rectangle of at least 320 px under the band of the
+        // alert lists (252 px at 17 px), so the scope's inset is the status plan's plus the band.
         assert_eq!(
             s.scope.view.proj.top_inset,
-            regional_status_plan_for(&sizes)?.top_inset_px()
+            regional_status_plan_for(&sizes)?.top_inset_px() + 252
         );
         // A value out of range is refused by name and nothing changes.
         let mut s = new()?;

@@ -549,8 +549,9 @@ fn the_lost_notice_moves_below_a_full_alert_list_and_stays_centred_for_a_shorter
     assert_eq!(lost_notice_top(800, 600, 7), 428);
     assert_eq!(lost_notice_top(800, 600, 8), 448);
     assert_eq!(lost_notice_top(778, 600, 8), 448);
-    // A frame as wide and tall as 1920 by 1080 has the notice well clear of the list's column.
-    assert_eq!(lost_notice_top(1920, 1080, 8), (280 + 1080) / 2 - 12);
+    // A frame as wide and tall as 1920 by 1080 has the lists in their own band (172 px at size 10)
+    // above the radar picture, so the notice is centred in the picture under it and never moves.
+    assert_eq!(lost_notice_top(1920, 1080, 8), (280 + 172 + 1080) / 2 - 12);
 }
 
 /// The reference position (10 px data blocks) and the 17 px one the quick-read minimum needs at

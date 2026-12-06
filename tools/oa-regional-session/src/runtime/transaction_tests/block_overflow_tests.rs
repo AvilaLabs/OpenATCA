@@ -979,6 +979,10 @@ fn spatial_low_altitude_batch(receipt_ns: i64, first_address: u32, count: usize)
     }
 }
 
+/// The band the alert lists take under the status strip on a frame this tall (172 px at size 10):
+/// the frames below are that much taller than the radar rectangles they were tuned for.
+const ALERT_BAND_AT_10_PX: u32 = 172;
+
 fn composed_overflow_runtime(frame_height: u32) -> RegionalRuntime {
     const TRACKS: usize = 130;
     const OPEN_LIMIT: usize = 128;
@@ -1089,7 +1093,7 @@ fn composed_blocks_drawn(runtime: &RegionalRuntime) -> (usize, usize) {
 // REQ: OA-REG-020, OA-DSP-078, OA-DSP-085
 #[test]
 fn simultaneous_alert_overflows_have_disjoint_text_at_review_canvas() {
-    let runtime = composed_overflow_runtime(1_600);
+    let runtime = composed_overflow_runtime(1_600 + ALERT_BAND_AT_10_PX);
     super::overflow_pixels::assert_all_text_disjoint(&runtime);
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
     assert!(rows.iter().all(|row| !row.text.starts_with("DATA BLOCK")));
@@ -1106,8 +1110,8 @@ fn simultaneous_alert_overflows_have_disjoint_text_at_review_canvas() {
 // REQ: OA-REG-020, OA-DSP-078, OA-DSP-085
 #[test]
 fn simultaneous_alert_overflows_keep_notice_pixels_at_compact_canvas() {
-    let review = composed_overflow_runtime(1_600);
-    let runtime = composed_overflow_runtime(1_000);
+    let review = composed_overflow_runtime(1_600 + ALERT_BAND_AT_10_PX);
+    let runtime = composed_overflow_runtime(1_000 + ALERT_BAND_AT_10_PX);
     super::overflow_pixels::assert_all_text_disjoint(&runtime);
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
     assert_eq!(overflow_count(&rows, "DATA BLOCK +7 NOT PLACED"), 1);
