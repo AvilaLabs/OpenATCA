@@ -593,6 +593,17 @@ pub fn flight_driver_stats(driver: &FlightDriver) -> FlightDriverStats {
     driver.stats
 }
 
+/// Operations the flight table refused because it was full, since start.
+pub fn flight_driver_table_full_refusals(driver: &FlightDriver) -> u64 {
+    driver
+        .table
+        .stats
+        .refused
+        .chunks(oa_flight::R_COUNT)
+        .filter_map(|per_op| per_op.get(usize::from(oa_flight::R_TABLE_FULL)))
+        .fold(0u64, |sum, count| sum.saturating_add(*count))
+}
+
 /// Number of flights in the authoritative table.
 pub fn flight_driver_len(driver: &FlightDriver) -> usize {
     flights_len(&driver.table)

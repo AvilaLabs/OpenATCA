@@ -676,6 +676,11 @@ impl ProbeWorkspace {
             + self.legs.capacity() * size_of::<RouteLegs>()
     }
 
+    /// `(flights probed in the last cycle, capacity)` for the fill monitor.
+    pub(crate) fn fill(&self) -> (usize, usize) {
+        (self.probeable.len(), self.capacity)
+    }
+
     /// Most flights probed in one cycle.
     pub fn capacity(&self) -> usize {
         self.capacity

@@ -475,6 +475,59 @@ impl crate::memory_guard::ReservedTables for RegionalRuntime {
     }
 }
 
+/// The fill of every input-fed table the runtime holds, for the fill monitor (OA-REG-083). The
+/// input log and the console journal belong to the operator and are filled in there.
+pub fn regional_fill(runtime: &RegionalRuntime) -> crate::fill_monitor::FillSamples {
+    use crate::fill_monitor::{FillSample, Table};
+    let mut samples = [FillSample::default(); crate::fill_monitor::TABLE_COUNT];
+    surveillance::surveillance_fill(&runtime.surveillance, &mut samples);
+    if let Some(slot) = samples.get_mut(Table::Flights as usize) {
+        *slot = FillSample {
+            used: flight::flight_driver_len(&runtime.flights) as u64,
+            capacity: flight::flight_driver_capacity(&runtime.flights) as u64,
+            refused: flight::flight_driver_table_full_refusals(&runtime.flights),
+        };
+    }
+    let sample = |used: usize, capacity: usize, refused: u64| FillSample {
+        used: used as u64,
+        capacity: capacity as u64,
+        refused,
+    };
+    let [revisions, cursors] = route::route_fill(&runtime.routes);
+    let (plans, plan_capacity) = nam_flight::nam_flight_fill(&runtime.nam_flights);
+    let mut put = |table: Table, value: FillSample| {
+        if let Some(slot) = samples.get_mut(table as usize) {
+            *slot = value;
+        }
+    };
+    put(
+        Table::RejectedRows,
+        sample(
+            runtime.rejected_rows.len(),
+            MAX_REJECTED_ROWS,
+            runtime.rejected_rows_unlisted,
+        ),
+    );
+    put(Table::RouteRevisions, sample(revisions.0, revisions.1, 0));
+    put(Table::RouteCursors, sample(cursors.0, cursors.1, 0));
+    put(Table::NamPlans, sample(plans, plan_capacity, 0));
+    if let Ok(probe) = runtime.probe_workspace.try_lock() {
+        let (held, capacity) = probe.fill();
+        put(Table::ProbeFlights, sample(held, capacity, 0));
+    }
+    if let Some(chain) = regional_entry_checkpoint(runtime) {
+        put(
+            Table::EntryAuditChain,
+            FillSample {
+                used: chain.count,
+                capacity: oa_audit_log::shell::MAX_RECORDS,
+                refused: 0,
+            },
+        );
+    }
+    samples
+}
+
 /// The one start-time memory line of a session. With `prefault_at_start` it first writes every
 /// page of every reserved table (a shortfall then ends the session here, at start, under its
 /// cgroup ceiling); without it nothing is written and `prefaulted` is zero.

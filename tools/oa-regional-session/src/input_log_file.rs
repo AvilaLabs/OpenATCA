@@ -2,6 +2,7 @@
 //! record and fsynced per frame cutoff; beside it the run writes `<log>.evidence`, one line per
 //! record, which a replay from the log alone is checked against.
 
+use crate::fill_monitor::FillSample;
 use crate::input_log::{
     replay_stream, Applied, Evidence, InputSide, LogFault, LogInput, LogStop, SessionLog,
 };
@@ -108,6 +109,25 @@ impl FileLog {
             evidence: BufWriter::new(evidence),
             stop_written: false,
         })
+    }
+
+    /// The two fill samples of the log, records then bytes. Inputs applied without a record count
+    /// as refused on both.
+    pub fn fill(&self) -> [FillSample; 2] {
+        let (records, max_records, bytes, max_bytes) = self.session.fill();
+        let refused = self.session.unlogged();
+        [
+            FillSample {
+                used: records,
+                capacity: max_records,
+                refused,
+            },
+            FillSample {
+                used: bytes,
+                capacity: max_bytes,
+                refused,
+            },
+        ]
     }
 
     pub fn side_mut(&mut self) -> &mut InputSide {

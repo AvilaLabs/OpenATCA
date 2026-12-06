@@ -912,11 +912,14 @@ pub fn prepare_batch(
 #[derive(Debug)]
 pub struct OperatorJournal {
     bytes: Vec<u8>,
+    /// Rows turned away because the journal was at its limit.
+    refused: u64,
 }
 
 pub fn operator_journal_new() -> OperatorJournal {
     OperatorJournal {
         bytes: Vec::with_capacity(4096),
+        refused: 0,
     }
 }
 
@@ -927,10 +930,20 @@ pub fn operator_journal_push(journal: &mut OperatorJournal, row: String) -> Resu
         .checked_add(row.len())
         .ok_or("operator journal size overflow")?;
     if next > MAX_OPERATOR_JOURNAL_BYTES {
+        journal.refused = journal.refused.saturating_add(1);
         return Err("operator journal exceeds 16 MiB".into());
     }
     journal.bytes.extend_from_slice(row.as_bytes());
     Ok(())
+}
+
+/// The journal's fill for the monitor: bytes held, the limit, and rows refused at the limit.
+pub fn operator_journal_fill(journal: &OperatorJournal) -> crate::fill_monitor::FillSample {
+    crate::fill_monitor::FillSample {
+        used: journal.bytes.len() as u64,
+        capacity: MAX_OPERATOR_JOURNAL_BYTES as u64,
+        refused: journal.refused,
+    }
 }
 
 pub fn operator_journal_bytes(journal: &OperatorJournal) -> &[u8] {
@@ -1172,9 +1185,44 @@ struct SessionRunner {
     /// Every state-changing call goes through here: to the input log first, when there is one.
     log: Option<FileLog>,
     side: InputSide,
+    fill: crate::fill_monitor::FillMonitor,
+    /// Terrain alert markers left out of the scope, summed over the frames so far.
+    markers_omitted: u64,
 }
 
 impl SessionRunner {
+    /// Reads every monitored table once and prints each change of fill state to stderr, the
+    /// technician's status output (OA-REG-083). Constant work; nothing is allocated unless a
+    /// state changes.
+    fn watch_fill(&mut self, markers: Option<oa_display::core::alert_markers::MarkerStats>) {
+        use crate::fill_monitor::Table;
+        let mut samples = crate::runtime::regional_fill(&self.runtime);
+        if let Some(slot) = samples.get_mut(Table::ConsoleJournal as usize) {
+            *slot = operator_journal_fill(&self.journal);
+        }
+        if let Some(stats) = markers {
+            self.markers_omitted = self.markers_omitted.saturating_add(stats.omitted);
+            if let Some(slot) = samples.get_mut(Table::AlertMarkers as usize) {
+                *slot = crate::fill_monitor::FillSample {
+                    used: stats.examined,
+                    capacity: oa_display::core::alert_markers::MAX_ALERT_MARKERS as u64,
+                    refused: self.markers_omitted,
+                };
+            }
+        }
+        if let Some(log) = self.log.as_ref() {
+            let [records, bytes] = log.fill();
+            if let Some(slot) = samples.get_mut(Table::InputLogRecords as usize) {
+                *slot = records;
+            }
+            if let Some(slot) = samples.get_mut(Table::InputLogBytes as usize) {
+                *slot = bytes;
+            }
+        }
+        self.fill
+            .observe_all(&samples, &mut |change| eprintln!("{}", change.line()));
+    }
+
     /// Logs `input` when there is a log, then applies it; the replay applies the same record
     /// with the same function, so the two cannot differ. A failing log never stops the session.
     fn input(&mut self, input: &LogInput) -> Result<Applied, String> {
@@ -1203,6 +1251,9 @@ impl SessionRunner {
     }
 
     fn finish_log(&mut self) -> Result<(), String> {
+        if let Some(line) = self.fill.closing_line() {
+            eprintln!("{line}");
+        }
         if let Some(log) = self.log.take() {
             eprintln!("{}", log.finish().line());
         }
@@ -1482,6 +1533,7 @@ impl SessionRunner {
             return Ok(());
         };
         self.next_batch += 1;
+        self.watch_fill(frame.surveillance.msaw_markers);
         self.selected = None; // Every command requires selection against the newest view sequence.
         if frame.controller_dispatches.len() > crate::MAX_EVENTS_PER_RECEIPT {
             return Err("command outcome presentation exceeds receipt work budget".into());
@@ -2820,6 +2872,8 @@ fn init_runner_with_holds(
         input_loss_unresolved: false,
         log,
         side,
+        fill: crate::fill_monitor::FillMonitor::default(),
+        markers_omitted: 0,
     };
     runner.log_sector_config()?;
     runner.log_code_bank()?;

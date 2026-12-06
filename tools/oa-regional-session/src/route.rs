@@ -180,6 +180,23 @@ pub fn route_store_reserved_bytes(store: &RouteStore) -> Option<usize> {
         )
 }
 
+/// The route store's two bounded tables for the fill monitor: `(revisions and refusal fences held,
+/// their capacity)` and `(cursors held, cursor capacity)`.
+pub(crate) fn route_fill(store: &RouteStore) -> [(usize, usize); 2] {
+    let held = if store.reclaim_current_by_key {
+        store.revisions.len()
+    } else {
+        store
+            .revisions
+            .len()
+            .saturating_add(store.route_refusals.len())
+    };
+    [
+        (held, store.revision_capacity),
+        (store.cursors.len(), MAX_ROUTE_REVISIONS),
+    ]
+}
+
 fn revision_capacity_ok(store: &RouteStore) -> bool {
     if store.reclaim_current_by_key {
         store.revisions.len() < store.revision_capacity

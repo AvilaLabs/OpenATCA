@@ -386,6 +386,59 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     entries, at 8,048 and 8,049 redraws and with all used, and with the journal at, one byte over, and past
     each edge. Each checks that the session keeps running and that the QUIT still ends it.
 
+- **OA-REG-083** The operated console warns the technician before a fixed-capacity table fills.
+  Once a frame, each monitored table reports the entries it holds, its capacity and the entries it
+  has turned away since start; the work is the same for every table and allocates nothing.
+  - **States.** A table is clear, warning or full. It warns when it holds at least 80 % of its
+    capacity (exactly 80 % warns, 79.9 % does not). A warning clears only below 70 % (exactly 70 % keeps
+    it, 69.9 % clears it), so a table near a level does not flicker. A table is full when it holds its
+    capacity or has turned away an entry since the previous frame; full is its own state, shown and
+    counted apart from the warning, and it ends when no entry is turned away and the table has room.
+    A table that replaces its oldest entry when it is full counts each replacement as a refusal.
+  - **Output.** A change of state prints one line on standard error, the technician status output the
+    console already uses for its start memory line and its log summary, naming the table, its
+    entries and capacity, the percentage and the entries refused so far. When the session ends, one
+    line counts the warnings and full states raised. A session that raised none prints none. The
+    scope, the frame files and every digest are unchanged, because nothing is written into them.
+    Warnings go to standard error until a monitor-and-control interface exists; that is a known limit.
+  - **Our own choice.** The 80 %, the 70 %, the once-a-frame reading and the full state are Avila
+    Labs' own choice. No FAA source gives them.
+  - **Tables and what a full one does.** The count column is the refused figure the monitor reads;
+    "none" means the table reports no count and its refusal is the explicit one named.
+
+    | Table | Capacity | When full | Count read |
+    | --- | --- | --- | --- |
+    | Track table | the profile's tracks (12,288) | the report is refused | `capacity_refused` |
+    | Conflict alert candidate pairs | the profile's pairs | the nearest are kept, the rest dropped | `candidates_dropped` |
+    | Conflict alert open alerts | 32,768 | the alert is not opened | `open_dropped` |
+    | Conflict alert log, altitude-loss log | open alerts, tracks | the entry is dropped | `overflow` |
+    | Barometric evidence | 1,000,000 | the evidence is not kept | `baro_table_full` |
+    | First reports | the profile's tracks | the report is not kept | `first_reports_overflow` |
+    | Terrain warning open alerts | `max_open` | the alert is logged at once and dropped from the table | `open_full` |
+    | Flight table | 8,192 | the operation is refused as table full | table-full refusals |
+    | Input log records, bytes | 16,777,216; 4 GiB | logging stops, the session goes on and the inputs are counted unlogged | unlogged inputs |
+    | Console journal | 16 MiB | the push is refused with an error | rows refused |
+    | Rejected rows | 128 | the row is counted, its line is not listed | `rejected_rows_unlisted` |
+    | Ended alert controls | 64 | the end is not held and counts as an event loss, shown on the safety banner | inhibit-table event overflow |
+    | Lost alerting tracks | 8 | the oldest is replaced; every drop is also in `alerting_track_dropped` | replacements |
+    | Terrain alert markers | 128 per frame | the marker is left out and counted as omitted | omitted, summed over frames |
+    | Route revisions and fences | 256 | the route is refused with an explicit error | none |
+    | Route cursors | 256 | the cursor is refused with a quarantine reason | none |
+    | NAM filed plans | 8,192 | the plan is rejected as a runtime refusal | none |
+    | Conflict probe flights | the flight table's 8,192 | a flight beyond it is refused by the session before the probe sees it | none |
+    | Conflict alert onset open table | the open-alert capacity | the closed alert is counted | `overflow_closed` |
+    | Conflict alert onset records | 262,144 | the record is counted | `records_dropped` |
+    | Entry audit chain | 65,536 records | the entry is refused with a log-limit error and not applied | none |
+
+    The entry audit file has a write cap, 65,536 records, set by the chain, not only a read-back
+    limit. The recorded-hour importer's quarantine queue (128 per source) is not held by the console
+    session and is not monitored; its full state is counted per source as `queue_full_manual_events`.
+    The first-report, alert-log, alert-marker and conflict-probe rows share their count with other
+    causes; the monitor reports the figure as given.
+  - **Tests.** `tools/oa-regional-session/src/fill_monitor.rs` (79.9 %, 80 %, 70.0 %, 69.9 %, full,
+    refusals, replacement, each table's capacity), `tools/oa-regional-session/src/track_counts.rs`
+    (a full lost-track list) and `tools/oa-regional-session/tests/fill_monitor.rs` (the track table
+    of a real session).
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
   a time.
   - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each

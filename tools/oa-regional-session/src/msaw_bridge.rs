@@ -250,6 +250,16 @@ pub(crate) const fn regional_msaw_row_limit(service: &RegionalMsaw) -> usize {
     service.max_rows
 }
 
+/// The open terrain-warning table for the fill monitor: alerts open, its capacity, and the new
+/// alerts it has refused since start.
+pub(crate) fn regional_msaw_fill(service: &RegionalMsaw) -> crate::fill_monitor::FillSample {
+    crate::fill_monitor::FillSample {
+        used: oa_msaw::msaw_open_len(&service.state) as u64,
+        capacity: service.settings.msaw.max_open as u64,
+        refused: oa_msaw::msaw_totals(&service.state).open_full,
+    }
+}
+
 pub(crate) fn regional_msaw_alert_limit(service: &RegionalMsaw) -> usize {
     // `max_tracks` is the per-cycle input bound. Previously open alerts may be retained while
     // a lower-address violation enters that bound, so attachment must reserve the actual open

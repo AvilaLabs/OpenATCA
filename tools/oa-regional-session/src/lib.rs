@@ -23,6 +23,7 @@ pub mod crda_session;
 #[cfg(test)]
 mod crda_session_tests;
 pub mod entry_audit;
+pub mod fill_monitor;
 pub mod final_monitor;
 pub mod flight;
 #[cfg(test)]

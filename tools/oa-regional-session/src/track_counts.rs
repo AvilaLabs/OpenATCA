@@ -346,6 +346,8 @@ pub(crate) struct TrackLossState {
     alerting_prev: Vec<u32>,
     /// Lost alerting tracks not yet aged out.
     lost: Vec<LostAlertTrack>,
+    /// Tracks pushed out of `lost` by a newer one while it was full, since start.
+    replaced: u64,
 }
 
 impl TrackLossState {
@@ -417,6 +419,7 @@ impl TrackLossState {
                 self.lost.retain(|held| held.address != *address);
                 if self.lost.len() >= MAX_LOST_ALERT_TRACKS {
                     self.lost.remove(0);
+                    self.replaced = self.replaced.saturating_add(1);
                 }
                 self.lost.push(LostAlertTrack {
                     address: *address,
@@ -428,6 +431,11 @@ impl TrackLossState {
         self.log_cursor = log.addr.len();
         self.log_overflow_seen = log.overflow;
         (u32::try_from(dropped_total).unwrap_or(u32::MAX), alerting)
+    }
+
+    /// `(held, capacity, replaced since start)` of the lost-track list, for the fill monitor.
+    pub fn fill(&self) -> (usize, usize, u64) {
+        (self.lost.len(), MAX_LOST_ALERT_TRACKS, self.replaced)
     }
 
     /// The tracker's log was emptied after the last reading: the next entry is the first unread.
@@ -721,6 +729,23 @@ mod tests {
             .shown_lost(71 * SECOND_NS)
             .iter()
             .any(|l| l.address == 7));
+    }
+
+    // Derivation: nine aircraft in an alert are dropped in one frame; the list holds 8, so the
+    // ninth pushes the first out: the list reads 8 of 8 and one replacement.
+    // REQ: OA-REG-083
+    #[test]
+    fn a_lost_track_pushed_out_of_the_full_list_is_counted_as_replaced() {
+        let label = |address: u32| format!("A{address}");
+        let mut state = TrackLossState::default();
+        let addresses: Vec<u32> = (1..=9).collect();
+        state.finish_frame(&TrackerStats::default(), addresses.clone());
+        let live: [u32; 0] = [];
+        let drops: Vec<(u32, u8)> = addresses.iter().map(|a| (*a, END_DROPPED)).collect();
+        let log = log_of(&drops, 0);
+        state.drops(&ended(9, 0), &log, &live, 70 * SECOND_NS, &label);
+        assert_eq!(state.fill(), (MAX_LOST_ALERT_TRACKS, 8, 1));
+        assert!(state.lost.iter().all(|held| held.address != 1));
     }
 
     // Derivation: a track lost at 70 s is shown while 70 s + age; age 0, 10 s (the limit) and

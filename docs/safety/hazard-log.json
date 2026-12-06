@@ -4491,6 +4491,12 @@
       "function": "offline_encounter_and_migration_evaluation",
       "register_clause": "The frame's address index and the per-cutoff buffers (the newest row of each address stamped at the frame time, the live confirmed tracks, and the two address lists the loss accounting reads) is held in sorted vectors created once at the profile's track capacity and emptied after each frame, with the order, the replaced-row count and the refusals the per-frame maps gave; a frame with more rows than the capacity, or a short column, uses the earlier map walk. `validation/oa-session-alloc-check` counts the allocator calls and bytes of each measured frame of the synthetic scale load after warm-up and fails above 10 calls or 158,500 bytes at 500 aircraft, printing the digest of every frame, track and flag.",
       "rationale": "A non-safety assessment of the allocation of the frame's bookkeeping. Frames, tracks, flags, alerts and refusals are byte-identical (the printed digest and the existing digest pins are unchanged), so no net's input or output changes; the check only reports and bounds the allocator calls a frame makes."
+    },
+    {
+      "id": "OA-REG-083",
+      "function": "runtime_resource_bounds",
+      "rationale": "The monitor reads table lengths and counters once a frame and prints a technician line on a change; it writes nothing into any table, frame or file and so has no direct runtime control effect. The 80 %, 70 % and full levels are Avila Labs' own choice, with no FAA source.",
+      "register_clause": "Once a frame each monitored fixed-capacity table reports the entries it holds, its capacity and the entries it has refused; a table warns the technician at 80 % of its capacity, clears below 70 %, and is full when it holds its capacity or has refused an entry since the previous frame. A change of state prints one line on standard error naming the table, its entries and capacity, the percentage and the entries refused, and the session end prints the count of warnings and full states raised."
     }
   ],
   "unclassified_requirement_policy": {
