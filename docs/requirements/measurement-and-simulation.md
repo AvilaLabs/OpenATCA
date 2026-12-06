@@ -929,5 +929,5 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   the aircraft with a duplicate, the aircraft never tracked, the gaps over the gap limit, R20 per
   hour against the ADS-B truth, against ADS-B plus STARS, and read literally (duplicates counted as
   false, tracks without a code left out), and the wandering keys, those with at least 5 jumps
-  between consecutive reports of over 500 m/s implied speed within 12 s. A second command sets two
+  between consecutive reports of over 500 m/s implied speed and over 1,500 m apart within 12 s. A second command sets two
   cards side by side with the change of each figure. The card quotes no row of the file.
