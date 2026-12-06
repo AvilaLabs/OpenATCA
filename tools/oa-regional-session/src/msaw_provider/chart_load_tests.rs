@@ -373,6 +373,42 @@ fn a_malformed_chart_is_refused_and_so_is_one_whose_rings_cross() {
     assert!(fixture.load(Some(fixture.chart(empty.as_bytes()))).is_err());
 }
 
+// A file that is not UTF-8 is refused whole, naming the file and the line of its first bad byte.
+// REQ: OA-MSAW-090
+#[test]
+fn a_config_manifest_or_polygon_that_is_not_utf8_is_refused_naming_file_and_line() {
+    let fixture = Fixture::new();
+    // The MSAW config: its own path and the first bad line, not the later one.
+    let config = fixture.root.join("dev.cfg");
+    fixture.write("dev.cfg", b"look_ahead_s = 60\n# note\n\xFF\n\xC0\xAF\n");
+    assert_eq!(
+        fixture.load(None).err(),
+        Some(format!("{}: line 3 is not UTF-8", config.display()))
+    );
+    // The inputs manifest.
+    let manifest = fixture.write(
+        "inputs.tsv",
+        b"OA-MSAW-INPUTS\t1\nCONFIG\tdev.cfg\n\xE2\x82\n",
+    );
+    assert_eq!(
+        crate::msaw_bridge::load_msaw_manifest(&manifest, 0).err(),
+        Some(format!("{}: line 3 is not UTF-8", manifest.display()))
+    );
+    // A polygon file named by a `gtm_clearance` line of a valid config.
+    let polygon = fixture.write("area.txt", b"41.0,-87.0\n41.0,-86.0\n\xFF\n");
+    let valid = include_str!("../../../oa-msaw/testdata/dev.cfg")
+        .replace("alert_log_capacity = 262144", "alert_log_capacity = 4096")
+        .replace("skip_log_capacity = 262144", "skip_log_capacity = 4096");
+    fixture.write(
+        "dev.cfg",
+        format!("{valid}\ngtm_clearance = file {} 500\n", polygon.display()).as_bytes(),
+    );
+    assert_eq!(
+        fixture.load(None).err(),
+        Some(format!("{}: line 3 is not UTF-8", polygon.display()))
+    );
+}
+
 // REQ: OA-MSAW-090
 #[test]
 fn the_manifest_declares_the_chart_with_its_digest_and_refuses_a_bad_row() {
