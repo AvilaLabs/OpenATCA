@@ -880,7 +880,8 @@ This check is a library. No product binary runs it yet, and it never removes or 
     and in its buffer list. A full table is swept for
     records of tracks that are gone at most once per bucket; between sweeps a plot of a track with no record is
     refused at once. The rejected-plot evidence is a second table of 2,048 slots of 176 bytes
-    (360,448 bytes, at most 1,024 tracks, two radars each), made with the detector, counted in
+    (360,448 bytes, at most 1,024 tracks, two radars each), made when the first rejected plot is kept (two slots,
+    352 bytes, with the detector until then, so a world of ADS-B reports alone never holds it), counted in
     `fusion_network_owned_bytes` and in the buffer list, and swept of the tracks that have no record once a bucket
     when full. Nothing is kept per plot: the nearest track of a plot is found when the association finishes and
     the offset is computed in its turn.

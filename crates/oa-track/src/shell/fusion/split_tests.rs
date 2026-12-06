@@ -651,6 +651,7 @@ fn the_cap_of_four_tracks_looked_at_is_counted_when_a_fifth_holds_a_run() {
     let hit = |extra: u32, out: &mut TrackOutput| {
         let (mut f, p) = flagged_beside_another(out);
         for i in 0..extra {
+            evidence_table(&mut f.split.as_mut().unwrap().evidence);
             let mut ev = SplitEvidence::new();
             let rej = SplitReject {
                 resid_m: [0.0, -2500.0],
@@ -884,14 +885,13 @@ fn the_table_is_in_the_footprint_and_the_buffer_list() {
     assert_eq!(f.stats.network_fusion_owned_bytes, on);
     fusion_set_radar_split(&mut f, false, false);
     let off = fusion_network_owned_bytes(&f);
-    // The table, the rejected-plot evidence (2,048 slots of 176 bytes) and the list of raised
-    // keys, 4 bytes for each of 4,096 records.
-    let evidence = 2 * SPLIT_EVIDENCE_MAX * core::mem::size_of::<Option<(u32, SplitEvidence)>>();
-    assert_eq!(evidence, 360_448);
-    // Was 6,553,600 + 4 * 4,096 before the evidence.
+    // The table, the rejected-plot evidence (2 slots of 176 bytes until the first rejected plot
+    // is noted, 2,048 after) and the list of raised keys, 4 bytes for each of 4,096 records.
+    let slot = core::mem::size_of::<Option<(u32, SplitEvidence)>>();
+    assert_eq!(2 * slot, 352);
     assert_eq!(
         on - off,
-        6_553_600 + evidence as u64 + 4 * SPLIT_RECORDS_MAX as u64
+        6_553_600 + 2 * slot as u64 + 4 * SPLIT_RECORDS_MAX as u64
     );
     assert_eq!(fusion_buffers(&f).len() + 3, buffers.len());
 }
@@ -1207,6 +1207,7 @@ fn a_full_evidence_table_sweeps_the_tracks_without_a_record_and_then_refuses() {
     // Entries of tracks with no record are swept, once a bucket, to make room.
     {
         let st = f.split.as_mut().unwrap();
+        evidence_table(&mut st.evidence);
         for k in 0..SPLIT_EVIDENCE_MAX as u32 {
             assert!(st
                 .evidence
@@ -1220,6 +1221,7 @@ fn a_full_evidence_table_sweeps_the_tracks_without_a_record_and_then_refuses() {
     let mut g = fed_fusion(&mut out);
     {
         let st = g.split.as_mut().unwrap();
+        evidence_table(&mut st.evidence);
         for k in 0..SPLIT_EVIDENCE_MAX as u32 {
             let key = KEY_RADAR_BASE + 10_000 + k;
             assert!(st.table.insert(key, TrackSplit::new()));
@@ -1345,15 +1347,31 @@ fn a_restore_the_switch_off_and_a_coast_clear_the_flag_with_the_evidence_present
 
 // REQ: OA-TRK-431
 #[test]
-fn the_evidence_table_is_in_the_footprint_only_with_the_detector_on() {
-    let mut f = fusion();
+fn the_evidence_table_is_made_at_the_first_rejected_plot_and_only_with_the_detector_on() {
+    let mut out = output_new(1 << 12);
+    let mut f = fed_fusion(&mut out);
     let slot = core::mem::size_of::<Option<(u32, SplitEvidence)>>();
-    let slots = f.split.as_ref().unwrap().evidence.slots.len();
-    assert_eq!(slots, 2 * SPLIT_EVIDENCE_MAX);
-    // 176 bytes a slot and 2,048 slots: 360,448 bytes.
+    // 176 bytes a slot: two slots with the detector, nothing in them, and a world of applied
+    // plots alone keeps it so.
     assert_eq!(slot, 176);
-    assert_eq!(slot * slots, 360_448);
+    assert_eq!(f.split.as_ref().unwrap().evidence.slots.len(), 2);
+    let small = fusion_network_owned_bytes(&f);
+    assert_eq!(f.stats.network_fusion_owned_bytes, small);
+    // The first rejected plot makes the table, 2,048 slots, 360,448 bytes, and the footprint
+    // the fusion reports follows it.
+    reject_far(&mut f, 8, -2500.0);
+    assert_eq!(
+        f.split.as_ref().unwrap().evidence.slots.len(),
+        2 * SPLIT_EVIDENCE_MAX
+    );
+    assert_eq!(slot * 2 * SPLIT_EVIDENCE_MAX, 360_448);
     let on = fusion_network_owned_bytes(&f);
+    assert_eq!(on - small, 360_448 - 2 * slot as u64);
+    assert_eq!(f.stats.network_fusion_owned_bytes, on);
+    // A second one leaves the table as it is.
+    let table = f.split.as_ref().unwrap().evidence.slots.as_ptr();
+    reject_far(&mut f, 9, -2500.0);
+    assert_eq!(f.split.as_ref().unwrap().evidence.slots.as_ptr(), table);
     fusion_set_radar_split(&mut f, false, false);
     let off = fusion_network_owned_bytes(&f);
     assert_eq!(on - off, 6_553_600 + 360_448 + 4 * SPLIT_RECORDS_MAX as u64);
@@ -1578,10 +1596,9 @@ fn the_sweep_runs_only_when_full_and_once_a_bucket() {
     let mut out = output_new(1 << 12);
     let mut f = fed_fusion(&mut out);
     // Not full: an entry of a track with no record stays.
-    f.split
-        .as_mut()
-        .unwrap()
-        .evidence
+    let st = f.split.as_mut().unwrap();
+    evidence_table(&mut st.evidence);
+    st.evidence
         .insert(KEY_RADAR_BASE + 9_999, SplitEvidence::new());
     reject_far(&mut f, 8, -2500.0);
     assert_eq!(f.split.as_ref().unwrap().evidence.len(), 2);
@@ -1589,6 +1606,7 @@ fn the_sweep_runs_only_when_full_and_once_a_bucket() {
     let mut g = fed_fusion(&mut out);
     let buckets = g.stats.buckets;
     let st = g.split.as_mut().unwrap();
+    evidence_table(&mut st.evidence);
     for k in 0..SPLIT_EVIDENCE_MAX as u32 {
         assert!(st
             .evidence

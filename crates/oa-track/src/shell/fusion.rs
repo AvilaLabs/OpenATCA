@@ -4228,7 +4228,9 @@ pub fn fusion_restore_tracker(f: &mut Fusion, tracker: Tracker) {
 fn split_state_new(free_plots: bool) -> SplitState {
     SplitState {
         table: FixedMap::new(SPLIT_RECORDS_MAX.saturating_mul(2)),
-        evidence: FixedMap::new(SPLIT_EVIDENCE_MAX.saturating_mul(2)),
+        // Two slots until the first rejected plot is noted ([`evidence_table`]): a world of
+        // ADS-B reports alone never holds the rest.
+        evidence: FixedMap::new(2),
         evidence_swept_at: u64::MAX,
         flagged: Vec::with_capacity(SPLIT_RECORDS_MAX),
         records_max: SPLIT_RECORDS_MAX,
@@ -4513,8 +4515,23 @@ fn note_rejected_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot
     let Some(mut st) = f.split.take() else {
         return;
     };
+    let slots = st.evidence.slot_count();
     note_rejected_with(f, &mut st, dj, radar, p);
+    let grew = st.evidence.slot_count() != slots;
     f.split = Some(st);
+    if grew {
+        f.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(f);
+    }
+}
+
+/// Makes the rejected-plot evidence table its full size ([`SPLIT_EVIDENCE_MAX`] tracks, twice as
+/// many slots) if it is not yet: the table is made when the first rejected plot is to be kept,
+/// not with the detector.
+fn evidence_table(evidence: &mut FixedMap<u32, SplitEvidence>) {
+    let slots = SPLIT_EVIDENCE_MAX.saturating_mul(2);
+    if evidence.slot_count() < slots {
+        *evidence = FixedMap::new(slots);
+    }
 }
 
 /// [`note_rejected_plot`] with the detector's state `st` apart from the fusion `f`.
@@ -4556,6 +4573,7 @@ fn note_rejected_with(f: &Fusion, st: &mut SplitState, dj: &Decision, radar: usi
         counts.ignored_unusable = counts.ignored_unusable.saturating_add(1);
         return;
     };
+    evidence_table(&mut st.evidence);
     if !st.evidence.contains_key(&key) {
         if st.evidence.len() >= SPLIT_EVIDENCE_MAX && st.evidence_swept_at != buckets {
             // Once a bucket, as for the records: the entries of tracks with no record go.
