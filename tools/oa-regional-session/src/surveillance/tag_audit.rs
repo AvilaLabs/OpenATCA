@@ -22,7 +22,7 @@
 //!
 //! A block that shows no identity row (an altitude-only block) is checked for drift and position
 //! only. Nothing here changes a frame, a hash or a decision.
-use super::{text_at, text_row_bounds, Surveillance};
+use super::{text_at, text_row_bounds, tracker_last_update_ns, Surveillance};
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
 use oa_display::core::font::TextBounds;
 use oa_display::core::project::project;
@@ -65,6 +65,8 @@ pub const LEADER_END_PX: i32 = 8;
 const DOUBT_FLAGS: u16 = T_COAST | T_UNCERTAIN | T_MOVE_UNCONFIRMED | T_IDENTITY_UNCONFIRMED;
 /// Upper edges of the distance buckets, pixels; the last bucket is everything beyond.
 pub const DISTANCE_EDGES_PX: [i32; 5] = [32, 60, 100, 170, 330];
+/// Reports kept per address for the callsign its track had taken.
+const RECENT_REPORTS: usize = 6;
 /// Examples kept per class.
 pub const EXAMPLES: usize = 5;
 
@@ -89,6 +91,9 @@ struct Report {
 #[derive(Debug, Default)]
 pub struct Book {
     newest: BTreeMap<u32, Report>,
+    /// The source time and callsign of each address's newest reports, oldest first, at most
+    /// [`RECENT_REPORTS`]: what the address had reported when its track last took a report.
+    recent: BTreeMap<u32, Vec<(i64, Option<[u8; 8]>)>>,
     /// Every callsign an address has reported.
     history: BTreeMap<u32, BTreeSet<[u8; 8]>>,
     /// Reports of one address too far from its previous report to be one aircraft (more than
@@ -136,6 +141,17 @@ impl Book {
             call_ns: track_callsign.map(|_| event.source_ns),
             sigma_m: accuracy.pos_sigma_mm / 1000,
         };
+        let recent = self.recent.entry(address).or_default();
+        match recent.iter_mut().find(|(ns, _)| *ns == event.source_ns) {
+            Some((_, callsign)) => *callsign = callsign.or(track_callsign),
+            None => {
+                recent.push((event.source_ns, track_callsign));
+                recent.sort_by_key(|&(ns, _)| ns);
+                if recent.len() > RECENT_REPORTS {
+                    recent.remove(0);
+                }
+            }
+        }
         let held = self.newest.get(&address).copied();
         if held.is_some_and(|held| held.source_ns > report.source_ns) {
             return;
@@ -181,6 +197,17 @@ impl Book {
     /// distinct addresses.
     pub fn jump_counts(&self) -> (u64, usize) {
         (self.jump_total, self.jump_addresses.len())
+    }
+
+    /// The callsign the newest report of `address` at or before `track_ns` carried (none when it
+    /// carried none); `None` when no report that old is kept.
+    fn callsign_at(&self, address: u32, track_ns: i64) -> Option<Option<[u8; 8]>> {
+        self.recent
+            .get(&address)?
+            .iter()
+            .rev()
+            .find(|&&(ns, _)| ns <= track_ns)
+            .map(|&(_, callsign)| callsign)
     }
 
     /// Addresses with a report.
@@ -311,6 +338,9 @@ pub struct Drawn {
     pub flags: u16,
     pub meas_age_s: u16,
     pub r95_m: f32,
+    /// The source time of the track's newest update: what the track has taken of its address's
+    /// reports (the tracker holds the newest ones back a moment to put them in order).
+    pub track_ns: i64,
     /// The target has no block rows at all (a symbol-only target).
     pub no_rows: bool,
 }
@@ -587,11 +617,17 @@ impl Audit {
                                     "no leader line leaves the symbol".to_owned()
                                 } else {
                                     format!(
-                                        "a leader line leaves the symbol and does not end at the text ({} lines, nearest end {:.0} px from it)",
+                                        "a leader line leaves the symbol and does not end at the text ({} lines, nearest end {:.0} px from it; symbol {:?} px, text {:?}, leader ends {:?})",
                                         ends.len(),
                                         ends.iter()
                                             .map(|&end| distance_px(end, bounds))
-                                            .fold(f64::MAX, f64::min)
+                                            .fold(f64::MAX, f64::min),
+                                        (t.centre.0 / 16, t.centre.1 / 16),
+                                        (bounds.x0, bounds.y0, bounds.x1, bounds.y1),
+                                        ends.iter()
+                                            .take(3)
+                                            .map(|e| (e.0 / 16, e.1 / 16))
+                                            .collect::<Vec<_>>()
                                     )
                                 }
                             ),
@@ -617,7 +653,12 @@ impl Audit {
             time_ns,
         } = *context;
         let own_hex = hex_of(t.address);
-        let own_newest = report.callsign.map(|c| identity_of(Some(c), t.address));
+        // The block is judged against what the address had reported when its track last took a
+        // report: the tracker holds the newest reports back a moment to put them in order.
+        let carried = book
+            .callsign_at(t.address, t.track_ns)
+            .unwrap_or(report.callsign);
+        let own_newest = carried.map(|c| identity_of(Some(c), t.address));
         if shown == own_hex || own_newest.as_deref() == Some(shown) {
             return;
         }
@@ -631,9 +672,9 @@ impl Audit {
                 address: t.address,
                 other: None,
                 text: format!(
-                    "{what} is {shown}, its newest report (age {:.1} s, the track's last measurement {} s old) carries {}{}",
+                    "{what} is {shown}, its track's newest update is {:.1} s behind its newest report ({:.1} s old), which carries {}{}",
+                    (report.source_ns - t.track_ns).max(0) as f64 * 1e-9,
                     (time_ns - report.source_ns) as f64 * 1e-9,
-                    t.meas_age_s,
                     own_newest.as_deref().unwrap_or("no callsign"),
                     report.call_ns.map_or(String::new(), |ns| format!(
                         ", the address last sent a callsign {:.1} s before it",
@@ -875,6 +916,7 @@ pub fn drawn_blocks(s: &Surveillance) -> Option<(Vec<Drawn>, Vec<Leader>)> {
             flags: targets.flags.get(i).copied().unwrap_or(0),
             meas_age_s: targets.meas_age_s.get(i).copied().unwrap_or(0),
             r95_m: targets.r95_m.get(i).copied().unwrap_or(0.0),
+            track_ns: tracker_last_update_ns(&s.tracker, address).unwrap_or(i64::MAX),
             no_rows: span.is_none(),
         });
     }
@@ -948,6 +990,7 @@ mod tests {
             flags: 0,
             meas_age_s: 0,
             r95_m: 0.0,
+            track_ns: i64::MAX,
         }
     }
 
@@ -1109,6 +1152,33 @@ mod tests {
         let audit = run(&frame, &[LEADER], &b);
         assert_eq!(counts(&audit), vec![0, 0, 0, 0, 1, 0, 0, 1]);
         assert!(audit.examples(Class::Stale)[0].text.contains("UAL999"));
+    }
+
+    // The tracker holds the newest reports back a moment: a block that shows the callsign the
+    // address had reported when its track last took a report is current, one that shows a callsign
+    // the track had already moved past is stale.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_block_is_judged_by_the_report_its_track_last_took() {
+        let mut newer = report(410_000_000, -870_000_000, None);
+        newer.source_ns += 2 * NS_PER_S;
+        let mut b = book(&[(1, newer)]);
+        b.history.entry(1).or_default().insert(*b"UAL111\0\0");
+        b.recent
+            .insert(1, vec![(T0, Some(*b"UAL111\0\0")), (newer.source_ns, None)]);
+        let shows = |track_ns: i64, text: &str| {
+            let mut t = drawn(1, 410_000_000, -870_000_000, Some(text));
+            t.track_ns = track_ns;
+            t.column_callsign = *b"UAL111\0\0";
+            run(&[t], &[], &b)
+        };
+        let before = T0;
+        // The track has taken only the first report: UAL111 is right.
+        assert_eq!(counts(&shows(before, "UAL111")), vec![0; 8]);
+        // The track has taken the newer report, which carries no callsign: UAL111 is stale.
+        let stale = shows(before + 2 * NS_PER_S, "UAL111");
+        assert_eq!(counts(&stale), vec![0, 0, 0, 0, 0, 0, 0, 1]);
+        assert!(stale.examples(Class::Stale)[0].text.contains("UAL111"));
     }
 
     // A block 100 px from its symbol with no leader line is detached; with a leader line from the
