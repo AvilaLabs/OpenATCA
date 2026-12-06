@@ -689,7 +689,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             .or_default()
             .push((a.t_ns[i], a.label[i]));
     }
-    for v in by_key.values_mut() {
+    for (&key, v) in by_key.iter_mut() {
         v.sort_unstable();
         let mut count: BTreeMap<u32, usize> = BTreeMap::new();
         for (_, l) in v.iter() {
@@ -712,6 +712,23 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         };
         if let (Some(x), Some(y)) = (dominant(200, 270), dominant(340, 421)) {
             o.swapped_keys += usize::from(x != y);
+            if x != y && std::env::var("SWAPDUMP").is_ok() {
+                let mut runs: Vec<(u32, u16, i64, i64, usize)> = Vec::new();
+                let idx: Vec<usize> = (0..a.key.len()).filter(|&i| a.key[i] == key).collect();
+                let mut idx = idx;
+                idx.sort_by_key(|&i| a.t_ns[i]);
+                for i in idx {
+                    let (l, r, t) = (a.label[i], a.radar[i], a.t_ns[i] / NS);
+                    match runs.last_mut() {
+                        Some(g) if g.0 == l && g.1 == r => {
+                            g.3 = t;
+                            g.4 += 1;
+                        }
+                        _ => runs.push((l, r, t, t, 1)),
+                    }
+                }
+                eprintln!("SWAP sep {} seed {seed} key {key} {x}->{y}: {runs:?}", c.sep_m);
+            }
         }
     }
     o
