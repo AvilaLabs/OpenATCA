@@ -292,7 +292,7 @@ jobs:
             done
             for side in base head; do
               echo "== $side, $n aircraft" | tee -a "$GITHUB_STEP_SUMMARY"
-              grep -E '^(stage|step, wall|prepare rows|scope build|scope build, (rows|measurement times|row store))\t' "$RUNNER_TEMP/growth/$side-$n.out" | tee -a "$GITHUB_STEP_SUMMARY"
+              grep -P '^(stage|step, wall|prepare rows|scope build|scope build, (rows|measurement times|row store))\t' "$RUNNER_TEMP/growth/$side-$n.out" | tee -a "$GITHUB_STEP_SUMMARY"
             done
             if diff "$RUNNER_TEMP/growth/base-$n.report" "$RUNNER_TEMP/growth/head-$n.report" > "$RUNNER_TEMP/growth/$n.diff"; then
               echo "reports identical at $n aircraft" | tee -a "$GITHUB_STEP_SUMMARY"
