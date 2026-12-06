@@ -8539,6 +8539,16 @@
           "test_name": "a_refused_quit_does_not_use_the_close_room_of_a_full_journal"
         },
         {
+          "requirement_id": "OA-REG-082",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "no_kind_of_entry_uses_more_than_the_room_the_gate_leaves"
+        },
+        {
+          "requirement_id": "OA-REG-082",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "a_selection_clear_with_every_redraw_used_does_not_end_the_session"
+        },
+        {
           "requirement_id": "OA-AUDIT-013",
           "file": "crates/oa-audit-log/src/shell/watch.rs",
           "test_name": "a_partial_trailing_record_that_lasts_three_polls_raises_the_chain_alarm"

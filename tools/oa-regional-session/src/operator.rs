@@ -52,8 +52,10 @@ pub const MAX_OPERATOR_JOURNAL_BYTES: usize = 16 * 1024 * 1024;
 const JOURNAL_ENTRY_ROOM: usize = 256 * 1024;
 /// Journal room kept for the QUIT that ends the session. Event and refusal rows stop before it.
 const JOURNAL_CLOSE_ROOM: usize = 4096;
-/// Console redraws one entry may make (the longest, a take or a list, makes at most four).
-const PRESENTATION_ENTRY_UPDATES: usize = 8;
+/// Console redraws one entry may make. The most is a NEXT that refuses eight queued commands
+/// (one redraw each), clears the selection and draws the frame row, with a take expiring before
+/// it: 11. Every other entry makes at most four.
+const PRESENTATION_ENTRY_UPDATES: usize = 16;
 /// The last console redraws, kept for the rows that refuse an entry and for input-loss notices.
 const PRESENTATION_REFUSAL_RESERVE: usize = 128;
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
@@ -1161,6 +1163,9 @@ struct SessionRunner {
     console_redraws: usize,
     /// Entries refused at a limit, by kind, and the rows dropped from a full journal.
     limits: LimitCounts,
+    /// The most journal bytes and console redraws one entry has used so far. The gate leaves at
+    /// least this much room, so an entry that outgrows the assumed bounds widens it for the next.
+    entry_peak: (usize, usize),
     wall_start: Instant,
     input_loss_unresolved: bool,
     /// Every state-changing call goes through here: to the input log first, when there is one.
@@ -1211,7 +1216,7 @@ impl SessionRunner {
         if self.next_action >= MAX_SCRIPT_ACTIONS as u64 {
             return Some(Limit::Actions);
         }
-        if self.console_redraws + PRESENTATION_ENTRY_UPDATES
+        if self.console_redraws + self.entry_peak.1.max(PRESENTATION_ENTRY_UPDATES)
             > crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE
         {
             return Some(Limit::Presentation);
@@ -1223,7 +1228,9 @@ impl SessionRunner {
     }
 
     fn journal_closing(&self) -> bool {
-        operator_journal_bytes(&self.journal).len() + JOURNAL_ENTRY_ROOM + JOURNAL_CLOSE_ROOM
+        operator_journal_bytes(&self.journal).len()
+            + self.entry_peak.0.max(JOURNAL_ENTRY_ROOM)
+            + JOURNAL_CLOSE_ROOM
             > MAX_OPERATOR_JOURNAL_BYTES
     }
 
@@ -1292,7 +1299,25 @@ impl SessionRunner {
         writeln!(std::io::stdout(), "REFUSED: {text}").map_err(|e| e.to_string())
     }
 
+    /// One console entry. What it writes to the journal and how many redraws it makes are
+    /// measured, so the room the gate leaves is never less than the largest entry seen.
     fn action(&mut self, action: Action, stamp: ClockStamp) -> Result<bool, String> {
+        let before = (
+            operator_journal_bytes(&self.journal).len(),
+            self.console_redraws,
+        );
+        let quit = self.entry(action, stamp)?;
+        let used = (
+            operator_journal_bytes(&self.journal)
+                .len()
+                .saturating_sub(before.0),
+            self.console_redraws.saturating_sub(before.1),
+        );
+        self.entry_peak = (self.entry_peak.0.max(used.0), self.entry_peak.1.max(used.1));
+        Ok(quit)
+    }
+
+    fn entry(&mut self, action: Action, stamp: ClockStamp) -> Result<bool, String> {
         if let Some(limit) = self.entry_limit(matches!(action, Action::Quit)) {
             self.refuse_at_limit(limit)?;
             return Ok(false);
@@ -2502,6 +2527,34 @@ impl SessionRunner {
         self.clear_runtime(reason, true)
     }
 
+    /// As [`Self::clear_runtime_selection`] (or the deselect) for an event that is not an entry: a
+    /// VT release or an input loss. With every redraw used, or the scope refusing the redraw, the
+    /// runner's own selection is already gone, the missing redraw is journaled and `None` comes
+    /// back; the event never ends the session.
+    fn clear_selection_event(
+        &mut self,
+        reason: &str,
+        deselect: bool,
+    ) -> Result<Option<[u8; 32]>, String> {
+        if self.console_redraws < crate::surveillance::MAX_PRESENTATION_UPDATES {
+            self.console_redraws += 1;
+            let input = if deselect {
+                LogInput::Deselect
+            } else {
+                LogInput::ClearSelection
+            };
+            if let Ok(digest) = self.control(&input)? {
+                self.journal_event(format!(
+                    "CLEAR_SELECTION\t{reason}\t{}\n",
+                    oa_sha256::to_hex(&digest)
+                ))?;
+                return Ok(Some(digest));
+            }
+        }
+        self.journal_event(format!("CLEAR_SELECTION_NOT_DRAWN\t{reason}\n"))?;
+        Ok(None)
+    }
+
     fn clear_runtime(&mut self, reason: &str, deselect: bool) -> Result<[u8; 32], String> {
         self.reserve_presentation_update()?;
         let input = if deselect {
@@ -2529,7 +2582,7 @@ impl SessionRunner {
         self.actor = None;
         // The scope's own selection, with its ownership line, goes with the runner's.
         if crate::runtime::regional_has_selection(&self.runtime) {
-            self.deselect_runtime("INPUT_LOSS")?;
+            self.clear_selection_event("INPUT_LOSS", true)?;
         }
         let cutoff = self
             .current_frame
@@ -2761,6 +2814,7 @@ fn init_runner_with_holds(
         settings_sha256,
         console_redraws: 0,
         limits: LimitCounts::default(),
+        entry_peak: (0, 0),
         wall_start: start,
         input_loss_unresolved: false,
         log,
@@ -3308,7 +3362,7 @@ pub fn run_device_session_with_files(
                         shift = false;
                         runner.input_loss_unresolved = true;
                         let clear_digest = if runner.current_frame.is_some() {
-                            Some(runner.clear_runtime_selection("VT_RELEASE")?)
+                            runner.clear_selection_event("VT_RELEASE", false)?
                         } else {
                             None
                         };
@@ -3406,7 +3460,7 @@ pub fn run_device_session_with_files(
                                 clock_stamp(start)?,
                             )?;
                             if runner.current_frame.is_some() {
-                                runner.clear_runtime_selection("INPUT_LOSS")?;
+                                runner.clear_selection_event("INPUT_LOSS", false)?;
                             }
                             let snapshot = evdev
                                 .resynchronize(1024, 1000)
@@ -5182,22 +5236,22 @@ mod entry_console_tests {
         let _ = fs::remove_dir_all(output);
     }
 
-    // Derivation: an entry makes at most PRESENTATION_ENTRY_UPDATES (8) redraws and the last
+    // Derivation: an entry makes at most PRESENTATION_ENTRY_UPDATES (16) redraws and the last
     // PRESENTATION_REFUSAL_RESERVE (128) of the 8,192 are kept for refusal rows, so an entry
-    // starts while 8,056 or fewer are used and is refused from 8,057. The refusal row itself is
+    // starts while 8,048 or fewer are used and is refused from 8,049. The refusal row itself is
     // drawn from the reserve; with all 8,192 used the text goes to the terminal and nothing ends.
     // REQ: OA-REG-082
     #[test]
     fn the_presentation_budget_edge_refuses_the_entry_and_the_session_goes_on() {
         let (mut runner, output) = ready("limit-presentation");
-        runner.console_redraws = 8_056;
+        runner.console_redraws = 8_048;
         run(&mut runner, 0, "ACTOR 1");
-        assert_eq!((runner.actor, runner.console_redraws), (Some(1), 8_057));
-        runner.console_redraws = 8_057;
+        assert_eq!((runner.actor, runner.console_redraws), (Some(1), 8_049));
+        runner.console_redraws = 8_049;
         run(&mut runner, 0, "ACTOR 2");
         assert_eq!(runner.actor, Some(1));
         assert_eq!(runner.limits.refused(), [0, 1, 0]);
-        assert_eq!(runner.console_redraws, 8_058);
+        assert_eq!(runner.console_redraws, 8_050);
         assert!(rows(&journal(&runner), "CONSOLE")
             .iter()
             .any(|row| row
@@ -5278,6 +5332,91 @@ mod entry_console_tests {
         );
         runner.input_loss_unresolved = false;
         assert!(runner.action(Action::Quit, stamp(0)).unwrap());
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: the room an entry is assumed to need (262,144 journal bytes, 16 redraws) is
+    // measured here for every kind of console entry: one of each is typed, eight commands are
+    // queued and sent by one NEXT, and the largest use of any is read from `entry_peak`.
+    // Two kinds are bounded by their tables and checked by arithmetic. A hold list writes one row
+    // per hold, at most MAX_HOLDS (1,024), each a tag, an ordinal of at most 20 digits and a line
+    // of an ident, fix, altitude, EFC and state under 120 bytes: under 160 bytes a row. A NEXT that
+    // refuses eight queued commands makes eight redraws and two more, with one for a take that
+    // expires first: 11, under the 16 allowed.
+    // REQ: OA-REG-082
+    #[test]
+    fn no_kind_of_entry_uses_more_than_the_room_the_gate_leaves() {
+        const _: () = assert!(oa_hold::MAX_HOLDS * 160 <= JOURNAL_ENTRY_ROOM);
+        const _: () = assert!(MAX_OPERATOR_QUEUE + 3 <= PRESENTATION_ENTRY_UPDATES);
+        let (mut runner, output) = ready("entry-room");
+        let lines = [
+            "SELECT ABC101",
+            "ACTOR 1",
+            "PREVIEW ASSIGNED 20000",
+            "ASSIGNED 31000",
+            "UNASSIGNED",
+            "INTERIM 12000",
+            "CLEAR_INTERIM",
+            "UNDO",
+            "RBL ABC101 ABC102",
+            "HALO ABC101 5",
+            "SEP ABC101 ABC102",
+            "TRAIL 3",
+            "LOOK ABC",
+            "CLEAR ALL",
+            "CA_SUPPRESS ABC102",
+            "CA_RESTORE 1",
+            "HOLD CANCEL",
+            "HOLD NOEFC",
+            "HOLDS",
+            "SECTORS UNDO",
+            "ENTER",
+        ];
+        for line in lines {
+            if let Ok(action) = parse_action(line) {
+                assert!(!runner.action(action, stamp(0)).unwrap(), "{line}");
+            }
+        }
+        run(&mut runner, 0, "SELECT ABC101");
+        for _ in 0..MAX_OPERATOR_QUEUE {
+            run(&mut runner, 0, "ASSIGNED 31000");
+        }
+        assert_eq!(runner.queue.len(), MAX_OPERATOR_QUEUE);
+        run(&mut runner, 0, "NEXT");
+        assert!(runner.queue.is_empty());
+        let (bytes, redraws) = runner.entry_peak;
+        assert!(bytes > 0 && redraws > 0, "the entries were measured");
+        assert!(bytes <= JOURNAL_ENTRY_ROOM, "{bytes}");
+        assert!(redraws <= PRESENTATION_ENTRY_UPDATES, "{redraws}");
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: with all 8,192 redraws used a VT release or an input loss must not end the
+    // session: the selection clear is not drawn, `CLEAR_SELECTION_NOT_DRAWN` is journaled and
+    // the event goes on (the input loss still clears the runner's own state and is journaled).
+    // With 8,191 used the clear is drawn from the last redraw.
+    // REQ: OA-REG-082
+    #[test]
+    fn a_selection_clear_with_every_redraw_used_does_not_end_the_session() {
+        let (mut runner, output) = ready("clear-full");
+        run(&mut runner, 0, "SELECT ABC101");
+        runner.console_redraws = 8_191;
+        assert!(runner
+            .clear_selection_event("VT_RELEASE", false)
+            .unwrap()
+            .is_some());
+        assert_eq!(runner.console_redraws, 8_192);
+        assert!(runner
+            .clear_selection_event("VT_RELEASE", false)
+            .unwrap()
+            .is_none());
+        runner.input_lost(3, "TEST", stamp(0)).unwrap();
+        let text = journal(&runner);
+        assert!(text.contains("CLEAR_SELECTION\tVT_RELEASE\t"));
+        assert!(text.contains("CLEAR_SELECTION_NOT_DRAWN\tVT_RELEASE\n"));
+        assert!(text.contains("CLEAR_SELECTION_NOT_DRAWN\tINPUT_LOSS\n"));
+        assert!(text.contains("INPUT_LOSS\t3\tTEST\t"));
+        assert!(runner.input_loss_unresolved);
         let _ = fs::remove_dir_all(output);
     }
 
