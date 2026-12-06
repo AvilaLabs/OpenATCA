@@ -226,6 +226,7 @@ fn ownership_after_timeout_stays_actionable_beside_frozen_and_degraded_warnings(
         traffic_block_policies: None,
         probe: oa_display::core::safety::ProbeBanner::default(),
         ca_inhibited: &[],
+        ca_r95_clamped: &[],
     };
     let store = store_of(&output());
     let baseline = replay_build_with_overlays(
@@ -424,6 +425,7 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             traffic_block_policies: None,
             probe: oa_display::core::safety::ProbeBanner::default(),
             ca_inhibited: &[],
+            ca_r95_clamped: &[],
         }),
         None,
     )
@@ -457,6 +459,7 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             traffic_block_policies: None,
             probe: oa_display::core::safety::ProbeBanner::default(),
             ca_inhibited: &[],
+            ca_r95_clamped: &[],
         }),
         None,
     )
@@ -493,6 +496,7 @@ fn cold_start_requires_fresh_track_net_and_feed_inputs_independently() {
             traffic_block_policies: None,
             probe: oa_display::core::safety::ProbeBanner::default(),
             ca_inhibited: &[],
+            ca_r95_clamped: &[],
         }),
         None,
     )
@@ -563,6 +567,7 @@ fn the_block_policy_applies_to_a_frame_built_with_marks() {
         traffic_block_policies: policy,
         probe: oa_display::core::safety::ProbeBanner::default(),
         ca_inhibited: &[],
+        ca_r95_clamped: &[],
     };
     let store = store_of(&output());
     let marks = BlockMarks::default();
@@ -620,6 +625,7 @@ fn an_inhibited_address_is_tagged_on_its_block_and_no_other_is() {
             traffic_block_policies: None,
             probe: oa_display::core::safety::ProbeBanner::default(),
             ca_inhibited: inhibited,
+            ca_r95_clamped: &[],
         };
         let info =
             replay_build_prepared(&mut replay, &convert, t, "T+1S", Some(&safety), None, None)
@@ -629,6 +635,57 @@ fn an_inhibited_address_is_tagged_on_its_block_and_no_other_is() {
         texts(&replay)
             .iter()
             .any(|line| line.split_whitespace().any(|word| word == "CI"))
+    };
+    assert!(!tagged(&[]));
+    assert!(tagged(&[ADDR]));
+    assert!(!tagged(&[ADDR + 1]));
+}
+
+// An address the conflict alert held to its radius cap carries the RCAP tag on its block; with no
+// address, or another aircraft's, the block carries none.
+// REQ: OA-CA-004
+#[test]
+fn a_clamped_address_is_tagged_on_its_block_and_no_other_is() {
+    use oa_scope_replay::frame::{replay_build_prepared, replay_prepare};
+    let mut replay = replay_new(
+        model(),
+        &ReplayConfig {
+            centre_lat_e7: 419_786_000,
+            centre_lon_e7: -879_048_000,
+            range_nm: 30.0,
+            width: WIDTH,
+            height: HEIGHT,
+            max_targets: 4,
+            style: DEFAULT_STYLE,
+            convert: DEFAULT_CONVERT,
+        },
+    )
+    .unwrap();
+    let (states, inhibits, feeds) = safety_inputs();
+    let store = store_of(&output());
+    let mut tagged = |clamped: &[u32]| {
+        let t = T0 + S;
+        let convert = replay_prepare(&mut replay, &store, &callsigns(), t);
+        let safety = ReplaySafety {
+            states: &states,
+            inhibits: &inhibits,
+            feeds: &feeds,
+            newest_track_ns: Some(T0),
+            frozen_limit_ns: S,
+            use_reserved_status_header: false,
+            traffic_block_policies: None,
+            probe: oa_display::core::safety::ProbeBanner::default(),
+            ca_inhibited: &[],
+            ca_r95_clamped: clamped,
+        };
+        let info =
+            replay_build_prepared(&mut replay, &convert, t, "T+1S", Some(&safety), None, None)
+                .unwrap();
+        assert_eq!(info.traffic.drawn, 1);
+        replay_raster(&mut replay).unwrap();
+        texts(&replay)
+            .iter()
+            .any(|line| line.split_whitespace().any(|word| word == "RCAP"))
     };
     assert!(!tagged(&[]));
     assert!(tagged(&[ADDR]));

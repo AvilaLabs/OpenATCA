@@ -16,6 +16,10 @@ pub const F_UNCERTAIN: u8 = 2;
 pub const F_RADAR_ONLY: u8 = 4;
 /// [`CaTrack::flags`]: the identity of the track is not confirmed.
 pub const F_IDENTITY_UNCONFIRMED: u8 = 8;
+/// [`CaTrack::flags`] of a row the cycle holds (`ca_clamped`), never one the shell gives: the
+/// row's 95 % radius was not usable or was above the cap and was held to it (OA-CA-004). A bit the
+/// shell sets on a row is cleared when the row is loaded.
+pub const F_R95_CLAMPED: u8 = 16;
 
 /// [`CaTrack::ground`]: the tracker does not say.
 pub const GROUND_UNKNOWN: u8 = 0;
@@ -74,7 +78,8 @@ pub struct CaTrack {
     pub alt_ft: f32,
     /// Vertical rate, feet per minute; NaN when the track has none.
     pub vrate_fpm: f32,
-    /// [`F_COAST`], [`F_UNCERTAIN`], [`F_RADAR_ONLY`], [`F_IDENTITY_UNCONFIRMED`].
+    /// [`F_COAST`], [`F_UNCERTAIN`], [`F_RADAR_ONLY`], [`F_IDENTITY_UNCONFIRMED`] (and, in the rows the
+    /// cycle holds, [`F_R95_CLAMPED`]).
     pub flags: u8,
     /// [`GROUND_UNKNOWN`], [`AIRBORNE`] or [`ON_GROUND`].
     pub ground: u8,

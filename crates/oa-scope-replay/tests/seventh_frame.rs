@@ -101,6 +101,7 @@ fn frame(marks: Option<&BlockMarks<'_>>, policies: Option<&[TrafficBlockPolicy]>
         traffic_block_policies: policies,
         probe: oa_display::core::safety::ProbeBanner::default(),
         ca_inhibited: &[],
+        ca_r95_clamped: &[],
     };
     let mut store = RowStore::default();
     store_add(

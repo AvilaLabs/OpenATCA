@@ -256,6 +256,9 @@ pub struct ReplaySafety<'a> {
     /// Addresses of both aircraft of every pair whose conflict alert a controller suppressed; each
     /// target carries the `CI` tag. Empty draws nothing new.
     pub ca_inhibited: &'a [u32],
+    /// Addresses of the aircraft whose 95 % radius conflict alert held to its cap this cycle; each
+    /// target carries the `RCAP` tag. Empty draws nothing new.
+    pub ca_r95_clamped: &'a [u32],
 }
 
 /// What one frame build drew and left out. A7.2: cold struct (one per frame).
@@ -716,6 +719,13 @@ pub fn replay_build_prepared(
             &mut r.set,
             inhibited,
             oa_display::core::traffic::T_CA_INHIBITED,
+        );
+    }
+    if let Some(clamped) = safety.map(|s| s.ca_r95_clamped).filter(|a| !a.is_empty()) {
+        oa_display::core::traffic::targets_mark(
+            &mut r.set,
+            clamped,
+            oa_display::core::traffic::T_R95_CLAMPED,
         );
     }
     let scene = build_scene_with(

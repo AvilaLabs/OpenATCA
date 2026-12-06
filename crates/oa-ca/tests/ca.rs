@@ -303,6 +303,39 @@ fn a_radius_is_held_to_the_cap_only_above_it() {
 
 // REQ: OA-CA-004
 #[test]
+fn a_row_held_to_the_cap_is_marked_for_its_address_and_a_row_at_the_cap_is_not() {
+    // The mark is per track: address 2 is above the cap by one metre and 3 is exactly at it. A row
+    // the shell gives with the mark already set is cleared and marked only if it is clamped, and
+    // the alert flags carry nothing of it.
+    let c = CaConfig {
+        r95_cap_m: R95_CAP_M,
+        ..cfg()
+    };
+    let mut rows = [
+        trk(1, 0.0, 0.0, 200.0, 0.0, 10_000.0),
+        trk(2, 0.0, 1.0, 200.0, 0.0, 10_000.0),
+        trk(3, 0.0, 2.0, 200.0, 0.0, 10_000.0),
+        trk(4, 0.0, 3.0, 200.0, 0.0, 10_000.0),
+    ];
+    rows[0].r95_m = 1.0;
+    rows[0].flags = F_R95_CLAMPED;
+    rows[1].r95_m = 100_001.0;
+    rows[2].r95_m = 100_000.0;
+    rows[3].r95_m = f32::NAN;
+    let mut r = rig_with(&c);
+    let out = step(&mut r, 0, &rows);
+    assert_eq!(out.stats.r95_clamped, 2);
+    assert_eq!(ca_clamped(&r.st).collect::<Vec<_>>(), [2, 4]);
+    // The next cycle with nothing above the cap marks nothing.
+    rows[1].r95_m = 100_000.0;
+    rows[3].r95_m = 1.0;
+    let out = step(&mut r, 1, &rows);
+    assert_eq!(out.stats.r95_clamped, 0);
+    assert_eq!(ca_clamped(&r.st).count(), 0);
+}
+
+// REQ: OA-CA-004
+#[test]
 fn radius_capping_alone_is_reported_without_suppressing_healthy_pair_evaluation() {
     // Two independent head-on pairs: one healthy pair and one with a radius above the configured
     // cap. The rows remain usable, the healthy pair is still evaluated, and only the cap is

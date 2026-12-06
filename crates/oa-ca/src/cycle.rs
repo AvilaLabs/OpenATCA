@@ -15,7 +15,7 @@ use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
     AF_GROUND_CLOSED, AF_IDENTITY_UNCONFIRMED, AF_ONE_GROUND, AF_RADAR_ONLY, AF_RATE_UNKNOWN,
     AF_SUPPRESSED, AF_UNCERTAIN, COAST_V_ALLOWANCE_FT, F_COAST, F_IDENTITY_UNCONFIRMED,
-    F_RADAR_ONLY, F_UNCERTAIN, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM, ON_GROUND,
+    F_R95_CLAMPED, F_RADAR_ONLY, F_UNCERTAIN, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM, ON_GROUND,
 };
 use crate::volume::volume_minima;
 
@@ -198,12 +198,14 @@ fn load(st: &mut CaState, rows: &[CaTrack], stats: &mut CycleStats) -> u64 {
             stats.rows_over_capacity += 1;
         } else {
             let mut o = *o;
+            o.flags &= !F_R95_CLAMPED;
             let r = f64::from(o.r95_m);
             if !(r.is_finite() && (0.0..=cap).contains(&r)) {
                 if r.is_finite() && r > cap {
                     above_cap += 1;
                 }
                 o.r95_m = cap as f32;
+                o.flags |= F_R95_CLAMPED;
                 stats.r95_clamped += 1;
             }
             st.scratch.push(o);
@@ -637,7 +639,7 @@ fn alt_lost(st: &mut CaState, t_ns: i64, events: &mut EventLog, stats: &mut Cycl
                         last_alt_ft: before,
                         lat_e7: oa_ieee::round(o.lat_deg * 1.0e7) as i32,
                         lon_e7: oa_ieee::round(o.lon_deg * 1.0e7) as i32,
-                        flags: o.flags,
+                        flags: o.flags & !F_R95_CLAMPED,
                         ground: o.ground,
                     });
                 }

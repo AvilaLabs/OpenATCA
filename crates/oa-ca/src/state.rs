@@ -9,7 +9,7 @@ use crate::solve::{
 };
 use crate::types::{
     Alert, AlertLog, Area, CaConfig, CaTrack, CycleStats, EventLog, Volume, COAST_V_ALLOWANCE_FT,
-    MAX_ABS_ALT_FT, MAX_VOLUMES,
+    F_R95_CLAMPED, MAX_ABS_ALT_FT, MAX_VOLUMES,
 };
 use crate::volume::volume_maxima;
 
@@ -410,6 +410,17 @@ pub fn ca_open_len(st: &CaState) -> usize {
 /// The alerts open now, in pair order (addresses).
 pub fn ca_open(st: &CaState) -> &[Alert] {
     &st.open
+}
+
+/// The addresses, in address order, of the rows the last cycle held to the 95 % radius cap
+/// (`CycleStats::r95_clamped` counts them; a row with a radius exactly at the cap is not among
+/// them). Empty before a cycle; after a refused cycle it is the last loaded one's, so a caller
+/// reads it only when the cycle was not refused.
+pub fn ca_clamped(st: &CaState) -> impl Iterator<Item = u32> + '_ {
+    st.obs
+        .iter()
+        .filter(|o| o.flags & F_R95_CLAMPED != 0)
+        .map(|o| o.addr)
 }
 
 /// Tells conflict alert that `n` rows were lost before they reached it (a table that overflowed, a
