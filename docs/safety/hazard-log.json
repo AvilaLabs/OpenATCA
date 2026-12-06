@@ -1067,7 +1067,7 @@
     "OA-TRK-417",
     "OA-TRK-418",
     "OA-TRK-434",
-    "OA-TRK-435",
+    "OA-TRK-436",
     "OA-TRK-419",
     "OA-TRK-420",
     "OA-MSAW-092",
@@ -11944,7 +11944,7 @@
         "OA-REG-033",
         "OA-TRK-418",
         "OA-TRK-434",
-        "OA-TRK-435",
+        "OA-TRK-436",
         "OA-TRK-419",
         "OA-TRK-420",
         "OA-DSP-119",
@@ -12400,27 +12400,27 @@
           "test_name": "the_reach_bound_itself_covers_the_predicted_mean_without_its_margin"
         },
         {
-          "requirement_id": "OA-TRK-435",
+          "requirement_id": "OA-TRK-436",
           "file": "crates/oa-track-core/src/tracker.rs",
           "test_name": "the_confirmed_list_always_equals_a_scan_of_the_states_through_random_sequences"
         },
         {
-          "requirement_id": "OA-TRK-435",
+          "requirement_id": "OA-TRK-436",
           "file": "crates/oa-track-core/src/tracker.rs",
           "test_name": "a_rolled_back_move_restores_the_state_the_ring_and_the_filter_and_keeps_the_track_listed"
         },
         {
-          "requirement_id": "OA-TRK-435",
+          "requirement_id": "OA-TRK-436",
           "file": "crates/oa-track-core/src/tracker.rs",
           "test_name": "a_full_output_table_counts_every_row_of_the_skipped_ticks_of_every_confirmed_track"
         },
         {
-          "requirement_id": "OA-TRK-435",
+          "requirement_id": "OA-TRK-436",
           "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
           "test_name": "a_confirmed_track_under_the_address_of_the_scanning_track_is_never_found"
         },
         {
-          "requirement_id": "OA-TRK-435",
+          "requirement_id": "OA-TRK-436",
           "file": "crates/oa-track-core/src/tracker.rs",
           "test_name": "a_late_report_after_the_confirming_one_leaves_the_track_confirmed_at_its_time"
         },
@@ -21068,7 +21068,7 @@
       "rationale": "Passing over a confirmed track that could be the reporting aircraft would let a garbled address become a false target; the guard skips only tracks proven out of reach, with a twofold margin, and test builds check every call against the full prediction."
     },
     {
-      "id": "OA-TRK-435",
+      "id": "OA-TRK-436",
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "A confirmed track missing from the kept list would lose its tick rows and be passed over by the guard against a second track for one aircraft; a test checks the list against a scan of every slot after each step of a long random run."

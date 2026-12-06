@@ -733,7 +733,7 @@ fn the_shadow_scan_looks_at_the_confirmed_tracks_of_other_addresses_and_only_tho
 // A confirmed track under the scanning track's own address (a state the tracker never makes) is
 // no other aircraft: it is passed over though it lies on the report. Mutation killed: `||` to `&&`
 // in the test of the scanned slot and the address.
-// REQ: OA-TRK-435
+// REQ: OA-TRK-436
 #[test]
 fn a_confirmed_track_under_the_address_of_the_scanning_track_is_never_found() {
     let (mut t, lon1) = three_tracks();
