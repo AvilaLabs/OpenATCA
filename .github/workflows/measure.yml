@@ -60,6 +60,18 @@ on:
         description: Instead of the memory measurement, run the 120-site synthetic tracking scorecard (oa-track tests/scorecard.rs, row w6-13) and attach its cards, with the ESASSP block of each mode
         type: boolean
         default: false
+      response_sizes:
+        description: With response_limit, the sizes to run (default is the 800x600 scope; others are WxH), space separated
+        required: false
+        default: 'default 1920x1080 2048x2048 3840x2160'
+      response_aircraft:
+        description: With response_limit, the aircraft counts, space separated
+        required: false
+        default: '5000 10000'
+      response_stages:
+        description: With response_limit, also run each report with --stages and print where the display-only time went
+        required: false
+        default: 'false'
       view_ranges:
         description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000'
         required: false
@@ -266,12 +278,12 @@ jobs:
           # The runner's CPU and whether it has the SHA extensions (the frame digests use them).
           grep -m1 'model name' /proc/cpuinfo || true
           if grep -q -m1 -w sha_ni /proc/cpuinfo; then echo 'cpu sha_ni yes'; else echo 'cpu sha_ni no'; fi
-          for size in default 1920x1080 2048x2048 3840x2160; do
+          for size in ${{ inputs.response_sizes || 'default 1920x1080 2048x2048 3840x2160' }}; do
             size_args=(--period-ms 500)
             # A cutoff at this size takes longer than 500 ms, and one that is late makes every command
             # after it wait, so the interval is one second, as the recorded hours step.
             if [[ "$size" != default ]]; then size_args=(--size "$size" --period-ms 1000); fi
-            for aircraft in 5000 10000; do
+            for aircraft in ${{ inputs.response_aircraft || '5000 10000' }}; do
               # The two sizes between are looked at once; the default and 4K are the three runs the limit holds on.
               runs="1 2 3"; if [[ "$size" == 1920x1080 || "$size" == 2048x2048 ]]; then runs=1; fi
               for run in $runs; do
@@ -279,9 +291,10 @@ jobs:
                 # The hold limits are the console's inputs and do not change what is timed.
                 target/release/regional-scale-load --variant conus --aircraft "$aircraft" --warmup 30 --seconds 240 \
                   --input-response "$RUNNER_TEMP/response-dir-$size-$aircraft-$run" "${size_args[@]}" \
-                  --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 > "$out" || status=1
+                  --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 ${{ inputs.response_stages == 'true' && '--stages' || '' }} > "$out" || status=1
                 { echo "### $size, $aircraft aircraft, run $run"; echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
                 echo "== $size $aircraft run $run"; grep -E '^(kind|query|refused|display-only|audited)[[:space:]]' "$out" || true
+                if [[ "${{ inputs.response_stages }}" == true ]]; then python3 -I .github/scripts/response_breakdown.py "$out"; fi
               done
             done
           done

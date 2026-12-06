@@ -18,6 +18,7 @@ fn sample(kind: Kind, wait_ns: u64, compute_ns: u64, seen: bool) -> Sample {
             "the row said something else"
         }
         .to_owned(),
+        inputs: Vec::new(),
     }
 }
 
@@ -113,6 +114,32 @@ fn a_display_size_is_the_scope_size_and_none_is_the_default_scope_in_the_default
     let text = r.text();
     assert!(text.contains("native 3840x2160\tlimit_p95_ms"));
     assert!(text.contains("\nscope\t3840x2160\n"));
+}
+
+// REQ: OA-REG-080
+#[test]
+fn the_text_lists_what_each_input_of_a_command_cost() {
+    let mut s = sample(Kind::DisplayOnly, 1, 2, true);
+    s.inputs = vec![
+        InputCost {
+            total_ns: 7_000_000,
+            rows_ns: 1_000_000,
+            declutter_ns: 2_000_000,
+            raster_ns: 3_000_000,
+            brightness_ns: 4_000_000,
+            digest_ns: 5_000_000,
+        },
+        InputCost::default(),
+    ];
+    let text = report(vec![s]).text();
+    assert!(
+        text.contains("\ninput\tdisplay-only\t0\t0\t7.000\t1.000\t2.000\t3.000\t4.000\t5.000"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\ninput\tdisplay-only\t0\t1\t0.000\t0.000\t0.000\t0.000\t0.000\t0.000"),
+        "{text}"
+    );
 }
 
 // REQ: OA-REG-080

@@ -211,6 +211,8 @@ fn input_response(args: &Args, dir: &Path) -> ExitCode {
         eprintln!("--input-response needs --hold-efc-warn-s and --hold-max-efc-ahead-s: the hold limits come from the caller, there are no defaults");
         return ExitCode::from(2);
     };
+    // With --stages the report adds the stage times of each input's redraw.
+    stage_clock::set_enabled(args.stages);
     let to_ns = |seconds: i64| seconds.checked_mul(1_000_000_000).unwrap_or(i64::MAX);
     let config = ResponseConfig {
         run: RunConfig {

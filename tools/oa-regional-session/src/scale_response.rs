@@ -128,6 +128,21 @@ pub struct Sample {
     pub expected: String,
     /// Why the command was not seen; empty when it was.
     pub why: String,
+    /// What each input the command applied cost, in the order applied (the stage times are zero
+    /// unless the stage clock is on).
+    pub inputs: Vec<InputCost>,
+}
+
+/// The wall time of one logged input and, with the stage clock on, the stages of its redraw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputCost {
+    pub total_ns: u64,
+    /// The interaction, tool, status and final-monitor rows appended to the list.
+    pub rows_ns: u64,
+    pub declutter_ns: u64,
+    pub raster_ns: u64,
+    pub brightness_ns: u64,
+    pub digest_ns: u64,
 }
 
 impl Sample {
@@ -287,6 +302,21 @@ impl ResponseReport {
                 millis_text(s.screen_ns()),
             ));
         }
+        // What each input of a command cost, so the two redraws of a tool entry can be told apart.
+        for (interval, s) in self.samples.iter().enumerate() {
+            for (n, c) in s.inputs.iter().enumerate() {
+                out.push_str(&format!(
+                    "\ninput\t{}\t{interval}\t{n}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    s.kind.name(),
+                    millis_text(c.total_ns),
+                    millis_text(c.rows_ns),
+                    millis_text(c.declutter_ns),
+                    millis_text(c.raster_ns),
+                    millis_text(c.brightness_ns),
+                    millis_text(c.digest_ns),
+                ));
+            }
+        }
         for s in self.samples.iter().filter(|s| !s.seen) {
             out.push_str(&format!(
                 "\nnot seen\t{}\t{}\tshown {:?}\texpected {:?}",
@@ -400,6 +430,7 @@ pub fn time_command(
         shown: observed.shown,
         expected: expected.to_owned(),
         why,
+        inputs: Vec::new(),
     })
 }
 
@@ -451,6 +482,8 @@ struct Console {
     /// An aircraft on the newest frame's scope, which the tool entry draws to.
     target: Option<u32>,
     fault: Fault,
+    /// What each input cost since the list was last cleared.
+    trace: Vec<InputCost>,
 }
 
 /// A deliberate fault in the measuring path, so a test can drive a command whose effect is missing
@@ -467,7 +500,22 @@ pub enum Fault {
 impl Console {
     /// One logged input, as `SessionRunner::input` applies it.
     fn input(&mut self, input: &LogInput) -> crate::input_log::Applied {
-        self.log.apply(&mut self.runtime, input)
+        use crate::stage_clock::{self, Stage, stage_index};
+        stage_clock::begin_step();
+        let began = Instant::now();
+        let applied = self.log.apply(&mut self.runtime, input);
+        let total_ns = elapsed_ns(began, Instant::now());
+        let stages = stage_clock::take();
+        let at = |stage: Stage| stages.get(stage_index(stage)).copied().unwrap_or(0);
+        self.trace.push(InputCost {
+            total_ns,
+            rows_ns: at(Stage::ControlsRows).saturating_add(at(Stage::ControlsTail)),
+            declutter_ns: at(Stage::DeclutterControls),
+            raster_ns: at(Stage::RasterControls),
+            brightness_ns: at(Stage::Brightness),
+            digest_ns: at(Stage::DigestControls),
+        });
+        applied
     }
 
     /// Redraws the console row with `text`; the refusal text is an error.
@@ -603,6 +651,7 @@ pub fn measure_with(
         tool_drawn: None,
         target: None,
         fault,
+        trace: Vec::new(),
     };
     let step = |console: &mut Console, second: u32| -> Result<(), String> {
         let stamp = crate::scale_recovery::second_stamp(second);
@@ -668,6 +717,7 @@ pub fn measure_with(
         let expected = expected_text(kind, first, other);
         let console = &mut console;
         console.tool_drawn = None;
+        console.trace.clear();
         let sample = time_command(kind, &expected, delivered, || {
             let shown = console.take(&line, first)?;
             let row_changed = regional_pixels(&console.runtime)
@@ -679,6 +729,7 @@ pub fn measure_with(
             })
         })?;
         let mut sample = sample;
+        sample.inputs = std::mem::take(&mut console.trace);
         if sample.seen {
             sample.present_ns =
                 time_present(&console.runtime, scope, &mut native, native_size, &mut back)?;
