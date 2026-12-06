@@ -458,6 +458,7 @@ struct Context<'a> {
     t: &'a Drawn,
     report: &'a Report,
     book: &'a Book,
+    time_ns: i64,
 }
 
 impl Audit {
@@ -538,7 +539,12 @@ impl Audit {
             self.identity_columns += 1;
             self.columns_with_callsign += u64::from(t.column_callsign.iter().any(|&c| c > b' '));
             let mut seen = vec![carried.clone()];
-            let context = Context { t, report, book };
+            let context = Context {
+                t,
+                report,
+                book,
+                time_ns,
+            };
             self.check_shown(
                 &mut findings,
                 (&carried, "the track's identity"),
@@ -578,9 +584,15 @@ impl Audit {
                             text: format!(
                                 "text {distance:.0} px from the symbol, {}",
                                 if ends.is_empty() {
-                                    "no leader line leaves the symbol"
+                                    "no leader line leaves the symbol".to_owned()
                                 } else {
-                                    "a leader line leaves the symbol and does not end at the text"
+                                    format!(
+                                        "a leader line leaves the symbol and does not end at the text ({} lines, nearest end {:.0} px from it)",
+                                        ends.len(),
+                                        ends.iter()
+                                            .map(|&end| distance_px(end, bounds))
+                                            .fold(f64::MAX, f64::min)
+                                    )
                                 }
                             ),
                         });
@@ -598,7 +610,12 @@ impl Audit {
         context: &Context<'_>,
         owners: &mut Option<BTreeMap<String, u32>>,
     ) {
-        let Context { t, report, book } = *context;
+        let Context {
+            t,
+            report,
+            book,
+            time_ns,
+        } = *context;
         let own_hex = hex_of(t.address);
         let own_newest = report.callsign.map(|c| identity_of(Some(c), t.address));
         if shown == own_hex || own_newest.as_deref() == Some(shown) {
@@ -614,7 +631,9 @@ impl Audit {
                 address: t.address,
                 other: None,
                 text: format!(
-                    "{what} is {shown}, its newest report carries {}{}",
+                    "{what} is {shown}, its newest report (age {:.1} s, the track's last measurement {} s old) carries {}{}",
+                    (time_ns - report.source_ns) as f64 * 1e-9,
+                    t.meas_age_s,
                     own_newest.as_deref().unwrap_or("no callsign"),
                     report.call_ns.map_or(String::new(), |ns| format!(
                         ", the address last sent a callsign {:.1} s before it",
