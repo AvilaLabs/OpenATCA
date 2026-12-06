@@ -455,33 +455,41 @@ impl BlockGrid {
         if w == 0 {
             return Ok(());
         }
-        for _ in 0..2 {
-            let table = self
-                .sat
-                .get_mut(..w * h)
-                .ok_or("data block index table is shorter than its frame")?;
-            for row in table.chunks_exact_mut(w) {
-                let mut run = 0i32;
-                for cell in row {
-                    run = run
-                        .checked_add(*cell)
-                        .ok_or("data block index table sum overflow")?;
-                    *cell = run;
-                }
-            }
-            for r in 1..h {
-                let (above, rest) = table.split_at_mut(r * w);
-                let previous = above
-                    .get((r - 1) * w..)
+        let table = self
+            .sat
+            .get_mut(..w * h)
+            .ok_or("data block index table is shorter than its frame")?;
+        // Both sums in one sweep of the rows, so the table is read and written once: `count` is
+        // the row of the first sum (the symbols covering each pixel) as the row above left it, and
+        // each row of the second sum is the running sum along the row of the first, plus the
+        // second sum's row above.
+        let mut count = vec![0i32; w];
+        for r in 0..h {
+            let (above, rest) = table.split_at_mut(r * w);
+            let row = rest
+                .get_mut(..w)
+                .ok_or("data block index table row is missing")?;
+            let previous = r.checked_sub(1).and_then(|p| above.get(p * w..));
+            let (mut run_count, mut run_sum) = (0i32, 0i32);
+            for (x, cell) in row.iter_mut().enumerate() {
+                run_count = run_count
+                    .checked_add(*cell)
+                    .ok_or("data block index table sum overflow")?;
+                let up = count
+                    .get_mut(x)
                     .ok_or("data block index table row is missing")?;
-                let current = rest
-                    .get_mut(..w)
-                    .ok_or("data block index table row is missing")?;
-                for (cell, up) in current.iter_mut().zip(previous) {
-                    *cell = cell
-                        .checked_add(*up)
-                        .ok_or("data block index table sum overflow")?;
-                }
+                *up = up
+                    .checked_add(run_count)
+                    .ok_or("data block index table sum overflow")?;
+                run_sum = run_sum
+                    .checked_add(*up)
+                    .ok_or("data block index table sum overflow")?;
+                *cell = match previous.and_then(|p| p.get(x)) {
+                    Some(&above_cell) => run_sum
+                        .checked_add(above_cell)
+                        .ok_or("data block index table sum overflow")?,
+                    None => run_sum,
+                };
             }
         }
         Ok(())
