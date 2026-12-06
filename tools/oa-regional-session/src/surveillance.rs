@@ -2135,6 +2135,7 @@ pub fn surveillance_new_with_profile_and_ca(
 fn traffic_style_for(profile: SurveillanceProfile) -> Result<TrafficStyle, String> {
     let base = TrafficStyle {
         unknown_mark: profile.scope_unit.is_some(),
+        limited_block: true,
         ..DEFAULT_STYLE
     };
     match (profile.pitch_um, profile.distance_mm) {
@@ -4735,6 +4736,19 @@ fn fill_scope_rows(store: &mut RowStore, context: &ScopeRenderContext<'_>) -> Re
     Ok(())
 }
 
+/// The addresses of the tracks with an alert mark and of the tracks the position owns, each in
+/// address order, from the frame's block marks.
+fn block_priority_addresses(scene: &SceneMarks) -> (Vec<u32>, Vec<u32>) {
+    let alerted = scene.alerts.iter().map(|mark| mark.address).collect();
+    let owned = scene
+        .ownership
+        .iter()
+        .filter(|entry| entry.owner == oa_display::core::traffic::Ownership::Owned)
+        .map(|entry| entry.address)
+        .collect();
+    (alerted, owned)
+}
+
 fn render_scope_frame(
     s: &mut Surveillance,
     context: ScopeRenderContext<'_>,
@@ -4790,6 +4804,8 @@ fn render_scope_frame(
         context.traffic_block_policies,
     ));
     let mut counts = BlockCounts::default();
+    // The tracks the blocks are placed for first: those with an alert tag, then those owned.
+    let (alerted, owned) = block_priority_addresses(&s.scene_scratch);
     let declutter_mark = stage_clock::enter(Stage::Declutter);
     let first_yield = declutter_blocks(
         &mut s.scope.list,
@@ -4800,6 +4816,10 @@ fn render_scope_frame(
             spans: &s.scope.spans,
             obstacle_start: None,
             keep_out: s.scope.furniture_rows,
+            first: BlockPriority {
+                alerted: &alerted,
+                owned: &owned,
+            },
         },
         &mut s.traffic_blocks,
         &mut counts,
@@ -4845,6 +4865,10 @@ fn render_scope_frame(
             spans: &s.scope.spans,
             obstacle_start: Some(appended_text_start),
             keep_out: s.scope.furniture_rows,
+            first: BlockPriority {
+                alerted: &alerted,
+                owned: &owned,
+            },
         },
         &mut s.traffic_blocks,
         &mut counts,
@@ -6718,8 +6742,12 @@ fn block_bounds_in_view(projection: &Projection, bounds: TextBounds) -> bool {
 #[derive(Clone, Copy)]
 struct Reduced {
     bounds: TextBounds,
-    /// Rows kept, from the first: the callsign, the altitude and the tag line when there is one.
+    /// Rows kept, from the first: the alert row when there is one, the callsign, the altitude and
+    /// the tag line when there is one.
     kept: usize,
+    /// 1 when the block's first row is its alert row (`CA`, `LA`, `ALT`, `RTE`), else 0: the
+    /// callsign is the row at this offset and the altitude the one after.
+    lead: usize,
     /// Bytes kept of the altitude row: the altitude and its trend or its assigned-altitude form.
     altitude_len: u32,
 }
@@ -6742,40 +6770,52 @@ fn tag_row(list: &DisplayList, group: &BlockGroup) -> Result<Option<usize>, Stri
 fn reduced_block(list: &DisplayList, group: &BlockGroup) -> Result<Option<Reduced>, String> {
     let (start, end) = block_group_text_span(group)?;
     let rows = end.saturating_sub(start);
-    let altitude_row = text_at(list, start + 1);
+    // An alerted block has its alert row first, drawn in the alert colour; the rows after it are
+    // those of any block.
+    let lead = usize::from(
+        rows > 1
+            && list.texts.colour.get(start) == Some(&oa_display::core::palette::ALERT)
+            && is_alert_tag_line(text_at(list, start)),
+    );
+    let first_row = start + lead;
+    let altitude_row = text_at(list, first_row + 1);
     if is_tag_line(altitude_row) {
         return Ok(None);
     }
-    let kept = if is_tag_line(text_at(list, start + 2)) {
-        3
-    } else {
-        2
-    };
+    let kept = lead
+        + if is_tag_line(text_at(list, first_row + 2)) {
+            3
+        } else {
+            2
+        };
     if rows <= kept {
         return Ok(None);
     }
-    let first = text_row_bounds(list, start)?;
-    let altitude = text_row_bounds(list, start + 1)?;
-    let mut bounds = TextBounds {
-        x0: first.x0.min(altitude.x0),
-        y0: first.y0.min(altitude.y0),
-        x1: first.x1.max(altitude.x1),
-        y1: first.y1.max(altitude.y1),
-    };
-    if kept == 3 {
-        let tags = text_row_bounds(list, start + 2)?;
+    let mut bounds = text_row_bounds(list, start)?;
+    for row in start + 1..start + kept {
+        let next = text_row_bounds(list, row)?;
         bounds = TextBounds {
-            x0: bounds.x0.min(tags.x0),
-            y0: bounds.y0.min(tags.y0),
-            x1: bounds.x1.max(tags.x1),
-            y1: bounds.y1.max(tags.y1),
+            x0: bounds.x0.min(next.x0),
+            y0: bounds.y0.min(next.y0),
+            x1: bounds.x1.max(next.x1),
+            y1: bounds.y1.max(next.y1),
         };
     }
     Ok(Some(Reduced {
         bounds,
         kept,
+        lead,
         altitude_len: u32::try_from(altitude_row.len()).map_err(|_| "altitude row is too long")?,
     }))
+}
+
+/// True when `line` is the alert row of a block: one or more of `CA`, `LA`, `ALT` and `RTE`,
+/// space separated, and nothing else.
+fn is_alert_tag_line(line: &str) -> bool {
+    !line.is_empty()
+        && line
+            .split(' ')
+            .all(|word| matches!(word, "CA" | "LA" | "ALT" | "RTE"))
 }
 
 /// Places data blocks in a clear in-view candidate, then tries the renderer's validated first
@@ -6783,12 +6823,13 @@ fn reduced_block(list: &DisplayList, group: &BlockGroup) -> Result<Option<Reduce
 /// Colliding map labels yield. Work is bounded by the profile's track cap and text-row limit.
 /// The rows of each block are the ones the traffic build recorded in `spans`, never found again by
 /// their position, so two blocks that sit one row pitch apart cannot take each other's rows.
-fn collect_block_groups(
+fn collect_block_groups_first(
     list: &DisplayList,
     projection: &Projection,
     targets: &oa_display::core::traffic::TargetColumns<'_>,
     symbol_only: &[u32],
     spans: &BlockSpans,
+    first: BlockPriority<'_>,
 ) -> Result<Vec<BlockGroup>, String> {
     let mut groups = Vec::with_capacity(targets.addr.len());
     for (source, &address) in targets.addr.iter().enumerate() {
@@ -6836,7 +6877,9 @@ fn collect_block_groups(
             taken_by: 0,
         });
     }
-    groups.sort_unstable_by_key(|group| group.address);
+    // Alerted tracks are placed first, then owned ones, then the rest, each in address order, so
+    // that the blocks that must show are the ones that find room (OA-DSP-134).
+    groups.sort_unstable_by_key(|group| (first.class(group.address), group.address));
     Ok(groups)
 }
 
@@ -7153,7 +7196,7 @@ fn apply_reduced(
     *list
         .texts
         .len
-        .get_mut(start + 1)
+        .get_mut(start + reduced.lead + 1)
         .ok_or("missing block text length")? = reduced.altitude_len;
     hide_block_rows_from(list, group, reduced.kept)
 }
@@ -7273,6 +7316,29 @@ struct BlockPass<'a> {
     /// The text rows `[first, end)` of the coast list and the status area: fixed furniture that a
     /// block keeps clear of, though they share the block layer.
     keep_out: (usize, usize),
+    /// The addresses of the tracks with an alert, then of the tracks the position owns, each
+    /// strictly increasing: they are placed first, in that order (OA-DSP-134).
+    first: BlockPriority<'a>,
+}
+
+/// The tracks a pass places before the rest: those with an alert, then those the position owns.
+#[derive(Clone, Copy, Default)]
+struct BlockPriority<'a> {
+    alerted: &'a [u32],
+    owned: &'a [u32],
+}
+
+impl BlockPriority<'_> {
+    /// 0 for an alerted track, 1 for an owned one, 2 for the rest.
+    fn class(&self, address: u32) -> u8 {
+        if self.alerted.binary_search(&address).is_ok() {
+            0
+        } else if self.owned.binary_search(&address).is_ok() {
+            1
+        } else {
+            2
+        }
+    }
 }
 
 /// The block rows of a list the old way, by the position a block starts at and the one-row pitch.
@@ -7361,6 +7427,7 @@ fn declutter_scope_blocks_keeping_out(
             spans: &spans,
             obstacle_start,
             keep_out,
+            first: BlockPriority::default(),
         },
         cached_groups,
         counts,
@@ -7442,7 +7509,14 @@ fn declutter_blocks(
 ) -> Result<usize, String> {
     let projection = pass.projection;
     let groups = if cached_groups.is_empty() {
-        collect_block_groups(list, projection, pass.targets, pass.symbol_only, pass.spans)?
+        collect_block_groups_first(
+            list,
+            projection,
+            pass.targets,
+            pass.symbol_only,
+            pass.spans,
+            pass.first,
+        )?
     } else {
         refresh_block_groups(list, cached_groups)?
     };
@@ -7658,6 +7732,8 @@ pub(crate) fn feed_statuses_with_track_period(
 pub struct BlockOverlapEvidence {
     pub pairs: Vec<(u32, u32)>,
     pub drawn: u32,
+    /// The addresses of the targets with a block drawn.
+    pub drawn_addresses: Vec<u32>,
     /// The addresses of the blocks with at least one row of text on the scope.
     pub shown: Vec<u32>,
     pub not_placed: u32,
@@ -7680,6 +7756,10 @@ pub fn surveillance_block_overlaps(s: &Surveillance) -> BlockOverlapEvidence {
                 .count(),
         )
         .unwrap_or(u32::MAX),
+        drawn_addresses: (0..addr.len())
+            .filter(|&i| oa_display::core::traffic::block_span(spans, i).is_some())
+            .map(at)
+            .collect(),
         shown: (0..addr.len())
             .filter(|&i| {
                 oa_display::core::traffic::block_span(spans, i).is_some_and(|(first, rows)| {
@@ -7925,6 +8005,7 @@ fn surveillance_present_controls_inner(
         .priority_text_start
         .ok_or("missing priority text start for rendered frame")?;
     let mut counts = BlockCounts::default();
+    let (alerted, owned) = block_priority_addresses(&s.scene_scratch);
     let controls_declutter_mark = stage_clock::enter(Stage::DeclutterControls);
     let traffic_yielded = declutter_blocks(
         &mut s.scope.list,
@@ -7935,6 +8016,10 @@ fn surveillance_present_controls_inner(
             spans: &s.scope.spans,
             obstacle_start: Some(priority_text_start),
             keep_out: s.scope.furniture_rows,
+            first: BlockPriority {
+                alerted: &alerted,
+                owned: &owned,
+            },
         },
         &mut s.traffic_blocks,
         &mut counts,
@@ -16178,6 +16263,85 @@ mod tests {
             .expect("every displayed target keeps its own block");
         let rows: Vec<u32> = groups.iter().map(|g| g.end - g.start).collect();
         assert_eq!(rows, vec![1, 2], "one row above, two rows below");
+    }
+
+    // The tracks placed first are those with an alert mark and those the position owns; a track
+    // another position owns, or of unknown ownership, is neither.
+    // REQ: OA-REG-019, OA-DSP-134
+    #[test]
+    fn the_placed_first_tracks_are_the_alerted_and_the_owned() {
+        use oa_display::core::traffic::{BlockOwnership, Ownership};
+        let mut scene = SceneMarks::default();
+        assert_eq!(block_priority_addresses(&scene), (vec![], vec![]));
+        scene.alerts = [3, 9]
+            .map(|address| BlockAlertMark {
+                address,
+                conflict: AlertState::Acknowledged,
+                terrain: AlertState::None,
+                altitude: AlertState::None,
+                route: AlertState::None,
+            })
+            .to_vec();
+        scene.ownership = vec![
+            BlockOwnership {
+                address: 2,
+                owner: Ownership::Owned,
+            },
+            BlockOwnership {
+                address: 4,
+                owner: Ownership::NotOwned,
+            },
+            BlockOwnership {
+                address: 7,
+                owner: Ownership::Owned,
+            },
+        ];
+        assert_eq!(
+            block_priority_addresses(&scene),
+            (vec![3, 9], vec![2, 7])
+        );
+    }
+
+    // The blocks are placed alerted first, then owned, then the rest, each in address order.
+    // REQ: OA-REG-019, OA-DSP-134
+    #[test]
+    fn blocks_are_placed_alerted_first_then_owned_then_the_rest() {
+        let projection = block_projection();
+        let (list, set, spans) = stacked_column(&[(TrafficBlockDetail::AltitudeOnly, 0); 5]);
+        let order = |alerted: &[u32], owned: &[u32]| -> Vec<u32> {
+            collect_block_groups_first(
+                &list,
+                &projection,
+                &targets_columns(&set),
+                &[],
+                &spans,
+                BlockPriority { alerted, owned },
+            )
+            .expect("every displayed target keeps its own block")
+            .iter()
+            .map(|g| g.address)
+            .collect()
+        };
+        assert_eq!(order(&[], &[]), [0x100, 0x101, 0x102, 0x103, 0x104]);
+        assert_eq!(
+            order(&[0x102, 0x104], &[0x101, 0x103]),
+            [0x102, 0x104, 0x101, 0x103, 0x100]
+        );
+        // A track both alerted and owned is placed with the alerted ones.
+        assert_eq!(
+            order(&[0x103], &[0x101, 0x103]),
+            [0x103, 0x101, 0x100, 0x102, 0x104]
+        );
+        assert_eq!(order(&[], &[0x104]), [0x104, 0x100, 0x101, 0x102, 0x103]);
+        let first = BlockPriority {
+            alerted: &[2, 4],
+            owned: &[3],
+        };
+        assert_eq!(
+            [1, 2, 3, 4].map(|a| first.class(a)),
+            [2, 0, 1, 0],
+            "0 alerted, 1 owned, 2 the rest"
+        );
     }
 
     // Mutation killed: keep the speed or the Mode A line when shortening, drop the tag line or

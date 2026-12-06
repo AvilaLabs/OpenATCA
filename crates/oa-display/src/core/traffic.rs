@@ -1036,6 +1036,10 @@ pub struct TrafficStyle {
     /// owned block by more than colour. Off by default: set it only where ownership is configured,
     /// because a block with no entry then means unknown and not "no ownership was loaded".
     pub unknown_mark: bool,
+    /// A track that is not owned and has no alert tag is drawn with the one-row limited block (the
+    /// callsign and the altitude, OA-DSP-134), so that a busy scope has room for the blocks that
+    /// must show. Off by default: every block is then as it was.
+    pub limited_block: bool,
 }
 
 /// Where a data block sits from its symbol: eight directions, and centred.
@@ -1511,6 +1515,7 @@ pub const DEFAULT_STYLE: TrafficStyle = TrafficStyle {
     leader_len: 1,
     block_px: BLOCK_SIZE,
     unknown_mark: false,
+    limited_block: false,
 };
 
 impl Default for TrafficStyle {
@@ -1656,6 +1661,8 @@ struct BlockExtras<'a> {
     block_px: u8,
     /// Draw [`UNKNOWN_OWNER_MARK`] on this block.
     mark: bool,
+    /// Draw the one-row limited block: the track is not owned and carries no alert tag.
+    limited_row: bool,
 }
 
 impl BlockExtras<'_> {
@@ -2471,6 +2478,44 @@ fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash)
     altitude
 }
 
+/// True when the mark has any alert state, shown or in its off phase, so that a block's form does
+/// not change as a tag flashes.
+fn has_alert_state(mark: &BlockAlertMark) -> bool {
+    [mark.conflict, mark.terrain, mark.altitude, mark.route]
+        .iter()
+        .any(|&state| state != AlertState::None)
+}
+
+/// The one row of a limited block: the callsign (or the address), the altitude with its trend, the
+/// unknown-owner mark where it applies, and the doubt tags when there are any, so that a track in
+/// doubt is never shown without them (colour is never the only code).
+fn limited_row_text(
+    text: &mut TextBuf,
+    target: Scalars,
+    extras: &BlockExtras<'_>,
+    no_circle: bool,
+    stats: &mut TrafficStats,
+) {
+    ident_text(
+        text,
+        &target.callsign,
+        target.addr,
+        target.flags & T_CS_CONFLICT != 0,
+    );
+    text_push_char(text, b' ');
+    let clamps = altitude_line_text(text, target.alt, target.vrate, extras.assigned);
+    stats.alt_display_clamped = stats.alt_display_clamped.saturating_add(clamps);
+    if extras.mark {
+        text_push_char(text, UNKNOWN_OWNER_MARK);
+    }
+    let mut tags = text_new();
+    doubt_tags_text(&mut tags, target.flags, target.meas_age_s, no_circle);
+    if !text_is_empty(&tags) {
+        text_push_char(text, b' ');
+        text_push_str(text, text_str(&tags));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_data_block(
     list: &mut DisplayList,
@@ -2503,6 +2548,12 @@ fn draw_data_block(
             stats.altitude_deviation_tracks = stats.altitude_deviation_tracks.saturating_add(1);
         }
         text_clear(&mut text);
+    }
+    if detail == TrafficBlockDetail::Full && extras.limited_row {
+        // The limited block: one row, so that more of them fit and the alerted and owned tracks
+        // keep theirs.
+        limited_row_text(&mut text, target, &extras, no_circle, stats);
+        return block_line(list, &mut at, &text, ink, align, bpx, stats);
     }
     if detail == TrafficBlockDetail::SymbolOnly {
         // No altitude and no flight view: only the doubt tags, when there are any.
@@ -2807,6 +2858,9 @@ fn extras_for<'a>(
         ),
         block_px: st.block_px,
         mark: st.unknown_mark && owner.is_none(),
+        limited_row: st.limited_block
+            && owner != Some(Ownership::Owned)
+            && !entry_of(marks.alerts, addr, |e| e.address).is_some_and(has_alert_state),
     }
 }
 

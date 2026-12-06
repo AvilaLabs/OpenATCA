@@ -255,10 +255,23 @@ type Rows = Vec<(i32, i32, u8, u8, String)>;
 /// Three targets, owned (1), not owned (2) and with no entry (3): the text rows (x, y, size,
 /// colour, text) of each block.
 fn draw3(st: &TrafficStyle, policy: Option<&[TrafficBlockPolicy]>) -> [Rows; 3] {
+    draw3_marked(st, policy, &[], 0)
+}
+
+/// [`draw3`] with alert marks (by address, ascending) and the state flags of the third target.
+fn draw3_marked(
+    st: &TrafficStyle,
+    policy: Option<&[TrafficBlockPolicy]>,
+    alerts: &[BlockAlertMark],
+    third_flags: u16,
+) -> [Rows; 3] {
     let mut set = targets_new(3).unwrap();
     for (k, name) in ["DAL56", "UAL12", "SWA99"].into_iter().enumerate() {
         let off = i32::try_from(k).unwrap() * 600_000;
-        let t = plain(ORD.0 + off, ORD.1 + off, 1 + k as u32, name);
+        let mut t = plain(ORD.0 + off, ORD.1 + off, 1 + k as u32, name);
+        if k == 2 {
+            t.flags = third_flags;
+        }
         targets_push(&mut set, &t).unwrap();
     }
     let ownership = [
@@ -274,6 +287,7 @@ fn draw3(st: &TrafficStyle, policy: Option<&[TrafficBlockPolicy]>) -> [Rows; 3] 
     let marks = BlockMarks {
         ownership: &ownership,
         policy,
+        alerts,
         ..BlockMarks::default()
     };
     let mut l = list_new(traffic_caps(3, st).unwrap()).unwrap();
@@ -325,6 +339,82 @@ fn only_a_block_of_unknown_ownership_carries_the_mark_after_its_callsign() {
     assert_ne!(b[1][0].4, b[2][0].4);
     // The not-owned block is limited, the unknown one full.
     assert!(b[1].len() < b[2].len());
+}
+
+/// The base style with the one-row limited block on.
+const LIMITED_STYLE: TrafficStyle = TrafficStyle {
+    limited_block: true,
+    ..BASE_STYLE
+};
+
+// REQ: OA-DSP-134
+#[test]
+fn a_track_not_owned_and_not_alerted_has_one_row_and_an_owned_track_keeps_its_block() {
+    let (full, one) = (draw3(&BASE_STYLE, None), draw3(&LIMITED_STYLE, None));
+    // Owned: byte for byte the full block.
+    assert_eq!(one[0], full[0]);
+    assert!(full[0].len() > 1);
+    // Not owned: one row, the callsign then the altitude as the full block draws it, same place
+    // and colour as the first row of the full block.
+    assert_eq!(one[1].len(), 1);
+    assert_eq!(one[1][0].4, format!("{} {}", full[1][0].4, full[1][1].4));
+    assert_eq!(one[1][0].4, "UAL12 350");
+    assert_eq!(
+        (one[1][0].0, one[1][0].1, one[1][0].2, one[1][0].3),
+        (full[1][0].0, full[1][0].1, full[1][0].2, full[1][0].3)
+    );
+    // Unknown ownership: the one row, with the mark after the altitude and nowhere else.
+    assert_eq!(one[2].len(), 1);
+    assert_eq!(one[2][0].4, "SWA99 350*");
+    assert_eq!(one[2][0].4.matches('*').count(), 1);
+    // Off by default: nothing changes.
+    assert_eq!(draw3_marked(&BASE_STYLE, None, &[], 0), full);
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn an_alert_tag_keeps_the_full_form_whatever_phase_the_tag_is_in() {
+    let mark = |state| {
+        [BlockAlertMark {
+            address: 2,
+            conflict: state,
+            terrain: AlertState::None,
+            altitude: AlertState::None,
+            route: AlertState::None,
+        }]
+    };
+    for state in [AlertState::Unacknowledged, AlertState::Acknowledged] {
+        let alerts = mark(state);
+        let off = draw3_marked(&BASE_STYLE, None, &alerts, 0);
+        let on = draw3_marked(&LIMITED_STYLE, None, &alerts, 0);
+        assert_eq!(on[1], off[1], "{state:?}");
+        assert!(on[1].len() > 1);
+        // Its neighbours still take the one row.
+        assert_eq!(on[2].len(), 1);
+    }
+    // A mark with no state is no alert.
+    let none = mark(AlertState::None);
+    assert_eq!(draw3_marked(&LIMITED_STYLE, None, &none, 0)[1].len(), 1);
+    // Every kind of tag counts, not the conflict alone.
+    for k in 0..3 {
+        let mut one_kind = none;
+        match k {
+            0 => one_kind[0].terrain = AlertState::Acknowledged,
+            1 => one_kind[0].altitude = AlertState::Acknowledged,
+            _ => one_kind[0].route = AlertState::Acknowledged,
+        }
+        assert!(draw3_marked(&LIMITED_STYLE, None, &one_kind, 0)[1].len() > 1, "{k}");
+    }
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn a_track_in_doubt_keeps_its_doubt_tag_on_the_one_row() {
+    let coasting = draw3_marked(&LIMITED_STYLE, None, &[], T_COAST);
+    assert_eq!(coasting[2].len(), 1);
+    assert_eq!(coasting[2][0].4, "SWA99 350* CST");
+    let quiet = draw3_marked(&LIMITED_STYLE, None, &[], 0);
+    assert_eq!(quiet[2][0].4, "SWA99 350*");
 }
 
 #[test]

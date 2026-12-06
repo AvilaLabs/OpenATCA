@@ -1283,6 +1283,27 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Sign-in.** A controller's saved range and centre (OA-FLT-066) are applied at sign-in and relief by the same
     change, and are no longer reported as not applied; the position's own start-up view comes back for a controller
     with none. A viewing profile is still reported as not applied.
+- **OA-DSP-134** On the regional scope a track that is not owned and has no alert tag is drawn with a one-row limited
+  data block, and the blocks are placed in the order alerted, owned, then the rest, so that on a crowded scope the
+  tracks with an alert keep their blocks. The session's traffic style turns this on; the display's default style
+  does not, and then every block is as it was.
+  - **The row.** The callsign (the address in hex when there is none), a space, the altitude with its trend or
+    assigned-altitude form as the full block's second row draws it, then the unknown-owner mark where it applies,
+    then the doubt tags (`CST`, `OLD`, `CS?` and the others of the tag row) after a space when there are any, so a
+    track in doubt never loses its tags. The row is in the track's colour, in the place of the full block's first row.
+  - **Which tracks.** Owned tracks (OA-DSP-128) and tracks with any alert state (`CA`, `LA`, `ALT`, `RTE`; the state,
+    not the flashing phase, so a block does not change form as its tag flashes) keep the full block, and the alert tag
+    row above it. A track another position owns, and a track of unknown ownership, with no alert, has the limited
+    block. A policy that gives a track altitude only or symbol only is kept as it is.
+  - **Order.** The declutter places the blocks of tracks with an alert (CA or MSAW) first, then of owned tracks, then
+    the rest, each in address order, so a frame's layout is the same for the same input. No selection is known to
+    the session's placer, so a selected flight takes no class of its own.
+  - **Source.** JO 7110.65BB para 5-3-8 (en route) and 5-3-9 (terminal) require a data block of at least the flight
+    identification and the altitude, and para 5-3-8 a full data block (FDB) when the controller has separation
+    responsibility and a paired track exists; para 5-13-5 and the abbreviations name the limited data block. The
+    order of the two fields in the row, the doubt tags and the unknown-owner mark on it are our own: no public ERAM
+    or STARS document held here gives a limited block's line format (DEMO_FIDELITY ERAM-R-29 records the community
+    description, aircraft ID and altitude, as unverified).
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.
