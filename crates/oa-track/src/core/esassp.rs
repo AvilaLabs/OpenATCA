@@ -929,3 +929,25 @@ pub(crate) fn esassp_of(i: &Inputs) -> Esassp {
     count_false_tracks(i, &mut e);
     e
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flight_exactly_at_the_level_meets_it() {
+        let mut a = PucAcc::default();
+        a.add(100, 98);
+        a.add(100, 97);
+        a.add(100, 100);
+        let p = a.finish(0.98);
+        assert_eq!((p.flights, p.nr, p.nc, p.meeting), (3, 300, 295, 2));
+        assert!((p.pu_min - 0.97).abs() < 1e-12);
+    }
+}

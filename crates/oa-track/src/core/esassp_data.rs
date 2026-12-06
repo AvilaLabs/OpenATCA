@@ -279,14 +279,14 @@ impl FlightRef {
 }
 
 fn wrap_deg(d: f64) -> f64 {
-    let mut x = d;
-    while x > 180.0 {
-        x -= 360.0;
+    let x = d % 360.0;
+    if x > 180.0 {
+        x - 360.0
+    } else if x < -180.0 {
+        x + 360.0
+    } else {
+        x
     }
-    while x < -180.0 {
-        x += 360.0;
-    }
-    x
 }
 
 /// Whether a row has a usable altitude.
@@ -643,4 +643,266 @@ fn rms_lines(what: &str, unit: &str, names: [&str; 2], v: &[Rms; 2], lim: [f64; 
         };
     }
     s
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use super::*;
+
+    const D: f64 = 0.001;
+
+    /// A truth sample `t` seconds in, `x` and `y` steps of 0.001 degrees east and north of the origin.
+    fn gp(t: i64, x: f64, y: f64, alt: f64, err: (f64, f64), seg_start: bool) -> GridPt {
+        GridPt {
+            id: 1,
+            t_ns: t * 1_000_000_000,
+            key: Some(1),
+            dist_m: 0.0,
+            lat_deg: y * D,
+            lon_deg: x * D,
+            alt_ft: alt,
+            err_e_m: err.0,
+            err_n_m: err.1,
+            seg_start,
+            cl_lo: 0,
+            cl_hi: 0,
+        }
+    }
+
+    fn flight(steps: &[(f64, f64)], err: (f64, f64)) -> Vec<GridPt> {
+        steps
+            .iter()
+            .enumerate()
+            .map(|(k, &(x, y))| gp(6 * k as i64, x, y, 0.0, err, k == 0))
+            .collect()
+    }
+
+    fn xy(a: &GridPt, b: &GridPt) -> (f64, f64) {
+        let f = frame_new(0.0, 0.0);
+        let (e0, n0) = project(&f, a.lat_deg, a.lon_deg);
+        let (e1, n1) = project(&f, b.lat_deg, b.lon_deg);
+        ((e1 - e0) / 6.0, (n1 - n0) / 6.0)
+    }
+
+    fn near(a: f64, b: f64) {
+        assert!((a - b).abs() <= 1e-6 * b.abs().max(1.0), "{a} != {b}");
+    }
+
+    // Transversal acceleration of §4.2.14 as the module comment states it: the change of velocity
+    // `d` taken across the velocity `cur`, per step.
+    fn across(d: (f64, f64), cur: (f64, f64)) -> f64 {
+        (d.0 * cur.1 - d.1 * cur.0).abs() / cur.0.hypot(cur.1) / 6.0
+    }
+
+    fn change(prev: (f64, f64), cur: (f64, f64)) -> (f64, f64) {
+        (cur.0 - prev.0, cur.1 - prev.1)
+    }
+
+    #[test]
+    fn wrap_deg_folds_to_half_a_turn() {
+        for (d, want) in [
+            (0.0, 0.0),
+            (190.0, -170.0),
+            (-190.0, 170.0),
+            (180.0, 180.0),
+            (-180.0, -180.0),
+            (181.0, -179.0),
+            (-181.0, 179.0),
+            (540.0, 180.0),
+            (-540.0, -180.0),
+            (360.0, 0.0),
+            (-725.0, -5.0),
+        ] {
+            near(wrap_deg(d), want);
+        }
+    }
+
+    #[test]
+    fn the_reference_interpolates_altitude_and_takes_velocity_rate_and_acceleration_from_the_steps() {
+        let mut pts = flight(&[(0.0, 0.0), (2.0, 1.0), (3.0, 4.0), (4.0, 6.0)], (0.0, 0.0));
+        for (g, a) in pts.iter_mut().zip([1000.0, 1100.0, 1100.0, 900.0]) {
+            g.alt_ft = a;
+        }
+        let refs: Vec<&GridPt> = pts.iter().collect();
+        let fr = FlightRef::new(&refs);
+        let v: Vec<(f64, f64)> = (0..3).map(|k| xy(&pts[k], &pts[k + 1])).collect();
+        // First step: no step before, so the acceleration comes from the step after.
+        let r = fr.at(3_000_000_000).unwrap();
+        near(r.alt_ft, 1050.0);
+        near(r.rate_fpm, 1000.0);
+        near(r.speed_mps, v[0].0.hypot(v[0].1));
+        near(r.angle_deg, v[0].0.atan2(v[0].1).to_degrees());
+        near(r.acc_mps2, across(change(v[0], v[1]), v[0]));
+        // Middle step: from the step before.
+        let r = fr.at(9_000_000_000).unwrap();
+        near(r.alt_ft, 1100.0);
+        near(r.rate_fpm, 0.0);
+        near(r.acc_mps2, across(change(v[0], v[1]), v[1]));
+        // Last step, a quarter of the way: altitude falls, the rate is negative.
+        let r = fr.at(13_500_000_000).unwrap();
+        near(r.alt_ft, 1050.0);
+        near(r.rate_fpm, -2000.0);
+        near(r.acc_mps2, across(change(v[1], v[2]), v[2]));
+        // On a sample, at the end and before the start.
+        near(fr.at(12_000_000_000).unwrap().alt_ft, 1100.0);
+        assert!(fr.at(18_000_000_000).is_none());
+        assert!(fr.at(-1).is_none());
+    }
+
+    #[test]
+    fn a_new_life_segment_breaks_the_reference() {
+        let mut pts = flight(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)], (0.0, 0.0));
+        pts[2].seg_start = true;
+        let refs: Vec<&GridPt> = pts.iter().collect();
+        let fr = FlightRef::new(&refs);
+        assert!(fr.at(9_000_000_000).is_none());
+        assert!(fr.at(3_000_000_000).is_some());
+        // Neither neighbouring step continues it, so no acceleration can be formed.
+        assert!(fr.at(3_000_000_000).unwrap().acc_mps2.is_nan());
+    }
+
+    #[test]
+    fn a_stationary_reference_has_no_heading_and_no_acceleration() {
+        let pts = flight(&[(1.0, 1.0), (1.0, 1.0), (1.0, 1.0)], (0.0, 0.0));
+        let refs: Vec<&GridPt> = pts.iter().collect();
+        let fr = FlightRef::new(&refs);
+        assert!(fr.heading_at_sample(0).is_none());
+        assert!(fr.at(3_000_000_000).unwrap().acc_mps2.is_nan());
+    }
+
+    #[test]
+    fn the_heading_is_the_unit_step_with_the_step_before_for_the_last_sample() {
+        let pts = flight(&[(0.0, 0.0), (3.0, 4.0), (6.0, 8.0)], (0.0, 0.0));
+        let refs: Vec<&GridPt> = pts.iter().collect();
+        let fr = FlightRef::new(&refs);
+        for k in 0..3 {
+            let (hx, hy) = fr.heading_at_sample(k).unwrap();
+            near(hx, 0.6);
+            near(hy, 0.8);
+        }
+        let west = flight(&[(0.0, 0.0), (-1.0, 0.0)], (0.0, 0.0));
+        let refs: Vec<&GridPt> = west.iter().collect();
+        let (hx, hy) = FlightRef::new(&refs).heading_at_sample(0).unwrap();
+        assert_eq!((hx, hy), (-1.0, 0.0));
+        let south = flight(&[(0.0, 0.0), (0.0, -1.0)], (0.0, 0.0));
+        let refs: Vec<&GridPt> = south.iter().collect();
+        let (hx, hy) = FlightRef::new(&refs).heading_at_sample(0).unwrap();
+        assert_eq!((hx, hy), (0.0, -1.0));
+        let mut cut = flight(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)], (0.0, 0.0));
+        cut[1].seg_start = true;
+        let refs: Vec<&GridPt> = cut.iter().collect();
+        assert!(FlightRef::new(&refs).heading_at_sample(0).is_none());
+    }
+
+    /// Samples in a series of R5 at 555 m for a run of tracked samples with these errors.
+    fn series(steps: &[(f64, f64)], errs: &[(f64, f64)]) -> (u64, u64) {
+        let mut pts = flight(steps, (0.0, 0.0));
+        for (g, e) in pts.iter_mut().zip(errs) {
+            g.err_e_m = e.0;
+            g.err_n_m = e.1;
+        }
+        let refs: Vec<&GridPt> = pts.iter().collect();
+        let fr = FlightRef::new(&refs);
+        let mut c = [Corr::default(); 2];
+        flight_corr(&refs, &fr, &mut c);
+        (c[1].samples, c[1].in_series)
+    }
+
+    const EAST: [(f64, f64); 4] = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)];
+    const DIAG: [(f64, f64); 4] = [(0.0, 0.0), (3.0, 4.0), (6.0, 8.0), (9.0, 12.0)];
+
+    #[test]
+    fn a_series_needs_three_samples_one_direction_and_an_error_over_the_threshold() {
+        // On a heading of (0.6, 0.8): ahead and behind alternate (no series), all ahead (series).
+        let p = (1000.0, 0.0);
+        let q = (0.0, 1000.0);
+        assert_eq!(series(&DIAG, &[p, q, p, q]), (4, 4));
+        assert_eq!(series(&DIAG, &[p, (-p.0, -p.1), p, (-p.0, -p.1)]), (4, 0));
+        // Quiet errors, each component under its threshold: no series.
+        assert_eq!(series(&DIAG, &[(555.0, 0.0); 4]), (4, 0));
+        assert_eq!(series(&DIAG, &[(554.9, 0.0); 4]), (4, 0));
+        assert_eq!(series(&DIAG, &[(0.0, -600.0); 4]), (4, 0));
+        // Across the heading: right, then three to the right in a row; left is the other sign.
+        let s = (800.0, -600.0);
+        assert_eq!(series(&DIAG, &[s, s, s, (0.0, 0.0)]), (4, 3));
+        assert_eq!(series(&DIAG, &[(-s.0, -s.1), (-s.0, -s.1), (-s.0, -s.1), (0.0, 0.0)]), (4, 3));
+        assert_eq!(series(&DIAG, &[s, s, (-s.0, -s.1), (-s.0, -s.1)]), (4, 0));
+    }
+
+    #[test]
+    fn the_threshold_itself_is_not_over_it_in_any_direction() {
+        // Heading east: along is the east error, across is minus the north error.
+        for e in [(555.0, 0.0), (-555.0, 0.0), (0.0, 555.0), (0.0, -555.0)] {
+            assert_eq!(series(&EAST, &[e; 4]), (4, 0), "{e:?}");
+        }
+        for e in [(555.1, 0.0), (-555.1, 0.0), (0.0, 555.1), (0.0, -555.1)] {
+            assert_eq!(series(&EAST, &[e; 4]), (4, 4), "{e:?}");
+        }
+        // Three in a row is a series, two is not, and an untracked sample ends a run.
+        assert_eq!(series(&EAST, &[(600.0, 0.0), (600.0, 0.0), (0.0, 0.0), (600.0, 0.0)]), (4, 0));
+        assert_eq!(series(&EAST, &[(600.0, 0.0), (600.0, 0.0), (600.0, 0.0), (0.0, 0.0)]), (4, 3));
+    }
+
+    #[test]
+    fn a_new_life_segment_ends_a_series() {
+        let mut pts = flight(&EAST, (600.0, 0.0));
+        pts[2].seg_start = true;
+        let refs: Vec<&GridPt> = pts.iter().collect();
+        let fr = FlightRef::new(&refs);
+        let mut c = [Corr::default(); 2];
+        flight_corr(&refs, &fr, &mut c);
+        assert_eq!(c[1].in_series, 0);
+        // The 926 m threshold is the other service's: 600 m is under it.
+        assert_eq!(c[0].in_series, 0);
+    }
+
+    #[test]
+    fn the_acceleration_split_is_at_one_and_a_half_metres_per_second_squared() {
+        let mut out = TrackOutput::default();
+        out.t_ns.push(0);
+        out.flags.push(O_HAS_ALT);
+        out.alt_ft.push(1000.0);
+        out.vrate_fpm.push(0.0);
+        out.vel_east_mps.push(10.0);
+        out.vel_north_mps.push(0.0);
+        let rf = |acc: f64| RefState {
+            alt_ft: 1000.0,
+            rate_fpm: 0.0,
+            speed_mps: 10.0,
+            angle_deg: 90.0,
+            acc_mps2: acc,
+        };
+        for (acc, k) in [(1.5, 0), (1.5000001, 1), (0.0, 0), (3.0, 1)] {
+            let mut a = RowAcc::default();
+            a.row(&out, 0, &rf(acc));
+            assert_eq!([a.speed[0].n, a.speed[1].n], if k == 0 { [1, 0] } else { [0, 1] }, "{acc}");
+        }
+        let mut a = RowAcc::default();
+        a.row(&out, 0, &rf(f64::NAN));
+        assert_eq!([a.speed[0].n, a.speed[1].n], [0, 0]);
+        // A row without the altitude flag has no altitude, whatever the column holds.
+        assert_eq!(row_alt(&out, 0), Some(1000.0));
+        out.flags[0] = 0;
+        assert_eq!(row_alt(&out, 0), None);
+        assert_eq!(row_alt(&out, 5), None);
+    }
+
+    #[test]
+    fn the_probability_of_update_line_passes_at_exactly_the_limit() {
+        let p = |nc, nr, flights, meeting| Puc { flights, nr, nc, pu_min: 0.5, meeting };
+        let line = |p: &Puc, level| puc_line("x", p, "3 NM", 0.96, level, 96.0);
+        assert!(line(&p(96, 100, 2, 2), "global").ends_with("PASS\n"));
+        assert!(line(&p(95, 100, 2, 2), "global").ends_with("FAIL\n"));
+        assert!(line(&p(100, 100, 2, 2), "global").ends_with("PASS\n"));
+        assert!(line(&p(0, 100, 2, 2), "global").ends_with("FAIL\n"));
+        assert!(line(&p(0, 100, 2, 2), "per flight").ends_with("PASS\n"));
+        assert!(line(&p(100, 100, 2, 1), "per flight").ends_with("FAIL\n"));
+        assert!(line(&p(0, 0, 0, 0), "global").ends_with("not measured\n"));
+    }
 }
