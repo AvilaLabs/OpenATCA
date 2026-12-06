@@ -4613,9 +4613,6 @@ fn split_expire(f: &mut Fusion, t_ns: i64) {
 /// Reads only the plot's code and time and the radar's scan period; it changes nothing the
 /// association, the gates or the filters use.
 fn note_plot_code(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
-    if key < KEY_RADAR_BASE || key == NO_ADDR {
-        return;
-    }
     note_code(
         f,
         key,
