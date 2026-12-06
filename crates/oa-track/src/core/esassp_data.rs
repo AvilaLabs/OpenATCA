@@ -720,8 +720,12 @@ mod tests {
     }
 
     #[test]
-    fn the_reference_interpolates_altitude_and_takes_velocity_rate_and_acceleration_from_the_steps() {
-        let mut pts = flight(&[(0.0, 0.0), (2.0, 1.0), (3.0, 4.0), (4.0, 6.0)], (0.0, 0.0));
+    fn the_reference_interpolates_altitude_and_takes_velocity_rate_and_acceleration_from_the_steps()
+    {
+        let mut pts = flight(
+            &[(0.0, 0.0), (2.0, 1.0), (3.0, 4.0), (4.0, 6.0)],
+            (0.0, 0.0),
+        );
         for (g, a) in pts.iter_mut().zip([1000.0, 1100.0, 1100.0, 900.0]) {
             g.alt_ft = a;
         }
@@ -753,7 +757,10 @@ mod tests {
 
     #[test]
     fn a_new_life_segment_breaks_the_reference() {
-        let mut pts = flight(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)], (0.0, 0.0));
+        let mut pts = flight(
+            &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)],
+            (0.0, 0.0),
+        );
         pts[2].seg_start = true;
         let refs: Vec<&GridPt> = pts.iter().collect();
         let fr = FlightRef::new(&refs);
@@ -827,7 +834,13 @@ mod tests {
         // Across the heading: right, then three to the right in a row; left is the other sign.
         let s = (800.0, -600.0);
         assert_eq!(series(&DIAG, &[s, s, s, (0.0, 0.0)]), (4, 3));
-        assert_eq!(series(&DIAG, &[(-s.0, -s.1), (-s.0, -s.1), (-s.0, -s.1), (0.0, 0.0)]), (4, 3));
+        assert_eq!(
+            series(
+                &DIAG,
+                &[(-s.0, -s.1), (-s.0, -s.1), (-s.0, -s.1), (0.0, 0.0)]
+            ),
+            (4, 3)
+        );
         assert_eq!(series(&DIAG, &[s, s, (-s.0, -s.1), (-s.0, -s.1)]), (4, 0));
     }
 
@@ -841,8 +854,20 @@ mod tests {
             assert_eq!(series(&EAST, &[e; 4]), (4, 4), "{e:?}");
         }
         // Three in a row is a series, two is not, and an untracked sample ends a run.
-        assert_eq!(series(&EAST, &[(600.0, 0.0), (600.0, 0.0), (0.0, 0.0), (600.0, 0.0)]), (4, 0));
-        assert_eq!(series(&EAST, &[(600.0, 0.0), (600.0, 0.0), (600.0, 0.0), (0.0, 0.0)]), (4, 3));
+        assert_eq!(
+            series(
+                &EAST,
+                &[(600.0, 0.0), (600.0, 0.0), (0.0, 0.0), (600.0, 0.0)]
+            ),
+            (4, 0)
+        );
+        assert_eq!(
+            series(
+                &EAST,
+                &[(600.0, 0.0), (600.0, 0.0), (600.0, 0.0), (0.0, 0.0)]
+            ),
+            (4, 3)
+        );
     }
 
     #[test]
@@ -877,7 +902,11 @@ mod tests {
         for (acc, k) in [(1.5, 0), (1.5000001, 1), (0.0, 0), (3.0, 1)] {
             let mut a = RowAcc::default();
             a.row(&out, 0, &rf(acc));
-            assert_eq!([a.speed[0].n, a.speed[1].n], if k == 0 { [1, 0] } else { [0, 1] }, "{acc}");
+            assert_eq!(
+                [a.speed[0].n, a.speed[1].n],
+                if k == 0 { [1, 0] } else { [0, 1] },
+                "{acc}"
+            );
         }
         let mut a = RowAcc::default();
         a.row(&out, 0, &rf(f64::NAN));
@@ -891,7 +920,13 @@ mod tests {
 
     #[test]
     fn the_probability_of_update_line_passes_at_exactly_the_limit() {
-        let p = |nc, nr, flights, meeting| Puc { flights, nr, nc, pu_min: 0.5, meeting };
+        let p = |nc, nr, flights, meeting| Puc {
+            flights,
+            nr,
+            nc,
+            pu_min: 0.5,
+            meeting,
+        };
         let line = |p: &Puc, level| puc_line("x", p, "3 NM", 0.96, level, 96.0);
         assert!(line(&p(96, 100, 2, 2), "global").ends_with("PASS\n"));
         assert!(line(&p(95, 100, 2, 2), "global").ends_with("FAIL\n"));
