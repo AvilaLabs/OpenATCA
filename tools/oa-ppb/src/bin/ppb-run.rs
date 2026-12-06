@@ -23,7 +23,7 @@ use oa_ppb::row::parse_time;
 use oa_ppb::run::run;
 use oa_ppb::score::{render, score, DEFAULT_SCORE};
 use oa_ppb::sites::fit_sites;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 /// The card of one capture of the list: the network fusion without the ADS-B reports, scored
@@ -45,6 +45,13 @@ fn card_of(e: &card::Entry) -> Result<String, Box<dyn std::error::Error>> {
     ))
 }
 
+/// A text file read through the sealed opener.
+fn read_text(path: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let mut s = String::new();
+    oa_sealed::open(Path::new(path))?.read_to_string(&mut s)?;
+    Ok(s)
+}
+
 fn main() {
     if let Err(e) = real_main() {
         eprintln!("ppb-run: {e}");
@@ -59,15 +66,12 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         let (Some(x), Some(y)) = (args.get(1), args.get(2)) else {
             return Err("usage: ppb-run card-diff BEFORE AFTER".into());
         };
-        print!(
-            "{}",
-            card::diff(&std::fs::read_to_string(x)?, &std::fs::read_to_string(y)?)
-        );
+        print!("{}", card::diff(&read_text(x)?, &read_text(y)?));
         return Ok(());
     }
     if cmd == "card" {
         let list = args.get(1).ok_or("usage: ppb-run card LIST")?;
-        for e in card::parse_list(&std::fs::read_to_string(list)?)? {
+        for e in card::parse_list(&read_text(list)?)? {
             print!("{}", card_of(&e)?);
         }
         return Ok(());
