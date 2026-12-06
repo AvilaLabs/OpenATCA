@@ -40,6 +40,10 @@ on:
         description: Also run the real recorded hour (validation/real-hour) and give its stage table, wall time and peak memory
         type: boolean
         default: false
+      real_hour_breakdown:
+        description: With real_hour, also run the real recorded hour with --memory --heap and give the table of every structure and the resident memory by owner
+        type: boolean
+        default: false
       nuisance:
         description: Instead of the memory measurement, run the real recorded hour for the nuisance rate of conflict alert and terrain warning (row w2-01) and give the table
         type: boolean
@@ -225,6 +229,31 @@ jobs:
             cat "$RUNNER_TEMP/real.out"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Peak of two more runs
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          for n in 2 3; do
+            /usr/bin/time -v target/release/regional-scale-load --clip "$CLIP" --stages > /dev/null 2> "$RUNNER_TEMP/real$n.err"
+            printf 'real hour run %s: peak resident %s KiB\n' "$n" "$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/real$n.err" | awk '{print $NF}')" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Every structure and the resident memory by owner
+        if: ${{ inputs.real_hour_breakdown }}
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          target/release/regional-scale-load --clip "$CLIP" --memory --heap > "$RUNNER_TEMP/breakdown.out" 2> "$RUNNER_TEMP/breakdown.err"
+          cp "$RUNNER_TEMP/breakdown.out" "$GITHUB_WORKSPACE/breakdown.out"
+          { echo '```'; cat "$RUNNER_TEMP/breakdown.out" | head -400; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the breakdown
+        if: ${{ inputs.real_hour_breakdown }}
+        # actions/upload-artifact v7.0.2, pinned to its verified upstream commit.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: real-hour-breakdown
+          path: breakdown.out
 
   # Row w2-01: how many conflict alerts and terrain warnings of the real recorded hour are nuisance, by the
   # class rules printed with the table. A report, not a gate; the table is the step summary and an artifact.
