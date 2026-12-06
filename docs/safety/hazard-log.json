@@ -1152,7 +1152,8 @@
     "OA-XML-030",
     "OA-NASR-007",
     "OA-AUDIT-013",
-    "OA-AUDIT-014"
+    "OA-AUDIT-014",
+    "OA-REG-089"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -4558,12 +4559,6 @@
       "rationale": "Measurement tooling and a regression guard on synthetic data: a non-safety assessment. It runs outside any session, changes no product behaviour, and the limit is Avila Labs' own, not an FAA or EUROCONTROL figure."
     },
     {
-      "id": "OA-REG-089",
-      "function": "traffic_and_safety_status_display",
-      "hazard_id": "HZ-DISPLAY-002",
-      "rationale": "A console that draws a fixed 800x600 scope in the middle of a larger display leaves most of the screen unused and the traffic crowded into a small picture, so blocks are left off or overlap; a scope drawn at a size the status rows, key row and alert list were not laid out for would cut or cover them. The size is the display's own within 800x600 to 8,192 a side, the layout is checked at three sizes, the default and every existing digest are unchanged, and a replay that is not given the size its log had does not match."
-    },
-    {
       "id": "OA-REG-081",
       "function": "offline_encounter_and_migration_evaluation",
       "register_clause": "The frame's address index and the per-cutoff buffers (the newest row of each address stamped at the frame time, the live confirmed tracks, and the two address lists the loss accounting reads) is held in sorted vectors created once at the profile's track capacity and emptied after each frame, with the order, the replaced-row count and the refusals the per-frame maps gave; a frame with more rows than the capacity, or a short column, uses the earlier map walk. `validation/oa-session-alloc-check` counts the allocator calls and bytes of each measured frame of the synthetic scale load after warm-up and fails above 10 calls or 158,500 bytes at 500 aircraft, printing the digest of every frame, track and flag.",
@@ -4580,8 +4575,8 @@
       "function": "offline_encounter_and_migration_evaluation",
       "rationale": "This measures the nuisance rate of conflict alert and terrain warning on a recorded hour, reads the frames only and changes nothing the session presents, so it has no direct runtime control effect.",
       "register_clause": "`regional-nuisance --clip FILE [--msaw]` runs the clip through the regional runtime with conflict alert on a synthetic preset (5 NM and 1,000 ft everywhere, 3 NM and 1,000 ft below 10,000 ft in a box of 0.5 degree by 0.6 degree around each of 30 airports, whose reference points are those of FAA NASR `APT_BASE.csv`, 28-day cycle effective 29 October 2026; the volumes and minima are invented for the measurement, not an FAA adaptation) and, with `--msaw`, the synthetic terrain floor, and prints after the report every conflict alert and terrain warning of the run: the count, the rate per hour per 100 aircraft, the duration distribution, the alerts under 3 s and the alerts raised within 120 s of the clearing of the previous one for the same pair or aircraft, each by class. The classes are judged on the last recorded report of each aircraft, not on the tracker, and the table prints every class rule. It changes nothing the session presents. The `nuisance` input of `.github/workflows/measure.yml` runs it on the real recorded hour; it is a report and gates nothing."
-      },
-      {
+    },
+    {
       "id": "OA-PPB-010",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
@@ -7563,7 +7558,8 @@
         "OA-FLT-064",
         "OA-DSP-130",
         "OA-FLT-065",
-        "OA-DSP-133"
+        "OA-DSP-133",
+        "OA-REG-089"
       ],
       "source_refs": [
         {
@@ -21952,6 +21948,12 @@
       "function": "migration_selector_and_rollback",
       "hazard_id": "HZ-CUTOVER-001",
       "rationale": "Engineering safety candidate: a role table longer than its fixed capacity that stopped the parser by a panic instead of a refusal could take down the process that gates a migration action. The 129th row is refused with a named error before any entry moves, wherever its id sorts; a full table of 128 rows is still accepted."
+    },
+    {
+      "id": "OA-REG-089",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "Engineering safety candidate: A console that draws a fixed 800x600 scope in the middle of a larger display leaves most of the screen unused and the traffic crowded into a small picture, so blocks are left off or overlap; a scope drawn at a size the status rows, key row and alert list were not laid out for would cut or cover them. The size is the display's own within 800x600 to 8,192 a side, the layout is checked at three sizes, the default and every existing digest are unchanged, and a replay that is not given the size its log had does not match."
     }
   ],
   "unresolved_requirement_assessments": []
