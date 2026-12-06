@@ -1047,6 +1047,24 @@ mod tests {
         );
     }
 
+    // The ADDRESS flight operation needs an aircraft address and the other flight operations do
+    // not. Mutation killed: the operation compared as not ADDRESS.
+    // REQ: OA-REG-081
+    #[test]
+    fn only_the_address_flight_operation_requires_an_address() {
+        let row = |address: &str, operation: &str| {
+            format!(
+                "v1\t2000000000\t1000000000\t1\tFLIGHT\t00000000000000000000000000000001\t{address}\tZAU\tFLIGHT\t{operation}"
+            )
+        };
+        assert_eq!(
+            parse_event_line(&row("000000", "ADDRESS")).unwrap_err(),
+            InputError::EmptyIdentity
+        );
+        assert!(parse_event_line(&row("abcdef", "ADDRESS")).is_ok());
+        assert!(parse_event_line(&row("000000", "DEPART")).is_ok());
+    }
+
     // The stack holds 32 fields exactly: 1, 31 and 32 fields are on it, in order, and 33 are not.
     // Mutation killed: the bound compared the wrong way or off by one.
     // REQ: OA-REG-081
