@@ -730,6 +730,22 @@ fn the_shadow_scan_looks_at_the_confirmed_tracks_of_other_addresses_and_only_tho
     }
 }
 
+// A confirmed track under the scanning track's own address (a state the tracker never makes) is
+// no other aircraft: it is passed over though it lies on the report. Mutation killed: `||` to `&&`
+// in the test of the scanned slot and the address.
+// REQ: OA-TRK-435
+#[test]
+fn a_confirmed_track_under_the_address_of_the_scanning_track_is_never_found() {
+    let (mut t, lon1) = three_tracks();
+    let on = scene_report(10.0, (31.0, lon1), (1_000.0, 20.0), (100.0, 0.0), 0x10_0009);
+    assert_eq!(shadow_scan(&t, 0, &on, false).first, Some(1));
+    t.key[1] = t.key[0];
+    for bounded in [true, false] {
+        let scan = shadow_scan(&t, 0, &on, bounded);
+        assert_eq!((scan.first, scan.skipped, scan.full), (None, 0, 0));
+    }
+}
+
 // REQ: OA-TRK-434
 #[test]
 fn the_scan_bounds_a_track_only_within_the_coast_limit_in_whole_seconds() {
