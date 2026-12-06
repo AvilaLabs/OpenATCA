@@ -1041,6 +1041,22 @@ mod checkpoint_tests {
         assert_eq!(block_leader(&block_spans_from_rows(&[(0, 1)]), 0), None);
     }
 
+    // A row of alert tags is made of the words `CA`, `LA`, `ALT` and `RTE` only, single-spaced, and
+    // is not empty: a callsign, a doubt tag or a word with anything added is not one.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_row_of_alert_tags_is_only_the_four_words_single_spaced() {
+        for line in ["CA", "LA", "ALT", "RTE", "CA LA", "CA LA ALT RTE", "RTE CA"] {
+            assert!(is_alert_tag_line(line), "{line}");
+        }
+        for line in [
+            "", "C", "CAA", "ACA", "CA  LA", " CA", "CA ", "ca", "UAL1", "CA UAL1", "UAL1 CA",
+            "LQ", "OLD 30", "CA LQ", "ALTS", "RT",
+        ] {
+            assert!(!is_alert_tag_line(line), "{line:?}");
+        }
+    }
+
     // Two spans are the same blocks when they hold the same rows, wherever their leader lines are.
     // REQ: OA-REG-085
     #[test]
