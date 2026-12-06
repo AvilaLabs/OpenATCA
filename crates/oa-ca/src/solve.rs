@@ -282,7 +282,7 @@ pub fn rate_bound(
 
 /// The separation nearest level of those within `moved` feet either way of `dz`, signed like `dz`.
 fn nearest_level(dz: f64, moved: f64) -> f64 {
-    oa_math::max_f64(dz.abs() - moved, 0.0).copysign(dz)
+    oa_math::copysign_canon_f64(oa_math::max_f64(dz.abs() - moved, 0.0), dz)
 }
 
 /// [`bounded_vertical_span`] when the separation `dz` is itself only known to within `moved` feet
