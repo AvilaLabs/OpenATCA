@@ -459,7 +459,7 @@ jobs:
           exe="$RUNNER_TEMP/alloc-whole-target/release/oa-whole-alloc-check"
           "$exe" --synthetic 10000 --warmup 60 --seconds 300 > "$RUNNER_TEMP/synthetic.out"
           "$exe" --clip "$CLIP" --warmup 120 --seconds 3400 > "$RUNNER_TEMP/real.out"
-          "$exe" --synthetic 500 --warmup 40 --seconds 20 > "$RUNNER_TEMP/ci.out"
+          "$exe" --synthetic 2000 --warmup 40 --seconds 10 > "$RUNNER_TEMP/ci.out"
           python3 tools/alloc_sites.py "$exe" "$RUNNER_TEMP/ci.out" --write-list "$RUNNER_TEMP/SITES.tsv" > "$RUNNER_TEMP/ci.report"
           for run in synthetic real; do
             { echo "### $run"; echo '```'; python3 tools/alloc_sites.py "$exe" "$RUNNER_TEMP/$run.out" --top 80; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
