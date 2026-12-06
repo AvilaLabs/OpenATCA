@@ -7,7 +7,9 @@
 
 use crate::reader::{AdsReport, Capture, NM_M};
 use crate::sites::SiteFit;
-use oa_track::radar::{polar_to_geodetic, radar_geom, FT_M, NONE_ALT, NONE_CODE};
+use oa_track::radar::{
+    plot_convert, polar_to_geodetic, radar_geom, RadarPlot, FT_M, NONE_ALT, NONE_CODE, NO_BIAS,
+};
 use std::collections::BTreeMap;
 
 const NS: f64 = 1e9;
@@ -34,6 +36,13 @@ pub struct LagSample {
     pub radial_m: f64,
     pub cross_m: f64,
     pub speed_mps: f64,
+    /// The offset (east, north), the velocity, the unit vector away from the radar, the slant
+    /// range, and the plot covariance the fusion uses (east-east, east-north, north-north).
+    pub off: [f64; 2],
+    pub vel: [f64; 2],
+    pub radial: [f64; 2],
+    pub range_m: f64,
+    pub cov: [f64; 3],
 }
 
 impl LagSample {
@@ -167,8 +176,33 @@ pub fn lag_samples(cap: &Capture, fits: &[SiteFit]) -> Vec<LagSample> {
         );
         let rng = sx.hypot(sy).max(1.0);
         let (rx, ry) = (sx / rng, sy / rng);
+        let plot = RadarPlot {
+            time_ns: p.time_ns,
+            range_m: p.range_nm * NM_M,
+            az_deg: az,
+            alt_ft: p.alt_ft,
+            addr: oa_track::NO_ADDR,
+            label: oa_track::NO_ADDR,
+            mode_a: p.mode_a,
+        };
+        let Ok(conv) = plot_convert(
+            g,
+            &fit.site,
+            &plot,
+            &NO_BIAS,
+            Some((h, 1.0)),
+            oa_track::NO_ADDR,
+        ) else {
+            continue;
+        };
+        let cov = conv.m.pos_cov_m2.map(f64::from);
         out.push(LagSample {
             radar: ri,
+            off: [ox, oy],
+            vel: [vx, vy],
+            radial: [rx, ry],
+            range_m: p.range_nm * NM_M,
+            cov,
             hour: p.time_ns.div_euclid(3_600_000_000_000),
             along_m: ox * ux + oy * uy,
             across_m: -ox * uy + oy * ux,
@@ -230,6 +264,145 @@ pub fn lag_report(samples: &[LagSample], fits: &[SiteFit]) -> String {
             acr,
             rad,
             cro
+        );
+    }
+    s
+}
+
+/// What a least-squares fit of one radar's offsets to a range bias, an azimuth bias and a time
+/// offset leaves. Plain data (A1).
+#[derive(Debug, Clone, Copy)]
+pub struct BiasFit {
+    pub n: usize,
+    pub range_m: f64,
+    pub az_deg: f64,
+    pub time_s: f64,
+    /// Mean of the offset's chi-square (2 degrees of freedom) before and after the fit, and the
+    /// share of them within 5.99 (the 95 % point).
+    pub chi2_raw: f64,
+    pub chi2_fit: f64,
+    pub within_raw: f64,
+    pub within_fit: f64,
+}
+
+fn chi2(o: [f64; 2], c: [f64; 3]) -> f64 {
+    let det = c[0] * c[2] - c[1] * c[1];
+    if det <= 0.0 {
+        return f64::NAN;
+    }
+    (o[0] * o[0] * c[2] - 2.0 * o[0] * o[1] * c[1] + o[1] * o[1] * c[0]) / det
+}
+
+fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |m: [[f64; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let d = det(a);
+    if d.abs() < 1e-12 {
+        return None;
+    }
+    let mut x = [0.0; 3];
+    for (k, xk) in x.iter_mut().enumerate() {
+        let mut m = a;
+        for (i, row) in m.iter_mut().enumerate() {
+            row[k] = b[i];
+        }
+        *xk = det(m) / d;
+    }
+    Some(x)
+}
+
+/// Weighted least squares of `off = range * radial + azimuth * (pi/180) * range_m * across + time * vel`
+/// over the samples, each weighted by the inverse of its own covariance.
+pub fn bias_fit(v: &[&LagSample]) -> Option<BiasFit> {
+    let (mut a, mut b) = ([[0.0f64; 3]; 3], [0.0f64; 3]);
+    for x in v {
+        let c = x.cov;
+        let det = c[0] * c[2] - c[1] * c[1];
+        if det <= 0.0 {
+            continue;
+        }
+        let w = [[c[2] / det, -c[1] / det], [-c[1] / det, c[0] / det]];
+        let across = [-x.radial[1], x.radial[0]];
+        let k = x.range_m * std::f64::consts::PI / 180.0;
+        let h = [
+            [x.radial[0], across[0] * k, x.vel[0]],
+            [x.radial[1], across[1] * k, x.vel[1]],
+        ];
+        for i in 0..3 {
+            for j in 0..3 {
+                for p in 0..2 {
+                    for q in 0..2 {
+                        a[i][j] += h[p][i] * w[p][q] * h[q][j];
+                    }
+                }
+            }
+            for p in 0..2 {
+                for q in 0..2 {
+                    b[i] += h[p][i] * w[p][q] * x.off[q];
+                }
+            }
+        }
+    }
+    let th = solve3(a, b)?;
+    let (mut r0, mut r1, mut w0, mut w1, mut n) = (0.0, 0.0, 0usize, 0usize, 0usize);
+    for x in v {
+        let across = [-x.radial[1], x.radial[0]];
+        let k = x.range_m * std::f64::consts::PI / 180.0;
+        let fit = [
+            x.radial[0] * th[0] + across[0] * k * th[1] + x.vel[0] * th[2],
+            x.radial[1] * th[0] + across[1] * k * th[1] + x.vel[1] * th[2],
+        ];
+        let c0 = chi2(x.off, x.cov);
+        let c1 = chi2([x.off[0] - fit[0], x.off[1] - fit[1]], x.cov);
+        if c0.is_nan() || c1.is_nan() {
+            continue;
+        }
+        n += 1;
+        r0 += c0;
+        r1 += c1;
+        w0 += usize::from(c0 <= 5.99);
+        w1 += usize::from(c1 <= 5.99);
+    }
+    let nf = n.max(1) as f64;
+    Some(BiasFit {
+        n,
+        range_m: th[0],
+        az_deg: th[1],
+        time_s: th[2],
+        chi2_raw: r0 / nf,
+        chi2_fit: r1 / nf,
+        within_raw: w0 as f64 / nf,
+        within_fit: w1 as f64 / nf,
+    })
+}
+
+/// The fit of each radar, and of each radar and hour.
+pub fn bias_report(samples: &[LagSample], fits: &[SiteFit]) -> String {
+    use std::fmt::Write;
+    let mut s = String::from(
+        "least-squares fit of each radar's plot offsets to a range bias, an azimuth bias and a time offset; chi-square of the offset against the plot covariance the fusion uses (2 degrees of freedom: mean 2, 95 % under 5.99 if the noise model is right):\n",
+    );
+    let mut groups: BTreeMap<(usize, Option<i64>), Vec<&LagSample>> = BTreeMap::new();
+    for x in samples {
+        groups.entry((x.radar, None)).or_default().push(x);
+        groups.entry((x.radar, Some(x.hour))).or_default().push(x);
+    }
+    for ((radar, hour), v) in &groups {
+        if v.len() < 30 {
+            continue;
+        }
+        let Some(f) = bias_fit(v) else { continue };
+        let name = fits.get(*radar).map_or("?", |f| f.name.as_str());
+        let when = hour.map_or("all".to_owned(), |h| {
+            format!("{:02}Z day {}", h.rem_euclid(24), h.div_euclid(24))
+        });
+        let _ = writeln!(
+            s,
+            "  {name:>4} {when:>14}: n {:6}  range {:7.1} m  azimuth {:7.4} deg  time {:6.2} s  |  chi2 mean {:7.2} -> {:6.2}, within 5.99 {:4.0}% -> {:4.0}%",
+            f.n, f.range_m, f.az_deg, f.time_s, f.chi2_raw, f.chi2_fit, f.within_raw * 100.0, f.within_fit * 100.0
         );
     }
     s
