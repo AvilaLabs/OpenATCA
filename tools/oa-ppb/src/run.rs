@@ -170,9 +170,8 @@ pub fn run(
         .max()
         .unwrap_or(0);
     let mut f = network_fusion(&sites)?;
-    if std::env::var_os("OA_PPB_ADOPT_OFF").is_some() {
-        fusion_set_addr_adopt(&mut f, false);
-    }
+    // The adoption is off by default: this run empties its record every `DRAIN_S` seconds.
+    fusion_set_addr_adopt(&mut f, std::env::var_os("OA_PPB_ADOPT_OFF").is_none());
     let (mut adopted, mut window_peak) = (Vec::new(), 0usize);
     let mut step = output_new_with_meas(STEP_OUT_ROWS);
     let mut all = growing_output();

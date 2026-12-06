@@ -9,20 +9,28 @@
 )]
 
 use super::addr_adopt::{
-    adopt_new_bucket, adopt_on_report, code_agrees, follow, inside_gate, note_ambiguous, record,
-    renamed, retire_ready, rows_agree, takeable, AdoptState,
+    adopt_new_bucket, adopt_on_report, code_agrees, follow, held_fresh, inside_gate,
+    note_ambiguous, record, renamed, retire_ready, rows_agree, takeable, AdoptState,
 };
-use super::tests::{make_fusion, SITE};
+use super::tests::{make_fusion as make_fusion_off, SITE};
 use super::*;
 use crate::assoc::Pair;
 use crate::fusion_params::{
-    ADOPT_ALT_FT, ADOPT_CHI2, ADOPT_LOG_MAX, ADOPT_MAX_M, ADOPT_PAIRS_MAX, ADOPT_PAIR_AGE_NS,
-    ADOPT_RENAMES_MAX, ADOPT_RUN,
+    ADOPT_ADSB_AGE_NS, ADOPT_ALT_FT, ADOPT_CHI2, ADOPT_CODE_AGE_NS, ADOPT_LOG_MAX, ADOPT_MAX_M,
+    ADOPT_PAIRS_MAX, ADOPT_PAIR_AGE_NS, ADOPT_RENAMES_MAX, ADOPT_RUN,
 };
-use crate::shell::tracker::{tracker_held_code, tracker_live};
+use crate::shell::tracker::tracker_live;
 use crate::types::{output_len, M_HAS_VEL, NO_IDENT};
+use oa_track_core::tracker_held_code;
 
 const NS: i64 = 1_000_000_000;
+
+/// A fusion with the adoption turned on, as its consumer would.
+fn make_fusion(mutate: impl Fn(&mut FusionConfig)) -> Fusion {
+    let mut f = make_fusion_off(mutate);
+    fusion_set_addr_adopt(&mut f, true);
+    f
+}
 const ADDR: u32 = 0xA1_2345;
 const CODE: u16 = 0o4321;
 
@@ -585,11 +593,11 @@ fn a_pair_retires_at_exactly_the_third_agreeing_time_and_only_when_both_tracks_a
     for k in 1..=2 {
         follow(&mut f, k * 5 * NS, R, ADDR, true);
     }
-    retire_ready(&mut f);
+    retire_ready(&mut f, 15 * NS);
     assert_eq!(state_pairs(&f).len(), 1, "two is not ready");
     follow(&mut f, 15 * NS, R, ADDR, true);
     assert_eq!(state_pairs(&f)[0].2, 3);
-    retire_ready(&mut f);
+    retire_ready(&mut f, 15 * NS);
     assert!(state_pairs(&f).is_empty());
     assert_eq!(fusion_stats(&f).adopt_retired, 0);
     assert!(fusion_adoptions(&f).is_empty());
@@ -623,13 +631,35 @@ fn the_record_keeps_its_capacity_and_counts_what_does_not_fit() {
 
 /// A live track of `key` at the test aircraft's place, holding `code`, with three reports.
 fn live_track(f: &mut Fusion, key: u32, code: u16, alt_ft: i32) {
+    live_track_at(f, key, code, alt_ft, 10.0, 0.0);
+}
+
+/// The same, with the three reports at `t0`, `t0 + 1` and `t0 + 2` seconds, `dy` metres north of
+/// the line.
+fn live_track_at(f: &mut Fusion, key: u32, code: u16, alt_ft: i32, t0: f64, dy: f64) {
     let mut out = output_new(1 << 12);
     for s in 0..3 {
-        let mut m = report(key, 10.0 + f64::from(s), 0.0, alt_ft, code);
+        let mut m = report(key, t0 + f64::from(s), dy, alt_ft, code);
         m.addr = key;
         tracker_update(&mut f.tracker, &m, &mut out);
     }
     assert!(tracker_is_confirmed(&f.tracker, key), "{key:x}");
+    if key < KEY_RADAR_BASE {
+        // An address track has had ADS-B reports, the last of them at the third.
+        note_adsb(f, key, ((t0 + 2.0) * 1e9) as i64);
+    }
+}
+
+/// The ADS-B history the fusion keeps of an address: the newest report at `t_ns`.
+fn note_adsb(f: &mut Fusion, key: u32, t_ns: i64) {
+    f.keyinfo.insert(
+        key,
+        KeyInfo {
+            last_adsb_ns: t_ns,
+            adsb_n: 3,
+            high_integrity: true,
+        },
+    );
 }
 
 /// The pair of a plot with a track: its cost, and the information the association keeps.
@@ -846,7 +876,7 @@ fn a_retired_track_leaves_no_entries_and_its_pair_is_dropped() {
     for k in 1..=3 {
         follow(&mut f, k * 5 * NS, R, ADDR, true);
     }
-    retire_ready(&mut f);
+    retire_ready(&mut f, 15 * NS);
     assert!(!tracker_has_key(&f.tracker, R));
     assert!(tracker_has_key(&f.tracker, ADDR));
     assert!(state_pairs(&f).is_empty());
@@ -864,7 +894,7 @@ fn a_retired_track_leaves_no_entries_and_its_pair_is_dropped() {
     for k in 1..=3 {
         follow(&mut g, k * 5 * NS, R, ADDR, true);
     }
-    retire_ready(&mut g);
+    retire_ready(&mut g, 15 * NS);
     assert!(tracker_has_key(&g.tracker, R));
     assert_eq!(g.stats.adopt_retired, 0);
 }
@@ -878,13 +908,15 @@ fn a_handle_at_the_base_is_a_candidate_and_an_address_track_never_is() {
     adopt_on_report(&mut f, &report(ADDR, 12.0, 0.0, 20_000, CODE));
     assert_eq!(f.stats.adopt_taken, 1);
     assert!(tracker_has_key(&f.tracker, ADDR));
-    // Another address's track at the same place, code and altitude is not a second candidate.
+    // Another address's track in the gate with the same code and altitude may be the aircraft:
+    // nothing is taken, and the refusal is counted (a formation partner's track).
     let mut g = make_fusion(|_| {});
     live_track(&mut g, R, CODE, 20_000);
     live_track(&mut g, 0xA2_0000, CODE, 20_000);
     adopt_on_report(&mut g, &report(ADDR, 12.0, 0.0, 20_000, CODE));
-    assert_eq!((g.stats.adopt_taken, g.stats.adopt_two_or_more), (1, 0));
-    assert!(tracker_has_key(&g.tracker, ADDR) && !tracker_has_key(&g.tracker, R));
+    assert_eq!((g.stats.adopt_taken, g.stats.adopt_blocked), (0, 1));
+    assert_eq!(g.stats.adopt_two_or_more, 0);
+    assert!(tracker_has_key(&g.tracker, R) && !tracker_has_key(&g.tracker, ADDR));
 }
 
 // REQ: OA-TRK-443
@@ -954,7 +986,7 @@ fn a_taken_or_retired_key_leaves_the_flagged_list_and_only_that_key() {
     for k in 1..=3 {
         follow(&mut g, k * 5 * NS, R, ADDR, true);
     }
-    retire_ready(&mut g);
+    retire_ready(&mut g, 15 * NS);
     assert_eq!(g.stats.adopt_retired, 1);
     assert_eq!(g.split.as_ref().unwrap().flagged, [OTHER]);
 }
@@ -968,7 +1000,7 @@ fn a_pair_retires_a_handle_at_the_base_and_never_an_address_key() {
     for k in 1..=3 {
         follow(&mut f, k * 5 * NS, KEY_RADAR_BASE, ADDR, true);
     }
-    retire_ready(&mut f);
+    retire_ready(&mut f, 15 * NS);
     assert_eq!(f.stats.adopt_retired, 1);
     assert!(!tracker_has_key(&f.tracker, KEY_RADAR_BASE));
     // A pair whose first key is an address track is dropped and nothing ends.
@@ -978,7 +1010,7 @@ fn a_pair_retires_a_handle_at_the_base_and_never_an_address_key() {
     for k in 1..=3 {
         follow(&mut g, k * 5 * NS, 0xA2_0000, ADDR, true);
     }
-    retire_ready(&mut g);
+    retire_ready(&mut g, 15 * NS);
     assert_eq!(g.stats.adopt_retired, 0);
     assert!(tracker_has_key(&g.tracker, 0xA2_0000) && tracker_has_key(&g.tracker, ADDR));
     assert!(state_pairs(&g).is_empty());
@@ -1085,12 +1117,291 @@ fn a_full_record_keeps_a_ready_pair_until_it_is_emptied() {
     for k in 1..=3 {
         follow(&mut f, k * 5 * NS, R, ADDR, true);
     }
-    retire_ready(&mut f);
+    retire_ready(&mut f, 15 * NS);
     assert_eq!((f.stats.adopt_retired, f.stats.adopt_log_full), (0, 1));
     assert!(tracker_has_key(&f.tracker, R));
     assert_eq!(state_pairs(&f).len(), 1);
     fusion_clear_adoptions(&mut f);
-    retire_ready(&mut f);
+    retire_ready(&mut f, 15 * NS);
     assert_eq!(f.stats.adopt_retired, 1);
     assert!(!tracker_has_key(&f.tracker, R));
+}
+
+/// The smallest `n` in `0..hi` for which `holds(n)` is false, given it holds at 0 and stays false.
+fn flips_at(hi: i32, holds: impl Fn(i32) -> bool) -> i32 {
+    assert!(holds(0) && !holds(hi));
+    let (mut lo, mut hi) = (0, hi);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if holds(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi
+}
+
+fn units_north(row: &OutRow, units: i32, cov: f32) -> Measurement {
+    let mut m = offset_report(row, 0.0, cov);
+    m.lat_e7 = row.lat_e7 + units;
+    m
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn the_gate_flips_at_chi_square_9_21_and_at_1852_metres() {
+    // Row and report covariance 100 each: chi-square d*d/200 reaches 9.21 at d = 42.92 m. The
+    // smallest offset, in units of 1e-7 degree, that leaves the gate has a chi-square above 9.21,
+    // and the one before it has not.
+    let r = row(CODE, 20_000.0);
+    let chi2 = |u: i32| {
+        let ([x, y], cov) = plot_offset(&r, &units_north(&r, u, 100.0));
+        d2_horizontal_offset(x, y, cov, [0.0; 3])
+    };
+    let n = flips_at(100_000, |u| inside_gate(&r, &units_north(&r, u, 100.0)));
+    assert!(chi2(n - 1) <= ADOPT_CHI2 && chi2(n) > ADOPT_CHI2, "{n}");
+    assert!((3_800..3_900).contains(&n), "{n}");
+    // With a huge covariance only the distance counts: the smallest offset that leaves the gate
+    // is more than 1,852 m away, and the one before it is not.
+    let dist = |u: i32| {
+        let ([x, y], _) = plot_offset(&r, &units_north(&r, u, 1.0e9));
+        x.hypot(y)
+    };
+    let n = flips_at(400_000, |u| inside_gate(&r, &units_north(&r, u, 1.0e9)));
+    assert!(dist(n - 1) <= ADOPT_MAX_M && dist(n) > ADOPT_MAX_M, "{n}");
+    assert!((165_000..168_000).contains(&n), "{n}");
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn the_altitude_slack_flips_between_300_and_301_feet() {
+    for (alt, taken) in [(20_300, 1), (20_301, 0), (19_700, 1), (19_699, 0)] {
+        let mut f = make_fusion(|_| {});
+        live_track(&mut f, R, CODE, 20_000);
+        adopt_on_report(&mut f, &report(ADDR, 12.0, 0.0, alt, CODE));
+        assert_eq!(f.stats.adopt_taken, taken, "{alt}");
+    }
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_second_track_in_the_gate_blocks_only_while_it_may_be_the_aircraft() {
+    let blocked = |setup: &dyn Fn(&mut Fusion)| {
+        let mut f = make_fusion(|_| {});
+        live_track(&mut f, R, CODE, 20_000);
+        setup(&mut f);
+        adopt_on_report(&mut f, &report(ADDR, 12.0, 0.0, 20_000, CODE));
+        (f.stats.adopt_taken, f.stats.adopt_blocked)
+    };
+    // An address track with the same code and altitude, with another discrete code, and with
+    // the same code 400 ft away: only the first blocks.
+    assert_eq!(blocked(&|f| live_track(f, 0xA2_0000, CODE, 20_000)), (0, 1));
+    assert_eq!(
+        blocked(&|f| live_track(f, 0xA2_0000, 0o1234, 20_000)),
+        (1, 0)
+    );
+    assert_eq!(blocked(&|f| live_track(f, 0xA2_0000, CODE, 20_400)), (1, 0));
+    // A radar track with no code, one with a shared code (1200) and one with no altitude cannot
+    // be told from the aircraft: they block. A radar track with the code and 400 ft away does not.
+    assert_eq!(
+        blocked(&|f| live_track(f, KEY_RADAR_BASE + 40, NO_IDENT, 20_000)),
+        (0, 1)
+    );
+    assert_eq!(
+        blocked(&|f| live_track(f, KEY_RADAR_BASE + 40, 0o1200, 20_000)),
+        (0, 1)
+    );
+    assert_eq!(
+        blocked(&|f| live_track(f, KEY_RADAR_BASE + 40, CODE, 20_400)),
+        (1, 0)
+    );
+    // A track in formation 3 km away is outside the gate and blocks nothing.
+    assert_eq!(
+        blocked(&|f| live_track_at(f, 0xA2_0000, CODE, 20_000, 10.0, 3_000.0)),
+        (1, 0)
+    );
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_held_code_counts_only_within_36_seconds_of_the_decision_on_either_side() {
+    let mut f = make_fusion(|_| {});
+    live_track(&mut f, R, CODE, 20_000);
+    // The code was given at 12.0 s.
+    let held = |f: &Fusion, now: i64| held_fresh(f, R, now);
+    assert_eq!(held(&f, 12 * NS + ADOPT_CODE_AGE_NS), Some((CODE, 0)));
+    assert_eq!(
+        held(&f, 12 * NS + ADOPT_CODE_AGE_NS + 1),
+        Some((NO_IDENT, 0))
+    );
+    assert_eq!(held(&f, 12 * NS - ADOPT_CODE_AGE_NS), Some((CODE, 0)));
+    assert_eq!(
+        held(&f, 12 * NS - ADOPT_CODE_AGE_NS - 1),
+        Some((NO_IDENT, 0))
+    );
+    assert_eq!(held_fresh(&f, 0xA9_9999, 12 * NS), None);
+    // A track whose position is newer than its code takes nothing: the stale code is unknown, so
+    // the track is a blocker and not a candidate.
+    let mut g = make_fusion(|_| {});
+    live_track(&mut g, R, CODE, 20_000);
+    let mut out = output_new(1 << 12);
+    for t in 14..=48 {
+        let mut m = report(R, f64::from(t), 0.0, 20_000, NO_IDENT);
+        m.addr = R;
+        tracker_update(&mut g.tracker, &m, &mut out);
+    }
+    adopt_on_report(&mut g, &report(ADDR, 48.0, 0.0, 20_000, CODE));
+    assert_eq!(g.stats.adopt_taken, 1, "36 s old is fresh");
+    let mut h = make_fusion(|_| {});
+    live_track(&mut h, R, CODE, 20_000);
+    for t in 14..=48 {
+        let mut m = report(R, f64::from(t), 0.0, 20_000, NO_IDENT);
+        m.addr = R;
+        tracker_update(&mut h.tracker, &m, &mut out);
+    }
+    let mut m = report(ADDR, 48.0, 0.0, 20_000, CODE);
+    m.toa_ns += 1;
+    adopt_on_report(&mut h, &m);
+    assert_eq!(h.stats.adopt_taken, 0, "36 s and a nanosecond old is not");
+}
+
+/// Two tracks of one place and code, the radar one ready to retire at 15 s after three agreeing
+/// plots at `times` (seconds).
+fn ready_pair(times: [f64; 3], t0: f64, dy_radar: f64) -> Fusion {
+    let mut f = make_fusion(|_| {});
+    live_track_at(&mut f, R, CODE, 20_000, t0, dy_radar);
+    live_track_at(&mut f, ADDR, CODE, 20_000, t0, 0.0);
+    for t in times {
+        follow(&mut f, (t * 1e9) as i64, R, ADDR, true);
+    }
+    f
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_ready_pair_retires_only_on_evidence_that_still_holds_at_the_bucket_time() {
+    // The pair's last plot at 15 s; tracks reported at 60 s, so codes are fresh around 51 s.
+    let last = 15 * NS;
+    let retired = |now: i64, adsb_at: i64, dy: f64| {
+        let mut f = ready_pair([5.0, 10.0, 15.0], 60.0, dy);
+        note_adsb(&mut f, ADDR, adsb_at);
+        retire_ready(&mut f, now);
+        (f.stats.adopt_retired, f.stats.adopt_retire_refused)
+    };
+    let at = last + ADOPT_PAIR_AGE_NS;
+    assert_eq!(retired(at, at, 0.0), (1, 0), "36 s after its last plot");
+    assert_eq!(
+        retired(at + 1, at + 1, 0.0),
+        (0, 1),
+        "and a nanosecond more is stale"
+    );
+    // The ADS-B report of the address: 15 s old is fresh, a nanosecond older is not.
+    assert_eq!(retired(at, at - ADOPT_ADSB_AGE_NS, 0.0), (1, 0));
+    assert_eq!(retired(at, at - ADOPT_ADSB_AGE_NS - 1, 0.0), (0, 1));
+    assert_eq!(retired(at, at + ADOPT_ADSB_AGE_NS, 0.0), (1, 0));
+    assert_eq!(retired(at, at + ADOPT_ADSB_AGE_NS + 1, 0.0), (0, 1));
+    // The two tracks must still lie within 1,852 m of each other.
+    assert_eq!(retired(at, at, 1_800.0), (1, 0));
+    assert_eq!(retired(at, at, 1_900.0), (0, 1));
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_ready_pair_whose_tracks_no_longer_agree_on_code_or_altitude_is_dropped() {
+    let at = 15 * NS + ADOPT_PAIR_AGE_NS;
+    for (code, alt) in [(0o1234, 20_000), (CODE, 20_400), (CODE, 20_301)] {
+        let mut f = make_fusion(|_| {});
+        live_track_at(&mut f, ADDR, CODE, 20_000, 60.0, 0.0);
+        live_track_at(&mut f, R, code, alt, 60.0, 0.0);
+        note_adsb(&mut f, ADDR, at);
+        for t in [5.0, 10.0, 15.0] {
+            follow(&mut f, (t * 1e9) as i64, R, ADDR, true);
+        }
+        retire_ready(&mut f, at);
+        assert_eq!(
+            (f.stats.adopt_retired, f.stats.adopt_retire_refused),
+            (0, 1),
+            "{code} {alt}"
+        );
+        assert!(state_pairs(&f).is_empty());
+        assert!(tracker_has_key(&f.tracker, R));
+    }
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn three_agreeing_plots_must_span_4_and_a_half_seconds() {
+    let retired = |times: [f64; 3]| {
+        let mut f = ready_pair(times, 10.0, 0.0);
+        retire_ready(&mut f, (times[2] * 1e9) as i64 + 1);
+        f.stats.adopt_retired
+    };
+    assert_eq!(retired([10.0, 12.25, 14.5]), 1, "exactly 4.5 s");
+    assert_eq!(
+        retired([10.0, 12.0, 14.499_999_999]),
+        0,
+        "a nanosecond short"
+    );
+    assert_eq!(
+        retired([10.0, 10.1, 10.2]),
+        0,
+        "one scan seen by three radars"
+    );
+    // The pair stays followed, so a later agreeing plot completes the span.
+    let mut f = ready_pair([10.0, 10.1, 10.2], 10.0, 0.0);
+    retire_ready(&mut f, 11 * NS);
+    assert_eq!(state_pairs(&f).len(), 1);
+    follow(&mut f, 15 * NS, R, ADDR, true);
+    retire_ready(&mut f, 15 * NS + 1);
+    assert_eq!(f.stats.adopt_retired, 1);
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_pair_is_not_followed_into_a_track_whose_adsb_has_stopped_or_across_more_than_1852_metres() {
+    let followed = |adsb_at: i64, plot_units_north: i32| {
+        let (mut f, pairs, mut infos) = ambiguous_world(&[(R, CODE, 20_000), (ADDR, CODE, 20_000)]);
+        note_adsb(&mut f, ADDR, adsb_at);
+        infos[0].m.lat_e7 += plot_units_north;
+        note(&mut f, 10 * NS, &pairs, &infos);
+        state_pairs(&f).len()
+    };
+    assert_eq!(followed(10 * NS + ADOPT_ADSB_AGE_NS, 0), 1);
+    assert_eq!(followed(10 * NS + ADOPT_ADSB_AGE_NS + 1, 0), 0);
+    assert_eq!(followed(10 * NS - ADOPT_ADSB_AGE_NS, 0), 1);
+    assert_eq!(followed(10 * NS - ADOPT_ADSB_AGE_NS - 1, 0), 0);
+    // The plot against the first track's row: the smallest offset that is followed no longer lies
+    // within 1,852 m of the row, and the one before it does.
+    let n = flips_at(400_000, |u| followed(12 * NS, u) == 1);
+    let (f, _, infos) = ambiguous_world(&[(R, CODE, 20_000), (ADDR, CODE, 20_000)]);
+    let _ = f;
+    let dist = |u: i32| {
+        let mut m = infos[0].m;
+        m.lat_e7 += u;
+        let ([x, y], _) = plot_offset(&infos[0].row, &m);
+        x.hypot(y)
+    };
+    assert!(dist(n - 1) <= ADOPT_MAX_M && dist(n) > ADOPT_MAX_M, "{n}");
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn the_adoption_starts_off_and_turning_it_on_again_keeps_what_it_holds() {
+    let mut f = make_fusion_off(|_| {});
+    assert!(f.adopt.is_none());
+    assert_eq!(fusion_addr_adopt_bytes(&f), 0);
+    live_track(&mut f, R, CODE, 20_000);
+    adopt_on_report(&mut f, &report(ADDR, 12.0, 0.0, 20_000, CODE));
+    assert_eq!(f.stats.adopt_taken, 0, "off, nothing is taken");
+    assert!(tracker_has_key(&f.tracker, R));
+    fusion_set_addr_adopt(&mut f, true);
+    assert!(fusion_addr_adopt_bytes(&f) > 0);
+    adopt_on_report(&mut f, &report(ADDR, 12.0, 0.0, 20_000, CODE));
+    assert_eq!(fusion_adoptions(&f).len(), 1);
+    fusion_set_addr_adopt(&mut f, true);
+    assert_eq!(fusion_adoptions(&f).len(), 1, "on again keeps the record");
+    fusion_set_addr_adopt(&mut f, false);
+    assert!(fusion_adoptions(&f).is_empty());
+    assert_eq!(fusion_addr_adopt_bytes(&f), 0);
 }

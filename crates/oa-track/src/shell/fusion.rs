@@ -559,6 +559,10 @@ pub struct FusionStats {
     pub adopt_log_full: u64,
     /// The most followed pairs, renames in one bucket and records held at one time.
     pub adopt_renames_full: u64,
+    /// Takings refused because another live track was in the gate with an agreeing or unknown
+    /// code and altitude, and retirements dropped after a recheck.
+    pub adopt_blocked: u64,
+    pub adopt_retire_refused: u64,
     pub adopt_pairs_peak: u64,
     pub adopt_renames_peak: u64,
     pub adopt_log_peak: u64,
@@ -1250,7 +1254,7 @@ fn fusion_new_profile(
         #[cfg(test)]
         brute_coarse: false,
         keyinfo: FixedMap::new(KEY_TABLE_SLOTS),
-        adopt: Some(addr_adopt::adopt_state_new()),
+        adopt: None,
         cands: Vec::with_capacity(MAX_CANDIDATES),
         next_serial: 0,
         stats,
@@ -1945,7 +1949,14 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
         f.done_bucket = bucket;
         addr_adopt::adopt_new_bucket(f);
         process_bucket(f, adsb, plots, out);
-        addr_adopt::retire_ready(f);
+        let now = adsb
+            .last()
+            .map(|m| m.toa_ns)
+            .into_iter()
+            .chain(plots.last().map(|p| p.plot.time_ns))
+            .max()
+            .unwrap_or(i64::MIN);
+        addr_adopt::retire_ready(f, now);
     }
     f.sort_a = sort_a;
     f.sort_p = sort_p;
