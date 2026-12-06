@@ -7347,6 +7347,49 @@ fn reattach_leader(
     }
 }
 
+/// Joins the leader line of each target drawn with its alert tags alone (the declutter places no
+/// block for it, but the tag row sits above the place its leader line ends at) to that row.
+fn join_tag_only_blocks(
+    list: &mut DisplayList,
+    pass: &BlockPass<'_>,
+    leaders: &mut Option<Vec<(u32, u32)>>,
+) -> Result<(), String> {
+    if pass.symbol_only.is_empty() {
+        return Ok(());
+    }
+    for (index, &address) in pass.targets.addr.iter().enumerate() {
+        if pass.symbol_only.binary_search(&address).is_err() {
+            continue;
+        }
+        let (Some((start, rows)), Some(&lat), Some(&lon)) = (
+            block_span(pass.spans, index),
+            pass.targets.lat_e7.get(index),
+            pass.targets.lon_e7.get(index),
+        ) else {
+            continue;
+        };
+        let end = start + rows;
+        let Some(center) = project(pass.projection, lat, lon) else {
+            continue;
+        };
+        if end > list.texts.x.len() {
+            continue;
+        }
+        let bounds = block_bounds(list, start, end)?;
+        let group = BlockGroup {
+            address,
+            start: u32::try_from(start).map_err(|_| "tag row start exceeds u32")?,
+            end: u32::try_from(end).map_err(|_| "tag row end exceeds u32")?,
+            center,
+            original: bounds,
+            original_lengths: [0; MAX_BLOCK_LINES],
+            taken_by: 0,
+        };
+        reattach_leader(list, leaders, pass, &group, (bounds, false));
+    }
+    Ok(())
+}
+
 /// How many of the newest lines [`join_unled_block`] looks through for the line an earlier pass drew.
 const UNLED_LEADER_LOOKBACK: usize = 64;
 
@@ -7558,6 +7601,7 @@ fn declutter_blocks(
             ..group
         });
     }
+    join_tag_only_blocks(list, pass, &mut leaders)?;
     let updated_groups_len = updated_groups.len();
     *cached_groups = updated_groups;
     grid.spare_placed = std::mem::replace(&mut grid.prev_placed, placed);
@@ -12410,6 +12454,116 @@ mod tests {
     #[test]
     fn a_block_drawn_on_its_symbol_gets_a_leader_line_when_it_moves_away() {
         moved_blocks_are_joined_to_their_symbols(0, 0, 100);
+    }
+
+    // A target drawn with its alert tag alone (symbol only) has no block for the declutter to place,
+    // but its tag sits above the place its leader line ends at; the leader is joined to the tag.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_target_drawn_with_a_tag_alone_has_its_leader_line_end_at_the_tag() {
+        use oa_display::core::list::{list_new, ListCaps};
+        use oa_display::core::project::projection_new;
+        use oa_display::core::traffic::{
+            block_leader, build_traffic_marked, caps_add, targets_new, targets_push, traffic_caps,
+            AlertState, BlockAlertMark, BlockMarks, Target, TrafficBlockDetail, TrafficBlockPolicy,
+            TrafficGround, IDENT_UNKNOWN, NO_IDENT, NO_REACQ, NO_U16,
+        };
+        let projection = projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 104)
+            .expect("synthetic 180 NM view");
+        let mut targets = targets_new(1).expect("a target slot");
+        targets_push(
+            &mut targets,
+            &Target {
+                lat_e7: 410_000_000,
+                lon_e7: -870_000_000,
+                alt_ft: oa_display::core::traffic::NO_ALT,
+                addr: 0x123456,
+                ident_age_s: u32::MAX,
+                r95_m: f32::NAN,
+                trail: [(0, 0); oa_display::core::traffic::MAX_TRAIL],
+                callsign: [0; 8],
+                track_ddeg: NO_U16,
+                gs_dkt: NO_U16,
+                reacq_age_s: NO_REACQ,
+                meas_age_s: 0,
+                ident: NO_IDENT,
+                flags: 0,
+                vrate_fpm: 0,
+                trail_len: 0,
+                ident_state: IDENT_UNKNOWN,
+            },
+        )
+        .expect("well-formed target");
+        let style = DEFAULT_STYLE;
+        let empty = ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 0,
+            text_bytes: 0,
+        };
+        let caps = caps_add(&traffic_caps(1, &style).expect("capacity"), &empty).expect("caps");
+        let mut list = list_new(caps).expect("bounded display list");
+        let mut spans = oa_display::core::traffic::block_spans_new(1);
+        let policy = [TrafficBlockPolicy {
+            address: 0x123456,
+            detail: TrafficBlockDetail::SymbolOnly,
+            flight_callsign: None,
+            ground: TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
+            owner_unit: None,
+        }];
+        let alerts = [BlockAlertMark {
+            address: 0x123456,
+            conflict: AlertState::Acknowledged,
+            terrain: AlertState::None,
+            altitude: AlertState::None,
+            route: AlertState::None,
+        }];
+        build_traffic_marked(
+            &mut list,
+            &projection,
+            &oa_geo::wgs84(),
+            &targets,
+            &style,
+            &mut spans,
+            &BlockMarks {
+                policy: Some(&policy),
+                alerts: &alerts,
+                ..BlockMarks::default()
+            },
+        )
+        .expect("traffic render");
+        let columns = targets_columns(&targets);
+        let symbol_only = [0x123456];
+        let pass = BlockPass {
+            projection: &projection,
+            targets: &columns,
+            symbol_only: &symbol_only,
+            spans: &spans,
+            obstacle_start: None,
+            keep_out: (0, 0),
+        };
+        let (start, rows) = block_span(&spans, 0).expect("the tag row");
+        let tag = block_bounds(&list, start, start + rows).expect("tag bounds");
+        let row = block_leader(&spans, 0).expect("a leader line");
+        let gap_to_tag = |list: &DisplayList| {
+            let gap = |p: i32, lo: i32, hi: i32| f64::from((lo * 16 - p).max(p - hi * 16).max(0));
+            oa_math::hypot(
+                gap(list.lines.x1[row], tag.x0, tag.x1),
+                gap(list.lines.y1[row], tag.y0, tag.y1),
+            ) / 16.0
+        };
+        assert!(
+            gap_to_tag(&list) > 8.0,
+            "drawn first, the leader ends away from the tag"
+        );
+        join_tag_only_blocks(&mut list, &pass, &mut None).expect("joined");
+        assert!(gap_to_tag(&list) <= 1.0, "the leader ends at the tag");
     }
 
     // A block the declutter leaves where it was drawn is joined too when its leader line does not
