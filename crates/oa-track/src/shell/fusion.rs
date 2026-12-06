@@ -4125,6 +4125,7 @@ struct RejectCounts {
     evidence_evicted: u64,
     explained_runs: u64,
     flag_cleared_explained: u64,
+    explain_cap_hit: u64,
 }
 
 /// What the radars-split detector has counted. All zero while it is off.
@@ -4192,6 +4193,9 @@ pub struct SplitStats {
     /// Raised flags cleared because the rejected-plot evidence holding them was dropped as
     /// explained by another track.
     pub reject_flag_cleared_explained: u64,
+    /// Applied plots for which more than `EXPLAIN_MAX` (4) other tracks held a fresh run of the
+    /// radar, so the rest were not looked at.
+    pub reject_explain_cap_hit: u64,
 }
 
 /// Turns the radars-split detector ([`crate::radar_split`]) on or off. On, it raises
@@ -4280,6 +4284,7 @@ pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
             reject_evidence_evicted: s.rejects.evidence_evicted,
             reject_explained_runs: s.rejects.explained_runs,
             reject_flag_cleared_explained: s.rejects.flag_cleared_explained,
+            reject_explain_cap_hit: s.rejects.explain_cap_hit,
         })
 }
 
@@ -4444,14 +4449,23 @@ fn explain_evidence(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
     let Some(st) = f.split.as_ref().filter(|_| seen) else {
         return;
     };
-    // The tracks whose run of this radar still stands (the first few; each plot looks again).
+    // The tracks whose run of this radar still stands: the first `EXPLAIN_MAX`, and whether there
+    // were more.
     let mut near = [NO_ADDR; EXPLAIN_MAX];
-    let others = st
-        .evidence
-        .iter()
-        .filter(|(k, ev)| **k != key && ev.has_fresh_run(radar16, p.time_ns));
-    for (slot, (k, _)) in near.iter_mut().zip(others) {
-        *slot = *k;
+    let over = {
+        let mut holders = st
+            .evidence
+            .iter()
+            .filter(|(k, ev)| **k != key && ev.has_fresh_run(radar16, p.time_ns))
+            .map(|(k, _)| *k);
+        for slot in &mut near {
+            let Some(k) = holders.next() else { break };
+            *slot = k;
+        }
+        holders.next().is_some()
+    };
+    if let Some(st) = f.split.as_mut().filter(|_| over) {
+        st.rejects.explain_cap_hit = st.rejects.explain_cap_hit.saturating_add(1);
     }
     for other in near.into_iter().filter(|k| *k != NO_ADDR) {
         let Some(([east, north], cov)) = plot_offset_from(f, other, radar, p) else {
