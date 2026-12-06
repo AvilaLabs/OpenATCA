@@ -925,6 +925,52 @@ fn set_last(t: &mut Tracker, slot: usize, ns: i64) {
     t.newest_update_ns = t.newest_update_ns.max(ns);
 }
 
+/// The Mode 3/A code a live track holds ([`NO_IDENT`] if none) and its conflict level (nonzero
+/// when same-time sources disagreed). `None` if there is no such track.
+pub fn tracker_held_code(t: &Tracker, key: u32) -> Option<(u16, u8)> {
+    let slot = lookup(t, key).filter(|&s| col(&t.state, s, FREE) != FREE)?;
+    Some((
+        col(&t.ident, slot, NO_IDENT),
+        col(&t.ident_conflict, slot, 0),
+    ))
+}
+
+/// Gives the live track of `old` the key `new`, keeping everything else about it (its filters,
+/// confirmation, ring, clock marks and output history). Returns false, changing nothing, when
+/// there is no track of `old`, when `new` is [`NO_ADDR`] or already keys a track (an address with
+/// a live track is never taken), or when `old` is not a radar handle (an address keeps its key).
+pub fn tracker_rekey(t: &mut Tracker, old: u32, new: u32) -> bool {
+    if new == NO_ADDR || old < RADAR_KEY_BASE || old == NO_ADDR || lookup(t, new).is_some() {
+        return false;
+    }
+    let Some(pos) = find_pos(t, old) else {
+        return false;
+    };
+    let Some(slot) = t.index.get(pos).copied().map(|s| s as usize) else {
+        return false;
+    };
+    if col(&t.state, slot, FREE) == FREE {
+        return false;
+    }
+    index_remove(t, pos);
+    put(&mut t.key, slot, new);
+    index_insert(t, new, slot as u32);
+    true
+}
+
+/// Ends the live track of `key` without a reason of its own: it is logged as dropped. The caller
+/// keeps the record of why (the fusion layer's adoption record). Returns whether there was one.
+pub fn tracker_retire(t: &mut Tracker, key: u32) -> bool {
+    let Some(slot) = lookup(t, key) else {
+        return false;
+    };
+    if col(&t.state, slot, FREE) == FREE {
+        return false;
+    }
+    end_track(t, slot, END_DROPPED);
+    true
+}
+
 /// Sets the expected update interval of the track of `key` to `ns` (it coasts after
 /// `coast_after_intervals` of them); `ns <= 0` returns it to the configured one. Returns whether
 /// there is such a track.
@@ -5856,6 +5902,99 @@ mod tests {
             tracker_update(&mut t, &at(second, 0, 100.0), &mut out);
         }
         (t, out)
+    }
+
+    // REQ: OA-TRK-443
+    #[test]
+    fn a_radar_handle_is_rekeyed_to_a_free_address_and_nothing_else_is() {
+        let handle = RADAR_KEY_BASE + 7;
+        let mut t = tracker_new(&DEFAULT_CONFIG).unwrap();
+        let mut out = output_new(DEFAULT_CONFIG.out_capacity);
+        for second in 0..3 {
+            let m = Measurement {
+                addr: handle,
+                ident: 0o4321,
+                ..at(second, 0, 100.0)
+            };
+            tracker_update(&mut t, &m, &mut out);
+        }
+        assert!(tracker_is_confirmed(&t, handle));
+        assert_eq!(tracker_held_code(&t, handle), Some((0o4321, 0)));
+        assert_eq!(tracker_held_code(&t, ADDR), None);
+        // An address that has a track, no key, a key that is not a radar handle and a handle with
+        // no track are all refused, and change nothing.
+        let mut other = Measurement {
+            addr: ADDR,
+            ..at(0, 0, 100.0)
+        };
+        tracker_update(&mut t, &other, &mut out);
+        assert!(!tracker_rekey(&mut t, handle, ADDR));
+        assert!(!tracker_rekey(&mut t, handle, NO_ADDR));
+        assert!(!tracker_rekey(&mut t, ADDR, 0xABC999));
+        assert!(!tracker_rekey(&mut t, RADAR_KEY_BASE + 8, 0xABC999));
+        assert!(!tracker_rekey(&mut t, NO_ADDR, 0xABC999));
+        // A track keyed exactly at the base is a radar handle and may be rekeyed.
+        let base = Measurement {
+            addr: RADAR_KEY_BASE,
+            ..at(0, 0, 100.0)
+        };
+        tracker_update(&mut t, &base, &mut out);
+        assert!(tracker_rekey(&mut t, RADAR_KEY_BASE, 0xABC998));
+        assert!(tracker_retire(&mut t, 0xABC998));
+        assert!(tracker_has_key(&t, handle) && tracker_has_key(&t, ADDR));
+        // The one that is allowed: the handle's track is the address's, with its history.
+        assert!(tracker_rekey(&mut t, handle, 0xABC999));
+        assert!(!tracker_has_key(&t, handle));
+        assert!(tracker_is_confirmed(&t, 0xABC999));
+        assert_eq!(tracker_held_code(&t, 0xABC999), Some((0o4321, 0)));
+        assert_eq!(
+            {
+                let c = tracker_counts(&t);
+                c.0 + c.1
+            },
+            2
+        );
+        // A report of the new key updates that track, and another address still has its own.
+        other.addr = 0xABC999;
+        other.toa_ns += 3 * S;
+        tracker_update(&mut t, &other, &mut out);
+        assert_eq!(
+            {
+                let c = tracker_counts(&t);
+                c.0 + c.1
+            },
+            2
+        );
+        assert!(out.addr.contains(&0xABC999));
+        // The old key is free again: it starts a new tentative track.
+        let again = Measurement {
+            addr: handle,
+            ..at(10, 0, 100.0)
+        };
+        tracker_update(&mut t, &again, &mut out);
+        assert!(tracker_has_key(&t, handle));
+        assert_eq!(
+            {
+                let c = tracker_counts(&t);
+                c.0 + c.1
+            },
+            3
+        );
+    }
+
+    // REQ: OA-TRK-443
+    #[test]
+    fn a_retired_track_is_logged_as_dropped_and_its_key_is_free() {
+        let (mut t, _out) = run_at(&DEFAULT_CONFIG, &[0, 1, 2]);
+        assert!(tracker_is_confirmed(&t, ADDR));
+        assert!(!tracker_retire(&mut t, ADDR + 1));
+        assert!(tracker_retire(&mut t, ADDR));
+        assert!(!tracker_retire(&mut t, ADDR));
+        assert!(!tracker_has_key(&t, ADDR));
+        assert_eq!(tracker_counts(&t).0, 0);
+        assert_eq!(tracker_stats(&t).ended[usize::from(END_DROPPED)], 1);
+        assert_eq!(tracker_log(&t).addr, vec![ADDR]);
+        assert_eq!(tracker_log(&t).reason, vec![END_DROPPED]);
     }
 
     /// Tentative tracks that ran out of window: ended by the sweep or restarted by a report.
