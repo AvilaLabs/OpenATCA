@@ -190,11 +190,40 @@ pub fn render_work_charge(l: &DisplayList, spec: &FrameSpec) -> Result<u128, Ren
         .fold(0u128, |sum, n| sum.saturating_add(u128::from(*n)));
     let charged = pixels * 2
         + rows * (MAX_LAYERS as u128 + 16)
-        + (l.rects.x0.len() as u128) * pixels
+        + rect_pixels(l, spec)
         + (l.circles.x.len() as u128) * (axis * 64 + 128)
         + (l.lines.x0.len() as u128 + poly_visits) * (axis * 2 + 128)
         + text_visits * MAX_GLYPH_STROKES as u128 * (axis * 2 + 128);
     Ok(charged)
+}
+
+/// The pixels the rectangles of `l` can write in a frame of `spec`: each one's area as
+/// [`fill_rect`] clips it to the frame, so a 16-pixel marker costs what it covers and not the whole
+/// frame (a scope of thousands of markers at 3840x2160 would otherwise be refused for a bound far
+/// above what is drawn). A table that is not the same length in every column charges what the
+/// shortest holds plus the full frame for each row beyond it, which [`rasterize`] refuses anyway.
+fn rect_pixels(l: &DisplayList, spec: &FrameSpec) -> u128 {
+    let (w, h) = (i64::from(spec.width), i64::from(spec.height));
+    let r = &l.rects;
+    let shared = r.x0.len().min(r.y0.len()).min(r.x1.len()).min(r.y1.len());
+    let extra = (r.x0.len().max(r.y0.len()).max(r.x1.len()).max(r.y1.len()) - shared) as u128;
+    let mut sum = extra * u128::from(spec.width) * u128::from(spec.height);
+    for i in 0..shared {
+        let (Some(&x0), Some(&y0), Some(&x1), Some(&y1)) =
+            (r.x0.get(i), r.y0.get(i), r.x1.get(i), r.y1.get(i))
+        else {
+            continue;
+        };
+        let (x0, y0, x1, y1) = (i64::from(x0), i64::from(y0), i64::from(x1), i64::from(y1));
+        let left = ((x0.min(x1) + 8) >> 4).max(0);
+        let right = ((x0.max(x1) + 8) >> 4).min(w);
+        let top = ((y0.min(y1) + 8) >> 4).max(0);
+        let bottom = ((y0.max(y1) + 8) >> 4).min(h);
+        if left < right && top < bottom {
+            sum += u128::try_from((right - left) * (bottom - top)).unwrap_or(0);
+        }
+    }
+    sum
 }
 
 /// Refuses a charge above [`MAX_RENDER_WORK`]; the charge equal to it is accepted.
@@ -2266,6 +2295,64 @@ mod tests {
                 if requested == MAX_RENDER_WORK + 1 && limit == MAX_RENDER_WORK
         ));
         assert_eq!(MAX_RENDER_WORK, 1 << 34);
+    }
+
+    // The charge for rectangles is the pixels each can write in the frame, as `fill_rect` clips
+    // it: a marker is its own area, the part off the frame is not charged, a frame-sized one is
+    // the frame, and a reversed pair of corners is the same rectangle.
+    // Derivation: corners are in 1/16 pixel and a pixel is filled by `(v + 8) >> 4`, so (10, 10)
+    // to (26, 26) is from pixel 1 to pixel 2 on each axis, which is one pixel, and (0, 0) to
+    // (256, 256) is 16 by 16.
+    // REQ: OA-DSP-053
+    #[test]
+    fn rectangles_are_charged_the_pixels_they_cover_in_the_frame() {
+        let spec = FrameSpec {
+            width: 100,
+            height: 50,
+            stride: 400,
+        };
+        let charge = |rects: &[(i32, i32, i32, i32)]| {
+            let mut l = list_new(big()).unwrap();
+            for &(x0, y0, x1, y1) in rects {
+                push_rect(&mut l, (x0, y0), (x1, y1), 1, 0).unwrap();
+            }
+            rect_pixels(&l, &spec)
+        };
+        assert_eq!(charge(&[]), 0);
+        assert_eq!(charge(&[(0, 0, 256, 256)]), 16 * 16);
+        assert_eq!(charge(&[(256, 256, 0, 0)]), 16 * 16);
+        assert_eq!(charge(&[(10, 10, 26, 26)]), 1);
+        assert_eq!(charge(&[(0, 0, 100 * 16, 50 * 16)]), 100 * 50);
+        // Past the frame on every side is clipped to it, and wholly off the frame is nothing.
+        assert_eq!(charge(&[(-5000, -5000, 5000 * 16, 5000 * 16)]), 100 * 50);
+        assert_eq!(charge(&[(2000 * 16, 0, 2100 * 16, 256)]), 0);
+        assert_eq!(charge(&[(0, -256, 256, 0)]), 0);
+        assert_eq!(charge(&[(98 * 16, 48 * 16, 110 * 16, 60 * 16)]), 4);
+        // Rectangles add, and a thousand markers are far under the frame's charge each.
+        assert_eq!(charge(&[(0, 0, 256, 256), (0, 0, 256, 256)]), 2 * 256);
+        let markers: Vec<_> = (0..60).map(|i| (i * 16, 0, i * 16 + 256, 256)).collect();
+        assert_eq!(charge(&markers), 60 * 256);
+    }
+
+    // The frame's whole charge counts the rectangle pixels once, not once per rectangle per
+    // frame pixel: sixty markers at 3840x2160 are charged their area.
+    // REQ: OA-DSP-053
+    #[test]
+    fn many_markers_on_a_large_frame_are_charged_their_area() {
+        let spec = FrameSpec {
+            width: 3840,
+            height: 2160,
+            stride: 3840 * 4,
+        };
+        let mut l = list_new(big()).unwrap();
+        let empty = render_work_charge(&l, &spec).unwrap();
+        for i in 0..60 {
+            push_rect(&mut l, (i * 256, 0), (i * 256 + 256, 256), 1, 0).unwrap();
+        }
+        let with = render_work_charge(&l, &spec).unwrap();
+        // 60 rows of the table at (layers + 16) each, and 60 markers of 256 pixels.
+        assert_eq!(with - empty, 60 * (MAX_LAYERS as u128 + 16) + 60 * 256);
+        assert!(with < MAX_RENDER_WORK);
     }
 
     // REQ: OA-DSP-053
