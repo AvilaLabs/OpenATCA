@@ -8,19 +8,41 @@
 //!
 //! # Definitions
 //!
-//! * **Frame period.** The expected update period is the scorecard's own scoring step
-//!   ([`crate::track_score::ScoreParams::step_ns`], 6 s by default). One scoring time of an
-//!   aircraft is one expected period.
+//! * **Frame period.** The scoring step ([`crate::track_score::ScoreParams::step_ns`], 6 s by
+//!   default) is the grid of the truth and of the long-gap count (R3); R2 uses the MI of each
+//!   service.
 //! * **Position RMS per flight (R4).** For each aircraft tracked at least once, the root of the
 //!   mean squared horizontal error over the scoring times it is tracked (the scorer's pooled
 //!   errors, so gated at the claim gate). The report gives the share of such flights at or below
 //!   each limit, and the p50, p95 and maximum of the per-flight RMS. Flights never tracked are not
 //!   in it (they are `never_tracked`).
-//! * **Probability of update per flight (R2).** Updated periods over expected periods. A period
-//!   (the scoring time `t` and the step before it, `(t - step, t]`) is updated when the aircraft's
-//!   primary track published a row in it that is not a fixed-rate tick. Limit: at least 97% per
-//!   flight; the pass needs every flight to meet it (R22: a flight below it is investigated). The
-//!   data-age condition of R2 is not applied.
+//! * **Probability of update per flight (R2).** The MI method of ESASSP Ed 1.3 Vol 1 §4.2.2.1.1
+//!   (pp. 48-50), assessed for two services, each with its own measurement interval (MI, §4.2.1,
+//!   limited by R1): 5 NM at 6 s (R1 recommended) and 3 NM at 5 s (R1 mandatory).
+//!   - *Coverage (§4.1.3.1, §4.2.2.1.1 "entirely located within the CAV").* A scoring time of a
+//!     flight is inside the MI cover when a radar whose scan period is at most the MI covers it
+//!     (the caller's [`Detection`]s: a plot of that radar within one of its periods of the time).
+//!     A portion counts (NT) only when it lies inside one run of such times. Times outside are
+//!     reported apart with the periods of the radars that do cover them. With no detections
+//!     given every time is inside the cover.
+//!   - *Portions (§4.2.2.1.1, Figure 7 and the note on p. 51).* The flight's trajectory is cut
+//!     into portions of one MI, centred on the flight's first target report: portion `j` is
+//!     `[t0 - MI/2 + j MI, t0 - MI/2 + (j + 1) MI)`, `t0` the first report (the first covered time
+//!     when there is none). A report on a boundary belongs to the portion that starts there.
+//!   - *Updated (NR).* A portion with at least one valid target report. A report is a non-tick row
+//!     of any track that claims the flight at the scoring time whose period `(t - step, t]`
+//!     holds the row; each report counts once, so a supernumerary track (§4.1.7.4) adds nothing
+//!     and the track that updated counts, not the nearest. A coasted row is not a new
+//!     measurement and is not a report; the figure with coasted rows counted is printed apart,
+//!     marked for information (§4.1.7.1 leaves their validity to local rules).
+//!   - *Short flights (Eq. 1 and 2).* NT of 100 or more: PU = NR / NT. Fewer: PU = 1 - (NT - NR)
+//!     / 100, at least 0. A flight with NT of 0 has no expected period and is not in the count.
+//!   - Limit: at least 97% per flight; the pass needs every flight to meet it (R22: a flight
+//!     below it is investigated). The data-age condition of R2 (global only) is not applied.
+//!   - *Ceiling.* The share of flights that could pass at all: PU with every portion holding a
+//!     detection of any radar counted as updated.
+//!   - *Warm-up.* Scoring times in the first `warmup_ns` of the run are not scored for R2 and R3
+//!     (no system starts at a recording's first second).
 //! * **Long gaps (R3).** Positions are the updated periods of a flight. A position follows a long
 //!   gap when the time since the flight's previous updated period exceeds `3` periods. The first
 //!   position of a flight, and the first after a hole in the truth, has no predecessor and is not
@@ -66,6 +88,13 @@ pub const LONG_GAP_PERIODS: i64 = 3;
 pub const RMS_LIMITS_M: [f64; 4] = [300.0, 500.0, 210.0, 350.0];
 /// R2: probability of update per flight, at least 97%.
 pub const PU_MIN: f64 = 0.97;
+/// Short-flight rule (§4.2.2.1.1): under this many portions PU is `1 - (NT - NR) / 100` (Eq. 2).
+pub const PU_SHORT_PORTIONS: u64 = 100;
+/// The services R2 is assessed for: name and measurement interval, ns. 5 NM: R1 recommended 6 s;
+/// 3 NM: R1 mandatory 5 s (docs/BENCHMARKS.md 3.1).
+pub const SERVICES: [(&str, i64); 2] = [("5 NM", 6_000_000_000), ("3 NM", 5_000_000_000)];
+/// Distinct covering-radar periods listed for the points outside a cover.
+pub const OUTSIDE_PERIODS: usize = 4;
 /// R3: share of positions after a long gap, at most 0.5%.
 pub const LONG_GAP_MAX: f64 = 0.005;
 /// R20: falsely confirmed tracks near a true track per hour, 3 NM and 5 NM.
@@ -88,6 +117,16 @@ pub struct TruthIdent {
     pub addr: u32,
 }
 
+/// A radar plot matched to truth aircraft `id` at `t_ns` (within the claim gate), with the scan
+/// period of the radar that made it. The scorer's cover and ceiling come from these. Plain data
+/// (A1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Detection {
+    pub id: u32,
+    pub t_ns: i64,
+    pub period_ns: i64,
+}
+
 /// One truth aircraft at one scoring time. Plain data (A1).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GridPt {
@@ -99,12 +138,41 @@ pub(crate) struct GridPt {
     pub dist_m: f64,
     /// First sample of a life segment of the aircraft.
     pub seg_start: bool,
+    /// The keys claiming the aircraft at this time, `claimants[cl_lo..cl_hi]`.
+    pub cl_lo: usize,
+    pub cl_hi: usize,
+}
+
+/// R2 for one service. Plain data (A1).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PuService {
+    /// Measurement interval, seconds.
+    pub mi_s: f64,
+    /// Flights with at least one portion in the cover.
+    pub flights: u64,
+    /// Of those, flights under [`PU_SHORT_PORTIONS`] portions (Eq. 2).
+    pub short_flights: u64,
+    /// Portions in the cover and portions updated, all flights.
+    pub nt: u64,
+    pub nr: u64,
+    pub pu_min: f64,
+    /// Share of flights at or above [`PU_MIN`].
+    pub meeting: f64,
+    /// The same with coasted rows counted as updates (for information).
+    pub coasted_meeting: f64,
+    /// Share of flights whose ceiling reaches [`PU_MIN`]; meaningful with a cover.
+    pub ceiling_meeting: f64,
+    /// Scoring times outside the cover: with a slower radar covering, by period (ns, count), and
+    /// with none; counts past [`OUTSIDE_PERIODS`] distinct periods are in `outside_other`.
+    pub outside_slower: [(i64, u64); OUTSIDE_PERIODS],
+    pub outside_other: u64,
+    pub outside_none: u64,
 }
 
 /// The ESASSP metrics of one run. Plain data (A1).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Esassp {
-    /// Expected update period, seconds.
+    /// Scoring step, seconds (the grid of R3).
     pub period_s: f64,
     /// Scored span, hours.
     pub hours: f64,
@@ -115,11 +183,10 @@ pub struct Esassp {
     pub rms_max: f64,
     /// Share of flights at or below each of [`RMS_LIMITS_M`].
     pub rms_within: [f64; 4],
-    /// Flights with at least one expected period.
-    pub pu_flights: u64,
-    pub pu_min: f64,
-    /// Share of flights at or above [`PU_MIN`].
-    pub pu_meeting: f64,
+    /// R2 for each of [`SERVICES`].
+    pub pu: [PuService; 2],
+    /// Whether detections were given (a cover and a ceiling exist).
+    pub cover_known: bool,
     pub gap_positions: u64,
     pub gap_long: u64,
     pub false_near_3nm: u64,
@@ -166,7 +233,7 @@ impl Esassp {
         let rate_ok = |n: u64, lim: f64| n == 0 || per_h(n) <= lim;
         let mut s = format!(
             "  ESASSP (EUROCONTROL-SPEC-0147 ed 1.3, limits as in docs/BENCHMARKS.md 3.1), \
-             expected update period {:.0} s (the scoring step), span {:.4} h\n",
+             scoring step {:.0} s, span {:.4} h\n",
             self.period_s, self.hours
         );
         s += &format!(
@@ -181,15 +248,51 @@ impl Esassp {
                 verdict(self.rms_flights == 0 || *w >= 1.0)
             );
         }
-        s += &format!(
-            "    probability of update per flight (R2), {} flights: lowest {:.2}%, \
-             {:.1}% of flights at or above {:.0}% (limit all flights) {}\n",
-            self.pu_flights,
-            self.pu_min * 100.0,
-            self.pu_meeting * 100.0,
-            PU_MIN * 100.0,
-            verdict(self.pu_flights == 0 || self.pu_meeting >= 1.0)
-        );
+        for ((name, _), v) in SERVICES.iter().zip(&self.pu) {
+            s += &format!(
+                "    probability of update per flight (R2) at {name} (MI {:.0} s, Ed 1.3 \
+                 4.2.2.1.1), {} flights ({} under {PU_SHORT_PORTIONS} portions, Eq. 2): lowest \
+                 {:.2}%, {:.1}% of flights at or above {:.0}% (limit all flights) {}\n",
+                v.mi_s,
+                v.flights,
+                v.short_flights,
+                v.pu_min * 100.0,
+                v.meeting * 100.0,
+                PU_MIN * 100.0,
+                verdict(v.flights == 0 || v.meeting >= 1.0)
+            );
+            s += &format!(
+                "      portions updated {} of {} in the MI cover; coasted rows are not updates\n",
+                v.nr, v.nt
+            );
+            if self.cover_known {
+                let mut out = String::new();
+                for (p, n) in v.outside_slower.iter().filter(|(_, n)| *n > 0) {
+                    out += &format!("{:.1} s radars {n}, ", *p as f64 / 1e9);
+                }
+                s += &format!(
+                    "      outside the MI cover: {}{} covered only by {}no radar {}\n",
+                    v.outside_slower.iter().map(|x| x.1).sum::<u64>()
+                        + v.outside_other
+                        + v.outside_none,
+                    " scoring times,",
+                    out,
+                    v.outside_none
+                );
+                s += &format!(
+                    "      per-flight ceiling (flights that could pass at all): {:.1}%\n",
+                    v.ceiling_meeting * 100.0
+                );
+            } else {
+                s += "      no detections given: every scoring time counts as inside the cover\n";
+            }
+            s += &format!(
+                "      for information, coasted rows counted as updates: {:.1}% of flights at or \
+                 above {:.0}%\n",
+                v.coasted_meeting * 100.0,
+                PU_MIN * 100.0
+            );
+        }
         let g = share(self.gap_long, self.gap_positions);
         s += &format!(
             "    long gaps (R3): {} of {} positions follow a gap over {LONG_GAP_PERIODS} periods \
@@ -254,17 +357,6 @@ impl Esassp {
     }
 }
 
-/// Whether `ix` (a key's rows in time order) has a non-tick row in `(lo, hi]`.
-fn updated_in(out: &TrackOutput, ix: &[usize], lo: i64, hi: i64) -> bool {
-    let at = |r: usize| out.t_ns.get(r).copied().unwrap_or(i64::MAX);
-    let a = ix.partition_point(|&r| at(r) <= lo);
-    let b = ix.partition_point(|&r| at(r) <= hi);
-    ix.get(a..b)
-        .unwrap_or(&[])
-        .iter()
-        .any(|&r| out.flags.get(r).is_some_and(|f| f & O_TICK == 0))
-}
-
 /// The latest row of `ix` at or before `t`.
 fn row_at(out: &TrackOutput, ix: &[usize], t: i64) -> Option<usize> {
     let k = ix.partition_point(|&r| out.t_ns.get(r).is_some_and(|&rt| rt <= t));
@@ -287,6 +379,269 @@ pub(crate) struct Inputs<'a> {
     /// Tracks alive and never claiming, with their closest approach to any truth, metres.
     pub false_tracks: &'a [(u32, f64)],
     pub span_ns: i64,
+    /// The keys claiming each grid point (`GridPt::cl_lo..cl_hi`).
+    pub claimants: &'a [u32],
+    /// Radar plots matched to truth aircraft; empty when not known.
+    pub detections: &'a [Detection],
+    /// Scoring times before this are not scored for R2 and R3.
+    pub warm_end_ns: i64,
+}
+
+/// Radar periods above this are not considered by the cover.
+const MAX_PERIOD_NS: i64 = 30_000_000_000;
+
+/// The events of one flight's R2: report times (non-tick rows of the claimants), coasted-inclusive
+/// times, and per grid point whether it was updated.
+struct Events {
+    reports: Vec<i64>,
+    with_coasted: Vec<i64>,
+    updated: Vec<bool>,
+}
+
+/// The rows of every key claiming each point of `pts` in the point's period `(t - step, t]`.
+fn claimant_events(i: &Inputs, pts: &[&GridPt]) -> Events {
+    let mut ev = Events {
+        reports: Vec::new(),
+        with_coasted: Vec::new(),
+        updated: vec![false; pts.len()],
+    };
+    for (n, g) in pts.iter().enumerate() {
+        if g.t_ns < i.warm_end_ns {
+            continue;
+        }
+        let lo = g.t_ns.saturating_sub(i.step_ns);
+        for key in i.claimants.get(g.cl_lo..g.cl_hi).unwrap_or(&[]) {
+            let ix = i.keys.get(key).map_or(&[][..], Vec::as_slice);
+            let at = |r: usize| i.out.t_ns.get(r).copied().unwrap_or(i64::MAX);
+            let a = ix.partition_point(|&r| at(r) <= lo);
+            let b = ix.partition_point(|&r| at(r) <= g.t_ns);
+            for &r in ix.get(a..b).unwrap_or(&[]) {
+                ev.with_coasted.push(at(r));
+                if i.out.flags.get(r).is_some_and(|f| f & O_TICK == 0) {
+                    ev.reports.push(at(r));
+                    if let Some(u) = ev.updated.get_mut(n) {
+                        *u = true;
+                    }
+                }
+            }
+        }
+    }
+    ev.reports.sort_unstable();
+    ev.with_coasted.sort_unstable();
+    ev
+}
+
+/// The shortest period of a radar covering the flight at `t` (a detection of it within one of its
+/// periods), from the flight's detections `dets` (time order).
+fn cover_period(dets: &[(i64, i64)], t: i64) -> Option<i64> {
+    let a = dets.partition_point(|d| d.0 < t.saturating_sub(MAX_PERIOD_NS));
+    let b = dets.partition_point(|d| d.0 <= t.saturating_add(MAX_PERIOD_NS));
+    dets.get(a..b)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|d| d.1 > 0 && d.0.abs_diff(t) <= d.1.unsigned_abs())
+        .map(|d| d.1)
+        .min()
+}
+
+/// Runs of consecutive covered times of `pts` (scored ones), as `(first, last)` times.
+fn cover_runs(pts: &[&GridPt], covered: &[bool], step_ns: i64) -> Vec<(i64, i64)> {
+    let mut runs: Vec<(i64, i64)> = Vec::new();
+    let mut prev: Option<i64> = None;
+    for (g, &c) in pts.iter().zip(covered) {
+        if !c {
+            prev = None;
+            continue;
+        }
+        match (runs.last_mut(), prev) {
+            (Some(r), Some(p)) if !g.seg_start && g.t_ns.saturating_sub(p) <= step_ns => {
+                r.1 = g.t_ns;
+            }
+            _ => runs.push((g.t_ns, g.t_ns)),
+        }
+        prev = Some(g.t_ns);
+    }
+    runs
+}
+
+/// Portions of `mi` ns centred on `t0` (portion `j` is `[t0 - mi/2 + j mi, + mi)`) entirely inside
+/// a run, and those holding an event of `events` (time order). Events on a boundary belong to the
+/// portion that starts there.
+fn count_portions(runs: &[(i64, i64)], events: &[i64], t0: i64, mi: i64) -> (u64, u64) {
+    let base = t0.saturating_sub(mi / 2);
+    let (mut nt, mut nr) = (0u64, 0u64);
+    for &(ts, te) in runs {
+        let jlo = -i64::div_euclid(base.saturating_sub(ts), mi);
+        let jhi = i64::div_euclid(te.saturating_sub(base), mi) - 1;
+        if jhi < jlo {
+            continue;
+        }
+        nt += (jhi - jlo + 1) as u64;
+        let start = base.saturating_add(jlo.saturating_mul(mi));
+        let end = base.saturating_add((jhi + 1).saturating_mul(mi));
+        let a = events.partition_point(|&x| x < start);
+        let mut last = i64::MIN;
+        for &x in events.get(a..).unwrap_or(&[]) {
+            if x >= end {
+                break;
+            }
+            let j = i64::div_euclid(x.saturating_sub(base), mi);
+            if j != last {
+                nr += 1;
+                last = j;
+            }
+        }
+    }
+    (nt, nr)
+}
+
+/// PU of a flight from its portions (Eq. 1 and 2), or `None` with no portion.
+fn pu_of(nt: u64, nr: u64) -> Option<f64> {
+    if nt == 0 {
+        None
+    } else if nt < PU_SHORT_PORTIONS {
+        Some(oa_math::max_f64(
+            0.0,
+            1.0 - (nt - nr.min(nt)) as f64 / PU_SHORT_PORTIONS as f64,
+        ))
+    } else {
+        Some(nr as f64 / nt as f64)
+    }
+}
+
+/// What one flight adds to one service's R2.
+struct FlightPu {
+    nt: u64,
+    nr: u64,
+    pu: Option<f64>,
+    coasted: Option<f64>,
+    ceiling: Option<f64>,
+}
+
+/// R2 of one flight for the measurement interval `mi`; `covered` per scored point.
+fn flight_pu(runs: &[(i64, i64)], ev: &Events, dets: &[i64], mi: i64) -> FlightPu {
+    let t0 = ev
+        .reports
+        .iter()
+        .copied()
+        .find(|&x| runs.iter().any(|r| x >= r.0 && x <= r.1))
+        .or_else(|| runs.first().map(|r| r.0))
+        .unwrap_or(0);
+    let (nt, nr) = count_portions(runs, &ev.reports, t0, mi);
+    let (_, nc) = count_portions(runs, &ev.with_coasted, t0, mi);
+    let (_, nd) = count_portions(runs, dets, t0, mi);
+    FlightPu {
+        nt,
+        nr,
+        pu: pu_of(nt, nr),
+        coasted: pu_of(nt, nc),
+        ceiling: pu_of(nt, nd),
+    }
+}
+
+/// R2 of every flight, one service.
+#[derive(Default)]
+struct ServiceAcc {
+    pus: Vec<f64>,
+    coasted: Vec<f64>,
+    ceiling: Vec<f64>,
+    short: u64,
+    nt: u64,
+    nr: u64,
+    outside: BTreeMap<i64, u64>,
+    outside_none: u64,
+}
+
+impl ServiceAcc {
+    fn finish(self, mi: i64, cover_known: bool) -> PuService {
+        let meeting = |v: &[f64]| {
+            share(
+                v.iter().filter(|&&u| u >= PU_MIN - 1e-9).count() as u64,
+                v.len() as u64,
+            )
+        };
+        let mut v = PuService {
+            mi_s: mi as f64 / 1e9,
+            flights: self.pus.len() as u64,
+            short_flights: self.short,
+            nt: self.nt,
+            nr: self.nr,
+            // Compared with a margin for the division's rounding (0.97 is not exact in binary).
+            meeting: meeting(&self.pus),
+            coasted_meeting: meeting(&self.coasted),
+            ceiling_meeting: if cover_known {
+                meeting(&self.ceiling)
+            } else {
+                0.0
+            },
+            outside_none: self.outside_none,
+            ..PuService::default()
+        };
+        v.pu_min = self
+            .pus
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, oa_math::min_f64);
+        if self.pus.is_empty() {
+            v.pu_min = 0.0;
+        }
+        for (n, (p, c)) in self.outside.into_iter().enumerate() {
+            match v.outside_slower.get_mut(n) {
+                Some(slot) => *slot = (p, c),
+                None => v.outside_other += c,
+            }
+        }
+        v
+    }
+}
+
+/// Adds one flight's R2 to each service's tally, with the outside-cover counts.
+fn flight_services(
+    i: &Inputs,
+    pts: &[&GridPt],
+    ev: &Events,
+    dets: &[(i64, i64)],
+    acc: &mut [ServiceAcc; 2],
+) {
+    let scored: Vec<&GridPt> = pts
+        .iter()
+        .copied()
+        .filter(|g| g.t_ns >= i.warm_end_ns)
+        .collect();
+    let det_times: Vec<i64> = dets.iter().map(|d| d.0).collect();
+    for ((_, mi), a) in SERVICES.iter().zip(acc.iter_mut()) {
+        let mut covered = Vec::with_capacity(scored.len());
+        for g in &scored {
+            let p = if i.detections.is_empty() {
+                Some(0)
+            } else {
+                cover_period(dets, g.t_ns)
+            };
+            let ok = p.is_some_and(|p| p <= *mi);
+            if !ok {
+                match p {
+                    Some(p) => *a.outside.entry(round_period(p)).or_insert(0) += 1,
+                    None => a.outside_none += 1,
+                }
+            }
+            covered.push(ok);
+        }
+        let runs = cover_runs(&scored, &covered, i.step_ns);
+        let f = flight_pu(&runs, ev, &det_times, *mi);
+        a.nt += f.nt;
+        a.nr += f.nr;
+        if let (Some(pu), Some(c), Some(d)) = (f.pu, f.coasted, f.ceiling) {
+            a.pus.push(pu);
+            a.coasted.push(c);
+            a.ceiling.push(d);
+            a.short += u64::from(f.nt < PU_SHORT_PORTIONS);
+        }
+    }
+}
+
+/// A period rounded to 0.1 s, so radars of one rotation rate list once.
+fn round_period(p: i64) -> i64 {
+    i64::div_euclid(p + 50_000_000, 100_000_000) * 100_000_000
 }
 
 /// The ESASSP block of a run.
@@ -307,13 +662,30 @@ pub(crate) fn esassp_of(i: &Inputs) -> Esassp {
     for v in idl.values_mut() {
         v.sort_by_key(|t| t.t_ns);
     }
-    let (mut rms, mut pus) = (Vec::new(), Vec::new());
+    let mut rms = Vec::new();
     let mut delays = Vec::new();
+    e.cover_known = !i.detections.is_empty();
+    let mut dets: BTreeMap<u32, Vec<(i64, i64)>> = BTreeMap::new();
+    for d in i.detections {
+        dets.entry(d.id).or_default().push((d.t_ns, d.period_ns));
+    }
+    for v in dets.values_mut() {
+        v.sort_unstable();
+    }
+    let mut acc: [ServiceAcc; 2] = Default::default();
     let gap_ns = LONG_GAP_PERIODS.saturating_mul(i.step_ns);
     for (id, pts) in &flights {
-        let (mut sq, mut n_tracked, mut upd) = (0.0f64, 0u64, 0u64);
+        let (mut sq, mut n_tracked) = (0.0f64, 0u64);
         let mut last_upd: Option<i64> = None;
-        for g in pts {
+        let ev = claimant_events(i, pts);
+        flight_services(
+            i,
+            pts,
+            &ev,
+            dets.get(id).map_or(&[][..], Vec::as_slice),
+            &mut acc,
+        );
+        for (n, g) in pts.iter().enumerate() {
             if g.seg_start {
                 last_upd = None;
             }
@@ -321,8 +693,7 @@ pub(crate) fn esassp_of(i: &Inputs) -> Esassp {
             n_tracked += 1;
             sq += g.dist_m * g.dist_m;
             let ix = i.keys.get(&key).map_or(&[][..], Vec::as_slice);
-            if updated_in(i.out, ix, g.t_ns.saturating_sub(i.step_ns), g.t_ns) {
-                upd += 1;
+            if g.t_ns >= i.warm_end_ns && ev.updated.get(n).copied().unwrap_or(false) {
                 if let Some(l) = last_upd {
                     e.gap_positions += 1;
                     e.gap_long += u64::from(g.t_ns.saturating_sub(l) > gap_ns);
@@ -353,7 +724,6 @@ pub(crate) fn esassp_of(i: &Inputs) -> Esassp {
         if n_tracked > 0 {
             rms.push(oa_ieee::sqrt(sq / n_tracked as f64));
         }
-        pus.push(upd as f64 / pts.len() as f64);
         // Identity changes of this flight.
         if let Some(l) = idl.get(id) {
             for k in 1..l.len() {
@@ -400,16 +770,11 @@ pub(crate) fn esassp_of(i: &Inputs) -> Esassp {
     e.rms_max = rms.iter().copied().fold(0.0, oa_math::max_f64);
     let p = percentiles(rms);
     (e.rms_p50, e.rms_p95) = (p.p50, p.p95);
-    e.pu_flights = pus.len() as u64;
-    e.pu_min = pus.iter().copied().fold(f64::INFINITY, oa_math::min_f64);
-    if pus.is_empty() {
-        e.pu_min = 0.0;
+    for (k, ((_, mi), a)) in SERVICES.iter().zip(acc).enumerate() {
+        if let Some(v) = e.pu.get_mut(k) {
+            *v = a.finish(*mi, e.cover_known);
+        }
     }
-    // Compared with a margin for the division's rounding (0.97 is not exact in binary).
-    e.pu_meeting = share(
-        pus.iter().filter(|&&u| u >= PU_MIN - 1e-9).count() as u64,
-        e.pu_flights,
-    );
     e.idchg_max = delays.iter().copied().fold(0.0, oa_math::max_f64);
     e.idchg_p95 = percentiles(delays).p95;
     for &(key, near) in i.false_tracks {

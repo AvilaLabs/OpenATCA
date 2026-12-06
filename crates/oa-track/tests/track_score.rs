@@ -9,9 +9,10 @@
 )]
 
 use oa_geo::aeqd::{frame_new, unproject, Frame};
-use oa_track::esassp::{Esassp, TruthIdent};
+use oa_track::esassp::{Detection, Esassp, TruthIdent};
 use oa_track::track_score::{
-    percentiles, score_tracks, score_tracks_ident, Scorecard, TruthPoint, DEFAULT_PARAMS,
+    percentiles, score_tracks, score_tracks_cover, score_tracks_ident, ScoreParams, Scorecard,
+    TruthPoint, DEFAULT_PARAMS,
 };
 use oa_track::{
     output_new, output_push, OutRow, TrackOutput, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT,
@@ -669,6 +670,8 @@ fn esassp_probability_of_update_and_long_gaps() {
     // 19/21 updated; 18 positions follow another, the longest gap 18 s = 3 periods, not over 3.
     // Flight B: updates missing at 60, 66, 72: 18/21 updated; 17 positions with a predecessor, and
     // the one at 78 follows 54, 24 s = 4 periods: 1 long gap. Flight C: complete, 21/21.
+    // R2 at 5 NM (MI 6 s, portions centred on the first report at 0 s, so [3, 9) to [111, 117):
+    // 19 portions, Eq. 2 as under 100): A misses 2 (0.98), B misses 3 (0.97), C none (1.0).
     let ps = [
         path(1, 0.0, 0, 120),
         path(2, 20_000.0, 0, 120),
@@ -680,9 +683,10 @@ fn esassp_probability_of_update_and_long_gaps() {
     follow_updates(&mut o, 3, &ps[2], &[]);
     let e = score(&ps, &o).esassp;
     assert_eq!(e.period_s, 6.0);
-    assert_eq!(e.pu_flights, 3);
-    assert!((e.pu_min - 18.0 / 21.0).abs() < 1e-12);
-    assert!((e.pu_meeting - 1.0 / 3.0).abs() < 1e-12);
+    let v = e.pu[0];
+    assert_eq!((v.flights, v.short_flights, v.nt, v.nr), (3, 3, 57, 52));
+    assert!((v.pu_min - 0.97).abs() < 1e-12);
+    assert_eq!(v.meeting, 1.0);
     // Positions with a predecessor: A 18, B 17, C 20.
     assert_eq!((e.gap_positions, e.gap_long), (55, 1));
     let text = score(&ps, &o).render("pu");
@@ -691,7 +695,7 @@ fn esassp_probability_of_update_and_long_gaps() {
         "{text}"
     );
     assert!(
-        text.contains("33.3% of flights at or above 97% (limit all flights) FAIL"),
+        text.contains("lowest 97.00%, 100.0% of flights at or above 97% (limit all flights) PASS"),
         "{text}"
     );
 }
@@ -703,7 +707,7 @@ fn esassp_a_complete_flight_passes_update_and_gaps() {
     let mut o = out();
     follow_updates(&mut o, 1, &ps[0], &[]);
     let e = score(&ps, &o).esassp;
-    assert_eq!((e.pu_min, e.pu_meeting), (1.0, 1.0));
+    assert_eq!((e.pu[0].pu_min, e.pu[0].meeting), (1.0, 1.0));
     assert_eq!((e.gap_positions, e.gap_long), (20, 0));
     let text = score(&ps, &o).render("ok");
     assert!(text.contains("0.000% (limit 0.5%) PASS"), "{text}");
@@ -894,21 +898,21 @@ fn esassp_a_gap_of_exactly_three_periods_is_not_long_and_each_longer_one_is() {
 // REQ: OA-TRK-424
 #[test]
 fn esassp_update_probability_of_exactly_97_percent_meets_the_limit_and_96_does_not() {
-    // 100 scoring times (0 to 594 s). Flight A updated at 97 of them: 0.97 meets the limit.
-    // Flight B at 96: it does not.
-    let (ps, o) = tracked_with_skips(&[&[60, 300, 498], &[60, 300, 498, 534]], 594);
-    let e = score(&ps, &o).esassp;
-    assert_eq!(e.pu_flights, 2);
-    assert!((e.pu_min - 0.96).abs() < 1e-12, "{}", e.pu_min);
-    assert_eq!(e.pu_meeting, 0.5);
+    // Truth 0 to 606 s: 100 portions of 6 s centred on the first report (Eq. 1, ratio). Flight A
+    // misses 3 (97 of 100 = 0.97, meets); flight B misses 4 (0.96, does not).
+    let (ps, o) = tracked_with_skips(&[&[60, 300, 498], &[60, 300, 498, 534]], 606);
+    let v = score(&ps, &o).esassp.pu[0];
+    assert_eq!((v.flights, v.short_flights, v.nt, v.nr), (2, 0, 200, 193));
+    assert!((v.pu_min - 0.96).abs() < 1e-12, "{}", v.pu_min);
+    assert_eq!(v.meeting, 0.5);
 }
 
 // REQ: OA-TRK-424
 #[test]
 fn esassp_a_period_with_only_tick_rows_is_not_updated() {
     // One flight, 21 scoring times, a row every second. Rows from 55 s to 72 s are fixed-rate
-    // ticks: the periods (54, 60], (60, 66] and (66, 72] have no other row, so 18 of 21 are
-    // updated and 78 follows 54, 24 s = 4 periods.
+    // ticks: the periods (54, 60], (60, 66] and (66, 72] have no other row, so 78 follows 54,
+    // 24 s = 4 periods. Of the 19 portions only [57, 63) and [63, 69) hold ticks alone.
     let ps = [path(1, 0.0, 0, 120)];
     let mut o = out();
     follow(&mut o, 1, &ps[0], 0, 120, EXACT);
@@ -918,7 +922,8 @@ fn esassp_a_period_with_only_tick_rows_is_not_updated() {
         }
     }
     let e = score(&ps, &o).esassp;
-    assert!((e.pu_min - 18.0 / 21.0).abs() < 1e-12, "{}", e.pu_min);
+    assert_eq!((e.pu[0].nt, e.pu[0].nr), (19, 17));
+    assert!((e.pu[0].pu_min - 0.98).abs() < 1e-12, "{}", e.pu[0].pu_min);
     assert_eq!((e.gap_positions, e.gap_long), (17, 1));
 }
 
@@ -931,8 +936,9 @@ fn esassp_a_flight_never_tracked_has_no_position_rms_but_counts_for_update() {
     let e = score(&ps, &o).esassp;
     assert_eq!(e.rms_flights, 1);
     assert!(near(e.rms_p50, 100.0) && near(e.rms_max, 100.0));
-    assert_eq!(e.pu_flights, 2);
-    assert_eq!(e.pu_min, 0.0);
+    // Flight 2 has 9 portions and no report: Eq. 2 gives 1 - 9/100.
+    assert_eq!(e.pu[0].flights, 2);
+    assert!((e.pu[0].pu_min - 0.91).abs() < 1e-12, "{}", e.pu[0].pu_min);
 }
 
 // REQ: OA-TRK-424
@@ -1122,4 +1128,290 @@ fn esassp_identity_delay_verdicts_need_every_change_shown_and_the_max_within_the
         let text = verdicts(unshown, max);
         assert!(text.contains(want), "{unshown} {max}: {text}");
     }
+}
+
+// R2 as the MI method of ESASSP Ed 1.3 Vol 1 section 4.2.2.1.1 (OA-TRK-424).
+
+fn det(id: u32, t_s: f64, period_ns: i64) -> Detection {
+    Detection {
+        id,
+        t_ns: T0 + (t_s * NS as f64) as i64,
+        period_ns,
+    }
+}
+
+fn dets_every(id: u32, from_s: i64, to_s: i64, every_s: usize, period_ns: i64) -> Vec<Detection> {
+    (from_s..=to_s)
+        .step_by(every_s)
+        .map(|t| det(id, t as f64, period_ns))
+        .collect()
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_update_probability_uses_equation_2_under_100_portions_and_the_ratio_from_100() {
+    // Truth 0 to 600 s: 99 portions. Flight A misses 3: Eq. 2 gives 1 - 3/100 = 0.97 (the ratio
+    // 96/99 = 0.9697 would fail). Flight B misses 4: 0.96. Truth 0 to 606 s is 100 portions: the
+    // ratio, 97/100 meets and 96/100 does not.
+    let (ps, o) = tracked_with_skips(&[&[60, 300, 498], &[60, 300, 498, 534]], 600);
+    let v = score(&ps, &o).esassp.pu[0];
+    assert_eq!((v.nt, v.nr, v.short_flights, v.flights), (198, 191, 2, 2));
+    assert!((v.pu_min - 0.96).abs() < 1e-12 && v.meeting == 0.5);
+    let (ps, o) = tracked_with_skips(&[&[60, 300, 498], &[60, 300, 498, 534]], 606);
+    let v = score(&ps, &o).esassp.pu[0];
+    assert_eq!((v.nt, v.short_flights), (200, 0));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_a_flight_without_a_portion_is_not_counted_and_eq_2_is_not_below_zero() {
+    // One truth point: no portion fits. 15 truth points tracked by nothing: 13 portions, all missed.
+    let ps = [path(1, 0.0, 0, 0)];
+    let v = score(&ps, &out()).esassp.pu[0];
+    assert_eq!((v.flights, v.nt, v.pu_min), (0, 0, 0.0));
+    let ps = [path(1, 0.0, 0, 84)];
+    let v = score(&ps, &out()).esassp.pu[0];
+    assert_eq!((v.flights, v.nt, v.nr), (1, 13, 0));
+    assert!((v.pu_min - 0.87).abs() < 1e-12 && v.meeting == 0.0);
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_portions_are_centred_on_the_first_report_and_a_boundary_report_starts_a_portion() {
+    // Truth 0 to 60 s, first report at 0 s: portions [3, 9) to [57, 63)... the last whole one is
+    // [51, 57), so 9 portions. Reports at 0 (outside every portion), 3 (starts [3, 9)), 9 (starts
+    // [9, 15)): 2 portions updated. A report at 2.999 s would be in none, one at 3 s is in.
+    let p = path(1, 0.0, 0, 60);
+    let mut o = out();
+    for t in [0, 3, 9] {
+        follow_with(&mut o, 1, &p, (t, t, 1), EXACT, true);
+    }
+    let v = score(&[p], &o).esassp.pu[0];
+    assert_eq!((v.nt, v.nr), (9, 2));
+    // Reports every 6 s from 2 s centre the portions on 2 s: [5, 11), [11, 17), ...: all 9.
+    let mut o = out();
+    follow_with(&mut o, 1, &p, (2, 62, 6), EXACT, true);
+    let v = score(&[p], &o).esassp.pu[0];
+    assert_eq!((v.nt, v.nr), (9, 9));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_the_two_services_have_their_own_measurement_interval() {
+    // Truth 0 to 120 s, a report every 6 s. 5 NM (MI 6 s): 19 portions, all updated. 3 NM (MI 5 s):
+    // centred on 0 s, portions [-2.5 + 5j, 2.5 + 5j) for j = 1 to 23; the reports at 6k fall in
+    // 19 distinct ones, so 4 are missed and PU = 0.96 fails.
+    let (ps, o) = tracked_with_skips(&[&[]], 120);
+    let e = score(&ps, &o).esassp;
+    assert_eq!((e.pu[0].mi_s, e.pu[0].nt, e.pu[0].nr), (6.0, 19, 19));
+    assert_eq!((e.pu[1].mi_s, e.pu[1].nt, e.pu[1].nr), (5.0, 23, 19));
+    assert_eq!((e.pu[0].meeting, e.pu[1].meeting), (1.0, 0.0));
+    assert!((e.pu[1].pu_min - 0.96).abs() < 1e-12);
+    let text = score(&ps, &o).render("services");
+    assert!(text.contains("at 5 NM (MI 6 s"), "{text}");
+    assert!(text.contains("at 3 NM (MI 5 s"), "{text}");
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_a_supernumerary_track_adds_nothing_and_the_track_that_updated_counts() {
+    // Track 1 is exact but only coasts (ticks); track 2 is 100 m east and updates every 6 s.
+    // Track 1 is the nearest claimant, track 2 the one that updated: every portion is updated.
+    let p = path(1, 0.0, 0, 120);
+    let mut o = out();
+    follow(&mut o, 1, &p, 0, 120, EXACT);
+    for f in &mut o.flags {
+        *f |= O_TICK;
+    }
+    follow_updates_off(&mut o, 2, &p, (100.0, 0.0, 0.0));
+    let c = score(&[p], &o);
+    assert_eq!(c.duplicate_tracks, 1);
+    assert_eq!((c.esassp.pu[0].nt, c.esassp.pu[0].nr), (19, 19));
+    // Both updating at the same times: each portion is counted once.
+    let mut o = out();
+    follow_updates(&mut o, 1, &p, &[]);
+    follow_updates_off(&mut o, 2, &p, (100.0, 0.0, 0.0));
+    let c = score(&[p], &o);
+    assert_eq!((c.esassp.pu[0].nt, c.esassp.pu[0].nr), (19, 19));
+    // A track beyond the claim gate is no claimant: its updates are not the flight's.
+    let mut o = out();
+    follow_updates_off(&mut o, 2, &p, (5_000.0, 0.0, 0.0));
+    let e = score(&[p], &o).esassp;
+    assert_eq!(e.pu[0].nr, 0);
+}
+
+fn follow_updates_off(o: &mut TrackOutput, key: u32, p: &Path, d: (f64, f64, f64)) {
+    for t in (p.from_s..=p.to_s).step_by(6) {
+        follow_with(o, key, p, (t, t, 6), d, true);
+    }
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_coasted_rows_are_not_updates_and_are_printed_apart_for_information() {
+    // A row every second, all ticks from 40 s to 90 s: the 7 portions [45, 51) to [81, 87) hold
+    // ticks alone.
+    let ps = [path(1, 0.0, 0, 120)];
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 120, EXACT);
+    for r in 0..o.t_ns.len() {
+        if (40..=90).contains(&((o.t_ns[r] - T0) / NS)) {
+            o.flags[r] |= O_TICK;
+        }
+    }
+    let c = score(&ps, &o);
+    let v = c.esassp.pu[0];
+    assert_eq!((v.nt, v.nr), (19, 12));
+    assert_eq!((v.meeting, v.coasted_meeting), (0.0, 1.0));
+    let text = c.render("coast");
+    assert!(
+        text.contains("for information, coasted rows counted as updates: 100.0% of flights"),
+        "{text}"
+    );
+    assert!(text.contains("coasted rows are not updates"), "{text}");
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_the_first_seconds_of_the_run_are_a_warm_up_not_scored() {
+    // Updates every 6 s from 60 s only. Without a warm-up the flight misses the 10 portions before
+    // its first report (Eq. 2: 0.91); with 60 s the scoring starts at 60 s and it is complete.
+    // At 66 s the point at 60 s is not scored (the warm-up end is included, one second before is
+    // not), so the first report is at 66 s and 8 portions remain.
+    let p = path(1, 0.0, 0, 120);
+    let mut o = out();
+    follow_with(&mut o, 1, &p, (60, 120, 6), EXACT, true);
+    let at = |warmup_s: i64| {
+        let params = ScoreParams {
+            warmup_ns: warmup_s * NS,
+            ..DEFAULT_PARAMS
+        };
+        score_tracks(&truth_of(&[p]), &o, &params).esassp
+    };
+    let e = at(0);
+    assert_eq!((e.pu[0].nt, e.pu[0].nr), (19, 10));
+    assert!((e.pu[0].pu_min - 0.91).abs() < 1e-12);
+    let e = at(60);
+    assert_eq!((e.pu[0].nt, e.pu[0].nr, e.pu[0].pu_min), (9, 9, 1.0));
+    assert_eq!(e.gap_positions, 10);
+    let e = at(66);
+    assert_eq!((e.pu[0].nt, e.pu[0].nr), (8, 8));
+    assert_eq!(e.gap_positions, 9);
+    assert_eq!(at(0).gap_positions, 10);
+    // The other metrics read the whole run.
+    assert_eq!(at(66).rms_flights, at(0).rms_flights);
+}
+
+fn cover_card(ps: &[Path], o: &TrackOutput, d: &[Detection]) -> Esassp {
+    score_tracks_cover(&truth_of(ps), &[], d, o, &DEFAULT_PARAMS).esassp
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_cover_needs_a_radar_with_a_period_of_at_most_the_mi() {
+    let ps = [path(1, 0.0, 0, 120)];
+    let (_, o) = tracked_with_skips(&[&[]], 120);
+    // A radar of exactly 6 s covers the 5 NM service, not the 3 NM one; one hair over 6 s covers
+    // neither; exactly 5 s covers both.
+    let at = |period_ns: i64| cover_card(&ps, &o, &dets_every(1, 0, 120, 6, period_ns));
+    let e = at(6_000_000_000);
+    assert_eq!((e.pu[0].nt, e.pu[1].nt), (19, 0));
+    assert_eq!(e.pu[1].outside_none, 0);
+    assert_eq!(e.pu[1].outside_slower[0], (6_000_000_000, 21));
+    let e = at(6_000_000_001);
+    assert_eq!((e.pu[0].nt, e.pu[1].nt), (0, 0));
+    assert_eq!(e.pu[0].outside_slower[0], (6_000_000_000, 21));
+    let e = at(5_000_000_000);
+    assert_eq!((e.pu[0].nt, e.pu[1].nt), (19, 23));
+    assert_eq!(e.pu[0].outside_slower, [(0, 0); 4]);
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_a_detection_covers_a_time_within_one_period_of_it_and_not_a_nanosecond_more() {
+    let ps = [path(1, 0.0, 0, 12)];
+    let (_, o) = tracked_with_skips(&[&[]], 12);
+    // One 4 s radar plot at 4 s: the times 0 s and 6 s are 4 s and 2 s away (covered), 12 s is 8 s
+    // (not). A second plot at 8 s is exactly 4 s from 12 s: covered; at 7.999999999 s it is not.
+    let p4 = 4_000_000_000;
+    let e = cover_card(&ps, &o, &[det(1, 4.0, p4)]);
+    assert_eq!(e.pu[0].outside_none, 1);
+    let e = cover_card(&ps, &o, &[det(1, 8.0, p4)]);
+    assert_eq!(e.pu[0].outside_none, 1);
+    let e = cover_card(&ps, &o, &[det(1, 4.0, p4), det(1, 8.0, p4)]);
+    assert_eq!(e.pu[0].outside_none, 0);
+    let late = Detection {
+        id: 1,
+        t_ns: T0 + 7_999_999_999,
+        period_ns: p4,
+    };
+    let e = cover_card(&ps, &o, &[det(1, 4.0, p4), late]);
+    assert_eq!(e.pu[0].outside_none, 1);
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_points_outside_the_cover_are_listed_with_the_covering_periods_and_the_ceiling_is_given() {
+    // Flight 1: 4.6 s radar detections every 6 s over 0 to 120 s, never tracked: ceiling 1.0 but
+    // PU 0.81 (19 portions missed). Flight 2: only 12 s detections: outside the cover of both
+    // services, covered by a slower radar.
+    let ps = [path(1, 0.0, 0, 120), path(2, 20_000.0, 0, 120)];
+    let mut d = dets_every(1, 0, 120, 6, 4_600_000_000);
+    d.extend(dets_every(2, 0, 120, 12, 12_000_000_000));
+    let e = cover_card(&ps, &out(), &d);
+    let v = e.pu[0];
+    assert_eq!((v.flights, v.nt, v.nr), (1, 19, 0));
+    assert!((v.pu_min - 0.81).abs() < 1e-12);
+    assert_eq!((v.meeting, v.ceiling_meeting), (0.0, 1.0));
+    assert_eq!(v.outside_slower[0], (12_000_000_000, 21));
+    assert_eq!((v.outside_none, v.outside_other), (0, 0));
+    let text = cover_text(&ps, &d);
+    assert!(
+        text.contains("outside the MI cover: 21 scoring times"),
+        "{text}"
+    );
+    assert!(text.contains("12.0 s radars 21"), "{text}");
+    assert!(
+        text.contains("per-flight ceiling (flights that could pass at all): 100.0%"),
+        "{text}"
+    );
+    // Without detections nothing is outside and no ceiling is printed.
+    let text = score(&ps, &out()).render("none");
+    assert!(
+        text.contains("no detections given: every scoring time counts"),
+        "{text}"
+    );
+}
+
+fn cover_text(ps: &[Path], d: &[Detection]) -> String {
+    let c = score_tracks_cover(&truth_of(ps), &[], d, &out(), &DEFAULT_PARAMS);
+    c.render("cover")
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_distinct_covering_periods_past_four_are_counted_together() {
+    // Five flights of 3 scoring times (0, 6, 12 s), each covered only by a radar of its own
+    // period, 7 to 11 s: four periods are listed in time order of the period, the fifth is "other".
+    let ps: Vec<Path> = (0..5)
+        .map(|k| path(k + 1, 20_000.0 * f64::from(k), 0, 12))
+        .collect();
+    let mut d = Vec::new();
+    for k in 0..5u32 {
+        d.extend(dets_every(k + 1, 0, 12, 6, (7 + i64::from(k)) * NS));
+    }
+    let v = cover_card(&ps, &out(), &d).pu[0];
+    assert_eq!(
+        v.outside_slower,
+        [(7 * NS, 3), (8 * NS, 3), (9 * NS, 3), (10 * NS, 3)]
+    );
+    assert_eq!((v.outside_other, v.outside_none), (3, 0));
+    // Periods within 0.05 s of one another list as one (rounded to 0.1 s).
+    let d: Vec<Detection> = [(1u32, 12_040_000_000i64), (2, 11_960_000_000)]
+        .iter()
+        .flat_map(|&(id, p)| dets_every(id, 0, 12, 6, p))
+        .collect();
+    let v = cover_card(&ps[..2], &out(), &d).pu[0];
+    assert_eq!(v.outside_slower[0], (12 * NS, 6));
+    assert_eq!(v.outside_slower[1], (0, 0));
 }
