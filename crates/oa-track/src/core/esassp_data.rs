@@ -455,6 +455,8 @@ pub(crate) fn proximity(rows: &[(f64, f64, i64)], sums: &mut [SumSq; 2]) {
             let d = oa_math::hypot(e, n);
             let dt = a.2.abs_diff(b.2) as i64;
             for ((s, lim), mi) in sums.iter_mut().zip(PROX_M).zip(PROX_MI_NS) {
+                // `d < lim` against `d <= lim`: a distance of exactly the radius in float metres is
+                // not reachable from geodetic coordinates, so no test can tell them apart.
                 if d < lim && dt < mi / 2 {
                     s.add(dt as f64 / 1e9);
                 }
@@ -753,6 +755,19 @@ mod tests {
         near(fr.at(12_000_000_000).unwrap().alt_ft, 1100.0);
         assert!(fr.at(18_000_000_000).is_none());
         assert!(fr.at(-1).is_none());
+    }
+
+    #[test]
+    fn the_fallback_acceleration_does_not_depend_on_the_clock_origin() {
+        let mut pts = flight(&[(0.0, 0.0), (2.0, 1.0), (3.0, 4.0)], (0.0, 0.0));
+        for g in &mut pts {
+            g.t_ns += 1_000_000_000_000;
+        }
+        let refs: Vec<&GridPt> = pts.iter().collect();
+        let fr = FlightRef::new(&refs);
+        let v: Vec<(f64, f64)> = (0..2).map(|k| xy(&pts[k], &pts[k + 1])).collect();
+        let r = fr.at(1_000_003_000_000_000 - 999_000_000_000_000).unwrap();
+        near(r.acc_mps2, across(change(v[0], v[1]), v[0]));
     }
 
     #[test]
