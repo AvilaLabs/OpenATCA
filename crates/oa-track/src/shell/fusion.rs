@@ -11068,6 +11068,12 @@ mod tests {
         let mut g = make_fusion_sites(&[SITE, SITE_EAST], 64);
         fusion_adsb(&mut g, &adsb_fix(0x00AB_CDEF, 0));
         assert_eq!(fusion_birth_join_bytes(&g), 0);
+        // Reserving them by hand does what the first radar plot does, once.
+        fusion_reserve_birth_join(&mut g);
+        let reserved = fusion_birth_join_bytes(&g);
+        assert!(reserved > 0);
+        fusion_reserve_birth_join(&mut g);
+        assert_eq!(fusion_birth_join_bytes(&g), reserved);
         // Radar plots reserve the tables once.
         let on = one_aircraft((Some(JOIN_CODE), Some(JOIN_CODE)), (20_000, 20_000), true);
         assert!(fusion_birth_join_bytes(&on) > 0);
@@ -11206,7 +11212,7 @@ mod tests {
 }
 
 mod birth_join;
-pub use birth_join::{fusion_birth_join_bytes, fusion_set_birth_join};
+pub use birth_join::{fusion_birth_join_bytes, fusion_reserve_birth_join, fusion_set_birth_join};
 
 #[cfg(test)]
 mod prefilter_tests;

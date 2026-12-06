@@ -19,7 +19,8 @@ use safety_window::{safety_window, SafetyEvidence};
 use allocator::{control_alloc, control_realloc, control_zeroed, Counts};
 use oa_track::fusion::{
     fusion_adsb, fusion_advance, fusion_config, fusion_finish, fusion_new, fusion_plots,
-    fusion_registration, fusion_stats, fusion_tracker_config, fusion_tracker_stats,
+    fusion_registration, fusion_reserve_birth_join, fusion_stats, fusion_tracker_config,
+    fusion_tracker_stats,
 };
 use oa_track::fusion_params::MAX_BUCKET_PLOTS;
 use oa_track::params::RING_DEPTH;
@@ -883,6 +884,7 @@ fn fusion_bucket_capacity_window(inject: bool) -> Result<BucketCapacityEvidence,
     let cfg = fusion_config(fusion_tracker_config(&base, &[SITE]));
     let mut fusion =
         fusion_new(&cfg, &[SITE]).map_err(|_| "bucket-capacity fusion configuration refused")?;
+    fusion_reserve_birth_join(&mut fusion);
     let mut out = output_new(cfg.tracker.out_capacity);
     let seed_plot = addressed_plot(0, 0xE00000, 10.0);
     let geom = radar_geom(&SITE);
@@ -945,6 +947,7 @@ fn fusion_window(inject: bool) -> Result<FusionEvidence, &'static str> {
     };
     let cfg = fusion_config(fusion_tracker_config(&base, &[SITE]));
     let mut fusion = fusion_new(&cfg, &[SITE]).map_err(|_| "fusion configuration refused")?;
+    fusion_reserve_birth_join(&mut fusion);
     let mut out = output_new(cfg.tracker.out_capacity);
     let geom = radar_geom(&SITE);
     let mut adsb = [measurement(ADDRESS, 0, 0, 0); REFERENCE_PLOTS];

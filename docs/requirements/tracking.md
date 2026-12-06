@@ -457,7 +457,8 @@
     rolled back. Each join, each refusal by reason and each undo by cause are counted (`FusionStats::join_*`).
   - **Memory.** The join's tables (`JOINS_MAX` watch records and `JOIN_PLOTS_MAX` (131,072) plots for the
     formation test, about 3.1 MiB) are empty when the fusion is made and reserve their memory at the first radar
-    plot, so a run with no radar plots reserves nothing for them; switched off they are dropped.
+    plot, so a run with no radar plots reserves nothing for them; `fusion_reserve_birth_join` reserves them at once for
+    a caller that counts allocations after set-up (the allocation harness does); switched off they are dropped.
   - **Known limit.** Two close aircraft squawking the same discrete code, each seen by a different radar, cannot be
     told from one aircraft seen twice by any rule on position, altitude and code, and the join joins them; the
     undo removes only the part where their paths later separate beyond what the radars-split detector resolves,

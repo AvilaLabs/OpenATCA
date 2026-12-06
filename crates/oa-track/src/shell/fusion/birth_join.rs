@@ -66,6 +66,18 @@ pub(super) struct JoinState {
 }
 
 impl JoinState {
+    fn reserve_plots(&mut self) {
+        if self.plots.capacity() == 0 {
+            self.plots.reserve_exact(JOIN_PLOTS_MAX);
+        }
+    }
+
+    fn reserve_joins(&mut self) {
+        if self.joins.capacity() == 0 {
+            self.joins.reserve_exact(JOINS_MAX);
+        }
+    }
+
     /// The watch table's reserved capacity (a test reads it to see it never grows).
     #[cfg(test)]
     pub(super) fn joins_capacity(&self) -> usize {
@@ -95,6 +107,16 @@ pub fn fusion_birth_join_bytes(f: &Fusion) -> usize {
 /// radar plot.
 pub fn fusion_set_birth_join(f: &mut Fusion, on: bool) {
     f.birth_join = on.then(join_state_new);
+    f.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(f);
+}
+
+/// Reserves the join's tables now, as the first radar plot would, so a caller that counts
+/// allocations after set-up finds none in its window. Does nothing with the join off or reserved.
+pub fn fusion_reserve_birth_join(f: &mut Fusion) {
+    if let Some(st) = f.birth_join.as_mut() {
+        st.reserve_plots();
+        st.reserve_joins();
+    }
     f.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(f);
 }
 
@@ -186,8 +208,8 @@ pub(super) fn join_note_plots(f: &mut Fusion, radar: usize, plots: &[RadarPlot])
     let Some(st) = f.birth_join.as_mut() else {
         return;
     };
-    if !plots.is_empty() && st.plots.capacity() == 0 {
-        st.plots.reserve_exact(JOIN_PLOTS_MAX);
+    if !plots.is_empty() {
+        st.reserve_plots();
     }
     for p in plots {
         let Ok(c) = plot_convert(&g, &s, p, &NO_BIAS, None, NO_ADDR) else {
@@ -462,9 +484,7 @@ pub(super) fn join_record(f: &mut Fusion, key: u32, radar: usize, at_ns: i64, co
     let Some(st) = f.birth_join.as_mut() else {
         return;
     };
-    if st.joins.capacity() == 0 {
-        st.joins.reserve_exact(JOINS_MAX);
-    }
+    st.reserve_joins();
     st.joins
         .retain(|j| at_ns.saturating_sub(j.at_ns) <= 2 * JOIN_UNDO_NS);
     if st.joins.len() >= JOINS_MAX {

@@ -36,6 +36,7 @@ pub(super) fn adsb_pending_window(inject: bool) -> Result<PendingWindowEvidence,
     let cfg = fusion_config(fusion_tracker_config(&base, &[SITE]));
     let mut fusion =
         fusion_new(&cfg, &[SITE]).map_err(|_| "pending ADS-B fusion configuration refused")?;
+    fusion_reserve_birth_join(&mut fusion);
     let mut out = output_new(cfg.tracker.out_capacity);
     let report = measurement(ADDRESS, 0, 419_000_000, -879_000_000);
     if !allocator::start() {
@@ -103,6 +104,7 @@ pub(super) fn plot_pending_window(inject: bool) -> Result<PendingWindowEvidence,
     let cfg = fusion_config(fusion_tracker_config(&base, &[SITE]));
     let mut fusion =
         fusion_new(&cfg, &[SITE]).map_err(|_| "pending plot fusion configuration refused")?;
+    fusion_reserve_birth_join(&mut fusion);
     let mut out = output_new(cfg.tracker.out_capacity);
     let seed_plot = addressed_plot(0, ADDRESS, 10.0);
     let geom = radar_geom(&SITE);
