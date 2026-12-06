@@ -1067,6 +1067,41 @@ mod tests {
         );
     }
 
+    // Each point-out operation reads its unit as the intent of that name and no other, with the
+    // actor, plan, generation and view sequence it carried, and a non-integer unit is refused.
+    // Mutation killed: any one of the four match arms deleted.
+    // REQ: OA-REG-091
+    #[test]
+    fn each_point_out_command_reads_as_its_own_intent() {
+        use oa_display::interaction::Intent;
+        let row = |operation: &str, unit: &str| {
+            format!(
+                "v1\t3000000000\t3000000000\t10\tFLIGHT\t00000000000000000000000000000001\tABC101\tZAU1\tCOMMAND\tPLAN00000001\t7\t9\t2\t{operation}\t{unit}"
+            )
+        };
+        for (operation, expect) in [
+            ("PO_REQUEST", Intent::RequestPointOut(1)),
+            ("PO_APPROVE", Intent::ApprovePointOut(1)),
+            ("PO_REFUSE", Intent::RefusePointOut(1)),
+            ("PO_CANCEL", Intent::CancelPointOut(1)),
+        ] {
+            let event = parse_event_line(&row(operation, "1")).unwrap();
+            let super::EventKind::Operator(command) = event.kind else {
+                panic!("{operation} is an operator command");
+            };
+            assert_eq!(command.intent, expect, "{operation}");
+            assert_eq!(command.plan_id, *b"PLAN00000001", "{operation}");
+            assert_eq!(command.target_generation, 7, "{operation}");
+            assert_eq!(command.view_sequence, 9, "{operation}");
+            assert_eq!(command.actor_unit, 2, "{operation}");
+            assert_eq!(
+                parse_event_line(&row(operation, "x")).unwrap_err(),
+                InputError::InvalidInteger,
+                "{operation}"
+            );
+        }
+    }
+
     // The ADDRESS flight operation needs an aircraft address and the other flight operations do
     // not. Mutation killed: the operation compared as not ADDRESS.
     // REQ: OA-REG-081

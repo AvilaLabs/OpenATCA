@@ -367,7 +367,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   digest that it did not have before: the book is not read by the flight table's digest, and the scope marks are
   empty. An open point-out whose scope is not a party to it changes no frame digest.
   - **Tests.** `tools/oa-regional-session/tests/point_out.rs`, `tools/oa-regional-session/tests/operator_point_out.rs`
-    and the codec table in `tools/oa-regional-session/src/input_log_codec_tests.rs`.
+    the codec table in `tools/oa-regional-session/src/input_log_codec_tests.rs` and the COMMAND row test in
+    `tools/oa-regional-input/src/input.rs`.
 ## Recorded-day streaming (oa-regional-session)
 
 - **OA-REG-081** A session frame makes a bounded number of allocator calls after warm-up, and the address
