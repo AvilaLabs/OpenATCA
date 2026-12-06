@@ -480,36 +480,37 @@ FAA value.
   such a rate would bring inside the limit is no longer alerted when its rate is unknown. The alert still
   carries `RATE_UNKNOWN`, and its `v_eff_ft` is the limit applied. A pair with either altitude unknown keeps
   the horizontal-only test of OA-CA-006, flagged `ALT_UNKNOWN`. `vrate_bound_fpm` must be positive and below
-  `MAX_ABS_VRATE_FPM`, the bound of what a report may carry, which is not used for this. Adaptation data: the
-  regional session sets 8,000 ft/min (`CA_VRATE_BOUND_FPM`), the upper end of the transport-category
-  emergency-descent rates (6,000 to 8,000 ft/min) of manufacturers' flight manuals and BADA performance tables;
-  climb at altitude is lower. The value is a default pending the performance data a site adopts, and it is the
-  one that decides how many of the pairs at 6,000 ft or more apart that are raised on a missing rate (OA-CA-063,
-  measurement) are still raised. Tested in `one_unknown_rate_is_bounded_and_the_bound_is_met_at_its_edge`,
+  `MAX_ABS_VRATE_FPM`, the bound of what a report may carry, which is not used for this. Adaptation data: the regional session sets 10,000 ft/min (`CA_VRATE_BOUND_FPM`), measured on the 17 Nov 2026
+  public hour (run 47627488872 of `.github/workflows/measure.yml`, `regional-nuisance`): the rate of altitude
+  change between consecutive reports of one address 4 to 20 s apart has a median of 187 ft/min, a 99th percentile
+  of 3,214, a 99.9th of 4,500, a 99.99th of 9,300 and a maximum of 141,750, over 1,935,888 pairs of reports, with
+  every outlier counted: 439 beyond 6,000, 274 beyond 8,000, 159 beyond 10,000, 54 beyond 15,000, 21 beyond 20,000
+  and 7 beyond 30,000. The default is 7.5 % above the 99.99th percentile; the 159 pairs beyond it are 0.008 % of
+  the pairs, and a sustained descent of 8,850 ft/min in the hour is inside it. The rates the reports carry
+  (3,376,337 of them) are noisier (99.9th percentile 14,016) and were not used. The value decides how many of the
+  pairs at 6,000 ft or more apart that are raised on a missing rate (OA-CA-063, measurement) are still raised. Tested in `one_unknown_rate_is_bounded_and_the_bound_is_met_at_its_edge`,
   `both_unknown_rates_are_bounded_at_twice_the_rate`, `a_known_rate_counts_in_the_bound_of_the_pair`,
   `a_transport_emergency_descent_with_no_rate_is_alerted_and_so_is_its_known_twin`,
   `an_unknown_altitude_keeps_the_horizontal_only_test`, `the_bounded_span_holds_the_span_of_every_rate_in_the_range`
   `the_bounded_prediction_misses_vertically_by_the_rate_that_closes_most` and
   `the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate` (`crates/oa-ca/tests/ca.rs`).
   - Measured on recorded traffic (a measurement, not a limit; `regional-nuisance` of OA-REG-084 on the hour and
-    preset of the OA-CA-063 measurement; runs 47623404781 of commit 613ce57 without the bound and 47623407021 of
-    commit 23601fc with it, `.github/workflows/measure.yml`, with `vrate_bound_fpm` 8,000). Alerts raised fall from
-    446,446 to 310,040 (2,948 to 2,047 an hour per 100 aircraft). Loss 45,803 to 45,793, near 59,369 to 58,966,
-    unverifiable 32,370 to 25,989, nuisance 308,904 to 179,292 (69.2 % to 57.8 % of the alerts). By recorded
-    altitude difference at the first second, the alerts at 12,000 ft and over fall from 133,800 to 28,511, those at
-    6,000 to under 12,000 ft from 65,527 to 52,723, and those at 3,000 to under 6,000 ft from 52,055 to 47,509; the
-    two aircraft of an alert with both rates unknown may close 16,000 ft/min together, which is why alerts at
-    12,000 ft and over remain. Alert by alert (address pairs and first cycles, listed in the artifact
-    `nuisance-alerts.tsv` of each run): of the 45,803 loss alerts without the bound, 45,768 have an alert of the
-    same pair with the bound that starts no later and overlaps it, 23 have none, and 12 start later (1 to 16 s). All
-    35 carry `RATE_UNKNOWN`. Where the recorded altitude difference at the first second is known (29 of the 35)
-    it is 1,688 ft or more and 12,100 ft or less, so these pairs were not vertically close then; their loss came
-    later, and the horizontal-only test had covered it by alerting on the horizontal prediction. They are the
-    loss alerts that the bound does not keep. Examples of loss alerts without the bound that have none with it
-    (addresses, first cycle in Unix s,
-    altitude difference at the first second, ft): abbf4c and abc6ba at 1794951992 (10,012), a3f7b8 and a5b954 at
-    1794949210 (4,700), a29d25 and ad79eb at 1794950048 (7,000), a1b212 and a7748a at 1794951516 (12,100). Of the
-    59,369 near alerts, 454 have none and 80 start later.
+    preset of the OA-CA-063 measurement; run 47623404781 of commit 613ce57 without the bound, run 47628277859 of
+    commit 95010ea with it at 10,000 ft/min). Alerts raised fall from 446,446 to 325,368 (2,948 to 2,149 an hour
+    per 100 aircraft). Loss 45,803 to 45,790, near 59,369 to 59,053, unverifiable 32,370 to 26,658, nuisance
+    308,904 to 193,867 (69.2 % to 59.6 % of the alerts). By recorded altitude difference at the first second, the
+    alerts at 12,000 ft and over fall from 133,800 to 38,997, those at 6,000 to under 12,000 ft from 65,527 to
+    55,227, and those at 3,000 to under 6,000 ft from 52,055 to 48,432. Alert by alert (pair and overlap,
+    `nuisance-alerts.tsv` of each run): of the 45,803 loss alerts without the bound, 45,776 have an alert of the
+    same pair with it that starts no later, 16 have none and 11 start later; of the 59,369 near alerts, 357 have
+    none and 59 start later. All 27 loss alerts concerned carry `RATE_UNKNOWN`. They were described cycle by
+    cycle at the cycle of the first alert (run 47627488872, `nuisance-probe.txt`, at 8,000 ft/min): in each the
+    tracker's altitude difference was within 550 ft of the recorded one (where the recorded one was known), the alert was raised horizontally
+    only with the pair at or just inside the edge of its own horizontal limit and separating (26 of 35 within 600 m
+    of the limit), and the recorded loss, where it fell in the 135 s sampled (24 of the 35), came 15 to 105 s later, after the pair had come back together
+    horizontally, which no straight-line prediction at the first cycle contains. Five of the 35 involved a recorded
+    descent faster than 8,000 ft/min (one aircraft at 8,400 to 8,850 sustained); six had a track altitude 13 to
+    38 s old on a coasting track, so that an unknown rate could have moved it by the difference.
 - **OA-MSAW-001** A configuration out of range is refused with the name of the key; every table is
   allocated whole at the start and a capacity above its bound is refused.
 - **OA-MSAW-002** Aircraft on the ground are excluded and counted.
