@@ -79,6 +79,8 @@ struct Report {
     callsign: Option<[u8; 8]>,
     /// The report this one replaced: its source time and position.
     prev: Option<(i64, i32, i32)>,
+    /// The source time of the address's newest report that carried a callsign.
+    call_ns: Option<i64>,
     /// The report's own position noise, one sigma per axis, metres.
     sigma_m: u32,
 }
@@ -131,12 +133,26 @@ impl Book {
             velocity: accuracy.has_velocity.then_some((east_mmps, north_mmps)),
             callsign: track_callsign,
             prev: None,
+            call_ns: track_callsign.map(|_| event.source_ns),
             sigma_m: accuracy.pos_sigma_mm / 1000,
         };
         let held = self.newest.get(&address).copied();
         if held.is_some_and(|held| held.source_ns > report.source_ns) {
             return;
         }
+        // Two reports of one instant are one fix: the callsign either carried is the address's.
+        let report = match held {
+            Some(held) if held.source_ns == report.source_ns => Report {
+                callsign: report.callsign.or(held.callsign),
+                call_ns: report.call_ns.or(held.call_ns),
+                ..report
+            },
+            Some(held) => Report {
+                call_ns: report.call_ns.or(held.call_ns),
+                ..report
+            },
+            None => report,
+        };
         if let Some(held) = held {
             self.note_jump(address, &held, &report, event.receipt_ns);
         }
@@ -598,8 +614,12 @@ impl Audit {
                 address: t.address,
                 other: None,
                 text: format!(
-                    "{what} is {shown}, its newest report carries {}",
-                    own_newest.as_deref().unwrap_or("no callsign")
+                    "{what} is {shown}, its newest report carries {}{}",
+                    own_newest.as_deref().unwrap_or("no callsign"),
+                    report.call_ns.map_or(String::new(), |ns| format!(
+                        ", the address last sent a callsign {:.1} s before it",
+                        (report.source_ns - ns) as f64 * 1e-9
+                    ))
                 ),
             });
             return;
@@ -874,6 +894,7 @@ mod tests {
             velocity: None,
             callsign: callsign.copied(),
             prev: None,
+            call_ns: None,
             sigma_m: 10,
         }
     }

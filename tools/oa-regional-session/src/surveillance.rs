@@ -7262,6 +7262,9 @@ const LEADER_CELL: i32 = 16 * 32;
 /// A block's own leader line starts this far from its symbol centre (the traffic build's leader
 /// start), pixels, within a pixel of rounding.
 const LEADER_START_FROM_SYMBOL_PX: f64 = 8.0;
+/// How far from its block's box a leader line's end may lie and still be that block's, pixels (the
+/// nominal block is 60 px tall).
+const LEADER_END_REACH_PX: f64 = 64.0;
 
 impl LeaderIndex {
     fn new(list: &DisplayList) -> Self {
@@ -7281,16 +7284,18 @@ impl LeaderIndex {
     }
 
     /// The leader line of the block of `group`: it starts about [`LEADER_START_FROM_SYMBOL_PX`]
-    /// from the symbol centre and ends at the block's current (unmoved) box.
+    /// from the symbol centre, and of those the one that ends nearest the block's current box,
+    /// within [`LEADER_END_REACH_PX`] of it (a block drawn above its leader's end has a box shorter
+    /// than the nominal block, so the end can lie a little way below the text).
     fn find(&self, list: &DisplayList, group: &BlockGroup) -> Option<usize> {
         let (cx, cy) = group.center;
         let (kx, ky) = (cx.div_euclid(LEADER_CELL), cy.div_euclid(LEADER_CELL));
-        let near_box = |(x, y): (i32, i32)| {
+        let end_gap = |(x, y): (i32, i32)| {
             let b = group.original;
             let gap = |p: i32, lo: i32, hi: i32| (lo * 16 - p).max(p - hi * 16).max(0);
-            oa_math::hypot(f64::from(gap(x, b.x0, b.x1)), f64::from(gap(y, b.y0, b.y1)))
-                <= 6.0 * 16.0
+            oa_math::hypot(f64::from(gap(x, b.x0, b.x1)), f64::from(gap(y, b.y0, b.y1))) / 16.0
         };
+        let mut best: Option<(f64, usize)> = None;
         for x in kx - 1..=kx + 1 {
             for y in ky - 1..=ky + 1 {
                 for &row in self.cells.get(&(x, y)).into_iter().flatten() {
@@ -7303,13 +7308,17 @@ impl LeaderIndex {
                         continue;
                     };
                     let from = oa_math::hypot(f64::from(x0 - cx), f64::from(y0 - cy)) / 16.0;
-                    if (from - LEADER_START_FROM_SYMBOL_PX).abs() <= 1.0 && near_box((x1, y1)) {
-                        return Some(row);
+                    let gap = end_gap((x1, y1));
+                    if (from - LEADER_START_FROM_SYMBOL_PX).abs() <= 1.0
+                        && gap <= LEADER_END_REACH_PX
+                        && best.is_none_or(|(held, _)| gap < held)
+                    {
+                        best = Some((gap, row));
                     }
                 }
             }
         }
-        None
+        best.map(|(_, row)| row)
     }
 }
 
