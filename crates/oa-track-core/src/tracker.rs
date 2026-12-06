@@ -140,6 +140,9 @@ pub struct Tracker {
     ident_ns: Vec<i64>,
     ident_conflict: Vec<u8>,
     state: Vec<u8>,
+    /// The slots in state [`CONFIRMED`], ascending: kept by `set_state` at every change of a
+    /// slot's state, so a tick visits the confirmed tracks and not every slot.
+    confirmed: Vec<u32>,
     first_ns: Vec<i64>,
     confirmed_ns: Vec<i64>,
     last_ns: Vec<i64>,
@@ -230,6 +233,7 @@ pub fn tracker_checkpoint(t: &Tracker) -> Option<Tracker> {
         ident_ns: crate::checkpoint_vec(&t.ident_ns, t.ident_ns.len())?,
         ident_conflict: crate::checkpoint_vec(&t.ident_conflict, t.ident_conflict.len())?,
         state: crate::checkpoint_vec(&t.state, t.state.len())?,
+        confirmed: crate::checkpoint_vec(&t.confirmed, t.cfg.max_tracks)?,
         first_ns: crate::checkpoint_vec(&t.first_ns, t.first_ns.len())?,
         confirmed_ns: crate::checkpoint_vec(&t.confirmed_ns, t.confirmed_ns.len())?,
         last_ns: crate::checkpoint_vec(&t.last_ns, t.last_ns.len())?,
@@ -351,6 +355,7 @@ pub fn tracker_new(cfg: &TrackerConfig) -> Result<Tracker, TrackError> {
         ident_ns: vec![NO_IDENT_NS; n],
         ident_conflict: vec![0; n],
         state: vec![FREE; n],
+        confirmed: Vec::with_capacity(n),
         first_ns: vec![0; n],
         confirmed_ns: vec![i64::MIN; n],
         last_ns: vec![0; n],
@@ -441,6 +446,7 @@ pub struct TrackerBuffers<'a> {
     pub ident_ns: &'a Vec<i64>,
     pub ident_conflict: &'a Vec<u8>,
     pub state: &'a Vec<u8>,
+    pub confirmed: &'a Vec<u32>,
     pub first_ns: &'a Vec<i64>,
     pub confirmed_ns: &'a Vec<i64>,
     pub last_ns: &'a Vec<i64>,
@@ -480,6 +486,7 @@ pub fn tracker_buffers(t: &Tracker) -> TrackerBuffers<'_> {
         ident_ns: &t.ident_ns,
         ident_conflict: &t.ident_conflict,
         state: &t.state,
+        confirmed: &t.confirmed,
         first_ns: &t.first_ns,
         confirmed_ns: &t.confirmed_ns,
         last_ns: &t.last_ns,
@@ -513,7 +520,7 @@ pub fn tracker_buffers(t: &Tracker) -> TrackerBuffers<'_> {
 /// is provided by the separate counting-allocator gate. Test-only because allocator-selected
 /// capacities are not a pure algorithm output (RULESET B8).
 #[cfg(test)]
-fn tracker_buffer_capacities(t: &Tracker) -> [usize; 37] {
+fn tracker_buffer_capacities(t: &Tracker) -> [usize; 38] {
     [
         t.held.capacity(),
         t.key.capacity(),
@@ -521,6 +528,7 @@ fn tracker_buffer_capacities(t: &Tracker) -> [usize; 37] {
         t.ident_ns.capacity(),
         t.ident_conflict.capacity(),
         t.state.capacity(),
+        t.confirmed.capacity(),
         t.first_ns.capacity(),
         t.confirmed_ns.capacity(),
         t.last_ns.capacity(),
@@ -564,6 +572,7 @@ fn tracker_payload_bytes_theoretical(t: &Tracker) -> usize {
         + t.ident_ns.len() * core::mem::size_of::<i64>()
         + t.ident_conflict.len() * core::mem::size_of::<u8>()
         + t.state.len() * core::mem::size_of::<u8>()
+        + t.confirmed.len() * core::mem::size_of::<u32>()
         + t.first_ns.len() * core::mem::size_of::<i64>()
         + t.confirmed_ns.len() * core::mem::size_of::<i64>()
         + t.last_ns.len() * core::mem::size_of::<i64>()
@@ -679,6 +688,23 @@ fn col<T: Copy>(v: &[T], i: usize, default: T) -> T {
 fn put<T>(v: &mut [T], i: usize, x: T) {
     if let Some(c) = v.get_mut(i) {
         *c = x;
+    }
+}
+
+/// Sets a slot's state and keeps the sorted list of confirmed slots equal to a scan of the
+/// states. Inside the capacity reserved for every slot: it never allocates.
+fn set_state(t: &mut Tracker, slot: usize, state: u8) {
+    if slot >= t.state.len() {
+        return;
+    }
+    put(&mut t.state, slot, state);
+    let slot = slot as u32;
+    match (state == CONFIRMED, t.confirmed.binary_search(&slot)) {
+        (true, Err(at)) => t.confirmed.insert(at, slot),
+        (false, Ok(at)) => {
+            t.confirmed.remove(at);
+        }
+        _ => {}
     }
 }
 
@@ -863,7 +889,7 @@ fn end_track(t: &mut Tracker, slot: usize, reason: u8) {
     if let Some(p) = find_pos(t, addr) {
         index_remove(t, p);
     }
-    put(&mut t.state, slot, FREE);
+    set_state(t, slot, FREE);
     put(&mut t.key, slot, NO_ADDR);
     end_move(t, slot, MoveEnd::Ended);
     put(&mut t.mv_resync_until_ns, slot, i64::MIN);
@@ -989,14 +1015,14 @@ fn track_begin(t: &mut Tracker, slot: usize, m: &Measurement) -> bool {
     put(&mut t.disagree_until_ns, slot, i64::MIN);
     put(&mut t.code_conflict, slot, 0);
     put(&mut t.expected_ns, slot, 0);
-    put(&mut t.state, slot, TENTATIVE);
+    set_state(t, slot, TENTATIVE);
     maybe_confirm(t, slot, m.toa_ns);
     true
 }
 
 fn maybe_confirm(t: &mut Tracker, slot: usize, at_ns: i64) {
     if col(&t.state, slot, FREE) == TENTATIVE && col(&t.hits, slot, 0) >= t.cfg.init_m {
-        put(&mut t.state, slot, CONFIRMED);
+        set_state(t, slot, CONFIRMED);
         put(&mut t.confirmed_ns, slot, at_ns);
         t.stats.confirmed += 1;
     }
@@ -1036,9 +1062,18 @@ fn emit_kind(
     out: &mut TrackOutput,
 ) {
     t.stats.rows_computed += 1;
-    let mut f = col(&t.cur, slot, blank_filter());
+    // The filter is read where it lies: only its reacquisition mark is ever written back.
+    let blank;
+    let f = match t.cur.get(slot) {
+        Some(f) => f,
+        None => {
+            blank = blank_filter();
+            &blank
+        }
+    };
+    let reacq = f.reacq;
     // A position that cannot be represented is never a row, and never a coordinate of 0.
-    let Some(mut row) = filter_output(&f, at_ns) else {
+    let Some(mut row) = filter_output(f, at_ns) else {
         t.stats.rows_unrepresentable += 1;
         return;
     };
@@ -1084,18 +1119,16 @@ fn emit_kind(
     // it once; periodic ticks preserve it and can arm it from uncertainty.
     match kind {
         EmissionKind::Measurement => {
-            if f.reacq != 0 {
+            if reacq != 0 {
                 row.flags |= O_REACQUIRED;
             }
-            f.reacq = u8::from(armed_uncertain);
-            put(&mut t.cur, slot, f);
+            set_reacq(t, slot, u8::from(armed_uncertain));
         }
         EmissionKind::Tick => {
-            f.reacq |= u8::from(armed_uncertain);
-            put(&mut t.cur, slot, f);
+            set_reacq(t, slot, reacq | u8::from(armed_uncertain));
         }
         EmissionKind::Snapshot => {
-            if f.reacq != 0 {
+            if reacq != 0 {
                 row.flags |= O_REACQUIRED;
             }
         }
@@ -1117,6 +1150,12 @@ fn emit_kind(
     // 0 when it has none. A time later than the row's is read as unknown by the consumer.
     let meas_ns = col(&t.last_ns, slot, 0);
     output_push_meas(out, &row, meas_ns);
+}
+
+fn set_reacq(t: &mut Tracker, slot: usize, reacq: u8) {
+    if let Some(f) = t.cur.get_mut(slot) {
+        f.reacq = reacq;
+    }
 }
 
 fn track_is_coasting(t: &Tracker, slot: usize, at_ns: i64) -> bool {
@@ -1316,8 +1355,9 @@ fn shadow_scan(t: &Tracker, slot: usize, m: &Measurement, bounded: bool) -> Shad
         skipped: 0,
         full: 0,
     };
-    for s in 0..t.high {
-        if s == slot || col(&t.state, s, FREE) != CONFIRMED || col(&t.key, s, NO_ADDR) == key {
+    for &s in &t.confirmed {
+        let s = s as usize;
+        if s == slot || col(&t.key, s, NO_ADDR) == key {
             continue;
         }
         let Some(f) = t.cur.get(s) else {
@@ -1505,7 +1545,7 @@ fn snap_take(t: &Tracker, slot: usize) -> TrackSnap {
 /// Puts the track's measurement state back as `s` held it. Not the columns written from outside
 /// the update path, not the tracker's counters or its bound on the newest update.
 fn snap_restore(t: &mut Tracker, slot: usize, s: &TrackSnap) {
-    put(&mut t.state, slot, s.state);
+    set_state(t, slot, s.state);
     put(&mut t.first_ns, slot, s.first_ns);
     put(&mut t.confirmed_ns, slot, s.confirmed_ns);
     put(&mut t.last_ns, slot, s.last_ns);
@@ -1674,7 +1714,7 @@ fn track_txn(t: &Tracker, slot: usize) -> TrackTxn {
 /// Puts the track's own columns back as `snapshot` held them: not the tracker's counters or its
 /// bound on the newest update.
 fn restore_track_columns(t: &mut Tracker, slot: usize, snapshot: &TrackTxn) {
-    put(&mut t.state, slot, snapshot.state);
+    set_state(t, slot, snapshot.state);
     put(&mut t.first_ns, slot, snapshot.first_ns);
     put(&mut t.confirmed_ns, slot, snapshot.confirmed_ns);
     put(&mut t.last_ns, slot, snapshot.last_ns);
@@ -2252,7 +2292,7 @@ fn update_late(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut TrackOut
         hits.saturating_sub(kept.min(255) as u8).max(1),
     );
     if col(&t.state, slot, FREE) == CONFIRMED && col(&t.confirmed_ns, slot, i64::MIN) > base_ns {
-        put(&mut t.state, slot, TENTATIVE);
+        set_state(t, slot, TENTATIVE);
         put(&mut t.confirmed_ns, slot, i64::MIN);
         t.stats.confirmed = t.stats.confirmed.saturating_sub(1);
     }
@@ -2723,10 +2763,8 @@ fn skip_ticks_full(t: &mut Tracker, emit_to: i64, out: &mut TrackOutput) {
     let first = i128::from(t.next_tick_ns);
     let ticks = (i128::from(emit_to) - first) / tick_ns + 1;
     let mut rows: i128 = 0;
-    for slot in 0..t.high {
-        if col(&t.state, slot, FREE) != CONFIRMED {
-            continue;
-        }
+    for &slot in &t.confirmed {
+        let slot = slot as usize;
         // The track is on the table through the tick at which its age is the drop age.
         let end = (i128::from(col(&t.last_ns, slot, 0)) + i128::from(t.cfg.drop_after_ns))
             .min(i128::from(emit_to));
@@ -2771,10 +2809,9 @@ fn emit_ticks(t: &mut Tracker, limit_ns: i64, out: &mut TrackOutput) {
         }
         let tick = t.next_tick_ns;
         sweep(t, tick);
-        for slot in 0..t.high {
-            if col(&t.state, slot, FREE) != CONFIRMED {
-                continue;
-            }
+        // Emitting changes no track's state, so the list stays as the sweep left it.
+        for i in 0..t.confirmed.len() {
+            let slot = col(&t.confirmed, i, 0) as usize;
             if out.t_ns.len() >= out.capacity {
                 // Full part-way through the tick: the rest of its rows are lost, uncomputed.
                 out.overflow = out.overflow.saturating_add(1);
@@ -2843,10 +2880,8 @@ pub fn tracker_snapshot_at(t: &mut Tracker, now_ns: i64, out: &mut TrackOutput) 
         return false;
     }
     sweep(t, now_ns);
-    for slot in 0..t.high {
-        if col(&t.state, slot, FREE) == CONFIRMED {
-            emit_snapshot(t, slot, now_ns, out);
-        }
+    for i in 0..t.confirmed.len() {
+        emit_snapshot(t, col(&t.confirmed, i, 0) as usize, now_ns, out);
     }
     true
 }
@@ -2872,9 +2907,12 @@ pub fn tracker_live(t: &Tracker) -> Vec<(u32, i64)> {
 
 /// [`tracker_live`] without building a vector: the runtime path walks the tracks with it.
 pub fn tracker_live_iter(t: &Tracker) -> impl Iterator<Item = (u32, i64)> + '_ {
-    (0..t.high)
-        .filter(|&s| col(&t.state, s, FREE) == CONFIRMED)
-        .map(|s| (col(&t.key, s, NO_ADDR), col(&t.last_ns, s, 0)))
+    t.confirmed.iter().map(|&s| {
+        (
+            col(&t.key, s as usize, NO_ADDR),
+            col(&t.last_ns, s as usize, 0),
+        )
+    })
 }
 
 /// A live track as the fusion layer sees it: the track keyed `key` predicted to `at_ns`, whether
@@ -3034,6 +3072,80 @@ mod tests {
             addr: ADDR,
             sensor: 1,
             ..blank_measurement()
+        }
+    }
+
+    fn confirmed_by_scan(t: &Tracker) -> Vec<u32> {
+        (0..t.state.len())
+            .filter(|&s| t.state[s] == CONFIRMED)
+            .map(|s| s as u32)
+            .collect()
+    }
+
+    // The list of confirmed slots equals a scan of every slot's state after every step of a long
+    // pseudo-random run of reports (late, far apart, from many addresses on a table smaller than
+    // their number), time advances, snapshots and a checkpoint, and the rows of a tick are those
+    // of the scan. The run confirms, drops, restarts and rolls back tracks (counted, so the
+    // sequence cannot pass by doing none of them). Mutation killed: any state change that skips
+    // `set_state`, and a binary search or insert at the wrong place.
+    // REQ: OA-TRK-435
+    #[test]
+    fn the_confirmed_list_always_equals_a_scan_of_the_states_through_random_sequences() {
+        let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for init_m in [1u8, 2] {
+            let c = cfg(init_m, 0);
+            let mut t = tracker_new(&c).unwrap();
+            let mut out = output_new(c.out_capacity);
+            let mut now_s: i64 = 0;
+            for step in 0..4_000u32 {
+                let r = next();
+                match r % 10 {
+                    0..=6 => {
+                        // A report: mostly in order, sometimes late, from 12 addresses on 8 slots.
+                        now_s += (next() % 4) as i64;
+                        let late = if r % 7 == 0 { (next() % 6) as i64 } else { 0 };
+                        let mut m = at(now_s - late, (next() % 40_000) as i32 - 20_000, 100.0);
+                        if r % 53 == 0 {
+                            m.lon_e7 = (next() % 4_000_000) as i32;
+                        }
+                        m.addr = 0x300000 + (r >> 8) as u32 % 12;
+                        tracker_update(&mut t, &m, &mut out);
+                    }
+                    7 => {
+                        now_s += (next() % 120) as i64;
+                        tracker_advance(&mut t, 1_000 * S + now_s * S, &mut out);
+                    }
+                    8 => {
+                        let _ = tracker_snapshot_at(&mut t, 1_000 * S + now_s * S, &mut out);
+                    }
+                    _ => {
+                        let copy = tracker_checkpoint(&t).unwrap();
+                        assert_eq!(copy.confirmed, confirmed_by_scan(&copy));
+                    }
+                }
+                assert_eq!(t.confirmed, confirmed_by_scan(&t), "step {step}");
+                let live: Vec<u32> = tracker_live_iter(&t).map(|(a, _)| a).collect();
+                let by_scan: Vec<u32> = confirmed_by_scan(&t)
+                    .iter()
+                    .map(|&s| t.key[s as usize])
+                    .collect();
+                assert_eq!(live, by_scan, "step {step}");
+                if step % 500 == 499 {
+                    out = output_new(c.out_capacity);
+                }
+            }
+            assert!(t.stats.confirmed > 20, "{}", t.stats.confirmed);
+            assert!(t.stats.ended.iter().sum::<u64>() > 20);
+            assert!(t.stats.ticks > 20);
+            tracker_flush(&mut t, 1_000 * S + (now_s + 1_000) * S, &mut out);
+            assert!(t.confirmed.is_empty());
+            assert!(confirmed_by_scan(&t).is_empty());
         }
     }
 
@@ -3428,7 +3540,7 @@ mod tests {
         assert!(t.log.overflow > 0);
         assert!(t.stats.capacity_refused > 0);
         assert!(t.stats.refiltered > 0);
-        assert_eq!(before.len(), 37);
+        assert_eq!(before.len(), 38);
         assert_eq!(before, tracker_buffer_capacities(&t));
     }
 

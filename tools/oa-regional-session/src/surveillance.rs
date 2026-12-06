@@ -781,6 +781,7 @@ fn tracker_memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
         b.key.len().saturating_sub(b.free.len()),
     );
     rows.col(RUNTIME, "tracker key index", b.index, b.active);
+    rows.vec(RUNTIME, "tracker confirmed-slot list", b.confirmed);
     let log = oa_track::tracker_log(&s.tracker);
     let name = "tracker log of ended tracks";
     rows.vec(RUNTIME, name, &log.addr);
