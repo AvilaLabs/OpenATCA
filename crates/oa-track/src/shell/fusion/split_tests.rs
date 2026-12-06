@@ -401,40 +401,93 @@ fn a_restart_of_a_raised_track_keeps_its_mark_on_the_next_applied_plot() {
 
 // REQ: OA-TRK-431
 #[test]
-fn a_plot_the_tracker_refused_or_rejected_does_not_reach_the_detector() {
+fn a_plot_the_tracker_did_not_apply_changes_no_record_and_only_a_jump_is_evidence() {
     let mut out = output_new(1 << 12);
     // The tracker confirms the track after two plots, so its gate is on.
     let mut f = raised(fusion(), &mut out);
     f.cfg.log_assign = true;
     let held = record(&f);
     let (n, stats) = (applied(&f), fusion_split_stats(&f));
-    // Radar 1's plot 20 km from the track the tracker follows: the gate rejects it, and the log
-    // says the tracker did not apply it.
+    // Radar 1's plot 20 km from the track the tracker follows: the gate rejects it as a jump, and
+    // the log says the tracker did not apply it. It is evidence for the track, not part of its record.
     apply(&mut f, 1, &path_plot(1, 8, -20_000.0), &mut out);
     assert_eq!(applied(&f), n);
-    assert_eq!(fusion_assign_log(&f).how, [HOW_UNAPPLIED]);
+    assert_eq!(tracker_stats(&f.tracker).jump_rejected, 1);
     assert_eq!(tracker_stats(&f.tracker).offered, n + 1);
-    // Older than its out-of-order window: late, dropped.
+    assert_eq!(fusion_assign_log(&f).how, [HOW_UNAPPLIED]);
+    assert_eq!(record(&f), held);
+    let after = fusion_split_stats(&f);
+    assert_eq!(after.reject_used_unapplied, stats.reject_used_unapplied + 1);
+    assert_eq!(
+        SplitStats {
+            reject_used_unapplied: stats.reject_used_unapplied,
+            ..after
+        },
+        stats
+    );
+    // Older than its out-of-order window: late, dropped. Not a valid measurement: refused. Neither
+    // is evidence, and neither moves any count.
     let mut late = path_plot(0, 8, 450.0);
     late.0.toa_ns = -1_000 * SCAN;
     apply(&mut f, 0, &late, &mut out);
     assert_eq!(tracker_stats(&f.tracker).late_window, 1);
-    // Not a valid measurement: refused.
     let mut bad = path_plot(0, 9, 450.0);
     bad.0.pos_cov_m2 = [f32::NAN; 3];
     apply(&mut f, 0, &bad, &mut out);
     assert_eq!(tracker_stats(&f.tracker).refused.iter().sum::<u64>(), 1);
     assert_eq!(applied(&f), n);
     assert_eq!(record(&f), held);
-    assert_eq!(fusion_split_stats(&f), stats);
-    // An applied plot changes it.
+    assert_eq!(fusion_split_stats(&f), after);
+    assert_eq!(
+        fusion_assign_log(&f).how,
+        [HOW_UNAPPLIED, HOW_UNAPPLIED, HOW_UNAPPLIED]
+    );
+    // An applied plot changes the record.
     apply(&mut f, 0, &path_plot(0, 8, 450.0), &mut out);
     assert_eq!(applied(&f), n + 1);
     assert_ne!(record(&f), held);
-    assert_eq!(
-        fusion_assign_log(&f).how,
-        [HOW_UNAPPLIED, HOW_UNAPPLIED, HOW_UNAPPLIED, HOW_HARD]
-    );
+    assert_eq!(fusion_assign_log(&f).how.last(), Some(&HOW_HARD));
+}
+
+/// Radar 1's plot of round `round` 20 km north of the prediction of the track `KEY`, with the
+/// measurement it converts to (the tracker's gate rejects it as a jump).
+fn jump_plot(f: &Fusion, round: i64) -> (Measurement, RadarPlot) {
+    let p = plot_off(f, 1, round * SCAN + 1_000_000_000, 0.0, 20_000.0);
+    let (row, _) = tracker_predict_for_association(&f.tracker, KEY, p.time_ns).unwrap();
+    let c = plot_convert(
+        &f.geoms[1],
+        &f.sites[1],
+        &p,
+        &NO_BIAS,
+        track_height(&row),
+        KEY,
+    )
+    .unwrap();
+    (c.m, p)
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn plots_the_tracker_rejects_as_jumps_raise_the_flag_through_the_evidence() {
+    let mut out = output_new(1 << 12);
+    let mut f = fed_fusion(&mut out);
+    // Radar 1's plots, each far from the track, given to it and rejected as jumps; radar 0 goes on.
+    for i in 8..14 {
+        feed_radar_0(&mut f, i, i + 1, &mut out);
+        if i <= 10 {
+            let jump = jump_plot(&f, i);
+            apply(&mut f, 1, &jump, &mut out);
+        }
+        if i == 10 {
+            assert_eq!(run_of(&f, 1), 3);
+            assert_eq!(marks(&f), 0);
+        }
+    }
+    assert_eq!(marks(&f), 2);
+    assert!(record(&f).is_active() && record(&f).frees(1));
+    let st = fusion_split_stats(&f);
+    assert_eq!((st.reject_used_unapplied, st.onsets), (3, 1));
+    assert_eq!(tracker_stats(&f.tracker).jump_rejected, 3);
 }
 
 // REQ: OA-TRK-431
