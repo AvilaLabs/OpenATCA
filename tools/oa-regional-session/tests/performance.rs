@@ -392,6 +392,29 @@ fn temporary_directory() -> std::path::PathBuf {
     ))
 }
 
+// A refusal for bytes that are not UTF-8 names the first such line, and the file when it was read.
+// REQ: OA-REG-014
+#[test]
+fn a_manifest_that_is_not_utf8_is_refused_naming_its_first_bad_line_and_file() {
+    assert_eq!(
+        parse_performance_manifest(b"OA-PERF\t1\n\xFF\n\xC0\xAF\n").unwrap_err(),
+        "performance manifest line 2 is not UTF-8"
+    );
+    let directory = temporary_directory();
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join("performance.tsv");
+    fs::write(&path, b"x\ny\xE2\x82\n").unwrap();
+    let error = load_performance(&path).unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "{}: performance manifest line 2 is not UTF-8",
+            path.display()
+        )
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
 // REQ: OA-REG-014
 #[test]
 fn file_reader_requires_a_guarded_regular_path_and_preserves_contents() {

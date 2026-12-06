@@ -34,7 +34,13 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
         RegionalDataPaths, WeatherAdmission,
     };
     let bytes = crate::cli::read_guarded(path, 64 * 1024)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| "MSAW manifest is not UTF-8")?;
+    let text = std::str::from_utf8(&bytes).map_err(|e| {
+        format!(
+            "{}: line {} is not UTF-8",
+            path.display(),
+            crate::input::utf8_error_line(&bytes, &e)
+        )
+    })?;
     let mut lines = text.lines();
     if lines.next() != Some("OA-MSAW-INPUTS\t1") {
         return Err("expected OA-MSAW-INPUTS header".into());

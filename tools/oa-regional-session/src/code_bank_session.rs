@@ -62,7 +62,12 @@ pub fn parse_bank_file(bytes: &[u8]) -> Result<CodeBankConfig, String> {
             bytes.len()
         ));
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "code bank is not text".to_owned())?;
+    let text = std::str::from_utf8(bytes).map_err(|e| {
+        format!(
+            "code bank line {} is not UTF-8",
+            crate::input::utf8_error_line(bytes, &e)
+        )
+    })?;
     oa_flight::bank_parse(text).map_err(error_text)?;
     let mut held = [0u8; MAX_BANK_BYTES];
     for (slot, byte) in held.iter_mut().zip(bytes) {

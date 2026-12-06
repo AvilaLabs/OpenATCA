@@ -856,6 +856,17 @@ pub fn set_aside_non_utf8(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     std::borrow::Cow::Owned(out)
 }
 
+/// The 1-based line of the file that holds the first byte that is not UTF-8, from the error
+/// `from_utf8` gave for `bytes`. A reader that refuses a whole file names this line.
+pub fn utf8_error_line(bytes: &[u8], error: &core::str::Utf8Error) -> usize {
+    let valid = bytes.get(..error.valid_up_to()).unwrap_or(bytes);
+    valid
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        .saturating_add(1)
+}
+
 /// As [`parse_event_line`], and whether the row was a position whose altitude was outside the
 /// bounds and was dropped (the position is kept): the caller counts it as `altitude_out_of_range`.
 pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), InputError> {

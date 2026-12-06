@@ -195,7 +195,7 @@ fn a_bad_bank_file_stops_the_start_with_its_reason() {
     let missing = temp_path("missing");
     assert!(run(Some(&missing)).is_err());
     let cases: [(&[u8], &str); 4] = [
-        (&[0xFF, 0xFE], "code bank is not text"),
+        (&[0xFF, 0xFE], "code bank line 1 is not UTF-8"),
         (b"\n\nRANGE 4001\n", "code bank line 3 is not blank"),
         (
             b"RANGE 4001 4000\n",

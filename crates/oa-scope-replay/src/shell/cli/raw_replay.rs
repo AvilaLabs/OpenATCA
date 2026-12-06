@@ -136,7 +136,16 @@ fn read_witness(path: &Path) -> Result<RawWitness, CliError> {
     if bytes.len() > MAX_RAW_WITNESS_BYTES {
         return Err(witness_error("file grew past its byte limit while reading"));
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| witness_error("file is not UTF-8"))?;
+    let text = std::str::from_utf8(&bytes).map_err(|e| {
+        let line = bytes
+            .get(..e.valid_up_to())
+            .unwrap_or(&bytes)
+            .iter()
+            .filter(|&&byte| byte == b'\n')
+            .count()
+            + 1;
+        witness_error(format!("{}: line {line} is not UTF-8", path.display()))
+    })?;
     let checksum_at = text
         .rfind("sha256 ")
         .ok_or_else(|| witness_error("missing checksum"))?;

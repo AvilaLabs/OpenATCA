@@ -56,7 +56,11 @@ fn a_bank_file_is_refused_with_its_reason_and_its_line() {
         refusal(&full),
         "code bank is 2049 bytes, over the 2048 allowed"
     );
-    assert_eq!(refusal(&[0xFF, 0xFE]), "code bank is not text");
+    assert_eq!(refusal(&[0xFF, 0xFE]), "code bank line 1 is not UTF-8");
+    assert_eq!(
+        refusal(b"# a\nRANGE 4001 4002\nRANGE \xC0\xAF\n\xFF\n"),
+        "code bank line 3 is not UTF-8"
+    );
     let line3 = |tail: &str| refusal(format!("\n# note\n{tail}\n").as_bytes());
     assert_eq!(
         line3("RANGE 4001"),

@@ -132,7 +132,11 @@ fn every_kind_of_bad_line_is_refused_with_its_number() {
     }
     assert_eq!(
         parse_config(&[0xff, 0xfe]).unwrap_err(),
-        "crda config is not text"
+        "crda config line 1: not UTF-8"
+    );
+    assert_eq!(
+        parse_config(b"# note\n# more\n\npair\xE2\x82\n\xFF\n").unwrap_err(),
+        "crda config line 4: not UTF-8"
     );
 }
 

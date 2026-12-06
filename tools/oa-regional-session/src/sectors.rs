@@ -120,7 +120,12 @@ pub fn parse_config(bytes: &[u8]) -> Result<SectorConfig, String> {
             bytes.len()
         ));
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "sector config is not text".to_owned())?;
+    let text = std::str::from_utf8(bytes).map_err(|e| {
+        format!(
+            "sector config line {}: not UTF-8",
+            crate::input::utf8_error_line(bytes, &e)
+        )
+    })?;
     let mut config = SectorConfig {
         sha256: oa_sha256::sha256(bytes),
         sectors: Vec::new(),

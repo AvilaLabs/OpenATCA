@@ -224,13 +224,15 @@ fn certify_and_print(
         args.expected_path,
         oa_certification::MAX_AUTH_REGISTRY_BYTES as u64,
     )?;
-    let (expected_processor_ids, expected_evidence) = parse_expected_processors(&expected_bytes)?;
+    let (expected_processor_ids, expected_evidence) = parse_expected_processors(&expected_bytes)
+        .map_err(|error| format!("{}: {error}", args.expected_path))?;
     let expected_inventory_sha256 = oa_sha256::sha256(&expected_bytes);
     let observations = read_guarded(
         args.observations_path,
         oa_certification::MAX_AUTH_REGISTRY_BYTES as u64,
     )?;
-    let processors = parse_observations(&observations, &expected_evidence)?;
+    let processors = parse_observations(&observations, &expected_evidence)
+        .map_err(|error| format!("{}: {error}", args.observations_path))?;
     let request = oa_certification::CertificationRequest {
         authorization,
         time_ns: scalars.time_ns,
@@ -390,7 +392,18 @@ type ExpectedEvidence = std::collections::BTreeMap<
 >;
 
 fn parse_expected_processors(bytes: &[u8]) -> Result<(Vec<u32>, ExpectedEvidence), String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "expected roster is not UTF-8")?;
+    let text = std::str::from_utf8(bytes).map_err(|e| {
+        format!(
+            "expected roster line {} is not UTF-8",
+            bytes
+                .get(..e.valid_up_to())
+                .unwrap_or(bytes)
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count()
+                + 1
+        )
+    })?;
     let mut lines = text.lines();
     if lines.next() != Some("OA-CERT-EXPECTED-PROCESSORS-V1") {
         return Err("expected processor roster schema is unsupported".to_owned());
@@ -441,7 +454,18 @@ fn parse_observations(
     bytes: &[u8],
     expected: &ExpectedEvidence,
 ) -> Result<Vec<oa_certification::ProcessorSource>, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "observations are not UTF-8")?;
+    let text = std::str::from_utf8(bytes).map_err(|e| {
+        format!(
+            "observations line {} is not UTF-8",
+            bytes
+                .get(..e.valid_up_to())
+                .unwrap_or(bytes)
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count()
+                + 1
+        )
+    })?;
     let mut lines = text.lines();
     if lines.next() != Some("OA-CERT-OBSERVATIONS-V1") {
         return Err("processor observation schema is unsupported".to_owned());
@@ -540,6 +564,23 @@ mod tests {
     )]
 
     use super::*;
+
+    // REQ: OA-CERT-003, OA-CERT-008
+    #[test]
+    fn a_file_that_is_not_utf8_is_refused_naming_its_first_bad_line() {
+        assert_eq!(
+            parse_expected_processors(b"OA-CERT-EXPECTED-PROCESSORS-V1\n\xFF\n").unwrap_err(),
+            "expected roster line 2 is not UTF-8"
+        );
+        let expected = parse_expected_processors(b"OA-CERT-EXPECTED-PROCESSORS-V1\n")
+            .expect("empty roster")
+            .1;
+        assert_eq!(
+            parse_observations(b"OA-CERT-OBSERVATIONS-V1\n\n\xC0\xAF\n\xFF\n", &expected)
+                .unwrap_err(),
+            "observations line 3 is not UTF-8"
+        );
+    }
 
     // REQ: OA-CERT-003, OA-CERT-008
     #[test]
