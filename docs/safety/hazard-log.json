@@ -4599,6 +4599,18 @@
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
       "register_clause": "The scorecard prints, for each capture of a list kept locally (name, file and ADS-B sensor names on a line, tab separated), the position median and 95th percentile, the update probability for the 5 NM (6 s) and 3 NM (5 s) services (the share of flights meeting the limit and the lowest flight of each), the strong swaps by gap, the aircraft with a duplicate, the aircraft never tracked, the gaps over the gap limit, R20 per hour against the ADS-B truth, against ADS-B plus STARS, and read literally (duplicates counted as false, tracks without a code left out), and the wandering keys, those with at least 5 jumps between consecutive reports of over 500 m/s implied speed and over 1,500 m apart within 12 s. A second command sets two cards side by side with the change of each figure. The card quotes no row of the file."
+    },
+    {
+      "id": "OA-MEAS-001",
+      "function": "offline_benchmark_scorecard_generation",
+      "rationale": "This generates a report that compares offline measurements with published bars; it has no runtime aircraft-state or operator-output path.",
+      "register_clause": "The scorecard generator writes docs/scorecard/SCORECARD.md from the bars file and the named evidence text, one row per metric with our value, the three bars and a verdict; a metric with no evidence or an unknown bar says so with the next step."
+    },
+    {
+      "id": "OA-MEAS-002",
+      "function": "offline_benchmark_scorecard_generation",
+      "rationale": "This generates a report that compares offline measurements with published bars; it has no runtime aircraft-state or operator-output path.",
+      "register_clause": "The scorecard check fails unless the bars file parses, every BENCHMARKS.md metric row has a scorecard metric, every bar number has a source and basis, the evidence entries resolve, and SCORECARD.md is the generated text."
     }
   ],
   "unclassified_requirement_policy": {
