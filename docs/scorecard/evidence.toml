@@ -1,0 +1,29 @@
+# Our side of the scorecard: which existing tool output gives our value for which metric.
+# Each entry names the metric (an id of bars.toml), the extractor in tools/gen_scorecard.py that reads the
+# output, the file (a text summary kept under docs/scorecard/evidence/, or a CI artifact named with --evidence),
+# the data window it covers, the code version it ran on and where it came from. Only public or synthetic
+# data may be named here. A metric with no entry shows "no evidence yet" with its next step.
+
+[[evidence]]
+metric = "perf-response"
+extractor = "response_p95_worst"
+path = "docs/scorecard/evidence/response-limit-ci-47678235054.txt"
+window = "synthetic load only, conus variant, 10,000 aircraft (5,000 also in the file), 240 s after a 30 s warm-up, 500 ms period"
+code_version = "b4477b4f3e514b55c2be92dbe3eabe5d319659ec (main)"
+origin = "ci.yml run 47678235054, job response-limit, check_response_limit.py summary lines"
+
+[[evidence]]
+metric = "perf-resident"
+extractor = "real_hour_peak"
+path = "docs/scorecard/evidence/real-hour-memory-ci-47678235054.txt"
+window = "the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC, 4,144,535 reports (validation/real-hour/PIN)"
+code_version = "b4477b4f3e514b55c2be92dbe3eabe5d319659ec (main)"
+origin = "ci.yml run 47678235054, job memory-limit, real hour step summary line"
+
+[[evidence]]
+metric = "sn-nuisance"
+extractor = "nuisance_share"
+path = "docs/scorecard/evidence/nuisance-table-measure-47668862777.txt"
+window = "the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC, 15,139 aircraft, 446,446 conflict alerts"
+code_version = "b71d676ce5d784110651599ef3b04fb3aec48d68 (conflict alert code of main at 546ba21; main has no nuisance run)"
+origin = "measure.yml run 47668862777 (nuisance input), artifact nuisance-table, branch train/ca-vbound-2-base"

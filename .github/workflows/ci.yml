@@ -415,6 +415,8 @@ jobs:
           python3 tools/test_sealed_window_readers.py
           python3 tools/test_f1a_dependency_graph.py
           python3 tools/check_f1a_dependency_graph.py
+          python3 tools/test_gen_scorecard.py
+          python3 tools/gen_scorecard.py --check
           cargo +1.89.0 run --locked -p oa-trace -- --root "$GITHUB_WORKSPACE" | tee "$RUNNER_TEMP/oa-trace-vdd.txt"
           python3 tools/test_generate_safety_tables.py
           python3 tools/generate_safety_tables.py

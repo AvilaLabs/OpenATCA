@@ -1,0 +1,5 @@
+# Summary lines of the memory-limit job (ci.yml, real hour step), copied from the job log.
+# ci.yml run 47678235054, job 146172935179, commit b4477b4f3e514b55c2be92dbe3eabe5d319659ec (main), 2026-12-06.
+# Input: validation/real-hour/PIN, the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC, regional-scale-load --clip --stages.
+real hour: peak resident 52220 KiB, wall 3:00.20
+real hour: peak resident 52220 KiB, limit 55000 KiB

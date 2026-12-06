@@ -1,0 +1,115 @@
+# nuisance-table.txt of the artifact nuisance-table, copied unchanged below this header.
+# measure.yml run 47668862777 (nuisance input), branch train/ca-vbound-2-base, commit b71d676ce5d784110651599ef3b04fb3aec48d68, 2026-12-06.
+# That commit is origin/main at 546ba21 plus the nuisance tool changes and no vertical bound; main itself has no nuisance run.
+# Input: the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC (validation/real-hour).
+== nuisance measurement (row w2-01) ==
+window 1.0003 h, 15139 distinct aircraft with a recorded position, peak live tracks 7378
+recorded reports 4144535 (273.7 per aircraft per hour); gap to the aircraft's previous report: up to 1 s 1104321, up to 5 s 1562650, up to 15 s 859693, up to 30 s 584332, longer 18400
+reports with an altitude 4129476 (99.64%), with a vertical rate 3376337 (81.46%), with a squawk 978125 (23.60%)
+share of the time between reports (each gap held to 60 s) that is more than 3 s after the last report 63.99%, more than 21 s after 2.31%
+track-frames (confirmed tracks summed over frames) 25989981: coasting 16728908 (64.37%), without altitude 52408 (0.20%), conflict alert rows with the vertical rate unknown 4343678 (16.71%)
+conflict alert minima: default 9260 m / 1000 ft, 30 ordered volumes, look-ahead 120 s, hysteresis 3 s
+terminal volume centres: airport reference points of 30 airports, FAA NASR APT_BASE.csv, 28-day cycle effective 2026-10-29
+class rules (conflict alert; first cycle in conflict to last, judged on the recorded reports):
+position of an aircraft at a second: its recorded report at that second, or the linear interpolation of the two recorded reports around it if they are no more than 30 s apart; none otherwise
+separation: great-circle distance on a 6,371,008.8 m sphere, and the difference of the two recorded altitudes
+minima: those of the volume at the pair midpoint and mean altitude (oa_ca::volume_minima, as the code applies them)
+window: every second from the alert's first cycle to 120 s after the cycle it was reported cleared (cut at the end of the run)
+loss: at some second of the window both reports exist, both altitudes are known, distance < H and altitude difference < V
+near: not loss, and at some second distance < 1.5 H and altitude difference < 1.5 V
+unverifiable: neither, and no second of the window had both reports with both altitudes known
+nuisance: all other alerts
+under 3 s: last cycle in conflict minus first cycle in conflict is under 3 s
+reraised: the pair's previous alert was reported cleared no more than 120 s before this one began
+the code's own limit adds each track's 95 % radius to H and a coast allowance to V; the rules above do not
+conflict alerts raised 446446 (still open at the end 3250), 2948.1605 per hour per 100 aircraft
+class	alerts	share	per_hour_per_100_aircraft	under_3s	reraised_within_120s
+loss	45803	10.26%	302.4657	5805	26284
+near	59369	13.30%	392.0504	20976	42880
+nuisance	308904	69.19%	2039.8852	101666	222219
+unverifiable	32370	7.25%	213.7592	4743	16863
+all	446446	100.00%	2948.1605	133190	308246
+duration (first to last cycle), seconds	n	<3	3-10	10-30	30-60	60-120	>=120	min	p50	p90	p99	max
+all	446446	133190	120588	105986	39319	24682	22681	0	7	63	240	3513
+loss	45803	5805	5189	6672	6102	8778	13257	0	56	229	541	3513
+near	59369	20976	16193	12952	5063	2761	1424	0	5	45	160	368
+nuisance	308904	101666	92974	74351	19143	12998	7772	0	5	41	165	775
+unverifiable	32370	4743	6232	12011	9011	145	228	0	13	49	71	1931
+vertical rates, ft/min (the report's rate is the decoded row's single rate, kept only with a barometric altitude, refused beyond 30,000; the altitude rate is from consecutive reports of one aircraft 4 to 20 s apart with both altitudes, outliers kept)
+series	n	p50	p99	p99.9	p99.99	max	beyond_6000	beyond_8000	beyond_8333	beyond_10000	beyond_15000	beyond_20000	beyond_30000
+reported	3376337	448	4224	14016	32640	135864	13955	8641	8135	5840	3003	1677	852
+altitude_change	1935888	187	3214	4500	9300	141750	439	274	254	159	54	21	7
+(the percentiles and max are of the absolute rate)
+distinct pairs 123929; alerts per pair p50 2 p90 8 p99 18 max 50; alerts that are not a re-raise 138200
+limit the code applied at the alert's peak cycle (nominal minimum plus both tracks' 95 % radii), metres	p50	p90	max
+loss	9292	9964	132401
+near	9313	10444	60682
+nuisance	9606	10822	110228
+unverifiable	10396	13783	115858
+by mean altitude at the peak cycle	alerts	loss	near	nuisance	unverifiable	nuisance share
+unknown	728	10	14	45	659	6.18%
+below 3,000	128025	35486	37548	37596	17395	29.37%
+3,000 to below 10,000	135247	9204	16249	103039	6755	76.19%
+10,000 to below 18,000	72973	475	965	67479	4054	92.47%
+18,000 and above	109473	628	4593	100745	3507	92.03%
+by diagnostic flag of the alert (an alert can carry several)	alerts	loss	near	nuisance	unverifiable	nuisance share
+altitude unknown	742	18	15	50	659	6.74%
+vertical rate unknown	380053	28136	26589	295516	29812	77.76%
+coasting	431445	44153	55636	299378	32278	69.39%
+uncertain	265269	28178	28355	179203	29533	67.56%
+one aircraft on the ground	0	0	0	0	0	n/a
+none of these	2968	543	1243	1173	9	39.52%
+by vertical rate and coasting (flags seen at some cycle of the alert)	alerts	loss	near	nuisance	unverifiable	nuisance share
+rate unknown, coasting	370404	27466	25061	288116	29761	77.78%
+rate unknown, never coasting	9649	670	1528	7400	51	76.69%
+rate known, coasting	61041	16687	30575	11262	2517	18.45%
+rate known, never coasting	5352	980	2205	2126	41	39.72%
+by recorded altitude difference at the first second	alerts	loss	near	nuisance	unverifiable	nuisance share
+unknown	53354	2139	2454	16391	32370	30.72%
+under 1,000	49273	23577	16545	9151	0	18.57%
+1,000 to under 3,000	92437	19154	37196	36087	0	39.04%
+3,000 to under 6,000	52055	828	2705	48522	0	93.21%
+6,000 to under 12,000	65527	103	450	64974	0	99.16%
+12,000 and over	133800	2	19	133779	0	99.98%
+same, alerts carrying vertical rate unknown only	alerts	loss	near	nuisance	unverifiable	nuisance share
+unknown	49683	1900	1977	15994	29812	32.19%
+under 1,000	25425	14837	5961	4627	0	18.20%
+1,000 to under 3,000	54431	10503	15612	28316	0	52.02%
+3,000 to under 6,000	51193	791	2571	47831	0	93.43%
+6,000 to under 12,000	65521	103	449	64969	0	99.16%
+12,000 and over	133800	2	19	133779	0	99.98%
+by time since the first frame of the run	alerts	of them with the recorded altitudes 6,000 ft or more apart	nuisance share
+first 60 s	7651	3097	60.49%
+60 s to under 300 s	31239	14333	69.96%
+300 s to under 600 s	37028	17084	70.24%
+600 s to under 1,800 s	150532	67121	69.74%
+1,800 s and after	219996	97692	68.83%
+examples: the first 3 alerts from 600 s into the run on, carrying vertical rate unknown, with the recorded altitudes 6,000 ft or more apart and the aircraft within 9,260 m at the first second, that were never near (address a, address b, first cycle Unix s, recorded distance m, altitude difference ft, class)
+4caffb	a7b7c5	1794949800	2305	8442	nuisance
+a01ec0	a2af3e	1794949800	4318	21175	nuisance
+a04b92	a4bf48	1794949800	9027	30325	nuisance
+by traffic kind at the first second (barometric altitude, not above ground)	alerts	loss	near	nuisance	unverifiable	nuisance share
+either aircraft last reported code 1200	176281	29082	32897	114012	290	64.68%
+both at or below 3,000 ft	74930	29816	28931	16183	0	21.60%
+midpoint in a terminal volume	100840	18011	19055	63774	0	63.24%
+1200 or both below 3,000 ft or in a terminal volume	233283	39722	45922	147349	290	63.16%
+none of those	213163	6081	13447	161555	32080	75.79%
+terrain floor: synthetic flat 500 ft in latitude 40 to 42, longitude -88 to -86, nowhere else (3601 frames)
+class rules (terrain warning; first cycle below the floor within the look-ahead to last, judged on the recorded reports):
+window: every second from the first cycle to 60 s after the cycle it was reported cleared (cut at the end of the run)
+below: at some second of the window the aircraft's recorded position (as above) lies in the floor box and its altitude is below the floor the code reported at the alert's worst point
+not below: no such second, and at least one second with a recorded report in the floor box and a known altitude
+unverifiable: no second of the window with a recorded report in the floor box and a known altitude
+under 3 s: last cycle in violation minus first is under 3 s; reraised: the aircraft's previous warning cleared no more than 120 s before this one began
+terrain warnings raised 846 (still open at the end 50, peak grade warning 557), 5.5867 per hour per 100 aircraft
+class	warnings	share	per_hour_per_100_aircraft	under_3s	reraised_within_120s
+below	347	41.02%	2.2915	6	140
+not below	483	57.09%	3.1895	137	357
+unverifiable	16	1.89%	0.1057	2	12
+all	846	100.00%	5.5867	145	509
+duration (first to last cycle), seconds	n	<3	3-10	10-30	30-60	60-120	>=120	min	p50	p90	p99	max
+all	846	145	176	194	101	68	162	0	18	182	2913	3486
+below	347	6	14	74	48	55	150	0	93	633	3261	3486
+not below	483	137	157	114	52	11	12	0	6	39	525	2994
+unverifiable	16	2	5	6	1	2	0	1	12	61	79	79
+

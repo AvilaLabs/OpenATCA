@@ -1,0 +1,13 @@
+# Summary lines of the response-limit job (.github/scripts/check_response_limit.py output), copied from the job log.
+# ci.yml run 47678235054, job 146172935162, commit b4477b4f3e514b55c2be92dbe3eabe5d319659ec (main), 2026-12-06.
+# Synthetic load only: regional-scale-load, conus, 30 s warm-up, 240 s, 500 ms period, 5,000 and 10,000 aircraft.
+response-10000-1.txt
+  query: screen p50 26.367 p95 76.425 max 140.103 ms, copy p50 0.477 ms, not seen 0
+  refused: screen p50 26.322 p95 82.147 max 117.488 ms, copy p50 0.474 ms, not seen 0
+  display-only: screen p50 35.270 p95 119.065 max 143.605 ms, copy p50 0.480 ms, not seen 0
+  audited: screen p50 27.328 p95 86.006 max 110.674 ms, copy p50 0.473 ms, not seen 0
+response-5000-1.txt
+  query: screen p50 23.733 p95 31.195 max 64.926 ms, copy p50 0.470 ms, not seen 0
+  refused: screen p50 23.707 p95 38.283 max 70.901 ms, copy p50 0.466 ms, not seen 0
+  display-only: screen p50 30.061 p95 65.754 max 94.353 ms, copy p50 0.467 ms, not seen 0
+  audited: screen p50 24.752 p95 37.872 max 62.921 ms, copy p50 0.465 ms, not seen 0

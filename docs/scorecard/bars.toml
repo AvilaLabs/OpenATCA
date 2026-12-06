@@ -1,0 +1,1229 @@
+# Bars of the best-in-class scorecard (docs/scorecard/SCORECARD.md), one entry per metric.
+# Every number is read from docs/BENCHMARKS.md and keeps the source named there; nothing here is a new figure.
+# Format: tomllib (Python 3.11 or later, standard library), so tools/gen_scorecard.py needs nothing installed.
+# A bar holds value (a number, compared by the generator) or text (shown, not compared), with source and basis,
+# or unknown = { why, next_step }. better says which direction is better for the metric.
+
+[[metric]]
+id = "trk-mi"
+name = "Measurement interval (R1)"
+unit = "s"
+better = "lower"
+benchmarks_rows = ["Measurement interval (R1)"]
+evidence_next_step = "The synthetic scorecard takes the measurement interval as an assumption and does not print it; print the tracker's measured interval, run the card, and name the output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 4
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R1"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md gives only that SFDPS has a publication interval, no value"
+next_step = "Measure the ERAM track publication interval from the recorded SFDPS output on the same hours and record it"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-pu"
+name = "Probability of update, data age 7 s or less (R2)"
+unit = "%"
+better = "higher"
+benchmarks_rows = ["Probability of update"]
+evidence_next_step = "Run the synthetic scorecard (cargo test --release -p oa-track --test scorecard -- --ignored --nocapture scorecard_120_sites_synthetic, through the cells workflow), copy its ESASSP block into docs/scorecard/evidence/ and name it in docs/scorecard/evidence.toml; the card prints the per-flight lowest value and the share of flights at 97 %, and the global figure with the data-age condition still has to be added"
+
+[metric.floor]
+value = 99
+text = "99 % global; 97 % per flight"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R2"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md: not measurable from SFDPS"
+next_step = "Find a legacy output that carries every update (the radar-split data) or record the reason it cannot be scored"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-gap"
+name = "Missed positions in long gaps (R3)"
+unit = "%"
+better = "lower"
+benchmarks_rows = ["Missed positions in long gaps"]
+evidence_next_step = "Run the synthetic scorecard (cargo test --release -p oa-track --test scorecard -- --ignored --nocapture scorecard_120_sites_synthetic, through the cells workflow), copy its ESASSP block into docs/scorecard/evidence/ and name it in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 0.5
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R3"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-rms"
+name = "Horizontal position RMS, per flight (R4)"
+unit = "m"
+better = "lower"
+benchmarks_rows = ["Horizontal position RMS"]
+evidence_next_step = "Run the synthetic scorecard (cargo test --release -p oa-track --test scorecard -- --ignored --nocapture scorecard_120_sites_synthetic, through the cells workflow), copy its ESASSP block into docs/scorecard/evidence/ and name it in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 230
+text = "below 230 m per flight; 210 m or less global"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R4"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM published track against truth has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM published track against truth with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best]
+text = "IMM filter 59 % lower than a constant-velocity Kalman filter; no absolute value"
+[metric.best.source]
+document = "docs/BENCHMARKS.md 3.1 (original paper not named there)"
+section = "Horizontal position RMS row, Best published column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "U"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.best.basis]
+kind = "published-study"
+window = "not given in docs/BENCHMARKS.md"
+
+[[metric]]
+id = "trk-corr"
+name = "Correlated errors, 3 or more reports (R5)"
+unit = "% (over 555 m)"
+better = "lower"
+benchmarks_rows = ["Correlated errors"]
+evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 0.03
+text = "0.03 % or less over 555 m"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R5"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM correlated errors has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM correlated errors with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-toa"
+name = "Relative time of applicability, nearby aircraft (R6)"
+unit = "s RMS"
+better = "lower"
+benchmarks_rows = ["Relative time of applicability"]
+evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 0.3
+text = "0.3 s RMS or less within 6 NM"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R6"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-alt"
+name = "Pressure altitude (R7, R8, R10, R11)"
+unit = "mixed"
+better = "higher"
+benchmarks_rows = ["Pressure altitude"]
+evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+text = "update 96 % or more (R7), mean age 4 s or less (R8), incorrect 0.1 % or less (R10), error 200/300 ft in 99.9 % level and 300 ft in 98.5 % climbing (R11)"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R7, R8, R10, R11"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM barometric altitude against ADS-B barometric altitude has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM barometric altitude against ADS-B barometric altitude with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-ident-delay"
+name = "Emergency/SPI change delay (R12) and identity change delay (R13)"
+unit = "s"
+better = "lower"
+benchmarks_rows = ["Emergency/SPI change delay"]
+evidence_next_step = "The synthetic scorecard prints the identity change delay (R13) but not the emergency/SPI delay (R12); add R12, run the card, and name the output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+text = "7.5 s or less (R12), 15 s or less (R13)"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R12, R13"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-ident"
+name = "Identity correct (R14) and incorrect identity (R15)"
+unit = "%"
+better = "higher"
+benchmarks_rows = ["Identity correct"]
+evidence_next_step = "Run the synthetic scorecard (cargo test --release -p oa-track --test scorecard -- --ignored --nocapture scorecard_120_sites_synthetic, through the cells workflow), copy its ESASSP block into docs/scorecard/evidence/ and name it in docs/scorecard/evidence.toml; the card prints incorrect identity (R15) but not the share of flights with identity correct (R14)"
+
+[metric.floor]
+text = "more than 98 % per flight (R14), 0.1 % or less incorrect (R15)"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R14, R15"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM association errors has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM association errors with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-vrate"
+name = "Vertical rate RMS (R16)"
+unit = "ft/min"
+better = "lower"
+benchmarks_rows = ["Vertical rate RMS"]
+evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+text = "250 ft/min or less level, 500 ft/min or less climbing"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R16"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM vertical rate has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM vertical rate with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-speed"
+name = "Speed RMS (R17)"
+unit = "m/s"
+better = "lower"
+benchmarks_rows = ["Speed RMS"]
+evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+text = "4 m/s or less straight, 8 m/s or less turning"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R17"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM track velocity has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM track velocity with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best]
+text = "IMM filter 77 % lower than a constant-velocity Kalman filter; no absolute value"
+[metric.best.source]
+document = "docs/BENCHMARKS.md 3.1 (original paper not named there)"
+section = "Speed RMS row, Best published column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "U"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.best.basis]
+kind = "published-study"
+window = "not given in docs/BENCHMARKS.md"
+
+[[metric]]
+id = "trk-heading"
+name = "Heading RMS (R18)"
+unit = "degrees"
+better = "lower"
+benchmarks_rows = ["Heading RMS"]
+evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+text = "10 degrees or less straight, 25 degrees or less turning"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R18"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM heading has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM heading with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-fdens"
+name = "False target density (R19)"
+unit = "per 100 NM2 over 720 intervals"
+better = "lower"
+benchmarks_rows = ["False target density"]
+evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 2
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R19"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-false"
+name = "Falsely confirmed tracks near true tracks, within 9 NM (R20)"
+unit = "per hour"
+better = "lower"
+benchmarks_rows = ["Falsely confirmed tracks"]
+evidence_next_step = "Run the synthetic scorecard (cargo test --release -p oa-track --test scorecard -- --ignored --nocapture scorecard_120_sites_synthetic, through the cells workflow), copy its ESASSP block into docs/scorecard/evidence/ and name it in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 1
+text = "1 per hour or less within 9 NM"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R20"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "per hour of the scored span; BENCHMARKS.md notes our target of zero on the recorded day"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md names ERAM swaps (T9) as the legacy source and gives no value; T9 is not in this repository"
+next_step = "Count ERAM falsely confirmed tracks and swaps on the recorded SFDPS hours with the oa-ppb R20 rule and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-cont"
+name = "Continuity (R21)"
+unit = "critical failures per hour"
+better = "lower"
+benchmarks_rows = ["Continuity"]
+evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 2.5e-05
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R21"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-spoof"
+name = "Spoof detection"
+unit = "% detected"
+better = "higher"
+benchmarks_rows = ["Spoof detection"]
+evidence_next_step = "No spoof-detection scorer exists in the tracker yet; build the synthetic injection run named in docs/BENCHMARKS.md section 2 (synthetic truth), then name its output in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "docs/BENCHMARKS.md lists no floor for spoof detection"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md: legacy spoof detection is unknown"
+next_step = "Look for any published ERAM or STARS spoof handling, or record that none exists"
+
+[metric.best]
+text = "95 % or more detection (NDSS 2021); false positives 0 to 1.06e-3 (LoVe 2023)"
+[metric.best.source]
+document = "NDSS 2021 and LoVe 2023 (titles not recorded in docs/BENCHMARKS.md)"
+section = "abstracts"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "S"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.best.basis]
+kind = "published-study"
+window = "not given in docs/BENCHMARKS.md"
+
+[[metric]]
+id = "trk-cap"
+name = "Capacity"
+unit = "tracks per centre"
+better = "higher"
+benchmarks_rows = ["Capacity"]
+evidence_next_step = "The scale-memory and response jobs run 10,000 aircraft with 64 radars but report memory and time, not a tracks-per-centre figure; add a capacity line to regional-scale-load, then name its output in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "docs/BENCHMARKS.md lists no floor for capacity"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy]
+text = "ERAM: 1,900 tracks, 64 radars per centre"
+[metric.legacy.source]
+document = "docs/BENCHMARKS.md 3.1 (original source not named there)"
+section = "Capacity row, Legacy column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "S"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.legacy.basis]
+kind = "published-study"
+window = "not given in docs/BENCHMARKS.md"
+
+[metric.best]
+text = "Target, not a published result: all 20 centres in real time on one machine (ROADMAP M9)"
+[metric.best.source]
+document = "docs/ROADMAP.md M9, as quoted in docs/BENCHMARKS.md"
+section = "M9"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "U"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.best.basis]
+kind = "design-target"
+window = "design target"
+
+[[metric]]
+id = "fd-meterfix"
+name = "Meter-fix crossing time error"
+unit = "s"
+better = "lower"
+benchmarks_rows = ["Meter-fix crossing time error"]
+evidence_next_step = "No flight-data (M4) error scorer is run in CI; score TBFM and our estimates against actual crossings by look-ahead, then name the output in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy]
+text = "Undelayed delivery mean +11 s, standard deviation 75.5 s at Denver, Aug 2013; standard deviation 40.6 to 129.1 s across four airports"
+[metric.legacy.source]
+document = "NASA/AIAA 2015-3182"
+section = "not recorded in docs/BENCHMARKS.md"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.2"
+[metric.legacy.basis]
+kind = "published-study"
+window = "TBFM estimates against actual crossings, Denver Aug 2013 and three other airports"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "fd-toc"
+name = "Top of climb / bottom of descent time error"
+unit = "s"
+better = "lower"
+benchmarks_rows = ["Top of climb / bottom of descent"]
+evidence_next_step = "No trajectory-event scorer is run in CI; build the event-based scorer (docs/BENCHMARKS.md 3.2) and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.best]
+text = "5.2 s climb and 6.6 s descent mean absolute error; frozen BADA 95.6 s climb and 112.2 s descent"
+[metric.best.source]
+document = "arXiv 2601.03075"
+section = "not recorded in docs/BENCHMARKS.md"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.2"
+[metric.best.basis]
+kind = "published-study"
+window = "UK radar data, September 2019, event-based"
+
+[[metric]]
+id = "fd-toc-dist"
+name = "Top of climb / bottom of descent distance error"
+unit = "nmi"
+better = "lower"
+benchmarks_rows = ["Same, distance error"]
+evidence_next_step = "No trajectory-event scorer is run in CI; see the time error row"
+
+[metric.floor.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.best]
+text = "3.9 nmi climb and 4.3 nmi descent"
+[metric.best.source]
+document = "arXiv 2601.03075"
+section = "not recorded in docs/BENCHMARKS.md"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.2"
+[metric.best.basis]
+kind = "published-study"
+window = "UK radar data, September 2019, event-based"
+
+[[metric]]
+id = "fd-lookahead"
+name = "Along-track, cross-track and vertical error at 5, 10 and 20 minutes"
+unit = "nmi and ft"
+better = "lower"
+benchmarks_rows = ["Along-track, cross-track and vertical error"]
+evidence_next_step = "No look-ahead error scorer is run in CI; build it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy.unknown]
+why = "Published Tech Center studies (Paglione et al.) exist but are scans without a text layer, so no value has been read"
+next_step = "Read the scans, or measure legacy from TFMS and TBFM estimates on the recorded hours (M2)"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "fd-route"
+name = "Route conversion agreement"
+unit = "disagreements"
+better = "lower"
+benchmarks_rows = ["Route conversion agreement"]
+evidence_next_step = "No route conversion comparison is run in CI; build it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md names ERAM's converted route in SFDPS as the legacy source and gives no value"
+next_step = "Compare our route conversion with ERAM's on the recorded hours and explain every disagreement"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "fd-probe"
+name = "Conflict probe missed and false alerts"
+unit = "rate"
+better = "lower"
+benchmarks_rows = ["Conflict probe missed and false alerts"]
+evidence_next_step = "No conflict probe scorer is run in CI; the ZAU numbers are a direct target, build the scorer on the recorded centre and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+text = "ERAM factory acceptance limits: aircraft-to-aircraft missed alert rate 0.025, aircraft-to-airspace 0.02, warning time 854 s for conflicts over 10 min out and 104 s under; ERAM's basic function requires at least 75 s warning"
+[metric.floor.source]
+document = "Vivona, Paglione, Cate, Enea, AIAA, Table 2 (limits); Paglione, Oaks, Ryan (75 s)"
+section = "Table 2"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.2"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ERAM factory acceptance; ERAM met them by November 2008"
+
+[metric.legacy]
+text = "Chicago Center Tech Center study baseline: hit rate 0.939, false alarm rate 0.126, positive predictive value 0.120"
+[metric.legacy.source]
+document = "Rein et al., DOT/FAA/TC-TN-12/65"
+section = "Tables 2 to 4"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.2"
+[metric.legacy.basis]
+kind = "published-study"
+window = "Chicago Center probe study"
+
+[metric.best]
+text = "MTCD about 0.8 % missed, 3.6 % false"
+[metric.best.source]
+document = "docs/BENCHMARKS.md 3.2 (original source not named there)"
+section = "Conflict probe row, Best published column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "U"
+read_in = "docs/BENCHMARKS.md 3.2"
+[metric.best.basis]
+kind = "published-study"
+window = "not given in docs/BENCHMARKS.md"
+
+[[metric]]
+id = "sn-cat1"
+name = "Category 1 encounters alerted"
+unit = "%"
+better = "higher"
+benchmarks_rows = ["Category 1 encounters alerted"]
+evidence_next_step = "The encounter-model Monte Carlo run of M5 (docs/BENCHMARKS.md 3.3) is not run in CI; run it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 100
+text = "100 % (required 95 % or more)"
+[metric.floor.source]
+document = "EUROCONTROL safety-net guidelines GUID-159 to GUID-162 (18 January 2017)"
+section = "Part II performance table, Preferred column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "EUROCONTROL encounter categories 1 to 5 of the guideline's performance table"
+
+[metric.legacy.unknown]
+why = "ERAM and STARS conflict alert and MSAW parameters are not public (Site Adaptation Manual, NAS Configuration Management Document)"
+next_step = "Outreach for the adaptation data; until then record legacy behaviour only where it is reported (LEGACY_SHORTCOMINGS)"
+
+[metric.best.unknown]
+why = "No published figure for ground safety nets on this indicator is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "sn-cat2"
+name = "Category 2 encounters alerted"
+unit = "%"
+better = "higher"
+benchmarks_rows = ["Category 2 encounters alerted"]
+evidence_next_step = "The encounter-model Monte Carlo run of M5 (docs/BENCHMARKS.md 3.3) is not run in CI; run it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 90
+text = "90 % or more (required 80 % or more)"
+[metric.floor.source]
+document = "EUROCONTROL safety-net guidelines GUID-159 to GUID-162 (18 January 2017)"
+section = "Part II performance table, Preferred column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "EUROCONTROL encounter categories 1 to 5 of the guideline's performance table"
+
+[metric.legacy.unknown]
+why = "ERAM and STARS conflict alert and MSAW parameters are not public (Site Adaptation Manual, NAS Configuration Management Document)"
+next_step = "Outreach for the adaptation data; until then record legacy behaviour only where it is reported (LEGACY_SHORTCOMINGS)"
+
+[metric.best.unknown]
+why = "No published figure for ground safety nets on this indicator is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "sn-nuisance"
+name = "Alerts that are category 3, 4 or 5"
+unit = "%"
+better = "lower"
+benchmarks_rows = ["Alerts that are category 3, 4 or 5"]
+note = "Measured by the nuisance class of row w2-01 (OA-REG-084), which is judged on the recorded reports at the nominal minima and is not the EUROCONTROL category judgement; it stands in for categories 3, 4 and 5."
+evidence_next_step = "Run the encounter-model categories of M5 for the exact indicator; the recorded-hour nuisance class (OA-REG-084) is a proxy for it"
+
+[metric.floor]
+value = 50
+text = "50 % or less (required 75 % or less)"
+[metric.floor.source]
+document = "EUROCONTROL safety-net guidelines GUID-159 to GUID-162 (18 January 2017)"
+section = "Part II performance table, Preferred column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "EUROCONTROL encounter categories 1 to 5 of the guideline's performance table"
+
+[metric.legacy.unknown]
+why = "ERAM and STARS conflict alert and MSAW parameters are not public (Site Adaptation Manual, NAS Configuration Management Document)"
+next_step = "Outreach for the adaptation data; until then record legacy behaviour only where it is reported (LEGACY_SHORTCOMINGS)"
+
+[metric.best.unknown]
+why = "No published figure for ground safety nets on this indicator is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "sn-cat3"
+name = "Category 3 encounters alerted"
+unit = "%"
+better = "lower"
+benchmarks_rows = ["Category 3 encounters alerted"]
+evidence_next_step = "The encounter-model Monte Carlo run of M5 (docs/BENCHMARKS.md 3.3) is not run in CI; run it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 30
+text = "30 % or less"
+[metric.floor.source]
+document = "EUROCONTROL safety-net guidelines GUID-159 to GUID-162 (18 January 2017)"
+section = "Part II performance table, Preferred column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "EUROCONTROL encounter categories 1 to 5 of the guideline's performance table"
+
+[metric.legacy.unknown]
+why = "ERAM and STARS conflict alert and MSAW parameters are not public (Site Adaptation Manual, NAS Configuration Management Document)"
+next_step = "Outreach for the adaptation data; until then record legacy behaviour only where it is reported (LEGACY_SHORTCOMINGS)"
+
+[metric.best.unknown]
+why = "No published figure for ground safety nets on this indicator is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "sn-cat4"
+name = "Category 4 encounters alerted"
+unit = "%"
+better = "lower"
+benchmarks_rows = ["Category 4 encounters alerted"]
+evidence_next_step = "The encounter-model Monte Carlo run of M5 (docs/BENCHMARKS.md 3.3) is not run in CI; run it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 1
+text = "1 % or less"
+[metric.floor.source]
+document = "EUROCONTROL safety-net guidelines GUID-159 to GUID-162 (18 January 2017)"
+section = "Part II performance table, Preferred column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "EUROCONTROL encounter categories 1 to 5 of the guideline's performance table"
+
+[metric.legacy.unknown]
+why = "ERAM and STARS conflict alert and MSAW parameters are not public (Site Adaptation Manual, NAS Configuration Management Document)"
+next_step = "Outreach for the adaptation data; until then record legacy behaviour only where it is reported (LEGACY_SHORTCOMINGS)"
+
+[metric.best.unknown]
+why = "No published figure for ground safety nets on this indicator is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "sn-time"
+name = "Category 1 and 2 with adequate time available but less warning given"
+unit = "%"
+better = "lower"
+benchmarks_rows = ["Cat 1/2 with adequate time"]
+evidence_next_step = "The encounter-model Monte Carlo run of M5 (docs/BENCHMARKS.md 3.3) is not run in CI; run it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 35
+text = "35 % or less (required 45 % or less)"
+[metric.floor.source]
+document = "EUROCONTROL safety-net guidelines GUID-159 to GUID-162 (18 January 2017)"
+section = "Part II performance table, Preferred column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "EUROCONTROL encounter categories 1 to 5 of the guideline's performance table"
+
+[metric.legacy.unknown]
+why = "ERAM and STARS conflict alert and MSAW parameters are not public (Site Adaptation Manual, NAS Configuration Management Document)"
+next_step = "Outreach for the adaptation data; until then record legacy behaviour only where it is reported (LEGACY_SHORTCOMINGS)"
+
+[metric.best.unknown]
+why = "No published figure for ground safety nets on this indicator is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "sn-warn-adeq"
+name = "Mean warning time where adequate time exists"
+unit = "% of adequate time"
+better = "higher"
+benchmarks_rows = ["Mean warning time where adequate time exists"]
+evidence_next_step = "The encounter-model Monte Carlo run of M5 (docs/BENCHMARKS.md 3.3) is not run in CI; run it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 95
+text = "95 % or more of adequate (required 90 %)"
+[metric.floor.source]
+document = "EUROCONTROL safety-net guidelines GUID-159 to GUID-162 (18 January 2017)"
+section = "Part II performance table, Preferred column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "EUROCONTROL encounter categories 1 to 5 of the guideline's performance table"
+
+[metric.legacy.unknown]
+why = "ERAM and STARS conflict alert and MSAW parameters are not public (Site Adaptation Manual, NAS Configuration Management Document)"
+next_step = "Outreach for the adaptation data; until then record legacy behaviour only where it is reported (LEGACY_SHORTCOMINGS)"
+
+[metric.best.unknown]
+why = "No published figure for ground safety nets on this indicator is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "sn-warn-short"
+name = "Mean warning time where adequate time does not exist"
+unit = "% of objective"
+better = "higher"
+benchmarks_rows = ["Mean warning time where it does not"]
+evidence_next_step = "The encounter-model Monte Carlo run of M5 (docs/BENCHMARKS.md 3.3) is not run in CI; run it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 75
+text = "75 % or more of objective (required 70 %)"
+[metric.floor.source]
+document = "EUROCONTROL safety-net guidelines GUID-159 to GUID-162 (18 January 2017)"
+section = "Part II performance table, Preferred column"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "EUROCONTROL encounter categories 1 to 5 of the guideline's performance table"
+
+[metric.legacy.unknown]
+why = "ERAM and STARS conflict alert and MSAW parameters are not public (Site Adaptation Manual, NAS Configuration Management Document)"
+next_step = "Outreach for the adaptation data; until then record legacy behaviour only where it is reported (LEGACY_SHORTCOMINGS)"
+
+[metric.best.unknown]
+why = "No published figure for ground safety nets on this indicator is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "sn-stca-conv"
+name = "STCA warning time, converging in both planes"
+unit = "s"
+better = "higher"
+benchmarks_rows = []
+evidence_next_step = "The encounter-model Monte Carlo run of M5 (docs/BENCHMARKS.md 3.3) is not run in CI; run it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 80
+text = "at least 80 s before collision, ideally 90 s"
+[metric.floor.source]
+document = "EUROCONTROL GUID-159 (STCA), 18 January 2017"
+section = "Part III, test scenarios"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "converging in both planes"
+
+[metric.legacy.unknown]
+why = "ERAM and STARS conflict alert and MSAW parameters are not public (Site Adaptation Manual, NAS Configuration Management Document)"
+next_step = "Outreach for the adaptation data; until then record legacy behaviour only where it is reported (LEGACY_SHORTCOMINGS)"
+
+[metric.best.unknown]
+why = "No published figure for ground safety nets on this indicator is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "sn-stca-cross"
+name = "STCA warning time, same-level crossing"
+unit = "s"
+better = "higher"
+benchmarks_rows = []
+evidence_next_step = "The encounter-model Monte Carlo run of M5 (docs/BENCHMARKS.md 3.3) is not run in CI; run it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 50
+text = "at least 50 s, ideally over 60 s"
+[metric.floor.source]
+document = "EUROCONTROL GUID-159 (STCA), 18 January 2017"
+section = "Part III, test scenarios"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "same-level crossing"
+
+[metric.legacy.unknown]
+why = "ERAM and STARS conflict alert and MSAW parameters are not public (Site Adaptation Manual, NAS Configuration Management Document)"
+next_step = "Outreach for the adaptation data; until then record legacy behaviour only where it is reported (LEGACY_SHORTCOMINGS)"
+
+[metric.best.unknown]
+why = "No published figure for ground safety nets on this indicator is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "sn-msaw"
+name = "MSAW test scenarios, alert lead before infringement"
+unit = "s"
+better = "higher"
+benchmarks_rows = []
+evidence_next_step = "The terrain-warning replay (oa-ppb OA-PPB-013) reports episodes, not the lead time against these scenarios; add the scenario run and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+text = "at least 10 to 20 s before infringement; with digital terrain prediction 40 to 60 s, warning 30 to 50 s, imminent 20 to 30 s"
+[metric.floor.source]
+document = "EUROCONTROL GUID-160 (MSAW), 18 January 2017"
+section = "Part III, test scenarios"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "test scenarios"
+
+[metric.legacy.unknown]
+why = "ERAM and STARS conflict alert and MSAW parameters are not public (Site Adaptation Manual, NAS Configuration Management Document)"
+next_step = "Outreach for the adaptation data; until then record legacy behaviour only where it is reported (LEGACY_SHORTCOMINGS)"
+
+[metric.best.unknown]
+why = "No published figure for ground safety nets on this indicator is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "sn-risk"
+name = "Collision-avoidance risk ratio (airborne analogue)"
+unit = "ratio"
+better = "lower"
+benchmarks_rows = []
+evidence_next_step = "No ground safety net Monte Carlo risk run is in CI; run M5's encounter-model runs and name the output in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "No EUROCONTROL numeric floor for risk ratio is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy.unknown]
+why = "Ground safety nets have no measured legacy risk ratio; TCAS II (named in the best bar's source) is an airborne analogue and not the legacy of this system"
+next_step = "Run the legacy ground logic as a baseline on the same encounters if its logic becomes available"
+
+[metric.best]
+value = 0.00326
+text = "ACAS X 3.26e-3 against TCAS II 8.81e-3: 63 % less risk"
+[metric.best.source]
+document = "MIT LL, Asmar and Kochenderfer 2013"
+section = "Table 5"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.best.basis]
+kind = "published-study"
+window = "5e5 encounters from the US encounter model"
+
+[[metric]]
+id = "sn-alertprob"
+name = "Alert probability over the same encounters (airborne analogue)"
+unit = "probability"
+better = "lower"
+benchmarks_rows = []
+evidence_next_step = "See the risk ratio row"
+
+[metric.floor.unknown]
+why = "No EUROCONTROL numeric floor for alert probability is recorded in docs/BENCHMARKS.md"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy.unknown]
+why = "Ground safety nets have no measured legacy alert probability; TCAS II (named in the best bar's source) is an airborne analogue"
+next_step = "Run the legacy ground logic as a baseline on the same encounters if its logic becomes available"
+
+[metric.best]
+value = 0.284
+text = "ACAS X 0.284 against TCAS II 0.532: 47 % fewer alerts"
+[metric.best.source]
+document = "MIT LL, Asmar and Kochenderfer 2013"
+section = "Table 5"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.best.basis]
+kind = "published-study"
+window = "5e5 encounters from the US encounter model"
+
+[[metric]]
+id = "sn-formal"
+name = "Formal proof of the alerting algorithm"
+unit = "yes or no"
+better = "higher"
+benchmarks_rows = []
+evidence_next_step = "Proof status is tracked in docs/VERIFICATION.md and the Kani and Rust proof jobs; add a proof-count line to the evidence and name it in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "No floor applies to formal proof"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md: none published for ERAM or STARS"
+next_step = "None to take; record the absence as the legacy figure"
+
+[metric.best]
+text = "DAIDALUS (DO-365 reference) algorithms proved in PVS; floating-point C code verified free of overflow"
+[metric.best.source]
+document = "NASA/TU Wien 2023"
+section = "not recorded in docs/BENCHMARKS.md"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.3"
+[metric.best.basis]
+kind = "published-study"
+window = "not given in docs/BENCHMARKS.md"
+
+[[metric]]
+id = "plat-avail-crit"
+name = "Availability, safety-critical services"
+unit = "fraction"
+better = "higher"
+benchmarks_rows = ["Availability, safety-critical services"]
+evidence_next_step = "Availability is shown by fault injection and failover measurement (docs/BENCHMARKS.md 3.4); no such run is in CI yet, build it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 0.99999
+text = "0.99999, about 5.3 min a year"
+[metric.floor.source]
+document = "FAA NAS-RD-2013 (excerpt)"
+section = "not recorded in docs/BENCHMARKS.md"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.4"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "per year"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md names ERAM outages LS-001 to LS-003 and gives no figure"
+next_step = "Compute it from the public outage durations if they are public, or record that they are not"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has no best-published column for platform metrics"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "plat-avail-ess"
+name = "Availability, essential services"
+unit = "fraction"
+better = "higher"
+benchmarks_rows = ["Availability, essential services"]
+evidence_next_step = "See the safety-critical availability row"
+
+[metric.floor]
+value = 0.999
+text = "0.999"
+[metric.floor.source]
+document = "FAA NAS-RD-2013 (excerpt)"
+section = "not recorded in docs/BENCHMARKS.md"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.4"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "per year"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md names ERAM outages LS-001 to LS-003 and gives no figure"
+next_step = "Compute it from the public outage durations if they are public, or record that they are not"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has no best-published column for platform metrics"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "plat-failover"
+name = "Failover"
+unit = "s"
+better = "lower"
+benchmarks_rows = ["Failover"]
+evidence_next_step = "The target is no lost state and no gap in surveillance updates; the failover measurement is not run in CI, build it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "docs/BENCHMARKS.md lists no floor for failover"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md: ERAM and STARS failover is not published"
+next_step = "Outreach for failover times"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has no best-published column for platform metrics"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "plat-incidents"
+name = "Incident replays"
+unit = "scenarios passed"
+better = "higher"
+benchmarks_rows = ["Incident replays"]
+evidence_next_step = "Each incident in LEGACY_SHORTCOMINGS.md must pass as a scenario; the count is not produced by CI yet, add it and name its output in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "docs/BENCHMARKS.md lists no floor for incident replays"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md lists no legacy figure for incident replays"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has no best-published column for platform metrics"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "perf-response"
+name = "Input-to-screen response time, 95th percentile, worst kind of command at 10,000 aircraft"
+unit = "ms"
+better = "lower"
+benchmarks_rows = []
+evidence_next_step = "A CI run of regional-scale-load --input-response produces it; name the report in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "docs/BENCHMARKS.md sets no bar for response time"
+next_step = "Decide whether a bar is wanted; if so find a source and add the row to docs/BENCHMARKS.md first"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md sets no bar for response time"
+next_step = "Decide whether a bar is wanted; if so find a source and add the row to docs/BENCHMARKS.md first"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md sets no bar for response time"
+next_step = "Decide whether a bar is wanted; if so find a source and add the row to docs/BENCHMARKS.md first"
+
+[metric.own_limit]
+text = "250 ms on the 95th percentile of each kind of command"
+source = "OA-REG-088, docs/requirements/regional-session.md"
+
+[[metric]]
+id = "perf-resident"
+name = "Peak resident memory of the real recorded hour"
+unit = "KiB"
+better = "lower"
+benchmarks_rows = []
+evidence_next_step = "A CI run of regional-scale-load --clip produces it; name the output in docs/scorecard/evidence.toml"
+
+[metric.floor.unknown]
+why = "docs/BENCHMARKS.md sets no bar for memory"
+next_step = "Decide whether a bar is wanted; if so find a source and add the row to docs/BENCHMARKS.md first"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md sets no bar for memory"
+next_step = "Decide whether a bar is wanted; if so find a source and add the row to docs/BENCHMARKS.md first"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md sets no bar for memory"
+next_step = "Decide whether a bar is wanted; if so find a source and add the row to docs/BENCHMARKS.md first"
+
+[metric.own_limit]
+text = "55,000 KiB"
+source = "validation/real-hour/PIN, memory_limit_kib"
