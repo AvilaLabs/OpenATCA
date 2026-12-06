@@ -65,6 +65,8 @@ pub const LEADER_END_PX: i32 = 8;
 const DOUBT_FLAGS: u16 = T_COAST | T_UNCERTAIN | T_MOVE_UNCONFIRMED | T_IDENTITY_UNCONFIRMED;
 /// Upper edges of the distance buckets, pixels; the last bucket is everything beyond.
 pub const DISTANCE_EDGES_PX: [i32; 5] = [32, 60, 100, 170, 330];
+/// The source time and callsign of one report.
+type RecentReport = (i64, Option<[u8; 8]>);
 /// Reports kept per address for the callsign its track had taken.
 const RECENT_REPORTS: usize = 6;
 /// Examples kept per class.
@@ -93,7 +95,7 @@ pub struct Book {
     newest: BTreeMap<u32, Report>,
     /// The source time and callsign of each address's newest reports, oldest first, at most
     /// [`RECENT_REPORTS`]: what the address had reported when its track last took a report.
-    recent: BTreeMap<u32, Vec<(i64, Option<[u8; 8]>)>>,
+    recent: BTreeMap<u32, Vec<RecentReport>>,
     /// Every callsign an address has reported.
     history: BTreeMap<u32, BTreeSet<[u8; 8]>>,
     /// Reports of one address too far from its previous report to be one aircraft (more than
