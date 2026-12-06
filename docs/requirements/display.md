@@ -1252,6 +1252,32 @@ frame of their feed has been fed (as the ADS-B table is).
     for it.
   - **Text allowance.** `BYTES_PER_TARGET` is 134 bytes (it was 129), for a worst block of 133 with every tag and a
     full Mode A line. The capacity test in `tests/profile.rs` pins the total for one target (326 bytes).
+- **OA-DSP-132** The operated console changes the scope's range and centre while it runs, by typed command only:
+  `RANGE nm`, `RANGE IN`, `RANGE OUT`, `CENTRE lat lon`, `CENTRE FIX name`, `CENTRE BY north east` and `PROFILE
+  pitch_um distance_mm`, each for the position the console acts for (ACTOR). Wheel and trackpad motion are ignored by
+  the console, so no view moves with no command typed, and a run that types none has the frames, log and digests it
+  had.
+  - **Limits.** Range is whole nautical miles from 1 to 1,000, or one step of 1, 2, 5, 10, 20, 30, 40, 60, 80, 100, 150,
+    200, 250, 300, 400, 500, 750 and 1,000. No public STARS or ERAM range table is held in this repository, so these
+    limits and steps are the console's own, stated and not sourced; they are to be set against the facility's
+    when it gives them. A centre is a latitude and longitude of decimal degrees to seven places, the position of
+    the one fix, navaid or airport the adaptation names (a name of two places, or none, is refused; a runway end is
+    never one), or an offset north and east of the centre now of at most 2,000 NM each way, to hundredths, measured
+    on a sphere of the local mean radius (within 0.2 % of the ellipsoid). The display's own refusals (a pole, a
+    latitude past 90 degrees) stand.
+  - **Viewing profile.** `PROFILE` is the display's: it is refused, naming the text rows that do not follow a
+    profile, while any row does not, as at a run's start. Nothing is half applied. No profile can be switched today.
+  - **Record.** Every command, taken or refused, is one `VIEW-V1` controller-entry record, appended before the scope
+    changes; a command whose record cannot be appended changes nothing. The log carries the command as typed (input
+    record 31) and a replay takes it again against the same adaptation and view, with the same result.
+  - **Picture.** The next frame is drawn whole at the new view: map layers and rings, targets, trails, data blocks
+    and leader lines, alert marks and tools, from the same view, and a frame at a view is the frame of a scope started
+    at that view. The legend names the range. The alert, coast and status lists keep their places; an alert whose
+    aircraft is off the screen stays in the alert list, marked `OFF MAP`, and is counted. The viewing-range fix limit
+    follows the range where a profile ties it to it.
+  - **Sign-in.** A controller's saved range and centre (OA-FLT-066) are applied at sign-in and relief by the same
+    change, and are no longer reported as not applied; the position's own start-up view comes back for a controller
+    with none. A viewing profile is still reported as not applied.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

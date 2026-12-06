@@ -53,6 +53,9 @@ mod input_log_state_tests;
 mod input_log_stream_tests;
 #[cfg(test)]
 mod input_log_tests;
+pub mod liveview;
+#[cfg(test)]
+mod liveview_tests;
 mod map;
 pub mod memory_guard;
 pub mod msaw_bridge;

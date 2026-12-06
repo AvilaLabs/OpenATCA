@@ -6,6 +6,7 @@ use crate::alert_control::{AlertControlCommand, AlertControlKind, AlertControlRe
 use crate::holds::{HoldCommand, HoldFields, HoldRequest};
 use crate::input::InputError;
 use crate::input_log_codec::{decode_key, encode_key, CodecError, Dec, Enc};
+use crate::liveview::{ViewCommand, ViewRequest};
 use crate::sectors::{SectorCommand, SectorRequest};
 use crate::signin::{Preferences, SignInCommand, SignInRequest};
 use oa_audit_core::Role;
@@ -629,6 +630,76 @@ pub fn decode_signin_command(dec: &mut Dec<'_>) -> Result<SignInCommand, CodecEr
         tag => return Err(CodecError::UnknownTag("sign-in request", tag)),
     };
     Ok(SignInCommand {
+        principal,
+        time_ns,
+        request,
+    })
+}
+
+pub fn encode_view_command(enc: &mut Enc, command: &ViewCommand) {
+    enc.u64(command.principal);
+    enc.i64(command.time_ns);
+    match &command.request {
+        ViewRequest::Range { nm } => {
+            enc.u8(0);
+            enc.i32(*nm);
+        }
+        ViewRequest::RangeStep { inward } => {
+            enc.u8(1);
+            enc.bool(*inward);
+        }
+        ViewRequest::Centre { lat_e7, lon_e7 } => {
+            enc.u8(2);
+            enc.i32(*lat_e7);
+            enc.i32(*lon_e7);
+        }
+        ViewRequest::CentreFix { ident } => {
+            enc.u8(3);
+            enc.raw(ident);
+        }
+        ViewRequest::CentreBy {
+            north_cnm,
+            east_cnm,
+        } => {
+            enc.u8(4);
+            enc.i32(*north_cnm);
+            enc.i32(*east_cnm);
+        }
+        ViewRequest::Profile {
+            pitch_um,
+            distance_mm,
+        } => {
+            enc.u8(5);
+            enc.u16(*pitch_um);
+            enc.u16(*distance_mm);
+        }
+    }
+}
+
+pub fn decode_view_command(dec: &mut Dec<'_>) -> Result<ViewCommand, CodecError> {
+    let principal = dec.u64()?;
+    let time_ns = dec.i64()?;
+    let request = match dec.u8()? {
+        0 => ViewRequest::Range { nm: dec.i32()? },
+        1 => ViewRequest::RangeStep {
+            inward: dec.bool()?,
+        },
+        2 => ViewRequest::Centre {
+            lat_e7: dec.i32()?,
+            lon_e7: dec.i32()?,
+        },
+        3 => ViewRequest::CentreFix { ident: dec.arr()? },
+        4 => ViewRequest::CentreBy {
+            north_cnm: dec.i32()?,
+            east_cnm: dec.i32()?,
+        },
+        5 => ViewRequest::Profile {
+            pitch_um: dec.u16()?,
+            distance_mm: dec.u16()?,
+        },
+        tag => return Err(CodecError::UnknownTag("view request", tag)),
+    };
+    Ok(ViewCommand {
         principal,
         time_ns,
         request,
