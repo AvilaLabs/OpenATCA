@@ -916,11 +916,25 @@ mod checkpoint_tests {
         .unwrap();
         for index in 0..2 {
             let row = block_leader(&spans, index).expect("a leader line");
-            assert_eq!(list.lines.layer[row], LAYER_LEADER);
+            assert_eq!(list.lines.layer.get(row), Some(&LAYER_LEADER));
         }
         assert_ne!(block_leader(&spans, 0), block_leader(&spans, 1));
         assert_eq!(block_leader(&spans, 2), None);
         assert_eq!(block_leader(&block_spans_from_rows(&[(0, 1)]), 0), None);
+    }
+
+    // Two spans are the same blocks when they hold the same rows, wherever their leader lines are.
+    // REQ: OA-REG-085
+    #[test]
+    fn spans_are_equal_when_their_blocks_are() {
+        let plain = block_spans_from_rows(&[(0, 2), (2, 3)]);
+        let mut led = plain.clone();
+        *led.leader.get_mut(1).unwrap() = 9;
+        assert_eq!(plain, led);
+        assert_ne!(plain, block_spans_from_rows(&[(0, 2), (2, 4)]));
+        assert_ne!(plain, block_spans_from_rows(&[(0, 2), (3, 3)]));
+        assert_ne!(plain, block_spans_from_rows(&[(1, 2), (2, 3)]));
+        assert_ne!(plain, block_spans_from_rows(&[(0, 2)]));
     }
 
     #[test]

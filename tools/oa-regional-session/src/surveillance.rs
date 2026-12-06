@@ -4425,12 +4425,7 @@ fn check_displayed_tracks_scan(
 /// scope's targets read, so a block shows the callsign its address last reported.
 fn track_callsign_set(s: &mut Surveillance, address: u32, evidence: TrackCallsignEvidence) {
     s.track_callsigns.insert(address, evidence);
-    callsigns_set(
-        &mut s.scope_callsigns,
-        address,
-        evidence.source_ns,
-        evidence.callsign,
-    );
+    callsigns_set(&mut s.scope_callsigns, address, evidence.callsign);
 }
 
 /// Forgets the callsign of `address` from both: its block shows the address again.

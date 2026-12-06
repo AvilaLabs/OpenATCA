@@ -402,42 +402,29 @@ fn add_row(
     stats.kept += 1;
 }
 
-/// Holds `callsign` as the one callsign of `addr`, heard at `t_ns`: what the address last reported,
-/// for a caller that keeps the table current frame by frame. Nothing is allocated for an address
-/// that already has a row. A callsign that starts with NUL is none, and removes the address.
-pub fn callsigns_set(calls: &mut Callsigns, addr: u32, t_ns: i64, callsign: [u8; 8]) {
+/// Holds `callsign` as the callsign of `addr` at every instant, for a caller that keeps the table
+/// current frame by frame: what the address last reported. It takes room only for an address not
+/// held yet, and a callsign that starts with NUL is none, so it removes the address.
+pub fn callsigns_set(calls: &mut Callsigns, addr: u32, callsign: [u8; 8]) {
     if callsign.first().is_none_or(|&b| b == 0) {
         callsigns_remove(calls, addr);
         return;
     }
-    let held = calls.by_addr.entry(addr).or_default();
-    if held.t_ns.as_slice() == [t_ns]
-        && held.callsign.as_slice() == [callsign]
-        && held.conflict.as_slice() == [false]
-    {
-        return;
+    match calls.held.binary_search_by_key(&addr, |&(held, _)| held) {
+        Ok(i) => {
+            if let Some(slot) = calls.held.get_mut(i) {
+                slot.1 = callsign;
+            }
+        }
+        Err(i) => calls.held.insert(i, (addr, callsign)),
     }
-    held.t_ns.clear();
-    held.callsign.clear();
-    held.conflict.clear();
-    held.t_ns.push(t_ns);
-    held.callsign.push(callsign);
-    held.conflict.push(false);
 }
 
-/// Forgets the callsign of `addr`.
+/// Forgets the callsign `addr` was held with.
 pub fn callsigns_remove(calls: &mut Callsigns, addr: u32) {
-    calls.by_addr.remove(&addr);
-}
-
-/// Addresses with a callsign.
-pub fn callsigns_len(calls: &Callsigns) -> usize {
-    calls.by_addr.len()
-}
-
-/// Keeps the addresses `keep` accepts.
-pub fn callsigns_retain(calls: &mut Callsigns, mut keep: impl FnMut(u32) -> bool) {
-    calls.by_addr.retain(|&addr, _| keep(addr));
+    if let Ok(i) = calls.held.binary_search_by_key(&addr, |&(held, _)| held) {
+        calls.held.remove(i);
+    }
 }
 
 /// Whether the table has room for one more address, taking out the addresses with no rows first
@@ -642,7 +629,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
     use super::*;
-    use crate::core::rows::{store_addresses, store_rows, AddrRows};
+    use crate::core::rows::{store_addresses, store_rows, AddrCalls, AddrRows};
 
     /// Rows of one address in time order 3, 1, 2, every column carrying the row's own number.
     fn unsorted() -> AddrRows {
@@ -669,6 +656,46 @@ mod tests {
         let mut s = RowStore::default();
         s.by_addr.insert(1, rows);
         s
+    }
+
+    // A caller that keeps the callsigns current holds one per address: set replaces, an empty
+    // callsign removes, and an address from the offline build is read from its own table.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_held_callsign_is_read_at_any_instant_and_replaced_or_removed() {
+        use crate::core::rows::callsign_at;
+        let mut calls = Callsigns::default();
+        let (ual, dal) = (*b"UAL123\0\0", *b"DAL9\0\0\0\0");
+        for (addr, callsign) in [(30, ual), (10, dal), (20, ual)] {
+            callsigns_set(&mut calls, addr, callsign);
+        }
+        let at = |calls: &Callsigns, addr| callsign_at(calls, addr, i64::MIN);
+        assert_eq!(at(&calls, 10).callsign, dal);
+        assert_eq!(at(&calls, 20).callsign, ual);
+        assert_eq!(at(&calls, 30).callsign, ual);
+        assert_eq!(at(&calls, 25).callsign, [0; 8]);
+        assert!(!at(&calls, 10).conflict);
+        callsigns_set(&mut calls, 20, dal);
+        assert_eq!(at(&calls, 20).callsign, dal);
+        assert_eq!(calls.held.len(), 3);
+        callsigns_set(&mut calls, 20, [0; 8]);
+        assert_eq!(at(&calls, 20).callsign, [0; 8]);
+        callsigns_remove(&mut calls, 10);
+        callsigns_remove(&mut calls, 11);
+        assert_eq!(at(&calls, 10).callsign, [0; 8]);
+        assert_eq!(calls.held, vec![(30, ual)]);
+        // An address of the offline table is read from there first.
+        calls.by_addr.insert(
+            30,
+            AddrCalls {
+                t_ns: vec![5],
+                callsign: vec![dal],
+                conflict: vec![true],
+            },
+        );
+        assert_eq!(callsign_at(&calls, 30, 5).callsign, dal);
+        assert!(callsign_at(&calls, 30, 5).conflict);
+        assert_eq!(callsign_at(&calls, 30, 4).callsign, [0; 8]);
     }
 
     // REQ: OA-DSP-099

@@ -336,6 +336,10 @@ pub(crate) struct AddrCalls {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Callsigns {
     pub(crate) by_addr: BTreeMap<u32, AddrCalls>,
+    /// The one callsign a caller that keeps the table current holds for an address, by address:
+    /// what the address last reported, at whatever instant is asked. An address in `by_addr` is
+    /// read from there instead.
+    pub(crate) held: Vec<(u32, [u8; 8])>,
 }
 
 /// What building the callsigns did, by reason (E6).
@@ -368,7 +372,15 @@ pub fn callsign_at(c: &Callsigns, addr: u32, t_ns: i64) -> CallsignAt {
         conflict: false,
     };
     let Some(v) = c.by_addr.get(&addr) else {
-        return none;
+        return c
+            .held
+            .binary_search_by_key(&addr, |&(held, _)| held)
+            .ok()
+            .and_then(|i| c.held.get(i))
+            .map_or(none, |&(_, callsign)| CallsignAt {
+                callsign,
+                conflict: false,
+            });
     };
     let n = v.t_ns.partition_point(|&t| t <= t_ns);
     let found = n.checked_sub(1).and_then(|i| {
