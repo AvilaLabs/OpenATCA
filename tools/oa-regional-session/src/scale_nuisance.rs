@@ -114,6 +114,16 @@ const CENTRE: [u8; 4] = *b"ZAU1";
 /// near alerts. The clip is read through
 /// the importer's normalizer, which opens it through `oa_sealed`.
 pub fn run_clip(clip: &Path, msaw: bool) -> Result<(String, String), String> {
+    run_clip_probed(clip, msaw, &[]).map(|(report, list, _)| (report, list))
+}
+
+/// [`run_clip`] with the cycle-by-cycle description of `probes` (see [`Nuisance::set_probes`]) as
+/// the third result.
+pub fn run_clip_probed(
+    clip: &Path,
+    msaw: bool,
+    probes: &[(u32, u32, i64)],
+) -> Result<(String, String, String), String> {
     let profile = profile_for(false);
     let text = synthetic_preset_text();
     let preset = oa_ca::ca_preset_parse(text.as_bytes(), "ZAU")
@@ -126,6 +136,7 @@ pub fn run_clip(clip: &Path, msaw: bool) -> Result<(String, String), String> {
         text.as_bytes(),
     )?;
     let mut nuisance = Nuisance::new(config);
+    nuisance.set_probes(probes);
     let mut previous_rows = 0u64;
     let mut index = 0u32;
     let mut peak_tracks = 0u32;
@@ -142,6 +153,7 @@ pub fn run_clip(clip: &Path, msaw: bool) -> Result<(String, String), String> {
         peak_tracks = peak_tracks.max(sample.tracks);
         let s = &frame.surveillance;
         nuisance.note_tracks(&s.flags, s.ca_rate_unknown_rows);
+        nuisance.probe_frame(receipt_ns, &s.tracks, &s.flags, &s.ca_open);
         nuisance.observe(
             receipt_ns,
             &s.ca_open,
@@ -162,7 +174,11 @@ pub fn run_clip(clip: &Path, msaw: bool) -> Result<(String, String), String> {
     })?;
     ticker.finish(&mut step)?;
     let report = nuisance.report(peak_tracks, msaw);
-    Ok((report, nuisance.loss_and_near_list()))
+    Ok((
+        report,
+        nuisance.loss_and_near_list(),
+        nuisance.probe_text().to_string(),
+    ))
 }
 
 /// The last recorded report of one aircraft.
@@ -388,6 +404,13 @@ pub struct Nuisance {
     msaw_active: Vec<usize>,
     msaw_last_clear: BTreeMap<u32, i64>,
     msaw_frames: u64,
+    /// Alerts to describe cycle by cycle (two addresses, first cycle in ns), and the text so far.
+    probes: Vec<(u32, u32, i64)>,
+    probe_text: String,
+    /// Every reported vertical rate (ft/min), and the rate of altitude change between consecutive
+    /// reports of one aircraft 4 to 20 s apart (ft/min, rounded toward zero).
+    reported_rates: Vec<i32>,
+    altitude_rates: Vec<i32>,
 }
 
 impl Nuisance {
@@ -415,6 +438,10 @@ impl Nuisance {
             msaw_active: Vec::new(),
             msaw_last_clear: BTreeMap::new(),
             msaw_frames: 0,
+            probes: Vec::new(),
+            probe_text: String::new(),
+            reported_rates: Vec::new(),
+            altitude_rates: Vec::new(),
         }
     }
 
@@ -432,6 +459,9 @@ impl Nuisance {
             {
                 self.reports_with_altitude += u64::from(altitude_ft.is_some());
                 self.reports_with_rate += u64::from(vertical_rate_fpm.is_some());
+                if let Some(rate) = vertical_rate_fpm {
+                    self.reported_rates.push(rate);
+                }
                 if let Some(code) = squawk {
                     self.reports_with_squawk += 1;
                     self.note_squawk(event.identity.aircraft_address, code);
@@ -484,6 +514,16 @@ impl Nuisance {
         let list = self.fixes.entry(addr).or_default();
         self.reports += 1;
         if let Some(previous) = list.back() {
+            let gap = fix.time_ns - previous.time_ns;
+            if let (Some(a), Some(b), true) = (
+                previous.alt_ft,
+                fix.alt_ft,
+                (4 * SECOND_NS..=20 * SECOND_NS).contains(&gap),
+            ) {
+                let rate = i64::from(b - a) * 60 * SECOND_NS / gap;
+                self.altitude_rates
+                    .push(i32::try_from(rate).unwrap_or(i32::MAX));
+            }
             let gap = fix.time_ns - previous.time_ns;
             let held = gap.min(60 * SECOND_NS);
             for (slot, edge) in self
@@ -790,6 +830,136 @@ impl Nuisance {
         out
     }
 
+    /// Asks for a line per second for each alert of `probes` (two addresses, first cycle in Unix s)
+    /// from 2 s before its first cycle to 135 s after it: what the tracker gave conflict alert
+    /// for both aircraft, and what the recorded reports say.
+    pub fn set_probes(&mut self, probes: &[(u32, u32, i64)]) {
+        self.probes = probes
+            .iter()
+            .map(|&(a, b, s)| (a, b, s * SECOND_NS))
+            .collect();
+    }
+
+    /// The text of the probes.
+    pub fn probe_text(&self) -> &str {
+        &self.probe_text
+    }
+
+    /// The last recorded report with an altitude at or before `time_ns`, and its age.
+    fn last_alt_fix(&self, addr: u32, time_ns: i64) -> Option<(Fix, i64)> {
+        let list = self.fixes.get(&addr)?;
+        list.iter()
+            .rev()
+            .find(|f| f.time_ns <= time_ns && f.alt_ft.is_some())
+            .map(|f| (*f, time_ns - f.time_ns))
+    }
+
+    /// The recorded climb rate, feet per minute, from the positions 10 s either side of `time_ns`.
+    fn recorded_rate(&self, addr: u32, time_ns: i64) -> Option<i64> {
+        let lo = self.position_at(addr, time_ns - 10 * SECOND_NS)?.alt_ft?;
+        let hi = self.position_at(addr, time_ns + 10 * SECOND_NS)?.alt_ft?;
+        Some(i64::from(hi - lo) * 3)
+    }
+
+    /// Describes the probed alerts at the frame at `time_ns`: `tracks` and `flags` are the
+    /// frame's, `open` its open alerts.
+    pub fn probe_frame(
+        &mut self,
+        time_ns: i64,
+        tracks: &[crate::surveillance::ObservedTrack],
+        flags: &[u16],
+        open: &[Alert],
+    ) {
+        let probes = self.probes.clone();
+        let lag = time_ns - JUDGE_LAG_NS;
+        for (a, b, first) in probes {
+            let rel = (time_ns - first) / SECOND_NS;
+            if !(-2..=135).contains(&rel) {
+                continue;
+            }
+            let id = format!("{a:06x}/{b:06x}@{first_s}", first_s = first / SECOND_NS);
+            // The CA's view, in the frames around the first cycle.
+            if (-1..=1).contains(&rel) {
+                let view = |addr: u32| {
+                    tracks.iter().zip(flags).find(|(t, _)| t.address == addr).map(|(t, f)| {
+                        let age_alt = self
+                            .last_alt_fix(addr, time_ns)
+                            .map_or(-1, |(_, age)| age / 1_000_000);
+                        format!(
+                            "alt {} raw_rate {} flags {:#x} (coast {}) state_age_of_source_ms {} recorded_alt_age_ms {}",
+                            t.altitude_ft,
+                            t.vertical_rate_fpm,
+                            f,
+                            f & oa_track_core::O_COAST != 0,
+                            (t.state_ns - t.newest_source_ns) / 1_000_000,
+                            age_alt
+                        )
+                    })
+                };
+                let alert = open.iter().find(|x| {
+                    (x.addr_a.min(x.addr_b), x.addr_a.max(x.addr_b)) == (a.min(b), a.max(b))
+                });
+                self.probe_text.push_str(&format!(
+                    "{id} CA rel {rel}s A[{}] B[{}] alert[{}]\n",
+                    view(a).unwrap_or_else(|| "no track".into()),
+                    view(b).unwrap_or_else(|| "no track".into()),
+                    alert.map_or("none".into(), |x| format!(
+                        "ttl_first {:.1} ttl_peak {:.1} h_now {:.0} h_eff {:.0} v_eff {} flags {}",
+                        x.ttl_first_s, x.ttl_peak_s, x.h_now_peak_m, x.h_eff_m, x.v_eff_ft, x.flags
+                    ))
+                ));
+                let pair: Vec<_> = [a, b]
+                    .iter()
+                    .filter_map(|&addr| {
+                        tracks
+                            .iter()
+                            .find(|t| t.address == addr)
+                            .map(|t| f64::from(t.altitude_ft))
+                    })
+                    .collect();
+                if let [za, zb] = pair[..] {
+                    let dz = zb - za;
+                    let bound = 8000.0 / 60.0;
+                    // When the vertical loss could begin if both rates were unknown and each
+                    // could close at 8,000 ft/min (the interval `bounded_vertical_span` gives),
+                    // and when one aircraft only could.
+                    let start = |closing_fps: f64| {
+                        let over = dz.abs() - 1000.0;
+                        if over < 0.0 {
+                            0.0
+                        } else {
+                            over / closing_fps
+                        }
+                    };
+                    self.probe_text.push_str(&format!(
+                        "{id} CA rel {rel}s dz_track {dz:.0} bound_start_s both_unknown {:.1} one_unknown {:.1}\n",
+                        start(2.0 * bound),
+                        start(bound)
+                    ));
+                }
+            }
+            if rel % 5 == 0 || (-1..=1).contains(&rel) {
+                let (pa, pb) = (self.position_at(a, lag), self.position_at(b, lag));
+                let line = match (pa, pb) {
+                    (Some(x), Some(y)) => format!(
+                        "alt {:?}/{:?} dz {:?} dist_m {:.0} rate_fpm {:?}/{:?}",
+                        x.alt_ft,
+                        y.alt_ft,
+                        x.alt_ft.zip(y.alt_ft).map(|(p, q)| q - p),
+                        distance_m(&x, &y),
+                        self.recorded_rate(a, lag),
+                        self.recorded_rate(b, lag)
+                    ),
+                    _ => "no recorded position".into(),
+                };
+                self.probe_text.push_str(&format!(
+                    "{id} TRUTH t={}s (judged at frame-30s) {line}\n",
+                    (lag - first) / SECOND_NS
+                ));
+            }
+        }
+    }
+
     /// The table of the run, with every class rule.
     pub fn report(&mut self, peak_tracks: u32, msaw_on: bool) -> String {
         self.finish();
@@ -903,6 +1073,7 @@ impl Nuisance {
             &CaClass::ALL.map(CaClass::name),
             rows.iter().map(|r| (r.0.index(), r.1)),
         ));
+        self.report_rates(&mut out);
         self.report_ca_detail(&mut out);
         if msaw_on {
             self.report_msaw(&mut out, hours, aircraft);
@@ -1073,6 +1244,41 @@ impl Nuisance {
                 .iter()
                 .filter(|e| !(e.vfr || e.both_low || e.terminal)),
         ));
+    }
+
+    /// The distribution of the vertical rates the reports carry and of the altitude change between
+    /// consecutive reports, in feet per minute, with the counts beyond fixed rates.
+    fn report_rates(&self, out: &mut String) {
+        out.push_str("vertical rates, ft/min (the report's rate is the decoded row's single rate, kept only with a barometric altitude, refused beyond 30,000; the altitude rate is from consecutive reports of one aircraft 4 to 20 s apart with both altitudes, outliers kept)\n");
+        out.push_str("series\tn\tp50\tp99\tp99.9\tp99.99\tmax\tbeyond_6000\tbeyond_8000\tbeyond_10000\tbeyond_15000\tbeyond_20000\tbeyond_30000\n");
+        for (name, list) in [
+            ("reported", &self.reported_rates),
+            ("altitude_change", &self.altitude_rates),
+        ] {
+            let mut up: Vec<i64> = list.iter().map(|r| i64::from(r.unsigned_abs())).collect();
+            up.sort_unstable();
+            let q = |num: usize, den: usize| {
+                let rank = (num * up.len()).div_ceil(den).max(1);
+                up.get(rank - 1).copied().unwrap_or(0)
+            };
+            let beyond = |limit: i64| up.len() - up.partition_point(|r| *r <= limit);
+            out.push_str(&format!(
+                "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                up.len(),
+                q(50, 100),
+                q(99, 100),
+                q(999, 1000),
+                q(9999, 10000),
+                up.last().copied().unwrap_or(0),
+                beyond(6000),
+                beyond(8000),
+                beyond(10000),
+                beyond(15000),
+                beyond(20000),
+                beyond(30000)
+            ));
+        }
+        out.push_str("(the percentiles and max are of the absolute rate)\n");
     }
 
     fn report_msaw(&self, out: &mut String, hours: f64, aircraft: usize) {

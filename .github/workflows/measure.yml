@@ -256,7 +256,11 @@ jobs:
           CLIP: ${{ steps.real-hour.outputs.clip }}
         run: |
           set -euo pipefail
-          target/release/regional-nuisance --clip "$CLIP" --msaw --list nuisance-alerts.tsv > nuisance-report.txt
+          probe=()
+          if [ -f .github/data/nuisance-probe.txt ]; then
+            probe=(--probe .github/data/nuisance-probe.txt --probe-out nuisance-probe.txt)
+          fi
+          target/release/regional-nuisance --clip "$CLIP" --msaw --list nuisance-alerts.tsv "${probe[@]}" > nuisance-report.txt
           sed -n '/^== nuisance measurement/,$p' nuisance-report.txt > nuisance-table.txt
           {
             git log --oneline -1
@@ -273,6 +277,7 @@ jobs:
             nuisance-report.txt
             nuisance-table.txt
             nuisance-alerts.tsv
+            nuisance-probe.txt
 
   # A/B timing of two commits on one runner. Both are built here, then run interleaved (base, head,
   # base, head, ...) on the drawn busiest minute of the real recorded hour, so a slow or fast
