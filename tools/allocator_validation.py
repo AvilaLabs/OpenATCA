@@ -14,6 +14,8 @@ HARNESS = Path("validation/oa-alloc-check")
 PRESENTATION = Path("crates/oa-display-present")
 WASM_ABI = Path("tools/oa-demo-wasm")
 PRESENTATION_SOURCES = {"src/lib.rs", "src/linux.rs"}
+SHA_NI = Path("crates/oa-sha256-ni")
+SHA_NI_SOURCES = {"src/lib.rs", "src/shani.rs"}
 CORE_FFI = Path("crates/openatca-core-ffi")
 CORE_FFI_DEPS = {
     "oa-geo": "../oa-geo", "oa-ieee": "../oa-ieee",
@@ -424,6 +426,54 @@ def _member_manifests(root: Path, workspace: dict) -> tuple[list[Path], list[str
             continue
         members.add(resolved)
     return sorted(members), errors
+
+
+def _sha_ni_exception_errors(root: Path, members: list[Path]) -> list[str]:
+    """Check the one exact product package allowed to hold the SHA-extension rounds (unsafe)."""
+    errors: list[str] = []
+    expected_manifest = (root / SHA_NI / "Cargo.toml").resolve()
+    named: list[Path] = []
+    for manifest in members:
+        data, _ = _read_toml(manifest)
+        package = data.get("package", {})
+        if isinstance(package, dict) and package.get("name") == "oa-sha256-ni":
+            named.append(manifest)
+    if not named:
+        return errors
+    if named != [expected_manifest]:
+        return ["oa-sha256-ni may exist only at crates/oa-sha256-ni/Cargo.toml"]
+    data, problem = _read_toml(expected_manifest)
+    if problem:
+        return [problem]
+    package = data.get("package", {})
+    for key in ("version", "edition", "license", "rust-version", "authors"):
+        value = package.get(key) if isinstance(package, dict) else None
+        if not isinstance(value, dict) or value.get("workspace") is not True:
+            errors.append(f"oa-sha256-ni package.{key} must inherit workspace.package")
+    metadata = package.get("metadata", {}) if isinstance(package, dict) else {}
+    openatca = metadata.get("openatca", {}) if isinstance(metadata, dict) else {}
+    if not isinstance(openatca, dict) or openatca.get("class") != "shell":
+        errors.append("oa-sha256-ni must have package.metadata.openatca.class = shell")
+    lint_tables = data.get("lints", {})
+    if not isinstance(lint_tables, dict):
+        lint_tables = {}
+    if lint_tables.get("workspace") is True:
+        errors.append("oa-sha256-ni must not inherit workspace lints (forbid blocks its one private module)")
+    if lint_tables.get("rust") != {"unsafe_code": "deny"}:
+        errors.append("oa-sha256-ni must locally deny only the unsafe_code Rust lint")
+    clippy_lints = lint_tables.get("clippy", {})
+    if (not isinstance(clippy_lints, dict)
+            or set(clippy_lints) != set(STRICT_RUNTIME_CLIPPY_LINTS)
+            or any(clippy_lints.get(name) != "deny" for name in STRICT_RUNTIME_CLIPPY_LINTS)):
+        errors.append("oa-sha256-ni must explicitly deny the four strict workspace Clippy lints")
+    dependencies = data.get("dependencies", {})
+    if (not isinstance(dependencies, dict) or set(dependencies) != {"oa-sha256"}
+            or any(data.get(section) for section in ("dev-dependencies", "build-dependencies", "target"))):
+        errors.append("oa-sha256-ni may depend only on oa-sha256")
+    sources = {str(path.relative_to(expected_manifest.parent)) for path in expected_manifest.parent.joinpath("src").rglob("*.rs")}
+    if sources != SHA_NI_SOURCES:
+        errors.append("oa-sha256-ni source must be exactly src/lib.rs and src/shani.rs")
+    return errors
 
 
 def _presentation_exception_errors(root: Path, members: list[Path]) -> list[str]:
@@ -925,9 +975,11 @@ def allocation_layout_errors(repo: Path) -> list[str]:
     errors.extend(_presentation_exception_errors(root, members))
     errors.extend(_core_ffi_exception_errors(root, members))
     errors.extend(_wasm_abi_exception_errors(root, members))
+    errors.extend(_sha_ni_exception_errors(root, members))
     presentation_manifest = (root / PRESENTATION / "Cargo.toml").resolve()
     core_ffi_manifest = (root / CORE_FFI / "Cargo.toml").resolve()
     wasm_abi_manifest = (root / WASM_ABI / "Cargo.toml").resolve()
+    sha_ni_manifest = (root / SHA_NI / "Cargo.toml").resolve()
     for member in members:
         if not _inside(member, root):
             errors.append(f"workspace member manifest escapes repository: {member}")
@@ -935,7 +987,7 @@ def allocation_layout_errors(repo: Path) -> list[str]:
         member_data, member_problem = _read_toml(member)
         if member_problem:
             errors.append(member_problem)
-        elif member not in {presentation_manifest, core_ffi_manifest, wasm_abi_manifest} and member_data.get("lints", {}).get("workspace") is not True:
+        elif member not in {presentation_manifest, core_ffi_manifest, wasm_abi_manifest, sha_ni_manifest} and member_data.get("lints", {}).get("workspace") is not True:
             errors.append(f"product workspace member must inherit workspace lints: {member}")
     harness_dir = (root / HARNESS).resolve()
     if not _inside(harness_dir, root):

@@ -339,6 +339,36 @@ indexing_slicing = "deny"
     write(crate / "src/linux.rs", "#![allow(unsafe_code)]\nfn os_shell() {}\n")
 
 
+def add_sha_ni_exception(root, *, workspace_lints=False, unsafe_lint="deny", extra_source=False,
+                         dependencies='oa-sha256 = { path = "../oa-sha256" }'):
+    manifest = root / "Cargo.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        'members = ["crates/oa-track"]',
+        'members = ["crates/oa-track", "crates/oa-sha256-ni"]'), encoding="utf-8")
+    crate = root / "crates/oa-sha256-ni"
+    write(root / "crates/oa-sha256/Cargo.toml", '[package]\nname = "oa-sha256"\n')
+    lints = ("[lints]\nworkspace = true\n" if workspace_lints else
+             f'[lints.rust]\nunsafe_code = "{unsafe_lint}"\n[lints.clippy]\nunwrap_used = "deny"\n'
+             'expect_used = "deny"\npanic = "deny"\nindexing_slicing = "deny"\n')
+    write(crate / "Cargo.toml", f'''
+[package]
+name = "oa-sha256-ni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+[package.metadata.openatca]
+class = "shell"
+[dependencies]
+{dependencies}
+{lints}''')
+    write(crate / "src/lib.rs", "#![deny(unsafe_code)]\nmod shani;\n")
+    write(crate / "src/shani.rs", "fn rounds() {}\n")
+    if extra_source:
+        write(crate / "src/other.rs", "fn other() {}\n")
+
+
 def add_core_ffi_exception(root, *, relative="crates/openatca-core-ffi",
                            name="openatca-core-ffi", unsafe_lint="deny",
                            clippy_lint="deny", workspace_lints=False,
@@ -588,6 +618,25 @@ class AllocatorLayoutTests(unittest.TestCase):
             add_wasm_abi_exception(root, relative="tools/unreviewed-shell", name="unreviewed-shell")
             self.assertTrue(any("must inherit workspace lints" in error
                                 for error in gate.allocation_layout_errors(root)))
+
+    def test_sha_ni_exception_is_exact(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            layout_tree(root)
+            add_sha_ni_exception(root)
+            self.assertEqual(gate.allocation_layout_errors(root), [])
+        cases = (
+            {"workspace_lints": True},
+            {"unsafe_lint": "warn"},
+            {"extra_source": True},
+            {"dependencies": 'oa-extra = { path = "../oa-extra" }'},
+        )
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                layout_tree(root)
+                add_sha_ni_exception(root, **case)
+                self.assertTrue(gate.allocation_layout_errors(root))
 
     def test_core_ffi_exception_rejects_unreviewed_dependency_and_wrong_parser_path(self):
         mutations = (
