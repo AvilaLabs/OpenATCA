@@ -36,6 +36,9 @@ exclude_re = [
   # upper edge to `<`) leaves every claim as it was. The mutants that narrow or empty the window
   # stay and are killed.
   '^crates/oa-track/src/core/track_score\.rs:\d+:\d+: replace (< with (<=|==)|<= with <|/ with [%*]) in lat_window$',
+  # Equations 1 and 2 of ESASSP R2 agree at exactly 100 portions (1 - (100 - NR) / 100 = NR / 100),
+  # so `<` and `<=` at the short-flight limit give the same figure.
+  '^crates/oa-track/src/core/esassp\.rs:\d+:\d+: replace < with <= in pu_of$',
 ]
 # The input crate's fixtures for the session crate's tests (feature `test-support`) are test code
 # that the input crate itself compiles only under `cfg(test)`; their own tests judge them.
