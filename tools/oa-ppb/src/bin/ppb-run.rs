@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! ppb-run inspect FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME]
+//! ppb-run lag     FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME]
 //! ppb-run score   FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME] [--calibrate] [--only withheld|included]
 //! ppb-run card LIST
 //! ppb-run card-diff BEFORE AFTER
@@ -120,6 +121,13 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
     let fits = fit_sites(&cap, &map);
     print!("{}", sites_report(&map, &fits));
     if cmd == "inspect" {
+        return Ok(());
+    }
+    if cmd == "lag" {
+        print!(
+            "{}",
+            oa_ppb::lag::lag_report(&oa_ppb::lag::lag_samples(&cap, &fits), &fits)
+        );
         return Ok(());
     }
     if cmd != "score" {

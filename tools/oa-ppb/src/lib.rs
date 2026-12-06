@@ -9,6 +9,7 @@ pub mod header;
 pub mod incident;
 pub mod incident_cmd;
 pub mod inspect;
+pub mod lag;
 pub mod plane;
 pub mod reader;
 pub mod row;
