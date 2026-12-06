@@ -813,6 +813,39 @@ fn push_target(
 mod checkpoint_tests {
     use super::*;
 
+    // REQ: OA-DSP-060
+    #[test]
+    fn a_stored_screen_point_is_used_only_when_both_its_coordinates_are_set() {
+        let proj =
+            crate::core::project::projection_new(419_786_000, -879_048_000, 20.0, 800, 600, 0)
+                .unwrap();
+        let (lat, lon) = (419_786_000, -879_048_000);
+        let fresh = map_position(&proj, lat, lon);
+        assert!(matches!(fresh, MapPos::On(_)), "the centre is on the map");
+        let used = target_map_position(Some((&[5], &[7])), &proj, 0, lat, lon);
+        assert_eq!(
+            used,
+            MapPos::On((5, 7)),
+            "a set point is read, not recomputed"
+        );
+        for (xs, ys) in [
+            ([5], [NO_SCREEN]),
+            ([NO_SCREEN], [7]),
+            ([NO_SCREEN], [NO_SCREEN]),
+        ] {
+            let got = target_map_position(Some((&xs, &ys)), &proj, 0, lat, lon);
+            assert_eq!(
+                got, fresh,
+                "an unset coordinate means the position is recomputed"
+            );
+        }
+        assert_eq!(target_map_position(None, &proj, 0, lat, lon), fresh);
+        assert_eq!(
+            target_map_position(Some((&[5], &[7])), &proj, 1, lat, lon),
+            fresh
+        );
+    }
+
     #[test]
     fn block_spans_reserve_their_capacity_and_a_build_never_grows_it() {
         let spans = block_spans_new(7);
