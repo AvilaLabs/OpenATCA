@@ -587,7 +587,7 @@ pub(crate) fn filter_row_distance_m(a: &OutRow, b: &OutRow) -> f64 {
 
 /// The white acceleration density, m^2/s^3, to add to the process noise of the step that ends at a
 /// report, from the velocity change the report shows. None (zero) unless the report carries a
-/// velocity, the gap `dt` is over 0 and at most [`ACCEL_MAX_GAP_S`], and the velocity's normalised
+/// velocity, the gap `dt` is at most [`ACCEL_MAX_GAP_S`] (a gap of 0 gives none), and the velocity's normalised
 /// squared distance from the predicted velocity, through the report's own declared velocity
 /// covariance, is above [`ACCEL_NIS_CHI2`]. Then the acceleration the change implies, the
 /// straight model's velocity change over the gap, is held to [`ACCEL_CAP_MPS2`], and the density is
@@ -597,7 +597,7 @@ fn accel_extra_q(dt: f64, vel: Option<VelMeas>, pred: &HFilter, vel_gate_chi2: f
     let Some((v, vr, lag)) = vel else {
         return 0.0;
     };
-    if !(dt > 0.0 && dt <= ACCEL_MAX_GAP_S) {
+    if dt.is_nan() || dt > ACCEL_MAX_GAP_S {
         return 0.0;
     }
     let nis = h_vel_gate_d2(pred, &v, &vr, lag);
@@ -609,8 +609,9 @@ fn accel_extra_q(dt: f64, vel: Option<VelMeas>, pred: &HFilter, vel_gate_chi2: f
     if !dv.is_finite() {
         return 0.0;
     }
-    let a = oa_math::min_f64(dv / dt, ACCEL_CAP_MPS2);
-    a * a * dt
+    // `a^2 dt` with `a = min(dv / dt, cap)`, written so that a gap of 0 gives 0 (and never a
+    // quotient that is not a number): `min(dv^2 / dt, cap^2 dt)`.
+    oa_math::min_f64(dv * dv / dt, ACCEL_CAP_MPS2 * ACCEL_CAP_MPS2 * dt)
 }
 
 /// `pred`, the plain prediction over `dt`, or the one with the process noise [`accel_extra_q`]
@@ -624,10 +625,10 @@ fn predict_for_velocity(
     cfg: &TrackerConfig,
 ) -> Option<HFilter> {
     let extra_q = accel_extra_q(dt, vel, &pred, cfg.vel_gate_chi2);
-    if extra_q > 0.0 {
-        h_predict_with(&f.h, dt, u, f.h_mode, extra_q)
-    } else {
+    if extra_q == 0.0 {
         Some(pred)
+    } else {
+        h_predict_with(&f.h, dt, u, f.h_mode, extra_q)
     }
 }
 
@@ -1840,6 +1841,38 @@ mod tests {
         // 7 m/s east of it: 3.5 m/s^2 over 2 s, q = 12.25 * 2.
         assert_eq!(q([10.0, 4.0]), 24.5);
         assert_eq!(q([3.0, 11.0]), 24.5);
+    }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_prediction_for_a_report_is_the_plain_one_or_the_one_with_its_extra_process_noise() {
+        let f = still_track(41.9, -88.3);
+        let u = dwell_decay(2.0);
+        let plain = h_predict(&f.h, 2.0, u, 0).expect("valid prediction");
+        let cfg = vg(f64::INFINITY);
+        let of = |v: Option<([f64; 2], [f64; 3], f64)>| {
+            predict_for_velocity(&f, 2.0, u, v, plain, &cfg).expect("valid prediction")
+        };
+        // No change in velocity, or none given: the plain prediction, bit for bit.
+        assert_eq!(of(None), plain);
+        assert_eq!(of(Some(([0.0, 0.0], [1.0, 0.0, 1.0], 0.0))), plain);
+        // 10 m/s east in 2 s (q = 50): the prediction with that density, and a wider one.
+        let wide = h_predict_with(&f.h, 2.0, u, 0, 50.0).expect("valid prediction");
+        let got = of(Some(([10.0, 0.0], [1.0, 0.0, 1.0], 0.0)));
+        assert_eq!(got, wide);
+        assert!(got.m[0].p[0][0] > plain.m[0].p[0][0] && got.m[1].p[2][2] > plain.m[1].p[2][2]);
+        // The velocity gate of the configuration is the one the extra noise honours.
+        let strict = vg(1.0);
+        let dropped = predict_for_velocity(
+            &f,
+            2.0,
+            u,
+            Some(([10.0, 0.0], [1.0, 0.0, 1.0], 0.0)),
+            plain,
+            &strict,
+        )
+        .expect("valid prediction");
+        assert_eq!(dropped, plain);
     }
 
     // REQ: OA-TRK-341

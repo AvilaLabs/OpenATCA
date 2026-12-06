@@ -1775,4 +1775,35 @@ mod tests {
         assert!(plain > 400.0, "{plain}");
         assert!(lagged < 1.0, "{lagged}");
     }
+
+    // REQ: OA-TRK-341
+    #[test]
+    fn the_extra_process_noise_is_added_to_every_model_and_to_the_baseline_modes() {
+        let h = h_init(
+            &[100.0, 0.0, 100.0],
+            Some(([20.0, 0.0], [4.0, 0.0, 4.0])),
+            0,
+        );
+        let dt = 2.0;
+        let u = dwell_decay(dt);
+        // Position variance grows by q dt^3 / 3 and velocity variance by q dt, per unit of q.
+        for mode in [0u8, 1, 2, 3] {
+            let plain = h_predict_with(&h, dt, u, mode, 0.0).expect("valid prediction");
+            let wide = h_predict_with(&h, dt, u, mode, 6.0).expect("valid prediction");
+            let models = if mode == 0 { 2 } else { 1 };
+            for j in 0..models {
+                let (dp, dv) = (
+                    wide.m[j].p[0][0] - plain.m[j].p[0][0],
+                    wide.m[j].p[2][2] - plain.m[j].p[2][2],
+                );
+                assert!(
+                    (dp - 6.0 * dt * dt * dt / 3.0).abs() < 1e-9,
+                    "mode {mode} model {j}: {dp}"
+                );
+                assert!((dv - 6.0 * dt).abs() < 1e-9, "mode {mode} model {j}: {dv}");
+            }
+        }
+        // No extra noise is `h_predict`.
+        assert_eq!(h_predict_with(&h, dt, u, 0, 0.0), h_predict(&h, dt, u, 0));
+    }
 }
