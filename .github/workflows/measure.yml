@@ -32,6 +32,10 @@ on:
         description: Instead of the base/head measurement, build regional-scale-load for gnu and musl on one runner and compare three runs each
         type: boolean
         default: false
+      alloc_whole:
+        description: Instead of the base/head measurement, count every allocator call after the start line, by call site, on the 10,000-aircraft synthetic load and the real recorded hour (validation/oa-whole-alloc-check)
+        type: boolean
+        default: false
       real_hour:
         description: Also run the real recorded hour (validation/real-hour) and give its stage table, wall time and peak memory
         type: boolean
@@ -40,7 +44,7 @@ permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ !inputs.libc_compare }}
+    if: ${{ !inputs.libc_compare && !inputs.alloc_whole }}
     strategy:
       fail-fast: false
       matrix:
@@ -300,3 +304,47 @@ jobs:
               { echo "reports DIFFER at $n aircraft"; head -40 "$RUNNER_TEMP/growth/$n.diff"; } | tee -a "$GITHUB_STEP_SUMMARY"
             fi
           done
+
+  # Row w2-40: every allocator call and free after the start line of the whole session, by call
+  # site with the stack resolved from the executable. Never the product build: the counting
+  # allocator is the standalone validation crate's.
+  alloc-whole:
+    if: ${{ inputs.alloc_whole }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Build the counting session
+        run: cargo +1.89.0 build --release --locked --manifest-path validation/oa-whole-alloc-check/Cargo.toml --target-dir "$RUNNER_TEMP/alloc-whole-target"
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Count the synthetic load and the real hour
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          exe="$RUNNER_TEMP/alloc-whole-target/release/oa-whole-alloc-check"
+          "$exe" --synthetic 10000 --warmup 60 --seconds 300 > "$RUNNER_TEMP/synthetic.out"
+          "$exe" --clip "$CLIP" --warmup 120 --seconds 3400 > "$RUNNER_TEMP/real.out"
+          for run in synthetic real; do
+            { echo "### $run"; echo '```'; python3 tools/alloc_sites.py "$exe" "$RUNNER_TEMP/$run.out" --top 80; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: alloc-whole-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/synthetic.out
+            ${{ runner.temp }}/real.out
