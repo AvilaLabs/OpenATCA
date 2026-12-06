@@ -140,36 +140,81 @@ pub struct SuaVolume {
     pub area: Area,
     pub floor_msl_ft: i32,
     pub ceiling_msl_ft: i32,
+    /// The schedule the source gives (the time code, or the caller's data); the controller's
+    /// status, when there is one, is applied over it at each cycle (`schedule_at`) and never
+    /// replaces it.
     pub schedule: SuaSchedule,
     /// The area name the controllers' status is set under, when the designation can be one.
     pub sua_id: Option<crate::sua::SuaId>,
-    pub basis: SuaBasis,
+    /// The status the controller holds for the volume's area, when one was set (by the area file
+    /// or by a command). Without one the source's schedule stands.
+    pub controller: Option<crate::sua::SuaStatus>,
 }
 
 impl SuaVolume {
-    /// Takes the status a controller holds for the volume's area. Active is probed as active for
-    /// the whole horizon (no end time is known), inactive is not probed, unknown is probed and
-    /// marked schedule unknown. `set` is false for the status the area started with, which keeps
-    /// the source as the basis.
-    pub fn take_status(&mut self, status: crate::sua::SuaStatus, set: bool) {
-        self.schedule = match status {
-            crate::sua::SuaStatus::Active => SuaSchedule::Continuous,
-            crate::sua::SuaStatus::Inactive => SuaSchedule::Inactive,
-            crate::sua::SuaStatus::Unknown => SuaSchedule::Unknown,
-        };
-        self.basis = if set {
+    /// Sets or clears the controller's status for the volume.
+    pub fn set_controller(&mut self, status: Option<crate::sua::SuaStatus>) {
+        self.controller = status;
+    }
+
+    /// Who gave the schedule the probe uses: the controller's status or the source.
+    pub fn basis(&self) -> SuaBasis {
+        if self.controller.is_some() {
             SuaBasis::Controller
         } else {
             SuaBasis::Source
-        };
+        }
+    }
+
+    /// The controller says inactive for a volume the source says is continuous.
+    pub fn overrides_source(&self) -> bool {
+        self.controller == Some(crate::sua::SuaStatus::Inactive)
+            && self.schedule == SuaSchedule::Continuous
+    }
+
+    /// The schedule the probe uses at `now_ms`. With no controller status it is the source's.
+    /// Active is active from now to the end of the source's window (to the horizon when the
+    /// source has no window or it has ended); inactive is not probed, except that a source window
+    /// that has not started yet still applies from its start, so a scheduled activation inside
+    /// the look-ahead is probed; unknown is probed and marked schedule unknown.
+    pub fn schedule_at(&self, now_ms: i64) -> SuaSchedule {
+        use crate::sua::SuaStatus;
+        match (self.controller, self.schedule) {
+            (None, source) => source,
+            (Some(SuaStatus::Unknown), _) => SuaSchedule::Unknown,
+            (Some(SuaStatus::Active), SuaSchedule::Window { end_ms, .. }) if end_ms > now_ms => {
+                SuaSchedule::Window {
+                    start_ms: now_ms,
+                    end_ms,
+                }
+            }
+            (Some(SuaStatus::Active), _) => SuaSchedule::Continuous,
+            (Some(SuaStatus::Inactive), SuaSchedule::Window { start_ms, end_ms })
+                if now_ms < start_ms =>
+            {
+                SuaSchedule::Window { start_ms, end_ms }
+            }
+            (Some(SuaStatus::Inactive), _) => SuaSchedule::Inactive,
+        }
     }
 }
 
-/// A volume the cycle probed as active and why.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SuaJudgedActive {
-    pub designation: String,
+/// How a volume is listed in the cycle: probed as active, or skipped as inactive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuaListState {
+    Active,
+    Inactive,
+}
+
+/// One volume the cycle probed as active or skipped as inactive, and why. The volume is named by
+/// its place in the session's volume table, so a cycle copies no text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SuaListed {
+    pub volume: u32,
+    pub state: SuaListState,
     pub basis: SuaBasis,
+    /// The controller's inactive overrides a source that says continuous.
+    pub overrides_source: bool,
 }
 
 /// Model boundaries that did not become volumes, counted so the gap is never silent.
@@ -314,8 +359,10 @@ pub struct ProbeCycle {
     pub sua_prefiltered: u32,
     pub sua_refused: SuaRefusalCounts,
     pub sua_not_loaded: SuaNotLoaded,
-    /// The volumes probed as active this cycle, with who made them so.
-    pub sua_active: Vec<SuaJudgedActive>,
+    /// Volumes probed as active this cycle; each is listed with its basis (`ProbeWorkspace::sua_listed`).
+    pub sua_active: u32,
+    /// Volumes skipped as inactive by the controller's status that the source says is continuous.
+    pub sua_overrides: u32,
     pub aircraft: Vec<ProbeAircraft>,
 }
 
@@ -549,7 +596,7 @@ fn probe_volumes(
 ) {
     for (volume_index, volume) in volumes.iter().enumerate() {
         let state_ms = trajectory.state_ms;
-        let (unknown, start_ms, end_ms) = match volume.schedule {
+        let (unknown, start_ms, end_ms) = match volume.schedule_at(state_ms) {
             SuaSchedule::Inactive => continue,
             // The geometry is tested as if active; the result is marked schedule unknown.
             SuaSchedule::Unknown => (true, state_ms, state_ms.saturating_add(SUA_HORIZON_MS)),
@@ -668,9 +715,16 @@ pub struct ProbeWorkspace {
     heap: BinaryHeap<Candidate>,
     order: Vec<Candidate>,
     scratch: Box<ConflictProbeScratch>,
+    /// The last cycle's volumes probed as active or skipped as inactive.
+    sua_listed: Vec<SuaListed>,
 }
 
 impl ProbeWorkspace {
+    /// The last cycle's volumes probed as active or skipped as inactive, with their basis.
+    pub fn sua_listed(&self) -> &[SuaListed] {
+        &self.sua_listed
+    }
+
     /// Storage for `capacity` flights and `solve_budget` segment solves per cycle: no more pairs
     /// can be evaluated than the budget holds pairs that skip every segment they can.
     pub fn new(capacity: usize, solve_budget: usize) -> Self {
@@ -693,6 +747,7 @@ impl ProbeWorkspace {
             heap: BinaryHeap::with_capacity(pair_capacity),
             order: Vec::with_capacity(pair_capacity),
             scratch: Box::new(ConflictProbeScratch::new()),
+            sua_listed: Vec::new(),
         }
     }
 
@@ -1057,10 +1112,32 @@ pub(crate) fn probe_cycle(
     sua_not_loaded: SuaNotLoaded,
     workspace: &mut ProbeWorkspace,
 ) -> ProbeCycle {
-    let sua_inactive = volumes
-        .iter()
-        .filter(|volume| volume.schedule == SuaSchedule::Inactive)
-        .count();
+    // The volumes probed as active and those skipped as inactive, each with its basis, in the
+    // workspace's buffer (nothing is built when no volume is held; the buffer is reserved once).
+    workspace.sua_listed.clear();
+    if !volumes.is_empty() {
+        workspace.sua_listed.reserve(volumes.len());
+    }
+    let (mut sua_active, mut sua_inactive, mut sua_overrides) = (0usize, 0usize, 0usize);
+    for (index, volume) in volumes.iter().enumerate() {
+        let state = match volume.schedule_at(state_ms) {
+            SuaSchedule::Continuous | SuaSchedule::Window { .. } => SuaListState::Active,
+            SuaSchedule::Inactive => SuaListState::Inactive,
+            SuaSchedule::Unknown => continue,
+        };
+        let overrides_source = volume.overrides_source() && state == SuaListState::Inactive;
+        match state {
+            SuaListState::Active => sua_active += 1,
+            SuaListState::Inactive => sua_inactive += 1,
+        }
+        sua_overrides += usize::from(overrides_source);
+        workspace.sua_listed.push(SuaListed {
+            volume: u32::try_from(index).unwrap_or(u32::MAX),
+            state,
+            basis: volume.basis(),
+            overrides_source,
+        });
+    }
     let mut cycle = ProbeCycle {
         frame_sequence,
         state_ms,
@@ -1082,19 +1159,8 @@ pub(crate) fn probe_cycle(
         sua_prefiltered: 0,
         sua_refused: SuaRefusalCounts::default(),
         sua_not_loaded,
-        sua_active: volumes
-            .iter()
-            .filter(|volume| {
-                matches!(
-                    volume.schedule,
-                    SuaSchedule::Continuous | SuaSchedule::Window { .. }
-                )
-            })
-            .map(|volume| SuaJudgedActive {
-                designation: volume.designation.clone(),
-                basis: volume.basis,
-            })
-            .collect(),
+        sua_active: count_of(sua_active),
+        sua_overrides: count_of(sua_overrides),
         aircraft: Vec::with_capacity(flights.len()),
     };
     sample_flights(&mut cycle, flights, volumes, workspace);
@@ -1233,7 +1299,7 @@ pub fn sua_volumes_from_model(model: &Model) -> SuaLoad {
             ceiling_msl_ft: ceiling,
             schedule,
             sua_id: crate::sua::model_id(model, row),
-            basis: SuaBasis::Source,
+            controller: None,
         });
     }
     load
@@ -2450,7 +2516,7 @@ mod tests {
             ceiling_msl_ft: 11_000,
             schedule,
             sua_id: None,
-            basis: SuaBasis::Source,
+            controller: None,
         }
     }
 
@@ -3812,76 +3878,180 @@ mod tests {
         assert_eq!(first.work_charged, 4 * SOLVE_UNITS + 37 * SKIPPED_UNITS);
     }
 
-    // Derivation: a status a controller set is Continuous, Inactive or Unknown with the
-    // controller as its basis; the status an area started with keeps the source as its basis; and
-    // the cycle lists the volumes probed as active (continuous or windowed) in table order, each
-    // with its basis, and no inactive or unknown one.
+    const NOW: i64 = 1_000;
+
+    fn volume_with(
+        source: SuaSchedule,
+        controller: Option<crate::sua::SuaStatus>,
+        name: &str,
+    ) -> SuaVolume {
+        SuaVolume {
+            designation: name.into(),
+            controller,
+            ..volume_of(crossing_area(), source)
+        }
+    }
+
+    // Derivation: without a controller status the source's schedule stands; unknown is unknown
+    // over any source; active runs from now to the end of a window that has not ended and to the
+    // horizon otherwise; inactive is skipped, except that a window that has not started stays
+    // (a scheduled activation inside the look-ahead is still probed). Every edge is exact: the
+    // window's end at now is ended, its start at now has started.
     // REQ: OA-DSP-136
     #[test]
-    fn a_taken_status_is_the_schedule_and_the_cycle_lists_what_it_judged_active() {
-        use crate::sua::SuaStatus;
-        let mut volume = volume_of(crossing_area(), SuaSchedule::Unknown);
-        for (status, set, schedule, basis) in [
-            (
-                SuaStatus::Active,
-                true,
-                SuaSchedule::Continuous,
-                SuaBasis::Controller,
-            ),
-            (
-                SuaStatus::Inactive,
-                true,
-                SuaSchedule::Inactive,
-                SuaBasis::Controller,
-            ),
-            (
-                SuaStatus::Unknown,
-                true,
-                SuaSchedule::Unknown,
-                SuaBasis::Controller,
-            ),
-            (
-                SuaStatus::Active,
-                false,
-                SuaSchedule::Continuous,
-                SuaBasis::Source,
-            ),
+    fn the_controllers_status_over_each_source_schedule_is_exact() {
+        use crate::sua::SuaStatus::{Active, Inactive, Unknown};
+        let window = |start_ms, end_ms| SuaSchedule::Window { start_ms, end_ms };
+        let at = |source, controller| volume_with(source, controller, "R-1").schedule_at(NOW);
+        for source in [
+            SuaSchedule::Unknown,
+            SuaSchedule::Inactive,
+            SuaSchedule::Continuous,
+            window(500, 5_000),
         ] {
-            volume.take_status(status, set);
-            assert_eq!((volume.schedule, volume.basis), (schedule, basis));
+            assert_eq!(at(source, None), source);
+            assert_eq!(at(source, Some(Unknown)), SuaSchedule::Unknown);
         }
-        let named = |name: &str, schedule, basis| SuaVolume {
-            designation: name.into(),
-            basis,
-            ..volume_of(crossing_area(), schedule)
+        // Active.
+        assert_eq!(at(window(500, 5_000), Some(Active)), window(NOW, 5_000));
+        assert_eq!(at(window(2_000, 5_000), Some(Active)), window(NOW, 5_000));
+        assert_eq!(at(window(0, NOW + 1), Some(Active)), window(NOW, NOW + 1));
+        assert_eq!(at(window(0, NOW), Some(Active)), SuaSchedule::Continuous);
+        assert_eq!(at(window(0, 900), Some(Active)), SuaSchedule::Continuous);
+        for source in [
+            SuaSchedule::Unknown,
+            SuaSchedule::Inactive,
+            SuaSchedule::Continuous,
+        ] {
+            assert_eq!(at(source, Some(Active)), SuaSchedule::Continuous);
+        }
+        // Inactive.
+        assert_eq!(
+            at(window(NOW + 1, 5_000), Some(Inactive)),
+            window(NOW + 1, 5_000)
+        );
+        assert_eq!(
+            at(window(2_000, 5_000), Some(Inactive)),
+            window(2_000, 5_000)
+        );
+        assert_eq!(
+            at(window(NOW, 5_000), Some(Inactive)),
+            SuaSchedule::Inactive
+        );
+        assert_eq!(at(window(0, 5_000), Some(Inactive)), SuaSchedule::Inactive);
+        for source in [
+            SuaSchedule::Unknown,
+            SuaSchedule::Inactive,
+            SuaSchedule::Continuous,
+        ] {
+            assert_eq!(at(source, Some(Inactive)), SuaSchedule::Inactive);
+        }
+    }
+
+    // Derivation: the flight enters the crossing volume 300 to 600 s after the cycle's time
+    // (1,000,000 ms). A window of the source that opens at 1,100,000 ms covers that, so with the
+    // controller inactive the entry is still predicted; a window that opened at 900,000 ms is
+    // skipped when inactive and probed when active; one that ended at 900,000 ms is probed when
+    // active (to the horizon) and skipped when inactive.
+    // REQ: OA-DSP-136
+    #[test]
+    fn a_window_volume_follows_the_controllers_status_as_defined() {
+        use crate::sua::SuaStatus::{Active, Inactive};
+        let window = |start_ms, end_ms| SuaSchedule::Window { start_ms, end_ms };
+        let entries = |source, controller| {
+            let cycle = crossing_cycle(volume_with(source, controller, "R-1"));
+            cycle.aircraft[0].alerts.len()
         };
+        let upcoming = window(1_100_000, 2_000_000);
+        assert_eq!(entries(upcoming, None), 1);
+        assert_eq!(entries(upcoming, Some(Inactive)), 1, "still scheduled");
+        assert_eq!(entries(upcoming, Some(Active)), 1);
+        let open = window(900_000, 2_000_000);
+        assert_eq!(entries(open, None), 1);
+        assert_eq!(entries(open, Some(Inactive)), 0, "skipped while it is open");
+        assert_eq!(entries(open, Some(Active)), 1);
+        let ended = window(0, 900_000);
+        assert_eq!(
+            entries(ended, None),
+            0,
+            "an ended window has no entry in the horizon"
+        );
+        assert_eq!(entries(ended, Some(Inactive)), 0);
+        assert_eq!(entries(ended, Some(Active)), 1, "active to the horizon");
+        // Active to the end of an open window: the entry after the window's end is not predicted.
+        let short = window(900_000, 1_200_000);
+        assert_eq!(entries(short, None), 0);
+        assert_eq!(entries(short, Some(Active)), 0);
+    }
+
+    // Derivation: the cycle lists, in table order, each volume probed as active and each skipped
+    // as inactive with its basis, copying no text; one the source says is continuous and the
+    // controller holds inactive is marked as overriding it, and only that one. An unknown volume
+    // is listed in neither. The counts are the list's.
+    // REQ: OA-DSP-136
+    #[test]
+    fn the_cycle_lists_what_it_probed_as_active_and_skipped_as_inactive_with_why() {
+        use crate::sua::SuaStatus::{Active, Inactive, Unknown};
         let volumes = [
-            named("R-A", SuaSchedule::Continuous, SuaBasis::Source),
-            named("R-B", SuaSchedule::Inactive, SuaBasis::Controller),
-            named("R-C", SuaSchedule::Unknown, SuaBasis::Source),
-            named("R-D", SuaSchedule::Continuous, SuaBasis::Controller),
-            named(
-                "R-E",
+            volume_with(SuaSchedule::Continuous, None, "R-A"),
+            volume_with(SuaSchedule::Continuous, Some(Inactive), "R-B"),
+            volume_with(SuaSchedule::Unknown, None, "R-C"),
+            volume_with(SuaSchedule::Unknown, Some(Active), "R-D"),
+            volume_with(SuaSchedule::Unknown, Some(Inactive), "R-E"),
+            volume_with(SuaSchedule::Continuous, Some(Unknown), "R-F"),
+            volume_with(
                 SuaSchedule::Window {
                     start_ms: 0,
-                    end_ms: 1,
+                    end_ms: 2_000_000,
                 },
-                SuaBasis::Source,
+                None,
+                "R-G",
             ),
+            volume_with(SuaSchedule::Inactive, None, "R-H"),
         ];
-        let cycle = cycle_of(&[], 4, &volumes);
-        let listed: Vec<(&str, SuaBasis)> = cycle
-            .sua_active
+        let mut workspace = ProbeWorkspace::new(4, 64 * MIN_PAIR_SAMPLES);
+        let cycle = probe_cycle(
+            5,
+            1_000_000,
+            &[],
+            64 * MIN_PAIR_SAMPLES,
+            &volumes,
+            SuaNotLoaded::default(),
+            &mut workspace,
+        );
+        let listed: Vec<(u32, SuaListState, SuaBasis, bool)> = workspace
+            .sua_listed()
             .iter()
-            .map(|a| (a.designation.as_str(), a.basis))
+            .map(|l| (l.volume, l.state, l.basis, l.overrides_source))
             .collect();
+        use SuaBasis::{Controller, Source};
+        use SuaListState::{Active as On, Inactive as Off};
         assert_eq!(
             listed,
             [
-                ("R-A", SuaBasis::Source),
-                ("R-D", SuaBasis::Controller),
-                ("R-E", SuaBasis::Source)
+                (0, On, Source, false),
+                (1, Off, Controller, true),
+                (3, On, Controller, false),
+                (4, Off, Controller, false),
+                (6, On, Source, false),
+                (7, Off, Source, false),
             ]
         );
+        assert_eq!(
+            (cycle.sua_active, cycle.sua_inactive, cycle.sua_overrides),
+            (3, 3, 1)
+        );
+        // A later cycle with no volumes lists nothing and keeps the buffer.
+        let cycle = probe_cycle(
+            10,
+            1_000_000,
+            &[],
+            64 * MIN_PAIR_SAMPLES,
+            &[],
+            SuaNotLoaded::default(),
+            &mut workspace,
+        );
+        assert!(workspace.sua_listed().is_empty());
+        assert_eq!((cycle.sua_active, cycle.sua_inactive), (0, 0));
     }
 }

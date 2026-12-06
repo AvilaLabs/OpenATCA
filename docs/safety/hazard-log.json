@@ -4681,6 +4681,12 @@
     },
     {
       "type": "UNMET",
+      "id": "SUA-INACTIVE-NO-EXPIRY",
+      "revisit": true,
+      "detail": "A special use area the controller holds inactive stays inactive until a command changes it, and the conflict probe skips it; the banner and the cycle's list say so, but nothing re-prompts or expires the status. Revisit after 0.1.0: decide a re-prompt or expiry with controller input."
+    },
+    {
+      "type": "UNMET",
       "id": "WORKLOAD-ALERT-ONSET",
       "detail": "A conflict alert opens on the first cycle in conflict (OA-CA-012); no persistence or confirmation for borderline geometry, no severity grade, and no nuisance-alert rate measured on recorded traffic. Mitigates HZ-CA-001 when closed."
     },

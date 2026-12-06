@@ -208,6 +208,9 @@ pub struct ProbeBanner {
     pub pairs_not_evaluated: u32,
     /// Special-use volumes of the airspace model that were not loaded.
     pub sua_not_loaded: u32,
+    /// Special-use areas the controller holds inactive: a standing line, because an inactive area
+    /// is not probed and only the controller's word says so.
+    pub sua_inactive: u32,
 }
 
 /// What a safety build drew. A7.2: cold struct, size guard waived (one per frame).
@@ -1152,16 +1155,25 @@ pub fn probe_degraded_line(tb: &mut TextBuf, probe: &ProbeBanner) -> bool {
     true
 }
 
-/// The banner line of special-use volumes that were not loaded, or false (and an empty line) when
-/// all were: `PROBE: SUA NOT LOADED (3)`.
+/// The banner line of special-use volumes that were not loaded and areas held inactive, or false
+/// (and an empty line) when there are none: `PROBE: SUA NOT LOADED (3)`, `PROBE: SUA INACTIVE (2)`
+/// or `PROBE: SUA NOT LOADED (3) INACTIVE (2)`.
 pub fn probe_sua_line(tb: &mut TextBuf, probe: &ProbeBanner) -> bool {
     text_clear(tb);
-    if probe.sua_not_loaded == 0 {
+    if probe.sua_not_loaded == 0 && probe.sua_inactive == 0 {
         return false;
     }
-    text_push_str(tb, "PROBE: SUA NOT LOADED (");
-    push_capped(tb, u64::from(probe.sua_not_loaded), SHOW_MAX);
-    text_push_char(tb, b')');
+    text_push_str(tb, "PROBE: SUA");
+    if probe.sua_not_loaded > 0 {
+        text_push_str(tb, " NOT LOADED (");
+        push_capped(tb, u64::from(probe.sua_not_loaded), SHOW_MAX);
+        text_push_char(tb, b')');
+    }
+    if probe.sua_inactive > 0 {
+        text_push_str(tb, " INACTIVE (");
+        push_capped(tb, u64::from(probe.sua_inactive), SHOW_MAX);
+        text_push_char(tb, b')');
+    }
     true
 }
 
@@ -1183,6 +1195,7 @@ fn reserved_text_right(row: StatusStripPlacement, text: &TextBuf) -> Result<u32,
 const WIDEST_PROBE: ProbeBanner = ProbeBanner {
     pairs_not_evaluated: u32::MAX,
     sua_not_loaded: u32::MAX,
+    sua_inactive: u32::MAX,
 };
 
 /// Conservative reserved-row formatter envelope, not an observed producer-output maximum.
@@ -2085,6 +2098,7 @@ mod banner_tests {
         let widest = ProbeBanner {
             pairs_not_evaluated: u32::MAX,
             sua_not_loaded: u32::MAX,
+            sua_inactive: u32::MAX,
         };
         let row = plan.row(StatusStripRow::Safety(0)).unwrap();
         let mut text = text_new();

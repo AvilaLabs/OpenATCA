@@ -265,6 +265,7 @@ fn worst_scene_with(
         oa_display::core::safety::ProbeBanner {
             pairs_not_evaluated: 999_999,
             sua_not_loaded: 999_999,
+            sua_inactive: 0,
         },
     );
     let proj = s.scope.view.proj;

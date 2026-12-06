@@ -2116,6 +2116,8 @@ fn selected_ownership(runtime: &mut RegionalRuntime) -> Option<OwnershipLine> {
 
 fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], String> {
     let ownership = selected_ownership(runtime);
+    let sua_inactive =
+        surveillance::surveillance_sua(&runtime.surveillance).map_or(0, |set| set.counts().1);
     surveillance::surveillance_set_ownership(&mut runtime.surveillance, ownership);
     surveillance::surveillance_set_probe_banner(
         &mut runtime.surveillance,
@@ -2125,6 +2127,7 @@ fn present_runtime_controls(runtime: &mut RegionalRuntime) -> Result<[u8; 32], S
                 .sua_not_loaded
                 .over_capacity
                 .saturating_add(runtime.sua_not_loaded.no_outline),
+            sua_inactive,
         },
     );
     let mode = automation_status_label(runtime.last_automation);
@@ -2709,6 +2712,22 @@ pub(crate) fn regional_check_code_bank(
     }
 }
 
+/// Applies the controller's status (the area file's or a command's) to the probe's volumes: the
+/// volumes of each area whose status was set take it, the rest keep their source schedule.
+fn apply_sua_statuses(runtime: &mut RegionalRuntime) {
+    let Some(set) = surveillance::surveillance_sua(&runtime.surveillance) else {
+        return;
+    };
+    for volume in &mut runtime.sua_volumes {
+        let held = volume
+            .sua_id
+            .and_then(|id| set.find(&id))
+            .filter(|area| area.explicit)
+            .map(|area| area.status);
+        volume.set_controller(held);
+    }
+}
+
 /// Gives the session the special use areas the file carries, read from the airspace model, and
 /// reserves their outlines (OA-DSP-136). Called once, before the first frame; without it no area is
 /// carried, nothing is drawn and `SUA` is refused.
@@ -2720,19 +2739,31 @@ pub fn regional_enable_sua(
         return Err("special use area file is already set".into());
     }
     let set = crate::sua::SuaSet::build(surveillance::scope_model(&runtime.surveillance), config)?;
-    // The probe takes the status each area starts with; one the file set differs from the status
-    // its time code gives, so the controller's record is the basis for it.
-    for area in set.areas() {
-        let set_by_file = area.status != area.start;
-        for volume in &mut runtime.sua_volumes {
-            if volume.sua_id == Some(area.id) {
-                volume.take_status(area.status, set_by_file);
-            }
-        }
-    }
     surveillance::surveillance_enable_sua(&mut runtime.surveillance, set)?;
+    // The probe takes the status the file set for an area; one it left alone keeps the schedule
+    // the volumes' own time codes give.
+    apply_sua_statuses(runtime);
     runtime.sua_sha256 = Some(config.sha256());
     Ok(())
+}
+
+/// The volumes the last probe cycle probed as active or skipped as inactive, by designation, with
+/// the state, the basis and whether the controller's inactive overrides the source. Built on
+/// demand for a reader; the cycle itself copies no text.
+pub fn regional_sua_probe_list(runtime: &RegionalRuntime) -> Vec<(String, probe_cycle::SuaListed)> {
+    let Ok(workspace) = runtime.probe_workspace.lock() else {
+        return Vec::new();
+    };
+    workspace
+        .sua_listed()
+        .iter()
+        .filter_map(|listed| {
+            runtime
+                .sua_volumes
+                .get(listed.volume as usize)
+                .map(|volume| (volume.designation.clone(), *listed))
+        })
+        .collect()
 }
 
 /// The digest of the special use area file, `None` when the run loaded none.
@@ -2780,13 +2811,15 @@ pub fn regional_sua(
             audited: false,
         });
     };
-    let mut left_out = 0;
+    let mut area_rows = 0u32;
     let outcome = match surveillance::surveillance_sua(&runtime.surveillance) {
         None => Err("this run was given no special use area file".to_owned()),
         Some(set) => set
             .find(&command.request.id)
             .map(|area| {
-                left_out = area.volumes_left_out;
+                area_rows = u32::try_from(area.rings.len())
+                    .unwrap_or(u32::MAX)
+                    .saturating_add(area.volumes_left_out);
                 area.status
             })
             .ok_or_else(|| {
@@ -2800,7 +2833,6 @@ pub fn regional_sua(
     let result = crate::sua::run(outcome, clock, &mut audit, command);
     runtime.entry_audit = Some(audit);
     let mut receipt = result?;
-    receipt.volumes_left_out = left_out;
     // The record is on the chain; the status follows it. The area was found above, so it is
     // found again.
     let set = surveillance::surveillance_sua_mut(&mut runtime.surveillance).ok_or_else(|| {
@@ -2814,12 +2846,25 @@ pub fn regional_sua(
             reason: format!("{reason} after the record"),
             audited: true,
         })?;
-    // The conflict probe follows the controller's record from the next cycle.
-    for volume in &mut runtime.sua_volumes {
-        if volume.sua_id == Some(receipt.id) {
-            volume.take_status(receipt.after, true);
+    // The conflict probe follows the controller's record from the next cycle. What it left out is
+    // what the probe really holds against the area's rows in the model, so a volume dropped for
+    // want of room is counted with those without an outline.
+    apply_sua_statuses(runtime);
+    let (mut probed, mut without_area, mut continuous) = (0u32, 0u32, false);
+    for volume in &runtime.sua_volumes {
+        match volume.sua_id {
+            None => without_area = without_area.saturating_add(1),
+            Some(id) if id == receipt.id => {
+                probed = probed.saturating_add(1);
+                continuous |= volume.schedule == probe_cycle::SuaSchedule::Continuous;
+            }
+            Some(_) => {}
         }
     }
+    receipt.volumes_probed = probed;
+    receipt.volumes_left_out = area_rows.saturating_sub(probed);
+    receipt.volumes_without_area = without_area;
+    receipt.overrides_source = receipt.after == crate::sua::SuaStatus::Inactive && continuous;
     Ok(receipt)
 }
 
@@ -4670,6 +4715,8 @@ pub fn regional_set_sua_volumes(
     runtime.sua_volumes.clear();
     runtime.sua_volumes.extend(volumes);
     runtime.sua_not_loaded = SuaNotLoaded::default();
+    // The statuses the controller set stay in force over the new volumes.
+    apply_sua_statuses(runtime);
     Ok(())
 }
 

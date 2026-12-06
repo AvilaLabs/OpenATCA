@@ -328,6 +328,7 @@ mod placed {
             probe: oa_display::core::safety::ProbeBanner {
                 pairs_not_evaluated: 12,
                 sua_not_loaded: 12,
+                sua_inactive: 12,
             },
         };
         let mut l = list_new(safety_caps()).unwrap();

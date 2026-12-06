@@ -1313,12 +1313,29 @@ frame of their feed has been fed (as the ADS-B table is).
   - **File.** Plain text of at most 4,096 bytes: `ALL` carries every area of the model, a name carries that area, and
     a status word after the name starts it so; `#` starts a comment. A name the model lacks, a bad name, a bad status
     word, a file that names no area and a file over its bound each stop the start naming the line.
-  - **Conflict probe.** The probe takes each area's status as its schedule: active is judged for the whole look-ahead
-    (no end is known), inactive is not probed and is counted, unknown is probed and marked schedule unknown. The
-    status the controller set takes the place of the one the model gave, and the cycle lists each area it judged as
-    active with its basis, `controller` (set by a command or named in the area file) or `source` (the model's
-    continuous time code), so the record stays the controller's and the probe says why. Only the area's volumes that
-    have an outline are probed; the command's receipt line ends `NO OUTLINE n` when volumes were left out.
+  - **Conflict probe.** The probe keeps each volume's own schedule from the source (the time code: continuous, or
+    unknown for part time) and applies the controller's status over it at every cycle. A status is the controller's
+    only where it was set: named with a status in the area file, or by a command; an area named without a status,
+    or carried by `ALL`, leaves each volume on its own schedule, so a continuous volume beside a part-time one of
+    the same designation is probed on its source's word and the part-time one stays unknown. Where a status was set
+    it applies to every volume of the area:
+    - active is probed from now to the end of the volume's own window if it has one that has not ended, and to the
+      look-ahead horizon otherwise;
+    - inactive is not probed, except that a volume whose own window has not started stays scheduled from its start,
+      so an activation inside the look-ahead is still probed; a window that has started or ended is skipped;
+    - unknown is probed and marked schedule unknown.
+    The status has no expiry: it is the controller's record and changes only by command (a re-prompt or expiry is
+    a hole, `SUA-INACTIVE-NO-EXPIRY`). Because an inactive area is not probed, the session says so: the cycle lists,
+    by volume, those probed as active and those skipped as inactive, each with its basis (`controller` or `source`)
+    and marked `OVERRIDES SOURCE` when the controller's inactive stands over a continuous source; the safety banner
+    carries a standing line `PROBE: SUA INACTIVE (n)` for the areas held inactive (with `NOT LOADED (n)` beside it
+    when volumes were not loaded). The receipt line ends ` NO OUTLINE n PROBED p` when volumes of the area are not
+    held by the probe (no complete outline, or past its capacity, from what the probe really holds), ` NO AREA n`
+    for the volumes the probe holds that no area name reaches, and ` (OVERRIDES SOURCE)` as above. The area set and
+    the probe's volumes come from the same model but not the same rows: the set takes the CIFP rows of the area
+    letters with a parseable name, the probe every special use row, so a volume of another source or an
+    unparseable designation is probed on its source schedule and is counted in `NO AREA`. A caller that replaces
+    the probe's volumes (`regional_set_sua_volumes`) keeps the statuses set so far in force over the new ones.
   - **Record.** Every command, taken or refused, is one `SUA-V1` controller-entry record, appended before the status
     changes; a command whose record cannot be appended changes nothing. An area the run does not carry, and a run with no
     file, are refused and the refusal is recorded. The log carries the command (input record 33) and the file's SHA-256

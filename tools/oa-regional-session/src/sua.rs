@@ -131,6 +131,9 @@ pub struct SuaArea {
     /// The status its time code gives: continuous is active, anything else is unknown.
     pub start: SuaStatus,
     pub status: SuaStatus,
+    /// The status was set, by the file or by a command, and is the controller's record; without it
+    /// the area's volumes keep the schedule their own time codes give.
+    pub explicit: bool,
     /// One closed outline for each volume that has a complete shape.
     pub rings: Vec<Vec<(i32, i32)>>,
     /// Volumes of the designation left out: no complete outline.
@@ -297,6 +300,7 @@ impl SuaSet {
                     .unwrap_or_default(),
                 start,
                 status: start,
+                explicit: false,
                 rings: Vec::new(),
                 volumes_left_out: 0,
             });
@@ -337,6 +341,7 @@ impl SuaSet {
                     })?;
                     if let Some(status) = status {
                         area.status = status;
+                        area.explicit = true;
                     }
                     carried.insert(id, area);
                 }
@@ -377,6 +382,7 @@ impl SuaSet {
             .ok_or_else(|| format!("{} is not an area this run carries", id_text(id)))?;
         let before = area.status;
         area.status = status;
+        area.explicit = true;
         Ok(before)
     }
 
@@ -434,8 +440,15 @@ pub struct SuaReceipt {
     pub id: SuaId,
     pub before: SuaStatus,
     pub after: SuaStatus,
-    /// Volumes of the area left out of the drawing and the probe: no complete outline.
+    /// Volumes of the area the conflict probe holds.
+    pub volumes_probed: u32,
+    /// Volumes of the area the probe does not hold: no complete outline, or over its capacity.
     pub volumes_left_out: u32,
+    /// Volumes the probe holds that no area name reaches, so no status applies to them (the whole
+    /// run's count).
+    pub volumes_without_area: u32,
+    /// The status is inactive and a volume of the area is continuous by its source.
+    pub overrides_source: bool,
 }
 
 /// A command refused and why.
@@ -464,7 +477,17 @@ pub fn receipt_line(unit: u32, receipt: &SuaReceipt) -> String {
         receipt.audit_sequence
     );
     if receipt.volumes_left_out > 0 {
-        let _ = write!(line, " NO OUTLINE {}", receipt.volumes_left_out);
+        let _ = write!(
+            line,
+            " NO OUTLINE {} PROBED {}",
+            receipt.volumes_left_out, receipt.volumes_probed
+        );
+    }
+    if receipt.volumes_without_area > 0 {
+        let _ = write!(line, " NO AREA {}", receipt.volumes_without_area);
+    }
+    if receipt.overrides_source {
+        line.push_str(" (OVERRIDES SOURCE)");
     }
     line
 }
@@ -561,7 +584,10 @@ pub(crate) fn run(
                     id: cmd.request.id,
                     before,
                     after: cmd.request.status,
+                    volumes_probed: 0,
                     volumes_left_out: 0,
+                    volumes_without_area: 0,
+                    overrides_source: false,
                 }),
                 Err(reason) => Err(SuaRefusal {
                     reason,

@@ -14,6 +14,7 @@ fn area(name: &str, status: SuaStatus, rings: Vec<Vec<(i32, i32)>>) -> SuaArea {
         name: name.to_owned(),
         start: status,
         status,
+        explicit: false,
         rings,
         volumes_left_out: 0,
     }
@@ -160,7 +161,10 @@ fn a_taken_command_is_said_with_what_it_set_and_its_audit_number() {
         id: parse_id("M-BOARDMAN").unwrap(),
         before: SuaStatus::Unknown,
         after: SuaStatus::Active,
+        volumes_probed: 0,
         volumes_left_out: 0,
+        volumes_without_area: 0,
+        overrides_source: false,
     };
     assert_eq!(
         receipt_line(2, &receipt),
@@ -168,12 +172,41 @@ fn a_taken_command_is_said_with_what_it_set_and_its_audit_number() {
     );
     assert_eq!(SuaStatus::Inactive.word(), "INACTIVE");
     let partial = SuaReceipt {
+        volumes_probed: 2,
         volumes_left_out: 3,
         ..receipt
     };
     assert_eq!(
         receipt_line(2, &partial),
-        "SUA UNIT 2 M-BOARDMAN ACTIVE (WAS UNKNOWN) AUDIT 7 NO OUTLINE 3"
+        "SUA UNIT 2 M-BOARDMAN ACTIVE (WAS UNKNOWN) AUDIT 7 NO OUTLINE 3 PROBED 2"
+    );
+    // Each part of the line is its own count or mark, in this order.
+    let all = SuaReceipt {
+        volumes_without_area: 4,
+        overrides_source: true,
+        after: SuaStatus::Inactive,
+        before: SuaStatus::Active,
+        ..partial
+    };
+    assert_eq!(
+        receipt_line(1, &all),
+        "SUA UNIT 1 M-BOARDMAN INACTIVE (WAS ACTIVE) AUDIT 7 NO OUTLINE 3 PROBED 2 NO AREA 4 (OVERRIDES SOURCE)"
+    );
+    let only_no_area = SuaReceipt {
+        volumes_without_area: 1,
+        ..receipt
+    };
+    assert_eq!(
+        receipt_line(2, &only_no_area),
+        "SUA UNIT 2 M-BOARDMAN ACTIVE (WAS UNKNOWN) AUDIT 7 NO AREA 1"
+    );
+    let only_override = SuaReceipt {
+        overrides_source: true,
+        ..receipt
+    };
+    assert_eq!(
+        receipt_line(2, &only_override),
+        "SUA UNIT 2 M-BOARDMAN ACTIVE (WAS UNKNOWN) AUDIT 7 (OVERRIDES SOURCE)"
     );
 }
 

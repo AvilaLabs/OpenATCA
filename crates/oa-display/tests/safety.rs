@@ -1857,6 +1857,7 @@ fn pairs(count: u32) -> ProbeBanner {
     ProbeBanner {
         pairs_not_evaluated: count,
         sua_not_loaded: 0,
+        sua_inactive: 0,
     }
 }
 
@@ -1864,7 +1865,43 @@ fn unloaded(count: u32) -> ProbeBanner {
     ProbeBanner {
         pairs_not_evaluated: 0,
         sua_not_loaded: count,
+        sua_inactive: 0,
     }
+}
+
+fn inactive(count: u32) -> ProbeBanner {
+    ProbeBanner {
+        pairs_not_evaluated: 0,
+        sua_not_loaded: 0,
+        sua_inactive: count,
+    }
+}
+
+// The area line says how many volumes were not loaded and how many areas the controller holds
+// inactive, each only when it is not zero.
+// REQ: OA-DSP-136
+#[test]
+fn the_sua_line_names_the_unloaded_volumes_and_the_inactive_areas() {
+    let line = |probe| probe_text(oa_display::core::safety::probe_sua_line, probe);
+    assert_eq!(
+        line(inactive(2)),
+        (true, "PROBE: SUA INACTIVE (2)".to_string())
+    );
+    assert_eq!(
+        line(unloaded(3)),
+        (true, "PROBE: SUA NOT LOADED (3)".to_string())
+    );
+    let both = ProbeBanner {
+        pairs_not_evaluated: 0,
+        sua_not_loaded: 3,
+        sua_inactive: 2,
+    };
+    assert_eq!(
+        line(both),
+        (true, "PROBE: SUA NOT LOADED (3) INACTIVE (2)".to_string())
+    );
+    assert_eq!(line(inactive(0)), (false, String::new()));
+    assert_eq!(line(inactive(u32::MAX)).1, "PROBE: SUA INACTIVE (999999+)");
 }
 
 // The probe's degraded line says how many pairs were left out, in the singular for one, and
@@ -1934,6 +1971,7 @@ fn the_banner_shows_each_probe_state_and_nothing_when_the_probe_is_whole() {
             ProbeBanner {
                 pairs_not_evaluated: 37,
                 sua_not_loaded: 3,
+                sua_inactive: 0,
             },
             vec![
                 "PROBE DEGRADED: 37 PAIRS NOT EVALUATED",
@@ -1970,6 +2008,7 @@ fn the_probe_lines_sit_between_the_net_lines_and_the_feed_lines() {
     sc.probe = ProbeBanner {
         pairs_not_evaluated: 2,
         sua_not_loaded: 1,
+        sua_inactive: 0,
     };
     let (l, stats) = draw(&sc);
     let lines = texts(&l);
@@ -1993,6 +2032,7 @@ fn the_probe_lines_fit_the_reserved_header_and_the_banner_capacity() {
     let widest = ProbeBanner {
         pairs_not_evaluated: u32::MAX,
         sua_not_loaded: u32::MAX,
+        sua_inactive: u32::MAX,
     };
     assert_eq!(
         probe_text(probe_degraded_line, widest).1.len(),
