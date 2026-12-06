@@ -180,10 +180,11 @@ fn stage_sets_a_line_that_is_not_utf8_aside_wherever_it_stands() {
         fs::read_to_string(output.join("session-report.tsv")).expect("report")
     };
     let lines = |rows: &[&[u8]], end: &[u8]| -> Vec<u8> {
+        // The header's own line break is always a bare LF, which is what `stage` reads.
         let mut out = Vec::new();
-        for row in rows {
+        for (index, row) in rows.iter().enumerate() {
             out.extend_from_slice(row);
-            out.extend_from_slice(end);
+            out.extend_from_slice(if index == 0 { b"\n" } else { end });
         }
         out
     };
