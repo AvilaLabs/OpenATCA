@@ -937,16 +937,52 @@ This check is a library. No product binary runs it yet, and it never removes or 
     [112] of 200, never flagged 1 [0], median 98 s, flag up in 21 of 95 [20 of 88] runs with nothing hidden. Most
     of the 53 flagged runs at 926 m near are runs in which both aircraft kept a track; the true miss there is 36
     of 39 [31 of 33].
-  - **Limit of detection by geometry (far 926 m).** In the far pair each aircraft is seen by one radar only, at
-    411 km and 452 km, and the 926 m separation lies across both beams (cross-range). The plot error across the
-    beam is 571 m and 621 m (0.08 degrees), so the mean of 8 plots has 202 m and 220 m. The detector adds its
-    registration allowance (50 m and 0.05 degrees a radar, 528 m across the beam for the two radars). The expected
-    statistic for 926 m is 4.8 with 8 plots a radar (the fit window), 5.6 with 24 (every plot of the run) and 6.1
-    with an unlimited number: never the 18.4 needed (the separation is 1.76 times the allowance's standard
-    deviation), so more scans do not help and the data cannot tell one aircraft from two there under this
-    allowance. With no allowance, 7 plots a radar (84 s) would. The allowance must be scaled to 0.3 for 8 plots
-    (statistic 16.5) and 0.2 for 19.1 to reach the threshold; 1852 m gives 19.0 with 8 plots at the full
-    allowance (flagged in 26 of 200 runs), and 2778 m gives 42.5 (flagged in all hidden runs).
+  - **Limit of detection by geometry.** The detector compares the fit of one radar's plots with the fit of
+    another's, at the middle of their common span, on the sum of the two fits' covariances and the two radars'
+    registration allowance (50 m and 0.05 degrees a radar). The expected statistic of two aircraft a distance
+    `s` apart is `s` squared over that covariance along the separation, and the flag needs more than 18.4. For
+    the harness (one radar for each aircraft, plot error 70 m and 0.08 degrees, the aircraft 40 km north of the
+    radars' line, separated to the north, at one altitude) the expected statistic with 8 plots a radar (the
+    fit window), 24 plots (every plot of a run) and an unlimited number is:
+
+    | Pair, separation | Radars' ranges | 8 plots | 24 plots | Unlimited | Plots needed with no allowance | Largest seen in 200 runs |
+    |---|---|---:|---:|---:|---:|---:|
+    | near (8,9), 100 m | 89 and 59 km | 1.0 | 1.2 | 1.3 | 34 | 6.0 |
+    | near, 200 m | 89 and 59 km | 4.1 | 4.8 | 5.3 | 9 | 11.6 |
+    | near, 300 m | 89 and 59 km | 9.2 | 10.9 | 11.9 | 4 | 19.3 (one run) |
+    | near, 556 m | 89 and 59 km | 31.5 | 37.2 | 41.0 | 2 | |
+    | far (7,8), 926 m | 411 and 452 km | 4.8 | 5.6 | 6.1 | 7 | |
+    | far, 1852 m | 411 and 452 km | 19.0 | 21.4 | 22.7 | 4 | |
+    | far, 2778 m | 411 and 452 km | 42.5 | 47.8 | 50 | | |
+
+    Under the allowance the detector therefore cannot tell two aircraft from one when they are closer than
+    about 425 m across the beam of the near radars (a statistic of 18.4 at 8 plots; 372 m with every plot of a
+    run) or about 1,820 m across the beam of the far radars (1,600 m with every plot of a run), however many
+    scans pass, because the allowance alone (528 m across the beam at the far pair) is larger than the
+    statistic's signal. The statistics the reports show agree: 100, 200 and 300 m are hidden in every run and
+    flagged in 0, 0 and 1 of 200, with the largest statistic of any track 6.0, 11.6 and 19.3; 926 m far is
+    flagged in 0 of 200. With the allowance scaled to 0.58 the 300 m pair would reach 18.4 at 8 plots; no scale
+    does for 100 and 200 m (they need 34 and 9 plots with no allowance).
+  - **Relation to formation flight.** JO 7110.65BB para 2-1-13 says to control formation flights as a single
+    aircraft, and the Pilot/Controller Glossary entry FORMATION FLIGHT, subparagraph a, defines a standard
+    formation as one in which each wingman stays within 1 mile laterally or longitudinally and within 100 feet
+    vertically of the flight leader (PCG F-5; para 5-5-8a adds 1 mile to the radar minimum for a standard
+    formation, and para 2-1-13c has only the lead squawk a code). Other aircraft are separated by
+    para 5-5-4 (3 or 5 miles in terminal modes, 5 miles in ERAM below FL 600) and para 4-5-1 vertically, so two
+    aircraft that are not in formation and are closer than 1 mile at one altitude are already inside the radar
+    minima. The separations the detector cannot tell apart (under about 425 m across the beam for radars at 59
+    to 89 km, under about 1,820 m for radars at 411 to 452 km) are inside or at the formation dimension (1 mile
+    is 1,852 m): pairs of that kind at one altitude are, for control, one aircraft when they fly in standard
+    formation and a loss of separation when they do not. The requirement does not ask the detector to tell them
+    apart; it says the flag may not rise for them, and the tag of a track that holds such a pair is the
+    controller's to set.
+  - **Flags in runs with nothing hidden (run 47587804524).** Near radars, 926 m: 50 of 200 runs (seed set 0)
+    flagged with both aircraft tracked at the end. By the plots on the flagged key in the 60 s before the flag
+    (the assignment log), 18 held one plot of the other aircraft and 32 none; none held two or more of each.
+    The flagged track follows one aircraft, and the evidence is the other aircraft's plots, which no track
+    took (flags at 167 to 239 s); the flag is not on a merge. Far radars, 2778 m: 21 of 200 flagged with nothing
+    hidden, 20 held plots of both aircraft in the 60 s before the flag (19 with at least 2 of each) and 1 did
+    not: those are merges that later separated (flags at 119 to 131 s) and the flag was correct.
 - **OA-TRK-430** A tracker output table made with `output_new_with_meas` carries one more column, `meas_ns`, with one
   entry per row: the time of the newest measurement the tracker applied to the track when it wrote the row, taken
   from the track's own last-update time. A measurement the tracker refused (position gate, plausibility, a failed
