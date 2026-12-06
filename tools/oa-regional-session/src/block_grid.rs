@@ -118,6 +118,9 @@ pub(crate) struct BlockGrid {
     /// Tests: lay blocks out with the exhaustive placement instead of the index.
     #[cfg(test)]
     pub(crate) exhaustive: bool,
+    /// Tests: build the table whatever the symbols' density, as the older tests expect.
+    #[cfg(test)]
+    pub(crate) always_table: bool,
     /// The blocks the last finished pass placed, in order, and the list that pass's successor
     /// fills; grown on first use, never beyond the pass's group count.
     pub(crate) prev_placed: Vec<TextBounds>,
@@ -170,6 +173,21 @@ const _: () = assert!(crate::surveillance::MAX_OFFLINE_TRACKS * SYMBOL_AREA <= 2
 
 /// Entries of a table for a `width` by `height` frame, and its width: one more than the frame and
 /// its margins, so the end of a box has a cell.
+/// The table is built when the symbols' summed area times this is at least the table's cells:
+/// the symbols cover a quarter of the frame or more.
+const SAT_DENSITY_DIV: i64 = 4;
+
+/// Whether the summed-area table pays for itself: it costs a sweep of every pixel of the frame, a
+/// grid lookup costs the symbols near the query, so the table is built only when the symbols
+/// cover a good share of the frame (the dense case it was made for, at the default size).
+fn table_is_worth_building(boxes: &[TextBounds], cells: usize) -> bool {
+    let area: i64 = boxes
+        .iter()
+        .map(|b| i64::from((b.x1 - b.x0).max(0)) * i64::from((b.y1 - b.y0).max(0)))
+        .sum();
+    cells > 0 && area.saturating_mul(SAT_DENSITY_DIV) >= i64::try_from(cells).unwrap_or(i64::MAX)
+}
+
 fn sat_dims(width: u32, height: u32) -> Result<(usize, usize), String> {
     let side = |pixels: u32| {
         usize::try_from(pixels)
@@ -248,6 +266,8 @@ impl BlockGrid {
             spare_marks: Vec::new(),
             #[cfg(test)]
             exhaustive: false,
+            #[cfg(test)]
+            always_table: true,
             #[cfg(test)]
             no_dead_skip: false,
             #[cfg(test)]
@@ -347,6 +367,22 @@ impl BlockGrid {
                 }
             }
             return Ok(true);
+        }
+        #[cfg(test)]
+        let force_table = self.always_table;
+        #[cfg(not(test))]
+        let force_table = false;
+        if !force_table && !table_is_worth_building(boxes, self.sat_w * self.sat_h) {
+            // Few symbols for the frame's pixels: every one goes through the grid, which sums the
+            // same overlaps without a sweep of the whole frame.
+            self.sat_w = 0;
+            self.sat_h = 0;
+            self.sat_key = None;
+            for (id, &bounds) in boxes.iter().enumerate() {
+                self.count_middle(bounds);
+                self.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
+            }
+            return Ok(false);
         }
         self.clear_table()?;
         for (id, &bounds) in boxes.iter().enumerate() {
@@ -1341,5 +1377,68 @@ mod tests {
         assert!(!list(&mut grid, &boxes, 41));
         assert!(list(&mut grid, &boxes, 41));
         assert!(!list(&mut grid, &[sym(100, 100), sym(301, 300)], 41));
+    }
+
+    // The table is built only when the symbols' area times four reaches the table's cells; a
+    // table of a thousand cells takes symbols of 250 square pixels and not 249, and none for a
+    // table of no cells.
+    // REQ: OA-REG-089
+    #[test]
+    fn the_table_is_built_only_for_symbols_that_cover_a_quarter_of_the_frame() {
+        let boxes = |area: i32| {
+            vec![TextBounds {
+                x0: 0,
+                y0: 0,
+                x1: area,
+                y1: 1,
+            }]
+        };
+        assert!(table_is_worth_building(&boxes(250), 1_000));
+        assert!(!table_is_worth_building(&boxes(249), 1_000));
+        assert!(!table_is_worth_building(&boxes(250), 0));
+        assert!(!table_is_worth_building(&[], 1_000));
+        // A box with no extent has no area.
+        let flat = [TextBounds {
+            x0: 5,
+            y0: 5,
+            x1: 5,
+            y1: 900,
+        }];
+        assert!(!table_is_worth_building(&flat, 1_000));
+    }
+
+    // Listing the symbols gives the same overlap sums whether the table is built (many symbols)
+    // or the grid takes them all (few): the sum of the table and the grid is the brute-force sum.
+    // REQ: OA-REG-089
+    #[test]
+    fn listed_symbols_sum_exactly_with_the_table_built_or_left_out() {
+        let mut state = 7u64;
+        for (count, built) in [(20usize, false), (60, false), (900, true), (1500, true)] {
+            let mut grid = BlockGrid::new(2_000, 800, 600, 100_000).unwrap();
+            grid.always_table = false;
+            grid.begin(800, 600).unwrap();
+            let boxes: Vec<TextBounds> = (0..count)
+                .map(|_| {
+                    let (x, y) = (range(&mut state, -30, 830), range(&mut state, -30, 630));
+                    TextBounds {
+                        x0: x - 9,
+                        y0: y - 9,
+                        x1: x + 10,
+                        y1: y + 10,
+                    }
+                })
+                .collect();
+            grid.list_symbols(&boxes, 0).unwrap();
+            assert_eq!(grid.sat_w != 0, built, "{count} symbols");
+            for _ in 0..400 {
+                let query = rect(&mut state);
+                let want = boxes
+                    .iter()
+                    .fold(0i64, |sum, &b| sum + overlap_area(query, b));
+                let got = grid.symbol_sum(query)
+                    + grid.overlap_sum(BLOCK_KIND_SYMBOL, query, &boxes, |b| *b);
+                assert_eq!(got, want, "{count} symbols, query {query:?}");
+            }
+        }
     }
 }
