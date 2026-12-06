@@ -36,6 +36,10 @@ on:
         description: Also run the real recorded hour (validation/real-hour) and give its stage table, wall time and peak memory
         type: boolean
         default: false
+      view_ranges:
+        description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000'
+        required: false
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -213,6 +217,64 @@ jobs:
             cat "$RUNNER_TEMP/real.out"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Row w4-18: the scope at the shortest and longest range a controller can set (1 and 1000 NM),
+  # next to the view it starts at, on the drawn busiest minute of the real recorded hour. Each view
+  # gives its stage table with the declutter counters, wall time and peak memory.
+  view-ranges:
+    if: ${{ inputs.view_ranges != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Run each view
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+          VIEWS: ${{ inputs.view_ranges }}
+        run: |
+          set -euo pipefail
+          IFS=',' read -ra list <<< "$VIEWS"
+          for entry in "${list[@]}"; do
+            view="${entry%%:*}"
+            range="${entry##*:}"
+            [[ "$view" =~ ^(conus|chicago)$ && "$range" =~ ^[0-9]+$ ]] || { echo "bad view $entry" >&2; exit 1; }
+            /usr/bin/time -v target/release/regional-scale-load --clip "$CLIP" --view "$view" --range "$range" \
+              --stages --render --msaw --warmup 50 --from 1745 --to 1806 \
+              > "$RUNNER_TEMP/view.out" 2> "$RUNNER_TEMP/view.err"
+            hwm=$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/view.err" | awk '{print $NF}')
+            wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/view.err" | awk '{print $NF}')
+            {
+              printf '### %s at %s NM: peak resident %s KiB (%s MiB), wall %s\n' "$view" "$range" "$hwm" "$((hwm / 1024))" "$wall"
+              echo '```'
+              cat "$RUNNER_TEMP/view.out"
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
   # A/B timing of two commits on one runner. Both are built here, then run interleaved (base, head,
   # base, head, ...) on the drawn busiest minute of the real recorded hour, so a slow or fast

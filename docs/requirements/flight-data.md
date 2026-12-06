@@ -313,8 +313,8 @@
     command with the preferences it restores; record 30 with the registry digest comes first, so a replay given another
     registry, or none, is refused. A replay reads no file.
   - **Preferences.** The settings the scope has: brightness, viewing profile (pitch, distance), range and centre. They
-    are saved to the file on SIGNOUT or RELIEF and restored on SIGNIN or RELIEF. Brightness is applied at once; the
-    others are fixed once the scope runs, so the receipt names them `NOT APPLIED`. A controller with none gets the
+    are saved to the file on SIGNOUT or RELIEF and restored on SIGNIN or RELIEF. Brightness, range and centre are
+    applied at once (OA-DSP-133); a viewing profile is not yet switchable, so the receipt names it `NOT APPLIED`. A controller with none gets the
     position's own settings. No safety setting is read, kept or changed. The file is strict text (`controller NAME`
     then `brightness`, `profile`, `range`, `centre` lines, each once, values the scope would take); an unreadable file
     is refused by line, sign-in goes on with the position's own settings and says so, and that file is never rewritten.

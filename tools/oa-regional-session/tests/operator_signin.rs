@@ -304,27 +304,84 @@ fn preferences_are_restored_on_sign_in_and_saved_on_sign_out() {
     cleanup(&own);
 }
 
-// Derivation: BRAVO's saved range is 50 and the scope runs at 180, which the running scope cannot
-// change, so the sign-in names it as not applied and records it; the brightness is applied.
-// REQ: OA-FLT-066
+// Derivation: BRAVO's saved range is 50, brightness 90 and viewing profile 100 um at 600 mm. The
+// scope can change its range and brightness while it runs, so the sign-in applies both and says
+// nothing of them; it cannot yet follow a viewing profile (text rows do not follow one), so that is
+// the only setting named as not applied. The frame after is not the position's own. CHARLIE has
+// none saved, so signing in after BRAVO gives the position's own range and brightness back: the
+// frame is the plain run's.
+// REQ: OA-DSP-133
 #[test]
-fn a_setting_the_running_scope_cannot_take_is_named_as_not_applied() {
+fn only_a_viewing_profile_is_named_as_not_applied_and_the_rest_is_live() {
     let registry = file_with("registry", REGISTRY);
-    let prefs = file_with("prefs", "controller BRAVO\nbrightness 90\nrange 50\n");
+    let prefs = file_with(
+        "prefs",
+        "controller BRAVO\nbrightness 90\nrange 50\nprofile 100 600\n",
+    );
     let files = ConsoleFiles {
         controllers: Some(&registry),
         preferences: Some(&prefs),
         ..ConsoleFiles::default()
     };
-    let run = session("NEXT\nNEXT\nSIGNIN 1 BRAVO\nQUIT\n", &files).unwrap();
+    let own = session("NEXT\nNEXT\nNEXT\nQUIT\n", &ConsoleFiles::default()).unwrap();
+    let run = session(
+        "NEXT\nSIGNIN 1 BRAVO\nNEXT\nSIGNOUT 1\nSIGNIN 1 CHARLIE\nNEXT\nQUIT\n",
+        &files,
+    )
+    .unwrap();
     let rows = console_rows(&run.journal);
     assert!(
         rows.iter()
-            .any(|r| r == "SIGNIN UNIT 1 NONE TO BRAVO AUDIT 1 NOT APPLIED RANGE"),
+            .any(|r| r == "SIGNIN UNIT 1 NONE TO BRAVO AUDIT 1 NOT APPLIED PROFILE"),
         "{rows:#?}"
     );
-    assert!(entry_chain(&run).contains("not_applied\tRANGE"));
+    assert!(entry_chain(&run).contains("not_applied\tPROFILE"));
+    assert!(entry_chain(&run).contains("view\trange 50 centre 410000000/-870000000"));
+    let (own_frames, got) = (frames(&own.output), frames(&run.output));
+    assert_eq!(own_frames[0], got[0]);
+    assert_ne!(own_frames[1], got[1], "BRAVO's range and brightness");
+    assert_eq!(
+        own_frames[2], got[2],
+        "the position's own again for CHARLIE"
+    );
     cleanup(&run);
+    cleanup(&own);
+}
+
+// Derivation: ALPHA signs in, sets the range to 60 and the centre to 41.5 -87.25 by command and
+// signs out; the file then holds range 60 and that centre for ALPHA. ALPHA signs in again at the
+// other position and the frame after is the frame of a run that typed RANGE 60 and CENTRE itself.
+// REQ: OA-DSP-133
+#[test]
+fn a_controllers_range_and_centre_are_saved_on_sign_out_and_restored_on_sign_in() {
+    let registry = file_with("registry", REGISTRY);
+    let prefs = file_with("prefs", "");
+    let files = ConsoleFiles {
+        controllers: Some(&registry),
+        preferences: Some(&prefs),
+        ..ConsoleFiles::default()
+    };
+    let run = session(
+        "NEXT\nSIGNIN 1 ALPHA\nACTOR 1\nRANGE 60\nCENTRE 41.5 -87.25\nNEXT\nSIGNOUT 1\n\
+         SIGNIN 2 ALPHA\nNEXT\nQUIT\n",
+        &files,
+    )
+    .unwrap();
+    let saved = fs::read_to_string(&prefs).unwrap();
+    assert_eq!(
+        saved,
+        "controller ALPHA\nrange 60\ncentre 415000000 -872500000\n\n"
+    );
+    let typed = session(
+        "NEXT\nACTOR 1\nRANGE 60\nCENTRE 41.5 -87.25\nNEXT\nNEXT\nQUIT\n",
+        &ConsoleFiles::default(),
+    )
+    .unwrap();
+    let (got, want) = (frames(&run.output), frames(&typed.output));
+    assert_eq!(got[1].1, want[1].1, "typed by the controller");
+    assert_eq!(got[2].1, want[2].1, "restored for the controller");
+    cleanup(&run);
+    cleanup(&typed);
 }
 
 // Derivation: line 3 of the file is not a setting the scope keeps, so the file is unreadable. The

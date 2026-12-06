@@ -1144,6 +1144,7 @@
     "OA-DSP-130",
     "OA-FLT-065",
     "OA-FLT-066",
+    "OA-DSP-133",
     "OA-DSP-131",
     "OA-TRK-431",
     "OA-XML-030",
@@ -7441,7 +7442,8 @@
         "OA-TRK-430",
         "OA-FLT-064",
         "OA-DSP-130",
-        "OA-FLT-065"
+        "OA-FLT-065",
+        "OA-DSP-133"
       ],
       "source_refs": [
         {
@@ -7819,6 +7821,101 @@
           "requirement_id": "OA-FLT-065",
           "file": "tools/oa-regional-session/tests/operator_code_bank.rs",
           "test_name": "a_controller_reads_a_flights_code_and_sees_a_refusal_on_the_row"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/tests/operator_view.rs",
+          "test_name": "every_refused_view_command_is_answered_and_audited_and_moves_nothing"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/tests/operator_view.rs",
+          "test_name": "a_view_command_needs_an_actor"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/tests/operator_view.rs",
+          "test_name": "a_controller_sets_range_and_centre_and_the_next_frame_follows"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/tests/operator_view.rs",
+          "test_name": "a_fix_and_its_coordinates_give_the_same_picture"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/tests/operator_view.rs",
+          "test_name": "an_alert_stays_listed_when_its_aircraft_leave_the_screen"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/tests/operator_view.rs",
+          "test_name": "a_replay_agrees_with_a_run_that_was_refused"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/tests/operator_view.rs",
+          "test_name": "only_a_typed_line_of_the_documented_forms_is_a_view_command"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/src/liveview_tests.rs",
+          "test_name": "the_range_limits_are_exact"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/src/liveview_tests.rs",
+          "test_name": "range_steps_go_to_the_next_step_in_or_out"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/src/liveview_tests.rs",
+          "test_name": "coordinates_are_shown_to_seven_places"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/src/liveview_tests.rs",
+          "test_name": "the_view_words_read_exactly"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/src/liveview_tests.rs",
+          "test_name": "a_taken_command_is_said_with_what_it_set_and_its_audit_number"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/src/liveview_tests.rs",
+          "test_name": "the_log_record_round_trips_and_refuses_what_it_did_not_write"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_scope_given_a_view_draws_what_a_scope_started_there_draws"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_view_the_display_cannot_make_changes_nothing"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_fix_is_found_by_name_and_an_offset_is_measured_from_the_centre"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_command_is_resolved_on_the_scope_as_it_is_before_it_is_recorded"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "only_a_viewing_profile_is_named_as_not_applied_and_the_rest_is_live"
+        },
+        {
+          "requirement_id": "OA-DSP-133",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "a_controllers_range_and_centre_are_saved_on_sign_out_and_restored_on_sign_in"
         }
       ],
       "proof_refs": []
@@ -8042,11 +8139,6 @@
           "requirement_id": "OA-FLT-066",
           "file": "tools/oa-regional-session/tests/operator_signin.rs",
           "test_name": "preferences_are_restored_on_sign_in_and_saved_on_sign_out"
-        },
-        {
-          "requirement_id": "OA-FLT-066",
-          "file": "tools/oa-regional-session/tests/operator_signin.rs",
-          "test_name": "a_setting_the_running_scope_cannot_take_is_named_as_not_applied"
         },
         {
           "requirement_id": "OA-FLT-066",
@@ -21590,6 +21682,12 @@
       "function": "controller_entry_binding",
       "hazard_id": "HZ-ENTRY-001",
       "rationale": "A position taken by the wrong controller, a relief that leaves a position empty or unrecorded, a replay under another registry, or a preference that moves a safety setting would let an entry or a scope setting be attributed to or made by someone who did not hold the position."
+    },
+    {
+      "id": "OA-DSP-133",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "A view change that leaves a layer at the old view, moves with no command, hides an alert whose aircraft left the screen, or is not the view a replay reaches would show a controller a picture that disagrees with the traffic or with the record."
     },
     {
       "id": "OA-DSP-131",

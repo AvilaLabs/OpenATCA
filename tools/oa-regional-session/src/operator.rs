@@ -101,6 +101,8 @@ pub enum Action {
     Sectors(crate::sector_console::SectorAction),
     /// A sign-in, sign-out or relief at a position (OA-FLT-066).
     SignIn(crate::signin::SignInAction),
+    /// A range, centre or viewing profile change of the scope (OA-DSP-133).
+    View(crate::liveview::ViewAction),
     Quit,
 }
 
@@ -463,6 +465,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     }
     if let Some(parsed) = crate::signin::parse_signin(&fields) {
         return parsed.map(Action::SignIn);
+    }
+    if let Some(parsed) = crate::liveview::parse_view(&fields) {
+        return parsed.map(Action::View);
     }
     match fields.as_slice() {
         ["NEXT"] => Ok(Action::Next),
@@ -1467,6 +1472,7 @@ impl SessionRunner {
             Action::Hold(hold) => self.hold(hold, ordinal, stamp)?,
             Action::Sectors(action) => self.sectors(action, ordinal, stamp)?,
             Action::SignIn(action) => self.signin_action(action, ordinal, stamp)?,
+            Action::View(action) => self.view_action(action, ordinal, stamp)?,
             Action::Quit => {
                 // Typed at the console, a QUIT that cannot end the session is refused on the
                 // console row and the session goes on; the end-of-session checks stay fatal.
@@ -2045,6 +2051,49 @@ impl SessionRunner {
             &mut self.journal,
             format!(
                 "SIGNIN\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
+    }
+
+    /// A range, centre or viewing profile change, taken by the position the console acts for and
+    /// dated by the session clock of the current frame. It takes effect at the next cutoff.
+    fn view_action(
+        &mut self,
+        action: crate::liveview::ViewAction,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        use crate::liveview::ViewCommand;
+        let kind = action.kind;
+        let Some(unit) = self.actor else {
+            return self.refusal(ordinal, &format!("{kind} requires an ACTOR"));
+        };
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(
+                ordinal,
+                &format!("{kind} requires a completed current frame"),
+            );
+        };
+        let command = ViewCommand {
+            principal: u64::from(unit),
+            time_ns: frame.surveillance.time_ns,
+            request: action.request,
+        };
+        let applied = self.input(&LogInput::View(command))?;
+        let Outcome::View(outcome) = applied.outcome else {
+            let line = format!("{kind} REFUSED: unexpected evidence");
+            return self.update_overlay(&line, ordinal, stamp);
+        };
+        let line = match *outcome {
+            Ok(receipt) => crate::liveview::receipt_line(unit, kind, &receipt),
+            Err(refusal) => format!("{kind} REFUSED: {}", refusal.reason),
+        };
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "VIEW\t{ordinal}\t{}\t{}\t{line}\n",
                 stamp.wall_ms, stamp.monotonic_ns
             ),
         )?;

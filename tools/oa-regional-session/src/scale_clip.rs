@@ -45,6 +45,8 @@ pub struct ClipArgs {
     pub to_s: Option<i64>,
     pub snaps: Vec<i64>,
     pub chicago: bool,
+    /// The range the scope runs at, whole nautical miles, in place of the view's own.
+    pub range_nm: Option<u32>,
 }
 
 fn clip_number(value: Option<String>, flag: &str) -> Result<i64, String> {
@@ -79,6 +81,13 @@ impl ClipArgs {
                 Some("chicago") => self.chicago = true,
                 _ => return Err("--view is conus or chicago".to_string()),
             },
+            "--range" => {
+                let text = rest.next().ok_or("--range needs nautical miles")?;
+                self.range_nm = match text.parse::<u32>() {
+                    Ok(nm @ 1..=20_000) => Some(nm),
+                    _ => return Err("--range is whole nautical miles from 1 to 20000".to_string()),
+                };
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -94,6 +103,7 @@ pub struct ClipConfig {
     pub render: bool,
     pub msaw: bool,
     pub chicago: bool,
+    pub range_nm: Option<u32>,
     pub snaps: Vec<i64>,
     pub out: Option<PathBuf>,
     /// Print one progress line every ten seconds to standard error.
@@ -418,11 +428,14 @@ pub fn run_clip_events(
     let load_start = load_average();
     let started = Instant::now();
     let profile = profile_for(config.render);
-    let view = centre_for(if config.chicago {
+    let mut view = centre_for(if config.chicago {
         LoadVariant::Dense
     } else {
         LoadVariant::Conus
     });
+    if let Some(nm) = config.range_nm {
+        view.range_nm = f64::from(nm);
+    }
     let runtime = new_runtime(view, profile, config.msaw)?;
     if let Some(out) = &config.out {
         fs::create_dir_all(out).map_err(|e| e.to_string())?;
@@ -589,11 +602,14 @@ const LOSSES: [LossPick; 8] = [
 pub fn clip_report(run: &ClipRun, config: &ClipConfig) -> String {
     let t = &run.totals;
     let mut out = format!(
-        "== recorded clip: {} cutoffs stepped ({} empty), {} reports, view {}, {} ==\n(table below: frames after the first {} s)\n",
+        "== recorded clip: {} cutoffs stepped ({} empty), {} reports, view {}{}, {} ==\n(table below: frames after the first {} s)\n",
         t.frames.len(),
         t.empty_ticks,
         t.events_total,
         if config.chicago { "chicago" } else { "conus" },
+        config
+            .range_nm
+            .map_or_else(String::new, |nm| format!(" {nm} NM")),
         if config.render {
             "scope drawn"
         } else {
@@ -723,6 +739,7 @@ mod tests {
             render: false,
             msaw: false,
             chicago: false,
+            range_nm: None,
             snaps: Vec::new(),
             out: None,
             progress: false,
@@ -864,6 +881,21 @@ mod tests {
         assert_eq!(ClipArgs::default(), parse(&[]).unwrap().0);
         let (viewed, _) = parse(&["--view", "chicago", "--view", "conus"]).unwrap();
         assert!(!viewed.chicago);
+    }
+
+    // REQ: OA-REG-069
+    #[test]
+    fn a_clip_range_is_whole_miles_within_the_projections_bounds() {
+        assert_eq!(parse(&[]).unwrap().0.range_nm, None);
+        assert_eq!(parse(&["--range", "1"]).unwrap().0.range_nm, Some(1));
+        assert_eq!(
+            parse(&["--range", "20000"]).unwrap().0.range_nm,
+            Some(20_000)
+        );
+        for bad in ["0", "20001", "-5", "1.5", "far", ""] {
+            assert!(parse(&["--range", bad]).is_err(), "{bad}");
+        }
+        assert!(parse(&["--range"]).is_err());
     }
 
     // REQ: OA-REG-069
@@ -1271,6 +1303,19 @@ mod tests {
         assert!(!out.join("busiest.ppm").exists());
         assert_eq!(run.totals.snapped, vec![1]);
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    // REQ: OA-REG-069
+    #[test]
+    fn a_range_replaces_the_views_own_and_the_report_says_so() {
+        let mut near = config();
+        near.chicago = true;
+        near.range_nm = Some(5);
+        let run = run_clip_events(&near, feed_seconds(&[1, 2])).unwrap();
+        assert!(clip_report(&run, &near).contains("view chicago 5 NM, analysis only"));
+        let plain = config();
+        let run = run_clip_events(&plain, feed_seconds(&[1, 2])).unwrap();
+        assert!(clip_report(&run, &plain).contains("view conus, analysis only"));
     }
 
     // REQ: OA-REG-069
