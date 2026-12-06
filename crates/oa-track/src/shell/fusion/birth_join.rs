@@ -121,7 +121,7 @@ pub(super) enum JoinBlock {
 fn offset_m(lat0: i32, lon0: i32, lat: i32, lon: i32) -> (f64, f64) {
     let n = f64::from(lat) - f64::from(lat0);
     let e = f64::from(lon) - f64::from(lon0);
-    let k = (f64::from(lat0) * 1e-7).to_radians().cos();
+    let k = oa_math::cos((f64::from(lat0) * 1e-7).to_radians());
     (e * M_PER_E7 * k, n * M_PER_E7)
 }
 
@@ -158,8 +158,10 @@ fn bias_var(f: &Fusion, radar: usize, range_m: f64) -> f64 {
 /// Ground range of a point from a radar's site, metres.
 fn range_from(site: &RadarSite, lat_e7: i32, lon_e7: i32) -> f64 {
     let n = (f64::from(lat_e7) * 1e-7 - site.lat_deg) * 111_195.0;
-    let e = (f64::from(lon_e7) * 1e-7 - site.lon_deg) * 111_195.0 * site.lat_deg.to_radians().cos();
-    n.hypot(e)
+    let e = (f64::from(lon_e7) * 1e-7 - site.lon_deg)
+        * 111_195.0
+        * oa_math::cos(site.lat_deg.to_radians());
+    oa_math::hypot(n, e)
 }
 
 /// A young track inside the gate of a candidate.
@@ -337,7 +339,7 @@ fn formation_block(
             .filter(|p| usize::from(p.radar) == r && p.t_ns >= from && p.t_ns <= m.toa_ns)
         {
             let (e, nn) = offset_m(m.lat_e7, m.lon_e7, p.lat_e7, p.lon_e7);
-            if e.hypot(nn) > reach {
+            if oa_math::hypot(e, nn) > reach {
                 continue;
             }
             let scan = p.t_ns.div_euclid(period);
@@ -399,7 +401,7 @@ fn code_block(
     }
     let near = |lat: i32, lon: i32| {
         let (e, n) = offset_m(m.lat_e7, m.lon_e7, lat, lon);
-        e.hypot(n) <= JOIN_DUP_RADIUS_M
+        oa_math::hypot(e, n) <= JOIN_DUP_RADIUS_M
     };
     for (&k, rec) in f.codes.iter() {
         if rec.any_code() != Some(code)
