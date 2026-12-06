@@ -11239,6 +11239,26 @@
           "test_name": "the_same_messages_give_the_same_estimate_replies_and_checkpoint"
         },
         {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "two_plans_keep_their_own_estimates_through_replace_and_cancel_of_one"
+        },
+        {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "a_block_level_and_a_crossing_are_kept_exactly_for_est_and_abi"
+        },
+        {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "a_point_the_codec_refuses_never_reaches_the_estimate_and_an_invalid_context_is_refused"
+        },
+        {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "a_chg_of_the_route_or_the_estimate_drops_the_estimate_and_any_other_chg_keeps_it"
+        },
+        {
           "requirement_id": "OA-STD-044",
           "file": "crates/oa-stdds/tests/stdds.rs",
           "test_name": "a_field_absent_from_a_record_is_none_never_zero_or_false"
