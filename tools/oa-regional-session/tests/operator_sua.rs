@@ -241,7 +241,7 @@ fn a_controller_sets_an_area_and_the_next_frame_follows() {
         sua_rows(&moved.journal),
         [
             "SUA UNIT 1 W-100 ACTIVE (WAS UNKNOWN) AUDIT 1",
-            "SUA UNIT 1 R-3401A INACTIVE (WAS ACTIVE) AUDIT 2"
+            "SUA UNIT 1 R-3401A INACTIVE (WAS ACTIVE) AUDIT 2 (OVERRIDES SOURCE)"
         ]
     );
     let (a, b) = (frames(&plain.output), frames(&moved.output));
