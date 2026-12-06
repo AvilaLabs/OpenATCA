@@ -90,6 +90,30 @@ pub struct CaState {
     /// Rows lost before reaching the next cycle, told by the caller.
     pub(crate) lost_input: u64,
     pub(crate) lost_input_overflow: bool,
+    /// Scratch measurement (not for merge): why each alert opened.
+    pub(crate) why_on: bool,
+    pub(crate) why: Vec<WhyRec>,
+    pub(crate) why_alt: [bool; 5],
+}
+
+/// Scratch measurement: the two tracks of an alert at its first cycle, and whether the pair would
+/// have alerted then under unknown-rate bounds of 2,000, 3,000, 4,000, 6,000 and 8,000 ft/min.
+#[derive(Debug, Clone, Copy)]
+pub struct WhyRec {
+    pub a: CaTrack,
+    pub b: CaTrack,
+    pub start_ns: i64,
+    pub would: [bool; 5],
+}
+
+/// Turns the scratch measurement on.
+pub fn ca_why_enable(st: &mut CaState) {
+    st.why_on = true;
+}
+
+/// Takes the records made since the last call.
+pub fn ca_why_take(st: &mut CaState) -> Vec<WhyRec> {
+    core::mem::take(&mut st.why)
 }
 
 /// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
@@ -123,6 +147,9 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         totals: state.totals,
         lost_input: state.lost_input,
         lost_input_overflow: state.lost_input_overflow,
+        why_on: state.why_on,
+        why: state.why.clone(),
+        why_alt: state.why_alt,
     })
 }
 
@@ -363,6 +390,9 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
         totals: CycleStats::default(),
         lost_input: 0,
         lost_input_overflow: false,
+        why_on: false,
+        why: Vec::new(),
+        why_alt: [false; 5],
     })
 }
 

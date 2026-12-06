@@ -9,6 +9,7 @@ use oa_safety::inhibit::{
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
 use crate::grid::{exact_radius, grid_build, grid_scan, MAX_LAT_DEG};
+use crate::solve::rate_bound;
 use crate::solve::{
     horizontal_miss, horizontal_span, predict, predict_bounded, rate_range_bound,
     unknown_rate_range, vertical_span, Prediction, Vertical,
@@ -520,6 +521,34 @@ fn evaluate(
         (h_eff, v_eff),
         vert.as_ref(),
     );
+    if st.why_on {
+        let mut would = [predicted.is_some(); 5];
+        if vert.is_none() {
+            for (slot, bound) in would
+                .iter_mut()
+                .zip([2000.0, 3000.0, 4000.0, 6000.0, 8000.0])
+            {
+                *slot = rate_bound(
+                    (oi.alt_ft, oj.alt_ft),
+                    (oi.vrate_fpm, oj.vrate_fpm),
+                    (oi.alt_age_ds, oj.alt_age_ds),
+                    (bound, bound),
+                )
+                .and_then(|v| {
+                    let hs = horizontal_span(x, y, vjx - vix, vjy - viy, h_eff, st.look_ahead_s)?;
+                    predict_bounded(
+                        &hs,
+                        horizontal_miss(x, y, vjx - vix, vjy - viy, st.look_ahead_s),
+                        v,
+                        v_eff,
+                        st.look_ahead_s,
+                    )
+                })
+                .is_some();
+            }
+        }
+        st.why_alt = would;
+    }
     let Some(p) = predicted else {
         return true;
     };
@@ -617,6 +646,20 @@ fn record(st: &mut CaState, oi: &CaTrack, oj: &CaTrack, s: &Seen, stats: &mut Cy
             if st.open.len() >= st.cfg.max_open {
                 stats.open_dropped += 1;
                 return;
+            }
+            if st.why_on {
+                let (a, b) = if oi.addr <= oj.addr {
+                    (*oi, *oj)
+                } else {
+                    (*oj, *oi)
+                };
+                let would = st.why_alt;
+                st.why.push(crate::state::WhyRec {
+                    a,
+                    b,
+                    start_ns: s.t_ns,
+                    would,
+                });
             }
             st.open.insert(p, new_alert(oi, oj, s.t_ns, &s.p));
             stats.opened += 1;

@@ -137,6 +137,13 @@ pub fn run_clip_probed(
     )?;
     let mut nuisance = Nuisance::new(config);
     nuisance.set_probes(probes);
+    // Scratch measurement (not for merge): with OA_CA_WHY=FILE, one line per alert opened with the
+    // facts of both tracks at its first cycle.
+    let why_path = std::env::var_os("OA_CA_WHY");
+    let mut why = String::from("addr_a\taddr_b\tstart_s\talt_a\talt_b\trate_a\trate_b\tage_a_ds\tage_b_ds\tbound_a\tbound_b\tflags_a\tflags_b\trq4_a\trq4_b\twould2k\twould3k\twould4k\twould6k\twould8k\n");
+    if why_path.is_some() {
+        crate::runtime::regional_ca_why_enable(&mut runtime);
+    }
     let mut previous_rows = 0u64;
     let mut index = 0u32;
     let mut peak_tracks = 0u32;
@@ -152,6 +159,27 @@ pub fn run_clip_probed(
         index += 1;
         peak_tracks = peak_tracks.max(sample.tracks);
         let s = &frame.surveillance;
+        if why_path.is_some() {
+            for r in crate::runtime::regional_ca_why_take(&mut runtime) {
+                let f = |v: f32| {
+                    if v.is_finite() {
+                        format!("{v:.0}")
+                    } else {
+                        "NaN".to_owned()
+                    }
+                };
+                why.push_str(&format!(
+                    "{:06x}\t{:06x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    r.a.addr, r.b.addr, r.start_ns / 1_000_000_000,
+                    f(r.a.alt_ft), f(r.b.alt_ft), f(r.a.vrate_fpm), f(r.b.vrate_fpm),
+                    r.a.alt_age_ds, r.b.alt_age_ds, r.a.bound_fpm, r.b.bound_fpm,
+                    r.a.flags, r.b.flags,
+                    r.a.report_rate_q4, r.b.report_rate_q4,
+                    u8::from(r.would[0]), u8::from(r.would[1]), u8::from(r.would[2]),
+                    u8::from(r.would[3]), u8::from(r.would[4]),
+                ));
+            }
+        }
         nuisance.note_tracks(&s.flags, s.ca_rate_unknown_rows);
         nuisance.probe_frame(receipt_ns, &s.tracks, &s.flags, &s.ca_open);
         nuisance.scan_losses(receipt_ns);
@@ -174,6 +202,9 @@ pub fn run_clip_probed(
         ticker.push(event, &mut step)
     })?;
     ticker.finish(&mut step)?;
+    if let Some(path) = &why_path {
+        std::fs::write(path, &why).map_err(|e| format!("OA_CA_WHY: {e}"))?;
+    }
     let report = nuisance.report(peak_tracks, msaw);
     nuisance.scan_losses(nuisance.last_ns + JUDGE_LAG_NS + SECOND_NS);
     Ok((

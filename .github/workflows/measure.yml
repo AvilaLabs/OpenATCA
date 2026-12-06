@@ -291,6 +291,7 @@ jobs:
       - name: Measure the nuisance rate of the real recorded hour
         env:
           CLIP: ${{ steps.real-hour.outputs.clip }}
+          OA_CA_WHY: nuisance-why.tsv
         run: |
           set -euo pipefail
           probe=()
@@ -321,6 +322,7 @@ jobs:
             nuisance-table.txt
             nuisance-alerts.tsv
             nuisance-events.tsv
+            nuisance-why.tsv
             nuisance-rates.txt
             nuisance-probe.txt
 

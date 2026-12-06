@@ -2736,6 +2736,16 @@ pub fn regional_ca_config(profile: SurveillanceProfile, preset: Option<&CaPreset
     config
 }
 
+/// Scratch measurement (not for merge): turns on the record of why each alert opened.
+pub fn surveillance_ca_why_enable(s: &mut Surveillance) {
+    oa_ca::ca_why_enable(&mut s.ca);
+}
+
+/// Scratch measurement (not for merge): the records made since the last call.
+pub fn surveillance_ca_why_take(s: &mut Surveillance) -> Vec<oa_ca::WhyRec> {
+    oa_ca::ca_why_take(&mut s.ca)
+}
+
 /// Takes one operator alert-control command (pair or group suppression, area inhibit, or the
 /// removal of one) on this session's table, audited before it takes effect. See
 /// [`crate::alert_control`].

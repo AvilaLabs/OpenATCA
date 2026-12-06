@@ -3239,6 +3239,16 @@ pub fn regional_ca_run_settings(runtime: &RegionalRuntime) -> surveillance::CaRu
     surveillance::surveillance_ca_run_settings(&runtime.surveillance)
 }
 
+/// Scratch measurement (not for merge).
+pub fn regional_ca_why_enable(runtime: &mut RegionalRuntime) {
+    surveillance::surveillance_ca_why_enable(&mut runtime.surveillance);
+}
+
+/// Scratch measurement (not for merge).
+pub fn regional_ca_why_take(runtime: &mut RegionalRuntime) -> Vec<oa_ca::WhyRec> {
+    surveillance::surveillance_ca_why_take(&mut runtime.surveillance)
+}
+
 /// The final-monitor lines of the run settings: that no pair was configured and no monitor ran,
 /// or each pair with the values it ran on and the digest of the adaptation it came from.
 pub fn regional_final_monitor_settings_text(runtime: &RegionalRuntime) -> String {
