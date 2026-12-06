@@ -290,6 +290,13 @@ jobs:
         run: cargo +1.89.0 test --locked --manifest-path validation/oa-feed-work-check/Cargo.toml --target-dir "$RUNNER_TEMP/oa-feed-work-check-target"
       - name: Session frame allocation check (release)
         run: cargo +1.89.0 run --release --locked --manifest-path validation/oa-session-alloc-check/Cargo.toml --target-dir "$RUNNER_TEMP/oa-session-alloc-target" -- --aircraft 500 --warmup 40 --frames 10 --max-calls 10 --max-bytes 158500
+      - name: Whole-session allocation sites (release)
+        run: |
+          cargo +1.89.0 build --release --locked --manifest-path validation/oa-whole-alloc-check/Cargo.toml --target-dir "$RUNNER_TEMP/oa-whole-alloc-target"
+          python3 tools/test_alloc_sites.py
+          exe="$RUNNER_TEMP/oa-whole-alloc-target/release/oa-whole-alloc-check"
+          "$exe" --synthetic 500 --warmup 40 --seconds 20 > "$RUNNER_TEMP/whole-alloc.out"
+          python3 tools/alloc_sites.py "$exe" "$RUNNER_TEMP/whole-alloc.out" --list validation/oa-whole-alloc-check/SITES.tsv
       - name: Format standalone conformance-vector checker
         run: cargo +1.89.0 fmt --manifest-path validation/oa-vectors/Cargo.toml -- --check
       - name: Lint standalone conformance-vector checker

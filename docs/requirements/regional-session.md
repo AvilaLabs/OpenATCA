@@ -355,7 +355,16 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   frame makes more than 10 allocator calls or 158,500 requested bytes; it prints the digest of every frame,
   track and flag, which is the same before and after the change. The check measures calls, not a zero: the
   frame loop is shell and the vectors the runtime sizes to the profile are still allocated each frame.
-  - **Tests.** `surveillance/tests/frame_index_tests.rs`, and the check's own tests.
+  The callsign rows the conflict and terrain lists read (one row per address, ascending) and the symbols
+  of unplaced data blocks are held between frames in the same way, in place of a map and a vector built
+  each frame; every frame, and so every digest, is the same. `validation/oa-whole-alloc-check` counts every
+  allocation and free of the row parser and `regional_step` after the warm-up, by call site with a backtrace
+  sample, for the synthetic load and for a recorded hour; `tools/alloc_sites.py` names each site and, in CI at
+  500 aircraft, fails on a site that is not in `validation/oa-whole-alloc-check/SITES.tsv` or that makes more
+  calls than its line allows. The check lists the sites that remain; it does not show a zero, and it does not
+  reach the journal, the console or recovery.
+  - **Tests.** `surveillance/tests/frame_index_tests.rs`, the callsign rows and marks buffer tests in
+    `surveillance.rs`, `tools/test_alloc_sites.py`, and the check's own tests.
 - **OA-REG-082** A limit on the console refuses the one entry that meets it; the session goes on. Three limits
   did end it: 4,096 numbered entries, the presentation budget of 8,192 console redraws, and the 16 MiB operator
   journal. Each is now checked before the entry starts, so a refused entry changes nothing and writes no input
