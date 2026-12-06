@@ -103,6 +103,8 @@ pub enum Action {
     SignIn(crate::signin::SignInAction),
     /// A range, centre or viewing profile change of the scope (OA-DSP-133).
     View(crate::liveview::ViewAction),
+    /// A special use area set active or inactive (OA-DSP-136).
+    Sua(crate::sua::SuaAction),
     Quit,
 }
 
@@ -173,6 +175,8 @@ pub struct ConsoleOptions {
     pub sector_config: Option<PathBuf>,
     /// The facility's beacon code bank file (OA-FLT-065); without it no flight is given a code.
     pub code_bank: Option<PathBuf>,
+    /// The special use area file (OA-DSP-136); without it no area is drawn and `SUA` is refused.
+    pub sua_file: Option<PathBuf>,
     /// The controller registry file (OA-FLT-066); without it there is no sign-in.
     pub controllers: Option<PathBuf>,
     /// The file the controllers' scope preferences are kept in; needs the registry.
@@ -184,6 +188,7 @@ pub struct ConsoleOptions {
 pub struct ConsoleFiles<'a> {
     pub sector_config: Option<&'a Path>,
     pub code_bank: Option<&'a Path>,
+    pub sua_file: Option<&'a Path>,
     pub controllers: Option<&'a Path>,
     pub preferences: Option<&'a Path>,
 }
@@ -199,20 +204,18 @@ pub struct NativeConsoleConfig<'a> {
 
 /// Parse the minimal explicit console CLI. Exactly one model and one operating mode are required.
 pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
-    let mut input = None;
-    let mut output = None;
+    let (mut input, mut output) = (None, None);
     let mut model: Option<crate::cli::ModelSource> = None;
     let mut issued_package = None;
     let mut issued_manifest_pin = None;
     let mut processor_id = None;
     let mut script = None;
     let mut input_log = None;
-    let mut replay_log = None;
-    let mut check_evidence = None;
+    let (mut replay_log, mut check_evidence) = (None, None);
     let (mut drm, mut tty, mut connector, mut input_device) = (None, None, None, None);
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
     let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
-    let mut code_bank = None;
+    let (mut code_bank, mut sua_file) = (None, None);
     let (mut controllers, mut preferences) = (None, None);
     let mut index = 0usize;
     while index < args.len() {
@@ -282,6 +285,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             }
             "--sector-config" if sector_config.is_none() => sector_config = Some(path(&mut index)?),
             "--code-bank" if code_bank.is_none() => code_bank = Some(path(&mut index)?),
+            "--sua-file" if sua_file.is_none() => sua_file = Some(path(&mut index)?),
             "--controllers" if controllers.is_none() => controllers = Some(path(&mut index)?),
             "--preferences" if preferences.is_none() => preferences = Some(path(&mut index)?),
             "--idle" => idle = parse_idle(value(&mut index)?)?,
@@ -346,6 +350,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         holds,
         sector_config,
         code_bank,
+        sua_file,
         controllers,
         preferences,
     })
@@ -468,6 +473,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     }
     if let Some(parsed) = crate::liveview::parse_view(&fields) {
         return parsed.map(Action::View);
+    }
+    if let Some(parsed) = crate::sua::parse_sua(&fields) {
+        return parsed.map(Action::Sua);
     }
     match fields.as_slice() {
         ["NEXT"] => Ok(Action::Next),
@@ -1473,6 +1481,7 @@ impl SessionRunner {
             Action::Sectors(action) => self.sectors(action, ordinal, stamp)?,
             Action::SignIn(action) => self.signin_action(action, ordinal, stamp)?,
             Action::View(action) => self.view_action(action, ordinal, stamp)?,
+            Action::Sua(action) => self.sua_action(action, ordinal, stamp)?,
             Action::Quit => {
                 // Typed at the console, a QUIT that cannot end the session is refused on the
                 // console row and the session goes on; the end-of-session checks stay fatal.
@@ -2100,6 +2109,44 @@ impl SessionRunner {
         self.update_overlay(&line, ordinal, stamp)
     }
 
+    /// A special use area set active or inactive, taken by the position the console acts for and
+    /// dated by the session clock of the current frame. It shows from the next frame.
+    fn sua_action(
+        &mut self,
+        action: crate::sua::SuaAction,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let Some(unit) = self.actor else {
+            return self.refusal(ordinal, "SUA requires an ACTOR");
+        };
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, "SUA requires a completed current frame");
+        };
+        let command = crate::sua::SuaCommand {
+            principal: u64::from(unit),
+            time_ns: frame.surveillance.time_ns,
+            request: action.request,
+        };
+        let applied = self.input(&LogInput::Sua(command))?;
+        let Outcome::Sua(outcome) = applied.outcome else {
+            let line = "SUA REFUSED: unexpected evidence".to_owned();
+            return self.update_overlay(&line, ordinal, stamp);
+        };
+        let line = match *outcome {
+            Ok(receipt) => crate::sua::receipt_line(unit, &receipt),
+            Err(refusal) => format!("SUA REFUSED: {}", refusal.reason),
+        };
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "SUA\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
+    }
+
     /// Keeps `saved` as `name`'s preferences, in the file when the run has one. The reason it
     /// could not, when it could not; a file that was unreadable at the start is never rewritten.
     fn save_preferences(
@@ -2178,6 +2225,15 @@ impl SessionRunner {
             return Ok(());
         };
         self.strict(&LogInput::CodeBank { sha256 }).map(|_| ())
+    }
+
+    /// Logs the digest of the special use area file once at the start, so a replay given another
+    /// file or none is refused by name. Nothing without a file: no byte.
+    fn log_sua_file(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_sua_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        self.strict(&LogInput::SuaFile { sha256 }).map(|_| ())
     }
 
     /// Logs and applies one scope setting; the reason when the session refused it.
@@ -2934,6 +2990,7 @@ fn init_runner(
 struct Loaded<'a> {
     sectors: Option<&'a crate::sectors::SectorConfig>,
     code_bank: Option<&'a crate::code_bank_session::CodeBankConfig>,
+    sua: Option<&'a crate::sua::SuaConfig>,
     signin: Option<&'a SignInSetup>,
 }
 
@@ -2945,6 +3002,9 @@ impl Loaded<'_> {
         }
         if let Some(config) = self.code_bank {
             crate::runtime::regional_enable_code_bank(runtime, config)?;
+        }
+        if let Some(config) = self.sua {
+            crate::runtime::regional_enable_sua(runtime, config)?;
         }
         if let Some(setup) = self.signin {
             crate::runtime::regional_enable_signin(runtime, &setup.registry)?;
@@ -3107,6 +3167,7 @@ fn init_runner_with_holds(
     };
     runner.log_sector_config()?;
     runner.log_code_bank()?;
+    runner.log_sua_file()?;
     runner.log_signin_config()?;
     Ok((runner, model_sha, executable_sha))
 }
@@ -3318,6 +3379,15 @@ fn load_code_bank(
     .transpose()
 }
 
+/// The special use area file the caller named, read once through the guard and checked, or none.
+fn load_sua(path: Option<&Path>) -> Result<Option<crate::sua::SuaConfig>, String> {
+    path.map(|path| {
+        let bytes = crate::cli::read_guarded(path, crate::sua::MAX_FILE_BYTES)?;
+        crate::sua::parse_file(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    })
+    .transpose()
+}
+
 /// As [`run_script_session`], with the caller's hold limits when it gave them.
 pub fn run_script_session_with_holds(
     input: &Path,
@@ -3368,6 +3438,7 @@ pub fn run_script_session_with_files(
 ) -> Result<(), String> {
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
+    let sua = load_sua(files.sua_file)?;
     let signin = load_signin(files)?;
     let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
     let input_sha = oa_sha256::sha256(&input_bytes);
@@ -3385,6 +3456,7 @@ pub fn run_script_session_with_files(
         Loaded {
             sectors: sectors.as_ref(),
             code_bank: code_bank.as_ref(),
+            sua: sua.as_ref(),
             signin: signin.as_ref(),
         },
     )?;
@@ -3648,6 +3720,7 @@ pub fn run_device_session_with_files(
 ) -> Result<(), String> {
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
+    let sua = load_sua(files.sua_file)?;
     let signin = load_signin(files)?;
     let NativeConsoleConfig {
         drm,
@@ -3672,6 +3745,7 @@ pub fn run_device_session_with_files(
         Loaded {
             sectors: sectors.as_ref(),
             code_bank: code_bank.as_ref(),
+            sua: sua.as_ref(),
             signin: signin.as_ref(),
         },
     )?;
@@ -4112,10 +4186,12 @@ pub fn replay_input_log_with_files(
 ) -> Result<String, String> {
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
+    let sua = load_sua(files.sua_file)?;
     let signin = load_signin(files)?;
     let loaded = Loaded {
         sectors: sectors.as_ref(),
         code_bank: code_bank.as_ref(),
+        sua: sua.as_ref(),
         signin: signin.as_ref(),
     };
     let runtime = replay_runtime(model_source, holds, loaded)?;

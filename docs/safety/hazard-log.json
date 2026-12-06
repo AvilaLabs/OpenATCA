@@ -1146,6 +1146,7 @@
     "OA-FLT-065",
     "OA-FLT-066",
     "OA-DSP-133",
+    "OA-DSP-136",
     "OA-DSP-131",
     "OA-TRK-431",
     "OA-TRK-443",
@@ -7563,7 +7564,8 @@
         "OA-FLT-064",
         "OA-DSP-130",
         "OA-FLT-065",
-        "OA-DSP-133"
+        "OA-DSP-133",
+        "OA-DSP-136"
       ],
       "source_refs": [
         {
@@ -8036,6 +8038,81 @@
           "requirement_id": "OA-DSP-133",
           "file": "tools/oa-regional-session/tests/operator_signin.rs",
           "test_name": "a_controllers_range_and_centre_are_saved_on_sign_out_and_restored_on_sign_in"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "tools/oa-regional-session/tests/operator_sua.rs",
+          "test_name": "without_the_file_nothing_is_drawn_and_the_command_is_refused"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "tools/oa-regional-session/tests/operator_sua.rs",
+          "test_name": "a_controller_sets_an_area_and_the_next_frame_follows"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "tools/oa-regional-session/tests/operator_sua.rs",
+          "test_name": "a_command_the_run_cannot_take_is_refused_in_words"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "tools/oa-regional-session/tests/operator_sua.rs",
+          "test_name": "a_bad_area_file_stops_the_start_with_its_reason"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "tools/oa-regional-session/src/sua_tests.rs",
+          "test_name": "an_area_name_is_a_type_letter_a_hyphen_and_a_designation"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "tools/oa-regional-session/src/sua_tests.rs",
+          "test_name": "the_area_file_is_read_line_by_line_and_a_bad_line_is_named"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "tools/oa-regional-session/src/sua_tests.rs",
+          "test_name": "only_the_two_documented_forms_are_a_sua_command"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "tools/oa-regional-session/src/sua_tests.rs",
+          "test_name": "a_set_finds_areas_by_name_and_gives_the_outlines_of_the_active_ones"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "tools/oa-regional-session/src/sua_tests.rs",
+          "test_name": "a_taken_command_is_said_with_what_it_set_and_its_audit_number"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "tools/oa-regional-session/src/sua_tests.rs",
+          "test_name": "the_log_record_round_trips_and_refuses_what_it_did_not_write"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "crates/oa-display/src/core/sua_outline.rs",
+          "test_name": "an_outline_is_one_closed_polyline_in_the_area_colour"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "crates/oa-display/src/core/sua_outline.rs",
+          "test_name": "an_area_outside_the_picture_is_counted_and_not_drawn"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "crates/oa-display/src/core/sua_outline.rs",
+          "test_name": "an_area_with_a_position_off_the_globe_is_counted_unplaced"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "crates/oa-display/src/core/sua_outline.rs",
+          "test_name": "a_ring_of_fewer_than_three_positions_is_not_an_area"
+        },
+        {
+          "requirement_id": "OA-DSP-136",
+          "file": "crates/oa-display/src/core/sua_outline.rs",
+          "test_name": "the_reserved_rows_are_exactly_what_the_outlines_use"
         }
       ],
       "proof_refs": []
@@ -21910,6 +21987,12 @@
       "function": "traffic_and_safety_status_display",
       "hazard_id": "HZ-DISPLAY-002",
       "rationale": "A view change that leaves a layer at the old view, moves with no command, hides an alert whose aircraft left the screen, or is not the view a replay reaches would show a controller a picture that disagrees with the traffic or with the record."
+    },
+    {
+      "id": "OA-DSP-136",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "An area drawn as active that is not, an area not drawn that is, a status that is not the record a replay reaches, or an outline in a colour read as an alert or hiding a target would show a controller a picture of restricted airspace that disagrees with what they set."
     },
     {
       "id": "OA-DSP-131",

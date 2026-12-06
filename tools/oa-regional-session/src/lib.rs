@@ -99,6 +99,9 @@ pub mod signin;
 mod signin_tests;
 pub mod stage_clock;
 mod strip_row;
+pub mod sua;
+#[cfg(test)]
+mod sua_tests;
 pub mod surveillance;
 pub mod track_counts;
 

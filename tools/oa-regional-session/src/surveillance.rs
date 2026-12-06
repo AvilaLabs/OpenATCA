@@ -469,6 +469,8 @@ pub struct Surveillance {
     /// The converging-runway ghosts to draw and their status text (OA-DSP-130); `None` unless the
     /// run gave a CRDA config. Display only: nothing here is read by any safety net.
     crda: Option<Box<CrdaDraw>>,
+    /// The special use areas the run carries and their status (OA-DSP-136); `None` without a file.
+    sua: Option<Box<crate::sua::SuaSet>>,
     /// The owner sectors the position of this scope holds (OA-FLT-063); `None` unless the run has
     /// a sector config and the console has said which position it is. When set, a flight is owned
     /// if its owner is one of these, instead of the profile's `scope_unit`.
@@ -968,6 +970,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_hold: source.notice_hold.clone(),
         notice_codes: source.notice_codes.clone(),
         crda: source.crda.clone(),
+        sua: source.sua.clone(),
         scope_sectors: source.scope_sectors.clone(),
         first_reports: source.first_reports.clone(),
         first_reports_enabled: source.first_reports_enabled,
@@ -2067,6 +2070,7 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_hold: None,
         notice_codes: None,
         crda: None,
+        sua: None,
         scope_sectors: None,
         first_reports: BTreeMap::new(),
         first_reports_enabled: true,
@@ -5289,6 +5293,64 @@ pub(crate) fn surveillance_enable_crda(s: &mut Surveillance) -> Result<(), Strin
     Ok(())
 }
 
+/// Gives the scope the special use areas of the run and reserves the display-list rows of their
+/// outlines (every outline of every area, the most a frame can draw). Called once, before the
+/// first frame, and only when the run gives an area file; without it nothing is reserved and no
+/// frame byte changes. An analysis-only profile draws nothing and reserves nothing.
+pub(crate) fn surveillance_enable_sua(
+    s: &mut Surveillance,
+    set: crate::sua::SuaSet,
+) -> Result<(), String> {
+    if s.sua.is_some() {
+        return Err("special use areas are already enabled".into());
+    }
+    if s.frames != 0 {
+        return Err("special use areas must be enabled before the first frame".into());
+    }
+    if s.profile.render_scope {
+        let (rings, vertices) = set.totals();
+        let caps = oa_display::traffic::caps_add(
+            &s.scope.list.caps,
+            &oa_display::core::sua_outline::sua_caps(rings, vertices),
+        )
+        .map_err(err)?;
+        s.scope.list = oa_display::list::list_new(caps).map_err(err)?;
+        oa_scope_replay::frame::replay_fit_raster_scratch(&mut s.scope).map_err(err)?;
+    }
+    s.sua = Some(Box::new(set));
+    Ok(())
+}
+
+/// The special use areas of the run, `None` without an area file.
+pub(crate) fn surveillance_sua(s: &Surveillance) -> Option<&crate::sua::SuaSet> {
+    s.sua.as_deref()
+}
+
+/// The special use areas, to set one's status.
+pub(crate) fn surveillance_sua_mut(s: &mut Surveillance) -> Option<&mut crate::sua::SuaSet> {
+    s.sua.as_deref_mut()
+}
+
+/// Draws the outline of every active area, under the traffic. A run with no area file draws
+/// nothing.
+fn append_sua_outlines(s: &mut Surveillance) -> Result<(), String> {
+    let Some(set) = s.sua.as_deref() else {
+        return Ok(());
+    };
+    if !s.profile.render_scope {
+        return Ok(());
+    }
+    for ring in set.active_rings() {
+        oa_display::core::sua_outline::append_sua_outline(
+            &mut s.scope.list,
+            &s.scope.view.proj,
+            ring,
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
 /// Sets this cutoff's ghosts and the status text. A run without a CRDA config ignores it. The
 /// label of a ghost is made when it is drawn, from the displayed target of its aircraft.
 pub(crate) fn surveillance_set_crda(s: &mut Surveillance, frame: &crate::crda_session::CrdaFrame) {
@@ -7990,6 +8052,7 @@ fn surveillance_present_controls_inner(
         .ok_or("map label yield count overflow")?;
     #[cfg(test)]
     force_data_blocks(s);
+    append_sua_outlines(s)?;
     append_crda_ghosts(s)?;
     append_data_block_notice(s)?;
     stage_clock::leave(tail_mark);

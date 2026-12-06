@@ -28,6 +28,7 @@ fn options() -> RegionalSessionOptions {
         route_conform: None,
         crda: None,
         code_bank: None,
+        sua: None,
     }
 }
 

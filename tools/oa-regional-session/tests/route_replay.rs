@@ -41,6 +41,7 @@ fn options(route_conform: Option<RouteConformSetup>) -> RegionalSessionOptions {
         route_conform,
         crda: None,
         code_bank: None,
+        sua: None,
     }
 }
 

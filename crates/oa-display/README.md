@@ -285,6 +285,7 @@ dot).
 | 10    | neighbour HIGH | `#2F6F96` | dim neighbour boundary      |
 | 11    | neighbour LOW  | `#895170` | dim neighbour boundary      |
 | 12    | target     | `#7FE0B0` | live targets: symbol, leader, data block |
+| 15    | active special use airspace | `#665DC6` | outline of an area a controller set active (OA-DSP-136); the colour is ours, the standard reserves none |
 
 The legend carries a colour key on its third row (FAA-HF-STD-010A 5.3), each entry in its own colour:
 `WHITE OWNED TRACK`, `GREEN OTHER TRACK`, `RED ALERT ONLY` and `DASHED LOW BOUNDARY`. The red entry

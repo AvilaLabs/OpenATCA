@@ -9,6 +9,7 @@ use crate::input_log_codec::{decode_key, encode_key, CodecError, Dec, Enc};
 use crate::liveview::{ViewCommand, ViewRequest};
 use crate::sectors::{SectorCommand, SectorRequest};
 use crate::signin::{Preferences, SignInCommand, SignInRequest};
+use crate::sua::{SuaCommand, SuaRequest, SuaStatus};
 use oa_audit_core::Role;
 use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
 use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
@@ -703,6 +704,25 @@ pub fn decode_view_command(dec: &mut Dec<'_>) -> Result<ViewCommand, CodecError>
         principal,
         time_ns,
         request,
+    })
+}
+
+pub fn encode_sua_command(enc: &mut Enc, command: &SuaCommand) {
+    enc.u64(command.principal);
+    enc.i64(command.time_ns);
+    enc.raw(&command.request.id);
+    enc.u8(command.request.status.code());
+}
+
+pub fn decode_sua_command(dec: &mut Dec<'_>) -> Result<SuaCommand, CodecError> {
+    let principal = dec.u64()?;
+    let time_ns = dec.i64()?;
+    let id = dec.arr()?;
+    let status = SuaStatus::from_code(dec.u8()?).ok_or(CodecError::BadValue("sua status"))?;
+    Ok(SuaCommand {
+        principal,
+        time_ns,
+        request: SuaRequest { id, status },
     })
 }
 

@@ -23,9 +23,9 @@ use crate::input_log_codec::{
 };
 use crate::input_log_codec_ext::{
     decode_alert_command, decode_ctl, decode_envelopes, decode_hold_command, decode_input_error,
-    decode_sector_command, decode_signin_command, decode_view_command, encode_alert_command,
-    encode_ctl, encode_envelopes, encode_hold_command, encode_input_error, encode_sector_command,
-    encode_signin_command, encode_view_command,
+    decode_sector_command, decode_signin_command, decode_sua_command, decode_view_command,
+    encode_alert_command, encode_ctl, encode_envelopes, encode_hold_command, encode_input_error,
+    encode_sector_command, encode_signin_command, encode_sua_command, encode_view_command,
 };
 use crate::input_log_more::{
     apply_ack, apply_entry, apply_nam_local, apply_nam_peer, apply_nam_receive, decode_ack,
@@ -53,6 +53,7 @@ use crate::runtime::{
 use crate::sectors::{SectorCommand, SectorReceipt, SectorRefusal};
 use crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
 use crate::signin::{SignInCommand, SignInReceipt, SignInRefusal};
+use crate::sua::{SuaCommand, SuaReceipt, SuaRefusal};
 use crate::ReceiptBatch;
 use oa_display::core::ctl_tools::CtlCommand;
 use oa_display::interaction::{FlightIdentity, PendingTake, TakeConfirm};
@@ -179,6 +180,13 @@ pub enum LogInput {
     SignIn(SignInCommand),
     /// One range, centre or viewing profile change of the scope (OA-DSP-133).
     View(ViewCommand),
+    /// The SHA-256 of the special use area file the run was given (OA-DSP-136), logged before the
+    /// first step so a replay given another file, or none, is refused by name.
+    SuaFile {
+        sha256: [u8; 32],
+    },
+    /// One special use area set active or inactive (OA-DSP-136).
+    Sua(SuaCommand),
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -349,6 +357,14 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             encode_view_command(enc, command);
             31
         }
+        LogInput::SuaFile { sha256 } => {
+            enc.raw(sha256);
+            32
+        }
+        LogInput::Sua(command) => {
+            encode_sua_command(enc, command);
+            33
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -450,6 +466,8 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         28 => LogInput::CodeBank { sha256: dec.arr()? },
         30 => LogInput::SignIn(decode_signin_command(dec)?),
         31 => LogInput::View(decode_view_command(dec)?),
+        32 => LogInput::SuaFile { sha256: dec.arr()? },
+        33 => LogInput::Sua(decode_sua_command(dec)?),
         24 => LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
             limit_mm: dec.u32()?,
             raise_after: dec.u8()?,
@@ -922,6 +940,8 @@ pub enum Outcome {
     SignIn(Box<Result<SignInReceipt, SignInRefusal>>),
     /// The receipt or the refusal of a view change.
     View(Box<Result<ViewReceipt, ViewRefusal>>),
+    /// The receipt or the refusal of a special use area command.
+    Sua(Box<Result<SuaReceipt, SuaRefusal>>),
 }
 
 /// State an input needs beside the runtime: where the audit chains live, the alert chain (the
@@ -1114,6 +1134,11 @@ pub fn apply_with(
         LogInput::Sector(command) => apply_sector(runtime, command),
         LogInput::SignIn(command) => apply_signin(runtime, command),
         LogInput::View(command) => apply_view(runtime, command),
+        LogInput::SuaFile { sha256 } => done_evidence(
+            crate::runtime::regional_check_sua_file(runtime, sha256)
+                .map(|()| format!("sua file {}", oa_sha256::to_hex(sha256))),
+        ),
+        LogInput::Sua(command) => apply_sua(runtime, command),
         LogInput::CrdaConfig { sha256 } => done_evidence(
             crate::runtime::regional_check_crda_config(runtime, sha256)
                 .map(|()| format!("crda config {}", oa_sha256::to_hex(sha256))),
@@ -1300,6 +1325,30 @@ fn apply_view(runtime: &mut RegionalRuntime, command: &ViewCommand) -> Applied {
     };
     let mut applied = done_evidence(evidence);
     applied.outcome = Outcome::View(Box::new(result));
+    applied
+}
+
+/// A special use area command: the runtime's own entry chain audits it, and the evidence carries
+/// the chain position and the status the area was given.
+fn apply_sua(runtime: &mut RegionalRuntime, command: &SuaCommand) -> Applied {
+    let result = crate::runtime::regional_sua(runtime, command);
+    let chain =
+        regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
+    let evidence = match &result {
+        Ok(receipt) => Ok(format!(
+            "accepted audit={} area={} before={} after={} {chain}",
+            receipt.audit_sequence,
+            crate::sua::id_text(&receipt.id),
+            receipt.before.word(),
+            receipt.after.word(),
+        )),
+        Err(refusal) => Err(format!(
+            "{} audited={} {chain}",
+            refusal.reason, refusal.audited
+        )),
+    };
+    let mut applied = done_evidence(evidence);
+    applied.outcome = Outcome::Sua(Box::new(result));
     applied
 }
 

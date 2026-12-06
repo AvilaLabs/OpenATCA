@@ -1297,6 +1297,32 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Sign-in.** A controller's saved range and centre (OA-FLT-066) are applied at sign-in and relief by the same
     change, and are no longer reported as not applied; the position's own start-up view comes back for a controller
     with none. A viewing profile is still reported as not applied.
+- **OA-DSP-136** The regional session carries special use airspace and draws the active areas, only when the run gives
+  an area file (`--sua-file FILE`). Without one nothing is carried, drawn or reserved, `SUA` is refused, and no byte of
+  a frame, log or digest moves. A controller sets an area with `SUA area ACTIVE` or `SUA area INACTIVE`, for the
+  position the console acts for (ACTOR).
+  - **The areas.** The restricted, prohibited, warning, alert, MOA and other special use volumes of the airspace model
+    the run was given, which reads them from the FAA CIFP (ARINC 424 section UR, cycle 2026-10-29 held). An area is named
+    as pilots write it: a type letter, a hyphen and the designation (`R-3401A`, `M-BOARDMAN`, `A-680`); the volumes of
+    one designation share one status. A volume with no complete outline is left out and counted in the area.
+  - **Status.** Active, inactive or unknown. A continuous area (time code `C`) starts active; a part-time area starts
+    unknown, because neither the CIFP nor the NASR CSV holds a schedule (the CIFP continuation records hold only the
+    controlling agency), so no time of day is given for any area and none is guessed. The status is the controller's
+    record of the area, not a fact the system checks: no safety net reads it and nothing tells a pilot or another
+    system that an area is active.
+  - **File.** Plain text of at most 4,096 bytes: `ALL` carries every area of the model, a name carries that area, and
+    a status word after the name starts it so; `#` starts a comment. A name the model lacks, a bad name, a bad status
+    word, a file that names no area and a file over its bound each stop the start naming the line.
+  - **Record.** Every command, taken or refused, is one `SUA-V1` controller-entry record, appended before the status
+    changes; a command whose record cannot be appended changes nothing. An area the run does not carry, and a run with no
+    file, are refused and the refusal is recorded. The log carries the command (input record 33) and the file's SHA-256
+    (input record 32, before the first step), so a replay given another file, or none, is refused by name.
+  - **Picture.** The outline of every active area, one closed line a pixel wide, in the display's own dim indigo (`#665DC6`, contrast 3.6:1 on the background)
+    (palette entry 15), under the map symbols, text and every target. FAA-HF-STD-010A 4.1.3 names special use airspace
+    as something colour may segment and reserves no colour for it, so the colour is ours, not the standard's. It is background map information, so it is dim and of moderate saturation (about 0.5) so that it does not compete with targets (4.1.1: colour that stands out is for attention; 4.6: highly saturated colours differing widely in hue in close proximity on a dark background are avoided). Its luminance contrast is 3.6:1, over the 3:1 minimum for symbols (5.5), and its CIE 1976 v' is 0.33, over the 0.2 floor for blues (5.10). It is kept
+    apart from every data colour in every colour-vision type and from the alert and caution hues. An area wholly off
+    the picture, or with a position the projection cannot place, is not drawn and is counted. The outline is no
+    fill and carries no label.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

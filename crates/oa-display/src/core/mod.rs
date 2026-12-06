@@ -22,6 +22,7 @@ pub mod safety;
 pub mod scene;
 pub mod status_area;
 pub mod status_strip;
+pub mod sua_outline;
 pub mod text;
 pub mod traffic;
 pub mod workstation;

@@ -29,11 +29,15 @@ pub const HANDOFF_OFFERED: u8 = 13;
 /// An accepted handoff on the ownership line (FAA-HF-STD-010A Table 5.13.1-I Magenta, which the
 /// standard assigns no meaning, so it is clear of the alert, caution and map roles).
 pub const HANDOFF_ACCEPTED: u8 = 14;
+/// The outline of a special use airspace that is active (dim indigo). FAA-HF-STD-010A 4.1.3
+/// names special use airspace as something colour may segment but reserves no colour for it, so
+/// this one is ours, apart from every data colour and from the alert and caution hues.
+pub const SUA: u8 = 15;
 
 /// Map colours avoid the alert and caution hues: FAA-HF-STD-010A 5.2 reserves orange/amber for
 /// alerts (5.2c) and yellow for cautions (5.2d), so no map role is red, orange or yellow.
 ///
-/// XRGB8888 values: `0x00RRGGBB`. Entry 15 is reserved and black.
+/// XRGB8888 values: `0x00RRGGBB`. Every entry is used.
 pub const PALETTE: [u32; PALETTE_LEN] = [
     0x000B_0F14, // background
     0x00E8_EDF2, // text
@@ -50,7 +54,7 @@ pub const PALETTE: [u32; PALETTE_LEN] = [
     0x007F_E0B0, // target (light mint: apart from every data colour under all three deficiencies)
     0x00AA_77DD, // handoff offered (lavender)
     0x00D8_22FF, // handoff accepted (FAA-HF-STD-010A Magenta)
-    0,
+    0x0066_5DC6, // active special use airspace (dim indigo; not a colour the standard reserves)
 ];
 
 /// How a data colour is drawn. Colour is never the only code (FAA-HF-STD-010A 5.2): data items of
@@ -87,6 +91,10 @@ pub const fn form_of(i: u8) -> Option<Form> {
             dashed: true,
         },
         AIRWAY => Form::Line {
+            width: 1,
+            dashed: false,
+        },
+        SUA => Form::Line {
             width: 1,
             dashed: false,
         },
@@ -186,11 +194,15 @@ mod tests {
             assert!(c >= 4.5, "{name} has contrast {c:.2}:1");
         }
         // Neighbouring boundaries are dimmer than the own boundary but still plainly visible.
-        for i in [NEIGHBOUR_HIGH, NEIGHBOUR_LOW] {
+        // Special use airspace is background map information like them (FAA-HF-STD-010A 5.5: 3:1
+        // for symbols), dimmer than every foreground colour so it does not compete with targets.
+        for i in [NEIGHBOUR_HIGH, NEIGHBOUR_LOW, SUA] {
             assert!(contrast(BACKGROUND, i) >= 3.0);
         }
         assert!(luminance(NEIGHBOUR_HIGH) < luminance(ARTCC_HIGH) * 0.6);
         assert!(luminance(NEIGHBOUR_LOW) < luminance(ARTCC_LOW) * 0.6);
+        assert!(luminance(SUA) < luminance(ARTCC_HIGH));
+        assert!(luminance(SUA) < luminance(TARGET));
         // The rings are decoration, not data: visible but quiet.
         let c = contrast(BACKGROUND, RING);
         assert!((1.3..3.0).contains(&c), "ring contrast {c:.2}:1");
@@ -230,6 +242,7 @@ mod tests {
             ALERT,
             HANDOFF_OFFERED,
             HANDOFF_ACCEPTED,
+            SUA,
         ];
         for (kind, m) in [
             ("normal", identity),
@@ -305,6 +318,7 @@ mod tests {
             ("target", TARGET),
             ("handoff offered", HANDOFF_OFFERED),
             ("handoff accepted", HANDOFF_ACCEPTED),
+            ("special use airspace", SUA),
         ] {
             let c = uv(i);
             if uv_dist(c, D65) < 0.005 {
@@ -377,7 +391,7 @@ mod tests {
     fn handoff_colours_are_the_ones_chosen() {
         assert_eq!(PALETTE[usize::from(HANDOFF_OFFERED)], 0x00AA_77DD);
         assert_eq!(PALETTE[usize::from(HANDOFF_ACCEPTED)], 0x00D8_22FF);
-        assert_eq!(PALETTE[15], 0);
+        assert_eq!(PALETTE[usize::from(SUA)], 0x0066_5DC6);
     }
 
     // REQ: OA-DSP-016

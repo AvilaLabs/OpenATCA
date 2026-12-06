@@ -120,6 +120,7 @@ fn arguments_from(
     let mut route = RouteArgs::default();
     let mut crda = None;
     let mut code_bank = None;
+    let mut sua = None;
     // No count of arguments is kept: every flag is taken once (a repeat falls to the refusal arm),
     // and there are fewer than 64 flags, so the loop ends within 64 turns on its own.
     while let Some(arg) = args.next() {
@@ -201,6 +202,20 @@ fn arguments_from(
                 .map_err(CliError::Runtime)?;
                 code_bank = Some(
                     oa_regional_session::code_bank_session::parse_bank_file(&bytes)
+                        .map_err(|e| CliError::Runtime(format!("{}: {e}", path.display())))?,
+                );
+            }
+            // The special use area file (OA-DSP-136). A replay is given the same file again and
+            // another is refused by name.
+            Some("--sua-file") if execute && sua.is_none() => {
+                let path = args.next().map(PathBuf::from).ok_or(CliError::Usage)?;
+                let bytes = oa_regional_session::cli::read_guarded(
+                    &path,
+                    oa_regional_session::sua::MAX_FILE_BYTES,
+                )
+                .map_err(CliError::Runtime)?;
+                sua = Some(
+                    oa_regional_session::sua::parse_file(&bytes)
                         .map_err(|e| CliError::Runtime(format!("{}: {e}", path.display())))?,
                 );
             }
@@ -436,6 +451,7 @@ fn arguments_from(
     options.route_conform = route.setup()?;
     options.crda = crda;
     options.code_bank = code_bank;
+    options.sua = sua;
     Ok(Arguments {
         input,
         output,
@@ -704,6 +720,7 @@ fn session_options_with_warmup_and_view(
         route_conform: None,
         crda: None,
         code_bank: None,
+        sua: None,
     })
 }
 

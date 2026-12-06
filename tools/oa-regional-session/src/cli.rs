@@ -325,6 +325,9 @@ pub struct RegionalSessionOptions {
     /// The facility's beacon code bank file (OA-FLT-065), read and checked by the caller; `None`
     /// leaves the feature off and the session as it was, byte for byte.
     pub code_bank: Option<crate::code_bank_session::CodeBankConfig>,
+    /// The special use area file (OA-DSP-136), read and checked by the caller; `None` leaves the
+    /// feature off and the session as it was, byte for byte.
+    pub sua: Option<crate::sua::SuaConfig>,
 }
 
 /// The frame size and the viewing position of a run (OA-DSP-127). Both absent is today's 800 x 600
@@ -1375,6 +1378,7 @@ pub fn run_session_with_profile_options_and_quarantine_release(
             route_conform: None,
             crda: None,
             code_bank: None,
+            sua: None,
         },
         quarantine_release,
     )
@@ -1683,6 +1687,9 @@ fn construct_session_runtime(
     if let Some(config) = &request.options.code_bank {
         crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
     }
+    if let Some(config) = &request.options.sua {
+        crate::runtime::regional_enable_sua(&mut runtime, config)?;
+    }
     Ok(RuntimeConstruction {
         runtime,
         cfg,
@@ -1862,6 +1869,15 @@ fn load_session_auxiliary(
             },
         )?;
     }
+    // The area file's digest follows (OA-DSP-136), so a replay given another file is refused.
+    if let (Some(config), Some(log)) = (&request.options.sua, log.as_deref_mut()) {
+        log.apply_strict(
+            runtime,
+            &LogInput::SuaFile {
+                sha256: config.sha256(),
+            },
+        )?;
+    }
     // The viewing position is set before the first cutoff, through the log when there is one.
     if let Some(position) = request.options.display.position {
         match log.as_deref_mut() {
@@ -1978,9 +1994,7 @@ fn build_session_settings(
     auxiliary: &SessionAuxiliary,
     budget: CutoffBudget,
 ) -> Result<String, String> {
-    let source = request.source;
-    let safety = request.safety;
-    let options = request.options;
+    let (source, safety, options) = (request.source, request.safety, request.options);
     let profile = setup.profile;
     let cfg = setup.cfg;
     let settings_centre = &setup.settings_centre;
@@ -2096,6 +2110,7 @@ fn build_session_settings(
     if let Some(config) = &options.code_bank {
         settings.push_str(&crate::code_bank_session::settings_text(config));
     }
+    settings.push_str(&crate::sua::settings_text(options.sua.as_ref()));
     settings.push_str(match safety {
         MsawSource::Disabled => "msaw\tUNAVAILABLE_NOT_CONFIGURED\n",
         MsawSource::Synthetic => "msaw\tPUBLIC_SYNTHETIC_FLOOR_WEATHER\n",
@@ -3050,6 +3065,7 @@ mod recorded_hour_tests {
                 route_conform: None,
                 crda: None,
                 code_bank: None,
+                sua: None,
             };
             let input_event = event(start + second, 1);
             let bytes = crate::recordings::serialize_recorded_events(&[input_event])
@@ -3615,6 +3631,7 @@ mod recorded_hour_tests {
                 route_conform: None,
                 crda: None,
                 code_bank: None,
+                sua: None,
             },
             manifest: String::new(),
             frame_count: window.frame_count(),
@@ -3934,6 +3951,7 @@ mod recorded_hour_tests {
                 route_conform: None,
                 crda: None,
                 code_bank: None,
+                sua: None,
             },
             None,
         )
@@ -4017,6 +4035,7 @@ mod recorded_hour_tests {
                     route_conform: None,
                     crda: None,
                     code_bank: None,
+                    sua: None,
                 },
                 quarantine_release: None,
                 radar: None,
@@ -4117,6 +4136,7 @@ mod recorded_hour_tests {
                 route_conform: None,
                 crda: None,
                 code_bank: None,
+                sua: None,
             },
             None,
         )
@@ -4228,6 +4248,7 @@ mod recorded_hour_tests {
                 route_conform: None,
                 crda: None,
                 code_bank: None,
+                sua: None,
             },
             None,
         )

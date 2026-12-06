@@ -393,6 +393,9 @@ pub struct RegionalRuntime {
     /// The digest of the beacon code bank file the run loaded (OA-FLT-065); `None` when it gave
     /// none, and then no code is assigned and nothing is logged.
     code_bank_sha256: Option<[u8; 32]>,
+    /// The digest of the special use area file the run loaded (OA-DSP-136); `None` when it gave
+    /// none, and then no area is drawn and nothing is logged.
+    sua_sha256: Option<[u8; 32]>,
     /// Inputs applied without a record since the input log stopped; the strip says so from the
     /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
     log_stopped: Option<u64>,
@@ -678,6 +681,7 @@ impl RegionalRuntime {
             signin: self.signin.clone(),
             crda: self.crda.clone(),
             code_bank_sha256: self.code_bank_sha256,
+            sua_sha256: self.sua_sha256,
             log_stopped: self.log_stopped,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
@@ -2705,6 +2709,99 @@ pub(crate) fn regional_check_code_bank(
     }
 }
 
+/// Gives the session the special use areas the file carries, read from the airspace model, and
+/// reserves their outlines (OA-DSP-136). Called once, before the first frame; without it no area is
+/// carried, nothing is drawn and `SUA` is refused.
+pub fn regional_enable_sua(
+    runtime: &mut RegionalRuntime,
+    config: &crate::sua::SuaConfig,
+) -> Result<(), String> {
+    if runtime.sua_sha256.is_some() {
+        return Err("special use area file is already set".into());
+    }
+    let set = crate::sua::SuaSet::build(surveillance::scope_model(&runtime.surveillance), config)?;
+    surveillance::surveillance_enable_sua(&mut runtime.surveillance, set)?;
+    runtime.sua_sha256 = Some(config.sha256());
+    Ok(())
+}
+
+/// The digest of the special use area file, `None` when the run loaded none.
+pub fn regional_sua_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    runtime.sua_sha256
+}
+
+/// Checks the digest of the area file a log was written under against this session's. A session
+/// with none, or another file, refuses and names both.
+pub(crate) fn regional_check_sua_file(
+    runtime: &RegionalRuntime,
+    logged: &[u8; 32],
+) -> Result<(), String> {
+    match runtime.sua_sha256 {
+        Some(own) if own == *logged => Ok(()),
+        Some(own) => Err(format!(
+            "the log was written under special use area file {} and this session was given {}",
+            oa_sha256::to_hex(logged),
+            oa_sha256::to_hex(&own)
+        )),
+        None => Err(format!(
+            "the log was written under special use area file {} and this session was given none",
+            oa_sha256::to_hex(logged)
+        )),
+    }
+}
+
+/// Takes one special use area command on the session's entry chain, then sets the area's status,
+/// so the next frame draws it or not. Refused, unaudited, when the session keeps no chain. See
+/// [`crate::sua`].
+pub fn regional_sua(
+    runtime: &mut RegionalRuntime,
+    command: &crate::sua::SuaCommand,
+) -> Result<crate::sua::SuaReceipt, crate::sua::SuaRefusal> {
+    use crate::sua::SuaRefusal;
+    if runtime.failed {
+        return Err(SuaRefusal {
+            reason: "session failed; reconstruct before a special use area change".to_owned(),
+            audited: false,
+        });
+    }
+    let Some(mut audit) = runtime.entry_audit.take() else {
+        return Err(SuaRefusal {
+            reason: "no audit chain for this session".to_owned(),
+            audited: false,
+        });
+    };
+    let outcome = match surveillance::surveillance_sua(&runtime.surveillance) {
+        None => Err("this run was given no special use area file".to_owned()),
+        Some(set) => set
+            .find(&command.request.id)
+            .map(|area| area.status)
+            .ok_or_else(|| {
+                format!(
+                    "{} is not an area this run carries",
+                    crate::sua::id_text(&command.request.id)
+                )
+            }),
+    };
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let result = crate::sua::run(outcome, clock, &mut audit, command);
+    runtime.entry_audit = Some(audit);
+    let receipt = result?;
+    // The record is on the chain; the status follows it. The area was found above, so it is
+    // found again.
+    let set = surveillance::surveillance_sua_mut(&mut runtime.surveillance).ok_or_else(|| {
+        SuaRefusal {
+            reason: "special use areas lost after the record".to_owned(),
+            audited: true,
+        }
+    })?;
+    set.set(&receipt.id, receipt.after)
+        .map_err(|reason| SuaRefusal {
+            reason: format!("{reason} after the record"),
+            audited: true,
+        })?;
+    Ok(receipt)
+}
+
 /// The code of one flight as the controller reads it, `None` without a bank.
 pub fn regional_code_readout(
     runtime: &RegionalRuntime,
@@ -3176,6 +3273,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         signin: None,
         crda: None,
         code_bank_sha256: None,
+        sua_sha256: None,
         log_stopped: None,
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),

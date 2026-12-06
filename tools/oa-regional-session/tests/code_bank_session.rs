@@ -30,6 +30,7 @@ fn options(code_bank: Option<CodeBankConfig>) -> RegionalSessionOptions {
         route_conform: None,
         crda: None,
         code_bank,
+        sua: None,
     }
 }
 
