@@ -857,50 +857,48 @@ fn key_summary(
     }
 }
 
-/// Identity changes of one track from its claims, one per scoring time in time order. Returns the
-/// loose count (a change between runs of one aircraft of at least two entries, gaps in time
-/// ignored) and the strong changes `(from, end of its run, to, start of its run)`: between two
-/// runs of at least two consecutive steps, each at least half backed by the track's newest plot,
-/// of different aircraft, with no strong run between them.
+/// Identity changes of one track from its claims, one per scoring time in time order. A run is
+/// the claims of one aircraft between two other aircraft, at least two entries long. Returns the
+/// loose count (every change between neighbouring runs, gaps in time ignored) and the strong
+/// changes `(from, end of its run, to, start of its run)`: between neighbouring runs that both
+/// hold at least two consecutive scoring steps and are at least half backed by the track's
+/// newest plot.
 fn swap_runs(seq: &[(i64, u32, bool)], p: &ScoreParams) -> (usize, Vec<(u32, i64, u32, i64)>) {
-    let mut runs: Vec<(u32, i64)> = Vec::new();
+    // Each run: the aircraft and its entries (time, backed). Two runs of one aircraft with only
+    // one-entry stretches of others between them are one run.
+    let mut runs: Vec<(u32, Vec<(i64, bool)>)> = Vec::new();
     for chunk in seq.chunk_by(|x, y| x.1 == y.1) {
-        if chunk.len() >= 2 {
-            if let Some(&(t, ic, _)) = chunk.first() {
-                if runs.last().is_none_or(|r| r.0 != ic) {
-                    runs.push((ic, t));
-                }
+        let Some(&(_, ic, _)) = chunk.first() else {
+            continue;
+        };
+        if chunk.len() < 2 {
+            continue;
+        }
+        let entries = chunk.iter().map(|e| (e.0, e.2));
+        match runs.last_mut() {
+            Some(r) if r.0 == ic => r.1.extend(entries),
+            _ => runs.push((ic, entries.collect())),
+        }
+    }
+    let strong = |e: &[(i64, bool)]| {
+        let mut longest = 1;
+        let mut cur = 1;
+        for w in e.windows(2) {
+            if let [x, y] = w {
+                cur = if y.0 - x.0 == p.step_ns { cur + 1 } else { 1 };
+                longest = longest.max(cur);
             }
         }
-    }
+        longest >= 2 && e.iter().filter(|x| x.1).count() * 2 >= e.len()
+    };
     let loose = runs.len().saturating_sub(1);
-    // Strong runs: same aircraft, each step one grid step after the one before.
-    let mut strong: Vec<(u32, i64, i64)> = Vec::new();
-    let mut i = 0;
-    while let Some(&(t0, ic, _)) = seq.get(i) {
-        let mut j = i + 1;
-        while seq
-            .get(j)
-            .zip(seq.get(j - 1))
-            .is_some_and(|(n, o)| n.1 == ic && n.0 - o.0 == p.step_ns)
-        {
-            j += 1;
-        }
-        let len = j - i;
-        let backed = seq
-            .get(i..j)
-            .map_or(0, |c| c.iter().filter(|e| e.2).count());
-        if len >= 2 && backed * 2 >= len {
-            let end = seq.get(j - 1).map_or(t0, |e| e.0);
-            strong.push((ic, t0, end));
-        }
-        i = j;
-    }
     let mut out = Vec::new();
-    for w in strong.windows(2) {
+    for w in runs.windows(2) {
         if let [a, b] = w {
-            if a.0 != b.0 {
-                out.push((a.0, a.2, b.0, b.1));
+            if let (Some(a_end), Some(b_start)) = (a.1.last(), b.1.first()) {
+                if strong(&a.1) && strong(&b.1) {
+                    out.push((a.0, a_end.0, b.0, b_start.0));
+                }
             }
         }
     }
@@ -1584,14 +1582,34 @@ mod swap_tests {
 
     // REQ: OA-PPB-008
     #[test]
-    fn a_weak_run_between_strong_ones_is_skipped_and_the_same_aircraft_is_no_swap() {
+    fn a_weak_run_between_strong_ones_breaks_both_changes() {
         let p = DEFAULT_SCORE;
-        // 1 strong, 3 weak, 2 strong: swap from 1 to 2, the weak run between is not counted.
+        // 1 strong, 3 weak, 2 strong: 1 to 3 and 3 to 2 each have a weak side, so none is strong.
         let mut s = steps(1, 0, 2, true);
         s.extend(steps(3, 2, 2, false));
         s.extend(steps(2, 4, 2, true));
-        assert_eq!(swap_runs(&s, &p).1, vec![(1, 6 * NS, 2, 24 * NS)]);
-        // 1, weak 3, 1 again: no change of aircraft between strong runs.
+        assert_eq!(swap_runs(&s, &p), (2, vec![]));
+    }
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn runs_of_one_aircraft_split_by_a_single_entry_of_another_are_one_run() {
+        let p = DEFAULT_SCORE;
+        // 1 1 | 3 | 1 1 | 2 2: the lone 3 is no run, the 1s are one run of four steps in two
+        // consecutive pairs, and 2 follows it.
+        let mut s = steps(1, 0, 2, true);
+        s.extend(steps(3, 2, 1, false));
+        s.extend(steps(1, 3, 2, true));
+        s.extend(steps(2, 5, 2, true));
+        let (loose, strong) = swap_runs(&s, &p);
+        assert_eq!(loose, 1);
+        assert_eq!(strong, vec![(1, 24 * NS, 2, 30 * NS)]);
+    }
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn the_same_aircraft_after_a_weak_one_is_no_swap_and_a_run_of_one_entry_is_none() {
+        let p = DEFAULT_SCORE;
         let mut s = steps(1, 0, 2, true);
         s.extend(steps(3, 2, 2, false));
         s.extend(steps(1, 4, 2, true));
