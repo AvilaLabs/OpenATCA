@@ -645,6 +645,35 @@ fn the_evidence_is_explained_only_by_another_track_of_its_radar_that_the_plot_ag
 
 // REQ: OA-TRK-431
 #[test]
+fn the_cap_of_four_tracks_looked_at_is_counted_when_a_fifth_holds_a_run() {
+    let mut out = output_new(1 << 12);
+    // Besides KEY, `extra` tracks hold a fresh run of radar 1; OTHER's plot looks at 4 at most.
+    let hit = |extra: u32, out: &mut TrackOutput| {
+        let (mut f, p) = flagged_beside_another(out);
+        for i in 0..extra {
+            let mut ev = SplitEvidence::new();
+            let rej = SplitReject {
+                resid_m: [0.0, -2500.0],
+                cov: [2e4, 0.0, 2e4],
+            };
+            ev.note(1, p.time_ns - SCAN, SCAN, &rej);
+            assert!(f.split.as_mut().unwrap().evidence.insert(KEY + 100 + i, ev));
+        }
+        set_other_scan(&mut f, p.time_ns - SCAN);
+        explain_evidence(&mut f, OTHER, 1, &p);
+        // KEY is one of the holders, and the last in the table's order is the one left out, so
+        // the run on KEY is looked at only when it is among the first four.
+        fusion_split_stats(&f).reject_explain_cap_hit
+    };
+    // KEY and 3 more: 4 holders, none left out. KEY and 4 more: 5, one is.
+    assert_eq!(hit(0, &mut out), 0);
+    assert_eq!(hit(3, &mut out), 0);
+    assert_eq!(hit(4, &mut out), 1);
+    assert_eq!(hit(6, &mut out), 1);
+}
+
+// REQ: OA-TRK-431
+#[test]
 fn an_onset_is_counted_only_when_the_tracker_took_the_mark() {
     let mut out = output_new(1 << 12);
     let mut f = slow_fusion();

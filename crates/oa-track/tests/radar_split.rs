@@ -130,6 +130,21 @@ struct Outcome {
     swapped_keys: usize,
     /// The rows with the flag bit removed, for byte comparison.
     rows: Vec<(i64, u32, i32, i32, u16)>,
+    /// The rows with the flag up: time, key, latitude and longitude (1e-7 degrees).
+    flag_rows: Vec<(i64, u32, i32, i32)>,
+    /// Flagged rows by [`RowClass`], and the length in seconds of each stretch of one class on a key.
+    class_rows: [usize; 3],
+    class_stretches: [Vec<i64>; 3],
+}
+
+/// What a flagged output row was, at its second, in a two-aircraft run: an aircraft hidden (its
+/// last 3 plots, from its fifth, applied by no track), the other aircraft with a track of its own
+/// within 1 NM of the flagged track though none hidden, or neither.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RowClass {
+    Hidden = 0,
+    OwnTrackNear = 1,
+    Rest = 2,
 }
 
 /// An aircraft's east-north position and altitude (ft) at `t_s` seconds.
@@ -315,6 +330,134 @@ fn note_holding(o: &mut Outcome, a: &oa_track::fusion::AssignLog) {
     }
 }
 
+/// Keeps the output rows of second `sec` in `o`, counting those with the flag up.
+fn note_rows(o: &mut Outcome, out: &oa_track::TrackOutput, sec: i64, start_s: i64) {
+    for i in 0..out.addr.len() {
+        let flags = out.flags[i];
+        o.total_rows += 1;
+        o.flagged_rows += usize::from(flags & O_RADARS_SPLIT != 0);
+        if flags & O_RADARS_SPLIT != 0 {
+            o.flag_rows
+                .push((out.t_ns[i], out.addr[i], out.lat_e7[i], out.lon_e7[i]));
+            if o.flag_after_s.is_none() {
+                o.flag_after_s = Some(sec - start_s);
+                o.flag_sec = Some(sec);
+                o.flag_key = Some(out.addr[i]);
+            }
+        }
+        o.rows.push((
+            out.t_ns[i],
+            out.addr[i],
+            out.lat_e7[i],
+            out.lon_e7[i],
+            flags & !O_RADARS_SPLIT,
+        ));
+    }
+}
+
+/// Whether an aircraft is hidden at `t_ns`: its last 3 plots up to then, from its fifth, were
+/// applied by no track. `times` are its plot times, `applied` the (label, time) of applied plots.
+fn hidden_at(
+    times: &[Vec<i64>; 2],
+    applied: &std::collections::BTreeSet<(usize, i64)>,
+    t_ns: i64,
+) -> bool {
+    (0..2).any(|l| {
+        let past: Vec<i64> = times[l].iter().copied().filter(|t| *t <= t_ns).collect();
+        past.len() >= 5
+            && past[past.len() - 3..]
+                .iter()
+                .all(|t| !applied.contains(&(l, *t)))
+    })
+}
+
+/// Metres between two positions given in 1e-7 degrees.
+fn apart_m(a: (i32, i32), b: (i32, i32)) -> f64 {
+    let dn = f64::from(a.0 - b.0) * 1e-7 * 111_195.0;
+    let de = f64::from(a.1 - b.1) * 1e-7 * 111_195.0 * (f64::from(a.0) * 1e-7).to_radians().cos();
+    dn.hypot(de)
+}
+
+/// Classes every flagged row of a two-aircraft run by [`RowClass`], and measures the stretches
+/// (runs of rows of one class on one key, not more than 14 s apart).
+fn note_row_classes(o: &mut Outcome, plots: &[Vec<RadarPlot>], a: &oa_track::fusion::AssignLog) {
+    let mut times: [Vec<i64>; 2] = [Vec::new(), Vec::new()];
+    for p in plots.iter().flatten() {
+        times[(p.label as usize).min(1)].push(p.time_ns);
+    }
+    let applied: std::collections::BTreeSet<(usize, i64)> = (0..a.key.len())
+        .filter(|&i| a.how[i] & oa_track::fusion::HOW_UNAPPLIED == 0)
+        .map(|i| ((a.label[i] as usize).min(1), a.t_ns[i]))
+        .collect();
+    let mut by_key: BTreeMap<u32, Vec<(i64, (i32, i32))>> = BTreeMap::new();
+    for &(t, k, lat, lon, _) in &o.rows {
+        by_key.entry(k).or_default().push((t, (lat, lon)));
+    }
+    let mut rows = o.flag_rows.clone();
+    rows.sort_unstable_by_key(|r| (r.1, r.0));
+    let mut stretch: Option<(u32, usize, i64, i64)> = None;
+    for (t, key, lat, lon) in rows {
+        let class = if hidden_at(&times, &applied, t) {
+            RowClass::Hidden
+        } else if by_key.iter().any(|(k, v)| {
+            *k != key
+                && v.iter()
+                    .rev()
+                    .find(|(rt, _)| *rt <= t)
+                    .is_some_and(|(rt, pos)| t - rt <= 24 * NS && apart_m((lat, lon), *pos) <= NM)
+        }) {
+            RowClass::OwnTrackNear
+        } else {
+            RowClass::Rest
+        } as usize;
+        o.class_rows[class] += 1;
+        match stretch {
+            Some((k, c, from, last)) if k == key && c == class && t - last <= 14 * NS => {
+                stretch = Some((k, c, from, t));
+            }
+            _ => {
+                if let Some((_, c, from, last)) = stretch {
+                    o.class_stretches[c].push((last - from) / NS + 1);
+                }
+                stretch = Some((key, class, t, t));
+            }
+        }
+    }
+    if let Some((_, c, from, last)) = stretch {
+        o.class_stretches[c].push((last - from) / NS + 1);
+    }
+}
+
+/// The assignment log from 72 s before to 24 s after the first flag, a line a plot: time,
+/// aircraft, radar, key and whether the tracker applied it.
+fn window_log(o: &Outcome, a: &oa_track::fusion::AssignLog) -> String {
+    let Some(fs) = o.flag_sec else {
+        return String::new();
+    };
+    let mut lines: Vec<(i64, String)> = (0..a.key.len())
+        .filter(|&i| (fs - 72) * NS <= a.t_ns[i] && a.t_ns[i] <= (fs + 24) * NS)
+        .map(|i| {
+            let how = if a.how[i] & oa_track::fusion::HOW_UNAPPLIED != 0 {
+                "unapplied"
+            } else {
+                "applied"
+            };
+            (
+                a.t_ns[i],
+                format!(
+                    "  t {:.1} aircraft {} radar {} key {} {how}",
+                    a.t_ns[i] as f64 / 1e9,
+                    a.label[i],
+                    a.radar[i],
+                    a.key[i]
+                ),
+            )
+        })
+        .collect();
+    lines.sort();
+    lines.into_iter().map(|l| l.1 + "\n").collect()
+}
+
 /// Keeps in `o` the second from which an aircraft has stayed hidden, given whether one is now.
 fn note_hidden(o: &mut Outcome, hidden: bool, sec: i64) {
     o.hidden_since = match (hidden, o.hidden_since) {
@@ -401,23 +544,7 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
             next[si] = to;
         }
         fusion_advance(&mut f, until, &mut out);
-        for i in 0..out.addr.len() {
-            let flags = out.flags[i];
-            o.total_rows += 1;
-            o.flagged_rows += usize::from(flags & O_RADARS_SPLIT != 0);
-            if flags & O_RADARS_SPLIT != 0 && o.flag_after_s.is_none() {
-                o.flag_after_s = Some(sec - start_s);
-                o.flag_sec = Some(sec);
-                o.flag_key = Some(out.addr[i]);
-            }
-            o.rows.push((
-                out.t_ns[i],
-                out.addr[i],
-                out.lat_e7[i],
-                out.lon_e7[i],
-                flags & !O_RADARS_SPLIT,
-            ));
-        }
+        note_rows(&mut o, &out, sec, start_s);
         output_clear(&mut out);
         if matches!(c.kind, Kind::Converge | Kind::Lone) && sec >= 60 {
             if trace {
@@ -443,6 +570,10 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
     }
     if labels.len() == 2 {
         note_holding(&mut o, fusion_assign_log(&f));
+        note_row_classes(&mut o, &plots, fusion_assign_log(&f));
+        if trace {
+            o.trace = window_log(&o, fusion_assign_log(&f));
+        }
     }
     o.live = tracker_live(fusion_tracker(&f)).len();
     o.stats = fusion_split_stats(&f);
@@ -640,15 +771,32 @@ fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
         mean(|o| o.flag_elsewhere),
         own.len()
     );
+    if outs.iter().any(|o| o.aircraft == 2) {
+        let med = |c: usize| {
+            let mut v: Vec<i64> = outs
+                .iter()
+                .flat_map(|o| o.class_stretches[c].clone())
+                .collect();
+            v.sort_unstable();
+            (v.get(v.len() / 2).copied().unwrap_or(0), v.len())
+        };
+        let n = |c: usize| outs.iter().map(|o| o.class_rows[c]).sum::<usize>();
+        let (h, w, r) = (med(0), med(1), med(2));
+        text += &format!(
+            "\n    flagged rows by what was true at that second: an aircraft hidden {} (median stretch {} s over {} stretches); the other aircraft on a track of its own within 1 NM {} ({} s over {}); neither {} ({} s over {})",
+            n(0), h.0, h.1, n(1), w.0, w.1, n(2), r.0, r.1
+        );
+    }
     let sum = |f: fn(&SplitStats) -> u64| outs.iter().map(|o| f(&o.stats)).sum::<u64>();
     text += &format!(
-        "\n    rejected plots used: unassigned {} held {} unapplied {} (ended runs {}, explained runs {}, flags cleared as explained {}); ignored: late {} invalid {} capacity {} addressed {} no track yet {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {} feeding {} search cap {}",
+        "\n    rejected plots used: unassigned {} held {} unapplied {} (ended runs {}, explained runs {}, flags cleared as explained {}, explain cap hit {}); ignored: late {} invalid {} capacity {} addressed {} no track yet {} no track {} lost assignment {} other track {} no record {} unusable {} out of order {} table full {} feeding {} search cap {}",
         sum(|s| s.reject_used_unassigned),
         sum(|s| s.reject_used_held),
         sum(|s| s.reject_used_unapplied),
         sum(|s| s.reject_ended_runs),
         sum(|s| s.reject_explained_runs),
         sum(|s| s.reject_flag_cleared_explained),
+        sum(|s| s.reject_explain_cap_hit),
         sum(|s| s.reject_ignored_late),
         sum(|s| s.reject_ignored_invalid),
         sum(|s| s.reject_ignored_capacity),
@@ -904,4 +1052,40 @@ fn freed_plots_counts_the_plots_freeing_leaves_out_and_is_zero_otherwise() {
             "flag only, seed {seed}"
         );
     }
+}
+
+/// The assignment log around the first flag of the first 5 runs of near 926 m (seed set 0) whose
+/// flag sat on own tracks, to see why the rule did not clear them. Report only.
+// REQ: OA-TRK-431
+#[test]
+#[ignore = "diagnostic"]
+fn radar_split_own_track_diag() {
+    let c = Cell {
+        kind: Kind::Pair,
+        pair: near(),
+        sep_m: 0.5 * NM,
+        bias: 0.0,
+    };
+    let mut text = String::new();
+    let mut shown = 0;
+    for seed in seeds(0) {
+        let o = run_with(c, seed, Mode::Flag, true);
+        if o.hidden_since.is_some() || o.flag_class != FlagClass::OwnTracks {
+            continue;
+        }
+        shown += 1;
+        text += &format!(
+            "seed {seed}: flag at {:?} s on key {:?}; explained runs {} cleared {} cap hit {}\n{}\n",
+            o.flag_sec,
+            o.flag_key,
+            o.stats.reject_explained_runs,
+            o.stats.reject_flag_cleared_explained,
+            o.stats.reject_explain_cap_hit,
+            o.trace
+        );
+        if shown == 5 {
+            break;
+        }
+    }
+    panic!("\n{text}");
 }
