@@ -35,6 +35,7 @@ class AllocSites(unittest.TestCase):
         self.assertEqual(by_name["oa_x::frame::build"]["bytes"], 150)
         self.assertEqual(by_name["oa_x::frame::build"]["caller"], "oa_x::runtime::step")
         self.assertEqual(by_name["(unattributed)"]["calls"], 2)
+        self.assertEqual(by_name["(unattributed)"]["where"], "std::thread::spawn")
         self.assertEqual(summary["seconds"], 10)
 
     # REQ: OA-REG-081

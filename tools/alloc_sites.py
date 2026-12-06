@@ -71,7 +71,7 @@ def owner(frames_by_offset, offsets):
         chain.extend(frames_by_offset.get(o, []))
     mine = [f for f in chain if "oa_" in f[0] and not f[0].startswith(SKIP)]
     if not mine:
-        return "(unattributed)", "", ""
+        return "(unattributed)", " <- ".join(f[0] for f in chain[:8]), ""
     caller = mine[1][0] if len(mine) > 1 else ""
     return mine[0][0], mine[0][1], caller
 
