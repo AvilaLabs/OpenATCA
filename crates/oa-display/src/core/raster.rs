@@ -219,9 +219,9 @@ fn rect_pixels(l: &DisplayList, spec: &FrameSpec) -> u128 {
         let right = ((x0.max(x1) + 8) >> 4).min(w);
         let top = ((y0.min(y1) + 8) >> 4).max(0);
         let bottom = ((y0.max(y1) + 8) >> 4).min(h);
-        if left < right && top < bottom {
-            sum += u128::try_from((right - left) * (bottom - top)).unwrap_or(0);
-        }
+        // A rectangle clipped to nothing has no width or no height, and is charged nothing.
+        let (across, down) = ((right - left).max(0), (bottom - top).max(0));
+        sum += u128::try_from(across * down).unwrap_or(0);
     }
     sum
 }
@@ -2332,6 +2332,67 @@ mod tests {
         assert_eq!(charge(&[(0, 0, 256, 256), (0, 0, 256, 256)]), 2 * 256);
         let markers: Vec<_> = (0..60).map(|i| (i * 16, 0, i * 16 + 256, 256)).collect();
         assert_eq!(charge(&markers), 60 * 256);
+    }
+
+    // A table whose columns differ in length is charged what the shortest holds, plus the whole
+    // frame for each row beyond it (the longest column less the shortest).
+    // Derivation: the frame is 100 x 50 = 5,000 pixels; one 16 x 16 rectangle is 256.
+    // REQ: OA-DSP-053
+    #[test]
+    fn a_table_with_columns_of_different_lengths_is_charged_the_frame_for_each_extra_row() {
+        let spec = FrameSpec {
+            width: 100,
+            height: 50,
+            stride: 400,
+        };
+        let mut l = list_new(big()).unwrap();
+        push_rect(&mut l, (0, 0), (256, 256), 1, 0).unwrap();
+        assert_eq!(rect_pixels(&l, &spec), 256);
+        l.rects.x0.push(0);
+        assert_eq!(rect_pixels(&l, &spec), 256 + 5_000);
+        l.rects.x0.push(0);
+        assert_eq!(rect_pixels(&l, &spec), 256 + 2 * 5_000);
+        // The longest of the four counts, whichever column it is.
+        l.rects.y1.extend([0, 0, 0]);
+        assert_eq!(rect_pixels(&l, &spec), 256 + 3 * 5_000);
+        l.rects.y0.extend([0, 0, 0, 0]);
+        assert_eq!(rect_pixels(&l, &spec), 256 + 4 * 5_000);
+        l.rects.x1.extend([0, 0, 0, 0, 0]);
+        // Once the shortest column is longer the difference is smaller: 3 shared rows, 3 beyond.
+        assert_eq!(rect_pixels(&l, &spec), 256 + 3 * 5_000);
+    }
+
+    // A rectangle that is a line (one side without extent) or lies off the frame on one axis only
+    // adds nothing, and one beside a drawn rectangle changes nothing.
+    // REQ: OA-DSP-053
+    #[test]
+    fn a_rectangle_without_area_in_the_frame_adds_nothing() {
+        let spec = FrameSpec {
+            width: 100,
+            height: 50,
+            stride: 400,
+        };
+        let charge = |rects: &[(i32, i32, i32, i32)]| {
+            let mut l = list_new(big()).unwrap();
+            for &(x0, y0, x1, y1) in rects {
+                push_rect(&mut l, (x0, y0), (x1, y1), 1, 0).unwrap();
+            }
+            rect_pixels(&l, &spec)
+        };
+        // No width, no height, off to the left or above with the other axis in the frame, and
+        // below or right of the frame.
+        assert_eq!(charge(&[(160, 0, 160, 800)]), 0);
+        assert_eq!(charge(&[(0, 160, 1600, 160)]), 0);
+        assert_eq!(charge(&[(-3200, 0, -1600, 800)]), 0);
+        assert_eq!(charge(&[(0, -3200, 1600, -1600)]), 0);
+        assert_eq!(
+            charge(&[
+                (0, 0, 256, 256),
+                (0, 160, 1600, 160),
+                (-3200, 0, -1600, 800)
+            ]),
+            256
+        );
     }
 
     // The frame's whole charge counts the rectangle pixels once, not once per rectangle per
