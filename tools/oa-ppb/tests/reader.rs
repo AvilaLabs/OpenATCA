@@ -350,3 +350,44 @@ fn rows_outside_the_window_or_in_a_sealed_window_are_dropped_and_counted() {
     assert_eq!(cap.counts.sealed_window, 1);
     assert_eq!(cap.plots.len(), 3);
 }
+
+// REQ: OA-PPB-010
+#[test]
+fn a_track_record_keeps_its_code_and_level_and_one_that_is_not_established_is_kept_apart() {
+    let t0 = "Jan 02 2024 00:00:01.000";
+    let t1 = "Jan 02 2024 00:00:02.000";
+    let t2 = "Jan 02 2024 00:00:04.000";
+    let rec = |t: &str, no: &str, status: &str, code: &str, mc: &str| {
+        line(&[
+            (0, t),
+            (1, "AAA"),
+            (4, code),
+            (6, mc),
+            (15, no),
+            (16, status),
+            (40, "354844N"),
+            (41, "0840035W"),
+        ])
+    };
+    let body = vec![
+        rec(t0, "7", "Established", "1200-V", "250-V"),
+        // Thinned: within 2 s of the last kept record of the track.
+        rec(t1, "7", "Established", "1200-V", "250-V"),
+        rec(t2, "7", "Established", " -I", " -I"),
+        rec(t0, "9", "Tentative", "1234-V", "100-V"),
+        rec(t1, "9", "Tentative", "1234-V", "100-V"),
+    ];
+    let cap = read(&body, &Options::default());
+    assert_eq!(cap.refs.len(), 2);
+    assert_eq!(cap.refs[0].track_no, 7);
+    assert_eq!(cap.refs[0].code, pack_octal(1200).unwrap());
+    assert_eq!(cap.refs[0].alt_ft, 25_000);
+    assert_eq!(cap.refs[1].code, NONE_CODE);
+    assert_eq!(cap.refs[1].alt_ft, NONE_ALT);
+    // The tentative track is never a reference, only a flag, and is thinned the same way.
+    assert!(cap.refs.iter().all(|r| r.track_no != 9));
+    assert_eq!(cap.pending_refs.len(), 1);
+    assert_eq!(cap.pending_refs[0].track_no, 9);
+    assert_eq!(cap.pending_refs[0].code, pack_octal(1234).unwrap());
+    assert_eq!(cap.counts.track_rows_not_established, 2);
+}

@@ -158,6 +158,7 @@ fn world() -> (Capture, f64) {
         plots: Vec::new(),
         ads: Vec::new(),
         refs: Vec::new(),
+        pending_refs: Vec::new(),
         callsigns: BTreeMap::new(),
         plane,
         counts: ReadCounts::default(),
@@ -223,6 +224,8 @@ fn world() -> (Capture, f64) {
                     lon_deg: lo,
                     track_no: f.track_no,
                     has_icao: false,
+                    code: f.code,
+                    alt_ft: f.alt_ft,
                 });
             }
             s += 1.0;
@@ -299,6 +302,18 @@ fn a_radar_run_without_ads_b_tracks_every_flight_once() {
     assert!(rep.error_by_radar[0].1.n > 100, "{text}");
     assert_eq!(rep.error_unattributed, 0, "{text}");
     assert!(rep.esassp.contains("ESASSP"), "{text}");
+    // R20 against the ADS-B truth is the library's count; against STARS too it can only fall.
+    let r = &rep.r20_ads;
+    assert_eq!(
+        [r.near_9nm, r.near_7nm, r.away, r.short],
+        rep.r20_library,
+        "{text}"
+    );
+    assert!(rep.r20_stars.near_9nm <= r.near_9nm, "{text}");
+    // The two radar-only flights are STARS aircraft, each with one track of ours.
+    assert_eq!(rep.stars_dups.aircraft, 2, "{text}");
+    assert_eq!(rep.stars_dups.extra_tracks, 0, "{text}");
+    assert!(text.contains("R20 against ADS-B truth only"), "{text}");
 }
 
 // REQ: OA-PPB-009

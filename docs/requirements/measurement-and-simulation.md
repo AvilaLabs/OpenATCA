@@ -913,3 +913,13 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   a stretch), duplicates, swaps, tracks with no aircraft or
   STARS track point, radar-only traffic from the STARS track points and the rows carrying the
   radars-split and code-conflict flags. The report quotes no row of the file.
+- **OA-PPB-010** The falsely confirmed tracks near a true track of EUROCONTROL-SPEC-0147 Ed 1.3
+  (R20, 4.2.16) are counted twice, with at least 3 reports, within 9 NM and within 7 NM of a truth
+  point, away from any, and with fewer reports. The first count uses the library scorer's truth,
+  the radar-visible moving ADS-B aircraft, and equals the library's own count. The second adds the
+  ADS-B aircraft a radar sees that are slow and the STARS Established track points (the nearest point
+  of each STARS track within 3 s of the scoring time, with its Mode 3/A code and Mode C): a track
+  within 1,852 m and 500 ft of a point claims it unless both codes are present and differ. STARS
+  aircraft with more than one of our tracks at once are reported as duplicates. Track records that
+  are not Established are kept apart and only flag how many of the near tracks lie within 4 km of
+  one at half their scoring times; they are never truth.

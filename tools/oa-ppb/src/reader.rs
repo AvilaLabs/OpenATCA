@@ -83,6 +83,10 @@ pub struct StarsRef {
     pub track_no: u32,
     /// The record names an aircraft address.
     pub has_icao: bool,
+    /// The record's Mode 3/A as the 12-bit packed value, or [`NONE_CODE`].
+    pub code: u16,
+    /// The record's Mode C in feet, or [`NONE_ALT`].
+    pub alt_ft: i32,
 }
 
 /// A point of the plane map's fit: plane position and the latitude and longitude beside it.
@@ -159,6 +163,9 @@ pub struct Capture {
     pub plots: Vec<PpbPlot>,
     pub ads: Vec<AdsReport>,
     pub refs: Vec<StarsRef>,
+    /// Positions of track records that are not Established, thinned like `refs`. Flags only,
+    /// never truth.
+    pub pending_refs: Vec<StarsRef>,
     pub callsigns: BTreeMap<u32, String>,
     pub plane: Vec<PlaneSample>,
     pub counts: ReadCounts,
@@ -233,6 +240,7 @@ struct State<'a> {
     cap: Capture,
     opts: &'a Options,
     last_ref: BTreeMap<u32, i64>,
+    last_pending: BTreeMap<u32, i64>,
     with_position: u64,
 }
 
@@ -347,10 +355,37 @@ impl State<'_> {
         if let Some(sc) = c.per_sensor.get_mut(site) {
             sc.track_rows += 1;
         }
+        let mut scratch = SensorCounts::default();
+        let (code, alt_ft) = (
+            mode_a_of(row.code, &mut scratch),
+            alt_of(row.mode_c, &mut scratch),
+        );
         if !row.established {
             c.track_rows_not_established += 1;
+            if let (Some(track_no), Some(lat_deg), Some(lon_deg)) =
+                (row.track_no, row.lat_deg, row.lon_deg)
+            {
+                let last = self
+                    .last_pending
+                    .get(&track_no)
+                    .copied()
+                    .unwrap_or(i64::MIN);
+                if row.time_ns.saturating_sub(last) >= REF_THIN_NS {
+                    self.last_pending.insert(track_no, row.time_ns);
+                    self.cap.pending_refs.push(StarsRef {
+                        time_ns: row.time_ns,
+                        lat_deg,
+                        lon_deg,
+                        track_no,
+                        has_icao: row.icao.is_some(),
+                        code,
+                        alt_ft,
+                    });
+                }
+            }
             return;
         }
+        let c = &mut self.cap.counts;
         let (Some(track_no), Some(lat_deg), Some(lon_deg)) =
             (row.track_no, row.lat_deg, row.lon_deg)
         else {
@@ -369,6 +404,8 @@ impl State<'_> {
             lon_deg,
             track_no,
             has_icao: row.icao.is_some(),
+            code,
+            alt_ft,
         });
     }
 
@@ -440,6 +477,7 @@ pub fn read_capture<R: BufRead>(r: &mut R, opts: &Options) -> Result<Capture, He
             plots: Vec::new(),
             ads: Vec::new(),
             refs: Vec::new(),
+            pending_refs: Vec::new(),
             callsigns: BTreeMap::new(),
             plane: Vec::new(),
             counts: ReadCounts {
@@ -450,6 +488,7 @@ pub fn read_capture<R: BufRead>(r: &mut R, opts: &Options) -> Result<Capture, He
         },
         opts,
         last_ref: BTreeMap::new(),
+        last_pending: BTreeMap::new(),
         with_position: 0,
     };
     let mut buf = Vec::new();

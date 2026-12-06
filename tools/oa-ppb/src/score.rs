@@ -24,6 +24,8 @@ use oa_track::{TrackOutput, NO_IDENT, O_HAS_ALT, O_TICK};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
+mod r20;
+
 const EARTH_R_M: f64 = 6_371_008.8;
 const NS: i64 = 1_000_000_000;
 /// Hash cell size, degrees (about 5.5 km, larger than the gate).
@@ -318,6 +320,15 @@ pub struct ScoreReport {
     pub gap_examples: Vec<Example>,
     pub split_examples: Vec<Example>,
     pub esassp: String,
+    /// R20 against the radar-visible moving ADS-B aircraft, as the library counts it.
+    pub r20_ads: r20::R20Counts,
+    /// R20 against those, the slow ADS-B aircraft a radar sees and the STARS Established tracks.
+    /// The library's own count of the same: near 9 NM, near 7 NM, away, fewer reports.
+    pub r20_library: [u64; 4],
+    pub r20_stars: r20::R20Counts,
+    pub stars_dups: r20::StarsDups,
+    /// Span of the run, hours.
+    pub span_h: f64,
     pub note: Vec<String>,
 }
 
@@ -335,7 +346,10 @@ struct KeyAcc {
 #[derive(Clone, Copy)]
 struct Sample {
     t: i64,
+    /// A radar plot lies within the gate and the aircraft moves at the speed floor or more.
     visible: bool,
+    /// A radar plot lies within the gate, moving or not.
+    seen: bool,
     primary: Option<(u32, f64, Option<u16>)>,
     dups: u8,
 }
@@ -479,6 +493,9 @@ pub fn score(
             ),
         });
     }
+    rep.span_h = (run.last_ns - run.first_ns) as f64 / 3.6e12;
+    (rep.r20_ads, _) = r20::r20(&ix, p, run, &samples, r20::Truth::AdsOnly);
+    (rep.r20_stars, rep.stars_dups) = r20::r20(&ix, p, run, &samples, r20::Truth::AdsAndStars);
     esassp_block(&ix, p, run, &samples, &mut rep);
     rep
 }
@@ -554,10 +571,12 @@ fn grid_step(ix: &Index<'_>, p: &ScoreParams, run: &RunResult, t: i64, acc: &mut
             .get(ai)
             .and_then(|tr| speed_mps(tr, t, p.bracket_ns))
             .is_some_and(|v| v >= p.min_speed_mps);
+        let seen = visible;
         let visible = visible && moving;
         let mut s = Sample {
             t,
             visible,
+            seen,
             primary: None,
             dups: 0,
         };
@@ -1094,6 +1113,12 @@ fn esassp_block(
         }
     }
     let card = score_tracks_ident(&truth, &idents, &run.out, &DEFAULT_PARAMS);
+    rep.r20_library = [
+        card.esassp.false_near_3nm,
+        card.esassp.false_near_5nm,
+        card.esassp.false_away,
+        card.esassp.false_short,
+    ];
     rep.esassp = card.render("ESASSP");
     rep.note.push(format!(
         "ESASSP block: the library scorer (oa_track::track_score, default settings: 1 NM, 500 ft, 6 s grid, 5 s stale) on {} truth points of radar-visible ADS-B aircraft; its claims are by position and altitude only",
@@ -1118,6 +1143,36 @@ fn row_of_pct(name: &str, p: &Pct) -> String {
         whole(p.p95, "m"),
         whole(p.p99, "m")
     )
+}
+
+fn r20_line(label: &str, c: &r20::R20Counts, hours: f64) -> String {
+    let per_h = |n: u64| if hours > 0.0 { n as f64 / hours } else { 0.0 };
+    format!(
+        "  R20 against {label}: falsely confirmed near a truth within 9 NM {} ({:.2}/h, limit 1/h), within 7 NM {} ({:.2}/h, limit 2/h); away {}, fewer than 3 reports {}; of the 9 NM ones {} are near a STARS record that is not Established (flag only)\n",
+        c.near_9nm,
+        per_h(c.near_9nm),
+        c.near_7nm,
+        per_h(c.near_7nm),
+        c.away,
+        c.short,
+        c.near_pending_stars
+    )
+}
+
+fn r20_text(r: &ScoreReport) -> String {
+    let mut s = String::from("R20 (EUROCONTROL-SPEC-0147 Ed 1.3 4.2.16), both ways\n");
+    s += &r20_line("ADS-B truth only", &r.r20_ads, r.span_h);
+    s += &r20_line(
+        "ADS-B (slow aircraft too) plus STARS Established tracks",
+        &r.r20_stars,
+        r.span_h,
+    );
+    let _ = writeln!(
+        s,
+        "  duplicates on STARS aircraft: {} STARS tracks seen, {} with more than one of our tracks at once, {} extra tracks",
+        r.stars_dups.aircraft, r.stars_dups.aircraft_with_duplicate, r.stars_dups.extra_tracks
+    );
+    s
 }
 
 /// The report as text.
@@ -1192,6 +1247,7 @@ pub fn render(r: &ScoreReport, p: &ScoreParams, label: &str) -> String {
     }
     s += &r.esassp;
     s.push('\n');
+    s += &r20_text(r);
     for n in &r.note {
         let _ = writeln!(s, "note: {n}");
     }
@@ -1410,6 +1466,7 @@ mod continuity_tests {
         Sample {
             t: t_s * NS,
             visible,
+            seen: visible,
             primary: tracked.then_some((1, 0.0, None)),
             dups: 0,
         }
