@@ -635,6 +635,16 @@ impl<W: Write> InputLogWriter<W> {
         self.next_sequence
     }
 
+    /// `(records, record limit, bytes, byte limit)`, for the fill monitor.
+    pub fn fill(&self) -> (u64, u64, u64, u64) {
+        (
+            self.next_sequence,
+            self.max_records,
+            self.bytes,
+            self.max_bytes,
+        )
+    }
+
     pub fn failures(&self) -> u64 {
         self.failures
     }
@@ -1493,6 +1503,11 @@ impl<W: Write> SessionLog<W> {
     /// Inputs applied without a record in the log.
     pub fn unlogged(&self) -> u64 {
         self.unlogged
+    }
+
+    /// `(records, record limit, bytes, byte limit)` of the log, for the fill monitor.
+    pub fn fill(&self) -> (u64, u64, u64, u64) {
+        self.log.fill()
     }
 
     /// Logs `input`, then applies it to `runtime`. At a frame cutoff the log is made durable

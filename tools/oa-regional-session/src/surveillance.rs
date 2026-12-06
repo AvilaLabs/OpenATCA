@@ -1804,6 +1804,107 @@ pub(crate) fn alert_family_text_reservation() -> Result<(usize, usize), String> 
     Ok((rows, bytes))
 }
 
+/// The fill of this session's input-fed tables, for the fill monitor (OA-REG-083). A fixed count
+/// of reads per call, none of them a scan.
+pub fn surveillance_fill(s: &Surveillance, out: &mut crate::fill_monitor::FillSamples) {
+    use crate::fill_monitor::{FillSample, Table};
+    let sample = |used: usize, capacity: usize, refused: u64| FillSample {
+        used: used as u64,
+        capacity: capacity as u64,
+        refused,
+    };
+    let stats = tracker_stats(&s.tracker);
+    let ended = stats
+        .ended
+        .iter()
+        .fold(0u64, |sum, n| sum.saturating_add(*n));
+    let ca = oa_ca::ca_totals(&s.ca);
+    let slots = [
+        (
+            Table::Tracks,
+            FillSample {
+                used: stats.started.saturating_sub(ended),
+                capacity: s.profile.max_tracks as u64,
+                refused: stats.capacity_refused,
+            },
+        ),
+        (
+            Table::CaCandidates,
+            sample(
+                oa_ca::ca_buffers(&s.ca).cands.len(),
+                s.profile.max_candidate_pairs,
+                ca.candidates_dropped,
+            ),
+        ),
+        (
+            Table::CaOpenAlerts,
+            sample(
+                oa_ca::ca_open_len(&s.ca),
+                s.profile.max_open_alerts,
+                ca.open_dropped,
+            ),
+        ),
+        (
+            Table::CaAlertLog,
+            sample(s.alerts.items.len(), s.alerts.capacity, s.alerts.overflow),
+        ),
+        (
+            Table::CaEventLog,
+            sample(s.events.items.len(), s.events.capacity, s.events.overflow),
+        ),
+        (
+            Table::BaroEvidence,
+            sample(
+                s.baro_seen.len(),
+                s.profile.max_baro_evidence,
+                s.baro_table_full,
+            ),
+        ),
+        (
+            Table::FirstReports,
+            sample(
+                s.first_reports.len(),
+                s.profile.max_tracks,
+                s.first_reports_overflow,
+            ),
+        ),
+    ];
+    let (lost_held, lost_cap, lost_replaced) = s.loss.fill();
+    let extra = [
+        (
+            Table::EndedControls,
+            sample(
+                s.ended_controls.items().len(),
+                crate::alert_control::ENDED_CAP,
+                oa_safety::inhibit::events_overflow(&s.inhibits),
+            ),
+        ),
+        (
+            Table::LostAlertTracks,
+            sample(lost_held, lost_cap, lost_replaced),
+        ),
+    ];
+    for (table, value) in slots.into_iter().chain(extra) {
+        if let Some(slot) = out.get_mut(table as usize) {
+            *slot = value;
+        }
+    }
+    if let Some(ledger) = s.ca_onsets.as_ref() {
+        for (table, value) in [Table::CaOnsetOpen, Table::CaOnsetRecords]
+            .into_iter()
+            .zip(ledger.fill())
+        {
+            if let Some(slot) = out.get_mut(table as usize) {
+                *slot = value;
+            }
+        }
+    }
+    if let (Some(msaw), Some(slot)) = (s.msaw.as_ref(), out.get_mut(Table::MsawOpenAlerts as usize))
+    {
+        *slot = crate::msaw_bridge::regional_msaw_fill(msaw);
+    }
+}
+
 impl crate::memory_guard::ReservedTables for Surveillance {
     fn visit_tables(
         &mut self,

@@ -162,6 +162,11 @@ pub(crate) fn checkpoint_clone(runtime: &NamFlightRuntime) -> Result<NamFlightRu
     })
 }
 
+/// `(plans held, capacity)` for the fill monitor.
+pub(crate) fn nam_flight_fill(runtime: &NamFlightRuntime) -> (usize, usize) {
+    (runtime.plans.len(), runtime.capacity)
+}
+
 pub fn nam_flight_runtime_new(capacity: usize) -> Option<NamFlightRuntime> {
     if capacity == 0 || capacity > MAX_NAM_PLANS {
         return None;

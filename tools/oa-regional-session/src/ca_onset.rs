@@ -135,6 +135,20 @@ impl CaOnsetLedger {
         })
     }
 
+    /// The fill of the open table and of the closed records, for the fill monitor; the refused
+    /// counts are the closed alerts the open table never held and the records past the limit.
+    pub(crate) fn fill(&self) -> [crate::fill_monitor::FillSample; 2] {
+        let sample = |used: usize, capacity: usize, refused: u64| crate::fill_monitor::FillSample {
+            used: used as u64,
+            capacity: capacity as u64,
+            refused,
+        };
+        [
+            sample(self.open.len(), self.capacity, self.overflow_closed),
+            sample(self.records.len(), self.max_records, self.records_dropped),
+        ]
+    }
+
     /// A copy for a runtime transaction, keeping the table's capacity.
     pub(crate) fn checkpoint_clone(&self) -> Result<Self, String> {
         Ok(Self {
