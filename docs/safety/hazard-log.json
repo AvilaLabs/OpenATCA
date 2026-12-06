@@ -1067,6 +1067,7 @@
     "OA-TRK-417",
     "OA-TRK-418",
     "OA-TRK-434",
+    "OA-TRK-435",
     "OA-TRK-419",
     "OA-TRK-420",
     "OA-MSAW-092",
@@ -11905,6 +11906,7 @@
         "OA-REG-033",
         "OA-TRK-418",
         "OA-TRK-434",
+        "OA-TRK-435",
         "OA-TRK-419",
         "OA-TRK-420",
         "OA-DSP-119",
@@ -12358,6 +12360,11 @@
           "requirement_id": "OA-TRK-434",
           "file": "crates/oa-track-core/src/tracker/shadow_tests.rs",
           "test_name": "the_reach_bound_itself_covers_the_predicted_mean_without_its_margin"
+        },
+        {
+          "requirement_id": "OA-TRK-435",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "the_confirmed_list_always_equals_a_scan_of_the_states_through_random_sequences"
         },
         {
           "requirement_id": "OA-TRK-419",
@@ -21001,6 +21008,12 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "Passing over a confirmed track that could be the reporting aircraft would let a garbled address become a false target; the guard skips only tracks proven out of reach, with a twofold margin, and test builds check every call against the full prediction."
+    },
+    {
+      "id": "OA-TRK-435",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "A confirmed track missing from the kept list would lose its tick rows and be passed over by the guard against a second track for one aircraft; a test checks the list against a scan of every slot after each step of a long random run."
     },
     {
       "id": "OA-TRK-419",
