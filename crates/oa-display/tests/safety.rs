@@ -2038,6 +2038,10 @@ fn the_probe_lines_fit_the_reserved_header_and_the_banner_capacity() {
         probe_text(probe_degraded_line, widest).1.len(),
         "PROBE DEGRADED: 999999+ PAIRS NOT EVALUATED".len()
     );
+    assert_eq!(
+        probe_text(probe_sua_line, widest).1,
+        "PROBE: SUA NOT LOADED (999999+) INACTIVE (999999+)"
+    );
     let (states, inhibits, feeds) = well();
     let mut sc = scene(&states, &inhibits, &feeds);
     sc.probe = widest;

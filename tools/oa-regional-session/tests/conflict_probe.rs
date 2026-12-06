@@ -1021,7 +1021,10 @@ fn an_inactive_status_over_a_continuous_source_is_marked_everywhere_it_shows() {
     for second in 6..=10 {
         last = Some(regional_step(&mut engine, &feed.batch(second)).unwrap());
     }
-    let cycle = last.unwrap().conflict_probe.unwrap();
+    let last = last.unwrap();
+    // The standing banner line counts the areas held inactive (one area, two volumes).
+    assert_eq!(banner_notices(&last), ["PROBE: SUA INACTIVE (1)"]);
+    let cycle = last.conflict_probe.clone().unwrap();
     assert_eq!(
         (cycle.sua_active, cycle.sua_inactive, cycle.sua_overrides),
         (0, 2, 1)

@@ -1322,9 +1322,11 @@ frame of their feed has been fed (as the ADS-B table is).
     - active is probed from now to the end of the volume's own window if it has one that has not ended, and to the
       look-ahead horizon otherwise;
     - inactive is not probed, except that a volume whose own window has not started stays scheduled from its start,
-      so an activation inside the look-ahead is still probed; a window that has started or ended is skipped;
+      so an activation inside the look-ahead is still probed; such a volume is listed as active with basis
+      `controller` (it is probed), not as skipped; a window that has started or ended is skipped;
     - unknown is probed and marked schedule unknown.
-    The status has no expiry: it is the controller's record and changes only by command (a re-prompt or expiry is
+    A status takes effect at the next probe cycle, up to 5 frames after the command (the probe runs every fifth
+    frame); the banner line follows the status at once. The status has no expiry: it is the controller's record and changes only by command (a re-prompt or expiry is
     a hole, `SUA-INACTIVE-NO-EXPIRY`). Because an inactive area is not probed, the session says so: the cycle lists,
     by volume, those probed as active and those skipped as inactive, each with its basis (`controller` or `source`)
     and marked `OVERRIDES SOURCE` when the controller's inactive stands over a continuous source; the safety banner

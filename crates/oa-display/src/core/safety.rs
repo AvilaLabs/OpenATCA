@@ -2106,5 +2106,13 @@ mod banner_tests {
             assert!(line(&mut text, &widest));
             assert!(reserved_text_right(row, &text).unwrap() < width);
         }
+        // The area line at its widest, both counts capped, is this text and fits its row.
+        assert!(probe_sua_line(&mut text, &widest));
+        assert_eq!(
+            text_str(&text),
+            "PROBE: SUA NOT LOADED (999999+) INACTIVE (999999+)"
+        );
+        assert!(!text_clipped(&text));
+        assert!(reserved_text_right(row, &text).unwrap() < width);
     }
 }
