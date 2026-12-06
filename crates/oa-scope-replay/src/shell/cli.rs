@@ -75,8 +75,8 @@ use oa_display::core::status_strip::RegionalStripProfile;
 use oa_display::project::{MAX_RANGE_NM, MIN_RANGE_NM};
 use oa_display::raster::frame_digest;
 use oa_display::traffic::{
-    declutter_leaders, declutter_scratch_new, BlockLeader, BlockMarks, LeaderDir, TrafficStyle,
-    DEFAULT_STYLE, MAX_LEADER_LEN, MAX_TARGETS, MAX_TRAIL,
+    block_sizes, declutter_leaders, declutter_scratch_new, BlockLeader, BlockMarks, LeaderDir,
+    TrafficStyle, DEFAULT_STYLE, MAX_LEADER_LEN, MAX_TARGETS, MAX_TRAIL,
 };
 use oa_sha256::to_hex;
 use oa_track::adsb::{adsb_measurements, AdsbStats, LIVE_ADSB_CONFIG};
@@ -1183,6 +1183,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     let mut declutter = declutter_scratch_new(a.max_targets);
     let mut leaders: Vec<BlockLeader> = Vec::with_capacity(a.max_targets.min(2048));
     let mut ca_most_open = 0u64;
+    let (mut overlap_most, mut overlap_total) = (0u32, 0u64);
     let mut ca_frames_open = 0u64;
     let mut output_lock = if a.overwrite {
         OutputLock::acquire_for_overwrite(&a.out_dir, a.frames)
@@ -1212,6 +1213,14 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         // the one before it.
         leaders.clear();
         if a.declutter {
+            // The rows of a block do not depend on its direction: draw the frame once with the
+            // style's leader to measure every block, then place them by their measured extent.
+            let first = BlockMarks {
+                leaders: &[],
+                ..replay_ca_marks(&ca, t_ns)
+            };
+            replay_build_prepared(&mut r, &convert, t_ns, &stamp, None, None, Some(&first))?;
+            block_sizes(&r.list, &r.spans, &r.set, &mut declutter);
             declutter_leaders(
                 &r.view.proj,
                 &r.set,
@@ -1229,6 +1238,9 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         let info = replay_build_prepared(&mut r, &convert, t_ns, &stamp, None, None, Some(&marks))?;
         replay_ca_status(&mut r, &ca, t_ns, open)?;
         ca_most_open = ca_most_open.max(open);
+        let overlaps = oa_display::traffic::block_row_overlaps(&r.list, &r.spans);
+        overlap_most = overlap_most.max(overlaps);
+        overlap_total += u64::from(overlaps);
         ca_frames_open += u64::from(open > 0);
         let t2 = Instant::now();
         replay_raster(&mut r)?;
@@ -1356,6 +1368,10 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         out,
         "ca       {} frames run; {} frames with an alert open, at most {} open at once; {} target-frames left out for want of a ground speed or track",
         ca.cycles, ca_frames_open, ca_most_open, ca.left_out
+    );
+    let _ = writeln!(
+        out,
+        "blocks   pairs of data blocks with overlapping text rows: at most {overlap_most} in a frame, {overlap_total} in all"
     );
     let _ = writeln!(
         out,

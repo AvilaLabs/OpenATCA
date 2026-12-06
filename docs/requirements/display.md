@@ -942,6 +942,11 @@ frame of their feed has been fed (as the ADS-B table is).
   a fixed preference order at the style's length, or the one that covers least. At most 2,048
   targets on the map are placed; the rest keep the style's leader. Its result equals a plain model
   that compares every pair.
+  A block is kept clear by its measured extent, the width of its longest row and the height of its
+  rows, when the caller measures the frame first (`block_sizes`, `declutter_leaders_sized`), and by a
+  nominal 60 px box otherwise. `block_row_overlaps` counts the pairs of blocks whose text rows
+  intersect, the frame check for blocks; the replay tool prints it. A direction cannot clear blocks
+  that are denser than the screen holds: those pairs remain and are counted.
 - **OA-DSP-107** A controller screen shows no developer readouts. The hidden-detail distance, the
   dropped-label count and the not-placed alert are drawn only with the diagnostics switch
   (`--diagnostics`), off by default; the replay refuses it together with a raw witness, whose pixels
