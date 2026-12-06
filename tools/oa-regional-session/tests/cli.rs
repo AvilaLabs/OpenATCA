@@ -143,6 +143,103 @@ fn stage_sets_a_row_that_does_not_parse_aside_and_reports_its_line() {
     fs::remove_dir_all(root).expect("remove isolated test directory");
 }
 
+// REQ: OA-REG-072
+#[test]
+fn stage_sets_a_line_that_is_not_utf8_aside_wherever_it_stands() {
+    let _serial = CLI_PROCESS_LOCK.lock().expect("CLI fixture process lock");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock follows the Unix epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "oa-regional-session-utf8-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&root).expect("create isolated test directory");
+    let sample = include_str!("../examples/synthetic-normalized.tsv");
+    let mut rows = sample.lines();
+    let header = rows.next().expect("sample has a header");
+    let first = rows.next().expect("sample has an event");
+    let second = rows.next().expect("sample has a second event");
+    let report_of = |name: &str, bytes: Vec<u8>| {
+        let input = root.join(format!("{name}.tsv"));
+        let output = root.join(format!("{name}-out"));
+        fs::write(&input, bytes).expect("write input");
+        let result = Command::new(env!("CARGO_BIN_EXE_oa-regional-session"))
+            .args(["stage", "--input"])
+            .arg(&input)
+            .arg("--out")
+            .arg(&output)
+            .output()
+            .expect("run the local CLI binary");
+        assert!(
+            result.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        fs::read_to_string(output.join("session-report.tsv")).expect("report")
+    };
+    let lines = |rows: &[&[u8]], end: &[u8]| -> Vec<u8> {
+        let mut out = Vec::new();
+        for row in rows {
+            out.extend_from_slice(row);
+            out.extend_from_slice(end);
+        }
+        out
+    };
+    let without_aside = |report: &str| -> String {
+        report
+            .lines()
+            .filter(|line| {
+                !line.starts_with("rows_set_aside") && !line.starts_with("row_set_aside")
+            })
+            .map(|line| format!("{line}\n"))
+            .collect()
+    };
+    let (h, a, b) = (header.as_bytes(), first.as_bytes(), second.as_bytes());
+    let clean = report_of("clean", lines(&[h, a, b], b"\n"));
+    let clean_crlf = report_of("clean-crlf", lines(&[h, a, b], b"\r\n"));
+    let clean_first_only = report_of("clean-first", lines(&[h, a], b"\n"));
+    let mut second_with_bad_end = b.to_vec();
+    second_with_bad_end.push(0xFF);
+    let cases: [(&str, Vec<u8>, u64, &String); 7] = [
+        ("first", lines(&[h, b"\xFF\xFE", a, b], b"\n"), 2, &clean),
+        ("middle", lines(&[h, a, b"\x80bad", b], b"\n"), 3, &clean),
+        ("last", lines(&[h, a, b, b"bad\xF0\x9F"], b"\n"), 4, &clean),
+        (
+            "end-of-line",
+            lines(&[h, a, &second_with_bad_end], b"\n"),
+            3,
+            &clean_first_only,
+        ),
+        ("crlf", lines(&[h, a, b"\xFF", b], b"\r\n"), 3, &clean_crlf),
+        (
+            "overlong",
+            lines(&[h, b"\xC0\xAF", a, b"\xE0\x80\xAF", b], b"\n"),
+            2,
+            &clean,
+        ),
+        ("one-byte", lines(&[h, a, b, b"\xFF"], b"\n"), 4, &clean),
+    ];
+    for (name, bytes, line, expected) in cases {
+        let report = report_of(name, bytes);
+        let at = format!("row_set_aside\t{line}\tNotUtf8\n");
+        assert!(report.contains(&at), "{name}: {report}");
+        assert_eq!(without_aside(&report), without_aside(expected), "{name}");
+    }
+    // The overlong case sets two lines aside, 2 and 4, and counts both.
+    let report = report_of(
+        "overlong-two",
+        lines(&[h, b"\xC0\xAF", a, b"\xE0\x80\xAF", b], b"\n"),
+    );
+    assert!(
+        report
+            .contains("rows_set_aside\t2\nrow_set_aside\t2\tNotUtf8\nrow_set_aside\t4\tNotUtf8\n"),
+        "{report}"
+    );
+    fs::remove_dir_all(root).expect("remove isolated test directory");
+}
+
 // REQ: OA-REG-008, OA-SEAL-014
 #[test]
 fn timed_guard_precedes_payload_interpretation_and_output_creation() {
@@ -844,6 +941,105 @@ fn unparseable_rows_are_set_aside_and_the_run_continues() {
         }
     }
     assert!(compared > 0);
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+// A line that is not UTF-8 is set aside like any other row that does not parse: by its line
+// number on the strip, and the run goes on with the other rows read as before.
+// REQ: OA-REG-072
+#[test]
+fn a_line_that_is_not_utf8_is_set_aside_and_the_run_continues() {
+    let _serial = CLI_PROCESS_LOCK.lock().expect("CLI fixture process lock");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("oa-regional-utf8-{}-{nonce}", std::process::id()));
+    fs::create_dir(&root).expect("isolated directory");
+    let clean_text = include_str!("../examples/synthetic-session.tsv");
+    let rows: Vec<&str> = clean_text.lines().collect();
+    let executable = root.join("oa-regional-session");
+    fs::copy(env!("CARGO_BIN_EXE_oa-regional-session"), &executable).expect("install binary");
+    let run = |name: &str, bytes: &[u8]| {
+        let input = root.join(format!("{name}.tsv"));
+        fs::write(&input, bytes).expect("input");
+        let result = Command::new(&executable)
+            .args(["run", "--synthetic-model", "--input"])
+            .arg(&input)
+            .arg("--out")
+            .arg(root.join(format!("{name}-out")))
+            .output_retrying()
+            .expect("CLI");
+        assert!(
+            result.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run("clean", clean_text.as_bytes());
+    let strips = |name: &str| -> String {
+        let mut all = String::new();
+        for entry in fs::read_dir(root.join(format!("{name}-out"))).expect("frames") {
+            let path = entry.expect("entry").path();
+            if path.extension().is_some_and(|ext| ext == "txt")
+                && path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("frame-"))
+            {
+                all.push_str(&fs::read_to_string(path).expect("frame text"));
+            }
+        }
+        all
+    };
+    // The bad line goes first (line 2), in the middle and last, and the clean rows around it
+    // are read as they are in the clean run.
+    for (name, at, bad) in [
+        ("first", 2, &b"\xFF\xFE"[..]),
+        ("middle", 4, &b"x\xC0\xAFy"[..]),
+        ("last", rows.len() + 1, &b"row\xE2\x82"[..]),
+    ] {
+        let mut bytes = Vec::new();
+        for (index, line) in rows.iter().enumerate() {
+            if index + 1 == at {
+                bytes.extend_from_slice(bad);
+                bytes.extend_from_slice(b"\n");
+            }
+            bytes.extend_from_slice(line.as_bytes());
+            bytes.push(b'\n');
+        }
+        if at > rows.len() {
+            bytes.extend_from_slice(bad);
+            bytes.push(b'\n');
+        }
+        run(name, &bytes);
+        let text = strips(name);
+        assert!(
+            text.contains(&format!("REFUSED LINE {at} INPUT INVALID")),
+            "{name}"
+        );
+        // The same frames as the clean run, but for the strip the refusal is on.
+        let clean_files: Vec<String> = fs::read_dir(root.join("clean-out"))
+            .expect("frames")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|file| file.starts_with("frame-") && file.ends_with(".ppm"))
+            .collect();
+        assert!(!clean_files.is_empty());
+        let same = clean_files
+            .iter()
+            .filter(|file| {
+                fs::read(root.join("clean-out").join(file)).expect("clean")
+                    == fs::read(root.join(format!("{name}-out")).join(file)).expect("frame")
+            })
+            .count();
+        assert!(same + 1 >= clean_files.len(), "{name}: {same}");
+    }
     fs::remove_dir_all(root).expect("cleanup");
 }
 

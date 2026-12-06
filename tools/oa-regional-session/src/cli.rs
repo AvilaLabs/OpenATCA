@@ -1376,6 +1376,10 @@ pub fn run_session_with_profile_options_and_quarantine_release(
 
 struct SessionRequest<'a> {
     bytes: &'a [u8],
+    /// `bytes` with each line that is not UTF-8 put aside (see
+    /// [`crate::input::set_aside_non_utf8`]); the rows are read from this, the size and the
+    /// digest are of `bytes`.
+    lines: &'a [u8],
     output: &'a Path,
     source: &'a ModelSource,
     safety: &'a MsawSource,
@@ -1722,7 +1726,7 @@ fn admit_session_input<'a>(
 ) -> Result<SessionAdmission<'a>, String> {
     let text = match request.radar {
         Some(side) => side.core_text(),
-        None => std::str::from_utf8(request.bytes).map_err(|_| "input not UTF-8")?,
+        None => std::str::from_utf8(request.lines).map_err(|_| "input not UTF-8")?,
     };
     if text.lines().next() != Some("OA-RS\t1") {
         return Err("expected OA-RS header".into());
@@ -2254,6 +2258,7 @@ pub fn replay_input_log(
 ) -> Result<String, String> {
     let request = SessionRequest {
         bytes: b"",
+        lines: b"",
         output: log,
         source,
         safety,
@@ -2835,8 +2840,10 @@ pub fn run_session_with_radar(
     options: RegionalSessionOptions,
     quarantine_release: Option<&QuarantineReleaseOptions>,
 ) -> Result<(), String> {
+    let lines = crate::input::set_aside_non_utf8(input.bytes);
     let request = SessionRequest {
         bytes: input.bytes,
+        lines: &lines,
         output,
         source,
         safety,
@@ -3049,6 +3056,7 @@ mod recorded_hour_tests {
             let _ = std::fs::remove_dir_all(&output);
             let request = SessionRequest {
                 bytes: bytes.as_bytes(),
+                lines: bytes.as_bytes(),
                 output: &output,
                 source: &source,
                 safety: &safety,
@@ -3990,6 +3998,7 @@ mod recorded_hour_tests {
         let layers = |view| {
             let request = SessionRequest {
                 bytes: b"",
+                lines: b"",
                 output,
                 source: &source,
                 safety: &safety,

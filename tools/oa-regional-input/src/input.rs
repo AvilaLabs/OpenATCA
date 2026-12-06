@@ -315,6 +315,8 @@ pub enum InputError {
     RadarBadRow,
     /// A radar row over the protocol's line limit.
     RadarRowTooLong,
+    /// A line of the file that is not valid UTF-8 (see [`set_aside_non_utf8`]).
+    NotUtf8,
 }
 // A7.2: cold enum, size guard waived; one parser result.
 
@@ -828,9 +830,38 @@ pub fn parse_event_line(line: &str) -> Result<NormalizedEvent, InputError> {
     parse_event_line_counted(line).map(|(event, _)| event)
 }
 
+/// The line [`set_aside_non_utf8`] puts where a line that is not UTF-8 stood. It is one NUL byte,
+/// so the text is never longer than the bytes; no row parses from it.
+pub const NON_UTF8_ROW: &str = "\0";
+
+/// The input's bytes with every line that is not valid UTF-8 replaced by [`NON_UTF8_ROW`], so the
+/// reader sets it aside by its line number like any row that does not parse. The other lines, the
+/// line breaks and the line numbers are unchanged; input that is all valid UTF-8 is returned as
+/// it is.
+pub fn set_aside_non_utf8(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if core::str::from_utf8(bytes).is_ok() {
+        return std::borrow::Cow::Borrowed(bytes);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    for (index, line) in bytes.split(|&byte| byte == b'\n').enumerate() {
+        if index > 0 {
+            out.push(b'\n');
+        }
+        if core::str::from_utf8(line).is_ok() {
+            out.extend_from_slice(line);
+        } else {
+            out.extend_from_slice(NON_UTF8_ROW.as_bytes());
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// As [`parse_event_line`], and whether the row was a position whose altitude was outside the
 /// bounds and was dropped (the position is kept): the caller counts it as `altitude_out_of_range`.
 pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), InputError> {
+    if line == NON_UTF8_ROW {
+        return Err(InputError::NotUtf8);
+    }
     if line.len() > MAX_EVENT_LINE_BYTES {
         return Err(InputError::RowTooLong);
     }
@@ -944,8 +975,8 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
 mod tests {
     use super::{
         altitude_in_bounds, is_valid_centre_code, parse_event_line, parse_event_line_counted,
-        vertical_rate_in_bounds, InputError, ALTITUDE_MAX_FT, ALTITUDE_MIN_FT,
-        VERTICAL_RATE_MAX_FPM,
+        set_aside_non_utf8, vertical_rate_in_bounds, InputError, ALTITUDE_MAX_FT, ALTITUDE_MIN_FT,
+        NON_UTF8_ROW, VERTICAL_RATE_MAX_FPM,
     };
     use crate::recordings::serialize_recorded_events;
 
@@ -953,6 +984,45 @@ mod tests {
         format!(
             "v1\t2000000000\t1000000000\t1\tSURVEILLANCE\t0\tabcdef\tZAU1\tPOS\t410000000\t-870000000\t{altitude}\t123\t-456\t500"
         )
+    }
+
+    // REQ: OA-REG-072
+    #[test]
+    fn a_line_that_is_not_utf8_is_replaced_alone_and_keeps_its_line_number() {
+        // Input that is all UTF-8 is returned as it is.
+        let clean = b"a\r\nb\n\nc";
+        assert!(matches!(
+            set_aside_non_utf8(clean),
+            std::borrow::Cow::Borrowed(same) if same == clean
+        ));
+        let bad = |text: &[u8]| set_aside_non_utf8(text).into_owned();
+        // First, middle and last; the bytes between the replaced lines are untouched.
+        assert_eq!(bad(b"\xFF\nb\nc\n"), b"\0\nb\nc\n");
+        assert_eq!(bad(b"a\nb\xFFb\nc\n"), b"a\n\0\nc\n");
+        assert_eq!(bad(b"a\nb\nc\x80"), b"a\nb\n\0");
+        // An invalid byte at the end of a line and a sequence cut short by the line break.
+        assert_eq!(bad(b"abc\xFF\nd\n"), b"\0\nd\n");
+        assert_eq!(bad(b"abc\xE2\x82\nd\n"), b"\0\nd\n");
+        // A line break of CRLF: the whole line goes, and the lines around it keep theirs.
+        assert_eq!(bad(b"a\r\n\xFF\r\nc\r\n"), b"a\r\n\0\nc\r\n");
+        // Over-long encodings of a slash and of a NUL.
+        assert_eq!(bad(b"a\nx\xC0\xAFy\nc\xC0\x80\n"), b"a\n\0\n\0\n");
+        // A blank line and an empty last line stay, so the count of lines is unchanged.
+        assert_eq!(bad(b"\n\xFF\n\n"), b"\n\0\n\n");
+        // Never longer than the bytes it came from.
+        assert!(bad(b"\xFF").len() <= 1);
+        assert_eq!(
+            parse_event_line(NON_UTF8_ROW).unwrap_err(),
+            InputError::NotUtf8
+        );
+        assert_eq!(
+            parse_event_line_counted(NON_UTF8_ROW).unwrap_err(),
+            InputError::NotUtf8
+        );
+        assert_eq!(
+            parse_event_line("\0\0").unwrap_err(),
+            InputError::BadFieldCount
+        );
     }
 
     // REQ: OA-REG-027

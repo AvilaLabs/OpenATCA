@@ -771,7 +771,8 @@ pub fn prepare(bytes: &[u8], input: &Path) -> Result<Option<RadarSide>, String> 
     {
         return Ok(None);
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "input not UTF-8".to_owned())?;
+    let bytes = crate::input::set_aside_non_utf8(bytes);
+    let text = std::str::from_utf8(&bytes).map_err(|_| "input not UTF-8".to_owned())?;
     let dir = input.parent().unwrap_or(Path::new("."));
     split(text, |name| {
         crate::cli::read_guarded(&dir.join(name), MAX_SITE_TABLE_BYTES)

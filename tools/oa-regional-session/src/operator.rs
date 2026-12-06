@@ -722,7 +722,8 @@ fn parse_recording_with(
     if bytes.len() > MAX_RECORDING_BYTES {
         return Err("recording exceeds 16 MiB".into());
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "recording is not UTF-8")?;
+    let bytes = crate::input::set_aside_non_utf8(bytes);
+    let text = std::str::from_utf8(&bytes).map_err(|_| "recording is not UTF-8")?;
     if text.lines().next() != Some("OA-RS\t1") {
         return Err("expected OA-RS header".into());
     }
@@ -3904,6 +3905,57 @@ mod entry_console_tests {
     }
 
     // REQ: OA-REG-072
+    // REQ: OA-REG-072
+    #[test]
+    fn a_recording_line_that_is_not_utf8_is_set_aside_by_line_and_the_rest_parses_alike() {
+        let source = fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        )
+        .unwrap();
+        let expected = parse_recording(source.as_bytes()).unwrap();
+        let rows: Vec<&str> = source.lines().collect();
+        let (header, body) = rows.split_first().unwrap();
+        let last = body.len() + 1;
+        // First, middle and last (line numbers count the header), each with a different kind of
+        // bad bytes, with LF and with CRLF.
+        for end in ["\n", "\r\n"] {
+            for (at, bad) in [
+                (2, &b"\xFF"[..]),
+                (4, &b"x\xC0\xAFy"[..]),
+                (last + 1, &b"row\xE2\x82"[..]),
+            ] {
+                let mut bytes = Vec::new();
+                for (index, line) in std::iter::once(header).chain(body.iter()).enumerate() {
+                    if index + 1 == at {
+                        bytes.extend_from_slice(bad);
+                        bytes.extend_from_slice(end.as_bytes());
+                    }
+                    bytes.extend_from_slice(line.as_bytes());
+                    bytes.extend_from_slice(end.as_bytes());
+                }
+                if at > last {
+                    bytes.extend_from_slice(bad);
+                }
+                // Strict parsing still refuses the recording.
+                assert!(parse_recording(&bytes).is_err());
+                let mut aside = SetAsideRows::default();
+                let batches = parse_recording_set_aside(&bytes, &mut aside).unwrap();
+                assert_eq!(batches, expected, "{at}");
+                let found: Vec<(u64, crate::input::InputError)> = aside
+                    .rows
+                    .iter()
+                    .map(|(row, _)| (row.line, row.kind))
+                    .collect();
+                assert_eq!(found, [(at as u64, crate::input::InputError::NotUtf8)]);
+                assert_eq!(aside.unlisted, 0);
+            }
+        }
+        // A bad header still stops the run.
+        let mut bytes = b"OA-RS\t\xFF\n".to_vec();
+        bytes.extend_from_slice(source.lines().nth(1).unwrap().as_bytes());
+        assert!(parse_recording_set_aside(&bytes, &mut SetAsideRows::default()).is_err());
+    }
+
     #[test]
     fn a_recording_row_that_does_not_parse_is_set_aside_by_line_and_the_rest_parses_alike() {
         let source = fs::read_to_string(
