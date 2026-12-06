@@ -196,10 +196,15 @@ fn the_log_record_round_trips_and_refuses_what_it_did_not_write() {
         controller: name("ALPHA"),
         restore: Some(Preferences::default()),
     }));
-    round(make(SignInRequest::Relief {
+    round(make(SignInRequest::ReliefAccept {
         incoming: name("BRAVO"),
         restore: Some(full),
     }));
+    round(make(SignInRequest::ReliefOffer {
+        incoming: name("BRAVO"),
+        brief_sha256: [9; 32],
+    }));
+    round(make(SignInRequest::ReliefCancel));
     let mut enc = Enc::new();
     encode_signin_command(&mut enc, &make(SignInRequest::SignOut));
     let mut bad = enc.bytes.clone();
@@ -217,4 +222,91 @@ fn the_log_record_round_trips_and_refuses_what_it_did_not_write() {
     let mut tampered = enc.bytes.clone();
     *tampered.last_mut().unwrap() = 1;
     assert!(decode_signin_command(&mut Dec::new(&tampered)).is_err());
+}
+
+// Derivation: the two new verbs take a unit (and a name for ACCEPT) and nothing more.
+// REQ: OA-FLT-067
+#[test]
+fn accept_and_cancel_relief_parse_strictly() {
+    assert_eq!(
+        parse_signin(&["ACCEPT", "RELIEF", "2", "ALPHA"]),
+        Some(Ok(SignInAction::ReliefAccept {
+            unit: 2,
+            controller: name("ALPHA")
+        }))
+    );
+    assert_eq!(
+        parse_signin(&["CANCEL", "RELIEF", "1"]),
+        Some(Ok(SignInAction::ReliefCancel { unit: 1 }))
+    );
+    for bad in [
+        &["ACCEPT", "RELIEF", "1"][..],
+        &["ACCEPT", "RELIEF", "3", "A"],
+        &["ACCEPT", "RELIEF", "1", "a"],
+        &["CANCEL", "RELIEF"],
+        &["CANCEL", "RELIEF", "1", "A"],
+    ] {
+        assert!(matches!(parse_signin(bad), Some(Err(_))), "{bad:?}");
+    }
+    assert_eq!(parse_signin(&["ACCEPT", "OTHER", "1"]), None);
+}
+
+fn session_at(holder: &str) -> crate::signin::SignInSession {
+    let mut s = crate::signin::SignInSession::new(&registry());
+    let cur = Preferences::default();
+    s.test_apply(
+        &cur,
+        &SignInCommand {
+            principal: 1,
+            time_ns: 1,
+            request: SignInRequest::SignIn {
+                controller: name(holder),
+                restore: None,
+            },
+        },
+    )
+    .unwrap();
+    s
+}
+
+// Derivation: the offer is open at the offer time and for 300 s after, not one ns later; a
+// replacement offer is refused while open and allowed once timed out; accept after the timeout is
+// refused and changes nothing.
+// REQ: OA-FLT-067
+#[test]
+fn an_offer_times_out_after_three_hundred_seconds() {
+    use crate::signin::{plan_for_test, RELIEF_TIMEOUT_NS};
+    let mut s = session_at("ALPHA");
+    let cur = Preferences::default();
+    let offer = |t| SignInCommand {
+        principal: 1,
+        time_ns: t,
+        request: SignInRequest::ReliefOffer {
+            incoming: name("BRAVO"),
+            brief_sha256: [3; 32],
+        },
+    };
+    let accept = |t| SignInCommand {
+        principal: 1,
+        time_ns: t,
+        request: SignInRequest::ReliefAccept {
+            incoming: name("BRAVO"),
+            restore: None,
+        },
+    };
+    s.test_apply(&cur, &offer(1_000)).unwrap();
+    assert_eq!(
+        s.relief_open(1, 1_000 + RELIEF_TIMEOUT_NS),
+        Some((name("BRAVO"), 1_000 + RELIEF_TIMEOUT_NS))
+    );
+    assert_eq!(s.relief_open(1, 1_001 + RELIEF_TIMEOUT_NS), None);
+    assert!(plan_for_test(&s, &cur, &offer(2_000))
+        .unwrap_err()
+        .contains("already offered"));
+    assert!(plan_for_test(&s, &cur, &accept(1_001 + RELIEF_TIMEOUT_NS))
+        .unwrap_err()
+        .contains("timed out"));
+    assert!(plan_for_test(&s, &cur, &offer(1_001 + RELIEF_TIMEOUT_NS)).is_ok());
+    assert!(plan_for_test(&s, &cur, &accept(1_000 + RELIEF_TIMEOUT_NS)).is_ok());
+    assert_eq!(s.held_by(1), Some(name("ALPHA")));
 }

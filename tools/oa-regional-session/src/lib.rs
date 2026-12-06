@@ -69,6 +69,7 @@ pub mod processor_inventory;
 pub mod radar_input;
 pub mod radar_merge;
 pub mod raw_fallback;
+pub mod relief_brief;
 pub mod route;
 pub mod route_conform;
 #[cfg(test)]

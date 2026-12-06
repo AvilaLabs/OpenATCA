@@ -318,4 +318,25 @@
     position's own settings. No safety setting is read, kept or changed. The file is strict text (`controller NAME`
     then `brightness`, `profile`, `range`, `centre` lines, each once, values the scope would take); an unreadable file
     is refused by line, sign-in goes on with the position's own settings and says so, and that file is never rewritten.
+- **OA-FLT-067** A relief at a signed-in position is offered with a briefing and completes only when the incoming
+  controller accepts. Off unless the console has the controller registry (OA-FLT-066): without it the new commands are
+  refused as the others are and no byte of a frame, log or digest moves.
+  - **Offer.** `RELIEF unit NAME` records an offer and shows the briefing; the controller at the position still holds it,
+    and every other command works as before. One offer at a position at a time (`CANCEL RELIEF` first); a sign-out
+    there drops it. `CANCEL RELIEF unit` withdraws it, refused when there is none.
+  - **Accept.** `ACCEPT RELIEF unit NAME` is taken only from the controller offered, within 300 s of the offer on the
+    session clock (our choice; no order gives one). With no offer, another name or a timed-out offer it is refused with
+    the reason and nothing changes. On accept the position changes hands in one step as in OA-FLT-066.
+  - **Briefing.** Built from the live state at the offer, one line each, citing FAA Order JO 7210.3EE paragraph 2-2-4c.1
+    (the position relief checklist items (a)(2) equipment and feed status with the raw-fallback state, (a)(9)
+    configuration with the sectors held, (a)(10) staffing, and the traffic items (d)(3) holds, (d)(5) pending handoffs,
+    (d)(11) handoffs to the position, open conflict and terrain alerts, flights in doubt and the NOT SHOWN counts), with
+    2-2-4f and 6-6-12. The checklist items the session has no state for (the status information area, airport
+    conditions, weather, NOTAMs, communications and the other items named in the lines) are listed as NOT AVAILABLE, and
+    so is flight data changes other than handoffs, which the session does not track. A list is cut at 12 names and
+    counted. The alert lines say the alerts are unacknowledged, as the session has no acknowledge input. Every line is
+    journaled in full; the console row shows the head and what fits.
+  - **Audit and log.** Offer, accept, cancel and each refusal are controller-entry audit records appended before any
+    change; the offer record carries the digest of the briefing and the timeout. Input record 30 carries each, so a
+    replay rebuilds the same offers, accepts and refusals.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.

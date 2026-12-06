@@ -1144,6 +1144,7 @@
     "OA-DSP-130",
     "OA-FLT-065",
     "OA-FLT-066",
+    "OA-FLT-067",
     "OA-DSP-131",
     "OA-DSP-132",
     "OA-TRK-431",
@@ -7850,7 +7851,8 @@
         "OA-UI-025",
         "OA-UI-026",
         "OA-DSP-112",
-        "OA-FLT-066"
+        "OA-FLT-066",
+        "OA-FLT-067"
       ],
       "source_refs": [
         {
@@ -8083,6 +8085,51 @@
           "requirement_id": "OA-FLT-066",
           "file": "tools/oa-regional-session/src/signin_tests.rs",
           "test_name": "the_log_record_round_trips_and_refuses_what_it_did_not_write"
+        },
+        {
+          "requirement_id": "OA-FLT-067",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "a_relief_offer_shows_the_briefing_and_changes_nothing_until_accepted"
+        },
+        {
+          "requirement_id": "OA-FLT-067",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "an_accept_without_a_matching_open_offer_is_refused_and_a_cancel_withdraws"
+        },
+        {
+          "requirement_id": "OA-FLT-067",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "a_sign_out_drops_an_open_offer_and_a_completed_relief_is_audited_after_the_offer"
+        },
+        {
+          "requirement_id": "OA-FLT-067",
+          "file": "tools/oa-regional-session/tests/operator_signin.rs",
+          "test_name": "the_relief_commands_are_refused_without_a_registry_and_no_frame_moves"
+        },
+        {
+          "requirement_id": "OA-FLT-067",
+          "file": "tools/oa-regional-session/src/signin_tests.rs",
+          "test_name": "accept_and_cancel_relief_parse_strictly"
+        },
+        {
+          "requirement_id": "OA-FLT-067",
+          "file": "tools/oa-regional-session/src/signin_tests.rs",
+          "test_name": "an_offer_times_out_after_three_hundred_seconds"
+        },
+        {
+          "requirement_id": "OA-FLT-067",
+          "file": "tools/oa-regional-session/src/relief_brief.rs",
+          "test_name": "every_state_item_has_its_line_with_the_paragraph_and_the_rest_is_listed_not_available"
+        },
+        {
+          "requirement_id": "OA-FLT-067",
+          "file": "tools/oa-regional-session/src/relief_brief.rs",
+          "test_name": "missing_state_says_not_available_and_the_raw_picture_says_alerts_are_not_running"
+        },
+        {
+          "requirement_id": "OA-FLT-067",
+          "file": "tools/oa-regional-session/src/relief_brief.rs",
+          "test_name": "a_long_list_is_cut_at_twelve_and_counted_and_the_digest_follows_the_text"
         }
       ],
       "proof_refs": []
@@ -21677,6 +21724,12 @@
       "function": "controller_entry_binding",
       "hazard_id": "HZ-ENTRY-001",
       "rationale": "A position taken by the wrong controller, a relief that leaves a position empty or unrecorded, a replay under another registry, or a preference that moves a safety setting would let an entry or a scope setting be attributed to or made by someone who did not hold the position."
+    },
+    {
+      "id": "OA-FLT-067",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "A relief completed before the incoming controller has read the state of the position, or half done, or left open for ever, would hand a position over unbriefed or leave it unclear who holds it. The offer shows the briefing from live state with the paragraph of the position relief checklist each line answers and lists what the session has no state for; the position changes hands only on the incoming controller's accept, and a refused, cancelled or timed-out relief changes nothing."
     },
     {
       "id": "OA-DSP-131",

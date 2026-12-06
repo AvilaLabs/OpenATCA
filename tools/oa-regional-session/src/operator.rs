@@ -1991,6 +1991,7 @@ impl SessionRunner {
         let saved_of = |name: &crate::signin::ControllerName| {
             console.file.as_ref().ok().and_then(|file| file.get(name))
         };
+        let mut offered: Option<crate::relief_brief::ReliefBrief> = None;
         let (kind, unit, request) = match action {
             SignInAction::SignIn { unit, controller } => (
                 "SIGNIN",
@@ -2001,14 +2002,37 @@ impl SessionRunner {
                 },
             ),
             SignInAction::SignOut { unit } => ("SIGNOUT", unit, SignInRequest::SignOut),
-            SignInAction::Relief { unit, controller } => (
-                "RELIEF",
+            SignInAction::Relief { unit, controller } => {
+                // The briefing is built from the live state and its digest goes in the record.
+                let brief = match crate::runtime::regional_relief_facts(
+                    &self.runtime,
+                    unit,
+                    controller,
+                    &frame.surveillance,
+                ) {
+                    Ok(facts) => crate::relief_brief::build(&facts),
+                    Err(reason) => {
+                        return self.refusal(ordinal, &format!("RELIEF REFUSED: {reason}"))
+                    }
+                };
+                let request = SignInRequest::ReliefOffer {
+                    incoming: controller,
+                    brief_sha256: brief.sha256,
+                };
+                offered = Some(brief);
+                ("RELIEF", unit, request)
+            }
+            SignInAction::ReliefAccept { unit, controller } => (
+                "ACCEPT RELIEF",
                 unit,
-                SignInRequest::Relief {
+                SignInRequest::ReliefAccept {
                     incoming: controller,
                     restore: saved_of(&controller),
                 },
             ),
+            SignInAction::ReliefCancel { unit } => {
+                ("CANCEL RELIEF", unit, SignInRequest::ReliefCancel)
+            }
         };
         let unreadable = console.file.as_ref().err().cloned();
         let command = SignInCommand {
@@ -2021,9 +2045,34 @@ impl SessionRunner {
             let line = format!("{kind} REFUSED: unexpected evidence");
             return self.update_overlay(&line, ordinal, stamp);
         };
+        if let (Ok(receipt), Some(brief)) = (&*outcome, &offered) {
+            let head = format!(
+                "RELIEF UNIT {unit} {} OFFERED TO {} AUDIT {} ACCEPT RELIEF {unit} {} WITHIN {} S",
+                crate::signin::holder_name(receipt.outgoing),
+                crate::signin::holder_name(receipt.incoming),
+                receipt.audit_sequence,
+                crate::signin::holder_name(receipt.incoming),
+                crate::signin::RELIEF_TIMEOUT_NS / 1_000_000_000,
+            );
+            operator_journal_push(
+                &mut self.journal,
+                format!(
+                    "SIGNIN\t{ordinal}\t{}\t{}\t{head}\n",
+                    stamp.wall_ms, stamp.monotonic_ns
+                ),
+            )?;
+            return self.show_hold_lines(&head, &brief.lines, "RELIEFBRIEF", ordinal, stamp);
+        }
         let line = match *outcome {
             Ok(receipt) => {
-                let mut line = crate::signin::receipt_line(unit, kind, &receipt);
+                let mut line = if kind == "CANCEL RELIEF" {
+                    format!(
+                        "CANCEL RELIEF UNIT {unit} OFFER WITHDRAWN AUDIT {}",
+                        receipt.audit_sequence
+                    )
+                } else {
+                    crate::signin::receipt_line(unit, kind, &receipt)
+                };
                 if kind == "SIGNOUT" && self.actor == Some(unit) {
                     self.actor = None;
                 }

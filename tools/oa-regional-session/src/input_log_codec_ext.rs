@@ -604,11 +604,20 @@ pub fn encode_signin_command(enc: &mut Enc, command: &SignInCommand) {
             encode_restore(enc, restore);
         }
         SignInRequest::SignOut => enc.u8(2),
-        SignInRequest::Relief { incoming, restore } => {
+        SignInRequest::ReliefAccept { incoming, restore } => {
             enc.u8(3);
             enc.raw(incoming);
             encode_restore(enc, restore);
         }
+        SignInRequest::ReliefOffer {
+            incoming,
+            brief_sha256,
+        } => {
+            enc.u8(4);
+            enc.raw(incoming);
+            enc.raw(brief_sha256);
+        }
+        SignInRequest::ReliefCancel => enc.u8(5),
     }
 }
 
@@ -622,10 +631,15 @@ pub fn decode_signin_command(dec: &mut Dec<'_>) -> Result<SignInCommand, CodecEr
             restore: decode_restore(dec)?,
         },
         2 => SignInRequest::SignOut,
-        3 => SignInRequest::Relief {
+        3 => SignInRequest::ReliefAccept {
             incoming: dec.arr()?,
             restore: decode_restore(dec)?,
         },
+        4 => SignInRequest::ReliefOffer {
+            incoming: dec.arr()?,
+            brief_sha256: dec.arr()?,
+        },
+        5 => SignInRequest::ReliefCancel,
         tag => return Err(CodecError::UnknownTag("sign-in request", tag)),
     };
     Ok(SignInCommand {

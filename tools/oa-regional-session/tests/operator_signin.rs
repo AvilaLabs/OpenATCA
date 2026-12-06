@@ -216,7 +216,7 @@ fn a_relief_hands_the_position_over_in_one_record_and_loses_nothing_owned() {
         ..ConsoleFiles::default()
     };
     let script = "NEXT\nNEXT\nSIGNIN 1 ALPHA\nSIGNIN 2 BRAVO\nACTOR 1\nSECTORS\n\
-        RELIEF 1 BRAVO\nRELIEF 1 ALPHA\nRELIEF 1 CHARLIE\nSECTORS\nSIGNOUT 1\nRELIEF 1 ALPHA\nQUIT\n";
+        RELIEF 1 BRAVO\nRELIEF 1 ALPHA\nRELIEF 1 CHARLIE\nACCEPT RELIEF 1 CHARLIE\nSECTORS\nSIGNOUT 1\nRELIEF 1 ALPHA\nQUIT\n";
     let run = session(script, &files).unwrap();
     let rows = console_rows(&run.journal);
     let sector_rows: Vec<&String> = rows.iter().filter(|r| r.starts_with("SECTORS V")).collect();
@@ -225,14 +225,16 @@ fn a_relief_hands_the_position_over_in_one_record_and_loses_nothing_owned() {
     let mine: Vec<&str> = rows
         .iter()
         .map(String::as_str)
-        .filter(|r| r.contains("RELIEF"))
+        .filter(|r| r.contains("RELIEF") && !r.contains("SOURCE"))
+        .map(|r| r.split(" | +").next().unwrap())
         .collect();
     assert_eq!(
         mine,
         [
             "RELIEF REFUSED: BRAVO is already signed in at unit 2",
             "RELIEF REFUSED: ALPHA already holds unit 1",
-            "RELIEF UNIT 1 ALPHA TO CHARLIE AUDIT 5",
+            "RELIEF UNIT 1 ALPHA OFFERED TO CHARLIE AUDIT 5 ACCEPT RELIEF 1 CHARLIE WITHIN 300 S",
+            "ACCEPT RELIEF UNIT 1 ALPHA TO CHARLIE AUDIT 6",
             "RELIEF REFUSED: no controller is signed in at unit 1 to relieve",
         ],
         "{rows:#?}"
@@ -439,4 +441,142 @@ fn a_replay_given_another_registry_or_none_is_refused() {
     );
     assert!(wrong.unwrap_err().contains("differs"));
     cleanup(&run);
+}
+
+fn relief_files<'a>(registry: &'a Path, sectors: &'a Path) -> ConsoleFiles<'a> {
+    ConsoleFiles {
+        controllers: Some(registry),
+        sector_config: Some(sectors),
+        ..ConsoleFiles::default()
+    }
+}
+
+// Derivation: RELIEF only offers. The briefing rows follow the offer, cite the paragraph, and the
+// holder is still ALPHA (ACTOR 1 and SIGNIN 1 BRAVO are still refused as held). Before an accept
+// the chain has the offer record naming the briefing digest.
+// REQ: OA-FLT-067
+#[test]
+fn a_relief_offer_shows_the_briefing_and_changes_nothing_until_accepted() {
+    let registry = file_with("registry", REGISTRY);
+    let sectors = file_with("sectors", SECTORS);
+    let files = relief_files(&registry, &sectors);
+    let run = session(
+        "NEXT\nNEXT\nSIGNIN 1 ALPHA\nRELIEF 1 BRAVO\nSIGNIN 1 BRAVO\nRELIEF 1 CHARLIE\nQUIT\n",
+        &files,
+    )
+    .unwrap();
+    let rows = console_rows(&run.journal);
+    let text = rows.join("\n");
+    assert!(
+        text.contains(
+            "RELIEF UNIT 1 ALPHA OFFERED TO BRAVO AUDIT 2 ACCEPT RELIEF 1 BRAVO WITHIN 300 S"
+        ),
+        "{text}"
+    );
+    assert!(
+        run.journal.contains("JO 7210.3EE 2-2-4c.1(a)(d)"),
+        "{}",
+        run.journal
+    );
+    assert!(run
+        .journal
+        .contains("[2-2-4c.1(a)(9) CONFIGURATION] SECTORS HELD SECTOR1"));
+    assert!(run.journal.contains("NOT AVAILABLE (a):"));
+    assert!(
+        text.contains("SIGNIN REFUSED: unit 1 is held by ALPHA"),
+        "{text}"
+    );
+    assert!(
+        text.contains("a relief to BRAVO is already offered at unit 1: CANCEL RELIEF first"),
+        "{text}"
+    );
+    let chain = entry_chain(&run);
+    assert!(chain.contains("briefing\t"), "{chain}");
+    assert!(!chain.contains("incoming\tBRAVO\noutgoing"), "{chain}");
+    cleanup(&run);
+}
+
+// Derivation: accept with no offer, to the wrong name, after a cancel, and after the 300 s timeout
+// are refused and leave ALPHA in place; the timeout is checked with a replayed session clock below.
+// REQ: OA-FLT-067
+#[test]
+fn an_accept_without_a_matching_open_offer_is_refused_and_a_cancel_withdraws() {
+    let registry = file_with("registry", REGISTRY);
+    let sectors = file_with("sectors", SECTORS);
+    let files = relief_files(&registry, &sectors);
+    let run = session(
+        "NEXT\nNEXT\nSIGNIN 1 ALPHA\nACCEPT RELIEF 1 BRAVO\nCANCEL RELIEF 1\nRELIEF 1 BRAVO\n\
+         ACCEPT RELIEF 1 CHARLIE\nCANCEL RELIEF 1\nACCEPT RELIEF 1 BRAVO\nCANCEL RELIEF 1\nACCEPT RELIEF 2 BRAVO\nQUIT\n",
+        &files,
+    )
+    .unwrap();
+    let text = console_rows(&run.journal).join("\n");
+    for want in [
+        "ACCEPT RELIEF REFUSED: no relief is offered at unit 1: RELIEF 1 BRAVO first",
+        "CANCEL RELIEF REFUSED: no relief is offered at unit 1",
+        "ACCEPT RELIEF REFUSED: the relief offered at unit 1 is to BRAVO, not CHARLIE",
+        "CANCEL RELIEF UNIT 1 OFFER WITHDRAWN AUDIT",
+        "ACCEPT RELIEF REFUSED: no controller is signed in at unit 2 to relieve",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    // ALPHA still holds the position at the end.
+    assert!(!text.contains("ACCEPT RELIEF UNIT"), "{text}");
+    cleanup(&run);
+}
+
+// Derivation: a sign-out of the outgoing controller drops the offer, so a later accept is refused.
+// REQ: OA-FLT-067
+#[test]
+fn a_sign_out_drops_an_open_offer_and_a_completed_relief_is_audited_after_the_offer() {
+    let registry = file_with("registry", REGISTRY);
+    let sectors = file_with("sectors", SECTORS);
+    let files = relief_files(&registry, &sectors);
+    let run = session(
+        "NEXT\nNEXT\nSIGNIN 1 ALPHA\nRELIEF 1 BRAVO\nSIGNOUT 1\nSIGNIN 1 ALPHA\nACCEPT RELIEF 1 BRAVO\n\
+         RELIEF 1 BRAVO\nACCEPT RELIEF 1 BRAVO\nQUIT\n",
+        &files,
+    )
+    .unwrap();
+    let text = console_rows(&run.journal).join("\n");
+    assert!(
+        text.contains("ACCEPT RELIEF REFUSED: no relief is offered at unit 1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("RELIEF UNIT 1 ALPHA TO BRAVO AUDIT 7"),
+        "{text}"
+    );
+    let chain = entry_chain(&run);
+    assert!(chain.matches("SIGN-IN-V1").count() >= 7, "{chain}");
+    // A replay from the input log matches, offer and accept included.
+    let evidence = PathBuf::from(format!("{}.evidence", run.log.display()));
+    let same = replay_input_log_with_files(
+        &run.log,
+        &ModelSource::Synthetic,
+        Some(&evidence),
+        None,
+        &files,
+    )
+    .expect("the replay matches");
+    assert!(same.contains("replay matches live evidence"), "{same}");
+    cleanup(&run);
+}
+
+// Derivation: with no registry the new commands are refused as the others are and the frames equal
+// those of a run that never typed them (the offer builds nothing without sign-in).
+// REQ: OA-FLT-067
+#[test]
+fn the_relief_commands_are_refused_without_a_registry_and_no_frame_moves() {
+    let plain = session("NEXT\nNEXT\nQUIT\n", &ConsoleFiles::default()).unwrap();
+    let asked = session(
+        "NEXT\nNEXT\nRELIEF 1 BRAVO\nACCEPT RELIEF 1 BRAVO\nCANCEL RELIEF 1\nQUIT\n",
+        &ConsoleFiles::default(),
+    )
+    .unwrap();
+    let text = console_rows(&asked.journal).join("\n");
+    assert_eq!(text.matches("sign-in not configured").count(), 3, "{text}");
+    assert_eq!(frames(&plain.output), frames(&asked.output));
+    cleanup(&plain);
+    cleanup(&asked);
 }

@@ -3747,6 +3747,7 @@ fn the_radius_cap_mark_is_a_tag_the_shell_sets_and_a_target_cannot_carry() {
     let cols = targets_columns(&set);
     let marked: Vec<bool> = cols.flags.iter().map(|f| f & T_R95_CLAMPED != 0).collect();
     assert_eq!(marked, [false, true, false]);
+}
 
 // REQ: OA-DSP-132
 #[test]

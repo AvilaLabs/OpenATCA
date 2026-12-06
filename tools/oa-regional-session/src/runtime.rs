@@ -2544,6 +2544,125 @@ pub fn regional_signin(
     Ok(taken.receipt)
 }
 
+/// The facts for the relief briefing of the controller at `unit` by `incoming`, read from the
+/// session as it stands and the frame last drawn (OA-FLT-067). Read only; nothing is counted.
+pub fn regional_relief_facts(
+    runtime: &RegionalRuntime,
+    unit: u32,
+    incoming: crate::signin::ControllerName,
+    frame: &surveillance::SurveillanceFrame,
+) -> Result<crate::relief_brief::ReliefFacts, String> {
+    use crate::relief_brief::{OwnedFlight, ReliefFacts};
+    use crate::sectors::{HandoffFact, OwnerFact};
+    use oa_display::core::safety::FeedState;
+    let at = usize::try_from(unit)
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .ok_or("the position must be unit 1 or 2")?;
+    let position = *crate::commands::UNITS
+        .get(at)
+        .ok_or("the position must be unit 1 or 2")?;
+    let outgoing = regional_signin_holder(runtime, unit)
+        .ok_or_else(|| format!("no controller is signed in at unit {unit} to relieve"))?;
+    let sectors_held = runtime
+        .sectors
+        .as_deref()
+        .map(|sectors| sectors.held_by(&position));
+    let mine = |name: &[u8; 8]| {
+        *name == position
+            || sectors_held
+                .as_ref()
+                .is_some_and(|held| held.contains(name))
+    };
+    let mut owned = Vec::new();
+    let mut incoming_handoffs = Vec::new();
+    let mut owner_in_doubt = 0usize;
+    for fact in flight::flight_sector_facts(&runtime.flights) {
+        let (owns, owner_doubt) = match fact.owner {
+            OwnerFact::Stated(owner) => (mine(&owner), false),
+            OwnerFact::Doubtful => (false, true),
+            OwnerFact::Unstated => (false, false),
+        };
+        let handoff_doubt = fact.handoff == HandoffFact::Doubtful;
+        if let HandoffFact::Open { to } = fact.handoff {
+            if mine(&to) && !owns {
+                incoming_handoffs.push(fact.ident);
+            }
+        }
+        if owns {
+            owned.push(OwnedFlight {
+                ident: fact.ident,
+                handoff_to: match fact.handoff {
+                    HandoffFact::Open { to } => Some(to),
+                    _ => None,
+                },
+                doubtful: handoff_doubt,
+            });
+        } else if owner_doubt {
+            owner_in_doubt += 1;
+        }
+    }
+    let raw = regional_raw_fallback(runtime).counts();
+    let feeds = frame
+        .feeds
+        .iter()
+        .map(|feed| {
+            let used = feed
+                .name
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(feed.name.len());
+            let name = String::from_utf8_lossy(feed.name.get(..used).unwrap_or(&[])).into_owned();
+            let state = match feed.state {
+                FeedState::Live => "LIVE".to_owned(),
+                FeedState::Slow { age_ms } => format!("SLOW {age_ms} MS"),
+                FeedState::Lost { age_ms } => format!("LOST {age_ms} MS"),
+                other => format!("{other:?}").to_uppercase(),
+            };
+            (name, state)
+        })
+        .collect();
+    let ca_running = !raw.active && !frame.surveillance_withheld;
+    Ok(ReliefFacts {
+        unit,
+        outgoing,
+        incoming,
+        staffing: [
+            regional_signin_holder(runtime, 1),
+            regional_signin_holder(runtime, 2),
+        ],
+        sectors_held,
+        owned,
+        incoming_handoffs,
+        ca_open: u32::try_from(frame.ca_open.len()).unwrap_or(u32::MAX),
+        ca_running,
+        terrain_open: frame
+            .msaw
+            .as_ref()
+            .map(|msaw| u32::try_from(msaw.open.len()).unwrap_or(u32::MAX)),
+        holds: regional_hold_list(runtime, frame.time_ns)
+            .map(|list| list.map(|list| (list.row(), list.lines))),
+        feeds,
+        raw_active: raw.active,
+        raw_enters: raw.enters,
+        raw_exits: raw.exits,
+        not_shown: {
+            let mut shown: Vec<String> = frame
+                .warnings
+                .iter()
+                .filter(|text| text.contains("NOT SHOWN"))
+                .cloned()
+                .collect();
+            if owner_in_doubt > 0 {
+                shown.push(format!(
+                    "{owner_in_doubt} FLIGHTS WITH OWNER IN DOUBT NOT ATTRIBUTED TO ANY POSITION"
+                ));
+            }
+            shown
+        },
+    })
+}
+
 /// Gives the session its converging-runway ghosts from the caller's config (OA-DSP-130). Without
 /// this nothing is evaluated or reserved. A second call is refused, and so is a pair whose region
 /// does not fit its local plane.
