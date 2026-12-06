@@ -47,6 +47,8 @@ pub struct ClipArgs {
     pub chicago: bool,
     /// The range the scope runs at, whole nautical miles, in place of the view's own.
     pub range_nm: Option<u32>,
+    /// The scope's frame, pixels wide and high, in place of the profile's own (`--frame-size WxH`).
+    pub frame: Option<(u32, u32)>,
 }
 
 fn clip_number(value: Option<String>, flag: &str) -> Result<i64, String> {
@@ -88,6 +90,13 @@ impl ClipArgs {
                     _ => return Err("--range is whole nautical miles from 1 to 20000".to_string()),
                 };
             }
+            "--frame-size" => {
+                let text = rest.next().ok_or("--frame-size needs WxH pixels")?;
+                self.frame = match text.split_once('x').map(|(w, h)| (w.parse(), h.parse())) {
+                    Some((Ok(w @ 1..=8_192), Ok(h @ 1..=8_192))) => Some((w, h)),
+                    _ => return Err("--frame-size is WxH pixels, each 1 to 8192".to_string()),
+                };
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -104,6 +113,8 @@ pub struct ClipConfig {
     pub msaw: bool,
     pub chicago: bool,
     pub range_nm: Option<u32>,
+    /// The scope's frame, pixels wide and high, in place of the profile's own.
+    pub frame: Option<(u32, u32)>,
     pub snaps: Vec<i64>,
     pub out: Option<PathBuf>,
     /// Print one progress line every ten seconds to standard error.
@@ -216,7 +227,8 @@ pub struct BlockSample {
     /// Blocks left off the scope, and blocks placed shortened.
     pub not_placed: u32,
     pub decluttered: u32,
-    /// Aircraft in a CA or MSAW alert that are drawn, and of them the ones with an overlap.
+    /// Aircraft in a CA or MSAW alert that have a block drawn on the scope, and of them the ones with
+    /// an overlap.
     pub alert_blocks: u32,
     pub alert_blocks_overlapped: u32,
     /// Blocks with text on the scope, and of the aircraft in an alert the ones that have one.
@@ -446,7 +458,13 @@ impl Stepper<'_> {
                     ),
                     not_placed: evidence.not_placed,
                     decluttered: evidence.decluttered,
-                    alert_blocks: count(alerts.len()),
+                    alert_blocks: count(
+                        evidence
+                            .drawn_addresses
+                            .iter()
+                            .filter(|a| alerts.contains(a))
+                            .count(),
+                    ),
                     alert_blocks_overlapped: count(overlapped.len()),
                     shown: count(evidence.shown.len()),
                     alert_blocks_shown: count(
@@ -486,7 +504,11 @@ pub fn run_clip_events(
 ) -> Result<ClipRun, String> {
     let load_start = load_average();
     let started = Instant::now();
-    let profile = profile_for(config.render);
+    let mut profile = profile_for(config.render);
+    if let Some((width, height)) = config.frame {
+        profile.surveillance.frame_width = width;
+        profile.surveillance.frame_height = height;
+    }
     let mut view = centre_for(if config.chicago {
         LoadVariant::Dense
     } else {
@@ -661,7 +683,7 @@ const LOSSES: [LossPick; 8] = [
 pub fn clip_report(run: &ClipRun, config: &ClipConfig) -> String {
     let t = &run.totals;
     let mut out = format!(
-        "== recorded clip: {} cutoffs stepped ({} empty), {} reports, view {}{}, {} ==\n(table below: frames after the first {} s)\n",
+        "== recorded clip: {} cutoffs stepped ({} empty), {} reports, view {}{}{}, {} ==\n(table below: frames after the first {} s)\n",
         t.frames.len(),
         t.empty_ticks,
         t.events_total,
@@ -669,6 +691,9 @@ pub fn clip_report(run: &ClipRun, config: &ClipConfig) -> String {
         config
             .range_nm
             .map_or_else(String::new, |nm| format!(" {nm} NM")),
+        config
+            .frame
+            .map_or_else(String::new, |(w, h)| format!(" frame {w}x{h}")),
         if config.render {
             "scope drawn"
         } else {
@@ -714,7 +739,7 @@ pub fn clip_report(run: &ClipRun, config: &ClipConfig) -> String {
             ("blocks left off the scope per frame", col(|b| b.not_placed)),
             ("blocks placed shortened per frame", col(|b| b.decluttered)),
             (
-                "aircraft in a CA or MSAW alert per frame",
+                "aircraft in a CA or MSAW alert on the scope per frame",
                 col(|b| b.alert_blocks),
             ),
             (
@@ -730,6 +755,14 @@ pub fn clip_report(run: &ClipRun, config: &ClipConfig) -> String {
                 v.iter().copied().max().unwrap_or(0)
             ));
         }
+        out.push_str(&format!(
+            "frames where every aircraft in an alert on the scope has a block {} of {}\n",
+            t.blocks
+                .iter()
+                .filter(|b| b.alert_blocks_shown == b.alert_blocks)
+                .count(),
+            t.blocks.len()
+        ));
         out.push_str(&format!(
             "frames with a block overlap {} of {}; frames with an alerted block overlapped {}\n",
             t.blocks.iter().filter(|b| b.pairs > 0).count(),
@@ -847,6 +880,7 @@ mod tests {
             msaw: false,
             chicago: false,
             range_nm: None,
+            frame: None,
             snaps: Vec::new(),
             out: None,
             progress: false,
@@ -1003,6 +1037,24 @@ mod tests {
             assert!(parse(&["--range", bad]).is_err(), "{bad}");
         }
         assert!(parse(&["--range"]).is_err());
+    }
+
+    // REQ: OA-REG-069
+    #[test]
+    fn a_clip_frame_size_is_width_x_height_in_pixels() {
+        assert_eq!(parse(&[]).unwrap().0.frame, None);
+        assert_eq!(
+            parse(&["--frame-size", "2048x2048"]).unwrap().0.frame,
+            Some((2_048, 2_048))
+        );
+        assert_eq!(
+            parse(&["--frame-size", "1x8192"]).unwrap().0.frame,
+            Some((1, 8_192))
+        );
+        for bad in ["0x600", "800x0", "8193x600", "800x8193", "800", "x", "800x", "-1x5", "ax1", ""] {
+            assert!(parse(&["--frame-size", bad]).is_err(), "{bad}");
+        }
+        assert!(parse(&["--frame-size"]).is_err());
     }
 
     // REQ: OA-REG-069

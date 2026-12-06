@@ -7658,6 +7658,8 @@ pub(crate) fn feed_statuses_with_track_period(
 pub struct BlockOverlapEvidence {
     pub pairs: Vec<(u32, u32)>,
     pub drawn: u32,
+    /// The addresses of the targets with a block drawn.
+    pub drawn_addresses: Vec<u32>,
     /// The addresses of the blocks with at least one row of text on the scope.
     pub shown: Vec<u32>,
     pub not_placed: u32,
@@ -7680,6 +7682,10 @@ pub fn surveillance_block_overlaps(s: &Surveillance) -> BlockOverlapEvidence {
                 .count(),
         )
         .unwrap_or(u32::MAX),
+        drawn_addresses: (0..addr.len())
+            .filter(|&i| oa_display::core::traffic::block_span(spans, i).is_some())
+            .map(at)
+            .collect(),
         shown: (0..addr.len())
             .filter(|&i| {
                 oa_display::core::traffic::block_span(spans, i).is_some_and(|(first, rows)| {
