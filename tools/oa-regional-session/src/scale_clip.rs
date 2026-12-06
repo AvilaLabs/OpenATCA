@@ -11,7 +11,9 @@
 use crate::input::NormalizedEvent;
 use crate::recordings_reader::RecordingSource;
 use crate::recordings_stream::{stream_normalized_events, NormalizedStreamSummary, StreamInput};
-use crate::runtime::{regional_frame_spec, regional_pixels, RegionalRuntime};
+use crate::runtime::{
+    regional_drawn_blocks, regional_frame_spec, regional_pixels, RegionalRuntime,
+};
 use crate::scale_heap::HeapSampler;
 use crate::scale_load::{LoadSpec, LoadVariant};
 use crate::scale_memory::{MemoryReport, MemorySampler};
@@ -20,6 +22,7 @@ use crate::scale_run::{
     report_body, FrameSample, RunConfig, RunResult,
 };
 use crate::session::ReceiptBatch;
+use crate::surveillance::tag_audit::{Audit, Book};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -45,10 +48,22 @@ pub struct ClipArgs {
     pub to_s: Option<i64>,
     pub snaps: Vec<i64>,
     pub chicago: bool,
+    pub tag_audit: TagAuditMode,
     /// The range the scope runs at, whole nautical miles, in place of the view's own.
     pub range_nm: Option<u32>,
     /// The frame width and height in pixels, in place of the profile's own.
     pub size: Option<(u32, u32)>,
+}
+
+/// Whether a clip run checks that every data block is on its own aircraft (OA-REG-085).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TagAuditMode {
+    #[default]
+    Off,
+    /// Count and print; the run still succeeds.
+    Report,
+    /// Count and print; any count over zero fails the run.
+    Strict,
 }
 
 fn clip_number(value: Option<String>, flag: &str) -> Result<i64, String> {
@@ -78,6 +93,8 @@ impl ClipArgs {
                         .push(clip_number(Some(part.to_string()), "--snap")?);
                 }
             }
+            "--tag-audit" => self.tag_audit = TagAuditMode::Report,
+            "--tag-audit-strict" => self.tag_audit = TagAuditMode::Strict,
             "--view" => match rest.next().as_deref() {
                 Some("conus") => self.chicago = false,
                 Some("chicago") => self.chicago = true,
@@ -127,6 +144,8 @@ pub struct ClipConfig {
     pub heap: bool,
     /// Print the stage-time table after the report (`--stages`).
     pub stages: bool,
+    /// Check every drawn data block against the recorded reports (`--tag-audit`); needs `render`.
+    pub tag_audit: TagAuditMode,
 }
 
 /// Groups receipt-ordered events into one-second cutoffs and ticks the empty seconds between.
@@ -274,6 +293,16 @@ pub struct ClipRun {
     pub memory: Option<MemoryReport>,
     /// The by-mapping resident report, when `--heap` asked for it.
     pub heap: Option<String>,
+    /// The tag association audit, when `--tag-audit` asked for it.
+    pub tag_audit: Option<TagAuditOutcome>,
+}
+
+/// What the tag association audit found. A7.2: cold struct.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagAuditOutcome {
+    pub report: String,
+    /// Findings over every class.
+    pub total: u64,
 }
 
 fn write_ppm(path: &Path, runtime: &RegionalRuntime) -> Result<(), String> {
@@ -333,6 +362,14 @@ struct Stepper<'a> {
     started: Instant,
     sampler: Option<MemorySampler>,
     heap: Option<HeapSampler>,
+    audit: Option<TagAudit>,
+}
+
+/// The recorded reports so far and what the drawn frames have been checked for.
+#[derive(Default)]
+struct TagAudit {
+    book: Book,
+    audit: Audit,
 }
 
 impl Stepper<'_> {
@@ -349,6 +386,11 @@ impl Stepper<'_> {
         }
         if events.is_empty() {
             self.totals.empty_ticks += 1;
+        }
+        if let Some(tag) = self.audit.as_mut() {
+            for event in &events {
+                tag.book.note(event);
+            }
         }
         let batch = ReceiptBatch {
             receipt_ns,
@@ -386,6 +428,12 @@ impl Stepper<'_> {
         if let Some(heap) = self.heap.as_mut() {
             let runtime = &self.runtime;
             heap.sample(|| crate::scale_memory::heap_spans(runtime, Some(&frame)));
+        }
+        if let Some(tag) = self.audit.as_mut() {
+            let (drawn, leaders) = regional_drawn_blocks(&self.runtime)
+                .ok_or_else(|| format!("second {second}: the tag audit has no drawn frame"))?;
+            tag.audit
+                .frame(frame.surveillance.time_ns, &drawn, &leaders, &tag.book);
         }
         let busiest = self.record(&frame, sample, second);
         self.snapshots(second, index, busiest)
@@ -453,6 +501,9 @@ pub fn run_clip_events(
     if let Some(nm) = config.range_nm {
         view.range_nm = f64::from(nm);
     }
+    if config.tag_audit != TagAuditMode::Off && !config.render {
+        return Err("--tag-audit needs --render: the audit reads the drawn blocks".to_string());
+    }
     let runtime = new_runtime(view, profile, config.msaw)?;
     if let Some(out) = &config.out {
         fs::create_dir_all(out).map_err(|e| e.to_string())?;
@@ -464,6 +515,7 @@ pub fn run_clip_events(
         totals: ClipTotals::default(),
         started,
         heap: config.heap.then(HeapSampler::new),
+        audit: (config.tag_audit != TagAuditMode::Off).then(TagAudit::default),
         sampler: config.memory.then(|| {
             let mut sampler = MemorySampler::new();
             sampler.stage("after the runtime is built");
@@ -496,6 +548,7 @@ pub fn run_clip_events(
         None => None,
     };
     let totals = stepper.totals;
+    let tag_audit = stepper.audit.take();
     let result = RunResult {
         config: RunConfig {
             load: LoadSpec {
@@ -523,6 +576,10 @@ pub fn run_clip_events(
         summary,
         memory,
         heap,
+        tag_audit: tag_audit.map(|t| TagAuditOutcome {
+            report: t.audit.report(&t.book),
+            total: t.audit.total(),
+        }),
     })
 }
 
@@ -696,6 +753,23 @@ pub fn clip_report(run: &ClipRun, config: &ClipConfig) -> String {
     out
 }
 
+/// Adds the tag association report to `text`; in strict mode a finding makes it the error.
+fn append_tag_audit(
+    text: &mut String,
+    audit: Option<&TagAuditOutcome>,
+    config: &ClipConfig,
+) -> Result<(), String> {
+    let Some(audit) = audit else { return Ok(()) };
+    text.push_str(&audit.report);
+    if audit.total > 0 && config.tag_audit == TagAuditMode::Strict {
+        return Err(format!(
+            "{text}tag association: {} findings, the strict audit fails the run",
+            audit.total
+        ));
+    }
+    Ok(())
+}
+
 /// Runs the clip and returns its report, writing `frames.csv` beside the frames when `--out`
 /// is given.
 pub fn run_clip_report(config: &ClipConfig, clip: &Path) -> Result<String, String> {
@@ -713,6 +787,7 @@ pub fn run_clip_report(config: &ClipConfig, clip: &Path) -> Result<String, Strin
     if config.stages {
         text.push_str(&crate::scale_stages::stage_table(&run.result));
     }
+    append_tag_audit(&mut text, run.tag_audit.as_ref(), config)?;
     if let Some(heap) = &run.heap {
         text.push_str(heap);
     }
@@ -764,6 +839,7 @@ mod tests {
             memory: false,
             heap: false,
             stages: false,
+            tag_audit: TagAuditMode::Off,
         }
     }
 
@@ -899,6 +975,27 @@ mod tests {
         assert_eq!(ClipArgs::default(), parse(&[]).unwrap().0);
         let (viewed, _) = parse(&["--view", "chicago", "--view", "conus"]).unwrap();
         assert!(!viewed.chicago);
+    }
+
+    // REQ: OA-REG-085
+    #[test]
+    fn the_tag_audit_flags_set_their_mode_and_the_last_one_wins() {
+        assert_eq!(parse(&[]).unwrap().0.tag_audit, TagAuditMode::Off);
+        assert_eq!(
+            parse(&["--tag-audit"]).unwrap().0.tag_audit,
+            TagAuditMode::Report
+        );
+        assert_eq!(
+            parse(&["--tag-audit-strict"]).unwrap().0.tag_audit,
+            TagAuditMode::Strict
+        );
+        assert_eq!(
+            parse(&["--tag-audit-strict", "--tag-audit"])
+                .unwrap()
+                .0
+                .tag_audit,
+            TagAuditMode::Report
+        );
     }
 
     // REQ: OA-REG-069
@@ -1335,6 +1432,51 @@ mod tests {
         assert!(!out.join("busiest.ppm").exists());
         assert_eq!(run.totals.snapped, vec![1]);
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    // The audit reads drawn blocks, so it refuses an analysis-only run; on a drawn run it checks
+    // every frame, and the strict mode fails the run on a finding while the report mode does not.
+    // REQ: OA-REG-085
+    #[test]
+    fn the_tag_audit_needs_a_drawn_run_and_strict_fails_on_a_finding() {
+        let mut off_screen = config();
+        off_screen.tag_audit = TagAuditMode::Report;
+        let refused = run_clip_events(&off_screen, feed_seconds(&[1, 2])).err();
+        assert_eq!(
+            refused,
+            Some("--tag-audit needs --render: the audit reads the drawn blocks".to_string())
+        );
+        let mut drawn = config();
+        drawn.render = true;
+        drawn.tag_audit = TagAuditMode::Report;
+        static SECONDS: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+        let run = run_clip_events(&drawn, feed_seconds(&SECONDS)).unwrap();
+        let outcome = run.tag_audit.as_ref().expect("an audit");
+        assert!(
+            outcome.report.starts_with("tag association: 8 frames, "),
+            "{}",
+            outcome.report
+        );
+        assert!(outcome.report.contains("drift: "), "{}", outcome.report);
+        let text = run_report_of(&run, &drawn);
+        assert!(text.is_ok());
+        // The same run with a finding forced into the outcome fails in strict mode only.
+        let mut found = run;
+        found.tag_audit = Some(TagAuditOutcome {
+            report: "tag association: x\n".to_string(),
+            total: 2,
+        });
+        drawn.tag_audit = TagAuditMode::Strict;
+        let failed = run_report_of(&found, &drawn).unwrap_err();
+        assert!(failed.ends_with("tag association: 2 findings, the strict audit fails the run"));
+        drawn.tag_audit = TagAuditMode::Report;
+        assert!(run_report_of(&found, &drawn).is_ok());
+    }
+
+    fn run_report_of(run: &ClipRun, config: &ClipConfig) -> Result<String, String> {
+        let mut text = clip_report(run, config);
+        append_tag_audit(&mut text, run.tag_audit.as_ref(), config)?;
+        Ok(text)
     }
 
     // REQ: OA-REG-069

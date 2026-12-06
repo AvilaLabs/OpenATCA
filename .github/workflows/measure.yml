@@ -52,11 +52,19 @@ on:
         description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000'
         required: false
         default: ''
+      tag_audit:
+        description: Instead of the memory measurement, draw the real recorded hour and count misassociations, swaps and drift of its data blocks (row w2-54)
+        type: boolean
+        default: false
+      pictures:
+        description: Instead of the memory measurement, draw the real recorded hour at 150 NM around Chicago and at 1600 NM and keep the busiest frame of each as a picture
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole }}
+    if: ${{ !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.tag_audit && !inputs.pictures }}
     strategy:
       fail-fast: false
       matrix:
@@ -367,6 +375,137 @@ jobs:
               echo '```'
             } | tee -a "$GITHUB_STEP_SUMMARY"
           done
+
+  # Row w2-54: the real recorded hour drawn through the session, every displayed block checked against the
+  # recorded reports (OA-REG-082). Report mode: the counts and five examples per class, never a failure.
+  tag-audit:
+    if: ${{ inputs.tag_audit }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Count the tag association findings of the drawn hour
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v target/release/regional-scale-load --clip "$CLIP" --render --tag-audit --out "$RUNNER_TEMP/tag-frames" \
+            > "$RUNNER_TEMP/tag.out" 2> "$RUNNER_TEMP/tag.err"
+          wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/tag.err" | awk '{print $NF}')
+          {
+            echo "tag association audit, wall $wall"
+            echo '```'
+            sed -n '/^tag association:/,$p' "$RUNNER_TEMP/tag.out"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Picture of the busiest frame
+        run: |
+          python3 - "$RUNNER_TEMP/tag-frames/busiest.ppm" "$RUNNER_TEMP/tag-busiest.png" <<'PY'
+          import sys, zlib, struct
+          data = open(sys.argv[1], 'rb').read()
+          parts = data.split(b'\n', 3)
+          width, height = map(int, parts[1].split())
+          pixels = parts[3]
+          rows = b''.join(b'\x00' + pixels[y * width * 3:(y + 1) * width * 3] for y in range(height))
+          def chunk(kind, body):
+              return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xffffffff)
+          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows, 9)) + chunk(b'IEND', b'')
+          open(sys.argv[2], 'wb').write(png)
+          PY
+      - name: Keep the picture
+        # actions/upload-artifact v7.0.2, pinned to its verified upstream commit.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tag-audit-busiest-frame
+          path: ${{ runner.temp }}/tag-busiest.png
+
+  pictures:
+    if: ${{ inputs.pictures }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Draw the hour and keep the busiest frame of each view
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          draw() {
+            name="$1"; shift
+            target/release/regional-scale-load --clip "$CLIP" --render --out "$RUNNER_TEMP/frames-$name" "$@" > "$RUNNER_TEMP/$name.out"
+            python3 - "$RUNNER_TEMP/frames-$name/busiest.ppm" "$RUNNER_TEMP/pictures/$name.png" <<'PY'
+          import os, sys, zlib, struct
+          data = open(sys.argv[1], 'rb').read()
+          parts = data.split(b'\n', 3)
+          width, height = map(int, parts[1].split())
+          pixels = parts[3]
+          rows = b''.join(b'\x00' + pixels[y * width * 3:(y + 1) * width * 3] for y in range(height))
+          def chunk(kind, body):
+              return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xffffffff)
+          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows, 9)) + chunk(b'IEND', b'')
+          os.makedirs(os.path.dirname(sys.argv[2]), exist_ok=True)
+          open(sys.argv[2], 'wb').write(png)
+          PY
+          }
+          draw chicago-150nm --view chicago --range 150
+          draw conus-1600nm --view conus
+      - name: Keep the pictures
+        # actions/upload-artifact v7.0.2, pinned to its verified upstream commit.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: busiest-frames
+          path: ${{ runner.temp }}/pictures/
 
   # A/B timing of two commits on one runner. Both are built here, then run interleaved (base, head,
   # base, head, ...) on the drawn busiest minute of the real recorded hour, so a slow or fast

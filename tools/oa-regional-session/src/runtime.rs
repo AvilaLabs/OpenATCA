@@ -4317,6 +4317,20 @@ pub fn regional_pixels(runtime: &RegionalRuntime) -> Result<&[u8], String> {
     surveillance::surveillance_pixels(&runtime.surveillance)
 }
 
+/// What the last frame drew for every displayed target and its leader lines, for the tag
+/// association audit (OA-REG-085); none when the scope is not drawn or the session failed.
+pub fn regional_drawn_blocks(
+    runtime: &RegionalRuntime,
+) -> Option<(
+    Vec<surveillance::tag_audit::Drawn>,
+    Vec<surveillance::tag_audit::Leader>,
+)> {
+    if runtime.failed {
+        return None;
+    }
+    surveillance::tag_audit::drawn_blocks(&runtime.surveillance)
+}
+
 pub fn regional_frame_spec(
     runtime: &RegionalRuntime,
 ) -> Result<oa_display::raster::FrameSpec, String> {

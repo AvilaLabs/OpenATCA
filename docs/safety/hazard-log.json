@@ -4569,6 +4569,12 @@
       "rationale": "This measures the nuisance rate of conflict alert and terrain warning on a recorded hour, reads the frames only and changes nothing the session presents, so it has no direct runtime control effect.",
       "register_clause": "`regional-nuisance --clip FILE [--msaw]` runs the clip through the regional runtime with conflict alert on a synthetic preset (5 NM and 1,000 ft everywhere, 3 NM and 1,000 ft below 10,000 ft in a box of 0.5 degree by 0.6 degree around each of 30 airports, whose reference points are those of FAA NASR `APT_BASE.csv`, 28-day cycle effective 29 October 2026; the volumes and minima are invented for the measurement, not an FAA adaptation) and, with `--msaw`, the synthetic terrain floor, and prints after the report every conflict alert and terrain warning of the run: the count, the rate per hour per 100 aircraft, the duration distribution, the alerts under 3 s and the alerts raised within 120 s of the clearing of the previous one for the same pair or aircraft, each by class. The classes are judged on the last recorded report of each aircraft, not on the tracker, and the table prints every class rule. It changes nothing the session presents. The `nuisance` input of `.github/workflows/measure.yml` runs it on the real recorded hour; it is a report and gates nothing."
       },
+    {
+      "id": "OA-REG-085",
+      "function": "offline_encounter_and_migration_evaluation",
+      "register_clause": "`regional-scale-load --clip FILE --render --tag-audit` (`--tag-audit-strict` fails the run on any finding) checks every displayed target of every drawn frame against the recorded ADS-B reports: misassociation (the block's identity row names another aircraft, the target lies away from where its own address's newest report puts the aircraft, or the address has no report), swap (two blocks exchange identities or positions) and drift (the block is detached from its symbol, or shows a callsign its address reported earlier and not in its newest report). It prints the block-frames and distinct addresses per class and five examples of each.",
+      "rationale": "Measurement tooling: a non-safety assessment. It reads the drawn frame and the input reports after the frame is built, changes no frame, hash or decision, and only counts how often a block is not on the aircraft it names; the data block itself is the product of OA-DSP-100 and the tracker."
+    },
       {
       "id": "OA-PPB-010",
       "function": "synthetic_truth_and_offline_scoring",

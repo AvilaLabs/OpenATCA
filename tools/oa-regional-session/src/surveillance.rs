@@ -40,16 +40,21 @@ use oa_scope_replay::frame::{
     ReplayConfig, ReplaySafety,
 };
 use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
-use oa_scope_replay::store::{store_add_output, store_drop_unused, store_finish, store_reset};
+use oa_scope_replay::store::{
+    callsigns_remove, callsigns_set, store_add_output, store_drop_unused, store_finish, store_reset,
+};
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
-    output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_live_iter,
-    tracker_new, tracker_newest_update_ns, tracker_stats, tracker_update, Measurement, OutRow,
-    TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG, M_HAS_VEL, M_LOW_QUALITY, NONE_I32,
-    NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
+    output_clear, output_new, r95_m_of, tracker_advance, tracker_counts, tracker_last_update_ns,
+    tracker_live_iter, tracker_new, tracker_newest_update_ns, tracker_stats, tracker_update,
+    Measurement, OutRow, TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG, M_HAS_VEL,
+    M_LOW_QUALITY, NONE_I32, NO_IDENT, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
+    O_UNCERTAIN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
+
+pub mod tag_audit;
 
 /// The largest aircraft key: 24 address bits plus the non-ICAO bit 24 (`oa_adsb::NON_ICAO`). An
 /// anonymous address is tracked under its own key, never equal to an ICAO address.
@@ -447,6 +452,9 @@ pub struct Surveillance {
     tracks_dropped_in_outage: u64,
     baro_table_full: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
+    /// The callsign each track last reported, as the scope's targets read it: `track_callsigns`
+    /// as a table, kept with it by [`track_callsign_set`] and [`track_callsign_drop`].
+    scope_callsigns: Callsigns,
     /// The altitude conformance memory of each track with an assigned or interim altitude, by
     /// address and never more than the profile's track capacity; an entry goes with its track, so
     /// a slot the tracker reuses starts from nothing.
@@ -960,6 +968,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
         track_callsigns: source.track_callsigns.clone(),
+        scope_callsigns: source.scope_callsigns.clone(),
         alt_conform: source.alt_conform.clone(),
         alt_raised: source.alt_raised.clone(),
         notice_alt: source.notice_alt.clone(),
@@ -1751,17 +1760,22 @@ fn msaw_input_altitude_ft(predicted_ft: f32, measured_ft: i32) -> f32 {
 
 fn prune_track_callsigns(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns: i64) {
     let max_age_ns = s.tracker_drop_after_ns;
+    let table = &mut s.scope_callsigns;
     s.track_callsigns.retain(|address, evidence| {
-        let Ok(index) = tracks.binary_search_by_key(address, |track| track.address) else {
-            return false;
-        };
-        let Some(track) = tracks.get(index) else {
-            return false;
-        };
-        evidence.source_ns == track.newest_source_ns
-            && now_ns
-                .checked_sub(evidence.source_ns)
-                .is_some_and(|age| age >= 0 && age <= max_age_ns)
+        let kept = tracks
+            .binary_search_by_key(address, |track| track.address)
+            .ok()
+            .and_then(|index| tracks.get(index))
+            .is_some_and(|track| {
+                evidence.source_ns == track.newest_source_ns
+                    && now_ns
+                        .checked_sub(evidence.source_ns)
+                        .is_some_and(|age| age >= 0 && age <= max_age_ns)
+            });
+        if !kept {
+            callsigns_remove(table, *address);
+        }
+        kept
     });
 }
 
@@ -2059,6 +2073,7 @@ pub fn surveillance_new_with_profile_and_ca(
         tracks_dropped_in_outage: 0,
         baro_table_full: 0,
         track_callsigns: BTreeMap::new(),
+        scope_callsigns: Callsigns::default(),
         alt_conform: BTreeMap::new(),
         alt_raised: BTreeMap::new(),
         notice_alt: Vec::new(),
@@ -3127,6 +3142,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 s.first_reports.clear();
                 s.baro_seen.clear();
                 s.track_callsigns.clear();
+                s.scope_callsigns = Callsigns::default();
                 s.alt_conform.clear();
                 s.ground_transitions.clear();
             } else if after.started > before.started
@@ -3136,7 +3152,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 || after.refiltered > before.refiltered
             {
                 s.baro_seen.remove(&event.identity.aircraft_address);
-                s.track_callsigns.remove(&event.identity.aircraft_address);
+                track_callsign_drop(s, event.identity.aircraft_address);
                 s.alt_conform.remove(&event.identity.aircraft_address);
             }
             update_position_causality(
@@ -3160,7 +3176,12 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                     s.track_measurement_seen_ns = Some(accepted);
                 }
                 s.track_down = false;
-                if accepted == event.source_ns {
+                // The report is the track's newest when the track's own newest update is its time;
+                // the tracker's newest of all is the newest of other tracks too, which reports of
+                // other aircraft arriving out of source order make later than this one.
+                if tracker_last_update_ns(&s.tracker, event.identity.aircraft_address)
+                    == Some(event.source_ns)
+                {
                     if let Some(callsign) = track_callsign {
                         let address = event.identity.aircraft_address;
                         let conflicts = s
@@ -3168,11 +3189,12 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                             .get(&address)
                             .is_some_and(|prior| prior.callsign != callsign);
                         if conflicts {
-                            s.track_callsigns.remove(&address);
+                            track_callsign_drop(s, address);
                         } else if s.track_callsigns.len() < s.profile.max_tracks
                             || s.track_callsigns.contains_key(&address)
                         {
-                            s.track_callsigns.insert(
+                            track_callsign_set(
+                                s,
                                 address,
                                 TrackCallsignEvidence {
                                     callsign,
@@ -3181,7 +3203,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                             );
                         }
                     } else {
-                        s.track_callsigns.remove(&event.identity.aircraft_address);
+                        track_callsign_drop(s, event.identity.aircraft_address);
                     }
                 }
                 if let (Some(alt_ft), true) =
@@ -4656,6 +4678,19 @@ fn check_displayed_tracks_scan(
     Ok(())
 }
 
+/// Holds `evidence` as the callsign of `address`, in the session's evidence and in the table the
+/// scope's targets read, so a block shows the callsign its address last reported.
+fn track_callsign_set(s: &mut Surveillance, address: u32, evidence: TrackCallsignEvidence) {
+    s.track_callsigns.insert(address, evidence);
+    callsigns_set(&mut s.scope_callsigns, address, evidence.callsign);
+}
+
+/// Forgets the callsign of `address` from both: its block shows the address again.
+fn track_callsign_drop(s: &mut Surveillance, address: u32) {
+    s.track_callsigns.remove(&address);
+    callsigns_remove(&mut s.scope_callsigns, address);
+}
+
 /// The scope frame of the observed tracks: the targets of `store`, the safety layer, the
 /// ownership line and the `ALT` tags of the frame's altitude deviations.
 fn build_scope(
@@ -4666,7 +4701,7 @@ fn build_scope(
     ca_inhibited: &[u32],
 ) -> Result<oa_scope_replay::frame::FrameInfo, String> {
     let prepare_mark = stage_clock::enter(Stage::ScopePrepare);
-    let convert = replay_prepare(&mut s.scope, store, &Callsigns::default(), context.time_ns);
+    let convert = replay_prepare(&mut s.scope, store, &s.scope_callsigns, context.time_ns);
     stage_clock::leave(prepare_mark);
     let marks_mark = stage_clock::enter(Stage::ScopeMarks);
     let mut scene = std::mem::take(&mut s.scene_scratch);
@@ -7509,6 +7544,266 @@ fn block_size(group: &BlockGroup) -> (i32, i32) {
     )
 }
 
+/// A block's leader line starts this far from its symbol centre (the traffic build's leader start),
+/// pixels.
+const LEADER_START_FROM_SYMBOL_PX: f64 = 8.0;
+
+/// The leader line row of each block of the pass, by the block's first text row, in that order;
+/// from what the traffic build recorded, made when the first block of the pass is joined.
+fn leader_rows(pass: &BlockPass<'_>) -> Vec<(u32, u32)> {
+    let mut rows = Vec::with_capacity(pass.targets.addr.len());
+    for index in 0..pass.targets.addr.len() {
+        if let (Some((start, _)), Some(line)) = (
+            block_span(pass.spans, index),
+            oa_display::core::traffic::block_leader(pass.spans, index),
+        ) {
+            if let (Ok(start), Ok(line)) = (u32::try_from(start), u32::try_from(line)) {
+                rows.push((start, line));
+            }
+        }
+    }
+    if !rows
+        .windows(2)
+        .all(|pair| matches!(pair, [a, b] if a.0 < b.0))
+    {
+        rows.sort_unstable_by_key(|&(start, _)| start);
+    }
+    rows
+}
+
+/// The longest leader line, as the distance from a symbol's centre to the nearest point of its
+/// block, pixels. Our own limit: no public STARS or ERAM document gives one. It is 160 px, sixteen
+/// times the 10 px text height of a data block ([`oa_display::core::traffic::BLOCK_SIZE`]), eleven
+/// row pitches: the second ring of places the declutter tries, so the diagonal places of that ring
+/// and the outer ring (226 px and more) are out. A block that can only be placed farther away is
+/// not placed.
+pub(crate) const MAX_LEADER_PX: i32 = 160;
+
+/// Where the line of a block the declutter hid is parked: off the frame, where nothing is drawn.
+const PARKED_LINE: (i32, i32) = (-16 * 16, -16 * 16);
+
+/// The block of `choice`, or no place when it lies beyond [`MAX_LEADER_PX`] of the symbol at `center`.
+fn within_leader_cap(choice: BlockChoice, center: (i32, i32)) -> BlockChoice {
+    let bounds = match choice {
+        BlockChoice::Whole(bounds) => bounds,
+        BlockChoice::Shortened(reduced) => reduced.bounds,
+        BlockChoice::NotPlaced => return choice,
+    };
+    let gap = |p: i32, lo: i32, hi: i32| f64::from((lo * 16 - p).max(p - hi * 16).max(0));
+    let far = oa_math::hypot(
+        gap(center.0, bounds.x0, bounds.x1),
+        gap(center.1, bounds.y0, bounds.y1),
+    ) / 16.0;
+    if far > f64::from(MAX_LEADER_PX) {
+        BlockChoice::NotPlaced
+    } else {
+        choice
+    }
+}
+
+/// Takes the leader line of a block the declutter hid off the frame, so that no line leads to
+/// nothing.
+fn park_leader(
+    list: &mut DisplayList,
+    rows: &mut Option<Vec<(u32, u32)>>,
+    pass: &BlockPass<'_>,
+    group: &BlockGroup,
+) {
+    let rows = rows.get_or_insert_with(|| leader_rows(pass));
+    let Some(row) = rows
+        .binary_search_by_key(&group.start, |&(start, _)| start)
+        .ok()
+        .and_then(|at| rows.get(at))
+        .map(|&(_, line)| line as usize)
+    else {
+        return;
+    };
+    for (column, value) in [
+        (&mut list.lines.x0, PARKED_LINE.0),
+        (&mut list.lines.y0, PARKED_LINE.1),
+        (&mut list.lines.x1, PARKED_LINE.0),
+        (&mut list.lines.y1, PARKED_LINE.1),
+    ] {
+        if let Some(slot) = column.get_mut(row) {
+            *slot = value;
+        }
+    }
+}
+
+/// How near a leader line's end is to its block's box without being moved, pixels.
+const LEADER_END_REACH_PX: f64 = 8.0;
+
+/// After a block moved or lost rows, or when its leader line does not end at it, runs its leader
+/// line from the symbol to the block: it starts at the
+/// leader's start distance from the symbol centre on the way to the nearest point of the block's
+/// box and ends there. A block within that distance of its symbol needs no line, so the line is
+/// drawn at that point with no length. A block the traffic build drew with no leader line (it sat on
+/// its symbol) is given one when it moves away, unless an earlier pass of the frame already did.
+fn reattach_leader(
+    list: &mut DisplayList,
+    rows: &mut Option<Vec<(u32, u32)>>,
+    pass: &BlockPass<'_>,
+    group: &BlockGroup,
+    (moved, changed): (TextBounds, bool),
+) {
+    let rows = rows.get_or_insert_with(|| leader_rows(pass));
+    let (cx, cy) = group.center;
+    let near = (
+        cx.clamp(moved.x0 * 16, moved.x1 * 16),
+        cy.clamp(moved.y0 * 16, moved.y1 * 16),
+    );
+    let (dx, dy) = (f64::from(near.0 - cx), f64::from(near.1 - cy));
+    let length = oa_math::hypot(dx, dy);
+    let start_16 = LEADER_START_FROM_SYMBOL_PX * 16.0;
+    let from = if length <= start_16 {
+        near
+    } else {
+        let k = start_16 / length;
+        (
+            cx + oa_ieee::round(dx * k) as i32,
+            cy + oa_ieee::round(dy * k) as i32,
+        )
+    };
+    let found = rows
+        .binary_search_by_key(&group.start, |&(start, _)| start)
+        .ok()
+        .and_then(|at| rows.get(at))
+        .map(|&(_, line)| line as usize);
+    let Some(row) = found else {
+        if length > start_16 && changed {
+            join_unled_block(list, group, (from, near));
+        }
+        return;
+    };
+    // A block left where it was drawn keeps its leader line when that ends at it.
+    if !changed {
+        let end = list.lines.x1.get(row).zip(list.lines.y1.get(row));
+        let gap = |p: i32, lo: i32, hi: i32| f64::from((lo * 16 - p).max(p - hi * 16).max(0));
+        if end.is_some_and(|(&x, &y)| {
+            oa_math::hypot(gap(x, moved.x0, moved.x1), gap(y, moved.y0, moved.y1)) / 16.0
+                <= LEADER_END_REACH_PX
+        }) {
+            return;
+        }
+    }
+    for (column, value) in [
+        (&mut list.lines.x0, from.0),
+        (&mut list.lines.y0, from.1),
+        (&mut list.lines.x1, near.0),
+        (&mut list.lines.y1, near.1),
+    ] {
+        if let Some(slot) = column.get_mut(row) {
+            *slot = value;
+        }
+    }
+}
+
+/// Joins the leader line of each target drawn with its alert tags alone (the declutter places no
+/// block for it, but the tag row sits above the place its leader line ends at) to that row.
+fn join_tag_only_blocks(
+    list: &mut DisplayList,
+    pass: &BlockPass<'_>,
+    leaders: &mut Option<Vec<(u32, u32)>>,
+) -> Result<(), String> {
+    if pass.symbol_only.is_empty() {
+        return Ok(());
+    }
+    for (index, &address) in pass.targets.addr.iter().enumerate() {
+        if pass.symbol_only.binary_search(&address).is_err() {
+            continue;
+        }
+        let (Some((start, rows)), Some(&lat), Some(&lon)) = (
+            block_span(pass.spans, index),
+            pass.targets.lat_e7.get(index),
+            pass.targets.lon_e7.get(index),
+        ) else {
+            continue;
+        };
+        let end = start + rows;
+        let Some(center) = project(pass.projection, lat, lon) else {
+            continue;
+        };
+        if end > list.texts.x.len() {
+            continue;
+        }
+        let bounds = block_bounds(list, start, end)?;
+        let group = BlockGroup {
+            address,
+            start: u32::try_from(start).map_err(|_| "tag row start exceeds u32")?,
+            end: u32::try_from(end).map_err(|_| "tag row end exceeds u32")?,
+            center,
+            original: bounds,
+            original_lengths: [0; MAX_BLOCK_LINES],
+            taken_by: 0,
+        };
+        reattach_leader(list, leaders, pass, &group, (bounds, false));
+    }
+    Ok(())
+}
+
+/// How many of the newest lines [`join_unled_block`] looks through for the line an earlier pass drew.
+const UNLED_LEADER_LOOKBACK: usize = 64;
+
+/// Draws the leader line `(from, to)` of a block that had none, or moves the one an earlier pass of
+/// the frame drew for it (the newest lines that start where this block's leader would, and that
+/// end on the box it had). No room in the list leaves the block without one.
+fn join_unled_block(
+    list: &mut DisplayList,
+    group: &BlockGroup,
+    (from, to): ((i32, i32), (i32, i32)),
+) {
+    let (cx, cy) = group.center;
+    let b = group.original;
+    let was_to = (
+        cx.clamp(b.x0 * 16, b.x1 * 16),
+        cy.clamp(b.y0 * 16, b.y1 * 16),
+    );
+    let newest = list.lines.x0.len();
+    let drawn_before = (newest.saturating_sub(UNLED_LEADER_LOOKBACK)..newest)
+        .rev()
+        .find(|&row| {
+            let at = |column: &Vec<i32>| column.get(row).copied();
+            list.lines.layer.get(row) == Some(&oa_display::core::traffic::LAYER_LEADER)
+                && at(&list.lines.x1) == Some(was_to.0)
+                && at(&list.lines.y1) == Some(was_to.1)
+                && at(&list.lines.x0)
+                    .zip(at(&list.lines.y0))
+                    .is_some_and(|(x, y)| {
+                        let out = oa_math::hypot(f64::from(x - cx), f64::from(y - cy)) / 16.0;
+                        (out - LEADER_START_FROM_SYMBOL_PX).abs() <= 1.0
+                    })
+        });
+    match drawn_before {
+        Some(row) => {
+            for (column, value) in [
+                (&mut list.lines.x0, from.0),
+                (&mut list.lines.y0, from.1),
+                (&mut list.lines.x1, to.0),
+                (&mut list.lines.y1, to.1),
+            ] {
+                if let Some(slot) = column.get_mut(row) {
+                    *slot = value;
+                }
+            }
+        }
+        None => {
+            let ink = (group.start..group.end)
+                .rev()
+                .find_map(|row| list.texts.colour.get(row as usize).copied());
+            if let Some(ink) = ink {
+                // Only a list with no room for the line refuses it, and the block then stays as it was.
+                let _ = oa_display::list::push_line(
+                    list,
+                    from,
+                    to,
+                    ink,
+                    oa_display::core::traffic::LAYER_LEADER,
+                );
+            }
+        }
+    }
+}
+
 fn declutter_blocks(
     list: &mut DisplayList,
     pass: &BlockPass<'_>,
@@ -7548,6 +7843,7 @@ fn declutter_blocks(
     masks.reserve(groups.len());
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
+    let mut leaders: Option<Vec<(u32, u32)>> = None;
     begin_counts(counts, grid);
     #[cfg(test)]
     let mut grid_dead_reused = 0usize;
@@ -7605,6 +7901,7 @@ fn declutter_blocks(
             pass_counts.scored_probes += scored;
             chosen
         };
+        let choice = within_leader_cap(choice, group.center);
         let updated = match choice {
             BlockChoice::Whole(chosen) | BlockChoice::Shortened(Reduced { bounds: chosen, .. }) => {
                 move_block_rows(list, &group, chosen)?;
@@ -7619,6 +7916,9 @@ fn declutter_blocks(
                         .ok_or("shortened data block count overflow")?;
                 }
                 let bounds = block_bounds(list, start, shown_end)?;
+                // A shortened block keeps its place but loses rows, so its box ends nearer the symbol.
+                let moved = chosen != group.original || matches!(choice, BlockChoice::Shortened(_));
+                reattach_leader(list, &mut leaders, pass, &group, (bounds, moved));
                 yielded = yielded
                     .checked_add(yield_map_labels_in_bounds(
                         list,
@@ -7640,6 +7940,7 @@ fn declutter_blocks(
                     counts.unplaced_marks.push(group.center);
                 }
                 hide_block_rows_from(list, &group, 0)?;
+                park_leader(list, &mut leaders, pass, &group);
                 counts.not_placed = counts
                     .not_placed
                     .checked_add(1)
@@ -7653,6 +7954,7 @@ fn declutter_blocks(
             ..group
         });
     }
+    join_tag_only_blocks(list, pass, &mut leaders)?;
     let updated_groups_len = updated_groups.len();
     *cached_groups = updated_groups;
     grid.spare_placed = std::mem::replace(&mut grid.prev_placed, placed);
@@ -11845,6 +12147,53 @@ mod tests {
         Ok(())
     }
 
+    // A report is judged against its own track's newest update, not the newest of every track:
+    // reports of other aircraft arrive with later source times, and the callsign of a report that
+    // is its track's newest is still taken (and one without a callsign still removes it), so a
+    // block shows what its address last reported.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_callsign_is_taken_from_the_tracks_newest_report_when_other_tracks_are_ahead(
+    ) -> Result<(), String> {
+        let mut s = surveillance_new_with_profile(
+            test_model(),
+            test_config(100.0),
+            DEFAULT_SURVEILLANCE_PROFILE,
+        )?;
+        let (a, b) = (0x123456, 0x654321);
+        let mut seq = 0;
+        let mut send =
+            |s: &mut Surveillance, source_s: i64, address, callsign| -> Result<(), String> {
+                seq += 1;
+                let receipt = (20 + seq) * SECOND_NS;
+                surveillance_begin(s, receipt)?;
+                let mut event = position(receipt, source_s * SECOND_NS, address, seq as u64);
+                if let EventKind::Position { track_callsign, .. } = &mut event.kind {
+                    *track_callsign = callsign;
+                }
+                surveillance_event(s, &event)?;
+                finish_with_call_sign_evidence(s).map(|_| ())
+            };
+        send(&mut s, 11, a, Some(*b"UAL111\0\0"))?;
+        send(&mut s, 12, a, Some(*b"UAL111\0\0"))?;
+        // Another aircraft's newer report puts the newest of all tracks at 20 s.
+        send(&mut s, 20, b, None)?;
+        // This aircraft's next reports are the newest of its own track and older than 20 s.
+        send(&mut s, 13, a, Some(*b"UAL222\0\0"))?;
+        assert_eq!(
+            s.track_callsigns.get(&a).map(|held| held.callsign),
+            None,
+            "a changed callsign is a conflict and removes the evidence"
+        );
+        send(&mut s, 14, a, Some(*b"UAL222\0\0"))?;
+        let held = s.track_callsigns.get(&a).copied();
+        assert_eq!(held.map(|held| held.callsign), Some(*b"UAL222\0\0"));
+        assert_eq!(held.map(|held| held.source_ns), Some(14 * SECOND_NS));
+        send(&mut s, 15, a, None)?;
+        assert!(!s.track_callsigns.contains_key(&a));
+        Ok(())
+    }
+
     // Kills a non-reclaiming fixed callsign table: a one-track profile expires the old entry,
     // frees its address, and admits fresh evidence for a replacement track.
     // REQ: OA-REG-002
@@ -12408,13 +12757,24 @@ mod tests {
             0,
             "previously yielded map labels are not counted again"
         );
-        assert_eq!(counts, BlockCounts::default());
-        let first_final = block_bounds(list, 0, 3).expect("first group survives second pass");
-        let second_final = block_bounds(list, 3, 6).expect("second group survives second pass");
+        // The symbols share a point, so the leader cap leaves room for at most the places the
+        // warning and the other block do not take; a block with none is not placed and counted.
+        let visible = |from: usize, to: usize| {
+            (from..to)
+                .any(|row| list.texts.len.get(row) != Some(&0))
+                .then(|| block_bounds(list, from, to).ok())
+                .flatten()
+        };
+        let shown = [visible(0, 3), visible(3, 6)];
+        let placed = shown.iter().flatten().count();
+        assert_eq!(counts.not_placed, 2 - placed);
         let warning = text_row_bounds(list, obstacle_start).expect("measured warning obstacle");
-        assert_eq!(overlap_area(first_final, second_final), 0);
-        assert_eq!(overlap_area(first_final, warning), 0);
-        assert_eq!(overlap_area(second_final, warning), 0);
+        for block in shown.iter().flatten() {
+            assert_eq!(overlap_area(*block, warning), 0);
+        }
+        if let [Some(first_final), Some(second_final)] = shown {
+            assert_eq!(overlap_area(first_final, second_final), 0);
+        }
     }
 
     // Derivation: one target at the view centre draws its block beside the symbol. A row of the
@@ -12517,7 +12877,9 @@ mod tests {
         // The furniture row is the one after the block's rows.
         let (moved, overlap, not_placed, _) =
             run(Some(rest), Some((rows_after_block, rows_after_block + 1)));
-        assert_eq!((overlap, not_placed), (0, 0));
+        // Within the leader cap there is no clear place, so the block is not placed rather than
+        // drawn on the row or farther away.
+        assert_eq!((overlap, not_placed), (0, 1));
         assert_ne!(moved, rest, "the block moved off the row");
         // A range that does not hold the row is no keep-out.
         let (_, overlap, _, _) = run(
@@ -12885,18 +13247,25 @@ mod tests {
         )
         .expect("layout all visible traffic blocks");
         assert_eq!(first_yielded, 1);
-        assert_eq!(counts, BlockCounts::default());
+        // The two symbols are on one point: the second block has no place within the leader cap
+        // that the first block does not take, so it is not placed and is counted.
+        assert_eq!(
+            counts,
+            BlockCounts {
+                not_placed: 1,
+                ..BlockCounts::default()
+            }
+        );
+        let mut visible = 0;
         for group in &groups {
             let (start, end) = block_group_text_span(group).expect("cached full-block span");
             assert!(end - start >= 2, "full data block has its rendered rows");
-            for row in start..end {
-                assert_ne!(
-                    list.texts.len.get(row),
-                    Some(&0),
-                    "a safely placed full block remains visible"
-                );
-            }
+            let shown = (start..end).all(|row| list.texts.len.get(row) != Some(&0));
+            let hidden = (start..end).all(|row| list.texts.len.get(row) == Some(&0));
+            assert!(shown || hidden, "a block is placed whole or not at all");
+            visible += usize::from(shown);
         }
+        assert_eq!(visible, 1, "a safely placed full block remains visible");
         let first_after = block_bounds(&list, 0, 3).expect("first block remains");
         let second_after = block_bounds(&list, 3, 6).expect("second block remains");
         assert_eq!(overlap_area(first_after, second_after), 0);
@@ -12924,6 +13293,538 @@ mod tests {
             &mut groups,
             first_after,
         );
+    }
+
+    // Two full blocks that overlap are laid out apart; each leader line must then run from its own
+    // symbol to the block's new place (it used to stay where the block was drawn first, joined to
+    // nothing). Derivation: the leader starts 8 px from the symbol centre on the way to the block's
+    // box and ends on the box, so its end is within a pixel of the box and its start 8 px out.
+    // REQ: OA-REG-085, OA-DSP-100
+    #[test]
+    fn a_moved_block_keeps_a_leader_line_from_its_symbol_to_it() {
+        moved_blocks_are_joined_to_their_symbols(1, 2, 10_000_000);
+    }
+
+    // A block the traffic build drew on its symbol has no leader line; the declutter that moves
+    // it away gives it one, so no block is left apart from its symbol.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_block_drawn_on_its_symbol_gets_a_leader_line_when_it_moves_away() {
+        moved_blocks_are_joined_to_their_symbols(0, 0, 10_000_000);
+    }
+
+    // A target drawn with its alert tag alone (symbol only) has no block for the declutter to place,
+    // but its tag sits above the place its leader line ends at; the leader is joined to the tag.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_target_drawn_with_a_tag_alone_has_its_leader_line_end_at_the_tag() {
+        use oa_display::core::list::{list_new, ListCaps};
+        use oa_display::core::project::projection_new;
+        use oa_display::core::traffic::{
+            block_leader, build_traffic_marked, caps_add, targets_new, targets_push, traffic_caps,
+            AlertState, BlockAlertMark, BlockMarks, Target, TrafficBlockDetail, TrafficBlockPolicy,
+            TrafficGround, IDENT_UNKNOWN, NO_IDENT, NO_REACQ, NO_U16,
+        };
+        let projection = projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 104)
+            .expect("synthetic 180 NM view");
+        let mut targets = targets_new(1).expect("a target slot");
+        targets_push(
+            &mut targets,
+            &Target {
+                lat_e7: 410_000_000,
+                lon_e7: -870_000_000,
+                alt_ft: oa_display::core::traffic::NO_ALT,
+                addr: 0x123456,
+                ident_age_s: u32::MAX,
+                r95_m: f32::NAN,
+                trail: [(0, 0); oa_display::core::traffic::MAX_TRAIL],
+                callsign: [0; 8],
+                track_ddeg: NO_U16,
+                gs_dkt: NO_U16,
+                reacq_age_s: NO_REACQ,
+                meas_age_s: 0,
+                ident: NO_IDENT,
+                flags: 0,
+                vrate_fpm: 0,
+                trail_len: 0,
+                ident_state: IDENT_UNKNOWN,
+            },
+        )
+        .expect("well-formed target");
+        let style = DEFAULT_STYLE;
+        let empty = ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 0,
+            text_bytes: 0,
+        };
+        let caps = caps_add(&traffic_caps(1, &style).expect("capacity"), &empty).expect("caps");
+        let mut list = list_new(caps).expect("bounded display list");
+        let mut spans = oa_display::core::traffic::block_spans_new(1);
+        let policy = [TrafficBlockPolicy {
+            address: 0x123456,
+            detail: TrafficBlockDetail::SymbolOnly,
+            flight_callsign: None,
+            ground: TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
+            owner_unit: None,
+        }];
+        let alerts = [BlockAlertMark {
+            address: 0x123456,
+            conflict: AlertState::Acknowledged,
+            terrain: AlertState::None,
+            altitude: AlertState::None,
+            route: AlertState::None,
+        }];
+        build_traffic_marked(
+            &mut list,
+            &projection,
+            &oa_geo::wgs84(),
+            &targets,
+            &style,
+            &mut spans,
+            &BlockMarks {
+                policy: Some(&policy),
+                alerts: &alerts,
+                ..BlockMarks::default()
+            },
+        )
+        .expect("traffic render");
+        let columns = targets_columns(&targets);
+        let symbol_only = [0x123456];
+        let pass = BlockPass {
+            projection: &projection,
+            targets: &columns,
+            symbol_only: &symbol_only,
+            spans: &spans,
+            obstacle_start: None,
+            keep_out: (0, 0),
+        };
+        let (start, rows) = block_span(&spans, 0).expect("the tag row");
+        let tag = block_bounds(&list, start, start + rows).expect("tag bounds");
+        let row = block_leader(&spans, 0).expect("a leader line");
+        let gap_to_tag = |list: &DisplayList| {
+            let gap = |p: i32, lo: i32, hi: i32| f64::from((lo * 16 - p).max(p - hi * 16).max(0));
+            oa_math::hypot(
+                gap(list.lines.x1[row], tag.x0, tag.x1),
+                gap(list.lines.y1[row], tag.y0, tag.y1),
+            ) / 16.0
+        };
+        assert!(
+            gap_to_tag(&list) > 8.0,
+            "drawn first, the leader ends away from the tag"
+        );
+        join_tag_only_blocks(&mut list, &pass, &mut None).expect("joined");
+        assert!(gap_to_tag(&list) <= 1.0, "the leader ends at the tag");
+    }
+
+    // A place farther from the symbol than the leader cap is no place: the block is not placed
+    // (and so counted as not placed). The distance is from the symbol centre to the nearest point of
+    // the block, so a block 100 px away is placed and one 101 px away is not.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_place_over_the_leader_cap_is_no_place() {
+        let at = |x0: i32| TextBounds {
+            x0,
+            y0: 480,
+            x1: x0 + 60,
+            y1: 520,
+        };
+        let centre = (500 * 16, 500 * 16);
+        let kept = |choice: BlockChoice| !matches!(choice, BlockChoice::NotPlaced);
+        assert!(kept(within_leader_cap(BlockChoice::Whole(at(660)), centre)));
+        assert!(!kept(within_leader_cap(
+            BlockChoice::Whole(at(661)),
+            centre
+        )));
+        // West, north and diagonal: the nearest point decides.
+        assert!(kept(within_leader_cap(BlockChoice::Whole(at(280)), centre)));
+        assert!(!kept(within_leader_cap(
+            BlockChoice::Whole(at(279)),
+            centre
+        )));
+        let diagonal = TextBounds {
+            x0: 613,
+            y0: 613,
+            x1: 673,
+            y1: 653,
+        };
+        assert!(kept(within_leader_cap(
+            BlockChoice::Whole(diagonal),
+            centre
+        )));
+        let past = TextBounds {
+            x0: 614,
+            y0: 614,
+            ..diagonal
+        };
+        assert!(!kept(within_leader_cap(BlockChoice::Whole(past), centre)));
+        let reduced = Reduced {
+            bounds: at(661),
+            kept: 2,
+            altitude_len: 0,
+        };
+        assert!(!kept(within_leader_cap(
+            BlockChoice::Shortened(reduced),
+            centre
+        )));
+        assert!(!kept(within_leader_cap(BlockChoice::NotPlaced, centre)));
+    }
+
+    // The leader line of a block the declutter hid is taken off the frame, so no line leads to
+    // nothing, and only that block's line.
+    // REQ: OA-REG-085
+    #[test]
+    fn the_leader_line_of_a_hidden_block_is_parked_off_the_frame() {
+        use oa_display::core::list::{list_new, push_line, ListCaps};
+        use oa_display::core::traffic::{block_spans_from_rows, LAYER_LEADER};
+        let mut list = list_new(ListCaps {
+            lines: 4,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 0,
+            text_bytes: 0,
+        })
+        .expect("list");
+        for y in [10, 20] {
+            push_line(&mut list, (0, y * 16), (50 * 16, y * 16), 1, LAYER_LEADER).expect("line");
+        }
+        let spans = block_spans_from_rows(&[(7, 1), (9, 1)]);
+        let set = oa_display::core::traffic::targets_new(1).expect("set");
+        let columns = targets_columns(&set);
+        let projection = oa_display::core::project::projection_new(
+            410_000_000,
+            -870_000_000,
+            180.0,
+            800,
+            600,
+            0,
+        )
+        .expect("view");
+        let pass = BlockPass {
+            projection: &projection,
+            targets: &columns,
+            symbol_only: &[],
+            spans: &spans,
+            obstacle_start: None,
+            keep_out: (0, 0),
+        };
+        // The recorded leader rows: the first block's line is row 1, the second's is row 0.
+        let mut rows = Some(vec![(7, 1), (9, 0)]);
+        let group = BlockGroup {
+            address: 1,
+            start: 7,
+            end: 8,
+            center: (0, 0),
+            original: TextBounds {
+                x0: 0,
+                y0: 0,
+                x1: 1,
+                y1: 1,
+            },
+            original_lengths: [0; MAX_BLOCK_LINES],
+            taken_by: 0,
+        };
+        park_leader(&mut list, &mut rows, &pass, &group);
+        assert_eq!((list.lines.x0[1], list.lines.y0[1]), PARKED_LINE);
+        assert_eq!((list.lines.x1[1], list.lines.y1[1]), PARKED_LINE);
+        assert_eq!((list.lines.x0[0], list.lines.y0[0]), (0, 160));
+        assert_eq!((list.lines.x1[0], list.lines.y1[0]), (800, 160));
+        let other = BlockGroup { start: 99, ..group };
+        park_leader(&mut list, &mut rows, &pass, &other);
+        assert_eq!((list.lines.x0[0], list.lines.y0[0]), (0, 160));
+    }
+
+    // A block the declutter leaves where it was drawn is joined too when its leader line does not
+    // end at it (a block of a tag row alone is drawn with its leader ending below the row), and its
+    // leader is left alone when it does.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_block_left_in_place_gets_its_leader_line_to_end_at_it() {
+        use oa_display::core::list::{list_new, ListCaps};
+        use oa_display::core::project::projection_new;
+        use oa_display::core::traffic::{
+            block_leader, caps_add, targets_new, targets_push, traffic_caps, Target, IDENT_UNKNOWN,
+            NO_IDENT, NO_REACQ, NO_U16,
+        };
+        let projection = projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 104)
+            .expect("synthetic 180 NM view");
+        let mut targets = targets_new(1).expect("a target slot");
+        targets_push(
+            &mut targets,
+            &Target {
+                lat_e7: 410_000_000,
+                lon_e7: -870_000_000,
+                alt_ft: 20_000,
+                addr: 0x123456,
+                ident_age_s: u32::MAX,
+                r95_m: f32::NAN,
+                trail: [(0, 0); oa_display::core::traffic::MAX_TRAIL],
+                callsign: *b"UAL001\0\0",
+                track_ddeg: NO_U16,
+                gs_dkt: NO_U16,
+                reacq_age_s: NO_REACQ,
+                meas_age_s: 0,
+                ident: NO_IDENT,
+                flags: 0,
+                vrate_fpm: 0,
+                trail_len: 0,
+                ident_state: IDENT_UNKNOWN,
+            },
+        )
+        .expect("well-formed target");
+        let style = DEFAULT_STYLE;
+        let empty = ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 0,
+            text_bytes: 0,
+        };
+        let caps = caps_add(&traffic_caps(1, &style).expect("capacity"), &empty).expect("caps");
+        let mut list = list_new(caps).expect("bounded display list");
+        let mut spans = oa_display::core::traffic::block_spans_new(1);
+        oa_display::core::traffic::build_traffic_spans(
+            &mut list,
+            &projection,
+            &oa_geo::wgs84(),
+            &targets,
+            &style,
+            None,
+            &mut spans,
+        )
+        .expect("traffic render");
+        let columns = targets_columns(&targets);
+        let pass = BlockPass {
+            projection: &projection,
+            targets: &columns,
+            symbol_only: &[],
+            spans: &spans,
+            obstacle_start: None,
+            keep_out: (0, 0),
+        };
+        let groups =
+            collect_block_groups(&list, &projection, &columns, &[], &spans).expect("group");
+        let group = groups[0];
+        let bounds = group.original;
+        let row = block_leader(&spans, 0).expect("a leader line");
+        let end_of = |list: &DisplayList| (list.lines.x1[row], list.lines.y1[row]);
+        let mut rows = None;
+        // The drawn leader ends at the block: left as it is.
+        let drawn = end_of(&list);
+        reattach_leader(&mut list, &mut rows, &pass, &group, (bounds, false));
+        assert_eq!(end_of(&list), drawn);
+        // The same leader ending 40 px below the block is brought to it.
+        list.lines.y1[row] += 40 * 16;
+        reattach_leader(&mut list, &mut rows, &pass, &group, (bounds, false));
+        let (x, y) = end_of(&list);
+        let gap = |p: i32, lo: i32, hi: i32| (lo * 16 - p).max(p - hi * 16).max(0);
+        assert_eq!(
+            (gap(x, bounds.x0, bounds.x1), gap(y, bounds.y0, bounds.y1)),
+            (0, 0)
+        );
+        // A block that did move is joined even when its leader ends at it already: from 8 px out of
+        // the symbol to the block.
+        list.lines.x0[row] = 0;
+        list.lines.y0[row] = 0;
+        reattach_leader(&mut list, &mut rows, &pass, &group, (bounds, true));
+        let start = (
+            list.lines.x0[row] - group.center.0,
+            list.lines.y0[row] - group.center.1,
+        );
+        let out = oa_math::hypot(f64::from(start.0), f64::from(start.1)) / 16.0;
+        assert!((out - 8.0).abs() <= 1.0, "starts {out} px from the symbol");
+    }
+
+    fn moved_blocks_are_joined_to_their_symbols(
+        leader_len: u8,
+        leaders_drawn: usize,
+        second_lat_offset: i32,
+    ) {
+        use oa_display::core::list::{list_new, ListCaps};
+        use oa_display::core::project::projection_new;
+        use oa_display::core::traffic::{
+            caps_add, targets_new, targets_push, traffic_caps, Target, IDENT_UNKNOWN, LAYER_LEADER,
+            NO_IDENT, NO_REACQ, NO_U16,
+        };
+        let projection = projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 104)
+            .expect("synthetic 180 NM view");
+        let mut targets = targets_new(2).expect("two target slots");
+        for (address, latitude, callsign) in [
+            (0x123456, 410_000_000, *b"UAL001\0\0"),
+            (0x123457, 410_000_000 + second_lat_offset, *b"UAL002\0\0"),
+        ] {
+            let target = Target {
+                lat_e7: latitude,
+                lon_e7: -870_000_000,
+                alt_ft: 20_000,
+                addr: address,
+                ident_age_s: u32::MAX,
+                r95_m: f32::NAN,
+                trail: [(0, 0); oa_display::core::traffic::MAX_TRAIL],
+                callsign,
+                track_ddeg: NO_U16,
+                gs_dkt: NO_U16,
+                reacq_age_s: NO_REACQ,
+                meas_age_s: 0,
+                ident: NO_IDENT,
+                flags: 0,
+                vrate_fpm: 0,
+                trail_len: 0,
+                ident_state: IDENT_UNKNOWN,
+            };
+            targets_push(&mut targets, &target).expect("well-formed target");
+        }
+        let style = TrafficStyle {
+            leader_len,
+            ..DEFAULT_STYLE
+        };
+        let caps = caps_add(
+            &traffic_caps(2, &style).expect("traffic list capacity"),
+            &ListCaps {
+                lines: 0,
+                rects: 0,
+                circles: 0,
+                polylines: 0,
+                poly_vertices: 0,
+                texts: 0,
+                text_bytes: 0,
+            },
+        )
+        .expect("capacity");
+        let mut list = list_new(caps).expect("bounded display list");
+        let mut spans = oa_display::core::traffic::block_spans_new(2);
+        oa_display::core::traffic::build_traffic_spans(
+            &mut list,
+            &projection,
+            &oa_geo::wgs84(),
+            &targets,
+            &style,
+            None,
+            &mut spans,
+        )
+        .expect("initial traffic render");
+        let leader_count = |list: &DisplayList| {
+            list.lines
+                .layer
+                .iter()
+                .filter(|&&layer| layer == LAYER_LEADER)
+                .count()
+        };
+        let leaders_before = leader_count(&list);
+        assert_eq!(leaders_before, leaders_drawn);
+
+        let mut groups = Vec::new();
+        let mut counts = BlockCounts::default();
+        let columns = targets_columns(&targets);
+        let mut grid = BlockGrid::new(
+            2,
+            projection.width,
+            projection.height,
+            BLOCK_GRID_TEXT_ENTRIES,
+        )
+        .expect("grid");
+        declutter_blocks(
+            &mut list,
+            &BlockPass {
+                projection: &projection,
+                targets: &columns,
+                symbol_only: &[],
+                spans: &spans,
+                obstacle_start: None,
+                keep_out: (0, 0),
+            },
+            &mut groups,
+            &mut counts,
+            &mut grid,
+        )
+        .expect("layout all visible traffic blocks");
+        assert_eq!(leader_count(&list), 2, "each block has one leader line now");
+        for (group, latitude) in groups
+            .iter()
+            .zip([410_000_000, 410_000_000 + second_lat_offset])
+        {
+            let (start, end) = block_group_text_span(group).expect("span");
+            let bounds = block_bounds(&list, start, end).expect("bounds");
+            let centre = project(&projection, latitude, -870_000_000).expect("projects");
+            let joined = (0..list.lines.x0.len()).any(|i| {
+                if list.lines.layer[i] != LAYER_LEADER {
+                    return false;
+                }
+                let (x0, y0) = (list.lines.x0[i], list.lines.y0[i]);
+                let (x1, y1) = (list.lines.x1[i], list.lines.y1[i]);
+                let from =
+                    oa_math::hypot(f64::from(x0 - centre.0), f64::from(y0 - centre.1)) / 16.0;
+                let gap = |p: i32, lo: i32, hi: i32| (lo * 16 - p).max(p - hi * 16).max(0);
+                let to = oa_math::hypot(
+                    f64::from(gap(x1, bounds.x0, bounds.x1)),
+                    f64::from(gap(y1, bounds.y0, bounds.y1)),
+                ) / 16.0;
+                from <= 8.5 && to <= 1.0
+            });
+            assert!(
+                joined,
+                "a leader line joins the symbol to its block {bounds:?}"
+            );
+        }
+    }
+
+    // The scope's callsign table follows the callsign each track last reported: set with the
+    // evidence, dropped with it (the report without a callsign, a conflicting one, the track gone
+    // or its evidence older than its newest report), so a callsign the address stopped sending does
+    // not stay on the block and the block shows the address again.
+    // REQ: OA-REG-085
+    #[test]
+    fn the_scope_callsigns_follow_what_each_track_last_reported() {
+        use oa_scope_replay::rows::callsign_at;
+        let mut s = new_surveillance();
+        let track = |address: u32, newest_source_ns: i64| ObservedTrack {
+            state_ns: 0,
+            newest_source_ns,
+            address,
+            lat_e7: 0,
+            lon_e7: 0,
+            altitude_ft: 0,
+            vertical_rate_fpm: 0,
+            east_mmps: 0,
+            north_mmps: 0,
+            r95_mm: 0,
+        };
+        let held = |callsign: &[u8; 8], source_ns| TrackCallsignEvidence {
+            callsign: *callsign,
+            source_ns,
+        };
+        let at = |s: &Surveillance, address| callsign_at(&s.scope_callsigns, address, 100);
+        track_callsign_set(&mut s, 1, held(b"UAL123\0\0", 50));
+        track_callsign_set(&mut s, 2, held(b"DAL9\0\0\0\0", 40));
+        assert_eq!(at(&s, 1).callsign, *b"UAL123\0\0");
+        assert!(!at(&s, 1).conflict);
+        assert_eq!(at(&s, 3).callsign, [0; 8]);
+        // A new callsign replaces the old one, and a report without one removes it.
+        track_callsign_set(&mut s, 1, held(b"UAL456\0\0", 55));
+        assert_eq!(at(&s, 1).callsign, *b"UAL456\0\0");
+        track_callsign_drop(&mut s, 1);
+        assert_eq!(at(&s, 1).callsign, [0; 8]);
+        assert!(!s.track_callsigns.contains_key(&1));
+        // Pruning drops the evidence older than the track's newest report, and the track that left.
+        s.tracker_drop_after_ns = 1_000;
+        track_callsign_set(&mut s, 1, held(b"UAL456\0\0", 55));
+        prune_track_callsigns(&mut s, &[track(1, 55), track(2, 60)], 60);
+        assert_eq!(at(&s, 1).callsign, *b"UAL456\0\0");
+        assert_eq!(at(&s, 2).callsign, [0; 8]);
+        assert!(!s.track_callsigns.contains_key(&2));
+        prune_track_callsigns(&mut s, &[track(2, 60)], 60);
+        assert_eq!(at(&s, 1).callsign, [0; 8]);
+        assert!(s.track_callsigns.is_empty());
     }
 
     /// The centred `CA <A>/<B>` labels on the connectors (the list rows are right aligned).
