@@ -656,7 +656,7 @@ pub(crate) fn plot_convert_prepared(
         } else {
             p.mode_a
         },
-        flags: 0,
+        flags: crate::core::types::M_RADAR_PLOT,
         category: 0,
         vel_lag_s: 0.0,
     };
