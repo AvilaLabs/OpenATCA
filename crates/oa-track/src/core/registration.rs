@@ -2882,7 +2882,7 @@ mod tests {
         // The least residuals and a standard deviation of exactly 0.125 s: applied, 0.5 s in a minute.
         assert_eq!(applied(63.75, REG_TIME_MIN_SAMPLES), -0.5);
         // One residual fewer, or a standard deviation just over 0.125 s: not applied.
-        assert_eq!(applied(63.75, (REG_TIME_MIN_SAMPLES - 1.0)), 0.0);
+        assert_eq!(applied(63.75, REG_TIME_MIN_SAMPLES - 1.0), 0.0);
         assert_eq!(applied(63.74, REG_TIME_MIN_SAMPLES), 0.0);
         let mut r = time_fit_of(63.74, -1.0, REG_TIME_MIN_SAMPLES);
         reg_time_apply(&mut r, 0);
@@ -3043,7 +3043,7 @@ mod tests {
         reg_time_offer(&mut r, 0, &obs(0.0, -6.001, 0.0, 0.0));
         assert_eq!((r.ls[8], r.time_rejected), (REG_TIME_MIN_SAMPLES, 1));
         // Before 300 residuals the fit has no gate yet.
-        let mut r = time_fit_of(63.75, 0.0, (REG_TIME_MIN_SAMPLES - 1.0));
+        let mut r = time_fit_of(63.75, 0.0, REG_TIME_MIN_SAMPLES - 1.0);
         reg_time_offer(&mut r, 0, &obs(100.0, 0.0, 0.0, 0.0));
         assert_eq!((r.ls[8], r.time_rejected), (REG_TIME_MIN_SAMPLES, 0));
     }
@@ -3063,7 +3063,10 @@ mod tests {
                 -89.0 + 2.5 * rng.unit(),
                 3_000.0 + 8_000.0 * rng.unit(),
             );
-            let (speed, hdg) = (150.0 + 100.0 * rng.unit(), 6.283_185 * rng.unit());
+            let (speed, hdg) = (
+                150.0 + 100.0 * rng.unit(),
+                core::f64::consts::TAU * rng.unit(),
+            );
             let (ve, vn) = (speed * oa_math::sin(hdg), speed * oa_math::cos(hdg));
             let per_deg = (111_320.0, 111_320.0 * oa_math::cos(lat.to_radians()));
             let (dlat, dlon) = (vn * true_l / per_deg.0, ve * true_l / per_deg.1);

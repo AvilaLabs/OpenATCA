@@ -309,9 +309,17 @@ fn a_plot_becomes_range_in_metres_and_azimuth_in_degrees() {
     let r = cap.plots[0].to_radar_plot(&Calib {
         range_m: -150.0,
         az_deg: 0.65,
+        time_s: 0.0,
     });
     assert_eq!(r.range_m, 185_050.0);
     assert!((r.az_deg - 90.65).abs() < 1e-12);
+    // A time offset moves the plot's stamp, by the nearest nanosecond.
+    let r = cap.plots[0].to_radar_plot(&Calib {
+        range_m: 0.0,
+        az_deg: 0.0,
+        time_s: -1.6875,
+    });
+    assert_eq!(r.time_ns, 1_704_153_601_250_000_000 - 1_687_500_000);
     // The offset wraps through north.
     let cap = read(
         &[plot("AAA", t, " -I", " -I", "1", "4095")],
@@ -320,6 +328,7 @@ fn a_plot_becomes_range_in_metres_and_azimuth_in_degrees() {
     let r = cap.plots[0].to_radar_plot(&Calib {
         range_m: 0.0,
         az_deg: 0.5,
+        time_s: 0.0,
     });
     assert!((r.az_deg - (4095.0 * 360.0 / 4096.0 + 0.5 - 360.0)).abs() < 1e-9);
 }
