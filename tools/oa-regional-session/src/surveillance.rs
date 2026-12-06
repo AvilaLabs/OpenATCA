@@ -5,7 +5,7 @@ use crate::block_grid::{
     BlockGrid, PlaceMask, BLOCK_GRID_TEXT_ENTRIES, BLOCK_KIND_LABEL, BLOCK_KIND_PLACED,
     BLOCK_KIND_PRIORITY, BLOCK_KIND_SYMBOL,
 };
-use crate::block_marks::{flash_clock_ns, held_ownership_marks, scene_marks, SceneMarks};
+use crate::block_marks::{flash_clock_ns, held_ownership_marks_into, scene_marks_into, SceneMarks};
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
 use crate::stage_clock::{self, Stage};
 use crate::track_counts::{
@@ -402,6 +402,8 @@ pub struct Surveillance {
     frame_index: Option<FrameIndex>,
     /// The callsigns the frame's conflict and terrain lists read, refilled each frame in place.
     names_scratch: CaNames,
+    /// The frame's block tags, assigned altitudes and ownership, refilled each frame in place.
+    scene_scratch: SceneMarks,
     overlay_base: Option<OverlayBase>,
     presentation_updates: usize,
     map_labels_yielded: usize,
@@ -592,6 +594,21 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         RUNTIME,
         "frame callsign rows (names_scratch)",
         &s.names_scratch.rows,
+    );
+    rows.vec(
+        RUNTIME,
+        "frame block tags (scene_scratch.alerts)",
+        &s.scene_scratch.alerts,
+    );
+    rows.vec(
+        RUNTIME,
+        "frame assigned altitudes (scene_scratch.assigned)",
+        &s.scene_scratch.assigned,
+    );
+    rows.vec(
+        RUNTIME,
+        "frame ownership marks (scene_scratch.ownership)",
+        &s.scene_scratch.ownership,
     );
     rows.vec(
         RUNTIME,
@@ -907,6 +924,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         frame_scratch: None,
         frame_index: None,
         names_scratch: CaNames::new(),
+        scene_scratch: SceneMarks::default(),
         overlay_base: source.overlay_base,
         presentation_updates: source.presentation_updates,
         map_labels_yielded: source.map_labels_yielded,
@@ -2083,6 +2101,7 @@ pub fn surveillance_new_with_profile_and_ca(
         frame_scratch: None,
         frame_index: None,
         names_scratch: CaNames::new(),
+        scene_scratch: SceneMarks::default(),
         overlay_base: None,
         presentation_updates: 0,
         map_labels_yielded: 0,
@@ -4577,8 +4596,10 @@ fn build_scope(
     let convert = replay_prepare(&mut s.scope, store, &Callsigns::default(), context.time_ns);
     stage_clock::leave(prepare_mark);
     let marks_mark = stage_clock::enter(Stage::ScopeMarks);
-    let mut scene = if context.include_surveillance {
-        scene_marks(
+    let mut scene = std::mem::take(&mut s.scene_scratch);
+    if context.include_surveillance {
+        scene_marks_into(
+            &mut scene,
             context.ca_presented,
             context
                 .msaw
@@ -4589,11 +4610,16 @@ fn build_scope(
             s.profile.scope_unit,
         )
     } else {
-        SceneMarks::default()
-    };
+        scene.alerts.clear();
+        scene.assigned.clear();
+        scene.ownership.clear();
+    }
     if let (true, Some(held)) = (context.include_surveillance, s.scope_sectors.as_deref()) {
-        scene.ownership =
-            held_ownership_marks(held, context.traffic_block_policies.unwrap_or_default());
+        held_ownership_marks_into(
+            &mut scene.ownership,
+            held,
+            context.traffic_block_policies.unwrap_or_default(),
+        );
     }
     stage_clock::leave(marks_mark);
     let marks =
@@ -4607,7 +4633,7 @@ fn build_scope(
                 flash: flash_at(flash_clock_ns(context.time_ns)),
                 ..BlockMarks::default()
             });
-    replay_build_prepared(
+    let built = replay_build_prepared(
         &mut s.scope,
         &convert,
         context.time_ns,
@@ -4631,7 +4657,9 @@ fn build_scope(
         context.ownership,
         marks.as_ref(),
     )
-    .map_err(err)
+    .map_err(err);
+    s.scene_scratch = scene;
+    built
 }
 
 /// The time of the newest measurement applied to each snapshot row's track (OA-DSP-099); a row
