@@ -27,12 +27,17 @@ One directory, six files.
 chain cannot see a log that was cut at a record boundary, since a prefix of a log is a valid log. The manifest can,
 because it names the whole file by hash and counts its records, and the receipt can, because it names the manifest.
 
-`regional-bundle verify BUNDLE` applies no record. It checks the file set, the manifest, the files against the
-manifest, the settings, the build id, then the log's chain against the adaptation in the bundle and the record
-count. `regional-bundle replay BUNDLE` verifies, builds a runtime from the snapshot alone, applies the log with the
-session's own replay, and compares each record's evidence line and the final digests. Both use the readers and the
+`regional-bundle verify BUNDLE` applies no record. It refuses links, checks the file set and the manifest, reads the
+adaptation, settings and build id once into memory and checks them against the manifest, then reads the log once
+through a hashing reader and walks its chain against the adaptation in the bundle, checks the record count, and
+reads the evidence once the same way: one line to a record, no stop mark, and a last frame whose digests are the
+manifest's. No file is opened twice by name, so the file that was hashed is the file that was read. `regional-bundle replay BUNDLE` verifies, builds a runtime from the snapshot alone, applies the log with the
+session's own replay, and compares each record's evidence line and the final digests, with the log and the
+evidence hashed as the replay streams them and refused if the digest is not the manifest's at the end. Both use the readers and the
 replay of `input_log.rs` and `input_log_file.rs`; nothing here decodes a record. The refusals and their exact texts
-are in OA-REG-092 and OA-REG-093, and each has a test.
+are in OA-REG-092 and OA-REG-093, and each has a test. Both print `manifest_pinned yes|no` and
+`build_policy own|allow-build`; the drill accepts only `yes` and `own`. Without the receipt's number the manifest is
+checked against nothing outside the bundle.
 
 ## Trust boundary
 
@@ -46,7 +51,9 @@ PORTABILITY-UNSIGNED-BUNDLE.
 
 The build id is the commit `oa-build-info` gives the program. A bundle from another build is refused unless the
 caller says `--allow-build`, because the replay of a log by different code is a comparison of two programs and not a
-check that the log is intact. The drill builds every runner from the same commit.
+check that the log is intact. The id is one line, `commit` and 40 hex digits and optionally ` (tracked files
+modified)`. It names a commit and does not hash the program or its source, so it does not bind a bundle to an
+executable (PORTABILITY-BUILD-ID). The drill builds every runner from the same commit.
 
 ## The drill
 
@@ -56,7 +63,9 @@ an aarch64 runner and to an ubuntu-22.04 x86-64 runner, which build the bundle p
 replay it. `check_portability.py` compares record count, state digest and pixel digest with the receipt. The job is
 in `ci.yml` because it is a pass or fail check on every push; `measure.yml` is for numbers. It runs on `wip/**` too,
 unlike the `arm` job, since the code it guards (the log, the replay, the display) changes often and a break should
-show on the branch. Only the repository's synthetic load is used.
+show on the branch. Only the repository's synthetic load is used. A last job, `portability`, names the three runners
+and fails unless both jobs passed, so a runner that does not run cannot pass the drill; the checker also requires 70
+records and a non-zero pixel digest.
 
 The drill covers floating point in the tracker, conflict alert and the scope for the paths that load reaches. It
 does not run the real recorded hour. That is open item PORTABILITY-DRILL-SCOPE.
@@ -66,4 +75,6 @@ does not run the real recorded hour. That is open item PORTABILITY-DRILL-SCOPE.
 * A real session's settings (holds, sectors, code bank, special use areas, sign-in, the console profile) are not in
   the bundle. PORTABILITY-SESSION-KINDS.
 * No signature. PORTABILITY-UNSIGNED-BUNDLE.
+* No authenticity: the bundle is not signed, so the receipt's number proves what was exported and not by whom.
+* The build id is not bound to source or to an executable. PORTABILITY-BUILD-ID.
 * No checkpoint or partial replay; a replay is from record 0.

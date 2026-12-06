@@ -73,7 +73,7 @@ fn main() -> ExitCode {
             };
             if command == "verify" {
                 bundle::verify(&first, checks.pin, policy)
-                    .map(|receipt| format!("bundle verified\n{}", receipt.text()))
+                    .map(|receipt| format!("bundle verified\n{}", receipt.verified_text()))
             } else {
                 bundle::replay(&first, checks.pin, policy).map(|found| found.text())
             }

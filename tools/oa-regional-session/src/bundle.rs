@@ -18,8 +18,10 @@ use crate::input_log_file::{
 use crate::scale_load::LoadVariant;
 use crate::scale_run::{centre_for, profile_for, runtime_from_snapshot, synthetic_snapshot};
 use oa_sha256::{sha256, to_hex, Sha256};
-use std::io::{BufRead, Read, Write};
-use std::path::Path;
+use std::cell::RefCell;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 pub const FILE_ADAPTATION: &str = "adaptation.snapshot";
 pub const FILE_LOG: &str = "input.oalog";
@@ -226,10 +228,14 @@ pub struct Receipt {
     pub state: [u8; 32],
     pub pixels: [u8; 32],
     pub build_id: String,
+    /// Whether the caller gave the SHA-256 of the receipt and the `MANIFEST` was checked against it.
+    pub pinned: bool,
+    /// Whether the caller accepted a build id other than this binary's.
+    pub allow_build: bool,
 }
 
 impl Receipt {
-    /// The lines `export` and `verify` print, one value to a line so a script can compare them.
+    /// The lines `export` prints, one value to a line so a script can compare them.
     pub fn text(&self) -> String {
         format!(
             "manifest_sha256\t{}\nrecords\t{}\nstate_sha256\t{}\npixels_sha256\t{}\nbuild_id\t{}",
@@ -240,6 +246,23 @@ impl Receipt {
             self.build_id
         )
     }
+
+    /// The lines `verify` prints: the receipt's and how the bundle was checked.
+    pub fn verified_text(&self) -> String {
+        format!(
+            "{}\n{}",
+            self.text(),
+            checked_lines(self.pinned, self.allow_build)
+        )
+    }
+}
+
+fn checked_lines(pinned: bool, allow_build: bool) -> String {
+    format!(
+        "manifest_pinned\t{}\nbuild_policy\t{}",
+        if pinned { "yes" } else { "no" },
+        if allow_build { "allow-build" } else { "own" }
+    )
 }
 
 /// Which build ids a verify accepts.
@@ -247,13 +270,33 @@ impl Receipt {
 pub enum BuildPolicy<'a> {
     /// Only this binary's own build id.
     Own(&'a str),
-    /// Any, because the caller named `--allow-build`.
+    /// Any well formed one, because the caller named `--allow-build`.
     Any,
 }
 
 /// The build id of this binary (`oa-build-info`): the commit it was built from.
 pub fn own_build_id() -> &'static str {
     oa_build_info::BUILD
+}
+
+/// The suffix `oa-build-info` adds when tracked files differed from the commit at build time.
+const MODIFIED: &str = " (tracked files modified)";
+
+/// A build id is one line, `commit <40 lower-case hex digits>` and optionally the suffix above. It
+/// names the commit the program was built from and nothing more: it is not a hash of the program,
+/// so it does not bind the bundle to an executable.
+fn build_id_of(bytes: &[u8]) -> Result<String, String> {
+    let bad = || {
+        format!(
+            "{FILE_BUILD}: not one line `commit <40 hex digits>` with the optional `{MODIFIED}`"
+        )
+    };
+    let text = std::str::from_utf8(bytes).map_err(|_| format!("{FILE_BUILD}: not UTF-8 text"))?;
+    let line = text.strip_suffix('\n').ok_or_else(bad)?;
+    let hash = line.strip_prefix("commit ").ok_or_else(bad)?;
+    let hash = hash.strip_suffix(MODIFIED).unwrap_or(hash);
+    let hex = hash.len() == 40 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    hex.then(|| line.to_owned()).ok_or_else(bad)
 }
 
 /// Writes the three files of a run directory that the log and evidence of a scale load do not
@@ -280,11 +323,12 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// SHA-256 and length of the file at `path`, read once through the sealed-path guard and no
-/// further than `limit` bytes. With `copy_to`, the bytes are also written there.
-fn hash_file(
+/// further than `limit` bytes, and written to `copy_to` as it is read. Export only: a bundle that
+/// is being read is read through [`Tee`].
+fn copy_hashed(
     path: &Path,
     limit: u64,
-    mut copy_to: Option<&mut std::fs::File>,
+    copy_to: &mut std::fs::File,
 ) -> Result<([u8; 32], u64), String> {
     let name = path
         .file_name()
@@ -310,10 +354,9 @@ fn hash_file(
         }
         hash.update(chunk)
             .map_err(|error| format!("{name}: {error}"))?;
-        if let Some(out) = copy_to.as_deref_mut() {
-            out.write_all(chunk)
-                .map_err(|error| format!("{name}: copy failed: {error}"))?;
-        }
+        copy_to
+            .write_all(chunk)
+            .map_err(|error| format!("{name}: copy failed: {error}"))?;
     }
     if total != len {
         return Err(format!("{name}: changed size while it was read"));
@@ -321,13 +364,94 @@ fn hash_file(
     Ok((hash.finalize(), total))
 }
 
-fn read_small(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
-    let limit = usize::try_from(limit_of(name)).map_err(|_| "byte limit width".to_owned())?;
-    crate::cli::read_guarded(&dir.join(name), limit).map_err(|error| format!("{name}: {error}"))
+/// What a [`Tee`] has passed on so far.
+struct Seen {
+    digest: [u8; 32],
+    bytes: u64,
+    /// Ends of line passed on, and whether the last byte was one (true of an empty file).
+    newlines: u64,
+    ends_in_newline: bool,
 }
 
-fn small_text(dir: &Path, name: &str) -> Result<String, String> {
-    String::from_utf8(read_small(dir, name)?).map_err(|_| format!("{name}: not UTF-8 text"))
+impl Seen {
+    /// The lines of the file, counting a last one that has no end of line.
+    fn lines(&self) -> u64 {
+        self.newlines + u64::from(!self.ends_in_newline)
+    }
+}
+
+struct TeeState<R> {
+    inner: R,
+    hash: Sha256,
+    bytes: u64,
+    newlines: u64,
+    last: u8,
+}
+
+/// A reader that hashes and counts what it passes on, so the file a check reads is the file it
+/// hashed: one read, no second open by name. Clones share the one state.
+struct Tee<R>(Rc<RefCell<TeeState<R>>>);
+
+impl<R> Clone for Tee<R> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<R: Read> Tee<R> {
+    fn new(inner: R) -> Self {
+        Self(Rc::new(RefCell::new(TeeState {
+            inner,
+            hash: Sha256::new(),
+            bytes: 0,
+            newlines: 0,
+            last: b'\n',
+        })))
+    }
+
+    /// Reads what is left, so the digest covers the whole file whatever the consumer stopped at.
+    fn drain(&self, name: &str) -> Result<(), String> {
+        std::io::copy(&mut self.clone(), &mut std::io::sink())
+            .map(|_| ())
+            .map_err(|error| format!("{name}: read failed: {error}"))
+    }
+
+    fn seen(&self) -> Seen {
+        let state = self.0.borrow();
+        Seen {
+            digest: state.hash.clone().finalize(),
+            bytes: state.bytes,
+            newlines: state.newlines,
+            ends_in_newline: state.last == b'\n',
+        }
+    }
+
+    /// Refuses a file that is not the one the `MANIFEST` lists, once it has been read to its end.
+    fn check(&self, name: &str, listed: ([u8; 32], u64)) -> Result<Seen, String> {
+        let seen = self.seen();
+        if (seen.digest, seen.bytes) != listed {
+            return Err(altered(name));
+        }
+        Ok(seen)
+    }
+}
+
+impl<R: Read> Read for Tee<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut state = self.0.borrow_mut();
+        let have = state.inner.read(buf)?;
+        if let Some(chunk) = buf.get(..have).filter(|chunk| !chunk.is_empty()) {
+            state.hash.update(chunk).map_err(std::io::Error::other)?;
+            state.bytes += chunk.len() as u64;
+            state.newlines += chunk.iter().filter(|b| **b == b'\n').count() as u64;
+            state.last = chunk.last().copied().unwrap_or(b'\n');
+        }
+        Ok(have)
+    }
+}
+
+fn altered(name: &str) -> String {
+    format!("{name}: sha256 or length differs from the {FILE_MANIFEST} (file altered)")
 }
 
 /// The refusal of the log at the record where its reader stopped.
@@ -338,50 +462,99 @@ fn refusal(fault: LogFault) -> String {
     )
 }
 
-/// Walks the chain of the log at `path` for the adaptation `adaptation` and returns its records.
+fn count_mismatch(found: u64, listed: u64) -> String {
+    format!("{FILE_LOG} holds {found} records, the {FILE_MANIFEST} says {listed}")
+}
+
+/// The log, opened under the sealed-path guard and its byte bound, behind a [`Tee`].
+fn open_tee(dir: &Path, name: &str) -> Result<Tee<impl Read>, String> {
+    open_log(&dir.join(name))
+        .map(Tee::new)
+        .map_err(|error| format!("{name}: {error}"))
+}
+
+/// Walks the chain of the log in `source` for the adaptation `adaptation` and returns its records.
 /// A cut inside a record, an altered, dropped or reordered one, or another adaptation is refused
 /// at its record by the input log's own reader.
-fn count_records(path: &Path, adaptation: &[u8; 32]) -> Result<u64, String> {
-    let source = open_log(path)?;
-    let refused = refusal;
-    let mut reader = StreamReader::new(source, adaptation).map_err(refused)?;
+fn count_records<R: Read>(source: R, adaptation: &[u8; 32]) -> Result<u64, String> {
+    let mut reader = StreamReader::new(source, adaptation).map_err(refusal)?;
     let mut records = 0u64;
-    while reader.next_record().map_err(refused)?.is_some() {
+    while reader.next_record().map_err(refusal)?.is_some() {
         records += 1;
     }
     Ok(records)
 }
 
-/// The names of every file under `dir`, as the bundle sees them.
+/// The names of every file under `dir`, as the bundle sees them, with every link refused: the
+/// directory itself, each directory on the way to a file, and the file.
 fn present_files(dir: &Path) -> Result<Vec<String>, String> {
     oa_sealed::refuse(dir)?;
+    let refuse_link = |path: &Path, shown: &str| -> Result<(), String> {
+        // seal-allow: lstat of a path the guard has passed, to refuse a link; it opens nothing
+        let kind = std::fs::symlink_metadata(path).map(|m| m.file_type());
+        match kind {
+            Ok(kind) if kind.is_symlink() => Err(format!("{shown}: a symbolic link is refused")),
+            _ => Ok(()),
+        }
+    };
+    refuse_link(dir, &dir.display().to_string())?;
     if !dir.is_dir() {
         return Err(format!("{} is not a directory", dir.display()));
     }
     let walk =
         oa_sealed::walk_unsealed(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    Ok(walk
-        .files
-        .iter()
-        .map(|file| {
-            file.strip_prefix(dir)
-                .unwrap_or(file)
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect())
+    let mut names = Vec::new();
+    for file in &walk.files {
+        let rel = file.strip_prefix(dir).unwrap_or(file);
+        let mut so_far = PathBuf::new();
+        for part in rel.components() {
+            so_far.push(part);
+            refuse_link(&dir.join(&so_far), &so_far.to_string_lossy())?;
+        }
+        names.push(rel.to_string_lossy().into_owned());
+    }
+    Ok(names)
 }
 
-/// Checks a bundle without applying a record: the files present are exactly the six, the
-/// `MANIFEST` is well formed and (given `pin`, the SHA-256 in the export receipt) is the one that
-/// was exported, every listed file is the one listed, the log's chain verifies for the
-/// adaptation in the bundle and holds the records the `MANIFEST` counts, and the build id is
-/// accepted by `policy`. The first thing wrong is the refusal.
-pub fn verify(
+/// The small files of a bundle and the `MANIFEST`, each read once and checked against it.
+// A7.2: cold struct, size guard waived; one per bundle.
+struct Opened {
+    manifest: Manifest,
+    manifest_sha256: [u8; 32],
+    settings: Settings,
+    build_id: String,
+    adaptation: Vec<u8>,
+    pinned: bool,
+    allow_build: bool,
+}
+
+impl Opened {
+    fn listed(&self, index: usize) -> ([u8; 32], u64) {
+        self.manifest.files.get(index).copied().unwrap_or_default()
+    }
+
+    fn receipt(&self, records: u64) -> Receipt {
+        Receipt {
+            manifest_sha256: self.manifest_sha256,
+            records,
+            state: self.manifest.state,
+            pixels: self.manifest.pixels,
+            build_id: self.build_id.clone(),
+            pinned: self.pinned,
+            allow_build: self.allow_build,
+        }
+    }
+}
+
+/// Reads the files of `dir` that are held in memory, each once, and refuses the first thing wrong
+/// with them, in this order: a link, a missing file, an unlisted file, a `MANIFEST` over its
+/// bound, the receipt's pin, the `MANIFEST`'s form, the adaptation, settings and build id each
+/// against the `MANIFEST`, the settings' form, the build id's form and the build policy.
+fn open_bundle(
     dir: &Path,
     pin: Option<[u8; 32]>,
     policy: BuildPolicy<'_>,
-) -> Result<Receipt, String> {
+) -> Result<Opened, String> {
     let present = present_files(dir)?;
     for name in LISTED.iter().chain([&FILE_MANIFEST]) {
         if !present.iter().any(|found| found == name) {
@@ -413,18 +586,23 @@ pub fn verify(
         std::str::from_utf8(&manifest_bytes)
             .map_err(|_| format!("{FILE_MANIFEST}: not UTF-8 text"))?,
     )?;
-    for (name, listed) in LISTED.iter().zip(&manifest.files) {
-        let found = hash_file(&dir.join(name), limit_of(name), None)?;
-        if found != *listed {
-            return Err(format!(
-                "{name}: sha256 or length differs from the {FILE_MANIFEST} (file altered)"
-            ));
+    let mut held = Vec::new();
+    for name in [FILE_ADAPTATION, FILE_SETTINGS, FILE_BUILD] {
+        let index = LISTED.iter().position(|n| *n == name).unwrap_or(0);
+        let bytes = read_small(dir, name)?;
+        let listed = manifest.files.get(index).copied().unwrap_or_default();
+        if (sha256(&bytes), bytes.len() as u64) != listed {
+            return Err(altered(name));
         }
+        held.push(bytes);
     }
-    Settings::parse(&small_text(dir, FILE_SETTINGS)?)?;
-    let build_id = small_text(dir, FILE_BUILD)?
-        .trim_end_matches('\n')
-        .to_owned();
+    let [adaptation, settings, build] = <[Vec<u8>; 3]>::try_from(held)
+        .map_err(|_| "the small files of the bundle were not all read".to_owned())?;
+    let settings = Settings::parse(
+        std::str::from_utf8(&settings).map_err(|_| format!("{FILE_SETTINGS}: not UTF-8 text"))?,
+    )?;
+    let build_id = build_id_of(&build)?;
+    let allow_build = matches!(policy, BuildPolicy::Any);
     if let BuildPolicy::Own(own) = policy {
         if build_id != own {
             return Err(format!(
@@ -432,38 +610,97 @@ pub fn verify(
             ));
         }
     }
-    let adaptation = manifest
-        .files
-        .first()
-        .map_or([0; 32], |(digest, _)| *digest);
-    let records = count_records(&dir.join(FILE_LOG), &adaptation)?;
-    if records != manifest.records {
-        return Err(format!(
-            "{FILE_LOG} holds {records} records, the {FILE_MANIFEST} says {}",
-            manifest.records
-        ));
-    }
-    Ok(Receipt {
+    Ok(Opened {
+        manifest,
         manifest_sha256,
-        records,
-        state: manifest.state,
-        pixels: manifest.pixels,
+        settings,
         build_id,
+        adaptation,
+        pinned: pin.is_some(),
+        allow_build,
     })
 }
 
-/// The state and pixel digests of the last published frame in a live evidence file, the lines it
-/// holds, and the refusal of one that is not the evidence of a whole run.
-fn last_frame_digests(path: &Path) -> Result<([u8; 32], [u8; 32], u64), String> {
-    let source = open_evidence(path)?;
+fn read_small(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let limit = usize::try_from(limit_of(name)).map_err(|_| "byte limit width".to_owned())?;
+    crate::cli::read_guarded(&dir.join(name), limit).map_err(|error| format!("{name}: {error}"))
+}
+
+/// Checks a bundle without applying a record. It first does what [`open_bundle`] does, then reads
+/// the log once, through a hashing reader, and walks its chain for the adaptation in the bundle;
+/// the file is refused as altered if its digest is not the `MANIFEST`'s (the reader runs to the
+/// end of the file whatever the chain found), then the chain's own refusal, then the record count.
+/// The evidence is read once the same way, and refused if it has a line that is not a record's
+/// (such as the mark of a log that stopped), or a count of lines other than the records, or a last
+/// frame whose digests are not the `MANIFEST`'s. The first thing wrong is the refusal.
+pub fn verify(
+    dir: &Path,
+    pin: Option<[u8; 32]>,
+    policy: BuildPolicy<'_>,
+) -> Result<Receipt, String> {
+    let opened = open_bundle(dir, pin, policy)?;
+    let log = open_tee(dir, FILE_LOG)?;
+    let adaptation = opened.listed(0).0;
+    let walked = count_records(log.clone(), &adaptation);
+    log.drain(FILE_LOG)?;
+    log.check(FILE_LOG, opened.listed(1))?;
+    let records = walked?;
+    if records != opened.manifest.records {
+        return Err(count_mismatch(records, opened.manifest.records));
+    }
+    let evidence = open_tee(dir, FILE_EVIDENCE)?;
+    let scanned = scan_evidence(BufReader::new(evidence.clone()));
+    evidence.drain(FILE_EVIDENCE)?;
+    let seen = evidence.check(FILE_EVIDENCE, opened.listed(2))?;
+    let scan = scanned?;
+    if scan.lines != records || seen.lines() != records {
+        return Err(lines_mismatch(seen.lines().max(scan.lines), records));
+    }
+    for (what, found, listed) in [
+        ("state", scan.state, opened.manifest.state),
+        ("pixel", scan.pixels, opened.manifest.pixels),
+    ] {
+        if found != listed {
+            return Err(format!(
+                "{FILE_EVIDENCE}: the last frame's {what} digest {} is not the {FILE_MANIFEST}'s {}",
+                to_hex(&found),
+                to_hex(&listed)
+            ));
+        }
+    }
+    Ok(opened.receipt(records))
+}
+
+fn lines_mismatch(lines: u64, records: u64) -> String {
+    format!("{FILE_EVIDENCE} holds {lines} lines for {records} records")
+}
+
+/// What the evidence of a run says of its last frame.
+struct Scan {
+    state: [u8; 32],
+    pixels: [u8; 32],
+    lines: u64,
+}
+
+/// The state and pixel digests of the last published frame in a live evidence file and the lines
+/// it holds, and the refusal of one that is not the evidence of a whole run: a line that is not an
+/// evidence line, the mark of a log that stopped, or no frame at all.
+fn scan_evidence<R: BufRead>(source: R) -> Result<Scan, String> {
     let mut last = None;
     let mut lines = 0u64;
     for line in source.lines() {
-        let line = line.map_err(|error| format!("{RUN_EVIDENCE}: {error}"))?;
+        let line = line.map_err(|error| format!("{FILE_EVIDENCE}: {error}"))?;
+        if line.starts_with(crate::input_log_file::STOP_MARK)
+            || line.starts_with(crate::input_log_file::UNLOGGED_MARK)
+        {
+            return Err(format!(
+                "{FILE_EVIDENCE}: the run's log stopped, so the run is not a whole one"
+            ));
+        }
         let mut fields = line.split('\t');
         let (Some(_), Some(kind)) = (fields.next(), fields.next()) else {
             return Err(format!(
-                "{RUN_EVIDENCE} line {}: not an evidence line",
+                "{FILE_EVIDENCE} line {}: not an evidence line",
                 lines + 1
             ));
         };
@@ -472,24 +709,23 @@ fn last_frame_digests(path: &Path) -> Result<([u8; 32], [u8; 32], u64), String> 
             let state = digests.get(3).and_then(|text| parse_hex32(text));
             let pixels = digests.get(2).and_then(|text| parse_hex32(text));
             last = state.zip(pixels);
-        } else if line.starts_with(crate::input_log_file::STOP_MARK)
-            || line.starts_with(crate::input_log_file::UNLOGGED_MARK)
-        {
-            return Err(format!(
-                "{RUN_EVIDENCE}: the run's log stopped, so the run is not a whole one"
-            ));
         }
         lines += 1;
     }
     let (state, pixels) =
-        last.ok_or_else(|| format!("{RUN_EVIDENCE}: the run published no frame"))?;
-    Ok((state, pixels, lines))
+        last.ok_or_else(|| format!("{FILE_EVIDENCE}: the run published no frame"))?;
+    Ok(Scan {
+        state,
+        pixels,
+        lines,
+    })
 }
 
 /// Builds the bundle `out` (a directory that does not exist yet) from the run directory `run`,
 /// which holds the log and evidence a live run wrote and the adaptation snapshot, settings and
 /// build id that go with them. The bundle is verified before the receipt is returned; a run that
-/// does not make a good bundle leaves no directory behind.
+/// does not make a good bundle leaves no directory behind, and an `out` that already exists is
+/// refused and left alone.
 pub fn export(run: &Path, out: &Path) -> Result<Receipt, String> {
     oa_sealed::refuse(run)?;
     oa_sealed::refuse(out)?;
@@ -513,86 +749,111 @@ fn export_into(run: &Path, out: &Path) -> Result<Receipt, String> {
     let mut files = [([0u8; 32], 0u64); 5];
     for ((source, name), slot) in sources.iter().zip(LISTED).zip(files.iter_mut()) {
         let mut copy = create_new(&out.join(name))?;
-        *slot = hash_file(&run.join(source), limit_of(name), Some(&mut copy))?;
+        *slot = copy_hashed(&run.join(source), limit_of(name), &mut copy)?;
         copy.sync_all()
             .map_err(|error| format!("{name}: sync failed: {error}"))?;
     }
-    Settings::parse(&small_text(out, FILE_SETTINGS)?)?;
     let adaptation = files.first().map_or([0; 32], |(digest, _)| *digest);
-    let records = count_records(&out.join(FILE_LOG), &adaptation)?;
-    let (state, pixels, lines) = last_frame_digests(&out.join(FILE_EVIDENCE))?;
-    if lines != records {
-        return Err(format!(
-            "{RUN_EVIDENCE} holds {lines} lines for {records} log records"
-        ));
+    let records = count_records(open_log(&out.join(FILE_LOG))?, &adaptation)?;
+    let scan = scan_evidence(open_evidence(&out.join(FILE_EVIDENCE))?)?;
+    if scan.lines != records {
+        return Err(lines_mismatch(scan.lines, records));
     }
     let manifest = Manifest {
         files,
         records,
-        state,
-        pixels,
+        state: scan.state,
+        pixels: scan.pixels,
     };
     write_file(&out.join(FILE_MANIFEST), manifest.text().as_bytes())?;
     verify(out, None, BuildPolicy::Any)
 }
 
-/// What a replay found: the digests of its last frame, which equal the `MANIFEST`'s.
+/// What a replay found: the digests of its last frame, which equal the `MANIFEST`'s, and how the
+/// bundle was checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Replayed {
     pub records: u64,
     pub state: [u8; 32],
     pub pixels: [u8; 32],
+    pub build_id: String,
+    pub pinned: bool,
+    pub allow_build: bool,
 }
 
 impl Replayed {
     pub fn text(&self) -> String {
         format!(
-            "replay matches the bundle: {} records\nstate_sha256\t{}\npixels_sha256\t{}",
+            "replay matches the bundle: {} records\nstate_sha256\t{}\npixels_sha256\t{}\nbuild_id\t{}\n{}",
             self.records,
             to_hex(&self.state),
-            to_hex(&self.pixels)
+            to_hex(&self.pixels),
+            self.build_id,
+            checked_lines(self.pinned, self.allow_build)
         )
     }
 }
 
-/// Verifies the bundle, then rebuilds the session cold from its adaptation snapshot and its log
-/// alone, with the session's own replay, and compares what comes out with what the bundle
-/// carries: every record's evidence line with the live run's, and the digests of the last frame
-/// with the `MANIFEST`'s. The refusal names the first record that differs.
+/// Rebuilds the session cold from the bundle's adaptation snapshot and its log alone, with the
+/// session's own replay, and compares what comes out with what the bundle carries. It does what
+/// [`open_bundle`] does, then reads the log and the evidence once each, through hashing readers,
+/// while the replay streams them. At the end, in this order, the refusals are: a log or evidence
+/// file that is not the one the `MANIFEST` lists, the first record whose evidence line differs
+/// (before any fault of the chain, which comes after it), the chain's fault, a count of records
+/// other than the `MANIFEST`'s, a count of evidence lines other than the records (a line that is
+/// not a record's, such as the mark of a log that stopped, is one more), and the digests of the
+/// last frame against the `MANIFEST`'s.
 pub fn replay(
     dir: &Path,
     pin: Option<[u8; 32]>,
     policy: BuildPolicy<'_>,
 ) -> Result<Replayed, String> {
-    let receipt = verify(dir, pin, policy)?;
-    let settings = Settings::parse(&small_text(dir, FILE_SETTINGS)?)?;
-    let snapshot = read_small(dir, FILE_ADAPTATION)?;
+    let opened = open_bundle(dir, pin, policy)?;
     let mut runtime = runtime_from_snapshot(
-        &snapshot,
-        centre_for(settings.variant),
-        profile_for(settings.render),
+        &opened.adaptation,
+        centre_for(opened.settings.variant),
+        profile_for(opened.settings.render),
     )?;
-    let mut compare = EvidenceCompare::new(open_evidence(&dir.join(FILE_EVIDENCE))?);
+    let log = open_tee(dir, FILE_LOG)?;
+    let evidence = open_tee(dir, FILE_EVIDENCE)?;
+    let mut compare = EvidenceCompare::new(BufReader::new(evidence.clone()));
     let mut last = None;
     let fault = replay_stream(
         &mut runtime,
         &mut InputSide::none(),
-        open_log(&dir.join(FILE_LOG))?,
-        |record, evidence| {
-            compare.push(&format!("{record}\t{}", evidence.line()));
-            if let Evidence::Frame { state, pixels, .. } = evidence {
+        log.clone(),
+        |record, line| {
+            compare.push(&format!("{record}\t{}", line.line()));
+            if let Evidence::Frame { state, pixels, .. } = line {
                 last = Some((record, state, pixels));
             }
         },
     );
-    if let Some(fault) = fault {
-        return Err(refusal(fault));
+    log.drain(FILE_LOG)?;
+    evidence.drain(FILE_EVIDENCE)?;
+    log.check(FILE_LOG, opened.listed(1))?;
+    let seen = evidence.check(FILE_EVIDENCE, opened.listed(2))?;
+    let compared = compare.finish();
+    // A fault ends the replay early, which leaves live lines unmatched; that is its consequence and not
+    // a difference, so the fault is reported in its place.
+    let records = match (fault, compared) {
+        (Some(fault), Err(why)) if why.ends_with("replay ends before the live evidence") => {
+            return Err(refusal(fault))
+        }
+        (_, Err(why)) => return Err(why),
+        (Some(fault), Ok(_)) => return Err(refusal(fault)),
+        (None, Ok(count)) => count as u64,
+    };
+    if records != opened.manifest.records {
+        return Err(count_mismatch(records, opened.manifest.records));
     }
-    let records = compare.finish()?;
+    if seen.lines() != records {
+        return Err(lines_mismatch(seen.lines(), records));
+    }
     let (record, state, pixels) = last.ok_or_else(|| "the replay published no frame".to_owned())?;
     for (what, replayed, listed) in [
-        ("state", state, receipt.state),
-        ("pixel", pixels, receipt.pixels),
+        ("state", state, opened.manifest.state),
+        ("pixel", pixels, opened.manifest.pixels),
     ] {
         if replayed != listed {
             return Err(format!(
@@ -603,12 +864,14 @@ pub fn replay(
         }
     }
     Ok(Replayed {
-        records: records as u64,
+        records,
         state,
         pixels,
+        build_id: opened.build_id,
+        pinned: opened.pinned,
+        allow_build: opened.allow_build,
     })
 }
-
 #[cfg(test)]
 #[path = "bundle_tests.rs"]
 mod tests;

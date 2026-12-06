@@ -80,6 +80,8 @@ fn a_kept_run_exports_verifies_and_replays_with_the_same_digests() {
     let verified = text(&verified.stdout);
     assert!(verified.starts_with("bundle verified\n"), "{verified}");
     assert_eq!(field(&verified, "manifest_sha256"), manifest);
+    assert_eq!(field(&verified, "manifest_pinned"), "yes");
+    assert_eq!(field(&verified, "build_policy"), "own");
     let replayed = bundle(&[
         "replay",
         out.to_str().unwrap(),
@@ -101,6 +103,9 @@ fn a_kept_run_exports_verifies_and_replays_with_the_same_digests() {
         assert_eq!(field(&replayed, key), field(&receipt, key), "{key}");
     }
     assert_ne!(field(&replayed, "pixels_sha256"), "0".repeat(64));
+    assert_eq!(field(&replayed, "manifest_pinned"), "yes");
+    assert_eq!(field(&replayed, "build_policy"), "own");
+    assert_eq!(field(&replayed, "build_id"), field(&receipt, "build_id"));
     let _ = std::fs::remove_dir_all(&run);
 }
 
@@ -144,7 +149,11 @@ fn another_builds_bundle_needs_allow_build() {
     let run = scratch("build");
     kept_run(&run);
     std::fs::remove_file(run.join("build-id.txt")).unwrap();
-    std::fs::write(run.join("build-id.txt"), "commit unknown\n").unwrap();
+    std::fs::write(
+        run.join("build-id.txt"),
+        "commit fedcba9876543210fedcba9876543210fedcba98\n",
+    )
+    .unwrap();
     let out = run.join("bundle");
     assert_eq!(
         bundle(&["export", run.to_str().unwrap(), out.to_str().unwrap()])
@@ -156,7 +165,7 @@ fn another_builds_bundle_needs_allow_build() {
     assert_eq!(refused.status.code(), Some(1));
     let reason = text(&refused.stderr);
     assert!(
-        reason.starts_with("refused: build id 'commit unknown' is not this binary's 'commit "),
+        reason.starts_with("refused: build id 'commit fedcba9876543210fedcba9876543210fedcba98' is not this binary's 'commit "),
         "{reason}"
     );
     assert!(
@@ -166,6 +175,8 @@ fn another_builds_bundle_needs_allow_build() {
     let allowed = bundle(&["replay", out.to_str().unwrap(), "--allow-build"]);
     assert_eq!(allowed.status.code(), Some(0), "{}", text(&allowed.stderr));
     assert_eq!(field(&text(&allowed.stdout), "state_sha256").len(), 64);
+    assert_eq!(field(&text(&allowed.stdout), "manifest_pinned"), "no");
+    assert_eq!(field(&text(&allowed.stdout), "build_policy"), "allow-build");
     let _ = std::fs::remove_dir_all(&run);
 }
 

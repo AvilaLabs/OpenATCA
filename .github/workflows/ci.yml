@@ -253,6 +253,7 @@ jobs:
       - name: Workflow actions are pinned to commit SHAs
         run: |
           python3 .github/scripts/test_check_workflow_pins.py
+          python3 .github/scripts/test_check_portability.py
           python3 .github/scripts/check_workflow_pins.py
       - name: B9 ratchet only shrinks
         run: |
@@ -698,6 +699,19 @@ jobs:
           target/release/regional-bundle replay "$out/bundle" --manifest-sha256 "$manifest" | tee "$out/replay.txt"
           { echo "### portability drill: ${{ matrix.name }} (${{ matrix.image }})"; echo '```'; uname -m; lscpu | grep -i 'model name' || true; cat "$out/replay.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           python3 .github/scripts/check_portability.py "$out/receipt.txt" "${{ matrix.name }}=$out/replay.txt"
+  # The gate that names the three runners: it fails unless the export runner and both replay runners passed, so a
+  # runner that was skipped or dropped from the matrix cannot pass the drill by being absent.
+  portability:
+    if: ${{ always() }}
+    needs: [portability-export, portability-replay]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All three runners matched (x86-24.04, arm, x86-22.04)
+        run: |
+          [ "${{ needs.portability-export.result }}" = success ] || { echo "::error::x86-24.04 (export): ${{ needs.portability-export.result }}"; exit 1; }
+          [ "${{ needs.portability-replay.result }}" = success ] || { echo "::error::arm and x86-22.04 (replay): ${{ needs.portability-replay.result }}"; exit 1; }
+          echo "x86-24.04, arm and x86-22.04 replays matched the export"
   # The requirements register (docs/requirements/) promises results are the same bits on every IEEE-754 machine (oa-math). The
   # golden-digest tests run here on a second architecture (aarch64) to prove it.
   arm:

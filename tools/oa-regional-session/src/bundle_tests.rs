@@ -1,6 +1,11 @@
 //! The facility bundle: a good one replays, and each way a bundle can be wrong is refused with
 //! its own reason (OA-REG-091 to OA-REG-093).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use super::*;
 use crate::scale_load::LoadSpec;
@@ -60,7 +65,8 @@ fn refresh(dir: &Path) {
     let mut manifest =
         Manifest::parse(&oa_sealed::read_to_string(dir.join(FILE_MANIFEST)).unwrap()).unwrap();
     for (name, slot) in LISTED.iter().zip(manifest.files.iter_mut()) {
-        *slot = hash_file(&dir.join(name), u64::MAX, None).unwrap();
+        let bytes = oa_sealed::read(dir.join(name)).unwrap();
+        *slot = (sha256(&bytes), bytes.len() as u64);
     }
     std::fs::write(dir.join(FILE_MANIFEST), manifest.text()).unwrap();
 }
@@ -102,25 +108,52 @@ fn a_good_bundle_exports_verifies_and_replays_to_its_manifest() {
             "settings.txt"
         ]
     );
+    // Export checks what it wrote without a pin, and accepts the build id it was given.
+    assert!(!receipt.pinned && receipt.allow_build);
     let verified = verify(&dir, Some(receipt.manifest_sha256), own()).unwrap();
-    assert_eq!(verified, receipt);
+    assert_eq!(
+        verified,
+        Receipt {
+            pinned: true,
+            allow_build: false,
+            ..receipt.clone()
+        }
+    );
+    let manifest = to_hex(&receipt.manifest_sha256);
+    let (state, pixels) = (to_hex(&receipt.state), to_hex(&receipt.pixels));
+    assert_eq!(
+        receipt.text(),
+        format!("manifest_sha256\t{manifest}\nrecords\t5\nstate_sha256\t{state}\npixels_sha256\t{pixels}\nbuild_id\t{OWN}")
+    );
+    assert_eq!(
+        verified.verified_text(),
+        format!("manifest_sha256\t{manifest}\nrecords\t5\nstate_sha256\t{state}\npixels_sha256\t{pixels}\nbuild_id\t{OWN}\nmanifest_pinned\tyes\nbuild_policy\town")
+    );
     let replayed = replay(&dir, Some(receipt.manifest_sha256), own()).unwrap();
     assert_eq!(
         replayed,
         Replayed {
             records: 5,
             state: receipt.state,
-            pixels: receipt.pixels
+            pixels: receipt.pixels,
+            build_id: OWN.into(),
+            pinned: true,
+            allow_build: false,
         }
     );
     assert_eq!(
         replayed.text(),
-        format!(
-            "replay matches the bundle: 5 records\nstate_sha256\t{}\npixels_sha256\t{}",
-            to_hex(&receipt.state),
-            to_hex(&receipt.pixels)
-        )
+        format!("replay matches the bundle: 5 records\nstate_sha256\t{state}\npixels_sha256\t{pixels}\nbuild_id\t{OWN}\nmanifest_pinned\tyes\nbuild_policy\town")
     );
+    // Without the pin and with the build allowed, both outputs say so.
+    let loose = replay(&dir, None, BuildPolicy::Any).unwrap();
+    assert!(loose
+        .text()
+        .ends_with("manifest_pinned\tno\nbuild_policy\tallow-build"));
+    assert!(verify(&dir, None, BuildPolicy::Any)
+        .unwrap()
+        .verified_text()
+        .ends_with("manifest_pinned\tno\nbuild_policy\tallow-build"));
 }
 
 // Derivation: each of the five listed files is changed in its last byte in turn, and the one
@@ -133,6 +166,10 @@ fn a_tampered_byte_in_each_kind_of_file_is_refused_naming_that_file() {
         flip_last_byte(&dir.join(name));
         assert_eq!(
             changed(&dir),
+            format!("{name}: sha256 or length differs from the MANIFEST (file altered)")
+        );
+        assert_eq!(
+            replay(&dir, None, own()).unwrap_err(),
             format!("{name}: sha256 or length differs from the MANIFEST (file altered)")
         );
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
@@ -248,7 +285,13 @@ fn a_missing_file_and_an_extra_file_are_each_refused_by_name() {
     std::fs::write(dir.join("sub").join("a.bin"), b"x").unwrap();
     assert_eq!(changed(&dir), "unlisted file sub/a.bin");
     std::fs::remove_dir_all(dir.join("sub")).unwrap();
-    assert_eq!(verify(&dir, None, own()).unwrap(), receipt);
+    assert_eq!(
+        verify(&dir, None, own()).unwrap(),
+        Receipt {
+            allow_build: false,
+            ..receipt
+        }
+    );
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
@@ -367,22 +410,70 @@ fn a_manifest_that_is_not_in_the_exact_form_is_refused_by_line() {
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
-// Derivation: a build id that is not the binary's is refused with both named, unless it is allowed.
+// Derivation: a well formed build id that is not the binary's is refused with both named, unless
+// it is allowed.
 // REQ: OA-REG-092
 #[test]
 fn an_unknown_build_id_is_refused_unless_allowed() {
     let (dir, receipt) = bundle("build");
+    let other = "commit fedcba9876543210fedcba9876543210fedcba98 (tracked files modified)";
+    std::fs::write(dir.join(FILE_BUILD), format!("{other}\n")).unwrap();
+    refresh(&dir);
+    let reason =
+        format!("build id '{other}' is not this binary's '{OWN}' (--allow-build accepts it)");
+    assert_eq!(changed(&dir), reason);
+    assert_eq!(replay(&dir, None, own()).unwrap_err(), reason);
+    let allowed = verify(&dir, None, BuildPolicy::Any).unwrap();
+    assert_eq!(allowed.build_id, other);
+    assert_eq!(allowed.records, receipt.records);
+    assert_eq!(
+        replay(&dir, None, BuildPolicy::Any).unwrap().build_id,
+        other
+    );
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+// Derivation: a build id is `commit` and 40 lower-case hex digits on one line that ends, and the
+// one suffix; it is refused in any other form even when another build is allowed.
+// REQ: OA-REG-092
+#[test]
+fn a_build_id_has_one_form_whatever_the_policy() {
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    for good in [
+        format!("commit {hash}\n"),
+        format!("commit {hash} (tracked files modified)\n"),
+    ] {
+        assert_eq!(build_id_of(good.as_bytes()), Ok(good.trim_end().to_owned()));
+    }
+    let reason = "build-id.txt: not one line `commit <40 hex digits>` with the optional ` (tracked files modified)`";
+    for bad in [
+        format!("commit {hash}"),
+        format!("commit {hash}\n\n"),
+        format!("commit {hash}\ncommit {hash}\n"),
+        format!("commit {}\n", &hash[1..]),
+        format!("commit {hash}0\n"),
+        format!("commit {}\n", hash.to_uppercase()),
+        format!("commit {hash} modified\n"),
+        format!("Commit {hash}\n"),
+        format!("commit  {hash}\n"),
+        "commit unknown\n".to_owned(),
+        String::new(),
+    ] {
+        assert_eq!(
+            build_id_of(bad.as_bytes()),
+            Err(reason.to_owned()),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        build_id_of(b"commit \xff\n"),
+        Err("build-id.txt: not UTF-8 text".to_owned())
+    );
+    let (dir, _) = bundle("build-form");
     std::fs::write(dir.join(FILE_BUILD), "commit unknown\n").unwrap();
     refresh(&dir);
-    assert_eq!(
-        changed(&dir),
-        format!(
-            "build id 'commit unknown' is not this binary's '{OWN}' (--allow-build accepts it)"
-        )
-    );
-    let allowed = verify(&dir, None, BuildPolicy::Any).unwrap();
-    assert_eq!(allowed.build_id, "commit unknown");
-    assert_eq!(allowed.records, receipt.records);
+    assert_eq!(verify(&dir, None, BuildPolicy::Any).unwrap_err(), reason);
+    assert_eq!(replay(&dir, None, BuildPolicy::Any).unwrap_err(), reason);
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
@@ -422,19 +513,19 @@ fn a_run_that_is_not_whole_is_not_exported_and_leaves_nothing() {
     let cases = [
         (
             format!("{good}stopped\t5\tdisk full\nunlogged\t2\n"),
-            "session.oalog.evidence: the run's log stopped, so the run is not a whole one",
+            "input.oalog.evidence: the run's log stopped, so the run is not a whole one",
         ),
         (
             good.lines().take(4).collect::<Vec<_>>().join("\n") + "\n",
-            "session.oalog.evidence holds 4 lines for 5 log records",
+            "input.oalog.evidence holds 4 lines for 5 records",
         ),
         (
             "0\tno-frame\n".into(),
-            "session.oalog.evidence: the run published no frame",
+            "input.oalog.evidence: the run published no frame",
         ),
         (
             "nonsense\n".into(),
-            "session.oalog.evidence line 1: not an evidence line",
+            "input.oalog.evidence line 1: not an evidence line",
         ),
     ];
     for (text, reason) in cases {
@@ -531,15 +622,23 @@ fn the_limits_of_a_bundle_are_the_logs_own_and_the_boundary_is_exact() {
     assert_eq!(crate::input_log::MAX_RECORD_BODY_BYTES, 8 * 1024 * 1024);
     let path = scratch("limit");
     std::fs::write(&path, b"abcd").unwrap();
-    assert_eq!(hash_file(&path, 4, None).unwrap(), (sha256(b"abcd"), 4));
+    let copy = scratch("limit-copy");
+    let mut sink = create_new(&copy).unwrap();
     assert_eq!(
-        hash_file(&path, 3, None).unwrap_err(),
+        copy_hashed(&path, 4, &mut sink).unwrap(),
+        (sha256(b"abcd"), 4)
+    );
+    assert_eq!(oa_sealed::read(&copy).unwrap(), b"abcd");
+    let mut sink = create_new(&scratch("limit-copy-2")).unwrap();
+    assert_eq!(
+        copy_hashed(&path, 3, &mut sink).unwrap_err(),
         format!(
             "{}: 4 bytes, over its 3 byte limit",
             path.file_name().unwrap().to_string_lossy()
         )
     );
     let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&copy);
 }
 
 // Derivation: 64 lower-case digits and nothing else are a digest; a count is digits with no
@@ -587,6 +686,8 @@ fn the_receipt_is_five_exact_lines() {
         state: [0xb1; 32],
         pixels: [0xc2; 32],
         build_id: "commit abc".into(),
+        pinned: false,
+        allow_build: false,
     };
     assert_eq!(
         receipt.text(),
@@ -597,4 +698,279 @@ fn the_receipt_is_five_exact_lines() {
             "c2".repeat(32)
         )
     );
+}
+
+fn flip_hex(hex: &str) -> String {
+    let first = if hex.starts_with('0') { "1" } else { "0" };
+    format!("{first}{}", &hex[1..])
+}
+
+fn evidence_lines(dir: &Path) -> Vec<String> {
+    oa_sealed::read_to_string(dir.join(FILE_EVIDENCE))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn write_evidence(dir: &Path, lines: &[String]) {
+    std::fs::write(dir.join(FILE_EVIDENCE), format!("{}\n", lines.join("\n"))).unwrap();
+    refresh(dir);
+}
+
+// Derivation: a stop mark or an unlogged mark after the five record lines is a line that is not a
+// record's. Verify names the stop; replay counts it, 7 lines for the 5 records with both marks and 6
+// with one. Four lines for five records, and a file with no frame or no evidence line at all, are
+// each refused by name; replay finds the missing line as the record where the live evidence ends.
+// REQ: OA-REG-092, OA-REG-093
+#[test]
+fn evidence_that_is_not_one_line_for_each_record_is_refused_by_verify_and_replay() {
+    let (dir, _) = bundle("evidence-lines");
+    let lines = evidence_lines(&dir);
+    assert_eq!(lines.len(), 5);
+    let stop = "input.oalog.evidence: the run's log stopped, so the run is not a whole one";
+    let mut marked = lines.clone();
+    marked.extend(["stopped\t5\tdisk full".to_owned(), "unlogged\t2".to_owned()]);
+    write_evidence(&dir, &marked);
+    assert_eq!(changed(&dir), stop);
+    assert_eq!(
+        replay(&dir, None, own()).unwrap_err(),
+        "input.oalog.evidence holds 7 lines for 5 records"
+    );
+    let mut one = lines.clone();
+    one.push("unlogged\t0".to_owned());
+    write_evidence(&dir, &one);
+    assert_eq!(changed(&dir), stop);
+    assert_eq!(
+        replay(&dir, None, own()).unwrap_err(),
+        "input.oalog.evidence holds 6 lines for 5 records"
+    );
+    let short: Vec<String> = lines.iter().take(4).cloned().collect();
+    write_evidence(&dir, &short);
+    assert_eq!(
+        changed(&dir),
+        "input.oalog.evidence holds 4 lines for 5 records"
+    );
+    assert_eq!(
+        replay(&dir, None, own()).unwrap_err(),
+        "record 4: live evidence ends before it"
+    );
+    let no_frame: Vec<String> = (0..5).map(|i| format!("{i}\tno-frame")).collect();
+    write_evidence(&dir, &no_frame);
+    assert_eq!(
+        changed(&dir),
+        "input.oalog.evidence: the run published no frame"
+    );
+    assert_eq!(
+        replay(&dir, None, own()).unwrap_err(),
+        format!(
+            "record 0 differs\n  live:   0\tno-frame\n  replay: {}",
+            lines[0]
+        )
+    );
+    write_evidence(&dir, &["nonsense".to_owned()]);
+    assert_eq!(
+        changed(&dir),
+        "input.oalog.evidence line 1: not an evidence line"
+    );
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+// Derivation: the last frame's digests are in the evidence's last line, after the record, "frame",
+// the frame number and the frame digest: the pixel digest is field 4 and the state digest field 5
+// (counting from 0 at the record). A digest changed in the evidence line is the verify's refusal
+// naming the evidence and the digest; the same change in the `MANIFEST` is the same refusal with the
+// two the other way round; replay of the evidence change names the record, and of the `MANIFEST`
+// change the final digest and the last frame's record.
+// REQ: OA-REG-092, OA-REG-093
+#[test]
+fn the_last_frames_digests_in_the_evidence_and_the_manifest_must_be_the_same() {
+    let (dir, receipt) = bundle("digests");
+    let (state, pixels) = (to_hex(&receipt.state), to_hex(&receipt.pixels));
+    let lines = evidence_lines(&dir);
+    let last = lines.last().unwrap().clone();
+    let fields: Vec<&str> = last.split('\t').collect();
+    assert_eq!((fields[4], fields[5]), (pixels.as_str(), state.as_str()));
+    for (what, key, field, listed) in [
+        ("pixel", "pixels_sha256", 4, &pixels),
+        ("state", "state_sha256", 5, &state),
+    ] {
+        let mut changed_fields = fields.clone();
+        let flipped = flip_hex(listed);
+        changed_fields[field] = &flipped;
+        let edited = changed_fields.join("\t");
+        let mut all = lines.clone();
+        *all.last_mut().unwrap() = edited.clone();
+        write_evidence(&dir, &all);
+        assert_eq!(
+            changed(&dir),
+            format!("input.oalog.evidence: the last frame's {what} digest {flipped} is not the MANIFEST's {listed}")
+        );
+        assert_eq!(
+            replay(&dir, None, own()).unwrap_err(),
+            format!(
+                "record 4 (frame {}) differs\n  live:   {edited}\n  replay: {last}",
+                fields[2]
+            )
+        );
+        write_evidence(&dir, &lines);
+        let original = oa_sealed::read_to_string(dir.join(FILE_MANIFEST)).unwrap();
+        std::fs::write(
+            dir.join(FILE_MANIFEST),
+            original.replace(&format!("{key}\t{listed}"), &format!("{key}\t{flipped}")),
+        )
+        .unwrap();
+        assert_eq!(
+            changed(&dir),
+            format!("input.oalog.evidence: the last frame's {what} digest {listed} is not the MANIFEST's {flipped}")
+        );
+        assert_eq!(
+            replay(&dir, None, own()).unwrap_err(),
+            format!("final {what} digest {listed} differs from the MANIFEST's {flipped} (last frame, record 4)")
+        );
+        std::fs::write(dir.join(FILE_MANIFEST), original).unwrap();
+    }
+    assert!(verify(&dir, None, own()).is_ok());
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+// Derivation: record 1's evidence line is changed and the last 5 bytes of the log are cut, so the
+// chain faults at record 4 after records 0 to 3 were applied. The record that differs is the
+// earlier thing wrong and is the refusal; with the evidence as written the fault is.
+// REQ: OA-REG-093
+#[test]
+fn a_difference_in_an_earlier_record_is_reported_before_a_fault_of_the_chain() {
+    let (dir, _) = bundle("difference-first");
+    let log = dir.join(FILE_LOG);
+    let whole = oa_sealed::read(&log).unwrap();
+    std::fs::write(&log, &whole[..whole.len() - 5]).unwrap();
+    refresh(&dir);
+    let fault = "input.oalog refused at record 4: truncated record";
+    assert_eq!(changed(&dir), fault);
+    assert_eq!(replay(&dir, None, own()).unwrap_err(), fault);
+    let lines = evidence_lines(&dir);
+    let fields: Vec<&str> = lines[1].split('\t').collect();
+    let flipped = flip_hex(fields[3]);
+    let mut edited_fields = fields.clone();
+    edited_fields[3] = &flipped;
+    let edited = edited_fields.join("\t");
+    let mut all = lines.clone();
+    all[1] = edited.clone();
+    write_evidence(&dir, &all);
+    assert_eq!(
+        replay(&dir, None, own()).unwrap_err(),
+        format!(
+            "record 1 (frame {}) differs\n  live:   {edited}\n  replay: {}",
+            fields[2], lines[1]
+        )
+    );
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+// Derivation: a link is refused wherever it is, with the path as the bundle names it: a file, a
+// directory with a file in it, and the bundle directory itself.
+// REQ: OA-REG-092
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_is_refused_wherever_it_is() {
+    use std::os::unix::fs::symlink;
+    let (dir, _) = bundle("links");
+    let settings = dir.join(FILE_SETTINGS);
+    let moved = dir.parent().unwrap().join("settings-real.txt");
+    std::fs::rename(&settings, &moved).unwrap();
+    symlink(&moved, &settings).unwrap();
+    assert_eq!(changed(&dir), "settings.txt: a symbolic link is refused");
+    assert_eq!(
+        replay(&dir, None, own()).unwrap_err(),
+        "settings.txt: a symbolic link is refused"
+    );
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::rename(&moved, &settings).unwrap();
+    let other = dir.parent().unwrap().join("elsewhere");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("a.bin"), b"x").unwrap();
+    symlink(&other, dir.join("sub")).unwrap();
+    assert_eq!(changed(&dir), "sub: a symbolic link is refused");
+    std::fs::remove_file(dir.join("sub")).unwrap();
+    let link = dir.parent().unwrap().join("bundle-link");
+    symlink(&dir, &link).unwrap();
+    assert_eq!(
+        verify(&link, None, own()).unwrap_err(),
+        format!("{}: a symbolic link is refused", link.display())
+    );
+    assert!(verify(&dir, None, own()).is_ok());
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+// Derivation: a path that is a file is not a bundle; a manifest or a settings file that is not UTF-8
+// is refused by name; each small file is read up to its limit and refused one byte over it; and a
+// log or evidence file over 4 GiB (a sparse file of 4 GiB and a byte) is refused before it is read.
+// REQ: OA-REG-092, OA-REG-094
+#[test]
+fn a_file_that_is_not_a_bundle_and_files_of_the_wrong_size_or_text_are_refused() {
+    let (dir, _) = bundle("sizes");
+    let file = dir.parent().unwrap().join("plain");
+    std::fs::write(&file, b"x").unwrap();
+    assert_eq!(
+        verify(&file, None, own()).unwrap_err(),
+        format!("{} is not a directory", file.display())
+    );
+    let manifest = oa_sealed::read(dir.join(FILE_MANIFEST)).unwrap();
+    std::fs::write(dir.join(FILE_MANIFEST), b"\xff\xfe").unwrap();
+    assert_eq!(changed(&dir), "MANIFEST: not UTF-8 text");
+    std::fs::write(dir.join(FILE_MANIFEST), &manifest).unwrap();
+    for (name, limit) in [(FILE_SETTINGS, 4096usize), (FILE_BUILD, 512)] {
+        let original = oa_sealed::read(dir.join(name)).unwrap();
+        std::fs::write(dir.join(name), vec![b'a'; limit]).unwrap();
+        assert_eq!(read_small(&dir, name).unwrap().len(), limit);
+        std::fs::write(dir.join(name), vec![b'a'; limit + 1]).unwrap();
+        assert_eq!(
+            read_small(&dir, name).unwrap_err(),
+            format!("{name}: input exceeds byte limit")
+        );
+        assert_eq!(changed(&dir), format!("{name}: input exceeds byte limit"));
+        std::fs::write(dir.join(name), original).unwrap();
+    }
+    let (dir, _) = bundle("utf8");
+    std::fs::write(dir.join(FILE_SETTINGS), b"\xff").unwrap();
+    refresh(&dir);
+    assert_eq!(changed(&dir), "settings.txt: not UTF-8 text");
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    for name in [FILE_LOG, FILE_EVIDENCE] {
+        let (dir, _) = bundle(&format!("huge-{name}"));
+        std::fs::remove_file(dir.join(name)).unwrap();
+        let big = create_new(&dir.join(name)).unwrap();
+        big.set_len(4 * 1024 * 1024 * 1024 + 1).unwrap();
+        assert_eq!(changed(&dir), format!("{name}: input exceeds byte limit"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}
+
+// Derivation: a reader that hashes and counts what it passes on gives, after it is drained, the
+// digest and length of the whole input and its ends of line, whatever the consumer read; an input
+// whose last byte is not an end of line has one line more than it has ends of line.
+// REQ: OA-REG-092
+#[test]
+fn a_tee_reports_the_digest_length_and_lines_of_the_whole_input() {
+    let text = b"one\ntwo\nthree".as_slice();
+    let tee = Tee::new(text);
+    let mut first = [0u8; 5];
+    tee.clone().read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"one\nt");
+    tee.drain("x").unwrap();
+    let seen = tee.seen();
+    assert_eq!(seen.digest, sha256(text));
+    assert_eq!((seen.bytes, seen.newlines, seen.lines()), (13, 2, 3));
+    assert_eq!(tee.check("x", (sha256(text), 13)).map(|s| s.bytes), Ok(13));
+    assert_eq!(
+        tee.check("x", (sha256(text), 12)).map(|s| s.bytes),
+        Err("x: sha256 or length differs from the MANIFEST (file altered)".to_owned())
+    );
+    let ended = Tee::new(b"a\nb\n".as_slice());
+    ended.drain("y").unwrap();
+    assert_eq!(ended.seen().lines(), 2);
+    let empty = Tee::new(b"".as_slice());
+    empty.drain("z").unwrap();
+    assert_eq!((empty.seen().bytes, empty.seen().lines()), (0, 0));
+    assert_eq!(empty.seen().digest, sha256(b""));
 }

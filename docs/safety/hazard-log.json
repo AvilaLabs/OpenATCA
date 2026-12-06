@@ -4601,7 +4601,7 @@
       "id": "OA-REG-094",
       "function": "session_input_log",
       "rationale": "This states the limits the bundle inherits from the input log, its own bounds on the other files and what it does not claim, and adds no behaviour; the one test pins the bounds as constants and at the boundary.",
-      "register_clause": "The limits of a bundle are the log's: a record of at most 8 MiB and a log file of at most 4 GiB, the same 4 GiB for the evidence file, 64 MiB for the adaptation snapshot, 4,096 bytes for the settings and 512 for the build id, each read no further than its bound. The bundle is not signed, replays only the settings of the synthetic scale load, and says that equal results on every CPU depend on floating point arithmetic, which the portability drill checks."
+      "register_clause": "The limits of a bundle are the log's: a record of at most 8 MiB and a log file of at most 4 GiB, the same 4 GiB for the evidence file, 64 MiB for the adaptation snapshot, 4,096 bytes for the settings and 512 for the build id, each read no further than its bound. The bundle is not signed and has no authenticity, its build id names a commit and does not bind it to source or to an executable, it replays only the settings of the synthetic scale load, and equal results on every CPU depend on floating point arithmetic, which the portability drill checks."
     },
     {
       "id": "OA-REG-095",
@@ -4710,6 +4710,12 @@
       "id": "PORTABILITY-UNSIGNED-BUNDLE",
       "revisit": true,
       "detail": "The facility bundle is not signed (OA-REG-094). The export receipt's manifest hash proves the files are the ones exported, not who exported them, and a forger who rewrites the files, the manifest and the receipt together is not detected. Revisit after 0.1.0: sign the manifest with the signing practice of docs/NODE_NETWORK.md. Mitigates HZ-EVIDENCE-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "PORTABILITY-BUILD-ID",
+      "revisit": true,
+      "detail": "The build id of a facility bundle (OA-REG-092) is the commit the program was built from. It is checked for form and against the verifying binary's own, but it is not a hash of the program or of its source, so a bundle is not bound to an executable and a program built from other source can print the same id. Revisit after 0.1.0: carry the SHA-256 of the executable or of the source tree in the build id. Mitigates HZ-EVIDENCE-001 when closed."
     },
     {
       "type": "UNMET",
@@ -21961,7 +21967,7 @@
       "id": "OA-REG-092",
       "function": "session_input_log",
       "hazard_id": "HZ-EVIDENCE-001",
-      "rationale": "A bundle crosses a trust boundary when it is carried to another machine and read there, and an altered, cut, incomplete or padded bundle would be replayed as the session it names. Verify refuses each of these by name before a record is applied: a missing or extra file, an edited manifest, a changed byte in any file, a log cut at a record boundary or inside a record, another adaptation, and an unknown build. The bundle is not signed, so an exporter who rewrites every file, the manifest and the receipt is not detected; that is recorded as PORTABILITY-UNSIGNED-BUNDLE."
+      "rationale": "A bundle crosses a trust boundary when it is carried to another machine and read there, and an altered, cut, incomplete or padded bundle would be replayed as the session it names. Verify refuses each of these by name before a record is applied: a missing or extra file, an edited manifest, a changed byte in any file, a log cut at a record boundary or inside a record, another adaptation, and an unknown build. A file is read once, so the file hashed is the file replayed, and a link is refused. The bundle is not signed and has no authenticity, so an exporter who rewrites every file, the manifest and the receipt is not detected (PORTABILITY-UNSIGNED-BUNDLE), and the build id does not bind it to source (PORTABILITY-BUILD-ID)."
     },
     {
       "id": "OA-REG-093",
