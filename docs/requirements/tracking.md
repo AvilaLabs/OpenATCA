@@ -226,17 +226,19 @@
     track, shown as the other's). The third-track and agreement conditions reduce this and do not remove it.
     Measured on two public NTSB radar recordings (a Knoxville file of 12 April 2024 and a Sarasota file of
     17 February 2023, three radars each and an ADS-B source, 1.2 and 0.5 million radar plots), with the ADS-B
-    reports included, the switch off against on. Knoxville: scoring points with a duplicate 18,983 to 6,276,
-    identity swaps 37 to 10 (the scorecard's own count 35 to 23), duplicate tracks 247 to 220, aircraft with a
-    duplicate 189 to 182, incorrect identity 0 of 30,288 updates to 6 of 30,290 (limit 0.10 %), position error
-    of the primary track median 17 m, 95th percentile 56 m, 99th percentile 88 m to 86 m, tracks made 5,255 to
-    5,526; 144 addresses taken and 444 radar tracks retired, 11 reports with two or more qualifying tracks.
-    Sarasota: scoring points with a duplicate 12,450 to 3,102, identity swaps 81 to 37 (115 to 86), duplicate
-    tracks 273 to 228, aircraft with a duplicate 202 to 191, incorrect identity 13 of 37,943 updates to 7 of
-    37,942, position error median 19 m, 95th percentile 69 m, 99th percentile 150 m to 149 m, tracks made 1,208
-    to 1,444; 93 taken, 364 retired, 3 with two or more, 18 searches skipped at the bucket limit. The rise in tracks made, 271 and 236 against 444 and 364 retired,
-    shows that many retired tracks are made again by a radar whose plots the address track does not take. The
-    cause of that is not resolved by this requirement.
+    reports included, `ppb-run` of the day, the switch off against on. Knoxville: scoring points with a
+    duplicate 18,975 to 6,240, aircraft with a duplicate 189 to 182, duplicate tracks (scorecard) 247 to 220,
+    identity swaps between strong runs 14 to 4 (any change between runs 35 to 10; the scorecard's own count
+    35 to 23), incorrect identity 0 of 30,288 updates to 6 of 30,290 (limit 0.10 %), position error of the
+    primary track median 17 m, 95th percentile 56 m, 99th percentile 88 m to 86 m, tracks made 5,255 to
+    5,527; 144 addresses taken and 445 radar tracks retired, 11 reports with two or more qualifying tracks.
+    Sarasota: scoring points with a duplicate 12,450 to 3,102, aircraft with a duplicate 202 to 191, duplicate
+    tracks 273 to 228, swaps between strong runs 27 to 5 (any change 81 to 37; scorecard 115 to 86), incorrect
+    identity 13 of 37,943 updates to 7 of 37,942, position error median 19 m, 95th percentile 69 m, 99th
+    percentile 150 m to 149 m, tracks made 1,208 to 1,444; 93 taken, 364 retired, 3 with two or more, 18
+    reads of competing pairs skipped at the bucket limit. The rise in tracks made, 272 and 236 against 445 and
+    364 retired, shows that many retired tracks are made again by a radar whose plots the address track does not
+    take; the cause of that is not resolved by this requirement.
   - **Evidence.** The tests of the address adoption (`crates/oa-track/src/shell/fusion/addr_adopt_tests.rs`) take
     each condition on both sides: the code the same, different, absent, not discrete and in conflict; the altitude
     at 300 and 400 ft; the gate by chi-square and by distance; one, two and no qualifying track; an address that
