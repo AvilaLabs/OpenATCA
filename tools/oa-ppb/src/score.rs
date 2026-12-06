@@ -18,8 +18,11 @@ use crate::plane::PlaneMap;
 use crate::reader::{AdsReport, Capture, StarsRef};
 use crate::run::RunResult;
 use crate::sites::SiteFit;
+use oa_track::esassp::Detection;
 use oa_track::radar::{NONE_ALT, NONE_CODE};
-use oa_track::track_score::{score_tracks_ident, TruthPoint, DEFAULT_PARAMS};
+use oa_track::track_score::{
+    score_tracks_cover, ScoreParams as LibParams, TruthPoint, DEFAULT_PARAMS,
+};
 use oa_track::{TrackOutput, NO_IDENT, O_HAS_ALT, O_TICK};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -332,10 +335,8 @@ pub struct ScoreReport {
     /// Keys with at least [`WANDER_JUMPS`] implied jumps over [`WANDER_MPS`] within [`WANDER_DT_S`]
     /// between consecutive reports.
     pub wander_keys: usize,
-    /// ESASSP R2 flights with an update period, the share meeting the limit, and the lowest.
-    pub pu_flights: u64,
-    pub pu_meeting: f64,
-    pub pu_min: f64,
+    /// ESASSP R2 for the 5 NM and 3 NM services (flights, the share meeting the limit, the lowest).
+    pub pu: [oa_track::esassp::PuService; 2],
     pub note: Vec<String>,
 }
 
@@ -503,7 +504,8 @@ pub fn score(
     rep.span_h = (run.last_ns - run.first_ns) as f64 / 3.6e12;
     (rep.r20_ads, _) = r20::r20(&ix, p, run, &samples, r20::Truth::AdsOnly);
     (rep.r20_stars, rep.stars_dups) = r20::r20(&ix, p, run, &samples, r20::Truth::AdsAndStars);
-    esassp_block(&ix, p, run, &samples, &mut rep);
+    let dets = detections(&ix, cap, map, fits);
+    esassp_block(&ix, p, run, &samples, &dets, &mut rep);
     rep
 }
 
@@ -1078,11 +1080,64 @@ fn flag_summary(
     }
 }
 
+/// The radar plots within the library's claim gate of an aircraft's truth, with the scan period
+/// of the radar that made them (the cover and ceiling of ESASSP R2).
+fn detections(ix: &Index<'_>, cap: &Capture, map: &PlaneMap, fits: &[SiteFit]) -> Vec<Detection> {
+    let ids: HashMap<u16, usize> = fits
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.site.sensor, i))
+        .collect();
+    let mut plots: Vec<(i64, f64, f64, i32, i64)> = Vec::new();
+    for q in &cap.plots {
+        let Some(&si) = ids.get(&(u16::from(q.site) + 1)) else {
+            continue;
+        };
+        if q.x_nm == 0.0 && q.y_nm == 0.0 {
+            continue;
+        }
+        let (la, lo) = map.to_geodetic(f64::from(q.x_nm), f64::from(q.y_nm));
+        let period = fits.get(si).map_or(0, |f| (f.period_s * 1e9) as i64);
+        plots.push((q.time_ns, la, lo, q.alt_ft, period));
+    }
+    plots.sort_by_key(|x| x.0);
+    let lib = DEFAULT_PARAMS;
+    let mut out = Vec::new();
+    for (ai, tr) in ix.truths.iter().enumerate() {
+        let (Some(first), Some(last)) = (tr.pts.first(), tr.pts.last()) else {
+            continue;
+        };
+        let lo = plots.partition_point(|x| x.0 < first.t);
+        let hi = plots.partition_point(|x| x.0 <= last.t);
+        for &(t, la, lo2, alt, period) in plots.get(lo..hi).unwrap_or(&[]) {
+            let Some(q) = truth_at(tr, t, 10 * NS) else {
+                continue;
+            };
+            if dist_m((q.lat, q.lon), (la, lo2)) > lib.gate_m {
+                continue;
+            }
+            if alt != NONE_ALT
+                && q.alt != NONE_ALT
+                && (f64::from(alt) - f64::from(q.alt)).abs() > lib.gate_alt_ft
+            {
+                continue;
+            }
+            out.push(Detection {
+                id: u32::try_from(ai).unwrap_or(u32::MAX),
+                t_ns: t,
+                period_ns: period,
+            });
+        }
+    }
+    out
+}
+
 fn esassp_block(
     ix: &Index<'_>,
     p: &ScoreParams,
     run: &RunResult,
     samples: &[Vec<Sample>],
+    dets: &[Detection],
     rep: &mut ScoreReport,
 ) {
     let mut truth = Vec::new();
@@ -1119,11 +1174,13 @@ fn esassp_block(
             }
         }
     }
-    let card = score_tracks_ident(&truth, &idents, &run.out, &DEFAULT_PARAMS);
+    let lib = LibParams {
+        warmup_ns: 60 * NS,
+        ..DEFAULT_PARAMS
+    };
+    let card = score_tracks_cover(&truth, &idents, dets, &run.out, &lib);
     rep.wander_keys = wandering_keys(ix, run);
-    rep.pu_flights = card.esassp.pu_flights;
-    rep.pu_meeting = card.esassp.pu_meeting;
-    rep.pu_min = card.esassp.pu_min;
+    rep.pu = card.esassp.pu;
     rep.r20_library = [
         card.esassp.false_near_3nm,
         card.esassp.false_near_5nm,
