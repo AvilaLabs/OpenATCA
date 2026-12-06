@@ -449,3 +449,43 @@ pub const ADSB_SILENT_NS: i64 = 15_000_000_000;
 /// that end an ADS-B-silent address-keyed track (OA-TRK-440). The run is consecutive.
 pub const CODE_MISMATCH_PLOTS: u8 = 2;
 pub const CODE_MISMATCH_RESIDUAL_M: f64 = 1_000.0;
+
+/// Address adoption (OA-TRK-443): the horizontal gate, a chi-square on two degrees of freedom at
+/// the 99 % level (9.21), and a plain distance bound, metres, inside which an ADS-B report and a
+/// radar-born track may be the same aircraft. The bound (1 NM) keeps a track with a very wide
+/// covariance from passing on width alone.
+pub const ADOPT_CHI2: f64 = 9.21;
+pub const ADOPT_MAX_M: f64 = 1_852.0;
+/// The most Mode C difference, feet, between the report or the address track and the radar-born
+/// track (the birth join's slack, 300 ft).
+pub const ADOPT_ALT_FT: f64 = 300.0;
+/// Consecutive radar updates a radar-born track and an address track must agree through, with no
+/// other candidate, before the radar-born track retires into the address track.
+pub const ADOPT_RUN: u8 = 3;
+/// The bounds of the adoption's tables, each about twice the most seen on four real recordings
+/// (Knoxville and Sarasota with ADS-B, two Potomac hours of 12 radars without): followed pairs at
+/// once 22 (48), keys taken in one bucket 2 (4), records held per minute of data when the
+/// consumer empties them each minute 14 (32). A full table refuses the adoption or the retirement
+/// and counts it; none grows.
+pub const ADOPT_PAIRS_MAX: usize = 48;
+pub const ADOPT_RENAMES_MAX: usize = 4;
+pub const ADOPT_LOG_MAX: usize = 32;
+/// A followed pair not seen agreeing for this long (three 12 s scans) starts again, ns.
+pub const ADOPT_PAIR_AGE_NS: i64 = 36_000_000_000;
+/// A track's held Mode 3/A code counts only if it was given within this long of the decision, on
+/// either side of it (three 12 s scans, the pair's age): an older code says nothing of whom the
+/// track follows now, and counts as unknown.
+pub const ADOPT_CODE_AGE_NS: i64 = 36_000_000_000;
+/// An address track takes a radar track into itself only while an ADS-B report of its address is
+/// this fresh (the silence after which OA-TRK-440 marks the identity unconfirmed): the radar
+/// track is not retired into a track whose aircraft has gone silent.
+pub const ADOPT_ADSB_AGE_NS: i64 = 15_000_000_000;
+/// The agreeing plots of a pair must span at least this long: 4.5 s, a little under the shortest
+/// scan of a terminal radar (4.8 s), which guards against one scan seen by several radars at once.
+/// It does not prove independent scans (three radars with offset phases can span 4.5 s inside one
+/// 12 s period); see the hole ADDR-ADOPT-SCAN-INDEPENDENCE.
+pub const ADOPT_MIN_SPAN_NS: i64 = 4_500_000_000;
+/// Work one bucket may spend: searches of the live tracks for a new address, and pairs read to
+/// find the competitors of ambiguous plots. Beyond them a search or a read is skipped and counted.
+pub const ADOPT_SCANS_PER_BUCKET: usize = 32;
+pub const ADOPT_PAIR_READS_PER_BUCKET: usize = 16_384;

@@ -1152,6 +1152,7 @@
     "OA-DSP-133",
     "OA-DSP-131",
     "OA-TRK-431",
+    "OA-TRK-443",
     "OA-XML-030",
     "OA-NASR-007",
     "OA-AUDIT-013",
@@ -4645,6 +4646,17 @@
       "type": "UNMET",
       "id": "OA-AUDIT-005-RUNTIME-SHELL-INTEGRATION",
       "detail": "At this source snapshot, tools/oa-adapt issue and oa-regional-session's explicit in-process manual quarantine handoff are production shell callers of the durable audit append API. A normal migration flip/rollback shell caller is still absent; certification integration is tracked separately. The quarantine handoff covers only the runtime queue front for the current bounded replay and makes no authentication or external manual-workflow claim."
+    },
+    {
+      "type": "UNMET",
+      "id": "ADDR-ADOPT-SHARED-CODE",
+      "detail": "An aircraft with no ADS-B track, close to an aircraft with an address track on the same discrete Mode 3/A code and altitude, can be retired into that address track by the second rule of OA-TRK-443 when its plots and the address's reports fall in one gate and no third track is in the gate of the plot. Its radar track ends and its position is shown as the other's. The conditions reduce this and do not remove it. Mitigates HZ-SURV-ASSOC-001 when closed or accepted by the owner."
+    },
+    {
+      "type": "UNMET",
+      "id": "ADDR-ADOPT-SCAN-INDEPENDENCE",
+      "revisit": true,
+      "detail": "The second rule of OA-TRK-443 follows a radar track and an address track through three agreeing plots at three distinct times spanning at least 4.5 s. The span guards against one scan seen by several radars at once but does not prove independent scans: three radars with offset scan phases can span 4.5 s inside one 12 s period. Revisit after 0.1.0: count distinct scans of one radar, or require a span of at least 12 s. Mitigates HZ-SURV-ASSOC-001 when closed."
     },
     {
       "type": "UNMET",
@@ -12127,7 +12139,7 @@
     {
       "id": "HZ-SURV-ASSOC-001",
       "function": "plot_to_track_association_and_identity",
-      "cause": "A valid plot is assigned to the wrong track, a necessary candidate is omitted, or ambiguity is resolved without positive identity evidence.",
+      "cause": "A valid plot is assigned to the wrong track, a necessary candidate is omitted, or ambiguity is resolved without positive identity evidence. An aircraft with no ADS-B track, close to an address track on the same discrete Mode 3/A code and altitude, can have its radar track retired into the address track.",
       "effect": "Aircraft identity or trajectory continuity can be silently swapped or fragmented.",
       "severity_class": "Catastrophic",
       "severity_status": "engineering_candidate",
@@ -12208,7 +12220,8 @@
         "OA-DSP-119",
         "OA-TRK-429",
         "OA-DSP-131",
-        "OA-TRK-431"
+        "OA-TRK-431",
+        "OA-TRK-443"
       ],
       "source_refs": [
         {
@@ -12881,6 +12894,101 @@
           "requirement_id": "OA-TRK-431",
           "file": "crates/oa-track/tests/radar_split.rs",
           "test_name": "a_single_aircraft_without_bias_raises_no_flag"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_report_inside_the_gate_with_the_same_code_and_altitude_gives_the_radar_track_its_address"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "nothing_is_taken_across_a_code_that_differs_is_not_discrete_or_is_missing"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "nothing_is_taken_when_the_altitudes_differ_by_more_than_300_feet"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "two_radar_tracks_that_both_qualify_take_nothing"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "an_address_that_already_has_a_track_is_never_taken_by_a_radar_track"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_radar_track_and_an_address_track_that_agree_through_three_ambiguous_plots_become_one"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_third_track_in_the_gate_of_the_plot_forgets_the_pair"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_pair_that_does_not_agree_or_is_not_a_radar_track_and_an_address_is_not_followed"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "with_the_adoption_off_the_address_starts_its_own_track"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "a_radar_handle_is_rekeyed_to_a_free_address_and_nothing_else_is"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "the_gate_flips_at_chi_square_9_21_and_at_1852_metres"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_second_track_in_the_gate_blocks_only_while_it_may_be_the_aircraft"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_ready_pair_retires_only_on_evidence_that_still_holds_at_the_bucket_time"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_ready_pair_whose_tracks_no_longer_agree_on_code_or_altitude_is_dropped"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "three_agreeing_plots_must_span_4_and_a_half_seconds"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "the_adoption_starts_off_and_turning_it_on_again_keeps_what_it_holds"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_held_code_counts_only_within_36_seconds_of_the_decision_on_either_side"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "the_two_tracks_must_lie_within_1852_metres_east_as_well_as_north"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "an_address_with_no_adsb_report_counted_is_not_fresh"
         }
       ],
       "proof_refs": [
@@ -21884,6 +21992,12 @@
       "function": "radar_only_split_flag",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "Two aircraft joined into one radar-only track show as one when the plots of two radars lie persistently apart; the flag shows it without changing the track, and the off-by-default switch that frees the later radar's plots can make a second track for one aircraft if the flag is false."
+    },
+    {
+      "id": "OA-TRK-443",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "Address adoption gives a radar-born track the address its aircraft broadcasts, or retires it into the address track, so one aircraft has one track; it is on by default, and an aircraft with no ADS-B track on the same discrete code and altitude as a close address track can be taken for it, so its radar track is retired and its position is shown as the other's."
     },
     {
       "id": "OA-XML-030",

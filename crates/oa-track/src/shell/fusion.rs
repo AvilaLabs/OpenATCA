@@ -560,6 +560,27 @@ pub struct FusionStats {
     pub init_wide_full: u64,
     /// Legacy diagnostic of withdrawn fresh-track plot suppression; remains zero.
     pub stale_plots_skipped: u64,
+    /// Address adoption (OA-TRK-443): radar-born tracks that took an address (`adopt_taken`);
+    /// takeable reports whose gate held two or more candidates and no blocker, so nothing was
+    /// taken (`adopt_two_or_more`; a report with a blocker counts in `adopt_blocked` instead);
+    /// radar-born tracks retired into an address track (`adopt_retired`); searches and pair reads
+    /// skipped for the bucket's work limit (`adopt_scan_deferred`); followed pairs not kept for
+    /// want of room (`adopt_pair_full`); and records not kept for want of room (`adopt_log_full`).
+    pub adopt_taken: u64,
+    pub adopt_two_or_more: u64,
+    pub adopt_retired: u64,
+    pub adopt_scan_deferred: u64,
+    pub adopt_pair_full: u64,
+    pub adopt_log_full: u64,
+    /// The most followed pairs, renames in one bucket and records held at one time.
+    pub adopt_renames_full: u64,
+    /// Takings refused because another live track was in the gate with an agreeing or unknown
+    /// code and altitude, and retirements dropped after a recheck.
+    pub adopt_blocked: u64,
+    pub adopt_retire_refused: u64,
+    pub adopt_pairs_peak: u64,
+    pub adopt_renames_peak: u64,
+    pub adopt_log_peak: u64,
 }
 
 /// Initiation counters for one configured radar. A7.2: cold diagnostic record.
@@ -1025,6 +1046,8 @@ pub struct Fusion {
     /// Per address: what registration needs of its ADS-B. Holds only keys the tracker holds (cut
     /// back to them whenever it reaches the tracker's capacity).
     keyinfo: FixedMap<u32, KeyInfo>,
+    /// Address adoption (OA-TRK-443); `None` with it turned off ([`fusion_set_addr_adopt`]).
+    adopt: Option<addr_adopt::AdoptState>,
     cands: Vec<Cand>,
     next_serial: u32,
     stats: FusionStats,
@@ -1248,6 +1271,7 @@ fn fusion_new_profile(
         #[cfg(test)]
         brute_coarse: false,
         keyinfo: FixedMap::new(KEY_TABLE_SLOTS),
+        adopt: None,
         cands: Vec::with_capacity(MAX_CANDIDATES),
         next_serial: 0,
         stats,
@@ -1357,6 +1381,7 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     let _ = keyinfo_addr;
     add::<Option<(u32, KeyInfo)>>(&mut total, keyinfo_slots);
     add::<Cand>(&mut total, f.cands.capacity());
+    total = total.saturating_add(fusion_addr_adopt_bytes(f) as u128);
     add::<RadarTrackRec>(&mut total, f.tracks.capacity());
     add::<RegSample>(&mut total, f.reg_hist.iter().map(Vec::capacity).sum());
     let refs = f.reg.len().saturating_mul(f.cfg.reg_ref_slots);
@@ -1950,7 +1975,16 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
             continue;
         }
         f.done_bucket = bucket;
+        addr_adopt::adopt_new_bucket(f);
         process_bucket(f, adsb, plots, out);
+        let now = adsb
+            .last()
+            .map(|m| m.toa_ns)
+            .into_iter()
+            .chain(plots.last().map(|p| p.plot.time_ns))
+            .max()
+            .unwrap_or(i64::MIN);
+        addr_adopt::retire_ready(f, now);
     }
     f.sort_a = sort_a;
     f.sort_p = sort_p;
@@ -3512,6 +3546,9 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         };
         let key = info.m.addr;
         let ambiguous = assoc_ambiguous(&f.assoc).get(a).copied().unwrap_or(false);
+        if ambiguous {
+            addr_adopt::note_ambiguous(f, p.time_ns, a, k as usize, &pairs, &infos);
+        }
         let hold_run = f.hold_run.get(&(key, r8)).map_or(0, |h| h.run);
         let mut held = false;
         let mut forced = false;
@@ -4016,6 +4053,7 @@ struct Ev {
 /// if the tracker applied it, and after it has: a restart inside the update clears the track's
 /// marks, which a raised record then puts back.
 fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &mut TrackOutput) {
+    let dj = &addr_adopt::renamed(f, *dj);
     let before = tracker_stats(&f.tracker);
     let (before, jumps) = (before.applied, before.jump_rejected);
     tracker_update(&mut f.tracker, &dj.m, out);
@@ -4124,7 +4162,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
         if e.src == 0 {
             if let Some(m) = adsb.get(e.idx) {
                 let before = tracker_stats(&f.tracker).applied;
-                tracker_update(&mut f.tracker, m, out);
+                addr_adopt::apply_report(f, m, out);
                 // Registration trusts only what the tracker took.
                 if tracker_stats(&f.tracker).applied > before {
                     note_adsb(f, m);
@@ -4669,6 +4707,7 @@ fn explain_evidence(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
 /// cannot be judged. Changes nothing but the evidence and the counts: no track, mark or gate
 /// moves here; the mark is set only after an applied plot ([`note_plot_residual`]).
 fn note_rejected_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot) {
+    let dj = &addr_adopt::renamed(f, *dj);
     // The state is out of the fusion for the call, so the tracker can be read beside it.
     let Some(mut st) = f.split.take() else {
         return;
@@ -11248,6 +11287,13 @@ mod tests {
     }
 }
 
+mod addr_adopt;
+pub use addr_adopt::{
+    fusion_addr_adopt_bytes, fusion_adoptions, fusion_clear_adoptions, fusion_set_addr_adopt,
+    AdoptRecord, ADOPT_RETIRED, ADOPT_TAKEN,
+};
+#[cfg(test)]
+mod addr_adopt_tests;
 #[cfg(test)]
 mod no_hop_tests;
 #[cfg(test)]

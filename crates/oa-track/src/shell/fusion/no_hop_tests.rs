@@ -796,3 +796,49 @@ fn a_latched_address_track_stays_and_the_first_radar_key_ends() {
         assert_eq!(f.stats.pairs_refused_latched, 1);
     }
 }
+
+// REQ: OA-TRK-440
+#[test]
+fn an_adopted_track_whose_ads_b_stops_is_flagged_unconfirmed_by_its_address() {
+    let mut f = fusion();
+    fusion_set_addr_adopt(&mut f, true);
+    let pos = |t_s: i64| (-30_000.0 + 150.0 * t_s as f64, 20_000.0);
+    let plots: Vec<RadarPlot> = (0..=14)
+        .map(|k| {
+            let (x, y) = pos(k * 12);
+            plot_at(x, y, k * SCAN, 0o4321)
+        })
+        .collect();
+    // Two reports of the address at 60 s and 61 s, on the radar track's path with its code; then
+    // the aircraft is heard by radar only.
+    let adsb: Vec<Measurement> = [60, 61]
+        .iter()
+        .map(|&t| {
+            let (x, y) = pos(t);
+            moving(x, y, t * S, KEY, 0o4321, 150.0)
+        })
+        .collect();
+    let out = run_scene(&mut f, &plots, &adsb);
+    assert_eq!(fusion_stats(&f).adopt_taken, 1, "{:?}", fusion_stats(&f));
+    let keys = keys_of(&out);
+    assert!(keys.contains(&KEY), "{keys:?}");
+    // The adopted track has the address key. Its rows are confirmed while the address is heard and
+    // flagged from 15 s after the last report, for the rest of the aircraft's radar track.
+    let (first, n) = unconfirmed(&out, KEY);
+    let first = first.expect("the silent adopted track is flagged");
+    assert!(
+        (76 * S..=77 * S + 1).contains(&first),
+        "first flagged row at {first}"
+    );
+    assert!(n > 60, "{n}");
+    for i in 0..output_len(&out) {
+        if out.addr[i] == KEY && out.t_ns[i] < 76 * S {
+            assert_eq!(
+                out.flags[i] & O_IDENTITY_UNCONFIRMED,
+                0,
+                "row at {}",
+                out.t_ns[i]
+            );
+        }
+    }
+}
