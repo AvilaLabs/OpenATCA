@@ -3540,6 +3540,9 @@ fn increment_ca_overlay(count: &mut u32) -> Result<(), String> {
     Ok(())
 }
 
+/// The projected place of each track, by address.
+type TrackPlaces = Vec<(u32, Option<(i32, i32)>)>;
+
 /// The rows and text the CA and MSAW lists and overlays build each frame, held between frames and
 /// refilled in place; each column is emptied before use.
 #[derive(Default)]
@@ -3550,7 +3553,7 @@ struct ListScratch {
     ca_order: Vec<u32>,
     msaw_order: Vec<u32>,
     /// The projected place of each track, by address.
-    positions: Vec<(u32, Option<(i32, i32)>)>,
+    positions: TrackPlaces,
     states: Vec<CaPairState>,
     pairs: Vec<(oa_ca::Alert, CaPairState)>,
     marked: Vec<(oa_display::core::alert_markers::AlertMarker, bool)>,
@@ -3685,7 +3688,7 @@ fn render_ca_overlay_with(
     list: &mut oa_display::core::list::DisplayList,
     projection: &oa_display::core::project::Projection,
     (alerts, tracks): (&[oa_ca::Alert], &[ObservedTrack]),
-    (states, positions): (&mut Vec<CaPairState>, &mut Vec<(u32, Option<(i32, i32)>)>),
+    (states, positions): (&mut Vec<CaPairState>, &mut TrackPlaces),
     sizes: &TextSizes,
 ) -> Result<CaOverlayStats, String> {
     let mut stats = CaOverlayStats {
