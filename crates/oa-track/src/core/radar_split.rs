@@ -1545,6 +1545,21 @@ mod tests {
         assert!(t.is_active());
     }
 
+    // REQ: OA-TRK-431
+    #[test]
+    fn a_pair_statistic_at_18_4_does_not_hold_the_flag_but_one_over_it_does() {
+        let held = |bias_b: f32| {
+            let mut t = flat_pair(4.0, 0.0, BIAS_A, bias_b);
+            t.judge();
+            t.active = true;
+            let cleared = t.clear_explained(0, None);
+            (cleared, t.is_active())
+        };
+        assert_eq!(held(BIAS_B_ON), (true, false));
+        assert_eq!(held(BIAS_B_UNDER), (true, false));
+        assert_eq!(held(BIAS_B_OVER), (false, true));
+    }
+
     /// Sets the east of every plot of slot `i` (the track's two radars flat, `gap` m apart).
     fn set_east(t: &mut TrackSplit, i: usize, e: f32) {
         for p in &mut t.slots[i].plots {
