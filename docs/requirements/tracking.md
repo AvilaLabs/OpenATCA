@@ -160,6 +160,12 @@
   - **Work.** On the busiest minute of the real whole-US clip the guard's worst event fell from
     10.2 ms to 2.5 ms, and the 99th percentile of the step's event stage from about 27 ms to about
     13 ms. Tracks passed over and tracks predicted are counted per step.
+- **OA-TRK-435** The tracker keeps the slots of its confirmed tracks in one ascending list, changed at every
+  change of a slot's state (a track confirmed, dropped, ended, restarted by a late report or rolled back), and a
+  tick, a snapshot, the guard of OA-TRK-418 and the list of live tracks visit that list and not every slot. The list
+  always equals the slots found in the confirmed state by a scan of all of them, and the rows, their order and
+  every count are those of the scan. A row is computed from the track's filter where it lies: only its
+  reacquisition mark is written back, and a snapshot writes nothing.
 - **OA-TRK-419** The fusion network profile takes up to 68 work units of 8 radars (544 sources), keeps
   each radar's own sensor id, and keys sources past 255 apart from those below.
   - **Across units.** An aircraft whose plots move from one unit's radars to another's keeps one
