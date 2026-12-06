@@ -405,11 +405,14 @@ fn a_plot_the_tracker_refused_or_rejected_does_not_reach_the_detector() {
     let mut out = output_new(1 << 12);
     // The tracker confirms the track after two plots, so its gate is on.
     let mut f = raised(fusion(), &mut out);
+    f.cfg.log_assign = true;
     let held = record(&f);
     let (n, stats) = (applied(&f), fusion_split_stats(&f));
-    // Radar 1's plot 20 km from the track the tracker follows: the gate rejects it.
+    // Radar 1's plot 20 km from the track the tracker follows: the gate rejects it, and the log
+    // says the tracker did not apply it.
     apply(&mut f, 1, &path_plot(1, 8, -20_000.0), &mut out);
     assert_eq!(applied(&f), n);
+    assert_eq!(fusion_assign_log(&f).how, [HOW_UNAPPLIED]);
     assert_eq!(tracker_stats(&f.tracker).offered, n + 1);
     // Older than its out-of-order window: late, dropped.
     let mut late = path_plot(0, 8, 450.0);
@@ -428,6 +431,10 @@ fn a_plot_the_tracker_refused_or_rejected_does_not_reach_the_detector() {
     apply(&mut f, 0, &path_plot(0, 8, 450.0), &mut out);
     assert_eq!(applied(&f), n + 1);
     assert_ne!(record(&f), held);
+    assert_eq!(
+        fusion_assign_log(&f).how,
+        [HOW_UNAPPLIED, HOW_UNAPPLIED, HOW_UNAPPLIED, HOW_HARD]
+    );
 }
 
 // REQ: OA-TRK-431

@@ -70,6 +70,19 @@ struct Cell {
 /// Thresholds the report counts the statistic against.
 const TS: [f64; 5] = [13.8, 18.4, 30.0, 50.0, 100.0];
 
+/// What a flag sat on, by the plots the tracker applied in the 36 s before it: one track holding
+/// both aircraft's plots (merged), an aircraft with no track holding its plots (untracked), each
+/// aircraft held by a track of its own (own tracks), or neither clearly (unclear).
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+enum FlagClass {
+    #[default]
+    None,
+    Merged,
+    Untracked,
+    OwnTracks,
+    Unclear,
+}
+
 #[derive(Default, Clone)]
 struct Outcome {
     /// Live tracks at the end.
@@ -82,6 +95,10 @@ struct Outcome {
     /// tracks than aircraft up to its end (an aircraft hidden), if it has.
     flag_sec: Option<i64>,
     hidden_since: Option<i64>,
+    /// An aircraft had no track holding its plots for 3 or more scans at some time (0 none, 1 yes).
+    transient_hidden: bool,
+    /// What the flag sat on, for a run that flagged: see [`FlagClass`].
+    flag_class: FlagClass,
     /// First second the statistic of any track was above each threshold, relative to the start.
     stat_after_s: [Option<i64>; 5],
     /// Track-scans (live tracks at each second from 40 s) and those with the flag up.
@@ -203,6 +220,61 @@ fn note_stats(o: &mut Outcome, f: &Fusion, sec: i64, start_s: i64) {
                 }
             }
         }
+    }
+}
+
+/// The plots of each aircraft the tracker applied to each key in the 36 s up to `t_ns`.
+fn applied_in_36s(a: &oa_track::fusion::AssignLog, t_ns: i64) -> [BTreeMap<u32, usize>; 2] {
+    let mut held: [BTreeMap<u32, usize>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    for i in 0..a.key.len() {
+        let applied = a.how[i] & oa_track::fusion::HOW_UNAPPLIED == 0;
+        if applied && a.t_ns[i] <= t_ns && a.t_ns[i] > t_ns - 36 * NS {
+            *held[(a.label[i] as usize).min(1)]
+                .entry(a.key[i])
+                .or_default() += 1;
+        }
+    }
+    held
+}
+
+/// Sets the transient-hiding flag and the class of the first flag of a two-aircraft run from the
+/// assignment log. An aircraft is tracked at a time when some key holds at least 2 of its plots of
+/// the last 36 s and at most 1 plot of the other aircraft; it is hidden transiently when that is
+/// false at 3 or more scans in a row, taken every 12 s from 82 s (the tracks exist from about 46 s).
+fn note_holding(o: &mut Outcome, a: &oa_track::fusion::AssignLog) {
+    for label in 0..2 {
+        let mut run = 0;
+        for j in 0..19 {
+            let held = applied_in_36s(a, (82 + 12 * j) * NS);
+            let tracked = held[label]
+                .iter()
+                .any(|(k, n)| *n >= 2 && held[1 - label].get(k).copied().unwrap_or(0) <= 1);
+            run = if tracked { 0 } else { run + 1 };
+            o.transient_hidden |= run >= 3;
+        }
+    }
+    if let Some(fs) = o.flag_sec {
+        let held = applied_in_36s(a, fs * NS);
+        let strong = |l: usize| {
+            held[l]
+                .iter()
+                .filter(|(_, n)| **n >= 2)
+                .map(|(k, _)| *k)
+                .collect::<Vec<_>>()
+        };
+        let (s0, s1) = (strong(0), strong(1));
+        let weak = |l: usize| held[l].values().copied().max().unwrap_or(0) == 1;
+        o.flag_class = if !s0.is_empty() && !s1.is_empty() {
+            if s0.iter().any(|k| s1.contains(k)) {
+                FlagClass::Merged
+            } else {
+                FlagClass::OwnTracks
+            }
+        } else if weak(0) || weak(1) {
+            FlagClass::Unclear
+        } else {
+            FlagClass::Untracked
+        };
     }
 }
 
@@ -330,6 +402,9 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         if sec >= 40 {
             note_stats(&mut o, &f, sec, start_s);
         }
+    }
+    if labels.len() == 2 {
+        note_holding(&mut o, fusion_assign_log(&f));
     }
     o.live = tracker_live(fusion_tracker(&f)).len();
     o.stats = fusion_split_stats(&f);
@@ -491,6 +566,28 @@ fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
         "\n    true miss: hidden in {} of {n} runs, never flagged in {missed} of those; median time from hiding to the flag {median} over {} flagged; flag up in {false_up} of {clear} runs with nothing hidden",
         hid.len(),
         gaps.len(),
+    );
+    // The same with a transient hiding counted (no track holding an aircraft's plots for 3 scans or
+    // more at some time), and what the flags in runs with nothing hidden at the end sat on.
+    let tr: Vec<&Outcome> = outs.iter().filter(|o| o.transient_hidden).collect();
+    let tr_missed = tr.iter().filter(|o| o.flag_sec.is_none()).count();
+    let tr_false = outs
+        .iter()
+        .filter(|o| !o.transient_hidden && o.flag_sec.is_some())
+        .count();
+    let class = |c: FlagClass| {
+        outs.iter()
+            .filter(|o| o.hidden_since.is_none() && o.flag_class == c)
+            .count()
+    };
+    text += &format!(
+        "\n    transient hiding: hidden at some time in {} of {n} runs, never flagged in {tr_missed} of those; flag up in {tr_false} of {} runs never hidden; flags in runs with nothing hidden at the end sat on: merged {} untracked {} own tracks {} unclear {}",
+        tr.len(),
+        n - tr.len(),
+        class(FlagClass::Merged),
+        class(FlagClass::Untracked),
+        class(FlagClass::OwnTracks),
+        class(FlagClass::Unclear),
     );
     let sum = |f: fn(&SplitStats) -> u64| outs.iter().map(|o| f(&o.stats)).sum::<u64>();
     text += &format!(
