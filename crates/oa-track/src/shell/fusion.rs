@@ -132,6 +132,9 @@ pub const ASSOC_NEAREST: u8 = 1;
 pub const HOW_HARD: u8 = 0;
 pub const HOW_ASSOC: u8 = 1;
 pub const HOW_INIT: u8 = 2;
+/// Set on the `how` of a plot the association gave to a track and the tracker did not apply (a
+/// jump or another refusal), in the log only.
+pub const HOW_UNAPPLIED: u8 = 0x80;
 
 /// The radius, metres, within which a plot no track took is matched to its nearest radar-only
 /// track as evidence of a second object (3 NM), when the radar's plot error does not make it wider.
@@ -583,7 +586,8 @@ pub struct AssignLog {
     pub radar: Vec<u16>,
     /// Unchanged physical source ID from `RadarSite::sensor`.
     pub physical_sensor_id: Vec<u16>,
-    /// [`HOW_HARD`], [`HOW_ASSOC`] or [`HOW_INIT`].
+    /// [`HOW_HARD`], [`HOW_ASSOC`] or [`HOW_INIT`], with [`HOW_UNAPPLIED`] added when the tracker did not
+    /// apply the plot.
     pub how: Vec<u8>,
 }
 
@@ -3851,10 +3855,16 @@ struct Ev {
 fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &mut TrackOutput) {
     let before = tracker_stats(&f.tracker).applied;
     tracker_update(&mut f.tracker, &dj.m, out);
-    if tracker_stats(&f.tracker).applied > before {
+    let applied = tracker_stats(&f.tracker).applied > before;
+    if applied {
         note_plot_residual(f, dj.key, radar, &dj.m, p);
     }
-    log_assign(f, p.time_ns, dj.key, p.label, radar as u16, dj.how);
+    let how = if applied {
+        dj.how
+    } else {
+        dj.how.saturating_add(HOW_UNAPPLIED)
+    };
+    log_assign(f, p.time_ns, dj.key, p.label, radar as u16, how);
     note_plot_scan(f, dj.key, radar, p.time_ns);
     refresh_expected(f, dj.key, p.time_ns);
     note_plot_code(f, dj.key, radar, p);
