@@ -41,7 +41,7 @@ pub fn evidence_path(log: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn create_new(path: &Path) -> Result<File, String> {
+pub(crate) fn create_new(path: &Path) -> Result<File, String> {
     oa_sealed::refuse(path)?;
     // seal-allow: create-new input log output after path refusal; write only, never reads an input
     let file = OpenOptions::new()

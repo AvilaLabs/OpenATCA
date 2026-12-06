@@ -6,6 +6,7 @@
 //! The load and every product are deterministic; wall-clock time and memory are printed, never
 //! hashed (RULESET B6). Build and run in release.
 
+use oa_regional_session::bundle;
 use oa_regional_session::scale_clip::{run_clip_report, ClipArgs, ClipConfig};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_recovery;
@@ -136,8 +137,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
 }
 
 /// The replay child of `--recovery`: one result line, exit 1 when the replay differs.
-fn replay_child(variant: LoadVariant, log: &Path) -> ExitCode {
-    let report = scale_recovery::replay_child(variant, log);
+fn replay_child(variant: LoadVariant, render: bool, log: &Path) -> ExitCode {
+    let report = scale_recovery::replay_child_with(variant, render, log);
     println!("{}", scale_recovery::child_line(&report));
     ExitCode::from(u8::from(!report.matched))
 }
@@ -153,7 +154,7 @@ fn recovery(args: &Args, dir: &Path) -> ExitCode {
         },
         seconds: args.seconds,
         warmup_s: args.warmup_s,
-        render: false,
+        render: args.render,
         msaw: false,
         ca_reference: false,
     };
@@ -168,7 +169,7 @@ fn recovery(args: &Args, dir: &Path) -> ExitCode {
     // `--recovery-replay LOG` replays a kept log in a fresh process.
     let mut spawn = |log: &Path| -> scale_recovery::Replayed {
         let before = std::time::Instant::now();
-        let child = scale_recovery::replay_child(variant, log);
+        let child = scale_recovery::replay_child_with(variant, args.render, log);
         let wall = u64::try_from(before.elapsed().as_nanos()).unwrap_or(u64::MAX);
         Ok((child, wall))
     };
@@ -183,6 +184,11 @@ fn recovery(args: &Args, dir: &Path) -> ExitCode {
                 let _ = std::fs::remove_dir(dir);
             } else {
                 eprintln!("the log and its evidence are kept in {}", dir.display());
+                // The kept directory is a run directory `regional-bundle export` takes (OA-REG-091).
+                if let Err(reason) = bundle::write_run_files(dir, variant, args.render) {
+                    eprintln!("run failed: {reason}");
+                    return ExitCode::from(1);
+                }
             }
             ExitCode::from(report.exit_code())
         }
@@ -294,6 +300,7 @@ fn main() -> ExitCode {
     if let Some(log) = &args.recovery_replay {
         return replay_child(
             args.variants.first().copied().unwrap_or(LoadVariant::Conus),
+            args.render,
             log,
         );
     }

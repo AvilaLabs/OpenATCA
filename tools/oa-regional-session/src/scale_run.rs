@@ -386,6 +386,25 @@ pub fn new_runtime(
     Ok(runtime)
 }
 
+/// The bytes of the scale test's synthetic adaptation: the snapshot a facility bundle carries
+/// (OA-REG-091) and whose SHA-256 the input log of the load is bound to.
+pub fn synthetic_snapshot() -> Result<Vec<u8>, String> {
+    oa_airspace::core::snapshot::encode(&synthetic_model()?)
+        .map_err(|error| format!("snapshot encode: {error:?}"))
+}
+
+/// A runtime built from the snapshot bytes alone, as a cold replay builds it: the adaptation is
+/// the bytes it is given and its SHA-256 is theirs, with no model held in the process.
+pub fn runtime_from_snapshot(
+    snapshot: &[u8],
+    view: SurveillanceConfig,
+    profile: RegionalRunProfile,
+) -> Result<RegionalRuntime, String> {
+    let model = oa_airspace::core::snapshot::decode(snapshot)
+        .map_err(|error| format!("adaptation snapshot: {error:?}"))?;
+    regional_new_with_profile(model, oa_sha256::sha256(snapshot), *b"ZAU1", view, profile)
+}
+
 /// As [`new_runtime`], with conflict alert on the preset text `preset` (facility ZAU) instead of
 /// the development settings.
 pub fn new_runtime_with_ca_preset(

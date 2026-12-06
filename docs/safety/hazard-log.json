@@ -1125,6 +1125,9 @@
     "OA-REG-077",
     "OA-REG-078",
     "OA-REG-082",
+    "OA-REG-091",
+    "OA-REG-092",
+    "OA-REG-093",
     "OA-FLT-059",
     "OA-FLT-060",
     "OA-CA-062",
@@ -4595,6 +4598,18 @@
       "register_clause": "The per-track flight view rows of a cutoff hold a place in a table of the corroborated flight views, not the 336-byte view each, so a track with no flight costs one small row (at most 48 bytes, where it cost 376) and 12,288 rows are well under a megabyte. The runtime keeps the table between cutoffs with the other frame buffers and empties it before each cutoff. Frames, digests and every refusal are unchanged. Evidence: on the real recorded hour (`measure.yml`, `real_hour`, three runs) the peak resident memory fell from 54,676, 54,864 and 54,972 KiB to 52,384, 52,500 and 52,480 KiB."
     },
     {
+      "id": "OA-REG-094",
+      "function": "session_input_log",
+      "rationale": "This states the limits the bundle inherits from the input log, its own bounds on the other files and what it does not claim, and adds no behaviour; the one test pins the bounds as constants and at the boundary.",
+      "register_clause": "The limits of a bundle are the log's: a record of at most 8 MiB and a log file of at most 4 GiB, the same 4 GiB for the evidence file, 64 MiB for the adaptation snapshot, 4,096 bytes for the settings and 512 for the build id, each read no further than its bound. The bundle is not signed, replays only the settings of the synthetic scale load, and says that equal results on every CPU depend on floating point arithmetic, which the portability drill checks."
+    },
+    {
+      "id": "OA-REG-095",
+      "function": "migration_comparison_and_safety_evidence",
+      "rationale": "This is a continuous-integration job that runs the bundle programs on three machines and compares what they print; it changes no product behaviour, and the checker that judges it is tested.",
+      "register_clause": "On an x86-64 runner, an aarch64 runner and a second x86-64 image, a bundle exported from the synthetic scale load is verified and replayed cold, and the three replays must give the export's record count, state digest and pixel digest; the checker fails the job on any difference or on a runner that printed none."
+    },
+    {
       "id": "OA-PPB-011",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
@@ -4684,6 +4699,23 @@
       "id": "SUA-INACTIVE-NO-EXPIRY",
       "revisit": true,
       "detail": "A special use area the controller holds inactive stays inactive until a command changes it, and the conflict probe skips it; the banner and the cycle's list say so, but nothing re-prompts or expires the status. Revisit after 0.1.0: decide a re-prompt or expiry with controller input."
+      },
+      {
+      "id": "PORTABILITY-SESSION-KINDS",
+      "revisit": true,
+      "detail": "The facility bundle (OA-REG-091) replays only the settings of the synthetic scale load. A real session also has holds, sectors, a code bank, a special use area file, a sign-in file and the console's profile, which the bundle does not carry, so a real session cannot yet be exported and replayed on another machine. Revisit after 0.1.0: carry each of those files in the bundle under its own hash and take the runtime from them. Mitigates HZ-EVIDENCE-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "PORTABILITY-UNSIGNED-BUNDLE",
+      "revisit": true,
+      "detail": "The facility bundle is not signed (OA-REG-094). The export receipt's manifest hash proves the files are the ones exported, not who exported them, and a forger who rewrites the files, the manifest and the receipt together is not detected. Revisit after 0.1.0: sign the manifest with the signing practice of docs/NODE_NETWORK.md. Mitigates HZ-EVIDENCE-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "PORTABILITY-DRILL-SCOPE",
+      "revisit": true,
+      "detail": "The portability drill (OA-REG-095) replays one synthetic load of 70 cutoffs on two architectures. It does not run the real recorded hour, whose data cannot go to CI, so float determinism across CPUs is checked for the paths that load reaches and for no others. Revisit after 0.1.0: run the drill on a locally held real-hour bundle on the arm board and record the digests. Mitigates HZ-EVIDENCE-001 when closed."
     },
     {
       "type": "UNMET",
@@ -8434,6 +8466,9 @@
         "OA-REG-077",
         "OA-REG-078",
         "OA-REG-082",
+        "OA-REG-091",
+        "OA-REG-092",
+        "OA-REG-093",
         "OA-AUDIT-013"
       ],
       "source_refs": [
@@ -8448,6 +8483,10 @@
         {
           "document": "docs/requirements/regional-session.md",
           "locator": "OA-MIG-408 through OA-MIG-413 and OA-MIG-415 through OA-MIG-416; OA-REG-019 through OA-REG-020"
+        },
+        {
+          "document": "docs/requirements/regional-session.md",
+          "locator": "OA-REG-091 through OA-REG-093"
         },
         {
           "document": "docs/requirements/operations.md",
@@ -8853,6 +8892,56 @@
           "requirement_id": "OA-CERT-015",
           "file": "tools/oa-certification/src/lib.rs",
           "test_name": "legacy_schema_records_decode_marked_as_not_rederived"
+        },
+        {
+          "requirement_id": "OA-REG-091",
+          "file": "tools/oa-regional-session/src/bundle_tests.rs",
+          "test_name": "a_good_bundle_exports_verifies_and_replays_to_its_manifest"
+        },
+        {
+          "requirement_id": "OA-REG-091",
+          "file": "tools/oa-regional-session/src/bundle_tests.rs",
+          "test_name": "a_run_that_is_not_whole_is_not_exported_and_leaves_nothing"
+        },
+        {
+          "requirement_id": "OA-REG-092",
+          "file": "tools/oa-regional-session/src/bundle_tests.rs",
+          "test_name": "a_tampered_byte_in_each_kind_of_file_is_refused_naming_that_file"
+        },
+        {
+          "requirement_id": "OA-REG-092",
+          "file": "tools/oa-regional-session/src/bundle_tests.rs",
+          "test_name": "a_log_cut_at_a_record_boundary_is_refused_by_hash_and_by_count"
+        },
+        {
+          "requirement_id": "OA-REG-092",
+          "file": "tools/oa-regional-session/src/bundle_tests.rs",
+          "test_name": "a_log_cut_inside_a_record_is_refused_at_that_record"
+        },
+        {
+          "requirement_id": "OA-REG-092",
+          "file": "tools/oa-regional-session/src/bundle_tests.rs",
+          "test_name": "the_wrong_adaptation_is_refused_by_the_header_of_the_log"
+        },
+        {
+          "requirement_id": "OA-REG-092",
+          "file": "tools/oa-regional-session/src/bundle_tests.rs",
+          "test_name": "a_missing_file_and_an_extra_file_are_each_refused_by_name"
+        },
+        {
+          "requirement_id": "OA-REG-092",
+          "file": "tools/oa-regional-session/src/bundle_tests.rs",
+          "test_name": "an_edited_manifest_is_refused_whichever_line_was_edited"
+        },
+        {
+          "requirement_id": "OA-REG-092",
+          "file": "tools/oa-regional-session/src/bundle_tests.rs",
+          "test_name": "an_unknown_build_id_is_refused_unless_allowed"
+        },
+        {
+          "requirement_id": "OA-REG-093",
+          "file": "tools/oa-regional-session/src/bundle_tests.rs",
+          "test_name": "a_replay_that_differs_names_the_first_differing_record"
         },
         {
           "requirement_id": "OA-REG-076",
@@ -21861,6 +21950,24 @@
       "function": "session_input_log",
       "hazard_id": "HZ-EVIDENCE-001",
       "rationale": "A log that can be altered or read against the wrong adaptation would give a misleading record of a session."
+    },
+    {
+      "id": "OA-REG-091",
+      "function": "session_input_log",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "A bundle that omits a file, names the wrong run, or carries digests the live run did not write would give a reviewer a misleading record of a session. Export copies each file and hashes it in one pass, takes the digests from the evidence the live run wrote, refuses a run whose log stopped or whose evidence does not match its records, and verifies what it wrote before it prints the receipt."
+    },
+    {
+      "id": "OA-REG-092",
+      "function": "session_input_log",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "A bundle crosses a trust boundary when it is carried to another machine and read there, and an altered, cut, incomplete or padded bundle would be replayed as the session it names. Verify refuses each of these by name before a record is applied: a missing or extra file, an edited manifest, a changed byte in any file, a log cut at a record boundary or inside a record, another adaptation, and an unknown build. The bundle is not signed, so an exporter who rewrites every file, the manifest and the receipt is not detected; that is recorded as PORTABILITY-UNSIGNED-BUNDLE."
+    },
+    {
+      "id": "OA-REG-093",
+      "function": "session_input_log",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "A replay that is taken for the live session while it differs from it would give a misleading basis for a decision. The replay rebuilds the session from the bundle's adaptation and log alone, compares every record's evidence and the final state and pixel digests, and names the first record that differs; a different result on another CPU is found here and is not hidden."
     },
     {
       "id": "OA-REG-077",

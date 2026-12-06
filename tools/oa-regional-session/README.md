@@ -14,7 +14,13 @@ oa-regional-session run --input examples/synthetic-msaw.tsv --synthetic-model --
 oa-regional-session run --input FILE --snapshot ADAPTATION --msaw-inputs MSAW_MANIFEST --out NEW_DIR
 oa-regional-session stage --input FILE --out NEW_DIR
 regional-recording-import --sfdps FILE --adsb FILE --centre ZAU1 --out NEW_DIR
+regional-bundle export RUN_DIR NEW_DIR
+regional-bundle verify BUNDLE [--manifest-sha256 HEX] [--allow-build]
+regional-bundle replay BUNDLE [--manifest-sha256 HEX] [--allow-build]
 ```
+
+`regional-bundle` packs a recorded session (adaptation, input log, evidence, settings, build id and a `MANIFEST`) so
+that it can be verified and replayed cold on another machine (OA-REG-091 to OA-REG-095, `docs/design/PORTABILITY.md`).
 
 `regional-recording-import` reads up to eight explicitly typed OAF files, including bounded gzip
 inputs, and writes `normalized.tsv`, `provenance.tsv`, `quarantine.tsv`, `counts.tsv`,

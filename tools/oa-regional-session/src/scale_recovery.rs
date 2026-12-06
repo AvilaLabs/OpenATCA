@@ -161,7 +161,11 @@ pub(crate) fn second_stamp(second: u32) -> Stamp {
 /// input log at `log` (and its evidence file beside it). A log that stops is an error.
 pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
     let load = ScaleLoad::new(config.load);
-    let mut runtime = new_runtime(centre_for(config.load.variant), profile_for(false), false)?;
+    let mut runtime = new_runtime(
+        centre_for(config.load.variant),
+        profile_for(config.render),
+        false,
+    )?;
     let mut file = FileLog::create(log, regional_adaptation_sha256(&runtime))?;
     let mut live_ns = 0u64;
     for second in 1..=config.warmup_s + config.seconds {
@@ -195,8 +199,13 @@ fn elapsed_ns(since: Instant) -> u64 {
 /// The replay child: builds the runtime the live run used, then replays `log` against its
 /// evidence file with the session's own replay.
 pub fn replay_child(variant: LoadVariant, log: &Path) -> ChildReport {
+    replay_child_with(variant, false, log)
+}
+
+/// As [`replay_child`], for a log written with the scope drawn (`render`) or not.
+pub fn replay_child_with(variant: LoadVariant, render: bool, log: &Path) -> ChildReport {
     let before = Instant::now();
-    let runtime = new_runtime(centre_for(variant), profile_for(false), false);
+    let runtime = new_runtime(centre_for(variant), profile_for(render), false);
     let setup_ns = elapsed_ns(before);
     let before = Instant::now();
     let answer = runtime.and_then(|runtime| {

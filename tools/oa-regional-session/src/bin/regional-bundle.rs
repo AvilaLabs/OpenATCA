@@ -1,0 +1,96 @@
+//! Facility bundles: export a run, verify a bundle, replay it cold (OA-REG-091 to OA-REG-093).
+//!
+//! `regional-bundle export RUN_DIR OUT_DIR` copies the files of a run directory into the new
+//! directory OUT_DIR with a `MANIFEST` and prints the export receipt, whose `manifest_sha256`
+//! is the one number to carry beside the bundle. `regional-bundle verify BUNDLE` checks the files,
+//! the `MANIFEST`, the chain of the log and the build id. `regional-bundle replay BUNDLE` verifies
+//! and then rebuilds the session from the adaptation and the log alone and compares every record's
+//! evidence and the final state and pixel digests with the bundle's. Exit 0 for a good bundle, 1
+//! for a refusal or a difference (the reason is on the error stream), 2 for a usage error.
+
+use oa_regional_session::bundle::{self, BuildPolicy};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const USAGE: &str = "usage: regional-bundle export RUN_DIR OUT_DIR | verify BUNDLE [--manifest-sha256 HEX] [--allow-build] | replay BUNDLE [--manifest-sha256 HEX] [--allow-build]";
+
+/// The flags `verify` and `replay` take after the bundle.
+struct Checks {
+    pin: Option<[u8; 32]>,
+    allow_build: bool,
+}
+
+fn checks(mut args: impl Iterator<Item = String>) -> Result<Checks, String> {
+    let mut out = Checks {
+        pin: None,
+        allow_build: false,
+    };
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--manifest-sha256" if out.pin.is_none() => {
+                let hex = args.next().ok_or_else(|| USAGE.to_string())?;
+                out.pin = Some(bundle::parse_hex32(&hex).ok_or_else(|| {
+                    format!("--manifest-sha256 takes 64 lower-case hex digits\n{USAGE}")
+                })?);
+            }
+            "--allow-build" => out.allow_build = true,
+            _ => return Err(USAGE.to_string()),
+        }
+    }
+    Ok(out)
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let command = args.next();
+    let first = args.next().map(PathBuf::from);
+    let (Some(command), Some(first)) = (command, first) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let result = match command.as_str() {
+        "export" => {
+            let (Some(out), None) = (args.next().map(PathBuf::from), args.next()) else {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            };
+            bundle::export(&first, &out)
+                .map(|receipt| format!("export receipt\n{}", receipt.text()))
+        }
+        "verify" | "replay" => {
+            let checks = match checks(args) {
+                Ok(checks) => checks,
+                Err(message) => {
+                    eprintln!("{message}");
+                    return ExitCode::from(2);
+                }
+            };
+            let own = bundle::own_build_id();
+            let policy = if checks.allow_build {
+                BuildPolicy::Any
+            } else {
+                BuildPolicy::Own(own)
+            };
+            if command == "verify" {
+                bundle::verify(&first, checks.pin, policy)
+                    .map(|receipt| format!("bundle verified\n{}", receipt.text()))
+            } else {
+                bundle::replay(&first, checks.pin, policy).map(|found| found.text())
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("refused: {reason}");
+            ExitCode::from(1)
+        }
+    }
+}

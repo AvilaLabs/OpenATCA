@@ -406,6 +406,7 @@ dependencies = [
  "oa-audit-core",
  "oa-audit-log",
  "oa-awc",
+ "oa-build-info",
  "oa-ca",
  "oa-display",
  "oa-display-present",

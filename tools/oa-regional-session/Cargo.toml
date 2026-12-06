@@ -85,6 +85,8 @@ oa-hold = { path = "../../crates/oa-hold" }
 # The plan of combining and splitting sectors, and the position that holds each; import site:
 # sectors.rs.
 oa-sector-plan = { path = "../../crates/oa-sector-plan" }
+# The commit a program was built from: the build id a facility bundle names (OA-REG-091).
+oa-build-info = { path = "../oa-build-info" }
 # R3: the radar importer reads per-site CAT048 files and writes each record as its own block;
 # import sites: radar_input.rs, bin/regional-recording-import.rs.
 oa-asterix = { path = "../../crates/oa-asterix" }
@@ -111,6 +113,10 @@ path = "src/bin/regional-recovery-worker.rs"
 [[bin]]
 name = "regional-recording-import"
 path = "src/bin/regional-recording-import.rs"
+
+[[bin]]
+name = "regional-bundle"
+path = "src/bin/regional-bundle.rs"
 
 [[bin]]
 name = "oa-regional-console"

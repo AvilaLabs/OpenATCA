@@ -604,6 +604,100 @@ jobs:
           done
           python3 .github/scripts/check_response_limit.py "$RUNNER_TEMP"/response-*.txt || status=1
           exit "$status"
+  # Row w4-12: the portability drill (OA-REG-095). A facility bundle is exported from the synthetic scale load on an
+  # x86-64 runner, then verified and replayed cold from its log on that runner, on an aarch64 runner and on a second
+  # x86-64 image, and the three replays must give the export's record count, state digest and pixel digest. It is a
+  # job of ci.yml and not of measure.yml because it passes or fails a requirement on every push and every train; it
+  # takes the minutes of a small load. Unlike `arm` it also runs on wip/** branches, because a branch that changes
+  # the log, the replay or the display needs to see it break there. Synthetic data only: no FAA data goes to CI.
+  portability-export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-portability-ubuntu-24.04-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load and the bundle program
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load --bin regional-bundle
+      - name: Export a bundle from the synthetic scale load
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/portability"
+          mkdir -p "$out"
+          target/release/regional-scale-load --variant conus --aircraft 500 --warmup 10 --seconds 60 --render \
+            --recovery "$out/run" --keep > "$out/load.txt"
+          target/release/regional-bundle export "$out/run" "$out/bundle" | tee "$out/receipt.txt"
+          rm -r "$out/run"
+      - name: Verify and replay on this runner
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/portability"
+          manifest="$(awk -F'\t' '$1 == "manifest_sha256" {print $2}' "$out/receipt.txt")"
+          target/release/regional-bundle verify "$out/bundle" --manifest-sha256 "$manifest"
+          target/release/regional-bundle replay "$out/bundle" --manifest-sha256 "$manifest" | tee "$out/replay.txt"
+          { echo "### portability drill: x86-64 ubuntu-24.04 (export)"; echo '```'; uname -m; lscpu | grep -i 'model name' || true; cat "$out/receipt.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/check_portability.py "$out/receipt.txt" "x86-24.04=$out/replay.txt"
+      - name: Keep the bundle and its receipt for the other runners
+        # actions/upload-artifact v7.0.2, pinned to its verified upstream commit.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portability-bundle
+          path: |
+            ${{ runner.temp }}/portability/bundle
+            ${{ runner.temp }}/portability/receipt.txt
+          retention-days: 7
+          if-no-files-found: error
+  portability-replay:
+    needs: portability-export
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: arm, image: ubuntu-24.04-arm}
+          - {name: x86-22.04, image: ubuntu-22.04}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-portability-${{ matrix.image }}-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the bundle program
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-bundle
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: portability-bundle
+          path: ${{ runner.temp }}/portability
+      - name: Verify and replay the bundle cold on this runner
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/portability"
+          manifest="$(awk -F'\t' '$1 == "manifest_sha256" {print $2}' "$out/receipt.txt")"
+          target/release/regional-bundle verify "$out/bundle" --manifest-sha256 "$manifest"
+          target/release/regional-bundle replay "$out/bundle" --manifest-sha256 "$manifest" | tee "$out/replay.txt"
+          { echo "### portability drill: ${{ matrix.name }} (${{ matrix.image }})"; echo '```'; uname -m; lscpu | grep -i 'model name' || true; cat "$out/replay.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/check_portability.py "$out/receipt.txt" "${{ matrix.name }}=$out/replay.txt"
   # The requirements register (docs/requirements/) promises results are the same bits on every IEEE-754 machine (oa-math). The
   # golden-digest tests run here on a second architecture (aarch64) to prove it.
   arm:

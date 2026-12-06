@@ -503,3 +503,85 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Refusal.** Malformed, non-monotone, incomplete or over-capacity input is refused. A complete
     stream is never claimed for it.
   - **Tests.** The unit tests in `tools/oa-regional-input/src/recordings_stream.rs`.
+
+## Facility bundle and portability (oa-regional-session)
+
+- **OA-REG-091** `regional-bundle export RUN_DIR OUT_DIR` makes a facility bundle: the new directory OUT_DIR holding
+  `adaptation.snapshot` (the adaptation package the log was written for), `input.oalog` (the input log of OA-REG-076),
+  `input.oalog.evidence` (the evidence lines the live run wrote beside it), `settings.txt` (the session settings),
+  `build-id.txt` (the build id of the program that wrote the log, `commit <hash>` as `oa-build-info` gives it) and
+  `MANIFEST`. The `MANIFEST` is text of nine lines: its format name, one `file` line for each of the five files above
+  with the file's SHA-256 and length in bytes, the record count of the log, and the state digest and the pixel digest of
+  the last published frame. The run directory holds the log and evidence as `session.oalog` and
+  `session.oalog.evidence` and the other three files under their bundle names; `regional-scale-load --recovery DIR
+  --keep` leaves such a directory for the synthetic load, with `--render` so the frames have pixels. Export copies each
+  file in one bounded pass while it hashes it, walks the chain of the copy with the input log's own reader, takes the
+  digests from the last `frame` line of the evidence, and refuses a run whose evidence has a line for a stop of the log,
+  no frame, or a count of lines other than the count of records. The bundle it made is verified (OA-REG-092) before the
+  receipt is printed; a run that does not make a good bundle leaves no OUT_DIR behind, and an OUT_DIR that already
+  exists is refused and left alone. The receipt gives the `MANIFEST`'s own SHA-256, the record count, the two digests and
+  the build id, one value to a line. The `MANIFEST`'s SHA-256 is the one number to hand to the receiver by a way other
+  than the bundle: it closes what the log's chain cannot, a log cut at a record boundary, because a prefix of a log is a
+  valid log and is no longer the file the `MANIFEST` names. The settings of the one kind the bundle replays, the
+  synthetic scale load, are four lines (the format name, `kind<TAB>scale-load`, the variant `conus` or `dense`, and
+  whether the scope was drawn).
+  - **Tests.** `tools/oa-regional-session/src/bundle_tests.rs` (a good bundle, the export refusals, the settings and
+    the digest and count spellings) and `tests/regional_bundle_cli.rs` (a kept scale load exported, verified and
+    replayed through the programs, and the usage errors).
+- **OA-REG-092** `regional-bundle verify BUNDLE [--manifest-sha256 HEX] [--allow-build]` reads nothing but the bundle and
+  applies no record. The first thing wrong is the refusal, with one reason each, in this order: `missing file NAME` for
+  any of the six files; `unlisted file NAME` for any other file, also in a directory inside it; a `MANIFEST` over 4,096
+  bytes, or one that is not exactly the form of OA-REG-091 (`MANIFEST line N: ...`, with lower-case digests and counts
+  of one spelling); `MANIFEST sha256 X does not match the receipt Y` when `--manifest-sha256` is given and the
+  `MANIFEST` is not the exported one; `NAME: sha256 or length differs from the MANIFEST (file altered)` for the first of
+  the five files, in the order the `MANIFEST` lists them, that is not the file listed; a settings file that is not the
+  form of OA-REG-091; `build id 'X' is not this binary's 'Y' (--allow-build accepts it)` when the build id is not the
+  commit this program was built from, unless `--allow-build` is given; `input.oalog refused at record N: REASON` with
+  the reason of the input log's own reader (a flipped, dropped, repeated or reordered record, a record over its bound,
+  a cut inside a record, and a log written for another adaptation, which is read against the SHA-256 of the
+  `adaptation.snapshot` in the bundle); and `input.oalog holds N records, the MANIFEST says M`, which is what a log cut
+  at a record boundary and a `MANIFEST` made again for it leave. Exit 0 for a good bundle, 1 for a refusal with the
+  reason on the error stream and nothing on the output stream, 2 for a wrong call.
+  - **Tests.** `bundle_tests.rs`: a tampered byte in each of the five kinds of file, the log cut at a record boundary
+    (by hash, and by count with the `MANIFEST` made again) and inside a record at four places, the wrong adaptation, each
+    of the six files missing, an extra file and an extra file in a directory, the `MANIFEST` edited in a file digest, in
+    the record count and in the state digest, a `MANIFEST` of each wrong form, and an unknown build id with and without
+    `--allow-build`; `tests/regional_bundle_cli.rs` for the exit codes.
+- **OA-REG-093** `regional-bundle replay BUNDLE [--manifest-sha256 HEX] [--allow-build]` verifies the bundle, builds a
+  runtime from the bundle's `adaptation.snapshot` alone with the settings, and applies the records of the log with the
+  input log's own replay (OA-REG-077), holding in memory no more than the largest record. Each record's evidence line is
+  compared with the line the live run wrote in `input.oalog.evidence`, and the state and pixel digests of the last frame
+  with the `MANIFEST`'s. A difference exits 1 and names the first record that differs, with the live and the replayed
+  line (`record N (frame S) differs`), or, when every line is equal and the `MANIFEST` is not,
+  `final state digest X differs from the MANIFEST's Y (last frame, record N)` (or `pixel`). A match prints
+  `replay matches the bundle: N records` and the two digests, one to a line, so that a script can compare the replays
+  of two machines.
+  - **Tests.** `bundle_tests.rs` (a replay that differs by one evidence line, by the state digest of the `MANIFEST`) and
+    `tests/regional_bundle_cli.rs`.
+- **OA-REG-094** The limits of a bundle are the log's. A record is at most 8 MiB (`MAX_RECORD_BODY_BYTES`) and a log file
+  at most 4 GiB (`MAX_LOG_FILE_BYTES`); the evidence file has the same 4 GiB bound, the adaptation snapshot 64 MiB (as
+  the session reads one), the settings 4,096 bytes and the build id 512, each read no further than its bound and refused
+  by name at one byte over. A replay of a log of any length holds one record in memory. A bundle is not signed. A forger
+  who changes the files, the `MANIFEST` and the receipt together is not detected, so the receipt's number must come by
+  another route than the bundle, and it proves that the files are the ones exported and not who exported them. The
+  bundle replays only the settings of the synthetic scale load; a session run with holds, sectors, a code bank, a special
+  use area file, a sign-in file or the console's own profile has settings this form does not carry, and `export` refuses
+  its `settings.txt` by line. The replay checks that the same bits come out of the same log on the machine that runs it.
+  Whether they are the same on every CPU depends on floating point arithmetic giving the same result on each, which
+  nothing in the code can promise by itself and which OA-REG-095 checks on two architectures.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries PORTABILITY-SESSION-KINDS and
+    PORTABILITY-UNSIGNED-BUNDLE). The first is the settings of a real session; the second is the signature, for which
+    the node-network design of `docs/NODE_NETWORK.md` is the place.
+  - **Tests.** `bundle_tests.rs`, `the_limits_of_a_bundle_are_the_logs_own_and_the_boundary_is_exact` (the limits as
+    constants, and a file one byte over a limit refused while one at the limit is read).
+- **OA-REG-095** The portability drill, the `portability` jobs of `.github/workflows/ci.yml`. On an x86-64 runner of
+  ubuntu-24.04 the synthetic scale load (500 aircraft, 10 s of warm-up, 60 s measured, scope drawn) is run with
+  `regional-scale-load --recovery DIR --keep --render` and exported, and the bundle is verified and replayed there. The
+  bundle is then verified and replayed, by programs built on that machine from the same commit, on an aarch64 runner
+  (ubuntu-24.04-arm) and on a second x86-64 image (ubuntu-22.04). `.github/scripts/check_portability.py` fails the job
+  when a runner's replay did not match, or its record count, state digest or pixel digest is not the export receipt's, or
+  a runner printed none. The load is the repository's synthetic one; no FAA data goes to CI. Each runner's digests are
+  in its job summary. The drill checks one load of 70 receipt cutoffs, which is not every code path the session has, so a
+  pass is a pass for the paths that load reaches.
+  - **Tests.** `.github/scripts/test_check_portability.py` (a matching set passes; a different digest, a different
+    count, a runner that printed nothing and a replay that did not match each fail naming the runner and the field).
