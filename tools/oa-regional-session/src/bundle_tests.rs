@@ -58,7 +58,7 @@ fn own() -> BuildPolicy<'static> {
 /// digests it holds, so only the check under test can refuse.
 fn refresh(dir: &Path) {
     let mut manifest =
-        Manifest::parse(&std::fs::read_to_string(dir.join(FILE_MANIFEST)).unwrap()).unwrap();
+        Manifest::parse(&oa_sealed::read_to_string(dir.join(FILE_MANIFEST)).unwrap()).unwrap();
     for (name, slot) in LISTED.iter().zip(manifest.files.iter_mut()) {
         *slot = hash_file(&dir.join(name), u64::MAX, None).unwrap();
     }
@@ -66,7 +66,7 @@ fn refresh(dir: &Path) {
 }
 
 fn flip_last_byte(path: &Path) {
-    let mut bytes = std::fs::read(path).unwrap();
+    let mut bytes = oa_sealed::read(path).unwrap();
     let last = bytes.last_mut().unwrap();
     *last ^= 1;
     std::fs::write(path, bytes).unwrap();
@@ -87,12 +87,9 @@ fn a_good_bundle_exports_verifies_and_replays_to_its_manifest() {
     assert_eq!(receipt.build_id, OWN);
     assert_ne!(receipt.pixels, [0; 32]);
     assert_ne!(receipt.state, [0; 32]);
-    let manifest_bytes = std::fs::read(dir.join(FILE_MANIFEST)).unwrap();
+    let manifest_bytes = oa_sealed::read(dir.join(FILE_MANIFEST)).unwrap();
     assert_eq!(receipt.manifest_sha256, sha256(&manifest_bytes));
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
+    let mut names = present_files(&dir).unwrap();
     names.sort();
     assert_eq!(
         names,
@@ -151,7 +148,7 @@ fn a_log_cut_at_a_record_boundary_is_refused_by_hash_and_by_count() {
     let (dir, receipt) = bundle("cut-boundary");
     let log = dir.join(FILE_LOG);
     let mut cut = Vec::new();
-    copy_prefix(&mut std::fs::File::open(&log).unwrap(), &mut cut, 3).unwrap();
+    copy_prefix(&mut oa_sealed::open(&log).unwrap(), &mut cut, 3).unwrap();
     std::fs::write(&log, &cut).unwrap();
     assert_eq!(
         changed(&dir),
@@ -181,9 +178,9 @@ fn a_log_cut_at_a_record_boundary_is_refused_by_hash_and_by_count() {
 fn a_log_cut_inside_a_record_is_refused_at_that_record() {
     let (dir, _) = bundle("cut-inside");
     let log = dir.join(FILE_LOG);
-    let whole = std::fs::read(&log).unwrap();
+    let whole = oa_sealed::read(&log).unwrap();
     let mut prefix = Vec::new();
-    copy_prefix(&mut std::fs::File::open(&log).unwrap(), &mut prefix, 3).unwrap();
+    copy_prefix(&mut oa_sealed::open(&log).unwrap(), &mut prefix, 3).unwrap();
     let cases: [(Vec<u8>, &str); 4] = [
         (
             whole.get(..whole.len() - 5).unwrap().to_vec(),
@@ -217,7 +214,7 @@ fn a_log_cut_inside_a_record_is_refused_at_that_record() {
 fn the_wrong_adaptation_is_refused_by_the_header_of_the_log() {
     let (dir, _) = bundle("wrong-adaptation");
     let path = dir.join(FILE_ADAPTATION);
-    let mut snapshot = std::fs::read(&path).unwrap();
+    let mut snapshot = oa_sealed::read(&path).unwrap();
     snapshot.push(0);
     std::fs::write(&path, snapshot).unwrap();
     assert_eq!(
@@ -264,7 +261,7 @@ fn a_missing_file_and_an_extra_file_are_each_refused_by_name() {
 fn an_edited_manifest_is_refused_whichever_line_was_edited() {
     let (dir, receipt) = bundle("manifest-edit");
     let path = dir.join(FILE_MANIFEST);
-    let original = std::fs::read_to_string(&path).unwrap();
+    let original = oa_sealed::read_to_string(&path).unwrap();
     let state_hex = to_hex(&receipt.state);
     let flipped = format!(
         "{}{}",
@@ -323,7 +320,7 @@ fn an_edited_manifest_is_refused_whichever_line_was_edited() {
 #[test]
 fn a_manifest_that_is_not_in_the_exact_form_is_refused_by_line() {
     let (dir, _) = bundle("manifest-form");
-    let original = std::fs::read_to_string(dir.join(FILE_MANIFEST)).unwrap();
+    let original = oa_sealed::read_to_string(dir.join(FILE_MANIFEST)).unwrap();
     assert_eq!(Manifest::parse(&original).unwrap().text(), original);
     let upper = original.replace("records\t5", "records\t05");
     let log_hex = original
@@ -397,7 +394,7 @@ fn an_unknown_build_id_is_refused_unless_allowed() {
 fn a_replay_that_differs_names_the_first_differing_record() {
     let (dir, _) = bundle("differs");
     let path = dir.join(FILE_EVIDENCE);
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = oa_sealed::read_to_string(&path).unwrap();
     let live = text.lines().nth(2).unwrap().to_owned();
     let edited = live.replacen("frame\t3\t", "frame\t9\t", 1);
     assert_ne!(live, edited);
@@ -420,7 +417,7 @@ fn a_replay_that_differs_names_the_first_differing_record() {
 fn a_run_that_is_not_whole_is_not_exported_and_leaves_nothing() {
     let run = run_dir("export-refusals");
     let evidence = run.join(RUN_EVIDENCE);
-    let good = std::fs::read_to_string(&evidence).unwrap();
+    let good = oa_sealed::read_to_string(&evidence).unwrap();
     let out = run.join("out");
     let cases = [
         (
