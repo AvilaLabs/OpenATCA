@@ -6,7 +6,6 @@ use oa_display::core::traffic::{
     AlertState, AssignedAltitude, BlockAlertMark, BlockOwnership, Ownership, TrafficBlockPolicy,
     FLASH_HALF_PERIOD_NS,
 };
-use std::collections::BTreeMap;
 
 /// What the frame hands the scope build beyond its targets, each slice strictly increasing by
 /// address.
@@ -30,71 +29,79 @@ pub(crate) fn flash_clock_ns(time_ns: i64) -> i64 {
     }
 }
 
-/// The entry of `address`, a new one with no tag if it has none.
-fn mark(by_address: &mut BTreeMap<u32, BlockAlertMark>, address: u32) -> &mut BlockAlertMark {
-    by_address.entry(address).or_insert(BlockAlertMark {
-        address,
-        conflict: AlertState::None,
-        terrain: AlertState::None,
-        altitude: AlertState::None,
-        route: AlertState::None,
-    })
+/// Sets what `set` sets of the entry of `address` in `rows` (ascending by address), a new entry
+/// with no tag first if it has none.
+fn mark(rows: &mut Vec<BlockAlertMark>, address: u32, set: impl FnOnce(&mut BlockAlertMark)) {
+    let at = match rows.binary_search_by_key(&address, |entry| entry.address) {
+        Ok(at) => at,
+        Err(at) => {
+            rows.insert(
+                at,
+                BlockAlertMark {
+                    address,
+                    conflict: AlertState::None,
+                    terrain: AlertState::None,
+                    altitude: AlertState::None,
+                    route: AlertState::None,
+                },
+            );
+            at
+        }
+    };
+    if let Some(entry) = rows.get_mut(at) {
+        set(entry);
+    }
+}
+
+/// Who owns each target with a corroborated flight view that names an owner, into `marks` (emptied
+/// first), ascending by address with one row each: `owned` says whether an owner is the scope's.
+fn ownership_into(
+    marks: &mut Vec<BlockOwnership>,
+    policies: &[TrafficBlockPolicy],
+    owned: impl Fn([u8; 8]) -> bool,
+) {
+    marks.clear();
+    marks.extend(policies.iter().filter_map(|policy| {
+        let owner = policy.owner_unit?;
+        Some(BlockOwnership {
+            address: policy.address,
+            owner: if owned(owner) {
+                Ownership::Owned
+            } else {
+                Ownership::NotOwned
+            },
+        })
+    }));
+    marks.sort_unstable_by_key(|entry| entry.address);
+    marks.dedup_by_key(|entry| entry.address);
 }
 
 /// Who owns each target with a corroborated flight view that names an owner (OA-DSP-104): owned
 /// when the owner is `scope_unit`, else not owned. With no scope unit, nobody is marked.
-fn ownership_marks(
+fn ownership_marks_into(
+    marks: &mut Vec<BlockOwnership>,
     scope_unit: Option<[u8; 8]>,
     policies: &[TrafficBlockPolicy],
-) -> Vec<BlockOwnership> {
+) {
     let Some(unit) = scope_unit else {
-        return Vec::new();
+        marks.clear();
+        return;
     };
-    let mut marks: Vec<BlockOwnership> = policies
-        .iter()
-        .filter_map(|policy| {
-            let owner = policy.owner_unit?;
-            Some(BlockOwnership {
-                address: policy.address,
-                owner: if owner == unit {
-                    Ownership::Owned
-                } else {
-                    Ownership::NotOwned
-                },
-            })
-        })
-        .collect();
-    marks.sort_unstable_by_key(|entry| entry.address);
-    marks.dedup_by_key(|entry| entry.address);
-    marks
+    ownership_into(marks, policies, |owner| owner == unit);
 }
 
-/// As [`ownership_marks`], for a scope that is a position holding sectors (OA-FLT-063): a flight
-/// is owned when its owner is one of the `held` sectors, not owned when it has another owner.
-pub(crate) fn held_ownership_marks(
+/// As [`ownership_marks_into`], for a scope that is a position holding sectors (OA-FLT-063): a
+/// flight is owned when its owner is one of the `held` sectors, not owned when it has another owner.
+pub(crate) fn held_ownership_marks_into(
+    marks: &mut Vec<BlockOwnership>,
     held: &[[u8; 8]],
     policies: &[TrafficBlockPolicy],
-) -> Vec<BlockOwnership> {
-    let mut marks: Vec<BlockOwnership> = policies
-        .iter()
-        .filter_map(|policy| {
-            let owner = policy.owner_unit?;
-            Some(BlockOwnership {
-                address: policy.address,
-                owner: if held.contains(&owner) {
-                    Ownership::Owned
-                } else {
-                    Ownership::NotOwned
-                },
-            })
-        })
-        .collect();
-    marks.sort_unstable_by_key(|entry| entry.address);
-    marks.dedup_by_key(|entry| entry.address);
-    marks
+) {
+    ownership_into(marks, policies, |owner| held.contains(&owner));
 }
 
-/// The tags and assigned altitudes of one frame.
+/// The tags and assigned altitudes of one frame, into `out` (each column emptied first, so a frame
+/// refills the room the last one kept).
 ///
 /// - `conflicts` are the open conflict alerts the frame draws: both aircraft of each take `CA`.
 /// - `terrain` are the addresses of the open terrain warnings the frame lists: each takes `LA`.
@@ -105,6 +112,54 @@ pub(crate) fn held_ownership_marks(
 ///
 /// The session has no acknowledge input for either alert, so a `CA` or `LA` tag is unacknowledged
 /// for as long as its alert is open: it flashes with the frame time and goes when the alert closes.
+pub(crate) fn scene_marks_into(
+    out: &mut SceneMarks,
+    conflicts: &[oa_ca::Alert],
+    terrain: impl Iterator<Item = u32>,
+    altitude: &[BlockAlertMark],
+    policies: &[TrafficBlockPolicy],
+    scope_unit: Option<[u8; 8]>,
+) {
+    out.alerts.clear();
+    for alert in conflicts {
+        mark(&mut out.alerts, alert.addr_a, |entry| {
+            entry.conflict = AlertState::Unacknowledged;
+        });
+        mark(&mut out.alerts, alert.addr_b, |entry| {
+            entry.conflict = AlertState::Unacknowledged;
+        });
+    }
+    for address in terrain {
+        mark(&mut out.alerts, address, |entry| {
+            entry.terrain = AlertState::Unacknowledged;
+        });
+    }
+    for deviation in altitude {
+        mark(&mut out.alerts, deviation.address, |entry| {
+            // An entry names the tags it sets: a tag it leaves `None` keeps what is already there.
+            if deviation.altitude != AlertState::None {
+                entry.altitude = deviation.altitude;
+            }
+            if deviation.route != AlertState::None {
+                entry.route = deviation.route;
+            }
+        });
+    }
+    out.assigned.clear();
+    out.assigned.extend(policies.iter().filter_map(|policy| {
+        Some(AssignedAltitude {
+            address: policy.address,
+            assigned_ft: policy.assigned_ft?,
+            interim_ft: policy.interim_ft,
+        })
+    }));
+    out.assigned.sort_unstable_by_key(|entry| entry.address);
+    out.assigned.dedup_by_key(|entry| entry.address);
+    ownership_marks_into(&mut out.ownership, scope_unit, policies);
+}
+
+/// [`scene_marks_into`] into a new set of marks.
+#[cfg(test)]
 pub(crate) fn scene_marks(
     conflicts: &[oa_ca::Alert],
     terrain: impl Iterator<Item = u32>,
@@ -112,41 +167,20 @@ pub(crate) fn scene_marks(
     policies: &[TrafficBlockPolicy],
     scope_unit: Option<[u8; 8]>,
 ) -> SceneMarks {
-    let mut by_address: BTreeMap<u32, BlockAlertMark> = BTreeMap::new();
-    for alert in conflicts {
-        mark(&mut by_address, alert.addr_a).conflict = AlertState::Unacknowledged;
-        mark(&mut by_address, alert.addr_b).conflict = AlertState::Unacknowledged;
-    }
-    for address in terrain {
-        mark(&mut by_address, address).terrain = AlertState::Unacknowledged;
-    }
-    for deviation in altitude {
-        let entry = mark(&mut by_address, deviation.address);
-        // An entry names the tags it sets: a tag it leaves `None` keeps what is already there.
-        if deviation.altitude != AlertState::None {
-            entry.altitude = deviation.altitude;
-        }
-        if deviation.route != AlertState::None {
-            entry.route = deviation.route;
-        }
-    }
-    let mut assigned: Vec<AssignedAltitude> = policies
-        .iter()
-        .filter_map(|policy| {
-            Some(AssignedAltitude {
-                address: policy.address,
-                assigned_ft: policy.assigned_ft?,
-                interim_ft: policy.interim_ft,
-            })
-        })
-        .collect();
-    assigned.sort_unstable_by_key(|entry| entry.address);
-    assigned.dedup_by_key(|entry| entry.address);
-    SceneMarks {
-        alerts: by_address.into_values().collect(),
-        assigned,
-        ownership: ownership_marks(scope_unit, policies),
-    }
+    let mut out = SceneMarks::default();
+    scene_marks_into(&mut out, conflicts, terrain, altitude, policies, scope_unit);
+    out
+}
+
+/// [`held_ownership_marks_into`] into a new vector.
+#[cfg(test)]
+pub(crate) fn held_ownership_marks(
+    held: &[[u8; 8]],
+    policies: &[TrafficBlockPolicy],
+) -> Vec<BlockOwnership> {
+    let mut marks = Vec::new();
+    held_ownership_marks_into(&mut marks, held, policies);
+    marks
 }
 
 #[cfg(test)]
@@ -175,6 +209,83 @@ mod tests {
             .map(|k| flash_at(flash_clock_ns(k * 1_000_000_000)))
             .collect();
         assert_eq!(phases, [Flash::Off, Flash::On, Flash::Off, Flash::On]);
+    }
+
+    // The tags equal what a map keyed by address gave, for any order of conflicts, terrain
+    // addresses and altitude entries, and a second fill of the same set keeps the room and
+    // leaves nothing of the first. Mutation killed: the search key, the insert place, no clear.
+    // REQ: OA-REG-081
+    #[test]
+    fn the_tags_equal_the_map_they_replaced_and_a_refill_keeps_its_room() {
+        use std::collections::BTreeMap;
+        let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut reused = SceneMarks::default();
+        for round in 0..300u32 {
+            let terrain: Vec<u32> = (0..round % 7).map(|_| (next() % 24) as u32).collect();
+            let altitude: Vec<BlockAlertMark> = (0..round % 5)
+                .map(|_| BlockAlertMark {
+                    address: (next() % 24) as u32,
+                    conflict: AlertState::None,
+                    terrain: AlertState::None,
+                    altitude: if next() % 2 == 0 {
+                        AlertState::Acknowledged
+                    } else {
+                        AlertState::None
+                    },
+                    route: if next() % 2 == 0 {
+                        AlertState::Unacknowledged
+                    } else {
+                        AlertState::None
+                    },
+                })
+                .collect();
+            let mut map: BTreeMap<u32, BlockAlertMark> = BTreeMap::new();
+            let fresh = |address: u32| BlockAlertMark {
+                address,
+                conflict: AlertState::None,
+                terrain: AlertState::None,
+                altitude: AlertState::None,
+                route: AlertState::None,
+            };
+            for &address in &terrain {
+                map.entry(address).or_insert(fresh(address)).terrain = AlertState::Unacknowledged;
+            }
+            for deviation in &altitude {
+                let e = map
+                    .entry(deviation.address)
+                    .or_insert(fresh(deviation.address));
+                if deviation.altitude != AlertState::None {
+                    e.altitude = deviation.altitude;
+                }
+                if deviation.route != AlertState::None {
+                    e.route = deviation.route;
+                }
+            }
+            scene_marks_into(
+                &mut reused,
+                &[],
+                terrain.iter().copied(),
+                &altitude,
+                &[],
+                None,
+            );
+            let want: Vec<BlockAlertMark> = map.into_values().collect();
+            assert_eq!(reused.alerts, want, "round {round}");
+        }
+        let at = reused.alerts.as_ptr();
+        let room = reused.alerts.capacity();
+        scene_marks_into(&mut reused, &[], std::iter::empty(), &[], &[], None);
+        assert_eq!(reused, SceneMarks::default());
+        assert_eq!(
+            (reused.alerts.as_ptr(), reused.alerts.capacity()),
+            (at, room)
+        );
     }
 
     // REQ: OA-DSP-101, OA-DSP-103
