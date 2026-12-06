@@ -293,7 +293,11 @@ jobs:
           CLIP: ${{ steps.real-hour.outputs.clip }}
         run: |
           set -euo pipefail
-          target/release/regional-nuisance --clip "$CLIP" --msaw > nuisance-report.txt
+          probe=()
+          if [ -f .github/data/nuisance-probe.txt ]; then
+            probe=(--probe .github/data/nuisance-probe.txt --probe-out nuisance-probe.txt)
+          fi
+          target/release/regional-nuisance --clip "$CLIP" --msaw --list nuisance-alerts.tsv --events nuisance-events.tsv "${probe[@]}" > nuisance-report.txt
           sed -n '/^== nuisance measurement/,$p' nuisance-report.txt > nuisance-table.txt
           {
             git log --oneline -1
@@ -309,6 +313,9 @@ jobs:
           path: |
             nuisance-report.txt
             nuisance-table.txt
+            nuisance-alerts.tsv
+            nuisance-events.tsv
+            nuisance-probe.txt
 
   # Row w4-18: the scope at the shortest and longest range a controller can set (1 and 1000 NM),
   # next to the view it starts at, on the drawn busiest minute of the real recorded hour. Each view
