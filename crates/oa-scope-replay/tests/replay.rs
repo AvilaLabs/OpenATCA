@@ -2449,6 +2449,30 @@ fn raw_only_cli_applies_observation_and_declared_receipt_cutoffs() {
     assert!(said.contains("RAW SURVEILLANCE ONLY"), "{said}");
 }
 
+// A witness file that is not UTF-8 is refused naming the file and the line of its first bad byte.
+// REQ: OA-SCP-200, OA-DSP-074
+#[test]
+fn raw_replay_witness_that_is_not_utf8_is_refused_naming_file_and_line() {
+    let dir = tmp("raw-witness-not-utf8");
+    let (snap, _) = write_inputs(&dir);
+    let clip = dir.join("regional.oaf");
+    let first = raw_message(T0 + 9 * S, T0 + 9 * S, 0xA00071, ORD.1);
+    std::fs::write(&clip, first).unwrap();
+    let witness = dir.join("bad.oarw");
+    std::fs::write(&witness, b"OARW001\nsnapshot\n\xFF\n\xC0\xAF\n").unwrap();
+    let mut verify_args = raw_cli_args(&snap, &clip, &dir.join("out"), "recorded");
+    verify_args.extend(args(&["--verify-raw-witness", witness.to_str().unwrap()]));
+    let (verified, said) = run_text(&verify_args);
+    assert!(verified.is_err(), "{said}");
+    assert!(
+        said.contains(&format!(
+            "raw witness: {}: line 3 is not UTF-8",
+            witness.display()
+        )),
+        "{said}"
+    );
+}
+
 // REQ: OA-SCP-200, OA-DSP-074
 #[test]
 fn raw_replay_witness_verifies_restart_prefix_and_fails_closed_on_damage_or_mismatch() {
