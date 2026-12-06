@@ -1456,7 +1456,7 @@ fn paired_conflict_and_control_timeline_reports_surveillance_loss_and_recovery()
     assert_eq!((misses, nuisance_alerts), (0, 0));
 }
 
-// REQ: OA-CA-013
+// REQ: OA-CA-013, OA-CA-064
 #[test]
 fn a_configuration_out_of_range_is_refused_naming_the_value() {
     let bad = |f: &dyn Fn(&mut CaConfig)| {

@@ -477,10 +477,11 @@ FAA value.
   reaches it would leave it (the end of the look-ahead if the range holds a rate that closes arbitrarily slowly).
   So every pair that a known rate in the range would have alerted is alerted, starting no later; no alert is
   dropped or delayed for a rate within the bound. An aircraft of unknown rate also may have moved since its altitude was measured: the separation is taken as known only to within the bound times the age of that altitude (`CaTrack.alt_age_ds`, tenths of a second rounded up, the track's time less the source time of its newest accepted altitude, not of its newest report of any kind, so position-only reports do not make an altitude younger; the greatest count, `ALT_AGE_UNKNOWN_DS`, when no accepted altitude is held, and for the demonstration engine and the scope replay, which do not carry the time; ignored for an aircraft of known rate), the pair is tested from the separation nearest level that this allows, and a pair that can lose separation at all is in loss until the end of the look-ahead. The greatest count leaves no vertical information, so the pair is tested horizontally only, as without the bound.
-  An aircraft that reported a vertical rate of its own is not held to the default bound where its report says more: when the newest report of an address that carried a vertical rate gave one above what the default covers (1.2 times it, rounded up, is more than the default) and that report is at most 10 s old (`REPORTED_RATE_FRESH_NS`, twice the 5 s of the thinned feeds, so a rate reported once or twice is heard and one older than a manoeuvre lasts is not; the age is inclusive), the track's bound is 1.2 times that rate rounded up (`REPORTED_RATE_MARGIN_TENTHS`, 12 tenths: the aircraft may go on accelerating its climb or descent for the age of the report), in `CaTrack.bound_fpm` (feet per minute, held at 65,535; zero is the configuration's bound, and the bound is never below it). Each aircraft of unknown rate has its own bound, for its range and for the distance it may have moved. The rate is the one the report gave, whether or not the tracker trusted it or accepted the altitude it came with, because the tracker discards a rate that contradicts the altitude trend and an altitude that jumps, which is what a very fast descent looks like in a report: on the 17 November 2026 public hour an aircraft reported -19,264 and -19,840 ft/min on two reports 4.5 s apart, with the altitude held at 9,100 ft and then 3,400 ft lower, while the tracker held its rate as unknown, and the tracker held that aircraft at 9,602 ft and a known rate of about 3 ft/min until the report that took it to 5,700 ft, so the default bound, and the rate the tracker trusted, left a loss of separation that the horizontal test alone had alerted 11 s before onset without a warning for the last 6 s of that. A track with a rate kept this way is therefore given to the alert with its vertical rate unknown, whatever the tracker holds, and with its own bound. This is the shell's choice of what to hand to the alert: the tracker's own estimate is not changed. A report with a rate the default covers replaces the kept rate of its address (a newer, slower rate is the aircraft's), a report without a rate leaves it to age out, and an older report changes nothing. Only addresses with a rate above the default are kept, in a table pruned at the frame time and bounded by the altitude evidence's size (a new address beyond it is counted with the altitude table's refusals and has the default bound).
+  An aircraft that reported a vertical rate of its own is not held to the default bound where its reports say more: when the newest report of an address that carried a vertical rate gave one above what the default covers (1.2 times it, rounded up, is more than the default, so above 8,333 ft/min), the report before it that carried a rate was also above, of the same sign, and at most 10 s earlier (a rate heard once is one noisy report, not a manoeuvre), and the newest report is at most 10 s old (`REPORTED_RATE_FRESH_NS`, twice the 5 s of the thinned feeds, so a rate reported once or twice is heard and one older than a manoeuvre lasts is not; both ages are inclusive), the track's bound is 1.2 times the newest rate rounded up (`REPORTED_RATE_MARGIN_TENTHS`, 12 tenths: the aircraft may go on accelerating its climb or descent for the age of the report), in `CaTrack.bound_fpm` (feet per minute, held at 65,535; zero is the configuration's bound, and the bound is never below it). Each aircraft of unknown rate has its own bound, for its range and for the distance it may have moved. The rate is the one the report gave, whether or not the tracker trusted it or accepted the altitude it came with, because the tracker discards a rate that contradicts the altitude trend and an altitude that jumps, which is what a very fast descent looks like in a report: on the 17 November 2026 public hour an aircraft reported -19,264 and -19,840 ft/min on two reports 4.5 s apart, with the altitude at 9,100 ft on both and then 3,400 ft lower, and the tracker held that aircraft at 9,602 ft and a known rate of about 3 ft/min until the report that took it to 5,700 ft, so the default bound, and the rate the tracker trusted, left a loss of separation that the horizontal test alone had alerted 11 s before onset without an alert until the last second. A track with a rate kept this way is therefore given to the alert with its vertical rate unknown, whatever the tracker holds, and with its own bound. This is the shell's choice of what to hand to the alert: the tracker's own estimate is not changed. A report with a rate the default covers removes the kept rate of its address (a newer, slower rate is the aircraft's), a report without a rate leaves it to age out, a restart of the track clears it, a resync report records it and the altitude again, and an older report changes nothing. Only addresses with a rate above the default are kept, in a table pruned at the frame time and bounded by the altitude evidence's size. A new address beyond it has the default bound and is counted in its own counter, `fast_rates_table_full` (the session total, in the scale run's counters and the frame), apart from the altitude table's `baro_table_full`.
+  The rule costs the first seconds of a very fast descent, and 10,000 ft/min is not an FAA value. On the real descent above (-19,264 and -19,840 ft/min) the alert on that pair opened 11 s before onset without the bound, 0 s with the bound alone, 6 s with the bound widened on the first fast report (5 s lost) and 1 s with the second fast report required, as here (10 s lost: the 5 s of the first report and the 4.5 s to the second). Requiring the second report keeps the alert open at onset of every loss event that the widening on one report keeps (20,420 of 30,521 events, none lost against main) and removes 187 nuisance alerts that one noisy report of a level aircraft raised (below). The 10,000 ft/min default and the 1.2 margin are Avila Labs' own development values, fitted to recorded traffic, not an FAA value. When the table of fast rates is full the aircraft has the default bound, so its alert is the one the bound alone gives, 0 s before onset on that descent.
   Residual risk (hazard log, `OA-CA-064`): a rate beyond the bound is not covered. A pair that only such a rate would bring inside the limit, an aircraft of unknown rate closing faster than the bound, is no longer alerted where the horizontal test alone alerted it; the bound is 10,000 ft/min, above the 99.99th percentile of two recorded days (below), and 159 of 1,935,888 pairs of reports on the fitted hour and 3 of 2,276,663 on another day exceed it. The alert still
   carries `RATE_UNKNOWN`, and its `v_eff_ft` is the limit applied. A pair with either altitude unknown keeps
-  the horizontal-only test of OA-CA-006, flagged `ALT_UNKNOWN`. `vrate_bound_fpm` must be positive and below
+  the horizontal-only test of OA-CA-006, flagged `ALT_UNKNOWN`. `vrate_bound_fpm` must be at least `MIN_VRATE_BOUND_FPM` (2,000 ft/min: at the greatest age, 6,553.5 s, it moves an altitude 218,450 ft, more than the 200,000 ft between the two ends of `MAX_ABS_ALT_FT`, so an unknown age tests no pair vertically for any bound the configuration accepts) and below
   `MAX_ABS_VRATE_FPM`, the bound of what a report may carry, which is not used for this. Adaptation data: the regional session sets 10,000 ft/min (`CA_VRATE_BOUND_FPM`), measured on the 17 Nov 2026
   public hour (run 47627488872 of `.github/workflows/measure.yml`, `regional-nuisance`): the rate of altitude
   change between consecutive reports of one address 4 to 20 s apart has a median of 187 ft/min, a 99th percentile
@@ -506,7 +507,9 @@ FAA value.
   `each_aircraft_of_unknown_rate_has_its_own_bound` and
   `a_track_bound_of_its_own_moves_the_edge_by_its_own_rate_and_zero_is_the_default` (`crates/oa-ca/tests/ca.rs`),
   `the_age_of_the_altitude_is_that_of_the_altitude_not_of_the_newest_report` and
-  `a_reported_rate_widens_the_bound_on_its_aircraft_to_one_and_a_fifth_of_itself` and
+  `a_reported_rate_widens_the_bound_on_its_aircraft_to_one_and_a_fifth_of_itself` (the round up at each remainder of
+  12 r mod 10, the 10 s age, the full table and its own counter),
+  `a_rate_widens_only_when_the_rate_report_before_it_was_also_fast_of_its_sign_within_10_s` and
   `a_fast_reported_rate_is_kept_though_the_tracker_rejects_its_altitude` (`tools/oa-regional-session`). The new
   functions (`rate_bound`, `aged_vertical_span`, `predict_bounded`) are not proved: the Kani proofs of OA-CA-018 and
   OA-CA-019 cover the horizontal solver, `vertical_span` and `vertical_miss`, and the bounded functions are covered
@@ -516,37 +519,50 @@ FAA value.
     median 230 ft/min, 99th percentile 3,214, 99.9th 4,500, 99.99th 5,625, maximum 12,250; 20 beyond 6,000, 9 beyond
     8,000, 3 beyond 10,000 (0.00013 %) and none beyond 15,000. The 10,000 ft/min of the fitted hour holds there.
   - Measured on recorded traffic (a measurement, not a limit; `regional-nuisance` of OA-REG-084 on the hour and
-    preset of the OA-CA-063 measurement; run 47640872669 of the tool at commit 6f7382e on the base without the bound,
-    run 47640874850 at commit 1a4c683 with it at 10,000 ft/min and the age of the altitude). Alerts raised fall from
-    446,446 to 341,514 (2,948 to 2,255 an hour per 100 aircraft). Loss 45,803 to 45,791, near 59,369 to 59,299,
-    unverifiable 32,370 to 28,047, nuisance 308,904 to 208,377 (69.2 % to 61.0 % of the alerts); the coasting share of
-    track-frames is 64.37 % in both. By recorded altitude difference at the first second, the alerts at 12,000 ft and
-    over fall from 133,800 to 47,434, those at 6,000 to under 12,000 ft from 65,527 to 58,019, and those at 3,000 to
-    under 6,000 ft from 52,055 to 49,868. Per alert of the earlier measure, 45,784 of the 45,803 loss alerts have an
-    alert of the same pair that starts no later, 11 have none and 8 start later; the alert of main on those pairs was
-    a horizontal coincidence at the edge of its limit (diagnosis in the run 47627488872 `nuisance-probe.txt`), so the
-    condition is judged per loss of separation in the recorded reports.
+    preset of the OA-CA-063 measurement; run BASE_RUN of `.github/workflows/measure.yml` at commit BASE_COMMIT, the
+    tool on main without the bound, and run 47667773788 at commit 1d92862, the code of this requirement with the
+    bound at 10,000 ft/min, the age of the altitude and the reported rate; the commits after 1d92862 change
+    documents and tests only). Alerts raised fall from 446,446 to 341,490 (2,948 to 2,255 an hour per 100
+    aircraft). Loss 45,803 to 45,787, near 59,369 to 59,301, unverifiable 32,370 to 28,050, nuisance 308,904 to
+    208,352 (69.2 % to 61.0 % of the alerts); the coasting share of track-frames is 64.37 % in both. By recorded
+    altitude difference at the first second, the alerts at 12,000 ft and over fall from 133,800 to 47,412, those at
+    6,000 to under 12,000 ft from 65,527 to 58,021, and those at 3,000 to under 6,000 ft from 52,055 to 49,875. Per
+    alert of main, 45,784 of the 45,803 loss alerts have an alert of the same pair that starts no later, 11 have
+    none and 8 start later; the alert of main on those pairs was a horizontal coincidence at the edge of its limit
+    (diagnosis in the `nuisance-probe.txt` of run 47667773788), so the condition is judged per loss of separation in
+    the recorded reports.
+  - The two forms of the reported-rate widening, measured in the same way: the widening on one report above
+    8,333 ft/min (run 47667496549 at commit 2772fc8) and the widening only when the newest two rate reports within
+    10 s are both above it with the same sign (run 47667773788 at commit 1d92862, the code). The first: alerts
+    341,680, loss 45,786, near 59,300, nuisance 208,539, unverifiable 28,055; 2,590,174 loss seconds with an alert
+    open against main's 2,590,150 (7 events with more, none with fewer), 20,420 events open at onset against
+    20,419 and none that main had open at onset lost; the alert on a1f109/a9ed9a opened 6 s before onset (main
+    11 s). The second: alerts 341,490, loss 45,787, near 59,301, nuisance 208,352, unverifiable 28,050; 2,590,170
+    open seconds (4 events with more, none with fewer), 20,420 events open at onset and none lost; a1f109/a9ed9a
+    1 s. The second keeps every onset alert of the first, has 190 fewer alerts, 187 of them nuisance, and costs 5 s
+    of lead on the real descent. The reported rate is above 8,333 ft/min in 8,135 of the 3,376,337 reports that
+    carry one (5,840 above 10,000 and 3,003 above 15,000).
   - Per loss event (a run of seconds, none 10 s from the next, in which the pair is inside both nominal minima;
     30,521 events and 2,642,756 loss seconds, 6,834 events marked as at the classifier's edge: 2 s or less, or never
-    deeper than 90 % of a minimum): in every second of every event the alerts open on the pair are the same in main
-    and with the bound, 2,590,150 loss seconds with an alert open in both, 20,419 events with an alert open at onset in
-    both, none with fewer open seconds, none that main had open at onset and the bound has not. 968 events (786
-    marked as at the edge) have no alert open in any second in either; with the 120 s credit (an alert that had closed
-    up to 120 s before onset counted as a warning, 22,204 events in both) 8,317 events (1,055 at the edge) have none.
-    The lead of the alert open at onset (seconds from its start to onset): median 45, 10th percentile 7, 5th 2,
-    minimum 0, in both; shorter with the bound for four events: a2ba7e/abd018 (60 to 57 s, a 1 s event at 98.6 % of
-    the altitude limit), a1f109/a9ed9a (11 to 0 s, a 5 s event at 95 % of the altitude limit: the lead warning is
-    lost, the alert opens at onset), a1b212/a32817 (81 to 72 s) and a851e5/ac41ce (121 to 120 s). The credit counted
-    to the earliest alert of the chain (median 123 s, 10th 24 s, 5th 9 s, minimum 0, the same in both) is shorter with
-    the bound for 25 events, 15 of them by more than 30 s or to under 30 s (the bound removed an earlier link of the
-    chain of alerts; the alert open at onset is the same): a4a95a/a5df20 (67 to 20 s, 1 s at 90 %) and adff68/adff8b
-    (314 to 24 s) fall under 30 s.
-    Probed at the second main's alert on the pair began (run 47641950972, `nuisance-probe.txt`): the pair was 4,703
-    (a2ba7e/abd018), 5,015 (a1f109/a9ed9a), 5,261 (a1b212/a32817) and 10,442 ft (a851e5/ac41ce) apart in altitude with
-    one or both rates unknown, and main's alert was the horizontal test alone (`v_eff` not a number); the bound
-    alerts when the reported separation closes to where a rate within it reaches the limit, 11 s later for
-    a1f109/a9ed9a, which is the lead lost. For adff68/adff8b (1,619 ft, rates known) the alert at that second is
-    the same, and the link of its chain lost is the one 314 s before onset, at 7,647 ft apart.
+    deeper than 90 % of a minimum), run 47667773788 against main without the bound: all but four events have as
+    many seconds with an alert open as main; 2,590,170 loss seconds with an alert open (main 2,590,150), 20,420
+    events with an alert open at onset (main 20,419), none with fewer open seconds, none that main had open at
+    onset and the code has not. 968 events (786 marked as at the edge) have no alert open in any second in
+    either; with the 120 s credit (an alert that had closed up to 120 s before onset counted as a warning, 22,204
+    events in both) 8,317 events (1,055 at the edge) have none. The lead of the alert open at onset (seconds from
+    its start to onset): median 45, minimum 0, in both; shorter for four events: a2ba7e/abd018 (60 to 57 s, a 1 s
+    event at 98.6 % of the altitude limit), a1f109/a9ed9a (11 to 1 s, a 5 s event at 95 % of the altitude limit:
+    10 s of the lead warning is lost), a1b212/a32817 (81 to 72 s) and a851e5/ac41ce (121 to 120 s). The credit
+    counted to the earliest alert of the chain is shorter for 24 events, 15 of them by more than 30 s or to under
+    30 s (the bound removed an earlier link of the chain of alerts; the alert open at onset is the same):
+    a4a95a/a5df20 (67 to 20 s, 1 s at 90 %) and adff68/adff8b (314 to 24 s) fall under 30 s.
+    Probed at the second main's alert on the pair began (run 47667773788, `nuisance-probe.txt`): the pair was 4,703
+    (a2ba7e/abd018), 5,015 (a1f109/a9ed9a), 5,261 (a1b212/a32817) and 10,442 ft (a851e5/ac41ce) apart in altitude
+    with one or both rates unknown, and main's alert was the horizontal test alone (`v_eff` not a number); the
+    bound alerts when the reported separation closes to where a rate within it reaches the limit, 11 s later for
+    a1f109/a9ed9a with the bound alone and 10 s later with the reported rate, which is the lead lost. For
+    adff68/adff8b (1,619 ft, rates known) the alert at that second is the same, and the link of its chain lost is
+    the one 314 s before onset, at 7,647 ft apart.
 - **OA-MSAW-001** A configuration out of range is refused with the name of the key; every table is
   allocated whole at the start and a capacity above its bound is refused.
 - **OA-MSAW-002** Aircraft on the ground are excluded and counted.
