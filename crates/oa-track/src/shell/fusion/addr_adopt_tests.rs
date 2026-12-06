@@ -9,7 +9,7 @@
 )]
 
 use super::addr_adopt::{
-    adopt_new_bucket, adopt_on_report, code_agrees, follow, held_fresh, inside_gate,
+    adopt_new_bucket, adopt_on_report, adsb_fresh, code_agrees, follow, held_fresh, inside_gate,
     note_ambiguous, record, renamed, retire_ready, rows_agree, takeable, AdoptState,
 };
 use super::tests::{make_fusion as make_fusion_off, SITE};
@@ -499,6 +499,11 @@ fn a_radar_track_and_an_address_track_that_agree_through_three_ambiguous_plots_b
 fn a_pair_that_disagrees_in_code_or_altitude_is_not_retired() {
     let (f, _) = pair_world(CODE, 0o4322, 20_000, false);
     assert_eq!(fusion_stats(&f).adopt_retired, 0);
+    assert_eq!(
+        fusion_stats(&f).adopt_retire_refused,
+        0,
+        "no track is no recheck"
+    );
     assert!(fusion_adoptions(&f).is_empty());
     let (f, _) = pair_world(CODE, CODE, 20_400, false);
     assert_eq!(fusion_stats(&f).adopt_retired, 0);
@@ -896,7 +901,10 @@ fn a_retired_track_leaves_no_entries_and_its_pair_is_dropped() {
     }
     retire_ready(&mut g, 15 * NS);
     assert!(tracker_has_key(&g.tracker, R));
-    assert_eq!(g.stats.adopt_retired, 0);
+    assert_eq!(
+        (g.stats.adopt_retired, g.stats.adopt_retire_refused),
+        (0, 0)
+    );
 }
 
 // REQ: OA-TRK-443
@@ -1404,4 +1412,51 @@ fn the_adoption_starts_off_and_turning_it_on_again_keeps_what_it_holds() {
     fusion_set_addr_adopt(&mut f, false);
     assert!(fusion_adoptions(&f).is_empty());
     assert_eq!(fusion_addr_adopt_bytes(&f), 0);
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn the_two_tracks_must_lie_within_1852_metres_east_as_well_as_north() {
+    // The radar track reported `lead` seconds later along the line, so it lies 100 m per second east.
+    let retired = |lead: f64| {
+        let mut f = make_fusion(|_| {});
+        live_track_at(&mut f, ADDR, CODE, 20_000, 60.0, 0.0);
+        live_track_at(&mut f, R, CODE, 20_000, 60.0 + lead, 0.0);
+        let at = 15 * NS + ADOPT_PAIR_AGE_NS;
+        note_adsb(&mut f, ADDR, at);
+        for t in [5.0, 10.0, 15.0] {
+            follow(&mut f, (t * 1e9) as i64, R, ADDR, true);
+        }
+        retire_ready(&mut f, at);
+        f.stats.adopt_retired
+    };
+    assert_eq!(retired(18.0), 1, "1,800 m east");
+    assert_eq!(retired(19.0), 0, "1,900 m east");
+    assert_eq!(retired(20.0), 0, "2,000 m east");
+    // The plot of an ambiguous pair, 1,900 and 2,000 m east of a track's row, is not followed.
+    for east_m in [1_900.0, 2_000.0] {
+        let (mut f, pairs, mut infos) = ambiguous_world(&[(R, CODE, 20_000), (ADDR, CODE, 20_000)]);
+        let cos = oa_math::cos((f64::from(infos[0].m.lat_e7) / 1.0e7).to_radians());
+        infos[0].m.lon_e7 += (east_m / (0.011_119_5 * cos)).round() as i32;
+        note(&mut f, 10 * NS, &pairs, &infos);
+        assert!(state_pairs(&f).is_empty(), "{east_m}");
+    }
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn an_address_with_no_adsb_report_counted_is_not_fresh() {
+    let mut f = make_fusion(|_| {});
+    live_track(&mut f, ADDR, CODE, 20_000);
+    assert!(adsb_fresh(&f, ADDR, 12 * NS));
+    f.keyinfo.insert(
+        ADDR,
+        KeyInfo {
+            last_adsb_ns: 12 * NS,
+            adsb_n: 0,
+            high_integrity: false,
+        },
+    );
+    assert!(!adsb_fresh(&f, ADDR, 12 * NS));
+    assert!(!adsb_fresh(&f, 0xA9_9999, 12 * NS));
 }
