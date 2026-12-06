@@ -424,7 +424,8 @@
   the trace, so the plot is applied and not refused for a non-positive-definite covariance.
 - **OA-TRK-323** Anonymous radar candidates retain their own source-local track hypotheses at confirmation.
   Proximity to another radar's track and equal, absent or conflicting Mode A codes never cancel a
-  candidate, suppress its free plots or establish duplicate aircraft identity.
+  candidate, suppress its free plots or establish duplicate aircraft identity, except for the
+  code-matched birth join of OA-TRK-435, under exactly the conditions that requirement lists.
   This covers a candidate that reaches confirmation. Known limit, measured on synthetic traffic at
   20,000 ft (3 noise seeds each): when two close aircraft are each seen by only one radar and one has a
   track a scan or more before the other, the second aircraft's plots can pass the gate of the first
@@ -435,6 +436,54 @@
   at 2 NM or more. When both confirmed in one second at that distance, 1 of 6 runs at 0.5 and 1 NM hid it.
   No counter or flag of its own says so. `close_pair_each_seen_by_one_radar_report` and
   `close_pair_geometry_report` show it.
+- **OA-TRK-435** A fusion (`fusion_new`, `fusion_new_network`; `fusion_set_birth_join` turns it off) joins a
+  candidate of one radar to a radar-only track of another radar, instead of making a track of its own, only when
+  all of these hold. The track was confirmed no more than `JOIN_AGE_NS` (36 s) before the candidate's newest
+  plot. Every track inside the chi-square gate `JOIN_CHI2` (5.0) of the candidate (the radars' bias variances
+  added, the larger of the registered and prior ones) is of a different radar and agrees with every other track
+  inside that gate. No radar, the candidate's or a track's, had two plots inside the gate in one of the last
+  `JOIN_FORMATION_SCANS` (3) scans. The candidate and every such track have a Mode C altitude within 300 ft
+  (`CAND_ALT_SLACK_FT`) plus the climb allowed over one scan. The candidate's last two plots and each track's
+  current run of `JOIN_CODE_RUN` (2) plots carry one Mode 3/A code, which is discrete (not 1200 and not any code
+  ending in 00). No other live track within `JOIN_DUP_RADIUS_M` (100 km), and no other candidate of the same radar
+  nearby, holds that code. The candidate is anonymous. A code alone never joins: no code, a changing code or a
+  shared code means no join, and equal code with proximity but without the rest never establishes identity
+  (OA-TRK-323).
+  - **Undo.** A join is watched for `JOIN_UNDO_NS` (60 s), in a table of at most `JOINS_MAX` (256) joins; a join
+    that finds the table full is made and counted (`join_table_full`) but not watched. If the radars-split flag
+    (OA-TRK-431) rises on the track, a later plot of the joined radar carries another discrete code, or a later
+    plot of that radar has an altitude off the track's by more than 300 ft, the join is undone: the plots of the
+    joined radar are left free of that track and that radar's own candidate forms again. The track's filter is not
+    rolled back. Each join, each refusal by reason and each undo by cause are counted (`FusionStats::join_*`).
+  - **Memory.** The join's tables (`JOINS_MAX` watch records and `JOIN_PLOTS_MAX` (131,072) plots for the
+    formation test, about 3.1 MiB) are empty when the fusion is made and reserve their memory at the first radar
+    plot, so a run with no radar plots reserves nothing for them; switched off they are dropped.
+  - **Known limit.** Two close aircraft squawking the same discrete code, each seen by a different radar, cannot be
+    told from one aircraft seen twice by any rule on position, altitude and code, and the join joins them; the
+    undo removes only the part where their paths later separate beyond what the radars-split detector resolves,
+    and does not catch the rest. One of the two then has no track of its own and its position is shown as the
+    other's. Measured on synthetic traffic with every aircraft on one discrete code, no radar errors, 200 seeds
+    per cell: near geometry 648 joins, of which 600 are the single, turning and climbing aircraft that are
+    correct and 48 are in the 0.5 NM pair cell (7 of those undone), and the cell report's count of wrong joins
+    rose from 3,439 to 3,487 (+48); far geometry 638 joins, none undone, wrong joins 5,664 to 5,702 (+38). With
+    radar errors and registration on, 12 joins near, wrong joins 4,078 to 4,084 (+6), none far. Time in a hidden
+    run rose by 6,480 s over the four cells (0.3 % of 1,888,363 s). The hazard log holds it as the open item
+    `BIRTH-JOIN-SHARED-CODE` for the owner. An earlier measurement of a larger cell set gave +1,553 wrong joins
+    on 17,219 with all aircraft on one code; this cell set does not reproduce that figure.
+  - **Measured, default on against main (same seed, 10,500 targets with 64 radars, 180 s, codes on 85 % of radar
+    flights, assumed shares).** Live extra tracks 265 to 80 (twins of a live aircraft 252 to 78); targets
+    untracked at 72 s 25 to 7, at the end 5 to 3; flights with no applied plot for over 36 s 36 to 11; longest gap
+    51 s to 46 s; plots held 10,498 to 3,252, forced 3,514 to 1,067; radar-only tracks started 2,373, 190 of them
+    joined; swapped keys 1 to 1 and keys with plots of two flights 1 to 1 (the same target, 14.5 km, unchanged);
+    p95 position error at the end 84.1 m to 77.3 m; no join was undone. Without codes in the world nothing joins
+    and the result equals main's. Cells (200 seeds each, default kinds, no radar errors): every aircraft its own
+    code, near and far, 1,000 joins each, duplicate-track time 25,597 s to 0 and 23,850 s to 0, hidden runs 2,442
+    to 2,313 and 3,383 to 3,295, wrong joins 2,392 to 2,392 and 3,718 to 3,707, swapped keys unchanged; with radar errors and registration on, no
+    join and no change. Runs `47608183851` (world, on), `47608190518` (world, main), `47607791777` (cells, on),
+    `47607796367` (cells, main), `47608366545` and `47608372867` (shared code, on and main) of `cells.yml`,
+    on the measurement-only branches `wip/birth-join-2-meas-on` and `wip/birth-join-2-meas-main`. The real
+    recorded hour stays under its limit: `memory-limit` of `ci` run `47607716864`, peak resident 54,816 KiB, limit
+    55,000 KiB.
 - **OA-TRK-324** `O_IDENTITY_UNCONFIRMED` (16) marks every row whose key is not a confirmed aircraft
   address.
   - **Radar-only keys.** Every emitted or predicted row keyed in the reserved radar-only

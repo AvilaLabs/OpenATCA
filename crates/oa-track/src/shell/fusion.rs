@@ -4037,7 +4037,6 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                 let share = f.init_work_left.checked_div(radars_left).unwrap_or(0);
                 let held_for_later_radars = f.init_work_left - share;
                 f.init_work_left = share;
-                birth_join::join_note_plots(f, r, &rs.plots);
                 initiate(f, r, &rs.plots, &rs.dec, out);
                 f.init_work_left += held_for_later_radars;
                 radars_left = radars_left.saturating_sub(1);
@@ -4917,6 +4916,7 @@ fn initiate(
     dec: &[Decision],
     out: &mut TrackOutput,
 ) {
+    birth_join::join_note_plots(f, radar, plots);
     let (Some(&g), Some(&s)) = (f.geoms.get(radar), f.sites.get(radar)) else {
         return;
     };
@@ -11060,7 +11060,10 @@ mod tests {
         let f = make_fusion_sites(&[SITE, SITE_EAST], 64);
         assert!(f.birth_join.is_some());
         assert_eq!(fusion_birth_join_bytes(&f), 0);
-        assert_eq!(fusion_network_owned_bytes(&f), f.stats.network_fusion_owned_bytes);
+        assert_eq!(
+            fusion_network_owned_bytes(&f),
+            f.stats.network_fusion_owned_bytes
+        );
         // ADS-B reports alone reserve nothing for it either.
         let mut g = make_fusion_sites(&[SITE, SITE_EAST], 64);
         fusion_adsb(&mut g, &adsb_fix(0x00AB_CDEF, 0));

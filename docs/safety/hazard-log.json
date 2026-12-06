@@ -1143,6 +1143,7 @@
     "OA-FLT-065",
     "OA-DSP-131",
     "OA-TRK-431",
+    "OA-TRK-435",
     "OA-XML-030",
     "OA-NASR-007",
     "OA-AUDIT-013",
@@ -4546,6 +4547,11 @@
       "type": "UNMET",
       "id": "OA-AUDIT-005-RUNTIME-SHELL-INTEGRATION",
       "detail": "At this source snapshot, tools/oa-adapt issue and oa-regional-session's explicit in-process manual quarantine handoff are production shell callers of the durable audit append API. A normal migration flip/rollback shell caller is still absent; certification integration is tracked separately. The quarantine handoff covers only the runtime queue front for the current bounded replay and makes no authentication or external manual-workflow claim."
+    },
+    {
+      "type": "UNMET",
+      "id": "BIRTH-JOIN-SHARED-CODE",
+      "detail": "Two close aircraft on one shared discrete Mode 3/A code, each seen by a different radar at start-up, can be joined into one track by the birth join (OA-TRK-435), and the undo does not catch it. No rule on position, altitude and code separates them from one aircraft seen twice. Mitigates HZ-SURV-ASSOC-001 when closed or accepted by the owner."
     },
     {
       "type": "UNMET",
@@ -11834,7 +11840,7 @@
     {
       "id": "HZ-SURV-ASSOC-001",
       "function": "plot_to_track_association_and_identity",
-      "cause": "A valid plot is assigned to the wrong track, a necessary candidate is omitted, or ambiguity is resolved without positive identity evidence.",
+      "cause": "A valid plot is assigned to the wrong track, a necessary candidate is omitted, or ambiguity is resolved without positive identity evidence. Two aircraft on one discrete Mode 3/A code, close together and each seen by a different radar, are joined into one track at start-up by the birth join, so one of them has no track of its own and its position is shown as the other's.",
       "effect": "Aircraft identity or trajectory continuity can be silently swapped or fragmented.",
       "severity_class": "Catastrophic",
       "severity_status": "engineering_candidate",
@@ -11910,7 +11916,8 @@
         "OA-DSP-119",
         "OA-TRK-429",
         "OA-DSP-131",
-        "OA-TRK-431"
+        "OA-TRK-431",
+        "OA-TRK-435"
       ],
       "source_refs": [
         {
@@ -12508,6 +12515,41 @@
           "requirement_id": "OA-TRK-431",
           "file": "crates/oa-track/tests/radar_split.rs",
           "test_name": "a_single_aircraft_without_bias_raises_no_flag"
+        },
+        {
+          "requirement_id": "OA-TRK-435",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "one_aircraft_on_one_discrete_code_gets_one_track_with_the_join_on"
+        },
+        {
+          "requirement_id": "OA-TRK-435",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "no_code_a_shared_code_or_two_codes_is_no_join"
+        },
+        {
+          "requirement_id": "OA-TRK-435",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_missing_or_distant_altitude_is_no_join_whatever_the_code"
+        },
+        {
+          "requirement_id": "OA-TRK-435",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_join_is_undone_by_another_discrete_code_and_its_plots_are_freed"
+        },
+        {
+          "requirement_id": "OA-TRK-435",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "the_birth_join_is_on_by_default_and_reserves_nothing_before_the_first_radar_plot"
+        },
+        {
+          "requirement_id": "OA-TRK-435",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "the_watch_table_is_bounded_and_counts_the_joins_it_could_not_watch"
+        },
+        {
+          "requirement_id": "OA-TRK-435",
+          "file": "crates/oa-track/src/shell/fusion/split_tests.rs",
+          "test_name": "a_raised_radars_split_flag_undoes_a_join_of_the_track_and_frees_the_joined_radars_plots"
         }
       ],
       "proof_refs": [
@@ -21457,6 +21499,12 @@
       "function": "radar_only_split_flag",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "Two aircraft joined into one radar-only track show as one when the plots of two radars lie persistently apart; the flag shows it without changing the track, and the off-by-default switch that frees the later radar's plots can make a second track for one aircraft if the flag is false."
+    },
+    {
+      "id": "OA-TRK-435",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "The birth join gives two radars' candidates of one aircraft one track instead of two that starve each other, and it is on by default; two close aircraft on one shared discrete code, each seen by a different radar, can be joined wrongly into one track, and the undo does not catch it, so one aircraft has no track of its own."
     },
     {
       "id": "OA-XML-030",
