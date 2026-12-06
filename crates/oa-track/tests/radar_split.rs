@@ -243,18 +243,29 @@ fn applied_in_36s(a: &oa_track::fusion::AssignLog, t_ns: i64) -> [BTreeMap<u32, 
 }
 
 /// Sets the transient-hiding flag and the class of the first flag of a two-aircraft run from the
-/// assignment log. An aircraft is tracked at a time when some key holds at least 2 of its plots of
-/// the last 36 s and at most 1 plot of the other aircraft; it is hidden transiently when that is
-/// false at 3 or more scans in a row, taken every 12 s from 82 s (the tracks exist from about 46 s).
+/// assignment log. An aircraft's plot is held by a track of its own when the tracker applied it to a
+/// key that took at most 1 plot of the other aircraft in the 36 s up to it; an aircraft is hidden
+/// transiently when 3 or more of its plots in a row, from its fifth scan, are not held so.
 fn note_holding(o: &mut Outcome, a: &oa_track::fusion::AssignLog) {
     for label in 0..2 {
+        let mut plots: Vec<(i64, bool)> = Vec::new();
+        for i in 0..a.key.len() {
+            if (a.label[i] as usize).min(1) != label {
+                continue;
+            }
+            let own = a.how[i] & oa_track::fusion::HOW_UNAPPLIED == 0 && {
+                let other = applied_in_36s(a, a.t_ns[i])[1 - label]
+                    .get(&a.key[i])
+                    .copied()
+                    .unwrap_or(0);
+                other <= 1
+            };
+            plots.push((a.t_ns[i], own));
+        }
+        plots.sort_unstable_by_key(|p| p.0);
         let mut run = 0;
-        for j in 0..19 {
-            let held = applied_in_36s(a, (82 + 12 * j) * NS);
-            let tracked = held[label]
-                .iter()
-                .any(|(k, n)| *n >= 2 && held[1 - label].get(k).copied().unwrap_or(0) <= 1);
-            run = if tracked { 0 } else { run + 1 };
+        for (_, own) in plots.iter().skip(4) {
+            run = if *own { 0 } else { run + 1 };
             o.transient_hidden |= run >= 3;
         }
     }
