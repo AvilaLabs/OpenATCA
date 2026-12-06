@@ -652,5 +652,14 @@ mod tests {
         d.observe(0, Some(A), 4_800 * MS, 4_800 * MS);
         d.observe(0, None, 9_600 * MS, 4_800 * MS);
         assert_eq!(d.agreed_code(1), None);
+        // A radar whose run has ended speaks for no code: it is neither the any-code nor in the way
+        // of the agreed one.
+        assert_eq!(d.any_code(), None);
+        d.observe(1, Some(B), 10_000 * MS, 4_800 * MS);
+        assert_eq!(d.any_code(), Some(B));
+        assert_eq!(d.agreed_code(1), Some(B));
+        assert_eq!(d.agreed_code(2), None);
+        d.observe(1, Some(B), 14_800 * MS, 4_800 * MS);
+        assert_eq!(d.agreed_code(2), Some(B));
     }
 }

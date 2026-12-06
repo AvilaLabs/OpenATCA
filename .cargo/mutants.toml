@@ -36,6 +36,19 @@ exclude_re = [
   # upper edge to `<`) leaves every claim as it was. The mutants that narrow or empty the window
   # stay and are killed.
   '^crates/oa-track/src/core/track_score\.rs:\d+:\d+: replace (< with (<=|==)|<= with <|/ with [%*]) in lat_window$',
+  # The birth join. `take_while` over the track records is a prefilter on the age the loop body then
+  # tests with `> JOIN_AGE_NS`: a bound of `2 + JOIN_AGE_NS` instead of `2 * JOIN_AGE_NS` stops at a
+  # record older than the body already refuses, and every record after it is older still.
+  '^crates/oa-track/src/shell/fusion/birth_join\.rs:251:61: replace \* with \+ in find_twin$',
+  # A chi-square, a distance or an altitude difference of floats against its limit being exactly
+  # equal is not reachable: the chi-square and the distance are products of metres from degrees, the
+  # track's altitude is a filtered estimate, and the altitude limit 300 + 100 * 4.8 is
+  # 780.0000000000001 in f64, which no pair of altitudes differs by.
+  '^crates/oa-track/src/shell/fusion/birth_join\.rs:(323:66|369:38|397:70|537:72): replace > with >= in (agree_block|formation_block|altitude_block|join_watch_plot)$',
+  # The altitude flag of a radar-only track's row is never alone in its flags (the row also carries
+  # O_IDENTITY_UNCONFIRMED, 16: flags 18) and every row of a track made from plots that have an
+  # altitude carries O_HAS_ALT, so `flags & O_HAS_ALT != 0` is true under `|` and `^` as under `&`.
+  '^crates/oa-track/src/shell/fusion/birth_join\.rs:536:23: replace & with [|^] in join_watch_plot$',
 ]
 # The input crate's fixtures for the session crate's tests (feature `test-support`) are test code
 # that the input crate itself compiles only under `cfg(test)`; their own tests judge them.

@@ -5833,13 +5833,13 @@ mod tests {
     };
 
     /// A straight track in the radar's local plane at constant altitude, as plots.
-    struct Line {
-        x0: f64,
-        y0: f64,
-        vx: f64,
-        vy: f64,
-        alt_ft: i32,
-        label: u32,
+    pub(super) struct Line {
+        pub(super) x0: f64,
+        pub(super) y0: f64,
+        pub(super) vx: f64,
+        pub(super) vy: f64,
+        pub(super) alt_ft: i32,
+        pub(super) label: u32,
     }
 
     fn plots_of(lines: &[Line], scans: i64, seed: u64, mode_s: bool) -> Vec<RadarPlot> {
@@ -5880,7 +5880,7 @@ mod tests {
     }
 
     /// The same, seen from `site` (the lines are in the plane of `SITE`).
-    fn plots_of_site(
+    pub(super) fn plots_of_site(
         site: &RadarSite,
         lines: &[Line],
         scans: i64,
@@ -7636,7 +7636,7 @@ mod tests {
     }
 
     /// A fusion over `sites` with room for `max_tracks`, without registration.
-    fn make_fusion_sites(sites: &[RadarSite], max_tracks: usize) -> Fusion {
+    pub(super) fn make_fusion_sites(sites: &[RadarSite], max_tracks: usize) -> Fusion {
         let tc = fusion_tracker_config(
             &TrackerConfig {
                 out_capacity: 1 << 18,
@@ -8396,7 +8396,7 @@ mod tests {
     }
 
     /// A stationary ADS-B fix 20 km north of the radar, NACp 9, with a barometric altitude.
-    fn adsb_fix(addr: u32, t_ns: i64) -> Measurement {
+    pub(super) fn adsb_fix(addr: u32, t_ns: i64) -> Measurement {
         Measurement {
             toa_ns: t_ns,
             pos_cov_m2: [144.0, 0.0, 144.0],
@@ -9044,14 +9044,14 @@ mod tests {
     }
 
     /// A second terminal radar 40 km east of `SITE`, on the same scan clock.
-    const SITE_EAST: RadarSite = RadarSite {
+    pub(super) const SITE_EAST: RadarSite = RadarSite {
         lon_deg: -87.908_149_72 + 0.48,
         sensor: 2,
         ..SITE
     };
 
     /// Feeds the plots of radar 0 and radar 1 in time order, advancing to each plot.
-    fn run_two(f: &mut Fusion, a: &[RadarPlot], b: &[RadarPlot]) -> TrackOutput {
+    pub(super) fn run_two(f: &mut Fusion, a: &[RadarPlot], b: &[RadarPlot]) -> TrackOutput {
         run_two_for(f, a, b, 0)
     }
 
@@ -11212,6 +11212,8 @@ mod tests {
 }
 
 mod birth_join;
+#[cfg(test)]
+mod birth_join_tests;
 pub use birth_join::{fusion_birth_join_bytes, fusion_reserve_birth_join, fusion_set_birth_join};
 
 #[cfg(test)]

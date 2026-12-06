@@ -36,33 +36,33 @@ const M_PER_E7: f64 = 0.011_119_5;
 
 /// One watched join. Plain data; A7.2: cold.
 #[derive(Debug, Clone, Copy)]
-struct JoinRec {
-    key: u32,
+pub(super) struct JoinRec {
+    pub(super) key: u32,
     /// The radar whose candidate joined.
-    radar: u16,
-    at_ns: i64,
-    code: u16,
-    undone: bool,
+    pub(super) radar: u16,
+    pub(super) at_ns: i64,
+    pub(super) code: u16,
+    pub(super) undone: bool,
 }
 
 /// A plot kept for the formation test.
 #[derive(Debug, Clone, Copy)]
-struct JoinPlot {
-    t_ns: i64,
-    lat_e7: i32,
-    lon_e7: i32,
-    radar: u16,
+pub(super) struct JoinPlot {
+    pub(super) t_ns: i64,
+    pub(super) lat_e7: i32,
+    pub(super) lon_e7: i32,
+    pub(super) radar: u16,
 }
 
 /// The birth join's tables. Empty until the first radar plot (joins) or the first radar plot of a
 /// bucket (plots), so a run with no radar plots allocates nothing for them.
 pub(super) struct JoinState {
-    joins: Vec<JoinRec>,
-    plots: Vec<JoinPlot>,
+    pub(super) joins: Vec<JoinRec>,
+    pub(super) plots: Vec<JoinPlot>,
     /// The place the next plot goes to once the ring is full.
-    next: usize,
+    pub(super) next: usize,
     /// The newest time of a plot the ring has overwritten.
-    lost_until_ns: i64,
+    pub(super) lost_until_ns: i64,
 }
 
 impl JoinState {
@@ -142,7 +142,7 @@ pub(super) enum JoinBlock {
 }
 
 /// East and north offset, metres, of `(lat, lon)` from `(lat0, lon0)`, in e7 degrees.
-fn offset_m(lat0: i32, lon0: i32, lat: i32, lon: i32) -> (f64, f64) {
+pub(super) fn offset_m(lat0: i32, lon0: i32, lat: i32, lon: i32) -> (f64, f64) {
     let n = f64::from(lat) - f64::from(lat0);
     let e = f64::from(lon) - f64::from(lon0);
     let k = oa_math::cos((f64::from(lat0) * 1e-7).to_radians());
@@ -151,7 +151,7 @@ fn offset_m(lat0: i32, lon0: i32, lat: i32, lon: i32) -> (f64, f64) {
 
 /// The chi-square of the offset `d` (east, north) against two covariances `[ee, en, nn]` and an
 /// isotropic bias variance; infinite for a covariance that is not positive definite.
-fn chi2(d: (f64, f64), a: [f32; 3], b: [f32; 3], bias: f64) -> f64 {
+pub(super) fn chi2(d: (f64, f64), a: [f32; 3], b: [f32; 3], bias: f64) -> f64 {
     let see = f64::from(a[0]) + f64::from(b[0]) + bias;
     let sen = f64::from(a[1]) + f64::from(b[1]);
     let snn = f64::from(a[2]) + f64::from(b[2]) + bias;
@@ -164,7 +164,7 @@ fn chi2(d: (f64, f64), a: [f32; 3], b: [f32; 3], bias: f64) -> f64 {
 
 /// A radar's bias variance at `range_m`: the prior, or the larger of the registered and prior
 /// variances once ten residuals are in.
-fn bias_var(f: &Fusion, radar: usize, range_m: f64) -> f64 {
+pub(super) fn bias_var(f: &Fusion, radar: usize, range_m: f64) -> f64 {
     let (pr, pa) = (
         REG_PRIOR_SIGMA_RANGE_M * REG_PRIOR_SIGMA_RANGE_M,
         REG_PRIOR_SIGMA_AZ_DEG * REG_PRIOR_SIGMA_AZ_DEG,
@@ -180,7 +180,7 @@ fn bias_var(f: &Fusion, radar: usize, range_m: f64) -> f64 {
 }
 
 /// Ground range of a point from a radar's site, metres.
-fn range_from(site: &RadarSite, lat_e7: i32, lon_e7: i32) -> f64 {
+pub(super) fn range_from(site: &RadarSite, lat_e7: i32, lon_e7: i32) -> f64 {
     let n = (f64::from(lat_e7) * 1e-7 - site.lat_deg) * 111_195.0;
     let e = (f64::from(lon_e7) * 1e-7 - site.lon_deg)
         * 111_195.0
@@ -189,11 +189,11 @@ fn range_from(site: &RadarSite, lat_e7: i32, lon_e7: i32) -> f64 {
 }
 
 /// A young track inside the gate of a candidate.
-struct Inside {
-    key: u32,
-    born_ns: i64,
-    radar: usize,
-    row: OutRow,
+pub(super) struct Inside {
+    pub(super) key: u32,
+    pub(super) born_ns: i64,
+    pub(super) radar: usize,
+    pub(super) row: OutRow,
 }
 
 /// Records the plots of one bucket of `radar` for the formation test (their positions only).
@@ -306,7 +306,7 @@ pub(super) fn find_twin(f: &Fusion, radar: usize, c: &Cand) -> (Option<u32>, Joi
 }
 
 /// Tracks inside the gate must be of different radars and agree with each other at [`JOIN_CHI2`].
-fn agree_block(
+pub(super) fn agree_block(
     f: &Fusion,
     inside: &[Inside],
     site: &RadarSite,
@@ -330,7 +330,7 @@ fn agree_block(
 
 /// A radar (the candidate's or a track's) with two plots inside the gate radius around the
 /// candidate in one of the last scans sees two objects there.
-fn formation_block(
+pub(super) fn formation_block(
     f: &Fusion,
     st: &JoinState,
     radar: usize,
@@ -386,7 +386,7 @@ fn formation_block(
 
 /// Both altitudes valid and within the candidate gate's slack plus the climb allowed over a scan
 /// of the track's radar.
-fn altitude_block(f: &Fusion, inside: &[Inside], m: &Measurement) -> Option<JoinBlock> {
+pub(super) fn altitude_block(f: &Fusion, inside: &[Inside], m: &Measurement) -> Option<JoinBlock> {
     for x in inside {
         let climb = f
             .sites
@@ -404,7 +404,7 @@ fn altitude_block(f: &Fusion, inside: &[Inside], m: &Measurement) -> Option<Join
 
 /// The code evidence: each track inside carries `code` (a run of [`JOIN_CODE_RUN`] plots), and
 /// nothing else near holds it.
-fn code_block(
+pub(super) fn code_block(
     f: &Fusion,
     radar: usize,
     c: &Cand,
