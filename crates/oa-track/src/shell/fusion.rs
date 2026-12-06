@@ -547,10 +547,12 @@ pub struct FusionStats {
     pub init_wide_full: u64,
     /// Legacy diagnostic of withdrawn fresh-track plot suppression; remains zero.
     pub stale_plots_skipped: u64,
-    /// Address adoption (OA-TRK-443): radar-born tracks that took an address, reports that found
-    /// two or more tracks that qualified (nothing taken), radar-born tracks retired into an
-    /// address track, searches and pair reads skipped for the bucket's work limit, followed pairs
-    /// not kept for want of room, and records not kept for want of room.
+    /// Address adoption (OA-TRK-443): radar-born tracks that took an address (`adopt_taken`);
+    /// takeable reports whose gate held two or more candidates and no blocker, so nothing was
+    /// taken (`adopt_two_or_more`; a report with a blocker counts in `adopt_blocked` instead);
+    /// radar-born tracks retired into an address track (`adopt_retired`); searches and pair reads
+    /// skipped for the bucket's work limit (`adopt_scan_deferred`); followed pairs not kept for
+    /// want of room (`adopt_pair_full`); and records not kept for want of room (`adopt_log_full`).
     pub adopt_taken: u64,
     pub adopt_two_or_more: u64,
     pub adopt_retired: u64,

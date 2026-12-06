@@ -27,7 +27,9 @@ use crate::fusion_params::{
     ADOPT_MIN_SPAN_NS, ADOPT_PAIRS_MAX, ADOPT_PAIR_AGE_NS, ADOPT_PAIR_READS_PER_BUCKET,
     ADOPT_RENAMES_MAX, ADOPT_RUN, ADOPT_SCANS_PER_BUCKET,
 };
-use crate::shell::tracker::{tracker_held_ident, tracker_rekey, tracker_retire};
+use crate::shell::tracker::{
+    tracker_held_ident, tracker_rekey, tracker_retire, tracker_tentative_iter,
+};
 
 /// The non-ICAO address bit of an ADS-B key (`oa_adsb::NON_ICAO`).
 const NON_ICAO_BIT: u32 = 1 << 24;
@@ -321,6 +323,19 @@ pub(super) fn adopt_on_report(f: &mut Fusion, m: &Measurement) {
     }
     if cands == 0 {
         return;
+    }
+    // A tentative track in the gate may be the aircraft too: it blocks, unless its code or
+    // altitude say it is another.
+    for k in tracker_tentative_iter(&f.tracker).take(MAX_ASSOC_TRACKS) {
+        let Ok((row, _, _)) = tracker_predict_checked(&f.tracker, k, m.toa_ns) else {
+            continue;
+        };
+        if !inside_gate(&row, m) {
+            continue;
+        }
+        if judge(held_fresh(f, k, m.toa_ns), &row, m.ident, m.alt_ft, false) == Verdict::Blocker {
+            blockers += 1;
+        }
     }
     if blockers > 0 {
         f.stats.adopt_blocked += 1;

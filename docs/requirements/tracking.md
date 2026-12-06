@@ -174,8 +174,12 @@
   - **Consumer.** Each adoption and retirement is a record (below) that the consumer reads and empties at least
     once a minute of data. A consumer that does not read it is not harmed: once 32 records are held the next
     adoption or retirement is refused and counted (`adopt_log_full`), and the fusion behaves as with the adoption
-    off. `ppb-run` turns it on and empties it each minute.
-  - **Taking the address.** An ADS-B report for an ICAO address that has no live track, with a discrete Mode 3/A
+    off. `ppb-run` turns it on and empties it each minute. The feature is off by default and does nothing in
+    production until a consumer drains the record each minute of data. OA-TRK-440 gives the
+    identity-unconfirmed flag after 15 s of ADS-B silence; it is a flag, not a hand-back to a radar key. No
+    consumer may enable the adoption before OA-TRK-440 is on main.
+  - **Taking the address.** A tentative track in the gate that is not known to differ in code or altitude also
+    blocks, since it may be the aircraft. An ADS-B report for an ICAO address that has no live track, with a discrete Mode 3/A
     code and a Mode C altitude, is compared with every live track in whose gate it lies (`ADOPT_CHI2` 9.21 on the
     summed covariances, and no farther than `ADOPT_MAX_M` 1,852 m). Each such track is one of three. A candidate is a
     radar-born track whose held code equals the report's, with no conflict mark and given within
@@ -197,8 +201,8 @@
     `ADOPT_ADSB_AGE_NS` (15 s, on either side; the silence after which OA-TRK-440 marks an address track
     unconfirmed), their held codes are one discrete code with no conflict mark, each given within 36 s, and their
     Mode C altitudes are within 300 ft. After `ADOPT_RUN` (3) such plots at three distinct times that span at
-    least `ADOPT_MIN_SPAN_NS` (4.5 s, a little under the shortest scan of a terminal radar, so that one scan seen
-    by three radars is not three agreements), with no disagreement in between and no gap over `ADOPT_PAIR_AGE_NS`
+    least `ADOPT_MIN_SPAN_NS` (4.5 s, which guards against one scan seen by several radars at once; it does not
+    prove independent scans, see Holes), with no disagreement in between and no gap over `ADOPT_PAIR_AGE_NS`
     (36 s), the pair is ready. At the end of the bucket its evidence is read again at the bucket's time: the last
     agreeing plot not older than 36 s, the ADS-B report of the address within 15 s, the two tracks' predicted rows
     agreeing on code and altitude as above, and lying within 1,852 m of each other. If all hold, the radar-born
@@ -242,6 +246,10 @@
     unchanged: a candidate is never cancelled, merged or suppressed, a track that has no ADS-B counterpart keeps
     its radar key and its flag, and a radar track is retired only into an address track that its own plots and the
     address's reports both keep within one gate, on fresh evidence.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry ADDR-ADOPT-SCAN-INDEPENDENCE). The
+    4.5 s span does not prove that the three agreeing plots are three scans: three radars with offset scan phases
+    can span 4.5 s inside one 12 s period. Count distinct scans of one radar, or require a span of at least
+    12 s.
   - **Known limit.** An aircraft with no ADS-B track on one discrete code, close to an aircraft with an address
     track on the same code and altitude, can be taken for the same aircraft by the second rule when the radar sees
     only one of them in the gate; its radar track is then retired and its plots go to the address track (a lost

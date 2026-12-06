@@ -2993,6 +2993,14 @@ pub fn tracker_live_iter(t: &Tracker) -> impl Iterator<Item = (u32, i64)> + '_ {
     })
 }
 
+/// The keys of the tentative tracks, which [`tracker_live_iter`] (confirmed tracks) leaves out.
+/// Allocation-free; reads the slots up to the highest ever used.
+pub fn tracker_tentative_iter(t: &Tracker) -> impl Iterator<Item = u32> + '_ {
+    (0..t.high)
+        .filter(|&s| col(&t.state, s, FREE) == TENTATIVE)
+        .map(|s| col(&t.key, s, NO_ADDR))
+}
+
 /// A live track as the fusion layer sees it: the track keyed `key` predicted to `at_ns`, whether
 /// it is confirmed, and its newest update time. `None` if there is no such track, or if its position at `at_ns`
 /// cannot be represented. Nothing is stored; the filter is predicted on a copy, as for an output row.
@@ -6011,6 +6019,22 @@ mod tests {
             Some((0o4321, 0, at(1, 0, 100.0).toa_ns))
         );
         assert_eq!(tracker_held_ident(&t, ADDR + 1), None);
+    }
+
+    // REQ: OA-TRK-443
+    #[test]
+    fn the_tentative_iterator_lists_the_unconfirmed_tracks_and_not_the_confirmed() {
+        let mut t = tracker_new(&DEFAULT_CONFIG).unwrap();
+        let mut out = output_new(DEFAULT_CONFIG.out_capacity);
+        assert_eq!(tracker_tentative_iter(&t).count(), 0);
+        tracker_update(&mut t, &at(0, 0, 100.0), &mut out);
+        assert_eq!(tracker_tentative_iter(&t).collect::<Vec<_>>(), vec![ADDR]);
+        for second in 1..3 {
+            tracker_update(&mut t, &at(second, 0, 100.0), &mut out);
+        }
+        assert!(tracker_is_confirmed(&t, ADDR));
+        assert_eq!(tracker_tentative_iter(&t).count(), 0);
+        assert_eq!(tracker_live_iter(&t).count(), 1);
     }
 
     // REQ: OA-TRK-443

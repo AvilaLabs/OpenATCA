@@ -5,7 +5,7 @@ pub(crate) use oa_track_core::{
     tracker_has_key, tracker_held_ident, tracker_is_confirmed, tracker_live_iter, tracker_new,
     tracker_note_radar_disagreement, tracker_predict_checked, tracker_predict_for_association,
     tracker_rekey, tracker_retire, tracker_set_code_conflict, tracker_set_expected_interval,
-    tracker_set_radars_split, tracker_stats, tracker_update, Tracker,
+    tracker_set_radars_split, tracker_stats, tracker_tentative_iter, tracker_update, Tracker,
 };
 #[cfg(test)]
 pub(crate) use oa_track_core::{
