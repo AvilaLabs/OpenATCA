@@ -1,0 +1,1216 @@
+//! The nuisance rate of conflict alert and terrain warning on a recorded clip (row w2-01). Shell
+//! (B1, B3, B7).
+//!
+//! `regional-scale-load --clip FILE --nuisance` keeps, beside the run, the recent recorded reports
+//! of every aircraft and an account of every conflict alert and terrain warning the session
+//! raised. Each alert is judged on the recorded reports, never on the tracker: a conflict alert
+//! by the pair's recorded separation from its first cycle to 120 s after it cleared, a terrain
+//! warning by the recorded altitude from its first cycle to 60 s after it cleared. The classes
+//! and their rules are printed with the table. The measurement only reads the frames; nothing the
+//! session presents changes (OA-REG-084).
+
+use crate::input::{EventKind, NormalizedEvent};
+use oa_ca::{Alert, CaConfig};
+use std::collections::{BTreeMap, VecDeque};
+
+const SECOND_NS: i64 = 1_000_000_000;
+/// The longest gap, ns, between two recorded reports of an aircraft that still gives it a position
+/// between them (by linear interpolation).
+pub const MAX_REPORT_GAP_NS: i64 = 30 * SECOND_NS;
+/// How far behind the frames the judging runs, ns, so that the report after a second is known.
+const JUDGE_LAG_NS: i64 = MAX_REPORT_GAP_NS;
+/// How long the reports of an aircraft are kept, ns: the lag, and a gap before the second judged.
+const KEEP_NS: i64 = JUDGE_LAG_NS + MAX_REPORT_GAP_NS + 5 * SECOND_NS;
+/// How long after a conflict alert cleared its pair is still judged, ns: the look-ahead.
+pub const CA_TAIL_NS: i64 = 120 * SECOND_NS;
+/// How long after a terrain warning cleared its aircraft is still judged, ns: the look-ahead.
+pub const MSAW_TAIL_NS: i64 = 60 * SECOND_NS;
+/// An alert for the same pair or aircraft this soon after one cleared is a re-raise, ns.
+pub const RERAISE_NS: i64 = 120 * SECOND_NS;
+/// A conflict alert shorter than this, ns, is a transient.
+pub const TRANSIENT_NS: i64 = 3 * SECOND_NS;
+/// Mode 3/A code 1200 (octal) as the 12-bit value: the VFR code.
+const VFR_CODE: u16 = 0o1200;
+/// An aircraft at or below this barometric altitude, feet, is low (above-ground height is not
+/// known in the public run).
+const LOW_FT: i32 = 3000;
+/// The factor on the minima that makes a near miss.
+pub const NEAR_FACTOR: f64 = 1.5;
+/// The box in which the synthetic terrain floor of the public measurement exists, degrees.
+const FLOOR_LAT: (f64, f64) = (40.0, 42.0);
+const FLOOR_LON: (f64, f64) = (-88.0, -86.0);
+const EARTH_RADIUS_M: f64 = 6_371_008.8;
+
+/// The airport reference points of the 30 busiest US airports by name, latitude and longitude in
+/// degrees, from `APT_BASE.csv` of the FAA 28-day NASR subscription effective 29 October 2026 (the
+/// cycle in force on 17 November 2026), rounded to 5 places: the centres of the synthetic terminal
+/// volumes.
+const TERMINALS: [(&str, f64, f64); 30] = [
+    ("ATL", 33.63670, -84.42786),
+    ("ORD", 41.97694, -87.90815),
+    ("DFW", 32.89723, -97.03769),
+    ("DEN", 39.86167, -104.67317),
+    ("LAX", 33.94250, -118.40805),
+    ("JFK", 40.63993, -73.77869),
+    ("LAS", 36.08034, -115.15245),
+    ("CLT", 35.21319, -80.95138),
+    ("MCO", 28.42939, -81.30899),
+    ("MIA", 25.79536, -80.29012),
+    ("PHX", 33.43428, -112.01158),
+    ("SEA", 47.44989, -122.31178),
+    ("SFO", 37.61881, -122.37542),
+    ("EWR", 40.69248, -74.16869),
+    ("IAH", 29.98444, -95.34144),
+    ("BOS", 42.36294, -71.00639),
+    ("MSP", 44.88197, -93.22178),
+    ("DTW", 42.21243, -83.35339),
+    ("FLL", 26.07167, -80.14969),
+    ("PHL", 39.87208, -75.24066),
+    ("LGA", 40.77724, -73.87261),
+    ("BWI", 39.17573, -76.66899),
+    ("SLC", 40.78839, -111.97777),
+    ("DCA", 38.85144, -77.03772),
+    ("IAD", 38.94746, -77.45993),
+    ("SAN", 32.73356, -117.18966),
+    ("TPA", 27.97547, -82.53325),
+    ("MDW", 41.78564, -87.75273),
+    ("BNA", 36.12448, -86.67818),
+    ("AUS", 30.19453, -97.66988),
+];
+
+/// The synthetic conflict-alert preset of the measurement: 5 NM (9,260 m) and 1,000 ft everywhere,
+/// and 3 NM (5,556 m) and 1,000 ft below 10,000 ft in a box of 0.5 degree of latitude and 0.6
+/// degree of longitude around each of [`TERMINALS`]. Invented for the measurement, not an FAA
+/// adaptation.
+pub fn synthetic_preset_text() -> String {
+    let mut text = String::from(
+        "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,9260,1000\nmax_alert_suppression_ns=none\nallow_military_group_suppression=false\n",
+    );
+    for (_, lat, lon) in TERMINALS {
+        let e7 = |degrees: f64| (degrees * 1.0e7).round() as i64;
+        text.push_str(&format!(
+            "volume=box,{},{},{},{},0,10000,5556,1000\n",
+            e7(lat - 0.5),
+            e7(lat + 0.5),
+            e7(lon - 0.6),
+            e7(lon + 0.6)
+        ));
+    }
+    text
+}
+
+/// The last recorded report of one aircraft.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fix {
+    pub time_ns: i64,
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+    pub alt_ft: Option<i32>,
+}
+
+/// Great-circle distance, metres, between two positions in 1e-7 degree.
+pub fn distance_m(a: &Fix, b: &Fix) -> f64 {
+    let rad = |e7: i32| f64::from(e7) * 1.0e-7_f64.to_radians();
+    let (lat_a, lat_b) = (rad(a.lat_e7), rad(b.lat_e7));
+    let d_lat = lat_b - lat_a;
+    let d_lon = rad(b.lon_e7) - rad(a.lon_e7);
+    let h = (d_lat / 2.0).sin().powi(2) + lat_a.cos() * lat_b.cos() * (d_lon / 2.0).sin().powi(2);
+    2.0 * EARTH_RADIUS_M * h.sqrt().min(1.0).asin()
+}
+
+/// What two recorded reports say of a pair, against the minima of the volume at their midpoint.
+/// `None` when either altitude is unknown: nothing is said.
+pub fn judge_pair(config: &CaConfig, a: &Fix, b: &Fix) -> Option<(bool, bool)> {
+    let (alt_a, alt_b) = (f64::from(a.alt_ft?), f64::from(b.alt_ft?));
+    let h = distance_m(a, b);
+    let v = (alt_a - alt_b).abs();
+    let lat_e7 = i32::try_from((i64::from(a.lat_e7) + i64::from(b.lat_e7)) / 2).ok()?;
+    let lon_e7 = i32::try_from((i64::from(a.lon_e7) + i64::from(b.lon_e7)) / 2).ok()?;
+    let (h_min, v_min) = oa_ca::volume_minima(config, lat_e7, lon_e7, Some((alt_a + alt_b) / 2.0));
+    let loss = h < h_min && v < v_min;
+    let near = h < NEAR_FACTOR * h_min && v < NEAR_FACTOR * v_min;
+    Some((loss, near))
+}
+
+/// The class of a conflict alert on the recorded positions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaClass {
+    Loss,
+    Near,
+    Nuisance,
+    Unverifiable,
+}
+
+impl CaClass {
+    const ALL: [CaClass; 4] = [
+        CaClass::Loss,
+        CaClass::Near,
+        CaClass::Nuisance,
+        CaClass::Unverifiable,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            CaClass::Loss => "loss",
+            CaClass::Near => "near",
+            CaClass::Nuisance => "nuisance",
+            CaClass::Unverifiable => "unverifiable",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            CaClass::Loss => 0,
+            CaClass::Near => 1,
+            CaClass::Nuisance => 2,
+            CaClass::Unverifiable => 3,
+        }
+    }
+}
+
+/// One conflict alert as judged. A8: grows by one per alert.
+#[derive(Clone, Copy, Debug)]
+struct CaEpisode {
+    pair: (u32, u32),
+    start_ns: i64,
+    end_ns: i64,
+    closed_ns: Option<i64>,
+    loss: bool,
+    near: bool,
+    verified_samples: u32,
+    reraise: bool,
+    /// From the alert as last seen: the mean altitude and the limit the code applied at its peak
+    /// cycle, and every diagnostic flag of the alert.
+    alt_ft: f32,
+    h_eff_m: f32,
+    flags: u16,
+    /// The next second to judge.
+    next_ns: i64,
+    /// At the first second: either aircraft's last reported code was 1200; both aircraft were at
+    /// or below 3,000 ft (barometric, not above ground); the midpoint lay in a terminal volume.
+    vfr: bool,
+    both_low: bool,
+    terminal: bool,
+    /// Recorded altitude difference (feet) and distance (metres) at the first second; NaN if the
+    /// pair was not both recorded with altitudes then.
+    dz_ft: f64,
+    h_m: f64,
+}
+
+impl CaEpisode {
+    fn class(&self) -> CaClass {
+        if self.loss {
+            CaClass::Loss
+        } else if self.near {
+            CaClass::Near
+        } else if self.verified_samples == 0 {
+            CaClass::Unverifiable
+        } else {
+            CaClass::Nuisance
+        }
+    }
+
+    fn duration_ns(&self) -> i64 {
+        self.end_ns.saturating_sub(self.start_ns)
+    }
+
+    /// Takes what the alert says now.
+    fn take(&mut self, alert: &Alert) {
+        self.end_ns = alert.end_ns;
+        self.alt_ft = alert.alt_ft;
+        self.h_eff_m = alert.h_eff_m;
+        self.flags |= alert.flags;
+    }
+
+    fn judged_until(&self) -> Option<i64> {
+        self.closed_ns
+            .map(|closed| closed.saturating_add(CA_TAIL_NS))
+    }
+}
+
+/// The class of a terrain warning on the recorded altitudes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MsawClass {
+    Below,
+    NotBelow,
+    Unverifiable,
+}
+
+impl MsawClass {
+    const ALL: [MsawClass; 3] = [
+        MsawClass::Below,
+        MsawClass::NotBelow,
+        MsawClass::Unverifiable,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            MsawClass::Below => "below",
+            MsawClass::NotBelow => "not below",
+            MsawClass::Unverifiable => "unverifiable",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            MsawClass::Below => 0,
+            MsawClass::NotBelow => 1,
+            MsawClass::Unverifiable => 2,
+        }
+    }
+}
+
+/// One terrain warning as judged.
+#[derive(Clone, Copy, Debug)]
+struct MsawEpisode {
+    addr: u32,
+    start_ns: i64,
+    end_ns: i64,
+    closed_ns: Option<i64>,
+    warning: bool,
+    floor_ft: i32,
+    below: bool,
+    verified_samples: u32,
+    reraise: bool,
+    next_ns: i64,
+}
+
+impl MsawEpisode {
+    fn class(&self) -> MsawClass {
+        if self.below {
+            MsawClass::Below
+        } else if self.verified_samples == 0 {
+            MsawClass::Unverifiable
+        } else {
+            MsawClass::NotBelow
+        }
+    }
+
+    fn duration_ns(&self) -> i64 {
+        self.end_ns.saturating_sub(self.start_ns)
+    }
+}
+
+/// The measurement of one clip run.
+pub struct Nuisance {
+    config: CaConfig,
+    fixes: BTreeMap<u32, VecDeque<Fix>>,
+    /// Reports taken, and the gaps to each aircraft's previous report: up to 1 s, 5 s, 15 s, 30 s
+    /// and longer.
+    reports: u64,
+    gaps: [u64; 5],
+    reports_with_altitude: u64,
+    reports_with_rate: u64,
+    reports_with_squawk: u64,
+    /// The last Mode 3/A code each aircraft reported.
+    squawks: BTreeMap<u32, u16>,
+    /// Track-frames: all, coasting, without altitude, and the rows the conflict alert read with
+    /// the vertical rate unknown.
+    track_frames: [u64; 4],
+    /// Time between consecutive reports of an aircraft, each gap held to 60 s: the total, the part
+    /// past 3 s (the tracker coasts after 3 expected 1 s intervals) and the part past 21 s (where
+    /// a rate reported with a 2 ft/s sigma has grown to the 5 ft/s bound at 1 ft^2/s^3).
+    gap_time_ns: [i64; 3],
+    first_ns: Option<i64>,
+    last_ns: i64,
+    ca: Vec<CaEpisode>,
+    ca_index: BTreeMap<(u32, u32, i64), usize>,
+    ca_active: Vec<usize>,
+    ca_last_clear: BTreeMap<(u32, u32), i64>,
+    msaw: Vec<MsawEpisode>,
+    msaw_index: BTreeMap<(u32, i64), usize>,
+    msaw_active: Vec<usize>,
+    msaw_last_clear: BTreeMap<u32, i64>,
+    msaw_frames: u64,
+}
+
+impl Nuisance {
+    /// A measurement of conflict alert as `config` applies it.
+    pub fn new(config: CaConfig) -> Self {
+        Self {
+            config,
+            fixes: BTreeMap::new(),
+            reports: 0,
+            gaps: [0; 5],
+            reports_with_altitude: 0,
+            reports_with_rate: 0,
+            reports_with_squawk: 0,
+            squawks: BTreeMap::new(),
+            track_frames: [0; 4],
+            gap_time_ns: [0; 3],
+            first_ns: None,
+            last_ns: 0,
+            ca: Vec::new(),
+            ca_index: BTreeMap::new(),
+            ca_active: Vec::new(),
+            ca_last_clear: BTreeMap::new(),
+            msaw: Vec::new(),
+            msaw_index: BTreeMap::new(),
+            msaw_active: Vec::new(),
+            msaw_last_clear: BTreeMap::new(),
+            msaw_frames: 0,
+        }
+    }
+
+    /// Takes the position reports of one cutoff, before the frame is stepped.
+    pub fn record_events(&mut self, events: &[NormalizedEvent]) {
+        for event in events {
+            if let EventKind::Position {
+                latitude_e7,
+                longitude_e7,
+                altitude_ft,
+                vertical_rate_fpm,
+                squawk,
+                ..
+            } = event.kind
+            {
+                self.reports_with_altitude += u64::from(altitude_ft.is_some());
+                self.reports_with_rate += u64::from(vertical_rate_fpm.is_some());
+                if let Some(code) = squawk {
+                    self.reports_with_squawk += 1;
+                    self.note_squawk(event.identity.aircraft_address, code);
+                }
+                self.note_fix(
+                    event.identity.aircraft_address,
+                    Fix {
+                        time_ns: event.receipt_ns,
+                        lat_e7: latitude_e7,
+                        lon_e7: longitude_e7,
+                        alt_ft: altitude_ft,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Takes the tracks of one frame: their flag columns and the rows the conflict alert read with
+    /// the vertical rate unknown.
+    pub fn note_tracks(&mut self, flags: &[u16], rate_unknown_rows: u32) {
+        let add = |slot: &mut u64, n: usize| *slot += n as u64;
+        {
+            let [all, coast, no_alt, rate] = &mut self.track_frames;
+            add(all, flags.len());
+            add(
+                coast,
+                flags
+                    .iter()
+                    .filter(|f| **f & oa_track_core::O_COAST != 0)
+                    .count(),
+            );
+            add(
+                no_alt,
+                flags
+                    .iter()
+                    .filter(|f| **f & oa_track_core::O_HAS_ALT == 0)
+                    .count(),
+            );
+            *rate += u64::from(rate_unknown_rows);
+        }
+    }
+
+    /// Keeps `code` as the aircraft's last reported Mode 3/A code.
+    pub fn note_squawk(&mut self, addr: u32, code: u16) {
+        self.squawks.insert(addr, code);
+    }
+
+    /// Keeps `fix` as the aircraft's last recorded report.
+    pub fn note_fix(&mut self, addr: u32, fix: Fix) {
+        let list = self.fixes.entry(addr).or_default();
+        self.reports += 1;
+        if let Some(previous) = list.back() {
+            let gap = fix.time_ns - previous.time_ns;
+            let held = gap.min(60 * SECOND_NS);
+            for (slot, edge) in self
+                .gap_time_ns
+                .iter_mut()
+                .zip([0, 3 * SECOND_NS, 21 * SECOND_NS])
+            {
+                *slot += (held - edge).max(0);
+            }
+            let slot = [SECOND_NS, 5 * SECOND_NS, 15 * SECOND_NS, 30 * SECOND_NS]
+                .iter()
+                .position(|edge| gap <= *edge)
+                .unwrap_or(4);
+            if let Some(count) = self.gaps.get_mut(slot) {
+                *count += 1;
+            }
+        }
+        while list
+            .front()
+            .is_some_and(|front| front.time_ns < fix.time_ns - KEEP_NS)
+        {
+            list.pop_front();
+        }
+        list.push_back(fix);
+    }
+
+    /// The aircraft's position at `time_ns`: a report at that time, or the linear interpolation of
+    /// the two reports around it when they are no more than [`MAX_REPORT_GAP_NS`] apart. The
+    /// altitude is known only if both are.
+    fn position_at(&self, addr: u32, time_ns: i64) -> Option<Fix> {
+        let list = self.fixes.get(&addr)?;
+        let after = list.partition_point(|fix| fix.time_ns < time_ns);
+        let next = *list.get(after)?;
+        if next.time_ns == time_ns {
+            return Some(next);
+        }
+        let before = *list.get(after.checked_sub(1)?)?;
+        let gap = next.time_ns - before.time_ns;
+        if gap > MAX_REPORT_GAP_NS {
+            return None;
+        }
+        let part = (time_ns - before.time_ns) as f64 / gap as f64;
+        let mix =
+            |a: i32, b: i32| (f64::from(a) + (f64::from(b) - f64::from(a)) * part).round() as i32;
+        Some(Fix {
+            time_ns,
+            lat_e7: mix(before.lat_e7, next.lat_e7),
+            lon_e7: mix(before.lon_e7, next.lon_e7),
+            alt_ft: before.alt_ft.zip(next.alt_ft).map(|(a, b)| mix(a, b)),
+        })
+    }
+
+    fn ca_episode(&mut self, alert: &Alert) -> usize {
+        let pair = (
+            alert.addr_a.min(alert.addr_b),
+            alert.addr_a.max(alert.addr_b),
+        );
+        let key = (pair.0, pair.1, alert.start_ns);
+        if let Some(&index) = self.ca_index.get(&key) {
+            return index;
+        }
+        let reraise = self
+            .ca_last_clear
+            .get(&pair)
+            .is_some_and(|clear| alert.start_ns - clear <= RERAISE_NS);
+        self.ca.push(CaEpisode {
+            pair,
+            start_ns: alert.start_ns,
+            end_ns: alert.end_ns,
+            closed_ns: None,
+            loss: false,
+            near: false,
+            verified_samples: 0,
+            reraise,
+            alt_ft: alert.alt_ft,
+            h_eff_m: alert.h_eff_m,
+            flags: alert.flags,
+            next_ns: alert.start_ns,
+            vfr: false,
+            both_low: false,
+            terminal: false,
+            dz_ft: f64::NAN,
+            h_m: f64::NAN,
+        });
+        let index = self.ca.len() - 1;
+        self.ca_index.insert(key, index);
+        self.ca_active.push(index);
+        index
+    }
+
+    fn msaw_episode(&mut self, alert: &oa_msaw::Alert) -> usize {
+        let key = (alert.addr, alert.start_ns);
+        if let Some(&index) = self.msaw_index.get(&key) {
+            return index;
+        }
+        let reraise = self
+            .msaw_last_clear
+            .get(&alert.addr)
+            .is_some_and(|clear| alert.start_ns - clear <= RERAISE_NS);
+        self.msaw.push(MsawEpisode {
+            addr: alert.addr,
+            start_ns: alert.start_ns,
+            end_ns: alert.end_ns,
+            closed_ns: None,
+            warning: false,
+            floor_ft: alert.worst_floor_ft,
+            below: false,
+            verified_samples: 0,
+            reraise,
+            next_ns: alert.start_ns,
+        });
+        let index = self.msaw.len() - 1;
+        self.msaw_index.insert(key, index);
+        self.msaw_active.push(index);
+        index
+    }
+
+    /// Takes one frame: the alerts open in it and those that closed in it.
+    pub fn observe(
+        &mut self,
+        time_ns: i64,
+        ca_open: &[Alert],
+        ca_closed: &[Alert],
+        msaw: Option<(&[oa_msaw::Alert], &[oa_msaw::Alert])>,
+    ) {
+        self.first_ns.get_or_insert(time_ns);
+        self.last_ns = time_ns;
+        for alert in ca_open {
+            let index = self.ca_episode(alert);
+            if let Some(episode) = self.ca.get_mut(index) {
+                episode.take(alert);
+            }
+        }
+        for alert in ca_closed {
+            let index = self.ca_episode(alert);
+            if let Some(episode) = self.ca.get_mut(index) {
+                episode.take(alert);
+                episode.closed_ns = Some(time_ns);
+                self.ca_last_clear.insert(episode.pair, time_ns);
+            }
+        }
+        self.sample_ca(time_ns - JUDGE_LAG_NS);
+        if let Some((open, closed)) = msaw {
+            self.msaw_frames += 1;
+            for alert in open {
+                let index = self.msaw_episode(alert);
+                self.update_msaw(index, alert);
+            }
+            for alert in closed {
+                let index = self.msaw_episode(alert);
+                self.update_msaw(index, alert);
+                if let Some(episode) = self.msaw.get_mut(index) {
+                    episode.closed_ns = Some(time_ns);
+                    self.msaw_last_clear.insert(episode.addr, time_ns);
+                }
+            }
+        }
+        self.sample_msaw(time_ns - JUDGE_LAG_NS);
+    }
+
+    fn update_msaw(&mut self, index: usize, alert: &oa_msaw::Alert) {
+        if let Some(episode) = self.msaw.get_mut(index) {
+            episode.end_ns = alert.end_ns;
+            episode.warning |= alert.warning_ns.is_some();
+            episode.floor_ft = alert.worst_floor_ft;
+        }
+    }
+
+    /// Judges every active conflict alert at each second up to `upto_ns`, within its window.
+    fn sample_ca(&mut self, upto_ns: i64) {
+        let active = std::mem::take(&mut self.ca_active);
+        let mut keep = Vec::with_capacity(active.len());
+        for index in active {
+            let Some(mut episode) = self.ca.get(index).copied() else {
+                continue;
+            };
+            let until = episode.judged_until().map_or(upto_ns, |u| u.min(upto_ns));
+            while episode.next_ns <= until {
+                let time_ns = episode.next_ns;
+                episode.next_ns += SECOND_NS;
+                let (Some(a), Some(b)) = (
+                    self.position_at(episode.pair.0, time_ns),
+                    self.position_at(episode.pair.1, time_ns),
+                ) else {
+                    continue;
+                };
+                if time_ns == episode.start_ns {
+                    let code = |addr: u32| self.squawks.get(&addr).copied();
+                    episode.vfr = code(episode.pair.0) == Some(VFR_CODE)
+                        || code(episode.pair.1) == Some(VFR_CODE);
+                    if let (Some(alt_a), Some(alt_b)) = (a.alt_ft, b.alt_ft) {
+                        episode.both_low = alt_a <= LOW_FT && alt_b <= LOW_FT;
+                        episode.dz_ft = f64::from((alt_a - alt_b).abs());
+                        episode.h_m = distance_m(&a, &b);
+                        let lat = (i64::from(a.lat_e7) + i64::from(b.lat_e7)) / 2;
+                        let lon = (i64::from(a.lon_e7) + i64::from(b.lon_e7)) / 2;
+                        if let (Ok(lat), Ok(lon)) = (i32::try_from(lat), i32::try_from(lon)) {
+                            let (h_min, _) = oa_ca::volume_minima(
+                                &self.config,
+                                lat,
+                                lon,
+                                Some(f64::from(alt_a + alt_b) / 2.0),
+                            );
+                            episode.terminal = h_min < self.config.default_volume.h_m;
+                        }
+                    }
+                }
+                if let Some((loss, near)) = judge_pair(&self.config, &a, &b) {
+                    episode.verified_samples = episode.verified_samples.saturating_add(1);
+                    episode.loss |= loss;
+                    episode.near |= near;
+                }
+            }
+            let done = episode.judged_until().is_some_and(|u| episode.next_ns > u);
+            if let Some(slot) = self.ca.get_mut(index) {
+                *slot = episode;
+            }
+            if !done {
+                keep.push(index);
+            }
+        }
+        self.ca_active = keep;
+    }
+
+    /// As [`Self::sample_ca`] for the terrain warnings.
+    fn sample_msaw(&mut self, upto_ns: i64) {
+        let active = std::mem::take(&mut self.msaw_active);
+        let mut keep = Vec::with_capacity(active.len());
+        for index in active {
+            let Some(mut episode) = self.msaw.get(index).copied() else {
+                continue;
+            };
+            let judged_until = episode
+                .closed_ns
+                .map(|closed| closed.saturating_add(MSAW_TAIL_NS));
+            let until = judged_until.map_or(upto_ns, |u| u.min(upto_ns));
+            while episode.next_ns <= until {
+                let time_ns = episode.next_ns;
+                episode.next_ns += SECOND_NS;
+                let Some(fix) = self.position_at(episode.addr, time_ns) else {
+                    continue;
+                };
+                let (lat, lon) = (
+                    f64::from(fix.lat_e7) * 1.0e-7,
+                    f64::from(fix.lon_e7) * 1.0e-7,
+                );
+                let covered = lat >= FLOOR_LAT.0
+                    && lat <= FLOOR_LAT.1
+                    && lon >= FLOOR_LON.0
+                    && lon <= FLOOR_LON.1;
+                let (true, Some(alt)) = (covered, fix.alt_ft) else {
+                    continue;
+                };
+                episode.verified_samples = episode.verified_samples.saturating_add(1);
+                episode.below |= alt < episode.floor_ft;
+            }
+            let done = judged_until.is_some_and(|u| episode.next_ns > u);
+            if let Some(slot) = self.msaw.get_mut(index) {
+                *slot = episode;
+            }
+            if !done {
+                keep.push(index);
+            }
+        }
+        self.msaw_active = keep;
+    }
+
+    /// Judges what the lag still holds back, up to the last frame. Called before the report.
+    pub fn finish(&mut self) {
+        self.sample_ca(self.last_ns);
+        self.sample_msaw(self.last_ns);
+    }
+
+    /// The table of the run, with every class rule.
+    pub fn report(&mut self, peak_tracks: u32, msaw_on: bool) -> String {
+        self.finish();
+        let span_ns = self
+            .first_ns
+            .map_or(0, |first| self.last_ns - first + SECOND_NS);
+        let hours = span_ns as f64 / (3600.0 * 1.0e9);
+        let aircraft = self.fixes.len();
+        let mut out = String::from("== nuisance measurement (row w2-01) ==\n");
+        out.push_str(&format!(
+            "window {:.4} h, {} distinct aircraft with a recorded position, peak live tracks {}\n",
+            hours, aircraft, peak_tracks
+        ));
+        out.push_str(&format!(
+            "recorded reports {} ({:.1} per aircraft per hour); gap to the aircraft's previous report: up to 1 s {}, up to 5 s {}, up to 15 s {}, up to 30 s {}, longer {}\n",
+            self.reports,
+            if hours > 0.0 && aircraft > 0 {
+                self.reports as f64 / hours / aircraft as f64
+            } else {
+                0.0
+            },
+            self.gaps.first().copied().unwrap_or(0),
+            self.gaps.get(1).copied().unwrap_or(0),
+            self.gaps.get(2).copied().unwrap_or(0),
+            self.gaps.get(3).copied().unwrap_or(0),
+            self.gaps.get(4).copied().unwrap_or(0)
+        ));
+        let pct = |part: u64, whole: u64| share(part as usize, whole as usize);
+        let tf = |i: usize| self.track_frames.get(i).copied().unwrap_or(0);
+        out.push_str(&format!(
+            "reports with an altitude {} ({}), with a vertical rate {} ({}), with a squawk {} ({})\n",
+            self.reports_with_altitude,
+            pct(self.reports_with_altitude, self.reports),
+            self.reports_with_rate,
+            pct(self.reports_with_rate, self.reports),
+            self.reports_with_squawk,
+            pct(self.reports_with_squawk, self.reports)
+        ));
+        let gap_total = self.gap_time_ns.first().copied().unwrap_or(0).max(1);
+        let gap_share = |i: usize| {
+            format!(
+                "{:.2}%",
+                self.gap_time_ns.get(i).copied().unwrap_or(0) as f64 * 100.0 / gap_total as f64
+            )
+        };
+        out.push_str(&format!(
+            "share of the time between reports (each gap held to 60 s) that is more than 3 s after the last report {}, more than 21 s after {}\n",
+            gap_share(1),
+            gap_share(2)
+        ));
+        out.push_str(&format!(
+            "track-frames (confirmed tracks summed over frames) {}: coasting {} ({}), without altitude {} ({}), conflict alert rows with the vertical rate unknown {} ({})\n",
+            tf(0),
+            tf(1),
+            pct(tf(1), tf(0)),
+            tf(2),
+            pct(tf(2), tf(0)),
+            tf(3),
+            pct(tf(3), tf(0))
+        ));
+        out.push_str(&format!(
+            "conflict alert minima: {}\n",
+            minima_text(&self.config)
+        ));
+        out.push_str(
+            "terminal volume centres: airport reference points of 30 airports, FAA NASR APT_BASE.csv, 28-day cycle effective 2026-10-29\n",
+        );
+        out.push_str(RULES_CA);
+        let per_100 = |count: usize| {
+            if hours > 0.0 && aircraft > 0 {
+                count as f64 / hours / (aircraft as f64 / 100.0)
+            } else {
+                0.0
+            }
+        };
+        let rows: Vec<(CaClass, i64, bool, bool)> = self
+            .ca
+            .iter()
+            .map(|e| (e.class(), e.duration_ns(), e.closed_ns.is_none(), e.reraise))
+            .collect();
+        out.push_str(&format!(
+            "conflict alerts raised {} (still open at the end {}), {:.4} per hour per 100 aircraft\n",
+            rows.len(),
+            rows.iter().filter(|r| r.2).count(),
+            per_100(rows.len())
+        ));
+        out.push_str(
+            "class\talerts\tshare\tper_hour_per_100_aircraft\tunder_3s\treraised_within_120s\n",
+        );
+        for class in CaClass::ALL {
+            let of: Vec<_> = rows.iter().filter(|r| r.0 == class).collect();
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{:.4}\t{}\t{}\n",
+                class.name(),
+                of.len(),
+                share(of.len(), rows.len()),
+                per_100(of.len()),
+                of.iter().filter(|r| r.1 < TRANSIENT_NS).count(),
+                of.iter().filter(|r| r.3).count()
+            ));
+        }
+        out.push_str(&format!(
+            "all\t{}\t{}\t{:.4}\t{}\t{}\n",
+            rows.len(),
+            share(rows.len(), rows.len()),
+            per_100(rows.len()),
+            rows.iter().filter(|r| r.1 < TRANSIENT_NS).count(),
+            rows.iter().filter(|r| r.3).count()
+        ));
+        out.push_str(&duration_table(
+            &CaClass::ALL.map(CaClass::name),
+            rows.iter().map(|r| (r.0.index(), r.1)),
+        ));
+        self.report_ca_detail(&mut out);
+        if msaw_on {
+            self.report_msaw(&mut out, hours, aircraft);
+        }
+        out
+    }
+
+    /// Pairs, the limit the code applied, the altitude of the alerts and the flags they carry.
+    fn report_ca_detail(&self, out: &mut String) {
+        let mut per_pair: BTreeMap<(u32, u32), i64> = BTreeMap::new();
+        for e in &self.ca {
+            *per_pair.entry(e.pair).or_insert(0) += 1;
+        }
+        let mut counts: Vec<i64> = per_pair.values().copied().collect();
+        counts.sort_unstable();
+        out.push_str(&format!(
+            "distinct pairs {}; alerts per pair p50 {} p90 {} p99 {} max {}; alerts that are not a re-raise {}\n",
+            counts.len(),
+            nearest_rank(&counts, 50),
+            nearest_rank(&counts, 90),
+            nearest_rank(&counts, 99),
+            counts.last().copied().unwrap_or(0),
+            self.ca.iter().filter(|e| !e.reraise).count()
+        ));
+        out.push_str("limit the code applied at the alert's peak cycle (nominal minimum plus both tracks' 95 % radii), metres\tp50\tp90\tmax\n");
+        for class in CaClass::ALL {
+            let mut limits: Vec<i64> = self
+                .ca
+                .iter()
+                .filter(|e| e.class() == class && e.h_eff_m.is_finite())
+                .map(|e| e.h_eff_m as i64)
+                .collect();
+            limits.sort_unstable();
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\n",
+                class.name(),
+                nearest_rank(&limits, 50),
+                nearest_rank(&limits, 90),
+                limits.last().copied().unwrap_or(0)
+            ));
+        }
+        out.push_str(
+            "by mean altitude at the peak cycle\talerts\tloss\tnear\tnuisance\tunverifiable\tnuisance share\n",
+        );
+        for (band, label) in ALT_BANDS.iter().enumerate() {
+            out.push_str(&class_row(
+                label,
+                self.ca.iter().filter(|e| alt_band(e.alt_ft) == band),
+            ));
+        }
+        out.push_str("by diagnostic flag of the alert (an alert can carry several)\talerts\tloss\tnear\tnuisance\tunverifiable\tnuisance share\n");
+        for (bit, label) in FLAG_LABELS {
+            out.push_str(&class_row(
+                label,
+                self.ca.iter().filter(|e| e.flags & bit != 0),
+            ));
+        }
+        out.push_str(&class_row(
+            "none of these",
+            self.ca.iter().filter(|e| e.flags & FLAG_MASK == 0),
+        ));
+        self.report_ca_causes(out);
+    }
+
+    /// The alerts by rate known and coasting, altitude difference, time into the run and traffic kind.
+    fn report_ca_causes(&self, out: &mut String) {
+        out.push_str("by vertical rate and coasting (flags seen at some cycle of the alert)\talerts\tloss\tnear\tnuisance\tunverifiable\tnuisance share\n");
+        for (label, rate, coast) in [
+            ("rate unknown, coasting", true, true),
+            ("rate unknown, never coasting", true, false),
+            ("rate known, coasting", false, true),
+            ("rate known, never coasting", false, false),
+        ] {
+            out.push_str(&class_row(
+                label,
+                self.ca.iter().filter(|e| {
+                    (e.flags & oa_ca::AF_RATE_UNKNOWN != 0) == rate
+                        && (e.flags & oa_ca::AF_COAST != 0) == coast
+                }),
+            ));
+        }
+        out.push_str("by recorded altitude difference at the first second\talerts\tloss\tnear\tnuisance\tunverifiable\tnuisance share\n");
+        for (band, label) in DZ_BANDS.iter().enumerate() {
+            out.push_str(&class_row(
+                label,
+                self.ca.iter().filter(|e| dz_band(e.dz_ft) == band),
+            ));
+        }
+        out.push_str("same, alerts carrying vertical rate unknown only\talerts\tloss\tnear\tnuisance\tunverifiable\tnuisance share\n");
+        for (band, label) in DZ_BANDS.iter().enumerate() {
+            out.push_str(&class_row(
+                label,
+                self.ca
+                    .iter()
+                    .filter(|e| dz_band(e.dz_ft) == band && e.flags & oa_ca::AF_RATE_UNKNOWN != 0),
+            ));
+        }
+        let first = self.first_ns.unwrap_or(0);
+        out.push_str("by time since the first frame of the run\talerts\tof them with the recorded altitudes 6,000 ft or more apart\tnuisance share\n");
+        for (label, lo, hi) in [
+            ("first 60 s", 0, 60),
+            ("60 s to under 300 s", 60, 300),
+            ("300 s to under 600 s", 300, 600),
+            ("600 s to under 1,800 s", 600, 1800),
+            ("1,800 s and after", 1800, i64::MAX / SECOND_NS),
+        ] {
+            let of: Vec<&CaEpisode> = self
+                .ca
+                .iter()
+                .filter(|e| {
+                    let at = (e.start_ns - first) / SECOND_NS;
+                    at >= lo && at < hi
+                })
+                .collect();
+            out.push_str(&format!(
+                "{label}\t{}\t{}\t{}\n",
+                of.len(),
+                of.iter().filter(|e| e.dz_ft >= 6000.0).count(),
+                share(
+                    of.iter().filter(|e| e.class() == CaClass::Nuisance).count(),
+                    of.len()
+                )
+            ));
+        }
+        out.push_str("examples: the first 3 alerts from 600 s into the run on, carrying vertical rate unknown, with the recorded altitudes 6,000 ft or more apart and the aircraft within 9,260 m at the first second, that were never near (address a, address b, first cycle Unix s, recorded distance m, altitude difference ft, class)\n");
+        for e in self
+            .ca
+            .iter()
+            .filter(|e| {
+                e.start_ns - first >= 600 * SECOND_NS
+                    && e.flags & oa_ca::AF_RATE_UNKNOWN != 0
+                    && e.dz_ft >= 6000.0
+                    && e.h_m < 9260.0
+                    && e.class() == CaClass::Nuisance
+            })
+            .take(3)
+        {
+            out.push_str(&format!(
+                "{:06x}\t{:06x}\t{}\t{:.0}\t{:.0}\t{}\n",
+                e.pair.0,
+                e.pair.1,
+                e.start_ns / SECOND_NS,
+                e.h_m,
+                e.dz_ft,
+                e.class().name()
+            ));
+        }
+        out.push_str("by traffic kind at the first second (barometric altitude, not above ground)\talerts\tloss\tnear\tnuisance\tunverifiable\tnuisance share\n");
+        out.push_str(&class_row(
+            "either aircraft last reported code 1200",
+            self.ca.iter().filter(|e| e.vfr),
+        ));
+        out.push_str(&class_row(
+            "both at or below 3,000 ft",
+            self.ca.iter().filter(|e| e.both_low),
+        ));
+        out.push_str(&class_row(
+            "midpoint in a terminal volume",
+            self.ca.iter().filter(|e| e.terminal),
+        ));
+        out.push_str(&class_row(
+            "1200 or both below 3,000 ft or in a terminal volume",
+            self.ca.iter().filter(|e| e.vfr || e.both_low || e.terminal),
+        ));
+        out.push_str(&class_row(
+            "none of those",
+            self.ca
+                .iter()
+                .filter(|e| !(e.vfr || e.both_low || e.terminal)),
+        ));
+    }
+
+    fn report_msaw(&self, out: &mut String, hours: f64, aircraft: usize) {
+        out.push_str(&format!(
+            "terrain floor: synthetic flat 500 ft in latitude {} to {}, longitude {} to {}, nowhere else ({} frames)\n",
+            FLOOR_LAT.0, FLOOR_LAT.1, FLOOR_LON.0, FLOOR_LON.1, self.msaw_frames
+        ));
+        out.push_str(RULES_MSAW);
+        let per_100 = |count: usize| {
+            if hours > 0.0 && aircraft > 0 {
+                count as f64 / hours / (aircraft as f64 / 100.0)
+            } else {
+                0.0
+            }
+        };
+        let total = self.msaw.len();
+        out.push_str(&format!(
+            "terrain warnings raised {} (still open at the end {}, peak grade warning {}), {:.4} per hour per 100 aircraft\n",
+            total,
+            self.msaw.iter().filter(|e| e.closed_ns.is_none()).count(),
+            self.msaw.iter().filter(|e| e.warning).count(),
+            per_100(total)
+        ));
+        out.push_str(
+            "class\twarnings\tshare\tper_hour_per_100_aircraft\tunder_3s\treraised_within_120s\n",
+        );
+        for class in MsawClass::ALL {
+            let of: Vec<_> = self.msaw.iter().filter(|e| e.class() == class).collect();
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{:.4}\t{}\t{}\n",
+                class.name(),
+                of.len(),
+                share(of.len(), total),
+                per_100(of.len()),
+                of.iter().filter(|e| e.duration_ns() < TRANSIENT_NS).count(),
+                of.iter().filter(|e| e.reraise).count()
+            ));
+        }
+        out.push_str(&format!(
+            "all\t{}\t{}\t{:.4}\t{}\t{}\n",
+            total,
+            share(total, total),
+            per_100(total),
+            self.msaw
+                .iter()
+                .filter(|e| e.duration_ns() < TRANSIENT_NS)
+                .count(),
+            self.msaw.iter().filter(|e| e.reraise).count()
+        ));
+        out.push_str(&duration_table(
+            &MsawClass::ALL.map(MsawClass::name),
+            self.msaw
+                .iter()
+                .map(|e| (e.class().index(), e.duration_ns())),
+        ));
+    }
+}
+
+const RULES_CA: &str = "class rules (conflict alert; first cycle in conflict to last, judged on the recorded reports):\n\
+  position of an aircraft at a second: its recorded report at that second, or the linear interpolation of the two recorded reports around it if they are no more than 30 s apart; none otherwise\n\
+  separation: great-circle distance on a 6,371,008.8 m sphere, and the difference of the two recorded altitudes\n\
+  minima: those of the volume at the pair midpoint and mean altitude (oa_ca::volume_minima, as the code applies them)\n\
+  window: every second from the alert's first cycle to 120 s after the cycle it was reported cleared (cut at the end of the run)\n\
+  loss: at some second of the window both reports exist, both altitudes are known, distance < H and altitude difference < V\n\
+  near: not loss, and at some second distance < 1.5 H and altitude difference < 1.5 V\n\
+  unverifiable: neither, and no second of the window had both reports with both altitudes known\n\
+  nuisance: all other alerts\n\
+  under 3 s: last cycle in conflict minus first cycle in conflict is under 3 s\n\
+  reraised: the pair's previous alert was reported cleared no more than 120 s before this one began\n\
+  the code's own limit adds each track's 95 % radius to H and a coast allowance to V; the rules above do not\n";
+
+const RULES_MSAW: &str = "class rules (terrain warning; first cycle below the floor within the look-ahead to last, judged on the recorded reports):\n\
+  window: every second from the first cycle to 60 s after the cycle it was reported cleared (cut at the end of the run)\n\
+  below: at some second of the window the aircraft's recorded position (as above) lies in the floor box and its altitude is below the floor the code reported at the alert's worst point\n\
+  not below: no such second, and at least one second with a recorded report in the floor box and a known altitude\n\
+  unverifiable: no second of the window with a recorded report in the floor box and a known altitude\n\
+  under 3 s: last cycle in violation minus first is under 3 s; reraised: the aircraft's previous warning cleared no more than 120 s before this one began\n";
+
+/// The altitude bands of the detail table, feet.
+const ALT_BANDS: [&str; 5] = [
+    "unknown",
+    "below 3,000",
+    "3,000 to below 10,000",
+    "10,000 to below 18,000",
+    "18,000 and above",
+];
+
+/// The bands of the altitude difference of a pair, feet.
+const DZ_BANDS: [&str; 6] = [
+    "unknown",
+    "under 1,000",
+    "1,000 to under 3,000",
+    "3,000 to under 6,000",
+    "6,000 to under 12,000",
+    "12,000 and over",
+];
+
+fn dz_band(dz_ft: f64) -> usize {
+    if !dz_ft.is_finite() {
+        0
+    } else if dz_ft < 1000.0 {
+        1
+    } else if dz_ft < 3000.0 {
+        2
+    } else if dz_ft < 6000.0 {
+        3
+    } else if dz_ft < 12_000.0 {
+        4
+    } else {
+        5
+    }
+}
+
+fn alt_band(alt_ft: f32) -> usize {
+    if !alt_ft.is_finite() {
+        0
+    } else if alt_ft < 3000.0 {
+        1
+    } else if alt_ft < 10_000.0 {
+        2
+    } else if alt_ft < 18_000.0 {
+        3
+    } else {
+        4
+    }
+}
+
+const FLAG_LABELS: [(u16, &str); 5] = [
+    (oa_ca::AF_ALT_UNKNOWN, "altitude unknown"),
+    (oa_ca::AF_RATE_UNKNOWN, "vertical rate unknown"),
+    (oa_ca::AF_COAST, "coasting"),
+    (oa_ca::AF_UNCERTAIN, "uncertain"),
+    (oa_ca::AF_ONE_GROUND, "one aircraft on the ground"),
+];
+const FLAG_MASK: u16 = oa_ca::AF_ALT_UNKNOWN
+    | oa_ca::AF_RATE_UNKNOWN
+    | oa_ca::AF_COAST
+    | oa_ca::AF_UNCERTAIN
+    | oa_ca::AF_ONE_GROUND;
+
+/// One detail row: the alerts of `rows` and their classes.
+fn class_row<'a>(label: &str, rows: impl Iterator<Item = &'a CaEpisode>) -> String {
+    let mut by_class = [0usize; 4];
+    for e in rows {
+        if let Some(slot) = by_class.get_mut(e.class().index()) {
+            *slot += 1;
+        }
+    }
+    let total = by_class.iter().sum::<usize>();
+    format!(
+        "{label}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        total,
+        by_class.first().copied().unwrap_or(0),
+        by_class.get(1).copied().unwrap_or(0),
+        by_class.get(2).copied().unwrap_or(0),
+        by_class.get(3).copied().unwrap_or(0),
+        share(by_class.get(2).copied().unwrap_or(0), total)
+    )
+}
+
+fn minima_text(config: &CaConfig) -> String {
+    let default = &config.default_volume;
+    format!(
+        "default {} m / {} ft, {} ordered volumes, look-ahead {} s, hysteresis {} s",
+        default.h_m,
+        default.v_ft,
+        config.n_volumes,
+        config.look_ahead_ns / SECOND_NS,
+        config.hysteresis_ns / SECOND_NS
+    )
+}
+
+fn share(part: usize, whole: usize) -> String {
+    if whole == 0 {
+        "n/a".to_string()
+    } else {
+        format!("{:.2}%", part as f64 * 100.0 / whole as f64)
+    }
+}
+
+/// The nearest-rank percentile `p` (1 to 100) of sorted `values`; zero when none.
+pub fn nearest_rank(sorted: &[i64], p: usize) -> i64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let rank = (p * sorted.len()).div_ceil(100).max(1);
+    sorted.get(rank - 1).copied().unwrap_or(0)
+}
+
+/// The bucket edges of the duration table, seconds.
+const EDGES_S: [i64; 5] = [3, 10, 30, 60, 120];
+
+fn bucket(duration_ns: i64) -> usize {
+    EDGES_S
+        .iter()
+        .position(|edge| duration_ns < edge * SECOND_NS)
+        .unwrap_or(EDGES_S.len())
+}
+
+/// Duration buckets and percentiles, overall and per class, of `(class index, duration ns)`.
+fn duration_table(names: &[&str], rows: impl Iterator<Item = (usize, i64)>) -> String {
+    let rows: Vec<(usize, i64)> = rows.collect();
+    let mut out = String::from(
+        "duration (first to last cycle), seconds\tn\t<3\t3-10\t10-30\t30-60\t60-120\t>=120\tmin\tp50\tp90\tp99\tmax\n",
+    );
+    let mut line = |label: &str, durations: Vec<i64>| {
+        let mut sorted = durations.clone();
+        sorted.sort_unstable();
+        let mut counts = [0usize; EDGES_S.len() + 1];
+        for d in &durations {
+            if let Some(slot) = counts.get_mut(bucket(*d)) {
+                *slot += 1;
+            }
+        }
+        let s = |ns: i64| ns / SECOND_NS;
+        out.push_str(&format!(
+            "{label}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            durations.len(),
+            counts.first().copied().unwrap_or(0),
+            counts.get(1).copied().unwrap_or(0),
+            counts.get(2).copied().unwrap_or(0),
+            counts.get(3).copied().unwrap_or(0),
+            counts.get(4).copied().unwrap_or(0),
+            counts.get(5).copied().unwrap_or(0),
+            s(sorted.first().copied().unwrap_or(0)),
+            s(nearest_rank(&sorted, 50)),
+            s(nearest_rank(&sorted, 90)),
+            s(nearest_rank(&sorted, 99)),
+            s(sorted.last().copied().unwrap_or(0)),
+        ));
+    };
+    line("all", rows.iter().map(|r| r.1).collect());
+    for (index, name) in names.iter().enumerate() {
+        line(
+            name,
+            rows.iter().filter(|r| r.0 == index).map(|r| r.1).collect(),
+        );
+    }
+    out
+}

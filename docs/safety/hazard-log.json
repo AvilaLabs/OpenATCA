@@ -1128,6 +1128,7 @@
     "OA-FLT-059",
     "OA-FLT-060",
     "OA-CA-062",
+    "OA-CA-063",
     "OA-DSP-122",
     "OA-DSP-123",
     "OA-DSP-124",
@@ -4553,6 +4554,12 @@
       "function": "runtime_resource_bounds",
       "rationale": "The monitor reads table lengths and counters once a frame and prints a technician line on a change; it writes nothing into any table, frame or file and so has no direct runtime control effect. The 80 %, 70 % and full levels are Avila Labs' own choice, with no FAA source.",
       "register_clause": "Once a frame each monitored fixed-capacity table reports the entries it holds, its capacity and the entries it has refused; a table warns the technician at 80 % of its capacity, clears below 70 %, and is full when it holds its capacity or has refused an entry since the previous frame. A change of state prints one line on standard error naming the table, its entries and capacity, the percentage and the entries refused, and the session end prints the count of warnings and full states raised."
+    },
+    {
+      "id": "OA-REG-084",
+      "function": "offline_encounter_and_migration_evaluation",
+      "rationale": "This measures the nuisance rate of conflict alert and terrain warning on a recorded hour, reads the frames only and changes nothing the session presents, so it has no direct runtime control effect.",
+      "register_clause": "`regional-scale-load --clip FILE --nuisance` runs conflict alert on a synthetic preset (5 NM and 1,000 ft everywhere, 3 NM and 1,000 ft below 10,000 ft in a box of 0.5 degree by 0.6 degree around each of 30 airports, whose reference points are those of FAA NASR `APT_BASE.csv`, 28-day cycle effective 29 October 2026; the volumes and minima are invented for the measurement, not an FAA adaptation) and, with `--msaw`, the synthetic terrain floor, and prints after the report every conflict alert and terrain warning of the run: the count, the rate per hour per 100 aircraft, the duration distribution, the alerts under 3 s and the alerts raised within 120 s of the clearing of the previous one for the same pair or aircraft, each by class. The classes are judged on the last recorded report of each aircraft, not on the tracker, and the table prints every class rule. It changes nothing the session presents. The `nuisance` input of `.github/workflows/measure.yml` runs it on the real recorded hour; it is a report and gates nothing."
     }
   ],
   "unclassified_requirement_policy": {
@@ -5448,7 +5455,8 @@
         "OA-REG-074",
         "OA-CA-061",
         "OA-DSP-121",
-        "OA-CA-062"
+        "OA-CA-062",
+        "OA-CA-063"
       ],
       "source_refs": [
         {
@@ -5891,6 +5899,16 @@
           "requirement_id": "OA-CA-062",
           "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
           "test_name": "a_removal_names_the_kind_of_the_control_it_ends"
+        },
+        {
+          "requirement_id": "OA-CA-063",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "every_profile_and_preset_runs_conflict_alert_with_3_s_hysteresis_and_120_s_look_ahead"
+        },
+        {
+          "requirement_id": "OA-CA-063",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "the_3_s_hysteresis_closes_in_the_cycle_3_s_after_the_last_conflict_and_a_return_in_it_continues"
         }
       ],
       "proof_refs": [
@@ -21548,6 +21566,12 @@
       "function": "conflict_alert",
       "hazard_id": "HZ-CA-001",
       "rationale": "A control entered under the wrong role, or removed under the wrong kind, can hide alerts nobody decided to hide."
+    },
+    {
+      "id": "OA-CA-063",
+      "function": "conflict_alert",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "A hysteresis or look-ahead other than the stated one would end an alert early, split one conflict into several, or open alerts on a different horizon than the one the controller is told."
     },
     {
       "id": "OA-DSP-122",

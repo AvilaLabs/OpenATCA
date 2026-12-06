@@ -1263,6 +1263,54 @@ fn every_cycle_publishes_the_net_state_and_a_refused_cycle_is_unavailable() {
     ));
 }
 
+// With the session's 3 s hysteresis (OA-CA-063): an alert whose pair is out of conflict is closed in
+// the first cycle that is 3 s or more after its last cycle in conflict, and not before; a pair back
+// in conflict in that very cycle continues it, and in the next it is a new alert.
+// REQ: OA-CA-012, OA-CA-063
+#[test]
+fn the_3_s_hysteresis_closes_in_the_cycle_3_s_after_the_last_conflict_and_a_return_in_it_continues()
+{
+    let mut c = cfg();
+    c.hysteresis_ns = 3 * S;
+    let pair = still(1, 0.0, 0.0, 500.0);
+    // In conflict at 0 and 1; out at 2 and 3 (the alert is open, 2 s and then 2 s after its end at 1
+    // s is under 3 s); closed at 4, the cycle 3 s after the last conflict at 1.
+    let mut r = rig_with(&c);
+    for (t, present) in [(0, true), (1, true), (2, false), (3, false)] {
+        let out = step(&mut r, t, if present { &pair } else { &[] });
+        assert_eq!((out.stats.closed, ca_open_len(&r.st)), (0, 1), "{t}");
+    }
+    let out = step(&mut r, 4, &[]);
+    assert_eq!((out.stats.closed, ca_open_len(&r.st)), (1, 0));
+    assert_eq!(
+        (r.alerts.items[0].start_ns, r.alerts.items[0].end_ns),
+        (0, S)
+    );
+    // Back in conflict at 4, exactly 3 s after the last conflict: the same alert.
+    let mut r = rig_with(&c);
+    for (t, present) in [(0, true), (1, true), (2, false), (3, false), (4, true)] {
+        let out = step(&mut r, t, if present { &pair } else { &[] });
+        assert_eq!(out.stats.closed, 0, "{t}");
+    }
+    assert_eq!(ca_open_len(&r.st), 1);
+    assert_eq!(ca_open(&r.st)[0].ticks_conflict, 3);
+    // Back at 5: the alert closed at 4, and this is a new one.
+    let mut r = rig_with(&c);
+    for (t, present) in [
+        (0, true),
+        (1, true),
+        (2, false),
+        (3, false),
+        (4, false),
+        (5, true),
+    ] {
+        step(&mut r, t, if present { &pair } else { &[] });
+    }
+    assert_eq!(r.alerts.items.len(), 1);
+    assert_eq!(ca_open_len(&r.st), 1);
+    assert_eq!(ca_open(&r.st)[0].start_ns, 5 * S);
+}
+
 // REQ: OA-CA-012
 #[test]
 fn one_conflict_is_one_alert_with_a_start_a_peak_and_an_end_after_the_hysteresis() {
