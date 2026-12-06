@@ -959,13 +959,14 @@ fn targets_under_two(
     second: (i32, i32, i32, i32),
 ) -> (u32, u32) {
     let c = targets_columns(set);
+    let screen = crate::core::traffic::targets_screen(set, proj);
     let inside = |bx: (i32, i32, i32, i32), (x, y): (i32, i32)| {
         x >= bx.0 && x <= bx.2 && y >= bx.1 && y <= bx.3
     };
     let (mut under_first, mut under_second) = (0usize, 0usize);
-    for (&la, &lo) in c.lat_e7.iter().zip(c.lon_e7) {
+    for (i, (&la, &lo)) in c.lat_e7.iter().zip(c.lon_e7).enumerate() {
         if let crate::core::traffic::MapPos::On(point) =
-            crate::core::traffic::map_position(proj, la, lo)
+            crate::core::traffic::target_map_position(screen, proj, i, la, lo)
         {
             under_first += usize::from(inside(first, point));
             under_second += usize::from(inside(second, point));

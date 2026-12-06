@@ -659,6 +659,8 @@ fn scope_private_rows(
     let trail = cap.saturating_mul(MAX_TRAIL);
     rows.reserved_slice(RUNTIME, name, c.trail_lat_e7, trail);
     rows.reserved_slice(RUNTIME, name, c.trail_lon_e7, trail);
+    rows.reserved_slice(RUNTIME, name, c.screen_x16, cap);
+    rows.reserved_slice(RUNTIME, name, c.screen_y16, cap);
     let b = oa_scope_replay::frame::replay_buffers(replay);
     let name = "scene index";
     rows.vec(RUNTIME, name, &b.index.leg_high);
