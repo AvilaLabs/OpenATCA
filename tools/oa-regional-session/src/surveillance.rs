@@ -2679,10 +2679,10 @@ fn degrade_for_development_settings(
 }
 
 /// The most a track of unknown vertical rate may move toward another aircraft, feet per minute
-/// (OA-CA-064): 8,000, the upper end of the transport-category emergency-descent rates
-/// (6,000 to 8,000 ft/min) published in manufacturers' flight manuals and BADA performance
-/// tables. An adaptation default, not a limit of the data (`MAX_ABS_VRATE_FPM`).
-pub const CA_VRATE_BOUND_FPM: f64 = 8_000.0;
+/// (OA-CA-064): 10,000, above the 99.99th percentile (9,300) of the rate of altitude change between
+/// consecutive reports 4 to 20 s apart on the 17 November 2026 public hour, measured by
+/// `regional-nuisance`; an adaptation default, not a limit of the data (`MAX_ABS_VRATE_FPM`).
+pub const CA_VRATE_BOUND_FPM: f64 = 10_000.0;
 
 fn default_regional_volume() -> Volume {
     // Synthetic development settings, retained in the run manifest. They are not FAA minima.
