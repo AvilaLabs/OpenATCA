@@ -6865,8 +6865,10 @@ mod tests {
         suspect_cleared: u64,
         /// Seconds the last suspect episode that cleared lasted.
         clear_after_s: Option<f64>,
-        /// The largest distance of a published bias from the radar's own, metres.
+        /// The largest distance of a published bias from the radar's own, metres, and the seconds
+        /// the published bias spent more than 100 m from it.
         worst_published_m: f64,
+        bad_published_s: f64,
         rate_clipped: u64,
     }
 
@@ -6899,6 +6901,15 @@ mod tests {
                 .iter()
                 .map(|h| (h.range_m - bias.0).abs())
                 .fold(0.0, oa_math::max_f64),
+            bad_published_s: hist
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| (h.range_m - bias.0).abs() > 100.0)
+                .map(|(i, h)| {
+                    let next = hist.get(i + 1).map_or(h.t_ns, |n| n.t_ns);
+                    (next - h.t_ns) as f64 / 1.0e9
+                })
+                .fold(0.0, |total, s| total + s),
             rate_clipped: st.rate_clipped,
         }
     }
@@ -6914,7 +6925,7 @@ mod tests {
     ) -> Option<String> {
         eprintln!(
             "{name}: bias {:.1} m / {:.4} deg (sigma {:.1}), published {:?}, used {}, suspect {} \
-             (raised {}, withheld {}, cleared {}, last episode {:?} s), worst published {:.1} m, rate-clipped {}; radar-only track error (east, north, rows, \
+             (raised {}, withheld {}, cleared {}, last episode {:?} s), worst published {:.1} m ({:.0} s over 100 m), rate-clipped {}; radar-only track error (east, north, rows, \
              keys) {:?}; honest {:?} (bias {:.1}); registration off {:?}",
             on.range_m,
             on.az_deg,
@@ -6927,6 +6938,7 @@ mod tests {
             on.suspect_cleared,
             on.clear_after_s,
             on.worst_published_m,
+            on.bad_published_s,
             on.rate_clipped,
             on.track,
             honest.track,
