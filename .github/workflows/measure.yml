@@ -299,6 +299,12 @@ jobs:
           fi
           target/release/regional-nuisance --clip "$CLIP" --msaw --list nuisance-alerts.tsv --events nuisance-events.tsv "${probe[@]}" > nuisance-report.txt
           sed -n '/^== nuisance measurement/,$p' nuisance-report.txt > nuisance-table.txt
+          target/release/regional-nuisance --rates --clip "$CLIP" > nuisance-rates.txt
+          {
+            echo '```'
+            cat nuisance-rates.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           {
             git log --oneline -1
             echo '```'
@@ -315,6 +321,7 @@ jobs:
             nuisance-table.txt
             nuisance-alerts.tsv
             nuisance-events.tsv
+            nuisance-rates.txt
             nuisance-probe.txt
 
   # Row w4-18: the scope at the shortest and longest range a controller can set (1 and 1000 NM),

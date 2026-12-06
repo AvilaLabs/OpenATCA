@@ -448,6 +448,7 @@ pub struct Surveillance {
     outage_tracks: Option<Vec<u32>>,
     tracks_dropped_in_outage: u64,
     baro_table_full: u64,
+    fast_rates_table_full: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
     /// The altitude conformance memory of each track with an assigned or interim altitude, by
     /// address and never more than the profile's track capacity; an entry goes with its track, so
@@ -969,6 +970,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         outage_tracks: source.outage_tracks.clone(),
         tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
+        fast_rates_table_full: source.fast_rates_table_full,
         track_callsigns: source.track_callsigns.clone(),
         alt_conform: source.alt_conform.clone(),
         alt_raised: source.alt_raised.clone(),
@@ -1651,6 +1653,9 @@ pub struct SurveillanceFrame {
     /// Altitude reports whose aircraft had no room in the barometric evidence table, so its
     /// altitude age is unknown to MSAW (the session total).
     pub baro_table_full: u64,
+    /// Reported vertical rates above what the default bound covers whose aircraft had no room in
+    /// the fast-rate table, so the aircraft's bound is the default (OA-CA-064; the session total).
+    pub fast_rates_table_full: u64,
     /// Confirmed tracks in this frame whose latest report fails the 91.227 bar
     /// (`O_LOW_QUALITY`): tracked and shown, not hidden.
     pub low_quality_tracks: u32,
@@ -2085,6 +2090,7 @@ pub fn surveillance_new_with_profile_and_ca(
         outage_tracks: None,
         tracks_dropped_in_outage: 0,
         baro_table_full: 0,
+        fast_rates_table_full: 0,
         track_callsigns: BTreeMap::new(),
         alt_conform: BTreeMap::new(),
         alt_raised: BTreeMap::new(),
@@ -2845,7 +2851,7 @@ fn keep_reported_rate(s: &mut Surveillance, address: u32, source_ns: i64, rate_f
         None if fast && s.fast_rates.len() < s.profile.max_baro_evidence => {
             s.fast_rates.insert(address, entry);
         }
-        None if fast => s.baro_table_full = s.baro_table_full.saturating_add(1),
+        None if fast => s.fast_rates_table_full = s.fast_rates_table_full.saturating_add(1),
         None => {}
     }
 }
@@ -3272,6 +3278,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 s.measurement_rejections = s.measurement_rejections.saturating_add(1);
             } else if after.applied > before.applied
                 || after.started > before.started
+                || after.resyncs > before.resyncs
                 || after.refiltered > before.refiltered
             {
                 // A time-gate-held report is transport evidence, not an applied observation.
@@ -5997,6 +6004,7 @@ fn surveillance_finish_with_policy(
         altitude_out_of_range: s.altitude_out_of_range,
         tracks_dropped_in_outage: s.tracks_dropped_in_outage,
         baro_table_full: s.baro_table_full,
+        fast_rates_table_full: s.fast_rates_table_full,
         low_quality_tracks,
         tentative_tracks,
         first_reports: first_report_stats(s),
@@ -9043,6 +9051,11 @@ mod tests {
             (-8_333, 0),
             (8_334, 10_001),
             (-8_334, 10_001),
+            // 12 r mod 10 is 0, 2 and 8 here, so the round up is exact at each remainder.
+            (8_350, 10_020),
+            (8_351, 10_022),
+            (-8_351, 10_022),
+            (8_354, 10_025),
             (-19_264, 23_117),
             (54_612, 65_535),
             (54_613, 65_535),
@@ -9089,12 +9102,20 @@ mod tests {
         for address in 0..u32::try_from(room).map_err(|_| "room")? {
             keep_reported_rate(&mut s, 100 + address, base, Some(20_000));
         }
-        assert_eq!((s.fast_rates.len(), s.baro_table_full), (room, 0));
+        let full = |s: &Surveillance| {
+            (
+                s.fast_rates.len(),
+                s.fast_rates_table_full,
+                s.baro_table_full,
+            )
+        };
+        assert_eq!(full(&s), (room, 0, 0));
         keep_reported_rate(&mut s, 99, base, Some(20_000));
-        assert_eq!((s.fast_rates.len(), s.baro_table_full), (room, 1));
+        assert_eq!(full(&s), (room, 1, 0));
+        assert_eq!(bound(&s, 99, base), 0);
         // A covered rate of a new address needs no room, so it is not counted.
         keep_reported_rate(&mut s, 98, base, Some(100));
-        assert_eq!((s.fast_rates.len(), s.baro_table_full), (room, 1));
+        assert_eq!(full(&s), (room, 1, 0));
         Ok(())
     }
 

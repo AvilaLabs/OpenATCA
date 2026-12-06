@@ -1510,9 +1510,26 @@ fn a_configuration_out_of_range_is_refused_naming_the_value() {
         "volume box empty or reversed"
     );
     // The bound of an unknown rate is positive and below what a report may carry.
-    for v in [0.0, -1.0, f64::NAN, f64::INFINITY, MAX_ABS_VRATE_FPM] {
+    for v in [
+        0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        MAX_ABS_VRATE_FPM,
+        MIN_VRATE_BOUND_FPM - 1.0,
+    ] {
         assert_eq!(bad(&|c| c.vrate_bound_fpm = v), "vrate_bound_fpm");
     }
+    // The floor itself is accepted, and moves an unknown age's altitude past the whole range.
+    assert_eq!(MIN_VRATE_BOUND_FPM, 2_000.0);
+    let (_, _, moved) = oa_ca::solve::rate_bound(
+        (-100_000.0, 100_000.0),
+        (f32::NAN, 0.0),
+        (ALT_AGE_UNKNOWN_DS, 0),
+        (MIN_VRATE_BOUND_FPM, MIN_VRATE_BOUND_FPM),
+    )
+    .unwrap();
+    assert!(moved > 2.0 * MAX_ABS_ALT_FT);
     // A look-ahead and speed whose reach is beyond what the solver is proved for.
     assert_eq!(
         bad(&|c| {

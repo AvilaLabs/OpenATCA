@@ -59,9 +59,10 @@ fn v_eff_of(a: &CaTrack, b: &CaTrack) -> f64 {
     v
 }
 
-/// The session's prediction for two tracker rows.
+/// The session's prediction for two tracker rows. The age of the altitude does not enter: it only
+/// moves the bound of a pair whose rate is unknown, which `known` leaves out.
 fn pred_rows(a: &OutRow, b: &OutRow) -> Option<Prediction> {
-    let (ca, cb) = (ca_track(a), ca_track(b));
+    let (ca, cb) = (ca_track(a, 0), ca_track(b, 0));
     let rel = enu_m(ca.lat_deg, ca.lon_deg, cb.lat_deg, cb.lon_deg);
     let vrel = (
         f64::from(cb.vel_east_mps - ca.vel_east_mps),
@@ -333,7 +334,7 @@ fn long_alert_trace(r: &Rec, a: &oa_ca::Alert) -> String {
         let (Some(x), Some(y)) = (rows.get(&(sec, 0)), rows.get(&(sec, 1))) else {
             continue;
         };
-        let (ca, cb) = (ca_track(x), ca_track(y));
+        let (ca, cb) = (ca_track(x, 0), ca_track(y, 0));
         let rel = enu_m(ca.lat_deg, ca.lon_deg, cb.lat_deg, cb.lon_deg);
         let vrel = (
             f64::from(cb.vel_east_mps - ca.vel_east_mps),

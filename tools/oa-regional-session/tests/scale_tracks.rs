@@ -59,7 +59,13 @@ fn losses(result: &RunResult) -> u64 {
         |c| c.ca_not_evaluated,
         |c| c.ca_work_short,
         |c| c.ca_input_short,
-        |c| c.tracks_not_shown + c.live_without_row + c.baro_table_full + c.measurement_rejections,
+        |c| {
+            c.tracks_not_shown
+                + c.live_without_row
+                + c.baro_table_full
+                + c.fast_rates_table_full
+                + c.measurement_rejections
+        },
     ];
     pick.iter()
         .map(|p| spread(result, |f| p(&f.counters)).3)

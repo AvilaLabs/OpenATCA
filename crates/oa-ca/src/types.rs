@@ -63,6 +63,11 @@ pub const COAST_V_ALLOWANCE_FT: f64 = 100.0;
 /// limit of the data ([`MAX_ABS_VRATE_FPM`]).
 pub const DEFAULT_VRATE_BOUND_FPM: f64 = 10_000.0;
 
+/// The least [`CaConfig::vrate_bound_fpm`] accepted: at the greatest age ([`ALT_AGE_UNKNOWN_DS`],
+/// 6,553.5 s) it moves an altitude 2,000/60 x 6,553.5 = 218,450 ft, more than the 200,000 ft
+/// between the two ends of [`MAX_ABS_ALT_FT`], so an unknown age tests no pair vertically.
+pub const MIN_VRATE_BOUND_FPM: f64 = 2_000.0;
+
 /// [`CaTrack::alt_age_ds`] of a track whose altitude time is not known: the greatest age, which
 /// gives the widest span (an unknown-rate pair is then tested horizontally only, as without the
 /// bound).
@@ -155,7 +160,8 @@ pub struct CaConfig {
     /// The most a track whose altitude is known and whose vertical rate is not may move toward
     /// the other aircraft, feet per minute, either way: the pair is tested vertically against
     /// this bound (OA-CA-064) instead of horizontally only. Adaptation data, below
-    /// [`MAX_ABS_VRATE_FPM`], which only bounds what a report may carry.
+    /// [`MAX_ABS_VRATE_FPM`], which only bounds what a report may carry, and at least
+    /// [`MIN_VRATE_BOUND_FPM`].
     pub vrate_bound_fpm: f64,
     /// Grid work per cycle: band steps, searches for the first track of a run of cells, and tracks
     /// visited in a cell.

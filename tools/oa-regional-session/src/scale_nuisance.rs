@@ -1532,7 +1532,7 @@ impl Nuisance {
     /// consecutive reports, in feet per minute, with the counts beyond fixed rates.
     fn report_rates(&self, out: &mut String) {
         out.push_str("vertical rates, ft/min (the report's rate is the decoded row's single rate, kept only with a barometric altitude, refused beyond 30,000; the altitude rate is from consecutive reports of one aircraft 4 to 20 s apart with both altitudes, outliers kept)\n");
-        out.push_str("series\tn\tp50\tp99\tp99.9\tp99.99\tmax\tbeyond_6000\tbeyond_8000\tbeyond_10000\tbeyond_15000\tbeyond_20000\tbeyond_30000\n");
+        out.push_str("series\tn\tp50\tp99\tp99.9\tp99.99\tmax\tbeyond_6000\tbeyond_8000\tbeyond_8333\tbeyond_10000\tbeyond_15000\tbeyond_20000\tbeyond_30000\n");
         for (name, list) in [
             ("reported", &self.reported_rates),
             ("altitude_change", &self.altitude_rates),
@@ -1545,7 +1545,7 @@ impl Nuisance {
             };
             let beyond = |limit: i64| up.len() - up.partition_point(|r| *r <= limit);
             out.push_str(&format!(
-                "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 up.len(),
                 q(50, 100),
                 q(99, 100),
@@ -1554,6 +1554,7 @@ impl Nuisance {
                 up.last().copied().unwrap_or(0),
                 beyond(6000),
                 beyond(8000),
+                beyond(8333),
                 beyond(10000),
                 beyond(15000),
                 beyond(20000),

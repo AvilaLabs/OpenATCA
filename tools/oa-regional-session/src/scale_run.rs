@@ -70,6 +70,7 @@ pub struct Counters {
     pub tracks_not_shown: u64,
     pub live_without_row: u64,
     pub baro_table_full: u64,
+    pub fast_rates_table_full: u64,
     pub measurement_rejections: u64,
     pub display_off_screen: u64,
     pub display_refused: u64,
@@ -234,6 +235,7 @@ pub fn counters_of(frame: &RegionalFrame, previous_rows: &mut u64) -> Counters {
         tracks_not_shown: u64::from(s.track_loss.tracks_not_shown),
         live_without_row: u64::from(s.track_loss.live_without_row),
         baro_table_full: s.baro_table_full,
+        fast_rates_table_full: s.fast_rates_table_full,
         measurement_rejections: s.measurement_rejections,
         display_off_screen: u64::from(traffic.off_screen),
         display_refused: u64::from(traffic.refused),
@@ -698,7 +700,7 @@ pub fn report_body(result: &RunResult) -> String {
         "displayed on the scope",
         four(spread(result, |f| u64::from(f.displayed))),
     );
-    let picks: [CounterRow; 24] = [
+    let picks: [CounterRow; 25] = [
         ("tracker capacity_refused", true, |c| {
             c.tracker_capacity_refused
         }),
@@ -736,6 +738,9 @@ pub fn report_body(result: &RunResult) -> String {
         ("tracks_not_shown", true, |c| c.tracks_not_shown),
         ("live_without_row", true, |c| c.live_without_row),
         ("baro_table_full (cumulative)", true, |c| c.baro_table_full),
+        ("fast_rates_table_full (cumulative)", true, |c| {
+            c.fast_rates_table_full
+        }),
         ("measurement_rejections (cumulative)", true, |c| {
             c.measurement_rejections
         }),

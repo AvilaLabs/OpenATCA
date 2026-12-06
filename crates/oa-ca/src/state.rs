@@ -239,7 +239,9 @@ pub fn ca_check(c: &CaConfig) -> Result<(), &'static str> {
     if c.hysteresis_ns <= 0 {
         return Err("hysteresis_ns");
     }
-    if !(pos(c.vrate_bound_fpm) && c.vrate_bound_fpm < crate::types::MAX_ABS_VRATE_FPM) {
+    if !(c.vrate_bound_fpm >= crate::types::MIN_VRATE_BOUND_FPM
+        && c.vrate_bound_fpm < crate::types::MAX_ABS_VRATE_FPM)
+    {
         return Err("vrate_bound_fpm");
     }
     if c.work_budget == 0 {
