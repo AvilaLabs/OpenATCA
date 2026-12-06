@@ -373,7 +373,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     profile (`PROFILE`, OA-DSP-133) is set.
   - **Copy.** The copy to the display's buffer is of the scope's size, so it grows with the frame. The screen time of
     OA-REG-080 and its 250 ms limit (OA-REG-088) are measured at a display size with `--input-response ... --size
-    WxH`, which draws the scope at the same size as the display.
+    WxH`, which draws the scope at the same size as the display. The `response-limit` job and the `response_limit`
+    input of `measure.yml` run it at 3,840x2,160 as well as at the default, with one second between cutoffs, since
+    a cutoff at that size takes longer than 500 ms and a late one makes every command behind it wait.
   - **Source.** None: no FAA display-size specification is held in this repository. 2,048x2,048 and 3,840x2,160 are
     display classes in common use for air traffic work, used as test sizes and not as specifications.
 
