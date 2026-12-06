@@ -44,6 +44,7 @@
     "oa-nam": {"too_many_lines":0,"too_many_arguments":0},
     "oa-nasr": {"too_many_lines":0,"too_many_arguments":0},
     "oa-notam": {"too_many_lines":2,"too_many_arguments":0},
+    "oa-ppb": {"too_many_lines":0,"too_many_arguments":0},
     "oa-quarantine": {"too_many_lines":0,"too_many_arguments":0},
     "oa-regional-input": {"too_many_lines":2,"too_many_arguments":2},
     "oa-regional-session": {"too_many_lines":15,"too_many_arguments":5},
