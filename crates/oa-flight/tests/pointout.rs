@@ -51,6 +51,7 @@ fn a_request_opens_one_point_out_and_says_what_it_did() {
             to: B,
             requested_ms: 5_000,
             state: PoState::Open,
+            handoff: 0,
         }]
     );
     assert!(po_check(&book));
@@ -330,4 +331,144 @@ fn a_point_out_never_touches_the_flight_table() {
     po_request(&mut book, flight(1), A, B, 70_000).unwrap();
     po_approve(&mut book, &flight(1), &B, 71_000).unwrap();
     assert_eq!(flights_digest(&table), digest);
+}
+
+fn ground(n: u128, basis: PoBasis) -> PoGround {
+    PoGround {
+        gufi: n,
+        centre: *b"ZAU\0",
+        basis,
+    }
+}
+
+fn basis_of(n: u128) -> PoBasis {
+    let s = flight(n);
+    PoBasis {
+        owner: A,
+        handoff: 0,
+        plan_id: s.plan_id,
+        address: s.address,
+    }
+}
+
+// REQ: OA-FLT-071
+#[test]
+fn each_change_of_the_flight_ends_its_point_out_with_its_own_reason() {
+    type Change = fn(&mut PoBasis);
+    let cases: [(Change, PoEnd); 5] = [
+        (|b| b.owner = B, PoEnd::OwnerChanged),
+        (|b| b.handoff = 2, PoEnd::HandedOff),
+        (|b| b.plan_id = [9; 12], PoEnd::PlanReplaced),
+        (|b| b.address += 1, PoEnd::PlanReplaced),
+        (|_| (), PoEnd::OwnerChanged),
+    ];
+    for (n, (change, why)) in cases.into_iter().enumerate() {
+        let mut book = po_new();
+        po_request_during(&mut book, flight(1), A, B, 0, 1_000).unwrap();
+        let mut now = basis_of(1);
+        change(&mut now);
+        let entry = *po_open(&book).next().unwrap();
+        if n == 4 {
+            // Nothing changed: nothing ends.
+            assert_eq!(po_stale_reason(&entry, Some(&now)), None);
+            assert!(po_next_stale(&mut book, 2_000, &[ground(1, now)]).is_none());
+            assert_eq!(po_len(&book), 1);
+            continue;
+        }
+        assert_eq!(po_stale_reason(&entry, Some(&now)), Some(why), "case {n}");
+        let (done, got) = po_next_stale(&mut book, 2_000, &[ground(1, now)]).unwrap();
+        assert_eq!(got, why);
+        assert_eq!(
+            done,
+            PoTransition {
+                event: PoEvent::End,
+                before: PoState::Open,
+                after: PoState::Ended,
+                subject: flight(1),
+                from: A,
+                to: B,
+                requested_ms: 1_000,
+                at_ms: 2_000,
+            }
+        );
+        assert_eq!(po_len(&book), 0);
+        assert!(po_check(&book));
+    }
+}
+
+// REQ: OA-FLT-071
+#[test]
+fn a_flight_that_is_gone_ends_its_point_out_and_the_reasons_read_in_words() {
+    let mut book = po_new();
+    po_request(&mut book, flight(1), A, B, 1_000).unwrap();
+    let entry = *po_open(&book).next().unwrap();
+    assert_eq!(po_stale_reason(&entry, None), Some(PoEnd::FlightDropped));
+    let (_, why) = po_next_stale(&mut book, 1_500, &[]).unwrap();
+    assert_eq!(why, PoEnd::FlightDropped);
+    assert_eq!(po_len(&book), 0);
+    assert_eq!(PoEnd::OwnerChanged.text(), "OWNER CHANGED");
+    assert_eq!(PoEnd::HandedOff.text(), "HANDED OFF");
+    assert_eq!(PoEnd::PlanReplaced.text(), "PLAN REPLACED");
+    assert_eq!(PoEnd::FlightDropped.text(), "FLIGHT DROPPED");
+}
+
+// REQ: OA-FLT-071
+#[test]
+fn only_the_flights_that_changed_end_and_the_first_in_slot_order_goes_first() {
+    let mut book = po_new();
+    po_request(&mut book, flight(1), A, B, 1_000).unwrap();
+    po_request(&mut book, flight(2), A, B, 1_000).unwrap();
+    po_request(&mut book, flight(3), A, B, 1_000).unwrap();
+    let basis: Vec<PoGround> = (1..=3)
+        .map(|n| {
+            let mut b = basis_of(n);
+            if n >= 2 {
+                b.owner = C;
+            }
+            ground(n, b)
+        })
+        .collect();
+    let basis = &basis[..];
+    let (done, _) = po_next_stale(&mut book, 2_000, basis).unwrap();
+    assert_eq!(done.subject, flight(2));
+    let (done, _) = po_next_stale(&mut book, 2_000, basis).unwrap();
+    assert_eq!(done.subject, flight(3));
+    assert!(po_next_stale(&mut book, 2_000, basis).is_none());
+    assert_eq!(po_len(&book), 1);
+    // The open one is flight 1, and it still has the handoff state it was asked in.
+    let left = po_open(&book).next().unwrap();
+    assert_eq!(left.subject, flight(1));
+    assert_eq!(left.handoff, 0);
+}
+
+// REQ: OA-FLT-071
+#[test]
+fn a_request_remembers_the_handoff_state_it_was_made_in() {
+    let mut book = po_new();
+    po_request_during(&mut book, flight(1), A, B, 3, 1_000).unwrap();
+    assert_eq!(po_open(&book).next().unwrap().handoff, 3);
+    let mut now = basis_of(1);
+    now.handoff = 3;
+    assert!(po_next_stale(&mut book, 2_000, &[ground(1, now)]).is_none());
+    now.handoff = 0;
+    assert_eq!(
+        po_next_stale(&mut book, 2_000, &[ground(1, now)])
+            .unwrap()
+            .1,
+        PoEnd::HandedOff
+    );
+}
+
+// REQ: OA-FLT-071
+#[test]
+fn a_ground_is_matched_by_flight_and_centre() {
+    let mut book = po_new();
+    po_request(&mut book, flight(1), A, B, 1_000).unwrap();
+    let mut other_centre = ground(1, basis_of(1));
+    other_centre.centre = *b"ZKC\0";
+    let other_flight = ground(2, basis_of(2));
+    let (_, why) = po_next_stale(&mut book, 2_000, &[other_centre, other_flight]).unwrap();
+    assert_eq!(why, PoEnd::FlightDropped);
+    po_request(&mut book, flight(1), A, B, 1_000).unwrap();
+    assert!(po_next_stale(&mut book, 2_000, &[other_flight, ground(1, basis_of(1))]).is_none());
 }

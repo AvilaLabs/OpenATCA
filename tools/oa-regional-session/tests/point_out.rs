@@ -511,13 +511,14 @@ fn a_chain_that_cannot_be_appended_to_opens_no_point_out() {
 
 // REQ: OA-UI-028
 #[test]
-fn a_point_out_is_not_undone_and_does_not_spend_the_entry_it_follows() {
+fn a_point_out_takes_the_undo_of_the_entry_before_it_and_cannot_be_undone_itself() {
     let (mut engine, frame) = ready(true);
     let frame = enter(&mut engine, &frame, 3, 1, "ASSIGNED", Some("31000"));
     assert_eq!(result_of(&frame), "ACCEPTED");
     let frame = enter(&mut engine, &frame, 4, 1, "PO_REQUEST", Some("2"));
     assert_eq!(result_of(&frame), "ACCEPTED");
-    // The last accepted entry is the point-out, and it cannot be reversed by an undo.
+    // The last accepted entry is the point-out: UNDO is refused, and so the assigned altitude
+    // before it can no longer be undone either (it is not restored, and not lost).
     let frame = enter(&mut engine, &frame, 5, 1, "UNDO", None);
     assert_eq!(result_of(&frame), "UNDO REFUSED: CANNOT RESTORE");
     assert_eq!(pointouts(&engine).len(), 1);
@@ -602,4 +603,205 @@ fn position_only(second: i64) -> oa_regional_session::NormalizedEvent {
         500 + u64::try_from(second).unwrap(),
         "FLIGHT\tASSIGNED\t12000",
     )
+}
+
+// ---- A point-out ends when its flight changes (OA-FLT-071) ----
+
+/// The ended record on the chain after the request: the intent it names and its result text.
+fn ended_reason(engine: &RegionalRuntime, dir: &std::path::Path) -> String {
+    let texts: Vec<String> = chain(engine, dir).iter().map(details).collect();
+    assert_eq!(texts.len(), 2, "the request and its end: {texts:?}");
+    assert!(texts[0].contains("result\tACCEPTED\n"), "{}", texts[0]);
+    assert!(
+        texts[1].contains("intent\tRequestPointOut(2)\n"),
+        "{}",
+        texts[1]
+    );
+    assert!(texts[1].contains("unit\t1\n"), "{}", texts[1]);
+    assert!(
+        texts[1].contains(&format!("address\t{ADDRESS:06X}\n")),
+        "{}",
+        texts[1]
+    );
+    texts[1]
+        .lines()
+        .find_map(|line| line.strip_prefix("result\t"))
+        .expect("a result line")
+        .to_owned()
+}
+
+/// A point-out of SECTOR1 to SECTOR2 at 3 s, then the flight row `body` at 4 s: the point-out has
+/// ended on the chain with `reason` the same cutoff, and the book is empty.
+fn ends_on(body: &str, reason: &str, name: &str) {
+    let (mut engine, frame, dir) = audited(name);
+    let frame = enter(&mut engine, &frame, OPEN_AT, 1, "PO_REQUEST", Some("2"));
+    assert_eq!(result_of(&frame), "ACCEPTED");
+    assert_eq!(pointouts(&engine).len(), 1);
+    step(&mut engine, row(4 * SECOND, 4 * SECOND, 90, body));
+    assert!(pointouts(&engine).is_empty(), "{reason}");
+    assert_eq!(ended_reason(&engine, &dir), format!("ENDED: {reason}"));
+    // It is not ended twice, and the pair is free to ask again.
+    tick(&mut engine, 5, 8);
+    assert_eq!(chain(&engine, &dir).len(), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// REQ: OA-FLT-071, OA-UI-026
+#[test]
+fn a_new_owner_ends_the_point_out_on_the_chain() {
+    // Asked while a handoff to SECTOR2 is accepted, so the point-out holds that state; the take at
+    // 6 s moves the owner as well, and the owner is the reason it ends.
+    let (mut engine, frame, dir) = audited("end-owner");
+    let frame = enter(&mut engine, &frame, 3, 1, "HO_OFFER", Some("2"));
+    let frame = enter(&mut engine, &frame, 4, 2, "HO_ACCEPT", Some("2"));
+    let frame = enter(&mut engine, &frame, 5, 1, "PO_REQUEST", Some("2"));
+    assert_eq!(result_of(&frame), "ACCEPTED");
+    assert_eq!(pointouts(&engine).len(), 1);
+    let frame = enter(&mut engine, &frame, 6, 2, "HO_TAKE", Some("2"));
+    assert_eq!(owner(&frame), *b"SECTOR2\0");
+    assert!(pointouts(&engine).is_empty());
+    let texts: Vec<String> = chain(&engine, &dir).iter().map(details).collect();
+    assert_eq!(texts.len(), 5, "{texts:?}");
+    assert!(
+        texts[3].contains("intent\tTakeHandoff(2)\n"),
+        "{}",
+        texts[3]
+    );
+    assert!(
+        texts[4].contains("intent\tRequestPointOut(2)\n")
+            && texts[4].contains("unit\t1\n")
+            && texts[4].contains("result\tENDED: OWNER CHANGED\n"),
+        "{}",
+        texts[4]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// REQ: OA-FLT-071, OA-UI-026
+#[test]
+fn a_replaced_plan_on_the_same_address_ends_the_point_out_on_the_chain() {
+    ends_on("FLIGHT\tPLAN\tPLAN00000002\t2", "PLAN REPLACED", "end-plan");
+}
+
+// REQ: OA-FLT-071, OA-UI-026
+#[test]
+fn a_handoff_ends_the_point_out_and_a_point_out_during_one_ends_when_it_moves() {
+    // Offered after the point-out: it ends as handed off, at the cutoff that took the offer.
+    let (mut engine, frame, dir) = audited("end-handoff");
+    let frame = enter(&mut engine, &frame, OPEN_AT, 1, "PO_REQUEST", Some("2"));
+    let frame = enter(&mut engine, &frame, 4, 1, "HO_OFFER", Some("2"));
+    assert_eq!(result_of(&frame), "ACCEPTED");
+    assert!(pointouts(&engine).is_empty());
+    let texts: Vec<String> = chain(&engine, &dir).iter().map(details).collect();
+    assert_eq!(texts.len(), 3, "{texts:?}");
+    assert!(
+        texts[1].contains("intent\tOfferHandoff(2)\n"),
+        "{}",
+        texts[1]
+    );
+    assert!(
+        texts[2].contains("intent\tRequestPointOut(2)\n")
+            && texts[2].contains("result\tENDED: HANDED OFF\n"),
+        "{}",
+        texts[2]
+    );
+    // Asked while the handoff is offered, it stays open until that state moves.
+    let frame = enter(&mut engine, &frame, 5, 1, "PO_REQUEST", Some("2"));
+    assert_eq!(result_of(&frame), "ACCEPTED");
+    assert_eq!(pointouts(&engine).len(), 1);
+    assert_eq!(pointouts(&engine)[0].handoff, view_of(&frame).handoff_state);
+    assert_ne!(pointouts(&engine)[0].handoff, oa_flight::HO_NONE);
+    let frame = tick(&mut engine, 6, 9);
+    assert_eq!(pointouts(&engine).len(), 1, "nothing moved");
+    let frame = enter(&mut engine, &frame, 9, 1, "HO_CANCEL", Some("1"));
+    assert_eq!(result_of(&frame), "ACCEPTED");
+    assert!(pointouts(&engine).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// REQ: OA-FLT-071
+#[test]
+fn an_answer_in_the_cutoff_of_an_owner_change_is_refused_as_no_point_out() {
+    let (mut engine, frame) = ready(true);
+    let frame = enter(&mut engine, &frame, 3, 1, "HO_OFFER", Some("2"));
+    let frame = enter(&mut engine, &frame, 4, 2, "HO_ACCEPT", Some("2"));
+    let frame = enter(&mut engine, &frame, 5, 1, "PO_REQUEST", Some("2"));
+    // One cutoff holds the take and then the approval of the point-out that SECTOR1 made.
+    let take = command(&frame, 6 * SECOND, 120, 2, "HO_TAKE", Some("2"));
+    let approve = command(&frame, 6 * SECOND, 121, 2, "PO_APPROVE", Some("2"));
+    let frame = regional_step(
+        &mut engine,
+        &ReceiptBatch {
+            receipt_ns: 6 * SECOND,
+            source_clock_regressions: 0,
+            events: vec![position(6 * SECOND, 8), take, approve],
+        },
+    )
+    .expect("frame");
+    assert_eq!(owner(&frame), *b"SECTOR2\0");
+    assert_eq!(
+        frame
+            .controller_dispatches
+            .iter()
+            .map(|d| d.result.clone())
+            .collect::<Vec<_>>(),
+        [
+            "ACCEPTED",
+            "REFUSED: NO POINT-OUT FOR THIS FLIGHT AND POSITION"
+        ]
+    );
+    assert!(pointouts(&engine).is_empty(), "and it ended with the owner");
+}
+
+// REQ: OA-FLT-071, OA-UI-028
+#[test]
+fn an_answer_is_refused_while_the_owner_is_in_doubt_and_the_point_out_stays_open() {
+    let (mut engine, frame) = ready(true);
+    let frame = enter(&mut engine, &frame, OPEN_AT, 1, "PO_REQUEST", Some("2"));
+    let frame = {
+        let doubt = row(
+            4 * SECOND,
+            4 * SECOND,
+            91,
+            &format!("FLIGHT\tDOUBT\t{}", oa_flight::DOUBT_OWNER),
+        );
+        let _ = frame;
+        step(&mut engine, doubt)
+    };
+    assert_eq!(pointouts(&engine).len(), 1, "doubt alone does not end it");
+    let mut frame = frame;
+    for (second, op) in [(5, "PO_APPROVE"), (6, "PO_REFUSE")] {
+        frame = enter(&mut engine, &frame, second, 2, op, Some("2"));
+        assert_eq!(result_of(&frame), "REFUSED: OWNER IN DOUBT", "{op}");
+        assert_eq!(pointouts(&engine).len(), 1, "{op}");
+    }
+}
+
+// A record that cannot be appended leaves the point-out open: neither its expiry nor its end for a
+// change of flight leaves the book without the record on the chain.
+// REQ: OA-FLT-069, OA-FLT-071, OA-UI-026
+#[test]
+fn an_end_or_an_expiry_whose_record_cannot_be_appended_leaves_the_point_out_open() {
+    let limit = oa_flight::PO_TIMEOUT_MS / 1_000;
+    let (mut engine, frame, dir) = audited("end-broken");
+    let frame = enter(&mut engine, &frame, OPEN_AT, 1, "PO_REQUEST", Some("2"));
+    assert_eq!(result_of(&frame), "ACCEPTED");
+    let (mut broken, broken_dir) = audit_for("end-broken-log");
+    broken.audit_log = broken_dir.join("missing-directory").join("entry-audit.log");
+    regional_set_entry_audit(&mut engine, broken);
+    // The plan is replaced: the point-out should end, and cannot be recorded.
+    step(
+        &mut engine,
+        row(4 * SECOND, 4 * SECOND, 90, "FLIGHT\tPLAN\tPLAN00000002\t2"),
+    );
+    assert_eq!(pointouts(&engine).len(), 1, "an end that is not recorded");
+    // And so for the time limit.
+    tick(&mut engine, 5, OPEN_AT + limit + 3);
+    assert_eq!(
+        pointouts(&engine).len(),
+        1,
+        "an expiry that is not recorded"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(broken_dir);
 }

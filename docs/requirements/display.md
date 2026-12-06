@@ -1352,14 +1352,20 @@ frame of their feed has been fed (as the ADS-B table is).
   another, on the scope of the sending position and of the receiving one and on no other. It is in the row of the state
   tags below the altitude (so a block with no state tag has a row of `PO`, and one with `CST` has `CST PO`), in the
   block's own colour, solid: it is a coordination mark, not an alert, so it is not in the red row of the alert tags and
-  does not flash. `PO` is one of the tags that `is_tag_line` knows, so a placer that keeps the tag row keeps it. The
-  position of the scope is the sectors the console holds when it holds any, else the profile's scope unit; with
-  neither, nothing is marked. The marks are set from the point-outs open at the end of each cutoff and are in a
-  frame only when one is open: a frame with none open, or none joining the scope, is the frame it was, and the
-  status strip rows are not touched.
+  does not flash. `PO` is one of the tags that `is_tag_line` knows, so the placer, which shortens a crowded block to
+  its callsign, altitude and tag row, keeps the row. The position of the scope is the sectors the console holds when
+  it holds any, else the profile's scope unit; with neither, nothing is marked. The marks are set from the point-outs
+  open at the end of each cutoff, after the ones whose flight changed have ended (OA-FLT-071), and are tied to the
+  flight and not to the address alone: a point-out marks a block only while exactly one flight claims its address.
+  A frame with none open, or none joining the scope, is the frame it was, and the status strip rows are not touched.
+  A symbol-only block (no altitude and no flight shown) is not given the row: it holds only the doubt tags and the
+  layout counts the symbol-only targets that have none as blockless, so a row there would move other blocks; the
+  point-out is still in the entry's result and on the chain.
   - **Tests.** `crates/oa-display/tests/pointout_tag.rs`,
     `tools/oa-regional-session/src/surveillance/tests/pointout_tests.rs` and
     `tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs`.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry POINT-OUT-SYMBOL-ONLY). A symbol-only block
+    carries no `PO` row, so a point-out on such a target is not seen on the scope.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.
@@ -1396,14 +1402,21 @@ frame of their feed has been fed (as the ADS-B table is).
   `AAL123 PO -> SECTOR2`, `AAL123 PO APPROVE FROM SECTOR1`, `AAL123 PO REFUSE FROM SECTOR1` and
   `AAL123 PO CANCEL -> SECTOR2`. Each refusal is the result row `REFUSED: ` and the reason in upper case: `POINT-OUT
   ALREADY OPEN TO THAT POSITION`, `NO POINT-OUT FOR THIS FLIGHT AND POSITION`, `INVALID POINT-OUT POSITION`,
-  `POINT-OUT CAPACITY REACHED`, `OPERATOR UNIT HAS NO AUTHORITY FOR THIS REQUEST` and `UNKNOWN LOCAL CONTROLLER UNIT`.
+  `POINT-OUT CAPACITY REACHED`, `OPERATOR UNIT HAS NO AUTHORITY FOR THIS REQUEST` and `UNKNOWN LOCAL CONTROLLER UNIT`, `OWNER IN DOUBT`, and the core's `POINT-OUT TIME BEFORE THE EPOCH` and
+  `POINT-OUT TIMED OUT` (a time before the epoch, and an answer to one that has waited out its time and awaits its
+  expiry record). All are in `tools/oa-regional-session/tests/point_out.rs` and `crates/oa-flight/tests/pointout.rs`.
+  An answer from a position other than the one asked, or to a flight whose owner, handoff state or plan is not what
+  it was asked about, is the `NO POINT-OUT` one; an owner in doubt is `OWNER IN DOUBT`.
   An entry is tried on a copy of the book, its record is appended to the chain before the book takes it, and an
   entry whose record cannot be appended changes nothing (OA-UI-026). Every entry is accepted or refused on the
-  chain with its intent; the prior and new values are the position asked and the unit that answers. The last
-  accepted entry for `UNDO` is the point-out, and `UNDO` is refused as `UNDO REFUSED: CANNOT RESTORE`.
+  chain with its intent; the prior and new values are the position asked and the unit that answers. A point-out is not
+  undone: it becomes the last accepted entry of its actor, so `UNDO` is refused as `UNDO REFUSED: CANNOT RESTORE` and
+  the entry before it (an altitude, say) can no longer be undone either; the owner cancels the point-out with
+  `PO_CANCEL`.
   - **Tests.** `tools/oa-regional-session/tests/point_out.rs`, `tools/oa-regional-session/tests/operator_point_out.rs`
     and `crates/oa-display/tests/pointout_tag.rs`.
-  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry POINT-OUT-NAM-RUNTIME). The ICD carries a
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries POINT-OUT-NAM-RUNTIME and
+    POINT-OUT-UNDO). The ICD carries a
     point-out between facilities (POI, PLA, POA and POJ, NAS-IC-21009205 Rev G 3.7.1 to 3.7.4, in `oa-nam`), but the
     session takes point-outs between its own positions only: no adapter turns those messages into these entries.
 

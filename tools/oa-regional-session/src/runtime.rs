@@ -3853,6 +3853,14 @@ fn execute(
         .as_deref()
         .and_then(|sectors| sectors.scope().map(|position| sectors.held_by(&position)));
     surveillance::set_scope_sectors(&mut runtime.surveillance, held_sectors);
+    // A point-out whose flight changed under it (owner, handoff, plan, or gone) ends, on the audit
+    // chain, before the marks are set.
+    commands::end_stale_pointouts(
+        &mut runtime.flights,
+        runtime.entry_audit.as_mut(),
+        batch.receipt_ns,
+        runtime.entry_stamp,
+    );
     // The point-outs open at the end of the cutoff, for the `PO` tag of the positions they join.
     surveillance::set_pointout_pending(
         &mut runtime.surveillance,

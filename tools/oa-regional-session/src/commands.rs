@@ -603,12 +603,14 @@ fn plan_pointout(
                 return Err(NO_AUTHORITY.into());
             }
             let to = unit(to)?;
-            oa_flight::po_request(&mut next, subject, actor, to, now_ms)
+            oa_flight::po_request_during(&mut next, subject, actor, to, view.handoff_state, now_ms)
         }
         Intent::ApprovePointOut(by) if by == actor_unit => {
+            answer_guard(book, &subject, &actor, view)?;
             oa_flight::po_approve(&mut next, &subject, &actor, now_ms)
         }
         Intent::RefusePointOut(by) if by == actor_unit => {
+            answer_guard(book, &subject, &actor, view)?;
             oa_flight::po_refuse(&mut next, &subject, &actor, now_ms)
         }
         Intent::CancelPointOut(to) => {
@@ -619,6 +621,28 @@ fn plan_pointout(
     };
     done.map_err(|why| why.message().to_owned())?;
     Ok(PointOutPlan { book: next })
+}
+
+/// An answer is taken only on what the flight is now: the owner is known, and is the position that
+/// asked, and the handoff state is the one it was asked in. A point-out for which that is not so
+/// has ended for the sweep that follows, and is answered as one that is not open.
+fn answer_guard(
+    book: &PointOutBook,
+    subject: &PoSubject,
+    actor: &[u8; 8],
+    view: &SharedFlightView,
+) -> Result<(), String> {
+    let Some(open) = oa_flight::po_open(book).find(|o| o.subject == *subject && o.to == *actor)
+    else {
+        return Ok(()); // the core says there is none
+    };
+    if view.in_doubt(oa_flight::DOUBT_OWNER) {
+        return Err("owner in doubt".into());
+    }
+    if open.from != view.owner_unit || open.handoff != view.handoff_state {
+        return Err(oa_flight::PoRefusal::NoneOpen.message().to_owned());
+    }
+    Ok(())
 }
 
 /// The audit record of a point-out that ran out its time: the requesting unit's request, ended.
@@ -670,6 +694,44 @@ pub(crate) fn expire_pointouts(
     }
 }
 
+/// Ends every open point-out whose flight is no longer what it was asked about (its owner is not the
+/// requester, its handoff state moved, its plan or address is not the same, or it is gone), each on
+/// the audit chain before it leaves the book. A record that cannot be appended leaves it open to
+/// the next cutoff.
+pub(crate) fn end_stale_pointouts(
+    driver: &mut FlightDriver,
+    mut audit: Option<&mut AlertControlAudit>,
+    now_ns: i64,
+    stamp: Stamp,
+) {
+    let now_ms = millis_of(now_ns);
+    while oa_flight::po_len(flight::flight_pointouts(driver)) > 0 {
+        let mut next = flight::flight_pointouts(driver).clone();
+        let grounds: Vec<oa_flight::PoGround> = oa_flight::po_open(&next)
+            .filter_map(|open| {
+                flight::flight_pointout_ground(driver, &open.subject).map(|(basis, _)| {
+                    oa_flight::PoGround {
+                        gufi: open.subject.gufi,
+                        centre: open.subject.centre,
+                        basis,
+                    }
+                })
+            })
+            .collect();
+        let Some((done, why)) = oa_flight::po_next_stale(&mut next, now_ms, &grounds) else {
+            return;
+        };
+        if let Some(audit) = audit.as_deref_mut() {
+            let mut record = expiry_record(&done, now_ns, stamp);
+            record.result = EntryResult::Ended(why.text());
+            if append_entry(audit, &record).is_err() {
+                return;
+            }
+        }
+        flight::flight_pointouts_set(driver, next);
+    }
+}
+
 /// A point-out that is open, as the scope draws it: the aircraft and the two positions.
 // A7.2: cold shell value, one per open point-out per frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -680,8 +742,18 @@ pub(crate) struct PendingPointOut {
 }
 
 /// The open point-outs, for the scope's marks.
+///
+/// The mark is tied to the flight, not to the address alone: a point-out is drawn only while
+/// exactly one flight claims the address it was made on (a second claimant would put the mark on a
+/// block that may be the other flight), and the sweep that precedes this has ended any whose plan or
+/// address is not the one asked about.
 pub(crate) fn pending_pointouts(driver: &FlightDriver) -> Vec<PendingPointOut> {
     oa_flight::po_open(flight::flight_pointouts(driver))
+        .filter(|open| {
+            flight::flight_pointout_ground(driver, &open.subject).is_some_and(
+                |(basis, claimants)| claimants == 1 && basis.plan_id == open.subject.plan_id,
+            )
+        })
         .map(|open| PendingPointOut {
             address: open.subject.address,
             from: open.from,

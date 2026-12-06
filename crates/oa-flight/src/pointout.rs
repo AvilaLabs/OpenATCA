@@ -48,6 +48,8 @@ pub enum PoState {
     Refused,
     Cancelled,
     Expired,
+    /// Ended because what it was about changed (see [`PoEnd`]).
+    Ended,
 }
 
 /// What caused a transition.
@@ -58,6 +60,49 @@ pub enum PoEvent {
     Refuse,
     Cancel,
     Expire,
+    End,
+}
+
+/// Why an open point-out ended with no answer: what it was about is no longer so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoEnd {
+    /// The flight is no longer owned by the position that asked.
+    OwnerChanged,
+    /// The flight's handoff state is not what it was when the point-out was asked.
+    HandedOff,
+    /// The flight's plan is not the one asked about, or it no longer holds that address.
+    PlanReplaced,
+    /// The flight is no longer in the table.
+    FlightDropped,
+}
+
+impl PoEnd {
+    /// The reason the audit record carries. Fixed wording, upper case.
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::OwnerChanged => "OWNER CHANGED",
+            Self::HandedOff => "HANDED OFF",
+            Self::PlanReplaced => "PLAN REPLACED",
+            Self::FlightDropped => "FLIGHT DROPPED",
+        }
+    }
+}
+
+/// What the flight table says now about the flight of an open point-out, as the caller reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoBasis {
+    pub owner: [u8; 8],
+    pub handoff: u8,
+    pub plan_id: [u8; 12],
+    pub address: u32,
+}
+
+/// What the flight table says now about one flight, with the flight it names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoGround {
+    pub gufi: u128,
+    pub centre: [u8; 4],
+    pub basis: PoBasis,
 }
 
 /// One transition of a point-out, for the caller's audit record: the flight, the two positions,
@@ -115,6 +160,8 @@ pub struct PointOut {
     pub to: [u8; 8],
     pub requested_ms: i64,
     pub state: PoState,
+    /// The flight's handoff state when this was asked (0 is none).
+    pub handoff: u8,
 }
 const _: () = assert!(core::mem::size_of::<PointOut>() == 80);
 
@@ -129,6 +176,7 @@ const FREE: PointOut = PointOut {
     to: [0; 8],
     requested_ms: 0,
     state: PoState::None,
+    handoff: 0,
 };
 
 /// The open point-outs of one console. Fixed size.
@@ -201,6 +249,18 @@ pub fn po_request(
     to: [u8; 8],
     now_ms: i64,
 ) -> Result<PoTransition, PoRefusal> {
+    po_request_during(book, subject, from, to, 0, now_ms)
+}
+
+/// [`po_request`] for a flight whose handoff state is `handoff`: the point-out ends if it changes.
+pub fn po_request_during(
+    book: &mut PointOutBook,
+    subject: PoSubject,
+    from: [u8; 8],
+    to: [u8; 8],
+    handoff: u8,
+    now_ms: i64,
+) -> Result<PoTransition, PoRefusal> {
     if !is_unit(&from) || !is_unit(&to) || from == to {
         return Err(PoRefusal::BadPosition);
     }
@@ -221,6 +281,7 @@ pub fn po_request(
         to,
         requested_ms: now_ms,
         state: PoState::Open,
+        handoff,
     };
     Ok(PoTransition {
         event: PoEvent::Request,
@@ -310,6 +371,48 @@ pub fn po_next_expired(book: &mut PointOutBook, now_ms: i64) -> Option<PoTransit
     Some(done)
 }
 
+/// Why the open `entry` has ended, given what the flight table says now (`None` when the flight is
+/// gone). The first that holds, in this order: no flight, a plan or address that is not the one
+/// asked about, an owner that is not the requester, a handoff state that moved.
+pub fn po_stale_reason(entry: &PointOut, now: Option<&PoBasis>) -> Option<PoEnd> {
+    let Some(now) = now else {
+        return Some(PoEnd::FlightDropped);
+    };
+    if now.plan_id != entry.subject.plan_id || now.address != entry.subject.address {
+        Some(PoEnd::PlanReplaced)
+    } else if now.owner != entry.from {
+        Some(PoEnd::OwnerChanged)
+    } else if now.handoff != entry.handoff {
+        Some(PoEnd::HandedOff)
+    } else {
+        None
+    }
+}
+
+/// Ends the first open point-out whose flight no longer is what it was asked about, by
+/// [`po_stale_reason`], if any. `grounds` holds what the table says of each flight that is still
+/// in it (a flight with no row there is gone). The caller calls it until it returns `None`,
+/// auditing each transition with its reason.
+pub fn po_next_stale(
+    book: &mut PointOutBook,
+    now_ms: i64,
+    grounds: &[PoGround],
+) -> Option<(PoTransition, PoEnd)> {
+    let (at, why) = book.slots.iter().enumerate().find_map(|(at, s)| {
+        if s.state != PoState::Open {
+            return None;
+        }
+        let ground = grounds
+            .iter()
+            .find(|g| g.gufi == s.subject.gufi && g.centre == s.subject.centre);
+        po_stale_reason(s, ground.map(|g| &g.basis)).map(|why| (at, why))
+    })?;
+    let slot = book.slots.get_mut(at)?;
+    let done = transition(slot, PoEvent::End, PoState::Ended, now_ms);
+    *slot = FREE;
+    Some((done, why))
+}
+
 /// Audits the book: every slot is free or open, with two distinct positions, and no flight has
 /// two open point-outs to one position. True when the book is sound.
 pub fn po_check(book: &PointOutBook) -> bool {
@@ -374,5 +477,36 @@ mod tests {
         // The same flight to another position is sound.
         book.slots[1].to = *b"SECTOR3\0";
         assert!(po_check(&book));
+    }
+
+    // REQ: OA-FLT-070
+    #[test]
+    fn the_check_takes_a_request_at_the_epoch_and_finds_a_twin_at_any_distance() {
+        let mut book = po_new();
+        po_request(&mut book, PoSubject::default(), A, B, 0).unwrap();
+        assert!(po_check(&book), "a request at time 0 is sound");
+        // The twin of slot 0 in the next slot, a far one, and the last one.
+        for twin in [1, 5, PO_CAPACITY - 1] {
+            let mut broken = book.clone();
+            broken.slots[twin] = broken.slots[0];
+            assert!(!po_check(&broken), "twin in slot {twin}");
+        }
+        // A twin whose first copy is not slot 0: the pair 3 and 62 is found from slot 3.
+        let mut broken = po_new();
+        broken.slots[3] = book.slots[0];
+        broken.slots[62] = book.slots[0];
+        assert!(!po_check(&broken));
+        // Different flights in neighbouring slots are sound, as are two positions of one flight.
+        let mut sound = po_new();
+        sound.slots[3] = book.slots[0];
+        sound.slots[4] = book.slots[0];
+        sound.slots[4].subject.gufi = 1;
+        sound.slots[5] = book.slots[0];
+        sound.slots[5].to = *b"SECTOR3\0";
+        assert!(po_check(&sound));
+        // An ended point-out is not a state a book keeps.
+        let mut ended = open_one();
+        ended.slots[0].state = PoState::Ended;
+        assert!(!po_check(&ended));
     }
 }

@@ -131,3 +131,134 @@ fn the_sectors_a_position_holds_decide_the_tag_in_place_of_the_scope_unit() {
     let (_, rows) = frame(Some(ONE), Some(vec![THREE]), Some(vec![open(ADDRESS)]));
     assert_eq!(tags(&rows), 0);
 }
+
+/// `target` drawn at `detail` with a point-out pending for it: the list and its block groups.
+fn drawn_with_pointout(
+    target: Target,
+    detail: TrafficBlockDetail,
+) -> (DisplayList, Vec<BlockGroup>) {
+    let mut set = targets_new(1).expect("one target slot");
+    targets_push(&mut set, &target).expect("well-formed target");
+    let policy = [TrafficBlockPolicy {
+        address: target.addr,
+        detail,
+        flight_callsign: (detail == TrafficBlockDetail::Full).then_some(target.callsign),
+        ground: TrafficGround::Airborne,
+        flight_plan_in_doubt: false,
+        assigned_ft: None,
+        interim_ft: None,
+        owner_unit: None,
+    }];
+    let pending = [oa_display::core::traffic::BlockPointOut {
+        address: target.addr,
+    }];
+    let mut list =
+        list_new(traffic_caps(1, &NO_MARK).expect("traffic capacity")).expect("bounded list");
+    let mut spans = block_spans_new(1);
+    oa_display::core::traffic::build_traffic_marked(
+        &mut list,
+        &block_projection(),
+        &oa_geo::wgs84(),
+        &set,
+        &NO_MARK,
+        &mut spans,
+        &oa_display::core::traffic::BlockMarks {
+            policy: Some(&policy),
+            pointouts: &pending,
+            ..Default::default()
+        },
+    )
+    .expect("traffic render");
+    let groups = collect_block_groups(
+        &list,
+        &block_projection(),
+        &targets_columns(&set),
+        &[],
+        &spans,
+    )
+    .expect("block groups");
+    (list, groups)
+}
+
+// The placer shortens a crowded full block to its callsign, altitude and tag row: the `PO` row is
+// a tag row, so it stays, alone or among other tags, and the speed and Mode A rows go.
+// Mutation killed: leave `PO` out of the words that make a row a tag row.
+// REQ: OA-DSP-141
+#[test]
+fn the_placer_keeps_the_po_row_of_a_shortened_block() {
+    for (flags, tag_text) in [(0, "PO"), (T_LOW_QUALITY, "LQ PO")] {
+        let (mut list, groups) = drawn_with_pointout(block_target(flags), TrafficBlockDetail::Full);
+        assert_eq!(
+            block_rows(&list),
+            ["UAL1", "270", tag_text, "Z98 420", "MODE A 1200 AGE 3s"],
+            "{tag_text}"
+        );
+        let group = groups[0];
+        assert_eq!(tag_row(&list, &group), Ok(Some(2)), "{tag_text}");
+        let reduced = reduced_block(&list, &group)
+            .expect("measurable block")
+            .expect("a full block can be shortened");
+        assert_eq!(reduced.kept, 3, "the tag row is kept: {tag_text}");
+        apply_reduced(&mut list, &group, reduced).expect("shorten");
+        assert_eq!(
+            block_rows(&list),
+            ["UAL1", "270", tag_text, "", ""],
+            "{tag_text}"
+        );
+    }
+    // An altitude-only block is the altitude and the tag row, and has nothing to drop.
+    let (list, groups) = drawn_with_pointout(block_target(0), TrafficBlockDetail::AltitudeOnly);
+    assert_eq!(block_rows(&list), ["270", "PO"]);
+    assert_eq!(tag_row(&list, &groups[0]), Ok(Some(1)));
+    assert_eq!(
+        reduced_block(&list, &groups[0]).map(|reduced| reduced.is_some()),
+        Ok(false)
+    );
+}
+
+// A symbol-only target is drawn with no altitude and no flight view, and its block holds only the
+// doubt tags: a point-out does not add a row to it (OA-DSP-141).
+// REQ: OA-DSP-141
+#[test]
+fn a_symbol_only_target_draws_no_po_row() {
+    let target = Target {
+        alt_ft: NO_ALT,
+        vrate_fpm: NO_VRATE,
+        ..block_target(0)
+    };
+    let (list, _) = {
+        let mut set = targets_new(1).expect("slot");
+        targets_push(&mut set, &target).expect("target");
+        let policy = [TrafficBlockPolicy {
+            address: target.addr,
+            detail: TrafficBlockDetail::SymbolOnly,
+            flight_callsign: None,
+            ground: TrafficGround::Airborne,
+            flight_plan_in_doubt: false,
+            assigned_ft: None,
+            interim_ft: None,
+            owner_unit: None,
+        }];
+        let pending = [oa_display::core::traffic::BlockPointOut {
+            address: target.addr,
+        }];
+        let mut list = list_new(traffic_caps(1, &NO_MARK).unwrap()).unwrap();
+        let mut spans = block_spans_new(1);
+        oa_display::core::traffic::build_traffic_marked(
+            &mut list,
+            &block_projection(),
+            &oa_geo::wgs84(),
+            &set,
+            &NO_MARK,
+            &mut spans,
+            &oa_display::core::traffic::BlockMarks {
+                policy: Some(&policy),
+                pointouts: &pending,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (list, spans)
+    };
+    assert_eq!(block_rows(&list), Vec::<&str>::new());
+}

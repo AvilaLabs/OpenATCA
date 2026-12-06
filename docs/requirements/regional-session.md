@@ -366,7 +366,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   book is copied with the flight driver at a checkpoint. A session that makes no point-out writes no byte and has no
   digest that it did not have before: the book is not read by the flight table's digest, and the scope marks are
   empty. An open point-out whose scope is not a party to it changes no frame digest.
-  - **Tests.** `tools/oa-regional-session/tests/point_out.rs`, `tools/oa-regional-session/tests/operator_point_out.rs`
+  Open point-outs are held in the session only, beside the flight table, and are copied with it at a checkpoint. A
+  session restarted without replaying its input log has none: they are lost, nothing on the chain says they ended,
+  and the controllers re-enter any that are still needed. A session that replays its log reaches the same book.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry POINT-OUT-RESTART). A restart without replay
+    loses the open point-outs and leaves their requests on the chain with no end.
+  - **Tests.** `tools/oa-regional-session/tests/point_out.rs`, `tools/oa-regional-session/tests/operator_point_out.rs`,
     the codec table in `tools/oa-regional-session/src/input_log_codec_tests.rs` and the COMMAND row test in
     `tools/oa-regional-input/src/input.rs`.
 ## Recorded-day streaming (oa-regional-session)

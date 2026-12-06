@@ -594,6 +594,29 @@ pub fn flight_pointouts(driver: &FlightDriver) -> &oa_flight::PointOutBook {
     &driver.pointouts
 }
 
+/// What the flight of a point-out is now, for ending the point-outs it no longer fits: its owner,
+/// handoff state, plan, address, and how many flights claim that address. A read: no query is
+/// counted. `None` when the flight is not in the table or holds no view for the centre.
+pub(crate) fn flight_pointout_ground(
+    driver: &FlightDriver,
+    subject: &oa_flight::PoSubject,
+) -> Option<(oa_flight::PoBasis, usize)> {
+    let flight = flight_get(&driver.table, &key_gufi(subject.gufi))?;
+    let view = view_for_flight(&flight, subject.centre)?;
+    let mut claimed = Vec::new();
+    let claimants =
+        flights_claiming_address(&driver.table, view.address, &mut claimed, driver.capacity);
+    Some((
+        oa_flight::PoBasis {
+            owner: view.owner_unit,
+            handoff: view.handoff_state,
+            plan_id: view.plan_id,
+            address: view.address,
+        },
+        claimants.total,
+    ))
+}
+
 /// The open point-outs, replaced as a whole by the controller bridge once the entry that changed
 /// them is on the audit chain.
 pub(crate) fn flight_pointouts_set(driver: &mut FlightDriver, book: oa_flight::PointOutBook) {

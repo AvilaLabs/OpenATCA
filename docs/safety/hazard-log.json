@@ -1155,6 +1155,7 @@
     "OA-FLT-068",
     "OA-FLT-069",
     "OA-FLT-070",
+    "OA-FLT-071",
     "OA-UI-028",
     "OA-DSP-141",
     "OA-REG-096",
@@ -4765,6 +4766,18 @@
     },
     {
       "type": "UNMET",
+      "id": "POINT-OUT-RESTART",
+      "revisit": true,
+      "detail": "Open point-outs are held in the session only. A restart without replaying the input log loses them and leaves their requests on the audit chain with no end, so a position that was told of a point-out is not told it is gone, and the controllers re-enter any that are still needed. Revisit after 0.1.0: carry them in the checkpoint, or record an ended entry for each at start. Mitigates HZ-ENTRY-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "POINT-OUT-SYMBOL-ONLY",
+      "revisit": true,
+      "detail": "A symbol-only data block (no altitude and no flight shown) carries no PO row, because it holds only doubt tags and the layout counts such targets as blockless; a point-out on that target is not seen on the scope, only in the entry's result and on the chain. Revisit after 0.1.0: give the block its row and count it in the layout. Mitigates HZ-ENTRY-001 when closed."
+    },
+    {
+      "type": "UNMET",
       "id": "WORKLOAD-ALERT-ONSET",
       "detail": "A conflict alert opens on the first cycle in conflict (OA-CA-012); no persistence or confirmation for borderline geometry, no severity grade, and no nuisance-alert rate measured on recorded traffic. Mitigates HZ-CA-001 when closed."
     },
@@ -8243,6 +8256,7 @@
         "OA-FLT-068",
         "OA-FLT-069",
         "OA-FLT-070",
+        "OA-FLT-071",
         "OA-UI-028",
         "OA-DSP-141",
         "OA-REG-096"
@@ -8538,6 +8552,46 @@
           "requirement_id": "OA-REG-096",
           "file": "tools/oa-regional-session/tests/operator_point_out.rs",
           "test_name": "a_session_with_point_outs_replays_from_its_log_with_identical_evidence"
+        },
+        {
+          "requirement_id": "OA-FLT-071",
+          "file": "crates/oa-flight/tests/pointout.rs",
+          "test_name": "each_change_of_the_flight_ends_its_point_out_with_its_own_reason"
+        },
+        {
+          "requirement_id": "OA-FLT-071",
+          "file": "tools/oa-regional-session/tests/point_out.rs",
+          "test_name": "a_new_owner_ends_the_point_out_on_the_chain"
+        },
+        {
+          "requirement_id": "OA-FLT-071",
+          "file": "tools/oa-regional-session/tests/point_out.rs",
+          "test_name": "a_replaced_plan_on_the_same_address_ends_the_point_out_on_the_chain"
+        },
+        {
+          "requirement_id": "OA-FLT-071",
+          "file": "tools/oa-regional-session/tests/point_out.rs",
+          "test_name": "a_handoff_ends_the_point_out_and_a_point_out_during_one_ends_when_it_moves"
+        },
+        {
+          "requirement_id": "OA-FLT-071",
+          "file": "tools/oa-regional-session/tests/point_out.rs",
+          "test_name": "an_answer_is_refused_while_the_owner_is_in_doubt_and_the_point_out_stays_open"
+        },
+        {
+          "requirement_id": "OA-FLT-071",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs",
+          "test_name": "a_flight_retired_from_the_table_ends_its_point_out"
+        },
+        {
+          "requirement_id": "OA-DSP-141",
+          "file": "tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs",
+          "test_name": "the_tag_is_not_drawn_while_a_second_flight_claims_the_address"
+        },
+        {
+          "requirement_id": "OA-DSP-141",
+          "file": "tools/oa-regional-session/src/surveillance/tests/pointout_tests.rs",
+          "test_name": "the_placer_keeps_the_po_row_of_a_shortened_block"
         }
       ],
       "proof_refs": []
@@ -22319,6 +22373,12 @@
       "function": "controller_entry_binding",
       "hazard_id": "HZ-ENTRY-001",
       "rationale": "A full book that drops an open point-out, or one that disturbs the flight table, would lose a coordination without a record or move the flight digests a replay is checked by."
+    },
+    {
+      "id": "OA-FLT-071",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "A point-out left open after the flight changed under it (another owner, a handoff, a replaced plan or address, or the flight gone) would show a controller a coordination that is no longer so, or let a position answer for a flight that is not the one asked about."
     },
     {
       "id": "OA-UI-028",

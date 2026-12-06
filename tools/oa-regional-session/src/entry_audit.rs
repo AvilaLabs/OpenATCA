@@ -32,6 +32,8 @@ pub enum EntryResult<'a> {
     Accepted,
     Refused(&'a str),
     Expired,
+    /// A point-out ended because its flight changed: the reason, in fixed upper-case words.
+    Ended(&'a str),
     Undone,
 }
 
@@ -90,6 +92,7 @@ fn result_text(result: EntryResult<'_>) -> String {
         EntryResult::Accepted => "ACCEPTED".into(),
         EntryResult::Refused(reason) => format!("REFUSED: {}", clean(reason, 120)),
         EntryResult::Expired => "EXPIRED".into(),
+        EntryResult::Ended(reason) => format!("ENDED: {}", clean(reason, 120)),
         EntryResult::Undone => "UNDONE".into(),
     }
 }
