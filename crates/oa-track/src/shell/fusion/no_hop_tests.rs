@@ -513,3 +513,67 @@ fn a_plot_exactly_on_the_last_position_with_no_uncertainty_is_not_refused() {
     ));
     assert_eq!(f.stats.pairs_refused_speed, 0);
 }
+
+// REQ: OA-TRK-440
+#[test]
+fn only_a_key_below_the_radar_base_with_an_ads_b_report_is_an_address_track() {
+    let t0 = 100 * S;
+    let silent = 15 * S;
+    // The first radar key, with an ADS-B record, is not an address track.
+    let key = KEY_RADAR_BASE;
+    let mut f = fusion();
+    let mut out = output_new(64);
+    tracker_update(
+        &mut f.tracker,
+        &at(20_000.0, 0.0, t0, key, 0o4321),
+        &mut out,
+    );
+    f.keyinfo.insert(
+        key,
+        KeyInfo {
+            last_adsb_ns: t0,
+            adsb_n: 1,
+            high_integrity: false,
+            code_mismatch: 0,
+        },
+    );
+    let m = at(20_010.0, 0.0, t0 + silent, key, NO_IDENT);
+    let p = plot_at(20_010.0, 0.0, t0 + silent, 0o1234);
+    assert!(!refuse_gated_pair(
+        &mut f,
+        key,
+        &p,
+        &m,
+        &pc(5_000.0),
+        (t0, SCAN, 0.0)
+    ));
+    assert_eq!(f.stats.pairs_refused_code, 0);
+    // An address key whose record has no ADS-B report in it is not silent, it never spoke.
+    let mut g = with_track(t0, 0o4321);
+    g.keyinfo.insert(
+        KEY,
+        KeyInfo {
+            last_adsb_ns: 0,
+            adsb_n: 0,
+            high_integrity: false,
+            code_mismatch: 0,
+        },
+    );
+    assert!(!refused(&mut g, 10.0, silent, 0o1234, 5_000.0, SCAN));
+    assert_eq!(g.stats.pairs_refused_code, 0);
+}
+
+// REQ: OA-TRK-440
+#[test]
+fn a_near_plot_of_another_code_leaves_the_run_of_mismatches_where_it_was() {
+    let mut f = with_track(100 * S, 0o4321);
+    let silent = 15 * S;
+    assert!(refused(&mut f, 10.0, silent, 0o1234, 1_001.0, SCAN));
+    assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 1);
+    // Another code but on the path (within 1 km): taken, and the run stays at one.
+    assert!(!refused(&mut f, 10.0, silent, 0o1234, 500.0, SCAN));
+    assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 1);
+    // A plot with no code does not reset it either.
+    assert!(!refused(&mut f, 10.0, silent, NONE_CODE, 500.0, SCAN));
+    assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 1);
+}
