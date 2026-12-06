@@ -104,7 +104,7 @@ error is the correct outcome for bad input and is not a finding. Where a decoder
 | `j2k` | `oa_j2k::decode` | JPEG 2000 codestreams |
 | `tiff` | `oa_tiff::read_geotiff` | classic TIFF / GeoTIFF; there is no separate `open` |
 | `xml` | `oa_xml::Parser::parse`, then namespace resolution of every element | default limits |
-| `sha256-paths` | `oa_sha256::sha256` (hardware rounds where the CPU has them) against `Sha256::new_scalar`, whole and split at any byte | one seed (`abc`) |
+| `sha256-paths` | `oa_sha256_ni::sha256` and `oa_sha256_ni::hasher` (the SHA extensions where the CPU has them) against `oa_sha256::Sha256::new` (always the portable rounds), whole and split at a byte of the input; with `OA_REQUIRE_SHA_NI=1` it fails on a CPU that lists `sha_ni` and is not on the extensions path | one seed (`abc`) |
 | `tbfm` | `oa_tbfm::decode_bytes` and `decode_doc_prefix`, then `row_at` | |
 | `tfms` | `oa_tfms::decode_bytes` and `decode_doc_prefix`, then `flight_at` | |
 | `radar-cat048` | `oa_track::cat048::cat048_to_plots` | four header bytes (the one site's SAC and SIC, a window choice, the clock's hour), then raw CAT048 bytes; every record must be a plot or counted under one refusal, and every plot must pass the tracker's own check |

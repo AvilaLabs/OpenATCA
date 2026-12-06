@@ -185,6 +185,9 @@ pub struct ConsoleOptions {
     /// The scope's size in pixels (`--scope-size WxH`), 800x600 to the display's own; none is the
     /// display's own size on a device and 800x600 elsewhere (OA-REG-089).
     pub scope: Option<(u32, u32)>,
+    /// `--scalar-sha256`: hash the frames on the portable rounds, not the SHA extensions, for a run
+    /// compared against one on them (OA-SHA-005).
+    pub scalar_sha256: bool,
 }
 
 /// The optional files a console run is given, by path (A7.2: cold shell configuration).
@@ -224,6 +227,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut code_bank, mut sua_file) = (None, None);
     let (mut controllers, mut preferences) = (None, None);
     let mut scope = None;
+    let mut scalar_sha256 = false;
     let mut index = 0usize;
     while index < args.len() {
         let key = args.get(index).ok_or("missing option")?.as_str();
@@ -287,6 +291,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--sua-file" if sua_file.is_none() => sua_file = Some(path(&mut index)?),
             "--controllers" if controllers.is_none() => controllers = Some(path(&mut index)?),
             "--preferences" if preferences.is_none() => preferences = Some(path(&mut index)?),
+            "--scalar-sha256" if !scalar_sha256 => scalar_sha256 = true,
             "--scope-size" if scope.is_none() => {
                 scope = Some(parse_scope_size(value(&mut index)?)?)
             }
@@ -356,6 +361,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         controllers,
         preferences,
         scope,
+        scalar_sha256,
     })
 }
 
@@ -3031,7 +3037,7 @@ fn init_runner_with_holds(
     let executable_sha =
         oa_sha256::sha256(&crate::cli::read_guarded(&current, MAX_EXECUTABLE_BYTES)?);
     fs::create_dir(output).map_err(|e| format!("create new output: {e}"))?;
-    let settings = format!("OA_OPERATED_SETTINGS\t1\nmode\tRECORDED_REPLAY\nclock\trecorded receipt cutoffs; local input wall and monotonic time journaled\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nmodel\t{model_label}\nnormalization\tpositive-address positions and explicit normalized state\n");
+    let settings = format!("OA_OPERATED_SETTINGS\t1\nmode\tRECORDED_REPLAY\nclock\trecorded receipt cutoffs; local input wall and monotonic time journaled\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nmodel\t{model_label}\nnormalization\tpositive-address positions and explicit normalized state\nsha256_rounds\t{}\n", oa_sha256_ni::path().name());
     let settings_sha256 = oa_sha256::sha256(settings.as_bytes());
     write_new(&output.join("settings.tsv"), settings.as_bytes())?;
     let start = Instant::now();
@@ -4583,6 +4589,14 @@ mod entry_console_tests {
         );
         assert!(option(&["--scope-size", "799x600"]).is_err());
         assert!(option(&["--scope-size"]).is_err());
+        // `--scalar-sha256` is an option wherever it stands, and given once.
+        assert!(!option(&[]).unwrap().scalar_sha256);
+        assert!(option(&["--scalar-sha256"]).unwrap().scalar_sha256);
+        let both = option(&["--scalar-sha256", "--scope-size", "1920x1080"]).unwrap();
+        assert!(both.scalar_sha256 && both.scope == Some((1920, 1080)));
+        let after = option(&["--scope-size", "1920x1080", "--scalar-sha256"]).unwrap();
+        assert!(after.scalar_sha256 && after.scope == Some((1920, 1080)));
+        assert!(option(&["--scalar-sha256", "--scalar-sha256"]).is_err());
         assert!(option(&["--scope-size", "800x600", "--scope-size", "800x600"]).is_err());
     }
 

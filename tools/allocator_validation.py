@@ -473,6 +473,23 @@ def _sha_ni_exception_errors(root: Path, members: list[Path]) -> list[str]:
     sources = {str(path.relative_to(expected_manifest.parent)) for path in expected_manifest.parent.joinpath("src").rglob("*.rs")}
     if sources != SHA_NI_SOURCES:
         errors.append("oa-sha256-ni source must be exactly src/lib.rs and src/shani.rs")
+        return errors
+    # Contents: `unsafe` and its allow live in `shani.rs` and the one allow on `mod shani` alone.
+    src = expected_manifest.parent / "src"
+    try:
+        lib_text = (src / "lib.rs").read_text(encoding="utf-8")
+    except OSError as error:
+        return errors + [f"cannot read oa-sha256-ni/src/lib.rs: {error}"]
+    code = re.sub(r"//[^\n]*", "", lib_text)
+    if re.search(r"\bunsafe\b", code):
+        errors.append("oa-sha256-ni: no unsafe token outside src/shani.rs")
+    allows = re.findall(r"#\[\s*allow\s*\(\s*unsafe_code\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?(\w+\s+\w+)", code)
+    if allows != ["mod shani"]:
+        errors.append("oa-sha256-ni: lib.rs must have exactly one allow(unsafe_code), on `mod shani`")
+    if len(re.findall(r"allow\s*\(\s*unsafe_code", code)) != 1:
+        errors.append("oa-sha256-ni: lib.rs must have exactly one allow(unsafe_code), on `mod shani`")
+    if not re.search(r"#!\[\s*deny\s*\(\s*unsafe_code\s*\)\s*\]", code):
+        errors.append("oa-sha256-ni: lib.rs must carry #![deny(unsafe_code)]")
     return errors
 
 

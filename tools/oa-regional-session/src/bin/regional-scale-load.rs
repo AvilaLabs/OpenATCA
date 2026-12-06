@@ -51,6 +51,8 @@ struct Args {
     /// Wall milliseconds between receipt cutoffs of `--input-response`.
     period_ms: u64,
     default_profile: bool,
+    /// Hash frames on the portable SHA-256 rounds, not the SHA extensions (OA-SHA-005).
+    scalar_sha256: bool,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -84,6 +86,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         hold_ahead_s: None,
         period_ms: 1000,
         default_profile: false,
+        scalar_sha256: false,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -122,6 +125,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--heap" => out.heap = true,
             "--default-profile" => out.default_profile = true,
             "--phases" => out.phases = true,
+            "--scalar-sha256" => out.scalar_sha256 = true,
             "--stages" => {
                 out.stages = true;
                 out.ca_reference = true;
@@ -297,7 +301,11 @@ fn main() -> ExitCode {
         .and_then(|text| oa_regional_session::scale_run::cpu_name(&text))
         .unwrap_or_default();
     let cores = std::thread::available_parallelism().map_or(0, usize::from);
+    if args.scalar_sha256 {
+        oa_sha256_ni::force_scalar();
+    }
     println!("machine: {cpu}, {cores} logical cores, single-threaded run");
+    println!("sha256 rounds\t{}", oa_sha256_ni::path().name());
     if let Some(log) = &args.recovery_replay {
         return replay_child(
             args.variants.first().copied().unwrap_or(LoadVariant::Conus),

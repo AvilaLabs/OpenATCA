@@ -104,3 +104,25 @@ fn the_path_is_named() {
     assert_eq!(Path::Scalar.name(), "scalar");
     assert_eq!(Path::ShaNi.name(), "sha-ni");
 }
+
+/// Whether the host CPU lists the SHA extensions.
+fn cpu_has_sha_ni() -> bool {
+    // seal-allow: a /proc file naming the host CPU's features for the path check; never an input
+    std::fs::read_to_string("/proc/cpuinfo").is_ok_and(|text| {
+        text.lines()
+            .any(|line| line.starts_with("flags") && line.split_whitespace().any(|f| f == "sha_ni"))
+    })
+}
+
+// With `OA_REQUIRE_SHA_NI=1` (set on the x86 CI jobs) a CPU that lists `sha_ni` must be on the SHA
+// extensions path, so a detection fault cannot leave both sides of the comparison scalar and still
+// pass. Without the variable, or on a CPU without them, only the path is printed.
+// REQ: OA-SHA-005
+#[test]
+fn a_cpu_with_the_sha_extensions_is_on_them_when_required() {
+    let has = cpu_has_sha_ni();
+    eprintln!("cpu sha_ni: {has}; path: {}", path().name());
+    if std::env::var("OA_REQUIRE_SHA_NI").as_deref() == Ok("1") && has {
+        assert_eq!(path(), Path::ShaNi);
+    }
+}

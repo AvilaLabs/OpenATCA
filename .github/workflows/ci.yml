@@ -476,6 +476,8 @@ jobs:
   # (.github/scripts/test_shard.py holds the one list; its test proves the legs cover the workspace).
   test:
     runs-on: ubuntu-24.04
+    env:
+      OA_REQUIRE_SHA_NI: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -484,6 +486,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+      - name: Record whether this runner has the SHA extensions
+        run: |
+          if grep -q -m1 -w sha_ni /proc/cpuinfo; then
+            echo "sha_ni yes ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)); the SHA-NI digest path is checked here" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "sha_ni NO on this runner; the SHA-NI digest path is NOT exercised here" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Configure isolated synthetic data root
         run: python3 .github/scripts/configure_test_data_root.py
       - name: Toolchain
@@ -958,6 +967,8 @@ jobs:
     if: ${{ !startsWith(github.ref, 'refs/heads/wip/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      OA_REQUIRE_SHA_NI: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -974,6 +985,13 @@ jobs:
             targets: awc,gzip,nasr,tar,zip
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Record whether this runner has the SHA extensions
+        run: |
+          if grep -q -m1 -w sha_ni /proc/cpuinfo; then
+            echo "sha_ni yes ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)); the SHA-NI digest path is checked here" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "sha_ni NO on this runner; the SHA-NI digest path is NOT exercised here" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Configure synthetic test data root
         run: python3 .github/scripts/configure_test_data_root.py
       - name: Toolchain

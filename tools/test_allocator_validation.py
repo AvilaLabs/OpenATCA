@@ -339,7 +339,11 @@ indexing_slicing = "deny"
     write(crate / "src/linux.rs", "#![allow(unsafe_code)]\nfn os_shell() {}\n")
 
 
+SHA_NI_LIB = "#![deny(unsafe_code)]\n#[allow(unsafe_code)]\nmod shani;\n"
+
+
 def add_sha_ni_exception(root, *, workspace_lints=False, unsafe_lint="deny", extra_source=False,
+                         lib_source=SHA_NI_LIB,
                          dependencies='oa-sha256 = { path = "../oa-sha256" }'):
     manifest = root / "Cargo.toml"
     manifest.write_text(manifest.read_text(encoding="utf-8").replace(
@@ -363,7 +367,7 @@ class = "shell"
 [dependencies]
 {dependencies}
 {lints}''')
-    write(crate / "src/lib.rs", "#![deny(unsafe_code)]\nmod shani;\n")
+    write(crate / "src/lib.rs", lib_source)
     write(crate / "src/shani.rs", "fn rounds() {}\n")
     if extra_source:
         write(crate / "src/other.rs", "fn other() {}\n")
@@ -630,6 +634,12 @@ class AllocatorLayoutTests(unittest.TestCase):
             {"unsafe_lint": "warn"},
             {"extra_source": True},
             {"dependencies": 'oa-extra = { path = "../oa-extra" }'},
+            # Planted violations: an unsafe block in lib.rs, a second allow, the allow on the wrong
+            # item, and no allow at all.
+            {"lib_source": SHA_NI_LIB + "fn f() { unsafe { } }\n"},
+            {"lib_source": SHA_NI_LIB + "#[allow(unsafe_code)]\nmod other;\n"},
+            {"lib_source": "#![deny(unsafe_code)]\n#[allow(unsafe_code)]\nmod other;\nmod shani;\n"},
+            {"lib_source": "#![deny(unsafe_code)]\nmod shani;\n"},
         )
         for case in cases:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
