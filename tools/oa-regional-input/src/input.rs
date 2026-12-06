@@ -986,8 +986,8 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
 mod tests {
     use super::{
         altitude_in_bounds, is_valid_centre_code, parse_event_line, parse_event_line_counted,
-        set_aside_non_utf8, vertical_rate_in_bounds, InputError, ALTITUDE_MAX_FT, ALTITUDE_MIN_FT,
-        NON_UTF8_ROW, VERTICAL_RATE_MAX_FPM,
+        set_aside_non_utf8, utf8_error_line, vertical_rate_in_bounds, InputError, ALTITUDE_MAX_FT,
+        ALTITUDE_MIN_FT, NON_UTF8_ROW, VERTICAL_RATE_MAX_FPM,
     };
     use crate::recordings::serialize_recorded_events;
 
@@ -995,6 +995,33 @@ mod tests {
         format!(
             "v1\t2000000000\t1000000000\t1\tSURVEILLANCE\t0\tabcdef\tZAU1\tPOS\t410000000\t-870000000\t{altitude}\t123\t-456\t500"
         )
+    }
+
+    // REQ: OA-REG-072
+    #[test]
+    fn the_line_a_refusal_names_is_the_first_one_with_a_byte_that_is_not_utf8() {
+        let line = |bytes: &[u8]| {
+            let error = core::str::from_utf8(bytes).unwrap_err();
+            utf8_error_line(bytes, &error)
+        };
+        assert_eq!(line(b"\xFF"), 1);
+        assert_eq!(line(b"a\xFF"), 1);
+        assert_eq!(line(b"a\n\xFF"), 2);
+        assert_eq!(line(b"a\nb\n\xC0\xAF\n\xFF\n"), 3);
+        assert_eq!(line(b"\n\n\n\n\xE2\x82"), 5);
+        // Valid multi-byte text before it does not move the count.
+        assert_eq!(
+            line(
+                "\u{e9}\n\u{20ac}\n"
+                    .as_bytes()
+                    .iter()
+                    .chain(b"\xFF")
+                    .copied()
+                    .collect::<Vec<u8>>()
+                    .as_slice()
+            ),
+            3
+        );
     }
 
     // REQ: OA-REG-072

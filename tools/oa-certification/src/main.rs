@@ -572,8 +572,10 @@ mod tests {
             parse_expected_processors(b"OA-CERT-EXPECTED-PROCESSORS-V1\n\xFF\n").unwrap_err(),
             "expected roster line 2 is not UTF-8"
         );
-        let expected = parse_expected_processors(b"OA-CERT-EXPECTED-PROCESSORS-V1\n")
-            .expect("empty roster")
+        let digest = "01".repeat(32);
+        let roster = format!("OA-CERT-EXPECTED-PROCESSORS-V1\n7\t{digest}\t{digest}\n");
+        let expected = parse_expected_processors(roster.as_bytes())
+            .expect("roster")
             .1;
         assert_eq!(
             parse_observations(b"OA-CERT-OBSERVATIONS-V1\n\n\xC0\xAF\n\xFF\n", &expected)
