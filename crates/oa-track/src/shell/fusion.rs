@@ -2634,7 +2634,8 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
             }
             // A refused plot of an eligible reference still tells a radar that has taken none how
             // far from its references it is (the widening of OA-TRK-445).
-            let refused = (f.cfg.registration && reg_eligible(f, p.addr, &row, p))
+            // (Nothing is eligible with registration off: no reference is remembered.)
+            let refused = reg_eligible(f, p.addr, &row, p)
                 .then(|| residual_for(f, radar, &row, p))
                 .flatten();
             if let Some(d) = dec.get_mut(j) {
@@ -4264,18 +4265,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             };
             if !rs.plots.is_empty() {
                 if f.cfg.registration {
-                    for (j, dj) in rs.dec.iter().enumerate() {
-                        if let (Some(z), Some(p)) = (dj.resid, rs.plots.get(j)) {
-                            if let Some(st) = f.reg.get_mut(r) {
-                                if dj.how == HOW_REFUSED {
-                                    reg_note_refused(st, &z);
-                                } else {
-                                    reg_offer(st, p.time_ns, dj.key, &z);
-                                }
-                            }
-                        }
-                    }
-                    publish_registration(f, r, rs.plots.last().map_or(0, |p| p.time_ns));
+                    offer_registration(f, r, &rs);
                 }
                 let share = f.init_work_left.checked_div(radars_left).unwrap_or(0);
                 let held_for_later_radars = f.init_work_left - share;
@@ -4289,6 +4279,23 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             }
         }
     }
+}
+
+/// Gives radar `r`'s estimator the residuals of its plots of the bucket (those of a plot the
+/// wide gate refused only count toward the widening of its prior), and publishes its sample.
+fn offer_registration(f: &mut Fusion, r: usize, rs: &RadarScratch) {
+    for (j, dj) in rs.dec.iter().enumerate() {
+        if let (Some(z), Some(p)) = (dj.resid, rs.plots.get(j)) {
+            if let Some(st) = f.reg.get_mut(r) {
+                if dj.how == HOW_REFUSED {
+                    reg_note_refused(st, &z);
+                } else {
+                    reg_offer(st, p.time_ns, dj.key, &z);
+                }
+            }
+        }
+    }
+    publish_registration(f, r, rs.plots.last().map_or(0, |p| p.time_ns));
 }
 
 /// Whether a radar-only track's Mode 3/A codes are being checked ([`crate::code_conflict`]).

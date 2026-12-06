@@ -439,9 +439,7 @@ pub fn reg_update(r: &mut RegState, t_ns: i64, z: &Residual) -> bool {
         || da.abs() > REG_GATE_SIGMAS * sa
     {
         r.rejected += 1;
-        if dr.is_finite() && da.is_finite() {
-            note_gated(r, (dr, da), (REG_GATE_SIGMAS * sr, REG_GATE_SIGMAS * sa));
-        }
+        note_gated(r, (dr, da), (REG_GATE_SIGMAS * sr, REG_GATE_SIGMAS * sa));
         return false;
     }
     let kr = r.var_range_m2 / (r.var_range_m2 + z.var_range_m2);
@@ -524,7 +522,8 @@ fn note_gated(r: &mut RegState, d: (f64, f64), gate: (f64, f64)) {
 /// count and side. A residual inside the gate on this axis (the other axis was what refused it)
 /// leaves the run as it was; one on the other side starts a new run.
 fn gated_run(n: u32, side_was: i8, d: f64, gate: f64) -> (u32, i8) {
-    if d.abs() <= gate {
+    // Inside the gate, or not a number: the run is as it was.
+    if !(d.abs() > gate) {
         return (n, side_was);
     }
     let s = side(d);
@@ -1705,6 +1704,119 @@ mod tests {
         refuse(&mut r, 3 * REG_WIDEN_AFTER_GATED, 400.0, 0.0);
         assert_eq!((r.widened, r.var_range_m2, r.gate_n_r), (0, var, 0));
         assert!(!r.not_converging);
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn the_gate_of_a_refused_residual_is_four_sigma_of_the_two_variances_on_each_axis() {
+        // Range: 4 sqrt(5,625 + 100) = 302.65 m. 302 is inside it, 303 outside, whatever the
+        // azimuth did: only the axis outside its gate counts.
+        let mut r = reg_new();
+        assert!(!reg_update(&mut r, 0, &resid_of(302.0, 100.0, 5.0, 0.01)));
+        assert_eq!(
+            (r.gate_n_r, r.gate_side_r, r.gate_n_a, r.gate_side_a),
+            (0, 0, 1, 1)
+        );
+        assert!(!reg_update(&mut r, 0, &resid_of(303.0, 100.0, 5.0, 0.01)));
+        assert_eq!((r.gate_n_r, r.gate_side_r, r.gate_n_a), (1, 1, 2));
+        // Azimuth: 4 sqrt(0.0144 + 0.01) = 0.6252 degree.
+        let mut r = reg_new();
+        assert!(!reg_update(&mut r, 0, &resid_of(400.0, 100.0, 0.62, 0.01)));
+        assert_eq!((r.gate_n_r, r.gate_n_a), (1, 0));
+        assert!(!reg_update(&mut r, 0, &resid_of(400.0, 100.0, 0.63, 0.01)));
+        assert_eq!((r.gate_n_r, r.gate_n_a, r.gate_side_a), (2, 1, 1));
+        // A range that is not a number, with the azimuth inside its gate, leaves the runs as they were.
+        let before = (r.gate_n_r, r.gate_n_a);
+        assert!(!reg_update(
+            &mut r,
+            0,
+            &resid_of(f64::NAN, 100.0, 0.01, 0.01)
+        ));
+        assert_eq!((r.gate_n_r, r.gate_n_a), before);
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn a_refused_plot_of_a_reference_counts_against_the_estimate_it_would_have_moved() {
+        // The estimate is at 200 m and 0.3 degree; the gates are 302.65 m and 0.6252 degree.
+        let at = |r: &mut RegState| {
+            r.range_m = 200.0;
+            r.az_deg = 0.3;
+        };
+        let mut r = reg_new();
+        at(&mut r);
+        // 450 m is 250 m from the estimate (inside); 0.8 degree is 0.5 (inside).
+        reg_note_refused(&mut r, &resid_of(450.0, 100.0, 0.8, 0.01));
+        assert_eq!((r.gate_n_r, r.gate_n_a), (0, 0));
+        // 510 m is 310 m from it (outside); 0.95 degree is 0.65 (outside).
+        reg_note_refused(&mut r, &resid_of(510.0, 100.0, 0.95, 0.01));
+        assert_eq!(
+            (r.gate_n_r, r.gate_side_r, r.gate_n_a, r.gate_side_a),
+            (1, 1, 1, 1)
+        );
+        // Below the estimate: the other side.
+        reg_note_refused(&mut r, &resid_of(-200.0, 100.0, -0.5, 0.01));
+        assert_eq!(
+            (r.gate_n_r, r.gate_side_r, r.gate_n_a, r.gate_side_a),
+            (1, -1, 1, -1)
+        );
+        // A residual that is not a number, or has no variance, on either axis counts for neither.
+        let mut r = reg_new();
+        for z in [
+            resid_of(f64::NAN, 100.0, 5.0, 0.01),
+            resid_of(500.0, 100.0, f64::NAN, 0.01),
+            resid_of(500.0, 0.0, 5.0, 0.01),
+            resid_of(500.0, 100.0, 5.0, 0.0),
+            resid_of(500.0, -1.0, 5.0, 0.01),
+            resid_of(500.0, 100.0, 5.0, -1.0),
+        ] {
+            reg_note_refused(&mut r, &z);
+            assert_eq!((r.gate_n_r, r.gate_n_a), (0, 0), "{z:?}");
+        }
+        reg_note_refused(&mut r, &resid_of(500.0, 100.0, 5.0, 0.01));
+        assert_eq!((r.gate_n_r, r.gate_n_a), (1, 1));
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn the_side_of_a_residual_is_its_sign() {
+        assert_eq!(
+            (
+                side(1.0),
+                side(1e-300),
+                side(0.0),
+                side(-1e-300),
+                side(-1.0)
+            ),
+            (1, 1, 0, -1, -1)
+        );
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn the_azimuth_prior_widens_to_its_largest_and_its_run_raises_not_converging() {
+        let mut r = reg_new();
+        // 0.12 degree, then 0.24, then the largest 0.25 (variance 0.0625).
+        refuse(&mut r, REG_WIDEN_AFTER_GATED, 0.0, 5.0);
+        assert!((r.var_az_deg2 - 0.0576).abs() < 1e-12, "{}", r.var_az_deg2);
+        refuse(&mut r, REG_WIDEN_AFTER_GATED, 0.0, 5.0);
+        assert!((r.var_az_deg2 - 0.0625).abs() < 1e-12, "{}", r.var_az_deg2);
+        assert_eq!(
+            (r.widened, r.not_converging, r.var_range_m2),
+            (2, false, 5_625.0)
+        );
+        refuse(&mut r, REG_WIDEN_AFTER_GATED, 0.0, 5.0);
+        assert_eq!(
+            (r.widened, r.not_converging, r.not_converging_events),
+            (2, true, 1)
+        );
+        assert!((r.var_az_deg2 - 0.0625).abs() < 1e-12);
+        // The same on the range axis alone leaves the azimuth prior where it is.
+        let mut r = reg_new();
+        for _ in 0..3 {
+            refuse(&mut r, REG_WIDEN_AFTER_GATED, 2_000.0, 0.0);
+        }
+        assert_eq!((r.not_converging, r.var_az_deg2), (true, 0.0144));
     }
 
     // REQ: OA-TRK-445
