@@ -935,6 +935,17 @@ pub fn tracker_held_code(t: &Tracker, key: u32) -> Option<(u16, u8)> {
     ))
 }
 
+/// The held Mode 3/A code of a live track, its conflict level and the time the code was last
+/// given ([`NO_IDENT_NS`] if never). `None` if there is no such track.
+pub fn tracker_held_ident(t: &Tracker, key: u32) -> Option<(u16, u8, i64)> {
+    let slot = lookup(t, key).filter(|&s| col(&t.state, s, FREE) != FREE)?;
+    Some((
+        col(&t.ident, slot, NO_IDENT),
+        col(&t.ident_conflict, slot, 0),
+        col(&t.ident_ns, slot, NO_IDENT_NS),
+    ))
+}
+
 /// Gives the live track of `old` the key `new`, keeping everything else about it (its filters,
 /// confirmation, ring, clock marks and output history). Returns false, changing nothing, when
 /// there is no track of `old`, when `new` is [`NO_ADDR`] or already keys a track (an address with
@@ -5980,6 +5991,26 @@ mod tests {
             },
             3
         );
+    }
+
+    // REQ: OA-TRK-443
+    #[test]
+    fn the_held_ident_carries_the_time_the_code_was_given() {
+        let mut t = tracker_new(&DEFAULT_CONFIG).unwrap();
+        let mut out = output_new(DEFAULT_CONFIG.out_capacity);
+        for second in 0..3 {
+            let m = Measurement {
+                ident: if second == 1 { 0o4321 } else { NO_IDENT },
+                ..at(second, 0, 100.0)
+            };
+            tracker_update(&mut t, &m, &mut out);
+        }
+        // The code was given at the second report; the later one gave none and left it.
+        assert_eq!(
+            tracker_held_ident(&t, ADDR),
+            Some((0o4321, 0, at(1, 0, 100.0).toa_ns))
+        );
+        assert_eq!(tracker_held_ident(&t, ADDR + 1), None);
     }
 
     // REQ: OA-TRK-443

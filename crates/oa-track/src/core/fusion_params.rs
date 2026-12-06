@@ -430,6 +430,18 @@ pub const ADOPT_RENAMES_MAX: usize = 4;
 pub const ADOPT_LOG_MAX: usize = 32;
 /// A followed pair not seen agreeing for this long (three 12 s scans) starts again, ns.
 pub const ADOPT_PAIR_AGE_NS: i64 = 36_000_000_000;
+/// A track's held Mode 3/A code counts only if it was given within this long of the decision, on
+/// either side of it (three 12 s scans, the pair's age): an older code says nothing of whom the
+/// track follows now, and counts as unknown.
+pub const ADOPT_CODE_AGE_NS: i64 = 36_000_000_000;
+/// An address track takes a radar track into itself only while an ADS-B report of its address is
+/// this fresh (the silence after which OA-TRK-440 marks the identity unconfirmed): the radar
+/// track is not retired into a track whose aircraft has gone silent.
+pub const ADOPT_ADSB_AGE_NS: i64 = 15_000_000_000;
+/// The agreeing plots of a pair must span at least this long, so that they are not one scan seen
+/// by three radars: 4.5 s, a little under the shortest scan of a terminal radar (4.8 s), which no
+/// single scan of any radar can fit inside twice.
+pub const ADOPT_MIN_SPAN_NS: i64 = 4_500_000_000;
 /// Work one bucket may spend: searches of the live tracks for a new address, and pairs read to
 /// find the competitors of ambiguous plots. Beyond them a search or a read is skipped and counted.
 pub const ADOPT_SCANS_PER_BUCKET: usize = 32;

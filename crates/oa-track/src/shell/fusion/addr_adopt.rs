@@ -23,10 +23,11 @@
 use super::*;
 
 use crate::fusion_params::{
-    ADOPT_ALT_FT, ADOPT_CHI2, ADOPT_LOG_MAX, ADOPT_MAX_M, ADOPT_PAIRS_MAX, ADOPT_PAIR_AGE_NS,
-    ADOPT_PAIR_READS_PER_BUCKET, ADOPT_RENAMES_MAX, ADOPT_RUN, ADOPT_SCANS_PER_BUCKET,
+    ADOPT_ADSB_AGE_NS, ADOPT_ALT_FT, ADOPT_CHI2, ADOPT_CODE_AGE_NS, ADOPT_LOG_MAX, ADOPT_MAX_M,
+    ADOPT_MIN_SPAN_NS, ADOPT_PAIRS_MAX, ADOPT_PAIR_AGE_NS, ADOPT_PAIR_READS_PER_BUCKET,
+    ADOPT_RENAMES_MAX, ADOPT_RUN, ADOPT_SCANS_PER_BUCKET,
 };
-use crate::shell::tracker::{tracker_held_code, tracker_rekey, tracker_retire};
+use crate::shell::tracker::{tracker_held_ident, tracker_rekey, tracker_retire};
 
 /// The non-ICAO address bit of an ADS-B key (`oa_adsb::NON_ICAO`).
 const NON_ICAO_BIT: u32 = 1 << 24;
@@ -60,6 +61,7 @@ struct AdoptPair {
     radar_key: u32,
     addr: u32,
     n: u8,
+    first_ns: i64,
     last_ns: i64,
 }
 
@@ -94,9 +96,16 @@ pub fn fusion_addr_adopt_bytes(f: &Fusion) -> usize {
     })
 }
 
-/// Turns the adoption on or off (it starts on). Every call starts new, empty tables.
+/// Turns the adoption on or off. It starts off: it writes a bounded record that its consumer must
+/// read and empty (`fusion_clear_adoptions`) at least once a minute of data, and only a consumer
+/// that does turns it on; one that does not has the adoption refused, and counted, once the record
+/// is full. Turning it on again keeps the tables it has, with the record; turning it off drops them.
 pub fn fusion_set_addr_adopt(f: &mut Fusion, on: bool) {
-    f.adopt = on.then(adopt_state_new);
+    if !on {
+        f.adopt = None;
+    } else if f.adopt.is_none() {
+        f.adopt = Some(adopt_state_new());
+    }
     f.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(f);
 }
 
@@ -152,6 +161,60 @@ pub(super) fn rows_agree(ha: Held, a: &OutRow, hb: Held, b: &OutRow) -> bool {
 /// The code half of [`rows_agree`].
 pub(super) fn code_agrees(a: Held, b: Held) -> bool {
     a.0 != NO_IDENT && a.0 == b.0 && code_is_discrete(a.0) && a.1 == 0 && b.1 == 0
+}
+
+/// The held code of a live track as a decision at `now_ns` may use it: the code replaced by
+/// [`NO_IDENT`] when it was not given within [`ADOPT_CODE_AGE_NS`] of `now_ns`, on either side.
+pub(super) fn held_fresh(f: &Fusion, key: u32, now_ns: i64) -> Option<Held> {
+    let (code, conflict, at) = tracker_held_ident(&f.tracker, key)?;
+    let fresh = code != NO_IDENT
+        && at != NO_IDENT_NS
+        && now_ns.saturating_sub(at).saturating_abs() <= ADOPT_CODE_AGE_NS;
+    Some((if fresh { code } else { NO_IDENT }, conflict))
+}
+
+/// Whether the address has had an ADS-B report within [`ADOPT_ADSB_AGE_NS`] of `now_ns`.
+pub(super) fn adsb_fresh(f: &Fusion, addr: u32, now_ns: i64) -> bool {
+    f.keyinfo.get(&addr).is_some_and(|k| {
+        k.adsb_n > 0 && now_ns.saturating_sub(k.last_adsb_ns).saturating_abs() <= ADOPT_ADSB_AGE_NS
+    })
+}
+
+/// What a live track in the gate of an ADS-B report is to the taking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Verdict {
+    /// A radar-born track with the report's discrete code and a Mode C within the slack.
+    Candidate,
+    /// Any other track that may be the report's aircraft: its code and altitude agree or are
+    /// not known (an address track included).
+    Blocker,
+    /// A code or an altitude known to differ.
+    Excluded,
+}
+
+pub(super) fn judge(
+    held: Option<Held>,
+    row: &OutRow,
+    ident: u16,
+    alt_ft: i32,
+    radar_born: bool,
+) -> Verdict {
+    let code = match held {
+        Some((c, 0)) if c != NO_IDENT && code_is_discrete(c) => Some(c),
+        _ => None,
+    };
+    if code.is_some_and(|c| c != ident) {
+        return Verdict::Excluded;
+    }
+    let alt_known = !row.alt_ft.is_nan();
+    if alt_known && (f64::from(row.alt_ft) - f64::from(alt_ft)).abs() > ADOPT_ALT_FT {
+        return Verdict::Excluded;
+    }
+    if radar_born && code.is_some() && alt_known {
+        Verdict::Candidate
+    } else {
+        Verdict::Blocker
+    }
 }
 
 /// Whether the report lies inside the gate of the row: the chi-square of the offset against the
@@ -235,43 +298,49 @@ pub(super) fn adopt_on_report(f: &mut Fusion, m: &Measurement) {
     if let Some(a) = f.adopt.as_mut() {
         a.scans_left -= 1;
     }
-    let mut found = 0u32;
-    let mut key = NO_ADDR;
+    let (mut cands, mut blockers, mut key) = (0u32, 0u32, NO_ADDR);
     for (k, _) in tracker_live_iter(&f.tracker).take(MAX_ASSOC_TRACKS) {
-        if k < KEY_RADAR_BASE || k == NO_ADDR {
+        if k == NO_ADDR {
             continue;
         }
         let Ok((row, true, _)) = tracker_predict_checked(&f.tracker, k, m.toa_ns) else {
             continue;
         };
-        // A track with no altitude has a row altitude that is not a number, and the comparison
-        // fails for it.
-        let alt_ok = (f64::from(row.alt_ft) - f64::from(m.alt_ft)).abs() <= ADOPT_ALT_FT;
-        let held_ok =
-            tracker_held_code(&f.tracker, k).is_some_and(|h| code_agrees(h, (m.ident, 0)));
-        if held_ok && alt_ok && inside_gate(&row, m) {
-            found += 1;
-            key = k;
+        if !inside_gate(&row, m) {
+            continue;
+        }
+        let held = held_fresh(f, k, m.toa_ns);
+        match judge(held, &row, m.ident, m.alt_ft, k >= KEY_RADAR_BASE) {
+            Verdict::Candidate => {
+                cands += 1;
+                key = k;
+            }
+            Verdict::Blocker => blockers += 1,
+            Verdict::Excluded => {}
         }
     }
-    match found {
-        0 => {}
-        1 => {
-            if !room_for_taking(f) {
-                return;
-            }
-            if tracker_rekey(&mut f.tracker, key, m.addr) {
-                rekey_bookkeeping(f, key, m.addr);
-                if let Some(a) = f.adopt.as_mut() {
-                    a.renames.push((key, m.addr));
-                    f.stats.adopt_renames_peak =
-                        f.stats.adopt_renames_peak.max(a.renames.len() as u64);
-                }
-                f.stats.adopt_taken += 1;
-                record(f, ADOPT_TAKEN, key, m.addr, m.toa_ns);
-            }
+    if cands == 0 {
+        return;
+    }
+    if blockers > 0 {
+        f.stats.adopt_blocked += 1;
+        return;
+    }
+    if cands > 1 {
+        f.stats.adopt_two_or_more += 1;
+        return;
+    }
+    if !room_for_taking(f) {
+        return;
+    }
+    if tracker_rekey(&mut f.tracker, key, m.addr) {
+        rekey_bookkeeping(f, key, m.addr);
+        if let Some(a) = f.adopt.as_mut() {
+            a.renames.push((key, m.addr));
+            f.stats.adopt_renames_peak = f.stats.adopt_renames_peak.max(a.renames.len() as u64);
         }
-        _ => f.stats.adopt_two_or_more += 1,
+        f.stats.adopt_taken += 1;
+        record(f, ADOPT_TAKEN, key, m.addr, m.toa_ns);
     }
 }
 
@@ -280,8 +349,8 @@ pub(super) fn adopt_on_report(f: &mut Fusion, m: &Measurement) {
 fn room_for_taking(f: &mut Fusion) -> bool {
     let (log_full, renames_full) = f.adopt.as_ref().map_or((true, true), |a| {
         (
-            a.log.len() >= a.log.capacity(),
-            a.renames.len() >= a.renames.capacity(),
+            a.log.len() >= ADOPT_LOG_MAX,
+            a.renames.len() >= ADOPT_RENAMES_MAX,
         )
     });
     f.stats.adopt_log_full += u64::from(log_full);
@@ -326,7 +395,7 @@ pub(super) fn record(f: &mut Fusion, kind: u8, radar_key: u32, addr: u32, t_ns: 
             (r.radar, r.first_ns, r.confirm_ns)
         });
     let Some(a) = f.adopt.as_mut() else { return };
-    if a.log.len() < a.log.capacity() {
+    if a.log.len() < ADOPT_LOG_MAX {
         a.log.push(AdoptRecord {
             t_ns,
             kind,
@@ -388,11 +457,15 @@ pub(super) fn note_ambiguous(
     if addr & NON_ICAO_BIT != 0 {
         return;
     }
+    let near = |i: &PairInfo| {
+        let ([x, y], _) = plot_offset(&i.row, &i.m);
+        x * x + y * y <= ADOPT_MAX_M * ADOPT_MAX_M
+    };
     let agree = others == 1
-        && match (
-            tracker_held_code(&f.tracker, radar_key),
-            tracker_held_code(&f.tracker, addr),
-        ) {
+        && near(info)
+        && near(other)
+        && adsb_fresh(f, addr, t_ns)
+        && match (held_fresh(f, radar_key, t_ns), held_fresh(f, addr, t_ns)) {
             (Some(hr), Some(ha)) => rows_agree(hr, radar_row, ha, addr_row),
             _ => false,
         };
@@ -417,6 +490,7 @@ pub(super) fn follow(f: &mut Fusion, t_ns: i64, radar_key: u32, addr: u32, agree
         if let Some(p) = s.pairs.get_mut(i) {
             if t_ns.saturating_sub(p.last_ns) > ADOPT_PAIR_AGE_NS {
                 p.n = 1;
+                p.first_ns = t_ns;
                 p.last_ns = t_ns;
             } else if t_ns > p.last_ns {
                 p.n = p.n.saturating_add(1);
@@ -425,15 +499,16 @@ pub(super) fn follow(f: &mut Fusion, t_ns: i64, radar_key: u32, addr: u32, agree
         }
         return;
     }
-    if s.pairs.len() >= s.pairs.capacity() {
+    if s.pairs.len() >= ADOPT_PAIRS_MAX {
         s.pairs
             .retain(|p| t_ns.saturating_sub(p.last_ns) <= ADOPT_PAIR_AGE_NS);
     }
-    if s.pairs.len() < s.pairs.capacity() {
+    if s.pairs.len() < ADOPT_PAIRS_MAX {
         s.pairs.push(AdoptPair {
             radar_key,
             addr,
             n: 1,
+            first_ns: t_ns,
             last_ns: t_ns,
         });
         f.stats.adopt_pairs_peak = f.stats.adopt_pairs_peak.max(s.pairs.len() as u64);
@@ -442,18 +517,22 @@ pub(super) fn follow(f: &mut Fusion, t_ns: i64, radar_key: u32, addr: u32, agree
     }
 }
 
-/// The end of a bucket: radar-born tracks whose pair agreed through [`ADOPT_RUN`] plots retire into
-/// the address track, at the time of the plot that made the third. A track that is no longer live, or an address that no longer has a live
-/// track, only drops the pair.
-pub(super) fn retire_ready(f: &mut Fusion) {
-    while let Some(i) = f
-        .adopt
-        .as_ref()
-        .and_then(|s| s.pairs.iter().position(|p| p.n >= ADOPT_RUN))
-    {
+/// The end of a bucket at `now_ns`: radar-born tracks whose pair agreed through [`ADOPT_RUN`]
+/// plots spanning at least [`ADOPT_MIN_SPAN_NS`] retire into the address track, at the time of the
+/// plot that made the third, if the evidence still holds at `now_ns`: not older than
+/// [`ADOPT_PAIR_AGE_NS`], the address reported by ADS-B within [`ADOPT_ADSB_AGE_NS`], the two
+/// tracks' predicted rows agreeing on code and altitude and within [`ADOPT_MAX_M`] of each other.
+/// A track that is no longer live, or an address that no longer has a live track, only drops the
+/// pair; so does evidence that no longer holds. A full record leaves the pair for later.
+pub(super) fn retire_ready(f: &mut Fusion, now_ns: i64) {
+    while let Some(i) = f.adopt.as_ref().and_then(|s| {
+        s.pairs.iter().position(|p| {
+            p.n >= ADOPT_RUN && p.last_ns.saturating_sub(p.first_ns) >= ADOPT_MIN_SPAN_NS
+        })
+    }) {
         if f.adopt
             .as_ref()
-            .is_some_and(|s| s.log.len() >= s.log.capacity())
+            .is_some_and(|s| s.log.len() >= ADOPT_LOG_MAX)
         {
             // The record is full: the pair stays, and retires after the consumer has emptied it.
             f.stats.adopt_log_full += 1;
@@ -468,12 +547,43 @@ pub(super) fn retire_ready(f: &mut Fusion) {
         {
             continue;
         }
+        if !still_agrees(f, &p, now_ns) {
+            f.stats.adopt_retire_refused += 1;
+            continue;
+        }
         if tracker_retire(&mut f.tracker, p.radar_key) {
             rekey_bookkeeping_retired(f, p.radar_key);
             f.stats.adopt_retired += 1;
             record(f, ADOPT_RETIRED, p.radar_key, p.addr, p.last_ns);
         }
     }
+}
+
+/// The evidence of a pair at `now_ns`, read again.
+fn still_agrees(f: &Fusion, p: &AdoptPair, now_ns: i64) -> bool {
+    if now_ns.saturating_sub(p.last_ns) > ADOPT_PAIR_AGE_NS || !adsb_fresh(f, p.addr, now_ns) {
+        return false;
+    }
+    let (Ok((rr, true, _)), Ok((ar, true, _))) = (
+        tracker_predict_checked(&f.tracker, p.radar_key, now_ns),
+        tracker_predict_checked(&f.tracker, p.addr, now_ns),
+    ) else {
+        return false;
+    };
+    let frame = frame_new(f64::from(ar.lat_e7) / 1.0e7, f64::from(ar.lon_e7) / 1.0e7);
+    let (x, y) = project(
+        &frame,
+        f64::from(rr.lat_e7) / 1.0e7,
+        f64::from(rr.lon_e7) / 1.0e7,
+    );
+    x * x + y * y <= ADOPT_MAX_M * ADOPT_MAX_M
+        && match (
+            held_fresh(f, p.radar_key, now_ns),
+            held_fresh(f, p.addr, now_ns),
+        ) {
+            (Some(hr), Some(ha)) => rows_agree(hr, &rr, ha, &ar),
+            _ => false,
+        }
 }
 
 /// A retired track leaves no entries in the per-key tables.
