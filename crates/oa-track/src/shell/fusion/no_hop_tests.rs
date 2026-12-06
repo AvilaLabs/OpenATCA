@@ -11,7 +11,7 @@
 use super::*;
 use crate::radar::NONE_CODE;
 use crate::types::{
-    output_len, to_e7, DEFAULT_CONFIG, M_HAS_VEL, NO_IDENT, O_IDENTITY_UNCONFIRMED,
+    output_len, to_e7, DEFAULT_CONFIG, M_HAS_VEL, M_RADAR_PLOT, NO_IDENT, O_IDENTITY_UNCONFIRMED,
 };
 
 const SITE: RadarSite = RadarSite {
@@ -565,19 +565,124 @@ fn only_a_key_below_the_radar_base_with_an_ads_b_report_is_an_address_track() {
 
 // REQ: OA-TRK-440
 #[test]
-fn a_near_plot_of_another_code_leaves_the_run_of_mismatches_where_it_was() {
+fn the_run_of_mismatches_is_consecutive_a_plot_that_is_not_one_ends_it() {
     let mut f = with_track(100 * S, 0o4321);
     let silent = 15 * S;
     assert!(refused(&mut f, 10.0, silent, 0o1234, 1_001.0, SCAN));
     assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 1);
-    // Another code but on the path (within 1 km): taken, and the run stays at one.
+    // Another code but on the path (within 1 km), or no code at all: taken, and the run is over.
     assert!(!refused(&mut f, 10.0, silent, 0o1234, 500.0, SCAN));
-    assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 1);
-    // A plot with no code does not reset it either.
+    assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 0);
+    assert!(refused(&mut f, 10.0, silent, 0o1234, 1_001.0, SCAN));
     assert!(!refused(&mut f, 10.0, silent, NONE_CODE, 500.0, SCAN));
-    assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 1);
+    assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 0);
+    // So a mismatch after those is the first again and the track stays.
+    assert!(refused(&mut f, 10.0, silent, 0o1234, 1_001.0, SCAN));
+    assert!(tracker_has_key(&f.tracker, KEY));
 }
 
+// REQ: OA-TRK-440
+#[test]
+fn an_ads_b_report_ends_the_run_of_mismatches_and_an_ended_key_starts_clean() {
+    let silent = 15 * S;
+    let mut f = with_track(100 * S, 0o4321);
+    assert!(refused(&mut f, 10.0, silent, 0o1234, 1_001.0, SCAN));
+    assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 1);
+    // ADS-B comes back: the run is over, and one mismatch after it does not end the track.
+    note_adsb(&mut f, &at(20_000.0, 0.0, 100 * S + silent, KEY, 0o4321));
+    assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 0);
+    let later = 100 * S + 2 * silent;
+    let mut g = |f: &mut Fusion, t: i64| {
+        let m = at(20_010.0, 0.0, t, KEY, NO_IDENT);
+        let p = plot_at(20_010.0, 0.0, t, 0o1234);
+        refuse_gated_pair(f, KEY, &p, &m, &pc(1_001.0), (100 * S + silent, SCAN, 0.0))
+    };
+    assert!(g(&mut f, later));
+    assert!(tracker_has_key(&f.tracker, KEY));
+    // The second in a row ends the track and leaves the count at zero, so a key that comes back
+    // with ADS-B starts clean.
+    assert!(g(&mut f, later));
+    assert!(!tracker_has_key(&f.tracker, KEY));
+    assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 0);
+}
+
+// REQ: OA-TRK-440
+#[test]
+fn the_residual_that_ends_a_track_is_a_kilometre_or_three_of_its_own_sigma() {
+    let silent = 15 * S;
+    let off = |sigma: f64, miss: f64| {
+        let mut f = with_track(100 * S, 0o4321);
+        let t = 100 * S + silent;
+        let m = at(20_010.0, 0.0, t, KEY, NO_IDENT);
+        let p = plot_at(20_010.0, 0.0, t, 0o1234);
+        refuse_gated_pair(&mut f, KEY, &p, &m, &pc(miss), (100 * S, SCAN, sigma))
+    };
+    assert!(!off(0.0, 1_000.0));
+    assert!(off(0.0, 1_000.5));
+    // A track of 600 m standard deviation: 3 sigma is 1,800 m.
+    assert!(!off(600.0, 1_800.0));
+    assert!(off(600.0, 1_800.5));
+    // A small sigma leaves the kilometre.
+    assert!(!off(100.0, 1_000.0));
+}
+
+// REQ: OA-TRK-437
+#[test]
+fn a_plot_before_the_last_update_has_the_reach_of_the_time_between() {
+    // 5 s before the last update: reach 514.444 x 5 + 3 x 100 = 2,872.2 m, not the 300 m of no time.
+    let mut f = with_track(100 * S, NO_IDENT);
+    assert!(!refused(&mut f, 2_860.0, -5 * S, NONE_CODE, 0.0, 0));
+    assert!(refused(&mut f, 2_885.0, -5 * S, NONE_CODE, 0.0, 0));
+}
+
+// REQ: OA-TRK-437
+#[test]
+fn the_reach_is_the_larger_of_the_two_axes_standard_deviations_three_times() {
+    let reach = |cov: [f32; 3], east: f64| {
+        let mut f = with_track(100 * S, NO_IDENT);
+        let t = 100 * S;
+        let mut m = at(20_000.0 + east, 0.0, t, KEY, NO_IDENT);
+        m.pos_cov_m2 = cov;
+        let p = plot_at(20_000.0 + east, 0.0, t, NONE_CODE);
+        refuse_gated_pair(&mut f, KEY, &p, &m, &pc(0.0), (t, 0, 0.0))
+    };
+    // East 50 m, north 200 m: 3 x 200 = 600 m; and the other way round.
+    for cov in [[2_500.0, 0.0, 40_000.0], [40_000.0, 0.0, 2_500.0]] {
+        assert!(!reach(cov, 590.0), "{cov:?}");
+        assert!(reach(cov, 610.0), "{cov:?}");
+    }
+}
+
+// REQ: OA-TRK-439
+#[test]
+fn the_coast_gate_is_three_sigma_of_the_larger_of_the_speed_term_and_the_tracks_own() {
+    let g = |dt: f64, sigma: f64| coast_gate_m(dt, sigma);
+    assert!((g(36.0, 0.0) - 2_207.8).abs() < 0.05, "{}", g(36.0, 0.0));
+    assert!((g(60.0, 0.0) - 3_088.7).abs() < 0.05, "{}", g(60.0, 0.0));
+    assert!((g(0.0, 0.0) - 1_500.0).abs() < 1e-9);
+    // The track's own sigma wins when it is larger than hypot(500, 15 dt).
+    assert!((g(36.0, 1_000.0) - 3_000.0).abs() < 1e-9);
+    assert!((g(36.0, 700.0) - 2_207.8).abs() < 0.05);
+}
+
+// REQ: OA-TRK-439
+#[test]
+fn a_track_wider_than_the_cap_keeps_its_own_sigma_and_no_more() {
+    let mut f = fusion();
+    let mut out = output_new(64);
+    let mut m = at(20_000.0, 0.0, 100 * S, KEY, NO_IDENT);
+    m.pos_cov_m2 = [2.5e6, 0.0, 2.5e6];
+    tracker_update(&mut f.tracker, &m, &mut out);
+    let cap = coast_sigma_cap_m(&f, 0);
+    let mut v = Vec::with_capacity(4);
+    tracks_at_within(&f, 0, 100 * S, 1.0e9, &mut v);
+    let own = v[0].sigma;
+    assert!((own - 1_581.1).abs() < 1.0 && own > cap, "{own} vs {cap}");
+    // Coasting for 50 minutes, the window takes the cap or the track's own sigma, whichever is
+    // larger: here its own.
+    tracks_at_within(&f, 0, 3_000 * S, 1.0e9, &mut v);
+    assert!((v[0].sigma - own).abs() < 1e-6, "{} vs {own}", v[0].sigma);
+}
 // REQ: OA-TRK-440
 #[test]
 fn the_silent_mark_is_set_at_exactly_fifteen_seconds_and_not_a_nanosecond_before() {
@@ -606,4 +711,88 @@ fn the_silent_mark_is_set_at_exactly_fifteen_seconds_and_not_a_nanosecond_before
     );
     mark_adsb_silent(&mut g, t0 + 10 * ADSB_SILENT_NS);
     assert!(!flagged(&mut g, t0 + 10 * ADSB_SILENT_NS + S));
+}
+
+/// Offers one plot to the fusion and runs its clock to the plot's time.
+fn feed(f: &mut Fusion, out: &mut TrackOutput, p: &RadarPlot) {
+    fusion_plots(f, 0, std::slice::from_ref(p));
+    fusion_advance(f, p.time_ns, out);
+}
+
+/// The rows of `key` after `t_ns`, and the first time of a row of any key but `key` after it.
+fn rows_after(out: &TrackOutput, key: u32, t_ns: i64) -> (usize, Option<i64>) {
+    let mut n = 0;
+    let mut other = None;
+    for i in 0..output_len(out) {
+        if out.t_ns[i] <= t_ns {
+            continue;
+        }
+        if out.addr[i] == key {
+            n += 1;
+        } else {
+            other = other.or(Some(out.t_ns[i]));
+        }
+    }
+    (n, other)
+}
+
+// REQ: OA-TRK-438
+#[test]
+fn a_radar_track_that_latches_ends_at_once_and_the_aircrafts_plots_start_a_track() {
+    let mut f = fusion();
+    let mut out = output_new(1 << 16);
+    let pos = |k: i64| (-30_000.0 + 150.0 * (k * 12) as f64, 20_000.0);
+    for k in 0..10 {
+        let (x, y) = pos(k);
+        feed(&mut f, &mut out, &plot_at(x, y, k * SCAN, 0o2200));
+    }
+    let key = *keys_of(&out).iter().next().expect("a track");
+    assert!(key >= KEY_RADAR_BASE);
+    // The track has refused five jumps in a row, as the tracker counts them.
+    assert!(tracker_latch_radar_for_test(&mut f.tracker, key));
+    assert!(tracker_radar_latched(&f.tracker, key));
+    // The aircraft's own plots go on: the first is refused for the latch and ends the track, and
+    // the aircraft has a track of its own within five scans, with no ghost on the old one.
+    let end = 14 * SCAN;
+    for k in 15..30 {
+        let (x, y) = pos(k);
+        feed(&mut f, &mut out, &plot_at(x, y, k * SCAN, 0o2200));
+    }
+    assert!(f.stats.pairs_refused_latched >= 1, "{:?}", f.stats);
+    assert!(!tracker_has_key(&f.tracker, key));
+    let (_, other) = rows_after(&out, key, end);
+    let other = other.expect("a new track");
+    assert!(other <= 20 * SCAN, "new track at {} s", other / S);
+    let (ghost, _) = rows_after(&out, key, 15 * SCAN);
+    assert_eq!(ghost, 0, "{ghost} ghost rows");
+    assert_eq!(keys_of(&out).len(), 2);
+}
+
+// REQ: OA-TRK-438
+#[test]
+fn a_latched_address_track_stays_and_the_first_radar_key_ends() {
+    let t0 = 100 * S;
+    for (key, stays) in [(KEY_RADAR_BASE - 1, true), (KEY_RADAR_BASE, false)] {
+        let mut f = fusion();
+        let mut out = output_new(64);
+        tracker_update(
+            &mut f.tracker,
+            &at(20_000.0, 0.0, t0, key, NO_IDENT),
+            &mut out,
+        );
+        assert!(tracker_latch_radar_for_test(&mut f.tracker, key));
+        let m = at(20_010.0, 0.0, t0 + SCAN, key, NO_IDENT);
+        let p = plot_at(20_010.0, 0.0, t0 + SCAN, NONE_CODE);
+        // Refused either way; only the radar-keyed track ends.
+        assert!(refuse_gated_pair(
+            &mut f,
+            key,
+            &p,
+            &m,
+            &pc(0.0),
+            (t0, SCAN, 0.0)
+        ));
+        assert_eq!(tracker_has_key(&f.tracker, key), stays, "{key:#x}");
+        assert_eq!(f.stats.pairs_refused_latched, 1);
+    }
 }

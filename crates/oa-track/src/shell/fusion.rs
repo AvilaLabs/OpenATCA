@@ -79,8 +79,8 @@ use crate::footprint::{
     point_grid_radix_buffer, polar_buffers,
 };
 use crate::fusion_params::{
-    coast_gate_m, ADSB_SILENT_NS, COAST_SCANS, CODE_MISMATCH_PLOTS, CODE_MISMATCH_RESIDUAL_M,
-    SPEED_REFUSE_SIGMAS,
+    coast_gate_m, ADSB_SILENT_NS, COAST_SCANS, COAST_TIGHT_SIGMAS, CODE_MISMATCH_PLOTS,
+    CODE_MISMATCH_RESIDUAL_M, SPEED_REFUSE_SIGMAS,
 };
 use crate::fusion_params::{
     AMBIGUITY_MARGIN, ASSIGN_LOG_MAX, ASSOC_FORENSICS_MAX, BUCKET_NS, CAND_ALT_SLACK_FT,
@@ -115,11 +115,12 @@ use crate::registration::{
 use crate::shell::tracker::tracker_predict_if_altitude;
 use crate::shell::tracker::{
     check_advance_time, tracker_advance, tracker_clear_radars_split, tracker_end_key,
-    tracker_flush, tracker_has_key, tracker_is_confirmed, tracker_live_iter, tracker_new,
-    tracker_note_radar_disagreement, tracker_observed_ident, tracker_predict_checked,
-    tracker_predict_for_association, tracker_predict_for_association_if_altitude,
-    tracker_set_adsb_silent, tracker_set_code_conflict, tracker_set_expected_interval,
-    tracker_set_radars_split, tracker_stats, tracker_update, Tracker,
+    tracker_flush, tracker_has_key, tracker_is_confirmed, tracker_latch_radar_for_test,
+    tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_observed_ident,
+    tracker_predict_checked, tracker_predict_for_association,
+    tracker_predict_for_association_if_altitude, tracker_radar_latched, tracker_set_adsb_silent,
+    tracker_set_code_conflict, tracker_set_expected_interval, tracker_set_radars_split,
+    tracker_stats, tracker_update, Tracker,
 };
 use crate::types::{
     output_clear, output_new, output_push, Measurement, OutRow, PredictError, TrackError,
@@ -427,6 +428,8 @@ pub struct FusionStats {
     pub pairs_refused_speed: u64,
     pub pairs_refused_coast: u64,
     pub pairs_refused_code: u64,
+    /// Gated pairs refused because the track had refused its radar jumps in a row (OA-TRK-438).
+    pub pairs_refused_latched: u64,
     pub pairs_gated: u64,
     /// Legacy aggregate: exact candidate pairs where preparation or the height-specific
     /// conversion step failed. It can include errors other than missing height. The name is
@@ -3079,9 +3082,9 @@ fn assoc_plot(
 }
 
 /// Whether a plot inside the gate of the track `key` is refused all the same (OA-TRK-437,
-/// OA-TRK-439, OA-TRK-440); the refusals are counted. The last three are the time of the track's
-/// last update, the scan period of the plot's radar and the track's own standard deviation (capped
-/// as the coarse window's).
+/// OA-TRK-438, OA-TRK-439, OA-TRK-440); the refusals are counted. The last three are the time of
+/// the track's last update, the scan period of the plot's radar and the track's own standard
+/// deviation (capped as the coarse window's).
 fn refuse_gated_pair(
     f: &mut Fusion,
     key: u32,
@@ -3090,9 +3093,18 @@ fn refuse_gated_pair(
     pc: &PairCost,
     (last_ns, period_ns, sigma_m): (i64, i64, f64),
 ) -> bool {
-    let dt_ns = p.time_ns.saturating_sub(last_ns).max(0);
-    // A plot farther from the position of the last update than an aircraft can have flown since
-    // is another object's.
+    // A track that has refused its jumps takes no radar plot, and a radar-keyed one ends at once,
+    // so the plots it was offered start a track of their own (OA-TRK-438).
+    if tracker_radar_latched(&f.tracker, key) {
+        f.stats.pairs_refused_latched += 1;
+        if key >= KEY_RADAR_BASE {
+            tracker_end_key(&mut f.tracker, key);
+        }
+        return true;
+    }
+    let dt_ns = p.time_ns.saturating_sub(last_ns);
+    // A plot farther from the position of the last update than an aircraft can have flown since,
+    // before or after it, is another object's.
     if let Ok((last, _)) = tracker_predict_for_association(&f.tracker, key, last_ns) {
         let frame = frame_new(
             f64::from(last.lat_e7) / 1.0e7,
@@ -3104,18 +3116,19 @@ fn refuse_gated_pair(
             f64::from(m.lon_e7) / 1.0e7,
         );
         let zc = cov_f64(m.pos_cov_m2);
-        let reach = f.cfg.tracker.max_speed_mps * (dt_ns as f64 / NS_PER_S as f64)
+        let reach = f.cfg.tracker.max_speed_mps * (dt_ns.unsigned_abs() as f64 / NS_PER_S as f64)
             + SPEED_REFUSE_SIGMAS * zc[0].max(zc[2]).max(0.0).sqrt();
         if x.hypot(y) > reach {
             f.stats.pairs_refused_speed += 1;
             return true;
         }
     }
-    let code = (p.mode_a != NONE_CODE && !is_shared_code(p.mode_a)).then_some(p.mode_a);
-    let own = tracker_observed_ident(&f.tracker, key).filter(|c| !is_shared_code(*c));
+    let dt_ns = dt_ns.max(0);
+    let code = (p.mode_a != NONE_CODE && code_is_discrete(p.mode_a)).then_some(p.mode_a);
+    let own = tracker_observed_ident(&f.tracker, key).filter(|c| code_is_discrete(*c));
     // An address-keyed track with no ADS-B for a while does not take the plots of an aircraft
     // with another discrete code that lie off its path; after two in a row it ends and the plots
-    // start a track of their own.
+    // start a track of their own. A plot that is not such a mismatch ends the run.
     if key < KEY_RADAR_BASE {
         let silent = f
             .keyinfo
@@ -3123,22 +3136,25 @@ fn refuse_gated_pair(
             .filter(|k| k.adsb_n > 0 && p.time_ns.saturating_sub(k.last_adsb_ns) >= ADSB_SILENT_NS);
         if let Some(&info) = silent {
             let differs = code.is_some() && own.is_some() && code != own;
-            if differs && pc.miss_m > CODE_MISMATCH_RESIDUAL_M {
+            let off = pc.miss_m
+                > oa_math::max_f64(CODE_MISMATCH_RESIDUAL_M, COAST_TIGHT_SIGMAS * sigma_m);
+            if differs && off {
                 let n = info.code_mismatch.saturating_add(1);
+                let ending = n >= CODE_MISMATCH_PLOTS;
                 f.keyinfo.insert(
                     key,
                     KeyInfo {
-                        code_mismatch: n,
+                        code_mismatch: if ending { 0 } else { n },
                         ..info
                     },
                 );
                 f.stats.pairs_refused_code += 1;
-                if n >= CODE_MISMATCH_PLOTS {
+                if ending {
                     tracker_end_key(&mut f.tracker, key);
                 }
                 return true;
             }
-            if code.is_some() && code == own && info.code_mismatch != 0 {
+            if info.code_mismatch != 0 {
                 f.keyinfo.insert(
                     key,
                     KeyInfo {
@@ -3160,12 +3176,6 @@ fn refuse_gated_pair(
         return true;
     }
     false
-}
-
-/// A Mode 3/A code many aircraft share, which never marks one of them (OA-TRK-323): the VFR
-/// conspicuity code 1200, 0000 and 7000.
-fn is_shared_code(code: u16) -> bool {
-    matches!(code, 0o0000 | 0o1200 | 0o7000)
 }
 
 fn rank_assoc_candidates(
@@ -3984,6 +3994,8 @@ fn note_adsb(f: &mut Fusion, m: &Measurement) {
     });
     e.last_adsb_ns = m.toa_ns;
     e.adsb_n = e.adsb_n.saturating_add(1);
+    // A report ends the run of mismatching plots (OA-TRK-440).
+    e.code_mismatch = 0;
     e.high_integrity = sigma_ok;
     if !f.keyinfo.insert(m.addr, e) {
         f.stats.keyinfo_overflow += 1;

@@ -445,6 +445,7 @@ pub fn coast_gate_m(dt_s: f64, sigma_m: f64) -> f64 {
 pub const ADSB_SILENT_NS: i64 = 15_000_000_000;
 
 /// Plots, held in a row, with a different discrete Mode 3/A code and a residual over
-/// [`CODE_MISMATCH_RESIDUAL_M`], that end an ADS-B-silent address-keyed track (OA-TRK-440).
+/// [`CODE_MISMATCH_RESIDUAL_M`] or three standard deviations of the track, whichever is larger,
+/// that end an ADS-B-silent address-keyed track (OA-TRK-440). The run is consecutive.
 pub const CODE_MISMATCH_PLOTS: u8 = 2;
 pub const CODE_MISMATCH_RESIDUAL_M: f64 = 1_000.0;
