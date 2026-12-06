@@ -986,7 +986,7 @@ impl DemoEngine {
                         0
                     }),
                     ground: oa_ca::AIRBORNE,
-                    alt_age_ds: 0,
+                    alt_age_ds: oa_ca::ALT_AGE_UNKNOWN_DS,
                 });
             }
         }
@@ -1315,7 +1315,7 @@ fn demo_ca_config() -> oa_ca::CaConfig {
         max_candidates: pairs,
         look_ahead_ns: 60_000_000_000,
         hysteresis_ns: 5_000_000_000,
-        vrate_bound_fpm: 8_000.0,
+        vrate_bound_fpm: oa_ca::DEFAULT_VRATE_BOUND_FPM,
         work_budget: 1_000_000,
         eval_budget: pairs,
         max_speed_mps: 700.0,
