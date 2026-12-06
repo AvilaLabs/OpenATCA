@@ -6276,4 +6276,61 @@ mod tests {
         }
         assert!(out.addr.contains(&anonymous) && out.addr.contains(&ADDR));
     }
+
+    /// A confirmed track of `ADDR` whose reports carry Mode A 0o1234, and the output it wrote to.
+    fn confirmed_with_ident() -> (Tracker, crate::types::TrackOutput) {
+        let c = cfg(2, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        for second in 0..2 {
+            let mut m = at(second, 0, 100.0);
+            m.ident = 0o1234;
+            tracker_update(&mut t, &m, &mut out);
+        }
+        (t, out)
+    }
+
+    // REQ: OA-TRK-440
+    #[test]
+    fn the_silent_mark_sets_stays_set_clears_and_belongs_to_one_key() {
+        let (mut t, _) = confirmed_with_ident();
+        let slot = lookup(&t, ADDR).unwrap();
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, 0);
+        assert!(tracker_set_adsb_silent(&mut t, ADDR, true));
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, MARK_ADSB_SILENT);
+        // Setting it again leaves it set; clearing it clears it; clearing again changes nothing.
+        assert!(tracker_set_adsb_silent(&mut t, ADDR, true));
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, MARK_ADSB_SILENT);
+        assert!(tracker_set_adsb_silent(&mut t, ADDR, false));
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, 0);
+        assert!(tracker_set_adsb_silent(&mut t, ADDR, false));
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, 0);
+        assert!(!tracker_set_adsb_silent(&mut t, ADDR + 1, true));
+    }
+
+    // REQ: OA-TRK-440
+    #[test]
+    fn an_ads_b_report_ends_the_silence_and_a_radar_plot_does_not() {
+        let (mut t, mut out) = confirmed_with_ident();
+        let slot = lookup(&t, ADDR).unwrap();
+        assert!(tracker_set_adsb_silent(&mut t, ADDR, true));
+        let mut plot = at(2, 0, 100.0);
+        plot.flags |= M_RADAR_PLOT;
+        tracker_update(&mut t, &plot, &mut out);
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, MARK_ADSB_SILENT);
+        tracker_update(&mut t, &at(3, 0, 100.0), &mut out);
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, 0);
+    }
+
+    // REQ: OA-TRK-440
+    #[test]
+    fn the_observed_code_is_read_and_a_key_can_be_ended() {
+        let (mut t, _) = confirmed_with_ident();
+        assert_eq!(tracker_observed_ident(&t, ADDR), Some(0o1234));
+        assert_eq!(tracker_observed_ident(&t, ADDR + 1), None);
+        assert!(!tracker_end_key(&mut t, ADDR + 1));
+        assert!(tracker_end_key(&mut t, ADDR));
+        assert!(lookup(&t, ADDR).is_none());
+        assert!(!tracker_end_key(&mut t, ADDR));
+    }
 }
