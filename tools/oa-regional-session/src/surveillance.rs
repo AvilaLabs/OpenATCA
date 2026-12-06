@@ -2806,13 +2806,10 @@ fn widened_bound_fpm(rate_fpm: i32) -> i64 {
 }
 
 /// The newest report of an address whose vertical rate is above what the default bound covers.
-/// `confirmed` when the rate report before it was also above, of the same sign, and at most
-/// [`REPORTED_RATE_FRESH_NS`] earlier: one noisy report does not widen a bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FastRate {
     source_ns: i64,
     rate_fpm: i32,
-    confirmed: bool,
 }
 
 /// Keeps the rate the report of `event` gave, whether or not the tracker trusted the rate or the
@@ -2838,15 +2835,11 @@ fn keep_reported_rate(s: &mut Surveillance, address: u32, source_ns: i64, rate_f
     let entry = FastRate {
         source_ns,
         rate_fpm,
-        confirmed: false,
     };
     match s.fast_rates.get(&address).copied() {
         Some(known) if source_ns > known.source_ns => {
             if fast {
-                let confirmed = (known.rate_fpm > 0) == (rate_fpm > 0)
-                    && source_ns.saturating_sub(known.source_ns) <= REPORTED_RATE_FRESH_NS;
-                s.fast_rates
-                    .insert(address, FastRate { confirmed, ..entry });
+                s.fast_rates.insert(address, entry);
             } else {
                 s.fast_rates.remove(&address);
             }
@@ -2874,7 +2867,7 @@ fn prune_fast_rates(fast_rates: &mut BTreeMap<u32, FastRate>, now_ns: i64) {
 /// reported is above what the default covers and its report is at most
 /// [`REPORTED_RATE_FRESH_NS`] old; zero (the default) otherwise.
 fn own_rate_bound_fpm(s: &Surveillance, address: u32, time_ns: i64) -> u16 {
-    let Some(known) = s.fast_rates.get(&address).filter(|known| known.confirmed) else {
+    let Some(known) = s.fast_rates.get(&address) else {
         return 0;
     };
     match time_ns.checked_sub(known.source_ns) {
@@ -9049,11 +9042,6 @@ mod tests {
         let mut s = surveillance_new(test_model(), test_config(100.0))?;
         let base = 1_893_456_780 * SECOND_NS;
         let bound = |s: &Surveillance, address: u32, at: i64| own_rate_bound_fpm(s, address, at);
-        // The rate reported twice, a second apart: the first report of a rate does not widen.
-        let confirmed = |s: &mut Surveillance, address: u32, at: i64, rate: i32| {
-            keep_reported_rate(s, address, at - SECOND_NS, Some(rate));
-            keep_reported_rate(s, address, at, Some(rate));
-        };
         // No report, or none with a rate: the default (zero).
         assert_eq!(bound(&s, 1, base), 0);
         keep_reported_rate(&mut s, 2, base, None);
@@ -9076,12 +9064,12 @@ mod tests {
             (54_613, 65_535),
             (60_000, 65_535),
         ] {
-            confirmed(&mut s, 3, base, rate);
+            keep_reported_rate(&mut s, 3, base, Some(rate));
             assert_eq!(bound(&s, 3, base), expected, "{rate}");
             s.fast_rates.clear();
         }
         // The report must be at most 10 s old: exactly 10 s counts, a nanosecond more does not.
-        confirmed(&mut s, 4, base, -19_264);
+        keep_reported_rate(&mut s, 4, base, Some(-19_264));
         assert_eq!(bound(&s, 4, base + REPORTED_RATE_FRESH_NS), 23_117);
         assert_eq!(bound(&s, 4, base + REPORTED_RATE_FRESH_NS + 1), 0);
         // A report dated after the cycle is no evidence of anything.
@@ -9098,7 +9086,7 @@ mod tests {
         assert_eq!(bound(&s, 4, base + 3 * SECOND_NS), 0);
         assert!(s.fast_rates.is_empty());
         // An older fast report does not replace a newer one.
-        confirmed(&mut s, 5, base + 5 * SECOND_NS, 20_000);
+        keep_reported_rate(&mut s, 5, base + 5 * SECOND_NS, Some(20_000));
         keep_reported_rate(&mut s, 5, base, Some(-30_000));
         assert_eq!(bound(&s, 5, base + 5 * SECOND_NS), 24_000);
         // Pruning keeps what is at most 10 s old at the frame time and nothing older.
@@ -9136,45 +9124,6 @@ mod tests {
 
     // REQ: OA-CA-064
     #[test]
-    fn a_rate_widens_only_when_the_rate_report_before_it_was_also_fast_of_its_sign_within_10_s(
-    ) -> Result<(), String> {
-        let mut s = surveillance_new(test_model(), test_config(100.0))?;
-        let base = 1_893_456_780 * SECOND_NS;
-        let bound = |s: &Surveillance, address: u32, at: i64| own_rate_bound_fpm(s, address, at);
-        // One fast report alone: kept, but the bound is the default.
-        keep_reported_rate(&mut s, 1, base, Some(-19_264));
-        assert_eq!(s.fast_rates.len(), 1);
-        assert_eq!(bound(&s, 1, base), 0);
-        // The next one, 10 s later exactly, of the same sign: widens, to 1.2 times the newest.
-        keep_reported_rate(&mut s, 1, base + REPORTED_RATE_FRESH_NS, Some(-20_000));
-        assert_eq!(bound(&s, 1, base + REPORTED_RATE_FRESH_NS), 24_000);
-        // A report without a rate between them changes nothing.
-        keep_reported_rate(&mut s, 1, base + 11 * SECOND_NS, None);
-        assert_eq!(bound(&s, 1, base + 11 * SECOND_NS), 24_000);
-        // A nanosecond more than 10 s after the one before: not confirmed.
-        keep_reported_rate(&mut s, 2, base, Some(-19_264));
-        keep_reported_rate(&mut s, 2, base + REPORTED_RATE_FRESH_NS + 1, Some(-19_264));
-        assert_eq!(bound(&s, 2, base + REPORTED_RATE_FRESH_NS + 1), 0);
-        // The other sign: not confirmed, either way round.
-        keep_reported_rate(&mut s, 3, base, Some(19_264));
-        keep_reported_rate(&mut s, 3, base + SECOND_NS, Some(-19_264));
-        assert_eq!(bound(&s, 3, base + SECOND_NS), 0);
-        keep_reported_rate(&mut s, 4, base, Some(-19_264));
-        keep_reported_rate(&mut s, 4, base + SECOND_NS, Some(19_264));
-        assert_eq!(bound(&s, 4, base + SECOND_NS), 0);
-        // A rate the default covers between two fast ones breaks the pair.
-        keep_reported_rate(&mut s, 5, base, Some(20_000));
-        keep_reported_rate(&mut s, 5, base + SECOND_NS, Some(100));
-        keep_reported_rate(&mut s, 5, base + 2 * SECOND_NS, Some(20_000));
-        assert_eq!(bound(&s, 5, base + 2 * SECOND_NS), 0);
-        // A third report of the same sign confirms the second, which was not confirmed.
-        keep_reported_rate(&mut s, 3, base + 2 * SECOND_NS, Some(-19_264));
-        assert_eq!(bound(&s, 3, base + 2 * SECOND_NS), 23_117);
-        Ok(())
-    }
-
-    // REQ: OA-CA-064
-    #[test]
     fn a_fast_reported_rate_is_kept_though_the_tracker_rejects_its_altitude() -> Result<(), String>
     {
         let mut s = surveillance_new(test_model(), test_config(100.0))?;
@@ -9184,21 +9133,10 @@ mod tests {
             surveillance_begin(&mut s, time)?;
             let mut event = position(time, time, 7, u64::try_from(second).map_err(|_| "second")?);
             event.identity.flight_gufi = 7;
-            if let (
-                3,
-                EventKind::Position {
-                    vertical_rate_fpm, ..
-                },
-            ) = (second, &mut event.kind)
-            {
-                *vertical_rate_fpm = Some(-19_264);
-            }
             surveillance_event(&mut s, &event)?;
             surveillance_finish(&mut s, None)?;
         }
-        // One fast rate alone does not widen the bound.
-        assert_eq!(s.fast_rates.len(), 1);
-        assert_eq!(own_rate_bound_fpm(&s, 7, base + 3 * SECOND_NS), 0);
+        assert!(s.fast_rates.is_empty());
         // 9,000 ft away in a second with a rate of -19,264: the tracker gates the altitude.
         let time = base + 4 * SECOND_NS;
         surveillance_begin(&mut s, time)?;
@@ -9220,8 +9158,7 @@ mod tests {
             s.fast_rates.get(&7),
             Some(&FastRate {
                 source_ns: time,
-                rate_fpm: -19_264,
-                confirmed: true,
+                rate_fpm: -19_264
             })
         );
         assert_eq!(s.baro_seen[&7].source_ns, base + 3 * SECOND_NS);
@@ -9389,7 +9326,6 @@ mod tests {
             (before.ca_rows[0].vrate_fpm, before.ca_rows[0].bound_fpm),
             (-600.0, 0)
         );
-        keep_reported_rate(&mut s, 7, base + 29 * SECOND_NS, Some(-19_264));
         keep_reported_rate(&mut s, 7, base + 30 * SECOND_NS, Some(-19_264));
         let mut prepared = PreparedFrameRows {
             snapshot: output_new(1),
