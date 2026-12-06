@@ -41,8 +41,7 @@ use oa_scope_replay::frame::{
 };
 use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
 use oa_scope_replay::store::{
-    callsigns_len, callsigns_remove, callsigns_retain, callsigns_set, store_add_output,
-    store_drop_unused, store_finish, store_reset,
+    callsigns_remove, callsigns_set, store_add_output, store_drop_unused, store_finish, store_reset,
 };
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
@@ -448,8 +447,8 @@ pub struct Surveillance {
     tracks_dropped_in_outage: u64,
     baro_table_full: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
-    /// The callsign each displayed track last reported, as the scope's targets read it; kept
-    /// current by [`sync_scope_callsigns`] and not part of a checkpoint.
+    /// The callsign each track last reported, as the scope's targets read it: `track_callsigns`
+    /// as a table, kept with it by [`track_callsign_set`] and [`track_callsign_drop`].
     scope_callsigns: Callsigns,
     /// The altitude conformance memory of each track with an assigned or interim altitude, by
     /// address and never more than the profile's track capacity; an entry goes with its track, so
@@ -931,7 +930,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
         track_callsigns: source.track_callsigns.clone(),
-        scope_callsigns: Callsigns::default(),
+        scope_callsigns: source.scope_callsigns.clone(),
         alt_conform: source.alt_conform.clone(),
         alt_raised: source.alt_raised.clone(),
         notice_alt: source.notice_alt.clone(),
@@ -1720,17 +1719,22 @@ fn msaw_input_altitude_ft(predicted_ft: f32, measured_ft: i32) -> f32 {
 
 fn prune_track_callsigns(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns: i64) {
     let max_age_ns = s.tracker_drop_after_ns;
+    let table = &mut s.scope_callsigns;
     s.track_callsigns.retain(|address, evidence| {
-        let Ok(index) = tracks.binary_search_by_key(address, |track| track.address) else {
-            return false;
-        };
-        let Some(track) = tracks.get(index) else {
-            return false;
-        };
-        evidence.source_ns == track.newest_source_ns
-            && now_ns
-                .checked_sub(evidence.source_ns)
-                .is_some_and(|age| age >= 0 && age <= max_age_ns)
+        let kept = tracks
+            .binary_search_by_key(address, |track| track.address)
+            .ok()
+            .and_then(|index| tracks.get(index))
+            .is_some_and(|track| {
+                evidence.source_ns == track.newest_source_ns
+                    && now_ns
+                        .checked_sub(evidence.source_ns)
+                        .is_some_and(|age| age >= 0 && age <= max_age_ns)
+            });
+        if !kept {
+            callsigns_remove(table, *address);
+        }
+        kept
     });
 }
 
@@ -2950,6 +2954,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 s.first_reports.clear();
                 s.baro_seen.clear();
                 s.track_callsigns.clear();
+                s.scope_callsigns = Callsigns::default();
                 s.alt_conform.clear();
                 s.ground_transitions.clear();
             } else if after.started > before.started
@@ -2959,7 +2964,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 || after.refiltered > before.refiltered
             {
                 s.baro_seen.remove(&event.identity.aircraft_address);
-                s.track_callsigns.remove(&event.identity.aircraft_address);
+                track_callsign_drop(s, event.identity.aircraft_address);
                 s.alt_conform.remove(&event.identity.aircraft_address);
             }
             update_position_causality(
@@ -2991,11 +2996,12 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                             .get(&address)
                             .is_some_and(|prior| prior.callsign != callsign);
                         if conflicts {
-                            s.track_callsigns.remove(&address);
+                            track_callsign_drop(s, address);
                         } else if s.track_callsigns.len() < s.profile.max_tracks
                             || s.track_callsigns.contains_key(&address)
                         {
-                            s.track_callsigns.insert(
+                            track_callsign_set(
+                                s,
                                 address,
                                 TrackCallsignEvidence {
                                     callsign,
@@ -3004,7 +3010,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                             );
                         }
                     } else {
-                        s.track_callsigns.remove(&event.identity.aircraft_address);
+                        track_callsign_drop(s, event.identity.aircraft_address);
                     }
                 }
                 if let (Some(alt_ft), true) =
@@ -4409,28 +4415,22 @@ fn check_displayed_tracks_scan(
     Ok(())
 }
 
-/// Brings the scope's callsign table to what each track last reported: the callsign of the track's
-/// newest report, and none (so the block shows the address) when the track's newest report had
-/// none or the evidence is older than it, which is what a callsign the address stopped sending
-/// leaves behind. Allocates only for an address new to the table.
-fn sync_scope_callsigns(
-    table: &mut Callsigns,
-    evidence: &BTreeMap<u32, TrackCallsignEvidence>,
-    tracks: &[ObservedTrack],
-) {
-    for track in tracks {
-        match evidence
-            .get(&track.address)
-            .filter(|held| held.source_ns == track.newest_source_ns)
-        {
-            Some(held) => callsigns_set(table, track.address, held.source_ns, held.callsign),
-            None => callsigns_remove(table, track.address),
-        }
-    }
-    if callsigns_len(table) > tracks.len().saturating_mul(2).saturating_add(64) {
-        let live: std::collections::BTreeSet<u32> = tracks.iter().map(|t| t.address).collect();
-        callsigns_retain(table, |address| live.contains(&address));
-    }
+/// Holds `evidence` as the callsign of `address`, in the session's evidence and in the table the
+/// scope's targets read, so a block shows the callsign its address last reported.
+fn track_callsign_set(s: &mut Surveillance, address: u32, evidence: TrackCallsignEvidence) {
+    s.track_callsigns.insert(address, evidence);
+    callsigns_set(
+        &mut s.scope_callsigns,
+        address,
+        evidence.source_ns,
+        evidence.callsign,
+    );
+}
+
+/// Forgets the callsign of `address` from both: its block shows the address again.
+fn track_callsign_drop(s: &mut Surveillance, address: u32) {
+    s.track_callsigns.remove(&address);
+    callsigns_remove(&mut s.scope_callsigns, address);
 }
 
 /// The scope frame of the observed tracks: the targets of `store`, the safety layer, the
@@ -4443,7 +4443,6 @@ fn build_scope(
     ca_inhibited: &[u32],
 ) -> Result<oa_scope_replay::frame::FrameInfo, String> {
     let prepare_mark = stage_clock::enter(Stage::ScopePrepare);
-    sync_scope_callsigns(&mut s.scope_callsigns, &s.track_callsigns, context.tracks);
     let convert = replay_prepare(&mut s.scope, store, &s.scope_callsigns, context.time_ns);
     stage_clock::leave(prepare_mark);
     let marks_mark = stage_clock::enter(Stage::ScopeMarks);
@@ -12385,13 +12384,15 @@ mod tests {
         }
     }
 
-    // The scope's callsign table follows each track's newest report: its callsign while the newest
-    // report carried it, none (the block shows the address) when the evidence is older than the
-    // report or gone, so a callsign the address stopped sending does not stay on the block.
+    // The scope's callsign table follows the callsign each track last reported: set with the
+    // evidence, dropped with it (the report without a callsign, a conflicting one, the track gone
+    // or its evidence older than its newest report), so a callsign the address stopped sending does
+    // not stay on the block and the block shows the address again.
     // REQ: OA-REG-085
     #[test]
     fn the_scope_callsigns_follow_what_each_track_last_reported() {
         use oa_scope_replay::rows::callsign_at;
+        let mut s = new_surveillance();
         let track = |address: u32, newest_source_ns: i64| ObservedTrack {
             state_ns: 0,
             newest_source_ns,
@@ -12408,39 +12409,28 @@ mod tests {
             callsign: *callsign,
             source_ns,
         };
-        let mut evidence = BTreeMap::new();
-        evidence.insert(1, held(b"UAL123\0\0", 50));
-        evidence.insert(2, held(b"DAL9\0\0\0\0", 40));
-        let tracks = [track(1, 50), track(2, 60), track(3, 70)];
-        let mut table = Callsigns::default();
-        sync_scope_callsigns(&mut table, &evidence, &tracks);
-        let at = |table: &Callsigns, address| callsign_at(table, address, 100);
-        assert_eq!(at(&table, 1).callsign, *b"UAL123\0\0");
-        assert!(!at(&table, 1).conflict);
-        // Track 2's evidence is older than its newest report, track 3 has none.
-        assert_eq!(at(&table, 2).callsign, [0; 8]);
-        assert_eq!(at(&table, 3).callsign, [0; 8]);
-        // The callsign changes with the evidence, and goes when the evidence does.
-        evidence.insert(1, held(b"UAL456\0\0", 55));
-        sync_scope_callsigns(
-            &mut table,
-            &evidence,
-            &[track(1, 55), track(2, 60), track(3, 70)],
-        );
-        assert_eq!(at(&table, 1).callsign, *b"UAL456\0\0");
-        evidence.remove(&1);
-        sync_scope_callsigns(&mut table, &evidence, &[track(1, 56)]);
-        assert_eq!(at(&table, 1).callsign, [0; 8]);
-        assert_eq!(callsigns_len(&table), 0);
-        // Addresses that left the tracks are dropped once the table is well over their number.
-        for address in 100..200 {
-            evidence.insert(address, held(b"X1\0\0\0\0\0\0", 5));
-        }
-        let many: Vec<_> = (100..200).map(|a| track(a, 5)).collect();
-        sync_scope_callsigns(&mut table, &evidence, &many);
-        assert_eq!(callsigns_len(&table), 100);
-        sync_scope_callsigns(&mut table, &evidence, &[track(100, 5)]);
-        assert_eq!(callsigns_len(&table), 1);
+        let at = |s: &Surveillance, address| callsign_at(&s.scope_callsigns, address, 100);
+        track_callsign_set(&mut s, 1, held(b"UAL123\0\0", 50));
+        track_callsign_set(&mut s, 2, held(b"DAL9\0\0\0\0", 40));
+        assert_eq!(at(&s, 1).callsign, *b"UAL123\0\0");
+        assert!(!at(&s, 1).conflict);
+        assert_eq!(at(&s, 3).callsign, [0; 8]);
+        // A new callsign replaces the old one, and a report without one removes it.
+        track_callsign_set(&mut s, 1, held(b"UAL456\0\0", 55));
+        assert_eq!(at(&s, 1).callsign, *b"UAL456\0\0");
+        track_callsign_drop(&mut s, 1);
+        assert_eq!(at(&s, 1).callsign, [0; 8]);
+        assert!(!s.track_callsigns.contains_key(&1));
+        // Pruning drops the evidence older than the track's newest report, and the track that left.
+        s.tracker_drop_after_ns = 1_000;
+        track_callsign_set(&mut s, 1, held(b"UAL456\0\0", 55));
+        prune_track_callsigns(&mut s, &[track(1, 55), track(2, 60)], 60);
+        assert_eq!(at(&s, 1).callsign, *b"UAL456\0\0");
+        assert_eq!(at(&s, 2).callsign, [0; 8]);
+        assert!(!s.track_callsigns.contains_key(&2));
+        prune_track_callsigns(&mut s, &[track(2, 60)], 60);
+        assert_eq!(at(&s, 1).callsign, [0; 8]);
+        assert!(s.track_callsigns.is_empty());
     }
 
     /// The centred `CA <A>/<B>` labels on the connectors (the list rows are right aligned).
