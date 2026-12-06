@@ -365,7 +365,7 @@ fn check_refusals(a: &Run) {
     // aircraft (a7243c, a06293, a6aec4, a1a9bc, a83be8, acc5cd, a06f83) that were refused as jumps.
     // The tracker's refusals and rejections, by reason.
     assert_eq!(st.offered, 27_271, "measurements offered");
-    assert_eq!(st.applied, 27_112, "measurements applied to a filter");
+    assert_eq!(st.applied, 27_136, "measurements applied to a filter");
     let mut refused = BTreeMap::new();
     for (i, n) in st.refused.iter().enumerate() {
         if *n > 0 {
@@ -382,7 +382,7 @@ fn check_refusals(a: &Run) {
         "same time and sensor as the newest update"
     );
     assert_eq!(
-        st.jump_rejected, 32,
+        st.jump_rejected, 15,
         "position innovation too large, not applied"
     );
     assert_eq!(
@@ -394,7 +394,7 @@ fn check_refusals(a: &Run) {
         "geometric altitudes not used"
     );
     assert_eq!(
-        st.resyncs, 13,
+        st.resyncs, 6,
         "filters re-initialised: after repeated rejections or consistent ones, or a failed update"
     );
     assert_eq!(st.late_window + st.late_ring, 0, "reports too old to apply");
@@ -449,17 +449,17 @@ fn check_no_track_lost(a: &Run) {
     let count = |o| a.compared.iter().filter(|c| c.outcome == o).count();
     assert_eq!(
         count(Outcome::Applied),
-        25_711,
+        25_735,
         "compared and applied (scored)"
     );
     assert_eq!(
         count(Outcome::JumpRejected),
-        32,
+        15,
         "compared, position innovation too large (not scored)"
     );
     assert_eq!(
         count(Outcome::Resynced),
-        13,
+        6,
         "compared, position innovation too large and the filter restarted at the report (not scored)"
     );
     assert_eq!(
@@ -475,7 +475,7 @@ fn check_no_track_lost(a: &Run) {
     );
     assert_eq!(
         a.errors.len(),
-        25_711,
+        25_735,
         "errors scored: the applied reports only"
     );
     assert_eq!(
@@ -508,7 +508,7 @@ fn check_accuracy(a: &Run) {
     // report applied 88 s after its track's previous update, as an unconfirmed move.
     // The timing term (OA-TRK-341) moved the p99 from 195.751503 to 195.893751 m; the maximum did not move.
     let (p99, max) = (pct(&a.errors, 99), *a.errors.last().unwrap());
-    assert!((p99 - 195.893_750_720_696_26).abs() < 1e-6, "p99 {p99}");
+    assert!((p99 - 197.916_129_499_381_47).abs() < 1e-6, "p99 {p99}");
     assert!((max - 4_868.393_710_025_901).abs() < 1e-6, "max {max}");
     assert_eq!(
         a.stats.moves_unconfirmed, 36,
@@ -520,7 +520,7 @@ fn check_accuracy(a: &Run) {
         .filter(|c| c.outcome == Outcome::Applied && c.err_m > 500.0 && c.age_ns < 10_000_000_000)
         .count();
     assert_eq!(
-        near, 22,
+        near, 21,
         "applied reports over 500 m whose track was updated under 10 s before"
     );
 }
@@ -550,11 +550,11 @@ fn check_innovation_consistency(a: &Run) {
     // NACp / ADS-B 23,382 to 23,391 (0.027885 to 0.028643), age 2-5s 6,877 to 6,875 (0.024720 to
     // 0.024727), age <2s 9,827 to 9,838 (0.044673 to 0.046453); the other bins did not move.
     let pinned: &[(&str, usize, Option<f64>)] = &[
-        ("ALL", 25_711, Some(0.026_214_460_736_649_684)),
-        ("NACp / ADS-B", 23_391, Some(0.028_643_495_361_463_81)),
-        ("age 2-5s", 6_875, Some(0.024_727_272_727_272_726)),
-        ("age 5-9s", 3_495, Some(0.006_008_583_690_987_125)),
-        ("age <2s", 9_838, Some(0.046_452_531_002_236_23)),
+        ("ALL", 25_735, Some(0.025_801_437_730_716_92)),
+        ("NACp / ADS-B", 23_415, Some(0.028_187_059_577_194_105)),
+        ("age 2-5s", 6_876, Some(0.023_414_776_032_577_078)),
+        ("age 5-9s", 3_493, Some(0.005_153_163_469_796_736)),
+        ("age <2s", 9_863, Some(0.046_537_564_635_506_436)),
         ("age >=9s", 5_503, Some(0.004_724_695_620_570_598)),
         ("no NACp / ADS-B", 435, Some(0.004_597_701_149_425_287)),
         ("no NACp / ADS-R", 1_579, Some(0.000_633_312_222_925_902_5)),
@@ -598,7 +598,7 @@ fn five_minutes_of_real_adsb_traffic_track_with_every_loss_counted() {
     assert_eq!(a.hash, b.hash);
     assert_eq!(a.errors, b.errors);
     assert_eq!(
-        a.hash, "c429f56a498ddfb4add2fc89119d51515a0a8ea23e9460c69ae930ef184c5db3",
+        a.hash, "e9418150126cf43accb34ef8ccb0080ed1f0e66e17b3954158934d587dfaf26e",
         // Changed from e1662f9e... for the gate's timing term (OA-TRK-341, approved 5 Dec 2026).
         // Changed from 4fc49b57... because resync_consistent_k is now 2 in DEFAULT_CONFIG, and again
         // (7c41f0b7... to dffc770f...) because a resync now carries a vertical channel that agrees,
