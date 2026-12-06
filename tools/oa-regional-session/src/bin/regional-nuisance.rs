@@ -98,7 +98,10 @@ fn main() -> ExitCode {
 
 /// Reads lines of `addr_a addr_b first_cycle_s` (the addresses in hex).
 fn read_probes(path: &std::path::Path) -> Result<Vec<(u32, u32, i64)>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    oa_sealed::open(path)
+        .and_then(|mut file| std::io::Read::read_to_string(&mut file, &mut text))
+        .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let mut parts = line.split_whitespace();

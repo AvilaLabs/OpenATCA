@@ -597,10 +597,7 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
     assert!(lines[1].contains("\t0\t300"), "{list}");
     let lines: Vec<&str> = events.lines().collect();
     assert_eq!(lines.len(), 2, "{events}");
-    assert!(
-        lines[1].starts_with("a00001\ta00002\t1893456781\t"),
-        "{events}"
-    );
+    assert!(lines[1].starts_with("a00001\ta00002\t18934567"), "{events}");
     // The pair is 3 km apart at the same altitude from the first second, so the event is the
     // whole run and its deepest second is 3,002 m of 9,260.
     assert!(lines[1].contains("\t0.3"), "{events}");

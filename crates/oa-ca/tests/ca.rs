@@ -2568,6 +2568,21 @@ fn the_bounded_prediction_misses_vertically_by_the_rate_that_closes_most() {
     assert_eq!(p.v_miss_ft, 0.0);
     // No rate in the range loses separation: no prediction.
     assert!(predict_bounded(&hs, 7.0, (40_000.0, (-100.0, 100.0), 0.0), 300.0, 120.0).is_none());
+    // A separation known to 500 ft: 3,500 ft is 3,000 ft at nearest, and the closing rate of 10
+    // ft/s for 120 s leaves 1,800 ft, from either side.
+    let p = predict_bounded(&hs, 7.0, (3_500.0, (-10.0, 5.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_800.0);
+    let p = predict_bounded(&hs, 7.0, (-3_500.0, (-5.0, 10.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_800.0);
+    // Past the 500 ft by one foot more or less: 1,801 and 1,799 ft.
+    let p = predict_bounded(&hs, 7.0, (3_501.0, (-10.0, 5.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_801.0);
+    let p = predict_bounded(&hs, 7.0, (3_499.0, (-10.0, 5.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_799.0);
+    let p = predict_bounded(&hs, 7.0, (-3_501.0, (-5.0, 10.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_801.0);
+    let p = predict_bounded(&hs, 7.0, (-3_499.0, (-5.0, 10.0), 500.0), 2_000.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 1_799.0);
 }
 
 // REQ: OA-CA-064
@@ -2576,11 +2591,21 @@ fn an_altitude_known_only_to_its_age_widens_the_span_from_the_nearest_separation
     let ends = |dz: f64, moved: f64| {
         aged_vertical_span(dz, -10.0, 10.0, moved, 300.0, 120.0).map(|s| (s.lo, s.hi, s.now))
     };
-    // No age is the bounded span.
+    // No age is the bounded span, including an end before the look-ahead's.
+    for dz in [3_000.0, 0.0, 250.0, -250.0, -3_000.0] {
+        assert_eq!(
+            aged_vertical_span(dz, -10.0, 10.0, 0.0, 300.0, 120.0),
+            bounded_vertical_span(dz, -10.0, 10.0, 300.0, 120.0)
+        );
+    }
+    let opening = bounded_vertical_span(0.0, 5.0, 10.0, 300.0, 120.0);
+    assert_eq!(opening.map(|s| s.hi), Some(60.0));
     assert_eq!(
-        aged_vertical_span(3_000.0, -10.0, 10.0, 0.0, 300.0, 120.0),
-        bounded_vertical_span(3_000.0, -10.0, 10.0, 300.0, 120.0)
+        aged_vertical_span(0.0, 5.0, 10.0, 0.0, 300.0, 120.0),
+        opening
     );
+    // A little age ends the loss with the look-ahead.
+    assert_eq!(ends(0.0, 1.0), Some((0.0, 120.0, true)));
     // 3,000 ft apart that may have moved 2,000: 1,000 apart at nearest, 700 ft over the limit at 10
     // ft/s, 70 s, and in loss from then to the end whatever the separation turns out to be.
     assert_eq!(ends(3_000.0, 2_000.0), Some((70.0, 120.0, false)));

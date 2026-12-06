@@ -280,6 +280,11 @@ pub fn rate_bound(
     ))
 }
 
+/// The separation nearest level of those within `moved` feet either way of `dz`, signed like `dz`.
+fn nearest_level(dz: f64, moved: f64) -> f64 {
+    oa_math::max_f64(dz.abs() - moved, 0.0).copysign(dz)
+}
+
 /// [`bounded_vertical_span`] when the separation `dz` is itself only known to within `moved` feet
 /// either way (OA-CA-064): the union over the separations in that interval. The separation nearest
 /// level starts the loss first, and a separation that makes the loss start at the end of the
@@ -293,13 +298,7 @@ pub fn aged_vertical_span(
     v: f64,
     t_max: f64,
 ) -> Option<Span> {
-    let nearest = if dz > moved {
-        dz - moved
-    } else if dz < -moved {
-        dz + moved
-    } else {
-        0.0
-    };
+    let nearest = nearest_level(dz, moved);
     let base = bounded_vertical_span(nearest, dvz_lo, dvz_hi, v, t_max)?;
     if moved > 0.0 {
         Some(Span {
@@ -474,13 +473,7 @@ pub fn predict_bounded(
     let (dz_ft, range, moved_ft) = vertical;
     let vs = aged_vertical_span(dz_ft, range.0, range.1, moved_ft, v_eff_ft, t_max)?;
     let m = meet(hs, &vs)?;
-    let nearest = if dz_ft > moved_ft {
-        dz_ft - moved_ft
-    } else if dz_ft < -moved_ft {
-        dz_ft + moved_ft
-    } else {
-        0.0
-    };
+    let nearest = nearest_level(dz_ft, moved_ft);
     let best = if nearest >= 0.0 { range.0 } else { range.1 };
     Some(prediction_of(
         &m,
