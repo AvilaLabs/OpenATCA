@@ -119,6 +119,7 @@ fn arguments_from(
     let mut position = None;
     let mut route = RouteArgs::default();
     let mut crda = None;
+    let mut mci = None;
     let mut code_bank = None;
     let mut sua = None;
     // No count of arguments is kept: every flag is taken once (a repeat falls to the refusal arm),
@@ -189,6 +190,20 @@ fn arguments_from(
                 crda = Some(
                     oa_regional_session::crda_session::parse_config(&bytes)
                         .map_err(|e| CliError::Runtime(format!("{}: {e}", path.display())))?,
+                );
+            }
+            // The Mode C intruder alert config (OA-DSP-134). Nothing is drawn: the alerts are
+            // counted and the totals are in the run's report.
+            Some("--mci-config") if execute && mci.is_none() => {
+                let path = args.next().map(PathBuf::from).ok_or(CliError::Usage)?;
+                let bytes = oa_regional_session::cli::read_guarded(
+                    &path,
+                    oa_regional_session::mci_session::MAX_CONFIG_BYTES,
+                )
+                .map_err(CliError::Runtime)?;
+                mci = Some(
+                    oa_regional_session::mci_session::parse_config(&bytes)
+                        .map_err(CliError::Runtime)?,
                 );
             }
             // The facility's beacon code bank (OA-FLT-065). A refusal names its line and stops the
@@ -450,6 +465,7 @@ fn arguments_from(
     };
     options.route_conform = route.setup()?;
     options.crda = crda;
+    options.mci = mci;
     options.code_bank = code_bank;
     options.sua = sua;
     Ok(Arguments {
@@ -719,6 +735,7 @@ fn session_options_with_warmup_and_view(
         display: oa_regional_session::cli::DisplayOptions::default(),
         route_conform: None,
         crda: None,
+        mci: None,
         code_bank: None,
         sua: None,
     })

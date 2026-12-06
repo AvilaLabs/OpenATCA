@@ -31,6 +31,8 @@ const SECOND_NS: i64 = 1_000_000_000;
 pub const STOP: &str = "scale-clip: end of the requested window";
 /// The centre code the scale test gives its runtime; the clip is normalized under it.
 const CENTRE: [u8; 4] = *b"ZAU1";
+/// The code the recorded SFDPS gives the flights of the centre the clip run stands for.
+const FLIGHT_CENTRE: [u8; 4] = *b"ZAU\0";
 /// Distinct warning texts kept for the report.
 const MAX_WARNING_KINDS: usize = 24;
 /// Characters of a warning text kept as its key.
@@ -49,6 +51,11 @@ pub struct ClipArgs {
     pub range_nm: Option<u32>,
     /// The frame width and height in pixels, in place of the profile's own.
     pub size: Option<(u32, u32)>,
+    /// The Mode C intruder alert config file (`--mci-config`), read by the caller.
+    pub mci_config: Option<PathBuf>,
+    /// Recorded SFDPS files (`--sfdps`, repeatable) streamed with the clip, so tracks have flight
+    /// plans associated.
+    pub sfdps: Vec<PathBuf>,
 }
 
 fn clip_number(value: Option<String>, flag: &str) -> Result<i64, String> {
@@ -78,6 +85,14 @@ impl ClipArgs {
                         .push(clip_number(Some(part.to_string()), "--snap")?);
                 }
             }
+            "--mci-config" => {
+                self.mci_config = Some(PathBuf::from(
+                    rest.next().ok_or("--mci-config needs a path")?,
+                ))
+            }
+            "--sfdps" => self
+                .sfdps
+                .push(PathBuf::from(rest.next().ok_or("--sfdps needs a path")?)),
             "--view" => match rest.next().as_deref() {
                 Some("conus") => self.chicago = false,
                 Some("chicago") => self.chicago = true,
@@ -127,6 +142,8 @@ pub struct ClipConfig {
     pub heap: bool,
     /// Print the stage-time table after the report (`--stages`).
     pub stages: bool,
+    /// The Mode C intruder alert (OA-DSP-134): judged on every frame and reported, drawn nowhere.
+    pub mci: Option<crate::mci_session::MciConfig>,
 }
 
 /// Groups receipt-ordered events into one-second cutoffs and ticks the empty seconds between.
@@ -274,6 +291,8 @@ pub struct ClipRun {
     pub memory: Option<MemoryReport>,
     /// The by-mapping resident report, when `--heap` asked for it.
     pub heap: Option<String>,
+    /// The Mode C intruder alert's totals, when the run gave a config.
+    pub mci: Option<crate::mci_session::MciTotals>,
 }
 
 fn write_ppm(path: &Path, runtime: &RegionalRuntime) -> Result<(), String> {
@@ -453,7 +472,10 @@ pub fn run_clip_events(
     if let Some(nm) = config.range_nm {
         view.range_nm = f64::from(nm);
     }
-    let runtime = new_runtime(view, profile, config.msaw)?;
+    let mut runtime = new_runtime(view, profile, config.msaw)?;
+    if let Some(mci) = &config.mci {
+        crate::runtime::regional_enable_mci(&mut runtime, mci)?;
+    }
     if let Some(out) = &config.out {
         fs::create_dir_all(out).map_err(|e| e.to_string())?;
     }
@@ -495,6 +517,7 @@ pub fn run_clip_events(
         }
         None => None,
     };
+    let mci = crate::runtime::regional_mci_totals(&stepper.runtime).cloned();
     let totals = stepper.totals;
     let result = RunResult {
         config: RunConfig {
@@ -523,17 +546,41 @@ pub fn run_clip_events(
         summary,
         memory,
         heap,
+        mci,
     })
 }
 
 /// [`run_clip_events`] over a clip file read through the importer's normalizer.
-pub fn run_clip_file(config: &ClipConfig, clip: &Path) -> Result<ClipRun, String> {
-    let inputs = [StreamInput {
+pub fn run_clip_file(
+    config: &ClipConfig,
+    clip: &Path,
+    sfdps: &[PathBuf],
+) -> Result<ClipRun, String> {
+    let mut inputs = vec![StreamInput {
         source: RecordingSource::Adsb,
         path: clip.to_path_buf(),
     }];
+    inputs.extend(sfdps.iter().map(|path| StreamInput {
+        source: RecordingSource::Sfdps,
+        path: path.clone(),
+    }));
     run_clip_events(config, |sink| {
-        stream_normalized_events(&inputs, None, CENTRE, |event, _provenance| sink(event)).map(Some)
+        stream_normalized_events(&inputs, None, CENTRE, |mut event, _provenance| {
+            if event.source == crate::input::SourceKind::Flight {
+                // The recorded SFDPS carries every centre's copy of a flight under that centre's
+                // code; the runtime here is ZAU1, so only ZAU's flights are kept and are given its
+                // code. A feed-state row is about the whole feed and passes unchanged.
+                if matches!(event.kind, crate::input::EventKind::FeedState { .. }) {
+                    // unchanged
+                } else if event.centre == FLIGHT_CENTRE {
+                    event.centre = CENTRE;
+                } else {
+                    return Ok(());
+                }
+            }
+            sink(event)
+        })
+        .map(Some)
     })
 }
 
@@ -698,8 +745,12 @@ pub fn clip_report(run: &ClipRun, config: &ClipConfig) -> String {
 
 /// Runs the clip and returns its report, writing `frames.csv` beside the frames when `--out`
 /// is given.
-pub fn run_clip_report(config: &ClipConfig, clip: &Path) -> Result<String, String> {
-    let run = run_clip_file(config, clip)?;
+pub fn run_clip_report(
+    config: &ClipConfig,
+    clip: &Path,
+    sfdps: &[PathBuf],
+) -> Result<String, String> {
+    let run = run_clip_file(config, clip, sfdps)?;
     if let Some(out) = &config.out {
         let path = out.join("frames.csv");
         oa_sealed::refuse(&path).map_err(|e| format!("guarded output: {e}"))?;
@@ -715,6 +766,9 @@ pub fn run_clip_report(config: &ClipConfig, clip: &Path) -> Result<String, Strin
     }
     if let Some(heap) = &run.heap {
         text.push_str(heap);
+    }
+    if let Some(mci) = &run.mci {
+        text.push_str(&crate::mci_session::report(mci));
     }
     Ok(text)
 }
@@ -764,6 +818,7 @@ mod tests {
             memory: false,
             heap: false,
             stages: false,
+            mci: None,
         }
     }
 
@@ -1384,7 +1439,7 @@ mod tests {
         fs::write(&clip, bytes).unwrap();
         let mut with_out = config();
         with_out.out = Some(dir.join("out"));
-        let text = run_clip_report(&with_out, &clip).unwrap();
+        let text = run_clip_report(&with_out, &clip, &[]).unwrap();
         assert!(
             text.contains("== recorded clip: 5 cutoffs stepped (2 empty), 3 reports, view conus")
         );
@@ -1394,7 +1449,7 @@ mod tests {
         let csv = fs::read_to_string(dir.join("out").join("frames.csv")).unwrap();
         assert_eq!(csv.lines().count(), 6);
         assert!(csv.starts_with("second,reports,tracks,"));
-        assert!(run_clip_report(&config(), &dir.join("missing.clip")).is_err());
+        assert!(run_clip_report(&config(), &dir.join("missing.clip"), &[]).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

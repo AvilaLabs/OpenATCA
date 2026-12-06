@@ -6,6 +6,8 @@
 //! * [`crda`]: the converging-runway ghost: where an aircraft inside its own approach region
 //!   appears on the other approach of a pair.
 //! * [`in_trail`]: the leader, the gap and the separation state of each aircraft on one final.
+//! * [`mci`]: the Mode C intruder alert, a pair alert between a controlled track and an untracked
+//!   Mode C target, predicted by conflict alert's own solver.
 //!
 //! No function allocates or panics on any input, and nothing here reads a file, a clock or the
 //! network: the caller passes plain values in. Every region size, limit and offset is a value the
@@ -18,3 +20,4 @@ compile_error!("the core crates support 64-bit targets only, so that usize is 64
 
 pub mod crda;
 pub mod in_trail;
+pub mod mci;

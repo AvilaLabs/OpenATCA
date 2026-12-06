@@ -446,6 +446,14 @@ pub struct Surveillance {
     /// Addresses live when a declared outage's gap was accepted, until the resuming frame counts
     /// the ones the tracker dropped over the gap.
     outage_tracks: Option<Vec<u32>>,
+    /// A frame without surveillance keeps its rows in `withheld_rows` (the Mode C intruder alert
+    /// reads them whatever the mode shows). Not part of the frame, whose digests are pinned.
+    keep_withheld_rows: bool,
+    /// The buffers are kept between frames, and grow only to the most rows a frame has had, so a
+    /// lowered mode's frame allocates nothing for them once they have grown.
+    withheld_rows: (Vec<ObservedTrack>, Vec<u16>),
+    /// The last frame's rows are in `withheld_rows`.
+    withheld_held: bool,
     tracks_dropped_in_outage: u64,
     baro_table_full: u64,
     track_callsigns: BTreeMap<u32, TrackCallsignEvidence>,
@@ -964,6 +972,9 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         altitude_out_of_range: source.altitude_out_of_range,
         vertical_rate_out_of_range: source.vertical_rate_out_of_range,
         outage_tracks: source.outage_tracks.clone(),
+        keep_withheld_rows: source.keep_withheld_rows,
+        withheld_rows: (Vec::new(), Vec::new()),
+        withheld_held: false,
         tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
         track_callsigns: source.track_callsigns.clone(),
@@ -2065,6 +2076,9 @@ pub fn surveillance_new_with_profile_and_ca(
         altitude_out_of_range: 0,
         vertical_rate_out_of_range: 0,
         outage_tracks: None,
+        keep_withheld_rows: false,
+        withheld_rows: (Vec::new(), Vec::new()),
+        withheld_held: false,
         tracks_dropped_in_outage: 0,
         baro_table_full: 0,
         track_callsigns: BTreeMap::new(),
@@ -5379,6 +5393,28 @@ fn append_sua_outlines(s: &mut Surveillance) -> Result<(), String> {
     Ok(())
 }
 
+/// Has a frame without surveillance keep its rows, for a reader that needs them whatever the mode
+/// shows; they are read with `surveillance_withheld_rows` after the frame.
+pub(crate) fn surveillance_keep_withheld_rows(s: &mut Surveillance, keep: bool) {
+    s.keep_withheld_rows = keep;
+}
+
+/// The rows of the last frame that the mode withheld, when they were asked for.
+pub(crate) fn surveillance_withheld_rows(s: &Surveillance) -> Option<(&[ObservedTrack], &[u16])> {
+    s.withheld_held
+        .then_some((s.withheld_rows.0.as_slice(), s.withheld_rows.1.as_slice()))
+}
+
+/// Where the withheld rows' buffer is and how large it has grown, for the test that a frame in a
+/// lowered mode reuses it.
+#[cfg(test)]
+pub(crate) fn surveillance_withheld_buffer(s: &Surveillance) -> (usize, usize) {
+    (
+        s.withheld_rows.0.as_ptr() as usize,
+        s.withheld_rows.0.capacity(),
+    )
+}
+
 /// Sets this cutoff's ghosts and the status text. A run without a CRDA config ignores it. The
 /// label of a ghost is made when it is drawn, from the displayed target of its aircraft.
 pub(crate) fn surveillance_set_crda(s: &mut Surveillance, frame: &crate::crda_session::CrdaFrame) {
@@ -5899,7 +5935,16 @@ fn surveillance_finish_with_policy(
     let (low_quality_tracks, tentative_tracks) = quality_counts(s, &flags)?;
     s.completed = true;
     s.failed = false;
+    s.withheld_held = false;
     if !include_surveillance {
+        if s.keep_withheld_rows {
+            let (held_tracks, held_flags) = &mut s.withheld_rows;
+            held_tracks.clear();
+            held_tracks.extend_from_slice(&tracks);
+            held_flags.clear();
+            held_flags.extend_from_slice(&flags);
+            s.withheld_held = true;
+        }
         tracks.clear();
         flags.clear();
     }

@@ -40,6 +40,7 @@ fn options(route_conform: Option<RouteConformSetup>) -> RegionalSessionOptions {
         display: Default::default(),
         route_conform,
         crda: None,
+        mci: None,
         code_bank: None,
         sua: None,
     }

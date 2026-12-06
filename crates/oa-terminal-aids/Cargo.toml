@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 # Workspace crates, not outside dependencies (RULESET F1).
+oa-ca = { path = "../oa-ca" }
 oa-math = { path = "../oa-math" }
 
 [package.metadata.openatca]

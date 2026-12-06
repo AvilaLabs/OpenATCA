@@ -1375,6 +1375,51 @@ pub fn flight_views_for_address(
     }
 }
 
+/// The most flights the table holds, which bounds [`controlled_addresses`].
+pub fn controlled_capacity(driver: &FlightDriver) -> usize {
+    driver.capacity
+}
+
+/// The low byte of a controlled-address entry when the plan is departed; it is zero when active.
+pub const CLAIM_DEPARTED: u64 = 1;
+
+/// Collects into `out`, sorted, an entry for every flight that is controlled at `centre`: keyed by
+/// a GUFI, with an aircraft address that is not zero and not anonymous (above 24 bits), and with
+/// this centre's own view in the active or departed state. The entry is the address shifted up
+/// eight bits, with [`CLAIM_DEPARTED`] in the low byte for a departed plan. A proposed plan is not
+/// controlled (the aircraft is on the ground with a plan filed), and a view of another centre,
+/// whatever its state, counts for nothing: a flight handed off from this centre has its own view
+/// completed. An address appears once for every such flight, so two entries of one address are an
+/// ambiguous claim. One walk of the table and no view is built; nothing is counted in the driver.
+/// `out` is the caller's buffer: it grows only past the table's size, which it should be reserved
+/// for.
+pub fn controlled_addresses(driver: &FlightDriver, centre: [u8; 4], out: &mut Vec<u64>) {
+    out.clear();
+    for flight in &driver.table.flights {
+        if flight.key.kind != oa_flight::KEY_GUFI
+            || flight.address == 0
+            || flight.address > ICAO_ADDRESS_MAX
+        {
+            continue;
+        }
+        let Some(view) = flight
+            .views
+            .iter()
+            .take(usize::from(flight.n_views).min(MAX_VIEWS))
+            .find(|view| view.centre == centre)
+        else {
+            continue;
+        };
+        let entry = u64::from(flight.address) << 8;
+        match view.state {
+            oa_flight::ST_ACTIVE => out.push(entry),
+            oa_flight::ST_DEPARTED => out.push(entry | CLAIM_DEPARTED),
+            _ => {}
+        }
+    }
+    out.sort_unstable();
+}
+
 /// Looks up a GUFI by its full 128-bit value and freezes only the requested centre's current view.
 pub fn flight_view_for_gufi(
     driver: &mut FlightDriver,

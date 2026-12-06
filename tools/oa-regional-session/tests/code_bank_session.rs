@@ -29,6 +29,7 @@ fn options(code_bank: Option<CodeBankConfig>) -> RegionalSessionOptions {
         display: Default::default(),
         route_conform: None,
         crda: None,
+        mci: None,
         code_bank,
         sua: None,
     }
