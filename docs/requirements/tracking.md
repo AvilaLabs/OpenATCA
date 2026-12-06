@@ -838,7 +838,8 @@ This check is a library. No product binary runs it yet, and it never removes or 
     or 3 times the radar's 95% plot error at the plot's range (twice the larger of the range and cross-range
     standard deviations), whichever is larger; the plot is used only when the plot's own radar has no applied plot
     on that track (a radar that feeds a track gives no evidence of a second object on it). For a held plot the
-    track is the one it was held against. What is noted is the plot's offset from the track's predicted position
+    track is the one it was held against, and for a plot the association gave to a track and the tracker
+    rejected as a jump (`jump_rejected`) the track it was given to, with the same rule as for a held plot. What is noted is the plot's offset from the track's predicted position
     at the plot's time and the covariance of the offset (the plot's, the prediction's and twice the radar's
     registration bias at the plot). It counts toward a run of its radar when the offset is above 18.4 on that
     covariance (the plot lies apart from the prediction) and, after the first, the difference from the run's
@@ -880,7 +881,7 @@ This check is a library. No product binary runs it yet, and it never removes or 
   - **Counts.** `fusion_split_stats` counts onsets, evicted radar slots, tracks left without a record (at most
     4,096 are followed), sweeps of the table and freed plots: each plot of a radar's bucket that lies inside the coarse window of a track whose
     plots of that radar are left free, counted once however many such tracks it lies in. Off, or with `free_plots` unset,
-    that count stays 0. The rejected plots used (`reject_used_unassigned`, `reject_used_held`, of which
+    that count stays 0. The rejected plots used (`reject_used_unassigned`, `reject_used_held`, `reject_used_unapplied`, of which
     `reject_ended_runs` lay within reach and ended a run) and ignored (`reject_ignored_late`, `_invalid`,
     `_capacity`, `_addressed`, `_no_track_yet`, `_no_track`, `_lost_assignment`, `_other_track`, `_no_record`, `_unusable`,
     `_out_of_order`, `_table_full`, `_feeding`, `_search_cap`) and `reject_evidence_evicted` (a fifth radar's run taking the place of another's)
@@ -926,17 +927,54 @@ This check is a library. No product binary runs it yet, and it never removes or 
     new, 1,449 of 59,304 track-scans over the threshold old and new (486 of 60,464 with freeing, old and new). The
     per-track tag-alert report (old run 47566704095, new 47574488742): the pair 0.2 NM apart, near radars, has a
     tagged track in 1 of 100 runs (0 old); every other row is the same, with no tagged track.
-  - **True miss per cell (5 Dec 2026, run 47581462641).** The pair reports count, per cell and mode, the runs
-    with an aircraft hidden (fewer live tracks than aircraft at the end), those the flag never went up in, the
-    median time from hiding to the first flag, and the runs with nothing hidden the flag went up in. Flagging
-    only, seed set 0 (set 1 in brackets): near radars, pair 556 m, hidden 200 of 200, never flagged 0 [1], median
-    86 s; 926 m, hidden 39 of 200 [33], never flagged 36 [31], median 193 s [235 s] over 3 [2] flagged, and the flag
-    up in 50 of the 161 [47 of 167] runs with nothing hidden; 300 m, never flagged 199 of 200 [200]; 100 m and
-    200 m, never flagged 200 of 200. Far radars (7,8): 100 to 926 m, hidden 200 of 200 and never flagged 200 of
-    200 in both sets; 1852 m, never flagged 174 of 200 [171 of 198], median 157.5 s [169 s]; 2778 m, hidden 105
-    [112] of 200, never flagged 1 [0], median 98 s, flag up in 21 of 95 [20 of 88] runs with nothing hidden. Most
-    of the 53 flagged runs at 926 m near are runs in which both aircraft kept a track; the true miss there is 36
-    of 39 [31 of 33].
+  - **True miss per cell (5 Dec 2026).** The pair reports count, per cell and mode, two measures. An aircraft is
+    hidden at the end when the run has fewer live tracks than aircraft at its end. It is hidden transiently when 3
+    or more of its plots in a row (from its fifth scan) were not applied by the tracker to a key that took at
+    most 1 plot of the other aircraft in the 36 s up to it. For each, the reports give the runs hidden, those the
+    flag never went up in, and the runs not hidden the flag went up in; and, for the runs with nothing hidden at
+    the end, what the first flag sat on by the plots the tracker applied in the 36 s before it: one key holding
+    at least 2 plots of each aircraft (merged), an aircraft with no key holding 2 of its plots (untracked), each
+    aircraft held by a key of its own (own tracks), or neither clearly (unclear). Before the evidence of jump-rejected
+    plots (run 47591274060) and after (run 47591297878, and 47591503385 for the last line), flagging only, seed set
+    0 (set 1 in brackets):
+
+    | Cell | Hidden at the end | Never flagged, before | Never flagged, after | Hidden transiently | Never flagged, before | Never flagged, after | Flag in runs never hidden, before | Flag in runs never hidden, after |
+    |---|---|---|---|---|---|---|---|---|
+    | near 100 m, 200 m | 200 | 200 | 200 | 200 | 200 | 200 | none | none |
+    | near 300 m | 200 | 199 [200] | 199 [200] | 200 | 199 [200] | 199 [200] | none | none |
+    | near 556 m | 200 | 0 [1] | 0 [1] | 200 [199] | 0 | 0 | none [0 of 1] | none [0 of 1] |
+    | near 926 m | 39 [33] | 36 [31] | 0 [1] | 63 [57] | 45 [38] | 0 [1] | 35 of 137 [30 of 143] | 81 of 137 [72 of 143] |
+    | far 100 m to 926 m | 200 | 200 | 200 | 200 | 200 | 200 | none | none |
+    | far 1852 m | 200 [198] | 174 [171] | 174 [171] | 200 [198] | 174 [171] | 174 [171] | none [0 of 2] | none [0 of 2] |
+    | far 2778 m | 105 [112] | 1 [0] | 0 [0] | 130 [135] | 7 [3] | 5 [1] | 2 of 70 [0 of 65] | 16 of 70 [12 of 65] |
+
+    Median time from hiding to the first flag at the end-hidden runs: near 926 m 193 s [235 s] over 3 [2] flagged
+    before, 85 s [85 s] over 39 [32] after; near 556 m 86 s; far 1852 m 157.5 s [169 s]; far 2778 m 98 s. The
+    flag sat, in the 161 [167] runs of near 926 m with nothing hidden at the end (50 [47] flagged before, 105
+    [96] after), on own tracks in 50 [45], untracked in 0 [1], unclear in 0 [1] before and on merged 0, untracked 31 [24],
+    own tracks 58 [58], unclear 16 [14] after; at far 2778 m (95 [88] runs, 21 [20] flagged before, 36 [34] after)
+    on merged 17 [15], untracked 0 [1], own tracks 4 [3], unclear 0 [1] before and merged 17 [15], untracked 1 [1],
+    own tracks 18 [17], unclear 0 [1] after. The flagged output rows at near 926 m went from 169 of 90,316 (1.9
+    per 1000) [163 of 93,759] to 12,450 (137.9 per 1000) [10,372 (110.6 per 1000)]. For the own-tracks flags after
+    (run 47591503385): in the 36 s before the flag the other aircraft had a mean of 2.6 [2.7] plots applied on
+    another key and 0.3 [0.2] not applied on the flagged key.
+  - **Cause of the near 926 m miss (runs 47589174481, 47591297878).** In the near 926 m runs with an aircraft
+    hidden (seeds 9, 18 and 29 of set 0, among the 36 never flagged), one track holds the aircraft's plots of
+    one radar, and the other radar's plots (the other aircraft's, 926 m away) are assigned to that track by the
+    association and rejected as jumps by the tracker on each scan (offered 2, applied 1, `jump_rejected` 1 a
+    scan). The detector was told of applied plots only, and of plots no track took or that were held; a plot
+    the tracker rejected after assignment reached neither. The record of that track held the one radar's plots
+    (no slot for the other radar, or one of 1 to 3 plots), so the pair statistic, 87 for these two radars on
+    paper, was never computed, and the evidence held 1 to 3 plots. Giving the detector these plots as evidence
+    (as a held plot is) cuts the hidden runs never flagged from 36 [31] to 0 [1] of 39 [33] and, counting
+    transient hiding, from 45 [38] to 0 [1] of 63 [57].
+  - **Cost.** The same change raises flags in runs the transient measure says were never hidden, from 35 [30]
+    to 81 [72] of 137 [143] at near 926 m and from 2 [0] to 16 [12] of 70 [65] at far 2778 m, and the flagged
+    rows at near 926 m about 70-fold. The own-tracks flags rise about 3 scans after a run of 3 rejected plots (3
+    plots to make the run, 3 observations to raise), when the other aircraft already has its own track again. Lone
+    aircraft are unchanged (8 of 12,000 runs, 0.07%, run 47589676394, old 47574459309), the 300-target mixed
+    world still has no track flagged (run 47589686675), the planted pairs are unchanged (19 keys, 1,854 rows, run
+    47589697299), and the tag-alert report is unchanged (run 47589707205).
   - **Limit of detection by geometry.** The detector compares the fit of one radar's plots with the fit of
     another's, at the middle of their common span, on the sum of the two fits' covariances and the two radars'
     registration allowance (50 m and 0.05 degrees a radar). The expected statistic of two aircraft a distance
@@ -976,13 +1014,6 @@ This check is a library. No product binary runs it yet, and it never removes or 
     formation and a loss of separation when they do not. The requirement does not ask the detector to tell them
     apart; it says the flag may not rise for them, and the tag of a track that holds such a pair is the
     controller's to set.
-  - **Flags in runs with nothing hidden (run 47587804524).** Near radars, 926 m: 50 of 200 runs (seed set 0)
-    flagged with both aircraft tracked at the end. By the plots on the flagged key in the 60 s before the flag
-    (the assignment log), 18 held one plot of the other aircraft and 32 none; none held two or more of each.
-    The flagged track follows one aircraft, and the evidence is the other aircraft's plots, which no track
-    took (flags at 167 to 239 s); the flag is not on a merge. Far radars, 2778 m: 21 of 200 flagged with nothing
-    hidden, 20 held plots of both aircraft in the 60 s before the flag (19 with at least 2 of each) and 1 did
-    not: those are merges that later separated (flags at 119 to 131 s) and the flag was correct.
 - **OA-TRK-430** A tracker output table made with `output_new_with_meas` carries one more column, `meas_ns`, with one
   entry per row: the time of the newest measurement the tracker applied to the track when it wrote the row, taken
   from the track's own last-update time. A measurement the tracker refused (position gate, plausibility, a failed
