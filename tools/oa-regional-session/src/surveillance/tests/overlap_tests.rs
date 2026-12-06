@@ -248,6 +248,30 @@ fn final_monitor_markers(at: (i32, i32)) -> Vec<FinalMonitorMarker> {
 
 /// [`worst_scene`] under a position profile, with the tracks, flags and alerts the last frame
 /// decided, as text.
+/// The CA list of `pairs` drawn once on the session's scope, through a new scratch.
+fn render_ca_list_once(
+    s: &mut Surveillance,
+    proj: &Projection,
+    pairs: &[(oa_ca::Alert, CaPairState)],
+    names: &CaNames,
+) {
+    let scratch = &mut ListScratch::default();
+    render_ca_list_with(&mut s.scope.list, proj, pairs, names, 3, scratch, &s.sizes)
+        .expect("CA list");
+}
+
+/// The MSAW list of `entries` drawn once on the session's scope, through a new scratch.
+fn render_msaw_list_once(
+    s: &mut Surveillance,
+    proj: &Projection,
+    entries: &[MsawListEntry],
+    names: &CaNames,
+) {
+    let scratch = &mut ListScratch::default();
+    render_msaw_list_with(&mut s.scope.list, proj, entries, names, scratch, &s.sizes)
+        .expect("MSAW list");
+}
+
 fn worst_scene_with(
     w: u32,
     h: u32,
@@ -325,29 +349,12 @@ fn worst_scene_with(
     // The overlay base is where the control redraw starts over: it keeps these rows.
     s.overlay_base = None;
     let ca0 = s.scope.list.texts.x.len();
-    render_ca_list_with(
-        &mut s.scope.list,
-        &proj,
-        &pairs,
-        &names,
-        3,
-        &mut ListScratch::default(),
-        &s.sizes,
-    )
-    .expect("CA list");
+    render_ca_list_once(&mut s, &proj, &pairs, &names);
     let ca1 = s.scope.list.texts.x.len();
     let entries: Vec<MsawListEntry> = (0..12)
         .map(|i| entry(0x100 + i, MarkerState::Warning, true, MsawPlace::NoPosition))
         .collect();
-    render_msaw_list_with(
-        &mut s.scope.list,
-        &proj,
-        &entries,
-        &names,
-        &mut ListScratch::default(),
-        &s.sizes,
-    )
-    .expect("MSAW list");
+    render_msaw_list_once(&mut s, &proj, &entries, &names);
     let la1 = s.scope.list.texts.x.len();
     let (coast0, coast1) = draw_full_coast_list(&mut s);
     set_log_stopped_notice(&mut s, Some(9_999_999));
