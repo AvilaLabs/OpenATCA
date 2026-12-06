@@ -902,7 +902,9 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   moved on by its velocity, and the aircraft is interpolated between two ADS-B reports at most 10 s
   apart (none before the first or after the last). A track claims the nearest aircraft within
   2,778 m, within 1,000 ft when both have an altitude, and whose Mode 3/A code does not differ when
-  both have one; the nearest claimant is the primary track and the others are duplicates.
+  both have one; the nearest claimant is the primary track and the others are duplicates. An aircraft is scored only
+  while a radar plot lies within that gate and it moves at 25 m/s or more over 20 s, so a parked or
+  taxiing aircraft is not a missed track.
 - **OA-PPB-009** The measurement run uses the network fusion with registration off, the plots of
   every radar (not the ADS-B sensor) in time order a second at a time, and the ADS-B reports only
   when asked. It scores position error (median, 95th and 99th percentile, per radar by the plot a

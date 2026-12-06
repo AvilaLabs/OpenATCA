@@ -2131,7 +2131,7 @@
       "id": "OA-PPB-008",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
-      "register_clause": "A fused track is joined to an ADS-B aircraft by position and code together, never by code alone. At a scoring time (every 6 s) the track's state is its latest row at most 5 s old, moved on by its velocity, and the aircraft is interpolated between two ADS-B reports at most 10 s apart (none before the first or after the last). A track claims the nearest aircraft within 2,778 m, within 1,000 ft when both have an altitude, and whose Mode 3/A code does not differ when both have one; the nearest claimant is the primary track and the others are duplicates."
+      "register_clause": "A fused track is joined to an ADS-B aircraft by position and code together, never by code alone. At a scoring time (every 6 s) the track's state is its latest row at most 5 s old, moved on by its velocity, and the aircraft is interpolated between two ADS-B reports at most 10 s apart (none before the first or after the last). A track claims the nearest aircraft within 2,778 m, within 1,000 ft when both have an altitude, and whose Mode 3/A code does not differ when both have one; the nearest claimant is the primary track and the others are duplicates. An aircraft is scored only while a radar plot lies within that gate and it moves at 25 m/s or more over 20 s, so a parked or taxiing aircraft is not a missed track."
     },
     {
       "id": "OA-PPB-009",
