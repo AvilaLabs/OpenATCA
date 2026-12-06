@@ -2211,24 +2211,22 @@ fn time_obs_for(
     radar: usize,
     key: u32,
     row: &OutRow,
-    plot: &RadarPlot,
+    t_ns: i64,
+    z: &Residual,
 ) -> Option<TimeObs> {
-    let (g, s, st) = (f.geoms.get(radar)?, f.sites.get(radar)?, f.reg.get(radar)?);
-    let (full, _, _) = tracker_predict_checked(&f.tracker, key, plot.time_ns).ok()?;
+    let (g, st) = (f.geoms.get(radar)?, f.reg.get(radar)?);
+    let (full, _, _) = tracker_predict_checked(&f.tracker, key, t_ns).ok()?;
     let vel = [f64::from(full.vel_east_mps), f64::from(full.vel_north_mps)];
     if !(vel[0].is_finite() && vel[1].is_finite()) {
         return None;
     }
     reg_time_obs(
         g,
-        s,
-        plot,
+        z,
         f64::from(row.lat_e7) / 1.0e7,
         f64::from(row.lon_e7) / 1.0e7,
         row_height_m(row),
         vel,
-        cov_f64(row.pos_cov_m2),
-        f64::from(row.alt_var_ft2).max(0.0) * FT_M * FT_M,
         st.time_s,
     )
 }
@@ -2649,9 +2647,10 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
         }
         let eligible = f.cfg.registration && reg_eligible(f, p.addr, &row, p);
         let resid = eligible.then(|| residual_for(f, radar, &row, p)).flatten();
-        let tobs = (eligible && f.cfg.registration_time)
-            .then(|| time_obs_for(f, radar, p.addr, &row, p))
-            .flatten();
+        let tobs = resid
+            .as_ref()
+            .filter(|_| f.cfg.registration_time)
+            .and_then(|z| time_obs_for(f, radar, p.addr, &row, p.time_ns, z));
         hard.push((
             p.addr,
             cost,
@@ -3564,9 +3563,10 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         let resid = eligible
             .then(|| residual_for(f, radar, &info.row, p))
             .flatten();
-        let tobs = (eligible && f.cfg.registration_time)
-            .then(|| time_obs_for(f, radar, key, &info.row, p))
-            .flatten();
+        let tobs = resid
+            .as_ref()
+            .filter(|_| f.cfg.registration_time)
+            .and_then(|z| time_obs_for(f, radar, key, &info.row, p.time_ns, z));
         if let Some(d) = dec.get_mut(j) {
             *d = Decision {
                 kind: D_APPLY,
@@ -4118,28 +4118,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             };
             if !rs.plots.is_empty() {
                 if f.cfg.registration {
-                    for (j, dj) in rs.dec.iter().enumerate() {
-                        if let (Some(o), Some(p), Some(st)) =
-                            (dj.tobs, rs.plots.get(j), f.reg.get_mut(r))
-                        {
-                            reg_time_offer(st, p.time_ns, &o);
-                        }
-                        if let (Some(z), Some(p)) = (dj.resid, rs.plots.get(j)) {
-                            if let Some(st) = f.reg.get_mut(r) {
-                                // A time offset not yet removed would pass for a bias.
-                                if reg_time_settle(st) {
-                                    reg_offer(st, p.time_ns, dj.key, &z);
-                                } else {
-                                    st.building += 1;
-                                }
-                            }
-                        }
-                    }
-                    let t_last = rs.plots.last().map_or(0, |p| p.time_ns);
-                    if let Some(st) = f.reg.get_mut(r) {
-                        reg_time_apply(st, t_last);
-                    }
-                    publish_registration(f, r, t_last);
+                    offer_registration(f, r, &rs);
                 }
                 let share = f.init_work_left.checked_div(radars_left).unwrap_or(0);
                 let held_for_later_radars = f.init_work_left - share;
@@ -4153,6 +4132,31 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             }
         }
     }
+}
+
+/// Gives radar `r`'s estimator the residuals and time observations of its plots of the bucket,
+/// applies the time offset it has settled on, and publishes its audit sample.
+fn offer_registration(f: &mut Fusion, r: usize, rs: &RadarScratch) {
+    for (j, dj) in rs.dec.iter().enumerate() {
+        if let (Some(o), Some(p), Some(st)) = (dj.tobs, rs.plots.get(j), f.reg.get_mut(r)) {
+            reg_time_offer(st, p.time_ns, &o);
+        }
+        if let (Some(z), Some(p)) = (dj.resid, rs.plots.get(j)) {
+            if let Some(st) = f.reg.get_mut(r) {
+                // A time offset not yet removed would pass for a bias.
+                if reg_time_settle(st) {
+                    reg_offer(st, p.time_ns, dj.key, &z);
+                } else {
+                    st.building += 1;
+                }
+            }
+        }
+    }
+    let t_last = rs.plots.last().map_or(0, |p| p.time_ns);
+    if let Some(st) = f.reg.get_mut(r) {
+        reg_time_apply(st, t_last);
+    }
+    publish_registration(f, r, t_last);
 }
 
 /// Whether a radar-only track's Mode 3/A codes are being checked ([`crate::code_conflict`]).

@@ -522,30 +522,23 @@ pub struct TimeObs {
     pub v_az_radps: f32,
 }
 
-/// The time observation of `plot` against a reference at geodetic `(lat, lon, h_m)` moving at
-/// `vel` (east, north, m/s) with position covariance `cov` and height variance `var_h_m2`. The
-/// reference was taken at the plot's time as shifted by `applied_s` (the offset in use), so the
-/// offset is added back: the observation is of the offset itself, not of what is left of it.
-/// `None` for a reference slower than [`REG_TIME_MIN_SPEED_MPS`] or an observation that is not
-/// finite.
-// Ten plain inputs of one observation; a struct would only rename them.
-#[allow(clippy::too_many_arguments)]
+/// The time observation of a plot whose residual `z` ([`reg_residual`]) is against a reference
+/// at geodetic `(lat, lon, h_m)` moving at `vel` (east, north, m/s). The reference was taken at
+/// the plot's time as shifted by `applied_s` (the offset in use), so the offset is added back:
+/// the observation is of the offset itself, not of what is left of it. `None` for a reference
+/// slower than [`REG_TIME_MIN_SPEED_MPS`] or an observation that is not finite.
 pub fn reg_time_obs(
     g: &RadarGeom,
-    s: &RadarSite,
-    plot: &RadarPlot,
+    z: &Residual,
     lat_deg: f64,
     lon_deg: f64,
     h_m: f64,
     vel: [f64; 2],
-    cov: [f64; 3],
-    var_h_m2: f64,
     applied_s: f64,
 ) -> Option<TimeObs> {
     if vel[0] * vel[0] + vel[1] * vel[1] < REG_TIME_MIN_SPEED_MPS * REG_TIME_MIN_SPEED_MPS {
         return None;
     }
-    let z = reg_residual(g, s, plot, lat_deg, lon_deg, h_m, cov, var_h_m2);
     let (rho, az) = polar_of(g, lat_deg, lon_deg, h_m);
     let dh = h_m - g.height_m;
     let ground = oa_ieee::sqrt(oa_math::max_f64(rho * rho - dh * dh, 1.0));
@@ -2825,18 +2818,17 @@ mod tests {
             label: u32::MAX,
             mode_a: NONE_CODE,
         };
-        reg_time_obs(
+        let z = reg_residual(
             &g,
             &SITE,
             &plot,
             lat,
             at(applied_s),
             h,
-            [speed, 0.0],
             [25.0, 0.0, 25.0],
             100.0,
-            applied_s,
-        )
+        );
+        reg_time_obs(&g, &z, lat, at(applied_s), h, [speed, 0.0], applied_s)
     }
 
     // REQ: OA-TRK-444
@@ -3085,19 +3077,8 @@ mod tests {
                 label: u32::MAX,
                 mode_a: NONE_CODE,
             };
-            let o = reg_time_obs(
-                &g,
-                &SITE,
-                &plot,
-                alat,
-                alon,
-                h,
-                [ve, vn],
-                [25.0, 0.0, 25.0],
-                100.0,
-                r.time_s,
-            )
-            .unwrap();
+            let z = reg_residual(&g, &SITE, &plot, alat, alon, h, [25.0, 0.0, 25.0], 100.0);
+            let o = reg_time_obs(&g, &z, alat, alon, h, [ve, vn], r.time_s).unwrap();
             reg_time_offer(&mut r, t, &o);
             if k % 10 == 0 {
                 reg_time_apply(&mut r, t);
