@@ -876,6 +876,7 @@ fn decision_for(key: u32) -> Decision {
         how: HOW_ASSOC,
         m,
         resid: None,
+        tobs: None,
     }
 }
 

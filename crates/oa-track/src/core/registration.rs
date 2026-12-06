@@ -83,13 +83,17 @@
 
 use crate::core::fusion_params::{
     REG_AGREE_SIGMAS, REG_CUSUM_CLIP, REG_CUSUM_H, REG_CUSUM_K, REG_DEFAULT_SCAN_NS,
-    REG_GATE_SIGMAS, REG_LIMIT_AZ_DEG, REG_LIMIT_RANGE_M, REG_MIN_REFS, REG_PRIOR_SIGMA_AZ_DEG,
-    REG_PRIOR_SIGMA_RANGE_M, REG_Q_AZ_DEG2_PER_S, REG_Q_RANGE_M2_PER_S, REG_RATE_ARM_NS,
-    REG_RATE_ARM_SIGMA_AZ_DEG, REG_RATE_ARM_SIGMA_M, REG_RATE_LIMIT_AZ_DEG_PER_MIN,
-    REG_RATE_LIMIT_RANGE_M_PER_MIN, REG_RATE_WINDOW_NS, REG_REF_MEMORY, REG_REF_MIN_SAMPLES,
-    REG_REF_SLOTS, REG_REF_SLOTS_MAX, REG_REF_STALE_SCANS, REG_REF_WINDOW_NS, REG_STABLE_SCANS,
-    REG_STABLE_SIGMAS, REG_SUSPECT_BIRTHS, REG_SUSPECT_CLEAR_NS, REG_SUSPECT_CLEAR_RESIDUALS,
-    REG_SUSPECT_HOLD_NS, REG_SUSPECT_SIGMAS,
+    REG_GATE_SIGMAS, REG_LIMIT_AZ_DEG, REG_LIMIT_RANGE_M, REG_LIMIT_TIME_S, REG_MIN_REFS,
+    REG_PRIOR_SIGMA_AZ_DEG, REG_PRIOR_SIGMA_RANGE_M, REG_Q_AZ_DEG2_PER_S, REG_Q_RANGE_M2_PER_S,
+    REG_RATE_ARM_NS, REG_RATE_ARM_SIGMA_AZ_DEG, REG_RATE_ARM_SIGMA_M,
+    REG_RATE_LIMIT_AZ_DEG_PER_MIN, REG_RATE_LIMIT_RANGE_M_PER_MIN, REG_RATE_WINDOW_NS,
+    REG_REF_MEMORY, REG_REF_MIN_SAMPLES, REG_REF_SLOTS, REG_REF_SLOTS_MAX, REG_REF_STALE_SCANS,
+    REG_REF_WINDOW_NS, REG_STABLE_SCANS, REG_STABLE_SIGMAS, REG_SUSPECT_BIRTHS,
+    REG_SUSPECT_CLEAR_NS, REG_SUSPECT_CLEAR_RESIDUALS, REG_SUSPECT_HOLD_NS, REG_SUSPECT_SIGMAS,
+    REG_TIME_APPLY_SIGMA_S, REG_TIME_DEADBAND_S, REG_TIME_GATE_SIGMAS, REG_TIME_MAX_CHI2_DOF,
+    REG_TIME_MIN_AGE_NS, REG_TIME_MIN_SAMPLES, REG_TIME_MIN_SPEED_MPS, REG_TIME_PRIOR_SIGMA_S,
+    REG_TIME_RATE_S_PER_MIN, REG_TIME_RESTART_S, REG_TIME_TAU_NS, REG_WARN_AZ_DEG,
+    REG_WARN_RANGE_M, REG_WARN_TIME_S,
 };
 use crate::core::radar::{polar_of, Bias, RadarGeom, RadarPlot, RadarSite, FT_M};
 
@@ -230,6 +234,50 @@ pub struct RegState {
     cs_sum_a: f64,
     cs_var_r: f64,
     cs_var_a: f64,
+    /// The time offset applied to the radar's plots, seconds: the plot's position is where the
+    /// aircraft was at its stamp plus this (negative: the plot lags its stamp). Zero until the fit
+    /// below is sure of it ([`REG_TIME_APPLY_SIGMA_S`]), then bounded by [`REG_LIMIT_TIME_S`].
+    pub time_s: f64,
+    /// The fit's standard deviation of the offset at the last solve, seconds; infinite before the
+    /// first.
+    pub time_sigma_s: f64,
+    /// The fit's own offset at the last solve, before the rate limit and the bound, seconds (zero
+    /// before the first); the applied offset above moves towards it.
+    pub time_fit_s: f64,
+    /// The fit's own range and azimuth biases at the last solve, metres and degrees (not applied:
+    /// the range and azimuth filters above apply theirs; kept for the audit).
+    pub time_fit_range_m: f64,
+    pub time_fit_az_deg: f64,
+    /// Offsets held at the limit.
+    pub time_clamped: u64,
+    /// Offsets withheld or cut back by the rate limit.
+    pub time_rate_clipped: u64,
+    /// Times the offset was changed.
+    pub time_changes: u64,
+    /// Residuals the time fit refused (outside its gate).
+    pub time_rejected: u64,
+    /// A bias beyond the scope-warning bound is held ([`REG_WARN_TIME_S`], [`REG_WARN_RANGE_M`],
+    /// [`REG_WARN_AZ_DEG`]), and the times it was raised.
+    pub warn: bool,
+    pub warn_events: u64,
+    /// Solves refused because the model did not fit the residuals ([`REG_TIME_MAX_CHI2_DOF`]).
+    pub time_misfit: u64,
+    /// The offset the range and azimuth estimates were learned under, seconds, whether they were
+    /// cleared when the offset moved from it ([`REG_TIME_RESTART_S`]) and have not learned since,
+    /// and how many times they were.
+    pub time_learned_s: f64,
+    axes_cleared: bool,
+    pub time_restarts: u64,
+    /// The decayed normal equations of the fit: the upper triangle of the three-by-three matrix
+    /// without its zero (range, azimuth) entry, as a00, a02, a11, a12, a22, the right side b0,
+    /// b1, b2, the weight (the decayed count), the weighted sum of squares of the observations,
+    /// and the time they stand at, Unix ns.
+    ls: [f64; 10],
+    ls_t_ns: i64,
+    /// The time of the first residual the fit took, Unix ns.
+    ls_first_ns: i64,
+    /// The time of the last solve, Unix ns.
+    time_solved_ns: i64,
 }
 
 /// One published estimate. Plain data (A1); A7.2: cold struct (a log row).
@@ -245,6 +293,11 @@ pub struct RegSample {
     pub resets: u64,
     /// Residuals refused for disagreeing with the other references so far.
     pub inconsistent: u64,
+    /// The time offset applied to the radar's plots and the fit's standard deviation, seconds;
+    /// and whether a scope warning (a bias beyond its bound) is held.
+    pub time_s: f64,
+    pub time_sigma_s: f64,
+    pub warn: bool,
 }
 
 /// A residual of a plot against a reference position, with variances. Plain data (A1); A7.2:
@@ -311,6 +364,25 @@ pub fn reg_new_with(slots: usize, scan_ns: i64) -> RegState {
         cs_sum_a: 0.0,
         cs_var_r: 0.0,
         cs_var_a: 0.0,
+        time_s: 0.0,
+        time_sigma_s: f64::INFINITY,
+        time_fit_s: 0.0,
+        time_fit_range_m: 0.0,
+        time_fit_az_deg: 0.0,
+        time_clamped: 0,
+        time_rate_clipped: 0,
+        time_changes: 0,
+        time_rejected: 0,
+        time_misfit: 0,
+        time_learned_s: 0.0,
+        axes_cleared: false,
+        time_restarts: 0,
+        warn: false,
+        warn_events: 0,
+        ls: [0.0; 10],
+        ls_t_ns: i64::MIN,
+        ls_first_ns: i64::MIN,
+        time_solved_ns: i64::MIN,
     }
 }
 
@@ -335,6 +407,9 @@ pub fn reg_sample(r: &RegState, t_ns: i64) -> RegSample {
         used: r.used,
         resets: r.resets,
         inconsistent: r.inconsistent,
+        time_s: r.time_s,
+        time_sigma_s: r.time_sigma_s,
+        warn: r.warn,
     }
 }
 
@@ -430,6 +505,302 @@ pub fn reg_update(r: &mut RegState, t_ns: i64, z: &Residual) -> bool {
     r.az_deg = ca;
     r.used += 1;
     true
+}
+
+/// What one residual of an eligible reference says about the radar's time offset: the plot's offset
+/// from the reference at the plot's own uncorrected stamp, along the radial direction (horizontal
+/// metres) and the tangential one (radians of azimuth), with their variances, and the reference's
+/// speed along the same two (metres a second and radians of azimuth a second). The azimuth is
+/// kept as an angle because the radar's azimuth bias is one. Plain data (A1); A7.2: transient.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimeObs {
+    pub radial_m: f32,
+    pub var_radial_m2: f32,
+    pub az_rad: f32,
+    pub var_az_rad2: f32,
+    pub v_radial_mps: f32,
+    pub v_az_radps: f32,
+}
+
+/// The time observation of `plot` against a reference at geodetic `(lat, lon, h_m)` moving at
+/// `vel` (east, north, m/s) with position covariance `cov` and height variance `var_h_m2`. The
+/// reference was taken at the plot's time as shifted by `applied_s` (the offset in use), so the
+/// offset is added back: the observation is of the offset itself, not of what is left of it.
+/// `None` for a reference slower than [`REG_TIME_MIN_SPEED_MPS`] or an observation that is not
+/// finite.
+// Ten plain inputs of one observation; a struct would only rename them.
+#[allow(clippy::too_many_arguments)]
+pub fn reg_time_obs(
+    g: &RadarGeom,
+    s: &RadarSite,
+    plot: &RadarPlot,
+    lat_deg: f64,
+    lon_deg: f64,
+    h_m: f64,
+    vel: [f64; 2],
+    cov: [f64; 3],
+    var_h_m2: f64,
+    applied_s: f64,
+) -> Option<TimeObs> {
+    if vel[0] * vel[0] + vel[1] * vel[1] < REG_TIME_MIN_SPEED_MPS * REG_TIME_MIN_SPEED_MPS {
+        return None;
+    }
+    let z = reg_residual(g, s, plot, lat_deg, lon_deg, h_m, cov, var_h_m2);
+    let (rho, az) = polar_of(g, lat_deg, lon_deg, h_m);
+    let dh = h_m - g.height_m;
+    let ground = oa_ieee::sqrt(oa_math::max_f64(rho * rho - dh * dh, 1.0));
+    let cos_e = oa_math::clamp_f64(ground / rho, 0.05, 1.0);
+    let (st, ct) = oa_math::sin_cos(az.to_radians());
+    let (v_r, v_t) = (vel[0] * st + vel[1] * ct, vel[0] * ct - vel[1] * st);
+    let rad = core::f64::consts::PI / 180.0;
+    let v_az = v_t / ground;
+    let (radial, az_rad) = (
+        z.range_m / cos_e + v_r * applied_s,
+        z.az_deg * rad + v_az * applied_s,
+    );
+    let (var_r, var_t) = (z.var_range_m2 / (cos_e * cos_e), z.var_az_deg2 * rad * rad);
+    let ok = radial.is_finite()
+        && az_rad.is_finite()
+        && v_az.is_finite()
+        && var_r.is_finite()
+        && var_t.is_finite()
+        && var_r > 0.0
+        && var_t > 0.0;
+    ok.then_some(TimeObs {
+        radial_m: radial as f32,
+        var_radial_m2: var_r as f32,
+        az_rad: az_rad as f32,
+        var_az_rad2: var_t as f32,
+        v_radial_mps: v_r as f32,
+        v_az_radps: v_az as f32,
+    })
+}
+
+/// The fit of the decayed normal equations. The three unknowns are the range and azimuth biases
+/// of the radar and its time offset, the model of an observation `radial = b_r + v_r L`,
+/// `az = b_a + v_a L` (the plot is where the aircraft was `L` seconds from its stamp), each
+/// weighted by its variance, with a prior on each unknown. The two biases are eliminated in
+/// closed form.
+#[derive(Debug, Clone, Copy)]
+struct TimeFit {
+    /// The offset, seconds, and its standard deviation.
+    l: f64,
+    sigma: f64,
+    /// The range bias, metres, and the azimuth bias, radians.
+    range_m: f64,
+    az_rad: f64,
+    /// The weighted squared misfit per degree of freedom: about 1 when the model fits, and much
+    /// more when the references disagree on a common displacement.
+    chi2_dof: f64,
+}
+
+fn time_fit(r: &RegState) -> Option<TimeFit> {
+    let [a00, a02, a11, a12, a22, b0, b1, b2, n, sq] = r.ls;
+    let (p0, p1, p2) = (
+        1.0 / (REG_PRIOR_SIGMA_RANGE_M * REG_PRIOR_SIGMA_RANGE_M),
+        1.0 / (REG_PRIOR_SIGMA_AZ_DEG.to_radians() * REG_PRIOR_SIGMA_AZ_DEG.to_radians()),
+        1.0 / (REG_TIME_PRIOR_SIGMA_S * REG_TIME_PRIOR_SIGMA_S),
+    );
+    let (d0, d1) = (a00 + p0, a11 + p1);
+    let schur = a22 + p2 - a02 * a02 / d0 - a12 * a12 / d1;
+    let rhs = b2 - a02 * b0 / d0 - a12 * b1 / d1;
+    if !(schur.is_finite() && schur > 0.0 && rhs.is_finite()) {
+        return None;
+    }
+    let l = rhs / schur;
+    let (br, ba) = ((b0 - a02 * l) / d0, (b1 - a12 * l) / d1);
+    let dof = 2.0 * n - 3.0;
+    let chi2 = oa_math::max_f64(sq - (b0 * br + b1 * ba + b2 * l), 0.0);
+    Some(TimeFit {
+        l,
+        sigma: oa_ieee::sqrt(1.0 / schur),
+        range_m: br,
+        az_rad: ba,
+        chi2_dof: if dof > 0.0 { chi2 / dof } else { 0.0 },
+    })
+}
+
+/// Offers one time observation at `t_ns`: it enters the fit unless it lies beyond
+/// [`REG_TIME_GATE_SIGMAS`] of the fit's own last solution (a wrong association). The fit's sums
+/// decay with [`REG_TIME_TAU_NS`].
+pub fn reg_time_offer(r: &mut RegState, t_ns: i64, o: &TimeObs) {
+    if r.ls_t_ns != i64::MIN && t_ns > r.ls_t_ns {
+        let k = oa_math::exp(-((t_ns - r.ls_t_ns) as f64) / REG_TIME_TAU_NS as f64);
+        for x in &mut r.ls {
+            *x *= k;
+        }
+    }
+    if r.ls_t_ns == i64::MIN || t_ns > r.ls_t_ns {
+        r.ls_t_ns = t_ns;
+    }
+    if r.ls_first_ns == i64::MIN {
+        r.ls_first_ns = t_ns;
+    }
+    let (zr, zt) = (f64::from(o.radial_m), f64::from(o.az_rad));
+    let (vr, vt) = (f64::from(o.v_radial_mps), f64::from(o.v_az_radps));
+    let (wr, wt) = (
+        1.0 / f64::from(o.var_radial_m2),
+        1.0 / f64::from(o.var_az_rad2),
+    );
+    if r.ls[8] >= REG_TIME_MIN_SAMPLES {
+        if let Some(fit) = time_fit(r) {
+            let (er, et) = (zr - fit.range_m - vr * fit.l, zt - fit.az_rad - vt * fit.l);
+            if er * er * wr > REG_TIME_GATE_SIGMAS * REG_TIME_GATE_SIGMAS
+                || et * et * wt > REG_TIME_GATE_SIGMAS * REG_TIME_GATE_SIGMAS
+            {
+                r.time_rejected += 1;
+                return;
+            }
+        }
+    }
+    r.ls[0] += wr;
+    r.ls[1] += wr * vr;
+    r.ls[2] += wt;
+    r.ls[3] += wt * vt;
+    r.ls[4] += wr * vr * vr + wt * vt * vt;
+    r.ls[5] += wr * zr;
+    r.ls[6] += wt * zt;
+    r.ls[7] += wr * vr * zr + wt * vt * zt;
+    r.ls[8] += 1.0;
+    r.ls[9] += wr * zr * zr + wt * zt * zt;
+}
+
+/// The offset the fit asks for, held to [`REG_LIMIT_TIME_S`].
+fn time_capped(l: f64) -> f64 {
+    oa_math::clamp_f64(l, -REG_LIMIT_TIME_S, REG_LIMIT_TIME_S)
+}
+
+/// The offset the applied one moves to: the fit's, bounded, in whole steps of
+/// [`REG_TIME_DEADBAND_S`] (a sixteenth of a second), so a fit that wanders by noise leaves the
+/// offset at zero and the audit record quiet.
+fn time_target(l: f64) -> f64 {
+    (time_capped(l) / REG_TIME_DEADBAND_S).round() * REG_TIME_DEADBAND_S
+}
+
+/// Whether the fit holds a time offset, with enough residuals and a fit that is steady and
+/// sound, that the offset in use has not yet reached. The range and azimuth estimates take no
+/// residual then: each still holds the aircraft's speed times the offset not yet removed, which
+/// the two filters would take for a bias. It is not about the fit's age: a fit the offset of
+/// which is noise leaves this false, so a radar without an offset learns as before.
+pub fn reg_time_pending(r: &RegState) -> bool {
+    time_pending_fit(r).is_some()
+}
+
+/// The fit's offset while it is [pending](reg_time_pending): sound and a full step
+/// ([`REG_TIME_DEADBAND_S`]) or more from the one in use.
+fn time_pending_fit(r: &RegState) -> Option<f64> {
+    let fit = time_fit(r)?;
+    (r.ls[8] >= REG_TIME_MIN_SAMPLES
+        && fit.sigma <= REG_TIME_APPLY_SIGMA_S
+        && fit.chi2_dof <= REG_TIME_MAX_CHI2_DOF
+        && (time_capped(fit.l) - r.time_s).abs() > REG_TIME_DEADBAND_S)
+        .then_some(fit.l)
+}
+
+/// Whether the range and azimuth estimates may take residuals now, the gate of their offers. Not
+/// while the offset is [pending](reg_time_pending). When it first is, and the offset the fit asks
+/// for is [`REG_TIME_RESTART_S`] or more from the one the estimates were learned under, they are
+/// cleared (they hold the aircraft's speed times the old error as a bias), counted in
+/// [`RegState::time_restarts`]; and once it has settled they are learned under the offset in use.
+pub fn reg_time_settle(r: &mut RegState) -> bool {
+    if let Some(l) = time_pending_fit(r) {
+        if !r.axes_cleared && (time_capped(l) - r.time_learned_s).abs() >= REG_TIME_RESTART_S {
+            restart_axes(r);
+            r.axes_cleared = true;
+            r.time_restarts += 1;
+        }
+        return false;
+    }
+    if r.axes_cleared || (r.time_s - r.time_learned_s).abs() >= REG_TIME_RESTART_S {
+        if !r.axes_cleared {
+            restart_axes(r);
+            r.time_restarts += 1;
+        }
+        r.axes_cleared = false;
+        r.time_learned_s = r.time_s;
+    }
+    true
+}
+
+/// Puts the range and azimuth estimates back at their prior with no references, as a new radar's:
+/// the counters and the time fit stay.
+fn restart_axes(r: &mut RegState) {
+    r.range_m = 0.0;
+    r.var_range_m2 = REG_PRIOR_SIGMA_RANGE_M * REG_PRIOR_SIGMA_RANGE_M;
+    r.az_deg = 0.0;
+    r.var_az_deg2 = REG_PRIOR_SIGMA_AZ_DEG * REG_PRIOR_SIGMA_AZ_DEG;
+    r.suspect = false;
+    r.births = [i64::MIN; REG_SUSPECT_BIRTHS];
+    r.quiet_ns = i64::MIN;
+    (r.sup_n, r.sup_mean_r, r.sup_m2_r) = (0, 0.0, 0.0);
+    (r.sup_mean_a, r.sup_m2_a, r.sup_var_r, r.sup_var_a) = (0.0, 0.0, 0.0, 0.0);
+    r.anchor = None;
+    r.limited_until_ns = i64::MIN;
+    r.in_use_ns = i64::MIN;
+    r.rate_t_ns = i64::MIN;
+    (r.rate0_range_m, r.rate0_az_deg) = (0.0, 0.0);
+    r.refs.fill(EMPTY_REF);
+    r.cs_r = Cusum { pos: 0.0, neg: 0.0 };
+    r.cs_a = Cusum { pos: 0.0, neg: 0.0 };
+    (r.cs_n, r.cs_sum_r, r.cs_sum_a, r.cs_var_r, r.cs_var_a) = (0, 0.0, 0.0, 0.0, 0.0);
+}
+
+/// Solves the fit at `t_ns` and moves the applied offset towards it: only when the fit holds
+/// [`REG_TIME_MIN_SAMPLES`] residuals and its standard deviation is within
+/// [`REG_TIME_APPLY_SIGMA_S`], at most [`REG_TIME_RATE_S_PER_MIN`] a minute, never beyond
+/// [`REG_LIMIT_TIME_S`]. Raises the scope warning when a bias is beyond its bound. Returns whether
+/// the applied offset changed.
+pub fn reg_time_apply(r: &mut RegState, t_ns: i64) -> bool {
+    let dt_s = if r.time_solved_ns == i64::MIN || t_ns <= r.time_solved_ns {
+        0.0
+    } else {
+        (t_ns - r.time_solved_ns) as f64 / 1.0e9
+    };
+    if r.time_solved_ns == i64::MIN || t_ns > r.time_solved_ns {
+        r.time_solved_ns = t_ns;
+    }
+    let mut changed = false;
+    let mut fit_time = None;
+    if let Some(fit) = time_fit(r) {
+        let l = fit.l;
+        r.time_sigma_s = fit.sigma;
+        r.time_fit_s = l;
+        r.time_fit_range_m = fit.range_m;
+        r.time_fit_az_deg = fit.az_rad.to_degrees();
+        let aged =
+            r.ls_first_ns != i64::MIN && t_ns.saturating_sub(r.ls_first_ns) >= REG_TIME_MIN_AGE_NS;
+        let sure = aged && r.ls[8] >= REG_TIME_MIN_SAMPLES && fit.sigma <= REG_TIME_APPLY_SIGMA_S;
+        let fits = fit.chi2_dof <= REG_TIME_MAX_CHI2_DOF;
+        r.time_misfit += u64::from(sure && !fits);
+        if sure && fits {
+            fit_time = Some(l);
+            r.time_clamped += u64::from(time_capped(l) != l);
+            let target = time_target(l);
+            let diff = target - r.time_s;
+            if diff != 0.0 {
+                let step = REG_TIME_RATE_S_PER_MIN * dt_s / 60.0;
+                let moved = oa_math::clamp_f64(diff, -step, step);
+                // The first solve has no time behind it to move in: not a cut.
+                r.time_rate_clipped += u64::from(dt_s > 0.0 && moved != diff);
+                if moved != 0.0 {
+                    r.time_s += moved;
+                    r.time_changes += 1;
+                    changed = true;
+                }
+            }
+        }
+    }
+    let warn = r.range_m.abs() >= REG_WARN_RANGE_M
+        || r.az_deg.abs() >= REG_WARN_AZ_DEG
+        || fit_time.is_some_and(|l| l.abs() >= REG_WARN_TIME_S);
+    r.warn_events += u64::from(warn && !r.warn);
+    r.warn = warn;
+    changed
+}
+
+/// The shift to give the stamp of each plot of the radar, ns: the applied offset.
+pub fn reg_time_shift_ns(r: &RegState) -> i64 {
+    (r.time_s * 1.0e9).round() as i64
 }
 
 /// What [`reg_offer`] did with a residual.
@@ -2407,5 +2778,347 @@ mod tests {
         r.range_m = 900.0;
         rate_limit(&mut r, &before, t);
         assert_eq!(r.range_m, 900.0);
+    }
+
+    // ---- the time offset (OA-TRK-444) ----
+
+    /// A fit holding only a time observation: weight `x` on the time unknown (the zeros keep the
+    /// two biases out of it), a right side that makes the offset `l`, and `n` residuals. With the
+    /// prior of 2 s (a quarter in precision) `x = 63.75` makes the standard deviation exactly 0.125.
+    fn time_fit_of(x: f64, l: f64, n: f64) -> RegState {
+        let mut r = reg_new();
+        let schur = x + 1.0 / (REG_TIME_PRIOR_SIGMA_S * REG_TIME_PRIOR_SIGMA_S);
+        // The squares sum to what the offset alone explains, so the fit has no misfit.
+        r.ls = [0.0, 0.0, 0.0, 0.0, x, 0.0, 0.0, l * schur, n, l * l * schur];
+        // Old enough at time zero, to the nanosecond.
+        r.ls_first_ns = -REG_TIME_MIN_AGE_NS;
+        r
+    }
+
+    /// An observation of unit variances.
+    fn obs(radial: f32, az: f32, v_r: f32, v_a: f32) -> TimeObs {
+        TimeObs {
+            radial_m: radial,
+            var_radial_m2: 1.0,
+            az_rad: az,
+            var_az_rad2: 1.0,
+            v_radial_mps: v_r,
+            v_az_radps: v_a,
+        }
+    }
+
+    /// The observation of a plot of an aircraft flying east at `speed`, placed where it was
+    /// `lag_s` seconds from its stamp, against the reference at its position `applied_s` from the
+    /// stamp (the offset in use), with that offset given.
+    fn lag_obs(speed: f64, lag_s: f64, applied_s: f64) -> Option<TimeObs> {
+        let g = radar_geom(&SITE);
+        let (lat, lon, h) = (41.5f64, -87.0f64, 9_000.0f64);
+        let m_per_deg = 111_320.0 * oa_math::cos(lat.to_radians());
+        let at = |s: f64| lon + speed * s / m_per_deg;
+        let (rho, az) = polar_of(&g, lat, at(lag_s), h);
+        let plot = RadarPlot {
+            time_ns: 0,
+            range_m: rho,
+            az_deg: az,
+            alt_ft: 0,
+            addr: u32::MAX,
+            label: u32::MAX,
+            mode_a: NONE_CODE,
+        };
+        reg_time_obs(
+            &g,
+            &SITE,
+            &plot,
+            lat,
+            at(applied_s),
+            h,
+            [speed, 0.0],
+            [25.0, 0.0, 25.0],
+            100.0,
+            applied_s,
+        )
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn a_reference_slower_than_fifty_metres_a_second_gives_no_time_observation() {
+        assert!(lag_obs(50.0, -1.0, 0.0).is_some());
+        assert!(lag_obs(49.99, -1.0, 0.0).is_none());
+        assert!(lag_obs(0.0, -1.0, 0.0).is_none());
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_observation_is_of_the_offset_itself_whether_or_not_it_is_in_use() {
+        // The plot is 1 s behind the stamp: it is 100 m west of the reference's stamped position.
+        // The residual along the aircraft's track is the speed times the lag, with the sign of the
+        // lag, in the radial and the tangential direction alike.
+        for applied in [0.0, -1.0, -0.4] {
+            let o = lag_obs(100.0, -1.0, applied).unwrap();
+            assert!(
+                (f64::from(o.radial_m) + f64::from(o.v_radial_mps)).abs() < 1.0,
+                "applied {applied}: {o:?}"
+            );
+            assert!(
+                (f64::from(o.az_rad) + f64::from(o.v_az_radps)).abs() < 6.0e-5,
+                "applied {applied}: {o:?}"
+            );
+            assert!(o.v_radial_mps.abs() > 1.0 && o.v_az_radps.abs() > 1.0e-4);
+        }
+        // A lead is the opposite sign.
+        let o = lag_obs(100.0, 1.0, 0.0).unwrap();
+        assert!((f64::from(o.radial_m) - f64::from(o.v_radial_mps)).abs() < 1.0);
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_offset_is_applied_only_at_the_sample_and_precision_bounds() {
+        let applied = |x: f64, n: f64| {
+            let mut r = time_fit_of(x, -1.0, n);
+            reg_time_apply(&mut r, 0);
+            reg_time_apply(&mut r, 60 * NS_PER_S);
+            r.time_s
+        };
+        // The least residuals and a standard deviation of exactly 0.125 s: applied, 0.5 s in a minute.
+        assert_eq!(applied(63.75, REG_TIME_MIN_SAMPLES), -0.5);
+        // One residual fewer, or a standard deviation just over 0.125 s: not applied.
+        assert_eq!(applied(63.75, (REG_TIME_MIN_SAMPLES - 1.0)), 0.0);
+        assert_eq!(applied(63.74, REG_TIME_MIN_SAMPLES), 0.0);
+        let mut r = time_fit_of(63.74, -1.0, REG_TIME_MIN_SAMPLES);
+        reg_time_apply(&mut r, 0);
+        assert!(r.time_sigma_s > REG_TIME_APPLY_SIGMA_S);
+        assert!((r.time_fit_s + 1.0).abs() < 0.01);
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_offset_is_applied_only_once_the_fit_is_five_minutes_old() {
+        let changes = |at_ns: i64| {
+            let mut r = time_fit_of(63.75, -1.0, REG_TIME_MIN_SAMPLES);
+            r.ls_first_ns = 0;
+            reg_time_apply(&mut r, at_ns - 1);
+            reg_time_apply(&mut r, at_ns);
+            r.time_changes
+        };
+        assert_eq!(changes(REG_TIME_MIN_AGE_NS), 1);
+        assert_eq!(changes(REG_TIME_MIN_AGE_NS - 1), 0);
+        // A fit that has taken nothing is never old.
+        let mut r = reg_new();
+        r.ls = [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            63.75,
+            0.0,
+            0.0,
+            -64.0,
+            REG_TIME_MIN_SAMPLES,
+            64.0,
+        ];
+        reg_time_apply(&mut r, 1_000_000 * NS_PER_S);
+        assert_eq!(r.time_changes, 0);
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_applied_offset_moves_half_a_second_a_minute_and_is_bounded_at_three() {
+        let mut r = time_fit_of(63.75, -5.0, REG_TIME_MIN_SAMPLES);
+        assert!(!reg_time_apply(&mut r, 0));
+        // Each solve counts the bound it met, and the rate limit once it has time to move in.
+        assert_eq!((r.time_rate_clipped, r.time_clamped), (0, 1));
+        assert!(reg_time_apply(&mut r, 60 * NS_PER_S));
+        assert_eq!(r.time_s, -0.5);
+        assert_eq!((r.time_rate_clipped, r.time_clamped), (1, 2));
+        // Two minutes more: 1.0 s further, still clipped.
+        reg_time_apply(&mut r, 180 * NS_PER_S);
+        assert_eq!(r.time_s, -1.5);
+        // Long enough to arrive: held at the limit, not the fit's -5 s.
+        reg_time_apply(&mut r, 3_600 * NS_PER_S);
+        assert_eq!(r.time_s, -REG_LIMIT_TIME_S);
+        assert_eq!(reg_time_shift_ns(&r), -3_000_000_000);
+        // The same for a lead.
+        let mut r = time_fit_of(63.75, 5.0, REG_TIME_MIN_SAMPLES);
+        reg_time_apply(&mut r, 0);
+        reg_time_apply(&mut r, 3_600 * NS_PER_S);
+        assert_eq!(r.time_s, REG_LIMIT_TIME_S);
+        // A fit exactly at the limit is not a clamp, and one exactly a step away is not clipped.
+        let mut r = time_fit_of(63.75, -0.5, REG_TIME_MIN_SAMPLES);
+        reg_time_apply(&mut r, 0);
+        reg_time_apply(&mut r, 60 * NS_PER_S);
+        assert_eq!(
+            (r.time_s, r.time_rate_clipped, r.time_clamped),
+            (-0.5, 0, 0)
+        );
+        let mut r = time_fit_of(63.75, -3.0, REG_TIME_MIN_SAMPLES);
+        reg_time_apply(&mut r, 0);
+        reg_time_apply(&mut r, 3_600 * NS_PER_S);
+        assert_eq!((r.time_s, r.time_clamped), (-3.0, 0));
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_offset_in_use_is_a_whole_number_of_sixteenths_of_a_second() {
+        let applied = |l: f64| {
+            let mut r = time_fit_of(63.75, l, REG_TIME_MIN_SAMPLES);
+            reg_time_apply(&mut r, 0);
+            reg_time_apply(&mut r, 600 * NS_PER_S);
+            (r.time_s, r.time_changes)
+        };
+        // Half a step rounds away from zero, a little under it to zero.
+        assert_eq!(applied(-0.03125), (-0.0625, 1));
+        assert_eq!(applied(0.03125), (0.0625, 1));
+        assert_eq!(applied(-0.0312), (0.0, 0));
+        assert_eq!(applied(0.0312), (0.0, 0));
+        assert_eq!(applied(1.0), (1.0, 1));
+        assert_eq!(applied(1.0302), (1.0, 1));
+        assert_eq!(applied(1.0313), (1.0625, 1));
+        // An offset the fit has left behind is brought back, however small the difference.
+        let mut r = time_fit_of(63.75, 0.0, REG_TIME_MIN_SAMPLES);
+        r.time_s = 0.0017;
+        reg_time_apply(&mut r, 0);
+        reg_time_apply(&mut r, 600 * NS_PER_S);
+        assert_eq!((r.time_s, r.time_changes), (0.0, 1));
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_scope_warning_is_raised_at_exactly_its_bounds() {
+        let warned = |range: f64, az: f64, l: f64| {
+            let mut r = time_fit_of(63.75, l, REG_TIME_MIN_SAMPLES);
+            r.range_m = range;
+            r.az_deg = az;
+            reg_time_apply(&mut r, 0);
+            (r.warn, r.warn_events)
+        };
+        assert_eq!(warned(0.0, 0.0, 0.0), (false, 0));
+        assert_eq!(warned(REG_WARN_RANGE_M, 0.0, 0.0), (true, 1));
+        assert_eq!(warned(REG_WARN_RANGE_M - 0.01, 0.0, 0.0), (false, 0));
+        assert_eq!(warned(-REG_WARN_RANGE_M, 0.0, 0.0), (true, 1));
+        assert_eq!(warned(0.0, REG_WARN_AZ_DEG, 0.0), (true, 1));
+        assert_eq!(warned(0.0, REG_WARN_AZ_DEG - 0.001, 0.0), (false, 0));
+        assert_eq!(warned(0.0, -REG_WARN_AZ_DEG, 0.0), (true, 1));
+        assert_eq!(warned(0.0, 0.0, -REG_WARN_TIME_S), (true, 1));
+        assert_eq!(warned(0.0, 0.0, REG_WARN_TIME_S), (true, 1));
+        assert_eq!(warned(0.0, 0.0, REG_WARN_TIME_S - 0.1), (false, 0));
+        // Counted once per episode, and cleared when the bias is gone.
+        let mut r = time_fit_of(63.75, 0.0, REG_TIME_MIN_SAMPLES);
+        r.range_m = 1_500.0;
+        reg_time_apply(&mut r, 0);
+        reg_time_apply(&mut r, NS_PER_S);
+        assert_eq!((r.warn, r.warn_events), (true, 1));
+        r.range_m = 0.0;
+        reg_time_apply(&mut r, 2 * NS_PER_S);
+        assert!(!r.warn);
+        r.range_m = 1_500.0;
+        reg_time_apply(&mut r, 3 * NS_PER_S);
+        assert_eq!(r.warn_events, 2);
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_fit_forgets_with_a_ten_minute_time_constant_and_refuses_outliers_at_six_sigma() {
+        let mut r = reg_new();
+        reg_time_offer(&mut r, 0, &obs(1.0, 1.0, 100.0, 100.0));
+        reg_time_offer(&mut r, 0, &obs(1.0, 1.0, 100.0, 100.0));
+        // The same instant: no decay.
+        assert_eq!(r.ls[8], 2.0);
+        reg_time_offer(&mut r, REG_TIME_TAU_NS, &obs(1.0, 1.0, 100.0, 100.0));
+        assert!(
+            (r.ls[8] - (2.0 * (-1.0f64).exp() + 1.0)).abs() < 1e-9,
+            "{}",
+            r.ls[8]
+        );
+        // An observation 6 sigma from a fit of the least residuals is used, a little more is refused.
+        let mut r = time_fit_of(63.75, 0.0, REG_TIME_MIN_SAMPLES);
+        reg_time_offer(&mut r, 0, &obs(6.0, 0.0, 0.0, 0.0));
+        assert_eq!(
+            (r.ls[8], r.time_rejected),
+            ((REG_TIME_MIN_SAMPLES + 1.0), 0)
+        );
+        let mut r = time_fit_of(63.75, 0.0, REG_TIME_MIN_SAMPLES);
+        reg_time_offer(&mut r, 0, &obs(6.001, 0.0, 0.0, 0.0));
+        assert_eq!((r.ls[8], r.time_rejected), (REG_TIME_MIN_SAMPLES, 1));
+        let mut r = time_fit_of(63.75, 0.0, REG_TIME_MIN_SAMPLES);
+        reg_time_offer(&mut r, 0, &obs(0.0, -6.001, 0.0, 0.0));
+        assert_eq!((r.ls[8], r.time_rejected), (REG_TIME_MIN_SAMPLES, 1));
+        // Before 300 residuals the fit has no gate yet.
+        let mut r = time_fit_of(63.75, 0.0, (REG_TIME_MIN_SAMPLES - 1.0));
+        reg_time_offer(&mut r, 0, &obs(100.0, 0.0, 0.0, 0.0));
+        assert_eq!((r.ls[8], r.time_rejected), (REG_TIME_MIN_SAMPLES, 0));
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_fit_recovers_the_offset_and_the_biases_together_and_the_offset_is_then_applied() {
+        let g = radar_geom(&SITE);
+        let mut rng = Rng::from_seed(5);
+        let (true_l, true_r, true_a) = (-1.6, 130.0, -0.05);
+        let mut r = reg_new();
+        for k in 0..1_800i64 {
+            let t = k * NS_PER_S;
+            // A reference somewhere in the coverage flying a random heading at 150 to 250 m/s.
+            let (lat, lon, h) = (
+                41.0 + 2.0 * rng.unit(),
+                -89.0 + 2.5 * rng.unit(),
+                3_000.0 + 8_000.0 * rng.unit(),
+            );
+            let (speed, hdg) = (150.0 + 100.0 * rng.unit(), 6.283_185 * rng.unit());
+            let (ve, vn) = (speed * oa_math::sin(hdg), speed * oa_math::cos(hdg));
+            let per_deg = (111_320.0, 111_320.0 * oa_math::cos(lat.to_radians()));
+            let (dlat, dlon) = (vn * true_l / per_deg.0, ve * true_l / per_deg.1);
+            // The reference is taken at the stamp the offset in use gives the plot.
+            let (alat, alon) = (
+                lat + vn * r.time_s / per_deg.0,
+                lon + ve * r.time_s / per_deg.1,
+            );
+            let (rho, az) = polar_of(&g, lat + dlat, lon + dlon, h);
+            let plot = RadarPlot {
+                time_ns: t,
+                range_m: rho + true_r + 70.0 * rng.normal(),
+                az_deg: az + true_a + 0.08 * rng.normal(),
+                alt_ft: 0,
+                addr: u32::MAX,
+                label: u32::MAX,
+                mode_a: NONE_CODE,
+            };
+            let o = reg_time_obs(
+                &g,
+                &SITE,
+                &plot,
+                alat,
+                alon,
+                h,
+                [ve, vn],
+                [25.0, 0.0, 25.0],
+                100.0,
+                r.time_s,
+            )
+            .unwrap();
+            reg_time_offer(&mut r, t, &o);
+            if k % 10 == 0 {
+                reg_time_apply(&mut r, t);
+            }
+        }
+        assert!((r.time_fit_s - true_l).abs() < 0.1, "fit {}", r.time_fit_s);
+        assert!((r.time_s - true_l).abs() < 0.15, "applied {}", r.time_s);
+        assert!(
+            r.time_sigma_s < REG_TIME_APPLY_SIGMA_S,
+            "{}",
+            r.time_sigma_s
+        );
+        assert!(
+            (r.time_fit_range_m - true_r).abs() < 15.0,
+            "{}",
+            r.time_fit_range_m
+        );
+        assert_eq!(r.time_clamped, 0);
+        assert!(!r.warn);
+        // The audit sample carries the offset.
+        let sm = reg_sample(&r, 1);
+        assert_eq!(
+            (sm.time_s, sm.time_sigma_s, sm.warn),
+            (r.time_s, r.time_sigma_s, false)
+        );
     }
 }

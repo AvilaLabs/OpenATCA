@@ -91,7 +91,7 @@ use crate::fusion_params::{
     RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX,
     REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES,
     REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
-    RESCUED_COST_FRACTION, SHED_SCAN_MAX, WIDE_TRACKS_MAX,
+    REG_TIME_DEADBAND_S, RESCUED_COST_FRACTION, SHED_SCAN_MAX, WIDE_TRACKS_MAX,
 };
 use crate::params::{ALT_BASE_SIGMA_FT, NS_PER_S, OOO_WINDOW_NS};
 use crate::radar::{
@@ -105,7 +105,8 @@ use crate::radar_split::{
 };
 use crate::registration::{
     reg_at_dissenter, reg_bias, reg_dissenters, reg_new_with, reg_note_birth, reg_offer,
-    reg_predict, reg_residual, reg_sample, RegSample, RegState, Residual,
+    reg_predict, reg_residual, reg_sample, reg_time_apply, reg_time_obs, reg_time_offer,
+    reg_time_settle, reg_time_shift_ns, RegSample, RegState, Residual, TimeObs,
 };
 #[cfg(test)]
 use crate::shell::tracker::tracker_predict_if_altitude;
@@ -805,6 +806,8 @@ struct Decision {
     how: u8,
     m: Measurement,
     resid: Option<Residual>,
+    /// What the plot says of the radar's time offset (an eligible reference's plot only).
+    tobs: Option<TimeObs>,
 }
 
 /// The residual of `conv`'s plot against the prediction `row`, as [`Rej`] holds it: the offset
@@ -1767,7 +1770,17 @@ pub fn fusion_plots(f: &mut Fusion, radar: usize, plots: &[RadarPlot]) {
     if radar >= f.sites.len() {
         return;
     }
-    for p in plots {
+    // The radar's time offset, when registration has one (OA-TRK-444): each stamp is moved to
+    // the time its position is for, before anything reads it.
+    let shift = if f.cfg.registration {
+        f.reg.get(radar).map_or(0, reg_time_shift_ns)
+    } else {
+        0
+    };
+    for p0 in plots {
+        let mut shifted = *p0;
+        shifted.time_ns = shifted.time_ns.saturating_add(shift);
+        let p = &shifted;
         f.stats.plots_in += 1;
         if plot_check(p).is_err() || scan_of(f, radar, p.time_ns).is_none() {
             f.stats.plots_refused += 1;
@@ -2187,6 +2200,36 @@ fn row_height_m(row: &OutRow) -> f64 {
     f64::from(row.alt_ft) * FT_M
 }
 
+/// What the plot of the eligible reference `key` says of its radar's time offset (see
+/// [`reg_time_obs`]). The association row carries no velocity, so the reference's is read from
+/// its full forecast at the plot's time.
+fn time_obs_for(
+    f: &Fusion,
+    radar: usize,
+    key: u32,
+    row: &OutRow,
+    plot: &RadarPlot,
+) -> Option<TimeObs> {
+    let (g, s, st) = (f.geoms.get(radar)?, f.sites.get(radar)?, f.reg.get(radar)?);
+    let (full, _, _) = tracker_predict_checked(&f.tracker, key, plot.time_ns).ok()?;
+    let vel = [f64::from(full.vel_east_mps), f64::from(full.vel_north_mps)];
+    if !(vel[0].is_finite() && vel[1].is_finite()) {
+        return None;
+    }
+    reg_time_obs(
+        g,
+        s,
+        plot,
+        f64::from(row.lat_e7) / 1.0e7,
+        f64::from(row.lon_e7) / 1.0e7,
+        row_height_m(row),
+        vel,
+        cov_f64(row.pos_cov_m2),
+        f64::from(row.alt_var_ft2).max(0.0) * FT_M * FT_M,
+        st.time_s,
+    )
+}
+
 fn residual_for(f: &Fusion, radar: usize, row: &OutRow, plot: &RadarPlot) -> Option<Residual> {
     let (g, s) = (f.geoms.get(radar)?, f.sites.get(radar)?);
     let h = row_height_m(row);
@@ -2380,6 +2423,7 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
         how: HOW_ASSOC,
         m: blank,
         resid: None,
+        tobs: None,
     };
     // At most `plots.len()` (below `RADAR_PLOTS_MAX`) of each list below.
     dec.clear();
@@ -2600,8 +2644,10 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
             );
             continue;
         }
-        let resid = (f.cfg.registration && reg_eligible(f, p.addr, &row, p))
-            .then(|| residual_for(f, radar, &row, p))
+        let eligible = f.cfg.registration && reg_eligible(f, p.addr, &row, p);
+        let resid = eligible.then(|| residual_for(f, radar, &row, p)).flatten();
+        let tobs = eligible
+            .then(|| time_obs_for(f, radar, p.addr, &row, p))
             .flatten();
         hard.push((
             p.addr,
@@ -2613,6 +2659,7 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
                 how: HOW_HARD,
                 m: c.m,
                 resid,
+                tobs,
             },
         ));
     }
@@ -3510,8 +3557,12 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
             },
         );
         f.hold_run.remove(&(key, r8));
-        let resid = (f.cfg.registration && reg_eligible(f, key, &info.row, p))
+        let eligible = f.cfg.registration && reg_eligible(f, key, &info.row, p);
+        let resid = eligible
             .then(|| residual_for(f, radar, &info.row, p))
+            .flatten();
+        let tobs = eligible
+            .then(|| time_obs_for(f, radar, key, &info.row, p))
             .flatten();
         if let Some(d) = dec.get_mut(j) {
             *d = Decision {
@@ -3520,6 +3571,7 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
                 how: HOW_ASSOC,
                 m: info.m,
                 resid,
+                tobs,
             };
         }
         f.stats.applied_assoc += 1;
@@ -4064,13 +4116,27 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
             if !rs.plots.is_empty() {
                 if f.cfg.registration {
                     for (j, dj) in rs.dec.iter().enumerate() {
+                        if let (Some(o), Some(p), Some(st)) =
+                            (dj.tobs, rs.plots.get(j), f.reg.get_mut(r))
+                        {
+                            reg_time_offer(st, p.time_ns, &o);
+                        }
                         if let (Some(z), Some(p)) = (dj.resid, rs.plots.get(j)) {
                             if let Some(st) = f.reg.get_mut(r) {
-                                reg_offer(st, p.time_ns, dj.key, &z);
+                                // A time offset not yet removed would pass for a bias.
+                                if reg_time_settle(st) {
+                                    reg_offer(st, p.time_ns, dj.key, &z);
+                                } else {
+                                    st.building += 1;
+                                }
                             }
                         }
                     }
-                    publish_registration(f, r, rs.plots.last().map_or(0, |p| p.time_ns));
+                    let t_last = rs.plots.last().map_or(0, |p| p.time_ns);
+                    if let Some(st) = f.reg.get_mut(r) {
+                        reg_time_apply(st, t_last);
+                    }
+                    publish_registration(f, r, t_last);
                 }
                 let share = f.init_work_left.checked_div(radars_left).unwrap_or(0);
                 let held_for_later_radars = f.init_work_left - share;
@@ -4881,7 +4947,13 @@ fn publish_registration(f: &mut Fusion, radar: usize, t_ns: i64) {
         return;
     };
     // A suspect radar publishes too, so a bias published before it was taken back is replaced.
-    if st.used == 0 && !st.suspect {
+    // An offset below the step it moves in is a fit still settling, not an estimate; once one has
+    // been published, its return to zero is published too.
+    let timed = st.time_s.abs() >= REG_TIME_DEADBAND_S
+        || hist
+            .last()
+            .is_some_and(|h| h.time_s.abs() >= REG_TIME_DEADBAND_S);
+    if st.used == 0 && !st.suspect && !timed {
         return;
     }
     if *last == i64::MIN || t_ns.saturating_sub(*last) >= REG_PUBLISH_NS {
@@ -6151,6 +6223,7 @@ mod tests {
             how: HOW_ASSOC,
             m,
             resid: None,
+            tobs: None,
         };
         let mut out = output_new(16);
         initiate(&mut f, 0, &[plot], &[decision], &mut out);
@@ -6875,14 +6948,8 @@ mod tests {
         registration_world_with(b_r, b_a, spoofed, &|x, y| (x + spoof_m, y))
     }
 
-    /// The same, with the ADS-B position of each aircraft in `spoofed` moved by `lie`, which is
-    /// given its true east and north in the radar's plane.
-    fn registration_world_with(
-        b_r: f64,
-        b_a: f64,
-        spoofed: &[u32],
-        lie: &dyn Fn(f64, f64) -> (f64, f64),
-    ) -> (Vec<RadarPlot>, Vec<Measurement>) {
+    /// The ten aircraft of the registration worlds: the first has no ADS-B.
+    fn registration_lines() -> Vec<Line> {
         let at = |i: usize, x0: f64, y0: f64, vx: f64, vy: f64, alt_ft: i32| Line {
             x0,
             y0,
@@ -6891,7 +6958,7 @@ mod tests {
             alt_ft,
             label: 0xA00001 + i as u32,
         };
-        let lines = easting(&[
+        easting(&[
             at(0, -30_000.0, 50_000.0, 120.0, -60.0, 20_000),
             at(1, 40_000.0, 20_000.0, -150.0, 10.0, 30_000),
             at(2, 60_000.0, -40_000.0, -90.0, 130.0, 25_000),
@@ -6901,7 +6968,18 @@ mod tests {
             at(6, 25_000.0, -60_000.0, -80.0, 120.0, 31_000),
             at(7, -20_000.0, -25_000.0, 100.0, 90.0, 22_000),
             at(8, 80_000.0, 30_000.0, -140.0, -30.0, 27_000),
-        ]);
+        ])
+    }
+
+    /// The same, with the ADS-B position of each aircraft in `spoofed` moved by `lie`, which is
+    /// given its true east and north in the radar's plane.
+    fn registration_world_with(
+        b_r: f64,
+        b_a: f64,
+        spoofed: &[u32],
+        lie: &dyn Fn(f64, f64) -> (f64, f64),
+    ) -> (Vec<RadarPlot>, Vec<Measurement>) {
+        let lines = registration_lines();
         registration_world_over(&lines, 80, b_r, b_a, spoofed, &|_, x, y| lie(x, y))
     }
 
@@ -6985,6 +7063,110 @@ mod tests {
         // The estimate's own uncertainty covers the error (within 4 sigma).
         assert!((st.range_m - b_r).abs() < 4.0 * st.var_range_m2.sqrt() + 1.0);
         assert_eq!(fusion_registration(&without, 0).unwrap().0.used, 0);
+    }
+
+    /// [`run`] with the advance held back `hold_ns` behind the newest input, as the consumer of a
+    /// radar with a time offset must (a plot stamped earlier than the advance is late).
+    fn run_hold(
+        f: &mut Fusion,
+        plots: &[RadarPlot],
+        adsb: &[Measurement],
+        hold_ns: i64,
+    ) -> TrackOutput {
+        let mut out = output_new(1 << 18);
+        let end = plots
+            .iter()
+            .map(|p| p.time_ns)
+            .chain(adsb.iter().map(|m| m.toa_ns))
+            .max()
+            .unwrap_or(0);
+        let (mut pi, mut ai) = (0, 0);
+        while pi < plots.len() || ai < adsb.len() {
+            let tp = plots.get(pi).map_or(i64::MAX, |p| p.time_ns);
+            let ta = adsb.get(ai).map_or(i64::MAX, |m| m.toa_ns);
+            if tp <= ta {
+                fusion_plots(f, 0, &plots[pi..=pi]);
+                pi += 1;
+                fusion_advance(f, tp - hold_ns, &mut out);
+            } else {
+                fusion_adsb(f, &adsb[ai]);
+                ai += 1;
+                fusion_advance(f, ta - hold_ns, &mut out);
+            }
+        }
+        fusion_finish(f, end, &mut out);
+        out
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn a_radars_plots_are_stamped_by_its_time_offset_only_with_registration_on_and_an_offset() {
+        let lines = registration_lines();
+        let plot = *plots_of(&lines, 4, 31, false).last().unwrap();
+        for (registration, offset_s, shift_ns) in [
+            (true, -1.5, -1_500_000_000),
+            (true, 0.4, 400_000_000),
+            (true, 0.0, 0),
+            (false, -1.5, 0),
+        ] {
+            let mut f = make_fusion(|c| c.registration = registration);
+            f.reg[0].time_s = offset_s;
+            fusion_plots(&mut f, 0, &[plot]);
+            assert_eq!(f.pend_plots.len(), 1);
+            assert_eq!(f.pend_plots[0].plot.time_ns, plot.time_ns + shift_ns);
+            // Nothing else of the plot changes.
+            let mut same = f.pend_plots[0].plot;
+            same.time_ns = plot.time_ns;
+            assert_eq!(same, plot);
+        }
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn a_radar_whose_plots_lag_their_stamps_is_found_and_its_radar_only_track_corrected() {
+        let lines = registration_lines();
+        let lag_ns = 1_500_000_000;
+        // The radar stamps every plot 1.5 s after the moment its position is for.
+        let mut plots = plots_of(&lines, 300, 31, false);
+        for p in &mut plots {
+            p.time_ns += lag_ns;
+        }
+        let adsb = registration_world_over(&lines, 300, 0.0, 0.0, &[], &|_, x, y| (x, y)).1;
+        let mut with = make_fusion(|c| c.registration = true);
+        let out_with = run_hold(&mut with, &plots, &adsb, 4 * NS_PER_S);
+        let mut without = make_fusion(|c| c.registration = false);
+        let out_without = run_hold(&mut without, &plots, &adsb, 4 * NS_PER_S);
+        let (st, hist) = fusion_registration(&with, 0).unwrap();
+        assert!((st.time_fit_s + 1.5).abs() < 0.3, "fit {}", st.time_fit_s);
+        assert!(
+            (st.time_s + 1.5).abs() < 0.2,
+            "applied {} sigma {} changes {} clipped {} clamped {}",
+            st.time_s,
+            st.time_sigma_s,
+            st.time_changes,
+            st.time_rate_clipped,
+            st.time_clamped
+        );
+        assert!(st.time_sigma_s < 0.25 && !st.warn && st.time_changes > 3);
+        assert_eq!(with.stats.late, 0);
+        // The audit history carries the offset as it moved.
+        assert!(hist.iter().any(|h| h.time_s < -1.0));
+        assert!(hist.windows(2).any(|w| w[0].time_s != w[1].time_s));
+        // The radar-only aircraft's own track is nearer the truth than without the offset.
+        let err = |o: &TrackOutput| {
+            let (dx, dy, n, _) = radar_only_track_error(o, &lines[0]);
+            assert!(n > 100, "{n}");
+            oa_ieee::sqrt(dx * dx + dy * dy)
+        };
+        let (e_with, e_without) = (err(&out_with), err(&out_without));
+        assert!(e_with < 0.6 * e_without, "{e_with} against {e_without}");
+        // A radar with no offset is left alone: the offset stays zero.
+        let plain = plots_of(&lines, 300, 31, false);
+        let mut f = make_fusion(|c| c.registration = true);
+        run_hold(&mut f, &plain, &adsb, 4 * NS_PER_S);
+        let (st, _) = fusion_registration(&f, 0).unwrap();
+        assert!(st.time_fit_s.abs() < 0.15, "fit {}", st.time_fit_s);
+        assert!(st.time_s.abs() < 0.15, "applied {}", st.time_s);
     }
 
     // REQ: OA-TRK-074

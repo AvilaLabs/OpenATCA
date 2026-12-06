@@ -328,6 +328,7 @@ fn apply(f: &mut Fusion, radar: usize, mp: &(Measurement, RadarPlot), out: &mut 
         how: 0,
         m: mp.0,
         resid: None,
+        tobs: None,
     };
     apply_plot(f, &dj, radar, &mp.1, out);
 }
@@ -516,6 +517,7 @@ fn apply_other(f: &mut Fusion, mp: &(Measurement, RadarPlot), out: &mut TrackOut
         how: 0,
         m: mp.0,
         resid: None,
+        tobs: None,
     };
     apply_plot(f, &dj, 1, &mp.1, out);
 }
@@ -930,6 +932,7 @@ fn decision(kind: u8, key: u32, p: &RadarPlot) -> Decision {
             ..fix(0, 0)
         },
         resid: None,
+        tobs: None,
     }
 }
 

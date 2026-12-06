@@ -225,6 +225,60 @@ pub const REG_CUSUM_H: f64 = 12.0;
 /// few wild plots cannot count as a shift.
 pub const REG_CUSUM_CLIP: f64 = 3.0;
 
+// ---- Radar time offset (OA-TRK-444) -----------------------------------------------------
+
+/// Largest time offset a radar's plots may be shifted by, seconds. The offset is how far the
+/// plot's position lags or leads the time it is stamped with. Measured on three recordings it
+/// was 0.02 to 1.6 s (TYS 0.02, QRV 0.9, QRI 1.6, QFN 1.3, SRQ 0.1, TPA 0.05); 3 s leaves about
+/// twice the largest. An estimate beyond is held at the limit and counted.
+pub const REG_LIMIT_TIME_S: f64 = 3.0;
+/// The starting standard deviation of the time offset, seconds: the prior of the fit, a stated
+/// assumption (two thirds of the limit).
+pub const REG_TIME_PRIOR_SIGMA_S: f64 = 2.0;
+/// The fit's memory: each residual's weight falls by 1/e over this long, ns. Ten minutes holds
+/// hundreds of residuals of a radar with ADS-B traffic and follows the hour-to-hour drift
+/// measured (about 25 % of the offset over five hours) with a lag of minutes.
+pub const REG_TIME_TAU_NS: i64 = 600 * NS_PER_S;
+/// A reference slower than this gives no time information (a hovering aircraft has no along-track
+/// direction), metres a second.
+pub const REG_TIME_MIN_SPEED_MPS: f64 = 50.0;
+/// Residuals (weighted by the decay) the fit needs before its offset is applied: with the prior it
+/// keeps a fit of a few residuals from being applied; the precision bound below does the rest.
+pub const REG_TIME_MIN_SAMPLES: f64 = 100.0;
+/// The fit must have been taking residuals this long before its offset is applied, ns: five
+/// minutes, about 60 scans. Successive residuals of one aircraft are correlated, so the fit's own
+/// standard deviation is optimistic early; in the test worlds of the registration the fit swung by
+/// a tenth of a second for the first four minutes and then settled.
+pub const REG_TIME_MIN_AGE_NS: i64 = 300 * NS_PER_S;
+/// The fit's standard deviation of the offset must be at most this before it is applied, seconds.
+pub const REG_TIME_APPLY_SIGMA_S: f64 = 0.125;
+/// The applied offset moves at most this far a minute, seconds, so a wrong fit cannot jump the
+/// plots of a radar: the offsets measured drift well under this.
+pub const REG_TIME_RATE_S_PER_MIN: f64 = 0.5;
+/// The fit is applied only while its weighted squared misfit per degree of freedom is at most
+/// this. A well-fitting model gives about 1; the three radars with ADS-B that were measured gave
+/// 1.4 to 1.7 after the fit with the plot covariance a little tight. References that agree on a
+/// common displacement the model cannot absorb (a spoofed majority) give far more.
+pub const REG_TIME_MAX_CHI2_DOF: f64 = 4.0;
+/// The offset in use is a whole number of this many seconds: a sixteenth of a second is 6 m at
+/// 100 m/s, a tenth of the plot's own 70 m, and keeps a fit that wanders by noise from putting
+/// noise-level changes in the audit record.
+pub const REG_TIME_DEADBAND_S: f64 = 0.0625;
+/// The range and azimuth estimates are cleared when the time offset moves this far (seconds) from
+/// the one they were learned under: a quarter of a second is 25 m at 100 m/s, past what their own
+/// noise hides, and a smaller move leaves a good estimate to follow it.
+pub const REG_TIME_RESTART_S: f64 = 0.25;
+/// A residual farther than this many standard deviations from the fit is not used by it.
+pub const REG_TIME_GATE_SIGMAS: f64 = 6.0;
+/// Scope warning: a radar whose time offset reaches [`REG_WARN_TIME_S`], whose range bias reaches
+/// [`REG_WARN_RANGE_M`] or whose azimuth bias reaches [`REG_WARN_AZ_DEG`] is raised as a site
+/// fault. The range and azimuth bounds are half the limit of the axis ([`REG_LIMIT_RANGE_M`],
+/// [`REG_LIMIT_AZ_DEG`]), well beyond the 134 m and 0.05 degrees measured on working radars. The
+/// time bound is 2.5 s, above the 1.6 s measured and under [`REG_LIMIT_TIME_S`].
+pub const REG_WARN_TIME_S: f64 = 2.5;
+pub const REG_WARN_RANGE_M: f64 = 1_000.0;
+pub const REG_WARN_AZ_DEG: f64 = 1.0;
+
 // ---- Capacity -------------------------------------------------------------------------
 
 /// Maximum sources in one radar work unit. Existing unit limits remain unchanged.
