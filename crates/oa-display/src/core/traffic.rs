@@ -591,6 +591,116 @@ pub fn block_span(spans: &BlockSpans, index: usize) -> Option<(usize, usize)> {
     (rows > 0).then(|| (spans.first.get(index).map_or(0, |&f| f as usize), rows))
 }
 
+/// The ink box of text row `row` of `list`, `[x0, y0, x1, y1]` in pixels: the bounds of its text
+/// ([`font::text_block_bounds_px`]) less the 2 px clearance they include.
+fn row_ink(list: &DisplayList, row: usize) -> Option<[i32; 4]> {
+    let (&x, &y, &size, &align) = (
+        list.texts.x.get(row)?,
+        list.texts.y.get(row)?,
+        list.texts.size.get(row)?,
+        list.texts.align.get(row)?,
+    );
+    let (start, len) = (
+        *list.texts.start.get(row)? as usize,
+        *list.texts.len.get(row)? as usize,
+    );
+    let chars = list.text.get(start..start + len)?.chars().count();
+    let b = crate::core::font::text_block_bounds_px(
+        (x, y),
+        size,
+        align,
+        chars,
+        1,
+        u32::from(size).saturating_add(2),
+    );
+    Some([b.x0 + 2, b.y0 + 2, b.x1 - 2, b.y1 - 2])
+}
+
+/// The measured extent of one data block, for the declutter: the width of its longest row and the
+/// height of its rows, in pixels, of the target with `address`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockSize {
+    pub address: u32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// Measures the extent of every block `spans` holds into `scratch`, for the next declutter. Draw
+/// the frame once with the style's leaders, measure it here, then place the blocks: the rows of a
+/// block do not depend on its direction. A scratch that was never measured places by the nominal
+/// box.
+pub fn block_sizes(
+    list: &DisplayList,
+    spans: &BlockSpans,
+    set: &TargetSet,
+    scratch: &mut DeclutterScratch,
+) {
+    let out = &mut scratch.sizes;
+    out.clear();
+    for index in 0..spans.rows.len() {
+        let (Some((first, rows)), Some(&address)) = (block_span(spans, index), set.addr.get(index))
+        else {
+            continue;
+        };
+        let mut hull = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        for ink in (first..first + rows).filter_map(|row| row_ink(list, row)) {
+            hull = [
+                hull[0].min(ink[0]),
+                hull[1].min(ink[1]),
+                hull[2].max(ink[2]),
+                hull[3].max(ink[3]),
+            ];
+        }
+        if hull[0] < hull[2] {
+            out.push(BlockSize {
+                address,
+                w: hull[2] - hull[0],
+                h: hull[3] - hull[1],
+            });
+        }
+    }
+    out.sort_unstable_by_key(|b| b.address);
+    out.dedup_by_key(|b| b.address);
+}
+
+/// How many pairs of data blocks have text rows whose boxes intersect. A row's box is the
+/// bounds of its text ([`font::text_block_bounds_px`]) less its own 2 px margin, so two rows that
+/// only touch do not count. This is the frame check for blocks: a pair counts once, however many
+/// of its rows meet. A7.1: the scratch is one box per block row, allocated per call (a
+/// measurement, not a frame path).
+pub fn block_row_overlaps(list: &DisplayList, spans: &BlockSpans) -> u32 {
+    let mut blocks: Vec<(Vec<[i32; 4]>, [i32; 4])> = Vec::new();
+    for index in 0..spans.rows.len() {
+        let Some((first, rows)) = block_span(spans, index) else {
+            continue;
+        };
+        let mut boxes = Vec::with_capacity(rows);
+        let mut hull = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        for ink in (first..first + rows).filter_map(|row| row_ink(list, row)) {
+            hull = [
+                hull[0].min(ink[0]),
+                hull[1].min(ink[1]),
+                hull[2].max(ink[2]),
+                hull[3].max(ink[3]),
+            ];
+            boxes.push(ink);
+        }
+        if !boxes.is_empty() {
+            blocks.push((boxes, hull));
+        }
+    }
+    let mut pairs = 0u32;
+    for (i, (a, ha)) in blocks.iter().enumerate() {
+        for (b, hb) in blocks.iter().skip(i + 1) {
+            if boxes_overlap(ha, hb) && a.iter().any(|ra| b.iter().any(|rb| boxes_overlap(ra, rb)))
+            {
+                pairs = pairs.saturating_add(1);
+            }
+        }
+    }
+    pairs
+}
+
 /// Number of targets in the set.
 pub fn targets_len(s: &TargetSet) -> usize {
     s.lat_e7.len()
@@ -1086,6 +1196,9 @@ pub struct DeclutterScratch {
     centres: Vec<(i32, i32, u32)>,
     /// The boxes of the blocks placed so far, in pixels.
     placed: Vec<[i32; 4]>,
+    /// The measured extent of blocks ([`block_sizes`]); a block without one is placed by the
+    /// nominal box.
+    sizes: Vec<BlockSize>,
 }
 
 /// Scratch for up to `capacity` targets (at most [`MAX_DECLUTTER_TARGETS`] are used).
@@ -1094,6 +1207,7 @@ pub fn declutter_scratch_new(capacity: usize) -> DeclutterScratch {
     DeclutterScratch {
         centres: Vec::with_capacity(n),
         placed: Vec::with_capacity(n),
+        sizes: Vec::new(),
     }
 }
 
@@ -1154,14 +1268,37 @@ fn declutter_placed(
 ) {
     out.clear();
     scratch.placed.clear();
+    // Taken out so the closures below can read it while `scratch` is written.
+    let sizes = std::mem::take(&mut scratch.sizes);
     let at = |list: &[BlockLeader], addr: u32| {
         list.binary_search_by_key(&addr, |l| l.address)
             .ok()
             .and_then(|i| list.get(i))
             .copied()
     };
-    let place = |scratch: &mut DeclutterScratch, (cx, cy): (i32, i32), dir: LeaderDir, len: u8| {
+    let box_of = |addr: u32, dir: LeaderDir, len: u8| {
         let b = block_box_px(dir, len, style.block_px);
+        let Some(size) = sizes
+            .binary_search_by_key(&addr, |s| s.address)
+            .ok()
+            .and_then(|i| sizes.get(i))
+        else {
+            return b;
+        };
+        // The nominal box fixes where the block hangs; the measured one fills it from its anchor.
+        let x = match block_place((0, 0), dir, len, style.block_px).align {
+            ALIGN_LEFT => [b[0], b[0] + size.w],
+            ALIGN_RIGHT => [b[2] - size.w, b[2]],
+            _ => [(b[0] + b[2] - size.w) / 2, (b[0] + b[2] + size.w) / 2],
+        };
+        [x[0], b[1], x[1], b[1] + size.h]
+    };
+    let place = |scratch: &mut DeclutterScratch,
+                 (cx, cy): (i32, i32),
+                 addr: u32,
+                 dir: LeaderDir,
+                 len: u8| {
+        let b = box_of(addr, dir, len);
         scratch
             .placed
             .push([b[0] + cx, b[1] + cy, b[2] + cx, b[3] + cy]);
@@ -1172,7 +1309,7 @@ fn declutter_placed(
             continue;
         };
         if let Some(l) = at(fixed, addr) {
-            place(scratch, (cx, cy), l.dir, l.len);
+            place(scratch, (cx, cy), addr, l.dir, l.len);
             out.push(l);
         }
     }
@@ -1185,7 +1322,7 @@ fn declutter_placed(
         }
         let len = style.leader_len;
         let covered = |scratch: &DeclutterScratch, dir: LeaderDir| {
-            let b = block_box_px(dir, len, style.block_px);
+            let b = box_of(addr, dir, len);
             let b = [b[0] + cx, b[1] + cy, b[2] + cx, b[3] + cy];
             let blocks = scratch
                 .placed
@@ -1222,13 +1359,14 @@ fn declutter_placed(
             }
         }
         let dir = best.map_or(style.leader_dir, |(_, d)| d);
-        place(scratch, (cx, cy), dir, len);
+        place(scratch, (cx, cy), addr, dir, len);
         out.push(BlockLeader {
             address: addr,
             dir,
             len,
         });
     }
+    scratch.sizes = sizes;
     out.sort_unstable_by_key(|l| l.address);
     out.dedup_by_key(|l| l.address);
 }

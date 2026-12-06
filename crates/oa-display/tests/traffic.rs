@@ -4052,3 +4052,79 @@ fn the_rte_tag_follows_alt_and_a_frame_without_it_is_unchanged() {
     let before = draw_marked(&[mark(1, unack, none)], Flash::Static).0;
     assert_eq!(texts_of(&plain), texts_of(&before));
 }
+
+/// Two targets with long rows (a Mode A line, 18 characters) 100 px apart, and a third far away.
+fn long_rows(spots: &[(i32, i32)]) -> (TargetSet, Projection) {
+    let p = proj();
+    let c = centre();
+    let mut set = targets_new(spots.len()).unwrap();
+    for (k, (dx, dy)) in spots.iter().enumerate() {
+        let (lat, lon) = oa_display::project::unproject(&p, c.0 + dx * 16, c.1 + dy * 16).unwrap();
+        let mut t = moving();
+        t.lat_e7 = lat;
+        t.lon_e7 = lon;
+        t.addr = 10 + k as u32;
+        targets_push(&mut set, &t).unwrap();
+    }
+    (set, p)
+}
+
+fn overlaps_with(set: &TargetSet, p: &Projection, leaders: &[BlockLeader]) -> (u32, BlockSpans) {
+    let mut spans = block_spans_new(targets_len(set));
+    let mut l = list_new(traffic_caps(targets_len(set), &DEFAULT_STYLE).unwrap()).unwrap();
+    build_traffic_marked(
+        &mut l,
+        p,
+        &oa_geo::wgs84(),
+        set,
+        &DEFAULT_STYLE,
+        &mut spans,
+        &BlockMarks {
+            leaders,
+            ..BlockMarks::default()
+        },
+    )
+    .unwrap();
+    (block_row_overlaps(&l, &spans), spans)
+}
+
+// The declutter measured every block as a 60 px box, so two blocks whose long rows run into each
+// other were both kept east. With the measured extent one of them turns away.
+// REQ: OA-DSP-040, OA-DSP-106
+#[test]
+fn the_declutter_keeps_blocks_with_long_rows_from_running_into_each_other() {
+    let (set, p) = long_rows(&[(0, 0), (100, 0)]);
+    let (mut scratch, mut out) = scratch_and_out(2);
+    let mut spans = block_spans_new(2);
+    let mut l = list_new(traffic_caps(2, &DEFAULT_STYLE).unwrap()).unwrap();
+    build_traffic_marked(
+        &mut l,
+        &p,
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        &mut spans,
+        &BlockMarks::default(),
+    )
+    .unwrap();
+    // Blocks with nothing measured are placed by the nominal box: both stay east and collide.
+    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    assert_eq!(overlaps_with(&set, &p, &out).0, 1, "{out:?}");
+    // Placed by the measured extent, no two blocks meet.
+    block_sizes(&l, &spans, &set, &mut scratch);
+    declutter_leaders(&p, &set, &DEFAULT_STYLE, &[], &[], &mut scratch, &mut out);
+    assert_eq!(overlaps_with(&set, &p, &out).0, 0, "{out:?}");
+}
+
+// A block alone, or two far apart, count no overlap, and a pair counts once however many rows meet.
+// REQ: OA-DSP-040
+#[test]
+fn block_row_overlaps_counts_each_pair_of_blocks_once() {
+    let (far, p) = long_rows(&[(0, 0), (-300, 200)]);
+    assert_eq!(overlaps_with(&far, &p, &[]).0, 0);
+    let (near, p) = long_rows(&[(0, 0), (100, 0)]);
+    assert_eq!(overlaps_with(&near, &p, &[]).0, 1);
+    // Just clear: the second block starts after the first one's longest row (hull edge touching).
+    let (clear, p) = long_rows(&[(0, 0), (260, 0)]);
+    assert_eq!(overlaps_with(&clear, &p, &[]).0, 0);
+}
