@@ -133,18 +133,21 @@ struct Outcome {
     /// The rows with the flag up: time, key, latitude and longitude (1e-7 degrees).
     flag_rows: Vec<(i64, u32, i32, i32)>,
     /// Flagged rows by [`RowClass`], and the length in seconds of each stretch of one class on a key.
-    class_rows: [usize; 3],
-    class_stretches: [Vec<i64>; 3],
+    class_rows: [usize; 4],
+    class_stretches: [Vec<i64>; 4],
 }
 
 /// What a flagged output row was, at its second, in a two-aircraft run: an aircraft hidden (its
 /// last 3 plots, from its fifth, applied by no track), the other aircraft with a track of its own
-/// within 1 NM of the flagged track though none hidden, or neither.
+/// within 1 NM of the flagged track though none hidden, or neither. A flagged track that holds at
+/// least 2 applied plots of each aircraft in the 36 s before (merged) is counted apart: two
+/// aircraft are on it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RowClass {
     Hidden = 0,
-    OwnTrackNear = 1,
-    Rest = 2,
+    Merged = 1,
+    OwnTrackNear = 2,
+    Rest = 3,
 }
 
 /// An aircraft's east-north position and altitude (ft) at `t_s` seconds.
@@ -388,10 +391,12 @@ fn note_row_classes(o: &mut Outcome, plots: &[Vec<RadarPlot>], a: &oa_track::fus
     for p in plots.iter().flatten() {
         times[(p.label as usize).min(1)].push(p.time_ns);
     }
-    let applied: std::collections::BTreeSet<(usize, i64)> = (0..a.key.len())
+    let applied: std::collections::BTreeSet<(usize, i64, u32)> = (0..a.key.len())
         .filter(|&i| a.how[i] & oa_track::fusion::HOW_UNAPPLIED == 0)
-        .map(|i| ((a.label[i] as usize).min(1), a.t_ns[i]))
+        .map(|i| ((a.label[i] as usize).min(1), a.t_ns[i], a.key[i]))
         .collect();
+    let any: std::collections::BTreeSet<(usize, i64)> =
+        applied.iter().map(|(l, t, _)| (*l, *t)).collect();
     let mut by_key: BTreeMap<u32, Vec<TimedPos>> = BTreeMap::new();
     for &(t, k, lat, lon, _) in &o.rows {
         by_key.entry(k).or_default().push((t, (lat, lon)));
@@ -400,8 +405,16 @@ fn note_row_classes(o: &mut Outcome, plots: &[Vec<RadarPlot>], a: &oa_track::fus
     rows.sort_unstable_by_key(|r| (r.1, r.0));
     let mut stretch: Option<(u32, usize, i64, i64)> = None;
     for (t, key, lat, lon) in rows {
-        let class = if hidden_at(&times, &applied, t) {
+        let class = if hidden_at(&times, &any, t) {
             RowClass::Hidden
+        } else if (0..2).all(|l| {
+            applied
+                .iter()
+                .filter(|(al, at, ak)| *al == l && *ak == key && *at <= t && *at > t - 36 * NS)
+                .count()
+                >= 2
+        }) {
+            RowClass::Merged
         } else if by_key.iter().any(|(k, v)| {
             *k != key
                 && v.iter()
@@ -784,10 +797,10 @@ fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
             (v.get(v.len() / 2).copied().unwrap_or(0), v.len())
         };
         let n = |c: usize| outs.iter().map(|o| o.class_rows[c]).sum::<usize>();
-        let (h, w, r) = (med(0), med(1), med(2));
+        let (h, m, w, r) = (med(0), med(1), med(2), med(3));
         text += &format!(
-            "\n    flagged rows by what was true at that second: an aircraft hidden {} (median stretch {} s over {} stretches); the other aircraft on a track of its own within 1 NM {} ({} s over {}); neither {} ({} s over {})",
-            n(0), h.0, h.1, n(1), w.0, w.1, n(2), r.0, r.1
+            "\n    flagged rows by what was true at that second: an aircraft hidden {} (median stretch {} s over {} stretches); both aircraft on the flagged track {} ({} s over {}); the other aircraft on a track of its own within 1 NM {} ({} s over {}); neither {} ({} s over {})",
+            n(0), h.0, h.1, n(1), m.0, m.1, n(2), w.0, w.1, n(3), r.0, r.1
         );
     }
     let sum = |f: fn(&SplitStats) -> u64| outs.iter().map(|o| f(&o.stats)).sum::<u64>();
