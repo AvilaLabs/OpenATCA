@@ -885,10 +885,11 @@ pub fn drawn_blocks(s: &Surveillance) -> Option<(Vec<Drawn>, Vec<Leader>)> {
         if let Some((start, rows)) = span {
             for row in start..start + rows {
                 let text = text_at(list, row);
-                if text.is_empty() {
-                    continue;
+                if !text.is_empty() {
+                    texts.push(text);
                 }
-                texts.push(text);
+                // A row with no text now (a tag that flashes off, a row the declutter dropped) is
+                // still a place of the block, which its leader line joins.
                 let Ok(b) = text_row_bounds(list, row) else {
                     continue;
                 };
@@ -902,6 +903,9 @@ pub fn drawn_blocks(s: &Surveillance) -> Option<(Vec<Drawn>, Vec<Leader>)> {
                     None => b,
                 });
             }
+        }
+        if texts.is_empty() {
+            bounds = None;
         }
         drawn.push(Drawn {
             address,
