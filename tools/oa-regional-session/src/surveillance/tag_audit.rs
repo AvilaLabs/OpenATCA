@@ -28,8 +28,8 @@ use oa_display::core::font::TextBounds;
 use oa_display::core::project::project;
 use oa_display::core::text::{text_new, text_str};
 use oa_display::core::traffic::{
-    block_span, ident_text, is_tag_line, targets_columns, LAYER_LEADER, T_COAST, T_CS_CONFLICT,
-    T_IDENTITY_UNCONFIRMED, T_MOVE_UNCONFIRMED, T_UNCERTAIN, UNKNOWN_OWNER_MARK,
+    block_leader, block_span, ident_text, is_tag_line, targets_columns, LAYER_LEADER, T_COAST,
+    T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED, T_MOVE_UNCONFIRMED, T_UNCERTAIN, UNKNOWN_OWNER_MARK,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -343,6 +343,10 @@ pub struct Drawn {
     /// The source time of the track's newest update: what the track has taken of its address's
     /// reports (the tracker holds the newest ones back a moment to put them in order).
     pub track_ns: i64,
+    /// The leader line the traffic build recorded for this block, as it is now, and the rows of the
+    /// block with their text lengths (for the examples).
+    pub own_leader: Option<Leader>,
+    pub rows_seen: String,
     /// The target has no block rows at all (a symbol-only target).
     pub no_rows: bool,
 }
@@ -619,7 +623,7 @@ impl Audit {
                                     "no leader line leaves the symbol".to_owned()
                                 } else {
                                     format!(
-                                        "a leader line leaves the symbol and does not end at the text ({} lines, nearest end {:.0} px from it; symbol {:?} px, text {:?}, leader ends {:?})",
+                                        "a leader line leaves the symbol and does not end at the text ({} lines, nearest end {:.0} px from it; symbol {:?} px, text {:?}, leader ends {:?}; build's own leader {:?} in px; rows {})",
                                         ends.len(),
                                         ends.iter()
                                             .map(|&end| distance_px(end, bounds))
@@ -629,7 +633,9 @@ impl Audit {
                                         ends.iter()
                                             .take(3)
                                             .map(|e| (e.0 / 16, e.1 / 16))
-                                            .collect::<Vec<_>>()
+                                            .collect::<Vec<_>>(),
+                                        t.own_leader.map(|l| (l.0 / 16, l.1 / 16, l.2 / 16, l.3 / 16)),
+                                        t.rows_seen
                                     )
                                 }
                             ),
@@ -923,6 +929,27 @@ pub fn drawn_blocks(s: &Surveillance) -> Option<(Vec<Drawn>, Vec<Leader>)> {
             meas_age_s: targets.meas_age_s.get(i).copied().unwrap_or(0),
             r95_m: targets.r95_m.get(i).copied().unwrap_or(0.0),
             track_ns: tracker_last_update_ns(&s.tracker, address).unwrap_or(i64::MAX),
+            own_leader: block_leader(&s.scope.spans, i).and_then(|row| {
+                Some((
+                    *list.lines.x0.get(row)?,
+                    *list.lines.y0.get(row)?,
+                    *list.lines.x1.get(row)?,
+                    *list.lines.y1.get(row)?,
+                ))
+            }),
+            rows_seen: span.map_or(String::new(), |(start, rows)| {
+                (start..start + rows)
+                    .map(|row| {
+                        format!(
+                            "{}@{},{}",
+                            text_at(list, row),
+                            list.texts.x.get(row).copied().unwrap_or(0) / 16,
+                            list.texts.y.get(row).copied().unwrap_or(0) / 16
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|")
+            }),
             no_rows: span.is_none(),
         });
     }
@@ -997,6 +1024,8 @@ mod tests {
             meas_age_s: 0,
             r95_m: 0.0,
             track_ns: i64::MAX,
+            own_leader: None,
+            rows_seen: String::new(),
         }
     }
 
