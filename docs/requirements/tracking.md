@@ -850,7 +850,13 @@ This check is a library. No product binary runs it yet, and it never removes or 
     radar has at least 4 applied plots on the track whose fit is good on both axes; it then rises or stays up on
     the same 3 applied plots in a row as for two radars' applied plots, and the radar of the run is the one that
     `free_plots` leaves free. It clears when the evidence or that radar's applied plots no longer hold and fewer
-    than two radars have applied plots, or as before. A rejected plot never moves a track or the mark: the mark is
+    than two radars have applied plots, or as before. Evidence that another track explains does not stand: when a
+    radar-only track applies a plot of a radar it applied a plot of within the last `RADAR_DISAGREE_SCANS` scans of
+    that radar (one new to the radar explains nothing), a run of that radar on another track (up to 4 tracks
+    looked at for each applied plot) that is not silent for more than that many scans, and whose newest plot the
+    applied plot agrees with (its offset from that track's prediction, on the same covariance and the same 18.4,
+    taken as one more plot of the run), is dropped, and a raised flag that no pair of applied fits and no run
+    holds any longer is cleared there (`reject_explained_runs`, `reject_flag_cleared_explained`). A rejected plot never moves a track or the mark: the mark is
     set only after an applied plot, by the same call as before, and is cleared on restore, switch-off and
     coast as before. Late plots, plots refused by validation or conversion, plots deferred at a work or pair limit,
     Mode S plots that missed their address's track, plots seen before any track exists (`_no_track_yet`), plots with no track within the window, plots that a track
@@ -884,7 +890,7 @@ This check is a library. No product binary runs it yet, and it never removes or 
     that count stays 0. The rejected plots used (`reject_used_unassigned`, `reject_used_held`, `reject_used_unapplied`, of which
     `reject_ended_runs` lay within reach and ended a run) and ignored (`reject_ignored_late`, `_invalid`,
     `_capacity`, `_addressed`, `_no_track_yet`, `_no_track`, `_lost_assignment`, `_other_track`, `_no_record`, `_unusable`,
-    `_out_of_order`, `_table_full`, `_feeding`, `_search_cap`) and `reject_evidence_evicted` (a fifth radar's run taking the place of another's)
+    `_out_of_order`, `_table_full`, `_feeding`, `_search_cap`) `reject_evidence_evicted` (a fifth radar's run taking the place of another's), `reject_explained_runs` and `reject_flag_cleared_explained`
     are counted while the detector is on.
   - **Limits.** The repository gives no figure for the bias registration leaves, so the 50 m and 0.05 degree
     figures are the test's. Two aircraft too close for the radars' plot noise and bias are not seen (seen from
@@ -975,6 +981,38 @@ This check is a library. No product binary runs it yet, and it never removes or 
     aircraft are unchanged (8 of 12,000 runs, 0.07%, run 47589676394, old 47574459309), the 300-target mixed
     world still has no track flagged (run 47589686675), the planted pairs are unchanged (19 keys, 1,854 rows, run
     47589697299), and the tag-alert report is unchanged (run 47589707205).
+  - **Evidence that another track explains (6 Dec 2026).** After the cost above, a run of rejected plots that
+    another track's applied plot agrees with is dropped, and a flag only it held is cleared (the rule is in
+    "Rejected plots"). The same `radar_split_report` (run 47594403506, flagging only, seed set 0 [set 1]), against
+    the build before the rule (run 47591297878). Every other cell, both measures, has the same figures to the
+    digit, and so do its flagged rows:
+
+    | Cell and measure | Before | After |
+    |---|---|---|
+    | near 926 m, hidden at the end, never flagged | 0 of 39 [1 of 33] | 0 of 39 [1 of 33] |
+    | near 926 m, hidden transiently, never flagged | 0 of 63 [1 of 57] | 0 of 63 [1 of 57] |
+    | near 926 m, flag in runs never hidden (transient) | 81 of 137 [72 of 143] | 49 of 137 [32 of 143] |
+    | near 926 m, flag in runs with nothing hidden at the end | 105 of 161 [96 of 167] | 73 of 161 [56 of 167] |
+    | near 926 m, first flag sat on (merged, untracked, own tracks, unclear) | 0, 31, 58, 16 [0, 24, 58, 14] | 0, 31, 27, 15 [0, 24, 18, 14] |
+    | near 926 m, flagged output rows | 12,450 of 90,316 [10,372 of 93,759] | 10,623 [8,957] |
+    | far 2778 m, hidden at the end, never flagged | 0 of 105 [0 of 112] | 0 of 105 [0 of 112] |
+    | far 2778 m, hidden transiently, never flagged | 5 of 130 [1 of 135] | 5 of 130 [3 of 135] |
+    | far 2778 m, flag in runs never hidden (transient) | 16 of 70 [12 of 65] | 3 of 70 [0 of 65] |
+    | far 2778 m, first flag on own tracks | 18 [17] | 5 [3] |
+    | far 2778 m, flagged output rows | 20,162 of 78,811 [21,086 of 77,534] | 20,017 [20,993] |
+
+    The own-tracks flags at near 926 m fall from 58 [58] to 27 [18], by 53% [69%]. For those that remain, the
+    other aircraft had a mean of 0.7 [0.7] plots not applied on the flagged key and 2.3 [2.3] applied on another
+    key in the 36 s before the flag. The flagged rows at near 926 m are 117.6 [95.5] per 1000, against 1.9 [1.7]
+    before jump-rejected plots counted, and 137.9 [110.6] before this rule: 15% [14%] fewer, still about 60-fold
+    the build without the fix. The report does not split the rows between the runs that hid an aircraft, where the
+    flag is right, and the others. The rule cleared 69 [53] flags and dropped 173 [185] runs at near 926 m, and
+    cleared 3 [1] flags at far 2778 m. At far 2778 m one more run in the second seed set was hidden transiently
+    and never flagged (3 against 1). Lone aircraft are unchanged (8 of 12,000 runs, 0.07%, run 47594403506
+    against 47591297878), the 300-target mixed world has no track flagged (run 47594410447), the planted pairs flag
+    the same 19 keys and 1,854 rows (run 47594417474), and in the tag-alert report (run 47594423986, against
+    47589707205) one run of the near 0.2 NM two-aircraft cell no longer has a tagged track (1 of 100 before, 0
+    after); its alerts are the same.
   - **Limit of detection by geometry.** The detector compares the fit of one radar's plots with the fit of
     another's, at the middle of their common span, on the sum of the two fits' covariances and the two radars'
     registration allowance (50 m and 0.05 degrees a radar). The expected statistic of two aircraft a distance
