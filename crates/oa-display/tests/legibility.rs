@@ -756,7 +756,7 @@ fn legibility_print_colour_separation_of_every_pair_of_meanings_under_the_three_
         ));
     }
     out("  No colour of its own: ALT line, CI (computer ID), DUP: these draw in the block's ink.");
-    out("  No weather colour exists in the palette (entries 13 to 15 are reserved black).");
+    out("  No weather colour exists in the palette (entry 15 is reserved black).");
     out("== Pairs: CIEDE2000 | CIE76 under normal, protan, deutan, tritan; smallest of the four; cue ==");
     let mut colour_alone = Vec::new();
     let mut rows = Vec::new();

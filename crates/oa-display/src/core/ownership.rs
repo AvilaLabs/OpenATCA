@@ -284,12 +284,12 @@ fn phase_text(phase: OwnershipPhase, b: &mut TextBuf) -> u8 {
         OwnershipPhase::Offered { to } => {
             text_push_str(b, " | OFFERED TO ");
             add_identifier(b, &to);
-            palette::ARTCC_HIGH
+            palette::HANDOFF_OFFERED
         }
         OwnershipPhase::Accepted { by } => {
             text_push_str(b, " | ACCEPTED BY ");
             add_identifier(b, &by);
-            palette::FIX
+            palette::HANDOFF_ACCEPTED
         }
         OwnershipPhase::StaleOffer { to } => {
             text_push_str(b, " | STALE OFFER TO ");
