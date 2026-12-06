@@ -39,7 +39,7 @@ use crate::params::{
 };
 use crate::types::{
     to_e7, Measurement, OutRow, PredictError, TrackerConfig, TrackerStats, M_ALT_GEOMETRIC,
-    M_HAS_VEL, NONE_I32, O_HAS_ALT,
+    M_HAS_VEL, M_RADAR_PLOT, NONE_I32, O_HAS_ALT,
 };
 use crate::vfilter::{v_alt_innovation, v_combine, v_init, v_predict, v_update, VFilter};
 
@@ -299,6 +299,9 @@ pub(crate) fn filter_apply(
     stats: &mut TrackerStats,
     cfg: &TrackerConfig,
 ) -> Applied {
+    if radar_latched(f, m, stats) {
+        return Applied::Rejected;
+    }
     apply(f, m, stats, true, cfg)
 }
 
@@ -431,6 +434,12 @@ fn reject_jump(
     cfg: &TrackerConfig,
 ) -> Applied {
     f.rej_h = f.rej_h.saturating_add(1);
+    // A radar plot never re-anchors a track (OA-TRK-438): the plots refused as jumps are another
+    // object's, and a restart on them would carry this track's identity to it.
+    if m.flags & M_RADAR_PLOT != 0 {
+        stats.jump_rejected += 1;
+        return Applied::Rejected;
+    }
     let k = cfg.resync_consistent_k;
     let run = k >= 2 && consistent_run_resync(f, m, k);
     if f.rej_h >= RESYNC_AFTER || run {
@@ -648,6 +657,14 @@ fn gate_variance(r: &[f64; 3], a: f64, dt: f64, m: &Measurement, pred: &HFilter)
         r[1],
         r[2] + half * half + along * along,
     ]
+}
+
+/// After RESYNC_AFTER refused jumps a track takes no more radar plots and coasts to its drop; only
+/// an ADS-B report (or no report at all) ends the run (OA-TRK-438). Counts the refusal.
+fn radar_latched(f: &Filter, m: &Measurement, stats: &mut TrackerStats) -> bool {
+    let latched = m.flags & M_RADAR_PLOT != 0 && f.rej_h >= RESYNC_AFTER;
+    stats.jump_rejected += u64::from(latched);
+    latched
 }
 
 fn apply(
@@ -2023,6 +2040,95 @@ mod tests {
             Applied::Rejected
         );
         assert_eq!((s3.resyncs, h.rej_c), (0, 1));
+    }
+
+    // REQ: OA-TRK-438
+    #[test]
+    fn radar_plots_refused_as_jumps_never_re_anchor_a_track_and_ads_b_still_does() {
+        let (lat, lon) = (41.9, -88.3);
+        let f0 = still_track(lat, lon);
+        let frame = frame_new(lat, lon);
+        let at = |x: f64, t: i64, flags: u8| {
+            let (la, lo) = unproject(&frame, x, 0.0).unwrap();
+            let mut m = meas(la, lo, t, [25.0, 0.0, 25.0]);
+            m.flags = M_HAS_VEL | flags;
+            m.vel_cov_m2s2 = [1.0, 0.0, 1.0];
+            m
+        };
+        let two = TrackerConfig {
+            resync_consistent_k: 2,
+            ..vg(f64::INFINITY)
+        };
+        // Two consistent far reports re-anchor the track when they are ADS-B (the control: this
+        // is OA-TRK-342's case) and do not when they are radar plots.
+        let mut a = f0;
+        let mut sa = TrackerStats::default();
+        let _ = filter_apply(&mut a, &at(330.0, 20, 0), &mut sa, &two);
+        assert_eq!(
+            filter_apply(&mut a, &at(330.0, 21, 0), &mut sa, &two),
+            Applied::Resync
+        );
+        let mut r = f0;
+        let mut sr = TrackerStats::default();
+        for t in [20, 21] {
+            assert_eq!(
+                filter_apply(&mut r, &at(330.0, t, M_RADAR_PLOT), &mut sr, &two),
+                Applied::Rejected
+            );
+        }
+        assert_eq!((sr.resyncs, sr.jump_rejected, r.lat_e7), (0, 2, f0.lat_e7));
+        // The run of RESYNC_AFTER refusals does not re-anchor a radar-fed track either; from the
+        // RESYNC_AFTER-th refusal the track takes no radar plot at all, even one on its own path,
+        // and counts each as refused (the track coasts to its drop).
+        let mut g = f0;
+        let mut sg = TrackerStats::default();
+        for i in 0..RESYNC_AFTER {
+            assert_eq!(
+                filter_apply(
+                    &mut g,
+                    &at(
+                        3000.0 + 100.0 * f64::from(i),
+                        20 + i64::from(i),
+                        M_RADAR_PLOT
+                    ),
+                    &mut sg,
+                    &two
+                ),
+                Applied::Rejected,
+                "refusal {i}"
+            );
+        }
+        assert_eq!(
+            (g.rej_h, sg.resyncs, sg.jump_rejected),
+            (RESYNC_AFTER, 0, u64::from(RESYNC_AFTER))
+        );
+        let own = at(0.0, 30, M_RADAR_PLOT);
+        assert_eq!(filter_apply(&mut g, &own, &mut sg, &two), Applied::Rejected);
+        assert_eq!(sg.jump_rejected, u64::from(RESYNC_AFTER) + 1);
+        assert_eq!((g.rej_h, g.t_ns), (RESYNC_AFTER, f0.t_ns));
+        // One refusal short of the run, a plot on the track's own path is applied and ends the run.
+        let mut h = f0;
+        let mut sh = TrackerStats::default();
+        for i in 0..RESYNC_AFTER - 1 {
+            let _ = filter_apply(
+                &mut h,
+                &at(3000.0, 20 + i64::from(i), M_RADAR_PLOT),
+                &mut sh,
+                &two,
+            );
+        }
+        assert_eq!(h.rej_h, RESYNC_AFTER - 1);
+        assert_eq!(
+            filter_apply(&mut h, &at(0.0, 30, M_RADAR_PLOT), &mut sh, &two),
+            Applied::Yes
+        );
+        assert_eq!(h.rej_h, 0);
+        // An ADS-B report ends the run of a latched track.
+        assert_eq!(
+            filter_apply(&mut g, &at(0.0, 31, 0), &mut sg, &two),
+            Applied::Yes
+        );
+        assert_eq!(g.rej_h, 0);
     }
 
     // The model of the refusal the Kani harnesses of `update_in_order_held` stub in

@@ -79,11 +79,11 @@ use crate::time_gate::{
 use crate::types::{
     check_config, ident_conflict_level, log_new, output_push_meas, Measurement, OutRow,
     PredictError, TrackError, TrackLog, TrackOutput, TrackerConfig, TrackerStats, END_DROPPED,
-    END_FLUSHED, END_TENTATIVE, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS,
-    O_COAST, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED,
-    O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN, RADAR_KEY_BASE,
-    REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY,
-    TIME_LIMIT_NS,
+    END_FLUSHED, END_TENTATIVE, M_HAS_VEL, M_LOW_QUALITY, M_RADAR_PLOT, NONE_I32, NO_ADDR,
+    NO_IDENT, NO_IDENT_NS, O_COAST, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
+    O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN,
+    RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV,
+    REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
 };
 use crate::vfilter::{VFilter, VModel};
 
@@ -95,6 +95,7 @@ const EMPTY: u32 = u32::MAX;
 /// Bits of the `code_conflict` column: two radars' codes disagree, and two radars' plots lie apart.
 const MARK_CODE: u8 = 1;
 const MARK_SPLIT: u8 = 2;
+const MARK_ADSB_SILENT: u8 = 4;
 const MPS_PER_KT: f64 = 0.514_444_444_444;
 
 /// The tracker. A subsystem (D5): its fields are private to this module and its interface is
@@ -982,6 +983,41 @@ pub fn tracker_set_radars_split(t: &mut Tracker, key: u32, on: bool) -> bool {
     true
 }
 
+/// Sets or clears the ADS-B-silent mark of the track of `key` (OA-TRK-440): while set, its rows
+/// carry [`O_IDENTITY_UNCONFIRMED`] although the key is an aircraft address, because no ADS-B
+/// report has confirmed the address for a while. Nothing else about the track changes. Returns
+/// whether there is such a track.
+pub fn tracker_set_adsb_silent(t: &mut Tracker, key: u32, on: bool) -> bool {
+    let Some(slot) = lookup(t, key) else {
+        return false;
+    };
+    let marks = col(&t.code_conflict, slot, 0);
+    let marks = if on {
+        marks | MARK_ADSB_SILENT
+    } else {
+        marks & !MARK_ADSB_SILENT
+    };
+    put(&mut t.code_conflict, slot, marks);
+    true
+}
+
+/// The newest Mode 3/A code a report gave the track of `key`, if it has one (OA-TRK-440).
+pub fn tracker_observed_ident(t: &Tracker, key: u32) -> Option<u16> {
+    let slot = lookup(t, key)?;
+    let id = col(&t.ident, slot, NO_IDENT);
+    (id != NO_IDENT).then_some(id)
+}
+
+/// Ends the track of `key` as dropped, so a new track can take its plots (OA-TRK-440). Returns
+/// whether there was such a track.
+pub fn tracker_end_key(t: &mut Tracker, key: u32) -> bool {
+    let Some(slot) = lookup(t, key) else {
+        return false;
+    };
+    end_track(t, slot, END_DROPPED);
+    true
+}
+
 /// Clears the radars-split mark of every track, leaving the code-conflict mark each shares a byte
 /// with as it is. For a fusion whose detector no longer holds the records that stand behind the
 /// marks (it was turned off, or restored from a checkpoint, which holds the marks).
@@ -1154,7 +1190,7 @@ fn emit_kind(
             }
         }
     }
-    if identity_unconfirmed(row.addr) {
+    if identity_unconfirmed(row.addr) || col(&t.code_conflict, slot, 0) & MARK_ADSB_SILENT != 0 {
         row.flags |= O_IDENTITY_UNCONFIRMED;
     }
     if at_ns <= col(&t.disagree_until_ns, slot, i64::MIN) {
@@ -2744,6 +2780,11 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
             emit_if_confirmed(t, slot, out);
         }
         Some(slot) => {
+            if m.flags & M_RADAR_PLOT == 0 {
+                // An ADS-B report ends the silence of the address (OA-TRK-440).
+                let marks = col(&t.code_conflict, slot, 0);
+                put(&mut t.code_conflict, slot, marks & !MARK_ADSB_SILENT);
+            }
             let last = col(&t.last_ns, slot, 0);
             if toa > last {
                 update_in_order_held(t, slot, m, out);
