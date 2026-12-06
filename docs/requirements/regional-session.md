@@ -330,11 +330,34 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   seen, and over those seen the median, 95th percentile (nearest rank) and maximum of the whole time, and the
   medians of the part spent waiting and the part spent computing (the parts' medians do not add to the
   whole's), the cutoffs that started late, the median cost of the measurement's own setup, and the
-  resolution of the clock (`Instant`, the smallest step seen). Not measured here: a key waiting for the
-  device loop's own poll, the display's presentation, queued flight entries that wait for the next cutoff, and
-  the console's own profile (12,288 tracks, memory written at start). No response time limit is stated or enforced; the tool reports numbers.
-  Input response is also measured at 5,000 and 10,000 synthetic aircraft, in release tests run on GitHub
-  runners.
+  resolution of the clock (`Instant`, the smallest step seen). It also times, for each command seen, the
+  copy of the changed frame into the centre of a 1,920 by 1,080 native frame (the console's own function, which
+  clears the frame first) and on into a second buffer of that size, as the display's present call copies it, and
+  adds the longest the page flip then waits, one refresh period at 60 Hz (16.666 ms, our assumption: the console
+  reads no display mode and no display is attached to a runner, so the flip wait is a bound and not a
+  measurement). The screen time of a command is its time to the changed pixels, that copy and that bound; the
+  report gives its median, 95th percentile and maximum per kind, beside the median of the copy. Not measured
+  here: the key read (it returns when a key arrives, and a pass that has handled a record reads again with no wait
+  before presenting), the display driver's own copy into its write-combined buffer (timed here as an ordinary
+  memory copy), queued flight entries that wait for the next cutoff, and the console's own profile (12,288 tracks,
+  memory written at start). Input response is measured at 5,000 and 10,000 synthetic aircraft by the
+  `response-limit` job of `.github/workflows/ci.yml` (OA-REG-088).
+
+- **OA-REG-088** The screen time of OA-REG-080 has a limit of 250 ms on its 95th percentile, per kind of command, at
+  5,000 and 10,000 synthetic aircraft: the `response-limit` job of `.github/workflows/ci.yml` runs
+  `regional-scale-load --input-response` once at each size on a GitHub runner (500 ms between cutoffs, 240
+  commands, 60 of each kind), and the `response_limit` input of `.github/workflows/measure.yml` runs it three times
+  at each size; the limit was set from those three runs. In either, `.github/scripts/check_response_limit.py` fails the job when, in any run, a command
+  was not seen in the pixels, a kind measured nothing, or a kind's screen 95th percentile is over the limit the
+  report states. The limit is Avila Labs' own and is not a published figure: no figure for the time from a
+  controller's entry to the display showing it is held in this repository. The documents searched are ESASSP
+  volumes 1 and 2, the ERAM paper NTRS 20110003565, Lincoln Laboratory report ATC-408, the ASTERIX category
+  specifications, FAA JO 7110.65BB and JO 7210.3EE, the EUROCONTROL guidelines 159 to 162, and FAA-HF-STD-010A
+  (colour use in air traffic control displays), which states no response or feedback time; FAA-HF-STD-001 is
+  not held. The limit is set at 250 ms, a round figure 1.8 times the worst 95th percentile of any kind in the three
+  runs at each size (140 ms, at 10,000 aircraft; the runs differed from one another by under 1 %), so that runner
+  noise does not fail it. It is a regression guard and says nothing of the facility's own
+  requirement, which the facility's response time is to be set against when it gives it.
 
 ## Recorded-day streaming (oa-regional-session)
 

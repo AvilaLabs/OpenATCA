@@ -48,6 +48,10 @@ on:
         description: Instead of the memory measurement, run the real recorded hour for the nuisance rate of conflict alert and terrain warning (row w2-01) and give the table
         type: boolean
         default: false
+      response_limit:
+        description: Instead of the memory measurement, run the input-to-screen response time three times at 5,000 and 10,000 synthetic aircraft and check the limit (row w2-50, OA-REG-088)
+        type: boolean
+        default: false
       view_ranges:
         description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000'
         required: false
@@ -56,7 +60,7 @@ permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole }}
+    if: ${{ !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit }}
     strategy:
       fail-fast: false
       matrix:
@@ -139,6 +143,44 @@ jobs:
   # measurement only; the path check is in repro.yml. This is
   # a dispatch input on this file, not a new workflow file, because a workflow can only be
   # dispatched on a branch once its file is on main, and this file already is. Synthetic data only.
+  response-limit:
+    if: ${{ inputs.response_limit }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Input-to-screen response time, three runs at each size
+        run: |
+          set -uo pipefail
+          status=0
+          for aircraft in 5000 10000; do
+            for run in 1 2 3; do
+              out="$RUNNER_TEMP/response-$aircraft-$run.txt"
+              target/release/regional-scale-load --variant conus --aircraft "$aircraft" --warmup 30 --seconds 240 \
+                --period-ms 500 --input-response "$RUNNER_TEMP/response-dir-$aircraft-$run" \
+                --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 > "$out" || status=1
+              { echo "### $aircraft aircraft, run $run"; echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+          python3 .github/scripts/check_response_limit.py "$RUNNER_TEMP"/response-*.txt || status=1
+          exit "$status"
   libc-compare:
     if: ${{ inputs.libc_compare }}
     runs-on: ubuntu-24.04

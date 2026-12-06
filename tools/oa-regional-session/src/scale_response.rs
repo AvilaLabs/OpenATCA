@@ -8,7 +8,10 @@
 //! own parser and the same logged inputs the console applies; the clock stops when the scope's
 //! pixel buffer differs from the buffer before the command. A command whose pixels never change
 //! is counted as not seen, never dropped. Wall time is measured and printed, never hashed
-//! (RULESET B6); no limit is enforced.
+//! (RULESET B6). After the pixels change the console's own copy of the frame into a native frame
+//! is timed, and the wait for the display's flip (the next refresh) is added as its bound, not
+//! measured: no display is attached to a runner. The limit on the 95th percentile of that whole
+//! time is [`LIMIT_P95_NS`], enforced by `.github/scripts/check_response_limit.py`.
 
 use crate::alert_control::{AlertControlCommand, AlertControlRequest, CA_SUPPRESS_NS};
 use crate::input_log::{Evidence, LogInput, Outcome};
@@ -26,6 +29,17 @@ use std::time::{Duration, Instant};
 const ROW_BYTES: usize = 128;
 /// The most intervals a run takes: each uses at most 4 of the profile's 8,192 console redraws.
 pub const MAX_INTERVALS: u32 = 1_500;
+/// The refresh rate the display is taken to run at, hertz. Ours: the console reads no mode.
+pub const REFRESH_HZ: u64 = 60;
+/// The longest the display's page flip waits after the copy: one refresh period, nanoseconds.
+pub const FLIP_BOUND_NS: u64 = 1_000_000_000 / REFRESH_HZ;
+/// The native frame the console copies the regional frame into (centred), pixels.
+pub const NATIVE_WIDTH: u32 = 1920;
+pub const NATIVE_HEIGHT: u32 = 1080;
+/// The limit on the 95th percentile of the time from a command being delivered to the flip that
+/// shows it (waiting, computing, the copy and one refresh period), per kind, nanoseconds. Ours,
+/// stated in OA-REG-088; no FAA or EUROCONTROL figure is held in this repository.
+pub const LIMIT_P95_NS: u64 = 250_000_000;
 /// The audit file a run writes beside its log.
 pub const AUDIT_FILE: &str = "entry-audit.log";
 
@@ -83,6 +97,9 @@ pub struct Sample {
     pub wait_ns: u64,
     /// Taking the command up to the changed pixels (or to the end of the check when unchanged).
     pub compute_ns: u64,
+    /// The console's copy of the changed frame into the native frame and on into a second
+    /// buffer (the display's back buffer is another copy of the same size); 0 when not seen.
+    pub present_ns: u64,
     /// Whether the effect was seen: the row said what it should, its pixels changed, and for a
     /// tool entry the tool itself was drawn.
     pub seen: bool,
@@ -98,6 +115,13 @@ impl Sample {
     pub fn total_ns(&self) -> u64 {
         self.wait_ns.saturating_add(self.compute_ns)
     }
+
+    /// Delivery to the flip: the whole time to the pixels, the copy, and the longest the flip waits.
+    pub fn screen_ns(&self) -> u64 {
+        self.total_ns()
+            .saturating_add(self.present_ns)
+            .saturating_add(FLIP_BOUND_NS)
+    }
 }
 
 /// Figures of one kind, over the commands whose effect was seen.
@@ -111,6 +135,10 @@ pub struct KindStats {
     pub max_ns: u64,
     pub wait_median_ns: u64,
     pub compute_median_ns: u64,
+    pub present_median_ns: u64,
+    pub screen_median_ns: u64,
+    pub screen_p95_ns: u64,
+    pub screen_max_ns: u64,
 }
 
 /// The measurement.
@@ -137,6 +165,8 @@ pub fn stats(samples: &[Sample], kind: Kind) -> KindStats {
     let mut total: Vec<u64> = seen.iter().map(|s| s.total_ns()).collect();
     let mut wait: Vec<u64> = seen.iter().map(|s| s.wait_ns).collect();
     let mut compute: Vec<u64> = seen.iter().map(|s| s.compute_ns).collect();
+    let mut present: Vec<u64> = seen.iter().map(|s| s.present_ns).collect();
+    let mut screen: Vec<u64> = seen.iter().map(|s| s.screen_ns()).collect();
     KindStats {
         kind,
         count: of_kind.len() as u64,
@@ -146,6 +176,10 @@ pub fn stats(samples: &[Sample], kind: Kind) -> KindStats {
         max_ns: total.last().copied().unwrap_or(0),
         wait_median_ns: percentile(&mut wait, 50),
         compute_median_ns: percentile(&mut compute, 50),
+        present_median_ns: percentile(&mut present, 50),
+        screen_median_ns: percentile(&mut screen, 50),
+        screen_p95_ns: percentile(&mut screen, 95),
+        screen_max_ns: screen.last().copied().unwrap_or(0),
     }
 }
 
@@ -174,8 +208,10 @@ impl ResponseReport {
             "input response\tvariant {}\taircraft {}\tintervals {}\tperiod_ms {}\n\
              clock\tInstant\tresolution_ns {}\n\
              late_cutoffs\t{}\nsetup_median_ms\t{}\naudit_records\t{}\nnot_seen\t{}\n\
+             flip_bound_ms\t{}\trefresh_hz {}\tnative {}x{}\tlimit_p95_ms\t{}\n\
+             screen_note\tscreen = delivery to the changed pixels + the copy to the native frame + the flip bound (one refresh period, not measured: no display on a runner)\n\
              audited_note\tthe audited entry is refused by the session every time on this load (no open conflict alert between the two aircraft), so its figure is for a refused entry, recorded on the audit chain\n\
-             kind\tcount\tnot_seen\tmedian_ms\tp95_ms\tmax_ms\twait_median_ms\tcompute_median_ms",
+             kind\tcount\tnot_seen\tmedian_ms\tp95_ms\tmax_ms\twait_median_ms\tcompute_median_ms\tcopy_median_ms\tscreen_median_ms\tscreen_p95_ms\tscreen_max_ms",
             self.variant,
             self.aircraft,
             self.intervals,
@@ -185,10 +221,15 @@ impl ResponseReport {
             millis_text(self.setup_median_ns),
             self.audit_records,
             self.not_seen(),
+            millis_text(FLIP_BOUND_NS),
+            REFRESH_HZ,
+            NATIVE_WIDTH,
+            NATIVE_HEIGHT,
+            millis_text(LIMIT_P95_NS),
         );
         for s in self.stats() {
             out.push_str(&format!(
-                "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 s.kind.name(),
                 s.count,
                 s.not_seen,
@@ -197,6 +238,10 @@ impl ResponseReport {
                 millis_text(s.max_ns),
                 millis_text(s.wait_median_ns),
                 millis_text(s.compute_median_ns),
+                millis_text(s.present_median_ns),
+                millis_text(s.screen_median_ns),
+                millis_text(s.screen_p95_ns),
+                millis_text(s.screen_max_ns),
             ));
         }
         for s in self.samples.iter().filter(|s| !s.seen) {
@@ -307,6 +352,7 @@ pub fn time_command(
         kind,
         wait_ns: elapsed_ns(delivered, taken),
         compute_ns: elapsed_ns(taken, done),
+        present_ns: 0,
         seen,
         shown: observed.shown,
         expected: expected.to_owned(),
@@ -532,6 +578,10 @@ pub fn measure_with(
     let mut samples = Vec::new();
     let mut setups = Vec::new();
     let mut late = 0u32;
+    // The native frame and the display's second buffer, made once.
+    let native_len = NATIVE_WIDTH as usize * NATIVE_HEIGHT as usize * 4;
+    let mut native = vec![0u8; native_len];
+    let mut back = vec![0u8; native_len];
     let start = Instant::now() + period;
     for k in 0..run.seconds {
         let slot = start + period * k;
@@ -581,6 +631,10 @@ pub fn measure_with(
                 tool_drawn: console.tool_drawn,
             })
         })?;
+        let mut sample = sample;
+        if sample.seen {
+            sample.present_ns = time_present(&console.runtime, &mut native, &mut back)?;
+        }
         samples.push(sample);
     }
     let mut audit_records = 0u64;
@@ -609,6 +663,24 @@ pub fn measure_with(
         audit_records,
         samples,
     })
+}
+
+/// Times what the console does with a changed frame before the flip: the copy into the centre of
+/// the native frame, and the copy of that into the display's second buffer.
+fn time_present(
+    runtime: &crate::runtime::RegionalRuntime,
+    native: &mut [u8],
+    back: &mut [u8],
+) -> Result<u64, String> {
+    let pixels = regional_pixels(runtime)?;
+    let began = Instant::now();
+    crate::operator::centre_into_native(pixels, native, NATIVE_WIDTH, NATIVE_HEIGHT)?;
+    back.copy_from_slice(native);
+    // Read one byte so the second copy is not taken as dead.
+    let kept = back.first().copied().unwrap_or(0);
+    let took = elapsed_ns(began, Instant::now());
+    std::hint::black_box(kept);
+    Ok(took)
 }
 
 /// Whether one more hold text, after `shown` bytes of the row, still fits the row: a separator

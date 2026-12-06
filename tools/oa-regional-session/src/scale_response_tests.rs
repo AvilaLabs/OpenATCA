@@ -8,6 +8,7 @@ fn sample(kind: Kind, wait_ns: u64, compute_ns: u64, seen: bool) -> Sample {
         kind,
         wait_ns,
         compute_ns,
+        present_ns: 0,
         seen,
         shown: "ROW".to_owned(),
         expected: if seen { "ROW" } else { "OTHER" }.to_owned(),
@@ -58,6 +59,10 @@ fn the_figures_of_a_kind_are_exact_and_a_command_not_seen_is_counted_not_timed()
             max_ns: 200,
             wait_median_ns: 20,
             compute_median_ns: 80,
+            present_median_ns: 0,
+            screen_median_ns: 100 + FLIP_BOUND_NS,
+            screen_p95_ns: 190 + FLIP_BOUND_NS,
+            screen_max_ns: 200 + FLIP_BOUND_NS,
         }
     );
     let audited = stats(&samples, Kind::Audited);
@@ -96,7 +101,9 @@ fn the_exit_code_is_one_for_a_command_not_seen_and_for_a_run_that_measured_nothi
 fn the_text_lists_a_command_not_seen_and_says_so_in_the_result() {
     let ok = report(vec![sample(Kind::Query, 1_500_000, 2_250_000, true)]).text();
     assert!(
-        ok.contains("query\t1\t0\t3.750\t3.750\t3.750\t1.500\t2.250"),
+        ok.contains(
+            "query\t1\t0\t3.750\t3.750\t3.750\t1.500\t2.250\t0.000\t20.416\t20.416\t20.416"
+        ),
         "{ok}"
     );
     assert!(ok.contains("setup_median_ms\t2.500"));
@@ -111,6 +118,8 @@ fn the_text_lists_a_command_not_seen_and_says_so_in_the_result() {
         "{bad}"
     );
     assert!(ok.contains("audit_records\t3"));
+    assert!(ok
+        .contains("flip_bound_ms\t16.666\trefresh_hz 60\tnative 1920x1080\tlimit_p95_ms\t250.000"));
     assert!(ok.contains("is for a refused entry"));
     assert!(bad.contains("NOT SEEN"));
 }
@@ -266,6 +275,12 @@ fn a_small_run_measures_every_kind_and_sees_every_command_in_the_pixels() {
     assert_eq!(report.samples[3].expected, pair);
     // Both audited commands, though the session refused them, are on the entry audit chain.
     assert_eq!(report.audit_records, 2);
+    // Each seen command's frame was copied toward the screen, and the screen time is the whole
+    // time to the pixels, that copy and the flip bound, no less.
+    for s in &report.samples {
+        assert!(s.present_ns > 0, "{s:?}");
+        assert_eq!(s.screen_ns(), s.total_ns() + s.present_ns + FLIP_BOUND_NS);
+    }
     for s in report.stats() {
         assert_eq!((s.count, s.not_seen), (2, 0));
     }
@@ -391,4 +406,49 @@ fn an_unexpected_text_is_not_seen_through_the_real_console_and_exits_non_zero() 
     assert!(report
         .text()
         .contains("shown \"ACTOR must be 1 or 2\"\texpected \"HOLDS 0\""));
+}
+
+// REQ: OA-REG-088
+#[test]
+fn the_screen_time_adds_the_copy_and_exactly_one_refresh_period_to_the_time_to_the_pixels() {
+    assert_eq!(REFRESH_HZ, 60);
+    assert_eq!(FLIP_BOUND_NS, 16_666_666);
+    let mut s = sample(Kind::Query, 4, 6, true);
+    s.present_ns = 30;
+    assert_eq!(s.total_ns(), 10);
+    assert_eq!(s.screen_ns(), 40 + FLIP_BOUND_NS);
+    // The percentiles of the screen time are over the screen times, not the sums of percentiles:
+    // 20 samples whose copy time falls as the time to the pixels rises.
+    let samples: Vec<Sample> = (1..=20)
+        .map(|k| {
+            let mut s = sample(Kind::Query, 0, k, true);
+            s.present_ns = 21 - k;
+            s
+        })
+        .collect();
+    let q = stats(&samples, Kind::Query);
+    assert_eq!((q.p95_ns, q.max_ns), (19, 20));
+    assert_eq!(q.screen_p95_ns, 21 + FLIP_BOUND_NS);
+    assert_eq!(q.screen_max_ns, 21 + FLIP_BOUND_NS);
+    assert_eq!(q.present_median_ns, 10);
+}
+
+// REQ: OA-REG-088
+#[test]
+fn the_copy_into_the_native_frame_is_the_consoles_own_and_a_native_frame_that_is_too_small_is_refused(
+) {
+    let frame = vec![9u8; 800 * 600 * 4];
+    let mut native = vec![1u8; NATIVE_WIDTH as usize * NATIVE_HEIGHT as usize * 4];
+    crate::operator::centre_into_native(&frame, &mut native, NATIVE_WIDTH, NATIVE_HEIGHT).unwrap();
+    // The frame's first pixel lands at column 560, row 240 of the native frame; its surround is
+    // cleared and the pixel before it is not the frame's.
+    let at = |x: usize, y: usize| native[(y * NATIVE_WIDTH as usize + x) * 4];
+    assert_eq!(at(560, 240), 9);
+    assert_eq!(at(559, 240), 0);
+    assert_eq!(at(1359, 839), 9);
+    assert_eq!(at(1360, 839), 0);
+    assert_eq!(at(560, 239), 0);
+    assert_eq!(at(0, 0), 0);
+    let mut small = vec![0u8; 700 * 500 * 4];
+    assert!(crate::operator::centre_into_native(&frame, &mut small, 700, 500).is_err());
 }

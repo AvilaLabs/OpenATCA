@@ -561,6 +561,47 @@ jobs:
           if [[ "$GITHUB_REF" == refs/heads/wip/* ]]; then allow=(--allow-unset); fi
           python3 .github/scripts/real_hour.py check-peak "$hwm" "${allow[@]}" | tee -a "$GITHUB_STEP_SUMMARY" \
             || { echo "::error::real-hour peak resident ${hwm} KiB is over its limit in validation/real-hour/PIN (row w2-43)"; exit 1; }
+  # Row w2-50: the time from a command being delivered to the flip that shows it, per kind of command, at 5,000 and
+  # 10,000 synthetic aircraft with the scope drawn (OA-REG-088). One run of each here (the three-run measurement that set the limit is the
+  # `response_limit` input of measure.yml); the job fails when a run's 95th
+  # percentile of the screen time is over the limit the report states (scale_response::LIMIT_P95_NS), or a command's
+  # effect never appeared in the pixels. Synthetic data only.
+  response-limit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Input-to-screen response time is under the limit
+        run: |
+          set -uo pipefail
+          status=0
+          for aircraft in 5000 10000; do
+            for run in 1; do
+              out="$RUNNER_TEMP/response-$aircraft-$run.txt"
+              # The hold limits are the console's inputs and do not change what is timed.
+              target/release/regional-scale-load --variant conus --aircraft "$aircraft" --warmup 30 --seconds 240 \
+                --period-ms 500 --input-response "$RUNNER_TEMP/response-dir-$aircraft-$run" \
+                --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 > "$out" || status=1
+              { echo "### $aircraft aircraft, run $run"; echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+          python3 .github/scripts/check_response_limit.py "$RUNNER_TEMP"/response-*.txt || status=1
+          exit "$status"
   # The requirements register (docs/requirements/) promises results are the same bits on every IEEE-754 machine (oa-math). The
   # golden-digest tests run here on a second architecture (aarch64) to prove it.
   arm:

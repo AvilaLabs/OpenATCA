@@ -3419,17 +3419,14 @@ pub fn run_script_session_with_files(
     close_output(&runner, input_sha, model_sha, executable_sha, script_sha)
 }
 
-fn present_native(
-    display: &mut oa_display_present::KmsDisplay,
-    runtime: &RegionalRuntime,
+/// Clears `buffer` (a native frame of `width` by `height` pixels) and copies the regional frame
+/// into its centre, as the console does before every present.
+pub(crate) fn centre_into_native(
+    pixels: &[u8],
     buffer: &mut [u8],
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    if display.lifecycle() != oa_display_present::KmsLifecycle::Active {
-        return Ok(());
-    }
-    let pixels = regional_pixels(runtime)?;
     let row_bytes = usize::try_from(FRAME_WIDTH.checked_mul(4).ok_or("frame row overflow")?)
         .map_err(|_| "frame row width")?;
     let dst_stride = usize::try_from(width.checked_mul(4).ok_or("native row overflow")?)
@@ -3441,11 +3438,22 @@ fn present_native(
         return Err("regional pixel buffer has unexpected size".into());
     }
     buffer.fill(0);
-    let x = usize::try_from((width - FRAME_WIDTH) / 2)
-        .map_err(|_| "native x offset")?
-        .checked_mul(4)
-        .ok_or("native x byte offset overflow")?;
-    let y = usize::try_from((height - FRAME_HEIGHT) / 2).map_err(|_| "native y offset")?;
+    let x = usize::try_from(
+        width
+            .checked_sub(FRAME_WIDTH)
+            .ok_or("native frame narrower than the regional frame")?
+            / 2,
+    )
+    .map_err(|_| "native x offset")?
+    .checked_mul(4)
+    .ok_or("native x byte offset overflow")?;
+    let y = usize::try_from(
+        height
+            .checked_sub(FRAME_HEIGHT)
+            .ok_or("native frame shorter than the regional frame")?
+            / 2,
+    )
+    .map_err(|_| "native y offset")?;
     for row in 0..FRAME_HEIGHT as usize {
         let src_start = row
             .checked_mul(row_bytes)
@@ -3462,6 +3470,21 @@ fn present_native(
             .ok_or("native row outside buffer")?;
         dst.copy_from_slice(src);
     }
+    Ok(())
+}
+
+fn present_native(
+    display: &mut oa_display_present::KmsDisplay,
+    runtime: &RegionalRuntime,
+    buffer: &mut [u8],
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    if display.lifecycle() != oa_display_present::KmsLifecycle::Active {
+        return Ok(());
+    }
+    let pixels = regional_pixels(runtime)?;
+    centre_into_native(pixels, buffer, width, height)?;
     display
         .present(oa_display_present::PixelFrame {
             pixels: buffer,
