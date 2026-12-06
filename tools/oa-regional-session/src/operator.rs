@@ -2888,6 +2888,22 @@ struct Loaded<'a> {
     signin: Option<&'a SignInSetup>,
 }
 
+impl Loaded<'_> {
+    /// Turns each file's feature on in a new runtime, as a run and its replay both do.
+    fn enable(&self, runtime: &mut RegionalRuntime) -> Result<(), String> {
+        if let Some(config) = self.sectors {
+            crate::runtime::regional_enable_sectors(runtime, config)?;
+        }
+        if let Some(config) = self.code_bank {
+            crate::runtime::regional_enable_code_bank(runtime, config)?;
+        }
+        if let Some(setup) = self.signin {
+            crate::runtime::regional_enable_signin(runtime, &setup.registry)?;
+        }
+        Ok(())
+    }
+}
+
 /// As [`init_runner`], with the caller's hold limits when it gave them.
 fn init_runner_with_holds(
     output: &Path,
@@ -2897,11 +2913,7 @@ fn init_runner_with_holds(
     holds: Option<oa_hold::Config>,
     loaded: Loaded<'_>,
 ) -> Result<(SessionRunner, [u8; 32], [u8; 32]), String> {
-    let Loaded {
-        sectors,
-        code_bank,
-        signin,
-    } = loaded;
+    let signin = loaded.signin;
     oa_sealed::refuse(output)?;
     let cfg = console_config();
     let (runtime, model_label, local_activation, processor_report) = match model_source {
@@ -3008,15 +3020,7 @@ fn init_runner_with_holds(
     if let Some(config) = holds {
         crate::runtime::regional_enable_holds(&mut runtime, config)?;
     }
-    if let Some(config) = sectors {
-        crate::runtime::regional_enable_sectors(&mut runtime, config)?;
-    }
-    if let Some(config) = code_bank {
-        crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
-    }
-    if let Some(setup) = signin {
-        crate::runtime::regional_enable_signin(&mut runtime, &setup.registry)?;
-    }
+    loaded.enable(&mut runtime)?;
     crate::runtime::regional_print_start_memory(&mut runtime);
     let mut log = input_log
         .map(|path| FileLog::create(path, model_sha))
@@ -3951,23 +3955,13 @@ pub fn run_device_session_with_files(
 fn replay_runtime(
     model_source: &crate::cli::ModelSource,
     holds: Option<oa_hold::Config>,
-    sectors: Option<&crate::sectors::SectorConfig>,
-    code_bank: Option<&crate::code_bank_session::CodeBankConfig>,
-    signin: Option<&SignInSetup>,
+    loaded: Loaded<'_>,
 ) -> Result<RegionalRuntime, String> {
     let mut runtime = replay_runtime_unheld(model_source)?;
     if let Some(config) = holds {
         crate::runtime::regional_enable_holds(&mut runtime, config)?;
     }
-    if let Some(config) = sectors {
-        crate::runtime::regional_enable_sectors(&mut runtime, config)?;
-    }
-    if let Some(config) = code_bank {
-        crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
-    }
-    if let Some(setup) = signin {
-        crate::runtime::regional_enable_signin(&mut runtime, &setup.registry)?;
-    }
+    loaded.enable(&mut runtime)?;
     Ok(runtime)
 }
 
@@ -4049,13 +4043,12 @@ pub fn replay_input_log_with_files(
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let signin = load_signin(files)?;
-    let runtime = replay_runtime(
-        model_source,
-        holds,
-        sectors.as_ref(),
-        code_bank.as_ref(),
-        signin.as_ref(),
-    )?;
+    let loaded = Loaded {
+        sectors: sectors.as_ref(),
+        code_bank: code_bank.as_ref(),
+        signin: signin.as_ref(),
+    };
+    let runtime = replay_runtime(model_source, holds, loaded)?;
     crate::cli::replay_runtime_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
 }
 
