@@ -51,6 +51,8 @@ use oa_track::{
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
 
+pub mod tag_audit;
+
 /// The largest aircraft key: 24 address bits plus the non-ICAO bit 24 (`oa_adsb::NON_ICAO`). An
 /// anonymous address is tracked under its own key, never equal to an ICAO address.
 const MAX_AIRCRAFT_ADDRESS: u32 = oa_track::MAX_AIRCRAFT_ADDRESS;

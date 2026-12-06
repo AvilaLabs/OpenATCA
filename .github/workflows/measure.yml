@@ -36,11 +36,15 @@ on:
         description: Also run the real recorded hour (validation/real-hour) and give its stage table, wall time and peak memory
         type: boolean
         default: false
+      tag_audit:
+        description: Instead of the memory measurement, draw the real recorded hour and count misassociations, swaps and drift of its data blocks (row w2-54)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ !inputs.libc_compare }}
+    if: ${{ !inputs.libc_compare && !inputs.tag_audit }}
     strategy:
       fail-fast: false
       matrix:
@@ -211,6 +215,54 @@ jobs:
             printf 'real hour: peak resident %s KiB (%s MiB), wall %s\n' "$hwm" "$((hwm / 1024))" "$wall"
             echo '```'
             cat "$RUNNER_TEMP/real.out"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Row w2-54: the real recorded hour drawn through the session, every displayed block checked against the
+  # recorded reports (OA-REG-082). Report mode: the counts and five examples per class, never a failure.
+  tag-audit:
+    if: ${{ inputs.tag_audit }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Count the tag association findings of the drawn hour
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v target/release/regional-scale-load --clip "$CLIP" --render --tag-audit \
+            > "$RUNNER_TEMP/tag.out" 2> "$RUNNER_TEMP/tag.err"
+          wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/tag.err" | awk '{print $NF}')
+          {
+            echo "tag association audit, wall $wall"
+            echo '```'
+            sed -n '/^tag association:/,$p' "$RUNNER_TEMP/tag.out"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 

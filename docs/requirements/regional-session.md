@@ -371,7 +371,32 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tests.** `tools/oa-regional-session/src/operator.rs`, `entry_console_tests`: at 4,095, 4,096 and 4,097
     entries, at 8,056 and 8,057 redraws and with all used, and with the journal at, one byte over, and past
     each edge. Each checks that the session keeps running and that the QUIT still ends it.
-
+- **OA-REG-085** A data block is on the aircraft it names, and the session measures that on the frames it draws
+  (`regional-scale-load --clip FILE --render --tag-audit`, or `--tag-audit-strict` to fail the run on any finding).
+  The truth is the recorded ADS-B report stream: a report carries its ICAO address, so the identity a block may
+  show for an address is the address in hex or the callsign of that address's own newest position report. Three
+  measures are counted on every displayed target of every frame.
+  - **Misassociation.** The identity row of the block (its first row that is not an alert or doubt tag row,
+    when a second such row, the altitude, follows it; an altitude-only block has none) names another aircraft (the identity the track carries into the target columns is checked the same way on every
+    target, whether or not its block draws it, and a row that differs from the columns is checked too), meaning it is neither the address in hex nor the callsign of the address's newest
+    report nor one the address ever reported; or the target symbol lies more than 1.0 nm plus 0.03 nm for each
+    second of report age (and 600 knots more when the report carries no velocity) from where the address's newest
+    report, carried to the frame time by its own velocity, puts the aircraft (a report older than 20 s is not used), counted apart when the track is already marked in
+    doubt (coasting, uncertain, movement or identity unconfirmed) and when the address's own reports have
+    jumped over 1,500 knots across at least 1 nm, which says two aircraft share the address; or the address has no report.
+  - **Swap.** Two blocks of one frame each show the other's identity, or each target lies where the other
+    address's report puts the aircraft and not where its own does. The pair counts once as a swap and not as
+    two misassociations.
+  - **Drift.** The block's text lies more than 32 px from the symbol centre and no leader line starting within
+    12 px of the symbol centre ends within 8 px of the text; or the block shows a callsign its address reported
+    earlier but not in its newest report, which is what a track restart leaves behind.
+  - **Report.** Block-frames and distinct addresses per class, and the first five examples of each with the
+    address, the second of the clip and the receipt time, how many drawn blocks lie in each distance band from their
+    symbol, and how many reports put one address two places no aircraft could have flown between (over 1,500
+    knots and 1 nm), which is evidence that two aircraft share an address. The owner mark and tag rows are not identities. A block the declutter hid shows no text and is counted as hidden, not as detached. The audit only
+    reads the frame: no frame, hash or decision changes with it on.
+  - **Tests.** `surveillance/tag_audit.rs` (every class, the exact tolerances and the 32 px edge) and
+    `scale_clip.rs` (the flags, the refusal without `--render`, strict against report mode).
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
   a time.
   - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each
