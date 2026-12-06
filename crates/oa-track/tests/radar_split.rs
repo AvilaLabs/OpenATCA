@@ -371,6 +371,9 @@ fn hidden_at(
     })
 }
 
+/// A time and a position (latitude and longitude in 1e-7 degrees).
+type TimedPos = (i64, (i32, i32));
+
 /// Metres between two positions given in 1e-7 degrees.
 fn apart_m(a: (i32, i32), b: (i32, i32)) -> f64 {
     let dn = f64::from(a.0 - b.0) * 1e-7 * 111_195.0;
@@ -389,7 +392,7 @@ fn note_row_classes(o: &mut Outcome, plots: &[Vec<RadarPlot>], a: &oa_track::fus
         .filter(|&i| a.how[i] & oa_track::fusion::HOW_UNAPPLIED == 0)
         .map(|i| ((a.label[i] as usize).min(1), a.t_ns[i]))
         .collect();
-    let mut by_key: BTreeMap<u32, Vec<(i64, (i32, i32))>> = BTreeMap::new();
+    let mut by_key: BTreeMap<u32, Vec<TimedPos>> = BTreeMap::new();
     for &(t, k, lat, lon, _) in &o.rows {
         by_key.entry(k).or_default().push((t, (lat, lon)));
     }
