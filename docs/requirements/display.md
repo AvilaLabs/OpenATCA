@@ -1252,6 +1252,17 @@ frame of their feed has been fed (as the ADS-B table is).
     for it.
   - **Text allowance.** `BYTES_PER_TARGET` is 134 bytes (it was 129), for a worst block of 133 with every tag and a
     full Mode A line. The capacity test in `tests/profile.rs` pins the total for one target (326 bytes).
+- **OA-DSP-140** The scope replay's row store keeps its addresses in a sorted index over a vector of
+  slots, not in a tree map. The store holds what the map-based store held after every sequence of adding
+  rows, resetting, dropping addresses with no rows and finishing: the same addresses in ascending order,
+  the same rows in time order (equal times keep the tracker's order), the same counts of rows kept and of
+  rows refused for a full address table or a full address, and the same count of addresses that could not
+  be ordered. An address with no rows after a reset is not known and takes no room in the table. Finishing
+  reorders a column in place with the store's own kept room, and an address whose rows are in order is not
+  touched, so a frame of ordered rows allocates nothing once the index, the slots and the room have grown;
+  a dropped address gives up its columns, as before.
+  - **Tests.** `the_sorted_table_equals_the_map_it_replaced_over_2000_random_sequences` in
+    `oa-scope-replay/src/shell/store.rs`.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

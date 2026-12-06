@@ -1,5 +1,5 @@
 //! The store built straight from a tracker output equals the store built from the columns the
-//! display adapter makes of it, row for row, on random tables (OA-DSP-099).
+//! display adapter makes of it, row for row, on random tables (OA-REG-090).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -83,7 +83,7 @@ fn from_columns(
     store_add(store, &cols, keep)
 }
 
-// REQ: OA-DSP-099
+// REQ: OA-REG-090
 #[test]
 fn the_store_built_from_the_output_equals_the_store_built_from_its_columns() {
     let mut seed = 0x1234_5678_9ABC_DEF1_u64;
@@ -131,7 +131,7 @@ fn the_store_built_from_the_output_equals_the_store_built_from_its_columns() {
     }
 }
 
-// REQ: OA-DSP-099
+// REQ: OA-REG-090
 #[test]
 fn an_empty_output_adds_nothing() {
     let o = output_new(1);

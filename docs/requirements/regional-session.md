@@ -346,6 +346,16 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   track and flag, which is the same before and after the change. The check measures calls, not a zero: the
   frame loop is shell and the vectors the runtime sizes to the profile are still allocated each frame.
   - **Tests.** `surveillance/tests/frame_index_tests.rs`, and the check's own tests.
+- **OA-REG-090** The scope build pairs each snapshot row with its track, for the measurement time of the
+  row and for the check that the displayed targets are the tracks, by one forward pass when the rows'
+  addresses never fall and the tracks' addresses strictly rise (the order the frame gives both), and by a
+  table of the tracks otherwise. The measurement times and the check's answer, including which of the
+  identity, position and short-column refusals it names first, are those the table gives for every input:
+  repeated and equal addresses, rows out of order, tracks out of order or repeated, short columns and
+  empty sets. The rows go into the row store straight from the tracker output, with no column copied
+  first, and the store is the one the copied columns gave.
+  - **Tests.** `the_displayed_target_check_and_the_measurement_times_equal_their_tables_on_sorted_input` in
+    `surveillance.rs` and `tests/store_output.rs` in `oa-scope-replay`.
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
   a time.
   - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each

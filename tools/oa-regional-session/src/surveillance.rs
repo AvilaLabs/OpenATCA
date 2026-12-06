@@ -574,7 +574,7 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         "scope row store (columns kept between frames)",
         1,
         oa_scope_replay::store::store_reserved_bytes(&s.scope_rows),
-        "BTreeMap of per-address columns: the columns' room, in bytes; node overhead not visible",
+        "sorted address index and slots of per-address columns: the columns' room, in bytes; the index and slot vectors not counted",
     );
     rows.vec(
         RUNTIME,
@@ -8292,7 +8292,7 @@ mod tests {
             .collect()
     }
 
-    // REQ: OA-REG-061
+    // REQ: OA-REG-090
     #[test]
     fn the_displayed_target_check_and_the_measurement_times_equal_their_tables_on_sorted_input() {
         let mut seed = 0x9E37_79B9_7F4A_7C15_u64;

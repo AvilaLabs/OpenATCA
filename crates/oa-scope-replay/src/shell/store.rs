@@ -9,9 +9,9 @@
 
 use crate::adapt::{row_flags, row_vrate_fpm};
 use crate::core::rows::{
-    alt_to_ft, meas_lag_of, velocity_of, CallsignStats, Callsigns, Row, RowColumns, RowStore,
-    RowsError, StoreStats, MAX_CALLSIGN_REPORTS, MAX_ROWS_PER_ADDRESS, MAX_STORE_ADDRESSES,
-    MAX_STORE_ROWS, RF_HAS_ALT, RF_REACQUIRED,
+    alt_to_ft, meas_lag_of, velocity_of, AddrRows, CallsignStats, Callsigns, Row, RowColumns,
+    RowStore, RowsError, StoreStats, MAX_CALLSIGN_REPORTS, MAX_ROWS_PER_ADDRESS,
+    MAX_STORE_ADDRESSES, MAX_STORE_ROWS, RF_HAS_ALT, RF_REACQUIRED,
 };
 use oa_display::core::traffic::{NO_ALT, NO_U16};
 use oa_track::{
@@ -283,14 +283,9 @@ struct RawRow {
     meas_ns: i64,
 }
 
-/// Adds one row to the store, or counts why not in `stats`.
-fn add_row(
-    store: &mut RowStore,
-    caps: &StoreCaps,
-    stats: &mut StoreStats,
-    keep_from_ns: i64,
-    raw: RawRow,
-) {
+/// The stored row of an input row and its address, or `None` (counted in `stats`) when the row is
+/// before the window or not one to keep.
+fn make_row(stats: &mut StoreStats, keep_from_ns: i64, raw: RawRow) -> Option<(u32, Row)> {
     let RawRow {
         t_ns,
         addr,
@@ -309,7 +304,7 @@ fn add_row(
     } = raw;
     if t_ns < keep_from_ns {
         stats.before_window += 1;
-        return;
+        return None;
     }
     let unavailable = ident == NO_IDENT && ident_ns == NO_IDENT_NS && ident_conflict == 0;
     let conflicted = ident == NO_IDENT
@@ -318,7 +313,7 @@ fn add_row(
     let observed = ident <= 0o7777 && ident_ns != NO_IDENT_NS && ident_conflict == 0;
     if !(unavailable || conflicted || observed) {
         stats.invalid_identity = stats.invalid_identity.saturating_add(1);
-        return;
+        return None;
     }
     stats.velocity_not_finite += u64::from(!ve.is_finite() || !vn.is_finite());
     let (gs_dkt, track_ddeg) = velocity_of(ve, vn);
@@ -365,23 +360,11 @@ fn add_row(
         vrate_fpm,
         flags,
     };
-    // An address whose rows `store_reset` cleared and that has none yet is not known: it counts
-    // for no address of the table, as it would not in a store built from nothing. With room left in
-    // the table the address is taken either way, in one lookup.
-    let v = if store.by_addr.len() < caps.addresses {
-        store.by_addr.entry(addr).or_default()
-    } else {
-        let known = store.by_addr.get(&addr).is_some_and(|v| !v.t_ns.is_empty());
-        if !known && !room_for_address(store, caps) {
-            stats.address_table_full += 1;
-            return;
-        }
-        store.by_addr.entry(addr).or_default()
-    };
-    if v.t_ns.len() >= caps.rows_per_address {
-        stats.address_rows_full += 1;
-        return;
-    }
+    Some((addr, row))
+}
+
+/// Puts a row at the end of the columns of its address.
+fn push_row(v: &mut AddrRows, row: &Row) {
     v.t_ns.push(row.t_ns);
     v.ident.push(row.ident);
     v.ident_ns.push(row.ident_ns);
@@ -398,6 +381,39 @@ fn add_row(
     if row.flags & RF_REACQUIRED != 0 {
         v.reacq_t.push(row.t_ns);
     }
+}
+
+/// Adds one row to the store, or counts why not in `stats`.
+fn add_row(
+    store: &mut RowStore,
+    caps: &StoreCaps,
+    stats: &mut StoreStats,
+    keep_from_ns: i64,
+    raw: RawRow,
+) {
+    let Some((addr, row)) = make_row(stats, keep_from_ns, raw) else {
+        return;
+    };
+    // An address whose rows `store_reset` cleared and that has none yet is not known: it counts
+    // for no address of the table, as it would not in a store built from nothing. With room left in
+    // the table the address is taken either way, in one lookup.
+    let room = store.by_addr.len() < caps.addresses || {
+        let known = store.by_addr.get(&addr).is_some_and(|v| !v.t_ns.is_empty());
+        known || room_for_address(store, caps)
+    };
+    if !room {
+        stats.address_table_full += 1;
+        return;
+    }
+    let Some(v) = store.by_addr.get_or_insert(addr) else {
+        stats.missing_column += 1;
+        return;
+    };
+    if v.t_ns.len() >= caps.rows_per_address {
+        stats.address_rows_full += 1;
+        return;
+    }
+    push_row(v, &row);
     store.rows += 1;
     stats.kept += 1;
 }
@@ -417,7 +433,7 @@ fn room_for_address(store: &mut RowStore, caps: &StoreCaps) -> bool {
 /// [`store_finish`] on a reset store, and [`store_drop_unused`], is what a store built from nothing
 /// holds, whatever the store held before (when no address is given room for no rows).
 pub fn store_reset(store: &mut RowStore) {
-    for v in store.by_addr.values_mut() {
+    for v in store.by_addr.slots_mut() {
         v.t_ns.clear();
         v.ident.clear();
         v.ident_ns.clear();
@@ -439,7 +455,7 @@ pub fn store_reset(store: &mut RowStore) {
 /// Takes out the addresses with no rows (those a reset store kept room for and the frame did not
 /// give a row), which frees their columns.
 pub fn store_drop_unused(store: &mut RowStore) {
-    store.by_addr.retain(|_, v| !v.t_ns.is_empty());
+    store.by_addr.drop_empty();
 }
 
 /// The bytes the store's columns have room for.
@@ -447,7 +463,7 @@ pub fn store_reserved_bytes(store: &RowStore) -> usize {
     use std::mem::size_of;
     store
         .by_addr
-        .values()
+        .slots()
         .map(|v| {
             v.t_ns.capacity() * size_of::<i64>()
                 + v.ident.capacity() * size_of::<u16>()
@@ -467,45 +483,83 @@ pub fn store_reserved_bytes(store: &RowStore) -> usize {
         .sum()
 }
 
-/// `col` reordered by `order` (the old index of each new position); false, with `col` unchanged,
-/// when `col` is not as long as `order` or an index is out of range (cannot happen: the order is
-/// built from the time column, and every column has its length).
-fn gather<T: Copy>(col: &mut Vec<T>, order: &[(i64, u32)]) -> bool {
-    let new: Vec<T> = order
-        .iter()
-        .filter_map(|k| col.get(k.1 as usize).copied())
-        .collect();
-    if col.len() != order.len() || new.len() != order.len() {
+/// `col` reordered by `order` (the old index of each new position), in place, with `work` as the
+/// room for the cycles; false, with `col` unchanged, when `col` is not as long as `order` or an
+/// index is out of range (cannot happen: the order is built from the time column, and every column
+/// has its length).
+fn gather<T: Copy>(col: &mut [T], order: &[(i64, u32)], work: &mut Vec<u32>) -> bool {
+    let n = order.len();
+    if col.len() != n || order.iter().any(|k| k.1 as usize >= n) {
         return false;
     }
-    *col = new;
+    work.clear();
+    work.extend(order.iter().map(|k| k.1));
+    for start in 0..n {
+        if work.get(start) == u32::try_from(start).ok().as_ref() {
+            continue;
+        }
+        let Some(&held) = col.get(start) else {
+            return false;
+        };
+        let mut at = start;
+        loop {
+            let Some(from) = work.get(at).map(|&k| k as usize) else {
+                return false;
+            };
+            if let Some(w) = work.get_mut(at) {
+                *w = u32::try_from(at).unwrap_or(u32::MAX);
+            }
+            if from == start {
+                if let Some(c) = col.get_mut(at) {
+                    *c = held;
+                }
+                break;
+            }
+            let Some(&moved) = col.get(from) else {
+                return false;
+            };
+            if let Some(c) = col.get_mut(at) {
+                *c = moved;
+            }
+            at = from;
+        }
+    }
     true
 }
 
 /// Puts every address's rows in time order (stable, so equal times keep the tracker's order).
 /// Returns the number of addresses whose rows could not be ordered (cannot happen; it is a count,
-/// not a panic, and the caller fails the run on it).
+/// not a panic, and the caller fails the run on it). An address whose rows are in order is left
+/// as it is, and the others are reordered in place with the store's own room, so a frame of
+/// ordered rows allocates nothing.
 pub fn store_finish(store: &mut RowStore) -> u64 {
     let mut failed = 0u64;
-    for v in store.by_addr.values_mut() {
+    let RowStore {
+        by_addr,
+        order,
+        work,
+        ..
+    } = store;
+    for v in by_addr.slots_mut() {
         if v.t_ns.is_sorted() {
             continue;
         }
-        let mut order: Vec<(i64, u32)> = v.t_ns.iter().copied().zip(0u32..).collect();
+        order.clear();
+        order.extend(v.t_ns.iter().copied().zip(0u32..));
         order.sort_by_key(|k| k.0);
-        let ok = gather(&mut v.t_ns, &order)
-            && gather(&mut v.ident, &order)
-            && gather(&mut v.ident_ns, &order)
-            && gather(&mut v.meas_lag_ms, &order)
-            && gather(&mut v.ident_conflict, &order)
-            && gather(&mut v.lat_e7, &order)
-            && gather(&mut v.lon_e7, &order)
-            && gather(&mut v.alt_ft, &order)
-            && gather(&mut v.r95_m, &order)
-            && gather(&mut v.gs_dkt, &order)
-            && gather(&mut v.track_ddeg, &order)
-            && gather(&mut v.vrate_fpm, &order)
-            && gather(&mut v.flags, &order);
+        let ok = gather(&mut v.t_ns, order, work)
+            && gather(&mut v.ident, order, work)
+            && gather(&mut v.ident_ns, order, work)
+            && gather(&mut v.meas_lag_ms, order, work)
+            && gather(&mut v.ident_conflict, order, work)
+            && gather(&mut v.lat_e7, order, work)
+            && gather(&mut v.lon_e7, order, work)
+            && gather(&mut v.alt_ft, order, work)
+            && gather(&mut v.r95_m, order, work)
+            && gather(&mut v.gs_dkt, order, work)
+            && gather(&mut v.track_ddeg, order, work)
+            && gather(&mut v.vrate_fpm, order, work)
+            && gather(&mut v.flags, order, work);
         v.reacq_t.sort_unstable();
         failed += u64::from(!ok);
     }
@@ -911,5 +965,164 @@ mod tests {
         assert_eq!(store_reserved_bytes(&s), 10 * (47 + 8));
         s.by_addr.insert(2, ten(3));
         assert_eq!(store_reserved_bytes(&s), 13 * (47 + 8));
+    }
+
+    /// The store as it was when its addresses were a tree map: the oracle of the sorted table.
+    #[derive(Default)]
+    struct MapStore {
+        by_addr: std::collections::BTreeMap<u32, AddrRows>,
+        rows: usize,
+    }
+
+    fn map_add(m: &mut MapStore, caps: &StoreCaps, stats: &mut StoreStats, raw: RawRow) {
+        let Some((addr, row)) = make_row(stats, 10, raw) else {
+            return;
+        };
+        let known = m.by_addr.get(&addr).is_some_and(|v| !v.t_ns.is_empty());
+        if !known && m.by_addr.len() >= caps.addresses {
+            m.by_addr.retain(|_, v| !v.t_ns.is_empty());
+            if m.by_addr.len() >= caps.addresses {
+                stats.address_table_full += 1;
+                return;
+            }
+        }
+        let v = m.by_addr.entry(addr).or_default();
+        if v.t_ns.len() >= caps.rows_per_address {
+            stats.address_rows_full += 1;
+            return;
+        }
+        push_row(v, &row);
+        m.rows += 1;
+        stats.kept += 1;
+    }
+
+    /// `col` reordered by `order` into a new vector, as the store did before it went in place.
+    fn map_gather<T: Copy>(col: &mut Vec<T>, order: &[(i64, u32)]) -> bool {
+        let new: Vec<T> = order
+            .iter()
+            .filter_map(|k| col.get(k.1 as usize).copied())
+            .collect();
+        if col.len() != order.len() || new.len() != order.len() {
+            return false;
+        }
+        *col = new;
+        true
+    }
+
+    fn map_finish(m: &mut MapStore) -> u64 {
+        let mut failed = 0;
+        for v in m.by_addr.values_mut() {
+            if v.t_ns.is_sorted() {
+                continue;
+            }
+            let mut order: Vec<(i64, u32)> = v.t_ns.iter().copied().zip(0u32..).collect();
+            order.sort_by_key(|k| k.0);
+            let ok = map_gather(&mut v.t_ns, &order)
+                && map_gather(&mut v.ident, &order)
+                && map_gather(&mut v.ident_ns, &order)
+                && map_gather(&mut v.meas_lag_ms, &order)
+                && map_gather(&mut v.ident_conflict, &order)
+                && map_gather(&mut v.lat_e7, &order)
+                && map_gather(&mut v.lon_e7, &order)
+                && map_gather(&mut v.alt_ft, &order)
+                && map_gather(&mut v.r95_m, &order)
+                && map_gather(&mut v.gs_dkt, &order)
+                && map_gather(&mut v.track_ddeg, &order)
+                && map_gather(&mut v.vrate_fpm, &order)
+                && map_gather(&mut v.flags, &order);
+            v.reacq_t.sort_unstable();
+            failed += u64::from(!ok);
+        }
+        failed
+    }
+
+    // REQ: OA-DSP-140
+    #[test]
+    fn the_sorted_table_equals_the_map_it_replaced_over_2000_random_sequences() {
+        let small = StoreCaps {
+            addresses: 9,
+            rows_per_address: 3,
+            rows: 1_000_000,
+        };
+        let big = StoreCaps {
+            rows: 1_000_000,
+            ..STORE_CAPS
+        };
+        let mut state = 0xA11C_E5ED_u64;
+        let (mut full_table, mut full_address, mut inserted_between) = (0u64, 0u64, 0u64);
+        for case in 0..2_000u64 {
+            let caps = if case % 3 == 0 { small } else { big };
+            let pool = [4, 9, 30, 200][(case % 4) as usize];
+            let mut table = RowStore::default();
+            let mut map = MapStore::default();
+            for frame in 0..6 {
+                if next(&mut state) % 4 != 0 {
+                    store_reset(&mut table);
+                    map.rows = 0;
+                    for v in map.by_addr.values_mut() {
+                        *v = AddrRows::default();
+                    }
+                }
+                let mut rows = random_frame(&mut state, pool);
+                // A frame in address order, as the session's are, and one in any order.
+                if next(&mut state) % 2 == 0 {
+                    rows.sort_by_key(|r| r.1);
+                }
+                let got = add_frame(&mut table, &rows, &caps);
+                let mut want = StoreStats {
+                    rows_in: rows.len() as u64,
+                    ..StoreStats::default()
+                };
+                for r in &rows {
+                    map_add(
+                        &mut map,
+                        &caps,
+                        &mut want,
+                        RawRow {
+                            t_ns: r.0,
+                            addr: r.1,
+                            ident: r.2,
+                            ident_ns: r.3,
+                            ident_conflict: r.4,
+                            lat_e7: r.5,
+                            lon_e7: r.6,
+                            ve: r.7,
+                            vn: r.8,
+                            r95: r.9,
+                            alt: r.10,
+                            vrate_fpm: r.11,
+                            flags: r.12,
+                            meas_ns: r.13,
+                        },
+                    );
+                }
+                assert_eq!(got, want, "case {case} frame {frame}");
+                full_table += got.address_table_full;
+                full_address += got.address_rows_full;
+                assert_eq!(store_finish(&mut table), map_finish(&mut map));
+                if next(&mut state) % 2 == 0 {
+                    store_drop_unused(&mut table);
+                    map.by_addr.retain(|_, v| !v.t_ns.is_empty());
+                }
+                assert_eq!(table.rows, map.rows, "case {case} frame {frame}");
+                assert_eq!(store_addresses(&table), map.by_addr.len());
+                // By what they print: a NaN column value is not equal to itself. The sorted table
+                // lists its addresses ascending, as the map does.
+                let have = format!("{:?}", table.by_addr);
+                assert!(
+                    have == format!("{:?}", map.by_addr),
+                    "case {case} frame {frame}"
+                );
+                inserted_between += u64::from(frame > 0 && pool > 30);
+            }
+        }
+        // The small tables were full both ways, and an empty store and an empty frame were met.
+        assert!(full_table > 0 && full_address > 0 && inserted_between > 0);
+        let mut empty = RowStore::default();
+        assert_eq!(store_finish(&mut empty), 0);
+        store_reset(&mut empty);
+        store_drop_unused(&mut empty);
+        assert_eq!(store_addresses(&empty), 0);
+        assert_eq!(empty, RowStore::default());
     }
 }

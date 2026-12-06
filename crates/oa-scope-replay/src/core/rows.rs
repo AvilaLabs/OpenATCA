@@ -235,10 +235,184 @@ pub(crate) struct AddrRows {
 /// Rows by address. Capacities: [`MAX_STORE_ADDRESSES`], [`MAX_ROWS_PER_ADDRESS`],
 /// [`MAX_STORE_ROWS`]; reaching one refuses the row and counts it in [`StoreStats`].
 // A7.2: cold struct, size guard waived (one per run); the per-address columns are SoA (A3).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub struct RowStore {
-    pub(crate) by_addr: BTreeMap<u32, AddrRows>,
+    pub(crate) by_addr: AddrTable,
     pub(crate) rows: usize,
+    /// The order and the copy of it that `store_finish` reorders the columns with, kept between
+    /// frames so that it allocates nothing once they have grown. Not part of what a store holds.
+    pub(crate) order: Vec<(i64, u32)>,
+    pub(crate) work: Vec<u32>,
+}
+
+impl fmt::Debug for RowStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RowStore")
+            .field("by_addr", &self.by_addr)
+            .field("rows", &self.rows)
+            .finish()
+    }
+}
+
+impl PartialEq for RowStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.rows == other.rows && self.by_addr == other.by_addr
+    }
+}
+
+/// The addresses of a [`RowStore`] and their rows, ascending by address: a sorted index of
+/// `(address, slot)` over a vector of slots, so that a lookup is a binary search over contiguous
+/// memory (or no search at all when the addresses come in order, as a frame's do) and nothing is
+/// allocated while the addresses stay the same. A slot of a dropped address is kept in a free list
+/// for the next new address. A new address between two others moves the entries after it, at most
+/// [`MAX_STORE_ADDRESSES`] of 8 bytes.
+// A7.2: cold struct, size guard waived (one per run).
+#[derive(Clone, Default)]
+pub(crate) struct AddrTable {
+    index: Vec<(u32, u32)>,
+    slots: Vec<AddrRows>,
+    free: Vec<u32>,
+    /// Where the last address was found or put: the next of an ascending frame is the next entry.
+    cursor: usize,
+}
+
+impl PartialEq for AddrTable {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().zip(other.iter()).all(|(a, b)| a == b)
+    }
+}
+
+impl fmt::Debug for AddrTable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+impl AddrTable {
+    pub(crate) fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    /// The addresses and their rows, ascending by address.
+    pub(crate) fn iter(&self) -> AddrIter<'_> {
+        AddrIter {
+            index: self.index.iter(),
+            slots: &self.slots,
+        }
+    }
+
+    /// Every slot, in use or free (a free one is empty): for work that touches each one alike.
+    pub(crate) fn slots_mut(&mut self) -> impl Iterator<Item = &mut AddrRows> {
+        self.slots.iter_mut()
+    }
+
+    /// Every slot, in use or free.
+    pub(crate) fn slots(&self) -> impl Iterator<Item = &AddrRows> {
+        self.slots.iter()
+    }
+
+    pub(crate) fn get(&self, address: &u32) -> Option<&AddrRows> {
+        let at = self.index.binary_search_by_key(address, |e| e.0).ok()?;
+        self.slots.get(self.index.get(at)?.1 as usize)
+    }
+
+    /// Where `address` is in the index, or would go. The entry after the last one looked at, and
+    /// the end of the index, are tried before a search.
+    fn seek(&self, address: u32) -> Result<usize, usize> {
+        let next = self.cursor.saturating_add(1);
+        for at in [next, self.cursor] {
+            if self.index.get(at).is_some_and(|e| e.0 == address) {
+                return Ok(at);
+            }
+        }
+        if self.index.last().is_none_or(|e| e.0 < address) {
+            return Err(self.index.len());
+        }
+        self.index.binary_search_by_key(&address, |e| e.0)
+    }
+
+    /// The rows of `address`, put in empty when it has none. `None` only if the table is
+    /// inconsistent (a slot the index names is missing), which cannot happen.
+    pub(crate) fn get_or_insert(&mut self, address: u32) -> Option<&mut AddrRows> {
+        let at = match self.seek(address) {
+            Ok(at) => at,
+            Err(at) => {
+                let slot = match self.free.pop() {
+                    Some(slot) => slot,
+                    None => {
+                        self.slots.push(AddrRows::default());
+                        u32::try_from(self.slots.len() - 1).ok()?
+                    }
+                };
+                self.index.insert(at, (address, slot));
+                at
+            }
+        };
+        self.cursor = at;
+        let slot = self.index.get(at)?.1;
+        self.slots.get_mut(slot as usize)
+    }
+
+    /// Sets the rows of `address`, giving back the ones it had.
+    #[cfg(test)]
+    pub(crate) fn insert(&mut self, address: u32, rows: AddrRows) -> Option<AddrRows> {
+        let had = self.get(&address).is_some();
+        let slot = self.get_or_insert(address)?;
+        Some(std::mem::replace(slot, rows)).filter(|_| had)
+    }
+
+    /// Takes out the addresses with no rows, freeing their columns; the slots are kept for the next
+    /// new addresses. Allocates nothing once the free list has grown to the most dropped at once.
+    pub(crate) fn drop_empty(&mut self) {
+        let Self {
+            index, slots, free, ..
+        } = self;
+        index.retain(|&(_, slot)| match slots.get_mut(slot as usize) {
+            Some(v) if v.t_ns.is_empty() => {
+                *v = AddrRows::default();
+                free.push(slot);
+                false
+            }
+            Some(_) => true,
+            None => false,
+        });
+        self.cursor = 0;
+    }
+}
+
+/// The addresses of an [`AddrTable`] in order, with their rows.
+pub(crate) struct AddrIter<'a> {
+    index: std::slice::Iter<'a, (u32, u32)>,
+    slots: &'a [AddrRows],
+}
+
+impl<'a> Iterator for AddrIter<'a> {
+    type Item = (&'a u32, &'a AddrRows);
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let e = self.index.next()?;
+            if let Some(v) = self.slots.get(e.1 as usize) {
+                return Some((&e.0, v));
+            }
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a AddrTable {
+    type Item = (&'a u32, &'a AddrRows);
+    type IntoIter = AddrIter<'a>;
+    fn into_iter(self) -> AddrIter<'a> {
+        self.iter()
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Index<&u32> for AddrTable {
+    type Output = AddrRows;
+    #[allow(clippy::expect_used)]
+    fn index(&self, address: &u32) -> &AddrRows {
+        self.get(address).expect("address in the store")
+    }
 }
 
 /// Rows in the store.
