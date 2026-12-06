@@ -577,3 +577,20 @@ fn a_near_plot_of_another_code_leaves_the_run_of_mismatches_where_it_was() {
     assert!(!refused(&mut f, 10.0, silent, NONE_CODE, 500.0, SCAN));
     assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 1);
 }
+
+// REQ: OA-TRK-440
+#[test]
+fn the_silent_mark_is_set_at_exactly_fifteen_seconds_and_not_a_nanosecond_before() {
+    let t0 = 100 * S;
+    let flagged = |f: &mut Fusion, now: i64| {
+        let mut out = output_new(64);
+        tracker_advance(&mut f.tracker, now, &mut out);
+        (0..output_len(&out))
+            .any(|i| out.addr[i] == KEY && out.flags[i] & O_IDENTITY_UNCONFIRMED != 0)
+    };
+    let mut f = with_track(t0, 0o4321);
+    mark_adsb_silent(&mut f, t0 + ADSB_SILENT_NS - 1);
+    assert!(!flagged(&mut f, t0 + ADSB_SILENT_NS));
+    mark_adsb_silent(&mut f, t0 + ADSB_SILENT_NS);
+    assert!(flagged(&mut f, t0 + ADSB_SILENT_NS + S));
+}
