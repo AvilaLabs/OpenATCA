@@ -163,12 +163,12 @@ pub const GATE_MANOEUVRE_MPS2: f64 = 5.0;
 /// the safe side); a test checks the value against that file.
 pub const TIME_SIGMA_S: f64 = 0.073;
 /// The largest acceleration, m/s^2, the process noise learns from a report's velocity change.
-/// Transport category aeroplanes are limited to a manoeuvring load factor of 2.5 or more (14 CFR
-/// 25.337(b), the limit at the heaviest weights; 3.8 at the lightest), which in a level coordinated
-/// turn is `g sqrt(n^2 - 1)` = 22.47 m/s^2 across the track; the longitudinal limits are far lower
-/// (take-off about 3 m/s^2, rejected-take-off and reverse-thrust braking about 5 m/s^2), so the
-/// lateral figure bounds the vector. Rounded up to 22.5. A report may widen the covariance by
-/// no more than this allows, whatever velocity it claims.
+/// 14 CFR 25.337(b): "The positive limit maneuvering load factor n for any speed up to Vn may not
+/// be less than 2.1 + 24,000/(W + 10,000) except that n may not be less than 2.5 and need not be
+/// greater than 3.8". In a level coordinated turn at n = 2.5 the horizontal acceleration is
+/// `g sqrt(n^2 - 1)` = 22.47 m/s^2; rounded up to 22.5. An aeroplane designed to a higher limit
+/// (up to 3.8) can exceed it, and then a report earns the cap and no more. A report may widen
+/// the covariance by no more than this allows, whatever velocity it claims.
 pub const ACCEL_CAP_MPS2: f64 = 22.5;
 /// The velocity change a report shows widens the process noise only when its normalised squared
 /// distance from the predicted velocity, through the report's own declared velocity covariance,

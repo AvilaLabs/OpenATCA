@@ -434,22 +434,31 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
     farther than the velocity gate's, the step to that report is predicted again with the white
     acceleration density `a^2 dt` (m^2/s^3) added to every model, so the covariance the gate and
     the update use grows by what that velocity change implies. `a` is the straight model's
-    velocity change over the gap divided by the gap, held to `ACCEL_CAP_MPS2`, 22.5 m/s^2: the
-    horizontal acceleration of a level coordinated turn at the 2.5 limit manoeuvring load factor of
-    a transport category aeroplane (14 CFR 25.337(b)), `g sqrt(2.5^2 - 1)` = 22.47 m/s^2; the
-    longitudinal limits (about 3 m/s^2 in take-off, about 5 m/s^2 braking) are lower. The most a
+    velocity change over the gap divided by the gap, held to `ACCEL_CAP_MPS2`, 22.5 m/s^2. Source,
+    14 CFR 25.337(b), eCFR as of 2026-12-03
+    (https://www.ecfr.gov/api/versioner/v1/full/2026-12-03/title-14.xml?part=25&section=25.337):
+    "The positive limit maneuvering load factor n for any speed up to Vn may not be less than
+    2.1 + 24,000/(W + 10,000) except that n may not be less than 2.5 and need not be greater than
+    3.8". The horizontal acceleration of a level coordinated turn at n = 2.5 is
+    `g sqrt(n^2 - 1)` = 22.47 m/s^2. An aeroplane designed to a higher limit (up to 3.8, 36 m/s^2)
+    can exceed the cap; a report then earns the cap and no more. The most a
     forged velocity can add is therefore a velocity variance of `(22.5 dt)^2` and a position
     variance of `22.5^2 dt^4 / 3` (116 m of standard deviation at 3 s), and nothing past 3 s or
     for a velocity the velocity gate drops. A report without a velocity, with one that is not
     finite, or whose velocity is as the filter expects adds nothing. A forged report 2 km off a
     steady track, with any velocity, is held at gaps of 1, 3, 10 and 40 s as without it (refused,
     or applied marked and rolled back; tested).
+  - **Limit of the velocity change.** It does nothing for a report of unknown accuracy (no NACp or
+    NACv; position sigma 378 m and velocity sigma 10 m/s per axis, the "never better than declared"
+    rule), which cannot show a velocity change over its declared noise: 240 of the 9,819 reports
+    refused as jumps on that hour (2.4 %, the kind of aircraft ae4d2d) are of that kind. The
+    other 9,579 declare an accuracy (7,284 of 4.1 m, 1,526 of 12.3 m).
   - **Evidence of the velocity change.** On the 2026-11-17 21:00Z adsb.lol hour, reports refused as
     jumps fell from 9,819 to 6,627 and filter restarts from 4,164 to 2,149; the median, 95th and
     99th percentile position miss, to 2 m, went from 9, 87 and 379 m to 9, 85 and 367 m. On the
     five-minute excerpt the share of reports outside the innovation's 95 % radius stayed under 5 %
     in every bin (age under 2 s 0.0465 before and after). The filter's time per report did not
-    change (2.55 microseconds before, 2.55 after). Capped at 10 m/s^2 instead: 7,372 and 2,478.
+    change (1.95 microseconds per update before, 1.96 after, in one run). Capped at 10 m/s^2 instead: 7,372 and 2,478.
 - **OA-TRK-342** The tracker can re-anchor on a run of rejected reports that agree with each other
   (`resync_consistent_k`, 0 = off, else 2 to 5): after that many consecutive rejected reports,
   each plausible after the previous rejected one by the speed rule (`oa_adsb::jump_verdict`), and
