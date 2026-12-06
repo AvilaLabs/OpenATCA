@@ -227,10 +227,23 @@
   every output key must be a radar handle; and fused, with the plots as simulated plus ADS-B. A run
   on a recorded hour prints aggregates only and refuses any row inside a sealed window.
 - **OA-TRK-424** The scorecard prints an ESASSP block after its existing lines, each metric with its
-  limit from EUROCONTROL-SPEC-0147 Ed 1.3 Vol 1 Tables 3 and 4 and a pass or fail. The expected
-  update period is the scoring step (6 s). It reports position RMS per flight against 300 and
+  limit from EUROCONTROL-SPEC-0147 Ed 1.3 Vol 1 Tables 3 and 4 and a pass or fail. The scoring step
+  (6 s) is the truth grid and the grid of R3. It reports position RMS per flight against 300 and
   500 m and the recommended 210 and 350 m (R4), passing only when every tracked flight meets the
-  limit; probability of update per flight against 97% (R2); the share of positions after a gap over
+  limit; probability of update per flight against 97% (R2), by the measurement-interval method of
+  Ed 1.3 Vol 1 section 4.2.2.1.1 for two services, 5 NM at an interval of 6 s and 3 NM at 5 s (the
+  limits of R1, section 4.2.1): the flight's trajectory is cut into portions of one interval
+  centred on the flight's first report, a report on a boundary belonging to the portion that starts
+  there; only portions entirely inside a run of scoring times covered by a radar whose scan period
+  is at most the interval count (the coverage volume, section 4.1.3.1), the times outside being
+  listed with the periods of the radars that do cover them; a portion is updated when any track
+  claiming the flight published a non-tick row in it, each report counting once (a second track
+  for the same aircraft is a supernumerary report, section 4.1.7.4, and adds nothing), and a
+  coasted row is not an update (its validity is local, section 4.1.7.1) but the figure counting
+  it is printed apart, marked for information; a flight of 100 or more portions has NR / NT and a
+  shorter one has 1 - (NT - NR) / 100, at least 0 (Equations 1 and 2); the share of flights whose
+  best case, every portion holding a radar plot counted updated, reaches 97% is printed; scoring
+  times in the run's first `warmup_ns` are not scored for R2 and R3; the share of positions after a gap over
   3 periods against 0.5% (R3), a hole in the truth not counting as a gap; falsely confirmed tracks
   with at least 3 reports that never claim a truth flight, per hour, near a true track within 9 NM
   against 1 per hour and within 7 NM against 2 per hour (R20), with those away and those with fewer

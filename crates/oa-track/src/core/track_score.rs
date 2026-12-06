@@ -58,7 +58,9 @@
 //!   that follow one another (the track replaced after a drop) are not duplicates; only those
 //!   alive together are.
 
-use crate::core::esassp::{esassp_of, Esassp, GridPt, Inputs, TruthIdent, VICINITY_3NM_M};
+use crate::core::esassp::{
+    esassp_of, Detection, Esassp, GridPt, Inputs, TruthIdent, VICINITY_3NM_M,
+};
 use crate::core::params::NS_PER_S;
 use crate::core::types::{TrackOutput, O_HAS_ALT};
 use oa_geo::aeqd::{frame_new, project, unproject, Frame};
@@ -86,6 +88,9 @@ pub struct ScoreParams {
     pub stale_ns: i64,
     /// Scoring times a claim must last to be a run for the swap count.
     pub swap_confirm: u32,
+    /// Scoring times in this long from the first truth time are not scored for ESASSP R2 and R3
+    /// (a recording's start is not a system start); 0 scores everything.
+    pub warmup_ns: i64,
 }
 
 /// The values a scorecard is quoted with. GUESS: one nautical mile and 500 ft, tighter than the
@@ -99,6 +104,7 @@ pub const DEFAULT_PARAMS: ScoreParams = ScoreParams {
     gate_alt_ft: 500.0,
     stale_ns: 5 * NS_PER_S,
     swap_confirm: 2,
+    warmup_ns: 0,
 };
 
 /// One truth sample: aircraft `id` at `t_ns`. Plain data (A1).
@@ -417,6 +423,19 @@ pub fn score_tracks_ident(
     out: &TrackOutput,
     p: &ScoreParams,
 ) -> Scorecard {
+    score_tracks_cover(truth, idents, &[], out, p)
+}
+
+/// [`score_tracks_ident`] with the radar plots matched to truth ([`Detection`]), from which the
+/// R2 cover and ceiling are made (ESASSP Ed 1.3 Vol 1 §4.2.2.1.1). With none, every scoring time
+/// is inside the cover and no ceiling is printed.
+pub fn score_tracks_cover(
+    truth: &[TruthPoint],
+    idents: &[TruthIdent],
+    detections: &[Detection],
+    out: &TrackOutput,
+    p: &ScoreParams,
+) -> Scorecard {
     let mut pts: Vec<TruthPoint> = truth.to_vec();
     pts.sort_by(|a, b| a.t_ns.cmp(&b.t_ns).then(a.id.cmp(&b.id)));
     let keys = rows_by_key(out);
@@ -424,6 +443,7 @@ pub fn score_tracks_ident(
     let mut ac: BTreeMap<u32, Aircraft> = BTreeMap::new();
     let mut notes = Notes::default();
     let mut grid: Vec<GridPt> = Vec::new();
+    let mut claimants: Vec<u32> = Vec::new();
     let (mut horiz, mut vert) = (Vec::new(), Vec::new());
     let mut drops = 0u64;
     for group in pts.chunk_by(|a, b| a.t_ns == b.t_ns) {
@@ -477,12 +497,16 @@ pub fn score_tracks_ident(
                 a.first_tracked_t.get_or_insert(t);
                 a.max_dups = a.max_dups.max(count.saturating_sub(1));
             }
+            let cl_lo = claimants.len();
+            claimants.extend(claims.iter().filter(|c| c.truth == gi).map(|c| c.key));
             grid.push(GridPt {
                 id: g.id,
                 t_ns: t,
                 key: gkey,
                 dist_m: gdist,
                 seg_start,
+                cl_lo,
+                cl_hi: claimants.len(),
             });
         }
     }
@@ -538,6 +562,11 @@ pub fn score_tracks_ident(
         step_ns: p.step_ns,
         false_tracks: &false_tracks,
         span_ns,
+        claimants: &claimants,
+        detections,
+        warm_end_ns: pts
+            .first()
+            .map_or(0, |f| f.t_ns.saturating_add(p.warmup_ns)),
     });
     card
 }
