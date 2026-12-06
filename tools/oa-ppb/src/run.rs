@@ -6,9 +6,8 @@ use crate::reader::{AdsReport, Calib, Capture, PpbPlot};
 use crate::sites::SiteFit;
 use oa_track::fusion::{
     fusion_adoptions, fusion_adsb, fusion_advance, fusion_assign_log, fusion_clear_adoptions,
-    fusion_config, fusion_finish, fusion_set_addr_adopt,
-    fusion_new_network, fusion_plots_for_sensor, fusion_stats, fusion_tracker_config, Fusion,
-    FusionError, FusionStats,
+    fusion_config, fusion_finish, fusion_new_network, fusion_plots_for_sensor,
+    fusion_set_addr_adopt, fusion_stats, fusion_tracker_config, Fusion, FusionError, FusionStats,
 };
 use oa_track::radar::{RadarPlot, RadarSite};
 use oa_track::{
