@@ -704,15 +704,21 @@ fn set_state(t: &mut Tracker, slot: usize, state: u8) {
     put(&mut t.state, slot, state);
     let slot = slot as u32;
     let n = t.confirmed_n;
+    // Every confirmed slot is below the table length, so the list never holds more than the
+    // table has slots and the shifted range is always inside it.
     match (state == CONFIRMED, confirmed_slots(t).binary_search(&slot)) {
-        (true, Err(at)) if n < t.confirmed.len() => {
-            t.confirmed.copy_within(at..n, at + 1);
-            put(&mut t.confirmed, at, slot);
-            t.confirmed_n = n + 1;
+        (true, Err(at)) => {
+            if let Some(tail) = t.confirmed.get_mut(at..=n) {
+                tail.rotate_right(1);
+                put(tail, 0, slot);
+                t.confirmed_n = n + 1;
+            }
         }
         (false, Ok(at)) => {
-            t.confirmed.copy_within(at + 1..n, at);
-            t.confirmed_n = n - 1;
+            if let Some(tail) = t.confirmed.get_mut(at..n) {
+                tail.rotate_left(1);
+                t.confirmed_n = n - 1;
+            }
         }
         _ => {}
     }
@@ -3162,6 +3168,78 @@ mod tests {
             assert!(confirmed_slots(&t).is_empty());
             assert!(confirmed_by_scan(&t).is_empty());
         }
+    }
+
+    // A confirmed track holds a forged jump as an unconfirmed move; two reports on its old path,
+    // apart, roll the move back: the forged report leaves the ring, the track is confirmed
+    // still and listed, and the row is on the old path. Mutation killed: `snap_restore` made a
+    // no-op (the forged report and the moved filter would stay).
+    // REQ: OA-TRK-435
+    #[test]
+    fn a_rolled_back_move_restores_the_state_the_ring_and_the_filter_and_keeps_the_track_listed() {
+        let c = TrackerConfig {
+            tick_ns: 100_000 * S,
+            ..cfg(1, 0)
+        };
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        for k in 0..=20 {
+            tracker_update(&mut t, &at(k, 0, 100.0), &mut out);
+        }
+        let slot = lookup(&t, ADDR).unwrap();
+        let (updates, hits) = (t.updates[slot], t.hits[slot]);
+        tracker_update(&mut t, &north(40_000, 225_000), &mut out);
+        assert!(move_active(&t, slot));
+        assert_eq!(t.stats.moves_unconfirmed, 1);
+        // The first report on the old path is a vote, the second, 3 s on, decides.
+        tracker_update(&mut t, &north(41_000, 0), &mut out);
+        assert!(move_active(&t, slot));
+        assert_eq!(t.stats.moves_rolled_back, 0);
+        let rows = out.t_ns.len();
+        tracker_update(&mut t, &north(44_000, 0), &mut out);
+        assert_eq!(t.stats.moves_rolled_back, 1);
+        assert!(!move_active(&t, slot));
+        assert_eq!(confirmed_slots(&t), [slot as u32]);
+        assert_eq!(t.state[slot], CONFIRMED);
+        assert_eq!(out.t_ns.len(), rows + 1);
+        let lat = out.lat_e7.last().copied().unwrap();
+        assert!(lat.abs() < 1_000, "row at {lat} is not on the old path");
+        for k in 0..ring_len(&t, slot) {
+            let m = col(&t.ring_m, ring_ix(&t, slot, k), blank_measurement());
+            assert!(
+                m.lat_e7.abs() < 1_000,
+                "the forged report is still in the ring"
+            );
+        }
+        assert_eq!((t.updates[slot], t.hits[slot]), (updates + 1, hits + 1));
+        assert!(col(&t.cur, slot, blank_filter()).t_ns > 0);
+    }
+
+    // Two confirmed tracks, an output table that is full, and an advance over ten ticks: none of
+    // the 20 rows is computed, all are counted as lost, the ticks are counted and the clock moves
+    // past them. Mutation killed: `skip_ticks_full` made a no-op (its count of rows and ticks).
+    // REQ: OA-TRK-435
+    #[test]
+    fn a_full_output_table_counts_every_row_of_the_skipped_ticks_of_every_confirmed_track() {
+        let c = cfg(1, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(1);
+        for k in 0..2u32 {
+            let mut m = at(0, k as i32 * 1_000, 100.0);
+            m.addr = 0x400000 + k;
+            tracker_update(&mut t, &m, &mut out);
+        }
+        assert_eq!(confirmed_slots(&t).len(), 2);
+        let (rows, overflow, ticks) = (out.t_ns.len(), out.overflow, t.stats.ticks);
+        let first = t.next_tick_ns;
+        let to = 1_000 * S + 10 * c.tick_ns;
+        let n = (to - first) / c.tick_ns + 1;
+        assert!(n >= 5, "{n} ticks");
+        tracker_advance(&mut t, to, &mut out);
+        assert_eq!(out.t_ns.len(), rows);
+        assert_eq!(out.overflow - overflow, 2 * n as u64);
+        assert_eq!(t.stats.ticks - ticks, n as u64);
+        assert_eq!(t.next_tick_ns, first + n * c.tick_ns);
     }
 
     // REQ: OA-TRK-431
