@@ -1653,9 +1653,6 @@ pub struct SurveillanceFrame {
     /// Altitude reports whose aircraft had no room in the barometric evidence table, so its
     /// altitude age is unknown to MSAW (the session total).
     pub baro_table_full: u64,
-    /// Reported vertical rates above what the default bound covers whose aircraft had no room in
-    /// the fast-rate table, so the aircraft's bound is the default (OA-CA-064; the session total).
-    pub fast_rates_table_full: u64,
     /// Confirmed tracks in this frame whose latest report fails the 91.227 bar
     /// (`O_LOW_QUALITY`): tracked and shown, not hidden.
     pub low_quality_tracks: u32,
@@ -2886,6 +2883,13 @@ fn own_rate_bound_fpm(s: &Surveillance, address: u32, time_ns: i64) -> u16 {
         }
         _ => 0,
     }
+}
+
+/// Reported vertical rates above what the default bound covers whose aircraft had no room in the
+/// table of fast rates, so the aircraft's bound is the default (OA-CA-064; the session total). Apart
+/// from `baro_table_full`, and not a field of the frame, whose text the recorded digests hash.
+pub fn fast_rates_table_full(s: &Surveillance) -> u64 {
+    s.fast_rates_table_full
 }
 
 /// The bound of the regional session: the conflict alert default (`oa_ca::DEFAULT_VRATE_BOUND_FPM`,
@@ -6011,7 +6015,6 @@ fn surveillance_finish_with_policy(
         altitude_out_of_range: s.altitude_out_of_range,
         tracks_dropped_in_outage: s.tracks_dropped_in_outage,
         baro_table_full: s.baro_table_full,
-        fast_rates_table_full: s.fast_rates_table_full,
         low_quality_tracks,
         tentative_tracks,
         first_reports: first_report_stats(s),
@@ -9233,20 +9236,24 @@ mod tests {
         let mut s = surveillance_new(test_model(), test_config(100.0))?;
         let base = 1_893_456_780 * SECOND_NS;
         let mut sequence = 0u64;
-        // Twenty seconds of reports, a gap, then two reports 1,500 m north: the second restarts the
-        // filter (a resync), which drops what the session kept of the aircraft.
-        for second in (1..=20i64).chain(35..=37) {
-            let time = base + second * SECOND_NS;
+        // An aircraft at 200 m/s east for 20 s, a gap, then two reports 1,500 m north of the line:
+        // the second restarts the filter (a resync), which drops what the session kept of it.
+        for second in (0..=20i64).chain(35..=37) {
+            let time = base + (second + 1) * SECOND_NS;
             sequence += 1;
             surveillance_begin(&mut s, time)?;
             let mut event = position(time, time, 7, sequence);
             event.identity.flight_gufi = 7;
             if let EventKind::Position {
                 latitude_e7,
+                longitude_e7,
+                east_mmps,
                 vertical_rate_fpm,
                 ..
             } = &mut event.kind
             {
+                *east_mmps = 200_000;
+                *longitude_e7 = -870_000_000 + (200.0 * second as f64 / 0.008_3) as i32;
                 if second >= 35 {
                     *latitude_e7 += 134_893;
                 }
@@ -9257,7 +9264,7 @@ mod tests {
             surveillance_event(&mut s, &event)?;
             surveillance_finish(&mut s, None)?;
         }
-        let time = base + 37 * SECOND_NS;
+        let time = base + 38 * SECOND_NS;
         assert_eq!(tracker_stats(&s.tracker).resyncs, 1);
         assert_eq!(s.baro_seen[&7].source_ns, time);
         assert_eq!(s.fast_rates[&7].source_ns, time);
