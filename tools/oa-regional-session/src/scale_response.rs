@@ -269,6 +269,24 @@ impl ResponseReport {
                 millis_text(s.screen_max_ns),
             ));
         }
+        // Every sample, in the order it ran: the interval it fell in, so a slow one can be matched
+        // to the command before it, the kind's own index, and the times of its parts.
+        let mut of_kind = [0usize; KINDS.len()];
+        for (interval, s) in self.samples.iter().enumerate() {
+            let slot = KINDS.iter().position(|k| *k == s.kind).unwrap_or(0);
+            let index = of_kind.get(slot).copied().unwrap_or(0);
+            if let Some(count) = of_kind.get_mut(slot) {
+                *count += 1;
+            }
+            out.push_str(&format!(
+                "\nsample\t{}\t{interval}\t{index}\t{}\t{}\t{}\t{}",
+                s.kind.name(),
+                millis_text(s.wait_ns),
+                millis_text(s.compute_ns),
+                millis_text(s.present_ns),
+                millis_text(s.screen_ns()),
+            ));
+        }
         for s in self.samples.iter().filter(|s| !s.seen) {
             out.push_str(&format!(
                 "\nnot seen\t{}\t{}\tshown {:?}\texpected {:?}",
