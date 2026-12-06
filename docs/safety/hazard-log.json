@@ -6061,6 +6061,11 @@
         },
         {
           "requirement_id": "OA-CA-064",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_resync_report_records_its_altitude_and_rate_again"
+        },
+        {
+          "requirement_id": "OA-CA-064",
           "file": "crates/oa-ca/tests/ca.rs",
           "test_name": "a_configuration_out_of_range_is_refused_naming_the_value"
         }

@@ -9229,6 +9229,43 @@ mod tests {
 
     // REQ: OA-CA-064
     #[test]
+    fn a_resync_report_records_its_altitude_and_rate_again() -> Result<(), String> {
+        let mut s = surveillance_new(test_model(), test_config(100.0))?;
+        let base = 1_893_456_780 * SECOND_NS;
+        let mut sequence = 0u64;
+        // Twenty seconds of reports, a gap, then two reports 1,500 m north: the second restarts the
+        // filter (a resync), which drops what the session kept of the aircraft.
+        for second in (1..=20i64).chain(35..=37) {
+            let time = base + second * SECOND_NS;
+            sequence += 1;
+            surveillance_begin(&mut s, time)?;
+            let mut event = position(time, time, 7, sequence);
+            event.identity.flight_gufi = 7;
+            if let EventKind::Position {
+                latitude_e7,
+                vertical_rate_fpm,
+                ..
+            } = &mut event.kind
+            {
+                if second >= 35 {
+                    *latitude_e7 += 134_893;
+                }
+                if second == 37 {
+                    *vertical_rate_fpm = Some(-19_264);
+                }
+            }
+            surveillance_event(&mut s, &event)?;
+            surveillance_finish(&mut s, None)?;
+        }
+        let time = base + 37 * SECOND_NS;
+        assert_eq!(tracker_stats(&s.tracker).resyncs, 1);
+        assert_eq!(s.baro_seen[&7].source_ns, time);
+        assert_eq!(s.fast_rates[&7].source_ns, time);
+        Ok(())
+    }
+
+    // REQ: OA-CA-064
+    #[test]
     fn the_age_of_the_altitude_is_that_of_the_altitude_not_of_the_newest_report(
     ) -> Result<(), String> {
         let mut s = surveillance_new(test_model(), test_config(100.0))?;

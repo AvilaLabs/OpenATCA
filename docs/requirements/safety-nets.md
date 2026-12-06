@@ -509,7 +509,8 @@ FAA value.
   `the_age_of_the_altitude_is_that_of_the_altitude_not_of_the_newest_report` and
   `a_reported_rate_widens_the_bound_on_its_aircraft_to_one_and_a_fifth_of_itself` (the round up at each remainder of
   12 r mod 10, the 10 s age, the full table and its own counter),
-  `a_rate_widens_only_when_the_rate_report_before_it_was_also_fast_of_its_sign_within_10_s` and
+  `a_rate_widens_only_when_the_rate_report_before_it_was_also_fast_of_its_sign_within_10_s`,
+  `a_resync_report_records_its_altitude_and_rate_again` and
   `a_fast_reported_rate_is_kept_though_the_tracker_rejects_its_altitude` (`tools/oa-regional-session`). The new
   functions (`rate_bound`, `aged_vertical_span`, `predict_bounded`) are not proved: the Kani proofs of OA-CA-018 and
   OA-CA-019 cover the horizontal solver, `vertical_span` and `vertical_miss`, and the bounded functions are covered
