@@ -15,10 +15,9 @@ use crate::runtime::{regional_frame_spec, regional_pixels, RegionalRuntime};
 use crate::scale_heap::HeapSampler;
 use crate::scale_load::{LoadSpec, LoadVariant};
 use crate::scale_memory::{MemoryReport, MemorySampler};
-use crate::scale_nuisance::{synthetic_preset_text, Nuisance};
 use crate::scale_run::{
-    centre_for, load_average, measure_step, new_runtime, new_runtime_with_ca_preset, peak_rss_kib,
-    percentile, profile_for, report_body, FrameSample, RunConfig, RunResult,
+    centre_for, load_average, measure_step, new_runtime, peak_rss_kib, percentile, profile_for,
+    report_body, FrameSample, RunConfig, RunResult,
 };
 use crate::session::ReceiptBatch;
 use std::collections::BTreeMap;
@@ -46,8 +45,6 @@ pub struct ClipArgs {
     pub to_s: Option<i64>,
     pub snaps: Vec<i64>,
     pub chicago: bool,
-    /// Measure the nuisance rate of conflict alert and terrain warning (`--nuisance`).
-    pub nuisance: bool,
 }
 
 fn clip_number(value: Option<String>, flag: &str) -> Result<i64, String> {
@@ -77,7 +74,6 @@ impl ClipArgs {
                         .push(clip_number(Some(part.to_string()), "--snap")?);
                 }
             }
-            "--nuisance" => self.nuisance = true,
             "--view" => match rest.next().as_deref() {
                 Some("conus") => self.chicago = false,
                 Some("chicago") => self.chicago = true,
@@ -108,9 +104,6 @@ pub struct ClipConfig {
     pub heap: bool,
     /// Print the stage-time table after the report (`--stages`).
     pub stages: bool,
-    /// Run conflict alert on the synthetic 5 NM and 3 NM preset and print the nuisance table
-    /// (`--nuisance`, row w2-01).
-    pub nuisance: bool,
 }
 
 /// Groups receipt-ordered events into one-second cutoffs and ticks the empty seconds between.
@@ -258,8 +251,6 @@ pub struct ClipRun {
     pub memory: Option<MemoryReport>,
     /// The by-mapping resident report, when `--heap` asked for it.
     pub heap: Option<String>,
-    /// The nuisance table, when `--nuisance` asked for it.
-    pub nuisance: Option<String>,
 }
 
 fn write_ppm(path: &Path, runtime: &RegionalRuntime) -> Result<(), String> {
@@ -319,7 +310,6 @@ struct Stepper<'a> {
     started: Instant,
     sampler: Option<MemorySampler>,
     heap: Option<HeapSampler>,
-    nuisance: Option<Nuisance>,
 }
 
 impl Stepper<'_> {
@@ -336,9 +326,6 @@ impl Stepper<'_> {
         }
         if events.is_empty() {
             self.totals.empty_ticks += 1;
-        }
-        if let Some(nuisance) = self.nuisance.as_mut() {
-            nuisance.record_events(&events);
         }
         let batch = ReceiptBatch {
             receipt_ns,
@@ -376,18 +363,6 @@ impl Stepper<'_> {
         if let Some(heap) = self.heap.as_mut() {
             let runtime = &self.runtime;
             heap.sample(|| crate::scale_memory::heap_spans(runtime, Some(&frame)));
-        }
-        if let Some(nuisance) = self.nuisance.as_mut() {
-            let s = &frame.surveillance;
-            nuisance.note_tracks(&s.flags, s.ca_rate_unknown_rows);
-            nuisance.observe(
-                receipt_ns,
-                &s.ca_open,
-                &s.ca_closed,
-                s.msaw
-                    .as_ref()
-                    .map(|m| (m.open.as_slice(), m.closed.as_slice())),
-            );
         }
         let busiest = self.record(&frame, sample, second);
         self.snapshots(second, index, busiest)
@@ -448,18 +423,7 @@ pub fn run_clip_events(
     } else {
         LoadVariant::Conus
     });
-    let (runtime, nuisance) = if config.nuisance {
-        let text = synthetic_preset_text();
-        let preset = oa_ca::ca_preset_parse(text.as_bytes(), "ZAU")
-            .map_err(|e| format!("synthetic preset: {e}"))?;
-        let ca = crate::surveillance::regional_ca_config(profile.surveillance, Some(&preset));
-        (
-            new_runtime_with_ca_preset(view, profile, config.msaw, text.as_bytes())?,
-            Some(Nuisance::new(ca)),
-        )
-    } else {
-        (new_runtime(view, profile, config.msaw)?, None)
-    };
+    let runtime = new_runtime(view, profile, config.msaw)?;
     if let Some(out) = &config.out {
         fs::create_dir_all(out).map_err(|e| e.to_string())?;
     }
@@ -470,7 +434,6 @@ pub fn run_clip_events(
         totals: ClipTotals::default(),
         started,
         heap: config.heap.then(HeapSampler::new),
-        nuisance,
         sampler: config.memory.then(|| {
             let mut sampler = MemorySampler::new();
             sampler.stage("after the runtime is built");
@@ -503,9 +466,6 @@ pub fn run_clip_events(
         None => None,
     };
     let totals = stepper.totals;
-    let nuisance = stepper
-        .nuisance
-        .map(|mut n| n.report(totals.peak_tracks, config.msaw));
     let result = RunResult {
         config: RunConfig {
             load: LoadSpec {
@@ -533,7 +493,6 @@ pub fn run_clip_events(
         summary,
         memory,
         heap,
-        nuisance,
     })
 }
 
@@ -724,9 +683,6 @@ pub fn run_clip_report(config: &ClipConfig, clip: &Path) -> Result<String, Strin
     if let Some(heap) = &run.heap {
         text.push_str(heap);
     }
-    if let Some(nuisance) = &run.nuisance {
-        text.push_str(nuisance);
-    }
     Ok(text)
 }
 
@@ -773,7 +729,6 @@ mod tests {
             memory: false,
             heap: false,
             stages: false,
-            nuisance: false,
         }
     }
 
@@ -1364,74 +1319,5 @@ mod tests {
         assert!(csv.starts_with("second,reports,tracks,"));
         assert!(run_clip_report(&config(), &dir.join("missing.clip")).is_err());
         fs::remove_dir_all(&dir).unwrap();
-    }
-
-    // Two aircraft side by side, 3 km apart and 200 ft apart in altitude, flying east together:
-    // the session alerts on the 5 NM preset and the measurement judges the pair on the recorded
-    // reports, by the same addresses.
-    // REQ: OA-REG-084
-    #[test]
-    fn the_nuisance_run_alerts_on_a_recorded_pair_and_judges_it_by_address() {
-        let template = events_at(1).remove(0);
-        let base = template.receipt_ns - SECOND_NS;
-        let feed = move |sink: &mut dyn FnMut(NormalizedEvent) -> Result<(), String>| {
-            for second in 1..=60_i64 {
-                for (address, lat_e7, alt_ft) in [
-                    (0x00a0_0001_u32, 390_000_000, 30_000),
-                    (0x00a0_0002, 390_270_000, 30_200),
-                ] {
-                    let mut event = template;
-                    event.receipt_ns = base + second * SECOND_NS;
-                    event.input_receipt_ns = event.receipt_ns;
-                    event.source_ns = event.receipt_ns;
-                    event.sequence = u64::try_from(second).unwrap() * 2 + u64::from(address & 3);
-                    event.identity.aircraft_address = address;
-                    event.identity.flight_gufi = 0;
-                    event.kind = crate::input::EventKind::Position {
-                        latitude_e7: lat_e7,
-                        longitude_e7: -980_000_000 + i32::try_from(second).unwrap() * 23_148,
-                        altitude_ft: Some(alt_ft),
-                        east_mmps: 200_000,
-                        north_mmps: 0,
-                        vertical_rate_fpm: Some(0),
-                        track_callsign: None,
-                        accuracy: crate::input::PositionAccuracy {
-                            pos_sigma_mm: 10_000,
-                            vel_sigma_mmps: 1_000,
-                            vel_lag_ms: 0,
-                            has_velocity: true,
-                            low_quality: false,
-                        },
-                        squawk: None,
-                    };
-                    sink(event)?;
-                }
-            }
-            Ok(None)
-        };
-        let mut config = config();
-        config.nuisance = true;
-        let run = run_clip_events(&config, feed).unwrap();
-        let text = run.nuisance.expect("the nuisance table is made");
-        assert!(
-            text.contains("== nuisance measurement (row w2-01) =="),
-            "{text}"
-        );
-        assert!(
-            text.contains("default 9260 m / 1000 ft, 30 ordered volumes"),
-            "{text}"
-        );
-        assert!(
-            text.contains("conflict alerts raised 1 (still open at the end 1)"),
-            "{text}"
-        );
-        assert!(
-            text.lines().any(|l| l.starts_with("loss\t1\t100.00%")),
-            "{text}"
-        );
-        assert!(run_clip_events(&self::config(), feed_seconds(&[1, 2]))
-            .unwrap()
-            .nuisance
-            .is_none());
     }
 }

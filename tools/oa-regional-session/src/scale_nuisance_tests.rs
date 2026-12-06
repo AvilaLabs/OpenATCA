@@ -532,3 +532,55 @@ fn the_altitude_difference_bands_and_the_examples_follow_the_recorded_pair() {
         "{report}"
     );
 }
+
+// Two aircraft 3 km apart at the same altitude, flying east together at 450 kt: a clip file is
+// streamed through the runtime, the session alerts on the 5 NM preset, and the measurement judges
+// the pair by address on the recorded reports.
+// REQ: OA-REG-084
+#[test]
+fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
+    let dir = std::env::temp_dir().join(format!("oa_nuisance_clip_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let clip = dir.join("hour.clip");
+    let base = 1_893_456_780_000_000_000i64;
+    let mut bytes = Vec::new();
+    for second in 0..60_i64 {
+        let time = base + second * S;
+        let lon = -980_000_000 + i32::try_from(second).unwrap() * 26_800;
+        let rows = [
+            crate::recordings::test_support::valid_adsb_row(time, 0x00a0_0001, 390_000_000, lon),
+            crate::recordings::test_support::valid_adsb_row(time, 0x00a0_0002, 390_270_000, lon),
+        ];
+        let frame = crate::recordings::test_support::adsb_frame(
+            1,
+            0,
+            u64::try_from(second).unwrap() + 1,
+            time,
+            None,
+            0,
+            &rows,
+        )
+        .unwrap();
+        bytes.extend(crate::recordings::test_support::encode_adsb_frame(&frame).unwrap());
+    }
+    std::fs::write(&clip, bytes).unwrap();
+    let report = run_clip(&clip, false).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        report.contains("== nuisance measurement (row w2-01) =="),
+        "{report}"
+    );
+    assert!(
+        report.contains("window 0.0167 h, 2 distinct aircraft"),
+        "{report}"
+    );
+    assert!(
+        report.contains("default 9260 m / 1000 ft, 30 ordered volumes"),
+        "{report}"
+    );
+    assert!(report.contains("conflict alerts raised 1 "), "{report}");
+    assert!(
+        report.lines().any(|l| l.starts_with("loss\t1\t")),
+        "{report}"
+    );
+}

@@ -443,7 +443,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     refusals, replacement, each table's capacity), `tools/oa-regional-session/src/track_counts.rs`
     (a full lost-track list) and `tools/oa-regional-session/tests/fill_monitor.rs` (the track table
     of a real session).
-- **OA-REG-084** `regional-scale-load --clip FILE --nuisance` runs conflict alert on a synthetic preset
+- **OA-REG-084** `regional-nuisance --clip FILE [--msaw]` runs the clip through the regional runtime with conflict alert on a synthetic preset
   (5 NM and 1,000 ft everywhere, 3 NM and 1,000 ft below 10,000 ft in a box of 0.5 degree by 0.6 degree around
   each of 30 airports, whose reference points are those of FAA NASR `APT_BASE.csv`, 28-day cycle effective 29 October 2026; the volumes and minima are invented for the measurement, not an FAA adaptation) and, with `--msaw`, the synthetic
   terrain floor, and prints after the report every conflict alert and terrain warning of the run: the count,
