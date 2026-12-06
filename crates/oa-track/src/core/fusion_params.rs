@@ -408,6 +408,48 @@ pub const GATE_MANEUVER_MAX_DT_S: f64 = 6.0;
 /// assigned only if nothing better wants either side.
 pub const RESCUED_COST_FRACTION: f64 = 0.999;
 
+/// How many of the plot's own standard deviations a plot may lie beyond the farthest an aircraft
+/// can have flown since the track's last update (the speed bound of OA-TRK-416 times the time)
+/// before it is refused as another object's (OA-TRK-437).
+pub const SPEED_REFUSE_SIGMAS: f64 = 3.0;
+
+/// Scans without a plot after which a track is coasting for the association (OA-TRK-439).
+pub const COAST_SCANS: i64 = 3;
+
+/// Standard deviation, metres, of a coasting track's position that no covariance is allowed to
+/// shrink below (OA-TRK-439): 3 sigma of it covers a 70 m plot and a few seconds of manoeuvre.
+pub const COAST_TIGHT_SIGMA_M: f64 = 500.0;
+
+/// Error, m/s, of the velocity a radar track carries: two plots of 150 m standard deviation 12 s
+/// apart give 18 m/s, and a track of a few plots about 15. It grows the coasting gate with the time
+/// since the last plot, so a straight aircraft that was missed for a minute is still taken.
+pub const COAST_VEL_ERR_MPS: f64 = 15.0;
+
+/// Standard deviations the coasting gate is wide.
+pub const COAST_TIGHT_SIGMAS: f64 = 3.0;
+
+/// The gate, metres, a plot must lie inside to join a track that has coasted [`COAST_SCANS`] scans
+/// or more `dt_s` seconds, unless its code matches (OA-TRK-439): three of the larger of
+/// `hypot(500 m, 15 m/s x dt_s)` and the track's own standard deviation `sigma_m` (at most the cap
+/// of the coarse window, 772 m at 12 s). It is 2.2 km at 36 s, 2.6 km at 48 s and 3.1 km at 60 s,
+/// where the coarse window is at most 9.2 km.
+pub fn coast_gate_m(dt_s: f64, sigma_m: f64) -> f64 {
+    COAST_TIGHT_SIGMAS
+        * oa_math::max_f64(
+            oa_math::hypot(COAST_TIGHT_SIGMA_M, COAST_VEL_ERR_MPS * dt_s),
+            sigma_m,
+        )
+}
+
+/// An address-keyed track with no ADS-B report for this long is unconfirmed (OA-TRK-440), ns.
+pub const ADSB_SILENT_NS: i64 = 15_000_000_000;
+
+/// Plots, held in a row, with a different discrete Mode 3/A code and a residual over
+/// [`CODE_MISMATCH_RESIDUAL_M`] or three standard deviations of the track, whichever is larger,
+/// that end an ADS-B-silent address-keyed track (OA-TRK-440). The run is consecutive.
+pub const CODE_MISMATCH_PLOTS: u8 = 2;
+pub const CODE_MISMATCH_RESIDUAL_M: f64 = 1_000.0;
+
 /// Address adoption (OA-TRK-443): the horizontal gate, a chi-square on two degrees of freedom at
 /// the 99 % level (9.21), and a plain distance bound, metres, inside which an ADS-B report and a
 /// radar-born track may be the same aircraft. The bound (1 NM) keeps a track with a very wide

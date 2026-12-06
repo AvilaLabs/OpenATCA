@@ -61,6 +61,10 @@ pub const M_ALT_GEOMETRIC: u8 = 2;
 /// tracked all the same; the track's rows carry [`O_LOW_QUALITY`] and [`O_UNCERTAIN`] until a
 /// report that passes the bar is applied.
 pub const M_LOW_QUALITY: u8 = 4;
+/// [`Measurement::flags`]: the measurement is a radar plot converted by the fusion (an anonymous
+/// or addressed plot of a radar), not an ADS-B report. The filter never re-anchors a track on a
+/// radar plot it has refused as a jump (OA-TRK-438).
+pub const M_RADAR_PLOT: u8 = 8;
 
 /// One sensor measurement: the interface radar plugs into later. `toa_ns` is the time of
 /// applicability (Unix ns), never the arrival time.

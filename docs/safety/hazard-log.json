@@ -1068,6 +1068,10 @@
     "OA-TRK-418",
     "OA-TRK-434",
     "OA-TRK-436",
+    "OA-TRK-437",
+    "OA-TRK-438",
+    "OA-TRK-439",
+    "OA-TRK-440",
     "OA-TRK-419",
     "OA-TRK-420",
     "OA-MSAW-092",
@@ -4693,6 +4697,18 @@
       "id": "ADDR-ADOPT-SCAN-INDEPENDENCE",
       "revisit": true,
       "detail": "The second rule of OA-TRK-443 follows a radar track and an address track through three agreeing plots at three distinct times spanning at least 4.5 s. The span guards against one scan seen by several radars at once but does not prove independent scans: three radars with offset scan phases can span 4.5 s inside one 12 s period. Revisit after 0.1.0: count distinct scans of one radar, or require a span of at least 12 s. Mitigates HZ-SURV-ASSOC-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NOHOP-THRESHOLDS-UNVALIDATED",
+      "revisit": true,
+      "detail": "The figures of OA-TRK-437 to OA-TRK-440 (15 s of ADS-B silence, three scans of coast, 500 m, 15 m/s, 1 km, a standard-rate turn) are ours and were set on the same four recordings the card is run on. Revisit after 0.1.0: validate them on recordings not used to set them. Mitigates HZ-SURV-ASSOC-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NOHOP-COAST-TURN-LIMIT",
+      "revisit": true,
+      "detail": "An aircraft that turns while its radar track coasts three scans or more can be farther from the track than the coast gate of OA-TRK-439 is wide: a standard-rate turn takes a light aircraft about 3.8 km off the straight extrapolation, against a gate of 1.85 km, and the track is lost to a new one unless its discrete code is on the track. A turn term in the gate was tried and not kept: wandering keys rose from 0 to 3 and the longer strong swaps of the Potomac recordings from 44 to 86 and from 47 to 65. Revisit after 0.1.0. Mitigates HZ-SURV-ASSOC-001 when closed."
     },
     {
       "type": "UNMET",
@@ -12409,6 +12425,10 @@
         "OA-TRK-418",
         "OA-TRK-434",
         "OA-TRK-436",
+        "OA-TRK-437",
+        "OA-TRK-438",
+        "OA-TRK-439",
+        "OA-TRK-440",
         "OA-TRK-419",
         "OA-TRK-420",
         "OA-DSP-119",
@@ -12888,6 +12908,56 @@
           "requirement_id": "OA-TRK-436",
           "file": "crates/oa-track-core/src/tracker.rs",
           "test_name": "a_late_report_after_the_confirming_one_leaves_the_track_confirmed_at_its_time"
+        },
+        {
+          "requirement_id": "OA-TRK-437",
+          "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+          "test_name": "a_plot_beyond_the_reach_since_the_last_update_is_refused_and_one_inside_it_is_not"
+        },
+        {
+          "requirement_id": "OA-TRK-437",
+          "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+          "test_name": "a_real_fast_aircraft_is_never_refused_for_its_speed"
+        },
+        {
+          "requirement_id": "OA-TRK-438",
+          "file": "crates/oa-track-core/src/filter.rs",
+          "test_name": "radar_plots_refused_as_jumps_never_re_anchor_a_track_and_ads_b_still_does"
+        },
+        {
+          "requirement_id": "OA-TRK-439",
+          "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+          "test_name": "the_coarse_window_stops_growing_at_the_speed_bound_over_one_scan"
+        },
+        {
+          "requirement_id": "OA-TRK-439",
+          "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+          "test_name": "a_track_that_missed_three_scans_takes_a_plot_inside_the_tight_gate_or_on_its_code"
+        },
+        {
+          "requirement_id": "OA-TRK-439",
+          "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+          "test_name": "a_track_that_misses_three_scans_and_resumes_on_its_path_is_the_same_track"
+        },
+        {
+          "requirement_id": "OA-TRK-440",
+          "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+          "test_name": "an_address_track_is_unconfirmed_from_fifteen_seconds_without_ads_b_and_confirmed_again_by_a_report"
+        },
+        {
+          "requirement_id": "OA-TRK-440",
+          "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+          "test_name": "an_address_track_silent_for_fifteen_seconds_ends_on_the_second_off_path_plot_of_another_code"
+        },
+        {
+          "requirement_id": "OA-TRK-440",
+          "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+          "test_name": "a_landing_aircrafts_address_track_does_not_take_the_next_aircrafts_plots_or_code"
+        },
+        {
+          "requirement_id": "OA-TRK-440",
+          "file": "crates/oa-track/src/shell/fusion/no_hop_tests.rs",
+          "test_name": "a_code_change_on_a_continuous_position_is_taken_by_the_address_track"
         },
         {
           "requirement_id": "OA-TRK-419",
@@ -21632,6 +21702,30 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "A confirmed track missing from the kept list would lose its tick rows and be passed over by the guard against a second track for one aircraft; a test checks the list against a scan of every slot after each step of a long random run."
+    },
+    {
+      "id": "OA-TRK-437",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "A radar plot that no aircraft could have flown to would pull a track onto another aircraft and show a false identity; the refusal is exact at the bound, never refuses a flight at or under it, and leaves ADS-B untouched."
+    },
+    {
+      "id": "OA-TRK-438",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "A track that re-anchors onto whatever plots follow it hops to another aircraft after the first one lands or leaves; refusing the re-anchor for radar plots ends the track instead, and a radar-keyed track that has refused its jumps ends at once so the aircraft's own plots start a track and no ghost coasts beside it."
+    },
+    {
+      "id": "OA-TRK-439",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "A coasting track whose window grows without bound takes the first plot of any aircraft that passes; the cap and the tight gate keep a lost aircraft's track from becoming another's, and the code only allows, never proves."
+    },
+    {
+      "id": "OA-TRK-440",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "An address track whose aircraft has landed or stopped reporting keeps an aircraft's identity while it follows another; flagging it and ending it on a different code stops the identity moving to a stranger."
     },
     {
       "id": "OA-TRK-419",

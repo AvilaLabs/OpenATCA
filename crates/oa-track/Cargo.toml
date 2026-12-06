@@ -24,6 +24,8 @@ oa-sha256 = { path = "../oa-sha256" }
 oa-truth = { path = "../oa-truth" }
 
 [dev-dependencies]
+# The test hook that latches a radar track, for the tests of the fusion layer.
+oa-track-core = { path = "../oa-track-core", features = ["test-hooks"] }
 # Simulator-only fixtures used by unit tests in the core engine; never a runtime library dependency.
 # RULESET F1: test-only tool dependency, not linked into published consumers.
 oa-sensorsim = { path = "../oa-sensorsim" }

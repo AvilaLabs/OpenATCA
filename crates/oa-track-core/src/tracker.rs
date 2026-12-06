@@ -70,7 +70,8 @@ use crate::filter::{
 };
 use crate::hfilter::{h_combine, HFilter};
 use crate::params::{
-    CHI2_2_95, FAIL_CLOSED_R95_M, NS_PER_S, PLAUSIBLE_SLACK_M, RING_DEPTH, SHADOW_RADIUS_M,
+    CHI2_2_95, FAIL_CLOSED_R95_M, NS_PER_S, PLAUSIBLE_SLACK_M, RESYNC_AFTER, RING_DEPTH,
+    SHADOW_RADIUS_M,
 };
 use crate::time_gate::{
     gate_decide, gate_new, gate_note_applied, gate_run_restarted, GateCfg, GateState, Verdict,
@@ -79,11 +80,11 @@ use crate::time_gate::{
 use crate::types::{
     check_config, ident_conflict_level, log_new, output_push_meas, Measurement, OutRow,
     PredictError, TrackError, TrackLog, TrackOutput, TrackerConfig, TrackerStats, END_DROPPED,
-    END_FLUSHED, END_TENTATIVE, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS,
-    O_COAST, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED,
-    O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN, RADAR_KEY_BASE,
-    REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY,
-    TIME_LIMIT_NS,
+    END_FLUSHED, END_TENTATIVE, M_HAS_VEL, M_LOW_QUALITY, M_RADAR_PLOT, NONE_I32, NO_ADDR,
+    NO_IDENT, NO_IDENT_NS, O_COAST, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
+    O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN,
+    RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV,
+    REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
 };
 use crate::vfilter::{VFilter, VModel};
 
@@ -95,6 +96,7 @@ const EMPTY: u32 = u32::MAX;
 /// Bits of the `code_conflict` column: two radars' codes disagree, and two radars' plots lie apart.
 const MARK_CODE: u8 = 1;
 const MARK_SPLIT: u8 = 2;
+const MARK_ADSB_SILENT: u8 = 4;
 const MPS_PER_KT: f64 = 0.514_444_444_444;
 
 /// The tracker. A subsystem (D5): its fields are private to this module and its interface is
@@ -1039,6 +1041,61 @@ pub fn tracker_set_radars_split(t: &mut Tracker, key: u32, on: bool) -> bool {
     true
 }
 
+/// Sets or clears the ADS-B-silent mark of the track of `key` (OA-TRK-440): while set, its rows
+/// carry [`O_IDENTITY_UNCONFIRMED`] although the key is an aircraft address, because no ADS-B
+/// report has confirmed the address for a while. Nothing else about the track changes. Returns
+/// whether there is such a track.
+pub fn tracker_set_adsb_silent(t: &mut Tracker, key: u32, on: bool) -> bool {
+    let Some(slot) = lookup(t, key) else {
+        return false;
+    };
+    let marks = col(&t.code_conflict, slot, 0);
+    let marks = if on {
+        marks | MARK_ADSB_SILENT
+    } else {
+        marks & !MARK_ADSB_SILENT
+    };
+    put(&mut t.code_conflict, slot, marks);
+    true
+}
+
+/// Whether the track of `key` has refused [`RESYNC_AFTER`] radar jumps in a row, so that it takes
+/// no more radar plots (OA-TRK-438). An ADS-B report that is applied ends the run.
+pub fn tracker_radar_latched(t: &Tracker, key: u32) -> bool {
+    lookup(t, key).is_some_and(|slot| col(&t.cur, slot, blank_filter()).rej_h >= RESYNC_AFTER)
+}
+
+/// Puts the track of `key` in the state of [`RESYNC_AFTER`] refused radar jumps, for a test of the
+/// layer above that cannot reach it through reports a track's gate admits. Returns whether there
+/// is such a track.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn tracker_latch_radar_for_test(t: &mut Tracker, key: u32) -> bool {
+    let Some(slot) = lookup(t, key) else {
+        return false;
+    };
+    let mut f = col(&t.cur, slot, blank_filter());
+    f.rej_h = RESYNC_AFTER;
+    put(&mut t.cur, slot, f);
+    true
+}
+
+/// The newest Mode 3/A code a report gave the track of `key`, if it has one (OA-TRK-440).
+pub fn tracker_observed_ident(t: &Tracker, key: u32) -> Option<u16> {
+    let slot = lookup(t, key)?;
+    let id = col(&t.ident, slot, NO_IDENT);
+    (id != NO_IDENT).then_some(id)
+}
+
+/// Ends the track of `key` as dropped, so a new track can take its plots (OA-TRK-440). Returns
+/// whether there was such a track.
+pub fn tracker_end_key(t: &mut Tracker, key: u32) -> bool {
+    let Some(slot) = lookup(t, key) else {
+        return false;
+    };
+    end_track(t, slot, END_DROPPED);
+    true
+}
+
 /// Clears the radars-split mark of every track, leaving the code-conflict mark each shares a byte
 /// with as it is. For a fusion whose detector no longer holds the records that stand behind the
 /// marks (it was turned off, or restored from a checkpoint, which holds the marks).
@@ -1211,7 +1268,7 @@ fn emit_kind(
             }
         }
     }
-    if identity_unconfirmed(row.addr) {
+    if identity_unconfirmed(row.addr) || col(&t.code_conflict, slot, 0) & MARK_ADSB_SILENT != 0 {
         row.flags |= O_IDENTITY_UNCONFIRMED;
     }
     if at_ns <= col(&t.disagree_until_ns, slot, i64::MIN) {
@@ -2801,6 +2858,7 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
             emit_if_confirmed(t, slot, out);
         }
         Some(slot) => {
+            let applied = t.stats.applied;
             let last = col(&t.last_ns, slot, 0);
             if toa > last {
                 update_in_order_held(t, slot, m, out);
@@ -2810,6 +2868,11 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
                 update_in_order_held(t, slot, m, out);
             } else {
                 update_late_marked(t, slot, m, out);
+            }
+            if m.flags & M_RADAR_PLOT == 0 && t.stats.applied > applied {
+                // An ADS-B report that was applied ends the silence of the address (OA-TRK-440).
+                let marks = col(&t.code_conflict, slot, 0);
+                put(&mut t.code_conflict, slot, marks & !MARK_ADSB_SILENT);
             }
         }
     }
@@ -6428,5 +6491,88 @@ mod tests {
             );
         }
         assert!(out.addr.contains(&anonymous) && out.addr.contains(&ADDR));
+    }
+
+    /// A confirmed track of `ADDR` whose reports carry Mode A 0o1234, and the output it wrote to.
+    fn confirmed_with_ident() -> (Tracker, crate::types::TrackOutput) {
+        let c = cfg(2, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        for second in 0..2 {
+            let mut m = at(second, 0, 100.0);
+            m.ident = 0o1234;
+            tracker_update(&mut t, &m, &mut out);
+        }
+        (t, out)
+    }
+
+    // REQ: OA-TRK-440
+    #[test]
+    fn the_silent_mark_sets_stays_set_clears_and_belongs_to_one_key() {
+        let (mut t, _) = confirmed_with_ident();
+        let slot = lookup(&t, ADDR).unwrap();
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, 0);
+        assert!(tracker_set_adsb_silent(&mut t, ADDR, true));
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, MARK_ADSB_SILENT);
+        // Setting it again leaves it set; clearing it clears it; clearing again changes nothing.
+        assert!(tracker_set_adsb_silent(&mut t, ADDR, true));
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, MARK_ADSB_SILENT);
+        assert!(tracker_set_adsb_silent(&mut t, ADDR, false));
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, 0);
+        assert!(tracker_set_adsb_silent(&mut t, ADDR, false));
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, 0);
+        assert!(!tracker_set_adsb_silent(&mut t, ADDR + 1, true));
+    }
+
+    // REQ: OA-TRK-440
+    #[test]
+    fn an_ads_b_report_ends_the_silence_and_a_radar_plot_does_not() {
+        let (mut t, mut out) = confirmed_with_ident();
+        let slot = lookup(&t, ADDR).unwrap();
+        assert!(tracker_set_adsb_silent(&mut t, ADDR, true));
+        let mut plot = at(2, 0, 100.0);
+        plot.flags |= M_RADAR_PLOT;
+        tracker_update(&mut t, &plot, &mut out);
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, MARK_ADSB_SILENT);
+        tracker_update(&mut t, &at(3, 0, 100.0), &mut out);
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, 0);
+    }
+
+    // REQ: OA-TRK-440
+    #[test]
+    fn the_observed_code_is_read_and_a_key_can_be_ended() {
+        let (mut t, _) = confirmed_with_ident();
+        assert_eq!(tracker_observed_ident(&t, ADDR), Some(0o1234));
+        assert_eq!(tracker_observed_ident(&t, ADDR + 1), None);
+        assert!(!tracker_end_key(&mut t, ADDR + 1));
+        assert!(tracker_end_key(&mut t, ADDR));
+        assert!(lookup(&t, ADDR).is_none());
+        assert!(!tracker_end_key(&mut t, ADDR));
+    }
+
+    // REQ: OA-TRK-440
+    #[test]
+    fn a_repeated_ads_b_report_does_not_end_the_silence() {
+        let (mut t, mut out) = confirmed_with_ident();
+        let slot = lookup(&t, ADDR).unwrap();
+        assert!(tracker_set_adsb_silent(&mut t, ADDR, true));
+        // The report of second 1 again: a duplicate, not applied.
+        let mut again = at(1, 0, 100.0);
+        again.ident = 0o1234;
+        tracker_update(&mut t, &again, &mut out);
+        assert_eq!(t.code_conflict[slot] & MARK_ADSB_SILENT, MARK_ADSB_SILENT);
+    }
+
+    // REQ: OA-TRK-438
+    #[test]
+    fn a_track_is_latched_after_five_refused_radar_jumps_and_an_applied_report_ends_it() {
+        let (mut t, mut out) = confirmed_with_ident();
+        assert!(!tracker_radar_latched(&t, ADDR));
+        assert!(!tracker_radar_latched(&t, ADDR + 1));
+        assert!(!tracker_latch_radar_for_test(&mut t, ADDR + 1));
+        assert!(tracker_latch_radar_for_test(&mut t, ADDR));
+        assert!(tracker_radar_latched(&t, ADDR));
+        tracker_update(&mut t, &at(2, 0, 100.0), &mut out);
+        assert!(!tracker_radar_latched(&t, ADDR));
     }
 }
