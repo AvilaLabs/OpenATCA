@@ -362,7 +362,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   sample, for the synthetic load and for a recorded hour; `tools/alloc_sites.py` names each site and, in CI on the
   synthetic load of 2,000 aircraft (40 warm-up and 10 measured seconds, in which 13 to 15 conflict alerts and 1 to
   2 terrain warnings are open in every measured frame, so the lists and marks are drawn), fails on a site that is not in `validation/oa-whole-alloc-check/SITES.tsv` or that makes more
-  calls than its line allows. The check lists the sites that remain; it does not show a zero, and it does not
+  calls than its line allows. The declutter pass builds its text lists and symbol boxes in place and re-measures
+  the cached data-block groups where they lie; a pass that fails leaves no cached groups, so the next pass
+  measures them afresh from the display list. The check lists the sites that remain; it does not show a zero, and it does not
   reach the journal, the console or recovery.
   - **Tests.** `surveillance/tests/frame_index_tests.rs`, the callsign rows and marks buffer tests in
     `surveillance.rs`, `tools/test_alloc_sites.py`, and the check's own tests.
