@@ -643,7 +643,9 @@ pub fn block_sizes(
             continue;
         };
         let mut hull = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        let mut measured = false;
         for ink in (first..first + rows).filter_map(|row| row_ink(list, row)) {
+            measured = true;
             hull = [
                 hull[0].min(ink[0]),
                 hull[1].min(ink[1]),
@@ -651,7 +653,7 @@ pub fn block_sizes(
                 hull[3].max(ink[3]),
             ];
         }
-        if hull[0] < hull[2] {
+        if measured {
             out.push(BlockSize {
                 address,
                 w: hull[2] - hull[0],
@@ -1184,6 +1186,29 @@ pub fn block_box_px(dir: LeaderDir, len: u8, bpx: u8) -> [i32; 4] {
     [x0, y, x1, y + h]
 }
 
+/// [`block_box_px`] for a block measured `w` wide and `h` high: the nominal box fixes where the
+/// block hangs, and the measured one fills it from its anchor, to the right of a left-aligned
+/// block, to the left of a right-aligned one and about the middle of a centred one.
+pub fn block_box_measured(dir: LeaderDir, len: u8, bpx: u8, w: i32, h: i32) -> [i32; 4] {
+    let b = block_box_px(dir, len, bpx);
+    let (x0, x1) = match block_place((0, 0), dir, len, bpx).align {
+        ALIGN_LEFT => (b[0], b[0] + w),
+        ALIGN_RIGHT => (b[2] - w, b[2]),
+        _ => ((b[0] + b[2] - w) / 2, (b[0] + b[2] + w) / 2),
+    };
+    [x0, b[1], x1, b[1] + h]
+}
+
+/// The measured extent `scratch` holds for the block of `address`, if it was measured.
+pub fn measured_size(scratch: &DeclutterScratch, address: u32) -> Option<BlockSize> {
+    scratch
+        .sizes
+        .binary_search_by_key(&address, |s| s.address)
+        .ok()
+        .and_then(|i| scratch.sizes.get(i))
+        .copied()
+}
+
 /// Most targets the declutter places; the rest keep the style's leader. It compares every pair,
 /// so the work is bounded.
 pub const MAX_DECLUTTER_TARGETS: usize = 2048;
@@ -1276,22 +1301,13 @@ fn declutter_placed(
             .and_then(|i| list.get(i))
             .copied()
     };
-    let box_of = |addr: u32, dir: LeaderDir, len: u8| {
-        let b = block_box_px(dir, len, style.block_px);
-        let Some(size) = sizes
-            .binary_search_by_key(&addr, |s| s.address)
-            .ok()
-            .and_then(|i| sizes.get(i))
-        else {
-            return b;
-        };
-        // The nominal box fixes where the block hangs; the measured one fills it from its anchor.
-        let x = match block_place((0, 0), dir, len, style.block_px).align {
-            ALIGN_LEFT => [b[0], b[0] + size.w],
-            ALIGN_RIGHT => [b[2] - size.w, b[2]],
-            _ => [(b[0] + b[2] - size.w) / 2, (b[0] + b[2] + size.w) / 2],
-        };
-        [x[0], b[1], x[1], b[1] + size.h]
+    let box_of = |addr: u32, dir: LeaderDir, len: u8| match sizes
+        .binary_search_by_key(&addr, |s| s.address)
+        .ok()
+        .and_then(|i| sizes.get(i))
+    {
+        Some(size) => block_box_measured(dir, len, style.block_px, size.w, size.h),
+        None => block_box_px(dir, len, style.block_px),
     };
     let place = |scratch: &mut DeclutterScratch,
                  (cx, cy): (i32, i32),
