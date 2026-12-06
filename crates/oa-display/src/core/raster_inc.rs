@@ -76,15 +76,12 @@ pub struct Incremental {
     wholes: u64,
 }
 
-/// Bytes the hasher's state takes in [`Incremental::marks`].
-const MARK_BYTES: usize = 120;
-const _: () = assert!(core::mem::size_of::<Sha256>() == MARK_BYTES);
-
 /// Bytes the state holds, for the memory report: a hash, a span and a layer for each row of each
-/// table, room for as many hits, and the saved states.
+/// table, and room for as many hits. The saved digest states (one every [`MARK_ROWS`] rows, a
+/// hundred bytes each, some 16 KiB for a 4K frame) are left out.
 pub fn incremental_bytes(inc: &Incremental) -> usize {
     let rows: usize = inc.hash.iter().map(Vec::len).sum();
-    rows * (8 + 4 + 1 + 4) + inc.marks_rows * MARK_BYTES
+    rows * (8 + 4 + 1 + 4)
 }
 
 /// How many redraws drew a band and how many drew the whole list.
