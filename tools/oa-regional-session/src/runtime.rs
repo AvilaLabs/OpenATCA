@@ -2690,6 +2690,26 @@ pub(crate) fn regional_new_with_ca_preset_and_profile_for_test(
     profile: RegionalRunProfile,
     preset_bytes: &[u8],
 ) -> Result<RegionalRuntime, String> {
+    regional_new_with_ca_preset_and_profile(
+        model,
+        snapshot_sha256,
+        centre,
+        cfg,
+        profile,
+        preset_bytes,
+    )
+}
+
+/// A runtime whose conflict alert runs on the given preset (facility ZAU), on the given profile:
+/// the offline measurements that need issued-style minima without an issued package.
+pub fn regional_new_with_ca_preset_and_profile(
+    model: Model,
+    snapshot_sha256: [u8; 32],
+    centre: [u8; 4],
+    cfg: SurveillanceConfig,
+    profile: RegionalRunProfile,
+    preset_bytes: &[u8],
+) -> Result<RegionalRuntime, String> {
     regional_new_with_source_identity_and_checkpoint(
         RegionalModelSource {
             model,

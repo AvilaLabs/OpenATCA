@@ -79,6 +79,9 @@ pub mod scale_load;
 #[cfg(test)]
 mod scale_measure_tests;
 pub mod scale_memory;
+pub mod scale_nuisance;
+#[cfg(test)]
+mod scale_nuisance_tests;
 pub mod scale_recovery;
 pub mod scale_resident;
 pub mod scale_response;

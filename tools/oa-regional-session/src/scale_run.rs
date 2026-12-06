@@ -386,6 +386,31 @@ pub fn new_runtime(
     Ok(runtime)
 }
 
+/// As [`new_runtime`], with conflict alert on the preset text `preset` (facility ZAU) instead of
+/// the development settings.
+pub fn new_runtime_with_ca_preset(
+    view: SurveillanceConfig,
+    profile: RegionalRunProfile,
+    msaw: bool,
+    preset: &[u8],
+) -> Result<RegionalRuntime, String> {
+    let model = synthetic_model()?;
+    let snapshot = oa_airspace::core::snapshot::encode(&model)
+        .map_err(|error| format!("snapshot encode: {error:?}"))?;
+    let mut runtime = crate::runtime::regional_new_with_ca_preset_and_profile(
+        model,
+        oa_sha256::sha256(&snapshot),
+        *b"ZAU1",
+        view,
+        profile,
+        preset,
+    )?;
+    if msaw {
+        regional_enable_synthetic_msaw(&mut runtime)?;
+    }
+    Ok(runtime)
+}
+
 fn start(
     config: &RunConfig,
     profile: RegionalRunProfile,

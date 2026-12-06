@@ -392,6 +392,74 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     because no source for the value has been found, so the command is refused in every issued configuration.
   - **Length.** These command lines may be 1,024 bytes. Every other action line keeps 128.
 
+- **OA-CA-063** Conflict alert runs with a look-ahead of 120 s and a hysteresis of 3 s on every profile and
+  every preset; a preset carries neither. A pair is in conflict in a cycle when its predicted loss of
+  separation lies within the 120 s. An alert opens in the first cycle in which its pair is in conflict, at once:
+  there is no confirmation time before it is presented. It closes in the first cycle that is 3 s or more after
+  the last cycle in which its pair was in conflict, and not before, and not in a cycle in which the pair is in
+  conflict again. A pair in conflict again in that cycle or any before it continues the alert; in a later cycle
+  it is a new alert, and nothing joins two alerts of a pair across a longer gap. The alert's end is its last
+  cycle in conflict, not the cycle that closed it. Nothing in the code limits how soon a new alert for a pair may
+  follow the end of its last one. The values are pinned in
+  `every_profile_and_preset_runs_conflict_alert_with_3_s_hysteresis_and_120_s_look_ahead`
+  (`tools/oa-regional-session/src/surveillance.rs`) and the closing cycle in
+  `the_3_s_hysteresis_closes_in_the_cycle_3_s_after_the_last_conflict_and_a_return_in_it_continues`
+  (`crates/oa-ca/tests/ca.rs`).
+  - Measured on recorded traffic (a measurement, not a limit; OA-REG-084, run 47616363464 of
+    `.github/workflows/measure.yml` on commit ae22ea4). The traffic is the public adsb.lol hour of 17 November
+    2026, 21:00 to 22:00 UTC (`validation/real-hour`): 4,144,535 reports of 15,139 aircraft, one report in 13 s
+    per aircraft on average. Conflict alert ran on a synthetic preset, 5 NM and 1,000 ft everywhere and 3 NM and
+    1,000 ft below 10,000 ft near 30 airports (reference points of FAA NASR `APT_BASE.csv`, cycle effective 29
+    October 2026), which is not an FAA adaptation. It raised 446,446 alerts, 2,948 an hour per 100 aircraft, from
+    123,929 pairs (one pair had 50). Each alert is judged on the recorded reports of its two aircraft,
+    interpolated between reports no more than 30 s apart, from its first cycle to 120 s after it cleared,
+    against the minima of the volume at the pair's midpoint. Loss: distance and altitude difference both under
+    the minima at some second, 45,803 alerts (10.3 %). Near: not loss, both under 1.5 times the minima, 59,369
+    (13.3 %). Unverifiable: no second with both positions and both altitudes, 32,370 (7.3 %). Nuisance: all
+    others, 308,904 (69.2 %). By duration from first to last cycle in conflict, 133,190 alerts (29.8 %) lasted
+    under 3 s, and the median is 7 s, the 90th percentile 63 s and the 99th 240 s. 308,246 (69.0 %) began within
+    120 s of the clearing of the previous alert of the same pair. The classes use the nominal minima; the code's
+    own limit adds both tracks' 95 % radii (a median of 9,606 m for the nuisance alerts). Terrain warning ran
+    with the synthetic flat 500 ft floor, which exists only between 40 and 42 degrees north and 88 and 86
+    degrees west. It raised 846 warnings, 5.59 an hour per 100 aircraft: 347 (41.0 %) with the recorded altitude
+    below the floor at some second from the first cycle to 60 s after it cleared, 483 (57.1 %) without, and 16
+    with no recorded position in the box; 145 lasted under 3 s and 509 began within 120 s of the clearing of the
+    previous warning for the same aircraft.
+  - Where the nuisance share comes from, on the same run. Coasting: the tracker flags a track coasting when its
+    newest update is older than 3 expected intervals, and the expected interval is 1 s. The recorded reports of
+    an aircraft are 1 s or less apart in 27 % of gaps and 15 s or more apart in 14 %; 64.0 % of the time between
+    reports is more than 3 s after the last one, and the tracks were coasting in 64.4 % of track-frames (16.7
+    M of 26.0 M), so the coasting is the report gaps. Rate unknown: a track's vertical rate counts as known only
+    when its standard deviation is 5 ft/s or less. 81.5 % of the reports carry a vertical rate and 99.6 % an
+    altitude, and the conflict alert read the rate as unknown in 16.7 % of track-frames. The time more than 21 s
+    after the last report, where a rate reported at 2 ft/s grows to 5 ft/s at the climb model's 1 ft^2/s^3,
+    is only 2.3 % of the time, so the growth of the rate variance over a gap does not account for the 16.7 %.
+    What sets the rest was not isolated in this run (the tracker output carries no rate variance). When the
+    rate is unknown with a known altitude, the cycle tests the pair on the horizontal alone (`crates/oa-ca/src/cycle.rs`,
+    where the rate-unknown flag is set). Of the alerts, 380,053 (85.1 %) carry rate
+    unknown at some cycle, and 77.8 % of those are nuisance, against 18.5 % to 39.7 % of the 66,393 that carry
+    a known rate. By the recorded altitude difference at the first second: under 1,000 ft, 49,273 alerts (18.6
+    % nuisance); 1,000 to 3,000 ft, 92,437 (39.0 %); 3,000 to 6,000 ft, 52,055 (93.2 %); 6,000 to 12,000 ft,
+    65,527 (99.2 %); 12,000 ft and over, 133,800 (99.98 %). The 199,327 alerts with the aircraft 6,000 ft or
+    more apart all carry rate unknown except 6 of them. The shares are the same from the first minute to the
+    last half hour (60 % to 70 %), so the start of the run is not the cause. Pairs with either aircraft last
+    reported on code 1200 are 176,281 alerts (64.7 % nuisance); pairs both at or below 3,000 ft barometric, 74,930
+    (21.6 %); pairs with the midpoint in a terminal volume, 100,840 (63.2 %); one or more of the three, 233,283
+    (63.2 %); none of them, 213,163 (75.8 %). The altitude is barometric, not above ground, and no inhibit is
+    applied. Three examples from 600 s into the run, each carrying rate unknown, nuisance class, with the
+    recorded aircraft within 9,260 m and 6,000 ft or more apart, as address pairs, first cycle Unix seconds,
+    recorded distance and altitude difference: 4caffb and a7b7c5 at 1794949800 (2,305
+    m, 8,442 ft); a01ec0 and a2af3e at 1794949800 (4,318 m, 21,175 ft); a04b92 and a4bf48 at 1794949800 (9,027
+    m, 30,325 ft).
+  - The 2008 FAA study found 62 % of en route conflict alerts and 91 % of en route MSAW alerts unnecessary. The
+    classes above are not comparable to it. The repository does not hold the study's rules for calling an alert
+    unnecessary, so no mapping to it was made. What is known is how these classes differ in what they can see. They
+    judge geometry on recorded ADS-B reports, which have no controller action, no separation assured by other means
+    and no flight rules, so they cannot reproduce a judgement of unnecessary. The traffic is the whole conterminous
+    US, including pattern, helicopter and military traffic near airports, and not an en route centre's. The
+    minima are a synthetic preset. The terrain floor covers one box of 2 by 2 degrees at a flat 500 ft, so the
+    terrain figures say nothing of nationwide terrain, obstacle or minimum vectoring altitude data. The table is a
+    first measurement of this code on recorded traffic.
 ## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw)
 
 Build order step 7 of docs/M5_DESIGN.md. `oa-msaw` is a core crate; the shell lookups of terrain,

@@ -439,6 +439,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     refusals, replacement, each table's capacity), `tools/oa-regional-session/src/track_counts.rs`
     (a full lost-track list) and `tools/oa-regional-session/tests/fill_monitor.rs` (the track table
     of a real session).
+- **OA-REG-084** `regional-scale-load --clip FILE --nuisance` runs conflict alert on a synthetic preset
+  (5 NM and 1,000 ft everywhere, 3 NM and 1,000 ft below 10,000 ft in a box of 0.5 degree by 0.6 degree around
+  each of 30 airports, whose reference points are those of FAA NASR `APT_BASE.csv`, 28-day cycle effective 29 October 2026; the volumes and minima are invented for the measurement, not an FAA adaptation) and, with `--msaw`, the synthetic
+  terrain floor, and prints after the report every conflict alert and terrain warning of the run: the count,
+  the rate per hour per 100 aircraft, the duration distribution, the alerts under 3 s and the alerts raised
+  within 120 s of the clearing of the previous one for the same pair or aircraft, each by class. The classes
+  are judged on the last recorded report of each aircraft, not on the tracker, and the table prints every
+  class rule. It changes nothing the session presents. The `nuisance` input of `.github/workflows/measure.yml`
+  runs it on the real recorded hour; it is a report and gates nothing.
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
   a time.
   - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each

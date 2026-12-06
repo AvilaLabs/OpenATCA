@@ -8819,7 +8819,7 @@ mod tests {
             .expect("synthetic surveillance setup is valid")
     }
 
-    // REQ: OA-CA-036
+    // REQ: OA-CA-036, OA-CA-063
     #[test]
     fn every_profile_and_preset_runs_conflict_alert_with_3_s_hysteresis_and_120_s_look_ahead() {
         let bytes = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=none\nallow_military_group_suppression=false\n";
