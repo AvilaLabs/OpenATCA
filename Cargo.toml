@@ -32,7 +32,6 @@ members = [
     "crates/oa-display",
     "crates/oa-workstation",
     "crates/oa-display-present",
-    "crates/oa-sha256-ni",
     "crates/oa-track-core",
     "crates/oa-demo-engine",
     "crates/oa-scope-replay",
