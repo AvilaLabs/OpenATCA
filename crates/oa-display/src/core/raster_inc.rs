@@ -76,14 +76,6 @@ pub struct Incremental {
     wholes: u64,
 }
 
-/// Bytes the state holds, for the memory report: a hash, a span and a layer for each row of each
-/// table, and room for as many hits. The saved digest states (one every [`MARK_ROWS`] rows, a
-/// hundred bytes each, some 16 KiB for a 4K frame) are left out.
-pub fn incremental_bytes(inc: &Incremental) -> usize {
-    let rows: usize = inc.hash.iter().map(Vec::len).sum();
-    rows * (8 + 4 + 1 + 4)
-}
-
 /// How many redraws drew a band and how many drew the whole list.
 pub fn incremental_counts(inc: &Incremental) -> (u64, u64) {
     (inc.bands, inc.wholes)
@@ -110,8 +102,8 @@ pub fn incremental_new(caps: &ListCaps, spec: &FrameSpec) -> Result<Incremental,
     let mut layer: [Vec<u8>; TABLES] = Default::default();
     let mut hits: [Vec<u32>; TABLES] = Default::default();
     for (t, n) in rows.iter().enumerate() {
-        let n = u32::try_from(*n)
-            .map_err(|_| RenderError::BadFrame("incremental rows exceed u32"))?;
+        let n =
+            u32::try_from(*n).map_err(|_| RenderError::BadFrame("incremental rows exceed u32"))?;
         if let (Some(h), Some(s), Some(l), Some(x)) = (
             hash.get_mut(t),
             span.get_mut(t),
@@ -180,7 +172,10 @@ fn rows_of_primitive(l: &DisplayList, t: usize, i: u32) -> Option<(i64, i64)> {
             Some((cy - r - 1, cy + r + 1))
         }
         POLYLINES => {
-            let (st, n) = (at(&l.polylines.start, i)? as usize, at(&l.polylines.len, i)? as usize);
+            let (st, n) = (
+                at(&l.polylines.start, i)? as usize,
+                at(&l.polylines.len, i)? as usize,
+            );
             let ys = l.poly_y.get(st..st.checked_add(n)?)?;
             let lo = ys.iter().map(|y| px(clamp(*y))).min()?;
             let hi = ys.iter().map(|y| px(clamp(*y))).max()?;
@@ -559,7 +554,13 @@ mod tests {
             3 => {
                 let n = 1 + xorshift(s) % 5;
                 let v = (0..n).map(|_| pt(s)).collect();
-                Prim::Poly(v, xorshift(s) % 2 == 0, colour, layer, 1 + (xorshift(s) % 2) as u8)
+                Prim::Poly(
+                    v,
+                    xorshift(s) % 2 == 0,
+                    colour,
+                    layer,
+                    1 + (xorshift(s) % 2) as u8,
+                )
             }
             _ => {
                 let words = ["", "A", "ORD 123", "FIX-ONE", "\u{2191}x", "READY 12"];
@@ -609,8 +610,14 @@ mod tests {
     fn key(spec: FrameSpec) -> StaticKey {
         StaticKey {
             spec,
-            view: view_new(419_786_000, -879_048_000, 30.0, spec.width.max(64), spec.height.max(160))
-                .unwrap(),
+            view: view_new(
+                419_786_000,
+                -879_048_000,
+                30.0,
+                spec.width.max(64),
+                spec.height.max(160),
+            )
+            .unwrap(),
             model: [7; 32],
         }
     }
@@ -644,12 +651,21 @@ mod tests {
             // Sizes and far-off coordinates the random draw does not reach.
             match (&mut prim, xorshift(&mut s) % 5) {
                 (Prim::Circle(a, r, ..), 0) => {
-                    *a = (below(&mut s, 400_000) - 200_000, below(&mut s, 400_000) - 200_000);
+                    *a = (
+                        below(&mut s, 400_000) - 200_000,
+                        below(&mut s, 400_000) - 200_000,
+                    );
                     *r = below(&mut s, 400_000);
                 }
                 (Prim::Line(a, b, ..), 0) => {
-                    *a = (below(&mut s, 4_000_000) - 2_000_000, below(&mut s, 4_000_000) - 2_000_000);
-                    *b = (below(&mut s, 4_000_000) - 2_000_000, below(&mut s, 4_000_000) - 2_000_000);
+                    *a = (
+                        below(&mut s, 4_000_000) - 2_000_000,
+                        below(&mut s, 4_000_000) - 2_000_000,
+                    );
+                    *b = (
+                        below(&mut s, 4_000_000) - 2_000_000,
+                        below(&mut s, 4_000_000) - 2_000_000,
+                    );
                 }
                 (Prim::Rect(a, b, ..), 0) => {
                     *a = (i32::MIN, i32::MIN);
@@ -757,9 +773,17 @@ mod tests {
         for step in 0..steps {
             mutate(&mut model, &mut s, w, h, static_n);
             let l = build(&model);
-            let drawn =
-                rasterize_incremental(&l, &spec, &mut buf, &mut scratch, &mut cache, &key, &mut inc, b)
-                    .unwrap();
+            let drawn = rasterize_incremental(
+                &l,
+                &spec,
+                &mut buf,
+                &mut scratch,
+                &mut cache,
+                &key,
+                &mut inc,
+                b,
+            )
+            .unwrap();
             match drawn {
                 Drawn::Whole => apply_brightness(&spec, &mut buf, b).unwrap(),
                 Drawn::Rows { lo, hi } if lo <= hi => {
@@ -814,16 +838,24 @@ mod tests {
                 stride: (w + extra) * 4,
             };
             let mut s = 99u64 ^ u64::from(h);
-            let mut buf: Vec<u8> = (0..frame_len(&spec)).map(|_| xorshift(&mut s) as u8).collect();
+            let mut buf: Vec<u8> = (0..frame_len(&spec))
+                .map(|_| xorshift(&mut s) as u8)
+                .collect();
             let mut inc = incremental_new(&caps(), &spec).unwrap();
             let whole = frame_digest_incremental(&spec, &buf, &mut inc, Sha256::new()).unwrap();
             assert_eq!(whole, frame_digest(&spec, &buf).unwrap());
             for row in 0..h as usize {
-                let at = row * spec.stride as usize + (xorshift(&mut s) as usize % (w as usize * 4));
+                let at =
+                    row * spec.stride as usize + (xorshift(&mut s) as usize % (w as usize * 4));
                 buf[at] ^= 0x5A;
                 inc.dirty_from = inc.dirty_from.min(row);
-                let digest = frame_digest_incremental(&spec, &buf, &mut inc, Sha256::new()).unwrap();
-                assert_eq!(digest, frame_digest(&spec, &buf).unwrap(), "row {row} of {h}");
+                let digest =
+                    frame_digest_incremental(&spec, &buf, &mut inc, Sha256::new()).unwrap();
+                assert_eq!(
+                    digest,
+                    frame_digest(&spec, &buf).unwrap(),
+                    "row {row} of {h}"
+                );
             }
             // A digest with nothing changed is the same digest.
             let again = frame_digest_incremental(&spec, &buf, &mut inc, Sha256::new()).unwrap();
@@ -847,24 +879,192 @@ mod tests {
         let mut cache = static_cache_new(&spec).unwrap();
         let mut inc = incremental_new(&caps(), &spec).unwrap();
         let mut buf = vec![0u8; frame_len(&spec)];
-        let first =
-            rasterize_incremental(&l, &spec, &mut buf, &mut scratch, &mut cache, &key, &mut inc, b)
-                .unwrap();
+        let first = rasterize_incremental(
+            &l,
+            &spec,
+            &mut buf,
+            &mut scratch,
+            &mut cache,
+            &key,
+            &mut inc,
+            b,
+        )
+        .unwrap();
         assert_eq!(first, Drawn::Whole);
         buf.fill(0x11);
         incremental_invalidate(&mut inc);
-        let second =
-            rasterize_incremental(&l, &spec, &mut buf, &mut scratch, &mut cache, &key, &mut inc, b)
-                .unwrap();
+        let second = rasterize_incremental(
+            &l,
+            &spec,
+            &mut buf,
+            &mut scratch,
+            &mut cache,
+            &key,
+            &mut inc,
+            b,
+        )
+        .unwrap();
         assert_eq!(second, Drawn::Whole);
         let mut whole = vec![0u8; frame_len(&spec)];
         rasterize(&l, &spec, &mut whole).unwrap();
         assert_eq!(buf, whole);
         // A change of brightness is a change of every pixel.
         let dim = brightness_new(80).unwrap();
-        let third =
-            rasterize_incremental(&l, &spec, &mut buf, &mut scratch, &mut cache, &key, &mut inc, dim)
-                .unwrap();
+        let third = rasterize_incremental(
+            &l,
+            &spec,
+            &mut buf,
+            &mut scratch,
+            &mut cache,
+            &key,
+            &mut inc,
+            dim,
+        )
+        .unwrap();
         assert_eq!(third, Drawn::Whole);
+    }
+
+    fn fixed_world() -> (FrameSpec, StaticKey, DisplayList) {
+        let spec = FrameSpec {
+            width: 100,
+            height: 120,
+            stride: 100 * 4 + 4,
+        };
+        let model = vec![
+            // A static line, and a dynamic text at row 40 and one at row 100.
+            Prim::Line((0, 0), (1600, 1920), 3, 1, 1),
+            Prim::Text((16, 40 * 16), 8, 0, 4, 7, "ABC".into()),
+            Prim::Text((16, 100 * 16), 8, 0, 5, 7, "READY 1".into()),
+        ];
+        (spec, key(spec), build(&model))
+    }
+
+    // REQ: OA-DSP-134
+    #[test]
+    fn the_band_is_the_rows_of_the_old_and_the_new_primitive_exactly() {
+        let (spec, key, mut l) = fixed_world();
+        let b = brightness_new(100).unwrap();
+        let mut scratch = raster_scratch_new(&caps()).unwrap();
+        let mut cache = static_cache_new(&spec).unwrap();
+        let mut inc = incremental_new(&caps(), &spec).unwrap();
+        let mut buf = vec![0u8; frame_len(&spec)];
+        let draw = |l: &DisplayList,
+                    buf: &mut Vec<u8>,
+                    scratch: &mut RasterScratch,
+                    cache: &mut StaticCache,
+                    inc: &mut Incremental| {
+            rasterize_incremental(l, &spec, buf, scratch, cache, &key, inc, b).unwrap()
+        };
+        assert_eq!(
+            draw(&l, &mut buf, &mut scratch, &mut cache, &mut inc),
+            Drawn::Whole
+        );
+        // The same list again: nothing to draw, and nothing marked as changed.
+        inc.dirty_from = 120;
+        assert_eq!(
+            draw(&l, &mut buf, &mut scratch, &mut cache, &mut inc),
+            Drawn::Rows { lo: 1, hi: 0 }
+        );
+        assert_eq!(inc.dirty_from, 120);
+        // The text at row 100 changes its words: rows 100 - 2 to 100 + 9 + 2, old and new alike
+        // (size 8: the glyphs reach 7 * 8 * 16 / 6 = 149 sixteenths, 9 rows, below the anchor).
+        let at = l.texts.len.len() - 1;
+        l.texts.colour[at] = 6;
+        assert_eq!(
+            draw(&l, &mut buf, &mut scratch, &mut cache, &mut inc),
+            Drawn::Rows { lo: 98, hi: 111 }
+        );
+        assert_eq!(inc.dirty_from, 98);
+        assert_eq!(incremental_counts(&inc), (1, 1));
+        // Two changes: the band spans both, 38 to 111.
+        l.texts.colour[at - 1] = 6;
+        l.texts.colour[at] = 5;
+        assert_eq!(
+            draw(&l, &mut buf, &mut scratch, &mut cache, &mut inc),
+            Drawn::Rows { lo: 38, hi: 111 }
+        );
+        assert_eq!(inc.dirty_from, 38);
+        // The background was served from the cache each time and drawn once.
+        let stats = crate::core::raster_cache::static_cache_stats(&cache);
+        assert_eq!((stats.hits, stats.misses), (2, 1), "{stats:?}");
+        // A static layer changing draws the whole list.
+        l.lines.x1[0] = 800;
+        assert_eq!(
+            draw(&l, &mut buf, &mut scratch, &mut cache, &mut inc),
+            Drawn::Whole
+        );
+        assert_eq!(inc.dirty_from, 0);
+        let mut whole = vec![0u8; frame_len(&spec)];
+        rasterize(&l, &spec, &mut whole).unwrap();
+        assert_eq!(buf, whole);
+    }
+
+    // REQ: OA-DSP-134
+    #[test]
+    fn a_list_larger_than_the_state_is_drawn_whole_and_the_state_is_not_trusted_after() {
+        let (spec, key, l) = fixed_world();
+        let b = brightness_new(100).unwrap();
+        let mut scratch = raster_scratch_new(&caps()).unwrap();
+        let mut cache = static_cache_new(&spec).unwrap();
+        let small = ListCaps { texts: 1, ..caps() };
+        let mut inc = incremental_new(&small, &spec).unwrap();
+        let mut buf = vec![0u8; frame_len(&spec)];
+        for _ in 0..2 {
+            let drawn = rasterize_incremental(
+                &l,
+                &spec,
+                &mut buf,
+                &mut scratch,
+                &mut cache,
+                &key,
+                &mut inc,
+                b,
+            )
+            .unwrap();
+            assert_eq!(drawn, Drawn::Whole);
+        }
+        assert_eq!(incremental_counts(&inc), (0, 2));
+        let mut whole = vec![0u8; frame_len(&spec)];
+        rasterize(&l, &spec, &mut whole).unwrap();
+        assert_eq!(buf, whole);
+    }
+
+    // REQ: OA-DSP-134
+    #[test]
+    fn the_brightness_of_rows_dims_exactly_those_rows() {
+        let spec = FrameSpec {
+            width: 5,
+            height: 6,
+            stride: 5 * 4 + 8,
+        };
+        let b = brightness_new(70).unwrap();
+        let mut source = vec![0u8; frame_len(&spec)];
+        let mut s = 7u64;
+        for (i, byte) in source.iter_mut().enumerate() {
+            *byte = if i % 4 == 3 {
+                0
+            } else {
+                [0x00, 0x58, 0xA0, 0xFF][xorshift(&mut s) as usize % 4]
+            };
+        }
+        let mut all = source.clone();
+        apply_brightness(&spec, &mut all, b).unwrap();
+        for (lo, hi) in [(0usize, 5usize), (2, 3), (4, 4), (5, 5), (0, 0), (3, 99)] {
+            let mut part = source.clone();
+            apply_brightness_rows(&spec, &mut part, b, lo, hi).unwrap();
+            for (y, (got, (dimmed, plain))) in part
+                .chunks_exact(28)
+                .zip(all.chunks_exact(28).zip(source.chunks_exact(28)))
+                .enumerate()
+            {
+                let want = if lo <= y && y <= hi { dimmed } else { plain };
+                assert_eq!(got, want, "rows {lo}..={hi}, row {y}");
+            }
+        }
+        // An empty range, and full brightness, change nothing.
+        let mut same = source.clone();
+        apply_brightness_rows(&spec, &mut same, b, 3, 2).unwrap();
+        apply_brightness_rows(&spec, &mut same, brightness_new(100).unwrap(), 0, 5).unwrap();
+        assert_eq!(same, source);
     }
 }

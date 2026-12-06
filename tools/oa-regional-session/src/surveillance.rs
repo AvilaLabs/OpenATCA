@@ -38,8 +38,8 @@ use oa_display::core::traffic::{
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
 use oa_scope_replay::frame::{
-    replay_build_prepared, replay_new_with_top_inset, replay_prepare, Replay,
-    ReplayConfig, ReplaySafety,
+    replay_build_prepared, replay_new_with_top_inset, replay_prepare, Replay, ReplayConfig,
+    ReplaySafety,
 };
 use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
 use oa_scope_replay::store::{store_add_output, store_drop_unused, store_finish, store_reset};
@@ -4883,11 +4883,9 @@ fn digest_incremental(s: &mut Surveillance) -> Result<[u8; 32], String> {
     if s.skip_digest {
         return Ok([0; 32]);
     }
-    let digest = oa_scope_replay::frame::replay_digest_incremental(
-        &mut s.scope,
-        oa_sha256_ni::hasher(),
-    )
-    .map_err(err)?;
+    let digest =
+        oa_scope_replay::frame::replay_digest_incremental(&mut s.scope, oa_sha256_ni::hasher())
+            .map_err(err)?;
     if !s.redraw_check.is_empty() {
         let spec = s.scope.spec;
         oa_display::core::raster::rasterize(&s.scope.list, &spec, &mut s.redraw_check)
@@ -13472,7 +13470,8 @@ mod tests {
         )
         .expect("a connector crossing the frame remains drawable");
         assert_eq!(clipped.pairs_drawn, 1);
-        oa_scope_replay::frame::replay_raster(&mut s.scope).expect("the clipped connector reaches the raster");
+        oa_scope_replay::frame::replay_raster(&mut s.scope)
+            .expect("the clipped connector reaches the raster");
         let alert_colour = oa_display::core::palette::bytes_of(oa_display::core::palette::ALERT)
             .expect("alert palette entry exists");
         assert!(s
@@ -13641,7 +13640,8 @@ mod tests {
         );
         assert!(map_text_layer(LAYER_TEXT));
         assert!(!map_text_layer(caption_layer));
-        oa_scope_replay::frame::replay_raster(&mut session.scope).expect("composed alert and caption reach the raster");
+        oa_scope_replay::frame::replay_raster(&mut session.scope)
+            .expect("composed alert and caption reach the raster");
 
         assert_caption_glyph_outside_warning(&session, caption_bounds, warning_bounds);
     }

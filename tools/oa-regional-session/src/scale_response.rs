@@ -545,7 +545,7 @@ pub enum Fault {
 impl Console {
     /// One logged input, as `SessionRunner::input` applies it.
     fn input(&mut self, input: &LogInput) -> crate::input_log::Applied {
-        use crate::stage_clock::{self, Stage, stage_index};
+        use crate::stage_clock::{self, stage_index, Stage};
         stage_clock::begin_step();
         let began = Instant::now();
         let applied = self.log.apply(&mut self.runtime, input);

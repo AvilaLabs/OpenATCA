@@ -254,7 +254,14 @@ pub(crate) fn draw_rect_row(c: &mut Canvas<'_>, l: &DisplayList, i: u32) {
         at(&r.y1, i),
         at(&r.colour, i),
     ) {
-        fill_rect(c, colour_bytes(k), clamp(x0), clamp(y0), clamp(x1), clamp(y1));
+        fill_rect(
+            c,
+            colour_bytes(k),
+            clamp(x0),
+            clamp(y0),
+            clamp(x1),
+            clamp(y1),
+        );
     }
 }
 

@@ -136,7 +136,9 @@ fn the_text_lists_the_cutoff_step_and_the_stages_it_held() {
         "{text}"
     );
     assert_eq!(text.matches("\nstep_stage").count(), 1, "{text}");
-    assert!(!report(vec![sample(Kind::Query, 1, 2, true)]).text().contains("\nstep"));
+    assert!(!report(vec![sample(Kind::Query, 1, 2, true)])
+        .text()
+        .contains("\nstep"));
 }
 
 // REQ: OA-REG-080
@@ -336,6 +338,35 @@ fn every_redraw_of_a_small_run_equals_the_whole_draw_and_all_but_the_first_draw_
     // that changed, whether a console row, a mark, or the cutoff step's moved traffic.
     assert!(bands >= 32, "{bands} bands, {wholes} whole");
     assert_eq!(wholes, 1, "{bands} bands, {wholes} whole");
+}
+
+// With the digests left off the response path, the redraws of a command give the zero digest in
+// the evidence and the redraws outside a command, and the cutoff steps, their own.
+// REQ: OA-REG-080
+#[test]
+fn a_run_with_the_digests_left_off_the_response_path_takes_none_for_the_commands() {
+    let mut cfg = config(20, 8, 40);
+    cfg.digests_after = true;
+    let dir = scratch("after");
+    let report = measure(&cfg, &dir).unwrap();
+    let evidence = std::fs::read_to_string(crate::input_log_file::evidence_path(
+        &dir.join("session.oalog"),
+    ))
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(report.digests_after);
+    assert_eq!(report.exit_code(), 0);
+    let zero = format!("control\t{}", "0".repeat(64));
+    let controls: Vec<&str> = evidence
+        .lines()
+        .filter(|l| l.contains("\tcontrol\t"))
+        .collect();
+    let skipped = controls.iter().filter(|l| l.ends_with(&zero)).count();
+    // Ten redraws of the eight commands (the two display-only commands redraw twice each, and
+    // the others at most once) go unhashed; the setup redraws before them are hashed.
+    assert_eq!(skipped, 10, "{evidence}");
+    assert!(controls.len() > skipped, "{evidence}");
+    assert!(report.text().contains("digests_after_the_flip true"));
 }
 
 // Derivation: 8 intervals take the four kinds twice each, in list order. Every command redraws

@@ -27,13 +27,13 @@ use oa_display::core::ownership::{
 use oa_display::core::palette;
 use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_display::core::raster::{frame_len, FrameSpec, RenderError};
-use oa_display::core::raster_inc::{
-    frame_digest_incremental, incremental_bytes, incremental_counts, incremental_invalidate,
-    incremental_new, rasterize_incremental, Drawn, Incremental,
-};
 use oa_display::core::raster_cache::{
     raster_scratch_new, rasterize_cached, static_cache_bytes, static_cache_new, static_cache_stats,
     RasterScratch, StaticCache, StaticCacheStats, StaticKey,
+};
+use oa_display::core::raster_inc::{
+    frame_digest_incremental, incremental_counts, incremental_invalidate, incremental_new,
+    rasterize_incremental, Drawn, Incremental,
 };
 use oa_display::core::safety::{
     build_safety_with, safety_caps, FeedStatus, SafetyScene, SafetyStats, LAYER_BANNER,
@@ -1017,17 +1017,14 @@ pub fn replay_digest_incremental(
     r: &mut Replay,
     first: oa_sha256::core::sha256::Sha256,
 ) -> Result<oa_sha256::core::sha256::Digest, ReplayError> {
-    Ok(frame_digest_incremental(&r.spec, &r.buf, &mut r.inc, first)?)
+    Ok(frame_digest_incremental(
+        &r.spec, &r.buf, &mut r.inc, first,
+    )?)
 }
 
 /// How many incremental redraws drew a band and how many drew the whole list.
 pub fn replay_incremental_counts(r: &Replay) -> (u64, u64) {
     incremental_counts(&r.inc)
-}
-
-/// Bytes the incremental state holds.
-pub fn replay_incremental_bytes(r: &Replay) -> usize {
-    incremental_bytes(&r.inc)
 }
 
 /// How often the background was reused, redrawn and bypassed since the replay was made.
