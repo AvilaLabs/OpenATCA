@@ -926,8 +926,8 @@ frame of their feed has been fed (as the ADS-B table is).
   keeps the plain form.
 - **OA-DSP-104** A track the position owns is drawn in white with a full block. A track another
   position owns is drawn in green with a limited block (callsign, altitude line, state tags, alert
-  tag and emergency word). A track of unknown ownership is drawn in green with a full block and
-  counted as unowned. Opening a limited block to the full one is not yet built. The regional session
+  tag and emergency word). A track of unknown ownership is drawn in green with a full block, the mark `*` after
+  its first line (FAA-HF-STD-010A 5.2: colour is never the only code) and counted as unowned. Opening a limited block to the full one is not yet built. The regional session
   marks ownership only when its profile names the position the scope is (`scope_unit`), from the
   owner in the corroborated flight view; a handoff changes the mark on the next frame. The profile
   names none by default, no command sets it, and then the frame does not depend on who owns a flight.
@@ -1163,8 +1163,8 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Needs action.** The handoffs a change leaves needing action are listed by ident in `SECTORS` and in the plan, not on
     the status strip: every row of the strip is reserved for another use, and a new one would move the plan and its
     byte reservation, so there is no strip line for them.
-  - **Open.** The unknown-ownership mark of the traffic style is set when the picture is built and is not turned on
-    by a sector config; a flight with no owner is drawn as it was.
+  - **Mark.** The unknown-ownership mark is on in the default traffic style. The regional session turns it on
+    only where a position is configured, so a session without one is drawn as it was.
 - **OA-DSP-129** The rows and headings of the conflict-alert list and the terrain-alert list, and the `CA` label of a
   conflict pair, are drawn at the size a position profile gives them, the same arc-minute rule as the data blocks; with no
   profile they are 10 px and nothing moves. The rows of the coast list follow the profile in the same way.

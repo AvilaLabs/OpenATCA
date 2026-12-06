@@ -8613,6 +8613,11 @@ pub(crate) fn surveillance_text_colour(s: &Surveillance, text: &str) -> Option<u
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+    /// The default style without the unknown-ownership mark; tests of the mark set it themselves.
+    const NO_MARK: TrafficStyle = TrafficStyle {
+        unknown_mark: false,
+        ..DEFAULT_STYLE
+    };
     use crate::track_counts::NotShownBasis;
 
     mod frame_index_tests;
@@ -12460,18 +12465,12 @@ mod tests {
         // Where the pass leaves the block with no furniture at all, then with a furniture row put
         // exactly there.
         let run = |at: Option<(i32, i32)>, keep_out: Option<(usize, usize)>| {
-            let mut caps = traffic_caps(1, &DEFAULT_STYLE).expect("caps");
+            let mut caps = traffic_caps(1, &NO_MARK).expect("caps");
             caps.texts += 2;
             caps.text_bytes += 32;
             let mut list = list_new(caps).expect("list");
-            build_traffic(
-                &mut list,
-                &projection,
-                &oa_geo::wgs84(),
-                &targets,
-                &DEFAULT_STYLE,
-            )
-            .expect("traffic");
+            build_traffic(&mut list, &projection, &oa_geo::wgs84(), &targets, &NO_MARK)
+                .expect("traffic");
             let block_rows = list.texts.x.len();
             if let Some(at) = at {
                 push_text(
@@ -12823,7 +12822,7 @@ mod tests {
             )
             .expect("well-formed target");
         }
-        let style = DEFAULT_STYLE;
+        let style = NO_MARK;
         let caps = caps_add(
             &traffic_caps(2, &style).expect("traffic list capacity"),
             &ListCaps {
@@ -13775,18 +13774,12 @@ mod tests {
             },
         )
         .expect("well-formed emergency target");
-        let mut caps = traffic_caps(1, &DEFAULT_STYLE).expect("caps");
+        let mut caps = traffic_caps(1, &NO_MARK).expect("caps");
         caps.texts += 3;
         caps.text_bytes += 64;
         let mut list = list_new(caps).expect("list");
-        build_traffic(
-            &mut list,
-            &projection,
-            &oa_geo::wgs84(),
-            &targets,
-            &DEFAULT_STYLE,
-        )
-        .expect("traffic");
+        build_traffic(&mut list, &projection, &oa_geo::wgs84(), &targets, &NO_MARK)
+            .expect("traffic");
         let emergency_row = (0..list.texts.x.len())
             .find(|&row| list.texts.layer.get(row) == Some(&LAYER_EMERGENCY))
             .expect("the emergency word row");
@@ -16145,15 +16138,15 @@ mod tests {
             interim_ft: None,
             owner_unit: None,
         }];
-        let mut list = list_new(traffic_caps(1, &DEFAULT_STYLE).expect("traffic capacity"))
-            .expect("bounded list");
+        let mut list =
+            list_new(traffic_caps(1, &NO_MARK).expect("traffic capacity")).expect("bounded list");
         let mut spans = block_spans_new(1);
         build_traffic_spans(
             &mut list,
             &block_projection(),
             &oa_geo::wgs84(),
             &set,
-            &DEFAULT_STYLE,
+            &NO_MARK,
             Some(&policy),
             &mut spans,
         )
@@ -16224,7 +16217,7 @@ mod tests {
                 owner_unit: None,
             });
         }
-        let mut list = list_new(traffic_caps(column.len(), &DEFAULT_STYLE).expect("capacity"))
+        let mut list = list_new(traffic_caps(column.len(), &NO_MARK).expect("capacity"))
             .expect("bounded list");
         let mut spans = block_spans_new(column.len());
         build_traffic_spans(
@@ -16232,7 +16225,7 @@ mod tests {
             &projection,
             &oa_geo::wgs84(),
             &set,
-            &DEFAULT_STYLE,
+            &NO_MARK,
             Some(&policy),
             &mut spans,
         )
@@ -16348,7 +16341,7 @@ mod tests {
                 targets_push(&mut set, &target).expect("well-formed target");
                 policy.push(airborne_policy(&target, detail));
             }
-            let mut list = list_new(traffic_caps(cells.len(), &DEFAULT_STYLE).expect("capacity"))
+            let mut list = list_new(traffic_caps(cells.len(), &NO_MARK).expect("capacity"))
                 .expect("bounded list");
             let mut spans = block_spans_new(cells.len());
             build_traffic_spans(
@@ -16356,7 +16349,7 @@ mod tests {
                 &projection,
                 &oa_geo::wgs84(),
                 &set,
-                &DEFAULT_STYLE,
+                &NO_MARK,
                 Some(&policy),
                 &mut spans,
             )
@@ -16703,18 +16696,15 @@ mod tests {
             texts: 110,
             text_bytes: 110 * 85,
         };
-        let caps = caps_add(
-            &traffic_caps(1, &DEFAULT_STYLE).expect("traffic caps"),
-            &extra,
-        )
-        .expect("capacity");
+        let caps =
+            caps_add(&traffic_caps(1, &NO_MARK).expect("traffic caps"), &extra).expect("capacity");
         let mut list = list_new(caps).expect("bounded list");
         oa_display::core::traffic::build_traffic(
             &mut list,
             &block_projection(),
             &oa_geo::wgs84(),
             &set,
-            &DEFAULT_STYLE,
+            &NO_MARK,
         )
         .expect("traffic render");
         (list, set)
@@ -17528,7 +17518,7 @@ mod tests {
             text_bytes: (labels + warnings) * 48,
         };
         let caps = caps_add(
-            &traffic_caps(targets.max(1), &DEFAULT_STYLE).expect("traffic caps"),
+            &traffic_caps(targets.max(1), &NO_MARK).expect("traffic caps"),
             &extra,
         )
         .expect("capacity");
@@ -17538,7 +17528,7 @@ mod tests {
             &projection,
             &oa_geo::wgs84(),
             &set,
-            &DEFAULT_STYLE,
+            &NO_MARK,
         )
         .expect("traffic render");
         for index in 0..labels {

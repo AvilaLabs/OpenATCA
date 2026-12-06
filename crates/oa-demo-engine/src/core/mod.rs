@@ -72,6 +72,12 @@ pub const fn normalize_host_key_modifiers(modifiers: u32) -> u32 {
         | (modifiers & 0x08)
 }
 
+/// The demo has no ownership data, so its blocks carry no unknown-ownership mark.
+const DEMO_STYLE: oa_display::core::traffic::TrafficStyle =
+    oa_display::core::traffic::TrafficStyle {
+        unknown_mark: false,
+        ..DEFAULT_STYLE
+    };
 const DEMO_RANGE_NM: u16 = 60;
 const RANGE_STEPS_NM: [u16; 6] = [20, 40, 60, 90, 120, 250];
 const DEMO_CENTRE: [u8; 4] = *b"ORD ";
@@ -436,7 +442,7 @@ impl DemoEngine {
             DEMO_FRAME_HEIGHT,
             104,
         )?;
-        let style = DEFAULT_STYLE;
+        let style = DEMO_STYLE;
         let t_caps = traffic_caps(MAX_AIRCRAFT, &style)?;
         let r_caps = caps_add(&t_caps, &r_side_overlay_caps())?;
         let safety = r_caps;
@@ -766,7 +772,7 @@ impl DemoEngine {
                 ellipsoid: &self.ellipsoid,
                 position: &self.position,
                 targets: &self.target_set,
-                traffic_style: &DEFAULT_STYLE,
+                traffic_style: &DEMO_STYLE,
                 interaction: interaction_frame,
                 entry_receipt: self.receipt.as_ref(),
             },

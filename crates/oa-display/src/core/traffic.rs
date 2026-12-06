@@ -1024,8 +1024,8 @@ pub struct TrafficStyle {
     /// position profile raises it ([`crate::core::profile::block_style`]).
     pub block_px: u8,
     /// A block with no ownership entry carries [`UNKNOWN_OWNER_MARK`], so that it differs from an
-    /// owned block by more than colour. Off by default: set it only where ownership is configured,
-    /// because a block with no entry then means unknown and not "no ownership was loaded".
+    /// owned block by more than colour (FAA-HF-STD-010A 5.2). On by default; the regional session
+    /// turns it off where no position is configured.
     pub unknown_mark: bool,
 }
 
@@ -1501,7 +1501,7 @@ pub const DEFAULT_STYLE: TrafficStyle = TrafficStyle {
     leader_dir: LeaderDir::E,
     leader_len: 1,
     block_px: BLOCK_SIZE,
-    unknown_mark: false,
+    unknown_mark: true,
 };
 
 impl Default for TrafficStyle {
