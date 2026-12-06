@@ -490,7 +490,7 @@ fn count_records<R: Read>(source: R, adaptation: &[u8; 32]) -> Result<u64, Strin
 fn present_files(dir: &Path) -> Result<Vec<String>, String> {
     oa_sealed::refuse(dir)?;
     let refuse_link = |path: &Path, shown: &str| -> Result<(), String> {
-        let kind = std::fs::symlink_metadata(path).map(|m| m.file_type());
+        let kind = std::fs::symlink_metadata(path).map(|m| m.file_type()); // seal-allow: lstat of a path the guard passed, to refuse a link; opens nothing
         match kind {
             Ok(kind) if kind.is_symlink() => Err(format!("{shown}: a symbolic link is refused")),
             _ => Ok(()),
