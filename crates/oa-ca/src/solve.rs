@@ -227,10 +227,14 @@ pub fn bounded_vertical_span(
         (dvz_hi, dvz_lo)
     };
     let first = vertical_span(dz, best, v, t_max)?;
-    let slow = if now {
-        0.0_f64.clamp(dvz_lo, dvz_hi)
-    } else {
+    let slow = if !now {
         slow
+    } else if dvz_lo > 0.0 {
+        dvz_lo
+    } else if dvz_hi < 0.0 {
+        dvz_hi
+    } else {
+        0.0
     };
     let hi = vertical_span(dz, slow, v, t_max).map_or(t_max, |s| s.hi);
     Some(Span {

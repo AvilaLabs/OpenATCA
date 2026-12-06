@@ -490,6 +490,25 @@ FAA value.
   `a_transport_emergency_descent_with_no_rate_is_alerted_and_so_is_its_known_twin`,
   `an_unknown_altitude_keeps_the_horizontal_only_test`, `the_bounded_span_holds_the_span_of_every_rate_in_the_range`
   and `the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate` (`crates/oa-ca/tests/ca.rs`).
+  - Measured on recorded traffic (a measurement, not a limit; `regional-nuisance` of OA-REG-084 on the hour and
+    preset of the OA-CA-063 measurement; runs 47623404781 of commit 613ce57 without the bound and 47623407021 of
+    commit 23601fc with it, `.github/workflows/measure.yml`, with `vrate_bound_fpm` 8,000). Alerts raised fall from
+    446,446 to 310,040 (2,948 to 2,047 an hour per 100 aircraft). Loss 45,803 to 45,793, near 59,369 to 58,966,
+    unverifiable 32,370 to 25,989, nuisance 308,904 to 179,292 (69.2 % to 57.8 % of the alerts). By recorded
+    altitude difference at the first second, the alerts at 12,000 ft and over fall from 133,800 to 28,511, those at
+    6,000 to under 12,000 ft from 65,527 to 52,723, and those at 3,000 to under 6,000 ft from 52,055 to 47,509; the
+    two aircraft of an alert with both rates unknown may close 16,000 ft/min together, which is why alerts at
+    12,000 ft and over remain. Alert by alert (address pairs and first cycles, listed in the artifact
+    `nuisance-alerts.tsv` of each run): of the 45,803 loss alerts without the bound, 45,768 have an alert of the
+    same pair with the bound that starts no later and overlaps it, 23 have none, and 12 start later (1 to 16 s). All
+    35 carry `RATE_UNKNOWN`. Where the recorded altitude difference at the first second is known (29 of the 35)
+    it is 1,688 ft or more and 12,100 ft or less, so these pairs were not vertically close then; their loss came
+    later, and the horizontal-only test had covered it by alerting on the horizontal prediction. They are the
+    loss alerts that the bound does not keep. Examples of loss alerts without the bound that have none with it
+    (addresses, first cycle in Unix s,
+    altitude difference at the first second, ft): abbf4c and abc6ba at 1794951992 (10,012), a3f7b8 and a5b954 at
+    1794949210 (4,700), a29d25 and ad79eb at 1794950048 (7,000), a1b212 and a7748a at 1794951516 (12,100). Of the
+    59,369 near alerts, 454 have none and 80 start later.
 - **OA-MSAW-001** A configuration out of range is refused with the name of the key; every table is
   allocated whole at the start and a capacity above its bound is refused.
 - **OA-MSAW-002** Aircraft on the ground are excluded and counted.
