@@ -189,7 +189,7 @@
     `ADOPT_PAIR_AGE_NS` (36 s), the radar-born track ends at the end of that bucket (`tracker_retire`; its
     track-log reason is the existing "dropped") and its plots go to the address track from the next bucket. A
     plot of the pair that disagrees on code or altitude, or that has a third track in its gate, forgets the pair.
-    At most `ADOPT_PAIRS_MAX` (64) pairs are followed; a full table drops pairs older than 36 s, and a pair that
+    At most `ADOPT_PAIRS_MAX` (48) pairs are followed; a full table drops pairs older than 36 s, and a pair that
     still does not fit is counted (`adopt_pair_full`).
   - **Never.** A radar track never takes an address that has a live track (a report of such an address goes to
     its own track and nothing else happens); nothing is taken or retired across a code that differs, is absent,
@@ -197,14 +197,22 @@
     conflict mark; nothing across an altitude difference over 300 ft; a non-ICAO address is never taken.
   - **Audit.** Each adoption and each retirement is one `AdoptRecord` (time, kind, the radar key, the address, the
     radar ordinal, the times of the radar track's first plot and of its confirmation), read with
-    `fusion_adoptions` and emptied with `fusion_clear_adoptions`; at most `ADOPT_LOG_MAX` (1,024) are kept and
-    the rest are counted (`adopt_log_full`). A consumer that keys data by a radar key (a handoff, an alert, a
+    `fusion_adoptions` and emptied with `fusion_clear_adoptions`; at most `ADOPT_LOG_MAX` (32) are held, so a
+    consumer empties it at least once a minute of data. A full record refuses the next adoption or retirement
+    (the track keeps its radar key, the pair stays followed) and counts it (`adopt_log_full`). A consumer that keys data by a radar key (a handoff, an alert, a
     controller note) reads the record to move it to the address: the fusion keeps the mapping and owns
     none of those data. The track's output rows change key at the adoption, and the radar key's last row precedes the address's first row.
   - **Bounds.** A bucket makes at most `ADOPT_SCANS_PER_BUCKET` (32) searches for a new address and reads at most
     `ADOPT_PAIR_READS_PER_BUCKET` (16,384) pairs for competitors; beyond them it skips and counts
-    (`adopt_scan_deferred`). The tables are made when the fusion is made (a followed-pair table, the record, and
-    the renames of one bucket), counted in `fusion_network_owned_bytes`; none grows.
+    (`adopt_scan_deferred`). The tables are made when the fusion is made (the followed pairs, the record, and
+    the keys taken in one bucket, `ADOPT_RENAMES_MAX` 4; a bucket that has taken that many refuses the next and
+    counts it in `adopt_renames_full`), about 2.5 KB, counted in `fusion_network_owned_bytes`; none grows.
+    Each bound is about twice the most seen on four real recordings, read with `ppb-run` with the record
+    emptied each minute: Knoxville (179,109 ADS-B reports) 22 pairs followed at once, 1 key taken in a bucket,
+    8 records in a minute; Sarasota (238,790 reports) 16, 2 and 14; two Potomac hours of 12 radars, which have
+    no ADS-B, 0, 0 and 0. The 10,000-aircraft synthetic load has no radar plots and makes no fusion, so it
+    makes none of them. The most are read back as `adopt_pairs_peak`, `adopt_renames_peak` and
+    `adopt_log_peak`.
   - **How this squares with OA-TRK-323.** OA-TRK-323 says that proximity and equal, absent or conflicting Mode A
     codes never establish duplicate aircraft identity. Neither rule here uses proximity or a code to establish
     identity. The identity is the address the aircraft broadcasts (the report names it); proximity and a code that

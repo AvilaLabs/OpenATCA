@@ -24,7 +24,7 @@ use super::*;
 
 use crate::fusion_params::{
     ADOPT_ALT_FT, ADOPT_CHI2, ADOPT_LOG_MAX, ADOPT_MAX_M, ADOPT_PAIRS_MAX, ADOPT_PAIR_AGE_NS,
-    ADOPT_PAIR_READS_PER_BUCKET, ADOPT_RUN, ADOPT_SCANS_PER_BUCKET,
+    ADOPT_PAIR_READS_PER_BUCKET, ADOPT_RENAMES_MAX, ADOPT_RUN, ADOPT_SCANS_PER_BUCKET,
 };
 use crate::shell::tracker::{tracker_held_code, tracker_rekey, tracker_retire};
 
@@ -70,7 +70,8 @@ pub(super) struct AdoptState {
     scans_left: usize,
     reads_left: usize,
     /// The keys taken by an address in this bucket (old, new): decisions made before the change
-    /// name the old key. At most [`ADOPT_SCANS_PER_BUCKET`], the searches a bucket may make.
+    /// name the old key. At most [`ADOPT_RENAMES_MAX`]; a bucket that has taken that many refuses
+    /// the next.
     renames: Vec<(u32, u32)>,
 }
 
@@ -80,7 +81,7 @@ pub(super) fn adopt_state_new() -> AdoptState {
         log: Vec::with_capacity(ADOPT_LOG_MAX),
         scans_left: ADOPT_SCANS_PER_BUCKET,
         reads_left: ADOPT_PAIR_READS_PER_BUCKET,
-        renames: Vec::with_capacity(ADOPT_SCANS_PER_BUCKET),
+        renames: Vec::with_capacity(ADOPT_RENAMES_MAX),
     }
 }
 
@@ -182,6 +183,10 @@ impl AdoptState {
         self.renames.capacity()
     }
 
+    pub(super) fn push_rename_for_test(&mut self, old: u32, new: u32) {
+        self.renames.push((old, new));
+    }
+
     pub(super) fn pair_size() -> usize {
         core::mem::size_of::<AdoptPair>()
     }
@@ -252,11 +257,15 @@ pub(super) fn adopt_on_report(f: &mut Fusion, m: &Measurement) {
     match found {
         0 => {}
         1 => {
+            if !room_for_taking(f) {
+                return;
+            }
             if tracker_rekey(&mut f.tracker, key, m.addr) {
                 rekey_bookkeeping(f, key, m.addr);
                 if let Some(a) = f.adopt.as_mut() {
                     a.renames.push((key, m.addr));
-                    f.stats.adopt_renames_peak = f.stats.adopt_renames_peak.max(a.renames.len() as u64);
+                    f.stats.adopt_renames_peak =
+                        f.stats.adopt_renames_peak.max(a.renames.len() as u64);
                 }
                 f.stats.adopt_taken += 1;
                 record(f, ADOPT_TAKEN, key, m.addr, m.toa_ns);
@@ -264,6 +273,20 @@ pub(super) fn adopt_on_report(f: &mut Fusion, m: &Measurement) {
         }
         _ => f.stats.adopt_two_or_more += 1,
     }
+}
+
+/// Whether the record and the renames of the bucket have room for one more taking; counts the
+/// refusal when not, and the track keeps its radar key.
+fn room_for_taking(f: &mut Fusion) -> bool {
+    let (log_full, renames_full) = f.adopt.as_ref().map_or((true, true), |a| {
+        (
+            a.log.len() >= a.log.capacity(),
+            a.renames.len() >= a.renames.capacity(),
+        )
+    });
+    f.stats.adopt_log_full += u64::from(log_full);
+    f.stats.adopt_renames_full += u64::from(renames_full && !log_full);
+    !log_full && !renames_full
 }
 
 /// The per-key tables of the fusion follow a track that changed key: what is keyed by the radar
@@ -428,6 +451,14 @@ pub(super) fn retire_ready(f: &mut Fusion) {
         .as_ref()
         .and_then(|s| s.pairs.iter().position(|p| p.n >= ADOPT_RUN))
     {
+        if f.adopt
+            .as_ref()
+            .is_some_and(|s| s.log.len() >= s.log.capacity())
+        {
+            // The record is full: the pair stays, and retires after the consumer has emptied it.
+            f.stats.adopt_log_full += 1;
+            return;
+        }
         let Some(p) = f.adopt.as_mut().map(|s| s.pairs.swap_remove(i)) else {
             return;
         };

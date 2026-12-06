@@ -420,9 +420,14 @@ pub const ADOPT_ALT_FT: f64 = 300.0;
 /// Consecutive radar updates a radar-born track and an address track must agree through, with no
 /// other candidate, before the radar-born track retires into the address track.
 pub const ADOPT_RUN: u8 = 3;
-/// Agreeing pairs followed at once, and records of adoptions and retirements kept at most.
-pub const ADOPT_PAIRS_MAX: usize = 64;
-pub const ADOPT_LOG_MAX: usize = 1024;
+/// The bounds of the adoption's tables, each about twice the most seen on four real recordings
+/// (Knoxville and Sarasota with ADS-B, two Potomac hours of 12 radars without): followed pairs at
+/// once 22 (48), keys taken in one bucket 2 (4), records held per minute of data when the
+/// consumer empties them each minute 14 (32). A full table refuses the adoption or the retirement
+/// and counts it; none grows.
+pub const ADOPT_PAIRS_MAX: usize = 48;
+pub const ADOPT_RENAMES_MAX: usize = 4;
+pub const ADOPT_LOG_MAX: usize = 32;
 /// A followed pair not seen agreeing for this long (three 12 s scans) starts again, ns.
 pub const ADOPT_PAIR_AGE_NS: i64 = 36_000_000_000;
 /// Work one bucket may spend: searches of the live tracks for a new address, and pairs read to

@@ -558,6 +558,7 @@ pub struct FusionStats {
     pub adopt_pair_full: u64,
     pub adopt_log_full: u64,
     /// The most followed pairs, renames in one bucket and records held at one time.
+    pub adopt_renames_full: u64,
     pub adopt_pairs_peak: u64,
     pub adopt_renames_peak: u64,
     pub adopt_log_peak: u64,
