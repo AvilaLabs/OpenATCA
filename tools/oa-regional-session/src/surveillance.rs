@@ -4298,6 +4298,46 @@ fn raw_picture_nets(s: &mut Surveillance, time_ns: i64) -> Result<oa_ca::CycleOu
     })
 }
 
+/// The nets that read tracks, run for one frame.
+fn track_nets(
+    s: &mut Surveillance,
+    time_ns: i64,
+    ca_rows: &[CaTrack],
+    msaw_rows: &[oa_msaw::MsawTrack],
+    tracks: &[ObservedTrack],
+) -> Result<
+    (
+        Option<crate::msaw_bridge::RegionalMsawFrame>,
+        oa_ca::CycleOut,
+    ),
+    String,
+> {
+    let msaw = msaw_stage(s, time_ns, msaw_rows);
+    let msaw = msaw.transpose()?;
+    let ca_mark = stage_clock::enter(Stage::ConflictAlert);
+    let ca = ca_cycle_with_inhibits(
+        &mut s.ca,
+        time_ns,
+        ca_rows,
+        &mut s.alerts,
+        &mut s.events,
+        &mut s.states,
+        &mut s.inhibits,
+    );
+    stage_clock::leave(ca_mark);
+    end_pairs_without_alert(s, tracks, time_ns);
+    if let Some(ledger) = s.ca_onsets.as_mut() {
+        ledger.observe(
+            time_ns,
+            ca_open(&s.ca),
+            &s.alerts.items,
+            ca.stats.rows_lost_upstream > 0,
+        );
+    }
+    degrade_for_development_settings(s, time_ns, ca.report)?;
+    Ok((msaw, ca))
+}
+
 fn run_frame_products(
     s: &mut Surveillance,
     mut context: ProductCycleContext<'_, '_, '_>,
@@ -4360,30 +4400,13 @@ fn run_frame_products(
     let (msaw, ca) = if raw {
         (None, raw_picture_nets(s, context.time_ns)?)
     } else {
-        let msaw = msaw_stage(s, context.time_ns, context.msaw_rows);
-        let msaw = msaw.transpose()?;
-        let ca_mark = stage_clock::enter(Stage::ConflictAlert);
-        let ca = ca_cycle_with_inhibits(
-            &mut s.ca,
+        track_nets(
+            s,
             context.time_ns,
             context.ca_rows,
-            &mut s.alerts,
-            &mut s.events,
-            &mut s.states,
-            &mut s.inhibits,
-        );
-        stage_clock::leave(ca_mark);
-        end_pairs_without_alert(s, context.tracks, context.time_ns);
-        if let Some(ledger) = s.ca_onsets.as_mut() {
-            ledger.observe(
-                context.time_ns,
-                ca_open(&s.ca),
-                &s.alerts.items,
-                ca.stats.rows_lost_upstream > 0,
-            );
-        }
-        degrade_for_development_settings(s, context.time_ns, ca.report)?;
-        (msaw, ca)
+            context.msaw_rows,
+            context.tracks,
+        )?
     };
     let ca_presented: Vec<_> = ca_open(&s.ca)
         .iter()
