@@ -1446,7 +1446,7 @@ mod tests {
             t
         };
         assert_eq!(
-            counts(&run(&[near.clone()], &line(500 * 16 + 16), &b))[6],
+            counts(&run(std::slice::from_ref(&near), &line(500 * 16 + 16), &b))[6],
             0
         );
         assert_eq!(counts(&run(&[near], &line(500 * 16 + 17), &b))[6], 1);
