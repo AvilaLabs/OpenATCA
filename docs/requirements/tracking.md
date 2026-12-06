@@ -281,6 +281,30 @@
     decision; the recheck at the bucket's time, for age, ADS-B, code, altitude and distance; the pair table full;
     the work limits at, below and above; the record and the bucket's keys at their bounds; and the switch,
     default off, on again keeping the tables, and off.
+- **OA-TRK-445** A radar's registration estimate starts with a prior spread of 75 m in range and 0.12 degree in azimuth
+  (`REG_PRIOR_SIGMA_RANGE_M`, `REG_PRIOR_SIGMA_AZ_DEG`), and that spread is added to the noise of every plot of the radar
+  until references have narrowed it; a radar with no reference keeps it, because the plots of a radar that has not been
+  checked against ADS-B carry a bias nothing yet bounds. The prior is ours, from 20 radars of four STARS recordings
+  (Knoxville 3, Sarasota 3, Potomac 14 in two recordings; a fifteenth Potomac radar, NHK, took no reference): the
+  estimator's range and azimuth biases, largest 150.0 m (QBE, Potomac B; 136.4 in A) and 0.2216 degree (RIC), set the
+  sigmas so that the largest sits at 2 sigma, rounded up: 75 m and 0.12 degree (it was 250 m and 0.25 degree, an
+  assumption). The biases found, range m / azimuth degree, the two Potomac recordings A / B: Knoxville TYS 11.0 / -0.0095,
+  QRV -109.4 / -0.0335, QRI 9.3 / 0.0525; Sarasota QFN 11.9 / 0.0032, SRQ 29.3 / -0.0033, TPA -31.9 / 0.0106; Potomac
+  ADW -6.3 / -0.1175 and -7.3 / -0.1300, BAL -0.8 / 0.0037 and -0.7 / 0.0027, CHO 84.2 / 0.0560 and 91.8 / 0.0615, DCA
+  -11.2 / -0.1756 and -8.8 / -0.1920, IAD -28.6 / -0.0938 and -25.1 / -0.1071, MDT -30.2 / -0.1195 and -17.1 / -0.1172, MRB
+  12.1 / -0.0488 and 4.3 / -0.0478, NYG 11.5 / -0.1954 and 16.9 / -0.1984, PHL 51.7 / 0.0025 and 38.4 / 0.0108, QBE 136.4 /
+  -0.0160 and 150.0 / -0.0176, QBN -87.3 / 0.0334 and -83.0 / 0.0365, QIE 72.0 / 0.0302 and 66.7 / 0.0305, QPL -97.1 /
+  -0.0057 and -86.5 / -0.0043, RIC -4.8 / 0.2187 and 9.9 / 0.2216. Twenty radars are few and the table holds the recordings'
+  radars only: a radar worse aligned than 150 m is outside it, and registration reaches it only through its references.
+  - **Measured.** With the earlier 250 m prior a Sarasota radar with registration on and nothing applied (no reference
+    taken in the scored pass) had a 5 NM update probability of 0.376 against 0.624 with registration off; with the
+    prior removed (zero spread until a reference) it equalled registration off and one conflict-alert calibration pair
+    was 11 s later than its reference, over the 10 s bound; with this prior the figures are in the evidence below.
+  - **Conflict alert.** The calibration of `oa-cov-check` (round 4) draws each radar's bias from this prior and keeps its
+    bound (no violating pair missed or warned of more than 10 s after the reference): the worst of 1,440 pairs is 8 s
+    later. A reported case at twice the prior (not bound): none missed, the worst 8 s later, none later than 10 s.
+  - **Spoofing.** The scenarios of OA-TRK-074 start their lie after two minutes of honest reports: a lie that comes first
+    lies beyond four sigma of the prior (about 300 m) and no plot takes it for a reference.
 - **OA-TRK-419** The fusion network profile takes up to 68 work units of 8 radars (544 sources), keeps
   each radar's own sensor id, and keys sources past 255 apart from those below.
   - **Across units.** An aircraft whose plots move from one unit's radars to another's keeps one

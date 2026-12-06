@@ -1164,6 +1164,7 @@
     "OA-DSP-131",
     "OA-TRK-431",
     "OA-TRK-443",
+    "OA-TRK-445",
     "OA-XML-030",
     "OA-NASR-007",
     "OA-AUDIT-013",
@@ -12716,7 +12717,8 @@
         "OA-TRK-429",
         "OA-DSP-131",
         "OA-TRK-431",
-        "OA-TRK-443"
+        "OA-TRK-443",
+        "OA-TRK-445"
       ],
       "source_refs": [
         {
@@ -13484,6 +13486,21 @@
           "requirement_id": "OA-TRK-443",
           "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
           "test_name": "an_address_with_no_adsb_report_counted_is_not_fresh"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_prior_spread_puts_the_largest_measured_bias_at_two_sigma_rounded_up"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "validation/oa-cov-check/tests/calibration/alert.rs",
+          "test_name": "alert_outcome_table"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "validation/oa-cov-check/tests/calibration/alert.rs",
+          "test_name": "alert_outcome_at_twice_the_prior_is_reported"
         }
       ],
       "proof_refs": [
@@ -22559,6 +22576,12 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "Address adoption gives a radar-born track the address its aircraft broadcasts, or retires it into the address track, so one aircraft has one track; it is on by default, and an aircraft with no ADS-B track on the same discrete code and altitude as a close address track can be taken for it, so its radar track is retired and its position is shown as the other's."
+    },
+    {
+      "id": "OA-TRK-445",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "A radar's registration estimate starts with a prior spread of 75 m and 0.12 degree, ours from 20 radars of four recordings, and its plots are widened by it until references narrow it; too wide a prior costs updates on a radar with no ADS-B in its coverage, too narrow a one leaves the plots of two unchecked radars that disagree by their real biases apart, so a track splits or an alert comes late. The conflict-alert calibration draws the biases from the prior and keeps its 10 s bound."
     },
     {
       "id": "OA-XML-030",

@@ -1505,27 +1505,48 @@ mod tests {
         }
     }
 
+    // REQ: OA-TRK-445
+    #[test]
+    fn the_prior_spread_puts_the_largest_measured_bias_at_two_sigma_rounded_up() {
+        // The largest biases of the 20 radars measured (OA-TRK-445): 150.0 m and 0.2216 degree.
+        let (max_r, max_a) = (150.0, 0.2216);
+        assert!(REG_PRIOR_SIGMA_RANGE_M * 2.0 >= max_r);
+        assert!(REG_PRIOR_SIGMA_RANGE_M * 2.0 < max_r + 1.0);
+        assert!(REG_PRIOR_SIGMA_AZ_DEG * 2.0 >= max_a);
+        assert!(REG_PRIOR_SIGMA_AZ_DEG * 2.0 < max_a + 0.02);
+        // A new radar carries the prior as its variance, and so widens its plots by it.
+        let b = reg_bias(&reg_new());
+        assert_eq!(
+            b.var_range_m2,
+            REG_PRIOR_SIGMA_RANGE_M * REG_PRIOR_SIGMA_RANGE_M
+        );
+        assert_eq!(
+            b.var_az_deg2,
+            REG_PRIOR_SIGMA_AZ_DEG * REG_PRIOR_SIGMA_AZ_DEG
+        );
+    }
+
     #[test]
     fn an_update_inside_the_gate_moves_by_the_gain_and_shrinks_the_variance() {
         let mut r = reg_new();
-        // Prior variances 62,500 m^2 and 0.0625 deg^2. Gains 62,500 / 65,000 and 0.0625 / 0.075.
-        assert!(reg_update(&mut r, 0, &resid_of(0.0, 2_500.0, 1.0, 0.0125)));
+        // Prior variances 5,625 m^2 and 0.0144 deg^2. Gains 5,625 / 8,125 and 0.0144 / 0.0269.
+        assert!(reg_update(&mut r, 0, &resid_of(0.0, 2_500.0, 0.1, 0.0125)));
         assert_eq!(r.range_m, 0.0);
-        assert!((r.var_range_m2 - 62_500.0 * 2_500.0 / 65_000.0).abs() < 1e-9);
-        assert!((r.az_deg - 5.0 / 6.0).abs() < 1e-12);
-        assert!((r.var_az_deg2 - 0.0625 / 6.0).abs() < 1e-15);
+        assert!((r.var_range_m2 - 5_625.0 * 2_500.0 / 8_125.0).abs() < 1e-9);
+        assert!((r.az_deg - 0.1 * 0.0144 / 0.0269).abs() < 1e-12);
+        assert!((r.var_az_deg2 - 0.0144 * 0.0125 / 0.0269).abs() < 1e-15);
         assert_eq!((r.used, r.rejected, r.clamped), (1, 0, 0));
     }
 
     #[test]
     fn an_update_beyond_four_sigma_of_the_sum_of_variances_is_rejected() {
-        // Range: sqrt(62,500 + 2,500) = 254.95, so the gate is 1,019.8 m: 1,100 m is out.
+        // Range: sqrt(5,625 + 2,500) = 90.14, so the gate is 360.6 m: 365 m is out.
         let mut r = reg_new();
         let before = r.clone();
         assert!(!reg_update(
             &mut r,
             0,
-            &resid_of(1_100.0, 2_500.0, 0.0, 0.0125)
+            &resid_of(365.0, 2_500.0, 0.0, 0.0125)
         ));
         assert_eq!(r.rejected, 1);
         assert_eq!(
@@ -1537,14 +1558,18 @@ mod tests {
         assert!(reg_update(
             &mut r,
             0,
-            &resid_of(1_019.0, 2_500.0, 0.0, 0.0125)
+            &resid_of(360.0, 2_500.0, 0.0, 0.0125)
         ));
-        // Azimuth: sqrt(0.0625 + 0.0125) = 0.2739, so the gate is 1.0954 deg: 1.1 is out, 1.09 in.
+        // Azimuth: sqrt(0.0144 + 0.0125) = 0.16401, so the gate is 0.65604 deg: 0.66 is out, 0.65 in.
         let mut r = reg_new();
-        assert!(!reg_update(&mut r, 0, &resid_of(0.0, 2_500.0, 1.1, 0.0125)));
+        assert!(!reg_update(
+            &mut r,
+            0,
+            &resid_of(0.0, 2_500.0, 0.66, 0.0125)
+        ));
         assert_eq!(r.rejected, 1);
         let mut r = reg_new();
-        assert!(reg_update(&mut r, 0, &resid_of(0.0, 2_500.0, 1.09, 0.0125)));
+        assert!(reg_update(&mut r, 0, &resid_of(0.0, 2_500.0, 0.65, 0.0125)));
     }
 
     #[test]
@@ -1817,16 +1842,16 @@ mod tests {
     // REQ: OA-TRK-074
     #[test]
     fn a_large_move_with_new_radar_only_tracks_about_is_withheld_and_latches() {
-        let z = resid_of(900.0, 100.0, 0.0, 0.01);
-        let mut r = lied_state(900.0);
+        let z = resid_of(250.0, 100.0, 0.0, 0.01);
+        let mut r = lied_state(250.0);
         reg_note_birth(&mut r, 1_000_000_000);
         reg_note_birth(&mut r, 2_000_000_000);
         assert_eq!(reg_offer(&mut r, 3_000_000_000, 1, &z), RegOutcome::Suspect);
-        assert_eq!((r.range_m, r.var_range_m2, r.used), (0.0, 62_500.0, 0));
+        assert_eq!((r.range_m, r.var_range_m2, r.used), (0.0, 5_625.0, 0));
         assert_eq!((r.suspect, r.suspect_events, r.suspect_held), (true, 1, 1));
         // Latched: the next residual is withheld however small its move, and counted, not
         // raised again.
-        let small = resid_of(900.0, 100.0, 0.0, 0.01);
+        let small = resid_of(250.0, 100.0, 0.0, 0.01);
         assert_eq!(
             reg_offer(&mut r, 4_000_000_000, 2, &small),
             RegOutcome::Suspect
@@ -1846,9 +1871,9 @@ mod tests {
     // REQ: OA-TRK-074
     #[test]
     fn a_withheld_update_gives_back_the_seed_it_took_and_only_that() {
-        let z = resid_of(900.0, 100.0, 0.0, 0.01);
+        let z = resid_of(250.0, 100.0, 0.0, 0.01);
         for already_seeded in [false, true] {
-            let mut r = lied_state(900.0);
+            let mut r = lied_state(250.0);
             r.refs[0].seeded = already_seeded;
             reg_note_birth(&mut r, 1_000_000_000);
             reg_note_birth(&mut r, 2_000_000_000);
@@ -1861,18 +1886,18 @@ mod tests {
     // REQ: OA-TRK-074
     #[test]
     fn a_large_move_with_no_tracks_about_stands_until_they_appear_within_the_hold() {
-        let z = resid_of(900.0, 100.0, 0.0, 0.01);
-        let mut r = lied_state(900.0);
+        let z = resid_of(250.0, 100.0, 0.0, 0.01);
+        let mut r = lied_state(250.0);
         reg_note_birth(&mut r, 1_000_000_000);
         // One birth is not enough: the move is kept and the estimate before it is held.
         assert_eq!(reg_offer(&mut r, 3_000_000_000, 1, &z), RegOutcome::Used);
-        assert!(r.range_m > 800.0, "{}", r.range_m);
+        assert!(r.range_m > 200.0, "{}", r.range_m);
         assert_eq!(r.anchor.as_ref().map(|(t, _)| *t), Some(3_000_000_000));
         // Two births after the move take it back at the next offer.
         reg_note_birth(&mut r, 3_500_000_000);
         reg_note_birth(&mut r, 4_000_000_000);
         assert_eq!(reg_offer(&mut r, 5_000_000_000, 2, &z), RegOutcome::Suspect);
-        assert_eq!((r.range_m, r.var_range_m2), (0.0, 62_500.0));
+        assert_eq!((r.range_m, r.var_range_m2), (0.0, 5_625.0));
         assert!(r.suspect && r.anchor.is_none());
         assert_eq!(r.suspect_events, 1);
         assert_eq!(r.used, 0);
@@ -2285,8 +2310,8 @@ mod tests {
     // REQ: OA-TRK-074
     #[test]
     fn a_quiet_suspect_radar_accepts_the_alignment_its_references_agree_on() {
-        let z = resid_of(900.0, 100.0, 0.0, 0.01);
-        let mut r = lied_state(900.0);
+        let z = resid_of(250.0, 100.0, 0.0, 0.01);
+        let mut r = lied_state(250.0);
         reg_note_birth(&mut r, NS_PER_S);
         reg_note_birth(&mut r, 2 * NS_PER_S);
         assert_eq!(reg_offer(&mut r, 3 * NS_PER_S, 1, &z), RegOutcome::Suspect);

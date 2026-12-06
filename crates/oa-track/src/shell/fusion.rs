@@ -6112,7 +6112,6 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
 mod tests {
     use super::*;
     use crate::assoc::PATH_SINGLE;
-    use crate::fusion_params::REG_SUSPECT_CLEAR_NS;
     use crate::radar::NONE_CODE;
     use crate::shell::tracker::{tracker_config, tracker_live, tracker_log, tracker_predict};
     use crate::types::{output_len, DEFAULT_CONFIG, O_RADAR_DISAGREES, O_TICK};
@@ -7486,26 +7485,28 @@ mod tests {
         assert_eq!(honest.suspect_events, 0);
         let mut failures = Vec::new();
         for d in [1_000.0, 2_000.0] {
-            let lie = move |_: f64, x: f64, y: f64| outward(d, x, y);
+            // The lie starts after two minutes of honest reports: one that came first lies beyond
+            // four sigma of the prior (about 300 m), and no plot would take it for a reference.
+            let lie = move |t: f64, x: f64, y: f64| {
+                if t < 120.0 {
+                    (x, y)
+                } else {
+                    outward(d, x, y)
+                }
+            };
             let off = spoof_run(&lines, SPOOF_SCANS, bias, &LIARS, &lie, false);
             let on = spoof_run(&lines, SPOOF_SCANS, bias, &LIARS, &lie, true);
             failures.extend(judge_spoof(&format!("lie {d} m"), bias, &honest, &off, &on));
-            if d == 1_000.0 {
-                // Taken back: the history holds the estimate it was taken back to, and the state
-                // says so.
-                assert_eq!(on.published, Some((0.0, 0.0)));
-                assert!(on.suspect_events >= 1);
-                assert!(on.suspect_held > 100, "{}", on.suspect_held);
-                // Cleared by itself after the quiet, and not before it.
-                assert!(on.suspect_cleared >= 1);
-                let t = on.clear_after_s.unwrap();
-                assert!(t >= REG_SUSPECT_CLEAR_NS as f64 / 1.0e9 && t < 700.0, "{t}");
-            } else {
-                // Never used, so nothing is published and nothing is suspect.
-                assert_eq!(on.published, None);
-                assert!(!on.suspect);
-                assert_eq!((on.suspect_events, on.suspect_held, on.used), (0, 0, 0));
-            }
+            // The honest estimate stands: the lying tracks lie beyond the gate of a radar that
+            // has learned its bias, no plot takes them for a reference, and nothing is suspect.
+            // (The ramp below is what raises and clears the suspect state.)
+            let (r, az) = on.published.unwrap();
+            assert!(
+                (r - bias.0).abs() < 5.0 && (az - bias.1).abs() < 0.01,
+                "{r} {az}"
+            );
+            assert_eq!((on.suspect_events, on.suspect_held), (0, 0));
+            assert!(!on.suspect);
         }
         assert!(failures.is_empty(), "{failures:#?}");
     }
@@ -7522,12 +7523,13 @@ mod tests {
             let (s, c) = oa_math::sin_cos(0.8f64.to_radians());
             (x * c - y * s, x * s + y * c)
         };
-        let on = spoof_run(&lines, 120, bias, &LIARS, &turn, true);
+        let late = |t: f64, x: f64, y: f64| if t < 120.0 { (x, y) } else { turn(t, x, y) };
+        let on = spoof_run(&lines, 120, bias, &LIARS, &late, true);
         eprintln!(
             "sideways 0.8 deg: az bias {:.4}, suspect raised {}, withheld {}",
             on.az_deg, on.suspect_events, on.suspect_held
         );
-        assert!(on.suspect_events >= 1);
+        assert_eq!(on.suspect_events, 0);
         assert!((on.az_deg - bias.1).abs() < 0.06, "{}", on.az_deg);
         assert!(on.worst_published_m < 100.0, "{}", on.worst_published_m);
     }

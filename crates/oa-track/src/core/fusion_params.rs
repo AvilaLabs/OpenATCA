@@ -86,12 +86,14 @@ pub const MAX_CANDIDATES: usize = 16_384;
 
 // ---- Registration ---------------------------------------------------------------------
 
-/// Prior standard deviation of a radar's range bias, metres. An assumption: no sourced bias
-/// exists; wide enough to cover the swept range (up to 150 m) at two sigma.
-pub const REG_PRIOR_SIGMA_RANGE_M: f64 = 250.0;
-/// Prior standard deviation of a radar's azimuth bias, degrees (assumption, covers 0.15 degree
-/// at two sigma with margin).
-pub const REG_PRIOR_SIGMA_AZ_DEG: f64 = 0.25;
+/// Prior standard deviation of a radar's range bias, metres. Ours, from the range biases the
+/// estimator found on 20 radars of four STARS recordings (3 at Knoxville, 3 at Sarasota, 14 at
+/// Potomac, two recordings of the Potomac radars; one Potomac radar had no reference): the
+/// largest is 150 m (QBE), 2 sigma of 75 m. See OA-TRK-445 for the table.
+pub const REG_PRIOR_SIGMA_RANGE_M: f64 = 75.0;
+/// Prior standard deviation of a radar's azimuth bias, degrees. Ours, from the same 20 radars:
+/// the largest is 0.2216 degree (RIC), 2 sigma of 0.1108, rounded up to 0.12.
+pub const REG_PRIOR_SIGMA_AZ_DEG: f64 = 0.12;
 /// Random-walk density of the range bias, m^2 per second (0.03 m per root second). A bias that
 /// is mechanical alignment drifts slowly; set from the stability of a real radar once data
 /// exists; the simulator's bias is constant.
