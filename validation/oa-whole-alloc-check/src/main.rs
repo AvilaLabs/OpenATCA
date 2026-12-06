@@ -89,6 +89,18 @@ fn control_counts() -> bool {
 /// What a run counted: allocator calls per second stepped, for the report.
 struct Run {
     per_second: Vec<(u64, u64)>,
+    /// The hash of every frame's own hash in order, folded on the stack: equal before and after
+    /// a change when the frames are the same.
+    digest: [u8; 32],
+}
+
+/// Folds one frame's hash into the run's, without allocating.
+fn fold(digest: &mut [u8; 32], frame_sha256: &[u8; 32]) {
+    let mut both = [0u8; 64];
+    let (head, tail) = both.split_at_mut(32);
+    head.copy_from_slice(digest);
+    tail.copy_from_slice(frame_sha256);
+    *digest = oa_sha256::sha256(&both);
 }
 
 fn run_synthetic(args: &Args, aircraft: usize) -> Result<Run, String> {
@@ -104,6 +116,7 @@ fn run_synthetic(args: &Args, aircraft: usize) -> Result<Run, String> {
     )?;
     let mut run = Run {
         per_second: Vec::with_capacity(args.seconds as usize + 1),
+        digest: [0; 32],
     };
     allocator::reset();
     for second in 1..=args.warmup + args.seconds {
@@ -123,7 +136,9 @@ fn run_synthetic(args: &Args, aircraft: usize) -> Result<Run, String> {
                 source_clock_regressions: 0,
                 events,
             };
-            regional_step(&mut runtime, &batch)
+            let frame = regional_step(&mut runtime, &batch)?;
+            fold(&mut run.digest, &frame.surveillance.frame_sha256);
+            Ok(())
         });
         let after = allocator::counts();
         if measured {
@@ -144,6 +159,7 @@ fn run_clip(args: &Args, clip: &PathBuf) -> Result<Run, String> {
     )?;
     let mut run = Run {
         per_second: Vec::with_capacity(args.seconds as usize + 4),
+        digest: [0; 32],
     };
     allocator::reset();
     let inputs = [StreamInput {
@@ -154,6 +170,7 @@ fn run_clip(args: &Args, clip: &PathBuf) -> Result<Run, String> {
     let mut index: u32 = 0;
     let mut first: Option<i64> = None;
     let mut last = allocator::counts();
+    let mut digest = [0u8; 32];
     let end = args.warmup + args.seconds;
     let mut step = |receipt_ns: i64, events: Vec<NormalizedEvent>| -> Result<(), String> {
         let second = {
@@ -170,6 +187,7 @@ fn run_clip(args: &Args, clip: &PathBuf) -> Result<Run, String> {
             events,
         };
         let frame = regional_step(&mut runtime, &batch)?;
+        fold(&mut digest, &frame.surveillance.frame_sha256);
         drop(frame);
         if second + 1 == args.warmup {
             // The start line: everything after this step is counted.
@@ -192,6 +210,7 @@ fn run_clip(args: &Args, clip: &PathBuf) -> Result<Run, String> {
     };
     allocator::disarm();
     let _ = index;
+    run.digest = digest;
     result.map(|()| run)
 }
 
@@ -252,8 +271,9 @@ fn main() -> ExitCode {
     };
     let (amin, amax) = stat(&allocs);
     let (fmin, fmax) = stat(&frees);
+    let digest: String = run.digest.iter().map(|b| format!("{b:02x}")).collect();
     println!(
-        "{{\"status\":\"{status}\",\"mode\":\"{}\",\"seconds\":{},\"warmup\":{},\"allocs\":{},\"reallocs\":{},\"frees\":{},\"bytes\":{},\"sites\":{},\"lost_sites\":{},\"allocs_per_second_min\":{amin},\"allocs_per_second_max\":{amax},\"frees_per_second_min\":{fmin},\"frees_per_second_max\":{fmax},\"exe_base\":\"{base:#x}\"}}",
+        "{{\"status\":\"{status}\",\"mode\":\"{}\",\"seconds\":{},\"warmup\":{},\"allocs\":{},\"reallocs\":{},\"frees\":{},\"bytes\":{},\"sites\":{},\"lost_sites\":{},\"allocs_per_second_min\":{amin},\"allocs_per_second_max\":{amax},\"frees_per_second_min\":{fmin},\"frees_per_second_max\":{fmax},\"digest\":\"{digest}\",\"exe_base\":\"{base:#x}\"}}",
         if args.synthetic.is_some() { "synthetic" } else { "clip" },
         run.per_second.len(),
         args.warmup,
