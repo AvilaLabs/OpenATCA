@@ -520,7 +520,7 @@ FAA value.
     median 230 ft/min, 99th percentile 3,214, 99.9th 4,500, 99.99th 5,625, maximum 12,250; 20 beyond 6,000, 9 beyond
     8,000, 3 beyond 10,000 (0.00013 %) and none beyond 15,000. The 10,000 ft/min of the fitted hour holds there.
   - Measured on recorded traffic (a measurement, not a limit; `regional-nuisance` of OA-REG-084 on the hour and
-    preset of the OA-CA-063 measurement; run BASE_RUN of `.github/workflows/measure.yml` at commit BASE_COMMIT, the
+    preset of the OA-CA-063 measurement; run 47668862777 of `.github/workflows/measure.yml` at commit b71d676, the
     tool on main without the bound, and run 47667773788 at commit 1d92862, the code of this requirement with the
     bound at 10,000 ft/min, the age of the altitude and the reported rate; the commits after 1d92862 change
     documents and tests only). Alerts raised fall from 446,446 to 341,490 (2,948 to 2,255 an hour per 100
