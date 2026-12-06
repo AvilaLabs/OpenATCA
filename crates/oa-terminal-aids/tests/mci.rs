@@ -600,3 +600,73 @@ fn a_coasting_controlled_track_adds_the_vertical_allowance_alone() {
         "strict at the widened limit"
     );
 }
+
+// REQ: OA-DSP-134
+#[test]
+fn the_pair_is_judged_on_the_difference_of_the_positions_on_each_axis() {
+    let p = params();
+    // Both far from the origin and 1,000 m apart: inside. A sum of the positions would put them
+    // 40,000 m apart.
+    let c = controlled(20_000.0, 0.0, 5_000);
+    let Judgement::Alert(a) = judge_pair(&c, &target(21_000.0, 0.0, 5_000), &p) else {
+        panic!("no alert on x");
+    };
+    assert_eq!(a.state, State::Inside);
+    assert!((a.h_miss_m - 1_000.0).abs() < 1e-6, "{}", a.h_miss_m);
+    let c = controlled(0.0, -20_000.0, 5_000);
+    let Judgement::Alert(a) = judge_pair(&c, &target(0.0, -21_000.0, 5_000), &p) else {
+        panic!("no alert on y");
+    };
+    assert_eq!(a.state, State::Inside);
+    assert!(
+        (a.h_miss_m - 1_000.0).abs() < 1_000.0 * 1e-6,
+        "{}",
+        a.h_miss_m
+    );
+    // The same pair on the other side of the origin is far apart in the sum only.
+    let c = controlled(-20_000.0, 0.0, 5_000);
+    assert!(judge_pair(&c, &target(-21_000.0, 0.0, 5_000), &p) != Judgement::Clear);
+    // 6,000 m apart: clear by the difference (limit 5,000 m), and not by the sum, which is 0.
+    let c = controlled(3_000.0, 0.0, 5_000);
+    assert_eq!(
+        judge_pair(&c, &target(-3_000.0, 0.0, 5_000), &p),
+        Judgement::Clear
+    );
+    assert!(judge_pair(&c, &target(3_000.0, 0.0, 5_000), &p) != Judgement::Clear);
+    let c = controlled(0.0, 3_000.0, 5_000);
+    assert_eq!(
+        judge_pair(&c, &target(0.0, -3_000.0, 5_000), &p),
+        Judgement::Clear
+    );
+    assert!(judge_pair(&c, &target(0.0, 3_000.0, 5_000), &p) != Judgement::Clear);
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn the_counts_give_each_reason_its_own_count_and_sum_the_judged_and_the_total() {
+    let mut n = Counts::default();
+    n.clear = 2;
+    n.inside = 3;
+    n.entering = 5;
+    for (i, slot) in n.not_judged.iter_mut().enumerate() {
+        *slot = 10 + u32::try_from(i).unwrap() * 7;
+    }
+    assert_eq!(n.judged(), 10);
+    let mut not_judged = 0u64;
+    for r in REASONS {
+        let want = n.not_judged[reason_index(r)];
+        assert_eq!(n.count(r), want, "{r:?}");
+        assert!(want > 1);
+        not_judged += u64::from(want);
+    }
+    assert_eq!(n.total(), 10 + not_judged);
+    // Adding judgements moves the matching count by one and nothing else.
+    let mut m = Counts::default();
+    m.add(&Judgement::Clear);
+    m.add(&Judgement::Clear);
+    m.add(&Judgement::NotJudged(Reason::BelowBase));
+    assert_eq!((m.clear, m.inside, m.entering), (2, 0, 0));
+    assert_eq!(m.count(Reason::BelowBase), 1);
+    assert_eq!(m.count(Reason::NoAltitude), 0);
+    assert_eq!((m.judged(), m.total()), (2, 3));
+}
