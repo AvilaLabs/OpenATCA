@@ -902,7 +902,7 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   moved on by its velocity, and the aircraft is interpolated between two ADS-B reports at most 10 s
   apart (none before the first or after the last). A track claims the nearest aircraft within
   2,778 m, within 1,000 ft when both have an altitude, and whose Mode 3/A code does not differ when
-  both have one; the nearest claimant is the primary track and the others are duplicates. An aircraft is scored only
+  both have one (a codeless track claims no coded aircraft); the nearest claimant is the primary track and the others are duplicates. An identity swap is a change of claimed aircraft between two strong runs of one track: at least two consecutive scoring steps of one aircraft, at least half of them backed by the track's newest plot (at most 13 s old and within 2,778 m of the aircraft, or the track keyed by the aircraft's own address). It is stamped with the end of the first run and the start of the second and reported by that gap, 12 s or less and longer, beside the loose count of any change between runs of two steps. An aircraft is scored only
   while a radar plot lies within that gate and it moves at 25 m/s or more over 20 s, so a parked or
   taxiing aircraft is not a missed track.
 - **OA-PPB-009** The measurement run uses the network fusion with registration off, the plots of
