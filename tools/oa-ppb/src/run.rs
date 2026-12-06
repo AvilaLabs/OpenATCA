@@ -225,9 +225,9 @@ pub fn run(
     adopted.extend_from_slice(fusion_adoptions(&f));
     let st = fusion_stats(&f);
     eprintln!(
-        "adoption: taken {} retired {} two_or_more {} deferred {} pair_full {} log_full {}; peak pairs {} renames {} records per {} s {}",
+        "adoption: taken {} retired {} two_or_more {} deferred {} pair_full {} log_full {} blocked {} retire_refused {}; peak pairs {} renames {} records per {} s {}",
         st.adopt_taken, st.adopt_retired, st.adopt_two_or_more, st.adopt_scan_deferred,
-        st.adopt_pair_full, st.adopt_log_full, st.adopt_pairs_peak, st.adopt_renames_peak, DRAIN_S, window_peak
+        st.adopt_pair_full, st.adopt_log_full, st.adopt_blocked, st.adopt_retire_refused, st.adopt_pairs_peak, st.adopt_renames_peak, DRAIN_S, window_peak
     );
     let log = fusion_assign_log(&f);
     let mut plot_radar = HashMap::with_capacity(log.t_ns.len());

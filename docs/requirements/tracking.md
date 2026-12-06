@@ -166,85 +166,113 @@
   always equals the slots found in the confirmed state by a scan of all of them, and the rows, their order and
   every count are those of the scan. A row is computed from the track's filter where it lies: only its
   reacquisition mark is written back, and a snapshot writes nothing.
-- **OA-TRK-443** A fusion (`fusion_new`, `fusion_new_network`; `fusion_set_addr_adopt` turns it off) gives a
-  radar-born track the address its aircraft broadcasts, by either of two rules, and by no other. Both rest on the
-  24-bit address in the ADS-B report; the Mode 3/A code only confirms it, and a code alone never joins, takes or
-  retires anything.
-  - **Taking the address.** An ADS-B report for an ICAO address that has no live track, reported with a discrete
-    Mode 3/A code and a Mode C altitude, is looked for among the live radar-born tracks. A track qualifies when
-    the report is inside its gate (`ADOPT_CHI2` 9.21 on the summed covariances, and no farther than
-    `ADOPT_MAX_M` 1,852 m), its held code equals the report's with no conflict mark, and its Mode C is within
-    `ADOPT_ALT_FT` 300 ft of the report's (a track with no altitude does not qualify). When exactly one track
-    qualifies it takes the address as its key (`tracker_rekey`: filters, confirmation and history are kept) and the
-    report is applied to it, so no second track starts. When two or more qualify nothing is taken, the report starts
-    the address's own track as before, and the case is counted (`adopt_two_or_more`). Plots decided for the old key
-    before the change in the same bucket go to the address. The plot freshness of the key moves with it; the
-    hold run and the code-conflict and radars-split records of the old key are dropped, and the tracker's marks for
-    the last two cleared.
+- **OA-TRK-443** A fusion gives a radar-born track the address its aircraft broadcasts, by either of two rules, and
+  by no other. The adoption is off in `fusion_new` and `fusion_new_network`; `fusion_set_addr_adopt(f, true)` turns
+  it on and keeps what it already holds, `false` drops it. Both rules rest on the 24-bit address in the ADS-B
+  report; the Mode 3/A code and the altitude only confirm it, and a code alone never joins, takes or retires
+  anything.
+  - **Consumer.** Each adoption and retirement is a record (below) that the consumer reads and empties at least
+    once a minute of data. A consumer that does not read it is not harmed: once 32 records are held the next
+    adoption or retirement is refused and counted (`adopt_log_full`), and the fusion behaves as with the adoption
+    off. `ppb-run` turns it on and empties it each minute.
+  - **Taking the address.** An ADS-B report for an ICAO address that has no live track, with a discrete Mode 3/A
+    code and a Mode C altitude, is compared with every live track in whose gate it lies (`ADOPT_CHI2` 9.21 on the
+    summed covariances, and no farther than `ADOPT_MAX_M` 1,852 m). Each such track is one of three. A candidate is a
+    radar-born track whose held code equals the report's, with no conflict mark and given within
+    `ADOPT_CODE_AGE_NS` (36 s, on either side) of the report, and whose Mode C is within `ADOPT_ALT_FT` (300 ft)
+    of the report's. A track whose code or altitude is known to differ is excluded. Any other track is a blocker:
+    its code or altitude is unknown (none, shared such as 1200, in conflict, older than 36 s, or no altitude), or it
+    is an address track that agrees. A track of any key counts, so a formation partner's address track in the gate
+    blocks. With no candidate nothing happens. With a blocker nothing is taken and the case is counted
+    (`adopt_blocked`). With two or more candidates nothing is taken and the case is counted (`adopt_two_or_more`).
+    With exactly one candidate and no blocker it takes the address as its key (`tracker_rekey`: filters,
+    confirmation and history are kept) and the report is applied to it, so no second track starts. Plots decided
+    for the old key before the change in the same bucket go to the address. The plot freshness of the key moves
+    with it; the hold run and the code-conflict and radars-split records of the old key are dropped, and the
+    tracker's marks for the last two cleared.
   - **Retiring into the address track.** A plot that association finds ambiguous (a competitor within
-    `AMBIGUITY_MARGIN`) is read for its competitor. When the plot's two tracks are a radar-born track and
-    an address track (ICAO, not the non-ICAO bit), no third track is in the plot's gate, their held codes are one
-    discrete code with no conflict mark, and their Mode C altitudes are within 300 ft, the pair is followed. After
-    `ADOPT_RUN` (3) such plots at three distinct times, with no disagreement in between and no gap over
-    `ADOPT_PAIR_AGE_NS` (36 s), the radar-born track ends at the end of that bucket (`tracker_retire`; its
-    track-log reason is the existing "dropped") and its plots go to the address track from the next bucket. A
-    plot of the pair that disagrees on code or altitude, or that has a third track in its gate, forgets the pair.
-    At most `ADOPT_PAIRS_MAX` (48) pairs are followed; a full table drops pairs older than 36 s, and a pair that
-    still does not fit is counted (`adopt_pair_full`).
+    `AMBIGUITY_MARGIN`) is read for its competitor. The pair of the plot's two tracks is followed when they are a
+    radar-born track and an address track (ICAO, not the non-ICAO bit), no third track is in the plot's gate, the
+    plot lies within `ADOPT_MAX_M` of each of the two tracks, the address has had an ADS-B report within
+    `ADOPT_ADSB_AGE_NS` (15 s, on either side; the silence after which OA-TRK-440 marks an address track
+    unconfirmed), their held codes are one discrete code with no conflict mark, each given within 36 s, and their
+    Mode C altitudes are within 300 ft. After `ADOPT_RUN` (3) such plots at three distinct times that span at
+    least `ADOPT_MIN_SPAN_NS` (4.5 s, a little under the shortest scan of a terminal radar, so that one scan seen
+    by three radars is not three agreements), with no disagreement in between and no gap over `ADOPT_PAIR_AGE_NS`
+    (36 s), the pair is ready. At the end of the bucket its evidence is read again at the bucket's time: the last
+    agreeing plot not older than 36 s, the ADS-B report of the address within 15 s, the two tracks' predicted rows
+    agreeing on code and altitude as above, and lying within 1,852 m of each other. If all hold, the radar-born
+    track ends (`tracker_retire`; its track-log reason is the existing "dropped") and its plots go to the address
+    track from the next bucket; if not, the pair is dropped and counted (`adopt_retire_refused`). A plot of the
+    pair that disagrees on code or altitude, or that has a third track in its gate, forgets the pair. At most
+    `ADOPT_PAIRS_MAX` (48) pairs are followed; a full table drops pairs older than 36 s, and a pair that still does
+    not fit is counted (`adopt_pair_full`).
   - **Never.** A radar track never takes an address that has a live track (a report of such an address goes to
     its own track and nothing else happens); nothing is taken or retired across a code that differs, is absent,
-    is not discrete (1200, 7000, 1000, 2000, 7500, 7600, 7700 and every other code ending in 00), or carries a
-    conflict mark; nothing across an altitude difference over 300 ft; a non-ICAO address is never taken.
+    is not discrete (1200, 7000, 1000, 2000, 7500, 7600, 7700 and every other code ending in 00), is older than
+    36 s or carries a conflict mark; nothing across an altitude difference over 300 ft; a non-ICAO address is never
+    taken; nothing is retired into an address whose ADS-B has stopped.
   - **Audit.** Each adoption and each retirement is one `AdoptRecord` (time, kind, the radar key, the address, the
     radar ordinal, the times of the radar track's first plot and of its confirmation), read with
-    `fusion_adoptions` and emptied with `fusion_clear_adoptions`; at most `ADOPT_LOG_MAX` (32) are held, so a
-    consumer empties it at least once a minute of data. A full record refuses the next adoption or retirement
-    (the track keeps its radar key, the pair stays followed) and counts it (`adopt_log_full`). A consumer that keys data by a radar key (a handoff, an alert, a
-    controller note) reads the record to move it to the address: the fusion keeps the mapping and owns
-    none of those data. The track's output rows change key at the adoption, and the radar key's last row precedes the address's first row.
+    `fusion_adoptions` and emptied with `fusion_clear_adoptions`; at most `ADOPT_LOG_MAX` (32) are held. A full
+    record refuses the next adoption or retirement (the track keeps its radar key, the pair stays followed) and
+    counts it. A consumer that keys data by a radar key (a handoff, an alert, a controller note) reads the record
+    to move it to the address: the fusion keeps the mapping and owns none of those data. The track's output rows
+    change key at the adoption, and the radar key's last row precedes the address's first row.
   - **Bounds.** A bucket makes at most `ADOPT_SCANS_PER_BUCKET` (32) searches for a new address and reads at most
     `ADOPT_PAIR_READS_PER_BUCKET` (16,384) pairs for competitors; beyond them it skips and counts
-    (`adopt_scan_deferred`). The tables are made when the fusion is made (the followed pairs, the record, and
-    the keys taken in one bucket, `ADOPT_RENAMES_MAX` 4; a bucket that has taken that many refuses the next and
-    counts it in `adopt_renames_full`), about 2.5 KB, counted in `fusion_network_owned_bytes`; none grows.
-    Each bound is about twice the most seen on four real recordings, read with `ppb-run` with the record
-    emptied each minute: Knoxville (179,109 ADS-B reports) 22 pairs followed at once, 1 key taken in a bucket,
-    8 records in a minute; Sarasota (238,790 reports) 16, 2 and 14; two Potomac hours of 12 radars, which have
-    no ADS-B, 0, 0 and 0. The 10,000-aircraft synthetic load has no radar plots and makes no fusion, so it
-    makes none of them. The most are read back as `adopt_pairs_peak`, `adopt_renames_peak` and
-    `adopt_log_peak`.
+    (`adopt_scan_deferred`). The tables are made when the adoption is turned on (the followed pairs, the record,
+    and the keys taken in one bucket, `ADOPT_RENAMES_MAX` 4; a bucket that has taken that many refuses the next
+    and counts it in `adopt_renames_full`), about 2.5 KB, counted in `fusion_network_owned_bytes`; none grows.
+    Each is bounded by its own constant, not by the capacity a vector happened to get. The bounds are about twice
+    the most seen on four real recordings, read with `ppb-run` with the record emptied each minute: Knoxville
+    (179,109 ADS-B reports) 17 pairs followed at once, 1 key taken in a bucket, 7 records in a minute; Sarasota
+    (238,790 reports) 14, 2 and 13; two Potomac hours of 12 radars, which have no ADS-B, 0, 0 and 0. The
+    10,000-aircraft synthetic load has no radar plots and makes no fusion, so it makes none of them. The most are
+    read back as `adopt_pairs_peak`, `adopt_renames_peak` and `adopt_log_peak`.
+  - **Identity unconfirmed.** An adopted track is address-keyed, and OA-TRK-440 marks an address-keyed track
+    `O_IDENTITY_UNCONFIRMED` when its address has had ADS-B reports and none for 15 s. That rule reads the
+    fusion's ADS-B record of the address (`last_adsb_ns`, `adsb_n`), which the adopting report creates, and not the
+    range of the key, so an adopted track whose ADS-B stops is marked like any other.
   - **How this squares with OA-TRK-323.** OA-TRK-323 says that proximity and equal, absent or conflicting Mode A
     codes never establish duplicate aircraft identity. Neither rule here uses proximity or a code to establish
-    identity. The identity is the address the aircraft broadcasts (the report names it); proximity and a code that
-    agree are the conditions under which the radar track is accepted as that aircraft's, and a disagreement stops
-    it. The anonymous radar hypotheses of OA-TRK-323 are otherwise unchanged: a candidate is never cancelled, merged
-    or suppressed, a track that has no ADS-B counterpart keeps its radar key and its flag, and a radar track is
-    retired only into an address track that its own plots and the address's reports both keep within one gate.
+    identity. The identity is the address the aircraft broadcasts (the report names it); proximity, a code and an
+    altitude that agree are the conditions under which the radar track is accepted as that aircraft's, and any
+    other live track that may be the aircraft stops it. The anonymous radar hypotheses of OA-TRK-323 are otherwise
+    unchanged: a candidate is never cancelled, merged or suppressed, a track that has no ADS-B counterpart keeps
+    its radar key and its flag, and a radar track is retired only into an address track that its own plots and the
+    address's reports both keep within one gate, on fresh evidence.
   - **Known limit.** An aircraft with no ADS-B track on one discrete code, close to an aircraft with an address
     track on the same code and altitude, can be taken for the same aircraft by the second rule when the radar sees
     only one of them in the gate; its radar track is then retired and its plots go to the address track (a lost
-    track, shown as the other's). The third-track and agreement conditions reduce this and do not remove it.
-    Measured on two public NTSB radar recordings (a Knoxville file of 12 April 2024 and a Sarasota file of
+    track, shown as the other's). The third-track, freshness and agreement conditions reduce this and do not
+    remove it.
+  - **Measured.** On two public NTSB radar recordings (a Knoxville file of 12 April 2024 and a Sarasota file of
     17 February 2023, three radars each and an ADS-B source, 1.2 and 0.5 million radar plots), with the ADS-B
-    reports included, `ppb-run` of the day, the switch off against on. Knoxville: scoring points with a
-    duplicate 18,975 to 6,240, aircraft with a duplicate 189 to 182, duplicate tracks (scorecard) 247 to 220,
-    identity swaps between strong runs 14 to 4 (any change between runs 35 to 10; the scorecard's own count
-    35 to 23), incorrect identity 0 of 30,288 updates to 6 of 30,290 (limit 0.10 %), position error of the
-    primary track median 17 m, 95th percentile 56 m, 99th percentile 88 m to 86 m, tracks made 5,255 to
-    5,527; 144 addresses taken and 445 radar tracks retired, 11 reports with two or more qualifying tracks.
-    Sarasota: scoring points with a duplicate 12,450 to 3,102, aircraft with a duplicate 202 to 191, duplicate
-    tracks 273 to 228, swaps between strong runs 27 to 5 (any change 81 to 37; scorecard 115 to 86), incorrect
-    identity 13 of 37,943 updates to 7 of 37,942, position error median 19 m, 95th percentile 69 m, 99th
-    percentile 150 m to 149 m, tracks made 1,208 to 1,444; 93 taken, 364 retired, 3 with two or more, 18
-    reads of competing pairs skipped at the bucket limit. The rise in tracks made, 272 and 236 against 445 and
-    364 retired, shows that many retired tracks are made again by a radar whose plots the address track does not
-    take; the cause of that is not resolved by this requirement.
+    reports included, `ppb-run` of 6 December 2026, the adoption off against on. Knoxville: scoring points with a
+    duplicate 18,975 to 6,049, aircraft with a duplicate 189 to 181, duplicate tracks (scorecard) 247 to 225,
+    identity swaps between strong runs 14 to 8 (any change between runs 35 to 29; the scorecard's own count 35 to
+    31), incorrect identity 0 of 30,288 updates to 2 of 30,288 (limit 0.10 %), position error of the primary track
+    median 17 m, 95th percentile 56 m, 99th percentile 88 m to 86 m, tracks made 5,255 to 5,504; 144 addresses
+    taken and 335 radar tracks retired, 11 reports with two or more candidates. Sarasota: scoring points with a
+    duplicate 12,450 to 2,922, aircraft with a duplicate 202 to 185, duplicate tracks 273 to 234, swaps between
+    strong runs 27 to 11 (any change 81 to 41; scorecard 115 to 93), incorrect identity 13 of 37,943 updates to 8
+    of 37,943, position error median 19 m, 95th percentile 69 m, 99th percentile 150 m to 147 m, tracks made 1,208
+    to 1,444; 93 taken, 318 retired, 4 with two or more candidates, 18 reads of competing pairs skipped at the
+    bucket limit. The rise in tracks made shows that retired tracks are made again by a radar whose plots the
+    address track does not take; the cause is a lag of each radar's plots behind its ADS-B reports, measured
+    separately, and is not resolved by this requirement.
   - **Evidence.** The tests of the address adoption (`crates/oa-track/src/shell/fusion/addr_adopt_tests.rs`) take
-    each condition on both sides: the code the same, different, absent, not discrete and in conflict; the altitude
-    at 300 and 400 ft; the gate by chi-square and by distance; one, two and no qualifying track; an address that
-    has a track; a non-ICAO address; the count of three plots against two, the same time twice, a gap of 36 s
-    and one nanosecond more; the third track in the gate of the plot or in the gate of another plot; the
-    pair table full; the work limits at, below and above; the record at its bound; and the switch off.
+    each condition on both sides: the code the same, different, absent, not discrete, in conflict and 36 s old
+    and a nanosecond more; the altitude at 300 and 301 ft either way; the gate at the smallest offset that
+    flips chi-square 9.21 and the distance 1,852 m, in both paths; one, two and no candidate; a second address
+    track in the gate with the same code, another code, another altitude, no code, a shared code and no
+    altitude; an address that has a track; a non-ICAO address; the count of three plots against two, the same time
+    twice, spans of 4.5 s and a nanosecond less, a gap of 36 s and one nanosecond more; the third track in the gate
+    of the plot or in the gate of another plot; the ADS-B age of 15 s and a nanosecond more, before and after the
+    decision; the recheck at the bucket's time, for age, ADS-B, code, altitude and distance; the pair table full;
+    the work limits at, below and above; the record and the bucket's keys at their bounds; and the switch,
+    default off, on again keeping the tables, and off.
 - **OA-TRK-419** The fusion network profile takes up to 68 work units of 8 radars (544 sources), keeps
   each radar's own sensor id, and keys sources past 255 apart from those below.
   - **Across units.** An aircraft whose plots move from one unit's radars to another's keeps one
