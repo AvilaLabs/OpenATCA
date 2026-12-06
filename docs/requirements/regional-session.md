@@ -397,7 +397,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     reads the frame: no frame, hash or decision changes with it on.
   - **Leader.** When the declutter moves a block it moves the block's leader line with it: the line runs from
     8 px out of the symbol centre, on the way to the nearest point of the moved block, to that point (and has
-    no length when the block is within 8 px of the symbol). Every drawn block is joined to its symbol.
+    no length when the block is within 8 px of the symbol). A block left where it was drawn keeps its leader line
+    when that ends within 8 px of it, and is joined the same way when it does not (a block of a tag row alone).
+    A block drawn with no leader line (it sat on its symbol) is given one when it moves away. Every drawn block is
+    joined to its symbol.
   - **Callsign.** The scope's callsign table holds, for each displayed track, the callsign of the track's newest
     report. A track whose newest report carried none, or whose callsign evidence is older than that report, has
     none, so its block shows the address; a flight plan's callsign still replaces either. The table is kept

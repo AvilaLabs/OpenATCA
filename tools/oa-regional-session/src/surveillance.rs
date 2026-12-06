@@ -7256,34 +7256,44 @@ fn block_size(group: &BlockGroup) -> (i32, i32) {
 /// pixels.
 const LEADER_START_FROM_SYMBOL_PX: f64 = 8.0;
 
-/// The leader line row of each block of the pass by the block's first text row, from what the
-/// traffic build recorded; made when a block first moves.
-fn leader_rows(pass: &BlockPass<'_>) -> BTreeMap<u32, usize> {
-    let mut rows = BTreeMap::new();
+/// The leader line row of each block of the pass, by the block's first text row, in that order;
+/// from what the traffic build recorded, made when the first block of the pass is joined.
+fn leader_rows(pass: &BlockPass<'_>) -> Vec<(u32, u32)> {
+    let mut rows = Vec::with_capacity(pass.targets.addr.len());
     for index in 0..pass.targets.addr.len() {
         if let (Some((start, _)), Some(line)) = (
             block_span(pass.spans, index),
             oa_display::core::traffic::block_leader(pass.spans, index),
         ) {
-            if let Ok(start) = u32::try_from(start) {
-                rows.insert(start, line);
+            if let (Ok(start), Ok(line)) = (u32::try_from(start), u32::try_from(line)) {
+                rows.push((start, line));
             }
         }
+    }
+    if !rows
+        .windows(2)
+        .all(|pair| matches!(pair, [a, b] if a.0 < b.0))
+    {
+        rows.sort_unstable_by_key(|&(start, _)| start);
     }
     rows
 }
 
-/// After a block moved, runs its leader line from the symbol to the moved block: it starts at the
+/// How near a leader line's end is to its block's box without being moved, pixels.
+const LEADER_END_REACH_PX: f64 = 8.0;
+
+/// After a block moved or lost rows, or when its leader line does not end at it, runs its leader
+/// line from the symbol to the block: it starts at the
 /// leader's start distance from the symbol centre on the way to the nearest point of the block's
 /// box and ends there. A block within that distance of its symbol needs no line, so the line is
 /// drawn at that point with no length. A block the traffic build drew with no leader line (it sat on
 /// its symbol) is given one when it moves away, unless an earlier pass of the frame already did.
 fn reattach_leader(
     list: &mut DisplayList,
-    rows: &mut Option<BTreeMap<u32, usize>>,
+    rows: &mut Option<Vec<(u32, u32)>>,
     pass: &BlockPass<'_>,
     group: &BlockGroup,
-    moved: TextBounds,
+    (moved, changed): (TextBounds, bool),
 ) {
     let rows = rows.get_or_insert_with(|| leader_rows(pass));
     let (cx, cy) = group.center;
@@ -7303,12 +7313,28 @@ fn reattach_leader(
             cy + oa_ieee::round(dy * k) as i32,
         )
     };
-    let Some(&row) = rows.get(&group.start) else {
-        if length > start_16 {
+    let found = rows
+        .binary_search_by_key(&group.start, |&(start, _)| start)
+        .ok()
+        .and_then(|at| rows.get(at))
+        .map(|&(_, line)| line as usize);
+    let Some(row) = found else {
+        if length > start_16 && changed {
             join_unled_block(list, group, (from, near));
         }
         return;
     };
+    // A block left where it was drawn keeps its leader line when that ends at it.
+    if !changed {
+        let end = list.lines.x1.get(row).zip(list.lines.y1.get(row));
+        let gap = |p: i32, lo: i32, hi: i32| f64::from((lo * 16 - p).max(p - hi * 16).max(0));
+        if end.is_some_and(|(&x, &y)| {
+            oa_math::hypot(gap(x, moved.x0, moved.x1), gap(y, moved.y0, moved.y1)) / 16.0
+                <= LEADER_END_REACH_PX
+        }) {
+            return;
+        }
+    }
     for (column, value) in [
         (&mut list.lines.x0, from.0),
         (&mut list.lines.y0, from.1),
@@ -7423,7 +7449,7 @@ fn declutter_blocks(
     masks.reserve(groups.len());
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
-    let mut leaders: Option<BTreeMap<u32, usize>> = None;
+    let mut leaders: Option<Vec<(u32, u32)>> = None;
     *counts = BlockCounts::default();
     #[cfg(test)]
     let mut grid_dead_reused = 0usize;
@@ -7496,9 +7522,8 @@ fn declutter_blocks(
                 }
                 let bounds = block_bounds(list, start, shown_end)?;
                 // A shortened block keeps its place but loses rows, so its box ends nearer the symbol.
-                if chosen != group.original || matches!(choice, BlockChoice::Shortened(_)) {
-                    reattach_leader(list, &mut leaders, pass, &group, bounds);
-                }
+                let moved = chosen != group.original || matches!(choice, BlockChoice::Shortened(_));
+                reattach_leader(list, &mut leaders, pass, &group, (bounds, moved));
                 yielded = yielded
                     .checked_add(yield_map_labels_in_bounds(
                         list,
@@ -12376,7 +12401,7 @@ mod tests {
     // REQ: OA-REG-085, OA-DSP-100
     #[test]
     fn a_moved_block_keeps_a_leader_line_from_its_symbol_to_it() {
-        moved_blocks_are_joined_to_their_symbols(1, 2);
+        moved_blocks_are_joined_to_their_symbols(1, 2, 100);
     }
 
     // A block the traffic build drew on its symbol has no leader line; the declutter that moves
@@ -12384,10 +12409,117 @@ mod tests {
     // REQ: OA-REG-085
     #[test]
     fn a_block_drawn_on_its_symbol_gets_a_leader_line_when_it_moves_away() {
-        moved_blocks_are_joined_to_their_symbols(0, 0);
+        moved_blocks_are_joined_to_their_symbols(0, 0, 100);
     }
 
-    fn moved_blocks_are_joined_to_their_symbols(leader_len: u8, leaders_drawn: usize) {
+    // A block the declutter leaves where it was drawn is joined too when its leader line does not
+    // end at it (a block of a tag row alone is drawn with its leader ending below the row), and its
+    // leader is left alone when it does.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_block_left_in_place_gets_its_leader_line_to_end_at_it() {
+        use oa_display::core::list::{list_new, ListCaps};
+        use oa_display::core::project::projection_new;
+        use oa_display::core::traffic::{
+            block_leader, caps_add, targets_new, targets_push, traffic_caps, Target, IDENT_UNKNOWN,
+            NO_IDENT, NO_REACQ, NO_U16,
+        };
+        let projection = projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 104)
+            .expect("synthetic 180 NM view");
+        let mut targets = targets_new(1).expect("a target slot");
+        targets_push(
+            &mut targets,
+            &Target {
+                lat_e7: 410_000_000,
+                lon_e7: -870_000_000,
+                alt_ft: 20_000,
+                addr: 0x123456,
+                ident_age_s: u32::MAX,
+                r95_m: f32::NAN,
+                trail: [(0, 0); oa_display::core::traffic::MAX_TRAIL],
+                callsign: *b"UAL001\0\0",
+                track_ddeg: NO_U16,
+                gs_dkt: NO_U16,
+                reacq_age_s: NO_REACQ,
+                meas_age_s: 0,
+                ident: NO_IDENT,
+                flags: 0,
+                vrate_fpm: 0,
+                trail_len: 0,
+                ident_state: IDENT_UNKNOWN,
+            },
+        )
+        .expect("well-formed target");
+        let style = DEFAULT_STYLE;
+        let empty = ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 0,
+            text_bytes: 0,
+        };
+        let caps = caps_add(&traffic_caps(1, &style).expect("capacity"), &empty).expect("caps");
+        let mut list = list_new(caps).expect("bounded display list");
+        let mut spans = oa_display::core::traffic::block_spans_new(1);
+        oa_display::core::traffic::build_traffic_spans(
+            &mut list,
+            &projection,
+            &oa_geo::wgs84(),
+            &targets,
+            &style,
+            None,
+            &mut spans,
+        )
+        .expect("traffic render");
+        let columns = targets_columns(&targets);
+        let pass = BlockPass {
+            projection: &projection,
+            targets: &columns,
+            symbol_only: &[],
+            spans: &spans,
+            obstacle_start: None,
+            keep_out: (0, 0),
+        };
+        let groups =
+            collect_block_groups(&list, &projection, &columns, &[], &spans).expect("group");
+        let group = groups[0];
+        let bounds = group.original;
+        let row = block_leader(&spans, 0).expect("a leader line");
+        let end_of = |list: &DisplayList| (list.lines.x1[row], list.lines.y1[row]);
+        let mut rows = None;
+        // The drawn leader ends at the block: left as it is.
+        let drawn = end_of(&list);
+        reattach_leader(&mut list, &mut rows, &pass, &group, (bounds, false));
+        assert_eq!(end_of(&list), drawn);
+        // The same leader ending 40 px below the block is brought to it.
+        list.lines.y1[row] += 40 * 16;
+        reattach_leader(&mut list, &mut rows, &pass, &group, (bounds, false));
+        let (x, y) = end_of(&list);
+        let gap = |p: i32, lo: i32, hi: i32| (lo * 16 - p).max(p - hi * 16).max(0);
+        assert_eq!(
+            (gap(x, bounds.x0, bounds.x1), gap(y, bounds.y0, bounds.y1)),
+            (0, 0)
+        );
+        // A block that did move is joined even when its leader ends at it already: from 8 px out of
+        // the symbol to the block.
+        list.lines.x0[row] = 0;
+        list.lines.y0[row] = 0;
+        reattach_leader(&mut list, &mut rows, &pass, &group, (bounds, true));
+        let start = (
+            list.lines.x0[row] - group.center.0,
+            list.lines.y0[row] - group.center.1,
+        );
+        let out = oa_math::hypot(f64::from(start.0), f64::from(start.1)) / 16.0;
+        assert!((out - 8.0).abs() <= 1.0, "starts {out} px from the symbol");
+    }
+
+    fn moved_blocks_are_joined_to_their_symbols(
+        leader_len: u8,
+        leaders_drawn: usize,
+        second_lat_offset: i32,
+    ) {
         use oa_display::core::list::{list_new, ListCaps};
         use oa_display::core::project::projection_new;
         use oa_display::core::traffic::{
@@ -12399,7 +12531,7 @@ mod tests {
         let mut targets = targets_new(2).expect("two target slots");
         for (address, latitude, callsign) in [
             (0x123456, 410_000_000, *b"UAL001\0\0"),
-            (0x123457, 410_000_100, *b"UAL002\0\0"),
+            (0x123457, 410_000_000 + second_lat_offset, *b"UAL002\0\0"),
         ] {
             let target = Target {
                 lat_e7: latitude,
@@ -12460,6 +12592,7 @@ mod tests {
         };
         let leaders_before = leader_count(&list);
         assert_eq!(leaders_before, leaders_drawn);
+
         let mut groups = Vec::new();
         let mut counts = BlockCounts::default();
         let columns = targets_columns(&targets);
@@ -12486,7 +12619,10 @@ mod tests {
         )
         .expect("layout all visible traffic blocks");
         assert_eq!(leader_count(&list), 2, "each block has one leader line now");
-        for (group, latitude) in groups.iter().zip([410_000_000, 410_000_100]) {
+        for (group, latitude) in groups
+            .iter()
+            .zip([410_000_000, 410_000_000 + second_lat_offset])
+        {
             let (start, end) = block_group_text_span(group).expect("span");
             let bounds = block_bounds(&list, start, end).expect("bounds");
             let centre = project(&projection, latitude, -870_000_000).expect("projects");
