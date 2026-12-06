@@ -593,4 +593,17 @@ fn the_silent_mark_is_set_at_exactly_fifteen_seconds_and_not_a_nanosecond_before
     assert!(!flagged(&mut f, t0 + ADSB_SILENT_NS));
     mark_adsb_silent(&mut f, t0 + ADSB_SILENT_NS);
     assert!(flagged(&mut f, t0 + ADSB_SILENT_NS + S));
+    // A key that has had no ADS-B report at all is not silent, it never spoke.
+    let mut g = with_track(t0, 0o4321);
+    g.keyinfo.insert(
+        KEY,
+        KeyInfo {
+            last_adsb_ns: 0,
+            adsb_n: 0,
+            high_integrity: false,
+            code_mismatch: 0,
+        },
+    );
+    mark_adsb_silent(&mut g, t0 + 10 * ADSB_SILENT_NS);
+    assert!(!flagged(&mut g, t0 + 10 * ADSB_SILENT_NS + S));
 }
