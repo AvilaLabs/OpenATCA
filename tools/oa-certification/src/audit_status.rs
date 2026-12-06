@@ -241,13 +241,17 @@ mod tests {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    /// A path no other test in this process can get: the clock alone repeated across parallel
+    /// tests, so one test removed another's file.
     fn temp_path(label: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
         std::env::temp_dir().join(format!(
-            "oa-techops-status-{label}-{}-{nonce}",
+            "oa-techops-status-{label}-{}-{serial}-{nonce}",
             std::process::id()
         ))
     }
