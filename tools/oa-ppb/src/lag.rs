@@ -293,6 +293,8 @@ fn chi2(o: [f64; 2], c: [f64; 3]) -> f64 {
     (o[0] * o[0] * c[2] - 2.0 * o[0] * o[1] * c[1] + o[1] * o[1] * c[0]) / det
 }
 
+// The indices run over fixed 3x3 and 3x2 arrays, so none is out of range.
+#[allow(clippy::indexing_slicing)]
 fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
     let det = |m: [[f64; 3]; 3]| {
         m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
@@ -316,6 +318,7 @@ fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
 
 /// Weighted least squares of `off = range * radial + azimuth * (pi/180) * range_m * across + time * vel`
 /// over the samples, each weighted by the inverse of its own covariance.
+#[allow(clippy::indexing_slicing)]
 pub fn bias_fit(v: &[&LagSample]) -> Option<BiasFit> {
     let (mut a, mut b) = ([[0.0f64; 3]; 3], [0.0f64; 3]);
     for x in v {
@@ -410,6 +413,7 @@ pub fn bias_report(samples: &[LagSample], fits: &[SiteFit]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
 
     /// A sample of an aircraft flying east at 100 m/s, due north of the radar at `range_m` (so
