@@ -1123,6 +1123,7 @@
     "OA-REG-076",
     "OA-REG-077",
     "OA-REG-078",
+    "OA-REG-082",
     "OA-FLT-059",
     "OA-FLT-060",
     "OA-CA-062",
@@ -8056,6 +8057,7 @@
         "OA-REG-076",
         "OA-REG-077",
         "OA-REG-078",
+        "OA-REG-082",
         "OA-AUDIT-013"
       ],
       "source_refs": [
@@ -8515,6 +8517,26 @@
           "requirement_id": "OA-REG-078",
           "file": "tools/oa-regional-session/src/input_log_cost_tests.rs",
           "test_name": "input_log_stages_are_measured_at_a_small_size"
+        },
+        {
+          "requirement_id": "OA-REG-082",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "the_4097th_action_is_refused_and_the_session_goes_on"
+        },
+        {
+          "requirement_id": "OA-REG-082",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "the_presentation_budget_edge_refuses_the_entry_and_the_session_goes_on"
+        },
+        {
+          "requirement_id": "OA-REG-082",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "a_journal_one_byte_short_of_full_exactly_full_and_over_refuses_without_logging"
+        },
+        {
+          "requirement_id": "OA-REG-082",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "a_refused_quit_does_not_use_the_close_room_of_a_full_journal"
         },
         {
           "requirement_id": "OA-AUDIT-013",
@@ -21337,6 +21359,12 @@
       "function": "session_input_log",
       "hazard_id": "HZ-EVIDENCE-001",
       "rationale": "A log that stops the session or hides its own stop would take the picture from the controller or lose the record unseen."
+    },
+    {
+      "id": "OA-REG-082",
+      "function": "session_input_log",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "A limit that ends the session takes the picture from the controller, and a full journal that let an entry through unlogged would lose the record of it."
     },
     {
       "id": "OA-FLT-059",

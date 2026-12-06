@@ -346,6 +346,32 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   track and flag, which is the same before and after the change. The check measures calls, not a zero: the
   frame loop is shell and the vectors the runtime sizes to the profile are still allocated each frame.
   - **Tests.** `surveillance/tests/frame_index_tests.rs`, and the check's own tests.
+- **OA-REG-082** A limit on the console refuses the one entry that meets it; the session goes on. Three limits
+  did end it: 4,096 numbered entries, the presentation budget of 8,192 console redraws, and the 16 MiB operator
+  journal. Each is now checked before the entry starts, so a refused entry changes nothing and writes no input
+  to the input log.
+  - **Actions.** The 4,097th entry and each after it is refused; the console row reads `ACTION LIMIT 4096
+    REACHED; N REFUSED; QUIT AND START A NEW SESSION`. A QUIT is never held back by a limit.
+  - **Presentation.** An entry starts only while 8,056 or fewer redraws are used (it makes at most 8); the last
+    128 redraws are kept for refusal rows and input-loss notices. A typed key is refused, and the line it was
+    part of dropped, when its echo could not be drawn. With all 8,192 used a refusal goes to the terminal only.
+  - **Journal.** An entry starts only with 266,240 bytes (262,144 for the entry, 4,096 for the closing QUIT)
+    free; otherwise it is refused, not applied and not logged, and the row reads `JOURNAL FULL; N REFUSED, NOT
+    LOGGED; ROTATE THE JOURNAL`. The technician rotates the journal (ends the session and starts a new one);
+    until then entries are refused. Rows that are not an entry's own (input-loss and VT rows, echoes, refusals)
+    are dropped and counted once the journal is within 4,096 bytes of full. A QUIT that cannot end the session
+    writes no row of its own in that room.
+  - **Counts.** Each refusal is counted by limit and journaled while there is room; the row is drawn on the
+    first refusal and at each doubling of the count, so the redraws are bounded. A closing QUIT writes
+    `LIMIT_REFUSALS` with the three counts and the rows dropped.
+  - **Audit.** A refused entry has no flight, so the flight-entry audit chain (OA-UI-026) takes no record of
+    it; the journal row and the count are its record. A limit that needs an audit record of its own is open.
+  - **Not changed.** The end-of-session checks (queued commands, unresolved input loss), the native session
+    time and idle limits, the script limits and the loss of the input device still end a session.
+  - **Tests.** `tools/oa-regional-session/src/operator.rs`, `entry_console_tests`: at 4,095, 4,096 and 4,097
+    entries, at 8,056 and 8,057 redraws and with all used, and with the journal at, one byte over, and past
+    each edge. Each checks that the session keeps running and that the QUIT still ends it.
+
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
   a time.
   - **Input.** Explicit ordered segments, with per-segment and total byte and frame limits. Each
