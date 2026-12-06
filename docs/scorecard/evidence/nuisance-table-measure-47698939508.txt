@@ -1,6 +1,5 @@
 # nuisance-table.txt of the artifact nuisance-table, copied unchanged below this header.
-# measure.yml run 47668862777 (nuisance input), branch train/ca-vbound-2-base, commit b71d676ce5d784110651599ef3b04fb3aec48d68, 2026-12-06.
-# That commit is origin/main at 546ba21 plus the nuisance tool changes and no vertical bound; main itself has no nuisance run.
+# measure.yml run 47698939508 (nuisance input), branch main, commit b4477b4f3e514b55c2be92dbe3eabe5d319659ec, 2026-12-06.
 # Input: the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC (validation/real-hour).
 == nuisance measurement (row w2-01) ==
 window 1.0003 h, 15139 distinct aircraft with a recorded position, peak live tracks 7378
@@ -35,11 +34,6 @@ loss	45803	5805	5189	6672	6102	8778	13257	0	56	229	541	3513
 near	59369	20976	16193	12952	5063	2761	1424	0	5	45	160	368
 nuisance	308904	101666	92974	74351	19143	12998	7772	0	5	41	165	775
 unverifiable	32370	4743	6232	12011	9011	145	228	0	13	49	71	1931
-vertical rates, ft/min (the report's rate is the decoded row's single rate, kept only with a barometric altitude, refused beyond 30,000; the altitude rate is from consecutive reports of one aircraft 4 to 20 s apart with both altitudes, outliers kept)
-series	n	p50	p99	p99.9	p99.99	max	beyond_6000	beyond_8000	beyond_8333	beyond_10000	beyond_15000	beyond_20000	beyond_30000
-reported	3376337	448	4224	14016	32640	135864	13955	8641	8135	5840	3003	1677	852
-altitude_change	1935888	187	3214	4500	9300	141750	439	274	254	159	54	21	7
-(the percentiles and max are of the absolute rate)
 distinct pairs 123929; alerts per pair p50 2 p90 8 p99 18 max 50; alerts that are not a re-raise 138200
 limit the code applied at the alert's peak cycle (nominal minimum plus both tracks' 95 % radii), metres	p50	p90	max
 loss	9292	9964	132401

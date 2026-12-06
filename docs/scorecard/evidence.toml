@@ -23,10 +23,10 @@ origin = "ci.yml run 47678235054, job memory-limit, real hour step summary line"
 [[evidence]]
 metric = "sn-nuisance"
 extractor = "nuisance_share"
-path = "docs/scorecard/evidence/nuisance-table-measure-47668862777.txt"
+path = "docs/scorecard/evidence/nuisance-table-measure-47698939508.txt"
 window = "the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC, 15,139 aircraft, 446,446 conflict alerts"
-code_version = "b71d676ce5d784110651599ef3b04fb3aec48d68 (conflict alert code of main at 546ba21; main has no nuisance run)"
-origin = "measure.yml run 47668862777 (nuisance input), artifact nuisance-table, branch train/ca-vbound-2-base"
+code_version = "b4477b4f3e514b55c2be92dbe3eabe5d319659ec (main)"
+origin = "measure.yml run 47698939508 (nuisance input), artifact nuisance-table, branch main"
 
 [[evidence]]
 metric = "trk-pu"
