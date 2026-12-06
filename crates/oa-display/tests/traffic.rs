@@ -2197,20 +2197,20 @@ fn the_known_and_doubt_flag_sets_hold_exactly_their_bits() {
     t.flags = known.iter().fold(0, |a, f| a | f) & !T_MEASUREMENT_AGE_UNKNOWN;
     assert!(accepted(&t));
     // The doubt set: every flag but the callsign conflict, the policy's `FP?` included.
-    assert_eq!(DOUBT_FLAGS, 0x7FFB);
+    assert_eq!(DOUBT_FLAGS, 0xFFFB);
     for bit in 0..16 {
         assert_eq!(
             doubt_tags_present(1 << bit),
-            (1u16 << bit) & 0x7FFB != 0,
+            (1u16 << bit) & 0xFFFB != 0,
             "bit {bit}"
         );
-        assert_eq!(DOUBT_FLAGS & (1 << bit) != 0, (1u16 << bit) & 0x7FFB != 0);
+        assert_eq!(DOUBT_FLAGS & (1 << bit) != 0, (1u16 << bit) & 0xFFFB != 0);
     }
     let mut b = text_new();
     doubt_tags_text(&mut b, !0, MEAS_OLD_S, false);
     assert_eq!(
         text_str(&b),
-        "CST OLD 30 OLD? UNC RADAR? MOV? ID? 2AC? FP? LQ GND GND? CI DUP"
+        "CST OLD 30 OLD? UNC RADAR? MOV? ID? 2AC? FP? LQ GND GND? CI RCAP DUP"
     );
 }
 
@@ -3724,6 +3724,29 @@ fn the_ca_inhibited_mark_is_a_tag_at_every_block_level_and_marks_only_named_addr
     let cols = targets_columns(&set);
     let marked: Vec<bool> = cols.flags.iter().map(|f| f & T_CA_INHIBITED != 0).collect();
     assert_eq!(marked, [true, false, true]);
+}
+
+// REQ: OA-CA-004
+#[test]
+fn the_radius_cap_mark_is_a_tag_the_shell_sets_and_a_target_cannot_carry() {
+    assert_eq!(T_R95_CLAMPED, 1 << 15);
+    assert_eq!(tags_aged(T_R95_CLAMPED, 0), "RCAP");
+    assert_eq!(tags_aged(T_CA_INHIBITED | T_R95_CLAMPED, 0), "CI RCAP");
+    assert!(doubt_tags_present(T_R95_CLAMPED));
+    assert!(is_tag_line("CST RCAP"));
+    let mut set = targets_new(8).unwrap();
+    let mut own = plain(ORD.0, ORD.1);
+    own.flags = T_R95_CLAMPED;
+    assert!(targets_push(&mut set, &own).is_err());
+    for addr in [0xA1, 0xA2, 0xA3] {
+        let mut t = plain(ORD.0, ORD.1);
+        t.addr = addr;
+        assert!(targets_push(&mut set, &t).is_ok());
+    }
+    assert_eq!(targets_mark(&mut set, &[0xA2], T_R95_CLAMPED), 1);
+    let cols = targets_columns(&set);
+    let marked: Vec<bool> = cols.flags.iter().map(|f| f & T_R95_CLAMPED != 0).collect();
+    assert_eq!(marked, [false, true, false]);
 }
 
 /// Draws `ts` through the full-block build and returns the frame's rows and counts.

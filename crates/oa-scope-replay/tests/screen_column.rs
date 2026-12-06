@@ -123,6 +123,7 @@ fn frame(move_first: bool) -> DisplayList {
         traffic_block_policies: None,
         probe: oa_display::core::safety::ProbeBanner::default(),
         ca_inhibited: &[],
+        ca_r95_clamped: &[],
     };
     let t = T0 + S;
     let store = store();

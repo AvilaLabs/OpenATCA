@@ -1504,6 +1504,8 @@ struct ProductCycleOutput {
     ca_presented: Vec<oa_ca::Alert>,
     /// Open pairs hidden by an explicit suppression: active, so listed, but never drawn.
     ca_suppressed_open: Vec<oa_ca::Alert>,
+    /// Addresses whose 95 % radius the cycle held to the cap (`RCAP` on the scope, OA-CA-004).
+    ca_clamped: Vec<u32>,
     ca_closed: Vec<oa_ca::Alert>,
     ca_altitude_lost: Vec<oa_ca::AltLost>,
     ca_suppressed: Vec<oa_safety::inhibit::Suppressed>,
@@ -1526,6 +1528,7 @@ struct ScopeRenderContext<'a> {
     tracks: &'a [ObservedTrack],
     ca_presented: &'a [oa_ca::Alert],
     ca_suppressed_open: &'a [oa_ca::Alert],
+    ca_clamped: &'a [u32],
     feeds: &'a [FeedStatus],
     traffic_block_policies: Option<&'a [oa_display::core::traffic::TrafficBlockPolicy]>,
     altitude_marks: &'a [BlockAlertMark],
@@ -4306,6 +4309,12 @@ fn run_frame_products(
         .filter(|alert| alert.flags & oa_ca::AF_SUPPRESSED != 0)
         .copied()
         .collect();
+    // A refused cycle loaded no rows: what is held is an earlier cycle's.
+    let ca_clamped: Vec<u32> = if ca.stats.cycles == 1 {
+        oa_ca::ca_clamped(&s.ca).collect()
+    } else {
+        Vec::new()
+    };
     let (ca_closed, ca_altitude_lost) = capture_ca_logs(s);
     let ca_suppressed = oa_safety::inhibit::suppressed_log(&s.inhibits).to_vec();
     let ca_suppressed_overflow = oa_safety::inhibit::suppressed_overflow(&s.inhibits);
@@ -4351,6 +4360,7 @@ fn run_frame_products(
         msaw,
         ca_presented,
         ca_suppressed_open,
+        ca_clamped,
         ca_closed,
         ca_altitude_lost,
         ca_suppressed,
@@ -4558,6 +4568,11 @@ fn build_scope(
             traffic_block_policies: context.traffic_block_policies,
             probe: s.probe_banner,
             ca_inhibited,
+            ca_r95_clamped: if context.include_surveillance {
+                context.ca_clamped
+            } else {
+                &[]
+            },
         }),
         context.ownership,
         marks.as_ref(),
@@ -5580,6 +5595,7 @@ fn surveillance_finish_with_policy(
         msaw,
         ca_presented,
         ca_suppressed_open,
+        ca_clamped,
         ca_closed,
         ca_altitude_lost,
         ca_suppressed,
@@ -5613,6 +5629,7 @@ fn surveillance_finish_with_policy(
             tracks: &tracks,
             ca_presented: &ca_presented,
             ca_suppressed_open: &ca_suppressed_open,
+            ca_clamped: &ca_clamped,
             feeds: &feeds,
             traffic_block_policies: traffic_block_policies.as_deref(),
             altitude_marks: &altitude_marks,
@@ -8840,6 +8857,46 @@ mod tests {
             surveillance_event(s, &event).expect("conflict position is admitted");
         }
         surveillance_finish(s, None).expect("conflict frame is rendered")
+    }
+
+    // A track whose 95 % radius is over the conflict alert cap is counted in the frame and its data
+    // block carries RCAP; the aircraft beside it, with a radius under the cap, does not.
+    // REQ: OA-CA-004
+    #[test]
+    fn a_track_held_to_the_radius_cap_is_counted_in_the_frame_and_tagged_on_its_block() {
+        let mut s = new_surveillance();
+        let mut last = None;
+        for second in 1..=4 {
+            let time = second * SECOND_NS;
+            surveillance_begin(&mut s, time).expect("begin scan");
+            for address in [0x123456, 0x123457] {
+                let mut event = position(time, time, address, u64::try_from(time).unwrap());
+                event.identity.flight_gufi = u128::from(address);
+                if let EventKind::Position {
+                    accuracy,
+                    latitude_e7,
+                    ..
+                } = &mut event.kind
+                {
+                    if address == 0x123456 {
+                        // A 1-sigma noise of 150 km: a 95 % radius far over the 100 km cap.
+                        accuracy.pos_sigma_mm = 150_000_000;
+                    }
+                    // Far apart, so neither has an alert: the mark is the track's, not the pair's.
+                    *latitude_e7 += if address == 0x123456 { 0 } else { 30_000_000 };
+                }
+                surveillance_event(&mut s, &event).expect("position is admitted");
+            }
+            last = Some(surveillance_finish(&mut s, None).expect("frame is rendered"));
+        }
+        let frame = last.expect("a frame");
+        assert_eq!(frame.ca_stats.r95_clamped, 1);
+        let tagged = surveillance_text_rows(&s)
+            .expect("text rows")
+            .iter()
+            .filter(|row| row.text.split(' ').any(|word| word == "RCAP"))
+            .count();
+        assert_eq!(tagged, 1);
     }
 
     // A track lost before the nets is input lost in that frame: the ledger reads it as doubt for the
@@ -17584,6 +17641,7 @@ mod tests {
                 tracks: &tracks,
                 ca_presented: &[],
                 ca_suppressed_open: &[],
+                ca_clamped: &[],
                 feeds: &[],
                 traffic_block_policies: None,
                 altitude_marks: &[],
@@ -17680,6 +17738,7 @@ mod tests {
                 tracks: &tracks,
                 ca_presented: &[],
                 ca_suppressed_open: &[],
+                ca_clamped: &[],
                 feeds: &[],
                 traffic_block_policies: None,
                 altitude_marks: &[],

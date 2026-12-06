@@ -1093,6 +1093,7 @@ fn safety_overlay_keeps_each_feed_outage_independent_of_track_freshness() {
         traffic_block_policies: None,
         probe: oa_display::core::safety::ProbeBanner::default(),
         ca_inhibited: &[],
+        ca_r95_clamped: &[],
     };
     replay_build_with_overlays(
         &mut replay,

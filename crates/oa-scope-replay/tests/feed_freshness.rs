@@ -107,6 +107,7 @@ fn render_feed_status(
             traffic_block_policies: None,
             probe: oa_display::core::safety::ProbeBanner::default(),
             ca_inhibited: &[],
+            ca_r95_clamped: &[],
         }),
         None,
     )
@@ -259,6 +260,7 @@ fn reserved_status_header_uses_compact_band_only_when_explicitly_enabled() {
             traffic_block_policies: None,
             probe: oa_display::core::safety::ProbeBanner::default(),
             ca_inhibited: &[],
+            ca_r95_clamped: &[],
         }),
         None,
     )

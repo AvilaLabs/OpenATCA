@@ -180,6 +180,10 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     pair candidates of a cycle p50 12,206 to 12,209.
   - The limit: a row whose radius is over 100 km is still held to 100 km and counted (`r95_clamped`): 55
     row-frames of that hour, the largest 144 km. A radius exactly at the cap is not.
+  - The mark: a row held to the cap carries `F_R95_CLAMPED` in the row the cycle holds, `ca_clamped` lists
+    those addresses (the count is `r95_clamped`, one per row-frame), and the scope shows `RCAP` in the tags
+    of that aircraft's data block, as it shows `CI` for a suppressed pair. The mark is no part of an
+    alert's flags or an altitude-loss event, so no alert changes.
 - **OA-CA-005** The vertical minimum is widened by a named constant (100 ft) for each aircraft whose
   track is coasting or uncertain; the alert carries the coasting, uncertain, radar-only and
   identity-unconfirmed flags of either track.
