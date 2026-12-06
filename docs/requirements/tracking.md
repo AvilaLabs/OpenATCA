@@ -1256,6 +1256,8 @@ This check is a library. No product binary runs it yet, and it never removes or 
     difference of those two samples over the step; the transversal acceleration is the change of that velocity from the
     step before (at a run's first step, to the step after) taken across the velocity. A row with no sample after it
     in its run is not scored.
+  - **Cost of R6.** The block also prints the number of aircraft pairs whose distance was computed, those within
+    a latitude band of 0.17 degrees of each other.
   - **Reports.** The non-tick rows of the primary track, each once. R5 uses the tracked scoring samples.
   - **R5.** The error vector (track minus truth) is split along and across the truth velocity. A direction (ahead,
     backward, right, left) holds when its component exceeds 555 m (3 NM service) or 926 m (5 NM); a series is at

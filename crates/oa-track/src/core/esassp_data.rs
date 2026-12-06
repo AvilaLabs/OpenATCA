@@ -167,8 +167,9 @@ pub struct Puc {
 pub struct DataItems {
     /// R5 at 926 m (5 NM service) and at 555 m (3 NM).
     pub corr: [Corr; 2],
-    /// R6 for the 5 NM and the 3 NM service.
+    /// R6 for the 5 NM and the 3 NM service, and the pairs whose distance was computed.
     pub prox: [Rms; 2],
+    pub prox_pairs: u64,
     /// R10: altitude reports, and those over [`ALT_TOL_FT`] from the reference.
     pub alt_valid: u64,
     pub alt_wrong: u64,
@@ -439,30 +440,32 @@ pub(crate) fn flight_corr(pts: &[&GridPt], fref: &FlightRef, corr: &mut [Corr; 2
 }
 
 /// R6 at one scoring time: `rows` is, per tracked aircraft, its truth position and the time of its
-/// latest report in the period. Adds to the sums of the two services.
-pub(crate) fn proximity(rows: &[(f64, f64, i64)], sums: &mut [SumSq; 2]) {
+/// latest report in the period. Adds to the sums of the two services and returns the number of
+/// pairs whose distance was computed (those inside the latitude band), the cost of the step.
+pub(crate) fn proximity(rows: &[(f64, f64, i64)], sums: &mut [SumSq; 2]) -> u64 {
+    let mut examined = 0;
     let mut by_lat: Vec<&(f64, f64, i64)> = rows.iter().collect();
     by_lat.sort_by(|a, b| oa_math::cmp_canon_f64(a.0, b.0).then(a.2.cmp(&b.2)));
     for (i, a) in by_lat.iter().enumerate() {
         let f = frame_new(a.0, a.1);
         for b in by_lat.iter().skip(i + 1) {
             // The band only skips pairs that are too far apart anyway; the distance tests below
-            // decide, so a pair at exactly the band's edge (about 18.9 km) is excluded either way.
+            // decide. A pair at exactly the band's edge is still examined (see the tests).
             if b.0 - a.0 > PROX_BAND_DEG {
                 break;
             }
+            examined += 1;
             let (e, n) = project(&f, b.0, b.1);
             let d = oa_math::hypot(e, n);
             let dt = a.2.abs_diff(b.2) as i64;
             for ((s, lim), mi) in sums.iter_mut().zip(PROX_M).zip(PROX_MI_NS) {
-                // `d < lim` against `d <= lim`: a distance of exactly the radius in float metres is
-                // not reachable from geodetic coordinates, so no test can tell them apart.
                 if d < lim && dt < mi / 2 {
                     s.add(dt as f64 / 1e9);
                 }
             }
         }
     }
+    examined
 }
 
 impl RowAcc {
@@ -529,6 +532,10 @@ impl DataItems {
                 )
             };
         }
+        s += &format!(
+            "    pairs examined for R6 (latitude band {PROX_BAND_DEG} degrees): {}\n",
+            self.prox_pairs
+        );
         for (p, name) in self.puc_alt.iter().zip(svc) {
             s += &puc_line(
                 "pressure altitude with correct value (R7)",
@@ -931,6 +938,62 @@ mod tests {
         out.flags[0] = 0;
         assert_eq!(row_alt(&out, 0), None);
         assert_eq!(row_alt(&out, 5), None);
+    }
+
+    fn prox_rows(rows: &[(f64, f64)]) -> (u64, [SumSq; 2]) {
+        let rows: Vec<(f64, f64, i64)> = rows.iter().map(|&(la, lo)| (la, lo, 0)).collect();
+        let mut sums = [SumSq::default(); 2];
+        (proximity(&rows, &mut sums), sums)
+    }
+
+    #[test]
+    fn a_pair_exactly_at_the_latitude_band_is_examined_and_one_past_it_is_not() {
+        // 0.0 and PROX_BAND_DEG differ by exactly the band (the first is zero).
+        let (n, _) = prox_rows(&[(0.0, 0.0), (PROX_BAND_DEG, 0.0), (0.4, 0.0)]);
+        assert_eq!(n, 1);
+        let (n, _) = prox_rows(&[(0.0, 0.0), (0.171875, 0.0)]);
+        assert_eq!(n, 0);
+        let (n, _) = prox_rows(&[(0.0, 0.0), (0.125, 0.0), (0.25, 0.0)]);
+        assert_eq!(n, 2);
+    }
+
+    /// The smallest longitude east of the origin on the equator whose projected distance is not
+    /// under `lim`, found by bisection over the bit patterns of the floats.
+    fn lon_reaching(lim: f64) -> f64 {
+        let f = frame_new(0.0, 0.0);
+        let d = |lon: f64| {
+            let (e, n) = project(&f, 0.0, lon);
+            oa_math::hypot(e, n)
+        };
+        let (mut lo, mut hi) = (0.05f64.to_bits(), 0.2f64.to_bits());
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if d(f64::from_bits(mid)) < lim {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        f64::from_bits(hi)
+    }
+
+    #[test]
+    fn a_pair_at_exactly_the_radius_is_not_within_it() {
+        for (k, lim) in PROX_M.into_iter().enumerate() {
+            let lon = lon_reaching(lim);
+            let f = frame_new(0.0, 0.0);
+            let (e, n) = project(&f, 0.0, lon);
+            // The search finds a point whose distance is the radius to the last bit.
+            assert_eq!(oa_math::hypot(e, n), lim);
+            let (_, sums) = prox_rows(&[(0.0, 0.0), (0.0, lon)]);
+            let counted: Vec<u64> = sums.iter().map(|s| s.rms().n).collect();
+            // Within the larger radius for the smaller service only, and never at the radius itself.
+            assert_eq!(
+                counted,
+                if k == 0 { vec![0, 0] } else { vec![1, 0] },
+                "{lim}"
+            );
+        }
     }
 
     #[test]

@@ -761,8 +761,9 @@ fn count_false_tracks(i: &Inputs, e: &mut Esassp) {
 }
 
 /// R6 over the whole run: at each scoring time, the latest report of each tracked aircraft.
-fn proximity_rms(i: &Inputs) -> [Rms; 2] {
+fn proximity_rms(i: &Inputs) -> ([Rms; 2], u64) {
     let mut prox = [SumSq::default(); 2];
+    let mut examined = 0;
     for group in i.grid.chunk_by(|a, b| a.t_ns == b.t_ns) {
         let rows: Vec<(f64, f64, i64)> = group
             .iter()
@@ -774,10 +775,10 @@ fn proximity_rms(i: &Inputs) -> [Rms; 2] {
                 Some((g.lat_deg, g.lon_deg, t))
             })
             .collect();
-        proximity(&rows, &mut prox);
+        examined += proximity(&rows, &mut prox);
     }
     let [a, b] = prox;
-    [a.rms(), b.rms()]
+    ([a.rms(), b.rms()], examined)
 }
 
 /// The ESASSP block of a run.
@@ -912,7 +913,7 @@ pub(crate) fn esassp_of(i: &Inputs) -> Esassp {
     let p = percentiles(rms);
     (e.rms_p50, e.rms_p95) = (p.p50, p.p95);
     row_acc.finish(&mut e.items);
-    e.items.prox = proximity_rms(i);
+    (e.items.prox, e.items.prox_pairs) = proximity_rms(i);
     for (k, ((_, mi), mut a)) in SERVICES.iter().zip(acc).enumerate() {
         if let Some(v) = e.items.puc_alt.get_mut(k) {
             *v = std::mem::take(&mut a.alt).finish(PUC_ALT_MIN);
