@@ -304,7 +304,11 @@ fn the_sector_config_is_one_file_named_once_and_a_bad_file_stops_the_run_by_line
         Some(&bad),
     )
     .unwrap_err();
-    assert_eq!(error, "sector config line 2: sector A is repeated");
+    assert!(
+        error.ends_with(": sector config line 2: sector A is repeated")
+            && error.starts_with(&bad.display().to_string()),
+        "{error}"
+    );
     cleanup(&[&bad, &input, &script], &output);
 }
 

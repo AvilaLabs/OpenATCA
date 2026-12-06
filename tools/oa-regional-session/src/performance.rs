@@ -40,7 +40,7 @@ pub fn load_performance(path: &Path) -> Result<PerformanceInputs, String> {
         return Err("performance manifest exceeds 64 KiB".into());
     }
     let bytes = read_limited(file, READ_LIMIT)?;
-    parse_performance_manifest(&bytes)
+    parse_performance_manifest(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn read_limited(file: File, limit: u64) -> Result<Vec<u8>, String> {
@@ -62,7 +62,12 @@ pub fn parse_performance_manifest(bytes: &[u8]) -> Result<PerformanceInputs, Str
     if bytes.len() > MAX_PERFORMANCE_MANIFEST_BYTES {
         return Err("performance manifest exceeds 64 KiB".into());
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "performance manifest is not UTF-8")?;
+    let text = std::str::from_utf8(bytes).map_err(|e| {
+        format!(
+            "performance manifest line {} is not UTF-8",
+            crate::input::utf8_error_line(bytes, &e)
+        )
+    })?;
     if !text.is_ascii() {
         return Err("performance manifest must be ASCII".into());
     }

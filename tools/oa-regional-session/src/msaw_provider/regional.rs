@@ -513,8 +513,12 @@ fn load_areas(
                 let path = Path::new(name);
                 let bytes = read_bounded(path, limits.max_gtm_polygon_bytes)?;
                 sources.push(evidence(RegionalSourceKind::GtmPolygon, path, &bytes, 0));
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| format!("{name}: polygon file is not UTF-8"))?;
+                let text = std::str::from_utf8(&bytes).map_err(|e| {
+                    format!(
+                        "{name}: line {} is not UTF-8",
+                        crate::input::utf8_error_line(&bytes, &e)
+                    )
+                })?;
                 let mut vertices = Vec::new();
                 for line in text.lines() {
                     let line = line.split('#').next().unwrap_or("").trim();
@@ -655,10 +659,15 @@ fn load_regional_config(
     sources: &mut Vec<RegionalSourceEvidence>,
 ) -> Result<(Settings, Vec<(Area, i32)>), String> {
     let config_bytes = read_bounded(&paths.config, limits.max_config_bytes)?;
-    let config_text = String::from_utf8(config_bytes.clone())
-        .map_err(|_| format!("{}: not UTF-8 text", paths.config.display()))?;
+    let config_text = std::str::from_utf8(&config_bytes).map_err(|e| {
+        format!(
+            "{}: line {} is not UTF-8",
+            paths.config.display(),
+            crate::input::utf8_error_line(&config_bytes, &e)
+        )
+    })?;
     let settings =
-        parse_config(&config_text).map_err(|e| format!("{}: {e}", paths.config.display()))?;
+        parse_config(config_text).map_err(|e| format!("{}: {e}", paths.config.display()))?;
     if settings.cifp_area_margin_nm.is_some() {
         return Err("cifp_area_margin_nm: the regional session has no clip area to widen; name the airports with cifp_airport lines".into());
     }

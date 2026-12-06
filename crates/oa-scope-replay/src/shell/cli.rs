@@ -605,8 +605,16 @@ pub fn read_position_profile(path: &std::path::Path) -> Result<PositionSettings,
     file.take(max + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| failed(&format!("read {}", path.display()), e))?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| CliError::Usage(format!("{} is not text", path.display())))?;
+    let text = std::str::from_utf8(&bytes).map_err(|e| {
+        let line = bytes
+            .get(..e.valid_up_to())
+            .unwrap_or(&bytes)
+            .iter()
+            .filter(|&&byte| byte == b'\n')
+            .count()
+            + 1;
+        CliError::Usage(format!("{}: line {line} is not UTF-8", path.display()))
+    })?;
     parse_position_profile(text).map_err(CliError::Usage)
 }
 

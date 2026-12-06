@@ -233,7 +233,12 @@ pub fn parse_config(bytes: &[u8]) -> Result<CrdaConfig, String> {
             bytes.len()
         ));
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "crda config is not text".to_owned())?;
+    let text = std::str::from_utf8(bytes).map_err(|e| {
+        format!(
+            "crda config line {}: not UTF-8",
+            crate::input::utf8_error_line(bytes, &e)
+        )
+    })?;
     let blank = PairSpec {
         approaches: [ApproachSpec {
             name: [0; 8],
