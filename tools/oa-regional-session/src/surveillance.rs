@@ -8860,11 +8860,16 @@ mod tests {
     }
 
     // A track whose 95 % radius is over the conflict alert cap is counted in the frame and its data
-    // block carries RCAP; the aircraft beside it, with a radius under the cap, does not.
+    // block carries RCAP; the aircraft beside it, with a radius under the cap, does not. The cap is
+    // set to 25 m for the test (the production cap is 100 km, which no report this small reaches):
+    // a report of 10 m noise gives a track of about 17 m, one of 50 m noise a track of about 43 m.
     // REQ: OA-CA-004
     #[test]
     fn a_track_held_to_the_radius_cap_is_counted_in_the_frame_and_tagged_on_its_block() {
         let mut s = new_surveillance();
+        let mut config = regional_ca_config(s.profile, None);
+        config.r95_cap_m = 25.0;
+        s.ca = oa_ca::ca_new(&config).expect("conflict alert state");
         let mut last = None;
         for second in 1..=4 {
             let time = second * SECOND_NS;
@@ -8879,8 +8884,7 @@ mod tests {
                 } = &mut event.kind
                 {
                     if address == 0x123456 {
-                        // A 1-sigma noise of 150 km: a 95 % radius far over the 100 km cap.
-                        accuracy.pos_sigma_mm = 150_000_000;
+                        accuracy.pos_sigma_mm = 50_000;
                     }
                     // Far apart, so neither has an alert: the mark is the track's, not the pair's.
                     *latitude_e7 += if address == 0x123456 { 0 } else { 30_000_000 };
