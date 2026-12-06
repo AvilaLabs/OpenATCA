@@ -178,7 +178,7 @@ pub fn run_clip_probed(
     nuisance.scan_losses(nuisance.last_ns + JUDGE_LAG_NS + SECOND_NS);
     Ok((
         report,
-        nuisance.loss_and_near_list(),
+        nuisance.alert_list(),
         nuisance.probe_text().to_string(),
         nuisance.loss_events(),
     ))
@@ -385,6 +385,10 @@ struct CaEpisode {
     /// pair was not both recorded with altitudes then.
     dz_ft: f64,
     h_m: f64,
+    /// The first second of the alert's window at which the pair was in loss, and how many seconds
+    /// in loss fell between the alert's first and last cycle (OA-CA-065).
+    loss_first_ns: i64,
+    loss_open_s: u32,
 }
 
 impl CaEpisode {
@@ -723,6 +727,8 @@ impl Nuisance {
             terminal: false,
             dz_ft: f64::NAN,
             h_m: f64::NAN,
+            loss_first_ns: i64::MAX,
+            loss_open_s: 0,
         });
         let index = self.ca.len() - 1;
         self.ca_index.insert(key, index);
@@ -851,6 +857,12 @@ impl Nuisance {
                     episode.verified_samples = episode.verified_samples.saturating_add(1);
                     episode.loss |= loss;
                     episode.near |= near;
+                    if loss {
+                        episode.loss_first_ns = episode.loss_first_ns.min(time_ns);
+                        if time_ns <= episode.end_ns {
+                            episode.loss_open_s = episode.loss_open_s.saturating_add(1);
+                        }
+                    }
                 }
             }
             let done = episode.judged_until().is_some_and(|u| episode.next_ns > u);
@@ -913,35 +925,40 @@ impl Nuisance {
         self.sample_msaw(self.last_ns);
     }
 
-    /// One line per alert judged loss or near, for comparing two runs alert by alert: the two
-    /// addresses in hex, the first and last cycle in conflict (Unix s), the class, the flags, and the recorded altitude
-    /// difference (ft) and distance (m) at the first second (empty if not recorded then).
-    /// Call after [`Nuisance::report`].
-    pub fn loss_and_near_list(&self) -> String {
-        let mut out = String::from("addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\n");
-        for e in &self.ca {
-            let class = e.class();
-            if matches!(class, CaClass::Loss | CaClass::Near) {
-                out.push_str(&format!(
-                    "{:06x}\t{:06x}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                    e.pair.0,
-                    e.pair.1,
-                    e.start_ns / SECOND_NS,
-                    e.end_ns / SECOND_NS,
-                    class.name(),
-                    e.flags,
-                    if e.dz_ft.is_nan() {
-                        String::new()
-                    } else {
-                        format!("{:.0}", e.dz_ft)
-                    },
-                    if e.h_m.is_nan() {
-                        String::new()
-                    } else {
-                        format!("{:.0}", e.h_m)
-                    }
-                ));
+    /// One line per alert, for comparing two runs alert by alert: the two addresses in hex, the
+    /// first and last cycle in conflict (Unix s), the class, the flags, the recorded altitude
+    /// difference (ft) and distance (m) at the first second (empty if not recorded then), the first
+    /// second of the window at which the pair was in loss (empty if never), and the seconds in
+    /// loss between the first and last cycle. Call after [`Nuisance::report`].
+    pub fn alert_list(&self) -> String {
+        let mut out = String::from(
+            "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\tloss_first_s\tloss_open_s\n",
+        );
+        let number = |v: f64| {
+            if v.is_nan() {
+                String::new()
+            } else {
+                format!("{v:.0}")
             }
+        };
+        for e in &self.ca {
+            out.push_str(&format!(
+                "{:06x}\t{:06x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                e.pair.0,
+                e.pair.1,
+                e.start_ns / SECOND_NS,
+                e.end_ns / SECOND_NS,
+                e.class().name(),
+                e.flags,
+                number(e.dz_ft),
+                number(e.h_m),
+                if e.loss_first_ns == i64::MAX {
+                    String::new()
+                } else {
+                    (e.loss_first_ns / SECOND_NS).to_string()
+                },
+                e.loss_open_s
+            ));
         }
         out
     }
