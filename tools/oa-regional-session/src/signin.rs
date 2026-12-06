@@ -354,8 +354,20 @@ pub struct SignInSession {
     sha256: [u8; 32],
     names: Vec<ControllerName>,
     held: [Option<ControllerName>; POSITIONS],
-    /// The scope's settings when the first command came: the position's own.
+    /// The scope's settings when the session was set up: the position's own.
     own: Option<Preferences>,
+    /// The view the scope started with, range exact: what a controller with no saved range or
+    /// centre, and every position after a sign-out, gets back.
+    own_view: Option<ViewNow>,
+}
+
+/// The scope's view: centre in 1e-7 degrees and range in nautical miles.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewNow {
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+    pub range_nm: f64,
 }
 
 impl SignInSession {
@@ -365,7 +377,14 @@ impl SignInSession {
             names: registry.names.clone(),
             held: [None; POSITIONS],
             own: None,
+            own_view: None,
         }
+    }
+
+    /// Notes the scope as it starts: the position's own settings, before any command changes them.
+    pub(crate) fn set_own(&mut self, prefs: Preferences, view: ViewNow) {
+        self.own = Some(prefs);
+        self.own_view = Some(view);
     }
 
     pub fn config_sha256(&self) -> [u8; 32] {
@@ -430,6 +449,16 @@ struct Plan {
     saved: Option<Preferences>,
     not_applied: Vec<&'static str>,
     brightness_pct: Option<u8>,
+    view: ViewGoal,
+}
+
+/// The view and profile the scope is to have after a command.
+// A7.2: cold struct, size guard waived; one per command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ViewGoal {
+    pub view: ViewNow,
+    /// A viewing profile to switch to, only when the scope can follow one.
+    pub profile: Option<(u16, u16)>,
 }
 
 fn unit_slot(unit: u64) -> Result<usize, String> {
@@ -440,17 +469,17 @@ fn unit_slot(unit: u64) -> Result<usize, String> {
         .ok_or_else(|| "the position must be unit 1 or 2".to_owned())
 }
 
-/// The settings `restore` holds that the running scope (`current`) cannot take.
-fn not_applied(restore: &Preferences, current: &Preferences) -> Vec<&'static str> {
+/// The settings `restore` holds that the running scope cannot take. Brightness, range and centre
+/// can always be changed; a viewing profile only while `profile_live` (every text row of the scope
+/// follows one).
+fn not_applied(
+    restore: &Preferences,
+    current: &Preferences,
+    profile_live: bool,
+) -> Vec<&'static str> {
     let mut out = Vec::new();
-    if restore.profile.is_some() && restore.profile != current.profile {
+    if restore.profile.is_some() && restore.profile != current.profile && !profile_live {
         out.push("PROFILE");
-    }
-    if restore.range_nm.is_some() && restore.range_nm != current.range_nm {
-        out.push("RANGE");
-    }
-    if restore.centre.is_some() && restore.centre != current.centre {
-        out.push("CENTRE");
     }
     out
 }
@@ -458,6 +487,8 @@ fn not_applied(restore: &Preferences, current: &Preferences) -> Vec<&'static str
 fn plan(
     session: &SignInSession,
     current: &Preferences,
+    now: ViewNow,
+    profile_live: bool,
     cmd: &SignInCommand,
 ) -> Result<Plan, String> {
     let slot = unit_slot(cmd.principal)?;
@@ -534,8 +565,24 @@ fn plan(
     });
     let not_applied = restore
         .as_ref()
-        .map(|prefs| not_applied(prefs, current))
+        .map(|prefs| not_applied(prefs, current, profile_live))
         .unwrap_or_default();
+    // The view the scope has after: the restored range and centre, else the position's own.
+    let own_view = session.own_view.unwrap_or(now);
+    let view = ViewNow {
+        lat_e7: restore
+            .and_then(|prefs| prefs.centre)
+            .map_or(own_view.lat_e7, |c| c.0),
+        lon_e7: restore
+            .and_then(|prefs| prefs.centre)
+            .map_or(own_view.lon_e7, |c| c.1),
+        range_nm: restore
+            .and_then(|prefs| prefs.range_nm)
+            .map_or(own_view.range_nm, f64::from),
+    };
+    let profile = restore
+        .and_then(|prefs| prefs.profile)
+        .filter(|_| profile_live);
     Ok(Plan {
         held,
         own,
@@ -544,6 +591,7 @@ fn plan(
         saved,
         not_applied,
         brightness_pct,
+        view: ViewGoal { view, profile },
     })
 }
 
@@ -576,6 +624,11 @@ fn audit_event(
                 },
                 plan.brightness_pct
                     .map_or_else(|| "none".to_owned(), |pct| pct.to_string()),
+            );
+            let _ = writeln!(
+                details,
+                "view\trange {} centre {}/{}",
+                plan.view.view.range_nm, plan.view.view.lat_e7, plan.view.view.lon_e7
             );
             if let SignInRequest::SignIn { restore, .. } | SignInRequest::Relief { restore, .. } =
                 &cmd.request
@@ -617,10 +670,11 @@ fn audit_event(
 pub(crate) struct Taken {
     pub receipt: SignInReceipt,
     pub brightness_pct: Option<u8>,
+    pub view: ViewGoal,
 }
 
-/// Runs one sign-in, sign-out or relief. `current` is the scope's settings now and `clock_ns` the
-/// session clock (a command may not be dated before it). Refusals in order: principal or time not
+/// Runs one sign-in, sign-out or relief. `scope` is the scope's settings now, its view now and
+/// whether it can switch a viewing profile, and `clock_ns` the session clock (a command may not be dated before it). Refusals in order: principal or time not
 /// positive and not a local unit, principal not allowed, a time in a sealed window (not audited:
 /// there is no role to record or no chain to record on); then, each audited as refused, no
 /// registry given, a time before the session clock, and the command's own (an unknown controller,
@@ -628,7 +682,7 @@ pub(crate) struct Taken {
 /// it is on the chain does the state change.
 pub(crate) fn run(
     session: &mut Option<Box<SignInSession>>,
-    current: &Preferences,
+    scope: (&Preferences, ViewNow, bool),
     clock_ns: Option<i64>,
     audit: &mut AlertControlAudit,
     cmd: &SignInCommand,
@@ -652,7 +706,7 @@ pub(crate) fn run(
         Some(_) if clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
             Err("the command is dated before the session clock".to_owned())
         }
-        Some(live) => plan(live, current, cmd),
+        Some(live) => plan(live, scope.0, scope.1, scope.2, cmd),
     };
     let event = audit_event(cmd, time_ns, role, outcome.as_ref().map_err(String::as_str))
         .map_err(refuse)?;
@@ -667,6 +721,7 @@ pub(crate) fn run(
                     }
                     Ok(Taken {
                         brightness_pct: plan.brightness_pct,
+                        view: plan.view,
                         receipt: SignInReceipt {
                             audit_sequence: receipt.sequence(),
                             outgoing: plan.outgoing,

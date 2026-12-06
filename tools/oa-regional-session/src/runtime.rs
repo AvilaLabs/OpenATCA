@@ -2474,7 +2474,13 @@ pub fn regional_enable_signin(
     if runtime.signin.is_some() {
         return Err("controller registry is already set".into());
     }
-    runtime.signin = Some(Box::new(crate::signin::SignInSession::new(registry)));
+    let mut session = crate::signin::SignInSession::new(registry);
+    // The position's own settings are those the scope starts with, noted before any command.
+    session.set_own(
+        regional_current_preferences(runtime),
+        surveillance_view_now(&runtime.surveillance),
+    );
+    runtime.signin = Some(Box::new(session));
     Ok(())
 }
 
@@ -2526,8 +2532,16 @@ pub fn regional_signin(
         return Err(refusal("no audit chain for this session"));
     };
     let current = regional_current_preferences(runtime);
+    let now = surveillance_view_now(&runtime.surveillance);
+    let profile_live = surveillance::surveillance_profile_live();
     let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
-    let result = crate::signin::run(&mut runtime.signin, &current, clock, &mut audit, command);
+    let result = crate::signin::run(
+        &mut runtime.signin,
+        (&current, now, profile_live),
+        clock,
+        &mut audit,
+        command,
+    );
     runtime.entry_audit = Some(audit);
     let taken = result?;
     // The record is on the chain; the brightness follows it. A value the display would refuse
@@ -2541,7 +2555,85 @@ pub fn regional_signin(
         });
     }
     runtime.profile.surveillance.brightness_pct = taken.brightness_pct;
+    // The range, centre and profile follow the brightness, each only when it is not already so.
+    let goal = taken.view;
+    let resolved = crate::liveview::Resolved {
+        range_nm: (goal.view.range_nm != now.range_nm).then_some(goal.view.range_nm),
+        centre: ((goal.view.lat_e7, goal.view.lon_e7) != (now.lat_e7, now.lon_e7))
+            .then_some((goal.view.lat_e7, goal.view.lon_e7)),
+        profile: goal.profile.filter(|p| Some(*p) != current.profile),
+    };
+    if let Err(reason) = apply_view(runtime, &resolved) {
+        return Err(SignInRefusal {
+            reason: format!("view refused after the record: {reason}"),
+            audited: true,
+        });
+    }
     Ok(taken.receipt)
+}
+
+/// The scope's view now, as sign-in keeps it.
+fn surveillance_view_now(s: &surveillance::Surveillance) -> crate::signin::ViewNow {
+    let (lat_e7, lon_e7, range_nm) = surveillance::surveillance_view(s);
+    crate::signin::ViewNow {
+        lat_e7,
+        lon_e7,
+        range_nm,
+    }
+}
+
+/// Takes one range, centre or viewing profile command on the session's entry chain, then gives the
+/// scope the view it calls for from the next frame. Refused, unaudited, when the session keeps no
+/// chain. See [`crate::liveview`].
+pub fn regional_view(
+    runtime: &mut RegionalRuntime,
+    command: &crate::liveview::ViewCommand,
+) -> Result<crate::liveview::ViewReceipt, crate::liveview::ViewRefusal> {
+    use crate::liveview::ViewRefusal;
+    if runtime.failed {
+        return Err(ViewRefusal {
+            reason: "session failed; reconstruct before a view change".to_owned(),
+            audited: false,
+        });
+    }
+    let Some(mut audit) = runtime.entry_audit.take() else {
+        return Err(ViewRefusal {
+            reason: "no audit chain for this session".to_owned(),
+            audited: false,
+        });
+    };
+    let outcome = surveillance::surveillance_resolve_view(&runtime.surveillance, &command.request);
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let result = crate::liveview::run(outcome, clock, &mut audit, command);
+    runtime.entry_audit = Some(audit);
+    let receipt = result?;
+    // The record is on the chain; the view follows it. `surveillance_resolve_view` made the same
+    // view the display is asked for here, so it cannot be refused now.
+    let applied = apply_view(runtime, &receipt.resolved);
+    applied.map_err(|reason| ViewRefusal {
+        reason: format!("view refused after the record: {reason}"),
+        audited: true,
+    })?;
+    Ok(receipt)
+}
+
+/// Gives the scope the range, centre and profile of a resolved view command.
+fn apply_view(
+    runtime: &mut RegionalRuntime,
+    resolved: &crate::liveview::Resolved,
+) -> Result<(), String> {
+    if resolved.range_nm.is_some() || resolved.centre.is_some() {
+        let (lat, lon, range) = surveillance::surveillance_view(&runtime.surveillance);
+        let (lat, lon) = resolved.centre.unwrap_or((lat, lon));
+        let range = resolved.range_nm.unwrap_or(range);
+        surveillance::surveillance_set_view(&mut runtime.surveillance, lat, lon, range)?;
+    }
+    if let Some((pitch_um, distance_mm)) = resolved.profile {
+        surveillance::surveillance_set_profile(&mut runtime.surveillance, pitch_um, distance_mm)?;
+        runtime.profile.surveillance.pitch_um = Some(pitch_um);
+        runtime.profile.surveillance.distance_mm = Some(distance_mm);
+    }
+    Ok(())
 }
 
 /// Gives the session its converging-runway ghosts from the caller's config (OA-DSP-130). Without

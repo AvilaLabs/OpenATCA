@@ -661,6 +661,109 @@ pub fn replay_set_position(
     Ok(())
 }
 
+/// Makes the view again about a new centre and range, between two frames: the layers, ranges and
+/// diagnostics, the screen and the top inset are kept. Every layer is built from the view each
+/// frame and the cached background is keyed on it, so the next frame is drawn whole at the new
+/// view. Refused, with nothing changed, when the projection cannot be made.
+pub fn replay_set_view(
+    r: &mut Replay,
+    centre_lat_e7: i32,
+    centre_lon_e7: i32,
+    range_nm: f64,
+) -> Result<(), ReplayError> {
+    let mut view = view_new_with_top_inset(
+        centre_lat_e7,
+        centre_lon_e7,
+        range_nm,
+        r.cfg.width,
+        r.cfg.height,
+        r.view.proj.top_inset,
+    )?;
+    view.layers = r.view.layers;
+    view.fix_max_nm = r.view.fix_max_nm;
+    view.terminal_wpt_max_nm = r.view.terminal_wpt_max_nm;
+    view.runway_max_nm = r.view.runway_max_nm;
+    view.non_ifr_airport_max_nm = r.view.non_ifr_airport_max_nm;
+    view.minor_navaid_max_nm = r.view.minor_navaid_max_nm;
+    view.label_max_nm = r.view.label_max_nm;
+    view.major_label_max_nm = r.view.major_label_max_nm;
+    view.diagnostics = r.view.diagnostics;
+    r.view = view;
+    r.cfg.centre_lat_e7 = centre_lat_e7;
+    r.cfg.centre_lon_e7 = centre_lon_e7;
+    r.cfg.range_nm = range_nm;
+    Ok(())
+}
+
+/// Why a fix name gives no centre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixError {
+    /// The adaptation has no point with that identifier.
+    Unknown,
+    /// More than one point of that name, at this many distinct positions.
+    Ambiguous(usize),
+}
+
+/// The position of the point the adaptation names `ident`: a fix, navaid or airport, not a runway
+/// end or localizer (those carry an airport). Several rows of one name at one place (a VOR and its
+/// DME) are that place; rows of one name at different places are ambiguous and give none.
+pub fn replay_fix_position(r: &Replay, ident: &str) -> Result<(i32, i32), FixError> {
+    use oa_airspace::core::model::{at, point_key, PointIx};
+    let m = &r.model;
+    let name_at = |row: usize| -> Option<&str> {
+        point_key(m, PointIx::new(u32::try_from(row).ok()?)).map(|key| key.ident)
+    };
+    let (mut lo, mut hi) = (0usize, m.points.kind.len());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if name_at(mid).is_some_and(|name| name < ident) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let mut places: Vec<(i32, i32)> = Vec::new();
+    let mut row = lo;
+    while name_at(row) == Some(ident) {
+        let key = u32::try_from(row)
+            .ok()
+            .and_then(|ix| point_key(m, PointIx::new(ix)));
+        if key.is_some_and(|key| key.scope.is_empty()) {
+            let lat = at(&m.points.lat, u32::try_from(row).unwrap_or(u32::MAX));
+            let lon = at(&m.points.lon, u32::try_from(row).unwrap_or(u32::MAX));
+            if let Some(place) = lat.zip(lon) {
+                if !places.contains(&place) {
+                    places.push(place);
+                }
+            }
+        }
+        row += 1;
+    }
+    match places.as_slice() {
+        [] => Err(FixError::Unknown),
+        [place] => Ok(*place),
+        many => Err(FixError::Ambiguous(many.len())),
+    }
+}
+
+/// The centre `north_cnm` and `east_cnm` hundredths of a nautical mile from the view's centre,
+/// measured on the ellipsoid, as latitude and longitude in 1e-7 degrees. `None` when the offset
+/// leaves the map.
+pub fn replay_offset_centre(r: &Replay, north_cnm: i32, east_cnm: i32) -> Option<(i32, i32)> {
+    let proj = &r.view.proj;
+    let frame = oa_geo::aeqd::frame_new(
+        f64::from(proj.centre_lat_e7) * 1e-7,
+        f64::from(proj.centre_lon_e7) * 1e-7,
+    );
+    let metres = |cnm: i32| f64::from(cnm) * 0.01 * oa_display::core::project::NM_M;
+    let (lat, lon) = oa_geo::aeqd::unproject(&frame, metres(east_cnm), metres(north_cnm))?;
+    let e7 = |degrees: f64, limit: i32| -> Option<i32> {
+        let value = oa_ieee::round(degrees * 1e7);
+        (value.abs() <= f64::from(limit)).then_some(value as i32)
+    };
+    Some((e7(lat, 900_000_000)?, e7(lon, 1_800_000_000)?))
+}
+
 /// Draws the coast list and the status area when the replay has them, on the furniture layer, and
 /// notes the text rows they took. Without furniture nothing is drawn and no rows are noted.
 fn draw_furniture(

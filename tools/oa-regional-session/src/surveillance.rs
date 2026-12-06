@@ -8039,6 +8039,151 @@ pub(crate) fn surveillance_set_brightness(
     Ok(())
 }
 
+/// The view the scope draws now: the centre as latitude and longitude in 1e-7 degrees, and the
+/// range in nautical miles.
+pub(crate) fn surveillance_view(s: &Surveillance) -> (i32, i32, f64) {
+    let proj = &s.scope.view.proj;
+    (proj.centre_lat_e7, proj.centre_lon_e7, proj.range_nm)
+}
+
+/// Gives the scope a new centre and range between two frames. Every layer is built from the view
+/// at the next frame (the map, targets, blocks, leader lines, alert marks and tools), the lists
+/// stand where they stood, and the cached background is redrawn because its key holds the view.
+/// Refused, with nothing changed, when the display cannot make the view.
+pub(crate) fn surveillance_set_view(
+    s: &mut Surveillance,
+    centre_lat_e7: i32,
+    centre_lon_e7: i32,
+    range_nm: f64,
+) -> Result<(), String> {
+    oa_scope_replay::frame::replay_set_view(&mut s.scope, centre_lat_e7, centre_lon_e7, range_nm)
+        .map_err(err)?;
+    if s.profile.fixes_to_view_range {
+        s.scope.view.fix_max_nm = s.scope.view.proj.range_nm;
+    }
+    Ok(())
+}
+
+/// The position of the fix, navaid or airport the adaptation names `ident`, as an error naming why
+/// when it gives none.
+pub(crate) fn surveillance_fix_position(
+    s: &Surveillance,
+    ident: &str,
+) -> Result<(i32, i32), String> {
+    use oa_scope_replay::frame::FixError;
+    oa_scope_replay::frame::replay_fix_position(&s.scope, ident).map_err(|why| match why {
+        FixError::Unknown => format!("{ident} is not a point of the adaptation"),
+        FixError::Ambiguous(places) => {
+            format!("{ident} names {places} different points of the adaptation")
+        }
+    })
+}
+
+/// The centre `north_cnm` and `east_cnm` hundredths of a nautical mile from the scope's centre.
+pub(crate) fn surveillance_offset_centre(
+    s: &Surveillance,
+    north_cnm: i32,
+    east_cnm: i32,
+) -> Result<(i32, i32), String> {
+    oa_scope_replay::frame::replay_offset_centre(&s.scope, north_cnm, east_cnm)
+        .ok_or_else(|| "the offset leaves the map".to_owned())
+}
+
+/// Checks a viewing profile switch: the values are the display's, and every row of the scope
+/// follows a profile (see `PROFILE_ROWS`). The reason, when it cannot be taken.
+pub(crate) fn surveillance_check_profile(
+    s: &Surveillance,
+    pitch_um: u16,
+    distance_mm: u16,
+) -> Result<(), String> {
+    let profile = SurveillanceProfile {
+        pitch_um: Some(pitch_um),
+        distance_mm: Some(distance_mm),
+        ..s.profile
+    };
+    traffic_style_for(profile)?;
+    refuse_unsupported_viewing_profile(&profile)
+}
+
+/// Switches the viewing profile between two frames: the data blocks follow it from the next frame.
+/// Refused as [`surveillance_check_profile`] does, with nothing changed.
+pub(crate) fn surveillance_set_profile(
+    s: &mut Surveillance,
+    pitch_um: u16,
+    distance_mm: u16,
+) -> Result<(), String> {
+    surveillance_check_profile(s, pitch_um, distance_mm)?;
+    let profile = SurveillanceProfile {
+        pitch_um: Some(pitch_um),
+        distance_mm: Some(distance_mm),
+        ..s.profile
+    };
+    s.scope.cfg.style = traffic_style_for(profile)?;
+    s.profile = profile;
+    Ok(())
+}
+
+/// What a view command comes to on the scope as it is: the range and centre to give it, or the
+/// reason it cannot be taken. Nothing changes; the view the display would make is checked here,
+/// so the change that follows the audit record cannot be refused.
+pub(crate) fn surveillance_resolve_view(
+    s: &Surveillance,
+    request: &crate::liveview::ViewRequest,
+) -> Result<crate::liveview::Resolved, String> {
+    use crate::liveview::{check_offset, check_range, step_range, Resolved, ViewRequest};
+    let (lat_now, lon_now, range_now) = surveillance_view(s);
+    let mut resolved = Resolved {
+        range_nm: None,
+        centre: None,
+        profile: None,
+    };
+    match *request {
+        ViewRequest::Range { nm } => resolved.range_nm = Some(f64::from(check_range(nm)?)),
+        ViewRequest::RangeStep { inward } => {
+            resolved.range_nm = Some(f64::from(step_range(range_now, inward)?))
+        }
+        ViewRequest::Centre { lat_e7, lon_e7 } => resolved.centre = Some((lat_e7, lon_e7)),
+        ViewRequest::CentreFix { ident } => {
+            let name = crate::sectors::name_text(&ident);
+            resolved.centre = Some(surveillance_fix_position(s, &name)?);
+        }
+        ViewRequest::CentreBy {
+            north_cnm,
+            east_cnm,
+        } => {
+            check_offset(north_cnm, east_cnm)?;
+            resolved.centre = Some(surveillance_offset_centre(s, north_cnm, east_cnm)?);
+        }
+        ViewRequest::Profile {
+            pitch_um,
+            distance_mm,
+        } => {
+            surveillance_check_profile(s, pitch_um, distance_mm)?;
+            resolved.profile = Some((pitch_um, distance_mm));
+        }
+    }
+    if resolved.profile.is_none() {
+        let (lat, lon) = resolved.centre.unwrap_or((lat_now, lon_now));
+        let range = resolved.range_nm.unwrap_or(range_now);
+        let proj = &s.scope.view.proj;
+        oa_display::core::project::projection_new(
+            lat,
+            lon,
+            range,
+            proj.width,
+            proj.height,
+            proj.top_inset,
+        )
+        .map_err(|e| format!("the display refuses that view: {e:?}"))?;
+    }
+    Ok(resolved)
+}
+
+/// Whether the scope can switch its viewing profile: every text row follows one.
+pub(crate) fn surveillance_profile_live() -> bool {
+    rows_not_following_profile().is_empty()
+}
+
 /// Sets the ownership line the next control redraw draws; none removes it.
 pub(crate) fn surveillance_set_ownership(s: &mut Surveillance, ownership: Option<OwnershipLine>) {
     s.ownership = ownership;
@@ -9400,6 +9545,270 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The pixels of an empty frame of the session's scope as it is: the map, the rings, the
+    /// legend and every layer built from the view.
+    fn empty_frame_pixels(s: &mut Surveillance) -> (Vec<u8>, oa_display::core::scene::SceneStats) {
+        let rows = oa_scope_replay::rows::RowStore::default();
+        let calls = oa_scope_replay::rows::Callsigns::default();
+        let info = oa_scope_replay::frame::replay_build(
+            &mut s.scope,
+            &rows,
+            &calls,
+            1_800_000_000_000_000_000,
+            "view",
+        )
+        .expect("display list");
+        oa_scope_replay::frame::replay_raster(&mut s.scope).expect("pixels");
+        (s.scope.buf.clone(), info.scene)
+    }
+
+    // Derivation: a scope started at a view and one started at 180 NM and then given that view
+    // hold the same view and draw the same scene and the same pixels, after a frame was drawn at
+    // the old view first (so a cached background had to be given up). The views are the shortest
+    // range, the longest, a centre moved to another place, and 180 again after them. The detailed
+    // profile follows the range with its fix limit, as a run started there does.
+    // REQ: OA-DSP-133
+    #[test]
+    fn a_scope_given_a_view_draws_what_a_scope_started_there_draws() {
+        let start = SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm: 180.0,
+        };
+        let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
+        profile.map_layers = crate::cli::RegionalReviewView::ZauDetailed.map_layers();
+        profile.fixes_to_view_range = true;
+        let mut moved =
+            surveillance_new_with_profile(review_map_model(), start, profile).expect("runtime");
+        let _ = empty_frame_pixels(&mut moved);
+        for (lat, lon, range) in [
+            (410_000_000, -870_000_000, 1.0),
+            (410_000_000, -870_000_000, 1000.0),
+            (411_000_000, -869_000_000, 20.0),
+            (410_000_000, -870_000_000, 180.0),
+        ] {
+            surveillance_set_view(&mut moved, lat, lon, range).expect("view");
+            let cfg = SurveillanceConfig {
+                centre_lat_e7: lat,
+                centre_lon_e7: lon,
+                range_nm: range,
+            };
+            let mut fresh = surveillance_new_with_profile(review_map_model(), cfg, profile)
+                .expect("runtime at the view");
+            assert_eq!(moved.scope.view, fresh.scope.view, "view at {range}");
+            assert_eq!(moved.scope.view.fix_max_nm, range);
+            assert_eq!(surveillance_view(&moved), (lat, lon, range));
+            let (moved_pixels, moved_scene) = empty_frame_pixels(&mut moved);
+            let (fresh_pixels, fresh_scene) = empty_frame_pixels(&mut fresh);
+            assert_eq!(moved_scene, fresh_scene, "scene at {range}");
+            assert!(moved_pixels == fresh_pixels, "pixels at {range}");
+        }
+    }
+
+    // Derivation: a view the display cannot make (a range of 0.01 NM, a pole, a latitude past
+    // 90 degrees, a range over 20000 NM) is refused with the view as it was; the check the
+    // command makes before its record is the same refusal.
+    // REQ: OA-DSP-133
+    #[test]
+    fn a_view_the_display_cannot_make_changes_nothing() {
+        let start = SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm: 180.0,
+        };
+        let mut s = surveillance_new(review_map_model(), start).expect("runtime");
+        let before = s.scope.view;
+        for (lat, lon, range) in [
+            (410_000_000, -870_000_000, 0.01),
+            (900_000_000, 0, 50.0),
+            (910_000_000, 0, 50.0),
+            (410_000_000, 1_900_000_000, 50.0),
+            (410_000_000, -870_000_000, 20_001.0),
+            (410_000_000, -870_000_000, f64::NAN),
+        ] {
+            assert!(surveillance_set_view(&mut s, lat, lon, range).is_err());
+            assert_eq!(s.scope.view, before);
+            assert_eq!(surveillance_view(&s), (410_000_000, -870_000_000, 180.0));
+        }
+    }
+
+    // Derivation: FIXA and FIXB are the synthetic adaptation's two fixes, found by name; a name
+    // the adaptation lacks, a lower case name and the empty name give none. A third point of the
+    // name FIXB at another place makes that name ambiguous (two places), while one at the same
+    // place (a navaid and its DME) is that place; an airport's runway end carries its airport and
+    // is never a fix. The offset of nothing is the centre; 60 NM north is 1 degree less the
+    // sphere's small difference; 60 NM east at 41 degrees is about 1.3 degrees of longitude and the
+    // great circle that way bends 0.008 degrees south;
+    // 2000 NM north of 41 degrees is a latitude in the 70s.
+    // REQ: OA-DSP-133
+    #[test]
+    fn a_fix_is_found_by_name_and_an_offset_is_measured_from_the_centre() {
+        let start = SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm: 180.0,
+        };
+        let s = surveillance_new(crate::cli::synthetic_model().expect("model"), start)
+            .expect("runtime");
+        assert_eq!(
+            surveillance_fix_position(&s, "FIXA"),
+            Ok((410_000_000, -870_000_000))
+        );
+        assert_eq!(
+            surveillance_fix_position(&s, "FIXB"),
+            Ok((410_000_000, -850_000_000))
+        );
+        for name in ["FIXC", "fixa", "", "FIX"] {
+            assert!(
+                surveillance_fix_position(&s, name)
+                    .unwrap_err()
+                    .contains("is not a point of the adaptation"),
+                "{name}"
+            );
+        }
+        use oa_airspace::core::model::{self, point_kind};
+        let mut model = crate::cli::synthetic_model().expect("model");
+        let mut push = |ident: &str, region: &str, scope: Option<&str>, kind: u8, lat: i32| {
+            let mut intern = |text: &str| {
+                let index = model::StrIx::new(
+                    u32::try_from(model.strings.offsets.len() - 1).expect("small index"),
+                );
+                model.strings.text.push_str(text);
+                model
+                    .strings
+                    .offsets
+                    .push(u32::try_from(model.strings.text.len()).expect("small string"));
+                index
+            };
+            let (ident, region) = (intern(ident), intern(region));
+            let scope = scope.map_or(model::StrIx::NONE, &mut intern);
+            model.points.kind.push(kind);
+            model.points.lat.push(lat);
+            model.points.lon.push(-850_000_000);
+            model.points.elev_ft.push(model::ELEV_NONE);
+            model.points.ident.push(ident);
+            model.points.alt_ident.push(model::StrIx::NONE);
+            model.points.region.push(region);
+            model.points.scope.push(scope);
+            model.points.name.push(model::StrIx::NONE);
+            for column in [
+                &mut model.points.src_nasr,
+                &mut model.points.src_cifp,
+                &mut model.points.cls_b,
+                &mut model.points.cls_c,
+                &mut model.points.cls_d,
+                &mut model.points.cls_e,
+            ] {
+                model::bit_push(column, false);
+            }
+            model::bit_push(&mut model.points.in_area, true);
+        };
+        push("FIXB", "K2", None, point_kind::FIX, 420_000_000);
+        push("FIXC", "K1", None, point_kind::VOR, 430_000_000);
+        push("FIXC", "K1", None, point_kind::DME, 430_000_000);
+        push(
+            "FIXD",
+            "K1",
+            Some("KAAA"),
+            point_kind::THRESHOLD,
+            440_000_000,
+        );
+        let many = surveillance_new(model, start).expect("runtime with more points");
+        assert_eq!(
+            surveillance_fix_position(&many, "FIXB").unwrap_err(),
+            "FIXB names 2 different points of the adaptation"
+        );
+        assert_eq!(
+            surveillance_fix_position(&many, "FIXC"),
+            Ok((430_000_000, -850_000_000))
+        );
+        assert!(surveillance_fix_position(&many, "FIXD").is_err());
+        assert_eq!(
+            surveillance_fix_position(&many, "FIXA"),
+            Ok((410_000_000, -870_000_000))
+        );
+        let moved = |north, east| surveillance_offset_centre(&s, north, east).expect("offset");
+        assert_eq!(moved(0, 0), (410_000_000, -870_000_000));
+        let (lat, lon) = moved(6_000, 0);
+        assert!((419_900_000..=420_000_000).contains(&lat), "{lat}");
+        assert!((lon + 870_000_000).abs() < 10, "{lon}");
+        let (lat, lon) = moved(0, 6_000);
+        assert!((lat - 410_000_000).abs() < 100_000, "{lat}");
+        assert!((-857_500_000..=-856_500_000).contains(&lon), "{lon}");
+        let (lat, _) = moved(200_000, 0);
+        assert!((730_000_000..=760_000_000).contains(&lat), "{lat}");
+        let (south, _) = moved(-6_000, 0);
+        assert!((400_000_000..=400_100_000).contains(&south), "{south}");
+    }
+
+    // Derivation: each command resolves on the scope as it is, before any record: a range in the
+    // limits is that range as a number; a step from 180 is 150 or 200; a centre at the pole, a
+    // name the adaptation lacks and a viewing profile are each refused with their reason, and the
+    // profile is refused whole (the switch itself leaves the profile and the style as they were).
+    // REQ: OA-DSP-133
+    #[test]
+    fn a_command_is_resolved_on_the_scope_as_it_is_before_it_is_recorded() {
+        use crate::liveview::{Resolved, ViewRequest};
+        let start = SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm: 180.0,
+        };
+        let mut s = surveillance_new(crate::cli::synthetic_model().expect("model"), start)
+            .expect("runtime");
+        let only_range = |nm| Resolved {
+            range_nm: Some(nm),
+            centre: None,
+            profile: None,
+        };
+        assert_eq!(
+            surveillance_resolve_view(&s, &ViewRequest::Range { nm: 90 }),
+            Ok(only_range(90.0))
+        );
+        assert_eq!(
+            surveillance_resolve_view(&s, &ViewRequest::RangeStep { inward: true }),
+            Ok(only_range(150.0))
+        );
+        assert_eq!(
+            surveillance_resolve_view(&s, &ViewRequest::RangeStep { inward: false }),
+            Ok(only_range(200.0))
+        );
+        assert_eq!(
+            surveillance_resolve_view(
+                &s,
+                &ViewRequest::CentreFix {
+                    ident: *b"FIXB\0\0\0\0"
+                }
+            ),
+            Ok(Resolved {
+                range_nm: None,
+                centre: Some((410_000_000, -850_000_000)),
+                profile: None
+            })
+        );
+        let pole = surveillance_resolve_view(
+            &s,
+            &ViewRequest::Centre {
+                lat_e7: 900_000_000,
+                lon_e7: 0,
+            },
+        );
+        assert!(pole.unwrap_err().contains("the display refuses that view"));
+        let before = (s.profile, s.scope.cfg.style);
+        let profile = ViewRequest::Profile {
+            pitch_um: 100,
+            distance_mm: 600,
+        };
+        let refused = surveillance_resolve_view(&s, &profile).unwrap_err();
+        assert!(refused.starts_with(
+            "viewing profile not supported yet: rows that do not follow it: traffic notices"
+        ));
+        assert!(surveillance_set_profile(&mut s, 100, 600).is_err());
+        assert!(surveillance_set_profile(&mut s, 0, 600).is_err());
+        assert_eq!((s.profile, s.scope.cfg.style), before);
+        assert!(!surveillance_profile_live());
     }
 
     // Mutation killed: ignoring the selected review map layers when the runtime creates its

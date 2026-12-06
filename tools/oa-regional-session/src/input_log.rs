@@ -23,9 +23,9 @@ use crate::input_log_codec::{
 };
 use crate::input_log_codec_ext::{
     decode_alert_command, decode_ctl, decode_envelopes, decode_hold_command, decode_input_error,
-    decode_sector_command, decode_signin_command, encode_alert_command, encode_ctl,
-    encode_envelopes, encode_hold_command, encode_input_error, encode_sector_command,
-    encode_signin_command,
+    decode_sector_command, decode_signin_command, decode_view_command, encode_alert_command,
+    encode_ctl, encode_envelopes, encode_hold_command, encode_input_error, encode_sector_command,
+    encode_signin_command, encode_view_command,
 };
 use crate::input_log_more::{
     apply_ack, apply_entry, apply_nam_local, apply_nam_peer, apply_nam_receive, decode_ack,
@@ -34,6 +34,7 @@ use crate::input_log_more::{
     NamReceive, QuarantineAck,
 };
 use crate::input_log_state::{debug_sha256, state_digest};
+use crate::liveview::{ViewCommand, ViewReceipt, ViewRefusal};
 use crate::msaw_bridge::load_msaw_manifest;
 use crate::msaw_provider::regional::RegionalData;
 use crate::nam_flight::NamFlightResult;
@@ -176,6 +177,8 @@ pub enum LogInput {
     /// One sign-in, sign-out or relief of a controller at a position, or the digest of the
     /// controller registry the run was given (OA-FLT-066).
     SignIn(SignInCommand),
+    /// One range, centre or viewing profile change of the scope (OA-DSP-133).
+    View(ViewCommand),
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -342,6 +345,10 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             encode_signin_command(enc, command);
             30
         }
+        LogInput::View(command) => {
+            encode_view_command(enc, command);
+            31
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -442,6 +449,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         27 => LogInput::CrdaConfig { sha256: dec.arr()? },
         28 => LogInput::CodeBank { sha256: dec.arr()? },
         30 => LogInput::SignIn(decode_signin_command(dec)?),
+        31 => LogInput::View(decode_view_command(dec)?),
         24 => LogInput::EnableRouteConform(crate::route_conform::RouteConformSetup {
             limit_mm: dec.u32()?,
             raise_after: dec.u8()?,
@@ -912,6 +920,8 @@ pub enum Outcome {
     Sector(Box<Result<SectorReceipt, SectorRefusal>>),
     /// The receipt or the refusal of a sign-in, sign-out or relief.
     SignIn(Box<Result<SignInReceipt, SignInRefusal>>),
+    /// The receipt or the refusal of a view change.
+    View(Box<Result<ViewReceipt, ViewRefusal>>),
 }
 
 /// State an input needs beside the runtime: where the audit chains live, the alert chain (the
@@ -1103,6 +1113,7 @@ pub fn apply_with(
         LogInput::Hold(command) => apply_hold(runtime, command),
         LogInput::Sector(command) => apply_sector(runtime, command),
         LogInput::SignIn(command) => apply_signin(runtime, command),
+        LogInput::View(command) => apply_view(runtime, command),
         LogInput::CrdaConfig { sha256 } => done_evidence(
             crate::runtime::regional_check_crda_config(runtime, sha256)
                 .map(|()| format!("crda config {}", oa_sha256::to_hex(sha256))),
@@ -1256,6 +1267,39 @@ fn apply_signin(runtime: &mut RegionalRuntime, command: &SignInCommand) -> Appli
     };
     let mut applied = done_evidence(evidence);
     applied.outcome = Outcome::SignIn(Box::new(result));
+    applied
+}
+
+/// A view change: the runtime's own entry chain audits it, and the evidence carries the chain
+/// position and the view the scope was given.
+fn apply_view(runtime: &mut RegionalRuntime, command: &ViewCommand) -> Applied {
+    let result = crate::runtime::regional_view(runtime, command);
+    let chain =
+        regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
+    let evidence = match &result {
+        Ok(receipt) => Ok(format!(
+            "accepted audit={} range={} centre={} profile={} {chain}",
+            receipt.audit_sequence,
+            receipt
+                .resolved
+                .range_nm
+                .map_or_else(|| "none".to_owned(), |nm| nm.to_string()),
+            receipt
+                .resolved
+                .centre
+                .map_or_else(|| "none".to_owned(), |(lat, lon)| format!("{lat}/{lon}")),
+            receipt.resolved.profile.map_or_else(
+                || "none".to_owned(),
+                |(pitch, distance)| format!("{pitch}/{distance}")
+            ),
+        )),
+        Err(refusal) => Err(format!(
+            "{} audited={} {chain}",
+            refusal.reason, refusal.audited
+        )),
+    };
+    let mut applied = done_evidence(evidence);
+    applied.outcome = Outcome::View(Box::new(result));
     applied
 }
 
