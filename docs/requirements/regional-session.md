@@ -484,9 +484,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Swap.** Two blocks of one frame each show the other's identity, or each target lies where the other
     address's report puts the aircraft and not where its own does. The pair counts once as a swap and not as
     two misassociations.
-  - **Drift.** The block's text lies more than 32 px from the symbol centre and no leader line starting within
-    12 px of the symbol centre ends within 8 px of the text; or the block shows a callsign its address reported
-    earlier but not in its newest report, which is what a track restart leaves behind.
+  - **Drift.** The block's text lies more than 32 px from the symbol centre and no leader line that starts inside
+    the target's own symbol (the box of 9 px up and left of the centre and 10 px down and right) ends within 8 px of
+    the text; a block nearer than that is drifted too when a leader line leaves its symbol and none ends at the
+    text; or the block shows a callsign its address reported earlier but not in its newest report, which is what a
+    track restart leaves behind; or it shows the address in hex while the reports its track had taken carry a
+    callsign (unless two callsigns were heard at one instant). A block farther than the leader cap and a block
+    the declutter hid with a leader line still leaving its symbol, whoever drew the line, are drifted as well.
   - **Report.** Block-frames and distinct addresses per class, and the first five examples of each with the
     address, the second of the clip and the receipt time, how many drawn blocks lie in each distance band from their
     symbol, and how many reports put one address two places no aircraft could have flown between (over 1,500
@@ -500,15 +504,24 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     joined to its symbol.
   - **Leader cap.** The leader line is at most 160 px long, measured as the distance from the symbol centre to the
     nearest point of the block: sixteen times the 10 px text height of a data block, eleven row pitches, the
-    second ring of places the declutter tries. The value is ours; no public STARS or ERAM document gives one. A block the declutter can place only
-    farther away is not placed, and counts with the other blocks not placed (`DATA BLOCK +n NOT PLACED`).
-  - **Hidden block.** A block the declutter hides draws no leader line: its line is taken off the frame.
+    second ring of places the declutter tries. The value is ours; no public STARS or ERAM document gives one. The
+    cap is part of the search: a place beyond it (the diagonals of the 160 px ring, 226 px to the box, and the
+    320 px ring) is skipped and the next one tried, then the shortened block in the same places, so a block that
+    fits within the cap is found there. A block that fits nowhere within it is not placed, and counts with the
+    other blocks not placed (`DATA BLOCK +n NOT PLACED`). A block with alert tags (`CA`, `LA`, `ALT`, `RTE`) is
+    never held to the cap: it takes the nearest clear place at any distance or the shortened form, and when it has
+    none it is marked on its symbol with the dashed outline, as a block with a doubt tag is.
+  - **Hidden block.** A block the declutter hides draws no leader line: its line is taken off the frame, the
+    line a later pass of the frame drew for it included.
   - **Callsign.** The scope's callsign table holds, for each displayed track, the callsign of the track's newest
     report. A track whose newest report carried none, or whose callsign evidence is older than that report, has
-    none, so its block shows the address; a flight plan's callsign still replaces either. The table is kept
+    none, so its block shows the address; a flight plan's callsign still replaces either. A report whose
+    callsign differs from the one held is a conflict and drops it; the new callsign is held once the next report
+    of the track repeats it, so the block shows the address until then. The table is counted in the memory report (`scope callsigns`). The table is kept
     current as the evidence changes. A report counts as its track's newest when its source time is its own
     track's newest update (not the newest of all tracks, which other aircraft's reports can put ahead of it).
-  - **Tests.** `surveillance/tag_audit.rs` (every class, the exact tolerances, the 32 px edge and the 160 px cap) and
+  - **Tests.** `surveillance/tag_audit.rs` (every class, the exact tolerances, the 32 px edge, the symbol box a
+    leader starts in and the 160 px cap) and
     `scale_clip.rs` (the flags, the refusal without `--render`, strict against report mode), and
     `surveillance.rs` (a moved block's leader line, the callsign table following the reports).
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at

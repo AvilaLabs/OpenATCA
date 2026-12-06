@@ -492,6 +492,22 @@ pub fn store_reserved_bytes(store: &RowStore) -> usize {
         .sum()
 }
 
+/// The bytes the callsign table has room for: its held list, and the columns of any address built
+/// from reports.
+pub fn callsigns_reserved_bytes(calls: &Callsigns) -> usize {
+    use std::mem::size_of;
+    calls.held.capacity() * size_of::<(u32, [u8; 8])>()
+        + calls
+            .by_addr
+            .values()
+            .map(|v| {
+                v.t_ns.capacity() * size_of::<i64>()
+                    + v.callsign.capacity() * size_of::<[u8; 8]>()
+                    + v.conflict.capacity() * size_of::<bool>()
+            })
+            .sum::<usize>()
+}
+
 /// `col` reordered by `order` (the old index of each new position); false, with `col` unchanged,
 /// when `col` is not as long as `order` or an index is out of range (cannot happen: the order is
 /// built from the time column, and every column has its length).

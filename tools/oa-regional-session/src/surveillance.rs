@@ -598,6 +598,13 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         "declutter place masks (BlockGrid.prev_masks, spare_masks)",
         &s.block_grid.spare_masks,
     );
+    rows.lower_bound(
+        RUNTIME,
+        "scope callsigns (scope_callsigns)",
+        1,
+        oa_scope_replay::store::callsigns_reserved_bytes(&s.scope_callsigns),
+        "the held list and the columns' room, in bytes; no overhead of its own",
+    );
     rows.vec(
         RUNTIME,
         "frame callsign rows (names_scratch)",
@@ -6384,7 +6391,7 @@ fn choose_block_bounds(
         symbols,
         labels: map_labels,
     };
-    place_block_bounds(center, width, height, &scene, true, projection)
+    place_block_bounds(center, width, height, &scene, (true, false), projection)
 }
 
 /// The best of the candidate positions around `center` for a block `width` by `height`, with the
@@ -6394,7 +6401,7 @@ fn place_block_bounds(
     width: i32,
     height: i32,
     scene: &impl BlockObstacles,
-    with_map: bool,
+    (with_map, capped): (bool, bool),
     projection: &Projection,
 ) -> TextBounds {
     let (x, y) = (center.0 / 16, center.1 / 16);
@@ -6462,6 +6469,9 @@ fn place_block_bounds(
             if best_cost == Some((0, 0, 0)) {
                 break 'base;
             }
+            if capped && !place_in_reach(dx, dy, distance) {
+                continue;
+            }
             let Some((candidate, cost)) = score_candidate(dx, dy, distance, best_cost) else {
                 continue;
             };
@@ -6472,7 +6482,7 @@ fn place_block_bounds(
         }
     }
     // A clear base placement is unchanged; unresolved text/symbol overlap gets one bounded ring.
-    if best_cost.is_some_and(|cost| cost != (0, 0, 0)) {
+    if !capped && best_cost.is_some_and(|cost| cost != (0, 0, 0)) {
         for (dx, dy) in BLOCK_PLACEMENT_DIRECTIONS {
             let Some((candidate, cost)) =
                 score_candidate(dx, dy, BLOCK_PLACEMENT_FALLBACK_PX, best_cost)
@@ -6649,7 +6659,7 @@ fn first_clear_block_bounds(
     height: i32,
     scene: &impl BlockObstacles,
     projection: &Projection,
-    taken: Option<u32>,
+    (taken, capped): (Option<u32>, bool),
 ) -> Option<TextBounds> {
     let (x, y) = (center.0 / 16, center.1 / 16);
     let view = TextBounds {
@@ -6665,6 +6675,9 @@ fn first_clear_block_bounds(
             .saturating_sub(2),
     };
     let clear = |dx: i32, dy: i32, distance: i32| {
+        if capped && !place_in_reach(dx, dy, distance) {
+            return None;
+        }
         let x0 = x + dx * distance
             - if dx < 0 {
                 width
@@ -6697,6 +6710,15 @@ fn first_clear_block_bounds(
         let bit = direction * PLACES_PER_DIRECTION + slot;
         if taken & (1 << bit) != 0 {
             return None;
+        }
+        if capped {
+            let (dx, dy) = *BLOCK_PLACEMENT_DIRECTIONS.get(direction)?;
+            let distance = *BLOCK_PLACEMENT_BASE_DISTANCES_PX
+                .get(slot)
+                .unwrap_or(&BLOCK_PLACEMENT_FALLBACK_PX);
+            if !place_in_reach(dx, dy, distance) {
+                return None;
+            }
         }
         let candidate = place_candidate(center, width, height, bit);
         (!scene.priority_or_placed_blocks(candidate)).then_some(candidate)
@@ -7176,12 +7198,30 @@ fn place_renderable_block(
     // it with them (it costs the same, and every other costs at least what it did), so the same
     // one is chosen; where it touches one, the labels yield to the block. Either way the answer is
     // the best candidate without labels.
+    // A block that no alert tags is held to the leader cap: a place beyond it is not tried, so the
+    // search goes on to a nearer one and then to the shortened form. A block with alert tags is not
+    // held to it, since it must not be lost.
+    let capped = !block_alerted(list, group);
     if !dead {
-        let clear = first_clear_block_bounds(group.center, width, height, scene, projection, taken);
+        let clear = first_clear_block_bounds(
+            group.center,
+            width,
+            height,
+            scene,
+            projection,
+            (taken, capped),
+        );
         #[cfg(test)]
         assert_eq!(
             clear,
-            first_clear_block_bounds(group.center, width, height, scene, projection, None),
+            first_clear_block_bounds(
+                group.center,
+                width,
+                height,
+                scene,
+                projection,
+                (None, capped)
+            ),
             "the clear place found with a mask differs from the one found without"
         );
         if let Some(full) = clear {
@@ -7199,7 +7239,7 @@ fn place_renderable_block(
         reduced.bounds.x1 - reduced.bounds.x0,
         reduced.bounds.y1 - reduced.bounds.y0,
         scene,
-        true,
+        (true, capped),
         projection,
     );
     if block_candidate_is_safe(projection, short, scene) {
@@ -7608,28 +7648,59 @@ fn fill_leader_rows(pass: &BlockPass<'_>, rows: &mut Vec<(u32, u32)>) {
     }
 }
 
-/// The pass's leader line rows and whether they are made yet. The buffer is the grid's, kept from
-/// frame to frame, so a pass that joins or parks a leader line allocates nothing.
+/// The pass's leader line rows and whether they are made yet. The buffers are the grid's, kept from
+/// frame to frame, so a pass that joins or parks a leader line allocates nothing. `pushed` holds
+/// the lines an earlier pass of the frame drew for blocks that had none, which the traffic build's
+/// record does not know: the next pass of the frame finds them there.
 #[derive(Default)]
 struct LeaderRows {
     rows: Vec<(u32, u32)>,
+    pushed: Vec<(u32, u32)>,
     made: bool,
 }
 
 impl LeaderRows {
-    fn from_spare(grid: &mut BlockGrid) -> Self {
+    /// The rows of a pass; those an earlier pass pushed are kept unless this is the first of the frame.
+    fn from_spare(grid: &mut BlockGrid, first_of_frame: bool) -> Self {
+        let mut pushed = std::mem::take(&mut grid.pushed_leaders);
+        if first_of_frame {
+            pushed.clear();
+        }
         Self {
             rows: std::mem::take(&mut grid.spare_leaders),
+            pushed,
             made: false,
         }
+    }
+
+    /// Hands the buffers back to the grid.
+    fn keep(&mut self, grid: &mut BlockGrid) {
+        grid.spare_leaders = std::mem::take(&mut self.rows);
+        grid.pushed_leaders = std::mem::take(&mut self.pushed);
     }
 
     fn table(&mut self, pass: &BlockPass<'_>) -> &Vec<(u32, u32)> {
         if !self.made {
             fill_leader_rows(pass, &mut self.rows);
+            for &(start, line) in &self.pushed {
+                if let Err(at) = self.rows.binary_search_by_key(&start, |&(first, _)| first) {
+                    self.rows.insert(at, (start, line));
+                }
+            }
             self.made = true;
         }
         &self.rows
+    }
+
+    /// Notes the line `line` drawn for the block whose first text row is `start`.
+    fn push(&mut self, start: u32, line: usize) {
+        let Ok(line) = u32::try_from(line) else {
+            return;
+        };
+        self.pushed.push((start, line));
+        if let Err(at) = self.rows.binary_search_by_key(&start, |&(first, _)| first) {
+            self.rows.insert(at, (start, line));
+        }
     }
 }
 
@@ -7637,30 +7708,34 @@ impl LeaderRows {
 /// block, pixels. Our own limit: no public STARS or ERAM document gives one. It is 160 px, sixteen
 /// times the 10 px text height of a data block ([`oa_display::core::traffic::BLOCK_SIZE`]), eleven
 /// row pitches: the second ring of places the declutter tries, so the diagonal places of that ring
-/// and the outer ring (226 px and more) are out. A block that can only be placed farther away is
-/// not placed.
+/// and the outer ring (226 px and more) are out ([`place_in_reach`]). The search skips them, and
+/// a block that fits nowhere within the cap, whole or shortened, is not placed unless it has alert
+/// tags ([`block_alerted`]).
 pub(crate) const MAX_LEADER_PX: i32 = 160;
 
 /// Where the line of a block the declutter hid is parked: off the frame, where nothing is drawn.
 const PARKED_LINE: (i32, i32) = (-16 * 16, -16 * 16);
 
-/// The block of `choice`, or no place when it lies beyond [`MAX_LEADER_PX`] of the symbol at `center`.
-fn within_leader_cap(choice: BlockChoice, center: (i32, i32)) -> BlockChoice {
-    let bounds = match choice {
-        BlockChoice::Whole(bounds) => bounds,
-        BlockChoice::Shortened(reduced) => reduced.bounds,
-        BlockChoice::NotPlaced => return choice,
-    };
-    let gap = |p: i32, lo: i32, hi: i32| f64::from((lo * 16 - p).max(p - hi * 16).max(0));
-    let far = oa_math::hypot(
-        gap(center.0, bounds.x0, bounds.x1),
-        gap(center.1, bounds.y0, bounds.y1),
-    ) / 16.0;
-    if far > f64::from(MAX_LEADER_PX) {
-        BlockChoice::NotPlaced
-    } else {
-        choice
-    }
+/// Whether the place of a block `distance` px from the symbol in the direction `(dx, dy)` lies
+/// within [`MAX_LEADER_PX`] of the symbol, measured to the nearest point of its box. That point is
+/// `distance` px away along each axis the direction has, so the 160 px places are in reach only
+/// straight out, and their diagonals (226 px) and the outer ring (320 px and more) are not.
+fn place_in_reach(dx: i32, dy: i32, distance: i32) -> bool {
+    i64::from(distance).pow(2) * i64::from(dx * dx + dy * dy) <= i64::from(MAX_LEADER_PX).pow(2)
+}
+
+/// Whether the block of `group` has alert tags (`CA`, `LA`, `ALT` or `RTE`, in the alert colour) in
+/// its first row.
+fn block_alerted(list: &DisplayList, group: &BlockGroup) -> bool {
+    let row = group.start as usize;
+    list.texts.colour.get(row) == Some(&oa_display::core::palette::ALERT)
+        && oa_display::core::traffic::is_alert_tag_line(text_at(list, row))
+}
+
+/// Whether a placed block differs from the one drawn: it is in another place, or it was shortened
+/// and so keeps its place but loses rows, its box ending nearer the symbol.
+fn block_changed(choice: &BlockChoice, chosen: TextBounds, drawn: TextBounds) -> bool {
+    chosen != drawn || matches!(choice, BlockChoice::Shortened(_))
 }
 
 /// Takes the leader line of a block the declutter hid off the frame, so that no line leads to
@@ -7708,7 +7783,6 @@ fn reattach_leader(
     group: &BlockGroup,
     (moved, changed): (TextBounds, bool),
 ) {
-    let rows = rows.table(pass);
     let (cx, cy) = group.center;
     let near = (
         cx.clamp(moved.x0 * 16, moved.x1 * 16),
@@ -7726,14 +7800,19 @@ fn reattach_leader(
             cy + oa_ieee::round(dy * k) as i32,
         )
     };
-    let found = rows
-        .binary_search_by_key(&group.start, |&(start, _)| start)
-        .ok()
-        .and_then(|at| rows.get(at))
-        .map(|&(_, line)| line as usize);
+    let found = {
+        let table = rows.table(pass);
+        table
+            .binary_search_by_key(&group.start, |&(start, _)| start)
+            .ok()
+            .and_then(|at| table.get(at))
+            .map(|&(_, line)| line as usize)
+    };
     let Some(row) = found else {
         if length > start_16 && changed {
-            join_unled_block(list, group, (from, near));
+            if let Some(line) = join_unled_block(list, group, (from, near)) {
+                rows.push(group.start, line);
+            }
         }
         return;
     };
@@ -7803,67 +7882,21 @@ fn join_tag_only_blocks(
     Ok(())
 }
 
-/// How many of the newest lines [`join_unled_block`] looks through for the line an earlier pass drew.
-const UNLED_LEADER_LOOKBACK: usize = 64;
-
-/// Draws the leader line `(from, to)` of a block that had none, or moves the one an earlier pass of
-/// the frame drew for it (the newest lines that start where this block's leader would, and that
-/// end on the box it had). No room in the list leaves the block without one.
+/// Draws the leader line `(from, to)` of a block that had none, and gives its row. No room in the
+/// list leaves the block without one.
 fn join_unled_block(
     list: &mut DisplayList,
     group: &BlockGroup,
     (from, to): ((i32, i32), (i32, i32)),
-) {
-    let (cx, cy) = group.center;
-    let b = group.original;
-    let was_to = (
-        cx.clamp(b.x0 * 16, b.x1 * 16),
-        cy.clamp(b.y0 * 16, b.y1 * 16),
-    );
-    let newest = list.lines.x0.len();
-    let drawn_before = (newest.saturating_sub(UNLED_LEADER_LOOKBACK)..newest)
+) -> Option<usize> {
+    let ink = (group.start..group.end)
         .rev()
-        .find(|&row| {
-            let at = |column: &Vec<i32>| column.get(row).copied();
-            list.lines.layer.get(row) == Some(&oa_display::core::traffic::LAYER_LEADER)
-                && at(&list.lines.x1) == Some(was_to.0)
-                && at(&list.lines.y1) == Some(was_to.1)
-                && at(&list.lines.x0)
-                    .zip(at(&list.lines.y0))
-                    .is_some_and(|(x, y)| {
-                        let out = oa_math::hypot(f64::from(x - cx), f64::from(y - cy)) / 16.0;
-                        (out - LEADER_START_FROM_SYMBOL_PX).abs() <= 1.0
-                    })
-        });
-    match drawn_before {
-        Some(row) => {
-            for (column, value) in [
-                (&mut list.lines.x0, from.0),
-                (&mut list.lines.y0, from.1),
-                (&mut list.lines.x1, to.0),
-                (&mut list.lines.y1, to.1),
-            ] {
-                if let Some(slot) = column.get_mut(row) {
-                    *slot = value;
-                }
-            }
-        }
-        None => {
-            let ink = (group.start..group.end)
-                .rev()
-                .find_map(|row| list.texts.colour.get(row as usize).copied());
-            if let Some(ink) = ink {
-                // Only a list with no room for the line refuses it, and the block then stays as it was.
-                let _ = oa_display::list::push_line(
-                    list,
-                    from,
-                    to,
-                    ink,
-                    oa_display::core::traffic::LAYER_LEADER,
-                );
-            }
-        }
-    }
+        .find_map(|row| list.texts.colour.get(row as usize).copied())?;
+    let row = list.lines.x0.len();
+    // Only a list with no room for the line refuses it, and the block then stays as it was.
+    oa_display::list::push_line(list, from, to, ink, oa_display::core::traffic::LAYER_LEADER)
+        .ok()?;
+    Some(row)
 }
 
 fn declutter_blocks(
@@ -7905,7 +7938,7 @@ fn declutter_blocks(
     masks.reserve(groups.len());
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
-    let mut leaders = LeaderRows::from_spare(grid);
+    let mut leaders = LeaderRows::from_spare(grid, cached_groups.is_empty());
     begin_counts(counts, grid);
     #[cfg(test)]
     let mut grid_dead_reused = 0usize;
@@ -7963,7 +7996,6 @@ fn declutter_blocks(
             pass_counts.scored_probes += scored;
             chosen
         };
-        let choice = within_leader_cap(choice, group.center);
         let updated = match choice {
             BlockChoice::Whole(chosen) | BlockChoice::Shortened(Reduced { bounds: chosen, .. }) => {
                 move_block_rows(list, &group, chosen)?;
@@ -7978,8 +8010,7 @@ fn declutter_blocks(
                         .ok_or("shortened data block count overflow")?;
                 }
                 let bounds = block_bounds(list, start, shown_end)?;
-                // A shortened block keeps its place but loses rows, so its box ends nearer the symbol.
-                let moved = chosen != group.original || matches!(choice, BlockChoice::Shortened(_));
+                let moved = block_changed(&choice, chosen, group.original);
                 reattach_leader(list, &mut leaders, pass, &group, (bounds, moved));
                 yielded = yielded
                     .checked_add(yield_map_labels_in_bounds(
@@ -7996,9 +8027,9 @@ fn declutter_blocks(
                 bounds
             }
             BlockChoice::NotPlaced => {
-                // Nothing of the block is drawn; a block that held a tag leaves its doubt on the
+                // Nothing of the block is drawn; a block that held a tag or an alert leaves it on the
                 // symbol as a dashed outline, which takes no more room than the symbol.
-                if tag_row(list, &group)?.is_some() {
+                if tag_row(list, &group)?.is_some() || block_alerted(list, &group) {
                     counts.unplaced_marks.push(group.center);
                 }
                 hide_block_rows_from(list, &group, 0)?;
@@ -8017,7 +8048,7 @@ fn declutter_blocks(
         });
     }
     join_tag_only_blocks(list, pass, &mut leaders)?;
-    grid.spare_leaders = std::mem::take(&mut leaders.rows);
+    leaders.keep(grid);
     grid.spare_map_rows = map_rows;
     let updated_groups_len = updated_groups.len();
     *cached_groups = updated_groups;
@@ -12942,9 +12973,8 @@ mod tests {
         // The furniture row is the one after the block's rows.
         let (moved, overlap, not_placed, _) =
             run(Some(rest), Some((rows_after_block, rows_after_block + 1)));
-        // Within the leader cap there is no clear place, so the block is not placed rather than
-        // drawn on the row or farther away.
-        assert_eq!((overlap, not_placed), (0, 1));
+        // The block moves to a clear place within the leader cap rather than on the row or away.
+        assert_eq!((overlap, not_placed), (0, 0));
         assert_ne!(moved, rest, "the block moved off the row");
         // A range that does not hold the row is no keep-out.
         let (_, overlap, _, _) = run(
@@ -13312,15 +13342,9 @@ mod tests {
         )
         .expect("layout all visible traffic blocks");
         assert_eq!(first_yielded, 1);
-        // The two symbols are on one point: the second block has no place within the leader cap
-        // that the first block does not take, so it is not placed and is counted.
-        assert_eq!(
-            counts,
-            BlockCounts {
-                not_placed: 1,
-                ..BlockCounts::default()
-            }
-        );
+        // The two symbols are on one point: the second block goes to a place within the leader cap
+        // that the first block does not take, the search going past the places out of reach.
+        assert_eq!(counts, BlockCounts::default());
         let mut visible = 0;
         for group in &groups {
             let (start, end) = block_group_text_span(group).expect("cached full-block span");
@@ -13330,7 +13354,7 @@ mod tests {
             assert!(shown || hidden, "a block is placed whole or not at all");
             visible += usize::from(shown);
         }
-        assert_eq!(visible, 1, "a safely placed full block remains visible");
+        assert_eq!(visible, 2, "both full blocks are placed within the cap");
         let first_after = block_bounds(&list, 0, 3).expect("first block remains");
         let second_after = block_bounds(&list, 3, 6).expect("second block remains");
         assert_eq!(overlap_area(first_after, second_after), 0);
@@ -13488,57 +13512,298 @@ mod tests {
         assert!(gap_to_tag(&list) <= 1.0, "the leader ends at the tag");
     }
 
-    // A place farther from the symbol than the leader cap is no place: the block is not placed
-    // (and so counted as not placed). The distance is from the symbol centre to the nearest point of
-    // the block, so a block 100 px away is placed and one 101 px away is not.
+    // A place is in reach of the symbol when the nearest point of its box is within 160 px: every
+    // place of the 60 px ring, the four 160 px places straight out, and no other. The count is
+    // exact at the edge: 160 px straight out is in reach, 161 is not, and a diagonal is in reach
+    // up to 113 px (113 * 1.414 = 159.8) and not at 114.
     // REQ: OA-REG-085
     #[test]
-    fn a_place_over_the_leader_cap_is_no_place() {
-        let at = |x0: i32| TextBounds {
-            x0,
-            y0: 480,
-            x1: x0 + 60,
-            y1: 520,
+    fn a_place_is_in_reach_up_to_the_leader_cap_by_the_nearest_point_of_its_box() {
+        for (dx, dy) in BLOCK_PLACEMENT_DIRECTIONS {
+            assert!(place_in_reach(dx, dy, 60), "{dx},{dy} at 60");
+            assert!(!place_in_reach(dx, dy, 320), "{dx},{dy} at 320");
+            assert_eq!(
+                place_in_reach(dx, dy, 160),
+                dx == 0 || dy == 0,
+                "{dx},{dy} at 160"
+            );
+        }
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            assert!(place_in_reach(dx, dy, 160));
+            assert!(!place_in_reach(dx, dy, 161));
+        }
+        for (dx, dy) in [(1, 1), (-1, 1), (1, -1), (-1, -1)] {
+            assert!(place_in_reach(dx, dy, 113));
+            assert!(!place_in_reach(dx, dy, 114));
+        }
+    }
+
+    /// Every place of a block `w` by `h` about `center` that is in reach, as a placed block, so
+    /// that only the places out of reach are free.
+    fn every_place_in_reach(center: (i32, i32), w: i32, h: i32) -> Vec<TextBounds> {
+        (0..BLOCK_PLACEMENT_MAX_CANDIDATES)
+            .filter(|&bit| {
+                let (dx, dy) = BLOCK_PLACEMENT_DIRECTIONS[bit / PLACES_PER_DIRECTION];
+                let slot = bit % PLACES_PER_DIRECTION;
+                let distance = BLOCK_PLACEMENT_BASE_DISTANCES_PX
+                    .get(slot)
+                    .copied()
+                    .unwrap_or(BLOCK_PLACEMENT_FALLBACK_PX);
+                place_in_reach(dx, dy, distance)
+            })
+            .map(|bit| place_candidate(center, w, h, bit))
+            .collect()
+    }
+
+    // The cap is in the search: a place out of reach is skipped and the next in the order tried, so
+    // a block goes to a nearer place in a later direction rather than to the 160 px diagonal that
+    // comes first, and goes to none when every place in reach is taken. Uncapped, the same scene
+    // gives the diagonal.
+    // REQ: OA-REG-085
+    #[test]
+    fn the_leader_cap_skips_the_places_out_of_reach_in_the_search() {
+        let projection = block_projection();
+        let center = (400 * 16, 330 * 16);
+        let (w, h) = (40, 20);
+        let all = every_place_in_reach(center, w, h);
+        let scene = brute(&all, &[], &[]);
+        let diagonal = place_candidate(center, w, h, 1);
+        assert_eq!(
+            first_clear_block_bounds(center, w, h, &scene, &projection, (None, false)),
+            Some(diagonal),
+            "uncapped, the first direction's 160 px place is clear"
+        );
+        assert_eq!(
+            first_clear_block_bounds(center, w, h, &scene, &projection, (None, true)),
+            None
+        );
+        // The same with the places the symbols and the view take given as a mask.
+        assert_eq!(
+            first_clear_block_bounds(center, w, h, &scene, &projection, (Some(0), true)),
+            None
+        );
+        assert_eq!(
+            first_clear_block_bounds(center, w, h, &scene, &projection, (Some(0), false)),
+            Some(diagonal)
+        );
+        // The 60 px place of the fifth direction freed: capped, it is the first clear place.
+        let freed: Vec<TextBounds> = all
+            .iter()
+            .copied()
+            .filter(|&b| b != place_candidate(center, w, h, 15))
+            .collect();
+        let scene = brute(&freed, &[], &[]);
+        for taken in [None, Some(0)] {
+            assert_eq!(
+                first_clear_block_bounds(center, w, h, &scene, &projection, (taken, true)),
+                Some(place_candidate(center, w, h, 15))
+            );
+            assert_eq!(
+                first_clear_block_bounds(center, w, h, &scene, &projection, (taken, false)),
+                Some(diagonal)
+            );
+        }
+        // The shortened form's place is held to the cap as well: with only the 320 px places
+        // clear, it takes one of them uncapped and none capped.
+        let near: Vec<TextBounds> = (0..BLOCK_PLACEMENT_MAX_CANDIDATES)
+            .filter(|bit| bit % PLACES_PER_DIRECTION != PLACES_PER_DIRECTION - 1)
+            .map(|bit| place_candidate(center, w, h, bit))
+            .collect();
+        let scene = brute(&near, &[], &[]);
+        for (capped, far) in [(true, false), (false, true)] {
+            let chosen = place_block_bounds(center, w, h, &scene, (false, capped), &projection);
+            let reach = |b: TextBounds| {
+                let gap = |p: i32, lo: i32, hi: i32| (lo * 16 - p).max(p - hi * 16).max(0);
+                oa_math::hypot(
+                    f64::from(gap(center.0, b.x0, b.x1)),
+                    f64::from(gap(center.1, b.y0, b.y1)),
+                ) / 16.0
+            };
+            assert_eq!(reach(chosen) > 160.0, far, "capped {capped}");
+        }
+    }
+
+    /// The sample block of a target with an acknowledged `CA` tag row above it when `alert`, drawn
+    /// by the real renderer with room for rows of cover text: the list, the set and the spans.
+    fn alerted_block_scene(
+        alert: bool,
+    ) -> (
+        DisplayList,
+        TargetSet,
+        oa_display::core::traffic::BlockSpans,
+    ) {
+        use oa_display::core::traffic::{
+            build_traffic_marked, AlertState, BlockAlertMark, BlockMarks,
         };
-        let centre = (500 * 16, 500 * 16);
-        let kept = |choice: BlockChoice| !matches!(choice, BlockChoice::NotPlaced);
-        assert!(kept(within_leader_cap(BlockChoice::Whole(at(660)), centre)));
-        assert!(!kept(within_leader_cap(
-            BlockChoice::Whole(at(661)),
-            centre
-        )));
-        // West, north and diagonal: the nearest point decides.
-        assert!(kept(within_leader_cap(BlockChoice::Whole(at(280)), centre)));
-        assert!(!kept(within_leader_cap(
-            BlockChoice::Whole(at(279)),
-            centre
-        )));
-        let diagonal = TextBounds {
-            x0: 613,
-            y0: 613,
-            x1: 673,
-            y1: 653,
+        let mut set = targets_new(1).expect("one target slot");
+        targets_push(&mut set, &block_target(0)).expect("well-formed target");
+        let extra = ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 110,
+            text_bytes: 110 * 85,
         };
-        assert!(kept(within_leader_cap(
-            BlockChoice::Whole(diagonal),
-            centre
-        )));
-        let past = TextBounds {
-            x0: 614,
-            y0: 614,
-            ..diagonal
-        };
-        assert!(!kept(within_leader_cap(BlockChoice::Whole(past), centre)));
-        let reduced = Reduced {
-            bounds: at(661),
-            kept: 2,
-            altitude_len: 0,
-        };
-        assert!(!kept(within_leader_cap(
-            BlockChoice::Shortened(reduced),
-            centre
-        )));
-        assert!(!kept(within_leader_cap(BlockChoice::NotPlaced, centre)));
+        let caps = caps_add(
+            &traffic_caps(1, &DEFAULT_STYLE).expect("traffic caps"),
+            &extra,
+        )
+        .expect("capacity");
+        let mut list = list_new(caps).expect("bounded list");
+        let mut spans = block_spans_new(1);
+        let alerts = [BlockAlertMark {
+            address: 0x123456,
+            conflict: AlertState::Acknowledged,
+            terrain: AlertState::None,
+            altitude: AlertState::None,
+            route: AlertState::None,
+        }];
+        build_traffic_marked(
+            &mut list,
+            &block_projection(),
+            &oa_geo::wgs84(),
+            &set,
+            &DEFAULT_STYLE,
+            &mut spans,
+            &BlockMarks {
+                alerts: if alert { &alerts } else { &[] },
+                ..BlockMarks::default()
+            },
+        )
+        .expect("traffic render");
+        (list, set, spans)
+    }
+
+    // A block is alerted when its first row is a row of alert tags in the alert colour, and not
+    // when it has none or when a callsign is all its first row holds.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_block_is_alerted_by_the_alert_tag_row_that_leads_it() {
+        use oa_display::core::traffic::is_alert_tag_line;
+        for line in ["CA", "LA", "ALT", "RTE", "CA LA", "CA LA ALT RTE", "RTE CA"] {
+            assert!(is_alert_tag_line(line), "{line}");
+        }
+        for line in [
+            "", "C", "CAA", "CA  LA", " CA", "CA ", "ca", "UAL1", "CA UAL1", "LQ",
+        ] {
+            assert!(!is_alert_tag_line(line), "{line:?}");
+        }
+        for (alert, rows) in [(true, 5), (false, 4)] {
+            let (list, set, spans) = alerted_block_scene(alert);
+            let groups = collect_block_groups(
+                &list,
+                &block_projection(),
+                &targets_columns(&set),
+                &[],
+                &spans,
+            )
+            .expect("groups");
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].end - groups[0].start, rows);
+            assert_eq!(block_alerted(&list, &groups[0]), alert);
+            assert_eq!(text_at(&list, 0), if alert { "CA" } else { "UAL1" });
+        }
+        // The alert colour is part of it: the same text in another colour is a callsign.
+        let (mut list, set, spans) = alerted_block_scene(true);
+        let groups = collect_block_groups(
+            &list,
+            &block_projection(),
+            &targets_columns(&set),
+            &[],
+            &spans,
+        )
+        .expect("groups");
+        list.texts.colour[0] = oa_display::core::palette::TEXT;
+        assert!(!block_alerted(&list, &groups[0]));
+    }
+
+    // A block with alert tags is not held to the leader cap: with every place in reach taken it
+    // goes to the first clear place at any distance, where one without them is not placed.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_block_with_alert_tags_takes_a_place_out_of_reach_where_another_is_not_placed() {
+        let projection = block_projection();
+        for alert in [true, false] {
+            let (list, set, spans) = alerted_block_scene(alert);
+            let groups =
+                collect_block_groups(&list, &projection, &targets_columns(&set), &[], &spans)
+                    .expect("groups");
+            let group = &groups[0];
+            let (w, h) = (
+                group.original.x1 - group.original.x0,
+                group.original.y1 - group.original.y0,
+            );
+            let taken = every_place_in_reach(group.center, w, h);
+            let choice = choose_renderable_block(
+                group,
+                &list,
+                &projection,
+                BlockPlacementObstacles {
+                    placed: &taken,
+                    priority: &[],
+                },
+                &[],
+                &[],
+            )
+            .expect("choice");
+            if alert {
+                let BlockChoice::Whole(bounds) = choice else {
+                    unreachable!("an alerted block is placed whole")
+                };
+                assert_eq!(bounds, place_candidate(group.center, w, h, 1));
+            } else {
+                assert!(matches!(choice, BlockChoice::NotPlaced));
+            }
+        }
+    }
+
+    // A block that has alert tags and cannot be placed leaves the dashed mark on its symbol, as one
+    // with a doubt tag does; one with neither leaves none.
+    // REQ: OA-REG-085
+    #[test]
+    fn an_unplaced_block_with_alert_tags_marks_its_symbol() {
+        let projection = block_projection();
+        for alert in [true, false] {
+            let (mut list, set, spans) = alerted_block_scene(alert);
+            let cover = cover_scope_with_text(&mut list);
+            let columns = targets_columns(&set);
+            let mut grid = BlockGrid::new(
+                1,
+                projection.width,
+                projection.height,
+                BLOCK_GRID_TEXT_ENTRIES,
+            )
+            .expect("grid");
+            let mut groups = Vec::new();
+            let mut counts = BlockCounts::default();
+            declutter_blocks(
+                &mut list,
+                &BlockPass {
+                    projection: &projection,
+                    targets: &columns,
+                    symbol_only: &[],
+                    spans: &spans,
+                    obstacle_start: Some(cover),
+                    keep_out: (0, 0),
+                },
+                &mut groups,
+                &mut counts,
+                &mut grid,
+            )
+            .expect("pass");
+            assert_eq!(counts.not_placed, 1, "alert {alert}");
+            assert_eq!(
+                counts.unplaced_marks,
+                if alert {
+                    vec![groups[0].center]
+                } else {
+                    vec![]
+                }
+            );
+            assert!((0..cover).all(|row| text_at(&list, row).is_empty()));
+        }
     }
 
     // The leader line of a block the declutter hid is taken off the frame, so no line leads to
@@ -13585,6 +13850,7 @@ mod tests {
         let mut rows = LeaderRows {
             rows: vec![(7, 1), (9, 0)],
             made: true,
+            ..LeaderRows::default()
         };
         let group = BlockGroup {
             address: 1,
@@ -13711,6 +13977,283 @@ mod tests {
         );
         let out = oa_math::hypot(f64::from(start.0), f64::from(start.1)) / 16.0;
         assert!((out - 8.0).abs() <= 1.0, "starts {out} px from the symbol");
+    }
+
+    /// A list with `lines` leader lines of 50 px at the top, a projection and the spans of one block
+    /// whose first text row is 7, for the leader tests; the lines' row is the block's.
+    fn leader_scene(
+        lines: usize,
+    ) -> (
+        DisplayList,
+        oa_display::core::traffic::BlockSpans,
+        Projection,
+    ) {
+        use oa_display::core::list::{list_new, push_line, ListCaps};
+        use oa_display::core::traffic::LAYER_LEADER;
+        let mut list = list_new(ListCaps {
+            lines: 8,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 8,
+            text_bytes: 64,
+        })
+        .expect("list");
+        for _ in 0..lines {
+            push_line(&mut list, (0, 160), (800, 160), 1, LAYER_LEADER).expect("line");
+        }
+        let projection =
+            projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 0).expect("view");
+        (
+            list,
+            oa_display::core::traffic::block_spans_from_rows(&[(7, 1)]),
+            projection,
+        )
+    }
+
+    fn leader_group(center: (i32, i32)) -> BlockGroup {
+        BlockGroup {
+            address: 1,
+            start: 7,
+            end: 8,
+            center,
+            original: TextBounds {
+                x0: 0,
+                y0: 0,
+                x1: 1,
+                y1: 1,
+            },
+            original_lengths: [0; MAX_BLOCK_LINES],
+            taken_by: 0,
+        }
+    }
+
+    // A block moved to any side of its symbol gets a leader line that starts 8 px out from the
+    // centre on the way to the nearest point of its box and ends exactly there, on the side the
+    // box is on: east, west, south and north (the box's high edge when it lies above the symbol).
+    // REQ: OA-REG-085
+    #[test]
+    fn a_moved_block_is_joined_on_each_side_of_its_symbol() {
+        let (mut list, spans, projection) = leader_scene(1);
+        let set = oa_display::core::traffic::targets_new(1).expect("set");
+        let columns = targets_columns(&set);
+        let pass = BlockPass {
+            projection: &projection,
+            targets: &columns,
+            symbol_only: &[],
+            spans: &spans,
+            obstacle_start: None,
+            keep_out: (0, 0),
+        };
+        let centre = (500 * 16, 500 * 16);
+        let group = leader_group(centre);
+        let boxed = |x0, y0| TextBounds {
+            x0,
+            y0,
+            x1: x0 + 60,
+            y1: y0 + 40,
+        };
+        for (bounds, start, end) in [
+            // East, 100 px: nearest point is the box's left edge at the symbol's height.
+            (boxed(600, 480), (508, 500), (600, 500)),
+            // West: the right edge.
+            (boxed(340, 480), (492, 500), (400, 500)),
+            // South: the top edge.
+            (boxed(470, 600), (500, 508), (500, 600)),
+            // North: the bottom edge, the box's high side.
+            (boxed(470, 350), (500, 492), (500, 390)),
+        ] {
+            let mut rows = LeaderRows {
+                rows: vec![(7, 0)],
+                made: true,
+                ..LeaderRows::default()
+            };
+            reattach_leader(&mut list, &mut rows, &pass, &group, (bounds, true));
+            let line = |c: &Vec<i32>| c[0] / 16;
+            assert_eq!(
+                (
+                    (line(&list.lines.x0), line(&list.lines.y0)),
+                    (line(&list.lines.x1), line(&list.lines.y1))
+                ),
+                (start, end),
+                "{bounds:?}"
+            );
+        }
+        // A box 8 px from the centre or nearer needs no line length: the line is drawn at the point.
+        let mut rows = LeaderRows {
+            rows: vec![(7, 0)],
+            made: true,
+            ..LeaderRows::default()
+        };
+        reattach_leader(&mut list, &mut rows, &pass, &group, (boxed(508, 480), true));
+        assert_eq!(
+            (list.lines.x0[0], list.lines.y0[0]),
+            (list.lines.x1[0], list.lines.y1[0])
+        );
+        assert_eq!(list.lines.x1[0], 508 * 16);
+        // A box 8.0625 px out has a line of length, from 8 px out: `<=` on the start distance.
+        let off = leader_group((500 * 16 - 1, 500 * 16));
+        reattach_leader(&mut list, &mut rows, &pass, &off, (boxed(508, 480), true));
+        assert_eq!(list.lines.x0[0], 500 * 16 - 1 + 8 * 16);
+        assert_eq!(list.lines.x1[0], 508 * 16);
+    }
+
+    // A block left where it was drawn keeps its leader line while the line ends within 8 px of the
+    // box, whichever side of the box it ends on, and is joined again beyond that.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_block_left_in_place_keeps_a_leader_ending_within_eight_pixels_of_it() {
+        let (mut list, spans, projection) = leader_scene(1);
+        let set = oa_display::core::traffic::targets_new(1).expect("set");
+        let columns = targets_columns(&set);
+        let pass = BlockPass {
+            projection: &projection,
+            targets: &columns,
+            symbol_only: &[],
+            spans: &spans,
+            obstacle_start: None,
+            keep_out: (0, 0),
+        };
+        let group = leader_group((500 * 16, 500 * 16));
+        // The box is 100 px east of the symbol: x 600 to 660 and y 480 to 520, in pixels.
+        let bounds = TextBounds {
+            x0: 600,
+            y0: 480,
+            x1: 660,
+            y1: 520,
+        };
+        let sides: [(i32, i32, i32, i32); 4] = [
+            // Ends west of the box (the low side of x), then east (the high side), above, below.
+            (-1, 0, 600, 500),
+            (1, 0, 660, 500),
+            (0, -1, 630, 480),
+            (0, 1, 630, 520),
+        ];
+        for (dx, dy, edge_x, edge_y) in sides {
+            for (extra, kept) in [(128, true), (129, false)] {
+                let end = (edge_x * 16 + dx * extra, edge_y * 16 + dy * extra);
+                let mut rows = LeaderRows {
+                    rows: vec![(7, 0)],
+                    made: true,
+                    ..LeaderRows::default()
+                };
+                list.lines.x0[0] = 8100;
+                list.lines.y0[0] = 8000;
+                list.lines.x1[0] = end.0;
+                list.lines.y1[0] = end.1;
+                reattach_leader(&mut list, &mut rows, &pass, &group, (bounds, false));
+                let unchanged = (list.lines.x1[0], list.lines.y1[0]) == end;
+                assert_eq!(unchanged, kept, "{dx},{dy} {extra}");
+                if !kept {
+                    assert_eq!(
+                        (list.lines.x1[0], list.lines.y1[0]),
+                        (600 * 16, 500 * 16),
+                        "joined to the box"
+                    );
+                }
+            }
+        }
+    }
+
+    // A leader line drawn for a block that had none is noted for the passes that follow in the
+    // frame: the next pass finds it, moves it rather than drawing another, and parks it with the
+    // block when that is hidden; the first pass of a frame forgets the last frame's.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_leader_line_drawn_for_an_unled_block_is_found_again_and_parked_with_it() {
+        let (mut list, spans, projection) = leader_scene(0);
+        let set = oa_display::core::traffic::targets_new(1).expect("set");
+        let columns = targets_columns(&set);
+        let pass = BlockPass {
+            projection: &projection,
+            targets: &columns,
+            symbol_only: &[],
+            spans: &spans,
+            obstacle_start: None,
+            keep_out: (0, 0),
+        };
+        for row in 0..2 {
+            push_text(&mut list, (0, 0), 10, 0, 3, LAYER_BLOCK, "X").expect("text");
+            let _ = row;
+        }
+        let mut grid = BlockGrid::new(1, 800, 600, BLOCK_GRID_TEXT_ENTRIES).expect("grid");
+        let group = BlockGroup {
+            start: 0,
+            end: 2,
+            ..leader_group((500 * 16, 500 * 16))
+        };
+        let east = TextBounds {
+            x0: 600,
+            y0: 480,
+            x1: 660,
+            y1: 520,
+        };
+        let lines = |list: &DisplayList| list.lines.x0.len();
+        // The first pass of the frame draws the line and notes it.
+        let mut first = LeaderRows::from_spare(&mut grid, true);
+        reattach_leader(&mut list, &mut first, &pass, &group, (east, true));
+        assert_eq!((lines(&list), first.pushed.clone()), (1, vec![(0, 0)]));
+        assert_eq!(list.lines.x1[0], 600 * 16);
+        first.keep(&mut grid);
+        // The next pass of the frame finds it there and moves it to the block's new place.
+        let mut second = LeaderRows::from_spare(&mut grid, false);
+        let west = TextBounds {
+            x0: 340,
+            y0: 480,
+            x1: 400,
+            y1: 520,
+        };
+        reattach_leader(&mut list, &mut second, &pass, &group, (west, true));
+        assert_eq!(lines(&list), 1, "moved, not drawn again");
+        assert_eq!(list.lines.x1[0], 400 * 16);
+        assert_eq!(second.pushed, vec![(0, 0)]);
+        // The block is hidden in that pass: its line is parked, though the build never recorded it.
+        park_leader(&mut list, &mut second, &pass, &group);
+        assert_eq!((list.lines.x0[0], list.lines.y0[0]), PARKED_LINE);
+        assert_eq!((list.lines.x1[0], list.lines.y1[0]), PARKED_LINE);
+        second.keep(&mut grid);
+        // A new frame starts with none.
+        let fresh = LeaderRows::from_spare(&mut grid, true);
+        assert!(fresh.pushed.is_empty());
+        // A block that moves too little for a line is given none.
+        let mut near = LeaderRows::default();
+        let before = lines(&list);
+        reattach_leader(
+            &mut list,
+            &mut near,
+            &pass,
+            &BlockGroup { start: 1, ..group },
+            (TextBounds { x0: 508, ..east }, true),
+        );
+        assert_eq!(lines(&list), before);
+        assert!(near.pushed.is_empty());
+        // And an unmoved block that had none is given none either, however far it is.
+        reattach_leader(&mut list, &mut near, &pass, &group, (east, false));
+        assert_eq!(lines(&list), before);
+    }
+
+    // A block counts as changed when it is in another place, or when it was shortened in the place
+    // it was drawn.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_block_is_changed_when_moved_or_shortened() {
+        let here = TextBounds {
+            x0: 10,
+            y0: 10,
+            x1: 50,
+            y1: 30,
+        };
+        let there = TextBounds { x0: 11, ..here };
+        let reduced = Reduced {
+            bounds: here,
+            kept: 2,
+            altitude_len: 0,
+        };
+        assert!(!block_changed(&BlockChoice::Whole(here), here, here));
+        assert!(block_changed(&BlockChoice::Whole(there), there, here));
+        assert!(block_changed(&BlockChoice::Shortened(reduced), here, here));
+        assert!(block_changed(&BlockChoice::Shortened(reduced), there, here));
     }
 
     fn moved_blocks_are_joined_to_their_symbols(
@@ -18648,7 +19191,7 @@ mod tests {
             symbols: &[],
             labels: &[],
         };
-        let chosen = place_block_bounds(center, 40, 20, &scene, true, &projection);
+        let chosen = place_block_bounds(center, 40, 20, &scene, (true, false), &projection);
         let all = place_block_bounds_all_costs(center, 40, 20, &scene, true, &projection);
         assert_eq!(
             (chosen.x0, chosen.y0, chosen.x1, chosen.y1),
@@ -18664,7 +19207,7 @@ mod tests {
             symbols: &[],
             labels: &[],
         };
-        let kept = place_block_bounds(center, 40, 20, &clear, true, &projection);
+        let kept = place_block_bounds(center, 40, 20, &clear, (true, false), &projection);
         assert_eq!((kept.x0, kept.y0), (first.x0, first.y0));
     }
 
@@ -18844,11 +19387,17 @@ mod tests {
                     every_place_is_taken(center, w, h, &scene, &projection),
                     "scene {scene_no}"
                 );
-                let masked =
-                    first_clear_block_bounds(center, w, h, &scene, &projection, Some(mask));
+                let masked = first_clear_block_bounds(
+                    center,
+                    w,
+                    h,
+                    &scene,
+                    &projection,
+                    (Some(mask), false),
+                );
                 assert_eq!(
                     masked,
-                    first_clear_block_bounds(center, w, h, &scene, &projection, None),
+                    first_clear_block_bounds(center, w, h, &scene, &projection, (None, false)),
                     "scene {scene_no}"
                 );
                 dead += u32::from(taken);
@@ -18913,7 +19462,8 @@ mod tests {
                     lcg_range(&mut state, 10, 60),
                 );
                 for with_map in [false, true] {
-                    let fast = place_block_bounds(center, w, h, &scene, with_map, &projection);
+                    let fast =
+                        place_block_bounds(center, w, h, &scene, (with_map, false), &projection);
                     let all =
                         place_block_bounds_all_costs(center, w, h, &scene, with_map, &projection);
                     assert_eq!(
@@ -18922,9 +19472,15 @@ mod tests {
                     );
                     if !with_map {
                         // The clear place is the best place whenever the best place is safe.
-                        let clear =
-                            first_clear_block_bounds(center, w, h, &scene, &projection, None)
-                                .filter(|c| block_candidate_is_safe(&projection, *c, &scene));
+                        let clear = first_clear_block_bounds(
+                            center,
+                            w,
+                            h,
+                            &scene,
+                            &projection,
+                            (None, false),
+                        )
+                        .filter(|c| block_candidate_is_safe(&projection, *c, &scene));
                         let best_safe =
                             block_candidate_is_safe(&projection, all, &scene).then_some(all);
                         assert_eq!(
@@ -18991,7 +19547,8 @@ mod tests {
                     lcg_range(&mut state, 10, 60),
                 );
                 let dead = every_place_is_taken(center, w, h, &scene, &projection);
-                let clear = first_clear_block_bounds(center, w, h, &scene, &projection, None);
+                let clear =
+                    first_clear_block_bounds(center, w, h, &scene, &projection, (None, false));
                 if dead {
                     dead_seen += 1;
                     assert!(clear.is_none(), "dead but clear at {center:?} {w}x{h}");

@@ -2533,6 +2533,15 @@ const ALT_DEVIATION_TAG: &str = "ALT";
 /// own placeholder, as for `ALT`.
 const ROUTE_DEVIATION_TAG: &str = "RTE";
 
+/// True when `line` is a row of alert tags: one or more of `CA`, `LA`, the altitude tag and the
+/// route tag, as [`alert_tags_text`] writes them, and nothing else.
+pub fn is_alert_tag_line(line: &str) -> bool {
+    !line.is_empty()
+        && line
+            .split(' ')
+            .all(|word| matches!(word, "CA" | "LA" | ALT_DEVIATION_TAG | ROUTE_DEVIATION_TAG))
+}
+
 /// The alert tags that show in this frame, as the row of text above the block, or an empty text.
 /// True when the altitude-deviation tag is among them.
 fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash) -> bool {
