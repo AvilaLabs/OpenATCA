@@ -587,12 +587,15 @@ struct TimeFit {
     chi2_dof: f64,
 }
 
+/// The precision (one over the variance) of the prior on the time offset, 1/s squared.
+const TIME_PRIOR_PRECISION: f64 = 1.0 / (REG_TIME_PRIOR_SIGMA_S * REG_TIME_PRIOR_SIGMA_S);
+
 fn time_fit(r: &RegState) -> Option<TimeFit> {
     let [a00, a02, a11, a12, a22, b0, b1, b2, n, sq] = r.ls;
     let (p0, p1, p2) = (
         1.0 / (REG_PRIOR_SIGMA_RANGE_M * REG_PRIOR_SIGMA_RANGE_M),
         1.0 / (REG_PRIOR_SIGMA_AZ_DEG.to_radians() * REG_PRIOR_SIGMA_AZ_DEG.to_radians()),
-        1.0 / (REG_TIME_PRIOR_SIGMA_S * REG_TIME_PRIOR_SIGMA_S),
+        TIME_PRIOR_PRECISION,
     );
     let (d0, d1) = (a00 + p0, a11 + p1);
     let schur = a22 + p2 - a02 * a02 / d0 - a12 * a12 / d1;
@@ -3026,6 +3029,76 @@ mod tests {
             (r.range_m, r.time_restarts, r.time_learned_s),
             (0.0, 1, 1.25)
         );
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn a_misfit_is_counted_only_when_the_fit_is_sure_and_does_not_fit() {
+        // Sure and fitting: nothing counted, and it moves.
+        let mut r = time_fit_of(63.75, 1.0, 100.0);
+        reg_time_apply(&mut r, 0);
+        assert_eq!(r.time_misfit, 0);
+        // Sure and misfitting (the squares are far beyond what the offset explains): counted,
+        // and the offset stays.
+        let mut r = time_fit_of(63.75, 1.0, 100.0);
+        r.ls[9] += 1.0e4;
+        assert!(time_fit(&r).unwrap().chi2_dof > REG_TIME_MAX_CHI2_DOF);
+        reg_time_apply(&mut r, 0);
+        reg_time_apply(&mut r, 60 * NS_PER_S);
+        assert_eq!((r.time_misfit, r.time_s), (2, 0.0));
+        // Not sure (one residual short) and misfitting: not counted.
+        let mut r = time_fit_of(63.75, 1.0, REG_TIME_MIN_SAMPLES - 1.0);
+        r.ls[9] += 1.0e4;
+        reg_time_apply(&mut r, 0);
+        assert_eq!(r.time_misfit, 0);
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_fit_has_no_deviation_at_zero_degrees_of_freedom_and_is_refused_at_zero_curvature() {
+        // Three residuals' worth of freedom less than the unknowns: a misfit of zero, not a division by it.
+        let mut r = time_fit_of(63.75, 1.0, 1.5);
+        r.ls[9] += 100.0;
+        assert_eq!(time_fit(&r).unwrap().chi2_dof, 0.0);
+        let mut r = time_fit_of(63.75, 1.0, 1.0);
+        r.ls[9] += 100.0;
+        assert_eq!(time_fit(&r).unwrap().chi2_dof, 0.0);
+        let mut r = time_fit_of(63.75, 1.0, 2.0);
+        r.ls[9] += 100.0;
+        let c = time_fit(&r).unwrap().chi2_dof;
+        assert!(c > 90.0 && c < 110.0, "{c}");
+        // No curvature at all: the prior of the offset is 1/4, so a time sum of -1/4 leaves none.
+        let mut r = reg_new();
+        r.ls[4] = -1.0 / (REG_TIME_PRIOR_SIGMA_S * REG_TIME_PRIOR_SIGMA_S);
+        assert!(time_fit(&r).is_none());
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn an_observation_exactly_six_deviations_from_the_fit_is_taken_in_each_axis() {
+        let mut r = reg_new();
+        r.ls[4] = 63.75;
+        r.ls[8] = REG_TIME_MIN_SAMPLES;
+        let fit = time_fit(&r).unwrap();
+        assert_eq!((fit.l, fit.range_m, fit.az_rad), (0.0, 0.0, 0.0));
+        let probe = |dr: f32, dt: f32| {
+            let o = TimeObs {
+                radial_m: dr,
+                var_radial_m2: 1.0,
+                az_rad: dt,
+                var_az_rad2: 1.0,
+                v_radial_mps: 0.0,
+                v_az_radps: 0.0,
+            };
+            let mut c = r.clone();
+            reg_time_offer(&mut c, 1, &o);
+            c.time_rejected
+        };
+        assert_eq!(probe(6.0, 0.0), 0);
+        assert_eq!(probe(0.0, 6.0), 0);
+        assert_eq!(probe(6.0, 6.0), 0);
+        assert_eq!(probe(6.25, 0.0), 1);
+        assert_eq!(probe(0.0, 6.25), 1);
     }
 
     // REQ: OA-TRK-444
