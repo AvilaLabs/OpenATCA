@@ -258,7 +258,9 @@
   through `check_frame`, `scratch_for`, `build_scene` and `rasterize`, and refuses the smallest larger product
   (65536 by 1025) at each before writing pixels; it refuses frame/list combinations whose conservative preflight
   work charge, including repeated polyline/text span visits and the tested maximum glyph stroke count, exceeds
-  `MAX_RENDER_WORK` (a charge equal to it is accepted, one more is refused); a smaller retry succeeds.
+  `MAX_RENDER_WORK` (a charge equal to it is accepted, one more is refused); a smaller retry succeeds. A
+  rectangle is charged the pixels it covers inside the frame, as the fill clips it, and not the whole frame, so
+  that a scope of thousands of 16-pixel markers at 3,840 by 2,160 is within the limit (OA-REG-089).
 - **OA-DSP-054** `build_scene` precharges, against `MAX_SCENE_WORK` and before clearing the destination list, table scans,
   per-boundary-span subdivision (including overlapping and zero-length spans), airway-leg subdivision, the point-label
   sort (the in-crate bottom-up merge sort's bound of n * ceil(log2 n) comparisons, 0 for n <= 1, each costing the longest identifier plus 4, not the string pool) and label-grid slot inspections; each term moves the
