@@ -149,6 +149,7 @@ fn measure_both(
             efc_warn_ns: 600_000_000_000,
             max_efc_ahead_ns: 7_200_000_000_000,
         },
+        native: None,
     };
     let response = scale_response::measure(&config, &dir).unwrap();
     let _ = std::fs::remove_dir_all(&dir);

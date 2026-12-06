@@ -359,6 +359,24 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   noise does not fail it. It is a regression guard and says nothing of the facility's own
   requirement, which the facility's response time is to be set against when it gives it.
 
+- **OA-REG-089** The operated console draws its scope at the size of the display it runs on, not at a fixed 800x600
+  copied into the middle of it. On a KMS display the console opens the display first and draws at the display's own
+  size, at most 8,192 pixels a side, and at least 800x600: a display smaller than 800x600 is refused, as before.
+  `--scope-size WxH` (800x600 to 8,192 a side) draws a smaller scope, which is centred and the rest of the display
+  cleared; a size larger than the display is refused. A display of more than 64 MiB of pixels is still refused by
+  the native frame limit. Headless runs (`--script`, `--replay-log`), the tests and the session default stay at 800x600
+  unless `--scope-size` is given, and with no size the frames, logs and digests are those they were. A log written
+  at a size replays to the same evidence only at that size, so a replay is given the size its run had.
+  - **Layout.** The status rows, the key row, the alert list band and the corner notices are laid out by the display
+    library for the frame's width and height. The pictures at 1,920x1,080, 2,048x2,048 and 3,840x2,160 show each
+    in its place; the text keeps its pixel size, so it is smaller to the eye on a larger display until a viewing
+    profile (`PROFILE`, OA-DSP-133) is set.
+  - **Copy.** The copy to the display's buffer is of the scope's size, so it grows with the frame. The screen time of
+    OA-REG-080 and its 250 ms limit (OA-REG-088) are measured at a display size with `--input-response ... --size
+    WxH`, which draws the scope at the same size as the display.
+  - **Source.** None: no FAA display-size specification is held in this repository. 2,048x2,048 and 3,840x2,160 are
+    display classes in common use for air traffic work, used as test sizes and not as specifications.
+
 ## Recorded-day streaming (oa-regional-session)
 
 - **OA-REG-081** A session frame makes a bounded number of allocator calls after warm-up, and the address

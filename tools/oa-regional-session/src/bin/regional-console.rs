@@ -10,6 +10,7 @@ fn main() {
             code_bank: options.code_bank.as_deref(),
             controllers: options.controllers.as_deref(),
             preferences: options.preferences.as_deref(),
+            scope: options.scope,
         };
         match options.mode {
             oa_regional_session::operator::ConsoleMode::Script(script) => {

@@ -31,6 +31,8 @@ fn report(samples: Vec<Sample>) -> ResponseReport {
         late_cutoffs: 0,
         setup_median_ns: 2_500_000,
         audit_records: 3,
+        scope: (800, 600),
+        native: (1920, 1080),
         samples,
     }
 }
@@ -96,6 +98,23 @@ fn the_exit_code_is_one_for_a_command_not_seen_and_for_a_run_that_measured_nothi
     assert_eq!(report(Vec::new()).exit_code(), 1);
 }
 
+// A display of the given size draws the scope at the same size; with none, the 800x600 scope
+// sits in a 1,920x1,080 frame.
+// REQ: OA-REG-089
+#[test]
+fn a_display_size_is_the_scope_size_and_none_is_the_default_scope_in_the_default_frame() {
+    let mut c = config(5, 2, 1000);
+    assert_eq!(c.sizes(), ((800, 600), (1920, 1080)));
+    c.native = Some((3840, 2160));
+    assert_eq!(c.sizes(), ((3840, 2160), (3840, 2160)));
+    let mut r = report(Vec::new());
+    r.scope = (3840, 2160);
+    r.native = (3840, 2160);
+    let text = r.text();
+    assert!(text.contains("native 3840x2160\tlimit_p95_ms"));
+    assert!(text.contains("\nscope\t3840x2160\n"));
+}
+
 // REQ: OA-REG-080
 #[test]
 fn the_text_lists_a_command_not_seen_and_says_so_in_the_result() {
@@ -120,6 +139,7 @@ fn the_text_lists_a_command_not_seen_and_says_so_in_the_result() {
     assert!(ok.contains("audit_records\t3"));
     assert!(ok
         .contains("flip_bound_ms\t16.666\trefresh_hz 60\tnative 1920x1080\tlimit_p95_ms\t250.000"));
+    assert!(ok.contains("\nscope\t800x600\n"));
     assert!(ok.contains("is for a refused entry"));
     assert!(bad.contains("NOT SEEN"));
 }
@@ -237,6 +257,7 @@ fn config(aircraft: usize, seconds: u32, period_ms: u64) -> ResponseConfig {
             efc_warn_ns: 600_000_000_000,
             max_efc_ahead_ns: 7_200_000_000_000,
         },
+        native: None,
     }
 }
 
@@ -439,7 +460,14 @@ fn the_copy_into_the_native_frame_is_the_consoles_own_and_a_native_frame_that_is
 ) {
     let frame = vec![9u8; 800 * 600 * 4];
     let mut native = vec![1u8; NATIVE_WIDTH as usize * NATIVE_HEIGHT as usize * 4];
-    crate::operator::centre_into_native(&frame, &mut native, NATIVE_WIDTH, NATIVE_HEIGHT).unwrap();
+    crate::operator::centre_into_native(
+        &frame,
+        (800, 600),
+        &mut native,
+        NATIVE_WIDTH,
+        NATIVE_HEIGHT,
+    )
+    .unwrap();
     // The frame's first pixel lands at column 560, row 240 of the native frame; its surround is
     // cleared and the pixel before it is not the frame's.
     let at = |x: usize, y: usize| native[(y * NATIVE_WIDTH as usize + x) * 4];
@@ -450,5 +478,5 @@ fn the_copy_into_the_native_frame_is_the_consoles_own_and_a_native_frame_that_is
     assert_eq!(at(560, 239), 0);
     assert_eq!(at(0, 0), 0);
     let mut small = vec![0u8; 700 * 500 * 4];
-    assert!(crate::operator::centre_into_native(&frame, &mut small, 700, 500).is_err());
+    assert!(crate::operator::centre_into_native(&frame, (800, 600), &mut small, 700, 500).is_err());
 }

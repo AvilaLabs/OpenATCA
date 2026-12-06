@@ -87,6 +87,25 @@ pub struct ResponseConfig {
     pub period_ms: u64,
     /// The hold limits, given by the caller as the console takes them.
     pub holds: oa_hold::Config,
+    /// A display of this size with the scope drawn at the same size, as the console does on a
+    /// screen (OA-REG-089); none is the 1,920 by 1,080 native frame with the 800x600 scope.
+    pub native: Option<(u32, u32)>,
+}
+
+impl ResponseConfig {
+    /// The scope's size and the native frame's, pixels.
+    pub fn sizes(&self) -> ((u32, u32), (u32, u32)) {
+        match self.native {
+            Some(native) => (native, native),
+            None => (
+                (
+                    crate::surveillance::FRAME_WIDTH,
+                    crate::surveillance::FRAME_HEIGHT,
+                ),
+                (NATIVE_WIDTH, NATIVE_HEIGHT),
+            ),
+        }
+    }
 }
 
 /// One command's measurement. Times are nanoseconds from the delivery instant.
@@ -155,6 +174,9 @@ pub struct ResponseReport {
     pub setup_median_ns: u64,
     /// Records on the entry audit chain at the end of the run.
     pub audit_records: u64,
+    /// The scope's size and the native frame's, pixels.
+    pub scope: (u32, u32),
+    pub native: (u32, u32),
     pub samples: Vec<Sample>,
 }
 
@@ -209,6 +231,7 @@ impl ResponseReport {
              clock\tInstant\tresolution_ns {}\n\
              late_cutoffs\t{}\nsetup_median_ms\t{}\naudit_records\t{}\nnot_seen\t{}\n\
              flip_bound_ms\t{}\trefresh_hz {}\tnative {}x{}\tlimit_p95_ms\t{}\n\
+             scope\t{}x{}\n\
              screen_note\tscreen = delivery to the changed pixels + the copy to the native frame + the flip bound (one refresh period, not measured: no display on a runner)\n\
              audited_note\tthe audited entry is refused by the session every time on this load (no open conflict alert between the two aircraft), so its figure is for a refused entry, recorded on the audit chain\n\
              kind\tcount\tnot_seen\tmedian_ms\tp95_ms\tmax_ms\twait_median_ms\tcompute_median_ms\tcopy_median_ms\tscreen_median_ms\tscreen_p95_ms\tscreen_max_ms",
@@ -223,9 +246,11 @@ impl ResponseReport {
             self.not_seen(),
             millis_text(FLIP_BOUND_NS),
             REFRESH_HZ,
-            NATIVE_WIDTH,
-            NATIVE_HEIGHT,
+            self.native.0,
+            self.native.1,
             millis_text(LIMIT_P95_NS),
+            self.scope.0,
+            self.scope.1,
         );
         for s in self.stats() {
             out.push_str(&format!(
@@ -535,7 +560,11 @@ pub fn measure_with(
     let (Some(&first), Some(&other)) = (addresses.first(), addresses.get(1)) else {
         return Err("the load has fewer than two aircraft".into());
     };
-    let mut runtime = new_runtime(centre_for(run.load.variant), profile_for(true), false)?;
+    let (scope, native_size) = config.sizes();
+    let mut profile = profile_for(true);
+    profile.surveillance.frame_width = scope.0;
+    profile.surveillance.frame_height = scope.1;
+    let mut runtime = new_runtime(centre_for(run.load.variant), profile, false)?;
     regional_enable_holds(&mut runtime, config.holds)?;
     let mut log = FileLog::create(
         &dir.join("session.oalog"),
@@ -579,7 +608,7 @@ pub fn measure_with(
     let mut setups = Vec::new();
     let mut late = 0u32;
     // The native frame and the display's second buffer, made once.
-    let native_len = NATIVE_WIDTH as usize * NATIVE_HEIGHT as usize * 4;
+    let native_len = native_size.0 as usize * native_size.1 as usize * 4;
     let mut native = vec![0u8; native_len];
     let mut back = vec![0u8; native_len];
     let start = Instant::now() + period;
@@ -633,7 +662,8 @@ pub fn measure_with(
         })?;
         let mut sample = sample;
         if sample.seen {
-            sample.present_ns = time_present(&console.runtime, &mut native, &mut back)?;
+            sample.present_ns =
+                time_present(&console.runtime, scope, &mut native, native_size, &mut back)?;
         }
         samples.push(sample);
     }
@@ -661,6 +691,8 @@ pub fn measure_with(
         late_cutoffs: late,
         setup_median_ns: percentile(&mut setups, 50),
         audit_records,
+        scope,
+        native: native_size,
         samples,
     })
 }
@@ -669,12 +701,14 @@ pub fn measure_with(
 /// the native frame, and the copy of that into the display's second buffer.
 fn time_present(
     runtime: &crate::runtime::RegionalRuntime,
+    scope: (u32, u32),
     native: &mut [u8],
+    native_size: (u32, u32),
     back: &mut [u8],
 ) -> Result<u64, String> {
     let pixels = regional_pixels(runtime)?;
     let began = Instant::now();
-    crate::operator::centre_into_native(pixels, native, NATIVE_WIDTH, NATIVE_HEIGHT)?;
+    crate::operator::centre_into_native(pixels, scope, native, native_size.0, native_size.1)?;
     back.copy_from_slice(native);
     // Read one byte so the second copy is not taken as dead.
     let kept = back.first().copied().unwrap_or(0);

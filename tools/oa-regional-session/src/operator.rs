@@ -8,8 +8,8 @@ use crate::input_log::{apply_with, Applied, Evidence, InputSide, LogInput, Outco
 use crate::input_log_file::FileLog;
 use crate::input_log_more::{EntryLog, EntryLogResult};
 use crate::runtime::{
-    regional_adaptation_sha256, regional_new_from_issued_package, regional_new_operated,
-    regional_pixels, RegionalFrame, RegionalRuntime,
+    regional_adaptation_sha256, regional_frame_spec, regional_new_from_issued_package,
+    regional_new_with_profile, regional_pixels, RegionalFrame, RegionalRuntime,
 };
 use crate::session::{flush_receipt_group, push_event, session_cursor_new, ReceiptBatch};
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH, MAX_FRAMES};
@@ -177,6 +177,9 @@ pub struct ConsoleOptions {
     pub controllers: Option<PathBuf>,
     /// The file the controllers' scope preferences are kept in; needs the registry.
     pub preferences: Option<PathBuf>,
+    /// The scope's size in pixels (`--scope-size WxH`), 800x600 to the display's own; none is the
+    /// display's own size on a device and 800x600 elsewhere (OA-REG-089).
+    pub scope: Option<(u32, u32)>,
 }
 
 /// The optional files a console run is given, by path (A7.2: cold shell configuration).
@@ -186,6 +189,8 @@ pub struct ConsoleFiles<'a> {
     pub code_bank: Option<&'a Path>,
     pub controllers: Option<&'a Path>,
     pub preferences: Option<&'a Path>,
+    /// The scope's size, as [`ConsoleOptions::scope`]. A replay takes the size its run had.
+    pub scope: Option<(u32, u32)>,
 }
 
 /// A7.2: cold explicit device configuration, checked before device access.
@@ -214,6 +219,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
     let mut code_bank = None;
     let (mut controllers, mut preferences) = (None, None);
+    let mut scope = None;
     let mut index = 0usize;
     while index < args.len() {
         let key = args.get(index).ok_or("missing option")?.as_str();
@@ -284,6 +290,9 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--code-bank" if code_bank.is_none() => code_bank = Some(path(&mut index)?),
             "--controllers" if controllers.is_none() => controllers = Some(path(&mut index)?),
             "--preferences" if preferences.is_none() => preferences = Some(path(&mut index)?),
+            "--scope-size" if scope.is_none() => {
+                scope = Some(parse_scope_size(value(&mut index)?)?)
+            }
             "--idle" => idle = parse_idle(value(&mut index)?)?,
             _ => return Err(format!("unknown, duplicated or misplaced option: {key}")),
         }
@@ -348,7 +357,55 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         code_bank,
         controllers,
         preferences,
+        scope,
     })
+}
+
+/// The smallest scope the console draws: the regional view's own size.
+pub const MIN_SCOPE_SIZE: (u32, u32) = (FRAME_WIDTH, FRAME_HEIGHT);
+/// The most pixels a scope has on a side.
+pub const MAX_SCOPE_SIDE: u32 = 8192;
+
+/// `WxH` as the scope size, 800x600 at least and 8192 a side at most.
+fn parse_scope_size(text: &str) -> Result<(u32, u32), String> {
+    let size = text
+        .split_once('x')
+        .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)));
+    match size {
+        Some((w, h))
+            if (MIN_SCOPE_SIZE.0..=MAX_SCOPE_SIDE).contains(&w)
+                && (MIN_SCOPE_SIZE.1..=MAX_SCOPE_SIDE).contains(&h) =>
+        {
+            Ok((w, h))
+        }
+        _ => Err(format!(
+            "--scope-size is WxH pixels, {}x{} to {MAX_SCOPE_SIDE} a side",
+            MIN_SCOPE_SIZE.0, MIN_SCOPE_SIZE.1
+        )),
+    }
+}
+
+/// The size the console draws its scope at on a display of `native` pixels: the display's own,
+/// at most [`MAX_SCOPE_SIDE`] a side, or the `requested` one when it is given and fits. Refused
+/// when the display is smaller than the 800x600 minimum or the request is.
+pub fn console_scope_size(
+    requested: Option<(u32, u32)>,
+    native: (u32, u32),
+) -> Result<(u32, u32), String> {
+    if native.0 < MIN_SCOPE_SIZE.0 || native.1 < MIN_SCOPE_SIZE.1 {
+        return Err("selected KMS mode is smaller than the 800x600 minimum scope".into());
+    }
+    let own = (native.0.min(MAX_SCOPE_SIDE), native.1.min(MAX_SCOPE_SIDE));
+    let Some(want) = requested else {
+        return Ok(own);
+    };
+    if want.0 < MIN_SCOPE_SIZE.0 || want.1 < MIN_SCOPE_SIZE.1 {
+        return Err("requested scope size is smaller than the 800x600 minimum".into());
+    }
+    if want.0 > own.0 || want.1 > own.1 {
+        return Err("requested scope size is larger than the display".into());
+    }
+    Ok(want)
 }
 
 /// The native idle limit in seconds, 1 to 300.
@@ -2935,6 +2992,8 @@ struct Loaded<'a> {
     sectors: Option<&'a crate::sectors::SectorConfig>,
     code_bank: Option<&'a crate::code_bank_session::CodeBankConfig>,
     signin: Option<&'a SignInSetup>,
+    /// The scope's size when it is not the 800x600 default.
+    scope: Option<(u32, u32)>,
 }
 
 impl Loaded<'_> {
@@ -2965,6 +3024,7 @@ fn init_runner_with_holds(
     let signin = loaded.signin;
     oa_sealed::refuse(output)?;
     let cfg = console_config();
+    let profile = crate::runtime::operator_run_profile(loaded.scope);
     let (runtime, model_label, local_activation, processor_report) = match model_source {
         crate::cli::ModelSource::IssuedPackage {
             root,
@@ -2993,12 +3053,7 @@ fn init_runner_with_holds(
                     );
                 }
             };
-            let runtime = match regional_new_from_issued_package(
-                package,
-                *b"ZAU1",
-                cfg,
-                crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
-            ) {
+            let runtime = match regional_new_from_issued_package(package, *b"ZAU1", cfg, profile) {
                 Ok(runtime) => runtime,
                 Err(reason) => {
                     fs::create_dir(output).map_err(|e| e.to_string())?;
@@ -3040,7 +3095,7 @@ fn init_runner_with_holds(
         }
         _ => {
             let (model, model_sha, model_label) = load_model(model_source)?;
-            let runtime = regional_new_operated(model, model_sha, *b"ZAU1", cfg)?;
+            let runtime = regional_new_with_profile(model, model_sha, *b"ZAU1", cfg, profile)?;
             (
                 runtime,
                 model_label,
@@ -3386,6 +3441,7 @@ pub fn run_script_session_with_files(
             sectors: sectors.as_ref(),
             code_bank: code_bank.as_ref(),
             signin: signin.as_ref(),
+            scope: files.scope,
         },
     )?;
     runner.set_aside = set_aside;
@@ -3419,28 +3475,30 @@ pub fn run_script_session_with_files(
     close_output(&runner, input_sha, model_sha, executable_sha, script_sha)
 }
 
-/// Clears `buffer` (a native frame of `width` by `height` pixels) and copies the regional frame
-/// into its centre, as the console does before every present.
+/// Clears `buffer` (a native frame of `width` by `height` pixels) and copies the regional frame,
+/// `scope` pixels wide and high, into its centre, as the console does before every present. A
+/// scope of the display's own size is copied whole.
 pub(crate) fn centre_into_native(
     pixels: &[u8],
+    scope: (u32, u32),
     buffer: &mut [u8],
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    let row_bytes = usize::try_from(FRAME_WIDTH.checked_mul(4).ok_or("frame row overflow")?)
+    let (scope_width, scope_height) = scope;
+    let row_bytes = usize::try_from(scope_width.checked_mul(4).ok_or("frame row overflow")?)
         .map_err(|_| "frame row width")?;
     let dst_stride = usize::try_from(width.checked_mul(4).ok_or("native row overflow")?)
         .map_err(|_| "native row width")?;
-    let expected = row_bytes
-        .checked_mul(FRAME_HEIGHT as usize)
-        .ok_or("source frame overflow")?;
+    let rows = usize::try_from(scope_height).map_err(|_| "frame height")?;
+    let expected = row_bytes.checked_mul(rows).ok_or("source frame overflow")?;
     if pixels.len() != expected {
         return Err("regional pixel buffer has unexpected size".into());
     }
     buffer.fill(0);
     let x = usize::try_from(
         width
-            .checked_sub(FRAME_WIDTH)
+            .checked_sub(scope_width)
             .ok_or("native frame narrower than the regional frame")?
             / 2,
     )
@@ -3449,12 +3507,12 @@ pub(crate) fn centre_into_native(
     .ok_or("native x byte offset overflow")?;
     let y = usize::try_from(
         height
-            .checked_sub(FRAME_HEIGHT)
+            .checked_sub(scope_height)
             .ok_or("native frame shorter than the regional frame")?
             / 2,
     )
     .map_err(|_| "native y offset")?;
-    for row in 0..FRAME_HEIGHT as usize {
+    for row in 0..rows {
         let src_start = row
             .checked_mul(row_bytes)
             .ok_or("source row offset overflow")?;
@@ -3484,7 +3542,8 @@ fn present_native(
         return Ok(());
     }
     let pixels = regional_pixels(runtime)?;
-    centre_into_native(pixels, buffer, width, height)?;
+    let spec = regional_frame_spec(runtime)?;
+    centre_into_native(pixels, (spec.width, spec.height), buffer, width, height)?;
     display
         .present(oa_display_present::PixelFrame {
             pixels: buffer,
@@ -3663,7 +3722,18 @@ pub fn run_device_session_with_files(
     let input_sha = oa_sha256::sha256(&input_bytes);
     let mut set_aside = SetAsideRows::default();
     let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
-    let (mut runner, model_sha, executable_sha) = init_runner_with_holds(
+    // The display is opened first: the scope is drawn at its size (OA-REG-089), which the runtime
+    // is built for. A refusal from here on closes it explicitly.
+    let mut display = oa_display_present::open_kms(drm, tty, connector)
+        .map_err(|e| format!("KMS open: {e:?}"))?;
+    let scope = match console_scope_size(files.scope, display.dimensions()) {
+        Ok(scope) => scope,
+        Err(error) => {
+            let _ = display.close();
+            return Err(error);
+        }
+    };
+    let started = init_runner_with_holds(
         output,
         model_source,
         batches,
@@ -3673,11 +3743,17 @@ pub fn run_device_session_with_files(
             sectors: sectors.as_ref(),
             code_bank: code_bank.as_ref(),
             signin: signin.as_ref(),
+            scope: Some(scope),
         },
-    )?;
+    );
+    let (mut runner, model_sha, executable_sha) = match started {
+        Ok(started) => started,
+        Err(error) => {
+            let _ = display.close();
+            return Err(error);
+        }
+    };
     runner.set_aside = set_aside;
-    let mut display = oa_display_present::open_kms(drm, tty, connector)
-        .map_err(|e| format!("KMS open: {e:?}"))?;
     // Include every post-acquisition initialization path in explicit cleanup; Drop is only
     // a fallback and cannot report a failed restore to the dedicated owner process.
     let operation = (|| {
@@ -3699,9 +3775,6 @@ pub fn run_device_session_with_files(
             ),
         )?;
         let (width, height) = display.dimensions();
-        if width < FRAME_WIDTH || height < FRAME_HEIGHT {
-            return Err("selected KMS mode is smaller than the fixed 800x600 replay view".into());
-        }
         let bytes = usize::try_from(
             width
                 .checked_mul(4)
@@ -4027,7 +4100,7 @@ fn replay_runtime(
     holds: Option<oa_hold::Config>,
     loaded: Loaded<'_>,
 ) -> Result<RegionalRuntime, String> {
-    let mut runtime = replay_runtime_unheld(model_source)?;
+    let mut runtime = replay_runtime_unheld(model_source, loaded.scope)?;
     if let Some(config) = holds {
         crate::runtime::regional_enable_holds(&mut runtime, config)?;
     }
@@ -4037,8 +4110,10 @@ fn replay_runtime(
 
 fn replay_runtime_unheld(
     model_source: &crate::cli::ModelSource,
+    scope: Option<(u32, u32)>,
 ) -> Result<RegionalRuntime, String> {
     let cfg = console_config();
+    let profile = crate::runtime::operator_run_profile(scope);
     if let crate::cli::ModelSource::IssuedPackage {
         root,
         expected_manifest_sha256,
@@ -4051,15 +4126,10 @@ fn replay_runtime_unheld(
             *processor_id,
         )
         .map_err(|_| "issued adaptation startup verification refused".to_owned())?;
-        return regional_new_from_issued_package(
-            package,
-            *b"ZAU1",
-            cfg,
-            crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
-        );
+        return regional_new_from_issued_package(package, *b"ZAU1", cfg, profile);
     }
     let (model, model_sha, _) = load_model(model_source)?;
-    regional_new_operated(model, model_sha, *b"ZAU1", cfg)
+    regional_new_with_profile(model, model_sha, *b"ZAU1", cfg, profile)
 }
 
 /// Replays a console session's input log alone; the lines are those the live run wrote beside
@@ -4117,6 +4187,7 @@ pub fn replay_input_log_with_files(
         sectors: sectors.as_ref(),
         code_bank: code_bank.as_ref(),
         signin: signin.as_ref(),
+        scope: files.scope,
     };
     let runtime = replay_runtime(model_source, holds, loaded)?;
     crate::cli::replay_runtime_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
@@ -4166,11 +4237,7 @@ fn save_frame(
     runtime: &RegionalRuntime,
 ) -> Result<([u8; 32], [u8; 32]), String> {
     let pixels = regional_pixels(runtime)?;
-    let spec = oa_display::raster::FrameSpec {
-        width: FRAME_WIDTH,
-        height: FRAME_HEIGHT,
-        stride: FRAME_WIDTH * 4,
-    };
+    let spec = regional_frame_spec(runtime)?;
     let mut ppm = Vec::new();
     oa_display::ppm::write_ppm(&mut ppm, &spec, pixels).map_err(|e| format!("PPM: {e}"))?;
     let ppm_hash = oa_sha256::sha256(&ppm);
@@ -4476,6 +4543,271 @@ mod entry_console_tests {
         let (runner, _, _) =
             init_runner(&output, &crate::cli::ModelSource::Synthetic, batches, None).unwrap();
         (runner, output)
+    }
+
+    /// `runner` with the scope drawn at `scope` pixels.
+    fn runner_at(name: &str, scope: Option<(u32, u32)>) -> (SessionRunner, PathBuf) {
+        let source = fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        )
+        .unwrap();
+        let recording: String = source
+            .lines()
+            .filter(|line| !line.contains("\tCOMMAND\t"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let output =
+            std::env::temp_dir().join(format!("oa-operator-scope-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&output);
+        let batches = parse_recording(recording.as_bytes()).unwrap();
+        let (runner, _, _) = init_runner_with_holds(
+            &output,
+            &crate::cli::ModelSource::Synthetic,
+            batches,
+            None,
+            None,
+            Loaded {
+                scope,
+                ..Loaded::default()
+            },
+        )
+        .unwrap();
+        (runner, output)
+    }
+
+    /// The first frame file's PPM bytes after one `NEXT`.
+    fn first_frame_ppm(name: &str, scope: Option<(u32, u32)>) -> Vec<u8> {
+        let (mut runner, output) = runner_at(name, scope);
+        run(&mut runner, 0, "NEXT");
+        let ppm = fs::read(output.join("frame-0001.ppm")).unwrap();
+        let _ = fs::remove_dir_all(&output);
+        ppm
+    }
+
+    // The scope size: 800x600 at least, 8192 a side at most, `WxH` and nothing else.
+    // REQ: OA-REG-089
+    #[test]
+    fn a_scope_size_is_width_x_height_from_800x600_to_8192_a_side() {
+        assert_eq!(parse_scope_size("800x600"), Ok((800, 600)));
+        assert_eq!(parse_scope_size("8192x8192"), Ok((8192, 8192)));
+        assert_eq!(parse_scope_size("3840x2160"), Ok((3840, 2160)));
+        for bad in [
+            "799x600",
+            "800x599",
+            "8193x600",
+            "800x8193",
+            "0x0",
+            "800",
+            "x600",
+            "800x",
+            "800x600x1",
+            "800X600",
+            "-800x600",
+            "800x-600",
+            " 800x600",
+            "800x600 ",
+            "",
+            "axb",
+        ] {
+            assert!(parse_scope_size(bad).is_err(), "{bad:?}");
+        }
+        let option = |args: &[&str]| {
+            let mut all = vec![
+                "--input",
+                "i",
+                "--out",
+                "o",
+                "--synthetic-model",
+                "--script",
+                "s",
+            ];
+            all.extend_from_slice(args);
+            parse_args(&all.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(option(&[]).unwrap().scope, None);
+        assert_eq!(
+            option(&["--scope-size", "1920x1080"]).unwrap().scope,
+            Some((1920, 1080))
+        );
+        assert!(option(&["--scope-size", "799x600"]).is_err());
+        assert!(option(&["--scope-size"]).is_err());
+        assert!(option(&["--scope-size", "800x600", "--scope-size", "800x600"]).is_err());
+    }
+
+    // The console's scope size on a display: its own size, 8192 a side at most, the smaller
+    // chosen size when it fits, and 800x600 at least.
+    // REQ: OA-REG-089
+    #[test]
+    fn the_console_draws_its_scope_at_the_display_size_within_the_minimum_and_maximum() {
+        assert_eq!(console_scope_size(None, (800, 600)), Ok((800, 600)));
+        assert_eq!(console_scope_size(None, (1920, 1080)), Ok((1920, 1080)));
+        assert_eq!(console_scope_size(None, (3840, 2160)), Ok((3840, 2160)));
+        assert_eq!(console_scope_size(None, (8192, 8192)), Ok((8192, 8192)));
+        assert_eq!(console_scope_size(None, (9000, 8193)), Ok((8192, 8192)));
+        assert_eq!(
+            console_scope_size(None, (10_000, 700 + 100)),
+            Ok((8192, 800))
+        );
+        assert!(console_scope_size(None, (799, 600)).is_err());
+        assert!(console_scope_size(None, (800, 599)).is_err());
+        assert!(console_scope_size(Some((800, 600)), (799, 1080)).is_err());
+        // A chosen size is kept when it fits, at the minimum and at the display's own size.
+        assert_eq!(
+            console_scope_size(Some((800, 600)), (3840, 2160)),
+            Ok((800, 600))
+        );
+        assert_eq!(
+            console_scope_size(Some((3840, 2160)), (3840, 2160)),
+            Ok((3840, 2160))
+        );
+        assert_eq!(
+            console_scope_size(Some((8192, 8192)), (9000, 9000)),
+            Ok((8192, 8192))
+        );
+        // And refused when it is smaller than the minimum or larger than the display.
+        assert!(console_scope_size(Some((799, 600)), (1920, 1080)).is_err());
+        assert!(console_scope_size(Some((800, 599)), (1920, 1080)).is_err());
+        assert!(console_scope_size(Some((1921, 1080)), (1920, 1080)).is_err());
+        assert!(console_scope_size(Some((1920, 1081)), (1920, 1080)).is_err());
+        assert!(console_scope_size(Some((8193, 600)), (9000, 9000)).is_err());
+    }
+
+    // The copy toward the screen: a scope of the display's size is copied whole, a smaller one
+    // is centred with the rest cleared, and a size that does not match is refused.
+    // REQ: OA-REG-089
+    #[test]
+    fn the_scope_is_copied_whole_at_the_display_size_and_centred_when_smaller() {
+        let scope = |w: u32, h: u32| -> Vec<u8> {
+            (0..w * h * 4)
+                .map(|i| u8::try_from(i % 251).unwrap() | 1)
+                .collect()
+        };
+        let pixels = scope(8, 6);
+        let mut whole = vec![9u8; 8 * 6 * 4];
+        centre_into_native(&pixels, (8, 6), &mut whole, 8, 6).unwrap();
+        assert_eq!(whole, pixels);
+        let mut wide = vec![9u8; 12 * 10 * 4];
+        centre_into_native(&pixels, (8, 6), &mut wide, 12, 10).unwrap();
+        for y in 0..10usize {
+            for x in 0..12usize {
+                let at = (y * 12 + x) * 4;
+                let inside = (2..10).contains(&x) && (2..8).contains(&y);
+                let expected = if inside {
+                    let source = ((y - 2) * 8 + (x - 2)) * 4;
+                    pixels[source..source + 4].to_vec()
+                } else {
+                    vec![0; 4]
+                };
+                assert_eq!(wide[at..at + 4], expected[..], "({x},{y})");
+            }
+        }
+        // An odd margin puts the extra pixel after the scope: the offset is half, rounded down.
+        let mut odd = vec![9u8; 9 * 7 * 4];
+        centre_into_native(&pixels, (8, 6), &mut odd, 9, 7).unwrap();
+        let px = |x: usize, y: usize| odd[(y * 9 + x) * 4..(y * 9 + x) * 4 + 4].to_vec();
+        assert_eq!(px(0, 0), pixels[0..4]);
+        assert_eq!(px(7, 5), pixels[(5 * 8 + 7) * 4..(5 * 8 + 7) * 4 + 4]);
+        assert_eq!(px(8, 0), [0, 0, 0, 0]);
+        assert_eq!(px(0, 6), [0, 0, 0, 0]);
+        // The wrong pixel count, or a display smaller than the scope, is refused.
+        assert!(centre_into_native(&pixels[4..], (8, 6), &mut wide, 12, 10).is_err());
+        assert!(centre_into_native(&pixels, (8, 6), &mut vec![0; 7 * 6 * 4], 7, 6).is_err());
+        assert!(centre_into_native(&pixels, (8, 6), &mut vec![0; 8 * 5 * 4], 8, 5).is_err());
+    }
+
+    // The runtime draws at the size it is given, and at the default size it draws the same
+    // pixels as it did before the size could be chosen.
+    // REQ: OA-REG-089
+    #[test]
+    fn the_scope_is_drawn_at_the_chosen_size_and_the_default_is_unchanged() {
+        let default = first_frame_ppm("default", None);
+        assert!(default.starts_with(b"P6\n800 600\n255\n"));
+        assert_eq!(first_frame_ppm("min", Some((800, 600))), default);
+        let big = first_frame_ppm("big", Some((1920, 1080)));
+        assert!(big.starts_with(b"P6\n1920 1080\n255\n"));
+        assert_eq!(big.len(), b"P6\n1920 1080\n255\n".len() + 1920 * 1080 * 3);
+        let tall = first_frame_ppm("tall", Some((2048, 2048)));
+        assert!(tall.starts_with(b"P6\n2048 2048\n255\n"));
+    }
+
+    // A log written at a scope size replays to the same evidence at that size, and not at another:
+    // the frames' digests are those of the pixels, which the size changes.
+    // REQ: OA-REG-089
+    #[test]
+    fn a_log_written_at_a_scope_size_replays_at_that_size_and_not_at_another() {
+        let log = std::env::temp_dir().join(format!("oa-scope-log-{}.oalog", std::process::id()));
+        let _ = fs::remove_file(&log);
+        let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+        let source = fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        )
+        .unwrap();
+        let recording: String = source
+            .lines()
+            .filter(|line| !line.contains("\tCOMMAND\t"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let output = std::env::temp_dir().join(format!("oa-scope-log-out-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&output);
+        let (mut runner, _, _) = init_runner_with_holds(
+            &output,
+            &crate::cli::ModelSource::Synthetic,
+            parse_recording(recording.as_bytes()).unwrap(),
+            Some(&log),
+            None,
+            Loaded {
+                scope: Some((1024, 768)),
+                ..Loaded::default()
+            },
+        )
+        .unwrap();
+        run(&mut runner, 0, "NEXT");
+        run(&mut runner, 0, "NEXT");
+        let summary = runner.log.take().unwrap().finish();
+        assert_eq!(summary.stop, None);
+        let evidence = crate::input_log_file::evidence_path(&log);
+        let replay = |scope| {
+            replay_input_log_with_files(
+                &log,
+                &crate::cli::ModelSource::Synthetic,
+                Some(&evidence),
+                None,
+                &ConsoleFiles {
+                    scope,
+                    ..ConsoleFiles::default()
+                },
+            )
+        };
+        assert_eq!(
+            replay(Some((1024, 768))),
+            Ok(format!(
+                "replay matches live evidence: {} records",
+                summary.records
+            ))
+        );
+        assert!(replay(None).is_err());
+        assert!(replay(Some((1024, 769))).is_err());
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // The operated profile with no size is the profile it was.
+    // REQ: OA-REG-089
+    #[test]
+    fn the_operator_profile_without_a_size_is_the_operator_profile() {
+        use crate::runtime::{operator_run_profile, OPERATOR_REGIONAL_RUN_PROFILE};
+        assert_eq!(operator_run_profile(None), OPERATOR_REGIONAL_RUN_PROFILE);
+        let sized = operator_run_profile(Some((8192, 8192)));
+        assert_eq!(
+            (
+                sized.surveillance.frame_width,
+                sized.surveillance.frame_height
+            ),
+            (8192, 8192)
+        );
+        let mut same = sized;
+        same.surveillance.frame_width = FRAME_WIDTH;
+        same.surveillance.frame_height = FRAME_HEIGHT;
+        assert_eq!(same, OPERATOR_REGIONAL_RUN_PROFILE);
     }
 
     /// `runner` over the rows received up to `until_ns`, then `extra` recorded rows.

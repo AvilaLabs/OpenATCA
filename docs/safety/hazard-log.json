@@ -4558,6 +4558,12 @@
       "rationale": "Measurement tooling and a regression guard on synthetic data: a non-safety assessment. It runs outside any session, changes no product behaviour, and the limit is Avila Labs' own, not an FAA or EUROCONTROL figure."
     },
     {
+      "id": "OA-REG-089",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "A console that draws a fixed 800x600 scope in the middle of a larger display leaves most of the screen unused and the traffic crowded into a small picture, so blocks are left off or overlap; a scope drawn at a size the status rows, key row and alert list were not laid out for would cut or cover them. The size is the display's own within 800x600 to 8,192 a side, the layout is checked at three sizes, the default and every existing digest are unchanged, and a replay that is not given the size its log had does not match."
+    },
+    {
       "id": "OA-REG-081",
       "function": "offline_encounter_and_migration_evaluation",
       "register_clause": "The frame's address index and the per-cutoff buffers (the newest row of each address stamped at the frame time, the live confirmed tracks, and the two address lists the loss accounting reads) is held in sorted vectors created once at the profile's track capacity and emptied after each frame, with the order, the replaced-row count and the refusals the per-frame maps gave; a frame with more rows than the capacity, or a short column, uses the earlier map walk. `validation/oa-session-alloc-check` counts the allocator calls and bytes of each measured frame of the synthetic scale load after warm-up and fails above 10 calls or 158,500 bytes at 500 aircraft, printing the digest of every frame, track and flag.",
