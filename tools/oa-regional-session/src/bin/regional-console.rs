@@ -11,6 +11,7 @@ fn main() {
             sua_file: options.sua_file.as_deref(),
             controllers: options.controllers.as_deref(),
             preferences: options.preferences.as_deref(),
+            scope: options.scope,
         };
         match options.mode {
             oa_regional_session::operator::ConsoleMode::Script(script) => {

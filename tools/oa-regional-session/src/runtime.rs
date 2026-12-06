@@ -916,6 +916,18 @@ pub const OPERATOR_REGIONAL_RUN_PROFILE: RegionalRunProfile = RegionalRunProfile
     ..DEFAULT_REGIONAL_RUN_PROFILE
 };
 
+/// [`OPERATOR_REGIONAL_RUN_PROFILE`] with the scope drawn at `scope` pixels (width, height) when
+/// one is given. The size is the caller's to check ([`crate::operator::console_scope_size`]); the
+/// surveillance profile refuses one it cannot draw.
+pub const fn operator_run_profile(scope: Option<(u32, u32)>) -> RegionalRunProfile {
+    let mut profile = OPERATOR_REGIONAL_RUN_PROFILE;
+    if let Some((width, height)) = scope {
+        profile.surveillance.frame_width = width;
+        profile.surveillance.frame_height = height;
+    }
+    profile
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutomationModeError {
     FusionUnavailable,
