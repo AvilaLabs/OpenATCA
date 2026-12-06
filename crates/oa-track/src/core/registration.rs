@@ -587,8 +587,9 @@ struct TimeFit {
     chi2_dof: f64,
 }
 
-/// The precision (one over the variance) of the prior on the time offset, 1/s squared.
-const TIME_PRIOR_PRECISION: f64 = 1.0 / (REG_TIME_PRIOR_SIGMA_S * REG_TIME_PRIOR_SIGMA_S);
+/// The precision (one over the variance) of the prior on the time offset, 1/s squared: that of
+/// [`REG_TIME_PRIOR_SIGMA_S`] (2 s), as a number so that it is one (a test holds the two together).
+const TIME_PRIOR_PRECISION: f64 = 0.25;
 
 fn time_fit(r: &RegState) -> Option<TimeFit> {
     let [a00, a02, a11, a12, a22, b0, b1, b2, n, sq] = r.ls;
@@ -3028,6 +3029,15 @@ mod tests {
         assert_eq!(
             (r.range_m, r.time_restarts, r.time_learned_s),
             (0.0, 1, 1.25)
+        );
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_prior_precision_is_that_of_the_prior_deviation() {
+        assert_eq!(
+            TIME_PRIOR_PRECISION,
+            1.0 / (REG_TIME_PRIOR_SIGMA_S * REG_TIME_PRIOR_SIGMA_S)
         );
     }
 
