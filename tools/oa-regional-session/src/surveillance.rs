@@ -7281,7 +7281,8 @@ fn leader_rows(pass: &BlockPass<'_>) -> BTreeMap<u32, usize> {
 /// After a block moved, runs its leader line from the symbol to the moved block: it starts at the
 /// leader's start distance from the symbol centre on the way to the nearest point of the block's
 /// box and ends there. A block within that distance of its symbol needs no line, so the line is
-/// drawn at that point with no length. A block with no leader line of its own gets none.
+/// drawn at that point with no length. A block the traffic build drew with no leader line (it sat on
+/// its symbol) is given one when it moves away, unless an earlier pass of the frame already did.
 fn reattach_leader(
     list: &mut DisplayList,
     rows: &mut Option<BTreeMap<u32, usize>>,
@@ -7290,9 +7291,6 @@ fn reattach_leader(
     moved: TextBounds,
 ) {
     let rows = rows.get_or_insert_with(|| leader_rows(pass));
-    let Some(&row) = rows.get(&group.start) else {
-        return;
-    };
     let (cx, cy) = group.center;
     let near = (
         cx.clamp(moved.x0 * 16, moved.x1 * 16),
@@ -7310,6 +7308,12 @@ fn reattach_leader(
             cy + oa_ieee::round(dy * k) as i32,
         )
     };
+    let Some(&row) = rows.get(&group.start) else {
+        if length > start_16 {
+            join_unled_block(list, group, (from, near));
+        }
+        return;
+    };
     for (column, value) in [
         (&mut list.lines.x0, from.0),
         (&mut list.lines.y0, from.1),
@@ -7318,6 +7322,69 @@ fn reattach_leader(
     ] {
         if let Some(slot) = column.get_mut(row) {
             *slot = value;
+        }
+    }
+}
+
+/// How many of the newest lines [`join_unled_block`] looks through for the line an earlier pass drew.
+const UNLED_LEADER_LOOKBACK: usize = 64;
+
+/// Draws the leader line `(from, to)` of a block that had none, or moves the one an earlier pass of
+/// the frame drew for it (the newest lines that start where this block's leader would, and that
+/// end on the box it had). No room in the list leaves the block without one.
+fn join_unled_block(
+    list: &mut DisplayList,
+    group: &BlockGroup,
+    (from, to): ((i32, i32), (i32, i32)),
+) {
+    let (cx, cy) = group.center;
+    let b = group.original;
+    let was_to = (
+        cx.clamp(b.x0 * 16, b.x1 * 16),
+        cy.clamp(b.y0 * 16, b.y1 * 16),
+    );
+    let newest = list.lines.x0.len();
+    let drawn_before = (newest.saturating_sub(UNLED_LEADER_LOOKBACK)..newest)
+        .rev()
+        .find(|&row| {
+            let at = |column: &Vec<i32>| column.get(row).copied();
+            list.lines.layer.get(row) == Some(&oa_display::core::traffic::LAYER_LEADER)
+                && at(&list.lines.x1) == Some(was_to.0)
+                && at(&list.lines.y1) == Some(was_to.1)
+                && at(&list.lines.x0)
+                    .zip(at(&list.lines.y0))
+                    .is_some_and(|(x, y)| {
+                        let out = oa_math::hypot(f64::from(x - cx), f64::from(y - cy)) / 16.0;
+                        (out - LEADER_START_FROM_SYMBOL_PX).abs() <= 1.0
+                    })
+        });
+    match drawn_before {
+        Some(row) => {
+            for (column, value) in [
+                (&mut list.lines.x0, from.0),
+                (&mut list.lines.y0, from.1),
+                (&mut list.lines.x1, to.0),
+                (&mut list.lines.y1, to.1),
+            ] {
+                if let Some(slot) = column.get_mut(row) {
+                    *slot = value;
+                }
+            }
+        }
+        None => {
+            let ink = (group.start..group.end)
+                .rev()
+                .find_map(|row| list.texts.colour.get(row as usize).copied());
+            if let Some(ink) = ink {
+                // Only a list with no room for the line refuses it, and the block then stays as it was.
+                let _ = oa_display::list::push_line(
+                    list,
+                    from,
+                    to,
+                    ink,
+                    oa_display::core::traffic::LAYER_LEADER,
+                );
+            }
         }
     }
 }
@@ -12314,6 +12381,18 @@ mod tests {
     // REQ: OA-REG-085, OA-DSP-100
     #[test]
     fn a_moved_block_keeps_a_leader_line_from_its_symbol_to_it() {
+        moved_blocks_are_joined_to_their_symbols(1, 2);
+    }
+
+    // A block the traffic build drew on its symbol has no leader line; the declutter that moves
+    // it away gives it one, so no block is left apart from its symbol.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_block_drawn_on_its_symbol_gets_a_leader_line_when_it_moves_away() {
+        moved_blocks_are_joined_to_their_symbols(0, 0);
+    }
+
+    fn moved_blocks_are_joined_to_their_symbols(leader_len: u8, leaders_drawn: usize) {
         use oa_display::core::list::{list_new, ListCaps};
         use oa_display::core::project::projection_new;
         use oa_display::core::traffic::{
@@ -12349,7 +12428,7 @@ mod tests {
             targets_push(&mut targets, &target).expect("well-formed target");
         }
         let style = TrafficStyle {
-            leader_len: 1,
+            leader_len,
             ..DEFAULT_STYLE
         };
         let caps = caps_add(
@@ -12385,7 +12464,7 @@ mod tests {
                 .count()
         };
         let leaders_before = leader_count(&list);
-        assert!(leaders_before >= 2, "each target has its leader line");
+        assert_eq!(leaders_before, leaders_drawn);
         let mut groups = Vec::new();
         let mut counts = BlockCounts::default();
         let columns = targets_columns(&targets);
@@ -12411,7 +12490,7 @@ mod tests {
             &mut grid,
         )
         .expect("layout all visible traffic blocks");
-        assert_eq!(leader_count(&list), leaders_before);
+        assert_eq!(leader_count(&list), 2, "each block has one leader line now");
         for (group, latitude) in groups.iter().zip([410_000_000, 410_000_100]) {
             let (start, end) = block_group_text_span(group).expect("span");
             let bounds = block_bounds(&list, start, end).expect("bounds");
