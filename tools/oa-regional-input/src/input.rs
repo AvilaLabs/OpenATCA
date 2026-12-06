@@ -867,6 +867,10 @@ pub fn utf8_error_line(bytes: &[u8], error: &core::str::Utf8Error) -> usize {
         .saturating_add(1)
 }
 
+/// The most fields a row is read into the stack with; the longest row any kind accepts has 24 and
+/// the two optional trailers add 4.
+const MAX_STACK_FIELDS: usize = 32;
+
 /// As [`parse_event_line`], and whether the row was a position whose altitude was outside the
 /// bounds and was dropped (the position is kept): the caller counts it as `altitude_out_of_range`.
 pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), InputError> {
@@ -876,12 +880,34 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
     if line.len() > MAX_EVENT_LINE_BYTES {
         return Err(InputError::RowTooLong);
     }
-    let mut parts: Vec<&str> = line.split('\t').collect();
+    // The fields sit in a stack array, so a row is read without allocating; a row of more fields
+    // than the array holds (every kind refuses it by its count) is read from a vector.
+    let mut stack = [""; MAX_STACK_FIELDS];
+    let mut stacked = 0usize;
+    let mut spill: Vec<&str> = Vec::new();
+    for field in line.split('\t') {
+        if spill.is_empty() && stacked < MAX_STACK_FIELDS {
+            if let Some(slot) = stack.get_mut(stacked) {
+                *slot = field;
+                stacked += 1;
+            }
+        } else {
+            if spill.is_empty() {
+                spill.extend_from_slice(stack.get(..stacked).unwrap_or(&[]));
+            }
+            spill.push(field);
+        }
+    }
+    let mut parts: &[&str] = if spill.is_empty() {
+        stack.get(..stacked).unwrap_or(&[])
+    } else {
+        &spill
+    };
     let source_message_id =
         if parts.len() >= 2 && parts.get(parts.len() - 2).copied() == Some("SRCMSG") {
             let value = parts.last().copied().ok_or(InputError::BadFieldCount)?;
             let id = parse_u64(value)?;
-            parts.truncate(parts.len() - 2);
+            parts = parts.get(..parts.len() - 2).unwrap_or(&[]);
             Some(id)
         } else {
             None
@@ -891,7 +917,7 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
             let value = Some(parse_i64(
                 parts.last().copied().ok_or(InputError::BadFieldCount)?,
             )?);
-            parts.truncate(parts.len() - 2);
+            parts = parts.get(..parts.len() - 2).unwrap_or(&[]);
             value
         } else {
             None
@@ -995,6 +1021,27 @@ mod tests {
         format!(
             "v1\t2000000000\t1000000000\t1\tSURVEILLANCE\t0\tabcdef\tZAU1\tPOS\t410000000\t-870000000\t{altitude}\t123\t-456\t500"
         )
+    }
+
+    // A row is read from the stack array up to 32 fields and from a vector past it, with the same
+    // result either way: a long row is refused as a row of 25 fields is, and the valid row is the
+    // one it was. Mutation killed: the array bound off by one dropping the 32nd field.
+    // REQ: OA-REG-081
+    #[test]
+    fn a_row_past_the_stack_fields_is_read_as_before_and_is_refused_by_its_count() {
+        let valid = position_line("35000");
+        assert!(parse_event_line(&valid).is_ok());
+        for extra in [24usize, 31, 32, 33, 60] {
+            let long = format!("{valid}{}", "\t1".repeat(extra));
+            assert_eq!(
+                parse_event_line(&long).unwrap_err(),
+                parse_event_line(&format!("{valid}\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1"))
+                    .unwrap_err(),
+                "{extra} extra fields"
+            );
+        }
+        let max = format!("{valid}\tSRCMSG\t1");
+        assert!(parse_event_line(&max).is_ok());
     }
 
     // REQ: OA-REG-072
