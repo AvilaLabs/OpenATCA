@@ -10,6 +10,7 @@ pub mod col {
     pub const TIME: usize = 0;
     pub const SENSOR: usize = 1;
     pub const STATUS_FLAG: usize = 2;
+    pub const FLIGHT_ID: usize = 3;
     pub const CODE: usize = 4;
     pub const MODE_C: usize = 6;
     pub const RANGE_NM: usize = 11;
@@ -86,6 +87,8 @@ pub struct Row<'a> {
     pub lon_deg: Option<f64>,
     pub icao: Option<u32>,
     pub callsign: &'a str,
+    /// Column 3, the flight identification of the flight plan (on track records).
+    pub flight_id: &'a str,
     /// Column 16 is `Established`.
     pub established: bool,
 }
@@ -159,7 +162,8 @@ fn report_of(s: &str) -> Report {
     }
 }
 
-fn num(s: &str) -> Option<f64> {
+/// A finite decimal number; anything else (NaN, infinity, text) is `None`.
+pub(crate) fn num(s: &str) -> Option<f64> {
     let v: f64 = s.trim().parse().ok()?;
     v.is_finite().then_some(v)
 }
@@ -210,6 +214,7 @@ pub fn parse_row(line: &str) -> Result<Row<'_>, LineError> {
         lon_deg: parse_dms(at(col::LON)),
         icao: parse_icao(at(col::ICAO)),
         callsign: at(col::CALLSIGN).trim(),
+        flight_id: at(col::FLIGHT_ID).trim(),
         established: at(col::TRACK_STATUS).trim() == "Established",
     })
 }

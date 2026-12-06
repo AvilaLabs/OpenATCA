@@ -931,3 +931,28 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   false, tracks without a code left out), and the wandering keys, those with at least 5 jumps
   between consecutive reports of over 500 m/s implied speed and over 1,500 m apart within 12 s. A second command sets two
   cards side by side with the change of each figure. The card quotes no row of the file.
+- **OA-PPB-012** The incident replay (`ppb-run incident`) gives the fused tracks of a recording to the
+  session's conflict alert, which is the configuration the session builds for its offline scale profile
+  (look-ahead 120 s, hysteresis 3 s, its budgets and limits) with the one volume's minima set to the terminal
+  minima of `docs/M5_DESIGN.md` (3 NM and 1,000 ft: JO 7110.65 sections 5-5-4 and 4-5-1, to be checked against
+  the current edition) unless the command line sets others; the session's own development volume is not a
+  minimum. It does so once a second with the rows stamped at that second and flagged as ticks, as the session
+  does at a cutoff, once with the ADS-B reports withheld from the fusion and once with them. The event is the
+  closest approach of two moving aircraft in the recording's own reports (the larger of horizontal distance over
+  the horizontal minimum and vertical distance over the vertical minimum, at the times of the reports, aircraft
+  moving at 25 m/s or more), or a time given on the command line; a flight that STARS names by flight
+  identification on records with no aircraft address is an aircraft of those reports through its track
+  points. A track holds an aircraft when it is the nearest track within 1 NM (and 1,000 ft where both
+  altitudes are known) of the aircraft's position, one track to one aircraft. The report gives, for the pair
+  (or the one aircraft): the seconds both were held, whether each was held at the event second, each alert
+  episode on the pair with its start and end against the event, the predicted time to loss at its first
+  cycle, and the first with no coasting or uncertain track in it; and for every other pair within the window
+  around the event, the count of episodes, of pairs, of those open at the event second and of those started in
+  each minute, beside the same counts without a coasting or uncertain track in the episode. For the event pair
+  it gives at the start of each episode the horizontal and vertical separation of the two tracks, their
+  altitudes, and whether the vertical part of the test was used or skipped (an altitude or a vertical rate
+  unknown on a track makes the test horizontal only). Given the event's position it also gives, for the ten
+  minutes before the event, the episodes and distinct pairs of other pairs open in each minute within 10 NM of
+  it (by the episode's midpoint at its most urgent cycle), with and without a coasting or uncertain track. It also gives the
+  conflict alert's shortfall counts, which a count is read with. The report quotes no row of the file and
+  names no person; the dockets' own pages give no event time, so the time and the pair are the recording's.

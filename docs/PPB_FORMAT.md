@@ -42,7 +42,7 @@ checked; "evidence" says how.
 | 0 | Time, `Mon dd yyyy hh:mm:ss.mmm`, UTC | Settled. For a radar's plots it is the beam crossing (3.1). |
 | 1 | Sensor name, one of the header's | Settled. Some status lines have it blank. |
 | 2 | `Yes` on status lines only | Settled for its use: a record with `Yes` here has no sensor values. Its meaning is not known. |
-| 3 | Callsign or flight identification, from the flight plan | Settled for use (not read). Blank on most plots. |
+| 3 | Callsign or flight identification, from the flight plan | Settled for use. Blank on most plots; read on track records that name an aircraft address, to join a flight identification to the address (the incident replay). |
 | 4 | Mode 3/A code and flag, `1165-V`, or ` -I` | Code: settled (four octal digits written as a decimal number; digits 8 and 9 never occur in a code that has flag V). Flag: see 3.2. |
 | 5 | A second code field, almost always ` -I` | Not settled. It carries a code on a few percent of plots of one radar and the same code on every record of one flight, so it may be a second reply or a code from the flight plan. Not read. |
 | 6 | Mode C and flag, `133-V`, `-8-V`, or ` -I`, in hundreds of feet (flight level) | Settled: values run from -8 to 450, and equal the altitude of the ADS-B reports of the same aircraft within the 100 ft quantum. |

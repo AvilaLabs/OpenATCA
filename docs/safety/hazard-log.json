@@ -2145,6 +2145,12 @@
       "register_clause": "The measurement run uses the network fusion with registration off, the plots of every radar (not the ADS-B sensor) in time order a second at a time, and the ADS-B reports only when asked. It scores position error (median, 95th and 99th percentile, per radar by the plot a row's newest measurement came from), gaps over 36 s between tracked times of one unbroken stretch of scoring times (a hole in the ADS-B reports, time on the ground or out of sight of the radars ends a stretch), duplicates, swaps, tracks with no aircraft or STARS track point, radar-only traffic from the STARS track points and the rows carrying the radars-split and code-conflict flags. The report quotes no row of the file."
     },
     {
+      "id": "OA-PPB-012",
+      "function": "synthetic_truth_and_offline_scoring",
+      "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
+      "register_clause": "The incident replay gives the fused tracks of a recording to the session's conflict alert, with the terminal minima of 3 NM and 1,000 ft in place of the session's development volume, once a second on the rows stamped at that second and flagged as ticks, with the ADS-B reports withheld from the fusion and then included. It reports, for the event pair or aircraft, whether tracks held it, each alert episode against the event with the separation of its tracks at its start and whether the vertical test was used, the first without a coasting or uncertain track, and the alerts of other pairs in the minutes around the event and within 10 NM of it. It quotes no row of the file."
+    },
+    {
       "id": "OA-REG-062",
       "function": "offline_encounter_and_migration_evaluation",
       "rationale": "This measures what candidate presentation rules would do on recorded hours and changes nothing the session presents, so it has no direct runtime control effect.",

@@ -2549,10 +2549,7 @@ fn new_regional_scope(
 /// volume and ordered volumes replaced by the issued facility preset when there is one. The
 /// preset's alert-control and inhibit policy has no field in `CaConfig`; the session reads it from
 /// the preset for its operator commands (`alert_control::policy_from_preset`).
-pub(crate) fn regional_ca_config(
-    profile: SurveillanceProfile,
-    preset: Option<&CaPreset>,
-) -> CaConfig {
+pub fn regional_ca_config(profile: SurveillanceProfile, preset: Option<&CaPreset>) -> CaConfig {
     let volume = default_regional_volume();
     let mut config = CaConfig {
         max_tracks: profile.max_tracks,
