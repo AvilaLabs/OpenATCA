@@ -272,7 +272,9 @@ jobs:
             # after it wait, so the interval is one second, as the recorded hours step.
             if [[ "$size" != default ]]; then size_args=(--size "$size" --period-ms 1000); fi
             for aircraft in 5000 10000; do
-              for run in 1 2 3; do
+              # The two sizes between are looked at once; the default and 4K are the three runs the limit holds on.
+              runs="1 2 3"; if [[ "$size" == 1920x1080 || "$size" == 2048x2048 ]]; then runs=1; fi
+              for run in $runs; do
                 out="$RUNNER_TEMP/response-$size-$aircraft-$run.txt"
                 # The hold limits are the console's inputs and do not change what is timed.
                 target/release/regional-scale-load --variant conus --aircraft "$aircraft" --warmup 30 --seconds 240 \
