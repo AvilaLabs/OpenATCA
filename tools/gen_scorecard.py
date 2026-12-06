@@ -52,22 +52,82 @@ def nth(pattern, text, occurrence, what, flags=0):
     return found[occurrence - 1]
 
 
-def esassp_rms_max(text, occurrence):
-    """Largest per-flight position RMS (R4), metres, of the scorecard's ESASSP block."""
-    m = nth(r"position RMS per flight \(R4\), \d+ flights: p50 [\d.]+ p95 [\d.]+ max ([\d.]+) m", text, occurrence, "R4 line")
-    return float(m.group(1)), "m"
+class NotMeasured(ScorecardError):
+    """The evidence is a card that says the metric was not measured."""
 
 
-def esassp_long_gaps(text, occurrence):
-    """Share of positions that follow a long gap (R3), per cent."""
-    m = nth(r"long gaps \(R3\): \d+ of \d+ positions follow a gap over \d+ periods = ([\d.]+)%", text, occurrence, "R3 line")
-    return float(m.group(1)), "%"
+def card_section(text, section):
+    """The text of the scorecard titled `scorecard <section>` up to the next card, or all of `text`."""
+    if not section:
+        return text
+    start = re.search(r"^scorecard " + re.escape(section) + r"$", text, re.M)
+    if not start:
+        raise ScorecardError(f"no card titled {section!r} in the evidence")
+    end = re.search(r"^(scorecard |120 sites )", text[start.end():], re.M)
+    return text[start.start(): start.end() + end.start()] if end else text[start.start():]
 
 
-def esassp_false_near_9nm(text, occurrence):
-    """Falsely confirmed tracks near a true track within 9 NM (R20), per hour."""
-    m = nth(r"falsely confirmed tracks \(R20\).*? within 9 NM \(([\d.]+)/h", text, occurrence, "R20 line")
-    return float(m.group(1)), "per hour"
+def esassp_line(text, label, occurrence):
+    """The ESASSP line (and the line after it) that starts with `label`; not measured is its own error."""
+    lines = text.splitlines()
+    found = [i for i, line in enumerate(lines) if line.strip().startswith(label)]
+    if not found:
+        raise ScorecardError(f"no line {label!r} in the evidence")
+    if occurrence > len(found):
+        raise ScorecardError(f"{label}: occurrence {occurrence} asked, {len(found)} in the evidence")
+    i = found[occurrence - 1]
+    line = lines[i]
+    if "not measured" in line or "none observed" in line:
+        raise NotMeasured(line.strip())
+    return line + "\n" + (lines[i + 1] if i + 1 < len(lines) else "")
+
+
+# name -> (label of the card line, regex over that line and the next, unit). Each reads one number
+# of the ESASSP block that crates/oa-track/src/core/esassp.rs and esassp_data.rs render.
+CARD_PATTERNS = {
+    "esassp_rms_max": ("position RMS per flight (R4)", r"max ([\d.]+) m", "m"),
+    "esassp_long_gaps": ("long gaps (R3)", r"= ([\d.]+)% \(limit", "%"),
+    "esassp_false_near_9nm": ("falsely confirmed tracks (R20)", r"within 9 NM \(([\d.]+)/h", "per hour"),
+    "esassp_pu_lowest_3nm": ("probability of update per flight (R2) at 3 NM", r"lowest ([\d.]+)%", "%"),
+    "esassp_id_wrong": ("incorrect identity", r"= ([\d.]+)% \(limit", "%"),
+    "esassp_id_delay_max": ("identity change delay (R13)", r" max ([\d.]+) s", "s"),
+    "esassp_corr_3nm": ("correlated errors (R5) at 555 m", r"= ([\d.]+)% \(limit", "% (over 555 m)"),
+    "esassp_prox_rms_3nm": ("relative time of applicability (R6) at 3 NM", r"RMS ([\d.]+) s", "s RMS"),
+    "esassp_alt_puc_3nm": ("probability of update of pressure altitude with correct value (R7) at 3 NM", r"global ([\d.]+)%", "%"),
+    "esassp_id_puc_lowest_3nm": ("probability of update of aircraft identity with correct value (R14) at 3 NM", r"lowest flight ([\d.]+)%", "%"),
+    "esassp_alt_wrong": ("incorrect pressure altitude (R10)", r"= ([\d.]+)% \(limit", "%"),
+    "esassp_alt_stable": ("pressure altitude error (R11), stable", r"within 200 ft ([\d.]+)%", "%"),
+    "esassp_alt_climb": ("pressure altitude error (R11), climbing or descending", r"within 300 ft ([\d.]+)%", "%"),
+    "esassp_rate_stable": ("rate of climb/descent error (R16), stable", r"RMS ([\d.]+) ft/min", "ft/min"),
+    "esassp_rate_climb": ("rate of climb/descent error (R16), climbing or descending", r"RMS ([\d.]+) ft/min", "ft/min"),
+    "esassp_speed_straight": ("track speed error (R17), straight", r"RMS ([\d.]+) m/s", "m/s"),
+    "esassp_speed_turn": ("track speed error (R17), turn", r"RMS ([\d.]+) m/s", "m/s"),
+    "esassp_angle_straight": ("track angle error (R18), straight", r"RMS ([\d.]+) degrees", "degrees"),
+    "esassp_angle_turn": ("track angle error (R18), turn", r"RMS ([\d.]+) degrees", "degrees"),
+}
+
+
+def card_extractor(name):
+    label, pattern, unit = CARD_PATTERNS[name]
+
+    def extract(text, occurrence):
+        found = esassp_line(text, label, occurrence)
+        m = re.search(pattern, found)
+        if not m:
+            raise ScorecardError(f"{name}: the line does not read as expected: {found.splitlines()[0].strip()}")
+        return float(m.group(1)), unit
+
+    extract.__doc__ = f"The number after `{label}` ({unit})."
+    return extract
+
+
+def esassp_pu_global_3nm(text, occurrence):
+    """Share of portions updated over all flights (global R2, data age not applied), per cent, 3 NM."""
+    found = esassp_line(text, "probability of update per flight (R2) at 3 NM", occurrence)
+    m = re.search(r"portions updated (\d+) of (\d+)", found)
+    if not m or int(m.group(2)) == 0:
+        raise ScorecardError("R2 at 3 NM: no portions line in the evidence")
+    return int(m.group(1)) / int(m.group(2)) * 100.0, "%"
 
 
 def response_p95_worst(text, occurrence):
@@ -103,9 +163,8 @@ def nuisance_share(text, occurrence):
 
 
 EXTRACTORS = {
-    "esassp_rms_max": esassp_rms_max,
-    "esassp_long_gaps": esassp_long_gaps,
-    "esassp_false_near_9nm": esassp_false_near_9nm,
+    **{name: card_extractor(name) for name in CARD_PATTERNS},
+    "esassp_pu_global_3nm": esassp_pu_global_3nm,
     "response_p95_worst": response_p95_worst,
     "real_hour_peak": real_hour_peak,
     "nuisance_share": nuisance_share,
@@ -270,11 +329,15 @@ def load_evidence(root, manifest, bars, overrides):
             text = path.read_text(encoding="utf-8")
         except OSError as error:
             raise ScorecardError(f"{mid}: cannot read evidence {shown}: {error}") from error
-        value, unit = EXTRACTORS[entry["extractor"]](text, int(entry.get("occurrence", 1)))
+        fixed = dict(path=shown, window=entry["window"], code_version=entry["code_version"], origin=entry["origin"])
+        try:
+            value, unit = EXTRACTORS[entry["extractor"]](card_section(text, entry.get("section")), int(entry.get("occurrence", 1)))
+        except NotMeasured as line:
+            result[mid] = dict(value=None, not_measured=str(line), unit=ids[mid]["unit"], **fixed)
+            continue
         if unit != ids[mid]["unit"]:
             raise ScorecardError(f"{mid}: extractor gives {unit}, the metric is in {ids[mid]['unit']}")
-        result[mid] = dict(value=value, unit=unit, path=shown, window=entry["window"],
-                           code_version=entry["code_version"], origin=entry["origin"])
+        result[mid] = dict(value=value, unit=unit, **fixed)
     return result
 
 
@@ -333,10 +396,14 @@ def render(bars, evidence):
         mid = metric["id"]
         ev = evidence.get(mid)
         ours = ev["value"] if ev else None
+        missed = ev["not_measured"] if ev and ev.get("value") is None else None
         cells = [bar_cell(metric, n, unknowns) for n, _ in BAR_NAMES]
         verdict_word, why = verdict(metric, ours)
         shown_verdict = verdict_word + (f" ({why})" if why else "")
-        if ev:
+        if missed:
+            ours_cell = "not measured by the card"
+            shown_verdict = "unknown (the card did not measure it)"
+        elif ev:
             ours_cell = f"{number(ev['value'])} {metric['unit']}"
         else:
             ours_cell = "no evidence yet"
@@ -346,7 +413,10 @@ def render(bars, evidence):
             ours_cell += f"; our own limit {metric['own_limit']['text']}"
         main.append(f"| {cell(metric['name'])} | {cell(metric['unit'])} | {cell(ours_cell)} | "
                     + " | ".join(cell(c) for c in cells) + f" | {cell(shown_verdict)} |")
-        if ev:
+        if missed:
+            evid.append(f"| {cell(metric['name'])} | not measured | {cell(ev['window'])} | {cell(ev['code_version'])} | "
+                        f"{cell(ev['path'])}; {cell(ev['origin'])}; the card says: {cell(missed)}. Next step: {cell(metric['evidence_next_step'])} |")
+        elif ev:
             evid.append(f"| {cell(metric['name'])} | {cell(number(ev['value']) + ' ' + metric['unit'])} | {cell(ev['window'])} | "
                         f"{cell(ev['code_version'])} | {cell(ev['path'])}; {cell(ev['origin'])}"
                         + (f"; {cell(metric['note'])}" if metric.get("note") else "") + " |")

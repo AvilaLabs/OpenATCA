@@ -10,7 +10,7 @@ name = "Measurement interval (R1)"
 unit = "s"
 better = "lower"
 benchmarks_rows = ["Measurement interval (R1)"]
-evidence_next_step = "The synthetic scorecard takes the measurement interval as an assumption and does not print it; print the tracker's measured interval, run the card, and name the output in docs/scorecard/evidence.toml"
+evidence_next_step = "Section 4.2.1 makes the measurement interval a chosen parameter (at most the R1 value), not something measured from the output; record the interval used by each run (the card prints 5 s and 6 s) rather than a measured value"
 
 [metric.floor]
 value = 4
@@ -34,15 +34,44 @@ next_step = "Find a primary source and record it with its section and page, or w
 
 [[metric]]
 id = "trk-pu"
-name = "Probability of update, data age 7 s or less (R2)"
+name = "Probability of update, global (R2)"
 unit = "%"
 better = "higher"
 benchmarks_rows = ["Probability of update"]
-evidence_next_step = "Run the synthetic scorecard (cargo test --release -p oa-track --test scorecard -- --ignored --nocapture scorecard_120_sites_synthetic, through the cells workflow), copy its ESASSP block into docs/scorecard/evidence/ and name it in docs/scorecard/evidence.toml; the card prints the per-flight lowest value and the share of flights at 97 %, and the global figure with the data-age condition still has to be added"
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml; the data-age condition of the global figure (7 s) is not applied by the card, so apply it in the scorer to make the figure the global one of the standard"
 
 [metric.floor]
 value = 99
-text = "99 % global; 97 % per flight"
+text = "99 % global, counting reports with a data age of 7 s or less; 97 % for every flight"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R2"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md: not measurable from SFDPS"
+next_step = "Find a legacy output that carries every update (the radar-split data) or record the reason it cannot be scored"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-pu-flight"
+name = "Probability of update, lowest flight (R2)"
+unit = "%"
+better = "higher"
+benchmarks_rows = []
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 97
+text = "97 % or more for 100 % of the flights; any flight below is investigated (R22)"
 [metric.floor.source]
 document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
 section = "Table 4 (3 NM), Recommended column, R2"
@@ -67,7 +96,7 @@ name = "Missed positions in long gaps (R3)"
 unit = "%"
 better = "lower"
 benchmarks_rows = ["Missed positions in long gaps"]
-evidence_next_step = "Run the synthetic scorecard (cargo test --release -p oa-track --test scorecard -- --ignored --nocapture scorecard_120_sites_synthetic, through the cells workflow), copy its ESASSP block into docs/scorecard/evidence/ and name it in docs/scorecard/evidence.toml"
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
 
 [metric.floor]
 value = 0.5
@@ -95,7 +124,7 @@ name = "Horizontal position RMS, per flight (R4)"
 unit = "m"
 better = "lower"
 benchmarks_rows = ["Horizontal position RMS"]
-evidence_next_step = "Run the synthetic scorecard (cargo test --release -p oa-track --test scorecard -- --ignored --nocapture scorecard_120_sites_synthetic, through the cells workflow), copy its ESASSP block into docs/scorecard/evidence/ and name it in docs/scorecard/evidence.toml"
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
 
 [metric.floor]
 value = 230
@@ -132,7 +161,7 @@ name = "Correlated errors, 3 or more reports (R5)"
 unit = "% (over 555 m)"
 better = "lower"
 benchmarks_rows = ["Correlated errors"]
-evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
 
 [metric.floor]
 value = 0.03
@@ -161,7 +190,7 @@ name = "Relative time of applicability, nearby aircraft (R6)"
 unit = "s RMS"
 better = "lower"
 benchmarks_rows = ["Relative time of applicability"]
-evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
 
 [metric.floor]
 value = 0.3
@@ -186,17 +215,134 @@ next_step = "Find a primary source and record it with its section and page, or w
 
 [[metric]]
 id = "trk-alt"
-name = "Pressure altitude (R7, R8, R10, R11)"
-unit = "mixed"
+name = "Probability of update of pressure altitude with correct value (R7)"
+unit = "%"
 better = "higher"
 benchmarks_rows = ["Pressure altitude"]
-evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
 
 [metric.floor]
-text = "update 96 % or more (R7), mean age 4 s or less (R8), incorrect 0.1 % or less (R10), error 200/300 ft in 99.9 % level and 300 ft in 98.5 % climbing (R11)"
+value = 96
+text = "96 % or more global"
 [metric.floor.source]
 document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
-section = "Table 4 (3 NM), Recommended column, R7, R8, R10, R11"
+section = "Table 4 (3 NM), R7"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM barometric altitude against ADS-B barometric altitude has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM barometric altitude against ADS-B barometric altitude with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-alt-age"
+name = "Forwarded pressure altitude mean data age (R8)"
+unit = "s"
+better = "lower"
+benchmarks_rows = []
+evidence_next_step = "A row of the tracker's output carries no time of applicability of its altitude, so the data age of section 4.2.7 cannot be formed from it; add the age to the output or the scorer, then name the card in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 4
+text = "4 s or less mean age"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), R8"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM altitude data age has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM altitude data age with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-alt-wrong"
+name = "Incorrect forwarded pressure altitude (R10)"
+unit = "%"
+better = "lower"
+benchmarks_rows = []
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 0.1
+text = "0.1 % or less incorrect"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), R10"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM barometric altitude against ADS-B barometric altitude has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM barometric altitude against ADS-B barometric altitude with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-alt-stable"
+name = "Pressure altitude within 200 ft, stable flights (R11)"
+unit = "%"
+better = "higher"
+benchmarks_rows = []
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 99.9
+text = "200 ft or less in 99.9 % of the cases for stable flights"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), R11"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM barometric altitude against ADS-B barometric altitude has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM barometric altitude against ADS-B barometric altitude with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-alt-climb"
+name = "Pressure altitude within 300 ft, climbing or descending flights (R11)"
+unit = "%"
+better = "higher"
+benchmarks_rows = []
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 98.5
+text = "300 ft or less in 98.5 % of the cases for climbing or descending flights"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), R11"
 page = "not recorded in docs/BENCHMARKS.md"
 grade = "P"
 read_in = "docs/BENCHMARKS.md 3.1"
@@ -214,17 +360,47 @@ next_step = "Find a primary source and record it with its section and page, or w
 
 [[metric]]
 id = "trk-ident-delay"
-name = "Emergency/SPI change delay (R12) and identity change delay (R13)"
+name = "Emergency/SPI change delay (R12)"
 unit = "s"
 better = "lower"
 benchmarks_rows = ["Emergency/SPI change delay"]
-evidence_next_step = "The synthetic scorecard prints the identity change delay (R13) but not the emergency/SPI delay (R12); add R12, run the card, and name the output in docs/scorecard/evidence.toml"
+evidence_next_step = "A row of the tracker's output has no emergency or SPI indication, so the delay of section 4.2.10 cannot be formed; add the indication to the output, then add R12 to the scorer and name the card in docs/scorecard/evidence.toml"
 
 [metric.floor]
-text = "7.5 s or less (R12), 15 s or less (R13)"
+value = 7.5
+text = "7.5 s or less"
 [metric.floor.source]
 document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
-section = "Table 4 (3 NM), Recommended column, R12, R13"
+section = "Table 4 (3 NM), Recommended column, R12"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-ident-delay-r13"
+name = "Identity change delay (R13)"
+unit = "s"
+better = "lower"
+benchmarks_rows = []
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 15
+text = "15 s or less for 100 % of the cases"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), R13"
 page = "not recorded in docs/BENCHMARKS.md"
 grade = "P"
 read_in = "docs/BENCHMARKS.md 3.1"
@@ -242,17 +418,47 @@ next_step = "Find a primary source and record it with its section and page, or w
 
 [[metric]]
 id = "trk-ident"
-name = "Identity correct (R14) and incorrect identity (R15)"
+name = "Identity correct, lowest flight (R14)"
 unit = "%"
 better = "higher"
 benchmarks_rows = ["Identity correct"]
-evidence_next_step = "Run the synthetic scorecard (cargo test --release -p oa-track --test scorecard -- --ignored --nocapture scorecard_120_sites_synthetic, through the cells workflow), copy its ESASSP block into docs/scorecard/evidence/ and name it in docs/scorecard/evidence.toml; the card prints incorrect identity (R15) but not the share of flights with identity correct (R14)"
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
 
 [metric.floor]
-text = "more than 98 % per flight (R14), 0.1 % or less incorrect (R15)"
+value = 98
+text = "more than 98 % per flight"
 [metric.floor.source]
 document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
-section = "Table 4 (3 NM), Recommended column, R14, R15"
+section = "Table 4 (3 NM), Recommended column, R14"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM association errors has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM association errors with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-ident-wrong"
+name = "Incorrect aircraft identity (R15)"
+unit = "%"
+better = "lower"
+benchmarks_rows = []
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 0.1
+text = "0.1 % or less"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), R15"
 page = "not recorded in docs/BENCHMARKS.md"
 grade = "P"
 read_in = "docs/BENCHMARKS.md 3.1"
@@ -270,17 +476,47 @@ next_step = "Find a primary source and record it with its section and page, or w
 
 [[metric]]
 id = "trk-vrate"
-name = "Vertical rate RMS (R16)"
+name = "Vertical rate RMS, stable flights (R16)"
 unit = "ft/min"
 better = "lower"
 benchmarks_rows = ["Vertical rate RMS"]
-evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
 
 [metric.floor]
-text = "250 ft/min or less level, 500 ft/min or less climbing"
+value = 250
+text = "250 ft/min or less for stable flights"
 [metric.floor.source]
 document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
-section = "Table 4 (3 NM), Recommended column, R16"
+section = "Table 4 (3 NM), R16"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM vertical rate has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM vertical rate with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-vrate-climb"
+name = "Vertical rate RMS, climbing or descending flights (R16)"
+unit = "ft/min"
+better = "lower"
+benchmarks_rows = []
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 500
+text = "500 ft/min or less for climbing or descending flights"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), R16"
 page = "not recorded in docs/BENCHMARKS.md"
 grade = "P"
 read_in = "docs/BENCHMARKS.md 3.1"
@@ -298,14 +534,15 @@ next_step = "Find a primary source and record it with its section and page, or w
 
 [[metric]]
 id = "trk-speed"
-name = "Speed RMS (R17)"
+name = "Speed RMS, straight flight (R17)"
 unit = "m/s"
 better = "lower"
 benchmarks_rows = ["Speed RMS"]
-evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
 
 [metric.floor]
-text = "4 m/s or less straight, 8 m/s or less turning"
+value = 4
+text = "4 m/s or less on a straight line"
 [metric.floor.source]
 document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
 section = "Table 4 (3 NM), Recommended column, R17"
@@ -333,18 +570,77 @@ kind = "published-study"
 window = "not given in docs/BENCHMARKS.md"
 
 [[metric]]
+id = "trk-speed-turn"
+name = "Speed RMS, turns (R17)"
+unit = "m/s"
+better = "lower"
+benchmarks_rows = []
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 8
+text = "8 m/s or less in a turn"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), Recommended column, R17"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM track velocity has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM track velocity with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
 id = "trk-heading"
-name = "Heading RMS (R18)"
+name = "Heading RMS, straight flight (R18)"
 unit = "degrees"
 better = "lower"
 benchmarks_rows = ["Heading RMS"]
-evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
 
 [metric.floor]
-text = "10 degrees or less straight, 25 degrees or less turning"
+value = 10
+text = "10 degrees or less on a straight line"
 [metric.floor.source]
 document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
-section = "Table 4 (3 NM), Recommended column, R18"
+section = "Table 4 (3 NM), R18"
+page = "not recorded in docs/BENCHMARKS.md"
+grade = "P"
+read_in = "docs/BENCHMARKS.md 3.1"
+[metric.floor.basis]
+kind = "standard-limit"
+window = "ESASSP assessment sample of at least 36,000 measurement intervals (section 4.1.3.3.1)"
+
+[metric.legacy.unknown]
+why = "Legacy is measured by us on the same traffic with the same scoring code; no such measurement of ERAM heading has been run or published in docs/BENCHMARKS.md"
+next_step = "Score the recorded SWIM output of the legacy system for ERAM heading with the common-time method of docs/BENCHMARKS.md section 1, and record the run"
+
+[metric.best.unknown]
+why = "docs/BENCHMARKS.md has a dash for this bar: no figure has been found yet"
+next_step = "Find a primary source and record it with its section and page, or write the diagnosis in docs/BENCHMARKS.md section 4"
+
+[[metric]]
+id = "trk-heading-turn"
+name = "Heading RMS, turns (R18)"
+unit = "degrees"
+better = "lower"
+benchmarks_rows = []
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
+
+[metric.floor]
+value = 25
+text = "25 degrees or less in a turn"
+[metric.floor.source]
+document = "EUROCONTROL-SPEC-0147 Edition 1.3 (21 March 2024), Volume 1 (ESASSP)"
+section = "Table 4 (3 NM), R18"
 page = "not recorded in docs/BENCHMARKS.md"
 grade = "P"
 read_in = "docs/BENCHMARKS.md 3.1"
@@ -366,7 +662,7 @@ name = "False target density (R19)"
 unit = "per 100 NM2 over 720 intervals"
 better = "lower"
 benchmarks_rows = ["False target density"]
-evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+evidence_next_step = "Section 4.2.15 does not say where the period of 720 measurement intervals starts for each false report, so the scorer does not compute R19; obtain the definition from the standard's Volume 2 or Annex and then add it"
 
 [metric.floor]
 value = 2
@@ -394,7 +690,7 @@ name = "Falsely confirmed tracks near true tracks, within 9 NM (R20)"
 unit = "per hour"
 better = "lower"
 benchmarks_rows = ["Falsely confirmed tracks"]
-evidence_next_step = "Run the synthetic scorecard (cargo test --release -p oa-track --test scorecard -- --ignored --nocapture scorecard_120_sites_synthetic, through the cells workflow), copy its ESASSP block into docs/scorecard/evidence/ and name it in docs/scorecard/evidence.toml"
+evidence_next_step = "The card's own run in the measure.yml tracking_card job fills it; rerun the job and name the new card in docs/scorecard/evidence.toml"
 
 [metric.floor]
 value = 1
@@ -423,7 +719,7 @@ name = "Continuity (R21)"
 unit = "critical failures per hour"
 better = "lower"
 benchmarks_rows = ["Continuity"]
-evidence_next_step = "The synthetic scorecard (oa-track esassp.rs) does not compute this yet; add the metric to the scorer, run it, and name the output in docs/scorecard/evidence.toml"
+evidence_next_step = "Section 4.2.17 says continuity is verified by design and on operations when enough data exists; a design argument is not a measurement, so name the run of operations when there is one"
 
 [metric.floor]
 value = 2.5e-05

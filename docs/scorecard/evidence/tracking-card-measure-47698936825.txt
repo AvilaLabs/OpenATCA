@@ -1,0 +1,286 @@
+# tracking-card.txt of the artifact tracking-card, copied unchanged below this header.
+# measure.yml run 47698936825 (tracking_card input), branch wip/scorecard-2, commit 918c2c396995d25417dfade2e18f5bdee6b53849, 2026-12-06.
+# Synthetic data only: the 120-site grid of crates/oa-track/tests/scorecard.rs, 100 aircraft, 600 s.
+918c2c3 ESASSP data-item metrics in the track scorecard (R5, R6, R7, R10, R11, R14, R16 to R18) and a measure.yml input that runs the 120-site card (OA-TRK-444)
+120 sites (clean Mode S): 100 aircraft, 22659 plots simulated (22635 with an address), 600 s
+scorecard 120 sites clean Mode S, ADS-B only
+  aircraft 100 tracked 100 never tracked 0 tracks 100
+  horizontal error p50 2.8 p95 6.4 p99 36.6 m (n 9855)
+  vertical error p50 0.0 p95 7.9 p99 11.1 ft (n 9855)
+  time to first track p50 0.0 p95 6.0 p99 6.0 s (n 100)
+  track drops 0
+  false tracks 0 (unsampled 0)
+  identity swaps 0
+  duplicate tracks 0 on 0 aircraft, 0.000 per tracked aircraft
+  ESASSP (EUROCONTROL-SPEC-0147 ed 1.3, limits as in docs/BENCHMARKS.md 3.1), scoring step 6 s, span 0.1667 h
+    position RMS per flight (R4), 100 flights: p50 3.3 p95 13.3 max 13.8 m
+      within 300 m (3 NM, limit all flights): 100.0% PASS
+      within 500 m (5 NM, limit all flights): 100.0% PASS
+      within 210 m (3 NM recommended, limit all flights): 100.0% PASS
+      within 350 m (5 NM recommended, limit all flights): 100.0% PASS
+    probability of update per flight (R2) at 5 NM (MI 6 s, Ed 1.3 4.2.2.1.1), 100 flights (100 under 100 portions, Eq. 2): lowest 100.00%, 100.0% of flights at or above 97% (limit all flights) PASS
+      portions updated 9681 of 9681 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 100.0% of flights at or above 97%
+    probability of update per flight (R2) at 3 NM (MI 5 s, Ed 1.3 4.2.2.1.1), 100 flights (0 under 100 portions, Eq. 2): lowest 100.00%, 100.0% of flights at or above 97% (limit all flights) PASS
+      portions updated 11640 of 11640 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 100.0% of flights at or above 97%
+    long gaps (R3): 0 of 9755 positions follow a gap over 3 periods = 0.000% (limit 0.5%) PASS
+    falsely confirmed tracks (R20), at least 3 reports: near a true track 0 within 9 NM (0.00/h, limit 1/h at 3 NM) PASS, 0 within 7 NM (0.00/h, limit 2/h at 5 NM) PASS; away from any 0; with fewer reports 0
+    incorrect identity: not measured (no comparable identity)
+    identity change delay (R13): none observed
+    correlated errors (R5) at 926 m (5 NM): 0 of 9855 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    correlated errors (R5) at 555 m (3 NM): 0 of 9855 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    relative time of applicability (R6) at 5 NM: 684 pairs, RMS 0.000 s (limit 0.3 s) PASS
+    relative time of applicability (R6) at 3 NM: 353 pairs, RMS 0.000 s (limit 0.3 s) PASS
+    probability of update of pressure altitude with correct value (R7) at 5 NM: 100 flights, global 100.00% (9681 of 9681 portions), lowest flight 100.00%, 100 flights at or above 96% (limit global) PASS
+    probability of update of pressure altitude with correct value (R7) at 3 NM: 100 flights, global 100.00% (11640 of 11640 portions), lowest flight 100.00%, 100 flights at or above 96% (limit global) PASS
+    probability of update of aircraft identity with correct value (R14) at 5 NM: not measured
+    probability of update of aircraft identity with correct value (R14) at 3 NM: not measured
+    incorrect pressure altitude (R10): 0 of 58675 reports over 200 ft = 0.0000% (limit 0.1%) PASS
+    pressure altitude error (R11), stable: 52251 reports, within 200 ft 100.000% (limit 99.9%) PASS
+    pressure altitude error (R11), climbing or descending: 6424 reports, within 300 ft 100.000% (limit 98.5%) PASS
+    rate of climb/descent error (R16), stable: 52251 reports, RMS 0.00 ft/min (limit 250 ft/min) PASS
+    rate of climb/descent error (R16), climbing or descending: 6424 reports, RMS 22.65 ft/min (limit 500 ft/min) PASS
+    track speed error (R17), straight: 57355 reports, RMS 0.33 m/s (limit 4 m/s) PASS
+    track speed error (R17), turn: 1320 reports, RMS 1.90 m/s (limit 8 m/s) PASS
+    track angle error (R18), straight: 57355 reports, RMS 0.39 degrees (limit 10 degrees) PASS
+    track angle error (R18), turn: 1320 reports, RMS 5.03 degrees (limit 25 degrees) PASS
+    own targets: identity swaps 0 (target 0) PASS, duplicate tracks 0 (target 0) PASS
+  RunInfo { plots_in: 0, plots_with_address: 0, addresses_stripped: 0, adsb_in: 58995, rows: 117790, refused: 0 }
+scorecard 120 sites clean Mode S, radar only
+  aircraft 100 tracked 100 never tracked 0 tracks 109
+  horizontal error p50 11.5 p95 29.8 p99 73.6 m (n 9414)
+  vertical error p50 0.0 p95 5.2 p99 11.2 ft (n 9414)
+  time to first track p50 30.0 p95 36.0 p99 36.0 s (n 100)
+  track drops 0
+  false tracks 0 (unsampled 0)
+  identity swaps 0
+  duplicate tracks 5 on 5 aircraft, 0.050 per tracked aircraft
+  ESASSP (EUROCONTROL-SPEC-0147 ed 1.3, limits as in docs/BENCHMARKS.md 3.1), scoring step 6 s, span 0.1667 h
+    position RMS per flight (R4), 100 flights: p50 15.0 p95 98.6 max 195.2 m
+      within 300 m (3 NM, limit all flights): 100.0% PASS
+      within 500 m (5 NM, limit all flights): 100.0% PASS
+      within 210 m (3 NM recommended, limit all flights): 100.0% PASS
+      within 350 m (5 NM recommended, limit all flights): 100.0% PASS
+    probability of update per flight (R2) at 5 NM (MI 6 s, Ed 1.3 4.2.2.1.1), 100 flights (100 under 100 portions, Eq. 2): lowest 54.00%, 49.0% of flights at or above 97% (limit all flights) FAIL
+      portions updated 9227 of 9681 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 74.0% of flights at or above 97%
+    probability of update per flight (R2) at 3 NM (MI 5 s, Ed 1.3 4.2.2.1.1), 100 flights (0 under 100 portions, Eq. 2): lowest 45.76%, 9.0% of flights at or above 97% (limit all flights) FAIL
+      portions updated 10961 of 11636 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 34.0% of flights at or above 97%
+    long gaps (R3): 14 of 9164 positions follow a gap over 3 periods = 0.153% (limit 0.5%) PASS
+    falsely confirmed tracks (R20), at least 3 reports: near a true track 0 within 9 NM (0.00/h, limit 1/h at 3 NM) PASS, 0 within 7 NM (0.00/h, limit 2/h at 5 NM) PASS; away from any 0; with fewer reports 0
+    incorrect identity: not measured (no comparable identity)
+    identity change delay (R13): none observed
+    correlated errors (R5) at 926 m (5 NM): 0 of 9414 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    correlated errors (R5) at 555 m (3 NM): 0 of 9414 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    relative time of applicability (R6) at 5 NM: 636 pairs, RMS 0.754 s (limit 0.3 s) FAIL
+    relative time of applicability (R6) at 3 NM: 329 pairs, RMS 0.534 s (limit 0.3 s) FAIL
+    probability of update of pressure altitude with correct value (R7) at 5 NM: 100 flights, global 100.00% (9227 of 9227 portions), lowest flight 100.00%, 100 flights at or above 96% (limit global) PASS
+    probability of update of pressure altitude with correct value (R7) at 3 NM: 100 flights, global 100.00% (10961 of 10961 portions), lowest flight 100.00%, 100 flights at or above 96% (limit global) PASS
+    probability of update of aircraft identity with correct value (R14) at 5 NM: not measured
+    probability of update of aircraft identity with correct value (R14) at 3 NM: not measured
+    incorrect pressure altitude (R10): 0 of 21250 reports over 200 ft = 0.0000% (limit 0.1%) PASS
+    pressure altitude error (R11), stable: 18894 reports, within 200 ft 100.000% (limit 99.9%) PASS
+    pressure altitude error (R11), climbing or descending: 2356 reports, within 300 ft 100.000% (limit 98.5%) PASS
+    rate of climb/descent error (R16), stable: 18894 reports, RMS 0.00 ft/min (limit 250 ft/min) PASS
+    rate of climb/descent error (R16), climbing or descending: 2356 reports, RMS 52.71 ft/min (limit 500 ft/min) PASS
+    track speed error (R17), straight: 20785 reports, RMS 1.26 m/s (limit 4 m/s) PASS
+    track speed error (R17), turn: 465 reports, RMS 6.48 m/s (limit 8 m/s) PASS
+    track angle error (R18), straight: 20785 reports, RMS 0.56 degrees (limit 10 degrees) PASS
+    track angle error (R18), turn: 465 reports, RMS 6.60 degrees (limit 25 degrees) PASS
+    own targets: identity swaps 0 (target 0) PASS, duplicate tracks 5 (target 0) FAIL
+  RunInfo { plots_in: 22659, plots_with_address: 22635, addresses_stripped: 22635, adsb_in: 0, rows: 79102, refused: 0 }
+scorecard 120 sites clean Mode S, fused
+  aircraft 100 tracked 100 never tracked 0 tracks 100
+  horizontal error p50 2.6 p95 5.9 p99 25.7 m (n 9855)
+  vertical error p50 0.0 p95 5.2 p99 9.8 ft (n 9855)
+  time to first track p50 0.0 p95 6.0 p99 6.0 s (n 100)
+  track drops 0
+  false tracks 0 (unsampled 0)
+  identity swaps 0
+  duplicate tracks 0 on 0 aircraft, 0.000 per tracked aircraft
+  ESASSP (EUROCONTROL-SPEC-0147 ed 1.3, limits as in docs/BENCHMARKS.md 3.1), scoring step 6 s, span 0.1667 h
+    position RMS per flight (R4), 100 flights: p50 3.1 p95 9.9 max 11.8 m
+      within 300 m (3 NM, limit all flights): 100.0% PASS
+      within 500 m (5 NM, limit all flights): 100.0% PASS
+      within 210 m (3 NM recommended, limit all flights): 100.0% PASS
+      within 350 m (5 NM recommended, limit all flights): 100.0% PASS
+    probability of update per flight (R2) at 5 NM (MI 6 s, Ed 1.3 4.2.2.1.1), 100 flights (100 under 100 portions, Eq. 2): lowest 100.00%, 100.0% of flights at or above 97% (limit all flights) PASS
+      portions updated 9681 of 9681 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 100.0% of flights at or above 97%
+    probability of update per flight (R2) at 3 NM (MI 5 s, Ed 1.3 4.2.2.1.1), 100 flights (0 under 100 portions, Eq. 2): lowest 100.00%, 100.0% of flights at or above 97% (limit all flights) PASS
+      portions updated 11640 of 11640 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 100.0% of flights at or above 97%
+    long gaps (R3): 0 of 9755 positions follow a gap over 3 periods = 0.000% (limit 0.5%) PASS
+    falsely confirmed tracks (R20), at least 3 reports: near a true track 0 within 9 NM (0.00/h, limit 1/h at 3 NM) PASS, 0 within 7 NM (0.00/h, limit 2/h at 5 NM) PASS; away from any 0; with fewer reports 0
+    incorrect identity: not measured (no comparable identity)
+    identity change delay (R13): none observed
+    correlated errors (R5) at 926 m (5 NM): 0 of 9855 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    correlated errors (R5) at 555 m (3 NM): 0 of 9855 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    relative time of applicability (R6) at 5 NM: 684 pairs, RMS 0.127 s (limit 0.3 s) PASS
+    relative time of applicability (R6) at 3 NM: 353 pairs, RMS 0.083 s (limit 0.3 s) PASS
+    probability of update of pressure altitude with correct value (R7) at 5 NM: 100 flights, global 100.00% (9681 of 9681 portions), lowest flight 100.00%, 100 flights at or above 96% (limit global) PASS
+    probability of update of pressure altitude with correct value (R7) at 3 NM: 100 flights, global 100.00% (11640 of 11640 portions), lowest flight 100.00%, 100 flights at or above 96% (limit global) PASS
+    probability of update of aircraft identity with correct value (R14) at 5 NM: not measured
+    probability of update of aircraft identity with correct value (R14) at 3 NM: not measured
+    incorrect pressure altitude (R10): 0 of 81147 reports over 200 ft = 0.0000% (limit 0.1%) PASS
+    pressure altitude error (R11), stable: 72259 reports, within 200 ft 100.000% (limit 99.9%) PASS
+    pressure altitude error (R11), climbing or descending: 8888 reports, within 300 ft 100.000% (limit 98.5%) PASS
+    rate of climb/descent error (R16), stable: 72259 reports, RMS 0.00 ft/min (limit 250 ft/min) PASS
+    rate of climb/descent error (R16), climbing or descending: 8888 reports, RMS 43.60 ft/min (limit 500 ft/min) PASS
+    track speed error (R17), straight: 79321 reports, RMS 0.33 m/s (limit 4 m/s) PASS
+    track speed error (R17), turn: 1826 reports, RMS 1.62 m/s (limit 8 m/s) PASS
+    track angle error (R18), straight: 79321 reports, RMS 0.39 degrees (limit 10 degrees) PASS
+    track angle error (R18), turn: 1826 reports, RMS 5.62 degrees (limit 25 degrees) PASS
+    own targets: identity swaps 0 (target 0) PASS, duplicate tracks 0 (target 0) PASS
+  RunInfo { plots_in: 22659, plots_with_address: 22635, addresses_stripped: 0, adsb_in: 58995, rows: 140312, refused: 0 }
+120 sites (realistic, anonymous plots): 100 aircraft, 22962 plots simulated (0 with an address), 600 s
+scorecard 120 sites realistic, anonymous plots, ADS-B only
+  aircraft 100 tracked 100 never tracked 0 tracks 100
+  horizontal error p50 2.8 p95 6.4 p99 36.6 m (n 9855)
+  vertical error p50 0.0 p95 7.9 p99 11.1 ft (n 9855)
+  time to first track p50 0.0 p95 6.0 p99 6.0 s (n 100)
+  track drops 0
+  false tracks 0 (unsampled 0)
+  identity swaps 0
+  duplicate tracks 0 on 0 aircraft, 0.000 per tracked aircraft
+  ESASSP (EUROCONTROL-SPEC-0147 ed 1.3, limits as in docs/BENCHMARKS.md 3.1), scoring step 6 s, span 0.1667 h
+    position RMS per flight (R4), 100 flights: p50 3.3 p95 13.3 max 13.8 m
+      within 300 m (3 NM, limit all flights): 100.0% PASS
+      within 500 m (5 NM, limit all flights): 100.0% PASS
+      within 210 m (3 NM recommended, limit all flights): 100.0% PASS
+      within 350 m (5 NM recommended, limit all flights): 100.0% PASS
+    probability of update per flight (R2) at 5 NM (MI 6 s, Ed 1.3 4.2.2.1.1), 100 flights (100 under 100 portions, Eq. 2): lowest 100.00%, 100.0% of flights at or above 97% (limit all flights) PASS
+      portions updated 9681 of 9681 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 100.0% of flights at or above 97%
+    probability of update per flight (R2) at 3 NM (MI 5 s, Ed 1.3 4.2.2.1.1), 100 flights (0 under 100 portions, Eq. 2): lowest 100.00%, 100.0% of flights at or above 97% (limit all flights) PASS
+      portions updated 11640 of 11640 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 100.0% of flights at or above 97%
+    long gaps (R3): 0 of 9755 positions follow a gap over 3 periods = 0.000% (limit 0.5%) PASS
+    falsely confirmed tracks (R20), at least 3 reports: near a true track 0 within 9 NM (0.00/h, limit 1/h at 3 NM) PASS, 0 within 7 NM (0.00/h, limit 2/h at 5 NM) PASS; away from any 0; with fewer reports 0
+    incorrect identity: not measured (no comparable identity)
+    identity change delay (R13): none observed
+    correlated errors (R5) at 926 m (5 NM): 0 of 9855 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    correlated errors (R5) at 555 m (3 NM): 0 of 9855 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    relative time of applicability (R6) at 5 NM: 684 pairs, RMS 0.000 s (limit 0.3 s) PASS
+    relative time of applicability (R6) at 3 NM: 353 pairs, RMS 0.000 s (limit 0.3 s) PASS
+    probability of update of pressure altitude with correct value (R7) at 5 NM: 100 flights, global 100.00% (9681 of 9681 portions), lowest flight 100.00%, 100 flights at or above 96% (limit global) PASS
+    probability of update of pressure altitude with correct value (R7) at 3 NM: 100 flights, global 100.00% (11640 of 11640 portions), lowest flight 100.00%, 100 flights at or above 96% (limit global) PASS
+    probability of update of aircraft identity with correct value (R14) at 5 NM: not measured
+    probability of update of aircraft identity with correct value (R14) at 3 NM: not measured
+    incorrect pressure altitude (R10): 0 of 58675 reports over 200 ft = 0.0000% (limit 0.1%) PASS
+    pressure altitude error (R11), stable: 52251 reports, within 200 ft 100.000% (limit 99.9%) PASS
+    pressure altitude error (R11), climbing or descending: 6424 reports, within 300 ft 100.000% (limit 98.5%) PASS
+    rate of climb/descent error (R16), stable: 52251 reports, RMS 0.00 ft/min (limit 250 ft/min) PASS
+    rate of climb/descent error (R16), climbing or descending: 6424 reports, RMS 22.65 ft/min (limit 500 ft/min) PASS
+    track speed error (R17), straight: 57355 reports, RMS 0.33 m/s (limit 4 m/s) PASS
+    track speed error (R17), turn: 1320 reports, RMS 1.90 m/s (limit 8 m/s) PASS
+    track angle error (R18), straight: 57355 reports, RMS 0.39 degrees (limit 10 degrees) PASS
+    track angle error (R18), turn: 1320 reports, RMS 5.03 degrees (limit 25 degrees) PASS
+    own targets: identity swaps 0 (target 0) PASS, duplicate tracks 0 (target 0) PASS
+  RunInfo { plots_in: 0, plots_with_address: 0, addresses_stripped: 0, adsb_in: 58995, rows: 117790, refused: 0 }
+scorecard 120 sites realistic, anonymous plots, radar only
+  aircraft 100 tracked 100 never tracked 0 tracks 127
+  horizontal error p50 63.1 p95 145.2 p99 222.7 m (n 9411)
+  vertical error p50 0.0 p95 21.9 p99 82.1 ft (n 9411)
+  time to first track p50 30.0 p95 36.0 p99 36.0 s (n 100)
+  track drops 0
+  false tracks 14 (unsampled 0)
+  identity swaps 10
+  duplicate tracks 14 on 9 aircraft, 0.140 per tracked aircraft
+  ESASSP (EUROCONTROL-SPEC-0147 ed 1.3, limits as in docs/BENCHMARKS.md 3.1), scoring step 6 s, span 0.1667 h
+    position RMS per flight (R4), 100 flights: p50 77.4 p95 108.8 max 135.0 m
+      within 300 m (3 NM, limit all flights): 100.0% PASS
+      within 500 m (5 NM, limit all flights): 100.0% PASS
+      within 210 m (3 NM recommended, limit all flights): 100.0% PASS
+      within 350 m (5 NM recommended, limit all flights): 100.0% PASS
+    probability of update per flight (R2) at 5 NM (MI 6 s, Ed 1.3 4.2.2.1.1), 100 flights (100 under 100 portions, Eq. 2): lowest 52.00%, 44.0% of flights at or above 97% (limit all flights) FAIL
+      portions updated 9109 of 9681 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 72.0% of flights at or above 97%
+    probability of update per flight (R2) at 3 NM (MI 5 s, Ed 1.3 4.2.2.1.1), 100 flights (0 under 100 portions, Eq. 2): lowest 45.76%, 2.0% of flights at or above 97% (limit all flights) FAIL
+      portions updated 10762 of 11635 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 31.0% of flights at or above 97%
+    long gaps (R3): 22 of 9057 positions follow a gap over 3 periods = 0.243% (limit 0.5%) PASS
+    falsely confirmed tracks (R20), at least 3 reports: near a true track 0 within 9 NM (0.00/h, limit 1/h at 3 NM) PASS, 0 within 7 NM (0.00/h, limit 2/h at 5 NM) PASS; away from any 6; with fewer reports 8
+    incorrect identity: not measured (no comparable identity)
+    identity change delay (R13): none observed
+    correlated errors (R5) at 926 m (5 NM): 0 of 9411 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    correlated errors (R5) at 555 m (3 NM): 0 of 9411 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    relative time of applicability (R6) at 5 NM: 511 pairs, RMS 0.949 s (limit 0.3 s) FAIL
+    relative time of applicability (R6) at 3 NM: 227 pairs, RMS 0.912 s (limit 0.3 s) FAIL
+    probability of update of pressure altitude with correct value (R7) at 5 NM: 100 flights, global 99.70% (9082 of 9109 portions), lowest flight 86.00%, 98 flights at or above 96% (limit global) PASS
+    probability of update of pressure altitude with correct value (R7) at 3 NM: 100 flights, global 99.66% (10725 of 10762 portions), lowest flight 81.00%, 98 flights at or above 96% (limit global) PASS
+    probability of update of aircraft identity with correct value (R14) at 5 NM: not measured
+    probability of update of aircraft identity with correct value (R14) at 3 NM: not measured
+    incorrect pressure altitude (R10): 31 of 19644 reports over 200 ft = 0.1578% (limit 0.1%) FAIL
+    pressure altitude error (R11), stable: 17405 reports, within 200 ft 99.822% (limit 99.9%) FAIL
+    pressure altitude error (R11), climbing or descending: 2239 reports, within 300 ft 100.000% (limit 98.5%) PASS
+    rate of climb/descent error (R16), stable: 17405 reports, RMS 25.76 ft/min (limit 250 ft/min) PASS
+    rate of climb/descent error (R16), climbing or descending: 2239 reports, RMS 137.34 ft/min (limit 500 ft/min) PASS
+    track speed error (R17), straight: 19157 reports, RMS 3.16 m/s (limit 4 m/s) PASS
+    track speed error (R17), turn: 487 reports, RMS 7.62 m/s (limit 8 m/s) PASS
+    track angle error (R18), straight: 19157 reports, RMS 1.49 degrees (limit 10 degrees) PASS
+    track angle error (R18), turn: 487 reports, RMS 9.51 degrees (limit 25 degrees) PASS
+    own targets: identity swaps 10 (target 0) FAIL, duplicate tracks 14 (target 0) FAIL
+  RunInfo { plots_in: 22944, plots_with_address: 0, addresses_stripped: 0, adsb_in: 0, rows: 82352, refused: 3 }
+scorecard 120 sites realistic, anonymous plots, fused
+  aircraft 100 tracked 100 never tracked 0 tracks 129
+  horizontal error p50 2.8 p95 6.4 p99 36.7 m (n 9855)
+  vertical error p50 0.0 p95 7.4 p99 10.7 ft (n 9855)
+  time to first track p50 0.0 p95 6.0 p99 6.0 s (n 100)
+  track drops 0
+  false tracks 14 (unsampled 0)
+  identity swaps 7
+  duplicate tracks 8 on 6 aircraft, 0.080 per tracked aircraft
+  ESASSP (EUROCONTROL-SPEC-0147 ed 1.3, limits as in docs/BENCHMARKS.md 3.1), scoring step 6 s, span 0.1667 h
+    position RMS per flight (R4), 100 flights: p50 3.3 p95 12.9 max 13.6 m
+      within 300 m (3 NM, limit all flights): 100.0% PASS
+      within 500 m (5 NM, limit all flights): 100.0% PASS
+      within 210 m (3 NM recommended, limit all flights): 100.0% PASS
+      within 350 m (5 NM recommended, limit all flights): 100.0% PASS
+    probability of update per flight (R2) at 5 NM (MI 6 s, Ed 1.3 4.2.2.1.1), 100 flights (100 under 100 portions, Eq. 2): lowest 100.00%, 100.0% of flights at or above 97% (limit all flights) PASS
+      portions updated 9681 of 9681 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 100.0% of flights at or above 97%
+    probability of update per flight (R2) at 3 NM (MI 5 s, Ed 1.3 4.2.2.1.1), 100 flights (0 under 100 portions, Eq. 2): lowest 100.00%, 100.0% of flights at or above 97% (limit all flights) PASS
+      portions updated 11640 of 11640 in the MI cover; coasted rows are not updates
+      no detections given: every scoring time counts as inside the cover
+      for information, coasted rows counted as updates: 100.0% of flights at or above 97%
+    long gaps (R3): 0 of 9755 positions follow a gap over 3 periods = 0.000% (limit 0.5%) PASS
+    falsely confirmed tracks (R20), at least 3 reports: near a true track 0 within 9 NM (0.00/h, limit 1/h at 3 NM) PASS, 0 within 7 NM (0.00/h, limit 2/h at 5 NM) PASS; away from any 6; with fewer reports 8
+    incorrect identity: not measured (no comparable identity)
+    identity change delay (R13): none observed
+    correlated errors (R5) at 926 m (5 NM): 0 of 9855 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    correlated errors (R5) at 555 m (3 NM): 0 of 9855 samples in a series of 3 or more = 0.0000% (limit 0.03%) PASS
+    relative time of applicability (R6) at 5 NM: 684 pairs, RMS 0.126 s (limit 0.3 s) PASS
+    relative time of applicability (R6) at 3 NM: 353 pairs, RMS 0.097 s (limit 0.3 s) PASS
+    probability of update of pressure altitude with correct value (R7) at 5 NM: 100 flights, global 100.00% (9681 of 9681 portions), lowest flight 100.00%, 100 flights at or above 96% (limit global) PASS
+    probability of update of pressure altitude with correct value (R7) at 3 NM: 100 flights, global 100.00% (11640 of 11640 portions), lowest flight 100.00%, 100 flights at or above 96% (limit global) PASS
+    probability of update of aircraft identity with correct value (R14) at 5 NM: not measured
+    probability of update of aircraft identity with correct value (R14) at 3 NM: not measured
+    incorrect pressure altitude (R10): 0 of 79450 reports over 200 ft = 0.0000% (limit 0.1%) PASS
+    pressure altitude error (R11), stable: 70703 reports, within 200 ft 100.000% (limit 99.9%) PASS
+    pressure altitude error (R11), climbing or descending: 8747 reports, within 300 ft 100.000% (limit 98.5%) PASS
+    rate of climb/descent error (R16), stable: 70703 reports, RMS 0.18 ft/min (limit 250 ft/min) PASS
+    rate of climb/descent error (R16), climbing or descending: 8747 reports, RMS 30.08 ft/min (limit 500 ft/min) PASS
+    track speed error (R17), straight: 77647 reports, RMS 0.33 m/s (limit 4 m/s) PASS
+    track speed error (R17), turn: 1803 reports, RMS 1.86 m/s (limit 8 m/s) PASS
+    track angle error (R18), straight: 77647 reports, RMS 0.39 degrees (limit 10 degrees) PASS
+    track angle error (R18), turn: 1803 reports, RMS 5.18 degrees (limit 25 degrees) PASS
+    own targets: identity swaps 7 (target 0) FAIL, duplicate tracks 8 (target 0) FAIL
+  RunInfo { plots_in: 22944, plots_with_address: 0, addresses_stripped: 0, adsb_in: 58995, rows: 143382, refused: 3 }
+test scorecard_120_sites_synthetic ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 6.79s
+

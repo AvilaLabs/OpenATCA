@@ -27,3 +27,183 @@ path = "docs/scorecard/evidence/nuisance-table-measure-47668862777.txt"
 window = "the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC, 15,139 aircraft, 446,446 conflict alerts"
 code_version = "b71d676ce5d784110651599ef3b04fb3aec48d68 (conflict alert code of main at 546ba21; main has no nuisance run)"
 origin = "measure.yml run 47668862777 (nuisance input), artifact nuisance-table, branch train/ca-vbound-2-base"
+
+[[evidence]]
+metric = "trk-pu"
+extractor = "esassp_pu_global_3nm"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-pu-flight"
+extractor = "esassp_pu_lowest_3nm"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-gap"
+extractor = "esassp_long_gaps"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-rms"
+extractor = "esassp_rms_max"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-corr"
+extractor = "esassp_corr_3nm"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-toa"
+extractor = "esassp_prox_rms_3nm"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-alt"
+extractor = "esassp_alt_puc_3nm"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-alt-wrong"
+extractor = "esassp_alt_wrong"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-alt-stable"
+extractor = "esassp_alt_stable"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-alt-climb"
+extractor = "esassp_alt_climb"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-ident-delay-r13"
+extractor = "esassp_id_delay_max"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-ident"
+extractor = "esassp_id_puc_lowest_3nm"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-ident-wrong"
+extractor = "esassp_id_wrong"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-vrate"
+extractor = "esassp_rate_stable"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-vrate-climb"
+extractor = "esassp_rate_climb"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-speed"
+extractor = "esassp_speed_straight"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-speed-turn"
+extractor = "esassp_speed_turn"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-heading"
+extractor = "esassp_angle_straight"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-heading-turn"
+extractor = "esassp_angle_turn"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"
+
+[[evidence]]
+metric = "trk-false"
+extractor = "esassp_false_near_9nm"
+path = "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+section = "120 sites realistic, anonymous plots, fused"
+window = "synthetic only: the 120-site grid, 100 aircraft, 600 s, the realistic radar profile with anonymous plots, fused mode (ADS-B and radar); the 3 NM service, interval 5 s; no radar cover given, so every scoring time counts as covered"
+code_version = "918c2c396995d25417dfade2e18f5bdee6b53849 (wip/scorecard-2; the ESASSP data-item lines are not on main yet)"
+origin = "measure.yml run 47698936825, tracking_card input, artifact tracking-card"

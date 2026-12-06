@@ -994,7 +994,9 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   - **Evidence.** Our value is read only from text output that a tool or a CI job already produces (the
     ESASSP block of the track scorecard, the response-limit and memory-limit job summaries, the nuisance
     table of `measure.yml`), through a named extractor. A missing line, a missing occurrence, a command not
-    seen in the pixels or a unit that differs from the metric's is an error, not a zero. Evidence is public
+    seen in the pixels or a unit that differs from the metric's is an error, not a zero. A file with several cards is read
+    at the card named by `section`. A line the card marks as not measured is shown as not measured, with the
+    next step, and gives no value. Evidence is public
     or synthetic data only.
   - **No figure is invented.** Every bar number is one of `docs/BENCHMARKS.md`, with the source named
     there; where that page gives a dash or only a method the bar is `unknown`.

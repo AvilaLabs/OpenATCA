@@ -187,21 +187,79 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(g.verdict(textual, 4), ("meets", "no numeric legacy"))
 
 
+CARD_FILE = ROOT / "docs/scorecard/evidence/tracking-card-measure-47698936825.txt"
+FUSED = "120 sites realistic, anonymous plots, fused"
+
+
+def card(name, section=FUSED, occurrence=1):
+    text = g.card_section(CARD_FILE.read_text(encoding="utf-8"), section)
+    return g.EXTRACTORS[name](text, occurrence)
+
+
 class Extractors(unittest.TestCase):
     # REQ: OA-MEAS-001
     def test_the_esassp_block_gives_rms_gaps_and_false_tracks(self):
-        self.assertEqual(g.esassp_rms_max(CARD, 1), (201.2, "m"))
-        self.assertEqual(g.esassp_long_gaps(CARD, 1), (0.3, "%"))
-        self.assertEqual(g.esassp_false_near_9nm(CARD, 1), (2.0, "per hour"))
+        self.assertEqual(g.EXTRACTORS["esassp_rms_max"](CARD, 1), (201.2, "m"))
+        self.assertEqual(g.EXTRACTORS["esassp_long_gaps"](CARD, 1), (0.3, "%"))
+        self.assertEqual(g.EXTRACTORS["esassp_false_near_9nm"](CARD, 1), (2.0, "per hour"))
+
+    # REQ: OA-MEAS-001
+    def test_every_data_item_line_of_the_checked_in_card_reads_as_its_number(self):
+        want = {
+            "esassp_rms_max": (13.6, "m"),
+            "esassp_long_gaps": (0.0, "%"),
+            "esassp_false_near_9nm": (0.0, "per hour"),
+            "esassp_pu_lowest_3nm": (100.0, "%"),
+            "esassp_corr_3nm": (0.0, "% (over 555 m)"),
+            "esassp_prox_rms_3nm": (0.097, "s RMS"),
+            "esassp_alt_puc_3nm": (100.0, "%"),
+            "esassp_alt_wrong": (0.0, "%"),
+            "esassp_alt_stable": (100.0, "%"),
+            "esassp_alt_climb": (100.0, "%"),
+            "esassp_rate_stable": (0.18, "ft/min"),
+            "esassp_rate_climb": (30.08, "ft/min"),
+            "esassp_speed_straight": (0.33, "m/s"),
+            "esassp_speed_turn": (1.86, "m/s"),
+            "esassp_angle_straight": (0.39, "degrees"),
+            "esassp_angle_turn": (5.18, "degrees"),
+        }
+        for name, (value, unit) in want.items():
+            got = card(name)
+            self.assertEqual(got[1], unit, name)
+            self.assertAlmostEqual(got[0], value, places=6, msg=name)
+        self.assertEqual(card("esassp_pu_global_3nm"), (100.0, "%"))
+
+    # REQ: OA-MEAS-001
+    def test_a_line_the_card_says_is_not_measured_is_not_a_number(self):
+        for name in ("esassp_id_wrong", "esassp_id_delay_max", "esassp_id_puc_lowest_3nm"):
+            with self.assertRaises(g.NotMeasured, msg=name):
+                card(name)
+
+    # REQ: OA-MEAS-001
+    def test_a_card_is_picked_by_its_title_and_another_mode_has_other_numbers(self):
+        self.assertNotEqual(card("esassp_rms_max", "120 sites clean Mode S, ADS-B only"), card("esassp_rms_max"))
+        with self.assertRaises(g.ScorecardError):
+            card("esassp_rms_max", "120 sites nowhere, fused")
+        text = "scorecard a\n    position RMS per flight (R4), 1 flights: p50 1.0 p95 1.0 max 1.0 m\n120 sites (b): x\n"
+        self.assertEqual(g.card_section(text, "a"), "scorecard a\n    position RMS per flight (R4), 1 flights: p50 1.0 p95 1.0 max 1.0 m\n")
 
     # REQ: OA-MEAS-001
     def test_a_missing_line_or_a_missing_occurrence_is_an_error_not_a_zero(self):
         with self.assertRaises(g.ScorecardError):
-            g.esassp_rms_max("nothing", 1)
+            g.EXTRACTORS["esassp_rms_max"]("nothing", 1)
         with self.assertRaises(g.ScorecardError):
-            g.esassp_rms_max(CARD, 2)
+            g.EXTRACTORS["esassp_rms_max"](CARD, 2)
         two = CARD + CARD.replace("max 201.2", "max 99.0")
-        self.assertEqual(g.esassp_rms_max(two, 2), (99.0, "m"))
+        self.assertEqual(g.EXTRACTORS["esassp_rms_max"](two, 2), (99.0, "m"))
+        with self.assertRaises(g.ScorecardError):
+            g.EXTRACTORS["esassp_rms_max"]("    position RMS per flight (R4), 1 flights: odd\n", 1)
+
+    # REQ: OA-MEAS-001
+    def test_the_global_update_probability_is_portions_updated_over_portions(self):
+        text = "    probability of update per flight (R2) at 3 NM (MI 5 s): lowest 99.00%\n      portions updated 97 of 100 in the MI cover\n"
+        self.assertEqual(g.EXTRACTORS["esassp_pu_global_3nm"](text, 1), (97.0, "%"))
+        with self.assertRaises(g.ScorecardError):
+            g.EXTRACTORS["esassp_pu_global_3nm"]("    probability of update per flight (R2) at 3 NM: lowest 1.00%\n      portions updated 0 of 0\n", 1)
 
     # REQ: OA-MEAS-001
     def test_response_takes_the_worst_p95_at_the_largest_aircraft_count(self):
@@ -242,6 +300,19 @@ class Evidence(unittest.TestCase):
     def test_evidence_carries_its_window_version_and_origin(self):
         got = g.load_evidence(self.root, self.entry(), self.bars, {})
         self.assertEqual(got["m1"], dict(value=69.19, unit="%", path="ev.txt", window="a window", code_version="abc", origin="somewhere"))
+
+    # REQ: OA-MEAS-001
+    def test_a_section_picks_one_card_and_a_not_measured_line_is_kept_as_evidence_without_a_value(self):
+        (self.root / "card.txt").write_text(
+            "scorecard one\n    incorrect identity: 1 of 2 updates = 50.0000% (limit 0.10%) FAIL\n"
+            "scorecard two\n    incorrect identity: not measured (no comparable identity)\n"
+        )
+        bars = {"metric": [metric(unit="%", id="m1")]}
+        one = self.entry(extractor="esassp_id_wrong", path="card.txt", section="one")
+        self.assertEqual(g.load_evidence(self.root, one, bars, {})["m1"]["value"], 50.0)
+        two = self.entry(extractor="esassp_id_wrong", path="card.txt", section="two")
+        got = g.load_evidence(self.root, two, bars, {})["m1"]
+        self.assertEqual((got["value"], got["not_measured"]), (None, "incorrect identity: not measured (no comparable identity)"))
 
     # REQ: OA-MEAS-001
     def test_a_named_path_replaces_the_manifest_path(self):
@@ -302,6 +373,14 @@ class Rendering(unittest.TestCase):
     def test_the_sources_table_lists_document_section_page_grade_and_basis_of_each_known_bar(self):
         text = self.render(metric())
         self.assertIn("| Metric one | Floor | d | s | p | P | standard-limit, w | r |", text)
+
+    # REQ: OA-MEAS-001
+    def test_a_metric_the_card_did_not_measure_says_so_with_its_line_and_the_next_step(self):
+        ev = dict(m1=dict(value=None, not_measured="incorrect identity: not measured (no comparable identity)", unit="ms",
+                          path="p.txt", window="the hour", code_version="abc123", origin="run 1"))
+        text = self.render(metric(), ev)
+        self.assertIn("| Metric one | ms | not measured by the card | 10 ms | unknown, see U1 | unknown, see U2 | unknown (the card did not measure it) |", text)
+        self.assertIn("the card says: incorrect identity: not measured (no comparable identity). Next step: run it |", text)
 
     # REQ: OA-MEAS-001
     def test_a_pipe_in_a_cell_cannot_break_the_table(self):
