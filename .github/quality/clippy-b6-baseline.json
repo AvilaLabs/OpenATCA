@@ -58,6 +58,7 @@
     "oa-sector-plan": {"too_many_lines":0,"too_many_arguments":0},
     "oa-sensorsim": {"too_many_lines":1,"too_many_arguments":0},
     "oa-sha256": {"too_many_lines":0,"too_many_arguments":1},
+    "oa-sha256-ni": {"too_many_lines":0,"too_many_arguments":0},
     "oa-stdds": {"too_many_lines":0,"too_many_arguments":2},
     "oa-tar": {"too_many_lines":0,"too_many_arguments":0},
     "oa-tbfm": {"too_many_lines":0,"too_many_arguments":0},
