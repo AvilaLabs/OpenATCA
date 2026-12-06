@@ -4711,8 +4711,8 @@ mod entry_console_tests {
         assert_eq!(px(0, 6), [0, 0, 0, 0]);
         // The wrong pixel count, or a display smaller than the scope, is refused.
         assert!(centre_into_native(&pixels[4..], (8, 6), &mut wide, 12, 10).is_err());
-        assert!(centre_into_native(&pixels, (8, 6), &mut vec![0; 7 * 6 * 4], 7, 6).is_err());
-        assert!(centre_into_native(&pixels, (8, 6), &mut vec![0; 8 * 5 * 4], 8, 5).is_err());
+        assert!(centre_into_native(&pixels, (8, 6), &mut [0; 7 * 6 * 4], 7, 6).is_err());
+        assert!(centre_into_native(&pixels, (8, 6), &mut [0; 8 * 5 * 4], 8, 5).is_err());
     }
 
     // The runtime draws at the size it is given, and at the default size it draws the same
