@@ -132,6 +132,7 @@ pub fn ca_track_of(c: &TargetColumns<'_>, i: usize) -> Option<CaTrack> {
         ground: AIRBORNE,
         alt_age_ds: oa_ca::ALT_AGE_UNKNOWN_DS,
         bound_fpm: 0,
+        report_rate_q4: oa_ca::NO_REPORT_RATE,
     })
 }
 

@@ -107,7 +107,14 @@ pub struct CaTrack {
     /// zero for the configuration's [`CaConfig::vrate_bound_fpm`]. The shell raises it for an
     /// aircraft whose own report gave a faster rate than the default.
     pub bound_fpm: u16,
+    /// The newest vertical rate the aircraft itself reported, at most 10 s before the cycle, in
+    /// steps of 4 feet per minute; [`NO_REPORT_RATE`] when it has none that fresh (OA-CA-065). Read
+    /// only while the track's own rate is unknown.
+    pub report_rate_q4: i16,
 }
+
+/// [`CaTrack::report_rate_q4`] of a track with no fresh reported rate.
+pub const NO_REPORT_RATE: i16 = i16::MIN;
 // Budget: one per live track per cycle, copied and sorted every cycle.
 const _: () = assert!(core::mem::size_of::<CaTrack>() == 48);
 

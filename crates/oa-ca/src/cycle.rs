@@ -10,8 +10,8 @@ use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
 use crate::grid::{exact_radius, grid_build, grid_scan, MAX_LAT_DEG};
 use crate::solve::{
-    horizontal_miss, horizontal_span, predict, predict_bounded, rate_bound, vertical_span,
-    Prediction, Vertical,
+    horizontal_miss, horizontal_span, predict, predict_bounded, rate_range_bound,
+    unknown_rate_range, vertical_span, Prediction, Vertical,
 };
 use crate::state::{alert_push, AltRec, CaState, Cand};
 use crate::types::{
@@ -349,16 +349,13 @@ pub(crate) fn chart_holds(h_now: f64) -> bool {
 /// The prediction of a pair at `((x, y), (vx, vy))` relative to the first track, from the known
 /// vertical part, or, when its altitudes are known and a rate is not, from the bound of the unknown
 /// rate (OA-CA-064). `limits` are the horizontal and vertical effective limits.
-/// The bound on the unknown vertical rate of each track of a pair, feet per minute: the track's own
-/// when the shell gave one (OA-CA-064), the configuration's otherwise.
-pub(crate) fn track_bounds(default_fpm: f64, tracks: (&CaTrack, &CaTrack)) -> (f64, f64) {
-    let own = |t: &CaTrack| {
-        if t.bound_fpm == 0 {
-            default_fpm
-        } else {
-            f64::from(t.bound_fpm)
-        }
-    };
+/// The range of the vertical rate of each track of a pair while it is unknown, feet per minute
+/// (OA-CA-065): see [`unknown_rate_range`].
+pub(crate) fn track_ranges(
+    default_fpm: f64,
+    tracks: (&CaTrack, &CaTrack),
+) -> ((f64, f64), (f64, f64)) {
+    let own = |t: &CaTrack| unknown_rate_range(default_fpm, t.bound_fpm, t.report_rate_q4);
     (own(tracks.0), own(tracks.1))
 }
 
@@ -371,11 +368,11 @@ pub(crate) fn predict_pair(
 ) -> Option<Prediction> {
     let ((x, y), (vx, vy)) = rel;
     let (h_eff, v_eff) = limits;
-    let bound = rate_bound(
+    let bound = rate_range_bound(
         (tracks.0.alt_ft, tracks.1.alt_ft),
         (tracks.0.vrate_fpm, tracks.1.vrate_fpm),
         (tracks.0.alt_age_ds, tracks.1.alt_age_ds),
-        track_bounds(st.cfg.vrate_bound_fpm, tracks),
+        track_ranges(st.cfg.vrate_bound_fpm, tracks),
     );
     match (vert, bound) {
         (None, Some(vertical)) => {
@@ -509,11 +506,11 @@ fn evaluate(
             stats.alt_unknown_pairs += 1;
         }
     }
-    let bounded = rate_bound(
+    let bounded = rate_range_bound(
         (oi.alt_ft, oj.alt_ft),
         (oi.vrate_fpm, oj.vrate_fpm),
         (oi.alt_age_ds, oj.alt_age_ds),
-        track_bounds(st.cfg.vrate_bound_fpm, (&oi, &oj)),
+        track_ranges(st.cfg.vrate_bound_fpm, (&oi, &oj)),
     )
     .is_some();
     let predicted = predict_pair(
@@ -1250,6 +1247,7 @@ mod control_tests {
             ground: AIRBORNE,
             alt_age_ds: 0,
             bound_fpm: 0,
+            report_rate_q4: crate::types::NO_REPORT_RATE,
         }
     }
 
