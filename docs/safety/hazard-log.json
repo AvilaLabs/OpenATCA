@@ -13501,11 +13501,6 @@
         },
         {
           "requirement_id": "OA-TRK-445",
-          "file": "crates/oa-track/src/core/registration.rs",
-          "test_name": "the_prior_spread_puts_the_largest_measured_bias_at_two_sigma_rounded_up"
-        },
-        {
-          "requirement_id": "OA-TRK-445",
           "file": "validation/oa-cov-check/tests/calibration/alert.rs",
           "test_name": "alert_outcome_table"
         },
@@ -13522,22 +13517,12 @@
         {
           "requirement_id": "OA-TRK-445",
           "file": "crates/oa-track/src/core/registration.rs",
-          "test_name": "a_run_on_the_azimuth_axis_widens_the_azimuth_prior_alone"
-        },
-        {
-          "requirement_id": "OA-TRK-445",
-          "file": "crates/oa-track/src/core/registration.rs",
           "test_name": "residuals_that_change_side_or_stay_inside_the_gate_widen_nothing"
         },
         {
           "requirement_id": "OA-TRK-445",
           "file": "crates/oa-track/src/core/registration.rs",
           "test_name": "at_the_largest_prior_another_run_raises_not_converging_once_and_a_reference_clears_it"
-        },
-        {
-          "requirement_id": "OA-TRK-445",
-          "file": "crates/oa-track/src/core/registration.rs",
-          "test_name": "a_radar_that_has_taken_a_reference_does_not_widen"
         },
         {
           "requirement_id": "OA-TRK-445",
@@ -13548,11 +13533,6 @@
           "requirement_id": "OA-TRK-445",
           "file": "crates/oa-track/src/shell/fusion.rs",
           "test_name": "a_radar_two_kilometres_off_reaches_the_largest_prior_and_raises_not_converging"
-        },
-        {
-          "requirement_id": "OA-TRK-445",
-          "file": "crates/oa-track/src/shell/fusion.rs",
-          "test_name": "a_radar_within_the_prior_widens_nothing"
         },
         {
           "requirement_id": "OA-TRK-445",
