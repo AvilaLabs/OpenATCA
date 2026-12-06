@@ -271,15 +271,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--drm" if drm.is_none() => drm = Some(value(&mut index)?.to_owned()),
             "--tty" if tty.is_none() => tty = Some(value(&mut index)?.to_owned()),
             "--connector" if connector.is_none() => {
-                let text = value(&mut index)?;
-                let parsed = text
-                    .strip_prefix("0x")
-                    .map_or_else(|| text.parse::<u32>(), |hex| u32::from_str_radix(hex, 16))
-                    .map_err(|_| "invalid connector id")?;
-                if parsed == 0 {
-                    return Err("connector id must be positive".into());
-                }
-                connector = Some(parsed);
+                connector = Some(parse_connector(value(&mut index)?)?);
             }
             "--input-device" if input_device.is_none() => {
                 input_device = Some(value(&mut index)?.to_owned())
@@ -365,6 +357,18 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         preferences,
         scope,
     })
+}
+
+/// A KMS connector id, decimal or `0x` hexadecimal, positive.
+fn parse_connector(text: &str) -> Result<u32, String> {
+    let parsed = text
+        .strip_prefix("0x")
+        .map_or_else(|| text.parse::<u32>(), |hex| u32::from_str_radix(hex, 16))
+        .map_err(|_| "invalid connector id")?;
+    if parsed == 0 {
+        return Err("connector id must be positive".into());
+    }
+    Ok(parsed)
 }
 
 /// The smallest scope the console draws: the regional view's own size.
@@ -4509,6 +4513,27 @@ mod entry_console_tests {
         let ppm = fs::read(output.join("frame-0001.ppm")).unwrap();
         let _ = fs::remove_dir_all(&output);
         ppm
+    }
+
+    #[test]
+    fn a_connector_id_is_decimal_or_0x_hexadecimal_and_positive() {
+        assert_eq!(parse_connector("12"), Ok(12));
+        assert_eq!(parse_connector("0x1F"), Ok(31));
+        assert_eq!(parse_connector("0x1f"), Ok(31));
+        assert_eq!(parse_connector("4294967295"), Ok(u32::MAX));
+        for bad in [
+            "0",
+            "0x0",
+            "",
+            "0x",
+            "zz",
+            "-1",
+            "4294967296",
+            "0x100000000",
+            "1F",
+        ] {
+            assert!(parse_connector(bad).is_err(), "{bad:?}");
+        }
     }
 
     // The scope size: 800x600 at least, 8192 a side at most, `WxH` and nothing else.
