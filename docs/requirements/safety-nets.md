@@ -564,6 +564,49 @@ FAA value.
     a1f109/a9ed9a with the bound alone and 10 s later with the reported rate, which is the lead lost. For
     adff68/adff8b (1,619 ft, rates known) the alert at that second is the same, and the link of its chain lost is
     the one 314 s before onset, at 7,647 ft apart.
+- **OA-CA-065** The unknown vertical rate of a track is not held to the default bound of OA-CA-064 where the
+  aircraft itself reported one. When the tracker's rate for a track is unknown (the track is coasting between reports,
+  or the rate's variance is too high) and the newest report of the aircraft that carried a vertical rate, taken only
+  with an accepted barometric altitude, is at most 10 s older than the cycle (inclusive), the range of the unknown
+  rate is `[r - m, r + m]` in feet per minute, `r` the reported rate and `m = max(1,000, 0.25 |r|)`; the two terms
+  are equal at `|r|` of 4,000 ft/min. Otherwise, the range is that of OA-CA-064, `[-B, B]`. The altitude of the
+  aircraft may have moved the larger end of the range, in magnitude, times the age of its altitude, as OA-CA-064
+  takes it for `B`; for `[-B, B]` the two are the same. The solver takes an asymmetric range as
+  `bounded_vertical_span` already did (`rate_range_bound` and `unknown_rate_range` in `oa-ca`); for `[-B, B]` its
+  results are those of `rate_bound`, which the tests compare bit for bit. The reported rate reaches the alert in
+  `CaTrack.report_rate_q4`, in steps of 4 ft/min (a rate is rounded to the nearest step, held inside `i16`, and
+  `i16::MIN` is none); it is read only for a track whose own rate is unknown and whose `bound_fpm` is zero, so the
+  widening of OA-CA-064 for a fast reported rate is kept. A rate that OA-CA-064 widens on (1.2 times it, rounded up,
+  above the default bound: above 8,333 ft/min) is never given, because one noisy fast report must not narrow a
+  range. The shell keeps the newest reported rate with the altitude evidence of the address (the same table, the
+  same bound, no new memory: the entry stays 16 bytes) and the age of that rate in tenths of a second, rounded up,
+  across later altitudes that carried none; a report older than 10 s, or with none, gives the range of
+  OA-CA-064. The values 1,000 ft/min, 0.25 and 10 s are Avila Labs' own development values, not an FAA value.
+  Residual risk (hazard log, `OA-CA-065`): an aircraft whose rate changes by more than the margin within the 10 s
+  of the report is no longer covered where the default bound covered it. Measured on the 17 November 2026 public hour
+  (run 47674399724 of `.github/workflows/measure.yml`, `regional-nuisance`, against run 47674415289 of
+  `wip/ca-vbound-2` at a1efc1e, which differs only in how it lists alerts): alerts 341,490 to 297,877; loss 45,787
+  to 45,611, near 59,301 to 57,183, nuisance 208,352 to 167,562 (19.6 % fewer), unverifiable 28,050 to 27,521;
+  the alerts whose two tracks were 6,000 ft or more apart at their first cycle 118,030 to 101,201; 2,590,170 loss
+  seconds with an alert open to 2,590,055. Of the 27,407 loss alerts that were open at the first second their pair was
+  in loss, five are not open at that second in the new run, each 1 to 11 s later: a5579d/ab62b1 (the climb of one
+  aircraft went from 3,300 to over 10,000 ft/min within 8 s of its last rate report), a6361f/a76d37 (a reported rate
+  of -4,416 ft/min repeated for 20 s while the altitude rose 600 ft), ae0078/ae0081 (a descent of 1,856 ft/min that
+  levelled off 2.5 s after the report) and ad0f1e/12b290e twice (the other aircraft's tracker altitude, 2 ft, was
+  58 s old with a known rate of 1 ft/min and so aged by nothing, and the default bound on the first aircraft had been
+  covering for it). A margin of `max(1,500, 0.5 |r|)` (run 47675783529) has the same five events and 306,697 alerts
+  (nuisance 175,256), so the margin does not recover them. The lead on a1f109/a9ed9a (the alert opened 1 s before
+  onset) is the same as without this change: the aircraft reported -19,264 ft/min, which OA-CA-064 widens on and this
+  rule leaves alone. Tested in `the_range_of_an_unknown_rate_is_the_reported_rate_plus_or_minus_its_margin` (every
+  edge: no rate, level, 3,996 / 4,000 / 4,004 and the negatives, 8,000, one step either side of none, the kept
+  bound, the default), `the_range_form_of_the_bound_is_the_bound_for_ranges_either_way_and_ages_the_larger_end`,
+  `the_vertical_span_of_a_range_of_rates_is_loss_exactly_when_a_rate_and_a_time_lose` (a closed form that shares
+  nothing with the solver, over 624 cases of separation, range and age),
+  `a_reported_rate_moves_the_edge_to_its_own_interval_through_the_cycle` and
+  `the_age_of_the_altitude_still_widens_a_reported_rate_interval_by_its_larger_end` (`crates/oa-ca/tests/ca.rs`),
+  and `a_reported_rate_is_kept_in_steps_of_four_and_rounds_to_the_nearest`,
+  `a_reported_rate_reaches_the_alert_for_ten_seconds_inclusive_and_never_a_fast_one` and
+  `a_track_of_unknown_rate_carries_the_rate_its_aircraft_reported_and_no_other` (`tools/oa-regional-session`).
 - **OA-MSAW-001** A configuration out of range is refused with the name of the key; every table is
   allocated whole at the start and a capacity above its bound is refused.
 - **OA-MSAW-002** Aircraft on the ground are excluded and counted.
