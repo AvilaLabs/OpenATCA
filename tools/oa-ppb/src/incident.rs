@@ -186,6 +186,8 @@ fn track_of(out: &TrackOutput, i: usize) -> Option<CaTrack> {
         },
         flags: ca_flags,
         ground: GROUND_UNKNOWN,
+        alt_age_ds: oa_ca::ALT_AGE_UNKNOWN_DS,
+        bound_fpm: 0,
     })
 }
 

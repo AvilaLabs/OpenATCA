@@ -56,6 +56,18 @@ pub const AF_GROUND_CLOSED: u16 = 256;
 /// radius instead.
 pub const COAST_V_ALLOWANCE_FT: f64 = 100.0;
 
+/// The bound on the vertical rate of an aircraft whose rate is unknown, feet per minute, for a
+/// configuration that has no adaptation of its own (OA-CA-064): above the 99.99th percentile
+/// (9,300) of the rate of altitude change between consecutive reports 4 to 20 s apart on the 17
+/// November 2026 public hour, measured by `regional-nuisance` (run 47627488872). A default, not a
+/// limit of the data ([`MAX_ABS_VRATE_FPM`]).
+pub const DEFAULT_VRATE_BOUND_FPM: f64 = 10_000.0;
+
+/// [`CaTrack::alt_age_ds`] of a track whose altitude time is not known: the greatest age, which
+/// gives the widest span (an unknown-rate pair is then tested horizontally only, as without the
+/// bound).
+pub const ALT_AGE_UNKNOWN_DS: u16 = u16::MAX;
+
 /// Largest altitude magnitude a row may carry, feet; a row beyond it is refused as bad. A
 /// data-sanity bound, so that the vertical solver's stated bounds hold.
 pub const MAX_ABS_ALT_FT: f64 = 1.0e5;
@@ -83,6 +95,13 @@ pub struct CaTrack {
     pub flags: u8,
     /// [`GROUND_UNKNOWN`], [`AIRBORNE`] or [`ON_GROUND`].
     pub ground: u8,
+    /// Age of the track's newest report at the cycle, tenths of a second, held at 65,535: how long
+    /// the altitude may have gone without a report (OA-CA-064). Zero when the track is fresh.
+    pub alt_age_ds: u16,
+    /// The bound on this track's vertical rate while it is unknown, feet per minute (OA-CA-064);
+    /// zero for the configuration's [`CaConfig::vrate_bound_fpm`]. The shell raises it for an
+    /// aircraft whose own report gave a faster rate than the default.
+    pub bound_fpm: u16,
 }
 // Budget: one per live track per cycle, copied and sorted every cycle.
 const _: () = assert!(core::mem::size_of::<CaTrack>() == 48);
@@ -133,6 +152,11 @@ pub struct CaConfig {
     pub look_ahead_ns: i64,
     /// An alert whose pair has been out of conflict this long ends, nanoseconds.
     pub hysteresis_ns: i64,
+    /// The most a track whose altitude is known and whose vertical rate is not may move toward
+    /// the other aircraft, feet per minute, either way: the pair is tested vertically against
+    /// this bound (OA-CA-064) instead of horizontally only. Adaptation data, below
+    /// [`MAX_ABS_VRATE_FPM`], which only bounds what a report may carry.
+    pub vrate_bound_fpm: f64,
     /// Grid work per cycle: band steps, searches for the first track of a run of cells, and tracks
     /// visited in a cell.
     pub work_budget: u64,

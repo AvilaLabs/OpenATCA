@@ -259,6 +259,7 @@ mod tests {
             max_candidates: 8,
             look_ahead_ns: 120_000_000_000,
             hysteresis_ns: 2_000_000_000,
+            vrate_bound_fpm: 8_000.0,
             work_budget: 1000,
             eval_budget: 100,
             max_speed_mps: 900.0,

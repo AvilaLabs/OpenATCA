@@ -950,7 +950,7 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "35fe03eb7c7f6db71454ad84a93024268fdc308d93ffffd4c0025323e7198bbd"
+        "6b5b0d85e8a7b25c7611605215b4cf4d0bd68061abc92fd171d2f64e233a5c54"
     );
     assert_eq!(
         excerpt_output_digest(&frames),

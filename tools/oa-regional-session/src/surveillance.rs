@@ -439,6 +439,8 @@ pub struct Surveillance {
     msaw: Option<crate::msaw_bridge::RegionalMsaw>,
     msaw_marker_budget: usize,
     baro_seen: BTreeMap<u32, BaroEvidence>,
+    /// The newest rate of each address whose rate widens its bound (OA-CA-064).
+    fast_rates: BTreeMap<u32, FastRate>,
     altitude_out_of_range: u64,
     vertical_rate_out_of_range: u64,
     /// Addresses live when a declared outage's gap was accepted, until the resuming frame counts
@@ -627,6 +629,13 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         "baro_seen map",
         address_entry_bytes::<BaroEvidence>(),
         s.baro_seen.len(),
+        "BTreeMap: entries only, node overhead and spare capacity not visible",
+    );
+    rows.lower_bound(
+        RUNTIME,
+        "fast_rates map",
+        address_entry_bytes::<FastRate>(),
+        s.fast_rates.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
     );
     rows.lower_bound(
@@ -954,6 +963,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             .transpose()?,
         msaw_marker_budget: source.msaw_marker_budget,
         baro_seen: source.baro_seen.clone(),
+        fast_rates: source.fast_rates.clone(),
         altitude_out_of_range: source.altitude_out_of_range,
         vertical_rate_out_of_range: source.vertical_rate_out_of_range,
         outage_tracks: source.outage_tracks.clone(),
@@ -1726,6 +1736,22 @@ fn note_baro_evidence(s: &mut Surveillance, address: u32, source_ns: i64, alt_ft
     }
 }
 
+/// The age at `time_ns` of the newest accepted altitude of `address`, in tenths of a second
+/// rounded up (OA-CA-064). An aircraft with no evidence (none accepted, none kept, or one dated
+/// after `time_ns`) is as old as the count goes, which gives the widest span. Position-only
+/// reports do not make an altitude younger.
+fn altitude_age_ds(s: &Surveillance, address: u32, time_ns: i64) -> u16 {
+    let Some(evidence) = s.baro_seen.get(&address) else {
+        return u16::MAX;
+    };
+    match time_ns.checked_sub(evidence.source_ns) {
+        Some(age) if age >= 0 => {
+            u16::try_from(age.saturating_add(99_999_999) / 100_000_000).unwrap_or(u16::MAX)
+        }
+        _ => u16::MAX,
+    }
+}
+
 /// Drops the evidence older than any consumer accepts at `now_ns`.
 fn prune_baro_evidence(baro_seen: &mut BTreeMap<u32, BaroEvidence>, now_ns: i64) {
     baro_seen.retain(|_, evidence| {
@@ -2053,6 +2079,7 @@ pub fn surveillance_new_with_profile_and_ca(
         msaw: None,
         msaw_marker_budget: 0,
         baro_seen: BTreeMap::new(),
+        fast_rates: BTreeMap::new(),
         altitude_out_of_range: 0,
         vertical_rate_out_of_range: 0,
         outage_tracks: None,
@@ -2623,6 +2650,7 @@ pub fn regional_ca_config(profile: SurveillanceProfile, preset: Option<&CaPreset
         max_candidates: profile.max_candidate_pairs,
         look_ahead_ns: 120 * SECOND_NS,
         hysteresis_ns: 3 * SECOND_NS,
+        vrate_bound_fpm: CA_VRATE_BOUND_FPM,
         work_budget: profile.max_ca_work_per_frame,
         eval_budget: profile.max_candidate_pairs,
         max_speed_mps: 1000.0,
@@ -2759,6 +2787,97 @@ fn degrade_for_development_settings(
     )
     .map_err(|e| format!("conflict-alert development-settings report refused: {e:?}"))
 }
+
+/// How old the report carrying an aircraft's own vertical rate may be for the rate to widen the
+/// bound on it, nanoseconds (OA-CA-064): the 5 s of the thinned feeds twice over, so a rate
+/// reported once or twice is heard, and a rate older than a manoeuvre lasts is not.
+pub const REPORTED_RATE_FRESH_NS: i64 = 10_000_000_000;
+/// The margin on a reported vertical rate in the bound on that aircraft, tenths (OA-CA-064): 12 for
+/// 1.2, so an aircraft that goes on accelerating its climb or descent for the age of the report is
+/// still inside the span.
+pub const REPORTED_RATE_MARGIN_TENTHS: i64 = 12;
+
+/// `max(default, 1.2 * |rate|)` rounded up, feet per minute (OA-CA-064).
+fn widened_bound_fpm(rate_fpm: i32) -> i64 {
+    (i64::from(rate_fpm).abs() * REPORTED_RATE_MARGIN_TENTHS + 9) / 10
+}
+
+/// The newest report of an address whose vertical rate is above what the default bound covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FastRate {
+    source_ns: i64,
+    rate_fpm: i32,
+}
+
+/// Keeps the rate the report of `event` gave, whether or not the tracker trusted the rate or the
+/// altitude it came with.
+fn note_reported_rate(s: &mut Surveillance, event: &NormalizedEvent, rate_fpm: Option<i32>) {
+    keep_reported_rate(
+        s,
+        event.identity.aircraft_address,
+        event.source_ns,
+        rate_fpm,
+    );
+}
+
+/// Keeps the newest vertical rate an address reported if it widens the bound (OA-CA-064), and drops
+/// the kept one when a newer report gives a rate the default covers. A report without a rate
+/// changes nothing; the kept one ages out. A full table counts and refuses a new address, like the
+/// altitude table.
+fn keep_reported_rate(s: &mut Surveillance, address: u32, source_ns: i64, rate_fpm: Option<i32>) {
+    let Some(rate_fpm) = rate_fpm else {
+        return;
+    };
+    let fast = widened_bound_fpm(rate_fpm) as f64 > CA_VRATE_BOUND_FPM;
+    let entry = FastRate {
+        source_ns,
+        rate_fpm,
+    };
+    match s.fast_rates.get(&address).copied() {
+        Some(known) if source_ns > known.source_ns => {
+            if fast {
+                s.fast_rates.insert(address, entry);
+            } else {
+                s.fast_rates.remove(&address);
+            }
+        }
+        Some(_) => {}
+        None if fast && s.fast_rates.len() < s.profile.max_baro_evidence => {
+            s.fast_rates.insert(address, entry);
+        }
+        None if fast => s.baro_table_full = s.baro_table_full.saturating_add(1),
+        None => {}
+    }
+}
+
+/// Drops the rates too old to widen a bound at `now_ns`.
+fn prune_fast_rates(fast_rates: &mut BTreeMap<u32, FastRate>, now_ns: i64) {
+    fast_rates.retain(|_, known| {
+        now_ns
+            .checked_sub(known.source_ns)
+            .is_none_or(|age| age <= REPORTED_RATE_FRESH_NS)
+    });
+}
+
+/// The bound on the unknown vertical rate of `address` at `time_ns` for the conflict alert, feet
+/// per minute (OA-CA-064): `max(default, 1.2 * |rate|)` rounded up, when the newest rate the address
+/// reported is above what the default covers and its report is at most
+/// [`REPORTED_RATE_FRESH_NS`] old; zero (the default) otherwise.
+fn own_rate_bound_fpm(s: &Surveillance, address: u32, time_ns: i64) -> u16 {
+    let Some(known) = s.fast_rates.get(&address) else {
+        return 0;
+    };
+    match time_ns.checked_sub(known.source_ns) {
+        Some(age) if (0..=REPORTED_RATE_FRESH_NS).contains(&age) => {
+            u16::try_from(widened_bound_fpm(known.rate_fpm)).unwrap_or(u16::MAX)
+        }
+        _ => 0,
+    }
+}
+
+/// The bound of the regional session: the conflict alert default (`oa_ca::DEFAULT_VRATE_BOUND_FPM`,
+/// OA-CA-064).
+pub const CA_VRATE_BOUND_FPM: f64 = oa_ca::DEFAULT_VRATE_BOUND_FPM;
 
 fn default_regional_volume() -> Volume {
     // Synthetic development settings, retained in the run manifest. They are not FAA minima.
@@ -3126,6 +3245,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             if after.time_steps_back > before.time_steps_back {
                 s.first_reports.clear();
                 s.baro_seen.clear();
+                s.fast_rates.clear();
                 s.track_callsigns.clear();
                 s.alt_conform.clear();
                 s.ground_transitions.clear();
@@ -3136,6 +3256,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 || after.refiltered > before.refiltered
             {
                 s.baro_seen.remove(&event.identity.aircraft_address);
+                s.fast_rates.remove(&event.identity.aircraft_address);
                 s.track_callsigns.remove(&event.identity.aircraft_address);
                 s.alt_conform.remove(&event.identity.aircraft_address);
             }
@@ -3189,6 +3310,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 {
                     note_baro_evidence(s, event.identity.aircraft_address, event.source_ns, alt_ft);
                 }
+                note_reported_rate(s, event, vertical_rate_fpm);
             }
         }
         EventKind::Ground => {
@@ -4017,6 +4139,7 @@ fn prepare_current_frame_rows(
     )?;
     prune_ground_to_live(&mut s.ground_transitions, &index.live);
     prune_baro_evidence(&mut s.baro_seen, time_ns);
+    prune_fast_rates(&mut s.fast_rates, time_ns);
     // Only rows stamped at the frame time reach the nets: a live confirmed track with none is
     // counted, never silently absent.
     let FrameScratch {
@@ -4123,7 +4246,15 @@ fn append_current_track_row(
     if row.flags & O_IDENTITY_UNCONFIRMED != 0 {
         ca_flags |= F_IDENTITY_UNCONFIRMED;
     }
-    let ca_rate = known_vrate_fpm(&row);
+    // An aircraft whose own report gave a rate beyond the default bound is not trusted to hold the
+    // rate the tracker kept (OA-CA-064): the tracker may have discarded that report as
+    // contradicting its altitude, and the rate is then unknown to the alert, with the wider bound.
+    let own_bound = own_rate_bound_fpm(s, address, time_ns);
+    let ca_rate = if own_bound == 0 {
+        known_vrate_fpm(&row)
+    } else {
+        f32::NAN
+    };
     if ca_rate.is_nan() {
         prepared.ca_rate_unknown_rows = prepared.ca_rate_unknown_rows.saturating_add(1);
     }
@@ -4142,6 +4273,8 @@ fn append_current_track_row(
         vrate_fpm: ca_rate,
         flags: ca_flags,
         ground: ground_state_for_track(&s.ground_transitions, address, time_ns),
+        alt_age_ds: altitude_age_ds(s, address, time_ns),
+        bound_fpm: own_bound,
     });
     if s.msaw.is_some() {
         append_msaw_track(s, time_ns, address, row, radius, prepared)?;
@@ -8891,6 +9024,271 @@ mod tests {
         }
     }
 
+    // REQ: OA-CA-064
+    #[test]
+    fn a_reported_rate_widens_the_bound_on_its_aircraft_to_one_and_a_fifth_of_itself(
+    ) -> Result<(), String> {
+        let mut s = surveillance_new(test_model(), test_config(100.0))?;
+        let base = 1_893_456_780 * SECOND_NS;
+        let bound = |s: &Surveillance, address: u32, at: i64| own_rate_bound_fpm(s, address, at);
+        // No report, or none with a rate: the default (zero).
+        assert_eq!(bound(&s, 1, base), 0);
+        keep_reported_rate(&mut s, 2, base, None);
+        assert_eq!(bound(&s, 2, base), 0);
+        // 1.2 times the rate, rounded up, and only when it is above the 10,000 default: 8,333
+        // gives 10,000 (the default), 8,334 gives 10,001, either sign.
+        for (rate, expected) in [
+            (0, 0),
+            (8_333, 0),
+            (-8_333, 0),
+            (8_334, 10_001),
+            (-8_334, 10_001),
+            (-19_264, 23_117),
+            (54_612, 65_535),
+            (54_613, 65_535),
+            (60_000, 65_535),
+        ] {
+            keep_reported_rate(&mut s, 3, base, Some(rate));
+            assert_eq!(bound(&s, 3, base), expected, "{rate}");
+            s.fast_rates.clear();
+        }
+        // The report must be at most 10 s old: exactly 10 s counts, a nanosecond more does not.
+        keep_reported_rate(&mut s, 4, base, Some(-19_264));
+        assert_eq!(bound(&s, 4, base + REPORTED_RATE_FRESH_NS), 23_117);
+        assert_eq!(bound(&s, 4, base + REPORTED_RATE_FRESH_NS + 1), 0);
+        // A report dated after the cycle is no evidence of anything.
+        assert_eq!(bound(&s, 4, base - 1), 0);
+        // A newer report without a rate leaves it to age out; one with a rate the default covers
+        // takes it away; an older report changes nothing.
+        keep_reported_rate(&mut s, 4, base + SECOND_NS, None);
+        assert_eq!(bound(&s, 4, base + SECOND_NS), 23_117);
+        keep_reported_rate(&mut s, 4, base - SECOND_NS, Some(0));
+        assert_eq!(bound(&s, 4, base + SECOND_NS), 23_117);
+        keep_reported_rate(&mut s, 4, base + 2 * SECOND_NS, Some(-9_000));
+        assert_eq!(bound(&s, 4, base + 2 * SECOND_NS), 10_800);
+        keep_reported_rate(&mut s, 4, base + 3 * SECOND_NS, Some(-4_800));
+        assert_eq!(bound(&s, 4, base + 3 * SECOND_NS), 0);
+        assert!(s.fast_rates.is_empty());
+        // An older fast report does not replace a newer one.
+        keep_reported_rate(&mut s, 5, base + 5 * SECOND_NS, Some(20_000));
+        keep_reported_rate(&mut s, 5, base, Some(-30_000));
+        assert_eq!(bound(&s, 5, base + 5 * SECOND_NS), 24_000);
+        // Pruning keeps what is at most 10 s old at the frame time and nothing older.
+        prune_fast_rates(
+            &mut s.fast_rates,
+            base + 5 * SECOND_NS + REPORTED_RATE_FRESH_NS,
+        );
+        assert_eq!(s.fast_rates.len(), 1);
+        prune_fast_rates(
+            &mut s.fast_rates,
+            base + 5 * SECOND_NS + REPORTED_RATE_FRESH_NS + 1,
+        );
+        assert!(s.fast_rates.is_empty());
+        // The table is bounded by the altitude table's size; a new address beyond it is counted.
+        let room = s.profile.max_baro_evidence;
+        for address in 0..u32::try_from(room).map_err(|_| "room")? {
+            keep_reported_rate(&mut s, 100 + address, base, Some(20_000));
+        }
+        assert_eq!((s.fast_rates.len(), s.baro_table_full), (room, 0));
+        keep_reported_rate(&mut s, 99, base, Some(20_000));
+        assert_eq!((s.fast_rates.len(), s.baro_table_full), (room, 1));
+        // A covered rate of a new address needs no room, so it is not counted.
+        keep_reported_rate(&mut s, 98, base, Some(100));
+        assert_eq!((s.fast_rates.len(), s.baro_table_full), (room, 1));
+        Ok(())
+    }
+
+    // REQ: OA-CA-064
+    #[test]
+    fn a_fast_reported_rate_is_kept_though_the_tracker_rejects_its_altitude() -> Result<(), String>
+    {
+        let mut s = surveillance_new(test_model(), test_config(100.0))?;
+        let base = 1_893_456_780 * SECOND_NS;
+        for second in 1..=3i64 {
+            let time = base + second * SECOND_NS;
+            surveillance_begin(&mut s, time)?;
+            let mut event = position(time, time, 7, u64::try_from(second).map_err(|_| "second")?);
+            event.identity.flight_gufi = 7;
+            surveillance_event(&mut s, &event)?;
+            surveillance_finish(&mut s, None)?;
+        }
+        assert!(s.fast_rates.is_empty());
+        // 9,000 ft away in a second with a rate of -19,264: the tracker gates the altitude.
+        let time = base + 4 * SECOND_NS;
+        surveillance_begin(&mut s, time)?;
+        let mut event = position(time, time, 7, 4);
+        event.identity.flight_gufi = 7;
+        if let EventKind::Position {
+            altitude_ft,
+            vertical_rate_fpm,
+            ..
+        } = &mut event.kind
+        {
+            *altitude_ft = Some(11_000);
+            *vertical_rate_fpm = Some(-19_264);
+        }
+        let rejected = tracker_stats(&s.tracker).alt_rejected;
+        surveillance_event(&mut s, &event)?;
+        assert_eq!(tracker_stats(&s.tracker).alt_rejected, rejected + 1);
+        assert_eq!(
+            s.fast_rates.get(&7),
+            Some(&FastRate {
+                source_ns: time,
+                rate_fpm: -19_264
+            })
+        );
+        assert_eq!(s.baro_seen[&7].source_ns, base + 3 * SECOND_NS);
+        assert_eq!(own_rate_bound_fpm(&s, 7, time), 23_117);
+        surveillance_finish(&mut s, None)?;
+        Ok(())
+    }
+
+    // REQ: OA-CA-064
+    #[test]
+    fn the_age_of_the_altitude_is_that_of_the_altitude_not_of_the_newest_report(
+    ) -> Result<(), String> {
+        let mut s = surveillance_new(test_model(), test_config(100.0))?;
+        let base = 1_893_456_780 * SECOND_NS;
+        for second in 1..=2i64 {
+            let time = base + second * SECOND_NS;
+            surveillance_begin(&mut s, time)?;
+            let mut event = position(time, time, 7, u64::try_from(second).map_err(|_| "second")?);
+            event.identity.flight_gufi = 7;
+            surveillance_event(&mut s, &event)?;
+            surveillance_finish(&mut s, None)?;
+        }
+        // Position-only reports (no altitude, no rate) every second to second 40.
+        for second in 3..=40i64 {
+            let time = base + second * SECOND_NS;
+            surveillance_begin(&mut s, time)?;
+            let mut event = position(time, time, 7, u64::try_from(second).map_err(|_| "second")?);
+            if let EventKind::Position {
+                altitude_ft,
+                vertical_rate_fpm,
+                ..
+            } = &mut event.kind
+            {
+                *altitude_ft = None;
+                *vertical_rate_fpm = None;
+            }
+            surveillance_event(&mut s, &event)?;
+            surveillance_finish(&mut s, None)?;
+        }
+        // The tracker's newest report is the 40 s one; the altitude is that of 2 s.
+        assert_eq!(tracker_newest_update_ns(&s.tracker), base + 40 * SECOND_NS);
+        assert_eq!(altitude_age_ds(&s, 7, base + 40 * SECOND_NS), 380);
+        // Rounded up to the tenth, never down, and zero only at the altitude's own time.
+        assert_eq!(altitude_age_ds(&s, 7, base + 2 * SECOND_NS), 0);
+        assert_eq!(altitude_age_ds(&s, 7, base + 2 * SECOND_NS + 1), 1);
+        assert_eq!(
+            altitude_age_ds(&s, 7, base + 2 * SECOND_NS + 100_000_000),
+            1
+        );
+        assert_eq!(
+            altitude_age_ds(&s, 7, base + 2 * SECOND_NS + 100_000_001),
+            2
+        );
+        // An aircraft with no accepted altitude, or one dated later than the frame, is as old as
+        // the count goes, and so is one older than the count.
+        assert_eq!(altitude_age_ds(&s, 8, base + 40 * SECOND_NS), u16::MAX);
+        assert_eq!(altitude_age_ds(&s, 7, base + SECOND_NS), u16::MAX);
+        let limit = base + 2 * SECOND_NS + 65_535 * 100_000_000;
+        assert_eq!(altitude_age_ds(&s, 7, limit), 65_535);
+        assert_eq!(altitude_age_ds(&s, 7, limit + 1), u16::MAX);
+        // The row built for the frame carries it.
+        let newest = [LiveRow {
+            address: 7,
+            order: 0,
+            newest_ns: base + 40 * SECOND_NS,
+        }];
+        let row = rate_row(O_HAS_ALT, -600.0, 180.0);
+        let mut out = output_new(1);
+        oa_track::output_push(&mut out, &row);
+        let mut prepared = PreparedFrameRows {
+            snapshot: output_new(1),
+            ca_rows: Vec::new(),
+            tracks: Vec::new(),
+            flags: Vec::new(),
+            msaw_rows: Vec::new(),
+            msaw_altitude_source_unknown: 0,
+            ca_rate_unknown_rows: 0,
+            msaw_rate_unknown_rows: 0,
+            duplicate_rows_replaced: 0,
+            live_without_row: Vec::new(),
+            live_now: Vec::new(),
+        };
+        append_current_track_row(
+            &s,
+            base + 40 * SECOND_NS,
+            &out,
+            &newest,
+            7,
+            0,
+            &mut prepared,
+        )?;
+        assert_eq!(prepared.ca_rows[0].alt_age_ds, 380);
+        // A rate reported with a newer altitude widens the bound of the row that carries it
+        // (OA-CA-064), 10 s before the row's time.
+        // The tracker's rate is known here (a small variance), and is used until the aircraft
+        // reports one beyond the default bound, which makes it unknown to the alert.
+        let mut known_out = output_new(1);
+        oa_track::output_push(&mut known_out, &rate_row(O_HAS_ALT, -600.0, 1.0));
+        let mut before = PreparedFrameRows {
+            snapshot: output_new(1),
+            ca_rows: Vec::new(),
+            tracks: Vec::new(),
+            flags: Vec::new(),
+            msaw_rows: Vec::new(),
+            msaw_altitude_source_unknown: 0,
+            ca_rate_unknown_rows: 0,
+            msaw_rate_unknown_rows: 0,
+            duplicate_rows_replaced: 0,
+            live_without_row: Vec::new(),
+            live_now: Vec::new(),
+        };
+        append_current_track_row(
+            &s,
+            base + 40 * SECOND_NS,
+            &known_out,
+            &newest,
+            7,
+            0,
+            &mut before,
+        )?;
+        assert_eq!(
+            (before.ca_rows[0].vrate_fpm, before.ca_rows[0].bound_fpm),
+            (-600.0, 0)
+        );
+        keep_reported_rate(&mut s, 7, base + 30 * SECOND_NS, Some(-19_264));
+        let mut prepared = PreparedFrameRows {
+            snapshot: output_new(1),
+            ca_rows: Vec::new(),
+            tracks: Vec::new(),
+            flags: Vec::new(),
+            msaw_rows: Vec::new(),
+            msaw_altitude_source_unknown: 0,
+            ca_rate_unknown_rows: 0,
+            msaw_rate_unknown_rows: 0,
+            duplicate_rows_replaced: 0,
+            live_without_row: Vec::new(),
+            live_now: Vec::new(),
+        };
+        append_current_track_row(
+            &s,
+            base + 40 * SECOND_NS,
+            &known_out,
+            &newest,
+            7,
+            0,
+            &mut prepared,
+        )?;
+        assert_eq!(prepared.ca_rows[0].alt_age_ds, 380);
+        assert_eq!(prepared.ca_rows[0].bound_fpm, 23_117);
+        assert!(prepared.ca_rows[0].vrate_fpm.is_nan());
+        assert_eq!(prepared.ca_rate_unknown_rows, 1);
+        Ok(())
+    }
+
     // A horizontal resync where the altitude also jumped restarts the vertical channel: the row
     // the tracker publishes for it has no known rate, so both safety consumers get it as NaN and
     // count it as unknown (conflict alert then tests the pair horizontally only, flagged). The
@@ -12173,6 +12571,8 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
         };
         let rows = [track(0x123456, 10_000.0), track(0x123457, 10_000.0)];
         ca_cycle(
@@ -12326,6 +12726,8 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
         };
         let initial = [track(0x123456, 10_000.0), track(0x123457, 10_000.0)];
         ca_cycle(
@@ -13398,6 +13800,8 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
         }
     }
 
@@ -18510,6 +18914,8 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: 0,
+            alt_age_ds: 0,
+            bound_fpm: 0,
         });
         scratch.clear();
         let fresh = FrameScratch::new(4);

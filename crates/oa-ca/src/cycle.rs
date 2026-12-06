@@ -9,7 +9,10 @@ use oa_safety::inhibit::{
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
 use crate::grid::{exact_radius, grid_build, grid_scan, MAX_LAT_DEG};
-use crate::solve::{predict, vertical_span, Prediction, Vertical};
+use crate::solve::{
+    horizontal_miss, horizontal_span, predict, predict_bounded, rate_bound, vertical_span,
+    Prediction, Vertical,
+};
 use crate::state::{alert_push, AltRec, CaState, Cand};
 use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
@@ -343,6 +346,52 @@ pub(crate) fn chart_holds(h_now: f64) -> bool {
     h_now <= CHART_HOLDS_M
 }
 
+/// The prediction of a pair at `((x, y), (vx, vy))` relative to the first track, from the known
+/// vertical part, or, when its altitudes are known and a rate is not, from the bound of the unknown
+/// rate (OA-CA-064). `limits` are the horizontal and vertical effective limits.
+/// The bound on the unknown vertical rate of each track of a pair, feet per minute: the track's own
+/// when the shell gave one (OA-CA-064), the configuration's otherwise.
+pub(crate) fn track_bounds(default_fpm: f64, tracks: (&CaTrack, &CaTrack)) -> (f64, f64) {
+    let own = |t: &CaTrack| {
+        if t.bound_fpm == 0 {
+            default_fpm
+        } else {
+            f64::from(t.bound_fpm)
+        }
+    };
+    (own(tracks.0), own(tracks.1))
+}
+
+pub(crate) fn predict_pair(
+    st: &CaState,
+    tracks: (&CaTrack, &CaTrack),
+    rel: ((f64, f64), (f64, f64)),
+    limits: (f64, f64),
+    vert: Option<&Vertical>,
+) -> Option<Prediction> {
+    let ((x, y), (vx, vy)) = rel;
+    let (h_eff, v_eff) = limits;
+    let bound = rate_bound(
+        (tracks.0.alt_ft, tracks.1.alt_ft),
+        (tracks.0.vrate_fpm, tracks.1.vrate_fpm),
+        (tracks.0.alt_age_ds, tracks.1.alt_age_ds),
+        track_bounds(st.cfg.vrate_bound_fpm, tracks),
+    );
+    match (vert, bound) {
+        (None, Some(vertical)) => {
+            let hs = horizontal_span(x, y, vx, vy, h_eff, st.look_ahead_s)?;
+            predict_bounded(
+                &hs,
+                horizontal_miss(x, y, vx, vy, st.look_ahead_s),
+                vertical,
+                v_eff,
+                st.look_ahead_s,
+            )
+        }
+        _ => predict(x, y, vx, vy, h_eff, vert, st.look_ahead_s),
+    }
+}
+
 /// Exact geometry of one candidate pair, and the alert it opens or extends. False if the pair
 /// could not be evaluated (a projection failed).
 fn evaluate(
@@ -460,15 +509,21 @@ fn evaluate(
             stats.alt_unknown_pairs += 1;
         }
     }
-    let Some(p) = predict(
-        x,
-        y,
-        vjx - vix,
-        vjy - viy,
-        h_eff,
+    let bounded = rate_bound(
+        (oi.alt_ft, oj.alt_ft),
+        (oi.vrate_fpm, oj.vrate_fpm),
+        (oi.alt_age_ds, oj.alt_age_ds),
+        track_bounds(st.cfg.vrate_bound_fpm, (&oi, &oj)),
+    )
+    .is_some();
+    let predicted = predict_pair(
+        st,
+        (&oi, &oj),
+        ((x, y), (vjx - vix, vjy - viy)),
+        (h_eff, v_eff),
         vert.as_ref(),
-        st.look_ahead_s,
-    ) else {
+    );
+    let Some(p) = predicted else {
         return true;
     };
     stats.in_conflict += 1;
@@ -477,7 +532,11 @@ fn evaluate(
         p,
         h_now_m: h_now,
         h_eff_m: h_eff,
-        v_eff_ft: if vert.is_some() { v_eff } else { f64::NAN },
+        v_eff_ft: if vert.is_some() || bounded {
+            v_eff
+        } else {
+            f64::NAN
+        },
         alt_ft: if alt_known { mid_alt } else { f64::NAN },
         lat_e7,
         lon_e7,
@@ -1145,6 +1204,7 @@ mod control_tests {
             max_candidates: 5,
             look_ahead_ns: 120_000_000_000,
             hysteresis_ns: 5_000_000_000,
+            vrate_bound_fpm: 8_000.0,
             work_budget: 100_000,
             eval_budget: 10_000,
             max_speed_mps: 700.0,
@@ -1188,6 +1248,8 @@ mod control_tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
         }
     }
 

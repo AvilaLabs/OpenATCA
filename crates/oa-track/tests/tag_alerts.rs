@@ -176,6 +176,7 @@ fn ca_state() -> (
         max_candidates: n * 16,
         look_ahead_ns: 60 * NS,
         hysteresis_ns: 5 * NS,
+        vrate_bound_fpm: 8_000.0,
         work_budget: 50_000_000,
         eval_budget: n * 16,
         max_speed_mps: 700.0,
@@ -303,6 +304,8 @@ fn cycle(n: &mut Nets, t_ns: i64, rows: &[Row]) {
             vrate_fpm: r.vr,
             flags: flags_ca,
             ground: oa_ca::AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
         });
         n.ms_rows.push(oa_msaw::MsawTrack {
             lat_deg: r.lat,

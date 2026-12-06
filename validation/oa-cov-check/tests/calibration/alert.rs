@@ -245,6 +245,7 @@ fn ca_config() -> CaConfig {
         max_candidates: 256,
         look_ahead_ns: 120 * NS,
         hysteresis_ns: 3 * NS,
+        vrate_bound_fpm: 8_000.0,
         work_budget: 1_000_000,
         eval_budget: 256,
         max_speed_mps: 1000.0,
@@ -323,6 +324,8 @@ pub(super) fn ca_track(r: &OutRow) -> CaTrack {
         vrate_fpm: if rate_ok { r.vrate_fpm } else { f32::NAN },
         flags,
         ground: GROUND_UNKNOWN,
+        alt_age_ds: 0,
+        bound_fpm: 0,
     }
 }
 
@@ -339,6 +342,8 @@ fn true_track(frame: &Frame, tj: &Traj, t_s: f64) -> Option<CaTrack> {
         vrate_fpm: tr.vr_fpm as f32,
         flags: 0,
         ground: GROUND_UNKNOWN,
+        alt_age_ds: 0,
+        bound_fpm: 0,
     })
 }
 

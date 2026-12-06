@@ -67,6 +67,7 @@ fn config() -> CaConfig {
         max_candidates: 64,
         look_ahead_ns: 120 * SECOND,
         hysteresis_ns: 5 * SECOND,
+        vrate_bound_fpm: 8_000.0,
         work_budget: 100_000,
         eval_budget: 64,
         max_speed_mps: 700.0,
@@ -102,6 +103,8 @@ fn track_xy(
         vrate_fpm: 0.0,
         flags: 0,
         ground: AIRBORNE,
+        alt_age_ds: 0,
+        bound_fpm: 0,
     }
 }
 

@@ -238,7 +238,7 @@ fn the_reduced_loads_give_the_counts_recorded_before_the_tables_were_sized() {
     let dense = run(&config(LoadVariant::Dense, 300, 20), |_| {}).unwrap();
     assert_eq!(
         counted_digest(&dense),
-        "e9005fbefc8b8f72c623f7540ab885215a37c3d4c30fbe4bc8a1286afc8be761"
+        "5e3a9958b68107121589eef63ddf533e48fe05b9261793e57aa04fa4e39fb950"
     );
 }
 

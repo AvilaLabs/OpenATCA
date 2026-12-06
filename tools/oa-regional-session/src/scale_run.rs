@@ -289,6 +289,8 @@ impl CaReference {
                 vrate_fpm: t.vertical_rate_fpm as f32,
                 flags: 0,
                 ground: oa_ca::AIRBORNE,
+                alt_age_ds: 0,
+                bound_fpm: 0,
             })
             .collect();
         oa_ca::alert_log_clear(&mut self.alerts);
