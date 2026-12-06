@@ -7252,74 +7252,25 @@ fn block_size(group: &BlockGroup) -> (i32, i32) {
     )
 }
 
-/// The leader lines of a list by the cell their start lies in, built when a block first moves.
-struct LeaderIndex {
-    cells: BTreeMap<(i32, i32), Vec<usize>>,
-}
-
-/// Cell side of [`LeaderIndex`], 1/16 pixel (32 px).
-const LEADER_CELL: i32 = 16 * 32;
-/// A block's own leader line starts this far from its symbol centre (the traffic build's leader
-/// start), pixels, within a pixel of rounding.
+/// A block's leader line starts this far from its symbol centre (the traffic build's leader start),
+/// pixels.
 const LEADER_START_FROM_SYMBOL_PX: f64 = 8.0;
-/// How far from its block's box a leader line's end may lie and still be that block's, pixels (the
-/// nominal block is 60 px tall).
-const LEADER_END_REACH_PX: f64 = 64.0;
 
-impl LeaderIndex {
-    fn new(list: &DisplayList) -> Self {
-        let mut cells: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
-        for (row, &layer) in list.lines.layer.iter().enumerate() {
-            if layer != oa_display::core::traffic::LAYER_LEADER {
-                continue;
-            }
-            if let (Some(&x), Some(&y)) = (list.lines.x0.get(row), list.lines.y0.get(row)) {
-                cells
-                    .entry((x.div_euclid(LEADER_CELL), y.div_euclid(LEADER_CELL)))
-                    .or_default()
-                    .push(row);
+/// The leader line row of each block of the pass by the block's first text row, from what the
+/// traffic build recorded; made when a block first moves.
+fn leader_rows(pass: &BlockPass<'_>) -> BTreeMap<u32, usize> {
+    let mut rows = BTreeMap::new();
+    for index in 0..pass.targets.addr.len() {
+        if let (Some((start, _)), Some(line)) = (
+            block_span(pass.spans, index),
+            oa_display::core::traffic::block_leader(pass.spans, index),
+        ) {
+            if let Ok(start) = u32::try_from(start) {
+                rows.insert(start, line);
             }
         }
-        Self { cells }
     }
-
-    /// The leader line of the block of `group`: it starts about [`LEADER_START_FROM_SYMBOL_PX`]
-    /// from the symbol centre, and of those the one that ends nearest the block's current box,
-    /// within [`LEADER_END_REACH_PX`] of it (a block drawn above its leader's end has a box shorter
-    /// than the nominal block, so the end can lie a little way below the text).
-    fn find(&self, list: &DisplayList, group: &BlockGroup) -> Option<usize> {
-        let (cx, cy) = group.center;
-        let (kx, ky) = (cx.div_euclid(LEADER_CELL), cy.div_euclid(LEADER_CELL));
-        let end_gap = |(x, y): (i32, i32)| {
-            let b = group.original;
-            let gap = |p: i32, lo: i32, hi: i32| (lo * 16 - p).max(p - hi * 16).max(0);
-            oa_math::hypot(f64::from(gap(x, b.x0, b.x1)), f64::from(gap(y, b.y0, b.y1))) / 16.0
-        };
-        let mut best: Option<(f64, usize)> = None;
-        for x in kx - 1..=kx + 1 {
-            for y in ky - 1..=ky + 1 {
-                for &row in self.cells.get(&(x, y)).into_iter().flatten() {
-                    let (Some(&x0), Some(&y0), Some(&x1), Some(&y1)) = (
-                        list.lines.x0.get(row),
-                        list.lines.y0.get(row),
-                        list.lines.x1.get(row),
-                        list.lines.y1.get(row),
-                    ) else {
-                        continue;
-                    };
-                    let from = oa_math::hypot(f64::from(x0 - cx), f64::from(y0 - cy)) / 16.0;
-                    let gap = end_gap((x1, y1));
-                    if (from - LEADER_START_FROM_SYMBOL_PX).abs() <= 1.0
-                        && gap <= LEADER_END_REACH_PX
-                        && best.is_none_or(|(held, _)| gap < held)
-                    {
-                        best = Some((gap, row));
-                    }
-                }
-            }
-        }
-        best.map(|(_, row)| row)
-    }
+    rows
 }
 
 /// After a block moved, runs its leader line from the symbol to the moved block: it starts at the
@@ -7328,12 +7279,13 @@ impl LeaderIndex {
 /// drawn at that point with no length. A block with no leader line of its own gets none.
 fn reattach_leader(
     list: &mut DisplayList,
-    index: &mut Option<LeaderIndex>,
+    rows: &mut Option<BTreeMap<u32, usize>>,
+    pass: &BlockPass<'_>,
     group: &BlockGroup,
     moved: TextBounds,
 ) {
-    let index = index.get_or_insert_with(|| LeaderIndex::new(list));
-    let Some(row) = index.find(list, group) else {
+    let rows = rows.get_or_insert_with(|| leader_rows(pass));
+    let Some(&row) = rows.get(&group.start) else {
         return;
     };
     let (cx, cy) = group.center;
@@ -7404,7 +7356,7 @@ fn declutter_blocks(
     masks.reserve(groups.len());
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
-    let mut leaders: Option<LeaderIndex> = None;
+    let mut leaders: Option<BTreeMap<u32, usize>> = None;
     *counts = BlockCounts::default();
     #[cfg(test)]
     let mut grid_dead_reused = 0usize;
@@ -7477,7 +7429,7 @@ fn declutter_blocks(
                 }
                 let bounds = block_bounds(list, start, shown_end)?;
                 if chosen != group.original {
-                    reattach_leader(list, &mut leaders, &group, bounds);
+                    reattach_leader(list, &mut leaders, pass, &group, bounds);
                 }
                 yielded = yielded
                     .checked_add(yield_map_labels_in_bounds(
@@ -12306,14 +12258,14 @@ mod tests {
     // symbol to the block's new place (it used to stay where the block was drawn first, joined to
     // nothing). Derivation: the leader starts 8 px from the symbol centre on the way to the block's
     // box and ends on the box, so its end is within a pixel of the box and its start 8 px out.
-    // REQ: OA-DSP-100
+    // REQ: OA-REG-085, OA-DSP-100
     #[test]
     fn a_moved_block_keeps_a_leader_line_from_its_symbol_to_it() {
         use oa_display::core::list::{list_new, ListCaps};
         use oa_display::core::project::projection_new;
         use oa_display::core::traffic::{
-            build_traffic, caps_add, targets_new, targets_push, traffic_caps, Target,
-            IDENT_UNKNOWN, LAYER_LEADER, NO_IDENT, NO_REACQ, NO_U16,
+            caps_add, targets_new, targets_push, traffic_caps, Target, IDENT_UNKNOWN, LAYER_LEADER,
+            NO_IDENT, NO_REACQ, NO_U16,
         };
         let projection = projection_new(410_000_000, -870_000_000, 180.0, 800, 600, 104)
             .expect("synthetic 180 NM view");
@@ -12361,8 +12313,17 @@ mod tests {
         )
         .expect("capacity");
         let mut list = list_new(caps).expect("bounded display list");
-        build_traffic(&mut list, &projection, &oa_geo::wgs84(), &targets, &style)
-            .expect("initial traffic render");
+        let mut spans = oa_display::core::traffic::block_spans_new(2);
+        oa_display::core::traffic::build_traffic_spans(
+            &mut list,
+            &projection,
+            &oa_geo::wgs84(),
+            &targets,
+            &style,
+            None,
+            &mut spans,
+        )
+        .expect("initial traffic render");
         let leader_count = |list: &DisplayList| {
             list.lines
                 .layer
@@ -12374,14 +12335,27 @@ mod tests {
         assert!(leaders_before >= 2, "each target has its leader line");
         let mut groups = Vec::new();
         let mut counts = BlockCounts::default();
-        declutter_scope_blocks(
+        let columns = targets_columns(&targets);
+        let mut grid = BlockGrid::new(
+            2,
+            projection.width,
+            projection.height,
+            BLOCK_GRID_TEXT_ENTRIES,
+        )
+        .expect("grid");
+        declutter_blocks(
             &mut list,
-            &projection,
-            &targets_columns(&targets),
-            &[],
+            &BlockPass {
+                projection: &projection,
+                targets: &columns,
+                symbol_only: &[],
+                spans: &spans,
+                obstacle_start: None,
+                keep_out: (0, 0),
+            },
             &mut groups,
-            None,
             &mut counts,
+            &mut grid,
         )
         .expect("layout all visible traffic blocks");
         assert_eq!(leader_count(&list), leaders_before);
