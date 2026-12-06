@@ -408,7 +408,7 @@ fn intents() -> Vec<(Intent, Vec<u8>)> {
     ]
 }
 
-// REQ: OA-REG-078, OA-REG-091
+// REQ: OA-REG-078, OA-REG-096
 #[test]
 fn every_intent_has_its_exact_bytes_and_an_unknown_tag_is_refused() {
     let rows = intents();

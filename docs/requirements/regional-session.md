@@ -359,7 +359,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   noise does not fail it. It is a regression guard and says nothing of the facility's own
   requirement, which the facility's response time is to be set against when it gives it.
 
-- **OA-REG-091** A point-out entry is in the input log as its own intent tags (9 to 12, `RequestPointOut`,
+- **OA-REG-096** A point-out entry is in the input log as its own intent tags (9 to 12, `RequestPointOut`,
   `ApprovePointOut`, `RefusePointOut`, `CancelPointOut`, each with its unit as four bytes) and as a `COMMAND`
   row (`PO_REQUEST`, `PO_APPROVE`, `PO_REFUSE`, `PO_CANCEL`), so a session rebuilt from its log reaches the same
   book, the same results and the same frame digests, and the evidence of a replay matches the live evidence. The

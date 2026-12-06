@@ -540,7 +540,7 @@ fn a_request_on_an_owner_in_doubt_is_refused() {
     assert!(pointouts(&engine).is_empty());
 }
 
-// REQ: OA-REG-091
+// REQ: OA-REG-096
 #[test]
 fn the_same_entries_give_the_same_book_results_and_frame_digests() {
     let run = |name: &str| {
@@ -568,7 +568,7 @@ fn the_same_entries_give_the_same_book_results_and_frame_digests() {
     assert_eq!(run("po-replay-a"), run("po-replay-b"));
 }
 
-// REQ: OA-REG-091
+// REQ: OA-REG-096
 #[test]
 fn an_open_point_out_changes_no_frame_digest_of_a_scope_that_is_not_a_party() {
     // The scope of these runs holds no position, so an open point-out marks nothing. Both runs

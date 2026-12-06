@@ -159,7 +159,7 @@ fn the_four_commands_take_one_unit_and_nothing_else() {
     }
 }
 
-// REQ: OA-REG-091
+// REQ: OA-REG-096
 #[test]
 fn a_session_with_point_outs_replays_from_its_log_with_identical_evidence() {
     let config = config_file();

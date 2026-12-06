@@ -1157,7 +1157,7 @@
     "OA-FLT-070",
     "OA-UI-028",
     "OA-DSP-141",
-    "OA-REG-091",
+    "OA-REG-096",
     "OA-DSP-133",
     "OA-DSP-136",
     "OA-DSP-131",
@@ -4749,7 +4749,7 @@
       "type": "UNMET",
       "id": "POINT-OUT-OURS",
       "revisit": true,
-      "detail": "The point-out of OA-FLT-068 to OA-FLT-070 is our own design: the handbook text (JO 7110.65) was not read for it, the 60 s limit is our own, and no procedure quoted in the repository gives one. Revisit after 0.1.0: check it against the handbook and the ICD's point-out timing. Mitigates HZ-ENTRY-001 when closed."
+      "detail": "The point-out of OA-FLT-068 to OA-FLT-070 rests on JO 7110.65BB (effective 7/9/2026, Change 3) paragraph 5-4-7 and the RADAR POINT OUT glossary entry only for the request, the approval and the radio staying with the owner. The 60 s limit, the refusal and cancel, the one-open-per-position rule, the book capacity and all wording are our own, and the duties after approval (restrictions, separation, later changes) and the letter-of-agreement limits on automated point-outs are not modelled. Revisit after 0.1.0: set the limit and the refusal and cancel rules from a facility letter of agreement or a controller review. Mitigates HZ-ENTRY-001 when closed."
     },
     {
       "type": "UNMET",
@@ -8245,7 +8245,7 @@
         "OA-FLT-070",
         "OA-UI-028",
         "OA-DSP-141",
-        "OA-REG-091"
+        "OA-REG-096"
       ],
       "source_refs": [
         {
@@ -8530,12 +8530,12 @@
           "test_name": "the_sending_and_the_receiving_scope_carry_the_tag_and_no_other"
         },
         {
-          "requirement_id": "OA-REG-091",
+          "requirement_id": "OA-REG-096",
           "file": "tools/oa-regional-session/tests/point_out.rs",
           "test_name": "the_same_entries_give_the_same_book_results_and_frame_digests"
         },
         {
-          "requirement_id": "OA-REG-091",
+          "requirement_id": "OA-REG-096",
           "file": "tools/oa-regional-session/tests/operator_point_out.rs",
           "test_name": "a_session_with_point_outs_replays_from_its_log_with_identical_evidence"
         }
@@ -22333,7 +22333,7 @@
       "rationale": "A point-out mark drawn on a position that is not a party, left after the point-out ended, or missing on the receiving position would show a controller that a flight is coordinated when it is not, or hide that it is."
     },
     {
-      "id": "OA-REG-091",
+      "id": "OA-REG-096",
       "function": "controller_entry_binding",
       "hazard_id": "HZ-ENTRY-001",
       "rationale": "A point-out entry that a replay does not reach, or an open point-out that moves a digest of a scope not party to it, would make the record disagree with the session that made it."

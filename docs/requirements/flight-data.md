@@ -322,10 +322,17 @@
 
 ## Point-out between positions (oa-flight)
 
-The behaviour below is Avila Labs' own. No definition of a point-out from the controller handbook (JO 7110.65) is
-quoted in this repository, and none is claimed: the handbook text was not read for this work and the FAA's
-site was not fetched. A point-out is built here as a request from the position that owns a flight to another
-position, which approves or refuses it, with the radio staying with the owner (`docs/M4_DESIGN.md` section 5).
+Source: FAA Order JO 7110.65BB (effective 7/9/2026, Change 3), paragraph 5-4-7 POINT OUT, and the Pilot/Controller
+Glossary entry RADAR POINT OUT, read on the FAA's site on 2026-12-06 (no text copied into the repository beyond the
+short phrases below). The paragraph supports: the transferring controller must "obtain approval before permitting an
+aircraft to enter the receiving controller's delegated airspace" (request and approve); in the en route case "automated
+approval may be utilized in lieu of verbal approval" and, "if the receiving controller takes no action, revert to verbal
+procedures" (an unanswered point-out ends and the voice procedure takes over); the glossary says radio communications
+"will not be transferred" (the owner keeps the flight, and a point-out never changes an owner, a handoff or a stamp).
+It does not give a time limit, a refusal, a cancel or any wording, and it adds duties this slice does not model (the
+transferring controller obtains approval before later changes, the receiving controller issues restrictions and is
+responsible for separation, interfacility automated point-outs may be restricted by letter of agreement). So the 60 s
+limit, the refusal and cancel, the one-open-per-position rule, the 64-record book and every message are ours.
 
 - **OA-FLT-068** `oa_flight::pointout` is a pure core with no input, output or clock: the caller supplies the
   time. A request opens one point-out of one flight, named in full (GUFI, address, centre and plan ID), from the
@@ -339,8 +346,8 @@ position, which approves or refuses it, with the radio staying with the owner (`
   time it happened) for the caller to audit, and a refusal returns a reason with fixed upper-case wording and
   changes nothing. A point-out never changes an owner, a handoff or a stamp of the flight table.
   - **Tests.** `crates/oa-flight/tests/pointout.rs`.
-- **OA-FLT-069** A point-out waits `PO_TIMEOUT_MS`, 60 000 ms, for an answer. The value is our own: no procedure
-  quoted in this repository gives one. It is expired when the time since the request is at least that:
+- **OA-FLT-069** A point-out waits `PO_TIMEOUT_MS`, 60 000 ms, for an answer. The value is our own: JO 7110.65BB 5-4-7 gives
+  no time, only that an unanswered automated approval reverts to verbal procedures. It is expired when the time since the request is at least that:
   at 59 999 ms it can be approved, refused or cancelled, at 60 000 ms it cannot and is expired. A clock before the
   request expires nothing, and no time overflows. `po_next_expired` ends the first open one that is due, and the
   session ends every one that is due at the start of each cutoff, and before it reads the book for a point-out
@@ -355,6 +362,7 @@ position, which approves or refuses it, with the radio staying with the owner (`
   position missing or repeated, a time before the epoch, a free slot with leftovers, or two open for one flight
   and position.
   - **Tests.** `crates/oa-flight/tests/pointout.rs` and the unit test in `crates/oa-flight/src/pointout.rs`.
-  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries POINT-OUT-OURS, POINT-OUT-UNDO). The
-    behaviour, the 60 s limit and the refusal wording are ours and not checked against the handbook text; a
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries POINT-OUT-OURS, POINT-OUT-UNDO). Only the
+    request, approval and radio-stays-with-the-owner behaviours rest on JO 7110.65BB 5-4-7; the 60 s limit, the
+    refusal and cancel and the wording are ours, and the duties after approval are not modelled; a
     point-out cannot be undone (`UNDO` says `UNDO REFUSED: CANNOT RESTORE`), it is cancelled by its owner.

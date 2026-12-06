@@ -1070,7 +1070,7 @@ mod tests {
     // Each point-out operation reads its unit as the intent of that name and no other, with the
     // actor, plan, generation and view sequence it carried, and a non-integer unit is refused.
     // Mutation killed: any one of the four match arms deleted.
-    // REQ: OA-REG-091
+    // REQ: OA-REG-096
     #[test]
     fn each_point_out_command_reads_as_its_own_intent() {
         use oa_display::interaction::Intent;
