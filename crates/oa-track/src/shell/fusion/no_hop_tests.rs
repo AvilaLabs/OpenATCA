@@ -469,3 +469,47 @@ fn a_code_change_on_a_continuous_position_is_taken_by_the_address_track() {
         .unwrap();
     assert_eq!(out.ident[last], 0o1234);
 }
+
+// REQ: OA-TRK-439
+#[test]
+fn a_radar_with_no_period_is_not_capped_and_one_with_a_period_is() {
+    let mut f = fusion();
+    assert!(coast_sigma_cap_m(&f, 0).is_finite());
+    f.sites[0].period_ns = 0;
+    assert!(coast_sigma_cap_m(&f, 0).is_infinite());
+    f.sites[0].period_ns = 1;
+    assert!(coast_sigma_cap_m(&f, 0).is_finite());
+}
+
+// REQ: OA-TRK-439
+#[test]
+fn a_track_coasting_for_fifty_minutes_has_its_coarse_sigma_stopped_at_the_cap() {
+    let f = with_track(100 * S, NO_IDENT);
+    let cap = coast_sigma_cap_m(&f, 0);
+    let mut v = Vec::with_capacity(8);
+    tracks_at_within(&f, 0, 100 * S, 1.0e6, &mut v);
+    let own = v[0].sigma;
+    assert!(own < cap, "{own} vs {cap}");
+    // Fifty minutes on, the forecast covariance is wider than the cap and the window takes the cap.
+    tracks_at_within(&f, 0, 3_000 * S, 1.0e9, &mut v);
+    assert_eq!(v.len(), 1);
+    assert!((v[0].sigma - cap).abs() < 1e-9, "{} vs {cap}", v[0].sigma);
+}
+
+// REQ: OA-TRK-437
+#[test]
+fn a_plot_exactly_on_the_last_position_with_no_uncertainty_is_not_refused() {
+    let mut f = with_track(100 * S, NO_IDENT);
+    let mut m = at(20_000.0, 0.0, 100 * S, KEY, NO_IDENT);
+    m.pos_cov_m2 = [0.0, 0.0, 0.0];
+    let p = plot_at(20_000.0, 0.0, 100 * S, NONE_CODE);
+    assert!(!refuse_gated_pair(
+        &mut f,
+        KEY,
+        &p,
+        &m,
+        &pc(0.0),
+        (100 * S, 0, 0.0)
+    ));
+    assert_eq!(f.stats.pairs_refused_speed, 0);
+}
