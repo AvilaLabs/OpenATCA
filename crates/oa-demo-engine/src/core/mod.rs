@@ -986,6 +986,7 @@ impl DemoEngine {
                         0
                     }),
                     ground: oa_ca::AIRBORNE,
+                    alt_age_ds: 0,
                 });
             }
         }

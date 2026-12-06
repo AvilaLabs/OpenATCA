@@ -172,6 +172,7 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             vrate_fpm: 0.0,
             flags: 0,
             ground: oa_ca::AIRBORNE,
+            alt_age_ds: 0,
         },
         CaTrack {
             lat_deg: 41.0,
@@ -184,6 +185,7 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             vrate_fpm: 0.0,
             flags: 0,
             ground: oa_ca::AIRBORNE,
+            alt_age_ds: 0,
         },
         CaTrack {
             lat_deg: 41.1,
@@ -196,6 +198,7 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             vrate_fpm: 0.0,
             flags: 0,
             ground: oa_ca::AIRBORNE,
+            alt_age_ds: 0,
         },
         CaTrack {
             lat_deg: 41.1,
@@ -208,6 +211,7 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             vrate_fpm: 0.0,
             flags: 0,
             ground: oa_ca::AIRBORNE,
+            alt_age_ds: 0,
         },
     ];
     let mut a = oa_ca::probe::ProbeTrajectory {

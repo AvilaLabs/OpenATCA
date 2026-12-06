@@ -4003,6 +4003,10 @@ fn append_current_track_row(
         vrate_fpm: ca_rate,
         flags: ca_flags,
         ground: ground_state_for_track(&s.ground_transitions, address, time_ns),
+        alt_age_ds: u16::try_from(
+            ((time_ns - source_ns).max(0) / 100_000_000).min(i64::from(u16::MAX)),
+        )
+        .unwrap_or(u16::MAX),
     });
     if s.msaw.is_some() {
         append_msaw_track(s, time_ns, address, row, radius, prepared)?;
@@ -11566,6 +11570,7 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
+            alt_age_ds: 0,
         };
         let rows = [track(0x123456, 10_000.0), track(0x123457, 10_000.0)];
         ca_cycle(
@@ -11719,6 +11724,7 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
+            alt_age_ds: 0,
         };
         let initial = [track(0x123456, 10_000.0), track(0x123457, 10_000.0)];
         ca_cycle(
@@ -12791,6 +12797,7 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
+            alt_age_ds: 0,
         }
     }
 
@@ -17558,6 +17565,7 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: 0,
+            alt_age_ds: 0,
         });
         scratch.clear();
         let fresh = FrameScratch::new(4);

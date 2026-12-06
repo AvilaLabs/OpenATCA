@@ -241,18 +241,20 @@ pub fn bounded_vertical_span(
     })
 }
 
-/// The vertical separation and the range of the relative rate (feet per second) of a pair whose
-/// altitudes are both known and of which at least one vertical rate is not (OA-CA-064): an unknown
-/// rate lies within `[-bound_fpm, bound_fpm]`, a known one is itself. `None` for any other pair.
+/// What is known of a pair whose altitudes are both known and of which at least one vertical rate
+/// is not (OA-CA-064): the vertical separation, the range of the relative rate (feet per second),
+/// and how far the altitudes may have moved unseen, feet. An unknown rate lies within
+/// `[-bound_fpm, bound_fpm]`, a known one is itself; an aircraft of unknown rate may have moved
+/// `bound_fpm` times the age of its newest report (tenths of a second) either way since that
+/// report, whatever the track's altitude now says. `None` for any other pair.
 pub fn rate_bound(
-    alt_i_ft: f32,
-    alt_j_ft: f32,
-    rate_i_fpm: f32,
-    rate_j_fpm: f32,
+    alt_ft: (f32, f32),
+    rate_fpm: (f32, f32),
+    age_ds: (u16, u16),
     bound_fpm: f64,
-) -> Option<(f64, (f64, f64))> {
-    if !(alt_i_ft.is_finite() && alt_j_ft.is_finite())
-        || (rate_i_fpm.is_finite() && rate_j_fpm.is_finite())
+) -> Option<(f64, (f64, f64), f64)> {
+    if !(alt_ft.0.is_finite() && alt_ft.1.is_finite())
+        || (rate_fpm.0.is_finite() && rate_fpm.1.is_finite())
     {
         return None;
     }
@@ -263,11 +265,51 @@ pub fn rate_bound(
             (-bound_fpm, bound_fpm)
         }
     };
-    let (i, j) = (range(rate_i_fpm), range(rate_j_fpm));
+    let moved = |r: f32, age: u16| {
+        if r.is_finite() {
+            0.0
+        } else {
+            bound_fpm / 60.0 * f64::from(age) / 10.0
+        }
+    };
+    let (i, j) = (range(rate_fpm.0), range(rate_fpm.1));
     Some((
-        f64::from(alt_j_ft) - f64::from(alt_i_ft),
+        f64::from(alt_ft.1) - f64::from(alt_ft.0),
         ((j.0 - i.1) / 60.0, (j.1 - i.0) / 60.0),
+        moved(rate_fpm.0, age_ds.0) + moved(rate_fpm.1, age_ds.1),
     ))
+}
+
+/// [`bounded_vertical_span`] when the separation `dz` is itself only known to within `moved` feet
+/// either way (OA-CA-064): the union over the separations in that interval. The separation nearest
+/// level starts the loss first, and a separation that makes the loss start at the end of the
+/// look-ahead ends it after it, so a pair that can lose separation at all is in loss until the
+/// end. `moved` zero is [`bounded_vertical_span`].
+pub fn aged_vertical_span(
+    dz: f64,
+    dvz_lo: f64,
+    dvz_hi: f64,
+    moved: f64,
+    v: f64,
+    t_max: f64,
+) -> Option<Span> {
+    let nearest = if dz > moved {
+        dz - moved
+    } else if dz < -moved {
+        dz + moved
+    } else {
+        0.0
+    };
+    let base = bounded_vertical_span(nearest, dvz_lo, dvz_hi, v, t_max)?;
+    if moved > 0.0 {
+        Some(Span {
+            lo: base.lo,
+            hi: t_max,
+            now: base.now,
+        })
+    } else {
+        Some(base)
+    }
 }
 
 /// The intersection of two loss intervals, or `None`: a conflict needs both inside now, or an
@@ -418,28 +460,32 @@ pub fn predict(
 }
 
 /// [`predict`] for a pair whose relative vertical rate is only known to lie in the range
-/// `dvz_range_fps` (OA-CA-064). `hs` and `h_miss_m` are the horizontal span and miss of the
-/// pair, `dz_ft` and `v_eff_ft` its vertical separation and limit. The vertical interval is that
-/// of [`bounded_vertical_span`], and the vertical miss is that of the rate that closes most.
+/// `dvz_range_fps` and whose separation is known to within `moved_ft` (OA-CA-064). `hs` and
+/// `h_miss_m` are the horizontal span and miss of the pair, `dz_ft` and `v_eff_ft` its vertical
+/// separation and limit. The vertical interval is that of [`aged_vertical_span`], and the vertical
+/// miss is that of the rate that closes most, from the separation nearest level.
 pub fn predict_bounded(
     hs: &Span,
     h_miss_m: f64,
-    dz_ft: f64,
-    dvz_range_fps: (f64, f64),
+    vertical: (f64, (f64, f64), f64),
     v_eff_ft: f64,
     t_max: f64,
 ) -> Option<Prediction> {
-    let vs = bounded_vertical_span(dz_ft, dvz_range_fps.0, dvz_range_fps.1, v_eff_ft, t_max)?;
+    let (dz_ft, range, moved_ft) = vertical;
+    let vs = aged_vertical_span(dz_ft, range.0, range.1, moved_ft, v_eff_ft, t_max)?;
     let m = meet(hs, &vs)?;
-    let best = if dz_ft >= 0.0 {
-        dvz_range_fps.0
+    let nearest = if dz_ft > moved_ft {
+        dz_ft - moved_ft
+    } else if dz_ft < -moved_ft {
+        dz_ft + moved_ft
     } else {
-        dvz_range_fps.1
+        0.0
     };
+    let best = if nearest >= 0.0 { range.0 } else { range.1 };
     Some(prediction_of(
         &m,
         h_miss_m,
-        vertical_miss(dz_ft, best, t_max),
+        vertical_miss(nearest, best, t_max),
     ))
 }
 

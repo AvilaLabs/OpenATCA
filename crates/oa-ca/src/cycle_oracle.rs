@@ -406,10 +406,9 @@ fn evaluate(
         None
     };
     let bounded = rate_bound(
-        oi.alt_ft,
-        oj.alt_ft,
-        oi.vrate_fpm,
-        oj.vrate_fpm,
+        (oi.alt_ft, oj.alt_ft),
+        (oi.vrate_fpm, oj.vrate_fpm),
+        (oi.alt_age_ds, oj.alt_age_ds),
         st.cfg.vrate_bound_fpm,
     )
     .is_some();

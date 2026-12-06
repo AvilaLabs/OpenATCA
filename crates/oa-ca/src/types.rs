@@ -83,6 +83,9 @@ pub struct CaTrack {
     pub flags: u8,
     /// [`GROUND_UNKNOWN`], [`AIRBORNE`] or [`ON_GROUND`].
     pub ground: u8,
+    /// Age of the track's newest report at the cycle, tenths of a second, held at 65,535: how long
+    /// the altitude may have gone without a report (OA-CA-064). Zero when the track is fresh.
+    pub alt_age_ds: u16,
 }
 // Budget: one per live track per cycle, copied and sorted every cycle.
 const _: () = assert!(core::mem::size_of::<CaTrack>() == 48);

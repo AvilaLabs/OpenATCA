@@ -762,6 +762,7 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
+            alt_age_ds: 0,
         }
     }
 

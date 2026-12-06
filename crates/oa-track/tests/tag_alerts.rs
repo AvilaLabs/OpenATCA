@@ -304,6 +304,7 @@ fn cycle(n: &mut Nets, t_ns: i64, rows: &[Row]) {
             vrate_fpm: r.vr,
             flags: flags_ca,
             ground: oa_ca::AIRBORNE,
+            alt_age_ds: 0,
         });
         n.ms_rows.push(oa_msaw::MsawTrack {
             lat_deg: r.lat,

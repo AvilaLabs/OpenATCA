@@ -324,6 +324,7 @@ pub(super) fn ca_track(r: &OutRow) -> CaTrack {
         vrate_fpm: if rate_ok { r.vrate_fpm } else { f32::NAN },
         flags,
         ground: GROUND_UNKNOWN,
+        alt_age_ds: 0,
     }
 }
 
@@ -340,6 +341,7 @@ fn true_track(frame: &Frame, tj: &Traj, t_s: f64) -> Option<CaTrack> {
         vrate_fpm: tr.vr_fpm as f32,
         flags: 0,
         ground: GROUND_UNKNOWN,
+        alt_age_ds: 0,
     })
 }
 

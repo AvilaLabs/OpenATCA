@@ -359,20 +359,18 @@ pub(crate) fn predict_pair(
     let ((x, y), (vx, vy)) = rel;
     let (h_eff, v_eff) = limits;
     let bound = rate_bound(
-        tracks.0.alt_ft,
-        tracks.1.alt_ft,
-        tracks.0.vrate_fpm,
-        tracks.1.vrate_fpm,
+        (tracks.0.alt_ft, tracks.1.alt_ft),
+        (tracks.0.vrate_fpm, tracks.1.vrate_fpm),
+        (tracks.0.alt_age_ds, tracks.1.alt_age_ds),
         st.cfg.vrate_bound_fpm,
     );
     match (vert, bound) {
-        (None, Some((dz_ft, range))) => {
+        (None, Some(vertical)) => {
             let hs = horizontal_span(x, y, vx, vy, h_eff, st.look_ahead_s)?;
             predict_bounded(
                 &hs,
                 horizontal_miss(x, y, vx, vy, st.look_ahead_s),
-                dz_ft,
-                range,
+                vertical,
                 v_eff,
                 st.look_ahead_s,
             )
@@ -499,10 +497,9 @@ fn evaluate(
         }
     }
     let bounded = rate_bound(
-        oi.alt_ft,
-        oj.alt_ft,
-        oi.vrate_fpm,
-        oj.vrate_fpm,
+        (oi.alt_ft, oj.alt_ft),
+        (oi.vrate_fpm, oj.vrate_fpm),
+        (oi.alt_age_ds, oj.alt_age_ds),
         st.cfg.vrate_bound_fpm,
     )
     .is_some();
@@ -1238,6 +1235,7 @@ mod control_tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
+            alt_age_ds: 0,
         }
     }
 

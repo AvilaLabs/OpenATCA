@@ -130,6 +130,7 @@ pub fn ca_track_of(c: &TargetColumns<'_>, i: usize) -> Option<CaTrack> {
             (true, true) => F_BOTH,
         },
         ground: AIRBORNE,
+        alt_age_ds: 0,
     })
 }
 

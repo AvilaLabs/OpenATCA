@@ -156,6 +156,7 @@ pub(crate) fn track(g: &mut Lcg, lat: f64, lon: f64, addr: u32, fast: bool) -> C
         } else {
             AIRBORNE
         },
+        alt_age_ds: 0,
     }
 }
 
