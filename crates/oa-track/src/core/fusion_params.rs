@@ -100,7 +100,7 @@ pub const JOIN_FORMATION_SCANS: i64 = 3;
 /// Joins watched at once; a join that finds the table full is refused (counted).
 pub const JOINS_MAX: usize = 256;
 /// Plots kept for the formation test, over all radars (a ring; one too old is a blind join).
-pub const JOIN_PLOTS_MAX: usize = 32_768;
+pub const JOIN_PLOTS_MAX: usize = 131_072;
 /// Plots in a row with one code that count on a track (the candidate's last two likewise).
 pub const JOIN_CODE_RUN: u8 = 2;
 
