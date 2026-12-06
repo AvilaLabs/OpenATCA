@@ -286,7 +286,7 @@ fn note_holding(o: &mut Outcome, a: &oa_track::fusion::AssignLog) {
             n
         };
         let on = counts(true, true);
-        let other = usize::from(on[1] >= on[0]);
+        let other = usize::from(on[1] < on[0]);
         o.flag_unapplied = counts(false, true)[other];
         o.flag_elsewhere = counts(true, false)[other];
     }
