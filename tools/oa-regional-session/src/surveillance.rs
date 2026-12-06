@@ -2540,6 +2540,7 @@ pub(crate) fn regional_ca_config(
         max_candidates: profile.max_candidate_pairs,
         look_ahead_ns: 120 * SECOND_NS,
         hysteresis_ns: 3 * SECOND_NS,
+        vrate_bound_fpm: CA_VRATE_BOUND_FPM,
         work_budget: profile.max_ca_work_per_frame,
         eval_budget: profile.max_candidate_pairs,
         max_speed_mps: 1000.0,
@@ -2676,6 +2677,12 @@ fn degrade_for_development_settings(
     )
     .map_err(|e| format!("conflict-alert development-settings report refused: {e:?}"))
 }
+
+/// The most a track of unknown vertical rate may move toward another aircraft, feet per minute
+/// (OA-CA-064): 8,000, the upper end of the transport-category emergency-descent rates
+/// (6,000 to 8,000 ft/min) published in manufacturers' flight manuals and BADA performance
+/// tables. An adaptation default, not a limit of the data (`MAX_ABS_VRATE_FPM`).
+pub const CA_VRATE_BOUND_FPM: f64 = 8_000.0;
 
 fn default_regional_volume() -> Volume {
     // Synthetic development settings, retained in the run manifest. They are not FAA minima.

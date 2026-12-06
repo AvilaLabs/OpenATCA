@@ -9,7 +9,10 @@ use oa_safety::inhibit::{
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
 use crate::grid::{exact_radius, grid_build, grid_scan, MAX_LAT_DEG};
-use crate::solve::{predict, vertical_span, Prediction, Vertical};
+use crate::solve::{
+    bounded_vertical_span, horizontal_miss, horizontal_span, predict, predict_bounded, rate_bound,
+    vertical_span, Prediction, Vertical,
+};
 use crate::state::{alert_push, AltRec, CaState, Cand};
 use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
@@ -343,6 +346,58 @@ pub(crate) fn chart_holds(h_now: f64) -> bool {
     h_now <= CHART_HOLDS_M
 }
 
+/// True if a pair with both altitudes known and a rate unknown (OA-CA-064) is clear whatever the
+/// unknown rate is within the bound: no rate in the range loses separation, so `predict_pair`
+/// could only return `None`. Taken only inside the chart, like the skip for known rates, so that a
+/// pair the original would have failed is still failed.
+fn bounded_pair_clear(st: &CaState, oi: &CaTrack, oj: &CaTrack, v_eff: f64, h_now: f64) -> bool {
+    let Some((dz_ft, (lo, hi))) = rate_bound(
+        oi.alt_ft,
+        oj.alt_ft,
+        oi.vrate_fpm,
+        oj.vrate_fpm,
+        st.cfg.vrate_bound_fpm,
+    ) else {
+        return false;
+    };
+    chart_holds(h_now) && bounded_vertical_span(dz_ft, lo, hi, v_eff, st.look_ahead_s).is_none()
+}
+
+/// The prediction of a pair at `((x, y), (vx, vy))` relative to the first track, from the known
+/// vertical part, or, when its altitudes are known and a rate is not, from the bound of the unknown
+/// rate (OA-CA-064). `limits` are the horizontal and vertical effective limits.
+pub(crate) fn predict_pair(
+    st: &CaState,
+    tracks: (&CaTrack, &CaTrack),
+    rel: ((f64, f64), (f64, f64)),
+    limits: (f64, f64),
+    vert: Option<&Vertical>,
+) -> Option<Prediction> {
+    let ((x, y), (vx, vy)) = rel;
+    let (h_eff, v_eff) = limits;
+    let bound = rate_bound(
+        tracks.0.alt_ft,
+        tracks.1.alt_ft,
+        tracks.0.vrate_fpm,
+        tracks.1.vrate_fpm,
+        st.cfg.vrate_bound_fpm,
+    );
+    match (vert, bound) {
+        (None, Some((dz_ft, range))) => {
+            let hs = horizontal_span(x, y, vx, vy, h_eff, st.look_ahead_s)?;
+            predict_bounded(
+                &hs,
+                horizontal_miss(x, y, vx, vy, st.look_ahead_s),
+                dz_ft,
+                range,
+                v_eff,
+                st.look_ahead_s,
+            )
+        }
+        _ => predict(x, y, vx, vy, h_eff, vert, st.look_ahead_s),
+    }
+}
+
 /// Exact geometry of one candidate pair, and the alert it opens or extends. False if the pair
 /// could not be evaluated (a projection failed).
 fn evaluate(
@@ -419,6 +474,9 @@ fn evaluate(
             return true;
         }
     }
+    if bounded_pair_clear(st, &oi, &oj, v_eff, h_now) {
+        return true;
+    }
     // The velocity of track `i` at its own frame's origin is a function of the track alone: the
     // same call on the same inputs, made once per cycle for the track instead of for each pair.
     let slot = st.origin_vel.get(i).copied().flatten();
@@ -460,15 +518,22 @@ fn evaluate(
             stats.alt_unknown_pairs += 1;
         }
     }
-    let Some(p) = predict(
-        x,
-        y,
-        vjx - vix,
-        vjy - viy,
-        h_eff,
+    let bounded = rate_bound(
+        oi.alt_ft,
+        oj.alt_ft,
+        oi.vrate_fpm,
+        oj.vrate_fpm,
+        st.cfg.vrate_bound_fpm,
+    )
+    .is_some();
+    let predicted = predict_pair(
+        st,
+        (&oi, &oj),
+        ((x, y), (vjx - vix, vjy - viy)),
+        (h_eff, v_eff),
         vert.as_ref(),
-        st.look_ahead_s,
-    ) else {
+    );
+    let Some(p) = predicted else {
         return true;
     };
     stats.in_conflict += 1;
@@ -477,7 +542,11 @@ fn evaluate(
         p,
         h_now_m: h_now,
         h_eff_m: h_eff,
-        v_eff_ft: if vert.is_some() { v_eff } else { f64::NAN },
+        v_eff_ft: if vert.is_some() || bounded {
+            v_eff
+        } else {
+            f64::NAN
+        },
         alt_ft: if alt_known { mid_alt } else { f64::NAN },
         lat_e7,
         lon_e7,
@@ -1145,6 +1214,7 @@ mod control_tests {
             max_candidates: 5,
             look_ahead_ns: 120_000_000_000,
             hysteresis_ns: 5_000_000_000,
+            vrate_bound_fpm: 8_000.0,
             work_budget: 100_000,
             eval_budget: 10_000,
             max_speed_mps: 700.0,

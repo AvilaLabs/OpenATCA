@@ -176,6 +176,7 @@ fn ca_state() -> (
         max_candidates: n * 16,
         look_ahead_ns: 60 * NS,
         hysteresis_ns: 5 * NS,
+        vrate_bound_fpm: 8_000.0,
         work_budget: 50_000_000,
         eval_budget: n * 16,
         max_speed_mps: 700.0,

@@ -207,6 +207,68 @@ pub fn vertical_span(dz: f64, dvz: f64, v: f64, t_max: f64) -> Option<Span> {
     }
 }
 
+/// The vertical loss interval of a pair whose relative rate is only known to lie in
+/// `[dvz_lo, dvz_hi]` (feet per second), or `None` if no rate in the range loses separation inside
+/// `[0, t_max]`: the union over the range of [`vertical_span`], which is one interval. It starts
+/// when the closing rate that is largest would bring the pair inside `v`, and ends when the
+/// smallest closing rate that still reaches would leave it (the end of the look-ahead if the
+/// range holds a rate that closes arbitrarily slowly, or a level one for a pair inside now).
+pub fn bounded_vertical_span(
+    dz: f64,
+    dvz_lo: f64,
+    dvz_hi: f64,
+    v: f64,
+    t_max: f64,
+) -> Option<Span> {
+    let now = dz < v && -dz < v;
+    let (best, slow) = if dz >= 0.0 {
+        (dvz_lo, dvz_hi)
+    } else {
+        (dvz_hi, dvz_lo)
+    };
+    let first = vertical_span(dz, best, v, t_max)?;
+    let slow = if now {
+        0.0_f64.clamp(dvz_lo, dvz_hi)
+    } else {
+        slow
+    };
+    let hi = vertical_span(dz, slow, v, t_max).map_or(t_max, |s| s.hi);
+    Some(Span {
+        lo: first.lo,
+        hi: if hi > first.hi { hi } else { first.hi },
+        now: first.now,
+    })
+}
+
+/// The vertical separation and the range of the relative rate (feet per second) of a pair whose
+/// altitudes are both known and of which at least one vertical rate is not (OA-CA-064): an unknown
+/// rate lies within `[-bound_fpm, bound_fpm]`, a known one is itself. `None` for any other pair.
+pub fn rate_bound(
+    alt_i_ft: f32,
+    alt_j_ft: f32,
+    rate_i_fpm: f32,
+    rate_j_fpm: f32,
+    bound_fpm: f64,
+) -> Option<(f64, (f64, f64))> {
+    if !(alt_i_ft.is_finite() && alt_j_ft.is_finite())
+        || (rate_i_fpm.is_finite() && rate_j_fpm.is_finite())
+    {
+        return None;
+    }
+    let range = |r: f32| {
+        if r.is_finite() {
+            (f64::from(r), f64::from(r))
+        } else {
+            (-bound_fpm, bound_fpm)
+        }
+    };
+    let (i, j) = (range(rate_i_fpm), range(rate_j_fpm));
+    Some((
+        f64::from(alt_j_ft) - f64::from(alt_i_ft),
+        ((j.0 - i.1) / 60.0, (j.1 - i.0) / 60.0),
+    ))
+}
+
 /// The intersection of two loss intervals, or `None`: a conflict needs both inside now, or an
 /// overlap of positive length.
 pub fn meet(h: &Span, v: &Span) -> Option<Span> {
@@ -351,6 +413,32 @@ pub fn predict(
             Some(z) => vertical_miss(z.dz_ft, z.dvz_fps, t_max),
             None => f64::NAN,
         },
+    ))
+}
+
+/// [`predict`] for a pair whose relative vertical rate is only known to lie in the range
+/// `dvz_range_fps` (OA-CA-064). `hs` and `h_miss_m` are the horizontal span and miss of the
+/// pair, `dz_ft` and `v_eff_ft` its vertical separation and limit. The vertical interval is that
+/// of [`bounded_vertical_span`], and the vertical miss is that of the rate that closes most.
+pub fn predict_bounded(
+    hs: &Span,
+    h_miss_m: f64,
+    dz_ft: f64,
+    dvz_range_fps: (f64, f64),
+    v_eff_ft: f64,
+    t_max: f64,
+) -> Option<Prediction> {
+    let vs = bounded_vertical_span(dz_ft, dvz_range_fps.0, dvz_range_fps.1, v_eff_ft, t_max)?;
+    let m = meet(hs, &vs)?;
+    let best = if dz_ft >= 0.0 {
+        dvz_range_fps.0
+    } else {
+        dvz_range_fps.1
+    };
+    Some(prediction_of(
+        &m,
+        h_miss_m,
+        vertical_miss(dz_ft, best, t_max),
     ))
 }
 

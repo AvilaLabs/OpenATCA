@@ -13,7 +13,7 @@ use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
 use crate::grid::legacy::grid_scan;
 use crate::grid::{exact_radius, grid_build, MAX_LAT_DEG};
-use crate::solve::{predict, Prediction, Vertical};
+use crate::solve::{rate_bound, Prediction, Vertical};
 use crate::state::{alert_push, AltRec, CaState, Cand};
 use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
@@ -405,15 +405,22 @@ fn evaluate(
         }
         None
     };
-    let Some(p) = predict(
-        x,
-        y,
-        vjx - vix,
-        vjy - viy,
-        h_eff,
+    let bounded = rate_bound(
+        oi.alt_ft,
+        oj.alt_ft,
+        oi.vrate_fpm,
+        oj.vrate_fpm,
+        st.cfg.vrate_bound_fpm,
+    )
+    .is_some();
+    let predicted = crate::cycle::predict_pair(
+        st,
+        (&oi, &oj),
+        ((x, y), (vjx - vix, vjy - viy)),
+        (h_eff, v_eff),
         vert.as_ref(),
-        st.look_ahead_s,
-    ) else {
+    );
+    let Some(p) = predicted else {
         return true;
     };
     stats.in_conflict += 1;
@@ -422,7 +429,11 @@ fn evaluate(
         p,
         h_now_m: h_now,
         h_eff_m: h_eff,
-        v_eff_ft: if vert.is_some() { v_eff } else { f64::NAN },
+        v_eff_ft: if vert.is_some() || bounded {
+            v_eff
+        } else {
+            f64::NAN
+        },
         alt_ft: if alt_known { mid_alt } else { f64::NAN },
         lat_e7,
         lon_e7,

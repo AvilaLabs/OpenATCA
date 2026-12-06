@@ -259,8 +259,9 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   Unknown ground state remains eligible. The regional consumer accepts GROUND only after the last
   ordinary position in source-time/receipt-sequence order; any later ordinary position clears it,
   including a geometry-rejected position that does not alter the tracker filter.
-- **OA-CA-017** A pair with both altitudes known and a vertical rate unknown on either track is tested
-  horizontally only (the rate is not assumed level), counted, and its alert carries `RATE_UNKNOWN`.
+- **OA-CA-017** A pair with both altitudes known and a vertical rate unknown on either track is counted and its alert
+  carries `RATE_UNKNOWN`; the rate is not assumed level, and the pair is tested vertically against the bound of
+  OA-CA-064.
 - **OA-CA-018** Proved (Kani, bounded): for every relative position, velocity, limit and look-ahead within the
   stated bounds, the horizontal solver returns no NaN or infinity and an ordered interval inside the
   look-ahead.
@@ -466,6 +467,29 @@ Build order step 7 of docs/M5_DESIGN.md. `oa-msaw` is a core crate; the shell lo
 obstacles and charts cross as plain values. Every configured value is a development value, not an
 FAA value.
 
+- **OA-CA-064** A pair with both altitudes known and the vertical rate of one or both tracks unknown is tested
+  vertically against a bound on the unknown rate, not horizontally only. An unknown rate lies within plus or
+  minus `vrate_bound_fpm` of the `CaConfig`, a known rate is itself, and the relative rate of the pair lies in the
+  resulting range. The pair is in conflict when some rate in the range puts it inside the effective vertical
+  limit (the volume's minimum plus the coast allowance) while it is inside the horizontal limit: the
+  vertical interval of loss is the union over the range of the interval of a known rate, which starts when the
+  rate that closes most would bring the pair inside the limit and ends when the slowest closing rate that still
+  reaches it would leave it (the end of the look-ahead if the range holds a rate that closes arbitrarily slowly).
+  So every pair that a known rate in the range would have alerted is alerted, starting no later; no alert is
+  dropped or delayed for a rate within the bound. A rate beyond the bound is not covered, and a pair that only
+  such a rate would bring inside the limit is no longer alerted when its rate is unknown. The alert still
+  carries `RATE_UNKNOWN`, and its `v_eff_ft` is the limit applied. A pair with either altitude unknown keeps
+  the horizontal-only test of OA-CA-006, flagged `ALT_UNKNOWN`. `vrate_bound_fpm` must be positive and below
+  `MAX_ABS_VRATE_FPM`, the bound of what a report may carry, which is not used for this. Adaptation data: the
+  regional session sets 8,000 ft/min (`CA_VRATE_BOUND_FPM`), the upper end of the transport-category
+  emergency-descent rates (6,000 to 8,000 ft/min) of manufacturers' flight manuals and BADA performance tables;
+  climb at altitude is lower. The value is a default pending the performance data a site adopts, and it is the
+  one that decides how many of the pairs at 6,000 ft or more apart that are raised on a missing rate (OA-CA-063,
+  measurement) are still raised. Tested in `one_unknown_rate_is_bounded_and_the_bound_is_met_at_its_edge`,
+  `both_unknown_rates_are_bounded_at_twice_the_rate`, `a_known_rate_counts_in_the_bound_of_the_pair`,
+  `a_transport_emergency_descent_with_no_rate_is_alerted_and_so_is_its_known_twin`,
+  `an_unknown_altitude_keeps_the_horizontal_only_test`, `the_bounded_span_holds_the_span_of_every_rate_in_the_range`
+  and `the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate` (`crates/oa-ca/tests/ca.rs`).
 - **OA-MSAW-001** A configuration out of range is refused with the name of the key; every table is
   allocated whole at the start and a capacity above its bound is refused.
 - **OA-MSAW-002** Aircraft on the ground are excluded and counted.

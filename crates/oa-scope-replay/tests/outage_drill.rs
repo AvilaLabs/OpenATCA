@@ -1103,6 +1103,7 @@ impl Drill {
             max_candidates: 6,
             look_ahead_ns: 120 * S,
             hysteresis_ns: 3 * S,
+            vrate_bound_fpm: 8_000.0,
             work_budget: 10_000,
             eval_budget: 6,
             max_speed_mps: 700.0,

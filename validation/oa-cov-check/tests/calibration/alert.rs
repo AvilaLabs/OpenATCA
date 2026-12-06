@@ -245,6 +245,7 @@ fn ca_config() -> CaConfig {
         max_candidates: 256,
         look_ahead_ns: 120 * NS,
         hysteresis_ns: 3 * NS,
+        vrate_bound_fpm: 8_000.0,
         work_budget: 1_000_000,
         eval_budget: 256,
         max_speed_mps: 1000.0,

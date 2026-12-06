@@ -70,6 +70,7 @@ pub fn replay_ca_new(max_targets: usize, stale_ns: i64) -> Result<ReplayCa, &'st
         max_candidates: pairs,
         look_ahead_ns: 60_000_000_000,
         hysteresis_ns: 5_000_000_000,
+        vrate_bound_fpm: 8_000.0,
         work_budget: 50_000_000,
         eval_budget: pairs,
         max_speed_mps: 700.0,

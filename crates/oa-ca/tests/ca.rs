@@ -47,6 +47,7 @@ fn cfg() -> CaConfig {
         max_candidates: 4096,
         look_ahead_ns: 120 * S,
         hysteresis_ns: 5 * S,
+        vrate_bound_fpm: 8_000.0,
         work_budget: 1_000_000,
         eval_budget: 10_000,
         max_speed_mps: 700.0,
@@ -1506,6 +1507,10 @@ fn a_configuration_out_of_range_is_refused_naming_the_value() {
         }),
         "volume box empty or reversed"
     );
+    // The bound of an unknown rate is positive and below what a report may carry.
+    for v in [0.0, -1.0, f64::NAN, f64::INFINITY, MAX_ABS_VRATE_FPM] {
+        assert_eq!(bad(&|c| c.vrate_bound_fpm = v), "vrate_bound_fpm");
+    }
     // A look-ahead and speed whose reach is beyond what the solver is proved for.
     assert_eq!(
         bad(&|c| {
@@ -1794,9 +1799,10 @@ fn one_ground_endpoint_closes_and_logs_the_open_instance_with_reason_once() {
 
 // REQ: OA-CA-017
 #[test]
-fn an_unknown_vertical_rate_is_tested_horizontally_only_and_flagged() {
+fn an_unknown_vertical_rate_is_flagged_and_the_pair_still_tested_vertically_within_the_bound() {
     // 4,000 ft apart and no rate for one of them: the level assumption would clear the pair, a
-    // rate nobody knows might not. Horizontal only, flagged RATE_UNKNOWN (and not ALT_UNKNOWN).
+    // rate nobody knows might not. Tested against the bound (OA-CA-064), flagged RATE_UNKNOWN
+    // (and not ALT_UNKNOWN).
     let mut p = head_on(14_000.0);
     p[1].vrate_fpm = f32::NAN;
     let mut r = rig();
@@ -1809,7 +1815,7 @@ fn an_unknown_vertical_rate_is_tested_horizontally_only_and_flagged() {
     let a = r.alerts.items[0];
     assert_eq!(a.flags & AF_RATE_UNKNOWN, AF_RATE_UNKNOWN);
     assert_eq!(a.flags & AF_ALT_UNKNOWN, 0);
-    assert!(a.min_v_miss_ft.is_nan() && a.v_eff_ft.is_nan());
+    assert!(a.min_v_miss_ft.is_finite() && a.v_eff_ft == 300.0);
     // With both rates known the same pair is vertically clear.
     let mut r = rig();
     step(&mut r, 0, &head_on(14_000.0));
@@ -2373,4 +2379,146 @@ fn a_cycle_finds_no_more_candidate_pairs_than_the_work_budget() {
     let (budget, found) = all_found.expect("a budget of 700 covers 20 aircraft");
     assert_eq!(found, 190);
     assert!(budget >= 190, "190 pairs need at least 190 units of work");
+}
+
+/// A head-on pair 40 km apart whose horizontal loss lasts from 87.5 s to 112.5 s of the 120 s
+/// look-ahead, `dz_ft` apart, with the rates of `a` and `b` (NaN for unknown).
+fn stacked(dz_ft: f32, rate_a: f32, rate_b: f32) -> [CaTrack; 2] {
+    let mut p = head_on(10_000.0 + dz_ft);
+    p[0].vrate_fpm = rate_a;
+    p[1].vrate_fpm = rate_b;
+    p
+}
+
+fn alerts_for(rows: &[CaTrack]) -> (usize, Rig) {
+    let mut r = rig();
+    step(&mut r, 0, rows);
+    (ca_open_len(&r.st), r)
+}
+
+// REQ: OA-CA-064
+#[test]
+fn one_unknown_rate_is_bounded_and_the_bound_is_met_at_its_edge() {
+    // The unknown aircraft may close 8,000 ft/min (133.33 ft/s), so the pair reaches the 300 ft
+    // limit from `dz` after (dz - 300) / 133.33 s, and the loss overlaps the horizontal one
+    // (until 112.5 s, a few ms more on the chart) while dz - 300 < 15,000. The pair is tested
+    // 100 ft either side of that edge; `the_bounded_span_...` tests the edge itself.
+    for (dz, alert) in [(15_200.0, true), (15_400.0, false), (4_000.0, true)] {
+        // Either aircraft may be the one without a rate.
+        for rows in [stacked(dz, 0.0, f32::NAN), stacked(dz, f32::NAN, 0.0)] {
+            let (open, r) = alerts_for(&rows);
+            assert_eq!(open == 1, alert, "dz {dz}");
+            if alert {
+                let a = ca_open(&r.st)[0];
+                assert_eq!(a.flags & AF_RATE_UNKNOWN, AF_RATE_UNKNOWN);
+                assert_eq!(a.v_eff_ft, 300.0);
+            }
+        }
+    }
+}
+
+// REQ: OA-CA-064
+#[test]
+fn both_unknown_rates_are_bounded_at_twice_the_rate() {
+    // Both may close, 266.67 ft/s: the edge is at 112.5 * 266.67 + 300 = 30,300 ft.
+    for (dz, alert) in [(30_200.0, true), (30_400.0, false)] {
+        let (open, _) = alerts_for(&stacked(dz, f32::NAN, f32::NAN));
+        assert_eq!(open == 1, alert, "dz {dz}");
+    }
+}
+
+// REQ: OA-CA-064
+#[test]
+fn a_known_rate_counts_in_the_bound_of_the_pair() {
+    // The known aircraft climbs 6,000 ft/min toward the other, which may descend 8,000: closure
+    // 14,000 ft/min, the edge at 112.5 * 233.33 + 300 = 26,550 ft. Climbing away shortens it:
+    // closure 2,000 ft/min, the edge at 112.5 * 33.33 + 300 = 4,050 ft.
+    for (dz, rate_a, alert) in [
+        (26_450.0, 6_000.0, true),
+        (26_650.0, 6_000.0, false),
+        (3_950.0, -6_000.0, true),
+        (4_150.0, -6_000.0, false),
+    ] {
+        let (open, _) = alerts_for(&stacked(dz, rate_a, f32::NAN));
+        assert_eq!(open == 1, alert, "dz {dz} rate {rate_a}");
+    }
+}
+
+// REQ: OA-CA-064
+#[test]
+fn a_transport_emergency_descent_with_no_rate_is_alerted_and_so_is_its_known_twin() {
+    // 7,000 ft/min down from 11,667 ft above reaches the traffic's level in 100 s, inside the
+    // horizontal loss: alerted with the rate known, and with it unknown.
+    let (open, r) = alerts_for(&stacked(11_667.0, 0.0, -7_000.0));
+    assert_eq!(open, 1);
+    assert_eq!(ca_open(&r.st)[0].flags & AF_RATE_UNKNOWN, 0);
+    let (open, r) = alerts_for(&stacked(11_667.0, 0.0, f32::NAN));
+    assert_eq!(open, 1);
+    assert_eq!(ca_open(&r.st)[0].flags & AF_RATE_UNKNOWN, AF_RATE_UNKNOWN);
+    // Faster than the bound is outside what the bound covers: 9,000 ft/min from 16,000 ft above
+    // reaches the limit in 105 s and is alerted when the rate is known, not when it is unknown.
+    assert_eq!(alerts_for(&stacked(16_000.0, 0.0, -9_000.0)).0, 1);
+    assert_eq!(alerts_for(&stacked(16_000.0, 0.0, f32::NAN)).0, 0);
+}
+
+// REQ: OA-CA-064
+#[test]
+fn an_unknown_altitude_keeps_the_horizontal_only_test() {
+    let mut p = head_on(f32::NAN);
+    p[0].vrate_fpm = f32::NAN;
+    let (open, r) = alerts_for(&p);
+    assert_eq!(open, 1);
+    let a = ca_open(&r.st)[0];
+    assert_eq!(a.flags & AF_ALT_UNKNOWN, AF_ALT_UNKNOWN);
+    assert_eq!(a.flags & AF_RATE_UNKNOWN, 0);
+    assert!(a.v_eff_ft.is_nan());
+}
+
+// REQ: OA-CA-064
+#[test]
+fn the_bounded_span_holds_the_span_of_every_rate_in_the_range() {
+    // Soundness: for any known relative rate inside the range, the vertical interval of the
+    // known rate lies inside the bounded one, so no loss that a known rate in the range gives
+    // is dropped or starts later.
+    let bound = 8_000.0 / 60.0;
+    for dz in [
+        -20_000.0, -5_000.0, -400.0, 0.0, 250.0, 301.0, 3_000.0, 12_000.0, 40_000.0,
+    ] {
+        for (lo, hi) in [(-bound, bound), (-2.0 * bound, 2.0 * bound), (-3.0, 90.0)] {
+            let wide = bounded_vertical_span(dz, lo, hi, 300.0, 120.0);
+            for k in 0..=40 {
+                let r = lo + (hi - lo) * f64::from(k) / 40.0;
+                if let Some(s) = vertical_span(dz, r, 300.0, 120.0) {
+                    let w = wide.expect("a rate in the range loses separation");
+                    assert!(
+                        w.lo <= s.lo + 1e-9 && w.hi + 1e-9 >= s.hi,
+                        "dz {dz} rate {r}"
+                    );
+                    assert_eq!(w.now, s.now);
+                }
+            }
+        }
+    }
+    // The edge: from 15,300 ft at 133.33 ft/s the 300 ft limit is reached at 112.5 s exactly.
+    let edge = |dz: f64| bounded_vertical_span(dz, -bound, bound, 300.0, 112.5);
+    assert!(edge(15_299.0).is_some() && edge(15_301.0).is_none());
+    // A range of one rate is that rate.
+    assert_eq!(
+        bounded_vertical_span(3_000.0, -40.0, -40.0, 300.0, 120.0),
+        vertical_span(3_000.0, -40.0, 300.0, 120.0)
+    );
+    // A pair that cannot close within the look-ahead gives no span.
+    assert!(bounded_vertical_span(20_000.0, -100.0, 100.0, 300.0, 120.0).is_none());
+}
+
+// REQ: OA-CA-064
+#[test]
+fn the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate() {
+    assert_eq!(rate_bound(1000.0, 5000.0, 0.0, 0.0, 8_000.0), None);
+    assert_eq!(rate_bound(f32::NAN, 5000.0, f32::NAN, 0.0, 8_000.0), None);
+    assert_eq!(rate_bound(1000.0, f32::NAN, 0.0, f32::NAN, 8_000.0), None);
+    let (dz, (lo, hi)) = rate_bound(1000.0, 5000.0, 600.0, f32::NAN, 8_000.0).unwrap();
+    assert_eq!(dz, 4000.0);
+    assert!((lo - (-8_000.0 - 600.0) / 60.0).abs() < 1e-12);
+    assert!((hi - (8_000.0 - 600.0) / 60.0).abs() < 1e-12);
 }
