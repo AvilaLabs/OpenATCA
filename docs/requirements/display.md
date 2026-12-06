@@ -1252,6 +1252,34 @@ frame of their feed has been fed (as the ADS-B table is).
     for it.
   - **Text allowance.** `BYTES_PER_TARGET` is 134 bytes (it was 129), for a worst block of 133 with every tag and a
     full Mode A line. The capacity test in `tests/profile.rs` pins the total for one target (326 bytes).
+- **OA-DSP-132** When the regional session finds that tracking has failed, the scope steps down to a raw picture of the
+  latest position reports instead of going blank, says so, and returns to tracks only after tracking has been healthy
+  for a stated number of frames. The signals, thresholds and frame counts are our own choices; no FAA value or rule is
+  claimed.
+  - **Failure.** Decided once per frame, after its events, from what the session already sees. Two signals. (1) The
+    tracker was offered at least 5 position reports in the frame and took none (`ALL REPORTS REFUSED`). (2) Reports are
+    still arriving (the newest is at most 3 s old at the frame time) and the tracker has taken none for 3 s or more:
+    the newest report is 3 s or more after the first one since the tracker last took one (`OUTPUT STALE`). A frame with no report at all is a feed outage, which the
+    feed status already reports, and is not a tracking failure. A drill can make the tracker take nothing
+    (`--inject-tracker-failure FROM,TO` on the scale tool); the reports still reach the raw picture. A tracker output
+    that cannot be built stays a refused frame, as before.
+  - **The picture.** The newest report of each address, kept as it arrives and dropped after 4 s, drawn through the
+    offline raw reducer's own rules (reports older than 3 s are not drawn): a plain position symbol, no track number,
+    data block, leader, history, velocity or alert. The banner `TRACKING FAILED - RAW POSITIONS ONLY` and a line
+    `NEWEST REPORT s.t S OLD` (or `NO POSITION REPORT RECEIVED`) are drawn below the status header band, so no pixel of
+    that band moves. The notice is also among the frame's warnings. Reserve: two text rows.
+  - **Nets.** The conflict-alert and terrain-alert cycles do not run. Their state-table entries report `Unavailable`
+    with reason `Maintenance` each frame, no alert is shown, and the frame's track, conflict-alert and terrain-alert
+    products read `Withheld(TrackingFailed)` (`TRACKING_FAILED` in the text report). Open alerts are not closed; the
+    first cycle after the return carries on from them.
+  - **Recovery.** The picture ends on the 10th healthy frame in a row, a healthy frame being one in which the tracker
+    took a report and neither signal holds. Any other frame starts the count again. A console that no longer shows
+    surveillance ends the picture at once (cause `MODE CHANGED`).
+  - **Counted and logged.** The session keeps the frames drawn raw, the steps down, the returns, the reports left out
+    for room, the reports the drill refused, and the changes lost to a full log; each change (frame, time, direction,
+    cause) is kept, 64 at most. They are read from the runtime and printed by the scale tool; they are not in the frame,
+    so no recorded frame text moves.
+  - **Reach.** The offline raw fallback (`replay_build_raw`) is unchanged. A frame of tracks is byte for byte as before.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.
