@@ -26,6 +26,7 @@ fn options(profile: RegionalCliProfile) -> RegionalSessionOptions {
         display: Default::default(),
         route_conform: None,
         crda: None,
+        mci: None,
         code_bank: None,
     }
 }
@@ -159,6 +160,7 @@ fn the_committed_real_excerpt_through_the_cli_replays_from_its_file() {
         display: Default::default(),
         route_conform: None,
         crda: None,
+        mci: None,
         code_bank: None,
     };
     let log = dir.join("input.oalog");
@@ -242,6 +244,7 @@ fn the_whole_five_minute_excerpt_through_the_cli_replays_from_its_file() {
         display: Default::default(),
         route_conform: None,
         crda: None,
+        mci: None,
         code_bank: None,
     };
     let log = dir.join("input.oalog");

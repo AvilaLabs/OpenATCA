@@ -390,6 +390,8 @@ pub struct RegionalRuntime {
     signin: Option<Box<crate::signin::SignInSession>>,
     /// The converging-runway ghosts; present only when the run gave a CRDA config (OA-DSP-130).
     crda: Option<Box<crate::crda_session::CrdaSession>>,
+    /// The Mode C intruder alert; present only when the run gave an MCI config (OA-DSP-134).
+    mci: Option<Box<crate::mci_session::MciSession>>,
     /// The digest of the beacon code bank file the run loaded (OA-FLT-065); `None` when it gave
     /// none, and then no code is assigned and nothing is logged.
     code_bank_sha256: Option<[u8; 32]>,
@@ -677,6 +679,7 @@ impl RegionalRuntime {
             sectors: self.sectors.clone(),
             signin: self.signin.clone(),
             crda: self.crda.clone(),
+            mci: self.mci.clone(),
             code_bank_sha256: self.code_bank_sha256,
             log_stopped: self.log_stopped,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
@@ -2662,6 +2665,29 @@ pub fn regional_enable_crda(
     Ok(())
 }
 
+/// Gives the session the Mode C intruder alert from the caller's config (OA-DSP-134). Without
+/// this nothing is evaluated or reserved. A second call is refused.
+pub fn regional_enable_mci(
+    runtime: &mut RegionalRuntime,
+    config: &crate::mci_session::MciConfig,
+) -> Result<(), String> {
+    if runtime.mci.is_some() {
+        return Err("mci config is already set".into());
+    }
+    runtime.mci = Some(crate::mci_session::MciSession::new(config));
+    Ok(())
+}
+
+/// The Mode C intruder alert's last frame, `None` when the run gave no MCI config.
+pub fn regional_mci_frame(runtime: &RegionalRuntime) -> Option<&crate::mci_session::MciFrame> {
+    runtime.mci.as_deref().map(|m| m.frame())
+}
+
+/// The Mode C intruder alert's totals so far, `None` when the run gave no MCI config.
+pub fn regional_mci_totals(runtime: &RegionalRuntime) -> Option<&crate::mci_session::MciTotals> {
+    runtime.mci.as_deref().map(|m| m.totals())
+}
+
 /// The digest of the CRDA config the session runs under, `None` without one.
 pub fn regional_crda_config_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
     runtime.crda.as_deref().map(|c| c.config_sha256())
@@ -3175,6 +3201,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         sectors: None,
         signin: None,
         crda: None,
+        mci: None,
         code_bank_sha256: None,
         log_stopped: None,
         views: Vec::with_capacity(profile.max_flights),
@@ -4062,6 +4089,16 @@ fn execute(
     if let Some(crda) = runtime.crda.as_deref_mut() {
         crda.evaluate(&surveillance);
         surveillance::surveillance_set_crda(&mut runtime.surveillance, crda.frame());
+    }
+    if let Some(mci) = runtime.mci.as_deref_mut() {
+        // The addresses that have a flight plan associated, sorted, for the track lookup.
+        let mut planned: Vec<u32> = flight_data
+            .iter()
+            .map(|view| view.address)
+            .filter(|address| *address > 0)
+            .collect();
+        planned.sort_unstable();
+        mci.evaluate(&surveillance, &planned);
     }
     stage_clock::leave(monitor_mark);
     let probe_mark = stage_clock::enter(Stage::ConflictProbe);

@@ -36,6 +36,7 @@ fn options(crda: Option<CrdaConfig>) -> RegionalSessionOptions {
         display: Default::default(),
         route_conform: None,
         crda,
+        mci: None,
         code_bank: None,
     }
 }

@@ -1,0 +1,572 @@
+//! The Mode C intruder alert in the regional session (OA-DSP-134). An option, off everywhere:
+//! without a config the session holds nothing, evaluates nothing and no frame byte, log byte or
+//! digest changes. With one it checks every pair of one controlled track and one untracked Mode C
+//! target ([`oa_terminal_aids::mci`], which predicts with conflict alert's own solver) and keeps
+//! the alerts and a count of every untracked target not judged, by reason. It draws nothing yet:
+//! the result is read through [`MciSession::frame`] and the totals, and no safety net reads it.
+//!
+//! The config is a strict text file of four lines, `look_ahead_s N`, `base_ft N`, `horizontal_m N`
+//! and `vertical_ft N`, every number a whole number in the unit its key names; the file states all
+//! of them, so nothing has a default. The base altitude is a pressure altitude (1013.25 hPa,
+//! uncorrected): the frame holds no corrected altitude.
+//!
+//! A track with an associated flight plan is controlled; a track with none is untracked. Tracks
+//! carry no beacon code in this session, so the library's VFR-code rule is never used here.
+//! A pair is predicted only when the untracked target can reach the controlled one: the pair's
+//! distance now is within the horizontal limit plus the distance both can travel in the
+//! look-ahead (the controlled track's speed and the fastest untracked speed of the frame).
+//! Untracked targets are sorted by latitude once a frame and each controlled track looks at the
+//! band of latitudes it can reach, so the work is the controlled tracks times the targets in
+//! their bands, not every track against every volume. The plane of a pair is east and north at the
+//! controlled track (equirectangular, 6,371,008.8 m sphere), good to a few parts in a thousand in
+//! distance at the 400 km the core allows and within what a one-second position carries; this is
+//! our own choice. Every number and rule is our own; no FAA value is claimed.
+
+use crate::surveillance::{ObservedTrack, ProductAvailability, SurveillanceFrame};
+use oa_terminal_aids::mci::{
+    self, Alert, Counts, Judgement, Params, Point, State, Target, REASONS,
+};
+use oa_track_core::{NONE_I32, O_COAST, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES, O_UNCERTAIN};
+
+/// The largest config file, bytes.
+pub const MAX_CONFIG_BYTES: usize = 4096;
+/// The most alerts one frame keeps; the rest are counted. Our own choice.
+pub const MAX_ALERTS: usize = 256;
+const EARTH_RADIUS_M: f64 = 6_371_008.8;
+const MAX_LOOK_AHEAD: i64 = 600;
+const M_PER_DEG: f64 = EARTH_RADIUS_M * std::f64::consts::PI / 180.0;
+
+/// The config, read and checked.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Debug, PartialEq)]
+pub struct MciData {
+    sha256: [u8; 32],
+    look_ahead_s: u32,
+    base_ft: i32,
+    horizontal_m: u32,
+    vertical_ft: u32,
+}
+
+/// A handle on a config. The data is leaked once per run so the handle is plain `Copy` data in
+/// the session options, as the other configs are.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone, Copy, Debug)]
+pub struct MciConfig {
+    data: &'static MciData,
+}
+
+impl PartialEq for MciConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.data.sha256 == other.data.sha256
+    }
+}
+impl Eq for MciConfig {}
+
+impl MciConfig {
+    pub fn sha256(&self) -> [u8; 32] {
+        self.data.sha256
+    }
+
+    pub fn look_ahead_s(&self) -> u32 {
+        self.data.look_ahead_s
+    }
+
+    pub fn base_ft(&self) -> i32 {
+        self.data.base_ft
+    }
+
+    pub fn horizontal_m(&self) -> u32 {
+        self.data.horizontal_m
+    }
+
+    pub fn vertical_ft(&self) -> u32 {
+        self.data.vertical_ft
+    }
+
+    fn params(&self) -> Params {
+        Params {
+            look_ahead_s: f64::from(self.data.look_ahead_s),
+            base_ft: self.data.base_ft,
+            h_m: f64::from(self.data.horizontal_m),
+            v_ft: f64::from(self.data.vertical_ft),
+        }
+    }
+}
+
+fn integer(text: &str) -> Option<i64> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || digits.len() > 11 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<i64>().ok()
+}
+
+fn clip(text: &str) -> String {
+    text.chars()
+        .take(16)
+        .map(|c| if c.is_ascii_graphic() { c } else { '?' })
+        .collect()
+}
+
+#[allow(dead_code)]
+fn single(fields: &[&str], key: &str, lo: i64, hi: i64) -> Result<i64, String> {
+    match fields {
+        [_, value] => {
+            let number = integer(value)
+                .ok_or_else(|| format!("{key} {} is not a whole number", clip(value)))?;
+            if (lo..=hi).contains(&number) {
+                Ok(number)
+            } else {
+                Err(format!("{key} {number} is outside {lo} to {hi}"))
+            }
+        }
+        _ => Err(format!("{key} takes one whole number")),
+    }
+}
+
+pub fn parse_config(bytes: &[u8]) -> Result<MciConfig, String> {
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err(format!(
+            "mci config is {} bytes, over the {MAX_CONFIG_BYTES} allowed",
+            bytes.len()
+        ));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "mci config is not text".to_owned())?;
+    let mut look: Option<i64> = None;
+    let mut base: Option<i64> = None;
+    let mut horizontal: Option<i64> = None;
+    let mut vertical: Option<i64> = None;
+    for (index, line) in text.lines().enumerate() {
+        let number = index.saturating_add(1);
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        let Some(&key) = fields.first() else { continue };
+        if key.starts_with('#') {
+            continue;
+        }
+        let fail = |reason: String| format!("mci config line {number}: {reason}");
+        let (slot, lo, hi) = match key {
+            "look_ahead_s" => (&mut look, 0, MAX_LOOK_AHEAD),
+            "base_ft" => (
+                &mut base,
+                i64::from(mci::MIN_ALT_FT),
+                i64::from(mci::MAX_ALT_FT),
+            ),
+            "horizontal_m" => (&mut horizontal, 1, mci::MAX_H_M as i64),
+            "vertical_ft" => (&mut vertical, 1, mci::MAX_V_FT as i64),
+            _ => {
+                return Err(fail(
+                    "not look_ahead_s N, base_ft N, horizontal_m N or vertical_ft N".into(),
+                ))
+            }
+        };
+        if slot.is_some() {
+            return Err(fail(format!("{key} is repeated")));
+        }
+        *slot = Some(single(&fields, key, lo, hi).map_err(fail)?);
+    }
+    let need = |value: Option<i64>, key: &str| value.ok_or(format!("mci config has no {key}"));
+    let width = |value: i64| u32::try_from(value).map_err(|_| "config value width".to_owned());
+    let data = MciData {
+        sha256: oa_sha256::sha256(bytes),
+        look_ahead_s: width(need(look, "look_ahead_s")?)?,
+        base_ft: i32::try_from(need(base, "base_ft")?).map_err(|_| "base width".to_owned())?,
+        horizontal_m: width(need(horizontal, "horizontal_m")?)?,
+        vertical_ft: width(need(vertical, "vertical_ft")?)?,
+    };
+    Ok(MciConfig {
+        data: Box::leak(Box::new(data)),
+    })
+}
+
+/// One alert of a frame: a controlled track and an untracked target.
+// A7.2: cold struct, size guard waived; at most [`MAX_ALERTS`] per frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MciAlert {
+    pub controlled: u32,
+    pub untracked: u32,
+    pub state: State,
+    pub h_miss_m: f64,
+}
+
+/// What one frame came to.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MciFrame {
+    /// The alerts, in controlled-track order then target order, at most [`MAX_ALERTS`].
+    pub alerts: Vec<MciAlert>,
+    /// Alerts past [`MAX_ALERTS`], counted.
+    pub alerts_dropped: u32,
+    /// Controlled tracks judged (planned, with a flag row and not unreliable).
+    pub controlled: u32,
+    /// Pairs the solver was run on.
+    pub pairs: u32,
+    /// Untracked targets by what they came to: the worst of their pairs, or the reason.
+    pub untracked: Counts,
+    /// Tracks the tracker flags as coasting, uncertain, jumped or contradicted: not judged.
+    pub unreliable: u32,
+    /// Tracks with no flag column row: not judged.
+    pub flags_unknown: u32,
+    /// Tracks whose velocity is not known: judged as standing still.
+    pub velocity_unknown: u32,
+    /// Pairs judged horizontally only because an altitude or climb rate is unknown.
+    pub pairs_horizontal_only: u32,
+    /// The tracker product was not available: no track judged.
+    pub tracks_unavailable: bool,
+}
+
+/// The run's totals, over every frame evaluated.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MciTotals {
+    pub frames: u64,
+    /// Controlled tracks judged, summed over frames.
+    pub controlled: u64,
+    /// The most controlled tracks in one frame.
+    pub controlled_peak: u32,
+    pub pairs: u64,
+    pub pairs_horizontal_only: u64,
+    /// Untracked targets judged or not, summed over frames.
+    pub untracked: Counts,
+    pub unreliable: u64,
+    pub flags_unknown: u64,
+    pub velocity_unknown: u64,
+    pub alerts_dropped: u64,
+    pub unavailable_frames: u64,
+    /// Alert pair-frames inside and entering, summed over frames.
+    pub inside_frames: u64,
+    pub entering_frames: u64,
+    /// Distinct episodes: a pair newly in alert (not in alert in the frame before).
+    pub episodes: u64,
+    pub episodes_inside: u64,
+    pub peak_alerts: u32,
+    pub peak_second: u64,
+}
+
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone, Debug)]
+pub struct MciSession {
+    config: MciConfig,
+    frame: MciFrame,
+    totals: MciTotals,
+    /// The (controlled, untracked) pairs alerted in the frame before, sorted.
+    previous: Vec<(u32, u32)>,
+    current: Vec<(u32, u32)>,
+    /// Scratch kept between frames so a frame allocates nothing once it has grown.
+    controlled: Vec<Mover>,
+    untracked: Vec<Mover>,
+    worst: Vec<Option<Alert>>,
+}
+
+/// One track made ready: where, how fast, and what it is.
+#[derive(Clone, Copy, Debug)]
+struct Mover {
+    address: u32,
+    lat_e7: i32,
+    lat: f64,
+    lon: f64,
+    target: Target,
+}
+
+fn flags_unreliable(flags: u16) -> bool {
+    flags & (O_COAST | O_UNCERTAIN | O_MOVE_UNCONFIRMED | O_RADAR_DISAGREES) != 0
+}
+
+fn degrees(e7: i32) -> f64 {
+    f64::from(e7) / 1.0e7
+}
+
+impl MciSession {
+    pub fn new(config: &MciConfig) -> Box<Self> {
+        Box::new(Self {
+            config: *config,
+            frame: MciFrame::default(),
+            totals: MciTotals::default(),
+            previous: Vec::new(),
+            current: Vec::new(),
+            controlled: Vec::new(),
+            untracked: Vec::new(),
+            worst: Vec::new(),
+        })
+    }
+
+    pub fn config_sha256(&self) -> [u8; 32] {
+        self.config.sha256()
+    }
+
+    pub fn frame(&self) -> &MciFrame {
+        &self.frame
+    }
+
+    pub fn totals(&self) -> &MciTotals {
+        &self.totals
+    }
+
+    /// Judges every pair of the frame. `planned` is the sorted addresses that have a flight plan
+    /// associated.
+    pub fn evaluate(&mut self, frame: &SurveillanceFrame, planned: &[u32]) {
+        let available = frame.track_product == ProductAvailability::Available;
+        self.evaluate_rows(available, &frame.tracks, &frame.flags, planned);
+    }
+
+    pub(crate) fn evaluate_rows(
+        &mut self,
+        available: bool,
+        tracks: &[ObservedTrack],
+        flags: &[u16],
+        planned: &[u32],
+    ) {
+        self.frame = MciFrame::default();
+        self.current.clear();
+        if available {
+            self.sort_tracks(tracks, flags, planned);
+            self.judge_pairs();
+        } else {
+            self.frame.tracks_unavailable = true;
+        }
+        self.current.sort_unstable();
+        let new = self
+            .current
+            .iter()
+            .filter(|key| self.previous.binary_search(key).is_err())
+            .count() as u64;
+        let inside = self
+            .frame
+            .alerts
+            .iter()
+            .filter(|a| a.state == State::Inside)
+            .count() as u64;
+        let held = self.frame.alerts.len() as u64 + u64::from(self.frame.alerts_dropped);
+        self.add_totals(new, inside, held);
+        std::mem::swap(&mut self.previous, &mut self.current);
+    }
+
+    fn add_totals(&mut self, new: u64, inside: u64, held: u64) {
+        let (t, f) = (&mut self.totals, &self.frame);
+        t.frames += 1;
+        t.controlled += u64::from(f.controlled);
+        t.controlled_peak = t.controlled_peak.max(f.controlled);
+        t.pairs += u64::from(f.pairs);
+        t.pairs_horizontal_only += u64::from(f.pairs_horizontal_only);
+        for (slot, n) in t
+            .untracked
+            .not_judged
+            .iter_mut()
+            .zip(f.untracked.not_judged)
+        {
+            *slot = slot.saturating_add(n);
+        }
+        t.untracked.clear = t.untracked.clear.saturating_add(f.untracked.clear);
+        t.untracked.inside = t.untracked.inside.saturating_add(f.untracked.inside);
+        t.untracked.entering = t.untracked.entering.saturating_add(f.untracked.entering);
+        t.unreliable += u64::from(f.unreliable);
+        t.flags_unknown += u64::from(f.flags_unknown);
+        t.velocity_unknown += u64::from(f.velocity_unknown);
+        t.alerts_dropped += u64::from(f.alerts_dropped);
+        t.unavailable_frames += u64::from(f.tracks_unavailable);
+        t.inside_frames += inside;
+        t.entering_frames +=
+            (f.alerts.len() as u64 + u64::from(f.alerts_dropped)).saturating_sub(inside);
+        t.episodes += new;
+        t.episodes_inside += inside.min(new);
+        let now = u32::try_from(held).unwrap_or(u32::MAX);
+        if now > t.peak_alerts {
+            t.peak_alerts = now;
+            t.peak_second = t.frames;
+        }
+    }
+
+    /// Splits the frame's tracks into the controlled and the untracked, counting what is not
+    /// judged before any pair is made. The untracked are sorted by latitude.
+    fn sort_tracks(&mut self, tracks: &[ObservedTrack], flags: &[u16], planned: &[u32]) {
+        self.controlled.clear();
+        self.untracked.clear();
+        let params = self.config.params();
+        for (row, track) in tracks.iter().enumerate() {
+            let Some(flags) = flags.get(row).copied() else {
+                self.frame.flags_unknown += 1;
+                continue;
+            };
+            if flags_unreliable(flags) {
+                self.frame.unreliable += 1;
+                continue;
+            }
+            let (vx, vy, still) = if track.east_mmps == NONE_I32 || track.north_mmps == NONE_I32 {
+                (0.0, 0.0, true)
+            } else {
+                (
+                    f64::from(track.east_mmps) / 1000.0,
+                    f64::from(track.north_mmps) / 1000.0,
+                    false,
+                )
+            };
+            self.frame.velocity_unknown += u32::from(still);
+            let target = Target {
+                key: track.address,
+                position: Point { x_m: 0.0, y_m: 0.0 },
+                altitude_ft: (track.altitude_ft != NONE_I32).then_some(track.altitude_ft),
+                vx_mps: vx,
+                vy_mps: vy,
+                rate_fpm: (track.vertical_rate_fpm != NONE_I32)
+                    .then_some(f64::from(track.vertical_rate_fpm)),
+                has_plan: planned.binary_search(&track.address).is_ok(),
+                code_vfr: false,
+            };
+            let mover = Mover {
+                address: track.address,
+                lat_e7: track.lat_e7,
+                lat: degrees(track.lat_e7),
+                lon: degrees(track.lon_e7),
+                target,
+            };
+            if target.controlled() {
+                match mci::screen_controlled(&target, &params) {
+                    Ok(()) => self.controlled.push(mover),
+                    Err(why) => self.frame.untracked.add(&Judgement::NotJudged(why)),
+                }
+            } else {
+                match mci::screen_untracked(&target, &params) {
+                    Ok(()) => self.untracked.push(mover),
+                    Err(why) => self.frame.untracked.add(&Judgement::NotJudged(why)),
+                }
+            }
+        }
+        self.untracked.sort_by_key(|u| u.lat_e7);
+        self.frame.controlled = u32::try_from(self.controlled.len()).unwrap_or(u32::MAX);
+    }
+
+    fn judge_pairs(&mut self) {
+        let params = self.config.params();
+        self.worst.clear();
+        self.worst.resize(self.untracked.len(), None);
+        let fastest = self
+            .untracked
+            .iter()
+            .map(|u| u.target.vx_mps.hypot(u.target.vy_mps))
+            .fold(0.0, f64::max);
+        let controlled = std::mem::take(&mut self.controlled);
+        let untracked = std::mem::take(&mut self.untracked);
+        for c in &controlled {
+            let speed = c.target.vx_mps.hypot(c.target.vy_mps);
+            let reach_m = params.h_m + (speed + fastest) * params.look_ahead_s;
+            let dlat = reach_m / M_PER_DEG;
+            let start = untracked.partition_point(|u| u.lat < c.lat - dlat);
+            let cos = c.lat.to_radians().cos().abs().max(0.05);
+            for (offset, u) in untracked.iter().enumerate().skip(start) {
+                if u.lat > c.lat + dlat {
+                    break;
+                }
+                let east_m = (u.lon - c.lon) * cos * M_PER_DEG;
+                if east_m.abs() > reach_m {
+                    continue;
+                }
+                let mut target = u.target;
+                target.position = Point {
+                    x_m: east_m,
+                    y_m: (u.lat - c.lat) * M_PER_DEG,
+                };
+                self.frame.pairs += 1;
+                let horizontal_only = c.target.altitude_ft.is_none()
+                    || c.target.rate_fpm.is_none()
+                    || target.rate_fpm.is_none();
+                self.frame.pairs_horizontal_only += u32::from(horizontal_only);
+                let Judgement::Alert(alert) = mci::judge_pair(&c.target, &target, &params) else {
+                    continue;
+                };
+                self.keep_alert(c.address, u.address, &alert);
+                if let Some(slot) = self.worst.get_mut(offset) {
+                    if slot.is_none_or(|held| outranks(&alert, &held)) {
+                        *slot = Some(alert);
+                    }
+                }
+            }
+        }
+        for slot in &self.worst {
+            let judgement = slot.map_or(Judgement::Clear, Judgement::Alert);
+            self.frame.untracked.add(&judgement);
+        }
+        self.controlled = controlled;
+        self.untracked = untracked;
+    }
+
+    fn keep_alert(&mut self, controlled: u32, untracked: u32, alert: &Alert) {
+        self.current.push((controlled, untracked));
+        if self.frame.alerts.len() < MAX_ALERTS {
+            self.frame.alerts.push(MciAlert {
+                controlled,
+                untracked,
+                state: alert.state,
+                h_miss_m: alert.h_miss_m,
+            });
+        } else {
+            self.frame.alerts_dropped = self.frame.alerts_dropped.saturating_add(1);
+        }
+    }
+
+    /// The settings lines, only for a run that has a config.
+    pub fn settings_text(config: &MciConfig) -> String {
+        format!(
+            "mci_config_sha256\t{}\nmci_look_ahead_s\t{}\nmci_base_ft\t{} (pressure altitude)\n\
+             mci_horizontal_m\t{}\nmci_vertical_ft\t{}\n",
+            oa_sha256::to_hex(&config.sha256()),
+            config.look_ahead_s(),
+            config.base_ft(),
+            config.horizontal_m(),
+            config.vertical_ft()
+        )
+    }
+}
+
+/// The report of a run: the totals, every reason named, nothing hidden.
+pub fn report(totals: &MciTotals) -> String {
+    let per_controlled = |n: u64| {
+        if totals.controlled == 0 {
+            0.0
+        } else {
+            n as f64 / totals.controlled as f64
+        }
+    };
+    let mut text = format!(
+        "MCI: {} frames; alert episodes {} ({} first seen inside); peak simultaneous alerts {} (frame {}); \
+         pair-frames inside {} entering {}; alerts past the per-frame cap {}\n",
+        totals.frames,
+        totals.episodes,
+        totals.episodes_inside,
+        totals.peak_alerts,
+        totals.peak_second,
+        totals.inside_frames,
+        totals.entering_frames,
+        totals.alerts_dropped
+    );
+    text.push_str(&format!(
+        "MCI: controlled track-frames {} (peak {} in a frame); pairs predicted {} ({:.2} per controlled track-frame), \
+         of them horizontal only {}; alert pair-frames per controlled track-frame {:.4}\n",
+        totals.controlled,
+        totals.controlled_peak,
+        totals.pairs,
+        per_controlled(totals.pairs),
+        totals.pairs_horizontal_only,
+        per_controlled(totals.inside_frames + totals.entering_frames)
+    ));
+    text.push_str(&format!(
+        "MCI: untracked target-frames clear {} inside {} entering {}; not judged, by reason:",
+        totals.untracked.clear, totals.untracked.inside, totals.untracked.entering
+    ));
+    for reason in REASONS {
+        text.push_str(&format!(" {reason:?} {}", totals.untracked.count(reason)));
+    }
+    text.push_str(&format!(
+        " TrackUnreliable {} NoFlags {}; assumed still {}; product unavailable frames {}\n",
+        totals.unreliable, totals.flags_unknown, totals.velocity_unknown, totals.unavailable_frames
+    ));
+    text
+}
+
+/// Whether alert `a` outranks `b`: inside over entering, the sooner entry (the caller keeps the
+/// first of equals).
+fn outranks(a: &Alert, b: &Alert) -> bool {
+    match (a.state, b.state) {
+        (State::Inside, State::Entering { .. }) => true,
+        (State::Entering { in_s: x }, State::Entering { in_s: y }) => x < y,
+        _ => false,
+    }
+}

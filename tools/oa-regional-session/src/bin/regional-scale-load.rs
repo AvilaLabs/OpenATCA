@@ -18,7 +18,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM]]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--mci-config FILE]]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -305,6 +305,21 @@ fn main() -> ExitCode {
     }
     stage_clock::set_enabled(args.stages);
     if let Some(clip) = &args.clip.clip {
+        let mci = match &args.clip.mci_config {
+            Some(path) => match oa_regional_session::cli::read_guarded(
+                path,
+                oa_regional_session::mci_session::MAX_CONFIG_BYTES,
+            )
+            .and_then(|bytes| oa_regional_session::mci_session::parse_config(&bytes))
+            {
+                Ok(config) => Some(config),
+                Err(text) => {
+                    eprintln!("regional-scale-load: {text}");
+                    return ExitCode::from(2);
+                }
+            },
+            None => None,
+        };
         let config = ClipConfig {
             from_s: args.clip.from_s,
             to_s: args.clip.to_s,
@@ -320,8 +335,9 @@ fn main() -> ExitCode {
             memory: args.memory,
             heap: args.heap,
             stages: args.stages,
+            mci,
         };
-        return match run_clip_report(&config, clip) {
+        return match run_clip_report(&config, clip, &args.clip.sfdps) {
             Ok(text) => {
                 println!("{text}");
                 ExitCode::SUCCESS

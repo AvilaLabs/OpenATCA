@@ -405,6 +405,7 @@ version = "0.0.1"
 name = "oa-terminal-aids"
 version = "0.0.1"
 dependencies = [
+ "oa-ca",
  "oa-math",
 ]
 

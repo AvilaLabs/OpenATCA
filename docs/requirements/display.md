@@ -1297,6 +1297,67 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Sign-in.** A controller's saved range and centre (OA-FLT-066) are applied at sign-in and relief by the same
     change, and are no longer reported as not applied; the position's own start-up view comes back for a controller
     with none. A viewing profile is still reported as not applied.
+- **OA-DSP-134** The Mode C intruder alert (MCI) is a pair alert between a controlled track and an untracked Mode C
+  target: the two are inside caller-supplied horizontal and vertical limits now, or will be within a look-ahead time
+  at their own velocities and climb rates. It is a library (`oa-terminal-aids`, `mci`) and an option of the regional
+  session (`--mci-config FILE`) that is off unless given: without it nothing is read, held or evaluated and no frame,
+  log or digest byte moves. With it nothing is drawn or logged yet; the alerts and the counts are read from the
+  session and reported.
+  - **Source.** The Pilot/Controller Glossary defines the alert as a function that alerts radar controllers to
+    existing or pending situations between a tracked target and an untracked target that requires immediate
+    attention or action. JO 7110.65 para 5-14-6 has the controller evaluate a CA or MCI alert without delay and
+    coordinate when another controller is involved, and treats a suppress message as an acknowledgment. JO 7210.3
+    para 12-6-12 says the MCI parameters are the nominal values of the NAS Configuration Management Document and Site
+    Program Bulletins, and that the base altitude is set between ground level and 500 feet AGL at the facility's
+    discretion. Those documents are not public, so no threshold is an FAA value: the look-ahead, the base altitude,
+    the two limits and every range limit are the caller's or our own, and none has a default.
+  - **Shared with conflict alert.** The prediction is not a second predictor: `mci` calls `oa_ca::solve::predict`, the
+    solver the conflict-alert engine uses for a pair, with the relative position, the relative velocity, the
+    horizontal limit and the vertical part (relative altitude, relative climb rate, vertical limit). Its edges are
+    therefore conflict alert's (a pair exactly at a limit is not yet in loss), and an altitude or climb rate unknown
+    on either track is judged horizontally only, as conflict alert judges it, and counted. Not shared: the grid scan
+    of the CA engine, its tracks table, its hysteresis and its alert log, which are those of a pair of tracks the
+    engine owns; this alert has its own candidate search and its own counts. No coasting widening of the limits is
+    applied.
+  - **Who is judged.** A pair is one controlled track (a flight plan associated and a code that is not VFR) and one
+    untracked target (no plan, or a VFR code) that reports an altitude above the base altitude. A target at or below
+    the base altitude is not judged; the base altitude is not applied to the controlled track. Every target not
+    judged is counted by its reason: `NotControlled`, `UnderControl`, `NoAltitude`, `BelowBase`, and one for each
+    value that is not finite or is out of range (position, altitude, speed, climb rate, look-ahead, base, limit).
+  - **Session.** The config is a strict text file of four lines (`look_ahead_s` 0 to 600, `base_ft`, `horizontal_m`
+    1 to 100,000, `vertical_ft` 1 to 20,000), every number a whole number, nothing defaulted; a repeated, missing,
+    unknown or out-of-range line is refused with its number. A track is controlled when its address has a flight in
+    the session; the session has no beacon code per track, so the VFR-code rule is not used there. A track the
+    tracker flags as coasting, uncertain, jumped without a second report or contradicted by a radar is not judged and
+    is counted (`TrackUnreliable`); one with no flag row is counted `NoFlags`; a track with no known velocity is
+    judged as standing still and counted. A pair is predicted only when the untracked target can reach the controlled
+    one (within the horizontal limit plus what both can travel in the look-ahead), found by latitude band; the plane
+    of a pair is east and north at the controlled track. Per frame at most 256 alerts are kept and the rest counted;
+    an episode is a pair newly in alert. The report gives the controlled track-frames, the pairs predicted and the
+    pairs per controlled track.
+  - **Volumes.** Class B and C airspace is not the alert. The first version judged an untracked target inside a
+    Class B or C volume and raised 227,879 episodes an hour on a recorded hour; it is kept as a bundle and not
+    landed. Volumes may later be adapted as areas that inhibit or enable the alert, if a source supports it; none is
+    read here.
+  - **Measurement.** `regional-scale-load --clip CLIP --sfdps FILE --mci-config FILE` streams a recorded ADS-B clip
+    with a recorded SFDPS file (only the flights of ZAU are kept, under the runtime's own centre code), so that a
+    track whose address a flight claims is controlled. On 24 November 2026 (a development day), 00:01 to 01:11 UTC,
+    the continental clip with the first SFDPS file and the limits 60 s, 1,000 ft base, 5,000 m and 1,000 ft (made-up
+    values for the measurement, not FAA values): 4,200 frames, 2,110 episodes (1,740 first seen inside), at most 8
+    pairs in alert at once, 170,554 controlled track-frames (at most 87 in a frame) and 382,018 pairs predicted, 2.24
+    per controlled track-frame, 0.027 alert pair-frames per controlled track-frame; the output of the run is
+    otherwise the same as the run without the alert. Frame compute p50 30.5 ms against 28.2 ms without, p99 39.7
+    against 34.0, wall 274 s against 251 s for 4,200 s of traffic, peak resident 87 MiB both; the laptop was shared, so
+    the differences are an upper bound. Only controlled tracks with a claimed address count: a flight with no address
+    leaves its track untracked, so the figures are a floor on controlled tracks and not an alert rate to adopt. The
+    measure workflow with `mci_real_hour` runs the public recorded hour with and without the alert (no flight plans in
+    it, so no pair is made) and checks that nothing else in the run changes.
+  - **Not done.** The alert is not drawn, has no suppression, is not logged to the input log and does not read a
+    beacon code; a replay is given the same file again and the digest is not checked.
+  - **Tests.** `crates/oa-terminal-aids/tests/mci.rs` (the edges, every refusal, and a seeded sweep against the solver
+    and a stepping reference), the unit tests of `mci_session`, and `tools/oa-regional-session/tests/mci_session.rs`
+    (a run with the config is byte for byte the run without it).
+
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

@@ -374,14 +374,6 @@ name = "oa-sector-plan"
 version = "0.0.1"
 
 [[package]]
-name = "oa-whole-alloc-check"
-version = "0.0.0"
-dependencies = [
- "oa-regional-session",
- "oa-sha256",
-]
-
-[[package]]
 name = "oa-sha256"
 version = "0.0.1"
 
@@ -405,6 +397,7 @@ version = "0.0.1"
 name = "oa-terminal-aids"
 version = "0.0.1"
 dependencies = [
+ "oa-ca",
  "oa-math",
 ]
 
@@ -469,6 +462,14 @@ dependencies = [
  "oa-sealed",
  "oa-sha256",
  "oa-time-window",
+]
+
+[[package]]
+name = "oa-whole-alloc-check"
+version = "0.0.0"
+dependencies = [
+ "oa-regional-session",
+ "oa-sha256",
 ]
 
 [[package]]

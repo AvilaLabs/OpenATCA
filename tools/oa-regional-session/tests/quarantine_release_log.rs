@@ -27,6 +27,7 @@ fn options() -> RegionalSessionOptions {
         display: Default::default(),
         route_conform: None,
         crda: None,
+        mci: None,
         code_bank: None,
     }
 }

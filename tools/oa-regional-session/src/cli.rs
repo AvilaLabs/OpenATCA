@@ -322,6 +322,9 @@ pub struct RegionalSessionOptions {
     /// The converging-runway ghost config (OA-DSP-130), read and checked by the caller; `None`
     /// leaves the feature off and the session as it was, byte for byte.
     pub crda: Option<crate::crda_session::CrdaConfig>,
+    /// The Mode C intruder alert config (OA-DSP-134), read and checked by the caller; `None`
+    /// leaves the feature off and the session as it was, byte for byte.
+    pub mci: Option<crate::mci_session::MciConfig>,
     /// The facility's beacon code bank file (OA-FLT-065), read and checked by the caller; `None`
     /// leaves the feature off and the session as it was, byte for byte.
     pub code_bank: Option<crate::code_bank_session::CodeBankConfig>,
@@ -1374,6 +1377,7 @@ pub fn run_session_with_profile_options_and_quarantine_release(
             display: Default::default(),
             route_conform: None,
             crda: None,
+            mci: None,
             code_bank: None,
         },
         quarantine_release,
@@ -1680,6 +1684,9 @@ fn construct_session_runtime(
     if let Some(config) = &request.options.crda {
         crate::runtime::regional_enable_crda(&mut runtime, config)?;
     }
+    if let Some(config) = &request.options.mci {
+        crate::runtime::regional_enable_mci(&mut runtime, config)?;
+    }
     if let Some(config) = &request.options.code_bank {
         crate::runtime::regional_enable_code_bank(&mut runtime, config)?;
     }
@@ -1971,6 +1978,18 @@ fn ca_settings_text(ca: &crate::surveillance::CaRunSettings) -> String {
     text
 }
 
+/// The settings lines of the options that are configs the run may or may not be given.
+fn optional_config_settings(options: &RegionalSessionOptions) -> String {
+    let mut text = String::new();
+    if let Some(config) = &options.crda {
+        text.push_str(&crate::crda_session::CrdaSession::settings_text(config));
+    }
+    if let Some(config) = &options.mci {
+        text.push_str(&crate::mci_session::MciSession::settings_text(config));
+    }
+    text
+}
+
 fn build_session_settings(
     request: &SessionRequest<'_>,
     setup: &SessionRuntimeSetup,
@@ -2090,9 +2109,7 @@ fn build_session_settings(
             setup.limit_mm, setup.raise_after, setup.clear_after, setup.gap_s, setup.work_cap
         ));
     }
-    if let Some(config) = &options.crda {
-        settings.push_str(&crate::crda_session::CrdaSession::settings_text(config));
-    }
+    settings.push_str(&optional_config_settings(&options));
     if let Some(config) = &options.code_bank {
         settings.push_str(&crate::code_bank_session::settings_text(config));
     }
@@ -3049,6 +3066,7 @@ mod recorded_hour_tests {
                 display: Default::default(),
                 route_conform: None,
                 crda: None,
+                mci: None,
                 code_bank: None,
             };
             let input_event = event(start + second, 1);
@@ -3614,6 +3632,7 @@ mod recorded_hour_tests {
                 display: Default::default(),
                 route_conform: None,
                 crda: None,
+                mci: None,
                 code_bank: None,
             },
             manifest: String::new(),
@@ -3933,6 +3952,7 @@ mod recorded_hour_tests {
                 display: Default::default(),
                 route_conform: None,
                 crda: None,
+                mci: None,
                 code_bank: None,
             },
             None,
@@ -4016,6 +4036,7 @@ mod recorded_hour_tests {
                     display: Default::default(),
                     route_conform: None,
                     crda: None,
+                    mci: None,
                     code_bank: None,
                 },
                 quarantine_release: None,
@@ -4116,6 +4137,7 @@ mod recorded_hour_tests {
                 display: Default::default(),
                 route_conform: None,
                 crda: None,
+                mci: None,
                 code_bank: None,
             },
             None,
@@ -4227,6 +4249,7 @@ mod recorded_hour_tests {
                 display: Default::default(),
                 route_conform: None,
                 crda: None,
+                mci: None,
                 code_bank: None,
             },
             None,

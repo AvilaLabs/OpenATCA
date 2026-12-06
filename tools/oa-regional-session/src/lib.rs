@@ -58,6 +58,9 @@ pub mod liveview;
 #[cfg(test)]
 mod liveview_tests;
 mod map;
+pub mod mci_session;
+#[cfg(test)]
+mod mci_session_tests;
 pub mod memory_guard;
 pub mod msaw_bridge;
 mod msaw_provider;
