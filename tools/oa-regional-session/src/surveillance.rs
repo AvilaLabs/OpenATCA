@@ -4967,7 +4967,7 @@ fn render_scope_frame(
         .checked_add(second_yield?)
         .ok_or("map label yield count overflow")?;
     map_labels_yielded = map_labels_yielded
-        .checked_add(yield_map_labels_pooled(
+        .checked_add(yield_map_labels_against_appended_text(
             &mut s.scope.list,
             appended_text_start,
             &mut s.block_grid.spare_map_rows,
@@ -7351,18 +7351,19 @@ fn yield_map_labels_in_bounds(
     Ok(yielded)
 }
 
-/// Yield only colliding map rows against newly appended higher-priority text. The appended range
-/// is bounded by the marker and status presenters; the full text table is scanned once.
+/// The yield pass with a buffer of its own, for the tests.
 #[cfg(test)]
-fn yield_map_labels_against_appended_text(
+fn yield_map_labels_unpooled(
     list: &mut DisplayList,
     appended_start: usize,
 ) -> Result<usize, String> {
-    yield_map_labels_pooled(list, appended_start, &mut Vec::new())
+    yield_map_labels_against_appended_text(list, appended_start, &mut Vec::new())
 }
 
-/// As [`yield_map_labels_against_appended_text`], reading the map rows into the grid's buffer.
-fn yield_map_labels_pooled(
+/// Yield only colliding map rows against newly appended higher-priority text. The appended range
+/// is bounded by the marker and status presenters; the full text table is scanned once. The map
+/// rows are read into the grid's buffer.
+fn yield_map_labels_against_appended_text(
     list: &mut DisplayList,
     appended_start: usize,
     map_rows: &mut Vec<(usize, TextBounds)>,
@@ -8346,7 +8347,7 @@ fn surveillance_present_controls_inner(
     let tail_mark = stage_clock::enter(Stage::ControlsTail);
     append_unplaced_marks(&mut s.scope.list, &counts)?;
     keep_marks(&mut counts, &mut s.block_grid);
-    let newly_yielded = yield_map_labels_pooled(
+    let newly_yielded = yield_map_labels_against_appended_text(
         &mut s.scope.list,
         priority_text_start,
         &mut s.block_grid.spare_map_rows,
@@ -9725,8 +9726,7 @@ mod tests {
             .expect("empty bounded text row");
         }
         assert_eq!(
-            yield_map_labels_against_appended_text(&mut list, 100_000)
-                .expect("exact limit is accepted"),
+            yield_map_labels_unpooled(&mut list, 100_000).expect("exact limit is accepted"),
             0
         );
         assert_eq!(list.texts.x.len(), 100_000);
@@ -9752,7 +9752,7 @@ mod tests {
         )
         .expect("valid starting row");
         malformed.texts.layer.clear();
-        assert!(yield_map_labels_against_appended_text(&mut malformed, 0).is_err());
+        assert!(yield_map_labels_unpooled(&mut malformed, 0).is_err());
         assert_eq!(malformed.texts.len.first(), Some(&1));
 
         let mut over_limit = list_new(ListCaps {
@@ -9777,9 +9777,9 @@ mod tests {
             )
             .expect("empty bounded text row");
         }
-        assert!(yield_map_labels_against_appended_text(&mut over_limit, 100_001).is_err());
+        assert!(yield_map_labels_unpooled(&mut over_limit, 100_001).is_err());
         assert_eq!(over_limit.texts.x.len(), 100_001);
-        assert!(yield_map_labels_against_appended_text(&mut list, 100_001).is_err());
+        assert!(yield_map_labels_unpooled(&mut list, 100_001).is_err());
         assert_eq!(list.texts.x.len(), 100_000);
     }
 
@@ -9835,13 +9835,12 @@ mod tests {
         )
         .expect("retained alert warning");
 
-        let yielded = yield_map_labels_against_appended_text(list, appended_start)
-            .expect("bounded alert declutter");
+        let yielded =
+            yield_map_labels_unpooled(list, appended_start).expect("bounded alert declutter");
         session.map_labels_yielded = yielded;
         assert_eq!(session.map_labels_yielded, 1);
         assert_eq!(
-            yield_map_labels_against_appended_text(list, appended_start)
-                .expect("repeat declutter is bounded"),
+            yield_map_labels_unpooled(list, appended_start).expect("repeat declutter is bounded"),
             0,
             "already yielded labels are not counted twice"
         );
@@ -14329,9 +14328,8 @@ mod tests {
             caption_bounds
         );
 
-        let yielded =
-            yield_map_labels_against_appended_text(&mut session.scope.list, appended_start)
-                .expect("late alert composition yields ordinary map text");
+        let yielded = yield_map_labels_unpooled(&mut session.scope.list, appended_start)
+            .expect("late alert composition yields ordinary map text");
         assert!(yielded > 0, "the overlapping map label yields");
         assert!(
             text_at(&session.scope.list, map_row).is_empty(),
