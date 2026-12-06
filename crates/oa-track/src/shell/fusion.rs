@@ -141,6 +141,8 @@ pub const HOW_UNAPPLIED: u8 = 0x80;
 const EVIDENCE_NEAR_M: f64 = 3.0 * 1852.0;
 /// Plots of one radar's bucket searched for a nearest track as evidence; the rest are counted.
 const EVIDENCE_SEARCH_MAX: usize = 16;
+/// The most tracks one applied plot checks for rejected plots it explains.
+const EXPLAIN_MAX: usize = 4;
 
 /// Decision kinds of one plot.
 const D_UNASSIGNED: u8 = 0;
@@ -3862,6 +3864,7 @@ fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &
     let after = tracker_stats(&f.tracker);
     let (applied, jumped) = (after.applied > before, after.jump_rejected > jumps);
     if applied {
+        explain_evidence(f, dj.key, radar, p);
         note_plot_residual(f, dj.key, radar, &dj.m, p);
     } else if jumped {
         // An assigned plot the tracker found too far to be the same object: evidence of a second.
@@ -4120,6 +4123,8 @@ struct RejectCounts {
     ignored_table_full: u64,
     ended_runs: u64,
     evidence_evicted: u64,
+    explained_runs: u64,
+    flag_cleared_explained: u64,
 }
 
 /// What the radars-split detector has counted. All zero while it is off.
@@ -4181,6 +4186,12 @@ pub struct SplitStats {
     pub reject_ended_runs: u64,
     /// A radar's run on a track taken over by a fifth radar.
     pub reject_evidence_evicted: u64,
+    /// Runs of rejected plots dropped because another live track, fed by the same radar in its
+    /// last three scans, took a plot that agrees with them.
+    pub reject_explained_runs: u64,
+    /// Raised flags cleared because the rejected-plot evidence holding them was dropped as
+    /// explained by another track.
+    pub reject_flag_cleared_explained: u64,
 }
 
 /// Turns the radars-split detector ([`crate::radar_split`]) on or off. On, it raises
@@ -4267,6 +4278,8 @@ pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
             reject_ignored_table_full: s.rejects.ignored_table_full,
             reject_ended_runs: s.rejects.ended_runs,
             reject_evidence_evicted: s.rejects.evidence_evicted,
+            reject_explained_runs: s.rejects.explained_runs,
+            reject_flag_cleared_explained: s.rejects.flag_cleared_explained,
         })
 }
 
@@ -4391,6 +4404,86 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
     }
 }
 
+/// The offset of the plot `p` of radar `radar` from the prediction of the track `key` at the
+/// plot's time, with the sum of their covariances; `None` when either cannot be had.
+fn plot_offset_from(
+    f: &Fusion,
+    key: u32,
+    radar: usize,
+    p: &RadarPlot,
+) -> Option<([f64; 2], [f64; 3])> {
+    let (g, s) = f.geoms.get(radar).zip(f.sites.get(radar))?;
+    let bias = if f.cfg.registration {
+        f.reg.get(radar).map_or(NO_BIAS, reg_bias)
+    } else {
+        NO_BIAS
+    };
+    let (row, _) = tracker_predict_for_association(&f.tracker, key, p.time_ns).ok()?;
+    let conv = plot_convert(g, s, p, &bias, track_height(&row), key).ok()?;
+    Some(plot_offset(&row, &conv.m))
+}
+
+/// The radar-only track `key` applied the plot `p` of radar `radar`, having applied one of the
+/// radar within its last [`RADAR_DISAGREE_SCANS`] scans (a track new to the radar explains nothing).
+/// A fresh run of rejected plots of that radar on another track that this plot agrees with is
+/// that object seen again, which `key` now follows: the run is dropped from the other track's
+/// evidence, and a flag it alone held is cleared. Reads the tracker; changes only the evidence,
+/// the records' flags and the marks.
+fn explain_evidence(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
+    let Some(site) = f.sites.get(radar) else {
+        return;
+    };
+    let hold = site.period_ns.saturating_mul(RADAR_DISAGREE_SCANS);
+    let map_index = if f.network_profile { radar } else { 0 };
+    let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
+    let seen = f
+        .plot_scan
+        .get(map_index)
+        .and_then(|m| m.get(&(key, radar16)))
+        .is_some_and(|last| p.time_ns.saturating_sub(*last) <= hold);
+    let Some(st) = f.split.as_ref().filter(|_| seen) else {
+        return;
+    };
+    // The tracks whose run of this radar still stands (the first few; each plot looks again).
+    let mut near = [NO_ADDR; EXPLAIN_MAX];
+    let others = st
+        .evidence
+        .iter()
+        .filter(|(k, ev)| **k != key && ev.has_fresh_run(radar16, p.time_ns));
+    for (slot, (k, _)) in near.iter_mut().zip(others) {
+        *slot = *k;
+    }
+    for other in near.into_iter().filter(|k| *k != NO_ADDR) {
+        let Some(([east, north], cov)) = plot_offset_from(f, other, radar, p) else {
+            continue;
+        };
+        let reject = split_reject([east, north], cov, bias_cov(p.range_m, p.az_deg));
+        let Some(st) = f.split.as_mut() else {
+            return;
+        };
+        let SplitState {
+            table,
+            evidence,
+            rejects,
+            ..
+        } = st;
+        let Some(ev) = evidence.get_mut(&other) else {
+            continue;
+        };
+        if !ev.explain(radar16, p.time_ns, &reject) {
+            continue;
+        }
+        rejects.explained_runs = rejects.explained_runs.saturating_add(1);
+        let cleared = table
+            .get_mut(&other)
+            .is_some_and(|rec| rec.clear_explained(p.time_ns, evidence.get(&other)));
+        if cleared {
+            rejects.flag_cleared_explained = rejects.flag_cleared_explained.saturating_add(1);
+            tracker_set_radars_split(&mut f.tracker, other, false);
+        }
+    }
+}
+
 /// Tells the radars-split detector of a plot that association did not apply, in its turn. A plot no
 /// track took, whose nearest track (found when the association finished, [`nearest_track`]) is a
 /// radar-only track with a record fed by a different radar, or a plot held for ambiguity against
@@ -4402,15 +4495,22 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
 /// cannot be judged. Changes nothing but the evidence and the counts: no track, mark or gate
 /// moves here; the mark is set only after an applied plot ([`note_plot_residual`]).
 fn note_rejected_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot) {
+    // The state is out of the fusion for the call, so the tracker can be read beside it.
+    let Some(mut st) = f.split.take() else {
+        return;
+    };
+    note_rejected_with(f, &mut st, dj, radar, p);
+    f.split = Some(st);
+}
+
+/// [`note_rejected_plot`] with the detector's state `st` apart from the fusion `f`.
+fn note_rejected_with(f: &Fusion, st: &mut SplitState, dj: &Decision, radar: usize, p: &RadarPlot) {
     let addressed = f.cfg.use_address && p.addr != NO_ADDR;
     let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
     let period_ns = f.sites.get(radar).map(|s| s.period_ns);
     let held = matches!(dj.kind, D_HELD | D_UNAPPLIED);
     let key = dj.key;
     let buckets = f.stats.buckets;
-    let Some(st) = f.split.as_mut() else {
-        return;
-    };
     let counts = &mut st.rejects;
     let ignore = match dj.kind {
         D_APPLY => return,
@@ -4437,21 +4537,7 @@ fn note_rejected_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot
         counts.ignored_feeding = counts.ignored_feeding.saturating_add(1);
         return;
     }
-    // The offset from the track's prediction at the plot's time.
-    let offset = f
-        .geoms
-        .get(radar)
-        .zip(f.sites.get(radar))
-        .and_then(|(g, s)| {
-            let bias = if f.cfg.registration {
-                f.reg.get(radar).map_or(NO_BIAS, reg_bias)
-            } else {
-                NO_BIAS
-            };
-            let (row, _) = tracker_predict_for_association(&f.tracker, key, p.time_ns).ok()?;
-            let conv = plot_convert(g, s, p, &bias, track_height(&row), key).ok()?;
-            Some(plot_offset(&row, &conv.m))
-        });
+    let offset = plot_offset_from(f, key, radar, p);
     let Some(([east, north], cov)) = offset else {
         counts.ignored_unusable = counts.ignored_unusable.saturating_add(1);
         return;

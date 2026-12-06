@@ -490,6 +490,159 @@ fn plots_the_tracker_rejects_as_jumps_raise_the_flag_through_the_evidence() {
     assert_eq!(tracker_stats(&f.tracker).jump_rejected, 3);
 }
 
+const OTHER: u32 = KEY_RADAR_BASE + 6;
+
+/// Radar 1's plot of round `round`, `north_m` north of the prediction of the track `KEY` (as
+/// [`plot_off`] has it), with the measurement it converts to for the track `OTHER`.
+fn other_plot(f: &Fusion, round: i64, north_m: f64) -> (Measurement, RadarPlot) {
+    let p = plot_off(f, 1, round * SCAN + 1_000_000_000, 0.0, north_m);
+    let (row, _) = tracker_predict_for_association(&f.tracker, KEY, p.time_ns).unwrap();
+    let c = plot_convert(
+        &f.geoms[1],
+        &f.sites[1],
+        &p,
+        &NO_BIAS,
+        track_height(&row),
+        OTHER,
+    )
+    .unwrap();
+    (c.m, p)
+}
+
+fn apply_other(f: &mut Fusion, mp: &(Measurement, RadarPlot), out: &mut TrackOutput) {
+    let dj = Decision {
+        kind: D_APPLY,
+        key: OTHER,
+        how: 0,
+        m: mp.0,
+        resid: None,
+    };
+    apply_plot(f, &dj, 1, &mp.1, out);
+}
+
+/// As [`raised_by_evidence`], but radar 1's plot of round 12 (at 145 s) is taken by a second track,
+/// `OTHER`, 2,500 m south of `KEY`, where the rejected plots of rounds 8 to 10 lay. At round 13
+/// the flag is up on `KEY`. Returns the fusion and `OTHER`'s plot of round 13 (at 157 s), the
+/// last second the run of rejected plots (newest at 121 s) is fresh.
+fn flagged_beside_another(out: &mut TrackOutput) -> (Fusion, RadarPlot) {
+    let mut f = fed_fusion(out);
+    for i in 8..14 {
+        feed_radar_0(&mut f, i, i + 1, out);
+        if i <= 10 {
+            reject_far(&mut f, i, -2500.0);
+        }
+        if i == 12 {
+            let first = other_plot(&f, 12, -2500.0);
+            apply_other(&mut f, &first, out);
+        }
+    }
+    assert_eq!((marks(&f), run_of(&f, 1)), (2, 3));
+    assert!(record(&f).is_active() && record(&f).frees(1));
+    // The first plot of a track explains nothing.
+    let st = fusion_split_stats(&f);
+    assert_eq!(
+        (st.reject_explained_runs, st.reject_flag_cleared_explained),
+        (0, 0)
+    );
+    let second = other_plot(&f, 13, -2500.0);
+    assert_eq!(second.1.time_ns, 157_000_000_000);
+    (f, second.1)
+}
+
+/// The tracker's scan note of `OTHER` for radar 1 is set to `t_ns`.
+fn set_other_scan(f: &mut Fusion, t_ns: i64) {
+    *f.plot_scan[0].get_mut(&(OTHER, 1)).unwrap() = t_ns;
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn a_plot_another_track_took_drops_the_evidence_it_agrees_with_and_clears_the_flag() {
+    let mut out = output_new(1 << 12);
+    let (mut f, _) = flagged_beside_another(&mut out);
+    // Its second plot of the radar, a scan after the first: the run goes and the flag with it.
+    let second = other_plot(&f, 13, -2500.0);
+    apply_other(&mut f, &second, &mut out);
+    assert_eq!(run_of(&f, 1), 0);
+    assert!(!record(&f).is_active() && !record(&f).frees(1));
+    assert_eq!(marks(&f), 0);
+    let st = fusion_split_stats(&f);
+    assert_eq!(
+        (st.reject_explained_runs, st.reject_flag_cleared_explained),
+        (1, 1)
+    );
+    assert_eq!(st.onsets, 1);
+    // The track that took the plots has a record of its own, not flagged.
+    assert!(!f
+        .split
+        .as_ref()
+        .unwrap()
+        .table
+        .get(&OTHER)
+        .unwrap()
+        .is_active());
+    // The next plot finds no run to drop.
+    let third = other_plot(&f, 14, -2500.0);
+    apply_other(&mut f, &third, &mut out);
+    let st = fusion_split_stats(&f);
+    assert_eq!(
+        (st.reject_explained_runs, st.reject_flag_cleared_explained),
+        (1, 1)
+    );
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn only_a_track_fed_by_the_radar_in_its_last_three_scans_explains_the_evidence() {
+    let mut out = output_new(1 << 12);
+    // The other track's previous plot of the radar three scans (36 s) back counts, a millisecond
+    // further back does not.
+    let (mut f, p) = flagged_beside_another(&mut out);
+    set_other_scan(&mut f, p.time_ns - 3 * SCAN - 1_000_000);
+    explain_evidence(&mut f, OTHER, 1, &p);
+    assert_eq!((run_of(&f, 1), marks(&f)), (3, 2));
+    set_other_scan(&mut f, p.time_ns - 3 * SCAN);
+    explain_evidence(&mut f, OTHER, 1, &p);
+    assert_eq!((run_of(&f, 1), marks(&f)), (0, 0));
+    // A track with no note of the radar at all explains nothing.
+    let (mut f, p) = flagged_beside_another(&mut out);
+    assert!(f.plot_scan[0].remove(&(OTHER, 1)).is_some());
+    explain_evidence(&mut f, OTHER, 1, &p);
+    assert_eq!((run_of(&f, 1), marks(&f)), (3, 2));
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn the_evidence_is_explained_only_by_another_track_of_its_radar_that_the_plot_agrees_with() {
+    let mut out = output_new(1 << 12);
+    let (mut f, p) = flagged_beside_another(&mut out);
+    // The track's own plot is no other track's.
+    f.plot_scan[0].insert((KEY, 1), p.time_ns - SCAN);
+    explain_evidence(&mut f, KEY, 1, &p);
+    assert_eq!(run_of(&f, 1), 3);
+    // Radar 0's plot, though the other track has taken radar 0's plots as well: the run is radar 1's.
+    f.plot_scan[0].insert((OTHER, 0), p.time_ns - SCAN);
+    explain_evidence(&mut f, OTHER, 0, &p);
+    assert_eq!(run_of(&f, 1), 3);
+    // A plot 3,000 m north of the track, 5,500 m from the rejected plots: not the same object.
+    let away = other_plot(&f, 13, 3000.0).1;
+    explain_evidence(&mut f, OTHER, 1, &away);
+    assert_eq!((run_of(&f, 1), marks(&f)), (3, 2));
+    // A run silent for more than three scans (157 s is the last second of the 121 s run's).
+    let mut late = p;
+    late.time_ns += 1_000_000;
+    set_other_scan(&mut f, late.time_ns - SCAN);
+    explain_evidence(&mut f, OTHER, 1, &late);
+    assert_eq!((run_of(&f, 1), marks(&f)), (3, 2));
+    let st = fusion_split_stats(&f);
+    assert_eq!(
+        (st.reject_explained_runs, st.reject_flag_cleared_explained),
+        (0, 0)
+    );
+    // The plot itself explains it.
+    explain_evidence(&mut f, OTHER, 1, &p);
+    assert_eq!((run_of(&f, 1), marks(&f)), (0, 0));
+}
+
 // REQ: OA-TRK-431
 #[test]
 fn an_onset_is_counted_only_when_the_tracker_took_the_mark() {
