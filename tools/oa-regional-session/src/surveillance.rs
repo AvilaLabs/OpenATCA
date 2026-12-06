@@ -7051,7 +7051,7 @@ fn collect_map_text_rows(list: &DisplayList) -> Result<Vec<(usize, TextBounds)>,
     if list.texts.x.len() > 100_000 || !display_list_columns_consistent(list) {
         return Err("scope text evidence budget exceeded".into());
     }
-    let mut map_rows = Vec::new();
+    let mut map_rows = Vec::with_capacity(list.texts.x.len());
     for row in 0..list.texts.x.len() {
         let layer = *list.texts.layer.get(row).ok_or("missing text layer")?;
         if !map_text_layer(layer) || text_at(list, row).is_empty() {
@@ -7550,8 +7550,9 @@ const LEADER_START_FROM_SYMBOL_PX: f64 = 8.0;
 
 /// The leader line row of each block of the pass, by the block's first text row, in that order;
 /// from what the traffic build recorded, made when the first block of the pass is joined.
-fn leader_rows(pass: &BlockPass<'_>) -> Vec<(u32, u32)> {
-    let mut rows = Vec::with_capacity(pass.targets.addr.len());
+fn fill_leader_rows(pass: &BlockPass<'_>, rows: &mut Vec<(u32, u32)>) {
+    rows.clear();
+    rows.reserve(pass.targets.addr.len());
     for index in 0..pass.targets.addr.len() {
         if let (Some((start, _)), Some(line)) = (
             block_span(pass.spans, index),
@@ -7568,7 +7569,24 @@ fn leader_rows(pass: &BlockPass<'_>) -> Vec<(u32, u32)> {
     {
         rows.sort_unstable_by_key(|&(start, _)| start);
     }
-    rows
+}
+
+/// The pass's leader line rows and whether they are made yet. The buffer is the grid's, kept from
+/// frame to frame, so a pass that joins or parks a leader line allocates nothing.
+#[derive(Default)]
+struct LeaderRows {
+    rows: Vec<(u32, u32)>,
+    made: bool,
+}
+
+impl LeaderRows {
+    fn table(&mut self, pass: &BlockPass<'_>) -> &Vec<(u32, u32)> {
+        if !self.made {
+            fill_leader_rows(pass, &mut self.rows);
+            self.made = true;
+        }
+        &self.rows
+    }
 }
 
 /// The longest leader line, as the distance from a symbol's centre to the nearest point of its
@@ -7605,11 +7623,11 @@ fn within_leader_cap(choice: BlockChoice, center: (i32, i32)) -> BlockChoice {
 /// nothing.
 fn park_leader(
     list: &mut DisplayList,
-    rows: &mut Option<Vec<(u32, u32)>>,
+    rows: &mut LeaderRows,
     pass: &BlockPass<'_>,
     group: &BlockGroup,
 ) {
-    let rows = rows.get_or_insert_with(|| leader_rows(pass));
+    let rows = rows.table(pass);
     let Some(row) = rows
         .binary_search_by_key(&group.start, |&(start, _)| start)
         .ok()
@@ -7641,12 +7659,12 @@ const LEADER_END_REACH_PX: f64 = 8.0;
 /// its symbol) is given one when it moves away, unless an earlier pass of the frame already did.
 fn reattach_leader(
     list: &mut DisplayList,
-    rows: &mut Option<Vec<(u32, u32)>>,
+    rows: &mut LeaderRows,
     pass: &BlockPass<'_>,
     group: &BlockGroup,
     (moved, changed): (TextBounds, bool),
 ) {
-    let rows = rows.get_or_insert_with(|| leader_rows(pass));
+    let rows = rows.table(pass);
     let (cx, cy) = group.center;
     let near = (
         cx.clamp(moved.x0 * 16, moved.x1 * 16),
@@ -7703,7 +7721,7 @@ fn reattach_leader(
 fn join_tag_only_blocks(
     list: &mut DisplayList,
     pass: &BlockPass<'_>,
-    leaders: &mut Option<Vec<(u32, u32)>>,
+    leaders: &mut LeaderRows,
 ) -> Result<(), String> {
     if pass.symbol_only.is_empty() {
         return Ok(());
@@ -7843,7 +7861,10 @@ fn declutter_blocks(
     masks.reserve(groups.len());
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
-    let mut leaders: Option<Vec<(u32, u32)>> = None;
+    let mut leaders = LeaderRows {
+        rows: std::mem::take(&mut grid.spare_leaders),
+        made: false,
+    };
     begin_counts(counts, grid);
     #[cfg(test)]
     let mut grid_dead_reused = 0usize;
@@ -7955,6 +7976,7 @@ fn declutter_blocks(
         });
     }
     join_tag_only_blocks(list, pass, &mut leaders)?;
+    grid.spare_leaders = std::mem::take(&mut leaders.rows);
     let updated_groups_len = updated_groups.len();
     *cached_groups = updated_groups;
     grid.spare_placed = std::mem::replace(&mut grid.prev_placed, placed);
@@ -13419,7 +13441,7 @@ mod tests {
             gap_to_tag(&list) > 8.0,
             "drawn first, the leader ends away from the tag"
         );
-        join_tag_only_blocks(&mut list, &pass, &mut None).expect("joined");
+        join_tag_only_blocks(&mut list, &pass, &mut LeaderRows::default()).expect("joined");
         assert!(gap_to_tag(&list) <= 1.0, "the leader ends at the tag");
     }
 
@@ -13517,7 +13539,10 @@ mod tests {
             keep_out: (0, 0),
         };
         // The recorded leader rows: the first block's line is row 1, the second's is row 0.
-        let mut rows = Some(vec![(7, 1), (9, 0)]);
+        let mut rows = LeaderRows {
+            rows: vec![(7, 1), (9, 0)],
+            made: true,
+        };
         let group = BlockGroup {
             address: 1,
             start: 7,
@@ -13618,7 +13643,7 @@ mod tests {
         let bounds = group.original;
         let row = block_leader(&spans, 0).expect("a leader line");
         let end_of = |list: &DisplayList| (list.lines.x1[row], list.lines.y1[row]);
-        let mut rows = None;
+        let mut rows = LeaderRows::default();
         // The drawn leader ends at the block: left as it is.
         let drawn = end_of(&list);
         reattach_leader(&mut list, &mut rows, &pass, &group, (bounds, false));
