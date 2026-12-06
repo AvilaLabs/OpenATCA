@@ -281,6 +281,54 @@
     decision; the recheck at the bucket's time, for age, ADS-B, code, altitude and distance; the pair table full;
     the work limits at, below and above; the record and the bucket's keys at their bounds; and the switch,
     default off, on again keeping the tables, and off.
+- **OA-TRK-444** With registration on, the estimator of each radar's range and azimuth bias also estimates the radar's
+  time offset, the number of seconds its plots' positions lead their stamps (negative: the position is that of an
+  earlier time, the plot lags). The estimate is bounded to 3 s either way. Each plot of the radar, with or without
+  ADS-B, has its stamp moved by the offset in use before it is gated, and the fusion tells the consumer (`registration_time`
+  in the configuration, default on) so a radar-only aircraft is tracked at the time of its position. With registration off,
+  or while no offset of a sixteenth of a second or more is in use, a plot is not moved and the fusion's output is the same,
+  byte for byte, as without this requirement.
+  - **Estimator.** Only address-track plots are used (the eligibility of OA-TRK-054 and its ADS-B sigma, which a ppb-run
+    experiment may override with `OA_PPB_ADSB_SIGMA_M`; the recordings carry no NACp, the product path keeps the
+    NACp rule), for an aircraft of 50 m/s or more. Its radial offset (horizontal metres) is modelled as a range bias plus
+    speed along the line of sight times the lag, and its azimuth offset (radians) as an azimuth bias plus the
+    transverse angular rate times the lag; the two biases are removed from the normal equations in closed form, leaving the
+    lag, its standard deviation and chi-square per degree of freedom, with residuals forgotten with a 600 s time
+    constant. An offset is applied only when at least 100 residuals have been seen and the first is 300 s old, the standard
+    deviation is at most 0.125 s and the chi-square per degree of freedom at most 4; it moves in whole sixteenths of a
+    second, no faster than 0.5 s a minute. A residual 6 standard deviations from the fit is not used.
+  - **Interaction.** While a sound fit asks for an offset a step or more from the one in use, the range and azimuth
+    estimates take no residual (they would learn speed times the offset not yet removed as a bias, counted as `building`); when
+    the offset the fit asks for, or the one in use, differs by 0.25 s or more from the one they were learned under, they
+    are cleared, once, and counted (`time_restarts`).
+  - **Audit and warning.** `RegSample` carries the offset and its standard deviation, and publishes when an offset of
+    1/16 s or more is in use, with every change counted (`time_changes`, `time_rejected`, `time_misfit`,
+    `time_clamped`, `time_rate_clipped`). A warning (`RegState::warn`, `warn_events`, `RegSample::warn`) is raised when
+    the range exceeds 1,000 m, the azimuth 1 degree or the time 2.5 s, or the fit asks for more than the bound. The consumer
+    must hold `fusion_advance` back at least 3 s behind the newest plot, or a corrected plot lands in a closed bucket and
+    is counted late (OA-TRK-088).
+  - **Measured.** Knoxville and Sarasota recordings, `ppb-run` of 6 December 2026, radar plots alone scored with the
+    estimates found over a first pass with ADS-B and frozen, ADS-B sigma 10 m. Offsets found: Knoxville TYS 0.00 s, QRV
+    -1.00 s, QRI -1.69 s; Sarasota QFN -1.44 s, SRQ -0.31 s, TPA -0.25 s (the lag tool of OA-PPB reads QFN -1.3, SRQ -0.1,
+    TPA -0.05; the estimator's reference is the tracker's, not the raw report). Resets of the range and azimuth
+    estimate with the time axis off against on: QRV 65 to 4, QRI 27 to 2, TYS 38 to 46; suspect holds QRV 6 to 0, QRI 5
+    to 1. Card, registration off / range and azimuth / range, azimuth and time. Knoxville: position median 87.8 / 104.8 /
+    73.6 m, 95th percentile 259.4 / 274.4 / 224.0 m, update probability 5 NM 0.702 / 0.809 / 0.814 (3 NM 0.628 / 0.766 /
+    0.771), strong swaps longer than 12 s 10 / 7 / 13, aircraft with a duplicate 112 / 44 / 42, R20 on ADS-B truth 124 / 74 /
+    73 per hour. Sarasota: median 83.7 / 106.9 / 77.5 m, 95th 290.2 / 370.8 / 283.8 m, update probability 5 NM 0.624 /
+    0.513 / 0.558 (3 NM 0.520 / 0.370 / 0.410), swaps 31 / 38 / 0, duplicates 103 / 90 / 81, R20 102 / 76 / 76. Registration off
+    equals main on every line the older card prints.
+  - **Holes.** The success test (no worse than before on every line) is not met: Knoxville's longer swaps rise 10 to 13
+    and Sarasota's update probability falls with registration on (0.624 to 0.558 at 5 NM), a loss that comes from the
+    range and azimuth estimate against the station calibration of the card's off pass and is smaller with the time axis. The
+    offsets found for SRQ and TPA (-0.31 and -0.25 s) differ by 0.2 s from the lag tool's. The warning and the sample are
+    not shown in the display's feed state, which has no field for them yet.
+  - **Evidence.** The tests of `registration.rs` and `fusion.rs` (all `OA-TRK-444`) take the speed bound at 50 and 49.99 m/s,
+    the sign of the observation, the sample count at 99 and 100, the deviation bound at 0.125 s and a hair more, the
+    age at 300 s and a nanosecond less, the rate limit, the 3 s clamp, the quantum, the warning at and a hair under each
+    bound, the decay and the 6 sigma gate, an end-to-end recovery of a lag of 1.6 s with a range bias of 130 m and an azimuth
+    bias of -0.05 degrees, the stamp shifted only with registration and an offset, and a radar whose plots lag found and
+    its radar-only track corrected; the lag tool's fit and reports are tested in `tools/oa-ppb/src/lag.rs`.
 - **OA-TRK-419** The fusion network profile takes up to 68 work units of 8 radars (544 sources), keeps
   each radar's own sensor id, and keys sources past 255 apart from those below.
   - **Across units.** An aircraft whose plots move from one unit's radars to another's keeps one

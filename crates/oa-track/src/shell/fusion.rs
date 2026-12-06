@@ -193,6 +193,8 @@ pub struct FusionConfig {
     pub bucket_ns: i64,
     /// Estimate and apply radar registration.
     pub registration: bool,
+    /// With registration, also estimate and apply each radar's time offset (OA-TRK-444).
+    pub registration_time: bool,
     /// [`ASSOC_GNN`] or [`ASSOC_NEAREST`].
     pub assoc: u8,
     /// Hold a plot whose assigned track has a close competitor.
@@ -219,6 +221,7 @@ pub fn fusion_config(tracker: TrackerConfig) -> FusionConfig {
         tracker,
         bucket_ns: BUCKET_NS,
         registration: true,
+        registration_time: true,
         assoc: ASSOC_GNN,
         hold_ambiguous: true,
         use_address: true,
@@ -1772,7 +1775,7 @@ pub fn fusion_plots(f: &mut Fusion, radar: usize, plots: &[RadarPlot]) {
     }
     // The radar's time offset, when registration has one (OA-TRK-444): each stamp is moved to
     // the time its position is for, before anything reads it.
-    let shift = if f.cfg.registration {
+    let shift = if f.cfg.registration && f.cfg.registration_time {
         f.reg.get(radar).map_or(0, reg_time_shift_ns)
     } else {
         0
@@ -2646,7 +2649,7 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
         }
         let eligible = f.cfg.registration && reg_eligible(f, p.addr, &row, p);
         let resid = eligible.then(|| residual_for(f, radar, &row, p)).flatten();
-        let tobs = eligible
+        let tobs = (eligible && f.cfg.registration_time)
             .then(|| time_obs_for(f, radar, p.addr, &row, p))
             .flatten();
         hard.push((
@@ -3561,7 +3564,7 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         let resid = eligible
             .then(|| residual_for(f, radar, &info.row, p))
             .flatten();
-        let tobs = eligible
+        let tobs = (eligible && f.cfg.registration_time)
             .then(|| time_obs_for(f, radar, key, &info.row, p))
             .flatten();
         if let Some(d) = dec.get_mut(j) {

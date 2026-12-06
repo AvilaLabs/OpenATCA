@@ -168,6 +168,7 @@ pub fn fit_sites(cap: &Capture, map: &PlaneMap) -> Vec<SiteFit> {
             calib: Calib {
                 range_m: median(&mut drg),
                 az_deg: median(&mut daz),
+                time_s: 0.0,
             },
             calib_n,
         });

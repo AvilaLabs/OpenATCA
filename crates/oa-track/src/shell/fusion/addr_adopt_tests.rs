@@ -834,6 +834,26 @@ fn reading_the_pairs_is_charged_to_the_bucket_and_skipped_and_counted_beyond_it(
 
 // REQ: OA-TRK-443
 #[test]
+fn no_pair_is_read_while_no_address_has_had_an_adsb_report() {
+    // Two radar tracks competing for a plot: nothing is an address track, so nothing is read, the
+    // bucket's budget is untouched and no skip is counted even with the budget at nothing.
+    let (mut f, pairs, infos) =
+        ambiguous_world(&[(R, CODE, 20_000), (KEY_RADAR_BASE + 9, CODE, 20_000)]);
+    assert!(f.keyinfo.is_empty());
+    f.adopt.as_mut().unwrap().set_reads_left_for_test(0);
+    note(&mut f, 10 * NS, &pairs, &infos);
+    assert_eq!(f.adopt.as_ref().unwrap().reads_left_for_test(), 0);
+    assert_eq!(f.stats.adopt_scan_deferred, 0);
+    // With one address on record the pairs are read again, and a skip is counted.
+    let (mut g, pairs, infos) = ambiguous_world(&[(R, CODE, 20_000), (ADDR, CODE, 20_000)]);
+    assert_eq!(g.keyinfo.len(), 1);
+    g.adopt.as_mut().unwrap().set_reads_left_for_test(0);
+    note(&mut g, 10 * NS, &pairs, &infos);
+    assert_eq!(g.stats.adopt_scan_deferred, 1);
+}
+
+// REQ: OA-TRK-443
+#[test]
 fn a_bucket_searches_for_the_address_of_at_most_32_reports() {
     let mut f = make_fusion(|_| {});
     live_track(&mut f, R, CODE, 20_000);

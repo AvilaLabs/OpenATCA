@@ -46,13 +46,15 @@ pub struct PpbPlot {
 pub struct Calib {
     pub range_m: f64,
     pub az_deg: f64,
+    /// Added to the plot's stamp, seconds (the plot's position is for that time).
+    pub time_s: f64,
 }
 
 impl PpbPlot {
     /// The plot as the tracker takes it, with `cal` added to its range and azimuth.
     pub fn to_radar_plot(&self, cal: &Calib) -> RadarPlot {
         RadarPlot {
-            time_ns: self.time_ns,
+            time_ns: self.time_ns + (cal.time_s * 1.0e9).round() as i64,
             range_m: self.range_nm * NM_M + cal.range_m,
             az_deg: (f64::from(self.acp) * 360.0 / ACP_COUNTS + cal.az_deg).rem_euclid(360.0),
             alt_ft: self.alt_ft,

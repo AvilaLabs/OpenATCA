@@ -407,3 +407,119 @@ pub fn bias_report(samples: &[LagSample], fits: &[SiteFit]) -> String {
     }
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sample of an aircraft flying east at 100 m/s, due north of the radar at `range_m` (so
+    /// the line from the radar is north), whose plot is `lag` seconds behind, with `radial_m`
+    /// range bias and `across_m` of cross-range bias.
+    fn sample(i: usize, lag: f64, radial_m: f64, across_m: f64) -> LagSample {
+        let vel = [100.0, if i % 2 == 0 { 40.0 } else { -40.0 }];
+        let radial = [0.0, 1.0];
+        let across = [-radial[1], radial[0]];
+        let off = [
+            vel[0] * lag + across[0] * across_m + radial[0] * radial_m,
+            vel[1] * lag + across[1] * across_m + radial[1] * radial_m,
+        ];
+        LagSample {
+            radar: 0,
+            hour: 0,
+            along_m: lag * 107.7,
+            across_m: 0.0,
+            radial_m,
+            cross_m: across_m,
+            speed_mps: 107.7,
+            off,
+            vel,
+            radial,
+            range_m: 50_000.0,
+            cov: [400.0, 0.0, 400.0],
+        }
+    }
+
+    #[test]
+    fn the_lag_in_seconds_is_the_along_track_offset_over_the_speed() {
+        let s = sample(0, -1.5, 0.0, 0.0);
+        assert!((s.lag_s() + 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_percentile_takes_the_element_at_the_fraction_and_the_last_past_the_end() {
+        let mut v = [4.0, 1.0, 3.0, 2.0];
+        assert_eq!(pct(&mut v, 0.5), 3.0);
+        assert_eq!(pct(&mut v, 0.0), 1.0);
+        assert_eq!(pct(&mut v, 1.0), 4.0);
+        assert!(pct(&mut [], 0.5).is_nan());
+    }
+
+    #[test]
+    fn the_chi_square_of_an_offset_is_its_quadratic_form_and_nan_without_a_covariance() {
+        assert!((chi2([20.0, 0.0], [400.0, 0.0, 400.0]) - 1.0).abs() < 1e-12);
+        assert!((chi2([20.0, 20.0], [400.0, 0.0, 400.0]) - 2.0).abs() < 1e-12);
+        // Correlated: the form (x^2 c - 2xy b + y^2 a) / det.
+        let c = chi2([10.0, 10.0], [400.0, 200.0, 400.0]);
+        assert!(
+            (c - (100.0 * 400.0 * 2.0 - 2.0 * 100.0 * 200.0) / (160_000.0 - 40_000.0)).abs()
+                < 1e-12
+        );
+        assert!(chi2([1.0, 1.0], [1.0, 1.0, 1.0]).is_nan());
+        assert!(chi2([1.0, 1.0], [1.0, 2.0, 1.0]).is_nan());
+    }
+
+    #[test]
+    fn a_three_by_three_system_is_solved_and_a_singular_one_is_refused() {
+        let a = [[2.0, 0.0, 1.0], [0.0, 3.0, 0.0], [1.0, 0.0, 4.0]];
+        let x = solve3(a, [5.0, 6.0, 9.0]).unwrap();
+        assert!((x[0] - 11.0 / 7.0).abs() < 1e-12);
+        assert!((x[1] - 2.0).abs() < 1e-12);
+        assert!((x[2] - 13.0 / 7.0).abs() < 1e-12);
+        assert!(solve3(
+            [[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 1.0, 1.0]],
+            [1.0, 2.0, 3.0]
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn the_fit_recovers_the_range_azimuth_and_time_offsets_that_made_the_samples() {
+        // 130 m of range, 100 m of cross-range at 50 km (0.1146 degrees), 1.5 s behind.
+        let v: Vec<LagSample> = (0..60).map(|i| sample(i, -1.5, 130.0, 100.0)).collect();
+        let r: Vec<&LagSample> = v.iter().collect();
+        let f = bias_fit(&r).unwrap();
+        assert_eq!(f.n, 60);
+        assert!((f.range_m - 130.0).abs() < 1e-6, "{}", f.range_m);
+        assert!((f.az_deg - 100.0 / 50_000.0 * 180.0 / std::f64::consts::PI).abs() < 1e-6);
+        assert!((f.time_s + 1.5).abs() < 1e-6, "{}", f.time_s);
+        assert!(f.chi2_raw > 1.0 && f.chi2_fit < 1e-9);
+        assert_eq!((f.within_fit, f.within_raw < 1.0), (1.0, true));
+    }
+
+    #[test]
+    fn a_sample_without_a_covariance_is_left_out_and_samples_that_do_not_span_are_refused() {
+        let mut v: Vec<LagSample> = (0..10).map(|i| sample(i, -1.0, 0.0, 0.0)).collect();
+        v[0].cov = [1.0, 1.0, 1.0];
+        let r: Vec<&LagSample> = v.iter().collect();
+        assert_eq!(bias_fit(&r).unwrap().n, 9);
+        // One sample cannot fix three unknowns.
+        assert!(bias_fit(&r[..1]).is_none());
+    }
+
+    #[test]
+    fn the_reports_name_a_radar_with_thirty_samples_and_leave_out_one_with_fewer() {
+        let mk = |n| -> Vec<LagSample> { (0..n).map(|i| sample(i, -1.5, 0.0, 0.0)).collect() };
+        let lag = lag_report(&mk(30), &[]);
+        assert!(
+            lag.contains("n     30") && lag.contains("median  -1.50"),
+            "{lag}"
+        );
+        let bias = bias_report(&mk(30), &[]);
+        assert!(
+            bias.contains("n     30") && bias.contains("time  -1.50 s"),
+            "{bias}"
+        );
+        assert!(!lag_report(&mk(29), &[]).contains("n     29"));
+        assert!(!bias_report(&mk(29), &[]).contains("n     29"));
+    }
+}

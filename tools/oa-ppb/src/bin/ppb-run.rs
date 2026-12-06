@@ -54,14 +54,16 @@ fn card_of(e: &card::Entry) -> Result<String, Box<dyn std::error::Error>> {
             .zip(&first.registration)
             .map(|(f, r)| {
                 eprintln!(
-                    "{} {} registration: range {:.1} m (sigma {:.1}), azimuth {:.4} deg (sigma {:.4}), used {} rejected {} building {} inconsistent {} resets {} suspect {}",
+                    "{} {} registration: range {:.1} m (sigma {:.1}), azimuth {:.4} deg (sigma {:.4}), used {} rejected {} building {} inconsistent {} resets {} suspect {}; time {:.3} s (fit {:.3}, sigma {:.3}), restarts {}, warning {}",
                     e.name, f.name, r.range_m, r.sigma_range_m, r.az_deg, r.sigma_az_deg, r.used,
-                    r.rejected, r.building, r.inconsistent, r.resets, r.suspect_events
+                    r.rejected, r.building, r.inconsistent, r.resets, r.suspect_events, r.time_s,
+                    r.time_fit_s, r.time_sigma_s, r.time_restarts, r.warn
                 );
                 let mut g = f.clone();
                 g.calib = oa_ppb::reader::Calib {
                     range_m: -r.range_m,
                     az_deg: -r.az_deg,
+                    time_s: r.time_s,
                 };
                 g
             })

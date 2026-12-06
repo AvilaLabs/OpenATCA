@@ -19,6 +19,8 @@ use std::collections::HashMap;
 const NS: i64 = 1_000_000_000;
 /// How often the run reads and empties the adoption record, in seconds.
 const DRAIN_S: i64 = 60;
+/// How far the advance trails the newest plot with registration on: 3 s of time offset and a second.
+const HOLD_NS: i64 = 4 * NS;
 /// Rows the fusion's own output buffer holds between two advances.
 const STEP_OUT_ROWS: usize = 1 << 18;
 /// Tracks the table holds, as the capacity runs (`capacity_fusion`).
@@ -61,6 +63,13 @@ pub struct RegSummary {
     pub inconsistent: u64,
     pub resets: u64,
     pub suspect_events: u64,
+    /// The time offset in use and the fit's own, seconds, the fit's standard deviation, the scope
+    /// warning, and how often the range and azimuth estimates were cleared for the offset.
+    pub time_s: f64,
+    pub time_fit_s: f64,
+    pub time_sigma_s: f64,
+    pub warn: bool,
+    pub time_restarts: u64,
 }
 
 fn adsb_measurement(r: &AdsReport) -> Option<Measurement> {
@@ -141,6 +150,8 @@ pub fn network_fusion(sites: &[RadarSite]) -> Result<Fusion, FusionError> {
     // The capacity runs of the tests have registration off. A recording with ADS-B can turn it
     // on (`OA_PPB_REGISTRATION`), and then the ADS-B tracks are its references.
     cfg.registration = std::env::var_os("OA_PPB_REGISTRATION").is_some();
+    // `OA_PPB_NO_TIME` leaves the radar's time offset out of the estimator: range and azimuth only.
+    cfg.registration_time = std::env::var_os("OA_PPB_NO_TIME").is_none();
     cfg.log_assign = true;
     fusion_new_network(&cfg, sites)
 }
@@ -196,6 +207,14 @@ pub fn run(
         .max()
         .unwrap_or(0);
     let mut f = network_fusion(&sites)?;
+    // With registration on a plot can be stamped earlier than it arrived (the time offset, at
+    // most `REG_LIMIT_TIME_S`): the advance is held back by that and a second, as the consumer of
+    // such a radar must.
+    let hold_ns = if std::env::var_os("OA_PPB_REGISTRATION").is_some() {
+        HOLD_NS
+    } else {
+        0
+    };
     // The adoption is off by default: this run empties its record every `DRAIN_S` seconds.
     fusion_set_addr_adopt(&mut f, std::env::var_os("OA_PPB_ADOPT_OFF").is_none());
     let (mut adopted, mut window_peak) = (Vec::new(), 0usize);
@@ -232,7 +251,7 @@ pub fn run(
                 *n = to;
             }
         }
-        fusion_advance(&mut f, until, &mut step);
+        fusion_advance(&mut f, until.saturating_sub(hold_ns), &mut step);
         if sec.rem_euclid(DRAIN_S) == 0 {
             window_peak = window_peak.max(fusion_adoptions(&f).len());
             adopted.extend_from_slice(fusion_adoptions(&f));
@@ -268,6 +287,11 @@ pub fn run(
                 inconsistent: r.inconsistent,
                 resets: r.resets,
                 suspect_events: r.suspect_events,
+                time_s: r.time_s,
+                time_fit_s: r.time_fit_s,
+                time_sigma_s: r.time_sigma_s,
+                warn: r.warn,
+                time_restarts: r.time_restarts,
             })
         })
         .collect();
