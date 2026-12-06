@@ -980,10 +980,22 @@ fn esassp_block(
     ));
 }
 
+/// A figure to the whole unit, or "none" where there was nothing to measure.
+fn whole(x: f64, unit: &str) -> String {
+    if x.is_finite() {
+        format!("{x:.0} {unit}")
+    } else {
+        "none".to_string()
+    }
+}
+
 fn row_of_pct(name: &str, p: &Pct) -> String {
     format!(
-        "  {name}: n {}, median {:.0} m, p95 {:.0} m, p99 {:.0} m\n",
-        p.n, p.p50, p.p95, p.p99
+        "  {name}: n {}, median {}, p95 {}, p99 {}\n",
+        p.n,
+        whole(p.p50, "m"),
+        whole(p.p95, "m"),
+        whole(p.p99, "m")
     )
 }
 
@@ -1013,9 +1025,9 @@ pub fn render(r: &ScoreReport, p: &ScoreParams, label: &str) -> String {
     );
     let _ = writeln!(
         s,
-        "continuity: never tracked {}, time to first track median {:.0} s p95 {:.0} s, gaps over {} s: {} (aircraft with a gap {}, lost for good {}), gap length median {:.0} s p95 {:.0} s",
+        "continuity: never tracked {}, time to first track median {:.0} s p95 {:.0} s, gaps over {} s: {} (aircraft with a gap {}, lost for good {}), gap length median {} p95 {}",
         r.never_tracked, r.first_track_s.p50, r.first_track_s.p95, p.gap_ns / NS, r.gaps_over,
-        r.aircraft_with_gap, r.lost_for_good, r.gap_s.p50, r.gap_s.p95
+        r.aircraft_with_gap, r.lost_for_good, whole(r.gap_s.p50, "s"), whole(r.gap_s.p95, "s")
     );
     let _ = writeln!(
         s,
@@ -1333,5 +1345,23 @@ mod continuity_tests {
         assert_eq!(run(&v).1, 0);
         // Never tracked: nothing to lose.
         assert_eq!(run(&[sample(0, true, false), sample(6, true, false)]).1, 0);
+    }
+}
+
+#[cfg(test)]
+mod print_tests {
+    use super::*;
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn nothing_to_measure_prints_none_not_nan() {
+        assert_eq!(whole(f64::NAN, "s"), "none");
+        assert_eq!(whole(f64::INFINITY, "s"), "none");
+        assert_eq!(whole(59.6, "s"), "60 s");
+        assert_eq!(whole(0.0, "m"), "0 m");
+        let empty = row_of_pct("radar X", &pct(Vec::new()));
+        assert_eq!(empty, "  radar X: n 0, median none, p95 none, p99 none\n");
+        let one = row_of_pct("all", &pct(vec![88.4]));
+        assert_eq!(one, "  all: n 1, median 88 m, p95 88 m, p99 88 m\n");
     }
 }
