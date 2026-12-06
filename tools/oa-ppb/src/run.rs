@@ -6,7 +6,7 @@ use crate::reader::{AdsReport, Calib, Capture, PpbPlot};
 use crate::sites::SiteFit;
 use oa_track::fusion::{
     fusion_adoptions, fusion_adsb, fusion_advance, fusion_assign_log, fusion_clear_adoptions,
-    fusion_config, fusion_finish, fusion_new_network, fusion_plots_for_sensor,
+    fusion_config, fusion_finish, fusion_new_network, fusion_plots_for_sensor, fusion_registration,
     fusion_set_addr_adopt, fusion_stats, fusion_tracker_config, Fusion, FusionError, FusionStats,
 };
 use oa_track::radar::{RadarPlot, RadarSite};
@@ -44,6 +44,23 @@ pub struct RunResult {
     pub last_ns: i64,
     /// Every address adoption and retirement the fusion recorded.
     pub adoptions: Vec<oa_track::fusion::AdoptRecord>,
+    /// Each radar's registration estimate at the end (all zero with registration off).
+    pub registration: Vec<RegSummary>,
+}
+
+/// A radar's registration estimate and what the estimator did. Plain data (A1).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegSummary {
+    pub range_m: f64,
+    pub az_deg: f64,
+    pub sigma_range_m: f64,
+    pub sigma_az_deg: f64,
+    pub used: u64,
+    pub rejected: u64,
+    pub building: u64,
+    pub inconsistent: u64,
+    pub resets: u64,
+    pub suspect_events: u64,
 }
 
 fn adsb_measurement(r: &AdsReport) -> Option<Measurement> {
@@ -114,7 +131,9 @@ pub fn network_fusion(sites: &[RadarSite]) -> Result<Fusion, FusionError> {
     tc.out_capacity = STEP_OUT_ROWS;
     tc.max_tracks = MAX_TRACKS;
     let mut cfg = fusion_config(tc);
-    cfg.registration = false;
+    // The capacity runs of the tests have registration off. A recording with ADS-B can turn it
+    // on (`OA_PPB_REGISTRATION`), and then the ADS-B tracks are its references.
+    cfg.registration = std::env::var_os("OA_PPB_REGISTRATION").is_some();
     cfg.log_assign = true;
     fusion_new_network(&cfg, sites)
 }
@@ -229,6 +248,22 @@ pub fn run(
         st.adopt_taken, st.adopt_retired, st.adopt_two_or_more, st.adopt_scan_deferred,
         st.adopt_pair_full, st.adopt_log_full, st.adopt_blocked, st.adopt_retire_refused, st.adopt_pairs_peak, st.adopt_renames_peak, DRAIN_S, window_peak
     );
+    let registration: Vec<RegSummary> = (0..sites.len())
+        .map(|i| {
+            fusion_registration(&f, i).map_or(RegSummary::default(), |(r, _)| RegSummary {
+                range_m: r.range_m,
+                az_deg: r.az_deg,
+                sigma_range_m: r.var_range_m2.max(0.0).sqrt(),
+                sigma_az_deg: r.var_az_deg2.max(0.0).sqrt(),
+                used: r.used,
+                rejected: r.rejected,
+                building: r.building,
+                inconsistent: r.inconsistent,
+                resets: r.resets,
+                suspect_events: r.suspect_events,
+            })
+        })
+        .collect();
     let log = fusion_assign_log(&f);
     let mut plot_radar = HashMap::with_capacity(log.t_ns.len());
     for ((t, k), r) in log.t_ns.iter().zip(&log.key).zip(&log.radar) {
@@ -244,5 +279,6 @@ pub fn run(
         first_ns: first,
         last_ns: last,
         adoptions: adopted,
+        registration,
     })
 }

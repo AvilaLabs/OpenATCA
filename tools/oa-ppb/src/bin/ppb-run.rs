@@ -43,7 +43,34 @@ fn card_of(e: &card::Entry) -> Result<String, Box<dyn std::error::Error>> {
     let map = PlaneMap::fit(cap.header.ref_lat_deg, cap.header.ref_lon_deg, &cap.plane)
         .ok_or("plane map fit failed")?;
     let fits = fit_sites(&cap, &map);
-    let res = run(&cap, &fits, false, false)?;
+    let reg_on = std::env::var_os("OA_PPB_REGISTRATION").is_some();
+    // With registration on, a pass with the ADS-B reports estimates each radar's range and azimuth
+    // bias, and the radar-only pass the card scores applies those estimates, frozen.
+    let frozen: Vec<oa_ppb::sites::SiteFit>;
+    let (fits_used, calibrate) = if reg_on {
+        let first = run(&cap, &fits, false, true)?;
+        frozen = fits
+            .iter()
+            .zip(&first.registration)
+            .map(|(f, r)| {
+                eprintln!(
+                    "{} {} registration: range {:.1} m (sigma {:.1}), azimuth {:.4} deg (sigma {:.4}), used {} rejected {} building {} inconsistent {} resets {} suspect {}",
+                    e.name, f.name, r.range_m, r.sigma_range_m, r.az_deg, r.sigma_az_deg, r.used,
+                    r.rejected, r.building, r.inconsistent, r.resets, r.suspect_events
+                );
+                let mut g = f.clone();
+                g.calib = oa_ppb::reader::Calib {
+                    range_m: -r.range_m,
+                    az_deg: -r.az_deg,
+                };
+                g
+            })
+            .collect();
+        (&frozen[..], true)
+    } else {
+        (&fits[..], false)
+    };
+    let res = run(&cap, fits_used, calibrate, false)?;
     Ok(card::block(
         &e.name,
         &score(&cap, &map, &fits, &res, &DEFAULT_SCORE),
@@ -124,10 +151,9 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if cmd == "lag" {
-        print!(
-            "{}",
-            oa_ppb::lag::lag_report(&oa_ppb::lag::lag_samples(&cap, &fits), &fits)
-        );
+        let samples = oa_ppb::lag::lag_samples(&cap, &fits);
+        print!("{}", oa_ppb::lag::lag_report(&samples, &fits));
+        print!("{}", oa_ppb::lag::bias_report(&samples, &fits));
         return Ok(());
     }
     if cmd != "score" {
