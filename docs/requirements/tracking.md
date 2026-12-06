@@ -580,8 +580,9 @@
   - **Through the fusion layer.** Five of eight reference aircraft displaced 1 km outward leave the
     published bias at its prior (the 80 m bias is not learned; the radar-only track is as far off as
     with registration off, and no persistent ghost track appears where six do with it off); suspect
-    clears after 600 s and the lie is accepted and taken back again in the 24 minutes of the test; at 2
-    km no residual is used; a lie growing 50 m a minute to 2 km leaves the bias at 48 m against 80 m,
+    clears after 600 s and the lie is accepted and taken back again in the 24 minutes of the test (the
+    published bias is more than 100 m off for 52 s of them); a lie 0.8 degree sideways around the radar is
+    held the same way by its offset in azimuth; at 2 km no residual is used; a lie growing 50 m a minute to 2 km leaves the bias at 48 m against 80 m,
     suspect raised and never cleared while it goes on. A real step of 300 m after ninety minutes is
     followed in 111 s with nothing suspect. Without the limits the 1 km lie pulled the bias to -893 m and
     displaced the radar-only track by 959 m.

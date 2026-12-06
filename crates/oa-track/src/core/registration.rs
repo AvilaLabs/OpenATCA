@@ -334,7 +334,7 @@ pub fn reg_sample(r: &RegState, t_ns: i64) -> RegSample {
 }
 
 /// Wraps a difference of azimuths in degrees to `[-180, 180)`.
-pub(crate) fn wrap180(d: f64) -> f64 {
+fn wrap180(d: f64) -> f64 {
     let w = oa_math::rem_euclid(d, 360.0);
     if w >= 180.0 {
         w - 360.0
@@ -814,6 +814,13 @@ pub struct Dissenter {
     /// a residual's own error.
     pub tol_range_m: f64,
     pub tol_az_deg: f64,
+}
+
+/// Whether a plot that is `range_m` and `az_deg` from its reference track as seen from the radar
+/// (the estimate already removed from the plot) is where dissenter `d`'s plots fall: within its
+/// tolerance of its offset on both axes, the tolerance included.
+pub fn reg_at_dissenter(d: &Dissenter, range_m: f64, az_deg: f64) -> bool {
+    (range_m - d.range_m).abs() <= d.tol_range_m && wrap180(az_deg - d.az_deg).abs() <= d.tol_az_deg
 }
 
 /// The current stable references (seen within [`REG_REF_WINDOW_NS`] of `t_ns`) whose mean residual
@@ -2293,5 +2300,56 @@ mod tests {
         assert_ne!(reg_offer(&mut r, t, 1, &z), RegOutcome::Suspect);
         assert!(r.range_m > 800.0, "{}", r.range_m);
         assert!(!r.suspect && r.anchor.is_some());
+    }
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_plot_is_at_a_dissenter_within_its_tolerance_on_both_axes() {
+        let d = Dissenter {
+            key: 1,
+            range_m: 100.0,
+            az_deg: -2.0,
+            tol_range_m: 20.0,
+            tol_az_deg: 0.5,
+        };
+        assert!(reg_at_dissenter(&d, 100.0, -2.0));
+        // The edge of the range tolerance, either side, and a hair past it.
+        assert!(reg_at_dissenter(&d, 120.0, -2.0) && reg_at_dissenter(&d, 80.0, -2.0));
+        assert!(!reg_at_dissenter(&d, 120.001, -2.0) && !reg_at_dissenter(&d, 79.999, -2.0));
+        // And of the azimuth's, across the north seam as well.
+        assert!(reg_at_dissenter(&d, 100.0, -1.5) && reg_at_dissenter(&d, 100.0, -2.5));
+        assert!(!reg_at_dissenter(&d, 100.0, -1.499) && !reg_at_dissenter(&d, 100.0, -2.501));
+        let north = Dissenter { az_deg: 359.8, ..d };
+        assert!(reg_at_dissenter(&north, 100.0, -0.2) && reg_at_dissenter(&north, 100.0, 0.1));
+        // Both axes are needed, and the sign of each offset matters.
+        assert!(!reg_at_dissenter(&d, 100.0, 5.0) && !reg_at_dissenter(&d, 500.0, -2.0));
+        assert!(!reg_at_dissenter(&d, -100.0, -2.0) && !reg_at_dissenter(&d, 100.0, 2.0));
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_dissenter_in_azimuth_is_judged_at_exactly_three_sigma() {
+        // A residual mean of ten references over a variance of 0.625 deg^2 is 0.0625 deg^2: its
+        // root is 0.25 deg and three of them 0.75 deg, exactly.
+        let mut r = dissent_state([(0.0, 0.75), (0.0, 0.750_01), (0.0, -0.75), (0.0, -0.750_01)]);
+        for s in &mut r.refs {
+            s.var_az_deg2 = 0.625;
+        }
+        let keys: Vec<u32> = reg_dissenters(&r, 0).map(|d| d.key).collect();
+        assert_eq!(keys, vec![2, 4]);
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn residuals_that_agree_on_a_nonzero_alignment_hold_together_and_clear() {
+        let mut r = reg_new_with(4, 5_000_000_000);
+        raise_suspect(&mut r, 0);
+        for _ in 0..20 {
+            fold_support(&mut r, &resid_of(900.0, 100.0, -1.5, 0.01));
+        }
+        assert_eq!((r.sup_mean_r, r.sup_mean_a), (900.0, -1.5));
+        assert_eq!(r.sup_var_r, 2_000.0);
+        assert!((r.sup_var_a - 0.2).abs() < 1e-12, "{}", r.sup_var_a);
+        clear_if_quiet(&mut r, REG_SUSPECT_CLEAR_NS);
+        assert!(!r.suspect);
     }
 }

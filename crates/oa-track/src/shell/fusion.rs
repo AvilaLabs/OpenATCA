@@ -104,8 +104,8 @@ use crate::radar_split::{
     SPLIT_EVIDENCE_MAX, SPLIT_RECORDS_MAX,
 };
 use crate::registration::{
-    reg_bias, reg_dissenters, reg_new_with, reg_note_birth, reg_offer, reg_predict, reg_residual,
-    reg_sample, wrap180, RegSample, RegState, Residual,
+    reg_at_dissenter, reg_bias, reg_dissenters, reg_new_with, reg_note_birth, reg_offer,
+    reg_predict, reg_residual, reg_sample, RegSample, RegState, Residual,
 };
 #[cfg(test)]
 use crate::shell::tracker::tracker_predict_if_altitude;
@@ -2139,9 +2139,14 @@ fn reg_eligible(f: &Fusion, key: u32, row: &OutRow, plot: &RadarPlot) -> bool {
         && plot.range_m >= REG_MIN_RANGE_M
 }
 
+/// The height of a track row above the ellipsoid, metres, as the registration residual uses it.
+fn row_height_m(row: &OutRow) -> f64 {
+    f64::from(row.alt_ft) * FT_M
+}
+
 fn residual_for(f: &Fusion, radar: usize, row: &OutRow, plot: &RadarPlot) -> Option<Residual> {
     let (g, s) = (f.geoms.get(radar)?, f.sites.get(radar)?);
-    let h = f64::from(row.alt_ft) * FT_M;
+    let h = row_height_m(row);
     let var_h = f64::from(row.alt_var_ft2).max(0.0) * FT_M * FT_M;
     Some(reg_residual(
         g,
@@ -5569,20 +5574,16 @@ fn born_at_dissenting_plots(f: &Fusion, radar: usize, c: &Cand) -> bool {
         let Ok((row, true, _)) = tracker_predict_checked(&f.tracker, d.key, m.toa_ns) else {
             return false;
         };
-        if row.flags & O_HAS_ALT == 0 {
-            return false;
-        }
         // The track is at its own time, which can be later than the plot's: back along its velocity.
         let dt_s = (m.toa_ns.saturating_sub(row.t_ns)) as f64 / 1.0e9;
         let (lat_t, lon_t) = (f64::from(row.lat_e7) / 1.0e7, f64::from(row.lon_e7) / 1.0e7);
-        let cos_lat = oa_math::max_f64(oa_math::sin_cos((90.0 - lat_t.abs()).to_radians()).0, 0.01);
+        let cos_lat = oa_math::max_f64(oa_math::sin_cos(lat_t.to_radians()).1, 0.01);
         let lat_t = lat_t + f64::from(row.vel_north_mps) * dt_s / M_PER_DEG_LAT;
         let lon_t = lon_t + f64::from(row.vel_east_mps) * dt_s / (M_PER_DEG_LAT * cos_lat);
-        let h = f64::from(row.alt_ft) * FT_M;
+        let h = row_height_m(&row);
         let (rho_t, az_t) = polar_of(g, lat_t, lon_t, h);
         let (rho_p, az_p) = polar_of(g, lat, lon, h);
-        (rho_p - rho_t - d.range_m).abs() <= d.tol_range_m
-            && wrap180(az_p - az_t - d.az_deg).abs() <= d.tol_az_deg
+        reg_at_dissenter(&d, rho_p - rho_t, az_p - az_t)
     })
 }
 
@@ -7009,15 +7010,9 @@ mod tests {
         (x * (1.0 + d / r), y * (1.0 + d / r))
     }
 
-    // REQ: OA-TRK-074
-    #[test]
-    fn a_majority_of_consistently_spoofed_adsb_aircraft_cannot_pull_the_registration() {
-        // Five of the eight reference aircraft (a majority, so the median of the references is a
-        // lie) report positions 1 km and then 2 km farther from the radar than they are, every
-        // one by the same amount. They agree with each other, so the agreement test alone has
-        // nothing to refuse. The radar's true bias is 80 m and 0.05 degrees.
-        let bias = (80.0, 0.05);
-        let lines = easting(&[
+    /// The radar-only aircraft of [`registration_world`] and eight ADS-B ones, fast ones.
+    fn spoof_lines() -> Vec<Line> {
+        easting(&[
             Line {
                 x0: -30_000.0,
                 y0: 50_000.0,
@@ -7090,7 +7085,18 @@ mod tests {
                 alt_ft: 27_000,
                 label: 0xA00009,
             },
-        ]);
+        ])
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_majority_of_consistently_spoofed_adsb_aircraft_cannot_pull_the_registration() {
+        // Five of the eight reference aircraft (a majority, so the median of the references is a
+        // lie) report positions 1 km and then 2 km farther from the radar than they are, every
+        // one by the same amount. They agree with each other, so the agreement test alone has
+        // nothing to refuse. The radar's true bias is 80 m and 0.05 degrees.
+        let bias = (80.0, 0.05);
+        let lines = spoof_lines();
         let none = |_: f64, x: f64, y: f64| (x, y);
         let honest = spoof_run(&lines, SPOOF_SCANS, bias, &[], &none, true);
         assert_eq!(honest.suspect_events, 0);
@@ -7118,6 +7124,28 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_majority_displaced_sideways_is_held_by_the_offset_in_azimuth() {
+        // The same five references displaced 0.8 degree around the radar (a kilometre or more
+        // sideways, which is the azimuth axis of the estimate and of the plots' offset): the new
+        // radar-only tracks start where their plots fall, and the bias is not pulled.
+        let bias = (80.0, 0.05);
+        let lines = spoof_lines();
+        let turn = |_: f64, x: f64, y: f64| {
+            let (s, c) = oa_math::sin_cos(0.8f64.to_radians());
+            (x * c - y * s, x * s + y * c)
+        };
+        let on = spoof_run(&lines, 120, bias, &LIARS, &turn, true);
+        eprintln!(
+            "sideways 0.8 deg: az bias {:.4}, suspect raised {}, withheld {}",
+            on.az_deg, on.suspect_events, on.suspect_held
+        );
+        assert!(on.suspect_events >= 1);
+        assert!((on.az_deg - bias.1).abs() < 0.06, "{}", on.az_deg);
+        assert!(on.worst_published_m < 100.0, "{}", on.worst_published_m);
     }
 
     // REQ: OA-TRK-074

@@ -13608,6 +13608,26 @@
           "test_name": "a_quiet_suspect_radar_accepts_the_alignment_its_references_agree_on"
         },
         {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_plot_is_at_a_dissenter_within_its_tolerance_on_both_axes"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_dissenter_in_azimuth_is_judged_at_exactly_three_sigma"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "residuals_that_agree_on_a_nonzero_alignment_hold_together_and_clear"
+        },
+        {
+          "requirement_id": "OA-TRK-074",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_majority_displaced_sideways_is_held_by_the_offset_in_azimuth"
+        },
+        {
           "requirement_id": "OA-TRK-075",
           "file": "crates/oa-track/src/core/registration.rs",
           "test_name": "a_step_change_of_the_radar_bias_is_followed"
