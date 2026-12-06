@@ -101,6 +101,10 @@ name = "regional-scale-load"
 path = "src/bin/regional-scale-load.rs"
 
 [[bin]]
+name = "regional-nuisance"
+path = "src/bin/regional-nuisance.rs"
+
+[[bin]]
 name = "regional-recovery-worker"
 path = "src/bin/regional-recovery-worker.rs"
 

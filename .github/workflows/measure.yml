@@ -241,8 +241,8 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
-      - name: Build the scale load
-        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Build the nuisance measurement
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-nuisance
       - name: Fetch the real recorded hour
         id: real-hour
         env:
@@ -256,7 +256,7 @@ jobs:
           CLIP: ${{ steps.real-hour.outputs.clip }}
         run: |
           set -euo pipefail
-          target/release/regional-scale-load --clip "$CLIP" --msaw --nuisance > nuisance-report.txt
+          target/release/regional-nuisance --clip "$CLIP" --msaw > nuisance-report.txt
           sed -n '/^== nuisance measurement/,$p' nuisance-report.txt > nuisance-table.txt
           {
             git log --oneline -1

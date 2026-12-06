@@ -1,7 +1,7 @@
 //! The nuisance rate of conflict alert and terrain warning on a recorded clip (row w2-01). Shell
 //! (B1, B3, B7).
 //!
-//! `regional-scale-load --clip FILE --nuisance` keeps, beside the run, the recent recorded reports
+//! `regional-nuisance --clip FILE [--msaw]` runs the clip through the regional runtime and keeps, beside the run, the recent recorded reports
 //! of every aircraft and an account of every conflict alert and terrain warning the session
 //! raised. Each alert is judged on the recorded reports, never on the tracker: a conflict alert
 //! by the pair's recorded separation from its first cycle to 120 s after it cleared, a terrain
@@ -10,8 +10,15 @@
 //! session presents changes (OA-REG-084).
 
 use crate::input::{EventKind, NormalizedEvent};
+use crate::recordings_reader::RecordingSource;
+use crate::recordings_stream::{stream_normalized_events, StreamInput};
+use crate::scale_clip::Ticker;
+use crate::scale_load::LoadVariant;
+use crate::scale_run::{centre_for, measure_step, new_runtime_with_ca_preset, profile_for};
+use crate::session::ReceiptBatch;
 use oa_ca::{Alert, CaConfig};
 use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
 
 const SECOND_NS: i64 = 1_000_000_000;
 /// The longest gap, ns, between two recorded reports of an aircraft that still gives it a position
@@ -97,6 +104,63 @@ pub fn synthetic_preset_text() -> String {
         ));
     }
     text
+}
+
+/// The centre code the clip is normalized under, as the scale test does.
+const CENTRE: [u8; 4] = *b"ZAU1";
+
+/// Runs the recorded clip at `clip` through the regional runtime on the synthetic preset (and the
+/// synthetic terrain floor when `msaw`), and returns the nuisance table. The clip is read through
+/// the importer's normalizer, which opens it through `oa_sealed`.
+pub fn run_clip(clip: &Path, msaw: bool) -> Result<String, String> {
+    let profile = profile_for(false);
+    let text = synthetic_preset_text();
+    let preset = oa_ca::ca_preset_parse(text.as_bytes(), "ZAU")
+        .map_err(|e| format!("synthetic preset: {e}"))?;
+    let config = crate::surveillance::regional_ca_config(profile.surveillance, Some(&preset));
+    let mut runtime = new_runtime_with_ca_preset(
+        centre_for(LoadVariant::Conus),
+        profile,
+        msaw,
+        text.as_bytes(),
+    )?;
+    let mut nuisance = Nuisance::new(config);
+    let mut previous_rows = 0u64;
+    let mut index = 0u32;
+    let mut peak_tracks = 0u32;
+    let mut step = |receipt_ns: i64, events: Vec<NormalizedEvent>| -> Result<(), String> {
+        nuisance.record_events(&events);
+        let batch = ReceiptBatch {
+            receipt_ns,
+            source_clock_regressions: 0,
+            events,
+        };
+        let (sample, frame) = measure_step(&mut runtime, &batch, index, &mut previous_rows)
+            .map_err(|text| format!("second {index}: {text}"))?;
+        index += 1;
+        peak_tracks = peak_tracks.max(sample.tracks);
+        let s = &frame.surveillance;
+        nuisance.note_tracks(&s.flags, s.ca_rate_unknown_rows);
+        nuisance.observe(
+            receipt_ns,
+            &s.ca_open,
+            &s.ca_closed,
+            s.msaw
+                .as_ref()
+                .map(|m| (m.open.as_slice(), m.closed.as_slice())),
+        );
+        Ok(())
+    };
+    let inputs = [StreamInput {
+        source: RecordingSource::Adsb,
+        path: clip.to_path_buf(),
+    }];
+    let mut ticker = Ticker::default();
+    stream_normalized_events(&inputs, None, CENTRE, |event, _provenance| {
+        ticker.push(event, &mut step)
+    })?;
+    ticker.finish(&mut step)?;
+    Ok(nuisance.report(peak_tracks, msaw))
 }
 
 /// The last recorded report of one aircraft.
