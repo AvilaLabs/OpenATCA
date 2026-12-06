@@ -238,7 +238,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     same, and the other lines are read exactly as they are without it. A header or sites row that is
     not UTF-8 is a broken header and still stops the run, and the strict parser is unchanged.
     The configuration files read at the start (sectors, CRDA, code bank, MSAW inputs) are not rows
-    of a recording: one that is not UTF-8 is refused whole, as one line that does not parse is.
+    of a recording: one that is not UTF-8 is refused whole, as one line that does not parse is. The
+    refusal names the file and the line number of the first byte that is not UTF-8 (`<file>:
+    sector config line 3: not UTF-8`), and the sector, CRDA, code bank, script, performance
+    manifest, MSAW input and session manifest readers do the same, as do the scope replay position
+    profile and raw witness and the certification roster and observations.
 - **OA-REG-073** Every 5 frames the session runs the conflict probe over the active flights' 20-minute
   trajectories. It reports a pair in loss when the two flights are predicted within 9,260 m and 1,000 ft
   at the same instant. One cycle does at most a fixed amount of work, set from the measured cost of the

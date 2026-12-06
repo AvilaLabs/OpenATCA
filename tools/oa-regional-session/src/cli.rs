@@ -382,7 +382,13 @@ pub fn verify_session_settings(output: &Path) -> Result<Vec<u8>, String> {
     if complete != expected_complete.as_bytes() {
         return Err("session completion marker does not bind manifest".into());
     }
-    let manifest = std::str::from_utf8(&manifest).map_err(|_| "invalid session manifest")?;
+    let manifest = std::str::from_utf8(&manifest).map_err(|e| {
+        format!(
+            "{}: line {} is not UTF-8",
+            output.join("manifest.tsv").display(),
+            crate::input::utf8_error_line(&manifest, &e)
+        )
+    })?;
     if !matches!(
         manifest.lines().next(),
         Some("OA_REGIONAL_MANIFEST\t1" | "OA_REGIONAL_HOUR_MANIFEST\t1")

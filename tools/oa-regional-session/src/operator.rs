@@ -669,7 +669,12 @@ pub fn parse_actions(bytes: &[u8]) -> Result<Vec<Action>, String> {
     if bytes.len() > MAX_SCRIPT_BYTES {
         return Err("script exceeds 64 KiB".into());
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "script is not UTF-8")?;
+    let text = std::str::from_utf8(bytes).map_err(|e| {
+        format!(
+            "script line {} is not UTF-8",
+            crate::input::utf8_error_line(bytes, &e)
+        )
+    })?;
     let mut actions = Vec::with_capacity(MAX_SCRIPT_ACTIONS);
     for line in text.lines() {
         if line.is_empty() {
@@ -2888,7 +2893,7 @@ pub fn run_script_session(
 fn load_sector_config(path: Option<&Path>) -> Result<Option<crate::sectors::SectorConfig>, String> {
     path.map(|path| {
         let bytes = crate::cli::read_guarded(path, crate::sectors::MAX_CONFIG_BYTES)?;
-        crate::sectors::parse_config(&bytes)
+        crate::sectors::parse_config(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     })
     .transpose()
 }
@@ -2900,6 +2905,7 @@ fn load_code_bank(
     path.map(|path| {
         let bytes = crate::cli::read_guarded(path, crate::code_bank_session::MAX_BANK_BYTES)?;
         crate::code_bank_session::parse_bank_file(&bytes)
+            .map_err(|e| format!("{}: {e}", path.display()))
     })
     .transpose()
 }
@@ -2959,7 +2965,7 @@ pub fn run_script_session_with_files(
     let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
     let script_bytes = crate::cli::read_guarded(script, MAX_SCRIPT_BYTES)?;
     let script_sha = oa_sha256::sha256(&script_bytes);
-    let actions = parse_actions(&script_bytes)?;
+    let actions = parse_actions(&script_bytes).map_err(|e| format!("{}: {e}", script.display()))?;
     let (mut runner, model_sha, executable_sha) = init_runner_with_holds(
         output,
         model_source,
@@ -3750,6 +3756,19 @@ mod native_state_tests {
         poll_is_charged, present_now, usable_key_edge, MAX_NATIVE_POLLS,
         MAX_NATIVE_SESSION_SECONDS, MAX_RECORDS_PER_PRESENT,
     };
+
+    // REQ: OA-REG-016
+    #[test]
+    fn a_script_that_is_not_utf8_is_refused_naming_its_first_bad_line() {
+        assert_eq!(
+            crate::operator::parse_actions(b"NEXT\nNEXT\n\xFF\n\xC0\xAF\n").err(),
+            Some("script line 3 is not UTF-8".to_owned())
+        );
+        assert_eq!(
+            crate::operator::parse_actions(b"NEXT\nQUIT\xE2\x82").err(),
+            Some("script line 2 is not UTF-8".to_owned())
+        );
+    }
 
     // REQ: OA-REG-016
     #[test]

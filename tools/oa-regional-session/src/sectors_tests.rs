@@ -180,9 +180,14 @@ fn the_config_file_is_read_strictly_and_every_fault_names_its_line() {
         parse_config(&sized).unwrap_err(),
         "sector config is 65537 bytes, over the 65536 allowed"
     );
+    // The first line that is not UTF-8 is named; a later one does not change it.
     assert_eq!(
         parse_config(&[0xff]).unwrap_err(),
-        "sector config is not text"
+        "sector config line 1: not UTF-8"
+    );
+    assert_eq!(
+        parse_config(b"# note\nsector A\nposition \xC0\xAF\nsector \xFF\n").unwrap_err(),
+        "sector config line 3: not UTF-8"
     );
 }
 

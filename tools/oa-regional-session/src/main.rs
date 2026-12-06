@@ -187,7 +187,7 @@ fn arguments_from(
                 .map_err(CliError::Runtime)?;
                 crda = Some(
                     oa_regional_session::crda_session::parse_config(&bytes)
-                        .map_err(CliError::Runtime)?,
+                        .map_err(|e| CliError::Runtime(format!("{}: {e}", path.display())))?,
                 );
             }
             // The facility's beacon code bank (OA-FLT-065). A refusal names its line and stops the
@@ -201,7 +201,7 @@ fn arguments_from(
                 .map_err(CliError::Runtime)?;
                 code_bank = Some(
                     oa_regional_session::code_bank_session::parse_bank_file(&bytes)
-                        .map_err(CliError::Runtime)?,
+                        .map_err(|e| CliError::Runtime(format!("{}: {e}", path.display())))?,
                 );
             }
             Some("--performance") if execute && performance.is_none() => {
