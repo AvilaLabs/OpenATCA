@@ -111,17 +111,17 @@ use crate::registration::{
     reg_at_dissenter, reg_bias, reg_dissenters, reg_new_with, reg_note_birth, reg_offer,
     reg_predict, reg_residual, reg_sample, RegSample, RegState, Residual,
 };
-#[cfg(test)]
-use crate::shell::tracker::tracker_predict_if_altitude;
 use crate::shell::tracker::{
     check_advance_time, tracker_advance, tracker_clear_radars_split, tracker_end_key,
-    tracker_flush, tracker_has_key, tracker_is_confirmed, tracker_latch_radar_for_test,
-    tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_observed_ident,
-    tracker_predict_checked, tracker_predict_for_association,
-    tracker_predict_for_association_if_altitude, tracker_radar_latched, tracker_set_adsb_silent,
-    tracker_set_code_conflict, tracker_set_expected_interval, tracker_set_radars_split,
-    tracker_stats, tracker_update, Tracker,
+    tracker_flush, tracker_has_key, tracker_is_confirmed, tracker_live_iter, tracker_new,
+    tracker_note_radar_disagreement, tracker_observed_ident, tracker_predict_checked,
+    tracker_predict_for_association, tracker_predict_for_association_if_altitude,
+    tracker_radar_latched, tracker_set_adsb_silent, tracker_set_code_conflict,
+    tracker_set_expected_interval, tracker_set_radars_split, tracker_stats, tracker_update,
+    Tracker,
 };
+#[cfg(test)]
+use crate::shell::tracker::{tracker_latch_radar_for_test, tracker_predict_if_altitude};
 use crate::types::{
     output_clear, output_new, output_push, Measurement, OutRow, PredictError, TrackError,
     TrackOutput, TrackerConfig, TrackerStats, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT,

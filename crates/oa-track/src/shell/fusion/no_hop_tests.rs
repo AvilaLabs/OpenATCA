@@ -11,7 +11,7 @@
 use super::*;
 use crate::radar::NONE_CODE;
 use crate::types::{
-    output_len, to_e7, DEFAULT_CONFIG, M_HAS_VEL, M_RADAR_PLOT, NO_IDENT, O_IDENTITY_UNCONFIRMED,
+    output_len, to_e7, DEFAULT_CONFIG, M_HAS_VEL, NO_IDENT, O_IDENTITY_UNCONFIRMED,
 };
 
 const SITE: RadarSite = RadarSite {
@@ -592,7 +592,7 @@ fn an_ads_b_report_ends_the_run_of_mismatches_and_an_ended_key_starts_clean() {
     note_adsb(&mut f, &at(20_000.0, 0.0, 100 * S + silent, KEY, 0o4321));
     assert_eq!(f.keyinfo.get(&KEY).unwrap().code_mismatch, 0);
     let later = 100 * S + 2 * silent;
-    let mut g = |f: &mut Fusion, t: i64| {
+    let g = |f: &mut Fusion, t: i64| {
         let m = at(20_010.0, 0.0, t, KEY, NO_IDENT);
         let p = plot_at(20_010.0, 0.0, t, 0o1234);
         refuse_gated_pair(f, KEY, &p, &m, &pc(1_001.0), (100 * S + silent, SCAN, 0.0))
