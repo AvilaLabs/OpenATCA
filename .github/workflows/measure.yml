@@ -263,7 +263,10 @@ jobs:
           status=0
           # The 800x600 scope in a 1,920x1,080 frame, and the scope drawn at the size of a 3,840x2,160
           # display, which the console now does (OA-REG-089); its copy toward the screen is the larger.
-          for size in default 3840x2160; do
+          # The runner's CPU and whether it has the SHA extensions (the frame digests use them).
+          grep -m1 'model name' /proc/cpuinfo || true
+          if grep -q -m1 -w sha_ni /proc/cpuinfo; then echo 'cpu sha_ni yes'; else echo 'cpu sha_ni no'; fi
+          for size in default 1920x1080 2048x2048 3840x2160; do
             size_args=(--period-ms 500)
             # A cutoff at this size takes longer than 500 ms, and one that is late makes every command
             # after it wait, so the interval is one second, as the recorded hours step.
@@ -276,6 +279,7 @@ jobs:
                   --input-response "$RUNNER_TEMP/response-dir-$size-$aircraft-$run" "${size_args[@]}" \
                   --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 > "$out" || status=1
                 { echo "### $size, $aircraft aircraft, run $run"; echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+                echo "== $size $aircraft run $run"; grep -E '^(kind|query|refused|display-only|audited)[[:space:]]' "$out" || true
               done
             done
           done
