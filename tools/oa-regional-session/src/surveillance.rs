@@ -2,8 +2,8 @@
 //! the issue tick feeds both conflict alert and scope; intended routes never suppress CA.
 
 use crate::block_grid::{
-    BlockGrid, PlaceMask, BLOCK_GRID_TEXT_ENTRIES, BLOCK_KIND_LABEL, BLOCK_KIND_PLACED,
-    BLOCK_KIND_PRIORITY, BLOCK_KIND_SYMBOL,
+    BlockGrid, PlaceMask, TextScratch, BLOCK_GRID_TEXT_ENTRIES, BLOCK_KIND_LABEL,
+    BLOCK_KIND_PLACED, BLOCK_KIND_PRIORITY, BLOCK_KIND_SYMBOL,
 };
 use crate::block_marks::{flash_clock_ns, held_ownership_marks, scene_marks, SceneMarks};
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
@@ -577,6 +577,22 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         1,
         oa_scope_replay::store::store_reserved_bytes(&s.scope_rows),
         "BTreeMap of per-address columns: the columns' room, in bytes; node overhead not visible",
+    );
+    let text = &s.block_grid.text;
+    rows.vec(
+        RUNTIME,
+        "declutter priority text (BlockGrid.text)",
+        &text.priority,
+    );
+    rows.vec(
+        RUNTIME,
+        "declutter map text rows (BlockGrid.text)",
+        &text.map_rows,
+    );
+    rows.vec(
+        RUNTIME,
+        "declutter symbol boxes (BlockGrid.text)",
+        &text.symbol_boxes,
     );
     rows.vec(
         RUNTIME,
@@ -4831,9 +4847,10 @@ fn render_scope_frame(
         .checked_add(second_yield?)
         .ok_or("map label yield count overflow")?;
     map_labels_yielded = map_labels_yielded
-        .checked_add(yield_map_labels_against_appended_text(
+        .checked_add(yield_map_labels_against_appended_text_with(
             &mut s.scope.list,
             appended_text_start,
+            &mut s.block_grid.text,
         )?)
         .ok_or("map label yield count overflow")?;
     s.map_labels_yielded = map_labels_yielded;
@@ -5893,9 +5910,13 @@ struct BlockCounts {
     unplaced_marks: Vec<(i32, i32)>,
 }
 
-/// Starts a pass's counts from nothing, in the buffer the last frame's marks were kept in.
+/// Starts a pass's counts from nothing, in the buffer the last pass or frame kept its marks in.
 fn begin_counts(counts: &mut BlockCounts, grid: &mut BlockGrid) {
-    let mut marks = std::mem::take(&mut grid.spare_marks);
+    // A frame runs two passes on one set of counts: the second starts from the first's buffer.
+    let mut marks = std::mem::take(&mut counts.unplaced_marks);
+    if marks.capacity() < grid.spare_marks.capacity() {
+        std::mem::swap(&mut marks, &mut grid.spare_marks);
+    }
     marks.clear();
     *counts = BlockCounts {
         unplaced_marks: marks,
@@ -6758,6 +6779,7 @@ fn reduced_block(list: &DisplayList, group: &BlockGroup) -> Result<Option<Reduce
 /// Colliding map labels yield. Work is bounded by the profile's track cap and text-row limit.
 /// The rows of each block are the ones the traffic build recorded in `spans`, never found again by
 /// their position, so two blocks that sit one row pitch apart cannot take each other's rows.
+#[cfg(test)]
 fn collect_block_groups(
     list: &DisplayList,
     projection: &Projection,
@@ -6765,7 +6787,22 @@ fn collect_block_groups(
     symbol_only: &[u32],
     spans: &BlockSpans,
 ) -> Result<Vec<BlockGroup>, String> {
-    let mut groups = Vec::with_capacity(targets.addr.len());
+    let mut groups = Vec::new();
+    collect_block_groups_into(&mut groups, list, projection, targets, symbol_only, spans)?;
+    Ok(groups)
+}
+
+/// The data-block groups of the displayed targets, into `groups` (emptied first).
+fn collect_block_groups_into(
+    groups: &mut Vec<BlockGroup>,
+    list: &DisplayList,
+    projection: &Projection,
+    targets: &oa_display::core::traffic::TargetColumns<'_>,
+    symbol_only: &[u32],
+    spans: &BlockSpans,
+) -> Result<(), String> {
+    groups.clear();
+    groups.reserve(targets.addr.len());
     for (source, &address) in targets.addr.iter().enumerate() {
         let lat = *targets
             .lat_e7
@@ -6812,14 +6849,11 @@ fn collect_block_groups(
         });
     }
     groups.sort_unstable_by_key(|group| group.address);
-    Ok(groups)
+    Ok(())
 }
 
-fn refresh_block_groups(
-    list: &mut DisplayList,
-    groups: &[BlockGroup],
-) -> Result<Vec<BlockGroup>, String> {
-    let mut refreshed = Vec::with_capacity(groups.len());
+/// Re-measures each cached group against the list as it now is, in place.
+fn refresh_block_groups(list: &mut DisplayList, groups: &mut [BlockGroup]) -> Result<(), String> {
     for group in groups {
         let (start, end) = block_group_text_span(group)?;
         if start >= end || end > list.texts.x.len() || end - start > group.original_lengths.len() {
@@ -6856,12 +6890,9 @@ fn refresh_block_groups(
                 return Err("cached traffic block rows are inconsistent".into());
             }
         }
-        refreshed.push(BlockGroup {
-            original: block_bounds(list, start, end)?,
-            ..*group
-        });
+        group.original = block_bounds(list, start, end)?;
     }
-    Ok(refreshed)
+    Ok(())
 }
 
 fn restore_block_group_lengths(
@@ -6911,11 +6942,23 @@ fn text_row_bounds_for(list: &DisplayList, row: usize, text: &str) -> Result<Tex
     ))
 }
 
+/// [`collect_map_text_rows_into`] into a new vector.
+#[cfg(test)]
 fn collect_map_text_rows(list: &DisplayList) -> Result<Vec<(usize, TextBounds)>, String> {
+    let mut map_rows = Vec::new();
+    collect_map_text_rows_into(&mut map_rows, list)?;
+    Ok(map_rows)
+}
+
+/// The map text rows of `list` with their bounds, into `map_rows` (emptied first).
+fn collect_map_text_rows_into(
+    map_rows: &mut Vec<(usize, TextBounds)>,
+    list: &DisplayList,
+) -> Result<(), String> {
     if list.texts.x.len() > 100_000 || !display_list_columns_consistent(list) {
         return Err("scope text evidence budget exceeded".into());
     }
-    let mut map_rows = Vec::new();
+    map_rows.clear();
     for row in 0..list.texts.x.len() {
         let layer = *list.texts.layer.get(row).ok_or("missing text layer")?;
         if !map_text_layer(layer) || text_at(list, row).is_empty() {
@@ -6923,21 +6966,35 @@ fn collect_map_text_rows(list: &DisplayList) -> Result<Vec<(usize, TextBounds)>,
         }
         map_rows.push((row, text_row_bounds(list, row)?));
     }
-    Ok(map_rows)
+    Ok(())
 }
 
+/// [`collect_priority_text_bounds_into`] into a new vector.
+#[cfg(test)]
 fn collect_priority_text_bounds(
     list: &DisplayList,
     start: usize,
     keep_out: (usize, usize),
 ) -> Result<Vec<TextBounds>, String> {
+    let mut bounds = Vec::new();
+    collect_priority_text_bounds_into(&mut bounds, list, start, keep_out)?;
+    Ok(bounds)
+}
+
+/// The bounds of the higher-priority text rows of `list`, into `bounds` (emptied first).
+fn collect_priority_text_bounds_into(
+    bounds: &mut Vec<TextBounds>,
+    list: &DisplayList,
+    start: usize,
+    keep_out: (usize, usize),
+) -> Result<(), String> {
     if list.texts.x.len() > 100_000
         || start > list.texts.x.len()
         || !display_list_columns_consistent(list)
     {
         return Err("priority text evidence table is outside its bounded shape".into());
     }
-    let mut bounds = Vec::new();
+    bounds.clear();
     for row in 0..list.texts.x.len() {
         let layer = *list
             .texts
@@ -6957,7 +7014,7 @@ fn collect_priority_text_bounds(
         }
         bounds.push(text_row_bounds(list, row)?);
     }
-    Ok(bounds)
+    Ok(())
 }
 
 fn block_candidate_is_safe(
@@ -7191,16 +7248,28 @@ fn yield_map_labels_in_bounds(
 
 /// Yield only colliding map rows against newly appended higher-priority text. The appended range
 /// is bounded by the marker and status presenters; the full text table is scanned once.
+#[cfg(test)]
 fn yield_map_labels_against_appended_text(
     list: &mut DisplayList,
     appended_start: usize,
+) -> Result<usize, String> {
+    yield_map_labels_against_appended_text_with(list, appended_start, &mut TextScratch::default())
+}
+
+/// [`yield_map_labels_against_appended_text`] with its lists built in `scratch`.
+fn yield_map_labels_against_appended_text_with(
+    list: &mut DisplayList,
+    appended_start: usize,
+    scratch: &mut TextScratch,
 ) -> Result<usize, String> {
     let row_count = list.texts.x.len();
     if appended_start > row_count {
         return Err("appended text range starts after the display list".into());
     }
-    let mut map_rows = collect_map_text_rows(list)?;
-    let mut obstacles = Vec::new();
+    let map_rows = &mut scratch.map_rows;
+    collect_map_text_rows_into(map_rows, list)?;
+    let obstacles = &mut scratch.priority;
+    obstacles.clear();
     for row in 0..row_count {
         if text_at(list, row).is_empty() {
             continue;
@@ -7218,7 +7287,7 @@ fn yield_map_labels_against_appended_text(
             obstacles.push(text_row_bounds(list, row)?);
         }
     }
-    yield_map_labels_in_bounds(list, &mut map_rows, &obstacles)
+    yield_map_labels_in_bounds(list, map_rows, obstacles)
 }
 
 /// Where one group's block goes. The tests can run the exhaustive placement in its place.
@@ -7408,6 +7477,41 @@ fn block_size(group: &BlockGroup) -> (i32, i32) {
     )
 }
 
+/// What a declutter pass lays out against: the cached groups (taken from `cached_groups`, measured
+/// afresh when there are none and re-measured in place otherwise; a pass that fails leaves none) and
+/// the lists of `text`: the higher-priority text, the map labels and the symbols' boxes.
+fn load_declutter_lists(
+    list: &mut DisplayList,
+    pass: &BlockPass<'_>,
+    cached_groups: &mut Vec<BlockGroup>,
+    text: &mut TextScratch,
+) -> Result<Vec<BlockGroup>, String> {
+    let mut groups = std::mem::take(cached_groups);
+    if groups.is_empty() {
+        collect_block_groups_into(
+            &mut groups,
+            list,
+            pass.projection,
+            pass.targets,
+            pass.symbol_only,
+            pass.spans,
+        )?;
+    } else {
+        refresh_block_groups(list, &mut groups)?;
+    }
+    collect_priority_text_bounds_into(
+        &mut text.priority,
+        list,
+        pass.obstacle_start.unwrap_or(0),
+        pass.keep_out,
+    )?;
+    collect_map_text_rows_into(&mut text.map_rows, list)?;
+    text.symbol_boxes.clear();
+    text.symbol_boxes
+        .extend(groups.iter().map(|group| symbol_bounds(group.center)));
+    Ok(groups)
+}
+
 fn declutter_blocks(
     list: &mut DisplayList,
     pass: &BlockPass<'_>,
@@ -7416,21 +7520,18 @@ fn declutter_blocks(
     grid: &mut BlockGrid,
 ) -> Result<usize, String> {
     let projection = pass.projection;
-    let groups = if cached_groups.is_empty() {
-        collect_block_groups(list, projection, pass.targets, pass.symbol_only, pass.spans)?
-    } else {
-        refresh_block_groups(list, cached_groups)?
-    };
-    let priority_obstacles =
-        collect_priority_text_bounds(list, pass.obstacle_start.unwrap_or(0), pass.keep_out)?;
-    let mut map_rows = collect_map_text_rows(list)?;
+    let mut text = std::mem::take(&mut grid.text);
+    let mut groups = load_declutter_lists(list, pass, cached_groups, &mut text)?;
+    let priority_obstacles = &text.priority;
+    let map_rows = &mut text.map_rows;
+    #[cfg(test)]
     let symbols: Vec<_> = groups.iter().map(|group| group.center).collect();
-    let symbol_boxes: Vec<_> = symbols.iter().map(|&at| symbol_bounds(at)).collect();
+    let symbol_boxes = &text.symbol_boxes;
     grid.begin_keeping_symbols(projection.width, projection.height)?;
     for (id, &bounds) in priority_obstacles.iter().enumerate() {
         grid.insert(BLOCK_KIND_PRIORITY, id, bounds)?;
     }
-    let symbols_kept = grid.list_symbols(&symbol_boxes, projection.top_inset)?;
+    let symbols_kept = grid.list_symbols(symbol_boxes, projection.top_inset)?;
     for (id, &(_, bounds)) in map_rows.iter().enumerate() {
         grid.insert(BLOCK_KIND_LABEL, id, bounds)?;
     }
@@ -7445,21 +7546,21 @@ fn declutter_blocks(
     let mut masks = std::mem::take(&mut grid.spare_masks);
     masks.clear();
     masks.reserve(groups.len());
-    let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
     begin_counts(counts, grid);
     #[cfg(test)]
     let mut grid_dead_reused = 0usize;
-    for (index, group) in groups.into_iter().enumerate() {
+    for index in 0..groups.len() {
+        let group = *groups.get(index).ok_or("declutter group index")?;
         let taken_by;
         let choice = {
             let scene = GridScene {
                 probes: std::cell::Cell::new([0; 3]),
                 grid,
-                priority: &priority_obstacles,
+                priority: priority_obstacles,
                 placed: &placed,
-                symbols: &symbol_boxes,
-                labels: &map_rows,
+                symbols: symbol_boxes,
+                labels: map_rows,
                 #[cfg(test)]
                 centers: &symbols,
             };
@@ -7521,7 +7622,7 @@ fn declutter_blocks(
                 yielded = yielded
                     .checked_add(yield_map_labels_in_bounds(
                         list,
-                        &mut map_rows,
+                        map_rows,
                         std::slice::from_ref(&bounds),
                     )?)
                     .ok_or("map label yield count overflow")?;
@@ -7546,14 +7647,15 @@ fn declutter_blocks(
                 group.original
             }
         };
-        updated_groups.push(BlockGroup {
+        *groups.get_mut(index).ok_or("declutter group index")? = BlockGroup {
             original: updated,
             taken_by,
             ..group
-        });
+        };
     }
-    let updated_groups_len = updated_groups.len();
-    *cached_groups = updated_groups;
+    let updated_groups_len = groups.len();
+    *cached_groups = groups;
+    grid.text = text;
     grid.spare_placed = std::mem::replace(&mut grid.prev_placed, placed);
     grid.spare_masks = std::mem::replace(&mut grid.prev_masks, masks);
     pass_counts.groups = u32::try_from(updated_groups_len).unwrap_or(u32::MAX);
@@ -7880,8 +7982,11 @@ fn surveillance_present_controls_inner(
     let tail_mark = stage_clock::enter(Stage::ControlsTail);
     append_unplaced_marks(&mut s.scope.list, &counts)?;
     keep_marks(&mut counts, &mut s.block_grid);
-    let newly_yielded =
-        yield_map_labels_against_appended_text(&mut s.scope.list, priority_text_start)?;
+    let newly_yielded = yield_map_labels_against_appended_text_with(
+        &mut s.scope.list,
+        priority_text_start,
+        &mut s.block_grid.text,
+    )?;
     s.map_labels_yielded = s
         .map_labels_yielded
         .checked_add(traffic_yielded)
@@ -12423,6 +12528,68 @@ mod tests {
 
     // Derivation: the priority obstacles are the non-map text rows from the start row on, never
     // block-layer rows and, before the start, only the inhibition caption and the emergency word.
+    // The text lists a pass builds are refilled in place: stale rows of an earlier, larger list are
+    // gone, the room is the same, and the result is the one a new vector gives. Mutation killed:
+    // no clear in either collector, and the scratch's lists swapped.
+    // REQ: OA-REG-081
+    #[test]
+    fn the_text_lists_are_refilled_in_place_and_equal_a_new_one() {
+        use oa_display::core::list::{list_new, push_text, ListCaps};
+        use oa_display::core::traffic::LAYER_LEADER;
+        let build = |layers: &[u8]| {
+            let mut list = list_new(ListCaps {
+                lines: 0,
+                rects: 0,
+                circles: 0,
+                polylines: 0,
+                poly_vertices: 0,
+                texts: 8,
+                text_bytes: 64,
+            })
+            .expect("rows");
+            for (k, &layer) in layers.iter().enumerate() {
+                push_text(
+                    &mut list,
+                    (i32::try_from(k).unwrap() * 3200, 160),
+                    10,
+                    0,
+                    oa_display::core::palette::TEXT,
+                    layer,
+                    "ROW",
+                )
+                .expect("row");
+            }
+            list
+        };
+        let big = build(&[
+            LAYER_LEADER,
+            LAYER_TEXT,
+            LAYER_LEADER,
+            LAYER_TEXT,
+            LAYER_LEADER,
+            LAYER_TEXT,
+        ]);
+        let small = build(&[LAYER_TEXT, LAYER_LEADER]);
+        let mut scratch = TextScratch::default();
+        collect_priority_text_bounds_into(&mut scratch.priority, &big, 0, (0, 0)).unwrap();
+        collect_map_text_rows_into(&mut scratch.map_rows, &big).unwrap();
+        assert_eq!((scratch.priority.len(), scratch.map_rows.len()), (3, 3));
+        let (at_p, at_m) = (scratch.priority.as_ptr(), scratch.map_rows.as_ptr());
+        collect_priority_text_bounds_into(&mut scratch.priority, &small, 0, (0, 0)).unwrap();
+        collect_map_text_rows_into(&mut scratch.map_rows, &small).unwrap();
+        assert_eq!(
+            scratch.priority,
+            collect_priority_text_bounds(&small, 0, (0, 0)).unwrap()
+        );
+        assert_eq!(scratch.map_rows, collect_map_text_rows(&small).unwrap());
+        assert_eq!((scratch.priority.len(), scratch.map_rows.len()), (1, 1));
+        assert_eq!(
+            (scratch.priority.as_ptr(), scratch.map_rows.as_ptr()),
+            (at_p, at_m),
+            "the second list fits the room of the first"
+        );
+    }
+
     // The furniture range adds its rows whatever their layer and position: a block-layer row inside
     // the range and a leader-layer row before the start are both obstacles, and the rows next to
     // them (one before the range, one at its end) are not.
@@ -18138,13 +18305,24 @@ mod tests {
         };
         begin_counts(&mut counts, &mut grid);
         assert_eq!((counts.not_placed, counts.decluttered), (0, 0));
-        assert!(counts.unplaced_marks.is_empty() && grid.spare_marks.capacity() == 0);
+        assert!(counts.unplaced_marks.is_empty());
         assert_eq!(counts.unplaced_marks.as_ptr(), at);
         counts.unplaced_marks.push((3, 4));
         keep_marks(&mut counts, &mut grid);
         assert_eq!(grid.spare_marks, [(3, 4)]);
         assert_eq!(grid.spare_marks.as_ptr(), at);
         assert!(counts.unplaced_marks.is_empty());
+        // A second pass of the frame starts from the first pass's buffer, not from nothing.
+        grid.spare_marks = Vec::new();
+        let mut counts = BlockCounts {
+            unplaced_marks: Vec::with_capacity(8),
+            ..BlockCounts::default()
+        };
+        counts.unplaced_marks.push((7, 7));
+        let own = counts.unplaced_marks.as_ptr();
+        begin_counts(&mut counts, &mut grid);
+        assert!(counts.unplaced_marks.is_empty());
+        assert_eq!(counts.unplaced_marks.as_ptr(), own);
     }
 
     // REQ: OA-REG-061, OA-REG-064
