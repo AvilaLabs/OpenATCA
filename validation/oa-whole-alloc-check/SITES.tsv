@@ -3,23 +3,13 @@
 # A site's ceiling is its measured calls plus a quarter; a site not listed fails the check.
 # Remove or lower a line when a fix lands; never raise one without a recorded decision.
 (unattributed)	113
-oa_regional_session::block_marks::mark	55
-oa_regional_session::block_marks::scene_marks	13
 oa_regional_session::msaw_bridge::evaluate_cycle	27
 oa_regional_session::msaw_provider::qnh::Qnh::nearest_observation	2
 oa_regional_session::runtime::execute	63
-oa_regional_session::surveillance::append_msaw_markers	50
-oa_regional_session::surveillance::ca_identity	217
-oa_regional_session::surveillance::ca_list_row	300
 oa_regional_session::surveillance::capture_ca_logs	7
 oa_regional_session::surveillance::feed_statuses_with_track_period	25
 oa_regional_session::surveillance::measurement_times	13
-oa_regional_session::surveillance::msaw_list_row	33
 oa_regional_session::surveillance::prepare_current_frame_rows	25
-oa_regional_session::surveillance::render_ca_list_with	25
-oa_regional_session::surveillance::render_ca_overlay_and_list	25
-oa_regional_session::surveillance::render_ca_overlay_with	13
-oa_regional_session::surveillance::render_msaw_list_with	25
 oa_regional_session::surveillance::run_frame_products	50
 oa_regional_session::surveillance::scope_warnings	75
 oa_regional_session::surveillance::strip_notice_parts	100

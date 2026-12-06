@@ -548,41 +548,10 @@ const fn address_entry_bytes<V>() -> usize {
     core::mem::size_of::<u32>() + core::mem::size_of::<V>()
 }
 
-/// Reads the size of every buffer of the surveillance, for the scale tool's memory report. Read
-/// only; nothing in the session uses it. The scope's target set, scene index and scratch are
-/// private to their crates and come as address and length only.
-pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
+/// The rows of the buffers a frame refills in place: the declutter pass's text lists and masks, the
+/// callsigns, the block marks, and the lists' rows and text.
+fn frame_scratch_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
     use crate::scale_memory::RUNTIME;
-    tracker_memory_rows(s, rows);
-    let c = oa_ca::ca_buffers(&s.ca);
-    rows.vec(RUNTIME, "CA grid cell tables", c.lon_cells);
-    rows.vec(RUNTIME, "CA grid cell tables", c.first_cell);
-    rows.vec(RUNTIME, "CA grid cell tables", c.cos_edge);
-    rows.vec(RUNTIME, "CA per-track tables", c.scratch);
-    rows.vec(RUNTIME, "CA per-track tables", c.obs);
-    rows.vec(RUNTIME, "CA per-track tables", c.cos_lat);
-    rows.vec(RUNTIME, "CA per-track tables", c.tan_lat);
-    rows.vec(RUNTIME, "CA per-track tables", c.unit);
-    rows.vec(RUNTIME, "CA per-track tables", c.speed);
-    rows.vec(RUNTIME, "CA per-track tables", c.frames);
-    rows.vec(RUNTIME, "CA per-track tables", c.keys);
-    rows.vec(RUNTIME, "CA candidate pairs", c.cands);
-    rows.vec(RUNTIME, "CA open alerts", c.open);
-    rows.vec(RUNTIME, "CA altitude records", c.alt_prev);
-    rows.vec(RUNTIME, "CA altitude records", c.alt_next);
-    rows.vec(
-        RUNTIME,
-        "closed-alert log (AlertLog.items)",
-        &s.alerts.items,
-    );
-    rows.vec(RUNTIME, "altitude-loss event log", &s.events.items);
-    rows.lower_bound(
-        RUNTIME,
-        "scope row store (columns kept between frames)",
-        1,
-        oa_scope_replay::store::store_reserved_bytes(&s.scope_rows),
-        "BTreeMap of per-address columns: the columns' room, in bytes; node overhead not visible",
-    );
     let text = &s.block_grid.text;
     rows.vec(
         RUNTIME,
@@ -667,6 +636,44 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         "declutter unplaced marks (BlockGrid.spare_marks)",
         &s.block_grid.spare_marks,
     );
+}
+
+/// Reads the size of every buffer of the surveillance, for the scale tool's memory report. Read
+/// only; nothing in the session uses it. The scope's target set, scene index and scratch are
+/// private to their crates and come as address and length only.
+pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
+    use crate::scale_memory::RUNTIME;
+    tracker_memory_rows(s, rows);
+    let c = oa_ca::ca_buffers(&s.ca);
+    rows.vec(RUNTIME, "CA grid cell tables", c.lon_cells);
+    rows.vec(RUNTIME, "CA grid cell tables", c.first_cell);
+    rows.vec(RUNTIME, "CA grid cell tables", c.cos_edge);
+    rows.vec(RUNTIME, "CA per-track tables", c.scratch);
+    rows.vec(RUNTIME, "CA per-track tables", c.obs);
+    rows.vec(RUNTIME, "CA per-track tables", c.cos_lat);
+    rows.vec(RUNTIME, "CA per-track tables", c.tan_lat);
+    rows.vec(RUNTIME, "CA per-track tables", c.unit);
+    rows.vec(RUNTIME, "CA per-track tables", c.speed);
+    rows.vec(RUNTIME, "CA per-track tables", c.frames);
+    rows.vec(RUNTIME, "CA per-track tables", c.keys);
+    rows.vec(RUNTIME, "CA candidate pairs", c.cands);
+    rows.vec(RUNTIME, "CA open alerts", c.open);
+    rows.vec(RUNTIME, "CA altitude records", c.alt_prev);
+    rows.vec(RUNTIME, "CA altitude records", c.alt_next);
+    rows.vec(
+        RUNTIME,
+        "closed-alert log (AlertLog.items)",
+        &s.alerts.items,
+    );
+    rows.vec(RUNTIME, "altitude-loss event log", &s.events.items);
+    rows.lower_bound(
+        RUNTIME,
+        "scope row store (columns kept between frames)",
+        1,
+        oa_scope_replay::store::store_reserved_bytes(&s.scope_rows),
+        "BTreeMap of per-address columns: the columns' room, in bytes; node overhead not visible",
+    );
+    frame_scratch_rows(s, rows);
     rows.fixed(RUNTIME, "CA state table (StateTable, inline)", &s.states);
     rows.fixed(RUNTIME, "inhibit table (boxed)", &*s.inhibits);
     rows.fixed(RUNTIME, "ended alert controls (boxed)", &*s.ended_controls);
