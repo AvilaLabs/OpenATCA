@@ -126,6 +126,13 @@ pub enum SuaSchedule {
     },
 }
 
+/// Who gave a volume's schedule: the source's time code, or a controller's status for its area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuaBasis {
+    Source,
+    Controller,
+}
+
 /// One special-use volume with its altitude band (MSL feet) and schedule. A7.2: cold shell value.
 #[derive(Clone, Debug)]
 pub struct SuaVolume {
@@ -134,6 +141,35 @@ pub struct SuaVolume {
     pub floor_msl_ft: i32,
     pub ceiling_msl_ft: i32,
     pub schedule: SuaSchedule,
+    /// The area name the controllers' status is set under, when the designation can be one.
+    pub sua_id: Option<crate::sua::SuaId>,
+    pub basis: SuaBasis,
+}
+
+impl SuaVolume {
+    /// Takes the status a controller holds for the volume's area. Active is probed as active for
+    /// the whole horizon (no end time is known), inactive is not probed, unknown is probed and
+    /// marked schedule unknown. `set` is false for the status the area started with, which keeps
+    /// the source as the basis.
+    pub fn take_status(&mut self, status: crate::sua::SuaStatus, set: bool) {
+        self.schedule = match status {
+            crate::sua::SuaStatus::Active => SuaSchedule::Continuous,
+            crate::sua::SuaStatus::Inactive => SuaSchedule::Inactive,
+            crate::sua::SuaStatus::Unknown => SuaSchedule::Unknown,
+        };
+        self.basis = if set {
+            SuaBasis::Controller
+        } else {
+            SuaBasis::Source
+        };
+    }
+}
+
+/// A volume the cycle probed as active and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuaJudgedActive {
+    pub designation: String,
+    pub basis: SuaBasis,
 }
 
 /// Model boundaries that did not become volumes, counted so the gap is never silent.
@@ -278,6 +314,8 @@ pub struct ProbeCycle {
     pub sua_prefiltered: u32,
     pub sua_refused: SuaRefusalCounts,
     pub sua_not_loaded: SuaNotLoaded,
+    /// The volumes probed as active this cycle, with who made them so.
+    pub sua_active: Vec<SuaJudgedActive>,
     pub aircraft: Vec<ProbeAircraft>,
 }
 
@@ -1044,6 +1082,19 @@ pub(crate) fn probe_cycle(
         sua_prefiltered: 0,
         sua_refused: SuaRefusalCounts::default(),
         sua_not_loaded,
+        sua_active: volumes
+            .iter()
+            .filter(|volume| {
+                matches!(
+                    volume.schedule,
+                    SuaSchedule::Continuous | SuaSchedule::Window { .. }
+                )
+            })
+            .map(|volume| SuaJudgedActive {
+                designation: volume.designation.clone(),
+                basis: volume.basis,
+            })
+            .collect(),
         aircraft: Vec::with_capacity(flights.len()),
     };
     sample_flights(&mut cycle, flights, volumes, workspace);
@@ -1181,6 +1232,8 @@ pub fn sua_volumes_from_model(model: &Model) -> SuaLoad {
             floor_msl_ft: floor,
             ceiling_msl_ft: ceiling,
             schedule,
+            sua_id: crate::sua::model_id(model, row),
+            basis: SuaBasis::Source,
         });
     }
     load
@@ -2396,6 +2449,8 @@ mod tests {
             floor_msl_ft: 9_000,
             ceiling_msl_ft: 11_000,
             schedule,
+            sua_id: None,
+            basis: SuaBasis::Source,
         }
     }
 
@@ -3755,5 +3810,78 @@ mod tests {
         // The pair's 41 samples hold 37 skipped segments: 4 solved at 4 units and 37 at 1.
         assert_eq!(saved, 37 * (SOLVE_UNITS - SKIPPED_UNITS));
         assert_eq!(first.work_charged, 4 * SOLVE_UNITS + 37 * SKIPPED_UNITS);
+    }
+
+    // Derivation: a status a controller set is Continuous, Inactive or Unknown with the
+    // controller as its basis; the status an area started with keeps the source as its basis; and
+    // the cycle lists the volumes probed as active (continuous or windowed) in table order, each
+    // with its basis, and no inactive or unknown one.
+    // REQ: OA-DSP-136
+    #[test]
+    fn a_taken_status_is_the_schedule_and_the_cycle_lists_what_it_judged_active() {
+        use crate::sua::SuaStatus;
+        let mut volume = volume_of(crossing_area(), SuaSchedule::Unknown);
+        for (status, set, schedule, basis) in [
+            (
+                SuaStatus::Active,
+                true,
+                SuaSchedule::Continuous,
+                SuaBasis::Controller,
+            ),
+            (
+                SuaStatus::Inactive,
+                true,
+                SuaSchedule::Inactive,
+                SuaBasis::Controller,
+            ),
+            (
+                SuaStatus::Unknown,
+                true,
+                SuaSchedule::Unknown,
+                SuaBasis::Controller,
+            ),
+            (
+                SuaStatus::Active,
+                false,
+                SuaSchedule::Continuous,
+                SuaBasis::Source,
+            ),
+        ] {
+            volume.take_status(status, set);
+            assert_eq!((volume.schedule, volume.basis), (schedule, basis));
+        }
+        let named = |name: &str, schedule, basis| SuaVolume {
+            designation: name.into(),
+            basis,
+            ..volume_of(crossing_area(), schedule)
+        };
+        let volumes = [
+            named("R-A", SuaSchedule::Continuous, SuaBasis::Source),
+            named("R-B", SuaSchedule::Inactive, SuaBasis::Controller),
+            named("R-C", SuaSchedule::Unknown, SuaBasis::Source),
+            named("R-D", SuaSchedule::Continuous, SuaBasis::Controller),
+            named(
+                "R-E",
+                SuaSchedule::Window {
+                    start_ms: 0,
+                    end_ms: 1,
+                },
+                SuaBasis::Source,
+            ),
+        ];
+        let cycle = cycle_of(&[], 4, &volumes);
+        let listed: Vec<(&str, SuaBasis)> = cycle
+            .sua_active
+            .iter()
+            .map(|a| (a.designation.as_str(), a.basis))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("R-A", SuaBasis::Source),
+                ("R-D", SuaBasis::Controller),
+                ("R-E", SuaBasis::Source)
+            ]
+        );
     }
 }

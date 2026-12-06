@@ -6,8 +6,8 @@ use oa_airspace::core::geom::build_area_e7;
 use oa_flight::trajectory::{great_circle_m, Place};
 use oa_regional_session::cli::synthetic_model;
 use oa_regional_session::probe_cycle::{
-    AlertStatus, NotProbed, ProbeAircraft, ProbeCycle, ProbeState, ProbeTarget, SuaNotLoaded,
-    SuaSchedule, SuaVolume, MAX_PROBE_SUA_VOLUMES, PROBE_CYCLE_FRAMES,
+    AlertStatus, NotProbed, ProbeAircraft, ProbeCycle, ProbeState, ProbeTarget, SuaBasis,
+    SuaNotLoaded, SuaSchedule, SuaVolume, MAX_PROBE_SUA_VOLUMES, PROBE_CYCLE_FRAMES,
     PROBE_DEVELOPMENT_HORIZONTAL_M, PROBE_DEVELOPMENT_VERTICAL_FT,
 };
 use oa_regional_session::runtime::{
@@ -244,6 +244,8 @@ fn volume(schedule: SuaSchedule) -> SuaVolume {
         floor_msl_ft: 9_000,
         ceiling_msl_ft: 11_000,
         schedule,
+        sua_id: None,
+        basis: SuaBasis::Source,
     }
 }
 
@@ -725,4 +727,174 @@ fn an_unloaded_special_use_volume_reaches_the_safety_banner_text() {
     regional_set_sua_volumes(&mut engine, vec![volume(SuaSchedule::Inactive)]).unwrap();
     let frames = run(&mut engine, &[east_flight(1, 41.0, -87.0)], 5);
     assert!(banner_notices(&frames[4]).is_empty());
+}
+
+/// The synthetic adaptation with one part-time restricted area `R-100` in two volumes: the square the
+/// flights above cross, 9,000 to 11,000 ft, and the band above it with two corners and no complete
+/// outline.
+fn runtime_with_part_time_area() -> RegionalRuntime {
+    use oa_airspace::core::model as md;
+    let mut model = synthetic_model().unwrap();
+    let name = md::StrIx::new(u32::try_from(model.strings.offsets.len() - 1).unwrap());
+    model.strings.text.push_str("100");
+    model
+        .strings
+        .offsets
+        .push(u32::try_from(model.strings.text.len()).unwrap());
+    let corners: [&[(i32, i32)]; 2] = [
+        &[
+            (409_000_000, -865_000_000),
+            (409_000_000, -863_000_000),
+            (411_000_000, -863_000_000),
+            (411_000_000, -865_000_000),
+        ],
+        &[(409_000_000, -866_000_000), (411_000_000, -865_000_000)],
+    ];
+    for (index, ring) in corners.iter().enumerate() {
+        // The volumes share a designation and differ by name, so their keys are distinct.
+        let volume_name = md::StrIx::new(u32::try_from(model.strings.offsets.len() - 1).unwrap());
+        model.strings.text.push_str(&format!("VOLUME {index}"));
+        model
+            .strings
+            .offsets
+            .push(u32::try_from(model.strings.text.len()).unwrap());
+        let first = u32::try_from(model.segments.via.len()).unwrap();
+        for (lat, lon) in *ring {
+            model.segments.via.push(md::via::GEODESIC);
+            model.segments.lat.push(*lat);
+            model.segments.lon.push(*lon);
+            model.segments.arc_lat.push(md::POS_NONE);
+            model.segments.arc_lon.push(md::POS_NONE);
+            model.segments.radius_m.push(0);
+            model.segments.bearing_cdeg.push(md::NONE_U16);
+        }
+        let b = &mut model.boundaries;
+        b.source.push(md::boundary_source::CIFP_UR);
+        b.stratum.push(md::stratum::SUA_RESTRICTED);
+        b.edge_interp.push(0);
+        b.multiple.push(0);
+        b.facility.push(name);
+        b.name.push(volume_name);
+        // The rows are in key order: the second volume is the next band up.
+        b.floor_ft
+            .push(9_000 + 2_000 * i32::try_from(index).unwrap());
+        b.ceiling_ft
+            .push(11_000 + 2_000 * i32::try_from(index).unwrap());
+        b.vertices.push(md::Span {
+            start: md::VertexIx::new(0),
+            len: 0,
+        });
+        b.segs.push(md::Span {
+            start: md::SegIx::new(first),
+            len: u32::try_from(ring.len()).unwrap(),
+        });
+        md::bit_push(&mut b.floor_agl, false);
+        md::bit_push(&mut b.ceiling_agl, false);
+        b.time_code.push(md::time_code::PART_TIME);
+        b.level.push(md::level::LOW);
+        md::bit_push(&mut b.incomplete, index == 1);
+    }
+    let bytes = oa_airspace::core::snapshot::encode(&model).unwrap();
+    regional_new(
+        model,
+        oa_sha256::sha256(&bytes),
+        *b"ZAU1",
+        SurveillanceConfig {
+            centre_lat_e7: 410000000,
+            centre_lon_e7: -860000000,
+            range_nm: 180.0,
+        },
+    )
+    .unwrap()
+}
+
+// Derivation: the controller's status for an area is the probe's schedule for its volumes. A
+// part-time area is unknown at the start, so the flight's entry is reported as schedule unknown
+// and no volume is listed as judged active; ACTIVE lists the volume as judged active on the
+// controller's word and the entry becomes a prediction; INACTIVE removes the volume from the
+// probe, counts it inactive and gives the flight no alert. The command's receipt says the area
+// has one volume with no outline, which is the volume the probe could not load.
+// REQ: OA-DSP-136, OA-REG-073
+#[test]
+fn the_controllers_status_for_an_area_is_the_probes_schedule_and_the_probe_says_why() {
+    use oa_regional_session::alert_control::AlertControlAudit;
+    use oa_regional_session::probe_cycle::SuaJudgedActive;
+    use oa_regional_session::runtime::{
+        regional_enable_sua, regional_set_entry_audit, regional_sua,
+    };
+    use oa_regional_session::sua::{
+        parse_file, parse_id, receipt_line, SuaCommand, SuaRequest, SuaStatus,
+    };
+
+    let dir = std::env::temp_dir().join(format!("oa-sua-probe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let flight = east_flight(1, 41.0, -87.0);
+    let mut engine = runtime_with_part_time_area();
+    regional_enable_sua(&mut engine, &parse_file(b"ALL\n").unwrap()).unwrap();
+    regional_set_entry_audit(
+        &mut engine,
+        AlertControlAudit {
+            audit_log: dir.join("entry-audit.log"),
+            checkpoint: oa_audit_core::genesis(),
+            registry: oa_regional_session::entry_audit::local_unit_registry().unwrap(),
+        },
+    );
+    let mut feed = Feed::new(&[flight]);
+    let mut second = 0;
+    let mut advance = |engine: &mut RegionalRuntime, frames: i64| {
+        let mut last = None;
+        for _ in 0..frames {
+            second += 1;
+            last = Some(regional_step(engine, &feed.batch(second)).unwrap());
+        }
+        last.unwrap()
+    };
+    let command = |status| SuaCommand {
+        principal: 1,
+        time_ns: 100 * SECOND,
+        request: SuaRequest {
+            id: parse_id("R-100").unwrap(),
+            status,
+        },
+    };
+
+    // At the start the area is unknown: the entry is reported, marked schedule unknown.
+    let frame = advance(&mut engine, 5);
+    let cycle = frame.conflict_probe.as_ref().expect("a probe cycle");
+    assert_eq!((cycle.sua_volumes, cycle.sua_inactive), (1, 0));
+    assert_eq!(cycle.sua_not_loaded.no_outline, 1);
+    assert!(cycle.sua_active.is_empty());
+    let alerts = &row(cycle, flight.address).alerts;
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].status, AlertStatus::ScheduleUnknown);
+
+    // The controller sets it active: the receipt names the volume with no outline.
+    let receipt = regional_sua(&mut engine, &command(SuaStatus::Active)).unwrap();
+    assert_eq!(receipt.volumes_left_out, 1);
+    assert_eq!(
+        receipt_line(1, &receipt),
+        "SUA UNIT 1 R-100 ACTIVE (WAS UNKNOWN) AUDIT 1 NO OUTLINE 1"
+    );
+    let frame = advance(&mut engine, 5);
+    let cycle = frame.conflict_probe.as_ref().expect("a probe cycle");
+    assert_eq!(
+        cycle.sua_active,
+        [SuaJudgedActive {
+            designation: "100".into(),
+            basis: SuaBasis::Controller
+        }]
+    );
+    let alerts = &row(cycle, flight.address).alerts;
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].status, AlertStatus::Predicted);
+
+    // The controller sets it inactive: the volume is not probed and the flight has no alert.
+    regional_sua(&mut engine, &command(SuaStatus::Inactive)).unwrap();
+    let frame = advance(&mut engine, 5);
+    let cycle = frame.conflict_probe.as_ref().expect("a probe cycle");
+    assert!(cycle.sua_active.is_empty());
+    assert_eq!(cycle.sua_inactive, 1);
+    assert!(row(cycle, flight.address).alerts.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

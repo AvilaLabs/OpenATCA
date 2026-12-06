@@ -257,7 +257,7 @@ fn type_letter(s: u8) -> Option<u8> {
 }
 
 /// The area name of a model boundary row, when its designation can be one.
-fn model_id(model: &Model, row: usize) -> Option<SuaId> {
+pub(crate) fn model_id(model: &Model, row: usize) -> Option<SuaId> {
     let b = &model.boundaries;
     let letter = type_letter(*b.stratum.get(row)?)?;
     let designation = str_or_empty(&model.strings, *b.facility.get(row)?);
@@ -434,6 +434,8 @@ pub struct SuaReceipt {
     pub id: SuaId,
     pub before: SuaStatus,
     pub after: SuaStatus,
+    /// Volumes of the area left out of the drawing and the probe: no complete outline.
+    pub volumes_left_out: u32,
 }
 
 /// A command refused and why.
@@ -454,13 +456,17 @@ fn refuse(reason: impl Into<String>) -> SuaRefusal {
 
 /// What the console says of a taken command.
 pub fn receipt_line(unit: u32, receipt: &SuaReceipt) -> String {
-    format!(
+    let mut line = format!(
         "SUA UNIT {unit} {} {} (WAS {}) AUDIT {}",
         id_text(&receipt.id),
         receipt.after.word(),
         receipt.before.word(),
         receipt.audit_sequence
-    )
+    );
+    if receipt.volumes_left_out > 0 {
+        let _ = write!(line, " NO OUTLINE {}", receipt.volumes_left_out);
+    }
+    line
 }
 
 fn audit_event(
@@ -555,6 +561,7 @@ pub(crate) fn run(
                     id: cmd.request.id,
                     before,
                     after: cmd.request.status,
+                    volumes_left_out: 0,
                 }),
                 Err(reason) => Err(SuaRefusal {
                     reason,

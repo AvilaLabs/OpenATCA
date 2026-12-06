@@ -1313,6 +1313,12 @@ frame of their feed has been fed (as the ADS-B table is).
   - **File.** Plain text of at most 4,096 bytes: `ALL` carries every area of the model, a name carries that area, and
     a status word after the name starts it so; `#` starts a comment. A name the model lacks, a bad name, a bad status
     word, a file that names no area and a file over its bound each stop the start naming the line.
+  - **Conflict probe.** The probe takes each area's status as its schedule: active is judged for the whole look-ahead
+    (no end is known), inactive is not probed and is counted, unknown is probed and marked schedule unknown. The
+    status the controller set takes the place of the one the model gave, and the cycle lists each area it judged as
+    active with its basis, `controller` (set by a command or named in the area file) or `source` (the model's
+    continuous time code), so the record stays the controller's and the probe says why. Only the area's volumes that
+    have an outline are probed; the command's receipt line ends `NO OUTLINE n` when volumes were left out.
   - **Record.** Every command, taken or refused, is one `SUA-V1` controller-entry record, appended before the status
     changes; a command whose record cannot be appended changes nothing. An area the run does not carry, and a run with no
     file, are refused and the refusal is recorded. The log carries the command (input record 33) and the file's SHA-256
