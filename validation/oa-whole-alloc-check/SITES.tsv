@@ -1,19 +1,33 @@
-# Allocating sites of the whole-session count at 500 aircraft, 40 warm-up and 20 measured seconds.
+# Allocating sites of the whole-session count at 2,000 aircraft, 40 warm-up and 10 measured seconds,
+# a load that holds conflict alerts and terrain warnings in every measured second.
 # A site's ceiling is its measured calls plus a quarter; a site not listed fails the check.
 # Remove or lower a line when a fix lands; never raise one without a recorded decision.
-(unattributed)	175
-oa_regional_session::msaw_bridge::evaluate_cycle	25
-oa_regional_session::runtime::execute	125
-oa_regional_session::surveillance::collect_block_groups	25
-oa_regional_session::surveillance::collect_map_text_rows	25
-oa_regional_session::surveillance::collect_priority_text_bounds	125
-oa_regional_session::surveillance::declutter_blocks	352
-oa_regional_session::surveillance::feed_statuses_with_track_period	50
-oa_regional_session::surveillance::measurement_times	25
-oa_regional_session::surveillance::prepare_current_frame_rows	50
-oa_regional_session::surveillance::refresh_block_groups	50
-oa_regional_session::surveillance::run_frame_products	25
-oa_regional_session::surveillance::scope_warnings	150
-oa_regional_session::surveillance::strip_notice_parts	200
-oa_regional_session::surveillance::surveillance_current_warnings	50
-oa_regional_session::surveillance::yield_map_labels_against_appended_text	50
+(unattributed)	113
+oa_regional_session::block_marks::mark	55
+oa_regional_session::block_marks::scene_marks	13
+oa_regional_session::msaw_bridge::evaluate_cycle	27
+oa_regional_session::msaw_provider::qnh::Qnh::nearest_observation	2
+oa_regional_session::runtime::execute	63
+oa_regional_session::surveillance::append_msaw_markers	50
+oa_regional_session::surveillance::ca_identity	217
+oa_regional_session::surveillance::ca_list_row	300
+oa_regional_session::surveillance::capture_ca_logs	7
+oa_regional_session::surveillance::collect_block_groups	13
+oa_regional_session::surveillance::collect_map_text_rows	13
+oa_regional_session::surveillance::collect_priority_text_bounds	138
+oa_regional_session::surveillance::declutter_blocks	200
+oa_regional_session::surveillance::feed_statuses_with_track_period	25
+oa_regional_session::surveillance::measurement_times	13
+oa_regional_session::surveillance::msaw_list_row	33
+oa_regional_session::surveillance::prepare_current_frame_rows	25
+oa_regional_session::surveillance::refresh_block_groups	25
+oa_regional_session::surveillance::render_ca_list_with	25
+oa_regional_session::surveillance::render_ca_overlay_and_list	25
+oa_regional_session::surveillance::render_ca_overlay_with	13
+oa_regional_session::surveillance::render_msaw_list_with	25
+oa_regional_session::surveillance::run_frame_products	50
+oa_regional_session::surveillance::scope_warnings	75
+oa_regional_session::surveillance::strip_notice_parts	100
+oa_regional_session::surveillance::surveillance_current_warnings	25
+oa_regional_session::surveillance::surveillance_finish_with_policy	25
+oa_regional_session::surveillance::yield_map_labels_against_appended_text	100

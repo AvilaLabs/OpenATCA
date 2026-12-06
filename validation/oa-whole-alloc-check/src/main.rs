@@ -92,6 +92,25 @@ struct Run {
     /// The hash of every frame's own hash in order, folded on the stack: equal before and after
     /// a change when the frames are the same.
     digest: [u8; 32],
+    /// The fewest and most open conflict alerts and open terrain warnings in a measured frame.
+    ca_open: (u64, u64),
+    msaw_open: (u64, u64),
+}
+
+/// A low end of a range, 0 when no frame was seen.
+fn seen(low: u64) -> u64 {
+    if low == u64::MAX {
+        0
+    } else {
+        low
+    }
+}
+
+/// Widens `range` to hold `value`; `u64::MAX` as the low end is "none seen yet".
+fn widen(range: &mut (u64, u64), value: usize) {
+    let value = value as u64;
+    range.0 = range.0.min(value);
+    range.1 = range.1.max(value);
 }
 
 /// Folds one frame's hash into the run's, without allocating.
@@ -117,6 +136,8 @@ fn run_synthetic(args: &Args, aircraft: usize) -> Result<Run, String> {
     let mut run = Run {
         per_second: Vec::with_capacity(args.seconds as usize + 1),
         digest: [0; 32],
+        ca_open: (u64::MAX, 0),
+        msaw_open: (u64::MAX, 0),
     };
     allocator::reset();
     for second in 1..=args.warmup + args.seconds {
@@ -138,6 +159,11 @@ fn run_synthetic(args: &Args, aircraft: usize) -> Result<Run, String> {
             };
             let frame = regional_step(&mut runtime, &batch)?;
             fold(&mut run.digest, &frame.surveillance.frame_sha256);
+            if measured {
+                widen(&mut run.ca_open, frame.surveillance.ca_open.len());
+                let terrain = frame.surveillance.msaw.as_ref().map_or(0, |m| m.open.len());
+                widen(&mut run.msaw_open, terrain);
+            }
             Ok(())
         });
         let after = allocator::counts();
@@ -160,6 +186,8 @@ fn run_clip(args: &Args, clip: &PathBuf) -> Result<Run, String> {
     let mut run = Run {
         per_second: Vec::with_capacity(args.seconds as usize + 4),
         digest: [0; 32],
+        ca_open: (u64::MAX, 0),
+        msaw_open: (u64::MAX, 0),
     };
     allocator::reset();
     let inputs = [StreamInput {
@@ -273,7 +301,7 @@ fn main() -> ExitCode {
     let (fmin, fmax) = stat(&frees);
     let digest: String = run.digest.iter().map(|b| format!("{b:02x}")).collect();
     println!(
-        "{{\"status\":\"{status}\",\"mode\":\"{}\",\"seconds\":{},\"warmup\":{},\"allocs\":{},\"reallocs\":{},\"frees\":{},\"bytes\":{},\"sites\":{},\"lost_sites\":{},\"allocs_per_second_min\":{amin},\"allocs_per_second_max\":{amax},\"frees_per_second_min\":{fmin},\"frees_per_second_max\":{fmax},\"digest\":\"{digest}\",\"exe_base\":\"{base:#x}\"}}",
+        "{{\"status\":\"{status}\",\"mode\":\"{}\",\"seconds\":{},\"warmup\":{},\"allocs\":{},\"reallocs\":{},\"frees\":{},\"bytes\":{},\"sites\":{},\"lost_sites\":{},\"allocs_per_second_min\":{amin},\"allocs_per_second_max\":{amax},\"frees_per_second_min\":{fmin},\"frees_per_second_max\":{fmax},\"ca_open_min\":{},\"ca_open_max\":{},\"msaw_open_min\":{},\"msaw_open_max\":{},\"digest\":\"{digest}\",\"exe_base\":\"{base:#x}\"}}",
         if args.synthetic.is_some() { "synthetic" } else { "clip" },
         run.per_second.len(),
         args.warmup,
@@ -283,6 +311,10 @@ fn main() -> ExitCode {
         window.bytes,
         window.sites.len(),
         window.lost_sites,
+        seen(run.ca_open.0),
+        run.ca_open.1,
+        seen(run.msaw_open.0),
+        run.msaw_open.1,
     );
     for site in &window.sites {
         let frames: Vec<String> = site
