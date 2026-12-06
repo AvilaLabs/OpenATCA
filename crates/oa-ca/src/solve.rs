@@ -264,11 +264,11 @@ pub fn rate_bound(
 /// The least half-width of the interval round a reported vertical rate, feet per minute
 /// (OA-CA-065). Ours, not a standard's: above the rate noise of the reports (their rate is read in
 /// steps of 64 ft/min) and the changes of rate within the 10 s a report may be old.
-pub const RATE_INTERVAL_FLOOR_FPM: f64 = 1_000.0;
+pub const RATE_INTERVAL_FLOOR_FPM: f64 = 1_500.0;
 
 /// The half-width of the interval round a reported vertical rate, as a fraction of the rate
 /// (OA-CA-065). Ours: where the two terms meet is 4,000 ft/min.
-pub const RATE_INTERVAL_FRACTION: f64 = 0.25;
+pub const RATE_INTERVAL_FRACTION: f64 = 0.5;
 
 /// The step of [`CaTrack::report_rate_q4`], feet per minute.
 pub const REPORT_RATE_STEP_FPM: f64 = 4.0;
