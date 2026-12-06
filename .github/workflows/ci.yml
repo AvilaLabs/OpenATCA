@@ -608,14 +608,16 @@ jobs:
           # The 800x600 scope in a 1,920x1,080 frame, and the scope drawn at the size of a 3,840x2,160
           # display, which the console now does (OA-REG-089); its copy toward the screen is the larger.
           for size in default 3840x2160; do
-            size_args=()
-            if [[ "$size" != default ]]; then size_args=(--size "$size"); fi
+            size_args=(--period-ms 500)
+            # A cutoff at this size takes longer than 500 ms, and one that is late makes every command
+            # after it wait, so the interval is one second, as the recorded hours step.
+            if [[ "$size" != default ]]; then size_args=(--size "$size" --period-ms 1000); fi
             for aircraft in 5000 10000; do
               for run in 1; do
                 out="$RUNNER_TEMP/response-$size-$aircraft-$run.txt"
                 # The hold limits are the console's inputs and do not change what is timed.
                 target/release/regional-scale-load --variant conus --aircraft "$aircraft" --warmup 30 --seconds 240 \
-                  --period-ms 500 --input-response "$RUNNER_TEMP/response-dir-$size-$aircraft-$run" "${size_args[@]}" \
+                  --input-response "$RUNNER_TEMP/response-dir-$size-$aircraft-$run" "${size_args[@]}" \
                   --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 > "$out" || status=1
                 { echo "### $size, $aircraft aircraft, run $run"; echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
               done
