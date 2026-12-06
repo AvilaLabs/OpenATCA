@@ -2216,10 +2216,8 @@ fn time_obs_for(
 ) -> Option<TimeObs> {
     let (g, st) = (f.geoms.get(radar)?, f.reg.get(radar)?);
     let (full, _, _) = tracker_predict_checked(&f.tracker, key, t_ns).ok()?;
+    // A velocity that is not finite makes the observation not finite, and it is refused there.
     let vel = [f64::from(full.vel_east_mps), f64::from(full.vel_north_mps)];
-    if !(vel[0].is_finite() && vel[1].is_finite()) {
-        return None;
-    }
     reg_time_obs(
         g,
         z,

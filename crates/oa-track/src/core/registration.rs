@@ -2788,6 +2788,67 @@ mod tests {
         r
     }
 
+    /// The time observation of a plot with the given residual, for a reference flying east.
+    fn obs_of(z: Residual, vel: [f64; 2]) -> Option<TimeObs> {
+        let g = radar_geom(&SITE);
+        reg_time_obs(&g, &z, 41.5, -87.0, 9_000.0, vel, 0.0)
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn a_time_observation_is_refused_unless_every_part_of_it_is_finite_and_positive() {
+        let good = Residual {
+            range_m: 10.0,
+            var_range_m2: 25.0,
+            az_deg: 0.01,
+            var_az_deg2: 0.0025,
+        };
+        assert!(obs_of(good, [100.0, 0.0]).is_some());
+        let bad = |f: &dyn Fn(&mut Residual)| {
+            let mut z = good;
+            f(&mut z);
+            obs_of(z, [100.0, 0.0])
+        };
+        assert!(bad(&|z| z.range_m = f64::NAN).is_none());
+        assert!(bad(&|z| z.az_deg = f64::NAN).is_none());
+        assert!(bad(&|z| z.var_range_m2 = f64::INFINITY).is_none());
+        assert!(bad(&|z| z.var_az_deg2 = f64::INFINITY).is_none());
+        assert!(bad(&|z| z.var_range_m2 = 0.0).is_none());
+        assert!(bad(&|z| z.var_az_deg2 = 0.0).is_none());
+        assert!(obs_of(good, [f64::NAN, 100.0]).is_none());
+        assert!(obs_of(good, [100.0, f64::INFINITY]).is_none());
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn a_fit_that_is_not_positive_definite_or_not_finite_is_refused() {
+        let mut r = reg_new();
+        r.ls[4] = -1000.0;
+        assert!(time_fit(&r).is_none());
+        let mut r = reg_new();
+        r.ls[4] = f64::INFINITY;
+        assert!(time_fit(&r).is_none());
+        let mut r = reg_new();
+        r.ls[7] = f64::NAN;
+        assert!(time_fit(&r).is_none());
+        assert!(time_fit(&reg_new()).is_some());
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn an_observation_older_than_the_newest_neither_moves_the_fit_clock_nor_decays_it() {
+        let mut r = reg_new();
+        let o = obs(1.0, 0.0, 50.0, 0.0);
+        reg_time_offer(&mut r, 100 * NS_PER_S, &o);
+        assert_eq!(r.ls_t_ns, 100 * NS_PER_S);
+        let w = r.ls[0];
+        reg_time_offer(&mut r, 50 * NS_PER_S, &o);
+        assert_eq!(r.ls_t_ns, 100 * NS_PER_S, "the clock stays at the newest");
+        assert_eq!(r.ls[0], 2.0 * w, "an older one is added undecayed");
+        reg_time_offer(&mut r, 110 * NS_PER_S, &o);
+        assert_eq!(r.ls_t_ns, 110 * NS_PER_S);
+    }
+
     /// A fit asking for `l` seconds with the range and azimuth estimates holding a bias.
     fn settling(l: f64, n: f64) -> RegState {
         let mut r = time_fit_of(63.75, l, n);
