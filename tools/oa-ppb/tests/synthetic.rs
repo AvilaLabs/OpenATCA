@@ -1,0 +1,320 @@
+//! The fit, the fusion run and the scorer on a world written for these tests: one radar and six
+//! straight flights, some with ADS-B and one only in the STARS track points. No real row is used.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use oa_ppb::header::{Header, Sensor};
+use oa_ppb::plane::PlaneMap;
+use oa_ppb::reader::{
+    AdsReport, Capture, PlaneSample, PpbPlot, ReadCounts, StarsRef, ACP_COUNTS, NM_M,
+};
+use oa_ppb::run::run;
+use oa_ppb::score::{render, score, DEFAULT_SCORE};
+use oa_ppb::sites::{fit_scan, fit_sites};
+use oa_track::radar::{polar_of, radar_geom, NONE_ALT, NONE_CODE};
+use std::collections::BTreeMap;
+
+const NS: i64 = 1_000_000_000;
+const REF: (f64, f64) = (35.0, -84.0);
+const T0: i64 = 1_712_950_000 * NS;
+
+/// The synthetic plane: north is the plane's y, east its x, one minute of arc a nautical mile.
+fn to_geo(x_nm: f64, y_nm: f64) -> (f64, f64) {
+    (
+        REF.0 + y_nm / 60.0,
+        REF.1 + x_nm / 60.0 / REF.0.to_radians().cos(),
+    )
+}
+
+struct Flight {
+    x0: f64,
+    y0: f64,
+    vx: f64,
+    vy: f64,
+    alt_ft: i32,
+    code: u16,
+    icao: Option<u32>,
+    track_no: u32,
+}
+
+fn at(f: &Flight, t_s: f64) -> (f64, f64) {
+    (f.x0 + f.vx * t_s / NM_M, f.y0 + f.vy * t_s / NM_M)
+}
+
+const FLIGHTS: [Flight; 6] = [
+    Flight {
+        x0: -40.0,
+        y0: 30.0,
+        vx: 150.0,
+        vy: 0.0,
+        alt_ft: 20_000,
+        code: 0o4321,
+        icao: Some(0xa00001),
+        track_no: 1,
+    },
+    Flight {
+        x0: 40.0,
+        y0: -30.0,
+        vx: -150.0,
+        vy: 0.0,
+        alt_ft: 25_000,
+        code: 0o4322,
+        icao: Some(0xa00002),
+        track_no: 2,
+    },
+    Flight {
+        x0: 25.0,
+        y0: 45.0,
+        vx: 0.0,
+        vy: -150.0,
+        alt_ft: 30_000,
+        code: 0o4323,
+        icao: Some(0xa00003),
+        track_no: 3,
+    },
+    Flight {
+        x0: -25.0,
+        y0: -45.0,
+        vx: 0.0,
+        vy: 150.0,
+        alt_ft: 35_000,
+        code: 0o4324,
+        icao: Some(0xa00004),
+        track_no: 4,
+    },
+    // Radar only: no ADS-B, found in the STARS track points.
+    Flight {
+        x0: -45.0,
+        y0: -20.0,
+        vx: 150.0,
+        vy: 30.0,
+        alt_ft: 15_000,
+        code: 0o2200,
+        icao: None,
+        track_no: 5,
+    },
+    Flight {
+        x0: 45.0,
+        y0: 15.0,
+        vx: -150.0,
+        vy: -30.0,
+        alt_ft: 12_000,
+        code: 0o2201,
+        icao: None,
+        track_no: 6,
+    },
+];
+
+fn world() -> (Capture, f64) {
+    let header = Header {
+        sensors: vec![
+            Sensor {
+                name: "RAD".to_owned(),
+                x_nm: 0.0,
+                y_nm: 0.0,
+            },
+            Sensor {
+                name: "ADS".to_owned(),
+                x_nm: 0.0,
+                y_nm: 0.0,
+            },
+        ],
+        ref_lat_deg: REF.0,
+        ref_lon_deg: REF.1,
+    };
+    let mut plane = Vec::new();
+    for i in 0..30 {
+        for j in 0..30 {
+            let (x, y) = (f64::from(i) * 8.0 - 116.0, f64::from(j) * 8.0 - 116.0);
+            let (la, lo) = to_geo(x, y);
+            plane.push(PlaneSample {
+                x_nm: x,
+                y_nm: y,
+                lat_deg: la,
+                lon_deg: lo,
+            });
+        }
+    }
+    let site = oa_track::radar::RadarSite {
+        lat_deg: REF.0,
+        lon_deg: REF.1,
+        height_m: 30.0,
+        sigma_range_m: 70.0,
+        sigma_az_deg: 0.08,
+        range_quantum_m: 0.0,
+        alt_quantum_ft: 100,
+        period_ns: 12 * NS,
+        epoch_ns: 0,
+        sensor: 1,
+    };
+    let g = radar_geom(&site);
+    let (period, epoch) = (12.0, 3.25);
+    let mut cap = Capture {
+        header,
+        plots: Vec::new(),
+        ads: Vec::new(),
+        refs: Vec::new(),
+        callsigns: BTreeMap::new(),
+        plane,
+        counts: ReadCounts::default(),
+        ads_sites: vec![1],
+    };
+    let span = 900.0;
+    for f in &FLIGHTS {
+        let mut k = 0;
+        loop {
+            let base = epoch + f64::from(k) * period;
+            k += 1;
+            if base > span {
+                break;
+            }
+            let h = f64::from(f.alt_ft) * 0.3048;
+            let pol = |t: f64| {
+                let (x, y) = at(f, t);
+                let (la, lo) = to_geo(x, y);
+                polar_of(&g, la, lo, h)
+            };
+            let (_, az0) = pol(base);
+            let mut t = base + az0 / 360.0 * period;
+            for _ in 0..2 {
+                let (_, az) = pol(t);
+                t = base + az / 360.0 * period;
+            }
+            let (rho, az) = pol(t);
+            if !(10_000.0..=150_000.0).contains(&rho) {
+                continue;
+            }
+            let (x, y) = at(f, t);
+            cap.plots.push(PpbPlot {
+                time_ns: T0 + (t * 1e9) as i64,
+                range_nm: rho / NM_M,
+                x_nm: x as f32,
+                y_nm: y as f32,
+                acp: ((az / 360.0 * ACP_COUNTS).round() as u16) % 4096,
+                site: 0,
+                report: 0,
+                mode_a: f.code,
+                alt_ft: f.alt_ft,
+            });
+        }
+        let mut s = 0.0;
+        while s <= span {
+            let (x, y) = at(f, s);
+            let (la, lo) = to_geo(x, y);
+            let time_ns = T0 + (s * 1e9) as i64;
+            if let Some(icao) = f.icao {
+                cap.ads.push(AdsReport {
+                    time_ns,
+                    icao,
+                    lat_deg: la,
+                    lon_deg: lo,
+                    alt_ft: f.alt_ft,
+                    mode_a: f.code,
+                });
+            }
+            if s % 2.0 == 0.0 && f.icao.is_none() {
+                cap.refs.push(StarsRef {
+                    time_ns,
+                    lat_deg: la,
+                    lon_deg: lo,
+                    track_no: f.track_no,
+                    has_icao: false,
+                });
+            }
+            s += 1.0;
+        }
+    }
+    cap.plots.sort_by_key(|p| p.time_ns);
+    (cap, epoch)
+}
+
+// REQ: OA-PPB-007
+#[test]
+fn the_scan_period_and_epoch_are_recovered_from_times_and_azimuths() {
+    let (period, epoch) = (4.622, 1.7);
+    let mut v = Vec::new();
+    for k in 0..4000 {
+        for a in [10.0, 100.0, 200.0, 350.0] {
+            v.push((epoch + f64::from(k) * period + a / 360.0 * period, a));
+        }
+    }
+    let (p, e, r) = fit_scan(&v).unwrap();
+    assert!((p - period).abs() < 2e-4, "{p}");
+    assert!(r > 0.999);
+    let dphase = ((e - epoch) / period).rem_euclid(1.0);
+    let dphase = dphase.min(1.0 - dphase) * period;
+    assert!(dphase < 0.02, "{dphase}");
+    assert!(fit_scan(&[]).is_none());
+}
+
+// REQ: OA-PPB-007
+#[test]
+fn the_plane_map_is_fitted_to_the_files_own_pairs() {
+    let (cap, _) = world();
+    let map = PlaneMap::fit(REF.0, REF.1, &cap.plane).unwrap();
+    assert!(map.resid_m[2] < 1.0, "{:?}", map.resid_m);
+    for (x, y) in [(0.0, 0.0), (53.8, 66.5), (-90.0, 20.0)] {
+        let (la, lo) = map.to_geodetic(x, y);
+        let (ta, to) = to_geo(x, y);
+        assert!((la - ta).abs() * 111_120.0 < 1.0);
+        assert!((lo - to).abs() * 111_120.0 < 1.0);
+    }
+    assert!(PlaneMap::fit(REF.0, REF.1, &cap.plane[..199]).is_none());
+}
+
+// REQ: OA-PPB-009
+#[test]
+fn a_radar_run_without_ads_b_tracks_every_flight_once() {
+    let (cap, epoch) = world();
+    let map = PlaneMap::fit(REF.0, REF.1, &cap.plane).unwrap();
+    let fits = fit_sites(&cap, &map);
+    assert_eq!(fits.len(), 1);
+    let f = &fits[0];
+    assert!((f.period_s - 12.0).abs() < 0.01, "{}", f.period_s);
+    assert!(f.coherence > 0.99);
+    assert!((f.site.lat_deg - REF.0).abs() < 1e-4);
+    let _ = epoch;
+    let res = run(&cap, &fits, false, false).unwrap();
+    assert_eq!(res.adsb_offered, 0);
+    assert_eq!(res.radar_plots_offered as usize, cap.plots.len());
+    let rep = score(&cap, &map, &fits, &res, &DEFAULT_SCORE);
+    let text = render(&rep, &DEFAULT_SCORE, "synthetic");
+    assert_eq!(rep.aircraft, 4, "{text}");
+    assert_eq!(rep.aircraft_visible, 4, "{text}");
+    assert_eq!(rep.never_tracked, 0, "{text}");
+    assert_eq!(rep.duplicate_sum, 0, "{text}");
+    assert_eq!(rep.swaps, 0, "{text}");
+    assert_eq!(rep.false_tracks, 0, "{text}");
+    assert!(rep.error_m.n > 100, "{text}");
+    assert!(rep.error_m.p95 < 400.0, "{text}");
+    // Both radar-only flights are in the STARS points and are tracked.
+    assert_eq!(rep.ref_aircraft, 2, "{text}");
+    assert_eq!(rep.ref_aircraft_tracked, 2, "{text}");
+    assert_eq!(rep.tracks_radar_only, 2, "{text}");
+    assert_eq!(rep.tracks_claiming, 4, "{text}");
+    assert!(rep.error_by_radar[0].1.n > 100, "{text}");
+    assert_eq!(rep.error_unattributed, 0, "{text}");
+    assert!(rep.esassp.contains("ESASSP"), "{text}");
+}
+
+// REQ: OA-PPB-009
+#[test]
+fn the_same_world_with_ads_b_is_keyed_by_address_and_scored_alike() {
+    let (cap, _) = world();
+    let map = PlaneMap::fit(REF.0, REF.1, &cap.plane).unwrap();
+    let fits = fit_sites(&cap, &map);
+    let res = run(&cap, &fits, false, true).unwrap();
+    assert!(res.adsb_offered > 3000);
+    let rep = score(&cap, &map, &fits, &res, &DEFAULT_SCORE);
+    let text = render(&rep, &DEFAULT_SCORE, "synthetic with ADS-B");
+    assert_eq!(rep.never_tracked, 0, "{text}");
+    assert_eq!(rep.duplicate_sum, 0, "{text}");
+    assert_eq!(rep.swaps, 0, "{text}");
+    assert!(rep.error_m.p95 < 200.0, "{text}");
+    assert!(res.out.addr.iter().any(|a| *a == 0xa00001));
+    let _ = (NONE_ALT, NONE_CODE);
+}

@@ -1,0 +1,28 @@
+[package]
+name = "oa-ppb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The radar plot, site and fusion types the reader and the measurement run produce and drive.
+oa-track = { path = "../../crates/oa-track" }
+# The geodetic frame the scorer measures errors in.
+oa-geo = { path = "../../crates/oa-geo" }
+
+# Canonical float ordering for sorts (RULESET B8).
+oa-math = { path = "../../crates/oa-math" }
+# Every reader of timed data opens through the guard and drops rows in a sealed window (OA-SEAL-014).
+oa-sealed = { path = "../../crates/oa-sealed" }
+
+[package.metadata.openatca]
+class = "shell"
+
+[[bin]]
+name = "ppb-run"
+path = "src/bin/ppb-run.rs"
