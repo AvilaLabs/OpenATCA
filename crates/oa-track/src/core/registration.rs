@@ -523,7 +523,7 @@ fn note_gated(r: &mut RegState, d: (f64, f64), gate: (f64, f64)) {
 /// leaves the run as it was; one on the other side starts a new run.
 fn gated_run(n: u32, side_was: i8, d: f64, gate: f64) -> (u32, i8) {
     // Inside the gate, or not a number: the run is as it was.
-    if !(d.abs() > gate) {
+    if d.is_nan() || d.abs() <= gate {
         return (n, side_was);
     }
     let s = side(d);
@@ -1775,6 +1775,17 @@ mod tests {
         }
         reg_note_refused(&mut r, &resid_of(500.0, 100.0, 5.0, 0.01));
         assert_eq!((r.gate_n_r, r.gate_n_a), (1, 1));
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn a_residual_at_exactly_the_gate_is_inside_it_and_one_past_it_is_a_refusal() {
+        assert_eq!(gated_run(4, 1, 300.0, 300.0), (4, 1));
+        assert_eq!(gated_run(4, 1, -300.0, 300.0), (4, 1));
+        assert_eq!(gated_run(4, 1, 300.001, 300.0), (5, 1));
+        assert_eq!(gated_run(4, 1, -300.001, 300.0), (1, -1));
+        assert_eq!(gated_run(4, 1, f64::NAN, 300.0), (4, 1));
+        assert_eq!(gated_run(u32::MAX, 1, 301.0, 300.0), (u32::MAX, 1));
     }
 
     // REQ: OA-TRK-445
