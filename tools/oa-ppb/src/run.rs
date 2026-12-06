@@ -79,6 +79,7 @@ fn adsb_measurement(r: &AdsReport) -> Option<Measurement> {
     let sigma = std::env::var("OA_PPB_ADSB_SIGMA_M")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(ADSB_SIGMA_M);
     let var = (sigma * sigma) as f32;
     Some(Measurement {

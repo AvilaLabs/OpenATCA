@@ -215,7 +215,7 @@ pub fn lag_samples(cap: &Capture, fits: &[SiteFit]) -> Vec<LagSample> {
 }
 
 fn pct(v: &mut [f64], q: f64) -> f64 {
-    v.sort_by(f64::total_cmp);
+    v.sort_by(|a, b| oa_math::cmp_canon_f64(*a, *b));
     v.get(((v.len() as f64) * q) as usize)
         .or(v.last())
         .copied()

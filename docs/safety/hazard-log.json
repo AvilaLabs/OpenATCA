@@ -1149,6 +1149,7 @@
     "OA-DSP-131",
     "OA-TRK-431",
     "OA-TRK-443",
+    "OA-TRK-444",
     "OA-XML-030",
     "OA-NASR-007",
     "OA-AUDIT-013",
@@ -12213,7 +12214,8 @@
         "OA-TRK-429",
         "OA-DSP-131",
         "OA-TRK-431",
-        "OA-TRK-443"
+        "OA-TRK-443",
+        "OA-TRK-444"
       ],
       "source_refs": [
         {
@@ -12931,6 +12933,71 @@
           "requirement_id": "OA-TRK-443",
           "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
           "test_name": "an_address_with_no_adsb_report_counted_is_not_fresh"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_radars_plots_are_stamped_by_its_time_offset_only_with_registration_on_and_an_offset"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_radar_whose_plots_lag_their_stamps_is_found_and_its_radar_only_track_corrected"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_reference_slower_than_fifty_metres_a_second_gives_no_time_observation"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_observation_is_of_the_offset_itself_whether_or_not_it_is_in_use"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_offset_is_applied_only_at_the_sample_and_precision_bounds"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_offset_is_applied_only_once_the_fit_is_five_minutes_old"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_applied_offset_moves_half_a_second_a_minute_and_is_bounded_at_three"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_offset_in_use_is_a_whole_number_of_sixteenths_of_a_second"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_scope_warning_is_raised_at_exactly_its_bounds"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_fit_forgets_with_a_ten_minute_time_constant_and_refuses_outliers_at_six_sigma"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_fit_recovers_the_offset_and_the_biases_together_and_the_offset_is_then_applied"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "the_range_and_azimuth_estimates_wait_for_an_offset_that_is_a_step_away_and_are_cleared_once"
+        },
+        {
+          "requirement_id": "OA-TRK-444",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_fit_with_too_few_residuals_or_too_wide_a_deviation_holds_nothing_back"
         }
       ],
       "proof_refs": [
@@ -21916,6 +21983,12 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "Address adoption gives a radar-born track the address its aircraft broadcasts, or retires it into the address track, so one aircraft has one track; it is on by default, and an aircraft with no ADS-B track on the same discrete code and altitude as a close address track can be taken for it, so its radar track is retired and its position is shown as the other's."
+    },
+    {
+      "id": "OA-TRK-444",
+      "function": "plot_to_track_association_and_identity",
+      "hazard_id": "HZ-SURV-ASSOC-001",
+      "rationale": "The time offset of a radar is estimated with its range and azimuth bias and each of its plots is stamped by it before gating; a wrong offset moves every plot of that radar along its aircraft's track by speed times the error, so a radar-only track is shown displaced and its plots can be refused or can join the wrong track. The estimate is bounded to 3 s, moves no faster than 0.5 s a minute, is applied only when sure of itself, is audited per radar and raises a scope warning on a large value."
     },
     {
       "id": "OA-XML-030",

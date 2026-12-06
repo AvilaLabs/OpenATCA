@@ -667,7 +667,7 @@ fn time_capped(l: f64) -> f64 {
 /// [`REG_TIME_DEADBAND_S`] (a sixteenth of a second), so a fit that wanders by noise leaves the
 /// offset at zero and the audit record quiet.
 fn time_target(l: f64) -> f64 {
-    (time_capped(l) / REG_TIME_DEADBAND_S).round() * REG_TIME_DEADBAND_S
+    oa_ieee::round(time_capped(l) / REG_TIME_DEADBAND_S) * REG_TIME_DEADBAND_S
 }
 
 /// Whether the fit holds a time offset, with enough residuals and a fit that is steady and
@@ -793,7 +793,7 @@ pub fn reg_time_apply(r: &mut RegState, t_ns: i64) -> bool {
 
 /// The shift to give the stamp of each plot of the radar, ns: the applied offset.
 pub fn reg_time_shift_ns(r: &RegState) -> i64 {
-    (r.time_s * 1.0e9).round() as i64
+    oa_ieee::round(r.time_s * 1.0e9) as i64
 }
 
 /// What [`reg_offer`] did with a residual.
@@ -2786,6 +2786,84 @@ mod tests {
         // Old enough at time zero, to the nanosecond.
         r.ls_first_ns = -REG_TIME_MIN_AGE_NS;
         r
+    }
+
+    /// A fit asking for `l` seconds with the range and azimuth estimates holding a bias.
+    fn settling(l: f64, n: f64) -> RegState {
+        let mut r = time_fit_of(63.75, l, n);
+        (r.range_m, r.az_deg) = (50.0, 0.2);
+        r
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn the_range_and_azimuth_estimates_wait_for_an_offset_that_is_a_step_away_and_are_cleared_once()
+    {
+        // Not a full step away (a sixteenth of a second): nothing is pending, nothing cleared.
+        let mut r = settling(0.0625, 100.0);
+        assert!(!reg_time_pending(&r));
+        assert!(reg_time_settle(&mut r));
+        assert_eq!((r.range_m, r.time_restarts), (50.0, 0));
+        // A step and a sixteenth away (0.125 s): the estimates wait, and keep what they hold
+        // because the move is under a quarter of a second.
+        let mut r = settling(0.1875, 100.0);
+        assert!(reg_time_pending(&r));
+        assert!(!reg_time_settle(&mut r));
+        assert_eq!((r.range_m, r.az_deg, r.time_restarts), (50.0, 0.2, 0));
+        // Exactly a quarter of a second away: they are cleared, once, to the prior.
+        let mut r = settling(0.25, 100.0);
+        assert!(!reg_time_settle(&mut r));
+        assert_eq!((r.range_m, r.az_deg, r.time_restarts), (0.0, 0.0, 1));
+        assert_eq!(
+            r.var_range_m2,
+            REG_PRIOR_SIGMA_RANGE_M * REG_PRIOR_SIGMA_RANGE_M
+        );
+        assert_eq!(
+            r.var_az_deg2,
+            REG_PRIOR_SIGMA_AZ_DEG * REG_PRIOR_SIGMA_AZ_DEG
+        );
+        (r.range_m, r.time_s) = (3.0, 0.0);
+        assert!(!reg_time_settle(&mut r));
+        assert_eq!((r.range_m, r.time_restarts), (3.0, 1), "not cleared twice");
+        // Once the offset in use has reached the fit they learn again, under that offset, with no
+        // second clearing.
+        r.time_s = 0.25;
+        assert!(reg_time_settle(&mut r));
+        assert_eq!(
+            (r.time_learned_s, r.time_restarts, r.range_m),
+            (0.25, 1, 3.0)
+        );
+        // An offset in use a quarter of a second from the one they learned under clears them too,
+        // when the fit has nothing pending.
+        let mut r = settling(0.25, 100.0);
+        r.time_s = 0.25;
+        assert!(reg_time_settle(&mut r));
+        assert_eq!(
+            (r.range_m, r.time_restarts, r.time_learned_s),
+            (0.0, 1, 0.25)
+        );
+        let mut r = settling(0.1875, 100.0);
+        r.time_s = 0.1875;
+        assert!(reg_time_settle(&mut r));
+        assert_eq!(
+            (r.range_m, r.time_restarts, r.time_learned_s),
+            (50.0, 0, 0.0)
+        );
+    }
+
+    // REQ: OA-TRK-444
+    #[test]
+    fn a_fit_with_too_few_residuals_or_too_wide_a_deviation_holds_nothing_back() {
+        let mut r = settling(1.0, REG_TIME_MIN_SAMPLES - 1.0);
+        assert!(!reg_time_pending(&r));
+        assert!(reg_time_settle(&mut r));
+        assert_eq!((r.range_m, r.time_restarts), (50.0, 0));
+        let mut r = settling(1.0, REG_TIME_MIN_SAMPLES);
+        assert!(reg_time_pending(&r));
+        r.ls[4] = 63.0;
+        r.ls[7] = 1.0 * (63.0 + 0.25);
+        assert!(time_fit(&r).unwrap().sigma > REG_TIME_APPLY_SIGMA_S);
+        assert!(!reg_time_pending(&r));
     }
 
     /// An observation of unit variances.

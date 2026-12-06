@@ -16,6 +16,11 @@ const ALLOW: &[Allow] = &[
         reason: "the one float read of a file field: the next line refuses a value that is not finite",
     },
     Allow {
+        file: "tools/oa-ppb/src/run.rs",
+        needle: ".and_then(|v| v.parse::<f64>().ok())",
+        reason: "the ADS-B sigma of a registration experiment, from the environment: the next line refuses a value that is not finite and positive",
+    },
+    Allow {
         file: "tools/oa-trace/src/floatscan.rs",
         needle: "\"parse::<f64>\"",
         reason: "scanner pattern literal describing a raw-read token, not a float conversion",
