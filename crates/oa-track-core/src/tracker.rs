@@ -3109,7 +3109,7 @@ mod tests {
     // of the scan. The run confirms, drops, restarts and rolls back tracks (counted, so the
     // sequence cannot pass by doing none of them). Mutation killed: any state change that skips
     // `set_state`, and a binary search or insert at the wrong place.
-    // REQ: OA-TRK-435
+    // REQ: OA-TRK-436
     #[test]
     fn the_confirmed_list_always_equals_a_scan_of_the_states_through_random_sequences() {
         let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
@@ -3174,7 +3174,7 @@ mod tests {
     // apart, roll the move back: the forged report leaves the ring, the track is confirmed
     // still and listed, and the row is on the old path. Mutation killed: `snap_restore` made a
     // no-op (the forged report and the moved filter would stay).
-    // REQ: OA-TRK-435
+    // REQ: OA-TRK-436
     #[test]
     fn a_rolled_back_move_restores_the_state_the_ring_and_the_filter_and_keeps_the_track_listed() {
         let c = TrackerConfig {
@@ -3218,7 +3218,7 @@ mod tests {
     // Two confirmed tracks, an output table that is full, and an advance over ten ticks: none of
     // the 20 rows is computed, all are counted as lost, the ticks are counted and the clock moves
     // past them. Mutation killed: `skip_ticks_full` made a no-op (its count of rows and ticks).
-    // REQ: OA-TRK-435
+    // REQ: OA-TRK-436
     #[test]
     fn a_full_output_table_counts_every_row_of_the_skipped_ticks_of_every_confirmed_track() {
         let c = cfg(1, 0);
@@ -3245,7 +3245,7 @@ mod tests {
     // A late report that lands after the report that confirmed the track leaves it confirmed, at
     // the time it was, and counted once: the base entry is the confirming one, not a later one.
     // Mutation killed: `>` to `>=` in the test of the confirmation time against the base's.
-    // REQ: OA-TRK-435
+    // REQ: OA-TRK-436
     #[test]
     fn a_late_report_after_the_confirming_one_leaves_the_track_confirmed_at_its_time() {
         let c = cfg(2, 0);
