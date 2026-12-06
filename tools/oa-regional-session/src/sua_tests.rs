@@ -160,12 +160,21 @@ fn a_taken_command_is_said_with_what_it_set_and_its_audit_number() {
         id: parse_id("M-BOARDMAN").unwrap(),
         before: SuaStatus::Unknown,
         after: SuaStatus::Active,
+        volumes_left_out: 0,
     };
     assert_eq!(
         receipt_line(2, &receipt),
         "SUA UNIT 2 M-BOARDMAN ACTIVE (WAS UNKNOWN) AUDIT 7"
     );
     assert_eq!(SuaStatus::Inactive.word(), "INACTIVE");
+    let partial = SuaReceipt {
+        volumes_left_out: 3,
+        ..receipt
+    };
+    assert_eq!(
+        receipt_line(2, &partial),
+        "SUA UNIT 2 M-BOARDMAN ACTIVE (WAS UNKNOWN) AUDIT 7 NO OUTLINE 3"
+    );
 }
 
 // Derivation: every status code round trips and a code past the last is refused; a command

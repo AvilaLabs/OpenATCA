@@ -2720,6 +2720,16 @@ pub fn regional_enable_sua(
         return Err("special use area file is already set".into());
     }
     let set = crate::sua::SuaSet::build(surveillance::scope_model(&runtime.surveillance), config)?;
+    // The probe takes the status each area starts with; one the file set differs from the status
+    // its time code gives, so the controller's record is the basis for it.
+    for area in set.areas() {
+        let set_by_file = area.status != area.start;
+        for volume in &mut runtime.sua_volumes {
+            if volume.sua_id == Some(area.id) {
+                volume.take_status(area.status, set_by_file);
+            }
+        }
+    }
     surveillance::surveillance_enable_sua(&mut runtime.surveillance, set)?;
     runtime.sua_sha256 = Some(config.sha256());
     Ok(())
@@ -2770,11 +2780,15 @@ pub fn regional_sua(
             audited: false,
         });
     };
+    let mut left_out = 0;
     let outcome = match surveillance::surveillance_sua(&runtime.surveillance) {
         None => Err("this run was given no special use area file".to_owned()),
         Some(set) => set
             .find(&command.request.id)
-            .map(|area| area.status)
+            .map(|area| {
+                left_out = area.volumes_left_out;
+                area.status
+            })
             .ok_or_else(|| {
                 format!(
                     "{} is not an area this run carries",
@@ -2785,7 +2799,8 @@ pub fn regional_sua(
     let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
     let result = crate::sua::run(outcome, clock, &mut audit, command);
     runtime.entry_audit = Some(audit);
-    let receipt = result?;
+    let mut receipt = result?;
+    receipt.volumes_left_out = left_out;
     // The record is on the chain; the status follows it. The area was found above, so it is
     // found again.
     let set = surveillance::surveillance_sua_mut(&mut runtime.surveillance).ok_or_else(|| {
@@ -2799,6 +2814,12 @@ pub fn regional_sua(
             reason: format!("{reason} after the record"),
             audited: true,
         })?;
+    // The conflict probe follows the controller's record from the next cycle.
+    for volume in &mut runtime.sua_volumes {
+        if volume.sua_id == Some(receipt.id) {
+            volume.take_status(receipt.after, true);
+        }
+    }
     Ok(receipt)
 }
 
