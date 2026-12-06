@@ -438,9 +438,10 @@ pub const ADOPT_CODE_AGE_NS: i64 = 36_000_000_000;
 /// this fresh (the silence after which OA-TRK-440 marks the identity unconfirmed): the radar
 /// track is not retired into a track whose aircraft has gone silent.
 pub const ADOPT_ADSB_AGE_NS: i64 = 15_000_000_000;
-/// The agreeing plots of a pair must span at least this long, so that they are not one scan seen
-/// by three radars: 4.5 s, a little under the shortest scan of a terminal radar (4.8 s), which no
-/// single scan of any radar can fit inside twice.
+/// The agreeing plots of a pair must span at least this long: 4.5 s, a little under the shortest
+/// scan of a terminal radar (4.8 s), which guards against one scan seen by several radars at once.
+/// It does not prove independent scans (three radars with offset phases can span 4.5 s inside one
+/// 12 s period); see the hole ADDR-ADOPT-SCAN-INDEPENDENCE.
 pub const ADOPT_MIN_SPAN_NS: i64 = 4_500_000_000;
 /// Work one bucket may spend: searches of the live tracks for a new address, and pairs read to
 /// find the competitors of ambiguous plots. Beyond them a search or a read is skipped and counted.

@@ -53,8 +53,8 @@ pub use tracker::{
     tracker_predict_checked, tracker_predict_for_association, tracker_rekey, tracker_retire,
     tracker_set_code_conflict, tracker_set_expected_interval, tracker_set_radars_split,
     tracker_set_shadow_check, tracker_shadow_check_counts, tracker_shadow_scan_counts,
-    tracker_snapshot_at, tracker_stats, tracker_update, AltitudeForecast, TrackSnap, Tracker,
-    TrackerBuffers,
+    tracker_snapshot_at, tracker_stats, tracker_tentative_iter, tracker_update, AltitudeForecast,
+    TrackSnap, Tracker, TrackerBuffers,
 };
 pub use types::{
     check_config, ident_conflict_emergency, ident_conflict_level, log_new, output_clear,

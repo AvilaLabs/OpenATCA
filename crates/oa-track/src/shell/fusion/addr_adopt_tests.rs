@@ -907,6 +907,64 @@ fn a_retired_track_leaves_no_entries_and_its_pair_is_dropped() {
     );
 }
 
+/// A tentative track of `key`: one report at the test aircraft's place, holding `code`.
+fn tentative_track(f: &mut Fusion, key: u32, code: u16, alt_ft: i32, dy: f64) {
+    let mut out = output_new(1 << 12);
+    let mut m = report(key, 10.0, dy, alt_ft, code);
+    m.addr = key;
+    tracker_update(&mut f.tracker, &m, &mut out);
+    assert!(tracker_has_key(&f.tracker, key) && !tracker_is_confirmed(&f.tracker, key));
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_tentative_track_in_the_gate_blocks_the_taking_unless_its_code_or_altitude_differ() {
+    let r = report(ADDR, 12.0, 0.0, 20_000, CODE);
+    // One tentative track at the aircraft's place, with the same code or none: it may be the
+    // aircraft, so nothing is taken and the refusal is counted.
+    for code in [CODE, NO_IDENT] {
+        let mut f = make_fusion(|_| {});
+        live_track(&mut f, R, CODE, 20_000);
+        tentative_track(&mut f, 0xA2_0000, code, 20_000, 0.0);
+        adopt_on_report(&mut f, &r);
+        assert_eq!(
+            (f.stats.adopt_taken, f.stats.adopt_blocked),
+            (0, 1),
+            "{code:o}"
+        );
+        assert!(!tracker_has_key(&f.tracker, ADDR));
+    }
+    // Another discrete code, or an altitude 400 ft away, is another aircraft: the taking goes on.
+    for (code, alt) in [(0o1234, 20_000), (CODE, 20_400)] {
+        let mut f = make_fusion(|_| {});
+        live_track(&mut f, R, CODE, 20_000);
+        tentative_track(&mut f, 0xA2_0000, code, alt, 0.0);
+        adopt_on_report(&mut f, &r);
+        assert_eq!(
+            (f.stats.adopt_taken, f.stats.adopt_blocked),
+            (1, 0),
+            "{code:o} {alt}"
+        );
+    }
+    // One outside the gate (5 km north) does not block.
+    let mut f = make_fusion(|_| {});
+    live_track(&mut f, R, CODE, 20_000);
+    tentative_track(&mut f, 0xA2_0000, CODE, 20_000, 5_000.0);
+    adopt_on_report(&mut f, &r);
+    assert_eq!((f.stats.adopt_taken, f.stats.adopt_blocked), (1, 0));
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_tentative_track_alone_is_never_taken() {
+    // A radar-born track still tentative is not a candidate: the taking needs a confirmed one.
+    let mut f = make_fusion(|_| {});
+    tentative_track(&mut f, R, CODE, 20_000, 0.0);
+    adopt_on_report(&mut f, &report(ADDR, 12.0, 0.0, 20_000, CODE));
+    assert_eq!((f.stats.adopt_taken, f.stats.adopt_blocked), (0, 0));
+    assert!(tracker_has_key(&f.tracker, R) && !tracker_has_key(&f.tracker, ADDR));
+}
+
 // REQ: OA-TRK-443
 #[test]
 fn a_handle_at_the_base_is_a_candidate_and_an_address_track_never_is() {
