@@ -358,7 +358,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   to the input log.
   - **Actions.** The 4,097th entry and each after it is refused; the console row reads `ACTION LIMIT 4096
     REACHED; N REFUSED; QUIT AND START A NEW SESSION`. A QUIT is never held back by a limit.
-  - **Presentation.** An entry starts only while 8,056 or fewer redraws are used (it makes at most 8); the last
+  - **Presentation.** An entry starts only while 8,048 or fewer redraws are used (it makes at most 16); the last
     128 redraws are kept for refusal rows and input-loss notices. A typed key is refused, and the line it was
     part of dropped, when its echo could not be drawn. With all 8,192 used a refusal goes to the terminal only.
   - **Journal.** An entry starts only with 266,240 bytes (262,144 for the entry, 4,096 for the closing QUIT)
@@ -367,6 +367,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     until then entries are refused. Rows that are not an entry's own (input-loss and VT rows, echoes, refusals)
     are dropped and counted once the journal is within 4,096 bytes of full. A QUIT that cannot end the session
     writes no row of its own in that room.
+  - **Room per entry.** The 262,144 bytes and 16 redraws an entry may need are measured, not assumed: a
+    test types one entry of every kind and a NEXT that sends eight queued commands, and fails if any uses
+    more; the hold list (at most 1,024 rows under 160 bytes) and a NEXT that refuses eight commands (11
+    redraws) are bounded by arithmetic the same test checks. The runner also keeps the largest use of any
+    entry so far, and the gate never leaves less room than that.
+  - **Events.** A VT release or an input loss clears the scope's selection from the redraws left, down to
+    the last. With none left the clear is not drawn, `CLEAR_SELECTION_NOT_DRAWN` is journaled and the event
+    goes on.
   - **Counts.** Each refusal is counted by limit and journaled while there is room; the row is drawn on the
     first refusal and at each doubling of the count, so the redraws are bounded. A closing QUIT writes
     `LIMIT_REFUSALS` with the three counts and the rows dropped.
@@ -375,7 +383,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Not changed.** The end-of-session checks (queued commands, unresolved input loss), the native session
     time and idle limits, the script limits and the loss of the input device still end a session.
   - **Tests.** `tools/oa-regional-session/src/operator.rs`, `entry_console_tests`: at 4,095, 4,096 and 4,097
-    entries, at 8,056 and 8,057 redraws and with all used, and with the journal at, one byte over, and past
+    entries, at 8,048 and 8,049 redraws and with all used, and with the journal at, one byte over, and past
     each edge. Each checks that the session keeps running and that the QUIT still ends it.
 
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at
