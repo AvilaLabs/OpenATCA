@@ -598,9 +598,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   is not a record's, such as the stop mark or the unlogged mark, or lacks one; and, when every line is equal and the
   `MANIFEST` is not, `final state digest X differs from the MANIFEST's Y (last frame, record N)` (or `pixel`). A match
   prints `replay matches the bundle: N records`, then `state_sha256`, `pixels_sha256`, `build_id`, `manifest_pinned` and
-  `build_policy`, one to a line, so that a script can compare the replays of two machines.
+  `build_policy`, one to a line, so that a script can compare the replays of two machines. When the settings say the
+  scope was not drawn the pixel digest is the zero digest and a match of it says nothing, so the export receipt, the
+  verify output and the replay output each add the line `pixels<TAB>not rendered` after the build id.
   - **Tests.** `bundle_tests.rs` (a replay that differs by one evidence line, by the state digest of the `MANIFEST`,
-    the evidence refusals above, a difference reported before a fault of the chain, a file that is not the listed one)
+    the evidence refusals above, a difference reported before a fault of the chain, a file that is not the listed one, a
+    wrong receipt number, and the chain faults below with the `MANIFEST` made again: a flipped, a dropped, a repeated
+    and a reordered record, a record over its bound, an empty log and a log of no records)
     and `tests/regional_bundle_cli.rs`.
 - **OA-REG-094** The limits of a bundle are the log's. A record is at most 8 MiB (`MAX_RECORD_BODY_BYTES`) and a log file
   at most 4 GiB (`MAX_LOG_FILE_BYTES`); the evidence file has the same 4 GiB bound, the adaptation snapshot 64 MiB (as
@@ -609,8 +613,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   authenticity. A forger who changes the files, the `MANIFEST` and the receipt together is not detected, so the receipt's
   number must come by another route than the bundle, and it proves that the files are the ones exported and not who
   exported them. Without `--manifest-sha256` the `MANIFEST` is checked against nothing outside the bundle, which the
-  output says (`manifest_pinned no`). The
-  bundle replays only the settings of the synthetic scale load; a session run with holds, sectors, a code bank, a special
+  output says (`manifest_pinned no`). The bundle replays only the settings of the synthetic scale load; a session run with holds, sectors, a code bank, a special
   use area file, a sign-in file or the console's own profile has settings this form does not carry, and `export` refuses
   its `settings.txt` by line. The replay checks that the same bits come out of the same log on the machine that runs it.
   Whether they are the same on every CPU depends on floating point arithmetic giving the same result on each, which
@@ -630,6 +633,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   a runner printed none, or the export receipt's record count is not 70 or its pixel digest is zero, or a replay does not
   say `manifest_pinned yes` and `build_policy own` with the receipt's build id. A last job, `portability`, names the three
   runners and fails unless the export and replay jobs both passed, so a runner that does not run cannot pass the drill.
+  The pin the other runners use comes from the same artifact as the bundle, so the drill proves that the same bits come
+  out on each CPU and not that the bundle is authentic.
   The load is the repository's synthetic one; no FAA data goes to CI. Each runner's digests are
   in its job summary. The drill checks one load of 70 receipt cutoffs, which is not every code path the session has, so a
   pass is a pass for the paths that load reaches.

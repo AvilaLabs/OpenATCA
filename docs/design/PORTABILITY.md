@@ -65,7 +65,9 @@ in `ci.yml` because it is a pass or fail check on every push; `measure.yml` is f
 unlike the `arm` job, since the code it guards (the log, the replay, the display) changes often and a break should
 show on the branch. Only the repository's synthetic load is used. A last job, `portability`, names the three runners
 and fails unless both jobs passed, so a runner that does not run cannot pass the drill; the checker also requires 70
-records and a non-zero pixel digest.
+records and a non-zero pixel digest. The receipt's number that the other runners pin comes from the same artifact as
+the bundle, so the drill shows reproducibility across CPUs and not authenticity. A bundle of a run without the scope has
+the zero pixel digest, so its pixel match is vacuous, and every output says `pixels not rendered` for it.
 
 The drill covers floating point in the tracker, conflict alert and the scope for the paths that load reaches. It
 does not run the real recorded hour. That is open item PORTABILITY-DRILL-SCOPE.

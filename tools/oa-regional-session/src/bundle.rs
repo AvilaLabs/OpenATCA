@@ -232,18 +232,22 @@ pub struct Receipt {
     pub pinned: bool,
     /// Whether the caller accepted a build id other than this binary's.
     pub allow_build: bool,
+    /// Whether the scope was drawn. A run without it has the zero pixel digest, so a match of
+    /// pixels says nothing, and the output says so.
+    pub rendered: bool,
 }
 
 impl Receipt {
     /// The lines `export` prints, one value to a line so a script can compare them.
     pub fn text(&self) -> String {
         format!(
-            "manifest_sha256\t{}\nrecords\t{}\nstate_sha256\t{}\npixels_sha256\t{}\nbuild_id\t{}",
+            "manifest_sha256\t{}\nrecords\t{}\nstate_sha256\t{}\npixels_sha256\t{}\nbuild_id\t{}{}",
             to_hex(&self.manifest_sha256),
             self.records,
             to_hex(&self.state),
             to_hex(&self.pixels),
-            self.build_id
+            self.build_id,
+            not_rendered(self.rendered)
         )
     }
 
@@ -254,6 +258,15 @@ impl Receipt {
             self.text(),
             checked_lines(self.pinned, self.allow_build)
         )
+    }
+}
+
+/// The line that says the pixel digest is the zero of a run with no scope, and nothing when it is not.
+fn not_rendered(rendered: bool) -> &'static str {
+    if rendered {
+        ""
+    } else {
+        "\npixels\tnot rendered"
     }
 }
 
@@ -541,6 +554,7 @@ impl Opened {
             build_id: self.build_id.clone(),
             pinned: self.pinned,
             allow_build: self.allow_build,
+            rendered: self.settings.render,
         }
     }
 }
@@ -778,16 +792,18 @@ pub struct Replayed {
     pub build_id: String,
     pub pinned: bool,
     pub allow_build: bool,
+    pub rendered: bool,
 }
 
 impl Replayed {
     pub fn text(&self) -> String {
         format!(
-            "replay matches the bundle: {} records\nstate_sha256\t{}\npixels_sha256\t{}\nbuild_id\t{}\n{}",
+            "replay matches the bundle: {} records\nstate_sha256\t{}\npixels_sha256\t{}\nbuild_id\t{}{}\n{}",
             self.records,
             to_hex(&self.state),
             to_hex(&self.pixels),
             self.build_id,
+            not_rendered(self.rendered),
             checked_lines(self.pinned, self.allow_build)
         )
     }
@@ -869,6 +885,7 @@ pub fn replay(
         build_id: opened.build_id,
         pinned: opened.pinned,
         allow_build: opened.allow_build,
+        rendered: opened.settings.render,
     })
 }
 #[cfg(test)]

@@ -139,6 +139,7 @@ fn a_good_bundle_exports_verifies_and_replays_to_its_manifest() {
             build_id: OWN.into(),
             pinned: true,
             allow_build: false,
+            rendered: true,
         }
     );
     assert_eq!(
@@ -688,6 +689,7 @@ fn the_receipt_is_five_exact_lines() {
         build_id: "commit abc".into(),
         pinned: false,
         allow_build: false,
+        rendered: true,
     };
     assert_eq!(
         receipt.text(),
@@ -973,4 +975,190 @@ fn a_tee_reports_the_digest_length_and_lines_of_the_whole_input() {
     empty.drain("z").unwrap();
     assert_eq!((empty.seen().bytes, empty.seen().lines()), (0, 0));
     assert_eq!(empty.seen().digest, sha256(b""));
+}
+
+/// The byte range of each record of a log: after the 40 byte header, each is a 13 byte head
+/// (sequence, kind, body length), the body, and two 32 byte digests.
+fn record_ranges(log: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let mut at = 40;
+    let mut ranges = Vec::new();
+    while at < log.len() {
+        let len = u32::from_le_bytes(log[at + 9..at + 13].try_into().unwrap()) as usize;
+        let end = at + 13 + len + 64;
+        ranges.push(at..end);
+        at = end;
+    }
+    assert_eq!(at, log.len());
+    ranges
+}
+
+/// Writes `log` as the bundle's log with the `MANIFEST` made again, so the hash and the length
+/// are right and only the chain, the count or the replay can refuse.
+fn put_log(dir: &Path, log: &[u8]) {
+    std::fs::write(dir.join(FILE_LOG), log).unwrap();
+    refresh(dir);
+}
+
+/// What verify and replay each say of a bundle whose log was changed to `log`, and that the two
+/// say the same.
+fn both(dir: &Path, log: &[u8]) -> String {
+    put_log(dir, log);
+    let said = changed(dir);
+    assert_eq!(replay(dir, None, own()).unwrap_err(), said);
+    said
+}
+
+// Derivation: with the manifest made again, every file hash is right and the record count of a
+// changed log is the chain reader's. The log has 5 records; the first byte of record 2's body is
+// flipped, record 1 is dropped (record 2 then follows record 0), record 1 is repeated (the sequence
+// number is 1 where 2 is next), and records 1 and 2 are swapped. Each is refused at the record where
+// the chain stops, and verify and replay say the same.
+// REQ: OA-REG-092, OA-REG-093
+#[test]
+fn a_flipped_dropped_repeated_or_reordered_record_is_refused_with_the_manifest_made_again() {
+    let (dir, _) = bundle("chain");
+    let whole = oa_sealed::read(dir.join(FILE_LOG)).unwrap();
+    let r = record_ranges(&whole);
+    assert_eq!(r.len(), 5);
+    let part = |i: usize| whole[r[i].clone()].to_vec();
+    let join = |order: &[usize]| {
+        let mut bytes = whole[..40].to_vec();
+        for i in order {
+            bytes.extend(part(*i));
+        }
+        bytes
+    };
+    let mut flipped = whole.clone();
+    flipped[r[2].start + 13] ^= 1;
+    assert_eq!(
+        both(&dir, &flipped),
+        "input.oalog refused at record 2: record digest mismatch (record altered)"
+    );
+    assert_eq!(both(&dir, &join(&[0, 2, 3, 4])), "input.oalog refused at record 1: sequence 2 where 1 was expected (record dropped, duplicated or reordered)");
+    assert_eq!(both(&dir, &join(&[0, 1, 1, 2, 3, 4])), "input.oalog refused at record 2: sequence 1 where 2 was expected (record dropped, duplicated or reordered)");
+    assert_eq!(both(&dir, &join(&[0, 2, 1, 3, 4])), "input.oalog refused at record 1: sequence 2 where 1 was expected (record dropped, duplicated or reordered)");
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+// Derivation: record 1's length field is set to 8 MiB and a byte, one over the bound, with the
+// manifest made again. The reader refuses it from its head, before reading a body of that length.
+// REQ: OA-REG-094
+#[test]
+fn a_record_over_the_bound_is_refused_from_its_head() {
+    let (dir, _) = bundle("over-bound");
+    let whole = oa_sealed::read(dir.join(FILE_LOG)).unwrap();
+    let r = record_ranges(&whole);
+    let mut over = whole.clone();
+    let len = (crate::input_log::MAX_RECORD_BODY_BYTES as u32 + 1).to_le_bytes();
+    over[r[1].start + 9..r[1].start + 13].copy_from_slice(&len);
+    assert_eq!(
+        both(&dir, &over),
+        "input.oalog refused at record 1: record length over bound"
+    );
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+// Derivation: a replay with a receipt number that is not the manifest's is refused as verify is,
+// before any record is applied; the same number as the manifest passes.
+// REQ: OA-REG-092, OA-REG-093
+#[test]
+fn a_wrong_receipt_number_is_refused_by_replay_as_by_verify() {
+    let (dir, receipt) = bundle("pin");
+    let wrong = sha256(b"not the manifest");
+    let reason = format!(
+        "MANIFEST sha256 {} does not match the receipt {}",
+        to_hex(&receipt.manifest_sha256),
+        to_hex(&wrong)
+    );
+    assert_eq!(replay(&dir, Some(wrong), own()).unwrap_err(), reason);
+    assert_eq!(verify(&dir, Some(wrong), own()).unwrap_err(), reason);
+    assert!(replay(&dir, Some(receipt.manifest_sha256), own()).is_ok());
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+// Derivation: a log of no bytes has no header; one of only its 40 byte header is a log of no
+// records, and the evidence of a run with no records has no frame. Each is refused by verify and
+// replay with its own reason, with the manifest made again (which says 0 records for the second).
+// REQ: OA-REG-092, OA-REG-093
+#[test]
+fn an_empty_log_and_a_log_of_no_records_are_refused() {
+    let (dir, _) = bundle("empty");
+    let whole = oa_sealed::read(dir.join(FILE_LOG)).unwrap();
+    assert_eq!(
+        both(&dir, &[]),
+        "input.oalog refused at record 0: missing or wrong log header"
+    );
+    let evidence = dir.join(FILE_EVIDENCE);
+    let live = oa_sealed::read(&evidence).unwrap();
+    std::fs::write(&evidence, b"").unwrap();
+    std::fs::write(dir.join(FILE_LOG), &whole[..40]).unwrap();
+    refresh(&dir);
+    let manifest = oa_sealed::read_to_string(dir.join(FILE_MANIFEST)).unwrap();
+    let zero: Vec<String> = manifest
+        .lines()
+        .map(|l| {
+            if l.starts_with("records\t") {
+                "records\t0".to_owned()
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    std::fs::write(dir.join(FILE_MANIFEST), format!("{}\n", zero.join("\n"))).unwrap();
+    assert_eq!(
+        changed(&dir),
+        "input.oalog.evidence: the run published no frame"
+    );
+    assert_eq!(
+        replay(&dir, None, own()).unwrap_err(),
+        "the replay published no frame"
+    );
+    std::fs::write(&evidence, live).unwrap();
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+// Derivation: a bundle of a run whose scope was not drawn has the zero pixel digest, so a match of
+// pixels proves nothing; every output says "pixels not rendered" in that case and none otherwise.
+// REQ: OA-REG-091, OA-REG-093
+#[test]
+fn a_bundle_without_a_scope_says_its_pixels_were_not_rendered() {
+    let (dir, receipt) = bundle("render-on");
+    assert!(receipt.rendered);
+    assert!(!receipt.text().contains("not rendered"));
+    let replayed = replay(&dir, None, BuildPolicy::Any).unwrap();
+    assert!(replayed.rendered && !replayed.text().contains("not rendered"));
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    let run = scratch("render-off");
+    std::fs::create_dir_all(&run).unwrap();
+    let config = RunConfig {
+        load: LoadSpec {
+            seed: 20_261_201,
+            aircraft: 30,
+            variant: LoadVariant::Conus,
+        },
+        seconds: 3,
+        warmup_s: 2,
+        render: false,
+        msaw: false,
+        ca_reference: false,
+    };
+    record(&config, &run.join(RUN_LOG)).unwrap();
+    write_run_files(&run, LoadVariant::Conus, false).unwrap();
+    let out = run.join("bundle");
+    let receipt = export(&run, &out).unwrap();
+    assert!(!receipt.rendered);
+    assert_eq!(receipt.pixels, [0; 32]);
+    assert!(receipt.text().ends_with("\npixels\tnot rendered"));
+    let verified = verify(&out, None, BuildPolicy::Any).unwrap();
+    assert!(verified.verified_text().contains("build_id\tcommit "));
+    assert!(verified
+        .verified_text()
+        .contains("\npixels\tnot rendered\nmanifest_pinned\tno"));
+    let replayed = replay(&out, None, BuildPolicy::Any).unwrap();
+    assert!(!replayed.rendered);
+    assert!(replayed.text().contains("\nbuild_id\t"));
+    assert!(replayed
+        .text()
+        .contains("\npixels\tnot rendered\nmanifest_pinned\tno"));
+    let _ = std::fs::remove_dir_all(&run);
 }
