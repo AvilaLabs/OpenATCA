@@ -60,11 +60,15 @@ on:
         description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000'
         required: false
         default: ''
+      mci_real_hour:
+        description: Instead of the base/head measurement, run the real recorded hour with the Mode C intruder alert on and off, and report its cost and that the run is otherwise unchanged (the public hour has no flight plans, so no track is controlled and no pair is made; the pair measurement is made locally on a development day)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage }}
+    if: ${{ !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour }}
     strategy:
       fail-fast: false
       matrix:
@@ -295,6 +299,65 @@ jobs:
               > "$RUNNER_TEMP/$t-stages.out" 2> "$RUNNER_TEMP/$t-stages.err"
             { echo "### Stages, $t"; echo '```'; cat "$RUNNER_TEMP/$t-stages.out" "$RUNNER_TEMP/$t-stages.err"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           done
+
+  # Row w4-14: the Mode C intruder alert on the real recorded hour. A measurement of what it would
+  # raise on ADS-B traffic that has no flight plans, so every aircraft counts as not under control.
+  mci-real-hour:
+    if: ${{ inputs.mci_real_hour }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Write the alert limits
+        # Made-up limits for a measurement, not FAA values.
+        run: printf 'look_ahead_s 60\nbase_ft 1000\nhorizontal_m 5000\nvertical_ft 1000\n' > "$RUNNER_TEMP/mci.cfg"
+      - name: Measure the real recorded hour with and without the alert
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v target/release/regional-scale-load --clip "$CLIP" --mci-config "$RUNNER_TEMP/mci.cfg" \
+            > "$RUNNER_TEMP/mci.out" 2> "$RUNNER_TEMP/mci.err"
+          /usr/bin/time -v target/release/regional-scale-load --clip "$CLIP" \
+            > "$RUNNER_TEMP/plain.out" 2> "$RUNNER_TEMP/plain.err"
+          wall_on=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/mci.err" | awk '{print $NF}')
+          wall_off=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/plain.err" | awk '{print $NF}')
+          hwm_on=$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/mci.err" | awk '{print $NF}')
+          hwm_off=$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/plain.err" | awk '{print $NF}')
+          {
+            printf 'Mode C intruder alert on the real hour (no flight plans in it): wall %s with it, %s without; peak resident %s KiB with it, %s KiB without\n' "$wall_on" "$wall_off" "$hwm_on" "$hwm_off"
+            echo '```'
+            grep -E '^MCI' "$RUNNER_TEMP/mci.out"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # The alert draws nothing and changes nothing: the report without its own lines is the same.
+          timing='^MCI|wall|real-time factor|RSS|frame compute|frame on-CPU|frame run-queue'
+          diff <(grep -vE "$timing" "$RUNNER_TEMP/mci.out") <(grep -vE "$timing" "$RUNNER_TEMP/plain.out") && echo 'the run is otherwise the same' | tee -a "$GITHUB_STEP_SUMMARY" || echo 'THE RUN DIFFERS beyond the MCI lines' | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Row w2-43: the real recorded adsb.lol hour next to the synthetic worst case, on the head commit only.
   real-hour:

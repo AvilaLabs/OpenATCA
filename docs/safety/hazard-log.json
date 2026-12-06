@@ -4643,6 +4643,12 @@
       "function": "offline_benchmark_scorecard_generation",
       "rationale": "This measures which lines the tests run and writes tables in continuous integration; it changes no product code or output and has no runtime aircraft-state or operator-output path.",
       "register_clause": "The coverage input of measure.yml builds the workspace tests with the compiler's own instrumentation on the stable toolchain (lines, functions, regions) and on the pinned nightly (branches), runs them, and attaches per-crate and per-file tables, safety crates first, with the lines no test ran and the 20 safety files of lowest coverage; no coverage data is committed and no threshold is set."
+      },
+      {
+      "id": "OA-DSP-134",
+      "function": "offline_encounter_and_migration_evaluation",
+      "register_clause": "The Mode C intruder alert judges pairs of one controlled track and one untracked Mode C target against caller-supplied horizontal and vertical limits and look-ahead with the conflict-alert solver, counts every target not judged by its reason, takes no threshold from the FAA (none is public) and has no default; the regional session runs it only when given a config, draws and logs nothing, and a run with the config is byte for byte the run without it.",
+      "rationale": "A non-safety assessment while the alert is not drawn, not logged and read by no safety net: it changes no product output and only counts what it would raise. When it is drawn to a controller it becomes a safety net and is reassessed."
     }
   ],
   "unclassified_requirement_policy": {
@@ -4781,6 +4787,96 @@
       "id": "POINT-OUT-SYMBOL-ONLY",
       "revisit": true,
       "detail": "A symbol-only data block (no altitude and no flight shown) carries no PO row, because it holds only doubt tags and the layout counts such targets as blockless; a point-out on that target is not seen on the scope, only in the entry's result and on the chain. Revisit after 0.1.0: give the block its row and count it in the layout. Mitigates HZ-ENTRY-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-CA-RATE-BOUND",
+      "revisit": true,
+      "detail": "The Mode C intruder alert (OA-DSP-134) predicts with the conflict-alert solver but does not apply OA-CA-064's bound on the climb rate that conflict alert trusts. Revisit after 0.1.0: adopt the bound or state why a pair alert differs."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-HYSTERESIS",
+      "revisit": true,
+      "detail": "The alert has no hysteresis, so a pair that leaves and returns across a limit is a new episode and the episode count is higher than an alert log with conflict alert's hysteresis would give. Revisit after 0.1.0: add hysteresis before any rate is quoted or adopted."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-BASE-PRESSURE-ALTITUDE",
+      "revisit": true,
+      "detail": "The base altitude compares pressure altitude, but JO 7210.3 para 12-6-12 sets it between ground level and 500 feet AGL. Revisit after 0.1.0: use height above the ground of the target's position."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-CLIMB-ABOVE-BASE",
+      "revisit": true,
+      "detail": "A target below the base altitude is not judged, even if its climb takes it above the base within the look-ahead. Revisit after 0.1.0: judge the part of the look-ahead after the target is predicted above the base."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-NO-ALTITUDE-INTRUDER",
+      "revisit": true,
+      "detail": "An untracked target that reports no altitude is not judged (counted NoAltitude), so a Mode A only intruder is never alerted. Revisit after 0.1.0: decide with the controllers whether such a target is alerted horizontally."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-UNKNOWN-VELOCITY-STILL",
+      "revisit": true,
+      "detail": "A track whose velocity is not known is judged as stationary and counted; an aircraft that is moving is predicted wrongly. Revisit after 0.1.0: judge it horizontally at the largest speed it could have, or leave it unjudged."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-SPEED-LIMIT-500",
+      "revisit": true,
+      "detail": "A track with a speed over 500 m/s (our own range limit) is counted SpeedOutOfRange and not judged, though a fast military aircraft may exceed it. Revisit after 0.1.0: set the limit from a sourced maximum."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-CHECKPOINT-STATE",
+      "revisit": true,
+      "detail": "A checkpoint taken during a run with the alert does not hold the alert's episode memory, so a restart from it counts pairs still in alert as new episodes. Revisit after 0.1.0: save the state or document the restart as a new run."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-BUDGET-ORDER",
+      "revisit": true,
+      "detail": "The pair budget takes controlled tracks in table order, not by risk. When the budget runs out the tracks not reached are counted PairBudget and not judged, whatever their risk. Revisit after 0.1.0: order the tracks by risk."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-TRACKS-UNAVAILABLE-LOWERED",
+      "revisit": true,
+      "detail": "In a lowered automation mode with the tracker's product unavailable the alert has no rows to read, so every such frame is counted tracks_unavailable and no track is judged, and nothing says so to the controller. Revisit after 0.1.0: read the tracker's rows whatever the product's state, or show the alert as not running."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-COST",
+      "revisit": true,
+      "detail": "The alert costs about 2.0 to 2.7 ms of a 36 ms step on the continental hour (about 6 %), the building of the track rows about 0.75 ms and the pairs 0.5 to 1.7 ms. Revisit after 0.1.0: sort a compact key and not the full rows, and avoid the midpoint trigonometry for pairs the screen drops."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-BUDGET-OVERSHOOT",
+      "revisit": true,
+      "detail": "The pair budget is checked before each controlled track, so a frame can form up to one track's pairs more than the budget. Revisit after 0.1.0: check it per pair or cap each track."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-SKIPPED-NEIGHBOUR-CLEAR",
+      "revisit": true,
+      "detail": "An untracked target near a track that was skipped (unconfirmed, radar disagreeing, ambiguous or over budget) is judged against the tracks that remain and can be reported clear. Revisit after 0.1.0: report it as not fully judged."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-REACH-CLAMP",
+      "revisit": true,
+      "detail": "The search holds its reach to the coordinate range of the library, so a pair that closes faster than about 667 m/s over the longest look-ahead is found later than the prediction allows. Revisit after 0.1.0: widen the range or test the pair directly."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-R95-CAP",
+      "revisit": true,
+      "detail": "A track's 95 % position radius widens the horizontal limit by at most 5,000 m (our own cap), which under-covers a long coast. Revisit after 0.1.0: set the cap from coast data."
     },
     {
       "type": "UNMET",

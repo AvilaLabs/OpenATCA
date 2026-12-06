@@ -14,7 +14,7 @@ IDs are never reused. A retired ID is listed in `docs/requirements/RETIRED.txt` 
 | Tracking | [docs/requirements/tracking.md](docs/requirements/tracking.md) | 166 |
 | Flight data | [docs/requirements/flight-data.md](docs/requirements/flight-data.md) | 55 |
 | Safety nets | [docs/requirements/safety-nets.md](docs/requirements/safety-nets.md) | 217 |
-| Display | [docs/requirements/display.md](docs/requirements/display.md) | 303 |
+| Display | [docs/requirements/display.md](docs/requirements/display.md) | 304 |
 | Regional session | [docs/requirements/regional-session.md](docs/requirements/regional-session.md) | 73 |
 | Measurement and simulation | [docs/requirements/measurement-and-simulation.md](docs/requirements/measurement-and-simulation.md) | 172 |
 | Core API | [docs/requirements/core-api.md](docs/requirements/core-api.md) | 12 |
