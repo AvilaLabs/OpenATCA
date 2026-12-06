@@ -301,6 +301,11 @@ jobs:
           target/release/regional-nuisance --clip "$CLIP" --msaw --list nuisance-alerts.tsv --events nuisance-events.tsv "${probe[@]}" > nuisance-report.txt
           sed -n '/^== nuisance measurement/,$p' nuisance-report.txt > nuisance-table.txt
           target/release/regional-nuisance --rates --clip "$CLIP" > nuisance-rates.txt
+          : > nuisance-trace.txt
+          while read -r pair from to; do
+            echo "== $pair $from $to" >> nuisance-trace.txt
+            target/release/regional-nuisance --trace "$pair" "$from" "$to" --clip "$CLIP" >> nuisance-trace.txt
+          done < .github/data/nuisance-trace.txt
           {
             echo '```'
             cat nuisance-rates.txt
@@ -323,6 +328,7 @@ jobs:
             nuisance-alerts.tsv
             nuisance-events.tsv
             nuisance-why.tsv
+            nuisance-trace.txt
             nuisance-rates.txt
             nuisance-probe.txt
 
