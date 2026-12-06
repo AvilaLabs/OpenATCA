@@ -7580,6 +7580,13 @@ struct LeaderRows {
 }
 
 impl LeaderRows {
+    fn from_spare(grid: &mut BlockGrid) -> Self {
+        Self {
+            rows: std::mem::take(&mut grid.spare_leaders),
+            made: false,
+        }
+    }
+
     fn table(&mut self, pass: &BlockPass<'_>) -> &Vec<(u32, u32)> {
         if !self.made {
             fill_leader_rows(pass, &mut self.rows);
@@ -7861,10 +7868,7 @@ fn declutter_blocks(
     masks.reserve(groups.len());
     let mut updated_groups = Vec::with_capacity(groups.len());
     let mut yielded = 0usize;
-    let mut leaders = LeaderRows {
-        rows: std::mem::take(&mut grid.spare_leaders),
-        made: false,
-    };
+    let mut leaders = LeaderRows::from_spare(grid);
     begin_counts(counts, grid);
     #[cfg(test)]
     let mut grid_dead_reused = 0usize;
