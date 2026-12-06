@@ -564,7 +564,7 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
         bytes.extend(crate::recordings::test_support::encode_adsb_frame(&frame).unwrap());
     }
     std::fs::write(&clip, bytes).unwrap();
-    let report = run_clip(&clip, false).unwrap();
+    let (report, list) = run_clip(&clip, false).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(
         report.contains("== nuisance measurement (row w2-01) =="),
@@ -583,4 +583,16 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
         report.lines().any(|l| l.starts_with("loss\t1\t")),
         "{report}"
     );
+    let lines: Vec<&str> = list.lines().collect();
+    assert_eq!(lines.len(), 2, "{list}");
+    assert_eq!(
+        lines[0],
+        "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m"
+    );
+    assert!(
+        lines[1].starts_with("a00001\ta00002\t1893456780\t"),
+        "{list}"
+    );
+    assert!(lines[1].contains("\tloss\t"), "{list}");
+    assert!(lines[1].contains("\t0\t300"), "{list}");
 }

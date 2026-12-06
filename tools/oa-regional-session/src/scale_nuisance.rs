@@ -110,9 +110,10 @@ pub fn synthetic_preset_text() -> String {
 const CENTRE: [u8; 4] = *b"ZAU1";
 
 /// Runs the recorded clip at `clip` through the regional runtime on the synthetic preset (and the
-/// synthetic terrain floor when `msaw`), and returns the nuisance table. The clip is read through
+/// synthetic terrain floor when `msaw`), and returns the nuisance table and the list of loss and
+/// near alerts. The clip is read through
 /// the importer's normalizer, which opens it through `oa_sealed`.
-pub fn run_clip(clip: &Path, msaw: bool) -> Result<String, String> {
+pub fn run_clip(clip: &Path, msaw: bool) -> Result<(String, String), String> {
     let profile = profile_for(false);
     let text = synthetic_preset_text();
     let preset = oa_ca::ca_preset_parse(text.as_bytes(), "ZAU")
@@ -160,7 +161,8 @@ pub fn run_clip(clip: &Path, msaw: bool) -> Result<String, String> {
         ticker.push(event, &mut step)
     })?;
     ticker.finish(&mut step)?;
-    Ok(nuisance.report(peak_tracks, msaw))
+    let report = nuisance.report(peak_tracks, msaw);
+    Ok((report, nuisance.loss_and_near_list()))
 }
 
 /// The last recorded report of one aircraft.
@@ -753,6 +755,39 @@ impl Nuisance {
     pub fn finish(&mut self) {
         self.sample_ca(self.last_ns);
         self.sample_msaw(self.last_ns);
+    }
+
+    /// One line per alert judged loss or near, for comparing two runs alert by alert: the two
+    /// addresses in hex, the first and last cycle in conflict (Unix s), the class, the flags, and the recorded altitude
+    /// difference (ft) and distance (m) at the first second (empty if not recorded then).
+    /// Call after [`Nuisance::report`].
+    pub fn loss_and_near_list(&self) -> String {
+        let mut out = String::from("addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\n");
+        for e in &self.ca {
+            let class = e.class();
+            if matches!(class, CaClass::Loss | CaClass::Near) {
+                out.push_str(&format!(
+                    "{:06x}\t{:06x}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    e.pair.0,
+                    e.pair.1,
+                    e.start_ns / SECOND_NS,
+                    e.end_ns / SECOND_NS,
+                    class.name(),
+                    e.flags,
+                    if e.dz_ft.is_nan() {
+                        String::new()
+                    } else {
+                        format!("{:.0}", e.dz_ft)
+                    },
+                    if e.h_m.is_nan() {
+                        String::new()
+                    } else {
+                        format!("{:.0}", e.h_m)
+                    }
+                ));
+            }
+        }
+        out
     }
 
     /// The table of the run, with every class rule.

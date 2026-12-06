@@ -1,17 +1,19 @@
 //! The nuisance rate of conflict alert and terrain warning on a recorded clip (row w2-01).
 //!
-//! `regional-nuisance --clip FILE [--msaw]` runs the clip (`oa-adsb-clip` output) through the
+//! `regional-nuisance --clip FILE [--msaw] [--list FILE]` runs the clip (`oa-adsb-clip` output) through the
 //! regional runtime on a synthetic conflict-alert preset and prints the table of
-//! `oa_regional_session::scale_nuisance`. Build and run in release.
+//! `oa_regional_session::scale_nuisance`, and writes the loss and near alerts one to a line to
+//! `--list FILE`. Build and run in release.
 
 use oa_regional_session::scale_nuisance::run_clip;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-nuisance --clip FILE [--msaw]";
+const USAGE: &str = "usage: regional-nuisance --clip FILE [--msaw] [--list FILE]";
 
 fn main() -> ExitCode {
     let mut clip: Option<PathBuf> = None;
+    let mut list: Option<PathBuf> = None;
     let mut msaw = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -20,6 +22,13 @@ fn main() -> ExitCode {
                 Some(path) => clip = Some(PathBuf::from(path)),
                 None => {
                     eprintln!("--clip needs a path\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--list" => match args.next() {
+                Some(path) => list = Some(PathBuf::from(path)),
+                None => {
+                    eprintln!("--list needs a path\n{USAGE}");
                     return ExitCode::from(2);
                 }
             },
@@ -35,8 +44,17 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     match run_clip(&clip, msaw) {
-        Ok(text) => {
+        Ok((text, alerts)) => {
             println!("{text}");
+            if let Some(path) = list {
+                let written = oa_sealed::refuse(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| std::fs::write(&path, alerts).map_err(|e| e.to_string()));
+                if let Err(message) = written {
+                    eprintln!("list not written: {message}");
+                    return ExitCode::from(1);
+                }
+            }
             ExitCode::SUCCESS
         }
         Err(message) => {
