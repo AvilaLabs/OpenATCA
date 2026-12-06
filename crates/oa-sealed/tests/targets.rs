@@ -253,7 +253,7 @@ fn implicit_target_discovery_keeps_rust_entries_and_excludes_neighboring_data() 
 #[test]
 fn every_bin_and_example_target_uses_the_guard_or_is_exempt_with_a_reason() {
     let all = targets();
-    assert_eq!(all.len(), 19, "review the current guarded target inventory");
+    assert_eq!(all.len(), 20, "review the current guarded target inventory");
     let exempt = exempt();
     let mut bad = Vec::new();
     let mut seen = BTreeSet::new();
