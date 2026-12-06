@@ -184,7 +184,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   kinds. `--progress` prints a line every tenth frame. A drawn run writes the frames named by
   `--snap` and, after the warmup and with `--out`, the busiest frame. With `--msaw` the synthetic
   terrain warning table is sized to its composed allowance, never above the row capacity. Wall time
-  and memory are measurements only.
+  and memory are measurements only. `--size WIDTHxHEIGHT` (each 1 to 16384) draws at that frame
+  size in place of the profile's own.
 - **OA-REG-070** `regional-scale-load --memory` reports, per structure, the reserved capacity and
   the largest use seen at the end of any frame, from each buffer's own capacity and length and
   `size_of`; what it cannot see (another crate's private buffers, hash and tree map overhead,

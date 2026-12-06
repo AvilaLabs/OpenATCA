@@ -313,6 +313,7 @@ fn main() -> ExitCode {
             msaw: args.msaw,
             chicago: args.clip.chicago,
             range_nm: args.clip.range_nm,
+            size: args.clip.size,
             snaps: args.clip.snaps.clone(),
             out: args.clip.out.clone(),
             progress: args.progress,

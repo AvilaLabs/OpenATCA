@@ -47,6 +47,8 @@ pub struct ClipArgs {
     pub chicago: bool,
     /// The range the scope runs at, whole nautical miles, in place of the view's own.
     pub range_nm: Option<u32>,
+    /// The frame width and height in pixels, in place of the profile's own.
+    pub size: Option<(u32, u32)>,
 }
 
 fn clip_number(value: Option<String>, flag: &str) -> Result<i64, String> {
@@ -88,6 +90,16 @@ impl ClipArgs {
                     _ => return Err("--range is whole nautical miles from 1 to 20000".to_string()),
                 };
             }
+            "--size" => {
+                let text = rest.next().ok_or("--size needs WIDTHxHEIGHT")?;
+                self.size = match text.split_once('x') {
+                    Some((w, h)) => match (w.parse::<u32>(), h.parse::<u32>()) {
+                        (Ok(w @ 1..=16_384), Ok(h @ 1..=16_384)) => Some((w, h)),
+                        _ => return Err("--size is WIDTHxHEIGHT, each 1 to 16384".to_string()),
+                    },
+                    None => return Err("--size is WIDTHxHEIGHT, each 1 to 16384".to_string()),
+                };
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -104,6 +116,7 @@ pub struct ClipConfig {
     pub msaw: bool,
     pub chicago: bool,
     pub range_nm: Option<u32>,
+    pub size: Option<(u32, u32)>,
     pub snaps: Vec<i64>,
     pub out: Option<PathBuf>,
     /// Print one progress line every ten seconds to standard error.
@@ -427,7 +440,11 @@ pub fn run_clip_events(
 ) -> Result<ClipRun, String> {
     let load_start = load_average();
     let started = Instant::now();
-    let profile = profile_for(config.render);
+    let mut profile = profile_for(config.render);
+    if let Some((width, height)) = config.size {
+        profile.surveillance.frame_width = width;
+        profile.surveillance.frame_height = height;
+    }
     let mut view = centre_for(if config.chicago {
         LoadVariant::Dense
     } else {
@@ -740,6 +757,7 @@ mod tests {
             msaw: false,
             chicago: false,
             range_nm: None,
+            size: None,
             snaps: Vec::new(),
             out: None,
             progress: false,
@@ -896,6 +914,20 @@ mod tests {
             assert!(parse(&["--range", bad]).is_err(), "{bad}");
         }
         assert!(parse(&["--range"]).is_err());
+        assert_eq!(
+            parse(&["--size", "1920x1080"]).unwrap().0.size,
+            Some((1920, 1080))
+        );
+        assert_eq!(
+            parse(&["--size", "16384x1"]).unwrap().0.size,
+            Some((16384, 1))
+        );
+        for bad in [
+            "0x5", "5x0", "16385x5", "5x16385", "1920", "axb", "1920x", "-1x5",
+        ] {
+            assert!(parse(&["--size", bad]).is_err(), "{bad}");
+        }
+        assert!(parse(&["--size"]).is_err());
     }
 
     // REQ: OA-REG-069
