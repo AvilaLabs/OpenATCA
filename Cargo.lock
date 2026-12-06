@@ -355,6 +355,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-ppb"
+version = "0.0.1"
+dependencies = [
+ "oa-geo",
+ "oa-math",
+ "oa-sealed",
+ "oa-track",
+]
+
+[[package]]
 name = "oa-quarantine"
 version = "0.0.1"
 dependencies = [

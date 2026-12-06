@@ -869,3 +869,43 @@ requirements protect the integrity of scoring, not an operational function.
     There is no sidecar for `--out -`.
   - **Tests.** One test inserts the clip name between the check and the create. Another checks
     the cleanup after a write failure.
+
+## Real radar data (oa-ppb)
+
+The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` (format in
+`docs/PPB_FORMAT.md`). The files are never part of the repository.
+
+- **OA-PPB-001** A line is a sensor target report (a plot) when its column 15 is `R`, a STARS
+  track record when column 15 is a track number and column 16 a track status, and neither
+  otherwise. A line with fewer than 53 tab-separated fields, or whose time cannot be read, is
+  unreadable and counted under its own reason.
+- **OA-PPB-002** Every plot line of a sensor in the header is used or counted under exactly one
+  reason: no range, range outside 0.3 to 324 NM, no azimuth, azimuth over 4095, a sensor not in the
+  header. The counts of lines, readable lines, plots used and every reason add up.
+- **OA-PPB-003** A Mode 3/A code is offered to the tracker only when its flag is `V` and it is four
+  octal digits; it is packed to the 12-bit value the tracker takes. A code with another flag, or
+  with a digit 8 or 9, is not offered and is counted. Mode C is offered (in feet) only with flag `V`.
+- **OA-PPB-004** A plot of a sensor named as ADS-B is never offered to the tracker as a radar plot:
+  it becomes an ADS-B report with its aircraft address, position, altitude and code. One without an
+  address, or without a position, is counted and dropped.
+- **OA-PPB-005** The header gives the sensors and their plane offsets in nautical miles and the
+  reference point; a header without the data marker, a reference point or a sensor is refused, and a
+  line longer than 65,536 bytes is refused.
+- **OA-PPB-006** A plot becomes the tracker's plot with range in metres (1,852 per nautical mile),
+  azimuth as ACP counts over 4,096 turns in degrees clockwise from north, and the registration
+  offsets added when asked; a time inside a sealed window is dropped and counted.
+- **OA-PPB-007** The scan period of a radar is fitted from its plots' times and azimuths (a plot is
+  a beam crossing, so time minus azimuth over 360 times the period is the same at every scan),
+  and the epoch is a north crossing of that fit.
+- **OA-PPB-008** A fused track is joined to an ADS-B aircraft by position and code together, never
+  by code alone. At a scoring time (every 6 s) the track's state is its latest row at most 5 s old,
+  moved on by its velocity, and the aircraft is interpolated between two ADS-B reports at most 10 s
+  apart (none before the first or after the last). A track claims the nearest aircraft within
+  2,778 m, within 1,000 ft when both have an altitude, and whose Mode 3/A code does not differ when
+  both have one; the nearest claimant is the primary track and the others are duplicates.
+- **OA-PPB-009** The measurement run uses the network fusion with registration off, the plots of
+  every radar (not the ADS-B sensor) in time order a second at a time, and the ADS-B reports only
+  when asked. It scores position error (median, 95th and 99th percentile, per radar by the plot a
+  row's newest measurement came from), gaps over 36 s, duplicates, swaps, tracks with no aircraft or
+  STARS track point, radar-only traffic from the STARS track points and the rows carrying the
+  radars-split and code-conflict flags. The report quotes no row of the file.
