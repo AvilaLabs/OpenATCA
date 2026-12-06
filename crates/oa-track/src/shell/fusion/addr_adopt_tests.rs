@@ -1166,7 +1166,7 @@ fn the_gate_flips_at_chi_square_9_21_and_at_1852_metres() {
     // is more than 1,852 m away, and the one before it is not.
     let dist = |u: i32| {
         let ([x, y], _) = plot_offset(&r, &units_north(&r, u, 1.0e9));
-        x.hypot(y)
+        oa_ieee::sqrt(x * x + y * y)
     };
     let n = flips_at(400_000, |u| inside_gate(&r, &units_north(&r, u, 1.0e9)));
     assert!(dist(n - 1) <= ADOPT_MAX_M && dist(n) > ADOPT_MAX_M, "{n}");
@@ -1380,7 +1380,7 @@ fn a_pair_is_not_followed_into_a_track_whose_adsb_has_stopped_or_across_more_tha
         let mut m = infos[0].m;
         m.lat_e7 += u;
         let ([x, y], _) = plot_offset(&infos[0].row, &m);
-        x.hypot(y)
+        oa_ieee::sqrt(x * x + y * y)
     };
     assert!(dist(n - 1) <= ADOPT_MAX_M && dist(n) > ADOPT_MAX_M, "{n}");
 }

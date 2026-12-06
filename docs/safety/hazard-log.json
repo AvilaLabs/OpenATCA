@@ -12880,6 +12880,41 @@
           "requirement_id": "OA-TRK-443",
           "file": "crates/oa-track-core/src/tracker.rs",
           "test_name": "a_radar_handle_is_rekeyed_to_a_free_address_and_nothing_else_is"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "the_gate_flips_at_chi_square_9_21_and_at_1852_metres"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_second_track_in_the_gate_blocks_only_while_it_may_be_the_aircraft"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_ready_pair_retires_only_on_evidence_that_still_holds_at_the_bucket_time"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_ready_pair_whose_tracks_no_longer_agree_on_code_or_altitude_is_dropped"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "three_agreeing_plots_must_span_4_and_a_half_seconds"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "the_adoption_starts_off_and_turning_it_on_again_keeps_what_it_holds"
+        },
+        {
+          "requirement_id": "OA-TRK-443",
+          "file": "crates/oa-track/src/shell/fusion/addr_adopt_tests.rs",
+          "test_name": "a_held_code_counts_only_within_36_seconds_of_the_decision_on_either_side"
         }
       ],
       "proof_refs": [
