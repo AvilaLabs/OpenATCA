@@ -7048,7 +7048,12 @@ fn text_row_bounds_for(list: &DisplayList, row: usize, text: &str) -> Result<Tex
 }
 
 fn collect_map_text_rows(list: &DisplayList) -> Result<Vec<(usize, TextBounds)>, String> {
-    let mut map_rows = Vec::new();
+    let wanted = list
+        .texts
+        .layer
+        .iter()
+        .filter(|&&layer| map_text_layer(layer));
+    let mut map_rows = Vec::with_capacity(wanted.count());
     fill_map_text_rows(list, &mut map_rows)?;
     Ok(map_rows)
 }
