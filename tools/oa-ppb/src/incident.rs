@@ -188,6 +188,7 @@ fn track_of(out: &TrackOutput, i: usize) -> Option<CaTrack> {
         ground: GROUND_UNKNOWN,
         alt_age_ds: oa_ca::ALT_AGE_UNKNOWN_DS,
         bound_fpm: 0,
+        report_rate_q4: oa_ca::NO_REPORT_RATE,
     })
 }
 

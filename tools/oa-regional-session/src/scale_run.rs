@@ -291,6 +291,7 @@ impl CaReference {
                 ground: oa_ca::AIRBORNE,
                 alt_age_ds: 0,
                 bound_fpm: 0,
+                report_rate_q4: oa_ca::NO_REPORT_RATE,
             })
             .collect();
         oa_ca::alert_log_clear(&mut self.alerts);

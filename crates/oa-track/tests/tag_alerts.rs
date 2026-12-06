@@ -306,6 +306,7 @@ fn cycle(n: &mut Nets, t_ns: i64, rows: &[Row]) {
             ground: oa_ca::AIRBORNE,
             alt_age_ds: 0,
             bound_fpm: 0,
+            report_rate_q4: oa_ca::NO_REPORT_RATE,
         });
         n.ms_rows.push(oa_msaw::MsawTrack {
             lat_deg: r.lat,

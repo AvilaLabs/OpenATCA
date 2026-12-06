@@ -253,33 +253,82 @@ pub fn rate_bound(
     age_ds: (u16, u16),
     bound_fpm: (f64, f64),
 ) -> Option<(f64, (f64, f64), f64)> {
+    rate_range_bound(
+        alt_ft,
+        rate_fpm,
+        age_ds,
+        ((-bound_fpm.0, bound_fpm.0), (-bound_fpm.1, bound_fpm.1)),
+    )
+}
+
+/// The least half-width of the interval round a reported vertical rate, feet per minute
+/// (OA-CA-065). Ours, not a standard's: above the rate noise of the reports (their rate is read in
+/// steps of 64 ft/min) and the changes of rate within the 10 s a report may be old.
+pub const RATE_INTERVAL_FLOOR_FPM: f64 = 1_000.0;
+
+/// The half-width of the interval round a reported vertical rate, as a fraction of the rate
+/// (OA-CA-065). Ours: where the two terms meet is 4,000 ft/min.
+pub const RATE_INTERVAL_FRACTION: f64 = 0.25;
+
+/// The step of [`CaTrack::report_rate_q4`], feet per minute.
+pub const REPORT_RATE_STEP_FPM: f64 = 4.0;
+
+/// The range of the vertical rate of a track whose own is unknown, feet per minute (OA-CA-065):
+/// `[-own, own]` when the shell raised the bound of the track (`own_bound_fpm` not zero, OA-CA-064);
+/// otherwise, when the shell gave the newest rate the aircraft reported (`report_q4`, in steps of
+/// [`REPORT_RATE_STEP_FPM`], [`NO_REPORT_RATE`] for none), `[r - m, r + m]` with
+/// `m = max(RATE_INTERVAL_FLOOR_FPM, RATE_INTERVAL_FRACTION * |r|)`; otherwise
+/// `[-default, default]`.
+pub fn unknown_rate_range(default_fpm: f64, own_bound_fpm: u16, report_q4: i16) -> (f64, f64) {
+    if own_bound_fpm != 0 {
+        let b = f64::from(own_bound_fpm);
+        (-b, b)
+    } else if report_q4 != crate::types::NO_REPORT_RATE {
+        let r = f64::from(report_q4) * REPORT_RATE_STEP_FPM;
+        let m = oa_math::max_f64(RATE_INTERVAL_FLOOR_FPM, RATE_INTERVAL_FRACTION * r.abs());
+        (r - m, r + m)
+    } else {
+        (-default_fpm, default_fpm)
+    }
+}
+
+/// [`rate_bound`] with the range of each unknown rate given (feet per minute) instead of a bound
+/// either way: an unknown rate lies within its range, and the altitude of the aircraft may have
+/// moved the larger end of the range times the age of its newest report either way
+/// (OA-CA-065). For `(-b, b)` ranges it is [`rate_bound`] of `b`.
+pub fn rate_range_bound(
+    alt_ft: (f32, f32),
+    rate_fpm: (f32, f32),
+    age_ds: (u16, u16),
+    unknown_fpm: ((f64, f64), (f64, f64)),
+) -> Option<(f64, (f64, f64), f64)> {
     if !(alt_ft.0.is_finite() && alt_ft.1.is_finite())
         || (rate_fpm.0.is_finite() && rate_fpm.1.is_finite())
     {
         return None;
     }
-    let range = |r: f32, bound: f64| {
+    let range = |r: f32, unknown: (f64, f64)| {
         if r.is_finite() {
             (f64::from(r), f64::from(r))
         } else {
-            (-bound, bound)
+            unknown
         }
     };
-    let moved = |r: f32, age: u16, bound: f64| {
+    let moved = |r: f32, age: u16, unknown: (f64, f64)| {
         if r.is_finite() {
             0.0
         } else {
-            bound / 60.0 * f64::from(age) / 10.0
+            oa_math::max_f64(unknown.0.abs(), unknown.1.abs()) / 60.0 * f64::from(age) / 10.0
         }
     };
     let (i, j) = (
-        range(rate_fpm.0, bound_fpm.0),
-        range(rate_fpm.1, bound_fpm.1),
+        range(rate_fpm.0, unknown_fpm.0),
+        range(rate_fpm.1, unknown_fpm.1),
     );
     Some((
         f64::from(alt_ft.1) - f64::from(alt_ft.0),
         ((j.0 - i.1) / 60.0, (j.1 - i.0) / 60.0),
-        moved(rate_fpm.0, age_ds.0, bound_fpm.0) + moved(rate_fpm.1, age_ds.1, bound_fpm.1),
+        moved(rate_fpm.0, age_ds.0, unknown_fpm.0) + moved(rate_fpm.1, age_ds.1, unknown_fpm.1),
     ))
 }
 

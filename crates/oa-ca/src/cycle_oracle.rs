@@ -13,7 +13,7 @@ use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
 use crate::grid::legacy::grid_scan;
 use crate::grid::{exact_radius, grid_build, MAX_LAT_DEG};
-use crate::solve::{rate_bound, Prediction, Vertical};
+use crate::solve::{rate_range_bound, Prediction, Vertical};
 use crate::state::{alert_push, AltRec, CaState, Cand};
 use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
@@ -405,11 +405,11 @@ fn evaluate(
         }
         None
     };
-    let bounded = rate_bound(
+    let bounded = rate_range_bound(
         (oi.alt_ft, oj.alt_ft),
         (oi.vrate_fpm, oj.vrate_fpm),
         (oi.alt_age_ds, oj.alt_age_ds),
-        crate::cycle::track_bounds(st.cfg.vrate_bound_fpm, (&oi, &oj)),
+        crate::cycle::track_ranges(st.cfg.vrate_bound_fpm, (&oi, &oj)),
     )
     .is_some();
     let predicted = crate::cycle::predict_pair(

@@ -1715,26 +1715,93 @@ pub(crate) fn regional_status_plan_for(
 /// Older evidence is of no use, so it is dropped.
 const BARO_EVIDENCE_MAX_AGE_NS: i64 = oa_msaw::MAX_LOOK_AHEAD_S as i64 * 1_000_000_000;
 
-/// The newest accepted barometric altitude of an aircraft: when it was measured and its value.
+/// The newest accepted barometric altitude of an aircraft: when it was measured and its value, and
+/// the newest vertical rate an accepted report of the aircraft carried (OA-CA-065), in steps of 4
+/// ft/min ([`oa_ca::NO_REPORT_RATE`] for none), and how much older than `source_ns` that report is,
+/// tenths of a second held at 65,535.
 /// A7.2: cold per-aircraft evidence, bounded by the profile's `max_baro_evidence`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BaroEvidence {
     source_ns: i64,
     alt_ft: i32,
+    rate_q4: i16,
+    rate_lag_ds: u16,
 }
 
-/// Keeps the newest measured altitude of `address`. A new aircraft with no room in the table is
-/// counted and left without evidence, so MSAW reads its altitude age as unknown.
-fn note_baro_evidence(s: &mut Surveillance, address: u32, source_ns: i64, alt_ft: i32) {
+/// The step of [`BaroEvidence::rate_q4`] as a divisor of feet per minute.
+const RATE_Q4_STEP_FPM: i32 = 4;
+
+/// The longest age at which a reported vertical rate gives the interval of OA-CA-065, nanoseconds
+/// (inclusive): the 5 s of the thinned feeds twice over, as [`REPORTED_RATE_FRESH_NS`].
+const REPORT_RATE_INTERVAL_FRESH_NS: i64 = REPORTED_RATE_FRESH_NS;
+
+/// `rate_fpm` in steps of 4 ft/min, rounded to nearest, held inside the range of the field (below
+/// [`oa_ca::NO_REPORT_RATE`]).
+fn rate_to_q4(rate_fpm: i32) -> i16 {
+    let steps = (f64::from(rate_fpm) / f64::from(RATE_Q4_STEP_FPM)).round() as i64;
+    i16::try_from(steps.clamp(i64::from(i16::MIN) + 1, i64::from(i16::MAX))).unwrap_or(0)
+}
+
+/// Keeps the newest measured altitude of `address`, and its reported vertical rate if the report
+/// carried one: the older rate is kept, and aged, when it did not. A new aircraft with no room in
+/// the table is counted and left without evidence, so MSAW reads its altitude age as unknown.
+fn note_baro_evidence(
+    s: &mut Surveillance,
+    address: u32,
+    source_ns: i64,
+    alt_ft: i32,
+    rate_fpm: Option<i32>,
+) {
+    let fresh = BaroEvidence {
+        source_ns,
+        alt_ft,
+        rate_q4: rate_fpm.map_or(oa_ca::NO_REPORT_RATE, rate_to_q4),
+        rate_lag_ds: 0,
+    };
     if let Some(known) = s.baro_seen.get_mut(&address) {
         if source_ns > known.source_ns {
-            *known = BaroEvidence { source_ns, alt_ft };
+            *known = if rate_fpm.is_some() || known.rate_q4 == oa_ca::NO_REPORT_RATE {
+                fresh
+            } else {
+                let lag_ns =
+                    i64::from(known.rate_lag_ds) * 100_000_000 + (source_ns - known.source_ns);
+                BaroEvidence {
+                    rate_q4: known.rate_q4,
+                    rate_lag_ds: u16::try_from((lag_ns + 99_999_999) / 100_000_000)
+                        .unwrap_or(u16::MAX),
+                    ..fresh
+                }
+            };
         }
     } else if s.baro_seen.len() < s.profile.max_baro_evidence {
-        s.baro_seen
-            .insert(address, BaroEvidence { source_ns, alt_ft });
+        s.baro_seen.insert(address, fresh);
     } else {
         s.baro_table_full = s.baro_table_full.saturating_add(1);
+    }
+}
+
+/// The newest vertical rate `address` reported, at most [`REPORT_RATE_INTERVAL_FRESH_NS`] before
+/// `time_ns` (inclusive), in steps of 4 ft/min, or [`oa_ca::NO_REPORT_RATE`] (OA-CA-065). A rate
+/// that [`widened_bound_fpm`] puts above the default bound is not given, whether or not it was
+/// confirmed: one fast report is not trusted to narrow the range.
+fn reported_rate_q4(s: &Surveillance, address: u32, time_ns: i64) -> i16 {
+    let Some(known) = s.baro_seen.get(&address) else {
+        return oa_ca::NO_REPORT_RATE;
+    };
+    if known.rate_q4 == oa_ca::NO_REPORT_RATE {
+        return known.rate_q4;
+    }
+    let Some(age) = time_ns.checked_sub(known.source_ns) else {
+        return oa_ca::NO_REPORT_RATE;
+    };
+    let age = age.saturating_add(i64::from(known.rate_lag_ds) * 100_000_000);
+    let rate_fpm = i32::from(known.rate_q4) * RATE_Q4_STEP_FPM;
+    if (0..=REPORT_RATE_INTERVAL_FRESH_NS).contains(&age)
+        && widened_bound_fpm(rate_fpm) as f64 <= CA_VRATE_BOUND_FPM
+    {
+        known.rate_q4
+    } else {
+        oa_ca::NO_REPORT_RATE
     }
 }
 
@@ -3326,7 +3393,13 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 if let (Some(alt_ft), true) =
                     (altitude_ft, after.alt_rejected == before.alt_rejected)
                 {
-                    note_baro_evidence(s, event.identity.aircraft_address, event.source_ns, alt_ft);
+                    note_baro_evidence(
+                        s,
+                        event.identity.aircraft_address,
+                        event.source_ns,
+                        alt_ft,
+                        vertical_rate_fpm,
+                    );
                 }
                 note_reported_rate(s, event, vertical_rate_fpm);
             }
@@ -4293,6 +4366,11 @@ fn append_current_track_row(
         ground: ground_state_for_track(&s.ground_transitions, address, time_ns),
         alt_age_ds: altitude_age_ds(s, address, time_ns),
         bound_fpm: own_bound,
+        report_rate_q4: if ca_rate.is_nan() && own_bound == 0 {
+            reported_rate_q4(s, address, time_ns)
+        } else {
+            oa_ca::NO_REPORT_RATE
+        },
     });
     if s.msaw.is_some() {
         append_msaw_track(s, time_ns, address, row, radius, prepared)?;
@@ -12513,38 +12591,176 @@ mod tests {
         }
     }
 
+    // REQ: OA-CA-065
+    #[test]
+    fn a_reported_rate_is_kept_in_steps_of_four_and_rounds_to_the_nearest() {
+        for (rate, steps) in [
+            (0, 0),
+            (1, 0),
+            (2, 1),
+            (3, 1),
+            (4, 1),
+            (5, 1),
+            (6, 2),
+            (-1, 0),
+            (-2, -1),
+            (-3, -1),
+            (-5, -1),
+            (-6, -2),
+            (30_000, 7_500),
+            (-30_000, -7_500),
+            (i32::MAX, i16::MAX),
+            (i32::MIN, i16::MIN + 1),
+        ] {
+            assert_eq!(rate_to_q4(rate), steps, "{rate}");
+        }
+        assert_ne!(rate_to_q4(i32::MIN), oa_ca::NO_REPORT_RATE);
+    }
+
+    // REQ: OA-CA-065
+    #[test]
+    fn a_reported_rate_reaches_the_alert_for_ten_seconds_inclusive_and_never_a_fast_one() {
+        let mut s = new_surveillance();
+        let base = 1_893_456_780 * SECOND_NS;
+        let none = oa_ca::NO_REPORT_RATE;
+        note_baro_evidence(&mut s, 7, base, 5_000, Some(-4_000));
+        let at = |s: &Surveillance, offset_ns: i64| reported_rate_q4(s, 7, base + offset_ns);
+        assert_eq!(at(&s, 0), -1_000);
+        assert_eq!(at(&s, 10 * SECOND_NS), -1_000);
+        assert_eq!(at(&s, 10 * SECOND_NS + 1), none);
+        assert_eq!(at(&s, -1), none);
+        assert_eq!(reported_rate_q4(&s, 8, base), none);
+        // A later altitude without a rate keeps the rate and its age: 10 s from the rate's report.
+        note_baro_evidence(&mut s, 7, base + 4 * SECOND_NS, 5_100, None);
+        assert_eq!(at(&s, 10 * SECOND_NS), -1_000);
+        assert_eq!(at(&s, 10 * SECOND_NS + 1), none);
+        assert_eq!(s.baro_seen[&7].alt_ft, 5_100);
+        // The lag counts in tenths of a second rounded up: 4.05 s is 4.1 s, so the rate is ten
+        // seconds old 5.9 s after the altitude, at 9.95 s, not 5.95 s after it.
+        note_baro_evidence(&mut s, 7, base + 4 * SECOND_NS + 50_000_000, 5_200, None);
+        assert_eq!(s.baro_seen[&7].rate_lag_ds, 41);
+        assert_eq!(at(&s, 9_950_000_000), -1_000);
+        assert_eq!(at(&s, 9_950_000_001), none);
+        // A report with a rate replaces it, with a lag of nothing; an older one changes nothing.
+        note_baro_evidence(&mut s, 7, base + 20 * SECOND_NS, 5_300, Some(2_000));
+        assert_eq!(reported_rate_q4(&s, 7, base + 30 * SECOND_NS), 500);
+        assert_eq!(s.baro_seen[&7].rate_lag_ds, 0);
+        note_baro_evidence(&mut s, 7, base + 19 * SECOND_NS, 5_300, Some(-2_000));
+        assert_eq!(reported_rate_q4(&s, 7, base + 30 * SECOND_NS), 500);
+        // The rate of an aircraft with none reported has none to keep.
+        note_baro_evidence(&mut s, 9, base, 5_000, None);
+        note_baro_evidence(&mut s, 9, base + SECOND_NS, 5_000, None);
+        assert_eq!(reported_rate_q4(&s, 9, base + SECOND_NS), none);
+        assert_eq!(s.baro_seen[&9].rate_q4, none);
+        let mut rate_index = 0;
+        // A rate the default bound does not cover with its margin (1.2 times) is not given, in
+        // either direction; the last one that is covered is.
+        for (rate, given) in [
+            (8_332, true),
+            (8_336, false),
+            (-8_332, true),
+            (-8_336, false),
+            (20_000, false),
+            (-19_264, false),
+        ] {
+            let time = base + (40 + rate_index) * SECOND_NS;
+            rate_index += 1;
+            note_baro_evidence(&mut s, 7, time, 5_000, Some(rate));
+            let got = reported_rate_q4(&s, 7, time);
+            assert_eq!(got != none, given, "{rate}");
+            if given {
+                assert_eq!(i32::from(got) * 4, rate, "{rate}");
+            }
+        }
+    }
+
+    // REQ: OA-CA-065
+    #[test]
+    fn a_track_of_unknown_rate_carries_the_rate_its_aircraft_reported_and_no_other(
+    ) -> Result<(), String> {
+        let mut s = new_surveillance();
+        let base = 1_893_456_780 * SECOND_NS;
+        note_baro_evidence(&mut s, 7, base, 5_000, Some(-4_000));
+        let newest = [LiveRow {
+            address: 7,
+            order: 0,
+            newest_ns: base + 5 * SECOND_NS,
+        }];
+        let row_of = |s: &Surveillance, var_fps2: f32, at_ns: i64| -> Result<CaTrack, String> {
+            let mut out = output_new(1);
+            oa_track::output_push(&mut out, &rate_row(O_HAS_ALT, -600.0, var_fps2));
+            let mut prepared = PreparedFrameRows {
+                snapshot: output_new(1),
+                ca_rows: Vec::new(),
+                tracks: Vec::new(),
+                flags: Vec::new(),
+                msaw_rows: Vec::new(),
+                msaw_altitude_source_unknown: 0,
+                ca_rate_unknown_rows: 0,
+                msaw_rate_unknown_rows: 0,
+                duplicate_rows_replaced: 0,
+                live_without_row: Vec::new(),
+                live_now: Vec::new(),
+            };
+            append_current_track_row(s, at_ns, &out, &newest, 7, 0, &mut prepared)?;
+            Ok(prepared.ca_rows[0])
+        };
+        // The tracker's rate is unknown (a large variance): the reported one goes with the row, at
+        // ten seconds and not after.
+        let unknown = row_of(&s, 180.0, base + 10 * SECOND_NS)?;
+        assert!(unknown.vrate_fpm.is_nan());
+        assert_eq!((unknown.report_rate_q4, unknown.bound_fpm), (-1_000, 0));
+        let late = row_of(&s, 180.0, base + 10 * SECOND_NS + 1)?;
+        assert_eq!(late.report_rate_q4, oa_ca::NO_REPORT_RATE);
+        // The tracker's rate is known: the row has none of it.
+        let known = row_of(&s, 1.0, base + 10 * SECOND_NS)?;
+        assert_eq!(known.vrate_fpm, -600.0);
+        assert_eq!(known.report_rate_q4, oa_ca::NO_REPORT_RATE);
+        // An aircraft the shell has widened the bound of keeps the bound and no interval.
+        keep_reported_rate(&mut s, 7, base + 9 * SECOND_NS, Some(-19_264));
+        keep_reported_rate(&mut s, 7, base + 10 * SECOND_NS, Some(-19_264));
+        let fast = row_of(&s, 180.0, base + 10 * SECOND_NS)?;
+        assert_eq!(
+            (fast.bound_fpm, fast.report_rate_q4),
+            (23_117, oa_ca::NO_REPORT_RATE)
+        );
+        Ok(())
+    }
+
     // REQ: OA-REG-028
     #[test]
     fn the_baro_table_at_capacity_counts_a_new_aircraft_and_still_updates_a_known_one() {
         // A capacity of 3: 2 entries leave room, 3 fill it, a 4th aircraft finds no room.
         let mut s = new_surveillance();
         s.profile.max_baro_evidence = 3;
-        note_baro_evidence(&mut s, 1, SECOND_NS, 1_000);
-        note_baro_evidence(&mut s, 2, SECOND_NS, 2_000);
+        note_baro_evidence(&mut s, 1, SECOND_NS, 1_000, None);
+        note_baro_evidence(&mut s, 2, SECOND_NS, 2_000, None);
         assert_eq!((s.baro_seen.len(), s.baro_table_full), (2, 0));
-        note_baro_evidence(&mut s, 3, SECOND_NS, 3_000);
+        note_baro_evidence(&mut s, 3, SECOND_NS, 3_000, None);
         assert_eq!((s.baro_seen.len(), s.baro_table_full), (3, 0));
-        note_baro_evidence(&mut s, 4, SECOND_NS, 4_000);
+        note_baro_evidence(&mut s, 4, SECOND_NS, 4_000, None);
         assert_eq!((s.baro_seen.len(), s.baro_table_full), (3, 1));
         assert!(!s.baro_seen.contains_key(&4));
         // A known aircraft at capacity: a newer report replaces, an older or equal one does not.
-        note_baro_evidence(&mut s, 2, 2 * SECOND_NS, 2_500);
+        note_baro_evidence(&mut s, 2, 2 * SECOND_NS, 2_500, None);
         assert_eq!(
             s.baro_seen[&2],
             BaroEvidence {
                 source_ns: 2 * SECOND_NS,
-                alt_ft: 2_500
+                alt_ft: 2_500,
+                rate_q4: oa_ca::NO_REPORT_RATE,
+                rate_lag_ds: 0,
             }
         );
-        note_baro_evidence(&mut s, 2, 2 * SECOND_NS, 9_999);
-        note_baro_evidence(&mut s, 2, SECOND_NS, 9_999);
+        note_baro_evidence(&mut s, 2, 2 * SECOND_NS, 9_999, None);
+        note_baro_evidence(&mut s, 2, SECOND_NS, 9_999, None);
         assert_eq!(s.baro_seen[&2].alt_ft, 2_500);
         assert_eq!((s.baro_seen.len(), s.baro_table_full), (3, 1));
         // Room made by pruning is used again.
         let now = 2 * SECOND_NS + BARO_EVIDENCE_MAX_AGE_NS + 1;
         prune_baro_evidence(&mut s.baro_seen, now);
         assert_eq!(s.baro_seen.len(), 0);
-        note_baro_evidence(&mut s, 4, now, 4_000);
+        note_baro_evidence(&mut s, 4, now, 4_000, None);
         assert_eq!((s.baro_seen.len(), s.baro_table_full), (1, 1));
     }
 
@@ -12561,10 +12777,10 @@ mod tests {
             (3, BARO_EVIDENCE_MAX_AGE_NS + 1),
             (4, 0),
         ] {
-            note_baro_evidence(&mut s, address, now - age_ns, 1_000);
+            note_baro_evidence(&mut s, address, now - age_ns, 1_000, None);
         }
         // Evidence dated after `now` is kept (the row builder refuses it by name).
-        note_baro_evidence(&mut s, 5, now + SECOND_NS, 1_000);
+        note_baro_evidence(&mut s, 5, now + SECOND_NS, 1_000, None);
         prune_baro_evidence(&mut s.baro_seen, now);
         let kept: Vec<u32> = s.baro_seen.keys().copied().collect();
         assert_eq!(kept, vec![1, 2, 4, 5]);
@@ -12607,6 +12823,8 @@ mod tests {
         let at = |measured_ft| BaroEvidence {
             source_ns: 4 * SECOND_NS,
             alt_ft: measured_ft,
+            rate_q4: oa_ca::NO_REPORT_RATE,
+            rate_lag_ds: 0,
         };
         // Climber: measured 4,000 < predicted 5,000, so 4,000 (the climb was never measured).
         let row = msaw_row_with_evidence(5_000.0, Some(at(4_000)));
@@ -12702,6 +12920,7 @@ mod tests {
             ground: AIRBORNE,
             alt_age_ds: 0,
             bound_fpm: 0,
+            report_rate_q4: oa_ca::NO_REPORT_RATE,
         };
         let rows = [track(0x123456, 10_000.0), track(0x123457, 10_000.0)];
         ca_cycle(
@@ -12857,6 +13076,7 @@ mod tests {
             ground: AIRBORNE,
             alt_age_ds: 0,
             bound_fpm: 0,
+            report_rate_q4: oa_ca::NO_REPORT_RATE,
         };
         let initial = [track(0x123456, 10_000.0), track(0x123457, 10_000.0)];
         ca_cycle(
@@ -13931,6 +14151,7 @@ mod tests {
             ground: AIRBORNE,
             alt_age_ds: 0,
             bound_fpm: 0,
+            report_rate_q4: oa_ca::NO_REPORT_RATE,
         }
     }
 
@@ -19045,6 +19266,7 @@ mod tests {
             ground: 0,
             alt_age_ds: 0,
             bound_fpm: 0,
+            report_rate_q4: oa_ca::NO_REPORT_RATE,
         });
         scratch.clear();
         let fresh = FrameScratch::new(4);

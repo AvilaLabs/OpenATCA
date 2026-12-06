@@ -158,6 +158,7 @@ pub(crate) fn track(g: &mut Lcg, lat: f64, lon: f64, addr: u32, fast: bool) -> C
         },
         alt_age_ds: 0,
         bound_fpm: 0,
+        report_rate_q4: crate::types::NO_REPORT_RATE,
     }
 }
 

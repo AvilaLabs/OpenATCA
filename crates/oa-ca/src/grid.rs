@@ -764,6 +764,7 @@ mod tests {
             ground: AIRBORNE,
             alt_age_ds: 0,
             bound_fpm: 0,
+            report_rate_q4: crate::types::NO_REPORT_RATE,
         }
     }
 
