@@ -1129,6 +1129,7 @@
     "OA-FLT-060",
     "OA-CA-062",
     "OA-CA-063",
+    "OA-CA-064",
     "OA-DSP-122",
     "OA-DSP-123",
     "OA-DSP-124",
@@ -5442,7 +5443,7 @@
     {
       "id": "HZ-CA-001",
       "function": "conflict_alert",
-      "cause": "A conflict alert is omitted, delayed, silently unavailable, or suppressed by incorrect inputs or capacity loss. Alerts that open on brief or borderline geometry, flicker, or arrive in numbers that bury a real one have the same effect: the real alert is discounted or missed.",
+      "cause": "A conflict alert is omitted, delayed, silently unavailable, or suppressed by incorrect inputs or capacity loss. Alerts that open on brief or borderline geometry, flicker, or arrive in numbers that bury a real one have the same effect: the real alert is discounted or missed. An aircraft of unknown vertical rate that closes faster than the bound of OA-CA-064 (10,000 ft/min) is not alerted where the horizontal test alone alerted it; the bound is above the 99.99th percentile of the rate of altitude change on two recorded days, and the residual risk is the rate beyond it.",
       "effect": "The controller may not receive a timely warning of a developing loss of separation.",
       "severity_class": "Catastrophic",
       "severity_status": "engineering_candidate",
@@ -5493,7 +5494,8 @@
         "OA-CA-061",
         "OA-DSP-121",
         "OA-CA-062",
-        "OA-CA-063"
+        "OA-CA-063",
+        "OA-CA-064"
       ],
       "source_refs": [
         {
@@ -5650,7 +5652,7 @@
         {
           "requirement_id": "OA-CA-017",
           "file": "crates/oa-ca/tests/ca.rs",
-          "test_name": "an_unknown_vertical_rate_is_tested_horizontally_only_and_flagged"
+          "test_name": "an_unknown_vertical_rate_is_flagged_and_the_pair_still_tested_vertically_within_the_bound"
         },
         {
           "requirement_id": "OA-CA-018",
@@ -5946,6 +5948,111 @@
           "requirement_id": "OA-CA-063",
           "file": "crates/oa-ca/tests/ca.rs",
           "test_name": "the_3_s_hysteresis_closes_in_the_cycle_3_s_after_the_last_conflict_and_a_return_in_it_continues"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "one_unknown_rate_is_bounded_and_the_bound_is_met_at_its_edge"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "both_unknown_rates_are_bounded_at_twice_the_rate"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "a_known_rate_counts_in_the_bound_of_the_pair"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "a_transport_emergency_descent_with_no_rate_is_alerted_and_so_is_its_known_twin"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "an_unknown_altitude_keeps_the_horizontal_only_test"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "the_bounded_span_holds_the_span_of_every_rate_in_the_range"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "the_bounded_prediction_misses_vertically_by_the_rate_that_closes_most"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "an_altitude_known_only_to_its_age_widens_the_span_from_the_nearest_separation"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "a_stale_altitude_of_an_unknown_rate_track_brings_a_distant_pair_into_the_alert"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "the_production_bound_is_10000_feet_a_minute_and_is_met_at_its_edge_through_the_cycle"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "a_known_nonzero_rate_on_either_aircraft_shifts_the_edge_by_its_own_amount"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "the_age_of_one_tenth_and_of_the_greatest_count_move_the_edge_by_their_own_distance"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "a_pair_level_with_zero_or_negative_zero_separation_is_alerted_alike"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "every_sampled_rate_and_separation_that_conflicts_is_alerted_no_later_than_the_sample"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "the_bounded_functions_give_finite_ordered_results_for_extreme_inputs"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "each_aircraft_of_unknown_rate_has_its_own_bound"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "a_track_bound_of_its_own_moves_the_edge_by_its_own_rate_and_zero_is_the_default"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "the_age_of_the_altitude_is_that_of_the_altitude_not_of_the_newest_report"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_reported_rate_widens_the_bound_on_its_aircraft_to_one_and_a_fifth_of_itself"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "tools/oa-regional-session/src/surveillance.rs",
+          "test_name": "a_fast_reported_rate_is_kept_though_the_tracker_rejects_its_altitude"
         }
       ],
       "proof_refs": [
@@ -15843,7 +15950,7 @@
       "id": "OA-CA-017",
       "function": "conflict_alert",
       "hazard_id": "HZ-CA-001",
-      "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: A pair with both altitudes known and a vertical rate unknown on either track is tested horizontally only (the rate is not assumed level), counted, and its alert carries `RATE_UNKNOWN`."
+      "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: A pair with both altitudes known and a vertical rate unknown on either track is counted and its alert carries `RATE_UNKNOWN`; the rate is not assumed level, and the pair is tested vertically against the bound of OA-CA-064."
     },
     {
       "id": "OA-CA-018",
@@ -21796,6 +21903,12 @@
       "function": "conflict_alert",
       "hazard_id": "HZ-CA-001",
       "rationale": "A hysteresis or look-ahead other than the stated one would end an alert early, split one conflict into several, or open alerts on a different horizon than the one the controller is told."
+    },
+    {
+      "id": "OA-CA-064",
+      "function": "conflict_alert",
+      "hazard_id": "HZ-CA-001",
+      "rationale": "Engineering safety candidate: this register clause constrains conflict_alert; failure can contribute to the stated hazard. Register clause: A pair with both altitudes known and the vertical rate of one or both tracks unknown is tested vertically against a bound on the unknown rate, not horizontally only. An unknown rate lies within plus or minus `vrate_bound_fpm` of the `CaConfig`, a known rate is itself, and the relative rate of the pair lies in the resulting range. The pair is in conflict when some rate in the range puts it inside the effective vertical limit (the volume's minimum plus the coast allowance) while it is inside the horizontal limit: the vertical interval of loss is the union over the range of the interval of a known rate, which starts when the rate that closes most would bring the pair inside the limit and ends when the slowest closing rate that still reaches it would leave it (the end of the look-ahead if the range holds a rate that closes arbitrarily slowly). So every pair that a known rate in the range would have alerted is alerted, starting no later; no alert is dropped or delayed for a rate within the bound. An aircraft of unknown rate also may have moved since its altitude was measured: the separation is taken as known only to within the bound times the age of that altitude (`CaTrack.alt_age_ds`, tenths of a second rounded up, the track's time less the source time of its newest accepted altitude, not of its newest report of any kind, so position-only reports do not make an altitude younger; the greatest count, `ALT_AGE_UNKNOWN_DS`, when no accepted altitude is held, and for the demonstration engine and the scope replay, which do not carry the time; ignored for an aircraft of known rate), the pair is tested from the separation nearest level that this allows, and a pair that can lose separation at all is in loss until the end of the look-ahead. The greatest count leaves no vertical information, so the pair is tested horizontally only, as without the bound. Residual risk (hazard log, `OA-CA-064`): a rate beyond the bound is not covered. A pair that only such a rate would bring inside the limit, an aircraft of unknown rate closing faster than the bound, is no longer alerted where the horizontal test alone alerted it; the bound is 10,000 ft/min, above the 99.99th percentile of two recorded days (below), and 159 of 1,935,888 pairs of reports on the fitted hour and 3 of 2,276,663 on another day exceed it. The alert still carries `RATE_UNKNOWN`, and its `v_eff_ft` is the limit applied. A pair with either altitude unknown keeps the horizontal-only test of OA-CA-006, flagged `ALT_UNKNOWN`. `vrate_bound_fpm` must be positive and below `MAX_ABS_VRATE_FPM`, the bound of what a report may carry, which is not used for this. Adaptation data: the regional session sets 10,000 ft/min (`CA_VRATE_BOUND_FPM`), measured on the 17 Nov 2026 public hour (run 47627488872 of `.github/workflows/measure.yml`, `regional-nuisance`): the rate of altitude change between consecutive reports of one address 4 to 20 s apart has a median of 187 ft/min, a 99th percentile of 3,214, a 99.9th of 4,500, a 99.99th of 9,300 and a maximum of 141,750, over 1,935,888 pairs of reports, with every outlier counted: 439 beyond 6,000, 274 beyond 8,000, 159 beyond 10,000, 54 beyond 15,000, 21 beyond 20,000 and 7 beyond 30,000. The default is 7.5 % above the 99.99th percentile; the 159 pairs beyond it are 0.008 % of the pairs, and a sustained descent of 8,850 ft/min in the hour is inside it. The rates the reports carry (3,376,337 of them) are noisier (99.9th percentile 14,016) and were not used. The value decides how many of the pairs at 6,000 ft or more apart that are raised on a missing rate (OA-CA-063, measurement) are still raised."
     },
     {
       "id": "OA-DSP-122",
