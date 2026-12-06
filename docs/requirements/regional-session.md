@@ -401,12 +401,17 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     when that ends within 8 px of it, and is joined the same way when it does not (a block of a tag row alone).
     A block drawn with no leader line (it sat on its symbol) is given one when it moves away. Every drawn block is
     joined to its symbol.
+  - **Leader cap.** The leader line is at most 160 px long, measured as the distance from the symbol centre to the
+    nearest point of the block: sixteen times the 10 px text height of a data block, eleven row pitches, the
+    second ring of places the declutter tries. The value is ours; no public STARS or ERAM document gives one. A block the declutter can place only
+    farther away is not placed, and counts with the other blocks not placed (`DATA BLOCK +n NOT PLACED`).
+  - **Hidden block.** A block the declutter hides draws no leader line: its line is taken off the frame.
   - **Callsign.** The scope's callsign table holds, for each displayed track, the callsign of the track's newest
     report. A track whose newest report carried none, or whose callsign evidence is older than that report, has
     none, so its block shows the address; a flight plan's callsign still replaces either. The table is kept
     current as the evidence changes. A report counts as its track's newest when its source time is its own
     track's newest update (not the newest of all tracks, which other aircraft's reports can put ahead of it).
-  - **Tests.** `surveillance/tag_audit.rs` (every class, the exact tolerances and the 32 px edge) and
+  - **Tests.** `surveillance/tag_audit.rs` (every class, the exact tolerances, the 32 px edge and the 160 px cap) and
     `scale_clip.rs` (the flags, the refusal without `--render`, strict against report mode), and
     `surveillance.rs` (a moved block's leader line, the callsign table following the reports).
 - **OA-MIG-415** The OAF segment adapter streams a day of recordings in receipt order, one event at

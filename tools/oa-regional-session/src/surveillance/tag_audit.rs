@@ -239,10 +239,14 @@ pub enum Class {
     Detached,
     /// The block shows a callsign its address reported earlier but not in its newest report.
     Stale,
+    /// The block lies farther from its symbol than the longest leader line allows.
+    TooFar,
+    /// A block the declutter hid still has a leader line on the frame.
+    HiddenLeader,
 }
 
 impl Class {
-    const ALL: [Class; 8] = [
+    const ALL: [Class; 10] = [
         Class::WrongIdentity,
         Class::WrongPosition,
         Class::PositionInDoubt,
@@ -251,6 +255,8 @@ impl Class {
         Class::Swap,
         Class::Detached,
         Class::Stale,
+        Class::TooFar,
+        Class::HiddenLeader,
     ];
 
     /// The measure the class belongs to.
@@ -262,7 +268,7 @@ impl Class {
             | Class::SharedAddress
             | Class::NoReport => "misassociation",
             Class::Swap => "swap",
-            Class::Detached | Class::Stale => "drift",
+            Class::Detached | Class::Stale | Class::TooFar | Class::HiddenLeader => "drift",
         }
     }
 
@@ -276,6 +282,8 @@ impl Class {
             Class::Swap => "two blocks exchanged",
             Class::Detached => "block detached from its symbol",
             Class::Stale => "stale callsign",
+            Class::TooFar => "block farther from its symbol than the leader cap",
+            Class::HiddenLeader => "leader line of a hidden block",
         }
     }
 }
@@ -429,7 +437,45 @@ fn gap(point: i32, lo: i32, hi: i32) -> i32 {
     (lo - point).max(point - hi).max(0)
 }
 
+/// A block the declutter hid whose leader line is still on the frame.
+fn hidden_leader_finding(t: &Drawn) -> Option<Finding> {
+    if t.bounds.is_some() || t.no_rows || !t.own_leader.is_some_and(leader_on_frame) {
+        return None;
+    }
+    Some(Finding {
+        class: Class::HiddenLeader,
+        address: t.address,
+        other: None,
+        text: format!(
+            "no block text is drawn, a leader line {:?} px is",
+            t.own_leader
+                .map(|l| (l.0 / 16, l.1 / 16, l.2 / 16, l.3 / 16))
+        ),
+    })
+}
+
+/// A block farther from its symbol than the leader cap, however it is joined.
+fn too_far_finding(t: &Drawn, distance: f64) -> Option<Finding> {
+    if distance <= f64::from(super::MAX_LEADER_PX) {
+        return None;
+    }
+    Some(Finding {
+        class: Class::TooFar,
+        address: t.address,
+        other: None,
+        text: format!(
+            "text {distance:.0} px from the symbol, over the {} px leader cap",
+            super::MAX_LEADER_PX
+        ),
+    })
+}
+
 /// Pixels from the point (1/16 pixel) to the box.
+/// Whether any end of the line lies on the frame (not off its top or left edge).
+fn leader_on_frame(line: Leader) -> bool {
+    (line.0 >= 0 && line.1 >= 0) || (line.2 >= 0 && line.3 >= 0)
+}
+
 fn distance_px(point: (i32, i32), b: TextBounds) -> f64 {
     let dx = f64::from(gap(point.0 / 16, b.x0, b.x1));
     let dy = f64::from(gap(point.1 / 16, b.y0, b.y1));
@@ -597,6 +643,9 @@ impl Audit {
                     self.check_shown(&mut findings, (row, "the block row"), &context, &mut owners);
                 }
             }
+            if let Some(finding) = hidden_leader_finding(t) {
+                findings.push(finding);
+            }
             if let Some(bounds) = t.bounds {
                 let distance = distance_px(t.centre, bounds);
                 let band = DISTANCE_EDGES_PX
@@ -605,6 +654,9 @@ impl Audit {
                     .unwrap_or(DISTANCE_EDGES_PX.len());
                 if let Some(count) = self.distances.get_mut(band) {
                     *count += 1;
+                }
+                if let Some(finding) = too_far_finding(t, distance) {
+                    findings.push(finding);
                 }
                 if distance > f64::from(ATTACH_PX) {
                     let ends = grid.ends_at(t.centre);
@@ -1058,7 +1110,7 @@ mod tests {
             drawn(0x123456, 420_000_000, -880_000_000, Some("123456*")),
         ];
         let audit = run(&frame, &[LEADER], &b);
-        assert_eq!(counts(&audit), vec![0; 8]);
+        assert_eq!(counts(&audit), vec![0; 10]);
         assert_eq!((audit.identity_rows, audit.targets), (2, 2));
     }
 
@@ -1109,7 +1161,7 @@ mod tests {
             drawn(0x123456, 420_000_000, -880_000_000, Some("UAL123")),
         ];
         let audit = run(&frame, &[LEADER], &b);
-        assert_eq!(counts(&audit), vec![0, 0, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(counts(&audit), vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
         assert_eq!(audit.examples(Class::Swap)[0].address, 0x123456);
     }
 
@@ -1129,7 +1181,7 @@ mod tests {
             drawn(3, 400_000_000, -800_000_000, Some("000003*")),
         ];
         let audit = run(&frame, &[LEADER], &b);
-        assert_eq!(counts(&audit), vec![0, 1, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(counts(&audit), vec![0, 1, 0, 0, 0, 1, 0, 0, 0, 0]);
         assert_eq!(audit.count(Class::WrongPosition).1, 1);
         assert_eq!(audit.examples(Class::WrongPosition)[0].address, 3);
     }
@@ -1185,7 +1237,7 @@ mod tests {
             drawn(0x777777, 400_000_000, -870_000_000, Some("777777*")),
         ];
         let audit = run(&frame, &[LEADER], &b);
-        assert_eq!(counts(&audit), vec![0, 0, 0, 0, 1, 0, 0, 1]);
+        assert_eq!(counts(&audit), vec![0, 0, 0, 0, 1, 0, 0, 1, 0, 0]);
         assert!(audit.examples(Class::Stale)[0].text.contains("UAL999"));
     }
 
@@ -1209,11 +1261,47 @@ mod tests {
         };
         let before = T0;
         // The track has taken only the first report: UAL111 is right.
-        assert_eq!(counts(&shows(before, "UAL111")), vec![0; 8]);
+        assert_eq!(counts(&shows(before, "UAL111")), vec![0; 10]);
         // The track has taken the newer report, which carries no callsign: UAL111 is stale.
         let stale = shows(before + 2 * NS_PER_S, "UAL111");
-        assert_eq!(counts(&stale), vec![0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(counts(&stale), vec![0, 0, 0, 0, 0, 0, 0, 1, 0, 0]);
         assert!(stale.examples(Class::Stale)[0].text.contains("UAL111"));
+    }
+
+    // A block more than the leader cap from its symbol is too far even with a leader line to it, and
+    // a block the declutter hid with a leader line still on the frame is a dangling line; a line
+    // parked off the frame is not one.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_block_over_the_leader_cap_and_a_leader_of_a_hidden_block_are_counted() {
+        let b = book(&[(1, report(410_000_000, -870_000_000, None))]);
+        let at = |x0: i32| {
+            let mut t = drawn(1, 410_000_000, -870_000_000, Some("000001"));
+            t.bounds = Some(TextBounds {
+                x0,
+                y0: 480,
+                x1: x0 + 60,
+                y1: 520,
+            });
+            t
+        };
+        // Centre (500, 500) px: boxes 160 and 161 px east, a leader to each.
+        let led = |end: i32| [(8100, 8000, end * 16, 8000)];
+        let on_cap = run(&[at(660)], &led(660), &b);
+        assert_eq!(counts(&on_cap), vec![0; 10]);
+        let over = run(&[at(661)], &led(661), &b);
+        assert_eq!(counts(&over), vec![0, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
+        assert!(over.examples(Class::TooFar)[0].text.contains("161 px"));
+        let mut hidden = drawn(1, 410_000_000, -870_000_000, None);
+        hidden.own_leader = Some((8100, 8000, 8400, 8000));
+        assert_eq!(
+            counts(&run(&[hidden.clone()], &[], &b)),
+            vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+        );
+        hidden.own_leader = Some((-256, -256, -256, -256));
+        assert_eq!(counts(&run(&[hidden.clone()], &[], &b)), vec![0; 10]);
+        hidden.own_leader = None;
+        assert_eq!(counts(&run(&[hidden], &[], &b)), vec![0; 10]);
     }
 
     // A block 100 px from its symbol with no leader line is detached; with a leader line from the
@@ -1234,7 +1322,7 @@ mod tests {
         };
         // Symbol centre is (500, 500) px; the box starts 100 px east.
         let detached = run(&[far(600)], &[], &b);
-        assert_eq!(counts(&detached), vec![0, 0, 0, 0, 0, 0, 1, 0]);
+        assert_eq!(counts(&detached), vec![0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
         assert!(detached.examples(Class::Detached)[0]
             .text
             .contains("no leader line leaves the symbol"));
@@ -1242,22 +1330,22 @@ mod tests {
         assert_eq!(detached.distances, [0, 0, 1, 0, 0, 0]);
         // A leader that starts at the symbol and ends at the box.
         let led = run(&[far(600)], &[(8100, 8000, 9600, 8000)], &b);
-        assert_eq!(counts(&led), vec![0; 8]);
+        assert_eq!(counts(&led), vec![0; 10]);
         // A leader that ends 50 px short of the box does not join it.
         let short = run(&[far(600)], &[(8100, 8000, 8800, 8000)], &b);
-        assert_eq!(counts(&short), vec![0, 0, 0, 0, 0, 0, 1, 0]);
+        assert_eq!(counts(&short), vec![0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
         assert_eq!(short.detached_with_leader, 1);
         assert!(short.examples(Class::Detached)[0]
             .text
             .contains("does not end at the text"));
         // A leader that does not start at the symbol does not either.
         let loose = run(&[far(600)], &[(4000, 4000, 9600, 8000)], &b);
-        assert_eq!(counts(&loose), vec![0, 0, 0, 0, 0, 0, 1, 0]);
+        assert_eq!(counts(&loose), vec![0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
         // 32 px away is attached with no leader and 33 is not.
-        assert_eq!(counts(&run(&[far(532)], &[], &b)), vec![0; 8]);
+        assert_eq!(counts(&run(&[far(532)], &[], &b)), vec![0; 10]);
         assert_eq!(
             counts(&run(&[far(533)], &[], &b)),
-            vec![0, 0, 0, 0, 0, 0, 1, 0]
+            vec![0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
         );
     }
 
@@ -1296,7 +1384,7 @@ mod tests {
         doubt.column_conflict = true;
         assert_eq!(
             counts(&run(&[right.clone(), doubt], &[LEADER], &b)),
-            vec![0; 8]
+            vec![0; 10]
         );
         // A row that is not the columns' identity is its own finding.
         right.first_row = Some("DAL9*".to_owned());
@@ -1325,7 +1413,7 @@ mod tests {
         let mut doubted = far(3);
         doubted.flags = T_COAST;
         let audit = run(&[far(1), far(2), doubted], &[LEADER], &b);
-        assert_eq!(counts(&audit), vec![0, 1, 1, 1, 0, 0, 0, 0]);
+        assert_eq!(counts(&audit), vec![0, 1, 1, 1, 0, 0, 0, 0, 0, 0]);
         assert_eq!(audit.examples(Class::PositionInDoubt)[0].address, 3);
         let text = &audit.examples(Class::SharedAddress)[0].text;
         assert!(
