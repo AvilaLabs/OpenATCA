@@ -3242,6 +3242,29 @@ mod tests {
         assert_eq!(t.next_tick_ns, first + n * c.tick_ns);
     }
 
+    // A late report that lands after the report that confirmed the track leaves it confirmed, at
+    // the time it was, and counted once: the base entry is the confirming one, not a later one.
+    // Mutation killed: `>` to `>=` in the test of the confirmation time against the base's.
+    // REQ: OA-TRK-435
+    #[test]
+    fn a_late_report_after_the_confirming_one_leaves_the_track_confirmed_at_its_time() {
+        let c = cfg(2, 0);
+        let mut t = tracker_new(&c).unwrap();
+        let mut out = output_new(c.out_capacity);
+        for k in [0, 1, 5] {
+            tracker_update(&mut t, &at(k, 0, 100.0), &mut out);
+        }
+        let slot = lookup(&t, ADDR).unwrap();
+        assert_eq!(t.confirmed_ns[slot], 1_001 * S);
+        assert_eq!(t.stats.confirmed, 1);
+        tracker_update(&mut t, &at(2, 0, 100.0), &mut out);
+        assert_eq!(t.stats.refiltered, 1, "{:?}", t.stats);
+        assert_eq!(t.state[slot], CONFIRMED);
+        assert_eq!(t.confirmed_ns[slot], 1_001 * S);
+        assert_eq!(t.stats.confirmed, 1);
+        assert_eq!(confirmed_slots(&t), [slot as u32]);
+    }
+
     // REQ: OA-TRK-431
     #[test]
     fn clearing_the_radars_split_marks_leaves_the_code_conflict_marks_of_every_track() {
