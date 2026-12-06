@@ -56,6 +56,10 @@ on:
         description: Instead of the memory measurement, measure statement coverage (stable) and branch coverage (pinned nightly) of the workspace tests and attach the tables (row w6-06, OA-MEAS-003)
         type: boolean
         default: false
+      tracking_card:
+        description: Instead of the memory measurement, run the 120-site synthetic tracking scorecard (oa-track tests/scorecard.rs, row w6-13) and attach its cards, with the ESASSP block of each mode
+        type: boolean
+        default: false
       view_ranges:
         description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000'
         required: false
@@ -68,7 +72,7 @@ permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour }}
+    if: ${{ !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour && !inputs.tracking_card }}
     strategy:
       fail-fast: false
       matrix:
@@ -486,6 +490,45 @@ jobs:
           path: |
             nuisance-report.txt
             nuisance-table.txt
+
+  # Row w6-13: the tracking scorecard of the 120-site synthetic grid, in the clean Mode S profile and in the realistic
+  # one, each in three modes (ADS-B only, radar only, fused), with the ESASSP block of each. Synthetic data only. The
+  # test prints its cards and does not fail on them; the text is the artifact docs/scorecard reads
+  # (tools/gen_scorecard.py).
+  tracking-card:
+    if: ${{ inputs.tracking_card }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Run the 120-site synthetic scorecard
+        run: |
+          set -euo pipefail
+          git log --oneline -1 | tee tracking-card.txt
+          cargo +1.89.0 test --release --locked -p oa-track --test scorecard -- --ignored --nocapture --exact scorecard_120_sites_synthetic \
+            | sed -n '/^120 sites/,$p' | tee -a tracking-card.txt
+          { echo '```'; cat tracking-card.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Attach the cards
+        # Pinned to the commit the CI workflow uses.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tracking-card
+          path: tracking-card.txt
 
   # Row w4-18: the scope at the shortest and longest range a controller can set (1 and 1000 NM),
   # next to the view it starts at, on the drawn busiest minute of the real recorded hour. Each view

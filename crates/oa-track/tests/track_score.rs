@@ -1506,3 +1506,283 @@ fn esassp_outside_periods_listed_are_only_those_with_times_outside() {
     );
     assert!(!text.contains(" 0.0 s radars"), "{text}");
 }
+
+// ESASSP data-item metrics (OA-TRK-444): R5, R6, R7, R10, R11, R14, R16, R17 and R18, each against
+// the reference built from the truth samples (crates/oa-track/src/core/esassp_data.rs).
+
+fn climbing(vrate_fpm: f64) -> Path {
+    Path {
+        vrate_fpm,
+        ..path(1, 0.0, 0, 120)
+    }
+}
+
+fn exact_rows(p: &Path, d: (f64, f64, f64)) -> TrackOutput {
+    let mut o = out();
+    follow(&mut o, 1, p, 0, 120, d);
+    o
+}
+
+// REQ: OA-TRK-444
+#[test]
+fn esassp_pressure_altitude_correctness_is_counted_at_200_ft_and_the_last_row_has_no_reference() {
+    // 121 rows, one a second; the one at 120 s has no sample after it, so 120 are scored.
+    let p = path(1, 0.0, 0, 120);
+    let e = score(&[p], &exact_rows(&p, EXACT)).esassp.items;
+    assert_eq!((e.alt_valid, e.alt_wrong), (120, 0));
+    assert_eq!((e.alt_class[0].n, e.alt_class[1].n), (120, 0));
+    assert_eq!(
+        (e.alt_class[0].within_200, e.alt_class[0].within_300),
+        (120, 120)
+    );
+    // Exactly 200 ft is correct and within both; 201 ft is wrong, outside 200 and within 300.
+    let e = score(&[p], &exact_rows(&p, (0.0, 0.0, 200.0))).esassp.items;
+    assert_eq!((e.alt_wrong, e.alt_class[0].within_200), (0, 120));
+    let c = score(&[p], &exact_rows(&p, (0.0, 0.0, 201.0)));
+    let e = c.esassp.items;
+    assert_eq!((e.alt_wrong, e.alt_valid), (120, 120));
+    assert_eq!(
+        (e.alt_class[0].within_200, e.alt_class[0].within_300),
+        (0, 120)
+    );
+    let text = c.render("alt");
+    assert!(text.contains("incorrect pressure altitude (R10): 120 of 120 reports over 200 ft = 100.0000% (limit 0.1%) FAIL"), "{text}");
+    assert!(text.contains("pressure altitude error (R11), stable: 120 reports, within 200 ft 0.000% (limit 99.9%) FAIL"), "{text}");
+    // 301 ft is outside 300 too.
+    let e = score(&[p], &exact_rows(&p, (0.0, 0.0, 301.0))).esassp.items;
+    assert_eq!(e.alt_class[0].within_300, 0);
+}
+
+// REQ: OA-TRK-444
+#[test]
+fn esassp_altitude_classes_are_stable_up_to_300_and_climbing_from_200_to_8000_ft_per_min() {
+    for (rate, stable, climb) in [
+        (0.0, 120, 0),
+        (199.0, 120, 0),
+        (300.0, 120, 120),
+        (1000.0, 0, 120),
+        (7000.0, 0, 120),
+        (8100.0, 0, 0),
+        (-1000.0, 0, 120),
+    ] {
+        let p = climbing(rate);
+        let e = score(&[p], &exact_rows(&p, EXACT)).esassp.items;
+        assert_eq!(
+            (e.alt_class[0].n, e.alt_class[1].n),
+            (stable, climb),
+            "rate {rate}"
+        );
+    }
+}
+
+// REQ: OA-TRK-444
+#[test]
+fn esassp_rate_of_climb_error_is_the_rms_of_the_difference_by_class() {
+    // Truth climbs at 1,000 ft/min; the rows say 1,100: RMS 100, climbing class only.
+    let p = climbing(1000.0);
+    let mut o = exact_rows(&p, EXACT);
+    o.vrate_fpm.iter_mut().for_each(|v| *v = 1100.0);
+    let c = score(&[p], &o);
+    let r = c.esassp.items.rate;
+    assert_eq!((r[0].n, r[1].n), (0, 120));
+    assert!((r[1].rms - 100.0).abs() < 1e-6, "{}", r[1].rms);
+    let text = c.render("rate");
+    assert!(text.contains("rate of climb/descent error (R16), climbing or descending: 120 reports, RMS 100.00 ft/min (limit 500 ft/min) PASS"), "{text}");
+    assert!(
+        text.contains("rate of climb/descent error (R16), stable: not measured"),
+        "{text}"
+    );
+}
+
+// REQ: OA-TRK-444
+#[test]
+fn esassp_speed_and_track_angle_errors_are_the_rms_of_the_difference_on_straight_flight() {
+    // Truth flies east at 200 m/s. Speed 204 on the same heading: speed error 4, angle error 0.
+    let p = path(1, 0.0, 0, 120);
+    let mut o = exact_rows(&p, EXACT);
+    o.vel_east_mps.iter_mut().for_each(|v| *v = 204.0);
+    let e = score(&[p], &o).esassp.items;
+    assert_eq!((e.speed[0].n, e.speed[1].n), (120, 0));
+    assert!((e.speed[0].rms - 4.0).abs() < 1e-6 && e.angle[0].rms < 1e-6);
+    // Heading 10 degrees off (80 degrees from north against 90): angle error 10.
+    let mut o = exact_rows(&p, EXACT);
+    let vn = (200.0 / 80f64.to_radians().tan()) as f32;
+    o.vel_north_mps.iter_mut().for_each(|v| *v = vn);
+    let e = score(&[p], &o).esassp.items;
+    let want = 90.0 - f64::atan2(200.0, f64::from(vn)).to_degrees();
+    assert_eq!(e.angle[0].n, 120);
+    assert!((e.angle[0].rms - want).abs() < 1e-6 && (want - 10.0).abs() < 1e-3);
+    // A track angle 350 degrees from the truth's wraps to 10 degrees.
+    let mut o = exact_rows(&p, EXACT);
+    let (s, c) = 100f64.to_radians().sin_cos();
+    o.vel_east_mps
+        .iter_mut()
+        .for_each(|v| *v = (200.0 * s) as f32);
+    o.vel_north_mps
+        .iter_mut()
+        .for_each(|v| *v = (200.0 * c) as f32);
+    let e = score(&[p], &o).esassp.items;
+    assert!((e.angle[0].rms - 10.0).abs() < 1e-3, "{}", e.angle[0].rms);
+}
+
+// REQ: OA-TRK-444
+#[test]
+fn esassp_a_turn_is_a_reference_acceleration_over_1_5_m_per_s_squared() {
+    // East at 200 m/s to 60 s, a diagonal step to 66 s, then north at 200 m/s. The steps 60 to 66
+    // and 66 to 72 are turns (23.6 and 16.7 m/s^2); the rest is straight.
+    let a = path(1, 0.0, 0, 60);
+    let b = Path {
+        ve: 0.0,
+        vn: 200.0,
+        e0: 12_600.0,
+        n0: 600.0 - 200.0 * 66.0,
+        ..path(1, 0.0, 66, 126)
+    };
+    let mut o = out();
+    follow(&mut o, 1, &a, 0, 60, EXACT);
+    follow(&mut o, 1, &b, 66, 126, EXACT);
+    let e = score(&[a, b], &o).esassp.items;
+    // Straight: rows 0 to 59 and 72 to 125; turn: row 60 and rows 66 to 71.
+    assert_eq!((e.speed[0].n, e.speed[1].n), (114, 7));
+    assert!(e.speed[0].rms < 1e-3, "{}", e.speed[0].rms);
+    // Only row 60 differs from its reference (200 against the diagonal step's 141.42).
+    let want = (200.0 - 100.0 * f64::sqrt(2.0)) / f64::sqrt(7.0);
+    assert!(
+        (e.speed[1].rms - want).abs() < 0.01,
+        "{} {want}",
+        e.speed[1].rms
+    );
+}
+
+/// Rows of track 1 every 6 s along `p` at the scoring times, each displaced north by `dn[k]`.
+fn displaced(p: &Path, dn: &[f64]) -> TrackOutput {
+    let mut o = out();
+    for (k, d) in dn.iter().enumerate() {
+        let t = p.from_s + 6 * k as i64;
+        follow_with(&mut o, 1, p, (t, t, 6), (0.0, *d, 0.0), true);
+    }
+    o
+}
+
+// REQ: OA-TRK-444
+#[test]
+fn esassp_correlated_errors_need_three_consecutive_in_one_direction_above_the_threshold() {
+    let p = path(1, 0.0, 0, 120);
+    // 21 samples, 700 m to one side: all in a series at 555 m, none at 926 m.
+    let c = score(&[p], &displaced(&p, &[700.0; 21]));
+    let k = c.esassp.items.corr;
+    assert_eq!((k[0].samples, k[0].in_series), (21, 0));
+    assert_eq!((k[1].samples, k[1].in_series), (21, 21));
+    let text = c.render("corr");
+    assert!(text.contains("correlated errors (R5) at 555 m (3 NM): 21 of 21 samples in a series of 3 or more = 100.0000% (limit 0.03%) FAIL"), "{text}");
+    // The threshold is exclusive: 556 m counts, 554 m does not.
+    let k = score(&[p], &displaced(&p, &[556.0; 21])).esassp.items.corr;
+    assert_eq!(k[1].in_series, 21);
+    let k = score(&[p], &displaced(&p, &[554.0; 21])).esassp.items.corr;
+    assert_eq!(k[1].in_series, 0);
+    // Runs of 2, 1, 3, 4 on one side and the other: only the runs of 3 or more count (3 + 4 + 4).
+    let sign = [
+        1, 1, -1, 1, 1, 1, -1, -1, -1, -1, 1, -1, 1, -1, 1, 1, 1, 1, -1, -1, 1,
+    ];
+    let dn: Vec<f64> = sign.iter().map(|s| f64::from(*s) * 700.0).collect();
+    let k = score(&[p], &displaced(&p, &dn)).esassp.items.corr;
+    assert_eq!((k[1].samples, k[1].in_series), (21, 11));
+    // An error along the track counts too: 700 m ahead.
+    let mut o = out();
+    for t in (0..=120).step_by(6) {
+        follow_with(&mut o, 1, &p, (t, t, 6), (700.0, 0.0, 0.0), true);
+    }
+    assert_eq!(score(&[p], &o).esassp.items.corr[1].in_series, 21);
+}
+
+/// Aircraft 1 reported at the scoring times and aircraft 2, `dn_m` to the north, `lag_s` earlier.
+fn pair(dn_m: f64, lag_s: i64) -> Scorecard {
+    let a = path(1, 0.0, 0, 120);
+    let b = path(2, dn_m, 0, 120);
+    let mut o = out();
+    follow_updates(&mut o, 1, &a, &[]);
+    for t in (6..=120).step_by(6) {
+        follow_with(&mut o, 2, &b, (t - lag_s, t - lag_s, 6), EXACT, true);
+    }
+    score(&[a, b], &o)
+}
+
+// REQ: OA-TRK-444
+#[test]
+fn esassp_relative_time_of_applicability_is_the_rms_of_the_time_difference_of_close_pairs() {
+    // 20 scoring times with both reported, the reports 2 s apart: RMS 2 s, at both services.
+    let c = pair(5_000.0, 2);
+    let p = c.esassp.items.prox;
+    assert_eq!((p[0].n, p[1].n), (20, 20));
+    assert!((p[0].rms - 2.0).abs() < 1e-9 && (p[1].rms - 2.0).abs() < 1e-9);
+    let text = c.render("prox");
+    assert!(
+        text.contains(
+            "relative time of applicability (R6) at 3 NM: 20 pairs, RMS 2.000 s (limit 0.3 s) FAIL"
+        ),
+        "{text}"
+    );
+    // 15 km apart is inside the 5 NM service's 18.52 km and outside the 3 NM's 11.11 km.
+    let p = pair(15_000.0, 2).esassp.items.prox;
+    assert_eq!((p[0].n, p[1].n), (20, 0));
+    // 19 km is outside both.
+    let p = pair(19_000.0, 2).esassp.items.prox;
+    assert_eq!((p[0].n, p[1].n), (0, 0));
+    // Half the interval is exclusive: 3 s is not under 3 s (5 NM) nor under 2.5 s (3 NM); 1 s is.
+    let p = pair(5_000.0, 3).esassp.items.prox;
+    assert_eq!((p[0].n, p[1].n), (0, 0));
+    let p = pair(5_000.0, 1).esassp.items.prox;
+    assert_eq!((p[0].n, p[1].n), (20, 20));
+    assert!((p[0].rms - 1.0).abs() < 1e-9);
+    // One aircraft alone has no pair.
+    let a = path(1, 0.0, 0, 120);
+    let mut o = out();
+    follow_updates(&mut o, 1, &a, &[]);
+    assert_eq!(score(&[a], &o).esassp.items.prox[0].n, 0);
+}
+
+// REQ: OA-TRK-444
+#[test]
+fn esassp_probability_of_update_with_a_correct_altitude_or_identity_counts_portions() {
+    let p = path(1, 0.0, 0, 120);
+    let ids = [ident(1, 0, 0o1234, 1)];
+    let build = |dalt: f64, code: u16| {
+        let mut o = out();
+        follow_updates(&mut o, 1, &p, &[]);
+        for r in 0..o.addr.len() {
+            o.alt_ft[r] += dalt as f32;
+        }
+        set_ident(&mut o, 1, |_| code);
+        score_id(&[p], &ids, &o).esassp
+    };
+    let good = build(0.0, 0o1234);
+    let nr = good.pu[1].nr;
+    assert!(nr > 0);
+    for k in 0..2 {
+        let (a, i) = (good.items.puc_alt[k], good.items.puc_id[k]);
+        assert_eq!((a.flights, a.nc, a.nr), (1, good.pu[k].nr, good.pu[k].nr));
+        assert_eq!((i.flights, i.nc, i.nr, i.meeting), (1, a.nr, a.nr, 1));
+    }
+    // A wrong identity and an altitude 250 ft off: no portion holds a correct item.
+    let bad = build(250.0, 0o4321);
+    let (a, i) = (bad.items.puc_alt[1], bad.items.puc_id[1]);
+    assert_eq!((a.nr, a.nc, i.nr, i.nc), (nr, 0, nr, 0));
+    assert_eq!(i.meeting, 0);
+    // Under 100 portions Eq. 5 applies: 1 - NR / 100.
+    assert!((i.pu_min - (1.0 - nr as f64 / 100.0)).abs() < 1e-12);
+    let text = score_id(&[p], &ids, &{
+        let mut o = out();
+        follow_updates(&mut o, 1, &p, &[]);
+        o
+    })
+    .render("puc");
+    assert!(text.contains("probability of update of pressure altitude with correct value (R7) at 3 NM: 1 flights, global 100.00%"), "{text}");
+    // With no truth identity the identity item cannot be assessed.
+    let mut o = out();
+    follow_updates(&mut o, 1, &p, &[]);
+    let e = score(&[p], &o).esassp.items;
+    assert_eq!((e.puc_id[1].flights, e.puc_id[1].nr), (0, 0));
+    assert!(score(&[p], &o)
+        .render("none")
+        .contains("(R14) at 3 NM: not measured"));
+}

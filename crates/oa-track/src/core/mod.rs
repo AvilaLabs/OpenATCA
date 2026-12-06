@@ -8,6 +8,7 @@ pub mod coarse;
 pub(crate) mod coarse_polar;
 pub mod code_conflict;
 pub mod esassp;
+pub mod esassp_data;
 pub mod fixed_map;
 pub mod fusion_params;
 pub mod output_hash;

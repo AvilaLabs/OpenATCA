@@ -222,6 +222,9 @@ struct Claim {
     key: u32,
     dist_m: f64,
     dalt_ft: f64,
+    /// Track minus truth, east and north, metres.
+    err_e_m: f64,
+    err_n_m: f64,
 }
 
 /// What the claims leave behind for the metrics, by track key.
@@ -361,7 +364,7 @@ fn claims_at(
             continue;
         };
         alive_seen.entry(key).or_insert(false);
-        let mut best: Option<(f64, u32, usize, f64)> = None;
+        let mut best: Option<(f64, u32, usize, f64, f64, f64)> = None;
         for &(_, gi) in lat_window(&by_lat, s.lat_deg, p.gate_m) {
             let (Some(g), Some(f)) = (group.get(gi), frames.get(gi)) else {
                 continue;
@@ -375,19 +378,21 @@ fn claims_at(
                 continue;
             }
             // The nearest, the lower id on equal distances.
-            let nearer = best.is_none_or(|(bd, bid, _, _)| {
+            let nearer = best.is_none_or(|(bd, bid, _, _, _, _)| {
                 oa_math::cmp_canon_f64(d, bd).then(g.id.cmp(&bid)).is_lt()
             });
             if nearer {
-                best = Some((d, g.id, gi, da));
+                best = Some((d, g.id, gi, da, e, n));
             }
         }
-        if let Some((d, _, gi, da)) = best {
+        if let Some((d, _, gi, da, ee, en)) = best {
             claims.push(Claim {
                 truth: gi,
                 key,
                 dist_m: d,
                 dalt_ft: da,
+                err_e_m: ee,
+                err_n_m: en,
             });
             alive_seen.insert(key, true);
             if let Some(g) = group.get(gi) {
@@ -480,9 +485,11 @@ pub fn score_tracks_cover(
             }
             a.last_t = t;
             let (mut gkey, mut gdist) = (None, f64::NAN);
+            let (mut ge, mut gn) = (f64::NAN, f64::NAN);
             if let Some(&(ci, count)) = primary.get(&gi) {
                 if let Some(c) = claims.get(ci) {
                     (gkey, gdist) = (Some(c.key), c.dist_m);
+                    (ge, gn) = (c.err_e_m, c.err_n_m);
                 }
                 if let Some(c) = claims.get(ci) {
                     horiz.push(c.dist_m);
@@ -504,6 +511,11 @@ pub fn score_tracks_cover(
                 t_ns: t,
                 key: gkey,
                 dist_m: gdist,
+                lat_deg: g.lat_deg,
+                lon_deg: g.lon_deg,
+                alt_ft: g.alt_ft,
+                err_e_m: ge,
+                err_n_m: gn,
                 seg_start,
                 cl_lo,
                 cl_hi: claimants.len(),

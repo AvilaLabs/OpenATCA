@@ -1245,3 +1245,38 @@ This check is a library. No product binary runs it yet, and it never removes or 
 - **OA-TRK-440** An address-keyed track that has had ADS-B at some time and has none for 15 s or more is output with `O_IDENTITY_UNCONFIRMED` until an ADS-B report is applied. When it is so silent, a different discrete Mode A held for two plots in a row whose miss exceeds the larger of 1 km and three times the track's deviation ends the track, and a new radar-keyed track carries on; the code is not written to the address track.
   - **Bound.** The run is consecutive: a plot with no code, a code that is not discrete, the track's own code, or a miss inside the threshold ends it, as does an ADS-B report; ending the track leaves the count at zero. Each refused plot is counted (`pairs_refused_code`).
 - OA-TRK-441 and OA-TRK-442 are retired and were not built: the rules they set (a moved track held to its old path, and the end of a track on a second move) are done by the rules above, and no card run is cited for them.
+- **OA-TRK-444** The scorecard's ESASSP block also prints the data-item metrics of EUROCONTROL-SPEC-0147 Ed 1.3 Vol 1,
+  one line each with its limit of docs/BENCHMARKS.md 3.1 and a pass or fail: correlated errors (R5, section 4.2.5),
+  relative time of applicability (R6, 4.2.6), probability of update with a correct pressure altitude (R7) and with a
+  correct identity (R14, 4.2.2.1.2), incorrect pressure altitude (R10, 4.2.8), pressure altitude error (R11, 4.2.9),
+  rate of climb error (R16, 4.2.13), speed error (R17) and track angle error (R18, 4.2.14). A metric with nothing to
+  compare says "not measured".
+  - **Reference.** The truth is a sample per scoring time. At a row's time inside a run of samples the reference
+    altitude is the linear interpolation between the two samples around it; velocity and rate of climb are the
+    difference of those two samples over the step; the transversal acceleration is the change of that velocity from the
+    step before (at a run's first step, to the step after) taken across the velocity. A row with no sample after it
+    in its run is not scored.
+  - **Reports.** The non-tick rows of the primary track, each once. R5 uses the tracked scoring samples.
+  - **R5.** The error vector (track minus truth) is split along and across the truth velocity. A direction (ahead,
+    backward, right, left) holds when its component exceeds 555 m (3 NM service) or 926 m (5 NM); a series is at
+    least 3 consecutive samples of one run holding the same direction; the share is the samples in a series over the
+    tracked samples, at most 0.03%.
+  - **R6.** At each scoring time, of two tracked aircraft whose truth positions are within 11,110 m (3 NM service,
+    interval 5 s) or 18,520 m (5 NM, 6 s), the latest report of each in the period; when they are less than half the
+    interval apart the unsigned time difference is a sample. The RMS is at most 0.3 s.
+  - **R10 and R11.** An altitude is incorrect when it differs from the reference by more than 200 ft (the 1,000 ft
+    VSM tolerance), at most 0.1%. R11 is the share within 200 ft for stable flights (reference rate at most
+    300 ft/min, 99.9%) and within 300 ft for climbing or descending ones (200 to 8,000 ft/min, 98.5%); a report in
+    both ranges counts in both.
+  - **R7 and R14.** The portions of section 4.2.2.1.1 are counted with NR the portions holding a report and NC those
+    holding a report whose altitude is within 200 ft of the reference (R7) or whose Mode A code equals the truth's
+    (R14); per flight Eq. 4 and 5 with NR for the denominator, globally the sum of NC over the sum of NR. R7 is at
+    least 96% globally; R14 above 98% per flight. Without a truth code the identity item is not assessed. The
+    transition period after a change is not excluded.
+  - **R16, R17, R18.** RMS of the difference of the row's rate (ft/min), speed (m/s) and track angle (degrees, wrapped
+    to 180, not scored below 1 m/s) from the reference, for stable and climbing flight (R16) and for straight flight
+    and turns (R17, R18; a turn is a reference transversal acceleration over 1.5 m/s^2). Limits 250 and 500 ft/min,
+    4 and 8 m/s, 10 and 25 degrees.
+  - **Not computed.** R1 (a chosen parameter, not a measurement), R8 and R9 (data age, which a row does not carry), R12
+    (a row has no emergency or SPI indication), R19 (the period over which false reports are counted is not stated
+    in section 4.2.15) and R21 (verified by design, section 4.2.17).

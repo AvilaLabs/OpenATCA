@@ -66,6 +66,10 @@
 //!   code, found at scoring times from the change on and before the next change. A change that no
 //!   primary row shows is counted in `idchg_unshown` and fails the limit.
 
+use crate::core::esassp_data::{
+    flight_corr, flight_rows, proximity, row_alt, rows_in, DataItems, FlightRef, Puc, Rms, SumSq,
+    ALT_TOL_FT, PUC_ALT_MIN, PUC_ID_MIN,
+};
 use crate::core::track_score::percentiles;
 use crate::core::types::{
     TrackOutput, NO_ADDR, NO_IDENT, O_IDENTITY_UNCONFIRMED, O_TICK, RADAR_KEY_BASE,
@@ -136,6 +140,13 @@ pub(crate) struct GridPt {
     pub key: Option<u32>,
     /// Horizontal error of that track, metres.
     pub dist_m: f64,
+    /// The truth position and altitude (feet, NaN without one) of the aircraft at this time.
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub alt_ft: f64,
+    /// Track minus truth, east and north, metres; NaN when not tracked.
+    pub err_e_m: f64,
+    pub err_n_m: f64,
     /// First sample of a life segment of the aircraft.
     pub seg_start: bool,
     /// The keys claiming the aircraft at this time, `claimants[cl_lo..cl_hi]`.
@@ -200,6 +211,8 @@ pub struct Esassp {
     pub idchg_unshown: u64,
     pub idchg_p95: f64,
     pub idchg_max: f64,
+    /// R5, R6, R7, R10, R11, R14, R16, R17 and R18 (see [`crate::esassp_data`]).
+    pub items: DataItems,
 }
 
 fn share(n: u64, d: u64) -> f64 {
@@ -347,6 +360,7 @@ impl Esassp {
                 verdict(ok5)
             );
         }
+        s += &self.items.render();
         s += &format!(
             "    own targets: identity swaps {swaps} (target 0) {}, duplicate tracks {duplicates} \
              (target 0) {}",
@@ -396,6 +410,13 @@ struct Events {
     reports: Vec<i64>,
     with_coasted: Vec<i64>,
     updated: Vec<bool>,
+    /// The reports as (time, row), time order.
+    rows: Vec<(i64, usize)>,
+    /// Times of the reports with a correct altitude (R7, §4.2.8) and a correct identity (R14,
+    /// §4.2.12); `id_assessable` is false when the truth has no identity for the flight.
+    alt_ok: Vec<i64>,
+    id_ok: Vec<i64>,
+    id_assessable: bool,
 }
 
 /// The rows of every key claiming each point of `pts` in the point's period `(t - step, t]`.
@@ -404,6 +425,10 @@ fn claimant_events(i: &Inputs, pts: &[&GridPt]) -> Events {
         reports: Vec::new(),
         with_coasted: Vec::new(),
         updated: vec![false; pts.len()],
+        rows: Vec::new(),
+        alt_ok: Vec::new(),
+        id_ok: Vec::new(),
+        id_assessable: false,
     };
     for (n, g) in pts.iter().enumerate() {
         if g.t_ns < i.warm_end_ns {
@@ -419,6 +444,7 @@ fn claimant_events(i: &Inputs, pts: &[&GridPt]) -> Events {
                 ev.with_coasted.push(at(r));
                 if i.out.flags.get(r).is_some_and(|f| f & O_TICK == 0) {
                     ev.reports.push(at(r));
+                    ev.rows.push((at(r), r));
                     if let Some(u) = ev.updated.get_mut(n) {
                         *u = true;
                     }
@@ -428,7 +454,29 @@ fn claimant_events(i: &Inputs, pts: &[&GridPt]) -> Events {
     }
     ev.reports.sort_unstable();
     ev.with_coasted.sort_unstable();
+    ev.rows.sort_unstable();
     ev
+}
+
+/// Fills the times of the reports with a correct altitude and a correct identity. Altitude:
+/// within [`ALT_TOL_FT`] of the reference at the report's time (§4.2.8). Identity: the row's Mode A
+/// code equals the truth's in force at the report's time, both present (§4.2.12); the transition
+/// period after a change, which §4.2.12 leaves unassessed, is not excluded.
+fn correct_times(i: &Inputs, ev: &mut Events, idl: Option<&Vec<TruthIdent>>, fref: &FlightRef) {
+    ev.id_assessable = idl.is_some_and(|l| l.iter().any(|t| t.mode_a != NO_IDENT));
+    for &(t, r) in &ev.rows {
+        let alt = row_alt(i.out, r);
+        if let (Some(a), Some(rf)) = (alt, fref.at(t)) {
+            if (a - rf.alt_ft).abs() <= ALT_TOL_FT {
+                ev.alt_ok.push(t);
+            }
+        }
+        let mode = i.out.ident.get(r).copied().unwrap_or(NO_IDENT);
+        let truth = idl.and_then(|l| ident_at(l, t));
+        if mode != NO_IDENT && truth.is_some_and(|x| x.mode_a == mode) {
+            ev.id_ok.push(t);
+        }
+    }
 }
 
 /// The shortest period of a radar covering the flight at `t` (a detection of it within one of its
@@ -516,6 +564,9 @@ struct FlightPu {
     pu: Option<f64>,
     coasted: Option<f64>,
     ceiling: Option<f64>,
+    /// Portions with a correct altitude and with a correct identity (§4.2.2.1.2).
+    nc_alt: u64,
+    nc_id: u64,
 }
 
 /// R2 of one flight for the measurement interval `mi`; `covered` per scored point.
@@ -530,7 +581,11 @@ fn flight_pu(runs: &[(i64, i64)], ev: &Events, dets: &[i64], mi: i64) -> FlightP
     let (nt, nr) = count_portions(runs, &ev.reports, t0, mi);
     let (_, nc) = count_portions(runs, &ev.with_coasted, t0, mi);
     let (_, nd) = count_portions(runs, dets, t0, mi);
+    let (_, nc_alt) = count_portions(runs, &ev.alt_ok, t0, mi);
+    let (_, nc_id) = count_portions(runs, &ev.id_ok, t0, mi);
     FlightPu {
+        nc_alt,
+        nc_id,
         nt,
         nr,
         pu: pu_of(nt, nr),
@@ -550,6 +605,44 @@ struct ServiceAcc {
     nr: u64,
     outside: BTreeMap<i64, u64>,
     outside_none: u64,
+    alt: PucAcc,
+    id: PucAcc,
+}
+
+/// PUC of every flight for one data item (§4.2.2.1.2): Eq. 4 and 5 with NR as the denominator.
+#[derive(Default)]
+struct PucAcc {
+    pus: Vec<f64>,
+    nr: u64,
+    nc: u64,
+}
+
+impl PucAcc {
+    fn add(&mut self, nr: u64, nc: u64) {
+        if let Some(pu) = pu_of(nr, nc.min(nr)) {
+            self.pus.push(pu);
+            self.nr += nr;
+            self.nc += nc.min(nr);
+        }
+    }
+
+    /// `above`: the per-flight level a flight must be at or above to be counted as meeting.
+    fn finish(self, above: f64) -> Puc {
+        Puc {
+            flights: self.pus.len() as u64,
+            nr: self.nr,
+            nc: self.nc,
+            pu_min: if self.pus.is_empty() {
+                0.0
+            } else {
+                self.pus
+                    .iter()
+                    .copied()
+                    .fold(f64::INFINITY, oa_math::min_f64)
+            },
+            meeting: self.pus.iter().filter(|&&u| u >= above - 1e-9).count() as u64,
+        }
+    }
 }
 
 impl ServiceAcc {
@@ -635,6 +728,10 @@ fn flight_services(
             a.coasted.push(c);
             a.ceiling.push(d);
             a.short += u64::from(f.nt < PU_SHORT_PORTIONS);
+            if ev.id_assessable {
+                a.id.add(f.nr, f.nc_id);
+            }
+            a.alt.add(f.nr, f.nc_alt);
         }
     }
 }
@@ -642,6 +739,45 @@ fn flight_services(
 /// A period rounded to 0.1 s, so radars of one rotation rate list once.
 fn round_period(p: i64) -> i64 {
     i64::div_euclid(p + 50_000_000, 100_000_000) * 100_000_000
+}
+
+/// R20: the false tracks of the run, split by reports and by the distance of their closest approach.
+fn count_false_tracks(i: &Inputs, e: &mut Esassp) {
+    for &(key, near) in i.false_tracks {
+        let ix = i.keys.get(&key).map_or(&[][..], Vec::as_slice);
+        let reports = ix
+            .iter()
+            .filter(|&&r| i.out.flags.get(r).is_some_and(|f| f & O_TICK == 0))
+            .count();
+        if reports < MIN_REPORTS {
+            e.false_short += 1;
+        } else if near <= VICINITY_3NM_M {
+            e.false_near_3nm += 1;
+            e.false_near_5nm += u64::from(near <= VICINITY_5NM_M);
+        } else {
+            e.false_away += 1;
+        }
+    }
+}
+
+/// R6 over the whole run: at each scoring time, the latest report of each tracked aircraft.
+fn proximity_rms(i: &Inputs) -> [Rms; 2] {
+    let mut prox = [SumSq::default(); 2];
+    for group in i.grid.chunk_by(|a, b| a.t_ns == b.t_ns) {
+        let rows: Vec<(f64, f64, i64)> = group
+            .iter()
+            .filter_map(|g| {
+                let ix = g.key.and_then(|k| i.keys.get(&k))?;
+                let t = rows_in(i.out, ix, g.t_ns.saturating_sub(i.step_ns), g.t_ns)
+                    .filter_map(|r| i.out.t_ns.get(r).copied())
+                    .max()?;
+                Some((g.lat_deg, g.lon_deg, t))
+            })
+            .collect();
+        proximity(&rows, &mut prox);
+    }
+    let [a, b] = prox;
+    [a.rms(), b.rms()]
 }
 
 /// The ESASSP block of a run.
@@ -673,11 +809,16 @@ pub(crate) fn esassp_of(i: &Inputs) -> Esassp {
         v.sort_unstable();
     }
     let mut acc: [ServiceAcc; 2] = Default::default();
+    let mut row_acc = crate::core::esassp_data::RowAcc::default();
     let gap_ns = LONG_GAP_PERIODS.saturating_mul(i.step_ns);
     for (id, pts) in &flights {
         let (mut sq, mut n_tracked) = (0.0f64, 0u64);
         let mut last_upd: Option<i64> = None;
-        let ev = claimant_events(i, pts);
+        let fref = FlightRef::new(pts);
+        let mut ev = claimant_events(i, pts);
+        correct_times(i, &mut ev, idl.get(id), &fref);
+        flight_rows(i.out, i.keys, pts, &fref, i.step_ns, &mut row_acc);
+        flight_corr(pts, &fref, &mut e.items.corr);
         flight_services(
             i,
             pts,
@@ -770,27 +911,21 @@ pub(crate) fn esassp_of(i: &Inputs) -> Esassp {
     e.rms_max = rms.iter().copied().fold(0.0, oa_math::max_f64);
     let p = percentiles(rms);
     (e.rms_p50, e.rms_p95) = (p.p50, p.p95);
-    for (k, ((_, mi), a)) in SERVICES.iter().zip(acc).enumerate() {
+    row_acc.finish(&mut e.items);
+    e.items.prox = proximity_rms(i);
+    for (k, ((_, mi), mut a)) in SERVICES.iter().zip(acc).enumerate() {
+        if let Some(v) = e.items.puc_alt.get_mut(k) {
+            *v = std::mem::take(&mut a.alt).finish(PUC_ALT_MIN);
+        }
+        if let Some(v) = e.items.puc_id.get_mut(k) {
+            *v = std::mem::take(&mut a.id).finish(PUC_ID_MIN);
+        }
         if let Some(v) = e.pu.get_mut(k) {
             *v = a.finish(*mi, e.cover_known);
         }
     }
     e.idchg_max = delays.iter().copied().fold(0.0, oa_math::max_f64);
     e.idchg_p95 = percentiles(delays).p95;
-    for &(key, near) in i.false_tracks {
-        let ix = i.keys.get(&key).map_or(&[][..], Vec::as_slice);
-        let reports = ix
-            .iter()
-            .filter(|&&r| i.out.flags.get(r).is_some_and(|f| f & O_TICK == 0))
-            .count();
-        if reports < MIN_REPORTS {
-            e.false_short += 1;
-        } else if near <= VICINITY_3NM_M {
-            e.false_near_3nm += 1;
-            e.false_near_5nm += u64::from(near <= VICINITY_5NM_M);
-        } else {
-            e.false_away += 1;
-        }
-    }
+    count_false_tracks(i, &mut e);
     e
 }
