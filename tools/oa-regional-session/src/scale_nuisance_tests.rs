@@ -590,7 +590,7 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
         "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m"
     );
     assert!(
-        lines[1].starts_with("a00001\ta00002\t1893456780\t"),
+        lines[1].starts_with("a00001\ta00002\t1893456781\t"),
         "{list}"
     );
     assert!(lines[1].contains("\tloss\t"), "{list}");

@@ -227,19 +227,16 @@ pub fn bounded_vertical_span(
         (dvz_hi, dvz_lo)
     };
     let first = vertical_span(dz, best, v, t_max)?;
-    let slow = if !now {
-        slow
-    } else if dvz_lo > 0.0 {
-        dvz_lo
-    } else if dvz_hi < 0.0 {
-        dvz_hi
+    // A pair inside now leaves last at the rate nearest to level that the range holds.
+    let slow = if now {
+        oa_math::clamp_f64(0.0, dvz_lo, dvz_hi)
     } else {
-        0.0
+        slow
     };
     let hi = vertical_span(dz, slow, v, t_max).map_or(t_max, |s| s.hi);
     Some(Span {
         lo: first.lo,
-        hi: if hi > first.hi { hi } else { first.hi },
+        hi: oa_math::max_f64(hi, first.hi),
         now: first.now,
     })
 }

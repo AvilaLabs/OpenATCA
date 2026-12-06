@@ -10,8 +10,8 @@ use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
 use crate::grid::{exact_radius, grid_build, grid_scan, MAX_LAT_DEG};
 use crate::solve::{
-    bounded_vertical_span, horizontal_miss, horizontal_span, predict, predict_bounded, rate_bound,
-    vertical_span, Prediction, Vertical,
+    horizontal_miss, horizontal_span, predict, predict_bounded, rate_bound, vertical_span,
+    Prediction, Vertical,
 };
 use crate::state::{alert_push, AltRec, CaState, Cand};
 use crate::types::{
@@ -346,23 +346,6 @@ pub(crate) fn chart_holds(h_now: f64) -> bool {
     h_now <= CHART_HOLDS_M
 }
 
-/// True if a pair with both altitudes known and a rate unknown (OA-CA-064) is clear whatever the
-/// unknown rate is within the bound: no rate in the range loses separation, so `predict_pair`
-/// could only return `None`. Taken only inside the chart, like the skip for known rates, so that a
-/// pair the original would have failed is still failed.
-fn bounded_pair_clear(st: &CaState, oi: &CaTrack, oj: &CaTrack, v_eff: f64, h_now: f64) -> bool {
-    let Some((dz_ft, (lo, hi))) = rate_bound(
-        oi.alt_ft,
-        oj.alt_ft,
-        oi.vrate_fpm,
-        oj.vrate_fpm,
-        st.cfg.vrate_bound_fpm,
-    ) else {
-        return false;
-    };
-    chart_holds(h_now) && bounded_vertical_span(dz_ft, lo, hi, v_eff, st.look_ahead_s).is_none()
-}
-
 /// The prediction of a pair at `((x, y), (vx, vy))` relative to the first track, from the known
 /// vertical part, or, when its altitudes are known and a rate is not, from the bound of the unknown
 /// rate (OA-CA-064). `limits` are the horizontal and vertical effective limits.
@@ -473,9 +456,6 @@ fn evaluate(
         {
             return true;
         }
-    }
-    if bounded_pair_clear(st, &oi, &oj, v_eff, h_now) {
-        return true;
     }
     // The velocity of track `i` at its own frame's origin is a function of the track alone: the
     // same call on the same inputs, made once per cycle for the track instead of for each pair.

@@ -489,7 +489,8 @@ FAA value.
   `both_unknown_rates_are_bounded_at_twice_the_rate`, `a_known_rate_counts_in_the_bound_of_the_pair`,
   `a_transport_emergency_descent_with_no_rate_is_alerted_and_so_is_its_known_twin`,
   `an_unknown_altitude_keeps_the_horizontal_only_test`, `the_bounded_span_holds_the_span_of_every_rate_in_the_range`
-  and `the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate` (`crates/oa-ca/tests/ca.rs`).
+  `the_bounded_prediction_misses_vertically_by_the_rate_that_closes_most` and
+  `the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate` (`crates/oa-ca/tests/ca.rs`).
   - Measured on recorded traffic (a measurement, not a limit; `regional-nuisance` of OA-REG-084 on the hour and
     preset of the OA-CA-063 measurement; runs 47623404781 of commit 613ce57 without the bound and 47623407021 of
     commit 23601fc with it, `.github/workflows/measure.yml`, with `vrate_bound_fpm` 8,000). Alerts raised fall from

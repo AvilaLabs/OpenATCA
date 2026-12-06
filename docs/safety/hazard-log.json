@@ -5890,6 +5890,11 @@
           "requirement_id": "OA-CA-064",
           "file": "crates/oa-ca/tests/ca.rs",
           "test_name": "the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate"
+        },
+        {
+          "requirement_id": "OA-CA-064",
+          "file": "crates/oa-ca/tests/ca.rs",
+          "test_name": "the_bounded_prediction_misses_vertically_by_the_rate_that_closes_most"
         }
       ],
       "proof_refs": [

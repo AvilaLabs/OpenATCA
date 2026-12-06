@@ -2502,6 +2502,23 @@ fn the_bounded_span_holds_the_span_of_every_rate_in_the_range() {
     // The edge: from 15,300 ft at 133.33 ft/s the 300 ft limit is reached at 112.5 s exactly.
     let edge = |dz: f64| bounded_vertical_span(dz, -bound, bound, 300.0, 112.5);
     assert!(edge(15_299.0).is_some() && edge(15_301.0).is_none());
+    // The span of a range, to the end: a pair exactly at the limit is not inside, so the slowest
+    // rate does not keep it in (it ends at the end of the fastest closing); inside, the rate
+    // nearest to level does.
+    let ends = |dz: f64, lo: f64, hi: f64| {
+        let s = bounded_vertical_span(dz, lo, hi, 300.0, 120.0).unwrap();
+        (s.lo, s.hi, s.now)
+    };
+    assert_eq!(ends(300.0, -50.0, 50.0), (0.0, 12.0, false));
+    assert_eq!(ends(-300.0, -50.0, 50.0), (0.0, 12.0, false));
+    assert_eq!(ends(0.0, -50.0, 50.0), (0.0, 120.0, true));
+    assert_eq!(ends(0.0, 10.0, 50.0), (0.0, 30.0, true));
+    assert_eq!(ends(0.0, -50.0, -10.0), (0.0, 30.0, true));
+    assert_eq!(ends(-5_000.0, -50.0, 50.0), (94.0, 120.0, false));
+    assert_eq!(
+        bounded_vertical_span(5_000.0, -100.0, -20.0, 300.0, 300.0).map(|s| (s.lo, s.hi.round())),
+        Some((47.0, 265.0))
+    );
     // A range of one rate is that rate.
     assert_eq!(
         bounded_vertical_span(3_000.0, -40.0, -40.0, 300.0, 120.0),
@@ -2521,4 +2538,23 @@ fn the_rate_bound_is_only_for_known_altitudes_with_an_unknown_rate() {
     assert_eq!(dz, 4000.0);
     assert!((lo - (-8_000.0 - 600.0) / 60.0).abs() < 1e-12);
     assert!((hi - (8_000.0 - 600.0) / 60.0).abs() < 1e-12);
+}
+
+// REQ: OA-CA-064
+#[test]
+fn the_bounded_prediction_misses_vertically_by_the_rate_that_closes_most() {
+    let hs = Span {
+        lo: 0.0,
+        hi: 120.0,
+        now: true,
+    };
+    // 5,000 ft above, the pair may close 100 ft/s (relative rate -100) or open at 50: the miss
+    // is that of the closing rate, which passes through level (zero), not the opening one (5,000).
+    let p = predict_bounded(&hs, 7.0, 5_000.0, (-100.0, 50.0), 300.0, 120.0).unwrap();
+    assert_eq!((p.v_miss_ft, p.h_miss_m, p.now), (0.0, 7.0, false));
+    // And 5,000 ft below, the same from the other end of the range.
+    let p = predict_bounded(&hs, 7.0, -5_000.0, (-50.0, 100.0), 300.0, 120.0).unwrap();
+    assert_eq!(p.v_miss_ft, 0.0);
+    // No rate in the range loses separation: no prediction.
+    assert!(predict_bounded(&hs, 7.0, 40_000.0, (-100.0, 100.0), 300.0, 120.0).is_none());
 }
