@@ -956,3 +956,4 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   it (by the episode's midpoint at its most urgent cycle), with and without a coasting or uncertain track. It also gives the
   conflict alert's shortfall counts, which a count is read with. The report quotes no row of the file and
   names no person; the dockets' own pages give no event time, so the time and the pair are the recording's.
+  HOLE: the replay gives no altitude age, so the vertical bound is not exercised (the tracks carry `ALT_AGE_UNKNOWN_DS`, which tests an unknown-rate pair horizontally only, as before OA-CA-064).
