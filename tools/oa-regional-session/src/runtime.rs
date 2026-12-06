@@ -94,7 +94,10 @@ const MAX_OPERATOR_CONSOLE_BYTES: usize = 128;
 struct CurrentFlightView {
     address: u32,
     result: FlightViewResult,
-    view: Option<SharedFlightView>,
+    /// The corroborated flight view of the track: its place in `RuntimeFrameBuffers::views`, or
+    /// none. The 336-byte view is not held in every row, so a track with no flight costs no more
+    /// than this row.
+    view: Option<u32>,
     identity_corroborated: bool,
 }
 
@@ -105,6 +108,9 @@ struct CurrentFlightView {
 struct RuntimeFrameBuffers {
     flight_views: Vec<SharedFlightView>,
     current: Vec<CurrentFlightView>,
+    /// The corroborated flight views `current` points to, one per track that has one, in track
+    /// order. Reserved for the track capacity; a page is written when a view is first stored.
+    corroborated: Vec<SharedFlightView>,
     target_views: Vec<oa_display::interaction::TargetView>,
     by_address: Vec<(u32, u32)>,
 }
@@ -114,6 +120,7 @@ impl RuntimeFrameBuffers {
         Self {
             flight_views: Vec::with_capacity(profile.max_flights),
             current: Vec::with_capacity(profile.surveillance.max_tracks),
+            corroborated: Vec::with_capacity(profile.surveillance.max_tracks),
             target_views: Vec::with_capacity(profile.surveillance.max_tracks),
             by_address: Vec::with_capacity(profile.surveillance.max_tracks),
         }
@@ -124,6 +131,7 @@ impl RuntimeFrameBuffers {
     /// `current_views_into`), so a second clear here would be dead code.
     fn clear(&mut self) {
         self.current.clear();
+        self.corroborated.clear();
     }
 }
 
@@ -131,6 +139,7 @@ impl RuntimeFrameBuffers {
 /// corroborated flight view of the cutoff) and the route store.
 struct RuntimeRoutes<'a> {
     views: &'a std::cell::RefCell<Vec<CurrentFlightView>>,
+    corroborated: &'a std::cell::RefCell<Vec<SharedFlightView>>,
     store: &'a route::RouteStore,
     cutoff_ms: i64,
 }
@@ -141,7 +150,8 @@ impl RuntimeRoutes<'_> {
         let at = views
             .binary_search_by_key(&address, |row| row.address)
             .ok()?;
-        views.get(at).and_then(|row| row.view)
+        let place = views.get(at).and_then(|row| row.view)?;
+        self.corroborated.borrow().get(place as usize).copied()
     }
 }
 
@@ -3702,9 +3712,10 @@ fn execute(
         .unwrap_or_else(|| Box::new(RuntimeFrameBuffers::new(&runtime.profile)));
     buffers.clear();
     stage_clock::leave(setup_mark);
-    let (mut surveillance, current_flight_views, views) = {
+    let (mut surveillance, current_flight_views, corroborated_views, views) = {
         let mut views = std::mem::take(&mut buffers.flight_views);
         let current_flight_views = std::cell::RefCell::new(std::mem::take(&mut buffers.current));
+        let corroborated_views = std::cell::RefCell::new(std::mem::take(&mut buffers.corroborated));
         let runtime_centre = runtime.centre;
         let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
         let flight_driver = &mut runtime.flights;
@@ -3765,10 +3776,19 @@ fn execute(
                         })
                     }),
             );
+            let place = match view {
+                Some(found) => {
+                    let mut kept = corroborated_views.borrow_mut();
+                    let at = u32::try_from(kept.len()).map_err(|_| "flight view place overflow")?;
+                    kept.push(found);
+                    Some(at)
+                }
+                None => None,
+            };
             current_flight_views.borrow_mut().push(CurrentFlightView {
                 address: observed.address,
                 result,
-                view,
+                view: place,
                 identity_corroborated,
             });
             Ok(oa_display::core::traffic::TrafficBlockPolicy {
@@ -3789,6 +3809,7 @@ fn execute(
         // reads, and nothing else, which flight a track belongs to.
         let mut route_source = RuntimeRoutes {
             views: &current_flight_views,
+            corroborated: &corroborated_views,
             store: &runtime.routes,
             cutoff_ms: flight_cutoff_ms,
         };
@@ -3812,7 +3833,12 @@ fn execute(
         surveillance::surveillance_defer_raster_to_controls(&mut runtime.surveillance, false);
         stage_clock::leave(finish_mark);
         let surveillance = surveillance?;
-        (surveillance, current_flight_views.into_inner(), views)
+        (
+            surveillance,
+            current_flight_views.into_inner(),
+            corroborated_views.into_inner(),
+            views,
+        )
     };
     runtime.frame_sequence = next_frame_sequence;
     // A pair suppression that ran out or lost its alert this cycle goes on the same chain as its
@@ -3888,7 +3914,10 @@ fn execute(
             row.refusal = Some(RouteRefusal::Static(
                 "address candidate lacks co-timed callsign corroboration",
             ));
-        } else if let Some(view) = current.view.as_ref() {
+        } else if let Some(view) = current
+            .view
+            .and_then(|place| corroborated_views.get(place as usize))
+        {
             row.view = Some(Box::new(*view));
             if view.plan_state != oa_flight::ST_ACTIVE && view.plan_state != oa_flight::ST_DEPARTED
             {
@@ -3983,6 +4012,7 @@ fn execute(
     std::mem::swap(&mut runtime.views, &mut buffers.target_views);
     buffers.flight_views = views;
     buffers.current = current_flight_views;
+    buffers.corroborated = corroborated_views;
     runtime.frame_buffers = Some(buffers);
     stage_clock::leave(views_mark);
     let data_mark = stage_clock::enter(Stage::FlightData);
@@ -8260,7 +8290,7 @@ mod quick_look_detail_tests {
             claimants: 1,
             views_written: 1,
         };
-        let row = |address, view| CurrentFlightView {
+        let row = |address, view: Option<u32>| CurrentFlightView {
             address,
             result,
             view,
@@ -8268,11 +8298,13 @@ mod quick_look_detail_tests {
         };
         let views = std::cell::RefCell::new(vec![
             row(1, None),
-            row(v.address, Some(v)),
+            row(v.address, Some(0)),
             row(0xFFFFFF, None),
         ]);
+        let corroborated = std::cell::RefCell::new(vec![v]);
         let mut source = RuntimeRoutes {
             views: &views,
+            corroborated: &corroborated,
             store: &store,
             cutoff_ms: 100,
         };
@@ -8366,6 +8398,15 @@ mod quick_look_detail_tests {
             claimants: 1,
             views_written: 1,
         }
+    }
+
+    // A cutoff's per-track flight view row holds a place in the corroborated views, not the 336-byte
+    // view, so 12,288 rows are well under a megabyte.
+    // REQ: OA-REG-086
+    #[test]
+    fn a_track_with_no_flight_costs_a_small_row() {
+        assert!(core::mem::size_of::<CurrentFlightView>() <= 48);
+        assert_eq!(core::mem::size_of::<Option<u32>>(), 8);
     }
 
     // REQ: OA-DSP-116
