@@ -608,6 +608,7 @@ fn error_slot(error: InputError) -> usize {
         InputError::SealedTimestamp => 17,
         InputError::RadarBadRow => 18,
         InputError::RadarRowTooLong => 19,
+        InputError::NotUtf8 => 20,
     }
 }
 
@@ -635,6 +636,7 @@ fn every_input_error_has_its_exact_tag() {
         (InputError::SealedTimestamp, 17),
         (InputError::RadarBadRow, 18),
         (InputError::RadarRowTooLong, 19),
+        (InputError::NotUtf8, 20),
     ];
     for (error, tag) in all {
         assert_eq!(error_slot(error), usize::from(tag));
@@ -646,8 +648,8 @@ fn every_input_error_has_its_exact_tag() {
         );
     }
     refuses(
-        &[20],
+        &[21],
         decode_input_error,
-        CodecError::UnknownTag("input error", 20),
+        CodecError::UnknownTag("input error", 21),
     );
 }

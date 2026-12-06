@@ -216,7 +216,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   wrong field count, an unknown keyword, a bad number) is not admitted as an event, and the run
   goes on: it is set aside as INPUT INVALID by its line number and the parse error's kind, never its
   text, counted, and shown on the next frame's strip as `REFUSED LINE <n> INPUT INVALID [+n]`. The
-  row log keeps 128 rows and counts the rest. A broken header, input that is not UTF-8, a size or
+  row log keeps 128 rows and counts the rest. A broken header, a size or
   event-count limit, a receipt out of order, a sealed time, or a source time after its receipt still
   stops the run. The `run` command and operator replay follow this; the strict parser is
   unchanged.
@@ -231,8 +231,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Stage report.** The `stage` command's report carries `rows_set_aside <n>` and one
     `row_set_aside <line> <kind>` line for each row listed, and only when a row was set aside; the
     report of a clean input is unchanged byte for byte.
-  - **Limits.** A single line that is not UTF-8 still stops the run, since each reader takes the whole
-    file as UTF-8.
+  - **Lines that are not UTF-8.** Every reader above reads its lines as bytes. A line that is not
+    valid UTF-8 (a stray byte, a sequence cut by the line break, an over-long encoding) is set aside
+    as `NotUtf8` by its line number in the file, counted and shown on the strip like any other row
+    that does not parse, with its place in the 128 and its count beyond them. A CRLF file is the
+    same, and the other lines are read exactly as they are without it. A header or sites row that is
+    not UTF-8 is a broken header and still stops the run, and the strict parser is unchanged.
+    The configuration files read at the start (sectors, CRDA, code bank, MSAW inputs) are not rows
+    of a recording: one that is not UTF-8 is refused whole, as one line that does not parse is.
 - **OA-REG-073** Every 5 frames the session runs the conflict probe over the active flights' 20-minute
   trajectories. It reports a pair in loss when the two flights are predicted within 9,260 m and 1,000 ft
   at the same instant. One cycle does at most a fixed amount of work, set from the measured cost of the

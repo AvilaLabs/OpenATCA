@@ -890,7 +890,8 @@ fn parse_input_counted(
     altitude_out_of_range: &mut u64,
     aside: &mut oa_regional_session::operator::SetAsideRows,
 ) -> Result<Vec<FrameEvidence>, CliError> {
-    let text = std::str::from_utf8(bytes).map_err(|_| CliError::InvalidUtf8)?;
+    let bytes = oa_regional_session::input::set_aside_non_utf8(bytes);
+    let text = std::str::from_utf8(&bytes).map_err(|_| CliError::InvalidUtf8)?;
     let mut lines = text.split('\n');
     match lines.next() {
         Some("OA-RS\t1") => {}
