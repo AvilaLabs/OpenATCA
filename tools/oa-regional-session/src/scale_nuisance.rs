@@ -114,7 +114,7 @@ const CENTRE: [u8; 4] = *b"ZAU1";
 /// near alerts. The clip is read through
 /// the importer's normalizer, which opens it through `oa_sealed`.
 pub fn run_clip(clip: &Path, msaw: bool) -> Result<(String, String), String> {
-    run_clip_probed(clip, msaw, &[]).map(|(report, list, _)| (report, list))
+    run_clip_probed(clip, msaw, &[]).map(|(report, list, _, _)| (report, list))
 }
 
 /// [`run_clip`] with the cycle-by-cycle description of `probes` (see [`Nuisance::set_probes`]) as
@@ -123,7 +123,7 @@ pub fn run_clip_probed(
     clip: &Path,
     msaw: bool,
     probes: &[(u32, u32, i64)],
-) -> Result<(String, String, String), String> {
+) -> Result<(String, String, String, String), String> {
     let profile = profile_for(false);
     let text = synthetic_preset_text();
     let preset = oa_ca::ca_preset_parse(text.as_bytes(), "ZAU")
@@ -154,6 +154,7 @@ pub fn run_clip_probed(
         let s = &frame.surveillance;
         nuisance.note_tracks(&s.flags, s.ca_rate_unknown_rows);
         nuisance.probe_frame(receipt_ns, &s.tracks, &s.flags, &s.ca_open);
+        nuisance.scan_losses(receipt_ns);
         nuisance.observe(
             receipt_ns,
             &s.ca_open,
@@ -174,12 +175,35 @@ pub fn run_clip_probed(
     })?;
     ticker.finish(&mut step)?;
     let report = nuisance.report(peak_tracks, msaw);
+    nuisance.scan_losses(nuisance.last_ns + JUDGE_LAG_NS + SECOND_NS);
     Ok((
         report,
         nuisance.loss_and_near_list(),
         nuisance.probe_text().to_string(),
+        nuisance.loss_events(),
     ))
 }
+
+/// A loss of separation in the recorded reports: a run of seconds, no two more than
+/// [`EVENT_GAP_NS`] apart, in each of which the pair is inside both minima. A8: grows by one per
+/// event.
+#[derive(Clone, Copy, Debug)]
+struct LossEvent {
+    pair: (u32, u32),
+    onset_ns: i64,
+    last_ns: i64,
+    seconds: u32,
+    /// The least over the seconds of the larger of distance / H and altitude difference / V.
+    min_ratio: f64,
+    dz_ft: f64,
+    h_m: f64,
+}
+
+/// Seconds without a loss after which a further loss of the pair is a new event, ns.
+const EVENT_GAP_NS: i64 = 10 * SECOND_NS;
+/// A loss event whose deepest second is at or beyond this share of a minimum, or that lasts under
+/// 3 s, is marked as at the edge of the classifier.
+const EDGE_RATIO: f64 = 0.9;
 
 /// The last recorded report of one aircraft.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -198,6 +222,18 @@ pub fn distance_m(a: &Fix, b: &Fix) -> f64 {
     let d_lon = rad(b.lon_e7) - rad(a.lon_e7);
     let h = (d_lat / 2.0).sin().powi(2) + lat_a.cos() * lat_b.cos() * (d_lon / 2.0).sin().powi(2);
     2.0 * EARTH_RADIUS_M * h.sqrt().min(1.0).asin()
+}
+
+/// The larger of distance / H and altitude difference / V for two recorded reports, with the
+/// altitude difference (ft) and distance (m); `None` when either altitude is unknown.
+pub fn loss_ratio(config: &CaConfig, a: &Fix, b: &Fix) -> Option<(f64, f64, f64)> {
+    let (alt_a, alt_b) = (f64::from(a.alt_ft?), f64::from(b.alt_ft?));
+    let h = distance_m(a, b);
+    let v = (alt_a - alt_b).abs();
+    let lat_e7 = i32::try_from((i64::from(a.lat_e7) + i64::from(b.lat_e7)) / 2).ok()?;
+    let lon_e7 = i32::try_from((i64::from(a.lon_e7) + i64::from(b.lon_e7)) / 2).ok()?;
+    let (h_min, v_min) = oa_ca::volume_minima(config, lat_e7, lon_e7, Some((alt_a + alt_b) / 2.0));
+    Some(((h / h_min).max(v / v_min), v, h))
 }
 
 /// What two recorded reports say of a pair, against the minima of the volume at their midpoint.
@@ -411,6 +447,11 @@ pub struct Nuisance {
     /// reports of one aircraft 4 to 20 s apart (ft/min, rounded toward zero).
     reported_rates: Vec<i32>,
     altitude_rates: Vec<i32>,
+    /// The next second to scan for losses of separation in the recorded reports, and the events
+    /// open and done.
+    scan_next_ns: Option<i64>,
+    events_open: BTreeMap<(u32, u32), LossEvent>,
+    events: Vec<LossEvent>,
 }
 
 impl Nuisance {
@@ -442,6 +483,9 @@ impl Nuisance {
             probe_text: String::new(),
             reported_rates: Vec::new(),
             altitude_rates: Vec::new(),
+            scan_next_ns: None,
+            events_open: BTreeMap::new(),
+            events: Vec::new(),
         }
     }
 
@@ -958,6 +1002,145 @@ impl Nuisance {
                 ));
             }
         }
+    }
+
+    /// Scans the recorded reports, second by second up to `time_ns` less the judging lag, for
+    /// pairs inside both minima (every pair of aircraft with a position and an altitude), and
+    /// keeps them as loss events.
+    pub fn scan_losses(&mut self, time_ns: i64) {
+        let upto = time_ns - JUDGE_LAG_NS;
+        let mut t = match self.scan_next_ns {
+            Some(next) => next,
+            None => match self.first_ns {
+                Some(first) => first,
+                None => return,
+            },
+        };
+        while t <= upto {
+            self.scan_second(t);
+            t += SECOND_NS;
+        }
+        self.scan_next_ns = Some(t);
+    }
+
+    fn scan_second(&mut self, t: i64) {
+        let mut up: Vec<(u32, Fix)> = Vec::new();
+        for &addr in self.fixes.keys() {
+            if let Some(fix) = self.position_at(addr, t) {
+                if fix.alt_ft.is_some() {
+                    up.push((addr, fix));
+                }
+            }
+        }
+        up.sort_by_key(|(_, f)| f.lat_e7);
+        // 10 km of latitude, in 1e-7 degree: the widest minimum is 9,260 m.
+        const WINDOW_E7: i32 = 900_000;
+        let mut hits: Vec<((u32, u32), f64, f64, f64)> = Vec::new();
+        for (i, (addr_a, a)) in up.iter().enumerate() {
+            for (addr_b, b) in up.iter().skip(i + 1) {
+                if b.lat_e7 - a.lat_e7 > WINDOW_E7 {
+                    break;
+                }
+                if let Some((ratio, dz, h)) = loss_ratio(&self.config, a, b) {
+                    if ratio < 1.0 {
+                        hits.push(((*addr_a.min(addr_b), *addr_a.max(addr_b)), ratio, dz, h));
+                    }
+                }
+            }
+        }
+        for (pair, ratio, dz, h) in hits {
+            let event = self.events_open.entry(pair).or_insert(LossEvent {
+                pair,
+                onset_ns: t,
+                last_ns: t,
+                seconds: 0,
+                min_ratio: f64::MAX,
+                dz_ft: dz,
+                h_m: h,
+            });
+            event.last_ns = t;
+            event.seconds += 1;
+            if ratio < event.min_ratio {
+                event.min_ratio = ratio;
+                event.dz_ft = dz;
+                event.h_m = h;
+            }
+        }
+        let done: Vec<(u32, u32)> = self
+            .events_open
+            .iter()
+            .filter(|(_, e)| t - e.last_ns > EVENT_GAP_NS)
+            .map(|(k, _)| *k)
+            .collect();
+        for key in done {
+            if let Some(event) = self.events_open.remove(&key) {
+                self.events.push(event);
+            }
+        }
+    }
+
+    /// The loss events, one line each: the pair, onset and last second of the event (Unix s), its
+    /// seconds, the edge mark, the deepest second's altitude difference and distance, and the
+    /// warning: seconds before onset of the first alert of the chain of alerts of the pair (each
+    /// within 120 s of the end of the one before) that is open at onset or ended within 120 s
+    /// before it, and of the latest alert that began no later than onset. Empty when none.
+    pub fn loss_events(&mut self) -> String {
+        let open: Vec<_> = std::mem::take(&mut self.events_open)
+            .into_values()
+            .collect();
+        self.events.extend(open);
+        self.events.sort_by_key(|e| (e.onset_ns, e.pair));
+        let mut out = String::from(
+            "addr_a\taddr_b\tonset_s\tlast_s\tseconds\tedge\tmin_ratio\tdz_ft\th_m\twarn_first_s\twarn_last_s\n",
+        );
+        let mut by_pair: BTreeMap<(u32, u32), Vec<(i64, i64)>> = BTreeMap::new();
+        for a in &self.ca {
+            by_pair
+                .entry(a.pair)
+                .or_default()
+                .push((a.start_ns, a.end_ns));
+        }
+        for list in by_pair.values_mut() {
+            list.sort_unstable();
+        }
+        for e in &self.events {
+            let chain: Vec<(i64, i64)> = by_pair
+                .get(&e.pair)
+                .map(|l| l.iter().copied().filter(|a| a.0 <= e.onset_ns).collect())
+                .unwrap_or_default();
+            let mut first = None;
+            let mut last = None;
+            let mut reach = e.onset_ns;
+            for &(start, end) in chain.iter().rev() {
+                if end + RERAISE_NS < reach {
+                    break;
+                }
+                first = Some(start);
+                last = last.or(Some(start));
+                reach = start;
+            }
+            let secs = |v: Option<i64>| {
+                v.map_or(String::new(), |s| {
+                    ((e.onset_ns - s) / SECOND_NS).to_string()
+                })
+            };
+            let edge = e.seconds <= 2 || e.min_ratio >= EDGE_RATIO;
+            out.push_str(&format!(
+                "{:06x}\t{:06x}\t{}\t{}\t{}\t{}\t{:.3}\t{:.0}\t{:.0}\t{}\t{}\n",
+                e.pair.0,
+                e.pair.1,
+                e.onset_ns / SECOND_NS,
+                e.last_ns / SECOND_NS,
+                e.seconds,
+                u8::from(edge),
+                e.min_ratio,
+                e.dz_ft,
+                e.h_m,
+                secs(first),
+                secs(last)
+            ));
+        }
+        out
     }
 
     /// The table of the run, with every class rule.

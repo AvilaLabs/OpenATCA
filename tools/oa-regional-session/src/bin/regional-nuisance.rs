@@ -10,13 +10,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE]";
+    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE]";
 
 fn main() -> ExitCode {
     let mut clip: Option<PathBuf> = None;
     let mut list: Option<PathBuf> = None;
     let mut probe: Option<PathBuf> = None;
     let mut probe_out: Option<PathBuf> = None;
+    let mut events_out: Option<PathBuf> = None;
     let mut msaw = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -36,6 +37,7 @@ fn main() -> ExitCode {
                 }
             },
             "--probe" => probe = args.next().map(PathBuf::from),
+            "--events" => events_out = args.next().map(PathBuf::from),
             "--probe-out" => probe_out = args.next().map(PathBuf::from),
             "--msaw" => msaw = true,
             other => {
@@ -56,7 +58,7 @@ fn main() -> ExitCode {
         }
     };
     match run_clip_probed(&clip, msaw, &probes) {
-        Ok((text, alerts, probed)) => {
+        Ok((text, alerts, probed, events)) => {
             println!("{text}");
             if let Some(path) = list {
                 let written = oa_sealed::refuse(&path)
@@ -73,6 +75,15 @@ fn main() -> ExitCode {
                     .and_then(|()| std::fs::write(&path, probed).map_err(|e| e.to_string()));
                 if let Err(message) = written {
                     eprintln!("probe output not written: {message}");
+                    return ExitCode::from(1);
+                }
+            }
+            if let Some(path) = events_out {
+                let written = oa_sealed::refuse(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| std::fs::write(&path, events).map_err(|e| e.to_string()));
+                if let Err(message) = written {
+                    eprintln!("events not written: {message}");
                     return ExitCode::from(1);
                 }
             }
