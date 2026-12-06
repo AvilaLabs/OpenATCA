@@ -431,6 +431,7 @@ dependencies = [
  "oa-sealed",
  "oa-sector-plan",
  "oa-sha256",
+ "oa-sha256-ni",
  "oa-terminal-aids",
  "oa-tiff",
  "oa-track",
@@ -532,6 +533,13 @@ dependencies = [
 [[package]]
 name = "oa-sha256"
 version = "0.0.1"
+
+[[package]]
+name = "oa-sha256-ni"
+version = "0.0.1"
+dependencies = [
+ "oa-sha256",
+]
 
 [[package]]
 name = "oa-stdds"

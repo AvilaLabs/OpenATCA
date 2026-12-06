@@ -49,6 +49,15 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+/// Runs whole 64-byte blocks through the chaining state and says whether it did. A hasher made
+/// with one ([`Sha256::with_compressor`]) offers it every run of whole blocks and falls back to
+/// the scalar rounds when it says no, so a faster path (the SHA extensions, in `oa-sha256-ni`)
+/// lives outside this crate and the digest is the same either way.
+pub type BlockCompressor = fn(&mut [u32; 8], &[[u8; BLOCK_LEN]]) -> bool;
+
+/// The 64 round constants of FIPS 180-4 section 4.2.2, for a faster path to use.
+pub const ROUND_CONSTANTS: [u32; 64] = K;
+
 /// Streaming SHA-256 state.
 #[derive(Clone, Debug)]
 // A7.2: cold struct, size guard waived
@@ -57,6 +66,7 @@ pub struct Sha256 {
     buf: [u8; BLOCK_LEN],
     buf_len: usize,
     pub(crate) total: u64,
+    compressor: Option<BlockCompressor>,
 }
 
 impl Default for Sha256 {
@@ -232,7 +242,15 @@ impl Sha256 {
             buf: [0; BLOCK_LEN],
             buf_len: 0,
             total: 0,
+            compressor: None,
         }
+    }
+
+    /// A fresh hasher that offers whole blocks to `compressor` first.
+    pub const fn with_compressor(compressor: BlockCompressor) -> Self {
+        let mut hasher = Self::new();
+        hasher.compressor = Some(compressor);
+        hasher
     }
 
     /// Absorb more message bytes.
@@ -263,8 +281,13 @@ impl Sha256 {
             self.buf_len = 0;
         }
         let (blocks, rest) = data.as_chunks::<BLOCK_LEN>();
-        for block in blocks {
-            compress(&mut self.h, block);
+        let done = self
+            .compressor
+            .is_some_and(|compressor| compressor(&mut self.h, blocks));
+        if !done {
+            for block in blocks {
+                compress(&mut self.h, block);
+            }
         }
         for (dst, src) in self.buf.iter_mut().zip(rest) {
             *dst = *src;

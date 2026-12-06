@@ -948,13 +948,22 @@ fn draw_layer(c: &mut Canvas<'_>, l: &DisplayList, layer: u8) {
 /// SHA-256 of the visible pixels: each row's `width * 4` bytes in order, so the padding at the end
 /// of a row and the stride do not matter. The same picture has the same digest in any buffer.
 pub fn frame_digest(spec: &FrameSpec, buf: &[u8]) -> Result<Digest, RenderError> {
+    frame_digest_with(spec, buf, Sha256::new())
+}
+
+/// [`frame_digest`] with the hasher chosen by the caller, so a shell can bring a faster one that
+/// gives the same digest.
+pub fn frame_digest_with(
+    spec: &FrameSpec,
+    buf: &[u8],
+    mut h: Sha256,
+) -> Result<Digest, RenderError> {
     check_frame(spec, buf.len())?;
     let (width, stride, height) = (
         spec.width as usize,
         spec.stride as usize,
         spec.height as usize,
     );
-    let mut h = Sha256::new();
     for row in buf.chunks_exact(stride).take(height) {
         let visible = row
             .get(..width * 4)

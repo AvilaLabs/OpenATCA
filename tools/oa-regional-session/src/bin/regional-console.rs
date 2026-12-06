@@ -3,7 +3,20 @@
 //! cutoffs or input journal evidence; this is not a live surveillance or operational console.
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `--scalar-sha256` puts the frame digests on the portable rounds, for evidence compared
+    // against a run on the SHA extensions (OA-SHA-005). The digests are the same either way.
+    let scalar = args.iter().any(|arg| arg == "--scalar-sha256");
+    args.retain(|arg| arg != "--scalar-sha256");
+    if scalar {
+        oa_sha256_ni::force_scalar();
+    }
+    // The start line: which rounds hash the frames. Standard error only, so no logged byte or
+    // digest depends on it.
+    eprintln!(
+        "oa-regional-console: sha-256 rounds {}",
+        oa_sha256_ni::path().name()
+    );
     let result = oa_regional_session::operator::parse_args(&args).and_then(|options| {
         let files = oa_regional_session::operator::ConsoleFiles {
             sector_config: options.sector_config.as_deref(),

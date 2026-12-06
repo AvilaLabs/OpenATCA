@@ -78,6 +78,7 @@ dependencies = [
  "oa-json",
  "oa-sealed",
  "oa-sha256",
+ "oa-sha256-ni",
  "oa-tar",
  "oa-time-window",
  "oa-zip",
@@ -164,6 +165,7 @@ dependencies = [
  "oa-nasr",
  "oa-notam",
  "oa-sealed",
+ "oa-sha256",
  "oa-stdds",
  "oa-tar",
  "oa-tbfm",
@@ -251,6 +253,13 @@ dependencies = [
 [[package]]
 name = "oa-sha256"
 version = "0.0.1"
+
+[[package]]
+name = "oa-sha256-ni"
+version = "0.0.1"
+dependencies = [
+ "oa-sha256",
+]
 
 [[package]]
 name = "oa-stdds"

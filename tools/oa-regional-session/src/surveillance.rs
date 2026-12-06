@@ -27,7 +27,7 @@ use oa_display::core::ownership::{
 };
 use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_display::core::project::{project, Projection};
-use oa_display::core::raster::frame_digest;
+use oa_display::core::raster::frame_digest_with;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{
@@ -4814,6 +4814,15 @@ fn measurement_times_into(times: &mut Vec<i64>, snapshot: &TrackOutput, tracks: 
             .filter(|track| track.address == address)
             .map_or(0, |track| track.newest_source_ns)
     }));
+}
+
+/// The SHA-256 of the frame's visible pixels (`frame_digest`), on the SHA extensions where the CPU
+/// has them (OA-SHA-005): the same digest, a fraction of the time at 3840x2160.
+fn frame_digest(
+    spec: &oa_display::core::raster::FrameSpec,
+    buf: &[u8],
+) -> Result<[u8; 32], oa_display::core::raster::RenderError> {
+    frame_digest_with(spec, buf, oa_sha256_ni::hasher())
 }
 
 /// Draws the scope list and digests the frame, or leaves both to the controls redraw. With the

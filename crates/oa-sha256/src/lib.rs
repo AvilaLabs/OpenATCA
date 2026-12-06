@@ -24,7 +24,8 @@ pub mod shell;
 
 pub use crate::core::hex::{hex_byte, to_hex_into, Hex};
 pub use crate::core::sha256::{
-    sha256, Digest, MessageTooLong, Sha256, BLOCK_LEN, DIGEST_LEN, MAX_MESSAGE_BYTES,
+    sha256, BlockCompressor, Digest, MessageTooLong, Sha256, BLOCK_LEN, DIGEST_LEN,
+    MAX_MESSAGE_BYTES, ROUND_CONSTANTS,
 };
 pub use crate::shell::hex::to_hex;
 pub use crate::shell::io::{sha256_reader, Sha256Error, READ_CHUNK_LEN};

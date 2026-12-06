@@ -34,6 +34,8 @@ oa-nasr = { path = "../crates/oa-nasr" }
 oa-notam = { path = "../crates/oa-notam" }
 oa-stdds = { path = "../crates/oa-stdds" }
 oa-sealed = { path = "../crates/oa-sealed" }
+oa-sha256 = { path = "../crates/oa-sha256" }
+oa-sha256-ni = { path = "../crates/oa-sha256-ni" }
 oa-time-window = { path = "../crates/oa-time-window" }
 oa-mva = { path = "../crates/oa-mva" }
 oa-nam = { path = "../crates/oa-nam" }
@@ -207,6 +209,13 @@ bench = false
 [[bin]]
 name = "radar-cat048"
 path = "fuzz_targets/radar_cat048.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sha256-paths"
+path = "fuzz_targets/sha256_paths.rs"
 test = false
 doc = false
 bench = false

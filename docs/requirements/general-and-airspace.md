@@ -806,6 +806,15 @@ This check is a library. No product binary runs it yet, and it has been run only
   pseudo-random messages of 0 to 2,000 bytes, hashed one-shot and in chunks at random split points.
 - **OA-SHA-004** Reports throughput in MB/s at 1 KiB, 64 KiB and 8 MiB (release builds only,
   informational, no assertion on speed) alongside the system `sha256sum` when present.
+- **OA-SHA-005** Hashes frames with the x86-64 SHA extensions where the CPU reports `sha`, `sse2`,
+  `ssse3` and `sse4.1`, and with the portable rounds otherwise, after `force_scalar` and on other
+  architectures. Both paths give the same digest: every message length from 0 to 1,100 bytes,
+  random buffers up to 40 MB, a message split at every byte and the NIST vectors match the
+  portable code, and the `sha256-paths` fuzz target compares them. The `unsafe` code is the
+  `oa-sha256-ni` crate's `src/shani.rs` alone, each block with a `SAFETY` comment naming the CPU
+  feature; `oa-sha256` stays safe code. The console prints the path in use at start and takes
+  `--scalar-sha256`. It exists so a 3,840x2,160 frame (33 MB) is hashed in about a seventh of the
+  time (OA-REG-089).
 
 ### Archives (oa-zip)
 

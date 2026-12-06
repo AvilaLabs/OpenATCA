@@ -1,0 +1,28 @@
+[package]
+name = "oa-sha256-ni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "SHA-256 with the x86-64 SHA extensions, byte-identical to oa-sha256"
+
+[package.metadata.openatca]
+class = "shell"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+oa-sha256 = { path = "../oa-sha256" }
+
+# The one crate besides the display and C ABI shells that holds `unsafe` (RULESET A0): only
+# `src/shani.rs`, the SHA-NI rounds. The workspace table forbids it, so the lints are listed here.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"

@@ -9,13 +9,13 @@ IDs are never reused. A retired ID is listed in `docs/requirements/RETIRED.txt` 
 
 | Area | File | Requirements |
 | --- | --- | --- |
-| General and airspace | [docs/requirements/general-and-airspace.md](docs/requirements/general-and-airspace.md) | 257 |
+| General and airspace | [docs/requirements/general-and-airspace.md](docs/requirements/general-and-airspace.md) | 258 |
 | Inputs | [docs/requirements/inputs.md](docs/requirements/inputs.md) | 446 |
 | Tracking | [docs/requirements/tracking.md](docs/requirements/tracking.md) | 168 |
 | Flight data | [docs/requirements/flight-data.md](docs/requirements/flight-data.md) | 55 |
 | Safety nets | [docs/requirements/safety-nets.md](docs/requirements/safety-nets.md) | 217 |
 | Display | [docs/requirements/display.md](docs/requirements/display.md) | 305 |
-| Regional session | [docs/requirements/regional-session.md](docs/requirements/regional-session.md) | 73 |
+| Regional session | [docs/requirements/regional-session.md](docs/requirements/regional-session.md) | 74 |
 | Measurement and simulation | [docs/requirements/measurement-and-simulation.md](docs/requirements/measurement-and-simulation.md) | 173 |
 | Core API | [docs/requirements/core-api.md](docs/requirements/core-api.md) | 12 |
 | Operations | [docs/requirements/operations.md](docs/requirements/operations.md) | 24 |

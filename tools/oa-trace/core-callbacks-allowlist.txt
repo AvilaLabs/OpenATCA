@@ -29,3 +29,5 @@ oa-track core/fixed_map.rs::insert bound `K: TableKey`, `V: Copy`; the same prob
 oa-track core/fixed_map.rs::remove bound `K: TableKey`, `V: Copy`; the same probe with backward-shift deletion; reviewed 2026-12-01
 oa-track core/fixed_map.rs::retain OPEN: `keep` is called once per held entry; the only caller is shell/fusion.rs, which passes a pure membership test against the tracker's key table; reviewed 2026-12-01
 oa-track core/fixed_map.rs::iter bound `K: TableKey`, `V: Copy`; walks the slots in storage order, which is fixed by the key mixer; reviewed 2026-12-01
+oa-sha256 core/sha256.rs::BlockCompressor OPEN: a function pointer the shell may hand the hasher to run whole 64-byte blocks; the only provider is `oa-sha256-ni` (SHA extensions), which returns false and leaves the state alone unless it ran, so the digest is the same either way; reviewed 2026-12-06
+oa-sha256 core/sha256.rs::with_compressor OPEN: builds a hasher that offers whole blocks to a `BlockCompressor` first; the scalar rounds run when it declines; reviewed 2026-12-06
