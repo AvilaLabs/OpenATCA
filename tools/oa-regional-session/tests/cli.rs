@@ -241,6 +241,34 @@ fn stage_sets_a_line_that_is_not_utf8_aside_wherever_it_stands() {
     fs::remove_dir_all(root).expect("remove isolated test directory");
 }
 
+// The session manifest of a finished run, when its bytes are not UTF-8, is refused naming the file
+// and the line of the first bad byte.
+// REQ: OA-REG-072
+#[test]
+fn a_session_manifest_that_is_not_utf8_is_refused_naming_file_and_line() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "oa-regional-manifest-utf8-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&root).expect("isolated directory");
+    let manifest = b"OA_REGIONAL_MANIFEST\t1\ninput_sha256\t00\n\xFF\n\xC0\xAF\n";
+    fs::write(root.join("manifest.tsv"), manifest).expect("manifest");
+    let marker = format!("{}\n", oa_sha256::to_hex(&oa_sha256::sha256(manifest)));
+    fs::write(root.join("COMPLETE"), marker).expect("marker");
+    assert_eq!(
+        oa_regional_session::cli::verify_session_settings(&root).err(),
+        Some(format!(
+            "{}: line 3 is not UTF-8",
+            root.join("manifest.tsv").display()
+        ))
+    );
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
 // REQ: OA-REG-008, OA-SEAL-014
 #[test]
 fn timed_guard_precedes_payload_interpretation_and_output_creation() {

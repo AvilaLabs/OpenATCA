@@ -61,6 +61,19 @@ fn a_profile_file_is_read_up_to_the_limit_and_refused_one_over() {
 
 // REQ: OA-DSP-127
 #[test]
+fn a_profile_file_that_is_not_utf8_is_refused_naming_file_and_line() {
+    let path = profile_file("not-utf8", b"pitch_um 250\n# note\n\xFF\n\xC0\xAF\n");
+    match read_position_profile(&path) {
+        Err(CliError::Usage(m)) => {
+            assert_eq!(m, format!("{}: line 3 is not UTF-8", path.display()));
+        }
+        other => panic!("{other:?}"),
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+// REQ: OA-DSP-127
+#[test]
 fn a_profile_value_is_plain_decimal_digits_only() {
     for bad in ["+250", "-1", "2 50", "0x10", "25a", "", " 250"] {
         let text = format!("pitch_um {bad}\ndistance_mm 600\n");
