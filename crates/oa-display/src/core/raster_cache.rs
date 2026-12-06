@@ -69,6 +69,21 @@ pub fn static_cache_background(c: &StaticCache) -> &Vec<u8> {
     &c.bg
 }
 
+/// The cached background, when it is the one for `key` and a frame of `len` bytes: what a band
+/// redraw copies its rows from.
+pub(crate) fn background_rows<'a>(
+    c: &'a StaticCache,
+    key: &StaticKey,
+    len: usize,
+) -> Option<&'a [u8]> {
+    (c.key.as_ref() == Some(key) && c.bg.len() == len).then_some(c.bg.as_slice())
+}
+
+/// Counts a frame that took its static layers from the background without the whole-list hash.
+pub(crate) fn note_background_reused(c: &mut StaticCache) {
+    c.hits = c.hits.wrapping_add(1);
+}
+
 /// The row order's buffer, read only, for the scale tool's memory report.
 pub fn raster_scratch_order(s: &RasterScratch) -> &Vec<u32> {
     &s.order
@@ -193,7 +208,7 @@ fn rows_of(s: &RasterScratch, table: usize, layer: usize) -> &[u32] {
         .unwrap_or(&[])
 }
 
-fn at<T: Copy>(v: &[T], i: u32) -> Option<T> {
+pub(crate) fn at<T: Copy>(v: &[T], i: u32) -> Option<T> {
     v.get(i as usize).copied()
 }
 
@@ -208,102 +223,136 @@ fn draw_layers(c: &mut Canvas<'_>, l: &DisplayList, s: &RasterScratch, from: u8,
 }
 
 fn draw_bucket(c: &mut Canvas<'_>, l: &DisplayList, s: &RasterScratch, layer: usize) {
-    let colour = |i: u8| bytes_of(i).unwrap_or([0; 4]);
-    let r = &l.rects;
     for &i in rows_of(s, 0, layer) {
-        if let (Some(x0), Some(y0), Some(x1), Some(y1), Some(k)) = (
-            at(&r.x0, i),
-            at(&r.y0, i),
-            at(&r.x1, i),
-            at(&r.y1, i),
-            at(&r.colour, i),
-        ) {
-            fill_rect(c, colour(k), clamp(x0), clamp(y0), clamp(x1), clamp(y1));
-        }
+        draw_rect_row(c, l, i);
     }
-    let ci = &l.circles;
     for &i in rows_of(s, 1, layer) {
-        if let (Some(x), Some(y), Some(rad), Some(k)) =
-            (at(&ci.x, i), at(&ci.y, i), at(&ci.r, i), at(&ci.colour, i))
-        {
-            draw_circle(c, colour(k), i64::from(x), i64::from(y), i64::from(rad));
-        }
+        draw_circle_row(c, l, i);
     }
-    let p = &l.polylines;
     for &i in rows_of(s, 2, layer) {
-        let (Some(st), Some(n), Some(k), Some(w)) = (
-            at(&p.start, i),
-            at(&p.len, i),
-            at(&p.colour, i),
-            at(&p.width, i),
-        ) else {
-            continue;
-        };
-        let (st, n) = (st as usize, n as usize);
-        let (Some(xs), Some(ys)) = (l.poly_x.get(st..st + n), l.poly_y.get(st..st + n)) else {
-            continue;
-        };
-        let b = colour(k);
-        if w & WIDTH_DASHED != 0 {
-            draw_dashed_polyline(c, b, xs, ys, w & !WIDTH_DASHED);
-            continue;
-        }
-        let mut prev: Option<(i64, i64)> = None;
-        for (x, y) in xs.iter().zip(ys) {
-            let cur = (i64::from(*x), i64::from(*y));
-            draw_line_w(c, b, prev.unwrap_or(cur), cur, w);
-            prev = Some(cur);
-        }
+        draw_polyline_row(c, l, i);
     }
-    let ln = &l.lines;
     for &i in rows_of(s, 3, layer) {
-        if let (Some(x0), Some(y0), Some(x1), Some(y1), Some(k), Some(w)) = (
-            at(&ln.x0, i),
-            at(&ln.y0, i),
-            at(&ln.x1, i),
-            at(&ln.y1, i),
-            at(&ln.colour, i),
-            at(&ln.width, i),
-        ) {
-            draw_line_w(
-                c,
-                colour(k),
-                (i64::from(x0), i64::from(y0)),
-                (i64::from(x1), i64::from(y1)),
-                w,
-            );
-        }
+        draw_line_row(c, l, i);
     }
-    let t = &l.texts;
     for &i in rows_of(s, 4, layer) {
-        let (Some(x), Some(y), Some(size), Some(align), Some(k)) = (
-            at(&t.x, i),
-            at(&t.y, i),
-            at(&t.size, i),
-            at(&t.align, i),
-            at(&t.colour, i),
-        ) else {
-            continue;
-        };
-        let (Some(st), Some(n)) = (at(&t.start, i), at(&t.len, i)) else {
-            continue;
-        };
-        let (st, n) = (st as usize, n as usize);
-        if let Some(text) = l.text.get(st..st + n) {
-            draw_text(
-                c,
-                colour(k),
-                i64::from(x),
-                i64::from(y),
-                i64::from(size),
-                align,
-                text,
-            );
-        }
+        draw_text_row(c, l, i);
     }
 }
 
-fn mix(h: u64, word: u64) -> u64 {
+fn colour_bytes(k: u8) -> [u8; 4] {
+    bytes_of(k).unwrap_or([0; 4])
+}
+
+/// Draws row `i` of the rectangle table, as the layer scans of [`rasterize`] do.
+pub(crate) fn draw_rect_row(c: &mut Canvas<'_>, l: &DisplayList, i: u32) {
+    let r = &l.rects;
+    if let (Some(x0), Some(y0), Some(x1), Some(y1), Some(k)) = (
+        at(&r.x0, i),
+        at(&r.y0, i),
+        at(&r.x1, i),
+        at(&r.y1, i),
+        at(&r.colour, i),
+    ) {
+        fill_rect(c, colour_bytes(k), clamp(x0), clamp(y0), clamp(x1), clamp(y1));
+    }
+}
+
+/// Draws row `i` of the circle table.
+pub(crate) fn draw_circle_row(c: &mut Canvas<'_>, l: &DisplayList, i: u32) {
+    let ci = &l.circles;
+    if let (Some(x), Some(y), Some(rad), Some(k)) =
+        (at(&ci.x, i), at(&ci.y, i), at(&ci.r, i), at(&ci.colour, i))
+    {
+        draw_circle(
+            c,
+            colour_bytes(k),
+            i64::from(x),
+            i64::from(y),
+            i64::from(rad),
+        );
+    }
+}
+
+/// Draws row `i` of the polyline table.
+pub(crate) fn draw_polyline_row(c: &mut Canvas<'_>, l: &DisplayList, i: u32) {
+    let p = &l.polylines;
+    let (Some(st), Some(n), Some(k), Some(w)) = (
+        at(&p.start, i),
+        at(&p.len, i),
+        at(&p.colour, i),
+        at(&p.width, i),
+    ) else {
+        return;
+    };
+    let (st, n) = (st as usize, n as usize);
+    let (Some(xs), Some(ys)) = (l.poly_x.get(st..st + n), l.poly_y.get(st..st + n)) else {
+        return;
+    };
+    let b = colour_bytes(k);
+    if w & WIDTH_DASHED != 0 {
+        draw_dashed_polyline(c, b, xs, ys, w & !WIDTH_DASHED);
+        return;
+    }
+    let mut prev: Option<(i64, i64)> = None;
+    for (x, y) in xs.iter().zip(ys) {
+        let cur = (i64::from(*x), i64::from(*y));
+        draw_line_w(c, b, prev.unwrap_or(cur), cur, w);
+        prev = Some(cur);
+    }
+}
+
+/// Draws row `i` of the line table.
+pub(crate) fn draw_line_row(c: &mut Canvas<'_>, l: &DisplayList, i: u32) {
+    let ln = &l.lines;
+    if let (Some(x0), Some(y0), Some(x1), Some(y1), Some(k), Some(w)) = (
+        at(&ln.x0, i),
+        at(&ln.y0, i),
+        at(&ln.x1, i),
+        at(&ln.y1, i),
+        at(&ln.colour, i),
+        at(&ln.width, i),
+    ) {
+        draw_line_w(
+            c,
+            colour_bytes(k),
+            (i64::from(x0), i64::from(y0)),
+            (i64::from(x1), i64::from(y1)),
+            w,
+        );
+    }
+}
+
+/// Draws row `i` of the text table.
+pub(crate) fn draw_text_row(c: &mut Canvas<'_>, l: &DisplayList, i: u32) {
+    let t = &l.texts;
+    let (Some(x), Some(y), Some(size), Some(align), Some(k)) = (
+        at(&t.x, i),
+        at(&t.y, i),
+        at(&t.size, i),
+        at(&t.align, i),
+        at(&t.colour, i),
+    ) else {
+        return;
+    };
+    let (Some(st), Some(n)) = (at(&t.start, i), at(&t.len, i)) else {
+        return;
+    };
+    let (st, n) = (st as usize, n as usize);
+    if let Some(text) = l.text.get(st..st + n) {
+        draw_text(
+            c,
+            colour_bytes(k),
+            i64::from(x),
+            i64::from(y),
+            i64::from(size),
+            align,
+            text,
+        );
+    }
+}
+
+pub(crate) fn mix(h: u64, word: u64) -> u64 {
     (h.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95)
 }
 
@@ -344,7 +393,7 @@ fn static_hash(l: &DisplayList, s: &RasterScratch) -> u64 {
     h
 }
 
-fn hash_rect(l: &DisplayList, i: u32, h: u64) -> u64 {
+pub(crate) fn hash_rect(l: &DisplayList, i: u32, h: u64) -> u64 {
     let r = &l.rects;
     let h = [&r.x0, &r.y0, &r.x1, &r.y1]
         .iter()
@@ -355,7 +404,7 @@ fn hash_rect(l: &DisplayList, i: u32, h: u64) -> u64 {
     )
 }
 
-fn hash_circle(l: &DisplayList, i: u32, h: u64) -> u64 {
+pub(crate) fn hash_circle(l: &DisplayList, i: u32, h: u64) -> u64 {
     let c = &l.circles;
     let h = [&c.x, &c.y, &c.r]
         .iter()
@@ -366,7 +415,7 @@ fn hash_circle(l: &DisplayList, i: u32, h: u64) -> u64 {
     )
 }
 
-fn hash_line(l: &DisplayList, i: u32, h: u64) -> u64 {
+pub(crate) fn hash_line(l: &DisplayList, i: u32, h: u64) -> u64 {
     let n = &l.lines;
     let h = [&n.x0, &n.y0, &n.x1, &n.y1]
         .iter()
@@ -376,7 +425,7 @@ fn hash_line(l: &DisplayList, i: u32, h: u64) -> u64 {
     mix(h, u64::from(at(&n.width, i).unwrap_or(0)))
 }
 
-fn hash_polyline(l: &DisplayList, i: u32, h: u64) -> u64 {
+pub(crate) fn hash_polyline(l: &DisplayList, i: u32, h: u64) -> u64 {
     let p = &l.polylines;
     let h = mix(h, u64::from(at(&p.colour, i).unwrap_or(0)));
     let h = mix(h, u64::from(at(&p.layer, i).unwrap_or(0)));
@@ -395,7 +444,7 @@ fn hash_polyline(l: &DisplayList, i: u32, h: u64) -> u64 {
     }
 }
 
-fn hash_text(l: &DisplayList, i: u32, h: u64) -> u64 {
+pub(crate) fn hash_text(l: &DisplayList, i: u32, h: u64) -> u64 {
     let t = &l.texts;
     let h = mix_i32(h, at(&t.x, i).unwrap_or(0));
     let h = mix_i32(h, at(&t.y, i).unwrap_or(0));
@@ -458,6 +507,8 @@ pub fn rasterize_cached(
             w: i64::from(spec.width),
             h: i64::from(spec.height),
             stride: i64::from(spec.stride),
+            lo: 0,
+            hi: i64::from(spec.height),
         };
         draw_layers(&mut c, l, scratch, 0, STATIC_LAYERS);
         cache.key = Some(key.clone());
@@ -469,6 +520,8 @@ pub fn rasterize_cached(
         w: i64::from(spec.width),
         h: i64::from(spec.height),
         stride: i64::from(spec.stride),
+        lo: 0,
+        hi: i64::from(spec.height),
     };
     draw_layers(&mut c, l, scratch, STATIC_LAYERS, MAX_LAYERS as u8);
     Ok(())

@@ -22,6 +22,7 @@ use crate::runtime::{
 };
 use crate::scale_load::ScaleLoad;
 use crate::scale_run::{centre_for, new_runtime, percentile, profile_for, RunConfig};
+use crate::stage_clock::STAGE_COUNT;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -90,6 +91,10 @@ pub struct ResponseConfig {
     /// A display of this size with the scope drawn at the same size, as the console does on a
     /// screen (OA-REG-089); none is the 1,920 by 1,080 native frame with the 800x600 scope.
     pub native: Option<(u32, u32)>,
+    /// Measurement only: the frame digests of a command's inputs are not taken on the response
+    /// path (the evidence then holds none), and the tool entry's frame is copied for the one that
+    /// would be taken after the flip. Shows what the screen time would be if they were.
+    pub digests_after: bool,
 }
 
 impl ResponseConfig {
@@ -193,6 +198,13 @@ pub struct ResponseReport {
     pub scope: (u32, u32),
     pub native: (u32, u32),
     pub samples: Vec<Sample>,
+    /// The wall time of each measured interval's cutoff step, and (with the stage clock on) the
+    /// time of each stage in it, in the order of [`crate::stage_clock::Stage`].
+    pub steps: Vec<(u64, [u64; crate::stage_clock::STAGE_COUNT])>,
+    /// Redraws of the session that drew only the rows that changed, and that drew the whole list.
+    pub redraws: (u64, u64),
+    /// Whether the digests of the commands' frames were left off the response path.
+    pub digests_after: bool,
 }
 
 /// The figures of `kind` in `samples`: every sample is counted, the times are over those seen.
@@ -247,6 +259,7 @@ impl ResponseReport {
              late_cutoffs\t{}\nsetup_median_ms\t{}\naudit_records\t{}\nnot_seen\t{}\n\
              flip_bound_ms\t{}\trefresh_hz {}\tnative {}x{}\tlimit_p95_ms\t{}\n\
              scope\t{}x{}\n\
+             redraws\tband {}\twhole {}\tdigests_after_the_flip {}\n\
              screen_note\tscreen = delivery to the changed pixels + the copy to the native frame + the flip bound (one refresh period, not measured: no display on a runner)\n\
              audited_note\tthe audited entry is refused by the session every time on this load (no open conflict alert between the two aircraft), so its figure is for a refused entry, recorded on the audit chain\n\
              kind\tcount\tnot_seen\tmedian_ms\tp95_ms\tmax_ms\twait_median_ms\tcompute_median_ms\tcopy_median_ms\tscreen_median_ms\tscreen_p95_ms\tscreen_max_ms",
@@ -266,6 +279,9 @@ impl ResponseReport {
             millis_text(LIMIT_P95_NS),
             self.scope.0,
             self.scope.1,
+            self.redraws.0,
+            self.redraws.1,
+            self.digests_after,
         );
         for s in self.stats() {
             out.push_str(&format!(
@@ -315,6 +331,32 @@ impl ResponseReport {
                     millis_text(c.brightness_ns),
                     millis_text(c.digest_ns),
                 ));
+            }
+        }
+        // The cutoff step a command can wait behind: its time, and the stages the clock held.
+        if !self.steps.is_empty() {
+            let mut totals: Vec<u64> = self.steps.iter().map(|s| s.0).collect();
+            out.push_str(&format!(
+                "\nstep\tp50_ms\t{}\tp95_ms\t{}\tmax_ms\t{}",
+                millis_text(percentile(&mut totals, 50)),
+                millis_text(percentile(&mut totals, 95)),
+                millis_text(percentile(&mut totals, 100)),
+            ));
+            for (index, name) in crate::stage_clock::STAGE_NAMES.iter().enumerate() {
+                let mut times: Vec<u64> = self
+                    .steps
+                    .iter()
+                    .map(|s| s.1.get(index).copied().unwrap_or(0))
+                    .collect();
+                let p50 = percentile(&mut times, 50);
+                let p95 = percentile(&mut times, 95);
+                if p95 > 0 {
+                    out.push_str(&format!(
+                        "\nstep_stage\t{name}\tp50_ms\t{}\tp95_ms\t{}",
+                        millis_text(p50),
+                        millis_text(p95),
+                    ));
+                }
             }
         }
         for s in self.samples.iter().filter(|s| !s.seen) {
@@ -484,6 +526,9 @@ struct Console {
     fault: Fault,
     /// What each input cost since the list was last cleared.
     trace: Vec<InputCost>,
+    /// The tool entry's frame, copied where its digest is taken later; empty unless asked for.
+    snapshot: Vec<u8>,
+    digests_after: bool,
 }
 
 /// A deliberate fault in the measuring path, so a test can drive a command whose effect is missing
@@ -540,6 +585,13 @@ impl Console {
                 self.tool_drawn = Some(
                     regional_pixels(&self.runtime).is_ok_and(|p| p != self.baseline.as_slice()),
                 );
+                if self.digests_after {
+                    // The next redraw replaces these pixels, so a digest taken after the flip
+                    // needs them kept.
+                    self.snapshot.clear();
+                    self.snapshot
+                        .extend_from_slice(regional_pixels(&self.runtime)?);
+                }
                 self.row(&ctl_label(command))
             }
             Evidence::Refused(reason) => self.row(&reason),
@@ -652,18 +704,24 @@ pub fn measure_with(
         target: None,
         fault,
         trace: Vec::new(),
+        snapshot: Vec::new(),
+        digests_after: config.digests_after,
     };
-    let step = |console: &mut Console, second: u32| -> Result<(), String> {
+    let step = |console: &mut Console, second: u32| -> Result<(u64, [u64; STAGE_COUNT]), String> {
         let stamp = crate::scale_recovery::second_stamp(second);
         let batch = load.batch(second)?;
+        crate::stage_clock::begin_step();
+        let began = Instant::now();
         let applied = console
             .log
             .apply_strict(&mut console.runtime, &LogInput::Step { batch, stamp })?;
+        let took = elapsed_ns(began, Instant::now());
+        let stages = crate::stage_clock::take();
         if let Some(frame) = applied.frame {
             console.time_ns = frame.surveillance.time_ns;
             console.target = frame.surveillance.tracks.first().map(|t| t.address);
         }
-        Ok(())
+        Ok((took, stages))
     };
     for second in 1..=run.warmup_s {
         step(&mut console, second)?;
@@ -672,6 +730,7 @@ pub fn measure_with(
     let period_ns = u64::try_from(period.as_nanos()).map_err(|_| "period")?;
     let mut draw = Draw::new(run.load.seed);
     let mut samples = Vec::new();
+    let mut steps = Vec::new();
     let mut setups = Vec::new();
     let mut late = 0u32;
     // The native frame and the display's second buffer, made once.
@@ -685,7 +744,7 @@ pub fn measure_with(
         if is_late(Instant::now().saturating_duration_since(slot), period) {
             late += 1;
         }
-        step(&mut console, run.warmup_s + 1 + k)?;
+        steps.push(step(&mut console, run.warmup_s + 1 + k)?);
         let kind = KINDS
             .get(k as usize % KINDS.len())
             .copied()
@@ -718,6 +777,9 @@ pub fn measure_with(
         let console = &mut console;
         console.tool_drawn = None;
         console.trace.clear();
+        if config.digests_after {
+            crate::runtime::regional_skip_frame_digests(&mut console.runtime, true);
+        }
         let sample = time_command(kind, &expected, delivered, || {
             let shown = console.take(&line, first)?;
             let row_changed = regional_pixels(&console.runtime)
@@ -728,6 +790,9 @@ pub fn measure_with(
                 tool_drawn: console.tool_drawn,
             })
         })?;
+        if config.digests_after {
+            crate::runtime::regional_skip_frame_digests(&mut console.runtime, false);
+        }
         let mut sample = sample;
         sample.inputs = std::mem::take(&mut console.trace);
         if sample.seen {
@@ -763,6 +828,9 @@ pub fn measure_with(
         scope,
         native: native_size,
         samples,
+        steps,
+        redraws: crate::runtime::regional_redraw_counts(&console.runtime),
+        digests_after: config.digests_after,
     })
 }
 

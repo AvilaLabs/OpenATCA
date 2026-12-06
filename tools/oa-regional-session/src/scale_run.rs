@@ -368,6 +368,17 @@ pub fn run_with_capacity(config: &RunConfig, max_tracks: usize) -> Result<RunRes
     run_profile(config, profile, |_| {}, None, &mut |_| {})
 }
 
+thread_local! {
+    static CHECK_REDRAWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes every runtime this thread makes compare each redraw with a draw of the whole list, and
+/// fail the frame on a difference (the `--check-redraws` option and the tests that hold a redraw
+/// to the whole draw). It allocates a frame per runtime and slows the run; it changes no frame.
+pub fn set_check_redraws(on: bool) {
+    CHECK_REDRAWS.with(|flag| flag.set(on));
+}
+
 /// A runtime of the scale test's synthetic adaptation under `view`, with the synthetic terrain
 /// warning attached when asked.
 pub fn new_runtime(
@@ -380,6 +391,9 @@ pub fn new_runtime(
         .map_err(|error| format!("snapshot encode: {error:?}"))?;
     let mut runtime =
         regional_new_with_profile(model, oa_sha256::sha256(&snapshot), *b"ZAU1", view, profile)?;
+    if CHECK_REDRAWS.with(std::cell::Cell::get) {
+        crate::runtime::regional_check_redraws(&mut runtime, true)?;
+    }
     if msaw {
         regional_enable_synthetic_msaw(&mut runtime)?;
     }

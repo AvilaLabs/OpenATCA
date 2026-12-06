@@ -49,13 +49,26 @@ def report(text):
         spent = sum(c[0] for c in inputs.get(interval, {}).values())
         rest.append(s[1] - spent)
     row("compute outside the inputs", rest)
+    # What the screen time would be with every digest taken after the frame is shown.
+    later = []
+    for interval, s in samples.items():
+        digests = sum(c[5] for c in inputs.get(interval, {}).values())
+        later.append(s[3] - digests)
+    row("screen, digests after the flip", later)
     return lines
+
+
+def steps(text):
+    """The cutoff step lines of the report, as written."""
+    return [line.replace("\t", " ") for line in text.splitlines() if line.startswith("step")]
 
 
 def main(paths):
     for path in paths:
         print(f"== {path}")
-        print("\n".join(report(Path(path).read_text())))
+        text = Path(path).read_text()
+        print("\n".join(report(text)))
+        print("\n".join(steps(text)))
     return 0
 
 

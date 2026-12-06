@@ -35,6 +35,9 @@ fn report(samples: Vec<Sample>) -> ResponseReport {
         scope: (800, 600),
         native: (1920, 1080),
         samples,
+        steps: Vec::new(),
+        redraws: (0, 0),
+        digests_after: false,
     }
 }
 
@@ -114,6 +117,26 @@ fn a_display_size_is_the_scope_size_and_none_is_the_default_scope_in_the_default
     let text = r.text();
     assert!(text.contains("native 3840x2160\tlimit_p95_ms"));
     assert!(text.contains("\nscope\t3840x2160\n"));
+}
+
+// REQ: OA-REG-080
+#[test]
+fn the_text_lists_the_cutoff_step_and_the_stages_it_held() {
+    let mut r = report(vec![sample(Kind::Query, 1, 2, true)]);
+    let mut stages = [0u64; crate::stage_clock::STAGE_COUNT];
+    stages[7] = 3_000_000;
+    r.steps = vec![(10_000_000, stages), (20_000_000, stages)];
+    let text = r.text();
+    assert!(
+        text.contains("\nstep\tp50_ms\t10.000\tp95_ms\t20.000\tmax_ms\t20.000"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nstep_stage\tdigest\tp50_ms\t3.000\tp95_ms\t3.000"),
+        "{text}"
+    );
+    assert_eq!(text.matches("\nstep_stage").count(), 1, "{text}");
+    assert!(!report(vec![sample(Kind::Query, 1, 2, true)]).text().contains("\nstep"));
 }
 
 // REQ: OA-REG-080
@@ -285,6 +308,7 @@ fn config(aircraft: usize, seconds: u32, period_ms: u64) -> ResponseConfig {
             max_efc_ahead_ns: 7_200_000_000_000,
         },
         native: None,
+        digests_after: false,
     }
 }
 
@@ -293,6 +317,25 @@ fn scratch(name: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
     dir
+}
+
+// Every redraw of a small scale load, the cutoff steps and the commands, is compared with a draw of
+// the whole list: the same pixels, the same digest. Most command redraws draw a band.
+// REQ: OA-DSP-134
+#[test]
+fn every_redraw_of_a_small_run_equals_the_whole_draw_and_all_but_the_first_draw_a_band() {
+    crate::scale_run::set_check_redraws(true);
+    let dir = scratch("check");
+    let report = measure(&config(60, 16, 40), &dir);
+    crate::scale_run::set_check_redraws(false);
+    let _ = std::fs::remove_dir_all(&dir);
+    let report = report.unwrap();
+    assert_eq!(report.exit_code(), 0);
+    let (bands, wholes) = report.redraws;
+    // Only the first draw of a session is the whole list; every redraw after it draws the rows
+    // that changed, whether a console row, a mark, or the cutoff step's moved traffic.
+    assert!(bands >= 32, "{bands} bands, {wholes} whole");
+    assert_eq!(wholes, 1, "{bands} bands, {wholes} whole");
 }
 
 // Derivation: 8 intervals take the four kinds twice each, in list order. Every command redraws

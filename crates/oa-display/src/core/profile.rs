@@ -276,6 +276,35 @@ pub fn dimmed_palette(b: Brightness) -> [u32; PALETTE_LEN] {
     PALETTE.map(|c| dim_colour(c, b.0))
 }
 
+/// [`apply_brightness`] on the pixel rows `lo..=hi` only (clipped to the frame).
+pub fn apply_brightness_rows(
+    spec: &FrameSpec,
+    buf: &mut [u8],
+    b: Brightness,
+    lo: usize,
+    hi: usize,
+) -> Result<(), RenderError> {
+    check_frame(spec, buf.len())?;
+    if b == BRIGHTNESS_FULL || lo > hi {
+        return Ok(());
+    }
+    let (width, stride, height) = (
+        spec.width as usize,
+        spec.stride as usize,
+        spec.height as usize,
+    );
+    let rows = hi.min(height.saturating_sub(1)) + 1 - lo.min(height);
+    for row in buf.chunks_exact_mut(stride).skip(lo).take(rows) {
+        if let Some(visible) = row.get_mut(..width * 4) {
+            for p in visible.as_chunks_mut::<4>().0 {
+                let c = dim_colour(u32::from_le_bytes(*p), b.0);
+                *p = u32::to_le_bytes(c);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Draws the brightness into a rasterized frame: every visible pixel is a palette colour, and
 /// each becomes its dimmed colour. Full brightness leaves the frame byte for byte as it was.
 pub fn apply_brightness(

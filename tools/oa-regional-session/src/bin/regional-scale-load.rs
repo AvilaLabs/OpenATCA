@@ -53,6 +53,10 @@ struct Args {
     default_profile: bool,
     /// Hash frames on the portable SHA-256 rounds, not the SHA extensions (OA-SHA-005).
     scalar_sha256: bool,
+    /// Compare every redraw with a draw of the whole list and fail on a difference.
+    check_redraws: bool,
+    /// With `--input-response`: leave the commands' frame digests off the response path.
+    digests_after: bool,
 }
 
 fn number<T: std::str::FromStr>(value: Option<String>) -> Result<T, String> {
@@ -87,6 +91,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         period_ms: 1000,
         default_profile: false,
         scalar_sha256: false,
+        check_redraws: false,
+        digests_after: false,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -126,6 +132,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--default-profile" => out.default_profile = true,
             "--phases" => out.phases = true,
             "--scalar-sha256" => out.scalar_sha256 = true,
+            "--check-redraws" => out.check_redraws = true,
+            "--digests-after" => out.digests_after = true,
             "--stages" => {
                 out.stages = true;
                 out.ca_reference = true;
@@ -233,6 +241,7 @@ fn input_response(args: &Args, dir: &Path) -> ExitCode {
             max_efc_ahead_ns: to_ns(ahead),
         },
         native: args.clip.size,
+        digests_after: args.digests_after,
     };
     let made =
         oa_sealed::refuse(dir).and_then(|()| std::fs::create_dir(dir).map_err(|e| e.to_string()));
@@ -308,6 +317,10 @@ fn main() -> ExitCode {
     }
     println!("machine: {cpu}, {cores} logical cores, single-threaded run");
     println!("sha256 rounds\t{}", oa_sha256_ni::path().name());
+    if args.check_redraws {
+        oa_regional_session::scale_run::set_check_redraws(true);
+        println!("redraw check\ton: every redraw is compared with the whole draw");
+    }
     if let Some(log) = &args.recovery_replay {
         return replay_child(
             args.variants.first().copied().unwrap_or(LoadVariant::Conus),

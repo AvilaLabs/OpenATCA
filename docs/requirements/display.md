@@ -1508,6 +1508,20 @@ frame of their feed has been fed (as the ADS-B table is).
     flight handed off, with this centre's view completed and another's active, which is not controlled, and the
     reverse, which is; and the alert reading the tracks with the automation mode lowered).
 
+- **OA-DSP-134** A redraw that changes part of the list draws only the pixel rows it changes, and its digest
+  is taken from the hasher's state above those rows. The pixels and the digest are those of drawing and hashing
+  the whole list; the log, the evidence and every digest are the bytes they were. The display keeps, for each
+  primitive of the list as last drawn, a hash of the fields that reach a pixel, its layer and the pixel rows it can
+  touch (a margin over the rows it writes, held by a test over random primitives, far-off coordinates and every
+  glyph). A redraw compares the list in hand with that and takes the rows of every primitive that was added,
+  removed or changed, old or new, as the band: the cached background of the static layers there, then every
+  primitive of the other layers that can touch the band, in the whole draw's order, clipped to the band. The whole
+  list is drawn when a static layer changed, when the state does not belong to the buffer (any other write to it,
+  a change of brightness or frame size, a checkpoint), or when the list has more rows than the state holds;
+  when no row changed nothing is drawn. The digest keeps the hasher's state every 16 rows of the frame it last hashed
+  and hashes from the last state above the first row changed since. Every table is allocated once, with the list.
+  A check mode (`--check-redraws`) draws and hashes the whole list beside each redraw and fails the frame on a
+  differing byte or digest; the tests run it over a scale load, every cutoff step and command.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

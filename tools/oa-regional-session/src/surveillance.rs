@@ -38,7 +38,7 @@ use oa_display::core::traffic::{
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
 use oa_scope_replay::frame::{
-    replay_build_prepared, replay_new_with_top_inset, replay_prepare, replay_raster, Replay,
+    replay_build_prepared, replay_new_with_top_inset, replay_prepare, Replay,
     ReplayConfig, ReplaySafety,
 };
 use oa_scope_replay::rows::{Callsigns, RowStore, DEFAULT_CONVERT};
@@ -427,6 +427,11 @@ pub struct Surveillance {
     /// step: the finish then leaves the raster, the brightness and the digest to that redraw,
     /// which draws the whole list again and is the frame of record.
     defer_raster_to_controls: bool,
+    /// A frame-sized buffer for drawing the whole list beside each redraw that drew only what
+    /// changed, so the two can be compared; empty (the default) when no one is checking.
+    redraw_check: Vec<u8>,
+    /// Measurement only: the frame digest is not taken (the zero digest stands in).
+    skip_digest: bool,
     traffic_blocks: Vec<BlockGroup>,
     /// The index the declutter pass looks obstacles up in; sized once, cleared every pass.
     block_grid: BlockGrid,
@@ -954,6 +959,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         probe_banner: source.probe_banner,
         priority_text_start: source.priority_text_start,
         defer_raster_to_controls: false,
+        redraw_check: Vec::new(),
+        skip_digest: false,
         traffic_blocks: crate::checkpoint::clone_vec(
             &source.traffic_blocks,
             source.traffic_blocks.capacity(),
@@ -2143,6 +2150,8 @@ pub fn surveillance_new_with_profile_and_ca(
         probe_banner: oa_display::core::safety::ProbeBanner::default(),
         priority_text_start: None,
         defer_raster_to_controls: false,
+        redraw_check: Vec::new(),
+        skip_digest: false,
         traffic_blocks: Vec::new(),
         scope_rows: RowStore::default(),
         block_grid: BlockGrid::new(
@@ -4834,14 +4843,95 @@ fn raster_and_digest_unless_deferred(s: &mut Surveillance) -> Result<[u8; 32], S
         return Ok([0; 32]);
     }
     let raster_mark = stage_clock::enter(Stage::Raster);
-    let rastered = replay_raster(&mut s.scope);
+    let rastered = raster_incremental(s);
     stage_clock::leave(raster_mark);
-    rastered.map_err(err)?;
-    apply_session_brightness(s)?;
+    rastered?;
     let digest_mark = stage_clock::enter(Stage::Digest);
-    let digest = frame_digest(&s.scope.spec, &s.scope.buf);
+    let digest = digest_incremental(s);
     stage_clock::leave(digest_mark);
-    digest.map_err(err)
+    digest
+}
+
+/// Draws the scope list into the frame, only the pixel rows that changed since the last draw when
+/// that is possible (the pixels are those of drawing the whole list), and applies the session's
+/// brightness to the rows drawn.
+fn raster_incremental(s: &mut Surveillance) -> Result<(), String> {
+    let brightness = brightness_for(&s.profile)?;
+    let drawn =
+        oa_scope_replay::frame::replay_raster_incremental(&mut s.scope, brightness).map_err(err)?;
+    match drawn {
+        oa_display::core::raster_inc::Drawn::Whole => apply_session_brightness(s)?,
+        oa_display::core::raster_inc::Drawn::Rows { lo, hi } if lo <= hi => {
+            oa_display::core::profile::apply_brightness_rows(
+                &s.scope.spec,
+                &mut s.scope.buf,
+                brightness,
+                lo as usize,
+                hi as usize,
+            )
+            .map_err(err)?;
+        }
+        oa_display::core::raster_inc::Drawn::Rows { .. } => {}
+    }
+    Ok(())
+}
+
+/// The digest of the frame just drawn by [`raster_incremental`], hashed from the saved state above
+/// the rows that changed. With a redraw check on, the whole list is drawn and hashed beside it and
+/// the two must be the same bytes and the same digest.
+fn digest_incremental(s: &mut Surveillance) -> Result<[u8; 32], String> {
+    if s.skip_digest {
+        return Ok([0; 32]);
+    }
+    let digest = oa_scope_replay::frame::replay_digest_incremental(
+        &mut s.scope,
+        oa_sha256_ni::hasher(),
+    )
+    .map_err(err)?;
+    if !s.redraw_check.is_empty() {
+        let spec = s.scope.spec;
+        oa_display::core::raster::rasterize(&s.scope.list, &spec, &mut s.redraw_check)
+            .map_err(err)?;
+        let brightness = brightness_for(&s.profile)?;
+        oa_display::core::profile::apply_brightness(&spec, &mut s.redraw_check, brightness)
+            .map_err(err)?;
+        if let Some(at) = s
+            .redraw_check
+            .iter()
+            .zip(&s.scope.buf)
+            .position(|(whole, drawn)| whole != drawn)
+        {
+            return Err(format!(
+                "redraw check: a redrawn frame differs from the whole draw at byte {at}"
+            ));
+        }
+        if frame_digest(&spec, &s.redraw_check).map_err(err)? != digest {
+            return Err("redraw check: the digest differs from the whole frame's".into());
+        }
+    }
+    Ok(digest)
+}
+
+/// Measurement only: takes no frame digest while on; every digest is the zero digest.
+pub(crate) fn surveillance_skip_digests(s: &mut Surveillance, on: bool) {
+    s.skip_digest = on;
+}
+
+/// How many redraws since the session began drew only the rows that changed, and how many drew
+/// the whole list.
+pub(crate) fn surveillance_redraw_counts(s: &Surveillance) -> (u64, u64) {
+    oa_scope_replay::frame::replay_incremental_counts(&s.scope)
+}
+
+/// Starts or stops comparing every redraw with the whole draw (a test and CI check; it allocates a
+/// frame). The comparison fails the frame on any difference.
+pub(crate) fn surveillance_check_redraws(s: &mut Surveillance, on: bool) -> Result<(), String> {
+    s.redraw_check = if on && s.profile.render_scope {
+        vec![0; s.scope.buf.len()]
+    } else {
+        Vec::new()
+    };
+    Ok(())
 }
 
 /// Adds the frame's rows to `store` (emptied for the frame) for the scope build, unless the frame
@@ -8168,17 +8258,13 @@ fn surveillance_present_controls_inner(
     append_data_block_notice(s)?;
     stage_clock::leave(tail_mark);
     let controls_raster_mark = stage_clock::enter(Stage::RasterControls);
-    let rastered = replay_raster(&mut s.scope);
+    let rastered = raster_incremental(s);
     stage_clock::leave(controls_raster_mark);
-    rastered.map_err(err)?;
-    let brightness_mark = stage_clock::enter(Stage::Brightness);
-    let brightened = apply_session_brightness(s);
-    stage_clock::leave(brightness_mark);
-    brightened?;
+    rastered?;
     let controls_digest_mark = stage_clock::enter(Stage::DigestControls);
-    let digest = frame_digest(&s.scope.spec, &s.scope.buf);
+    let digest = digest_incremental(s);
     stage_clock::leave(controls_digest_mark);
-    let digest = digest.map_err(err)?;
+    let digest = digest?;
     s.failed = false;
     Ok((digest, final_monitor_stats))
 }
@@ -13386,7 +13472,7 @@ mod tests {
         )
         .expect("a connector crossing the frame remains drawable");
         assert_eq!(clipped.pairs_drawn, 1);
-        replay_raster(&mut s.scope).expect("the clipped connector reaches the raster");
+        oa_scope_replay::frame::replay_raster(&mut s.scope).expect("the clipped connector reaches the raster");
         let alert_colour = oa_display::core::palette::bytes_of(oa_display::core::palette::ALERT)
             .expect("alert palette entry exists");
         assert!(s
@@ -13555,7 +13641,7 @@ mod tests {
         );
         assert!(map_text_layer(LAYER_TEXT));
         assert!(!map_text_layer(caption_layer));
-        replay_raster(&mut session.scope).expect("composed alert and caption reach the raster");
+        oa_scope_replay::frame::replay_raster(&mut session.scope).expect("composed alert and caption reach the raster");
 
         assert_caption_glyph_outside_warning(&session, caption_bounds, warning_bounds);
     }

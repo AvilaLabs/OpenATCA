@@ -243,11 +243,16 @@ pub(crate) struct Canvas<'a> {
     pub(crate) w: i64,
     pub(crate) h: i64,
     pub(crate) stride: i64,
+    /// The pixel rows `lo..hi` this canvas writes; the whole frame is `0..h`. A primitive is
+    /// clipped to the frame as ever and a write outside these rows is dropped, so a band redraw
+    /// writes exactly the pixels of the whole draw that lie in the band.
+    pub(crate) lo: i64,
+    pub(crate) hi: i64,
 }
 
 /// Writes one pixel; a position outside the frame writes nothing.
 fn put(c: &mut Canvas<'_>, bytes: [u8; 4], x: i64, y: i64) {
-    if x < 0 || y < 0 || x >= c.w || y >= c.h {
+    if x < 0 || y < c.lo || x >= c.w || y >= c.hi {
         return;
     }
     let off = y * c.stride + x * 4;
@@ -528,8 +533,8 @@ pub(crate) fn fill_rect(c: &mut Canvas<'_>, bytes: [u8; 4], x0: i64, y0: i64, x1
     let (ya, yb) = (y0.min(y1), y0.max(y1));
     let left = ((xa + 8) >> 4).max(0);
     let right = ((xb + 8) >> 4).min(c.w);
-    let top = ((ya + 8) >> 4).max(0);
-    let bottom = ((yb + 8) >> 4).min(c.h);
+    let top = ((ya + 8) >> 4).max(c.lo);
+    let bottom = ((yb + 8) >> 4).min(c.hi);
     if left >= right || top >= bottom {
         return;
     }
@@ -803,6 +808,8 @@ pub fn rasterize(l: &DisplayList, spec: &FrameSpec, buf: &mut [u8]) -> Result<()
         w: i64::from(spec.width),
         h: i64::from(spec.height),
         stride: i64::from(spec.stride),
+        lo: 0,
+        hi: i64::from(spec.height),
     };
     for layer in 0..MAX_LAYERS as u8 {
         if l.layers_used & (1 << layer) != 0 {

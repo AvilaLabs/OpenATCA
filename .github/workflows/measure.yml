@@ -72,6 +72,10 @@ on:
         description: With response_limit, also run each report with --stages and print where the display-only time went
         required: false
         default: 'false'
+      response_digests_after:
+        description: With response_limit, leave the commands' frame digests off the response path (measurement only; the evidence holds none)
+        required: false
+        default: 'false'
       view_ranges:
         description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000'
         required: false
@@ -291,7 +295,7 @@ jobs:
                 # The hold limits are the console's inputs and do not change what is timed.
                 target/release/regional-scale-load --variant conus --aircraft "$aircraft" --warmup 30 --seconds 240 \
                   --input-response "$RUNNER_TEMP/response-dir-$size-$aircraft-$run" "${size_args[@]}" \
-                  --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 ${{ inputs.response_stages == 'true' && '--stages' || '' }} > "$out" || status=1
+                  --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 ${{ inputs.response_stages == 'true' && '--stages' || '' }} ${{ inputs.response_digests_after == 'true' && '--digests-after' || '' }} > "$out" || status=1
                 { echo "### $size, $aircraft aircraft, run $run"; echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
                 echo "== $size $aircraft run $run"; grep -E '^(kind|query|refused|display-only|audited)[[:space:]]' "$out" || true
                 if [[ "${{ inputs.response_stages }}" == true ]]; then python3 -I .github/scripts/response_breakdown.py "$out"; fi
@@ -299,6 +303,17 @@ jobs:
             done
           done
           python3 .github/scripts/check_response_limit.py "$RUNNER_TEMP"/response-*.txt || status=1
+          # Every redraw of a short run at each size, the cutoff steps and the commands, against a
+          # draw of the whole list beside it: the same pixels and the same digest (OA-DSP-134).
+          # Not timed; the check draws the whole list as well.
+          for size in default 1920x1080 3840x2160; do
+            size_args=(--period-ms 500)
+            if [[ "$size" != default ]]; then size_args=(--size "$size" --period-ms 1000); fi
+            target/release/regional-scale-load --variant conus --aircraft 3000 --warmup 10 --seconds 16 \
+              --input-response "$RUNNER_TEMP/check-dir-$size" "${size_args[@]}" --check-redraws \
+              --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 > "$RUNNER_TEMP/check-$size.txt" || status=1
+            echo "== redraw check $size"; grep -E '^(redraw check|redraws|result)' "$RUNNER_TEMP/check-$size.txt" || true
+          done
           exit "$status"
   libc-compare:
     if: ${{ inputs.libc_compare }}

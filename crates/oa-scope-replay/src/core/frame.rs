@@ -27,6 +27,10 @@ use oa_display::core::ownership::{
 use oa_display::core::palette;
 use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_display::core::raster::{frame_len, FrameSpec, RenderError};
+use oa_display::core::raster_inc::{
+    frame_digest_incremental, incremental_bytes, incremental_counts, incremental_invalidate,
+    incremental_new, rasterize_incremental, Drawn, Incremental,
+};
 use oa_display::core::raster_cache::{
     raster_scratch_new, rasterize_cached, static_cache_bytes, static_cache_new, static_cache_stats,
     RasterScratch, StaticCache, StaticCacheStats, StaticKey,
@@ -174,6 +178,8 @@ pub struct Replay {
     raster: RasterScratch,
     /// The static map layers as last drawn, and what they were drawn from.
     static_cache: StaticCache,
+    /// The list as last drawn by [`replay_raster_incremental`], for drawing only what changed.
+    inc: Incremental,
     /// SHA-256 of the model's snapshot, the model part of the background's key. The model is
     /// private and never changes after [`replay_new`], so this is fixed for the replay.
     model_hash: [u8; 32],
@@ -208,6 +214,7 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         raster: raster_scratch_new(&source.list.caps).ok()?,
         // Cold: the first frame after a checkpoint draws the background again.
         static_cache: static_cache_new(&source.spec).ok()?,
+        inc: incremental_new(&source.list.caps, &source.spec).ok()?,
         model_hash: source.model_hash,
     })
 }
@@ -345,11 +352,13 @@ pub fn replay_new_with_top_inset(
         .map(|bytes| oa_sha256::core::sha256::sha256(&bytes))
         .unwrap_or([0; 32]);
     let list = list_new(caps)?;
+    let inc = incremental_new(&list.caps, &spec)?;
     Ok(Replay {
         cfg: *cfg,
         buf: vec![0u8; frame_len(&spec)],
         raster: raster_scratch_new(&list.caps)?,
         static_cache: static_cache_new(&spec)?,
+        inc,
         model_hash,
         spec,
         list,
@@ -958,6 +967,8 @@ pub fn replay_build_prepared(
 /// the model and those layers are as they were, the rest over it. The pixels are exactly those of
 /// drawing the whole list ([`oa_display::raster::rasterize`]).
 pub fn replay_raster(r: &mut Replay) -> Result<(), ReplayError> {
+    // The pixels no longer follow the list the incremental state holds.
+    incremental_invalidate(&mut r.inc);
     let key = StaticKey {
         spec: r.spec,
         view: r.view,
@@ -972,6 +983,51 @@ pub fn replay_raster(r: &mut Replay) -> Result<(), ReplayError> {
         &key,
     )?;
     Ok(())
+}
+
+/// [`replay_raster`] drawing only the pixel rows that changed since the last call of this function,
+/// when that is possible: the pixels are those of drawing the whole list. Says which rows of the
+/// buffer it wrote, so the caller can apply the session's brightness to those and no others, and
+/// takes the digest with [`replay_digest_incremental`]. Any other write to the buffer, and a
+/// change of `brightness`, makes the next call draw the whole list.
+pub fn replay_raster_incremental(
+    r: &mut Replay,
+    brightness: oa_display::core::profile::Brightness,
+) -> Result<Drawn, ReplayError> {
+    let key = StaticKey {
+        spec: r.spec,
+        view: r.view,
+        model: r.model_hash,
+    };
+    Ok(rasterize_incremental(
+        &r.list,
+        &r.spec,
+        &mut r.buf,
+        &mut r.raster,
+        &mut r.static_cache,
+        &key,
+        &mut r.inc,
+        brightness,
+    )?)
+}
+
+/// The digest of the buffer, hashing from the saved state above the rows changed since the last
+/// digest taken here; `first` is the hasher a whole digest starts from.
+pub fn replay_digest_incremental(
+    r: &mut Replay,
+    first: oa_sha256::core::sha256::Sha256,
+) -> Result<oa_sha256::core::sha256::Digest, ReplayError> {
+    Ok(frame_digest_incremental(&r.spec, &r.buf, &mut r.inc, first)?)
+}
+
+/// How many incremental redraws drew a band and how many drew the whole list.
+pub fn replay_incremental_counts(r: &Replay) -> (u64, u64) {
+    incremental_counts(&r.inc)
+}
+
+/// Bytes the incremental state holds.
+pub fn replay_incremental_bytes(r: &Replay) -> usize {
+    incremental_bytes(&r.inc)
 }
 
 /// How often the background was reused, redrawn and bypassed since the replay was made.
@@ -1001,5 +1057,6 @@ pub fn replay_release_static_cache(r: &mut Replay) -> Result<(), ReplayError> {
 /// drawn whole, with the same pixels.
 pub fn replay_fit_raster_scratch(r: &mut Replay) -> Result<(), ReplayError> {
     r.raster = raster_scratch_new(&r.list.caps)?;
+    r.inc = incremental_new(&r.list.caps, &r.spec)?;
     Ok(())
 }

@@ -4578,6 +4578,22 @@ pub fn regional_pixels(runtime: &RegionalRuntime) -> Result<&[u8], String> {
     surveillance::surveillance_pixels(&runtime.surveillance)
 }
 
+/// Measurement only: takes no frame digest while on (see `ResponseConfig::digests_after`).
+pub fn regional_skip_frame_digests(runtime: &mut RegionalRuntime, on: bool) {
+    surveillance::surveillance_skip_digests(&mut runtime.surveillance, on);
+}
+
+/// How many redraws drew only the rows that changed, and how many drew the whole list.
+pub fn regional_redraw_counts(runtime: &RegionalRuntime) -> (u64, u64) {
+    surveillance::surveillance_redraw_counts(&runtime.surveillance)
+}
+
+/// Starts or stops comparing every redraw with a draw of the whole list (see
+/// `surveillance_check_redraws`).
+pub fn regional_check_redraws(runtime: &mut RegionalRuntime, on: bool) -> Result<(), String> {
+    surveillance::surveillance_check_redraws(&mut runtime.surveillance, on)
+}
+
 pub fn regional_frame_spec(
     runtime: &RegionalRuntime,
 ) -> Result<oa_display::raster::FrameSpec, String> {
