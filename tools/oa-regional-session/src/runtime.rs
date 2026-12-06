@@ -99,6 +99,10 @@ struct CurrentFlightView {
     /// than this row.
     view: Option<u32>,
     identity_corroborated: bool,
+    /// The address names exactly one flight of the centre and its plan has not ended: the track
+    /// has a flight, as the plan-view lookup finds it (the rule of `flight_is_live`, read on the
+    /// centre's own view).
+    has_live_flight: bool,
 }
 
 /// The buffers one cutoff fills and no result keeps: the flight views of one address query, the
@@ -3817,6 +3821,12 @@ fn execute(
                 result,
                 view: place,
                 identity_corroborated,
+                has_live_flight: candidate.is_some_and(|row| {
+                    !matches!(
+                        row.plan_state,
+                        oa_flight::ST_NONE | oa_flight::ST_COMPLETED | oa_flight::ST_CANCELLED
+                    )
+                }),
             });
             Ok(oa_display::core::traffic::TrafficBlockPolicy {
                 address: observed.address,
@@ -3884,6 +3894,19 @@ fn execute(
     // One row per exported track, and the count is known: the table is exactly that long, not the
     // profile's track capacity.
     let mut flights = Vec::with_capacity(surveillance.tracks.len());
+    // The addresses of tracks the association gave one live flight, sorted, for the alert of
+    // pilots of controlled aircraft (an anonymous address, a claimed-twice address and an unknown
+    // flight name none).
+    let mut mci_controlled: Vec<u32> = if runtime.mci.is_some() {
+        current_flight_views
+            .iter()
+            .filter(|row| row.has_live_flight)
+            .map(|row| row.address)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    mci_controlled.sort_unstable();
     // One profile per flight with a matched envelope, so the offered rows bound the table.
     let mut vertical_profiles = VerticalProfileTable::with_capacity(
         performance.map_or(0, |rows| rows.len().min(runtime.profile.max_flights)),
@@ -4091,14 +4114,7 @@ fn execute(
         surveillance::surveillance_set_crda(&mut runtime.surveillance, crda.frame());
     }
     if let Some(mci) = runtime.mci.as_deref_mut() {
-        // The addresses that have a flight plan associated, sorted, for the track lookup.
-        let mut planned: Vec<u32> = flight_data
-            .iter()
-            .map(|view| view.address)
-            .filter(|address| *address > 0)
-            .collect();
-        planned.sort_unstable();
-        mci.evaluate(&surveillance, &planned);
+        mci.evaluate(&surveillance, &mci_controlled);
     }
     stage_clock::leave(monitor_mark);
     let probe_mark = stage_clock::enter(Stage::ConflictProbe);
@@ -8332,6 +8348,7 @@ mod quick_look_detail_tests {
             result,
             view,
             identity_corroborated: view.is_some(),
+            has_live_flight: view.is_some(),
         };
         let views = std::cell::RefCell::new(vec![
             row(1, None),

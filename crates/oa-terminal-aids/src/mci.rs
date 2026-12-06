@@ -22,9 +22,14 @@
 //! judges it, and counted. A track with a plan and a non-VFR code is controlled; one with no plan,
 //! or a VFR code, is untracked.
 //!
+//! A poor track widens the pair as it does in conflict alert and never hides it: the horizontal limit
+//! grows by both 95 % radii (each held to [`MAX_R95_M`]) and the vertical limit by conflict alert's
+//! allowance for each coasting or uncertain track.
+//!
 //! Every target not judged is counted by its reason; none is dropped silently.
 
 use oa_ca::solve::{predict, Vertical};
+use oa_ca::COAST_V_ALLOWANCE_FT;
 
 /// The largest distance of a point from the plane's origin, either axis, metres.
 pub const MAX_COORD_M: f64 = 400_000.0;
@@ -38,6 +43,9 @@ pub const MAX_SPEED_MPS: f64 = 500.0;
 pub const MAX_RATE_FPM: f64 = 20_000.0;
 /// The largest look-ahead, seconds.
 pub const MAX_LOOK_AHEAD_S: f64 = 600.0;
+/// The most a track's 95 % position radius widens the horizontal limit, metres. Our own choice;
+/// a larger or unknown radius is held to it, so a poor track widens the alert and never hides it.
+pub const MAX_R95_M: f64 = 5_000.0;
 /// The largest horizontal limit, metres.
 pub const MAX_H_M: f64 = 100_000.0;
 /// The largest vertical limit, feet.
@@ -69,6 +77,11 @@ pub struct Target {
     pub has_plan: bool,
     /// The track squawks a VFR code.
     pub code_vfr: bool,
+    /// The track's 95 % position radius, metres; a value that is not finite or is negative is held
+    /// to [`MAX_R95_M`], as is a larger one.
+    pub r95_m: f64,
+    /// The track is coasting or uncertain: the vertical limit grows by conflict alert's allowance.
+    pub poor: bool,
 }
 
 impl Target {
@@ -115,10 +128,16 @@ pub enum Reason {
     BaseOutOfRange,
     LimitNotFinite,
     LimitOutOfRange,
+    /// The tracker contradicts the track (a radar disagrees, or a jump is unconfirmed).
+    TrackUnreliable,
+    /// The track has no flag row.
+    NoFlags,
+    /// The frame's pair budget ran out before this target was checked.
+    PairBudget,
 }
 
 /// Every reason, in the order of [`Counts::not_judged`].
-pub const REASONS: [Reason; 16] = [
+pub const REASONS: [Reason; 19] = [
     Reason::NotControlled,
     Reason::UnderControl,
     Reason::NoAltitude,
@@ -135,6 +154,9 @@ pub const REASONS: [Reason; 16] = [
     Reason::BaseOutOfRange,
     Reason::LimitNotFinite,
     Reason::LimitOutOfRange,
+    Reason::TrackUnreliable,
+    Reason::NoFlags,
+    Reason::PairBudget,
 ];
 
 /// The slot of a reason in [`Counts::not_judged`].
@@ -247,6 +269,26 @@ pub fn screen_untracked(t: &Target, p: &Params) -> Result<(), Reason> {
     }
 }
 
+fn held_r95(r95_m: f64) -> f64 {
+    if r95_m.is_finite() && r95_m >= 0.0 {
+        oa_math::min_f64(r95_m, MAX_R95_M)
+    } else {
+        MAX_R95_M
+    }
+}
+
+/// The limits of a pair as conflict alert widens them for poor tracks: the horizontal limit by
+/// both 95 % radii and the vertical limit by its allowance for each coasting or uncertain track.
+fn effective_limits(a: &Target, b: &Target, params: &Params) -> (f64, f64) {
+    let mut v = params.v_ft;
+    for t in [a, b] {
+        if t.poor {
+            v += COAST_V_ALLOWANCE_FT;
+        }
+    }
+    (params.h_m + held_r95(a.r95_m) + held_r95(b.r95_m), v)
+}
+
 /// Judges one pair. The positions are in one plane, metres, the second relative to nothing in
 /// particular: only the difference is used. The motion is a straight line at each target's own
 /// velocity and climb rate, for at most the look-ahead.
@@ -257,6 +299,7 @@ pub fn judge_pair(controlled: &Target, untracked: &Target, params: &Params) -> J
     if let Err(why) = screen_untracked(untracked, params) {
         return Judgement::NotJudged(why);
     }
+    let (h_eff, v_eff) = effective_limits(controlled, untracked, params);
     let vert = match (
         controlled.altitude_ft,
         untracked.altitude_ft,
@@ -266,7 +309,7 @@ pub fn judge_pair(controlled: &Target, untracked: &Target, params: &Params) -> J
         (Some(ca), Some(ua), Some(cr), Some(ur)) => Some(Vertical {
             dz_ft: f64::from(ua) - f64::from(ca),
             dvz_fps: (ur - cr) / 60.0,
-            v_eff_ft: params.v_ft,
+            v_eff_ft: v_eff,
         }),
         _ => None,
     };
@@ -275,7 +318,7 @@ pub fn judge_pair(controlled: &Target, untracked: &Target, params: &Params) -> J
         untracked.position.y_m - controlled.position.y_m,
         untracked.vx_mps - controlled.vx_mps,
         untracked.vy_mps - controlled.vy_mps,
-        params.h_m,
+        h_eff,
         vert.as_ref(),
         params.look_ahead_s,
     );
@@ -306,15 +349,19 @@ pub struct Counts {
 impl Counts {
     /// Every outcome counted: judged and not judged.
     pub fn total(&self) -> u64 {
-        let judged = u64::from(self.clear) + u64::from(self.inside) + u64::from(self.entering);
         self.not_judged
             .iter()
-            .fold(judged, |sum, n| sum + u64::from(*n))
+            .fold(self.judged(), |sum, n| sum + u64::from(*n))
     }
 
     /// The count for a reason.
     pub fn count(&self, r: Reason) -> u32 {
         self.not_judged.get(reason_index(r)).copied().unwrap_or(0)
+    }
+
+    /// Targets judged: clear, inside and entering.
+    pub fn judged(&self) -> u64 {
+        u64::from(self.clear) + u64::from(self.inside) + u64::from(self.entering)
     }
 
     pub fn add(&mut self, j: &Judgement) {

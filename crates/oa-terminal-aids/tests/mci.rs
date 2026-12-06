@@ -20,6 +20,8 @@ fn target(x: f64, y: f64, alt: i32) -> Target {
         rate_fpm: Some(0.0),
         has_plan: false,
         code_vfr: false,
+        r95_m: 0.0,
+        poor: false,
     }
 }
 
@@ -340,4 +342,243 @@ fn a_seeded_sweep_agrees_with_the_conflict_alert_solver_and_a_stepping_reference
         }
     }
     assert!(alerts > 200 && clear > 200, "{alerts} {clear}");
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn a_poor_track_widens_the_limits_as_conflict_alert_widens_them() {
+    let p = params();
+    let c = controlled(0.0, 0.0, 5_000);
+    let mut t = target(5_400.0, 0.0, 5_000);
+    assert_eq!(judge_pair(&c, &t, &p), Judgement::Clear);
+    // Each radius adds to the horizontal limit: 5,000 + 200 + 250 is over 5,400.
+    let mut wide = c;
+    wide.r95_m = 200.0;
+    t.r95_m = 250.0;
+    assert!(state_of(judge_pair(&wide, &t, &p)).is_some());
+    t.position.x_m = 5_450.0;
+    assert_eq!(
+        judge_pair(&wide, &t, &p),
+        Judgement::Clear,
+        "strict at 5,450"
+    );
+    // A radius that is unknown or huge is held to the most it may widen.
+    for r in [f64::NAN, -1.0, 1.0e9] {
+        t.r95_m = r;
+        t.position.x_m = 5_000.0 + MAX_R95_M - 1.0;
+        assert!(state_of(judge_pair(&c, &t, &p)).is_some(), "{r}");
+        t.position.x_m = 5_000.0 + MAX_R95_M;
+        assert_eq!(judge_pair(&c, &t, &p), Judgement::Clear, "{r}");
+    }
+    // A coasting or uncertain track adds conflict alert's vertical allowance, each.
+    t.r95_m = 0.0;
+    t.position.x_m = 0.0;
+    t.altitude_ft = Some(6_050);
+    assert_eq!(judge_pair(&c, &t, &p), Judgement::Clear);
+    t.poor = true;
+    assert!(state_of(judge_pair(&c, &t, &p)).is_some());
+    let allowance = oa_ca::COAST_V_ALLOWANCE_FT;
+    t.altitude_ft = Some(5_000 + 1_000 + allowance as i32);
+    assert_eq!(
+        judge_pair(&c, &t, &p),
+        Judgement::Clear,
+        "strict at the widened limit"
+    );
+    let mut both = c;
+    both.poor = true;
+    t.altitude_ft = Some(5_000 + 1_000 + 2 * allowance as i32 - 1);
+    assert!(state_of(judge_pair(&both, &t, &p)).is_some());
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn each_range_limit_admits_the_limit_and_refuses_a_hair_past_it() {
+    let p = params();
+    let c = controlled(0.0, 0.0, 5_000);
+    let t = target(1_000.0, 0.0, 5_000);
+    let refused = |c: &Target, t: &Target, p: &Params, why: Reason| {
+        assert_eq!(judge_pair(c, t, p), Judgement::NotJudged(why), "{why:?}");
+    };
+    let admitted = |c: &Target, t: &Target, p: &Params| {
+        assert!(
+            !matches!(judge_pair(c, t, p), Judgement::NotJudged(_)),
+            "{c:?} {t:?} {p:?}"
+        );
+    };
+    let up = f64::EPSILON;
+    let past = |v: f64| v + v.abs() * 4.0 * up;
+    // Position, either axis and either target.
+    for sign in [1.0, -1.0] {
+        let mut x = t;
+        x.position.x_m = sign * MAX_COORD_M;
+        admitted(&c, &x, &p);
+        x.position.x_m = sign * past(MAX_COORD_M);
+        refused(&c, &x, &p, Reason::PositionOutOfRange);
+        let mut y = t;
+        y.position.y_m = sign * MAX_COORD_M;
+        admitted(&c, &y, &p);
+        y.position.y_m = sign * past(MAX_COORD_M);
+        refused(&c, &y, &p, Reason::PositionOutOfRange);
+        let mut cc = c;
+        cc.position.x_m = sign * MAX_COORD_M;
+        admitted(&cc, &t, &p);
+        cc.position.x_m = sign * past(MAX_COORD_M);
+        refused(&cc, &t, &p, Reason::PositionOutOfRange);
+        // Speed on each axis and for each target.
+        let mut v = t;
+        v.vx_mps = sign * MAX_SPEED_MPS;
+        v.vy_mps = sign * MAX_SPEED_MPS;
+        admitted(&c, &v, &p);
+        v.vx_mps = sign * past(MAX_SPEED_MPS);
+        refused(&c, &v, &p, Reason::SpeedOutOfRange);
+        v.vx_mps = 0.0;
+        v.vy_mps = sign * past(MAX_SPEED_MPS);
+        refused(&c, &v, &p, Reason::SpeedOutOfRange);
+        let mut cv = c;
+        cv.vy_mps = sign * past(MAX_SPEED_MPS);
+        refused(&cv, &t, &p, Reason::SpeedOutOfRange);
+        // Climb rate for each target.
+        let mut r = t;
+        r.rate_fpm = Some(sign * MAX_RATE_FPM);
+        admitted(&c, &r, &p);
+        r.rate_fpm = Some(sign * past(MAX_RATE_FPM));
+        refused(&c, &r, &p, Reason::RateOutOfRange);
+        let mut cr = c;
+        cr.rate_fpm = Some(sign * past(MAX_RATE_FPM));
+        refused(&cr, &t, &p, Reason::RateOutOfRange);
+    }
+    // Altitude: the controlled aircraft is held to the range only; the untracked one is also
+    // above the base, which cannot be set below the lowest altitude.
+    let mut ca = c;
+    ca.altitude_ft = Some(MIN_ALT_FT);
+    admitted(&ca, &t, &p);
+    ca.altitude_ft = Some(MIN_ALT_FT - 1);
+    refused(&ca, &t, &p, Reason::AltitudeOutOfRange);
+    ca.altitude_ft = Some(MAX_ALT_FT);
+    admitted(&ca, &t, &p);
+    ca.altitude_ft = Some(MAX_ALT_FT + 1);
+    refused(&ca, &t, &p, Reason::AltitudeOutOfRange);
+    let low = Params {
+        base_ft: MIN_ALT_FT,
+        ..p
+    };
+    let mut a = t;
+    a.altitude_ft = Some(MIN_ALT_FT + 1);
+    admitted(&c, &a, &low);
+    a.altitude_ft = Some(MIN_ALT_FT);
+    refused(&c, &a, &low, Reason::BelowBase);
+    a.altitude_ft = Some(MIN_ALT_FT - 1);
+    refused(&c, &a, &low, Reason::AltitudeOutOfRange);
+    a.altitude_ft = Some(MAX_ALT_FT);
+    admitted(&c, &a, &p);
+    a.altitude_ft = Some(MAX_ALT_FT + 1);
+    refused(&c, &a, &p, Reason::AltitudeOutOfRange);
+    // Look-ahead, base and the two limits.
+    let with = |f: &dyn Fn(&mut Params)| {
+        let mut x = p;
+        f(&mut x);
+        x
+    };
+    admitted(&c, &t, &with(&|x| x.look_ahead_s = 0.0));
+    admitted(&c, &t, &with(&|x| x.look_ahead_s = MAX_LOOK_AHEAD_S));
+    refused(
+        &c,
+        &t,
+        &with(&|x| x.look_ahead_s = -1e-9),
+        Reason::LookAheadOutOfRange,
+    );
+    refused(
+        &c,
+        &t,
+        &with(&|x| x.look_ahead_s = past(MAX_LOOK_AHEAD_S)),
+        Reason::LookAheadOutOfRange,
+    );
+    admitted(&c, &t, &with(&|x| x.base_ft = MIN_ALT_FT));
+    let mut top = t;
+    top.altitude_ft = Some(MAX_ALT_FT);
+    admitted(&c, &top, &with(&|x| x.base_ft = MAX_ALT_FT - 1));
+    refused(
+        &c,
+        &t,
+        &with(&|x| x.base_ft = MIN_ALT_FT - 1),
+        Reason::BaseOutOfRange,
+    );
+    refused(
+        &c,
+        &t,
+        &with(&|x| x.base_ft = MAX_ALT_FT + 1),
+        Reason::BaseOutOfRange,
+    );
+    admitted(&c, &t, &with(&|x| x.h_m = MAX_H_M));
+    admitted(&c, &t, &with(&|x| x.v_ft = MAX_V_FT));
+    admitted(&c, &t, &with(&|x| x.h_m = f64::MIN_POSITIVE));
+    refused(
+        &c,
+        &t,
+        &with(&|x| x.h_m = past(MAX_H_M)),
+        Reason::LimitOutOfRange,
+    );
+    refused(
+        &c,
+        &t,
+        &with(&|x| x.v_ft = past(MAX_V_FT)),
+        Reason::LimitOutOfRange,
+    );
+    refused(&c, &t, &with(&|x| x.h_m = 0.0), Reason::LimitOutOfRange);
+    refused(&c, &t, &with(&|x| x.v_ft = 0.0), Reason::LimitOutOfRange);
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn the_controlled_velocity_and_climb_enter_the_prediction_on_both_axes() {
+    let p = params();
+    // The controlled aircraft flies north at 100 m/s and climbs 3,000 ft/min (50 ft/s); the other
+    // sits 10 km north and is level. The 5 km limit is crossed after 50 s.
+    let mut c = controlled(0.0, 0.0, 5_000);
+    c.vy_mps = 100.0;
+    c.rate_fpm = Some(3_000.0);
+    // 4,500 ft above: the vertical gap reaches 1,000 ft after 70 s, past the look-ahead.
+    let mut t = target(0.0, 10_000.0, 9_500);
+    assert_eq!(judge_pair(&c, &t, &p), Judgement::Clear);
+    // 3,000 ft above: the vertical limit is reached after 40 s, so the loss starts at 50 s.
+    t.altitude_ft = Some(8_000);
+    match state_of(judge_pair(&c, &t, &p)) {
+        Some(State::Entering { in_s }) => assert!((in_s - 50.0).abs() < 1e-6, "{in_s}"),
+        other => panic!("{other:?}"),
+    }
+    // Without the controlled climb the vertical gap never closes: clear.
+    c.rate_fpm = Some(0.0);
+    assert_eq!(judge_pair(&c, &t, &p), Judgement::Clear);
+    // An unknown controlled climb rate judges horizontally only, so it alerts at 50 s.
+    c.rate_fpm = None;
+    let Judgement::Alert(a) = judge_pair(&c, &t, &p) else {
+        panic!("no alert");
+    };
+    match a.state {
+        State::Entering { in_s } => assert!((in_s - 50.0).abs() < 1e-6, "{in_s}"),
+        State::Inside => panic!("not inside yet"),
+    }
+    assert!(a.v_miss_ft.is_nan());
+    // An unknown climb rate on the untracked side only has the same effect.
+    c.rate_fpm = Some(0.0);
+    t.rate_fpm = None;
+    assert!(judge_pair(&c, &t, &p) != Judgement::Clear);
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn a_loss_just_after_the_look_ahead_is_not_found_and_one_just_before_it_is() {
+    let p = params();
+    let mut c = controlled(0.0, 0.0, 5_000);
+    c.vy_mps = 20.0;
+    let mut t = target(0.0, 0.0, 5_000);
+    t.vy_mps = -20.0;
+    // Relative speed 40 m/s, so each second closes 40 m past the 5 km limit.
+    t.position.y_m = 5_000.0 + 60.5 * 40.0;
+    assert_eq!(judge_pair(&c, &t, &p), Judgement::Clear);
+    t.position.y_m = 5_000.0 + 59.5 * 40.0;
+    match state_of(judge_pair(&c, &t, &p)) {
+        Some(State::Entering { in_s }) => assert!((in_s - 59.5).abs() < 1e-6, "{in_s}"),
+        other => panic!("{other:?}"),
+    }
 }

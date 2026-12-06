@@ -4662,6 +4662,54 @@
     },
     {
       "type": "UNMET",
+      "id": "MCI-CA-RATE-BOUND",
+      "revisit": true,
+      "detail": "The Mode C intruder alert (OA-DSP-134) predicts with the conflict-alert solver but does not apply OA-CA-064's bound on the climb rate that conflict alert trusts. Revisit after 0.1.0: adopt the bound or state why a pair alert differs."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-HYSTERESIS",
+      "revisit": true,
+      "detail": "The alert has no hysteresis, so a pair that leaves and returns across a limit is a new episode and the episode count is higher than an alert log with conflict alert's hysteresis would give. Revisit after 0.1.0: add hysteresis before any rate is quoted or adopted."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-BASE-PRESSURE-ALTITUDE",
+      "revisit": true,
+      "detail": "The base altitude compares pressure altitude, but JO 7210.3 para 12-6-12 sets it between ground level and 500 feet AGL. Revisit after 0.1.0: use height above the ground of the target's position."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-CLIMB-ABOVE-BASE",
+      "revisit": true,
+      "detail": "A target below the base altitude is not judged, even if its climb takes it above the base within the look-ahead. Revisit after 0.1.0: judge the part of the look-ahead after the target is predicted above the base."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-NO-ALTITUDE-INTRUDER",
+      "revisit": true,
+      "detail": "An untracked target that reports no altitude is not judged (counted NoAltitude), so a Mode A only intruder is never alerted. Revisit after 0.1.0: decide with the controllers whether such a target is alerted horizontally."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-UNKNOWN-VELOCITY-STILL",
+      "revisit": true,
+      "detail": "A track whose velocity is not known is judged as stationary and counted; an aircraft that is moving is predicted wrongly. Revisit after 0.1.0: judge it horizontally at the largest speed it could have, or leave it unjudged."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-SPEED-LIMIT-500",
+      "revisit": true,
+      "detail": "A track with a speed over 500 m/s (our own range limit) is counted SpeedOutOfRange and not judged, though a fast military aircraft may exceed it. Revisit after 0.1.0: set the limit from a sourced maximum."
+    },
+    {
+      "type": "UNMET",
+      "id": "MCI-CHECKPOINT-STATE",
+      "revisit": true,
+      "detail": "A checkpoint taken during a run with the alert does not hold the alert's episode memory, so a restart from it counts pairs still in alert as new episodes. Revisit after 0.1.0: save the state or document the restart as a new run."
+    },
+    {
+      "type": "UNMET",
       "id": "WORKLOAD-ALERT-ONSET",
       "detail": "A conflict alert opens on the first cycle in conflict (OA-CA-012); no persistence or confirmation for borderline geometry, no severity grade, and no nuisance-alert rate measured on recorded traffic. Mitigates HZ-CA-001 when closed."
     },

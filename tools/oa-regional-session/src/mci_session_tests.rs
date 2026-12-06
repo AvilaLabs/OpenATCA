@@ -145,7 +145,7 @@ fn a_controlled_and_an_untracked_target_are_judged_as_a_pair() {
         at(3, 100_000, 9_000),
     ];
     let f = run(&mut s, &tracks, &[0, 0, 0], &[1]);
-    assert_eq!((f.controlled, f.pairs), (1, 2));
+    assert_eq!((f.controlled.judged(), f.pairs), (1, 2));
     assert_eq!(f.alerts.len(), 1);
     let a = f.alerts[0];
     assert_eq!((a.controlled, a.untracked, a.state), (1, 2, State::Inside));
@@ -179,7 +179,7 @@ fn a_target_at_or_below_the_base_altitude_is_not_judged_and_a_controlled_one_is_
     // Track 1 is controlled below the base and still judged; 2 is at the base (not judged); 3 is
     // a foot above it and 501 ft above track 1, inside the 1,000 ft limit.
     assert_eq!(f.untracked.count(Reason::BelowBase), 1);
-    assert_eq!((f.controlled, f.untracked.inside), (1, 1));
+    assert_eq!((f.controlled.judged(), f.untracked.inside), (1, 1));
 }
 
 // REQ: OA-DSP-134
@@ -235,19 +235,153 @@ fn an_unknown_altitude_rate_or_velocity_is_judged_as_the_conflict_alert_judges_i
 
 // REQ: OA-DSP-134
 #[test]
-fn a_track_nobody_trusts_is_counted_by_the_tracker_flag_and_not_judged() {
+fn a_track_the_tracker_contradicts_is_counted_on_its_side_and_a_coasting_one_is_judged() {
     let mut s = MciSession::new(&config());
-    for flag in [O_COAST, O_UNCERTAIN, O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES] {
+    for flag in [O_MOVE_UNCONFIRMED, O_RADAR_DISAGREES] {
+        // Untracked side.
         let f = run(
             &mut s,
             &[at(1, 0, 5_000), at(2, 10_000, 5_000)],
             &[0, flag],
             &[1],
         );
-        assert_eq!((f.unreliable, f.pairs, f.alerts.len()), (1, 0, 0), "{flag}");
+        assert_eq!(f.untracked.count(Reason::TrackUnreliable), 1, "{flag}");
+        assert_eq!((f.pairs, f.alerts.len()), (0, 0), "{flag}");
+        assert_eq!(
+            (f.controlled.total(), f.untracked.total()),
+            (1, 1),
+            "{flag}"
+        );
+        // Controlled side: the pair is never formed.
+        let f = run(
+            &mut s,
+            &[at(1, 0, 5_000), at(2, 10_000, 5_000)],
+            &[flag, 0],
+            &[1],
+        );
+        assert_eq!(f.controlled.count(Reason::TrackUnreliable), 1, "{flag}");
+        assert_eq!((f.pairs, f.untracked.total()), (0, 1), "{flag}");
+    }
+    // A coasting or uncertain track is judged, as conflict alert judges it.
+    for flag in [O_COAST, O_UNCERTAIN] {
+        let f = run(
+            &mut s,
+            &[at(1, 0, 5_000), at(2, 10_000, 5_000)],
+            &[0, flag],
+            &[1],
+        );
+        assert_eq!((f.pairs, f.untracked.inside), (1, 1), "{flag}");
     }
     let f = run(&mut s, &[at(1, 0, 5_000), at(2, 10_000, 5_000)], &[0], &[1]);
-    assert_eq!((f.flags_unknown, f.alerts.len()), (1, 0));
+    assert_eq!(f.untracked.count(Reason::NoFlags), 1);
+    assert_eq!(f.alerts.len(), 0);
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn a_poor_track_widens_the_pair_and_every_track_is_on_a_line_of_the_counts() {
+    let mut s = MciSession::new(&config());
+    // 1,050 ft apart: clear at the 1,000 ft limit, inside with one coasting track (+ allowance).
+    let tracks = [at(1, 0, 5_000), at(2, 10_000, 6_050)];
+    let f = run(&mut s, &tracks, &[0, 0], &[1]);
+    assert_eq!(f.untracked.clear, 1);
+    let f = run(&mut s, &tracks, &[0, O_COAST], &[1]);
+    assert_eq!(f.untracked.inside, 1);
+    // 1,500 and 3 tracks of every kind: total is the tracks seen.
+    let tracks = [
+        at(1, 0, 5_000),
+        at(2, 10_000, 5_000),
+        at(3, 10_000, 5_000),
+        at(4, 10_000, 5_000),
+        at(5, 10_000, 70_000),
+    ];
+    let f = run(
+        &mut s,
+        &tracks,
+        &[0, 0, O_RADAR_DISAGREES, O_MOVE_UNCONFIRMED],
+        &[1],
+    );
+    assert_eq!(f.controlled.total() + f.untracked.total(), 5);
+    assert_eq!(f.untracked.count(Reason::NoFlags), 1);
+    assert_eq!(f.untracked.count(Reason::TrackUnreliable), 2);
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn a_pair_across_180_degrees_is_the_true_distance() {
+    let mut s = MciSession::new(&config());
+    // 52 N, 179.995 E and 179.995 W: 0.01 degree of longitude, 0.01 x cos 52 x 111.2 km = 684 m.
+    let east = track(1, 520_000_000, 1_799_950_000, 5_000);
+    let west = track(2, 520_000_000, -1_799_950_000, 5_000);
+    let f = run(&mut s, &[east, west], &[0, 0], &[1]);
+    assert_eq!(f.pairs, 1);
+    assert_eq!(f.alerts.len(), 1);
+    assert_eq!(f.alerts[0].state, State::Inside);
+    assert!(
+        (f.alerts[0].h_miss_m - 684.0).abs() < 2.0,
+        "{}",
+        f.alerts[0].h_miss_m
+    );
+    // The same pair 0.1 degree apart across the line (6.8 km) is clear.
+    let west = track(2, 520_000_000, -1_799_050_000, 5_000);
+    let f = run(&mut s, &[east, west], &[0, 0], &[1]);
+    assert_eq!((f.pairs, f.alerts.len()), (1, 0));
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn the_pair_budget_stops_forming_pairs_and_counts_the_controlled_tracks_it_did_not_reach() {
+    let mut s = MciSession::new(&config());
+    let budget = crate::mci_session::MAX_PAIRS_PER_FRAME;
+    let mut tracks = vec![at(1, 0, 5_000), at(2, 0, 5_000)];
+    tracks.extend((0..budget + 1).map(|i| at(1_000 + i, 1_000, 30_000)));
+    let flags = vec![0; tracks.len()];
+    let f = run(&mut s, &tracks, &flags, &[1, 2]);
+    assert!(f.budget_hit);
+    assert_eq!(f.pairs, budget + 1);
+    assert_eq!(f.controlled.count(Reason::PairBudget), 1);
+    assert_eq!(f.controlled.total(), 2);
+    assert_eq!(s.totals().frames_budget_hit, 1);
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn the_velocity_and_the_horizontal_only_counts_are_separate() {
+    let mut s = MciSession::new(&config());
+    // Unknown velocity only: judged still, not horizontal only.
+    let mut no_velocity = at(2, 10_000, 5_000);
+    no_velocity.north_mmps = NONE_I32;
+    let f = run(&mut s, &[at(1, 0, 5_000), no_velocity], &[0, 0], &[1]);
+    assert_eq!((f.velocity_unknown, f.pairs_horizontal_only), (1, 0));
+    // Unknown rate only: horizontal only, velocity known.
+    let mut no_rate = at(2, 10_000, 5_000);
+    no_rate.vertical_rate_fpm = NONE_I32;
+    let f = run(&mut s, &[at(1, 0, 5_000), no_rate], &[0, 0], &[1]);
+    assert_eq!((f.velocity_unknown, f.pairs_horizontal_only), (0, 1));
+    // The controlled track's unknown rate: horizontal only too.
+    let mut c = at(1, 0, 5_000);
+    c.vertical_rate_fpm = NONE_I32;
+    let f = run(&mut s, &[c, at(2, 10_000, 5_000)], &[0, 0], &[1]);
+    assert_eq!((f.velocity_unknown, f.pairs_horizontal_only), (0, 1));
+}
+
+// REQ: OA-DSP-134
+#[test]
+fn a_pair_at_the_edge_of_the_look_ahead_with_velocity_is_found_only_inside_it() {
+    let mut s = MciSession::new(&config());
+    // 41.3 N: the target is north and flies south at 100 m/s; the 5 km limit is reached after
+    // (d - 5,000) / 100 s. 111,195 m per degree: 0.0719 degree north is 7,995 m (29.95 s).
+    let mut near = at(2, 719_000, 5_000);
+    near.north_mmps = -100_000;
+    let f = run(&mut s, &[at(1, 0, 5_000), near], &[0, 0], &[1]);
+    assert_eq!(f.alerts.len(), 1);
+    // 11,000 m is 60 s away at 100 m/s: just past the look-ahead.
+    let mut far = at(2, 1_000_000, 5_000);
+    far.north_mmps = -100_000;
+    far.lat_e7 = 413_000_000 + 1_000_000;
+    let f = run(&mut s, &[at(1, 0, 5_000), far], &[0, 0], &[1]);
+    assert_eq!(f.alerts.len(), 0);
+    assert_eq!(f.untracked.clear, 1);
 }
 
 // REQ: OA-DSP-134
@@ -294,6 +428,7 @@ fn the_report_names_every_reason_with_its_count() {
         assert!(text.contains(&format!("{reason:?}")), "{reason:?}");
     }
     assert!(text.contains("pairs predicted 0"), "{text}");
+    assert!(text.contains("controlled target-frames"), "{text}");
 }
 
 // REQ: OA-DSP-134

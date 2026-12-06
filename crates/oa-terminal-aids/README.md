@@ -1,7 +1,7 @@
 # oa-terminal-aids
 
 The geometry core of three terminal aids (tracker row w4-14, first slice). It is a core crate
-(`no_std`, no `unsafe`, no I/O, standard library only apart from `oa-math`), classes B1 and B7 of
+(`no_std`, no `unsafe`, no I/O, standard library only apart from `oa-math` and `oa-ca`, the latter for conflict alert's solver and constants), classes B1 and B7 of
 `docs/RULESET.md`. The caller passes plain values in; this crate reads nothing. No product binary
 runs it.
 
