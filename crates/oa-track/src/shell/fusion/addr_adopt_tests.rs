@@ -405,6 +405,34 @@ fn with_the_adoption_off_the_address_starts_its_own_track() {
 
 // REQ: OA-TRK-443
 #[test]
+fn a_report_that_is_not_takeable_or_met_with_the_adoption_off_is_not_searched_for() {
+    let r = report(ADDR, 12.0, 0.0, 20_000, CODE);
+    // Off: a takeable report with a candidate in the gate changes no count (not even the refusal
+    // for want of room in a record that does not exist).
+    let mut off = make_fusion_off(|_| {});
+    live_track(&mut off, R, CODE, 20_000);
+    adopt_on_report(&mut off, &r);
+    let st = fusion_stats(&off);
+    assert_eq!(
+        (st.adopt_taken, st.adopt_log_full, st.adopt_renames_full),
+        (0, 0, 0)
+    );
+    assert!(tracker_has_key(&off.tracker, R) && !tracker_has_key(&off.tracker, ADDR));
+    // On: a report that is not takeable uses none of the bucket's searches and counts nothing,
+    // with a blocker in its gate.
+    let mut on = make_fusion(|_| {});
+    live_track(&mut on, R, CODE, 20_000);
+    live_track(&mut on, 0xA2_0000, CODE, 20_000);
+    let left = on.adopt.as_ref().map(AdoptState::scans_left_for_test);
+    let mut x = r;
+    x.ident = NO_IDENT;
+    adopt_on_report(&mut on, &x);
+    assert_eq!(on.adopt.as_ref().map(AdoptState::scans_left_for_test), left);
+    assert_eq!(on.stats.adopt_blocked, 0);
+}
+
+// REQ: OA-TRK-443
+#[test]
 fn two_radar_tracks_that_both_qualify_take_nothing() {
     // Two aircraft 30 m apart on one code, one radar-born track each: both are inside the gate of
     // the report, with the same code and altitude, so the report takes neither.
