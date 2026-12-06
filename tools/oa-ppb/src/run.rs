@@ -5,7 +5,8 @@
 use crate::reader::{AdsReport, Calib, Capture, PpbPlot};
 use crate::sites::SiteFit;
 use oa_track::fusion::{
-    fusion_adsb, fusion_advance, fusion_assign_log, fusion_config, fusion_finish,
+    fusion_adoptions, fusion_adsb, fusion_advance, fusion_assign_log, fusion_clear_adoptions,
+    fusion_config, fusion_finish, fusion_set_addr_adopt,
     fusion_new_network, fusion_plots_for_sensor, fusion_stats, fusion_tracker_config, Fusion,
     FusionError, FusionStats,
 };
@@ -17,6 +18,8 @@ use oa_track::{
 use std::collections::HashMap;
 
 const NS: i64 = 1_000_000_000;
+/// How often the run reads and empties the adoption record, in seconds.
+const DRAIN_S: i64 = 60;
 /// Rows the fusion's own output buffer holds between two advances.
 const STEP_OUT_ROWS: usize = 1 << 18;
 /// Tracks the table holds, as the capacity runs (`capacity_fusion`).
@@ -40,6 +43,8 @@ pub struct RunResult {
     pub adsb_offered: u64,
     pub first_ns: i64,
     pub last_ns: i64,
+    /// Every address adoption and retirement the fusion recorded.
+    pub adoptions: Vec<oa_track::fusion::AdoptRecord>,
 }
 
 fn adsb_measurement(r: &AdsReport) -> Option<Measurement> {
@@ -166,6 +171,10 @@ pub fn run(
         .max()
         .unwrap_or(0);
     let mut f = network_fusion(&sites)?;
+    if std::env::var_os("OA_PPB_ADOPT_OFF").is_some() {
+        fusion_set_addr_adopt(&mut f, false);
+    }
+    let (mut adopted, mut window_peak) = (Vec::new(), 0usize);
     let mut step = output_new_with_meas(STEP_OUT_ROWS);
     let mut all = growing_output();
     let mut next = vec![0usize; plots.len()];
@@ -200,6 +209,11 @@ pub fn run(
             }
         }
         fusion_advance(&mut f, until, &mut step);
+        if sec.rem_euclid(DRAIN_S) == 0 {
+            window_peak = window_peak.max(fusion_adoptions(&f).len());
+            adopted.extend_from_slice(fusion_adoptions(&f));
+            fusion_clear_adoptions(&mut f);
+        }
         append(&mut all, &step);
         output_clear(&mut step);
     }
@@ -209,6 +223,14 @@ pub fn run(
         &mut step,
     );
     append(&mut all, &step);
+    window_peak = window_peak.max(fusion_adoptions(&f).len());
+    adopted.extend_from_slice(fusion_adoptions(&f));
+    let st = fusion_stats(&f);
+    eprintln!(
+        "adoption: taken {} retired {} two_or_more {} deferred {} pair_full {} log_full {}; peak pairs {} renames {} records per {} s {}",
+        st.adopt_taken, st.adopt_retired, st.adopt_two_or_more, st.adopt_scan_deferred,
+        st.adopt_pair_full, st.adopt_log_full, st.adopt_pairs_peak, st.adopt_renames_peak, DRAIN_S, window_peak
+    );
     let log = fusion_assign_log(&f);
     let mut plot_radar = HashMap::with_capacity(log.t_ns.len());
     for ((t, k), r) in log.t_ns.iter().zip(&log.key).zip(&log.radar) {
@@ -223,5 +245,6 @@ pub fn run(
         adsb_offered: ads_offered,
         first_ns: first,
         last_ns: last,
+        adoptions: adopted,
     })
 }

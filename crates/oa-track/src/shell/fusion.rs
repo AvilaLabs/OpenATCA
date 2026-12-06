@@ -557,6 +557,10 @@ pub struct FusionStats {
     pub adopt_scan_deferred: u64,
     pub adopt_pair_full: u64,
     pub adopt_log_full: u64,
+    /// The most followed pairs, renames in one bucket and records held at one time.
+    pub adopt_pairs_peak: u64,
+    pub adopt_renames_peak: u64,
+    pub adopt_log_peak: u64,
 }
 
 /// Initiation counters for one configured radar. A7.2: cold diagnostic record.

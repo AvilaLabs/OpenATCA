@@ -256,6 +256,7 @@ pub(super) fn adopt_on_report(f: &mut Fusion, m: &Measurement) {
                 rekey_bookkeeping(f, key, m.addr);
                 if let Some(a) = f.adopt.as_mut() {
                     a.renames.push((key, m.addr));
+                    f.stats.adopt_renames_peak = f.stats.adopt_renames_peak.max(a.renames.len() as u64);
                 }
                 f.stats.adopt_taken += 1;
                 record(f, ADOPT_TAKEN, key, m.addr, m.toa_ns);
@@ -312,6 +313,7 @@ pub(super) fn record(f: &mut Fusion, kind: u8, radar_key: u32, addr: u32, t_ns: 
             first_ns,
             confirm_ns,
         });
+        f.stats.adopt_log_peak = f.stats.adopt_log_peak.max(a.log.len() as u64);
     } else {
         f.stats.adopt_log_full += 1;
     }
@@ -411,6 +413,7 @@ pub(super) fn follow(f: &mut Fusion, t_ns: i64, radar_key: u32, addr: u32, agree
             n: 1,
             last_ns: t_ns,
         });
+        f.stats.adopt_pairs_peak = f.stats.adopt_pairs_peak.max(s.pairs.len() as u64);
     } else {
         f.stats.adopt_pair_full += 1;
     }
