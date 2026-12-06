@@ -12,6 +12,7 @@
 //! state is unknown (a recording holds no surface information), as it is for a session that has
 //! no ground transitions.
 
+use crate::incident_msaw::{msaw_open, msaw_track_of, MsawSummary};
 use crate::reader::NM_M;
 use crate::truth::{dist_m, Point, Truth, NS};
 use oa_ca::{
@@ -26,6 +27,7 @@ use oa_track::{
     r95_m_of, TrackOutput, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_TICK, O_UNCERTAIN,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 
 /// Terminal horizontal minimum, nautical miles (`docs/M5_DESIGN.md`, JO 7110.65 5-5-4).
 pub const TERMINAL_H_NM: f64 = 3.0;
@@ -127,6 +129,10 @@ pub struct Analysis {
     /// Indexes into `alerts` of the episodes of a track holding the subject aircraft.
     pub subject_alerts: Vec<usize>,
     pub held: Held,
+    /// The terrain warning's run, when one was asked for, and the indexes of its episodes that
+    /// are of a track holding the event aircraft.
+    pub msaw: Option<MsawSummary>,
+    pub msaw_subject: Vec<usize>,
     /// Cycles run in each of the ten minutes before the event, nearest minute first.
     pub cycles_before: [u32; 10],
 }
@@ -367,6 +373,17 @@ pub fn minute_before(event_ns: i64, t_ns: i64) -> Option<usize> {
 
 /// Gives the fused tracks to conflict alert a second at a time and gathers what it alerted.
 pub fn analyse(out: &TrackOutput, truth: &Truth, params: &Params) -> Result<Analysis, String> {
+    analyse_with(out, truth, params, None)
+}
+
+/// [`analyse`], and when `msaw` names an input manifest of the terrain warning, the session's
+/// terrain warning is run on the same rows each second.
+pub fn analyse_with(
+    out: &TrackOutput,
+    truth: &Truth,
+    params: &Params,
+    msaw: Option<&Path>,
+) -> Result<Analysis, String> {
     let config = ca_config(params.h_m, params.v_ft);
     let mut ca =
         ca_new(&config).map_err(|e| format!("conflict alert refused its settings: {e}"))?;
@@ -383,7 +400,12 @@ pub fn analyse(out: &TrackOutput, truth: &Truth, params: &Params) -> Result<Anal
         recs: HashMap::new(),
     };
     let mut a = Analysis::default();
-    for (second, idx) in by_second(out) {
+    let seconds = by_second(out);
+    let mut terrain = match (msaw, seconds.keys().next()) {
+        (Some(manifest), Some(first)) => Some(msaw_open(manifest, first * NS)?),
+        _ => None,
+    };
+    for (second, idx) in seconds {
         let cycle_ns = second * NS;
         let rows: Vec<CaTrack> = idx.iter().filter_map(|&i| track_of(out, i)).collect();
         a.tracks_max = a.tracks_max.max(rows.len());
@@ -405,6 +427,11 @@ pub fn analyse(out: &TrackOutput, truth: &Truth, params: &Params) -> Result<Anal
             &mut events,
             &mut states,
         );
+        if let Some(t) = terrain.as_mut() {
+            let mut mrows: Vec<_> = idx.iter().filter_map(|&i| msaw_track_of(out, i)).collect();
+            mrows.sort_unstable_by_key(|r| r.addr);
+            t.cycle(cycle_ns, &mrows, &mut states)?;
+        }
         a.cycles += 1;
         a.work_short += c.work_short;
         a.input_short += c.input_short;
@@ -420,6 +447,23 @@ pub fn analyse(out: &TrackOutput, truth: &Truth, params: &Params) -> Result<Anal
     ca_finish(&mut ca, &mut alerts, &mut states);
     for alert in &alerts.items {
         run.note(alert, &HashMap::new());
+    }
+    if let Some(t) = terrain {
+        let summary = t.finish();
+        let held: BTreeSet<u32> = run
+            .subject_addrs
+            .iter()
+            .copied()
+            .chain(run.matched.iter().flat_map(|&(x, y)| [x, y]))
+            .collect();
+        a.msaw_subject = summary
+            .episodes
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| held.contains(&r.addr))
+            .map(|(i, _)| i)
+            .collect();
+        a.msaw = Some(summary);
     }
     let totals = ca_totals(&ca);
     a.log_overflow =

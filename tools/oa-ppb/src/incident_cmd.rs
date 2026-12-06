@@ -2,7 +2,7 @@
 //! runs the fusion with and without ADS-B, gives each run's tracks to the conflict alert of
 //! `incident`, and prints aggregates and timings. No row of the file is printed.
 
-use crate::incident::{analyse, AlertRec, Analysis, Params, TERMINAL_H_NM, TERMINAL_V_FT};
+use crate::incident::{analyse_with, AlertRec, Analysis, Params, TERMINAL_H_NM, TERMINAL_V_FT};
 use crate::plane::PlaneMap;
 use crate::reader::{read_capture, Capture, Options, NM_M};
 use crate::row::{num, parse_time};
@@ -13,6 +13,7 @@ use oa_ca::{
     AF_ALT_UNKNOWN, AF_COAST, AF_IDENTITY_UNCONFIRMED, AF_ONE_GROUND, AF_RADAR_ONLY,
     AF_RATE_UNKNOWN, AF_SUPPRESSED, AF_UNCERTAIN,
 };
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::BufReader;
 use std::path::Path;
@@ -34,6 +35,9 @@ pub struct Args {
     pub pre_min: i64,
     pub post_min: i64,
     pub window_min: i64,
+    /// The input manifest of the terrain warning (`OA-MSAW-INPUTS`), kept local; the terrain
+    /// warning is run when it is given.
+    pub msaw: Option<std::path::PathBuf>,
 }
 
 impl Default for Args {
@@ -51,6 +55,7 @@ impl Default for Args {
             pre_min: 12,
             post_min: 5,
             window_min: 5,
+            msaw: None,
         }
     }
 }
@@ -91,6 +96,13 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             "--with" => a.with = Some(who(&mut it, "--with")?),
             "--search" => a.search = true,
             "--alone" => a.alone = true,
+            "--msaw" => {
+                a.msaw = Some(
+                    it.next()
+                        .ok_or("--msaw needs the path of an input manifest")?
+                        .into(),
+                );
+            }
             "--find" => a.find = Some(it.next().ok_or("--find needs text")?.clone()),
             "--h-nm" => {
                 a.h_nm = it
@@ -453,7 +465,128 @@ pub fn render(a: &Analysis, p: &Params, label: &str) -> String {
     }
     nuisance_lines(a, p, &mut out);
     near_lines(a, p, &mut out);
+    msaw_lines(a, p, &mut out);
     out
+}
+
+/// The terrain warning's figures: counts, per UTC hour, and the episodes of the event aircraft.
+fn msaw_lines(a: &Analysis, p: &Params, out: &mut String) {
+    let Some(m) = &a.msaw else {
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "terrain warning: {} cycles ({} not evaluated{}); {} terrain tiles, chart sectors {}",
+        m.cycles,
+        m.failed_cycles,
+        if m.failure.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", m.failure)
+        },
+        m.terrain_tiles,
+        m.chart_sectors.map_or("none".to_owned(), |n| n.to_string())
+    );
+    let _ = writeln!(
+        out,
+        "  rows {}, evaluated {}, no altitude {}, no altimeter setting {} (lowered by the allowance), rate unknown {}, over budget {}, no terrain coverage {}, below the chart and not alerted {}, bad {}, over capacity {}",
+        m.rows,
+        m.evaluated,
+        m.alt_missing,
+        m.qnh_missing,
+        m.rate_unknown,
+        m.over_budget,
+        m.no_coverage,
+        m.below_mva,
+        m.rows_bad,
+        m.rows_over_capacity
+    );
+    let warned = m.episodes.iter().filter(|r| r.peak >= 2).count();
+    let tracks: BTreeSet<u32> = m.episodes.iter().map(|r| r.addr).collect();
+    let tracks_warned: BTreeSet<u32> = m
+        .episodes
+        .iter()
+        .filter(|r| r.peak >= 2)
+        .map(|r| r.addr)
+        .collect();
+    let _ = writeln!(
+        out,
+        "  episodes {} (warning {}, caution only {}), tracks alerted {}, tracks warned {}",
+        m.episodes.len(),
+        warned,
+        m.episodes.len() - warned,
+        tracks.len(),
+        tracks_warned.len()
+    );
+    let mut hours: BTreeMap<i64, (usize, usize, BTreeSet<u32>)> = BTreeMap::new();
+    for r in &m.episodes {
+        let h = hours.entry(r.start_ns.div_euclid(3600 * NS)).or_default();
+        h.0 += 1;
+        if r.peak >= 2 {
+            h.1 += 1;
+            h.2.insert(r.addr);
+        }
+    }
+    for (hour, (n, w, t)) in &hours {
+        let _ = writeln!(
+            out,
+            "  hour starting {}: {} episodes, {} with a warning, {} tracks warned",
+            utc(hour * 3600 * NS),
+            n,
+            w,
+            t.len()
+        );
+    }
+    if p.pair.is_none() && p.subject.is_none() {
+        return;
+    }
+    let mine: Vec<_> = a
+        .msaw_subject
+        .iter()
+        .filter_map(|&i| m.episodes.get(i))
+        .collect();
+    let _ = writeln!(
+        out,
+        "terrain warning, tracks holding the event aircraft: {} episodes; warned at all: {}",
+        mine.len(),
+        if mine.iter().any(|r| r.peak >= 2) {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    let first_warning = mine.iter().filter_map(|r| r.warning_ns).min();
+    let first_caution = mine.iter().filter_map(|r| r.caution_ns).min();
+    let rel = |t: Option<i64>| {
+        t.map_or("never".to_owned(), |t| {
+            let d = t - p.event_ns;
+            let end = (m.last_ns - t).div_euclid(NS);
+            let side = if d < 0 { "before" } else { "after" };
+            format!(
+                "{} s {side} the event, {end} s before the end of the replayed tracks",
+                d.abs().div_euclid(NS)
+            )
+        })
+    };
+    let _ = writeln!(
+        out,
+        "  first caution {}; first warning {}",
+        rel(first_caution),
+        rel(first_warning)
+    );
+    for r in mine.iter().take(MAX_LISTED) {
+        let _ = writeln!(
+            out,
+            "  from {} s to {} s of the event, {}; altitude {:.0} ft, worst margin {:.0} ft over a floor of {} ft, shortest time to violation {:.0} s",
+            (r.start_ns - p.event_ns).div_euclid(NS),
+            (r.end_ns - p.event_ns).div_euclid(NS),
+            if r.peak >= 2 { "warning" } else { "caution" },
+            r.alt_ft,
+            r.worst_margin_ft,
+            r.worst_floor_ft,
+            r.ttv_min_s
+        );
+    }
 }
 
 fn prune(cap: &mut Capture, from_ns: i64, to_ns: i64) {
@@ -519,7 +652,7 @@ pub fn command(path: &str, args: &Args) -> Result<String, Box<dyn std::error::Er
         ("radar plots with ADS-B", true),
     ] {
         let res = run(&cap, &fits, false, with_ads)?;
-        let a = analyse(&res.out, &truth, &params)?;
+        let a = analyse_with(&res.out, &truth, &params, args.msaw.as_deref())?;
         out.push_str(&render(&a, &params, label));
     }
     Ok(out)

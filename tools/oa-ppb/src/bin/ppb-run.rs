@@ -8,6 +8,7 @@
 //! ppb-run card-diff BEFORE AFTER
 //! ppb-run incident FILE --ads NAME[,NAME] (--aircraft CALLSIGN|0xADDR [--with CALLSIGN|0xADDR] | --event TIME)
 //!                  [--from TIME] [--to TIME] [--h-nm 3] [--v-ft 1000] [--pre-min 12] [--post-min 5] [--window-min 5]
+//!                  [--msaw MANIFEST]
 //! ppb-run incident FILE --ads NAME --find TEXT
 //! ```
 //!

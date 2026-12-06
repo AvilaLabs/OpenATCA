@@ -956,3 +956,21 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   it (by the episode's midpoint at its most urgent cycle), with and without a coasting or uncertain track. It also gives the
   conflict alert's shortfall counts, which a count is read with. The report quotes no row of the file and
   names no person; the dockets' own pages give no event time, so the time and the pair are the recording's.
+- **OA-PPB-013** The incident replay also runs the session's terrain warning (MSAW) on the same rows, when the
+  command line gives an input manifest of the session's own format (`--msaw`: the configuration, the terrain
+  tile directory, the obstacle files and optionally the chart, each named beside the manifest). It gives the
+  service the rows of each second sorted by address, as the session does at a cutoff, built from the fused row
+  the way the conflict alert's are (position, velocity, radius, the altitude and rate only where the row has
+  them, the coast, uncertain and unconfirmed-identity flags, the ground state unknown, the altitude age
+  unknown), through the one service and the configuration the session builds, so that a recording holds no
+  altimeter setting and the service lowers the altitude by its allowance and counts the row. A manifest that
+  does not load, or a service that does not evaluate a cycle, is an error or a counted failure, never a silent
+  skip. The report gives, beside the conflict alert's, the cycles, the failures, the terrain tiles and chart
+  sectors loaded, the service's counts of rows, rows evaluated, rows without an altitude, without an altimeter
+  setting, with an unknown rate, over budget, without terrain coverage, below the chart and not alerted, bad
+  and over capacity; the episodes, of them those that reached a warning, the tracks alerted and warned; and per
+  UTC hour the episodes, those with a warning and the tracks warned. For the event aircraft it gives the
+  episodes of the tracks holding it, whether any reached a warning, and the first caution and first warning in
+  seconds before or after the event and before the end of the replayed tracks. The report quotes no row of the
+  file; a terrain tile, an obstacle file or a chart of the manifest belongs to the person running it and is not
+  kept in the repository.

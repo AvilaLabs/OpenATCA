@@ -361,6 +361,7 @@ dependencies = [
  "oa-ca",
  "oa-geo",
  "oa-math",
+ "oa-msaw",
  "oa-regional-session",
  "oa-safety",
  "oa-sealed",

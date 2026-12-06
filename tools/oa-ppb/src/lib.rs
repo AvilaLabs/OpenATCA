@@ -8,6 +8,7 @@ pub mod card;
 pub mod header;
 pub mod incident;
 pub mod incident_cmd;
+pub mod incident_msaw;
 pub mod inspect;
 pub mod plane;
 pub mod reader;

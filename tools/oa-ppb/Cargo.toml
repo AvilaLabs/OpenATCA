@@ -18,6 +18,8 @@ oa-geo = { path = "../../crates/oa-geo" }
 # The conflict alert the incident replay runs, and the session's own settings for it.
 oa-ca = { path = "../../crates/oa-ca" }
 oa-safety = { path = "../../crates/oa-safety" }
+# The terrain warning the incident replay also runs.
+oa-msaw = { path = "../../crates/oa-msaw" }
 oa-regional-session = { path = "../oa-regional-session" }
 
 # Canonical float ordering for sorts (RULESET B8).
