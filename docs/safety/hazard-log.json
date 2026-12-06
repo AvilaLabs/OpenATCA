@@ -1178,7 +1178,8 @@
     "OA-AUDIT-014",
     "OA-REG-089",
     "OA-SHA-005",
-    "OA-DSP-142"
+    "OA-DSP-142",
+    "OA-NAM-040"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -4979,6 +4980,24 @@
       "id": "FIELD-MON-GEOMETRY-CROSS-CHECK",
       "detail": "Field monitoring (w5-06) has no indicator yet for a geometry result accepted with an incorrect value. Smallest counter that would give one: geometry_cross_check_disagree, counting the results that differ between the primary computation and an independent one. Nothing is built by the monitoring row. Mitigates HZ-GEOMETRY-001 when closed.",
       "revisit": true
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-ESTIMATE-NOT-SHOWN",
+      "revisit": true,
+      "detail": "The boundary estimate kept from an EST or ABI (OA-NAM-040) is held and readable through nam_flight_estimate, but no scope, list or conflict function reads it, so a controller does not see it and no probe uses it. Revisit after 0.1.0: show it in the flight's entry and let the probe take it. Mitigates HZ-FLIGHTDATA-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-ABI-AMENDMENTS-NOT-APPLIED",
+      "revisit": true,
+      "detail": "An ABI carries Field 22 amendments (aircraft type, equipment, and the like) that OA-NAM-040 does not apply: only its Field 14 is kept, and the amended fields are neither stored nor reported, because the flight core models no such fields. Revisit after 0.1.0: store them or refuse an ABI that carries any. Mitigates HZ-FLIGHTDATA-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-MIS-NOT-CONSUMED",
+      "revisit": true,
+      "detail": "A NAM MIS (miscellaneous text for the controller) is refused with the manual-coordination LRM like every kind the adapter does not take, so its text is not shown to anyone. Revisit after 0.1.0: carry it to a controller-visible notice row. Mitigates HZ-FLIGHTDATA-001 when closed."
     }
   ],
   "hazards": [
@@ -10532,6 +10551,7 @@
         "OA-TFMS-029",
         "OA-TFMS-030",
         "OA-NAM-039",
+        "OA-NAM-040",
         "OA-FLT-048"
       ],
       "source_refs": [
@@ -10554,6 +10574,10 @@
         {
           "document": "docs/requirements/inputs.md",
           "locator": "OA-NAM-039"
+        },
+        {
+          "document": "docs/requirements/inputs.md",
+          "locator": "OA-NAM-040"
         }
       ],
       "verification_refs": [
@@ -11176,6 +11200,31 @@
           "requirement_id": "OA-NAM-039",
           "file": "tools/oa-regional-session/src/runtime.rs",
           "test_name": "composed_runtime_receives_session_admitted_nam_fpl"
+        },
+        {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "an_est_is_kept_with_its_exact_data_and_changes_no_flight_route_or_plan"
+        },
+        {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "a_later_est_or_abi_replaces_the_estimate_of_the_plan"
+        },
+        {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "an_estimate_for_an_unknown_or_cancelled_plan_is_refused_and_a_cancel_ends_it"
+        },
+        {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "an_estimate_without_a_field_14_or_with_a_point_too_long_is_refused_and_one_that_fits_is_kept"
+        },
+        {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "the_same_messages_give_the_same_estimate_replies_and_checkpoint"
         },
         {
           "requirement_id": "OA-STD-044",
@@ -23277,6 +23326,12 @@
       "function": "migration_comparison_and_safety_evidence",
       "hazard_id": "HZ-EVIDENCE-001",
       "rationale": "Engineering safety candidate: the frame digests in the evidence are the SHA-256 of the pixels, and a hardware path that gave a different digest from the portable code would make a replay check pass or fail wrongly. The path gives the same digest by test on every length 0 to 1,100, random buffers to 40 MB, the NIST vectors and a fuzz target; it runs only on a CPU that reports the SHA extensions, and CI sets OA_REQUIRE_SHA_NI=1 so a runner that lists them must be on that path (each job's summary says whether the runner has them). It is the one place in the crate family with unsafe code (oa-sha256-ni, src/shani.rs, each block with a SAFETY comment naming the CPU feature, unsafe_op_in_unsafe_fn denied, and an allocator-gate check that no other file has unsafe). The console records the path in settings.tsv and takes --scalar-sha256 to compare."
+    },
+    {
+      "id": "OA-NAM-040",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "Engineering safety candidate: a boundary estimate kept against the wrong plan, one that outlives its cancelled plan, or one that is applied from an out-of-order or unadmitted delivery could present a wrong crossing time or level for a flight. The runtime applies EST and ABI only from session-admitted deliveries to a held, uncancelled plan named by the supplied full key, keeps at most one per plan, drops it with the plan, and changes no flight, route or plan state. Tests are synthetic; this does not establish live transport, operational use of the estimate, facility qualification, or operational approval."
     }
   ],
   "unresolved_requirement_assessments": []

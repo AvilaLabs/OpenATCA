@@ -19,6 +19,9 @@ use oa_flight::{FlightKey, Outcome, KEY_GUFI, ST_ACTIVE, ST_CANCELLED, ST_PROPOS
 use oa_nam::item15::{catalogue_lrm_reply, filed_change, lrm_reply, FiledChange, Item15Reject};
 use oa_nam::{model, Kind, Message, MsgId, Profile};
 
+mod estimate;
+pub use estimate::{nam_flight_estimate, nam_flight_estimate_count, BoundaryEstimate};
+
 /// Maximum active plus still-retained terminal plans in one regional NAM runtime. The explicit
 /// replay profile reuses a slot only after the one-day as-of watermark; when all 8,192 are still
 /// within that horizon, new unique plans are visibly refused rather than evicting live history.
@@ -142,6 +145,8 @@ struct FiledPlan {
 /// flight core does not model.
 pub struct NamFlightRuntime {
     plans: Vec<FiledPlan>,
+    /// Boundary estimates, at most one per held plan, grown as they arrive.
+    estimates: Vec<estimate::EstimateRow>,
     capacity: usize,
     last_applied_number: Option<u16>,
 }
@@ -157,6 +162,7 @@ pub(crate) fn visit_reserved(
 pub(crate) fn checkpoint_clone(runtime: &NamFlightRuntime) -> Result<NamFlightRuntime, String> {
     Ok(NamFlightRuntime {
         plans: crate::checkpoint::clone_vec(&runtime.plans, runtime.plans.capacity())?,
+        estimates: crate::checkpoint::clone_vec(&runtime.estimates, runtime.estimates.capacity())?,
         capacity: runtime.capacity,
         last_applied_number: runtime.last_applied_number,
     })
@@ -173,6 +179,7 @@ pub fn nam_flight_runtime_new(capacity: usize) -> Option<NamFlightRuntime> {
     }
     Some(NamFlightRuntime {
         plans: Vec::with_capacity(capacity),
+        estimates: Vec::new(),
         capacity,
         last_applied_number: None,
     })
@@ -246,7 +253,7 @@ pub fn nam_flight_apply(
     }
     if !matches!(
         message.header.kind,
-        Kind::Fpl | Kind::Chg | Kind::Dla | Kind::Cnl
+        Kind::Fpl | Kind::Chg | Kind::Dla | Kind::Cnl | Kind::Est | Kind::Abi
     ) {
         return fail(NamFlightReject::WrongMessageKind);
     }
@@ -281,7 +288,11 @@ pub fn nam_flight_apply(
     {
         return fail(NamFlightReject::FlightRuntimeRefusal);
     }
-    if matches!(message.header.kind, Kind::Chg | Kind::Dla | Kind::Cnl) && existing.is_none() {
+    if matches!(
+        message.header.kind,
+        Kind::Chg | Kind::Dla | Kind::Cnl | Kind::Est | Kind::Abi
+    ) && existing.is_none()
+    {
         return fail(NamFlightReject::UnknownPlan);
     }
     if existing.is_some_and(|plan| plan.cancelled) && message.header.kind != Kind::Fpl {
@@ -416,6 +427,19 @@ pub fn nam_flight_apply(
                 );
             return accepted_reply(message, context.response_number, preferred_route);
         }
+        Kind::Est | Kind::Abi => {
+            // An estimate changes no flight state: it is kept beside the filed plan.
+            let Some(estimate) = estimate::BoundaryEstimate::from_message(message) else {
+                return fail(NamFlightReject::Route(Item15Reject::MalformedGroup));
+            };
+            let preferred_route = existing.map_or_else(
+                || model_pfr_assessment(model, PreferredRouteStatus::NotAssessed, None),
+                |plan| plan.preferred_route,
+            );
+            runtime.commit_estimate(context.key, context.plan_id, estimate);
+            route::advance_route_history_watermark(routes, now_ms);
+            return accepted_reply(message, context.response_number, preferred_route);
+        }
         _ => return fail(NamFlightReject::WrongMessageKind),
     };
     let event = NormalizedEvent {
@@ -519,6 +543,7 @@ pub fn nam_flight_apply(
                     plan.cancelled_at_ms = Some(now_ms);
                 }
             }
+            runtime.drop_estimate(context.key, context.plan_id);
             if let Some(stage) = staged_retirement {
                 route::route_commit_stage(routes, stage);
             }
@@ -1038,6 +1063,8 @@ mod tests {
             Kind::Chg => parse(b"(CHGKZMP/CZWG776KZMP/CZWG603-AAL72-KSEA2042-CYOW-RMK/ROUTE UPDATE-15/N0120F350 KSEA DCT CYOW)").expect("CHG fixture parses"),
             Kind::Dla => parse(b"(DLAKZMP/CZWG776KZMP/CZWG603-KLM671-LIRF0900-LYDU-0)").expect("DLA fixture parses"),
             Kind::Cnl => parse(b"(CNLKZHU/MMZT776KZHU/MMZT603-UAL1021-KIAD0818-MMEX-0)").expect("CNL fixture parses"),
+            Kind::Est => parse(b"(ESTKZMP/CZWG992KZMP/CZWG991-DAL122/A4322-KFAR-HML/2042F350-CYOW)").expect("EST fixture parses"),
+            Kind::Abi => parse(b"(ABIKZWY/CZQM005-IBE6175/A2537-LEMD-41N040W/0700F330-CYUL-9/B744/H-15/M084F350 41N030W 41N040W 41N050W 40N060W 38N065W DANER A699 MAPLE DCT GOALL)").expect("ABI fixture parses"),
             _ => panic!("fixture kind"),
         };
         result.header.kind = kind;
@@ -2052,4 +2079,6 @@ mod tests {
             assert_eq!(post_capacity_fpl_count, 1);
         }
     }
+
+    mod estimate_tests;
 }

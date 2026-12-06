@@ -1475,6 +1475,21 @@ raw bytes. The decisions where the specification leaves room are listed in the `
   establish a preferred-route or restriction database, operational network delivery, FAA approval,
   facility qualification, or a source-backed live full-day result.
 
+- **OA-NAM-040** The regional shell applies an admitted EST or ABI the same way as the flight-plan messages of
+  OA-NAM-039: only from an opaque session-admitted delivery, only to the held, uncancelled plan that the supplied
+  full key and plan ID name (an unknown plan is `UnknownPlan` and a cancelled one `CancelledPlan`, each a correlated
+  LRM), with the same session order, history and context refusals. Its Field 14 (the boundary point, the time, the
+  cleared level or block and the optional crossing level and condition) is kept as the plan's boundary estimate, with
+  the kind and number of the message. A plan has at most one: a later EST or ABI replaces it, and a cancel of the plan
+  ends it. A point that is empty or longer than 16 bytes, or a message with no Field 14, is refused as malformed. An
+  accepted delivery gives a correlated LAM. An estimate changes no flight, route revision or filed plan, and is copied
+  with the runtime at a checkpoint; the same messages give the same estimate and the same replies. The estimate is read
+  through `nam_flight_estimate`; nothing on the scope shows it yet.
+  - **Tests.** `tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs`.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries NAM-ESTIMATE-NOT-SHOWN,
+    NAM-ABI-AMENDMENTS-NOT-APPLIED and NAM-MIS-NOT-CONSUMED). The estimate is not read by any display or probe, the
+    Field 22 amendments of an ABI are not applied, and a MIS is refused like any kind the adapter does not take.
+
 ## ACC-to-ACC framed-byte peer fixture (A7)
 - **OA-A7-001** Two active facility sessions exchange Rev G RTI, RLA, RTA and LAM messages through
   the canonical encoder, four-digit transport frame, unframe and parser. Message numbers,
