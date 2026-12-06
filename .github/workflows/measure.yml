@@ -256,7 +256,7 @@ jobs:
           CLIP: ${{ steps.real-hour.outputs.clip }}
         run: |
           set -euo pipefail
-          /usr/bin/time -v target/release/regional-scale-load --clip "$CLIP" --render --tag-audit \
+          /usr/bin/time -v target/release/regional-scale-load --clip "$CLIP" --render --tag-audit --out "$RUNNER_TEMP/tag-frames" \
             > "$RUNNER_TEMP/tag.out" 2> "$RUNNER_TEMP/tag.err"
           wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/tag.err" | awk '{print $NF}')
           {
@@ -265,6 +265,27 @@ jobs:
             sed -n '/^tag association:/,$p' "$RUNNER_TEMP/tag.out"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Picture of the busiest frame
+        run: |
+          python3 - "$RUNNER_TEMP/tag-frames/busiest.ppm" "$RUNNER_TEMP/tag-busiest.png" <<'PY'
+          import sys, zlib, struct
+          data = open(sys.argv[1], 'rb').read()
+          parts = data.split(b'\n', 3)
+          width, height = map(int, parts[1].split())
+          pixels = parts[3]
+          rows = b''.join(b'\x00' + pixels[y * width * 3:(y + 1) * width * 3] for y in range(height))
+          def chunk(kind, body):
+              return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xffffffff)
+          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows, 9)) + chunk(b'IEND', b'')
+          open(sys.argv[2], 'wb').write(png)
+          PY
+      - name: Keep the picture
+        # actions/upload-artifact v7.0.2, pinned to its verified upstream commit.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tag-audit-busiest-frame
+          path: ${{ runner.temp }}/tag-busiest.png
 
   # A/B timing of two commits on one runner. Both are built here, then run interleaved (base, head,
   # base, head, ...) on the drawn busiest minute of the real recorded hour, so a slow or fast
