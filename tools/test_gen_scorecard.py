@@ -299,7 +299,7 @@ class Evidence(unittest.TestCase):
     # REQ: OA-MEAS-001
     def test_evidence_carries_its_window_version_and_origin(self):
         got = g.load_evidence(self.root, self.entry(), self.bars, {})
-        self.assertEqual(got["m1"], dict(value=69.19, unit="%", path="ev.txt", window="a window", code_version="abc", origin="somewhere"))
+        self.assertEqual(got["m1"], dict(value=69.19, unit="%", path="ev.txt", window="a window", code_version="abc", origin="somewhere", synthetic=False))
 
     # REQ: OA-MEAS-001
     def test_a_section_picks_one_card_and_a_not_measured_line_is_kept_as_evidence_without_a_value(self):
@@ -381,6 +381,13 @@ class Rendering(unittest.TestCase):
         text = self.render(metric(), ev)
         self.assertIn("| Metric one | ms | not measured by the card | 10 ms | unknown, see U1 | unknown, see U2 | unknown (the card did not measure it) |", text)
         self.assertIn("the card says: incorrect identity: not measured (no comparable identity). Next step: run it |", text)
+
+    # REQ: OA-MEAS-001
+    def test_evidence_from_simulated_scenes_says_synthetic_in_the_verdict(self):
+        ev = dict(m1=dict(value=5.0, unit="ms", path="p.txt", window="the hour", code_version="abc123", origin="run 1", synthetic=True))
+        self.assertIn("meets (synthetic; no numeric", self.render(metric(), ev))
+        real = dict(m1=dict(ev["m1"], synthetic=False))
+        self.assertNotIn("synthetic;", self.render(metric(), real))
 
     # REQ: OA-MEAS-001
     def test_a_pipe_in_a_cell_cannot_break_the_table(self):

@@ -329,7 +329,8 @@ def load_evidence(root, manifest, bars, overrides):
             text = path.read_text(encoding="utf-8")
         except OSError as error:
             raise ScorecardError(f"{mid}: cannot read evidence {shown}: {error}") from error
-        fixed = dict(path=shown, window=entry["window"], code_version=entry["code_version"], origin=entry["origin"])
+        fixed = dict(path=shown, window=entry["window"], code_version=entry["code_version"], origin=entry["origin"],
+                     synthetic=entry.get("synthetic") is True)
         try:
             value, unit = EXTRACTORS[entry["extractor"]](card_section(text, entry.get("section")), int(entry.get("occurrence", 1)))
         except NotMeasured as line:
@@ -399,7 +400,9 @@ def render(bars, evidence):
         missed = ev["not_measured"] if ev and ev.get("value") is None else None
         cells = [bar_cell(metric, n, unknowns) for n, _ in BAR_NAMES]
         verdict_word, why = verdict(metric, ours)
-        shown_verdict = verdict_word + (f" ({why})" if why else "")
+        # Evidence from simulated scenes is named in the verdict itself, so no reader takes it for traffic.
+        notes = (["synthetic"] if ev and ev.get("synthetic") and verdict_word != "unknown" else []) + ([why] if why else [])
+        shown_verdict = verdict_word + (f" ({'; '.join(notes)})" if notes else "")
         if missed:
             ours_cell = "not measured by the card"
             shown_verdict = "unknown (the card did not measure it)"

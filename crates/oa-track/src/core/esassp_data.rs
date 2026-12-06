@@ -63,6 +63,9 @@ pub const CORR_THRESHOLDS_M: [f64; 2] = [926.0, 555.0];
 pub const CORR_MIN_RUN: usize = 3;
 /// R6 proximity radius, metres: 10 NM for the 5 NM service and 6 NM for the 3 NM one (§4.2.6).
 pub const PROX_M: [f64; 2] = [18_520.0, 11_110.0];
+/// Latitude difference, degrees, past which two aircraft are farther apart than the larger of
+/// [`PROX_M`] (18,520 m is 0.1666 degrees at 111,120 m per degree; this is a little over it).
+pub const PROX_BAND_DEG: f64 = 0.17;
 /// R6 measurement intervals, ns, per service.
 pub const PROX_MI_NS: [i64; 2] = [6_000_000_000, 5_000_000_000];
 /// R10 and R11: tolerance at VSM 1,000 ft and at VSM 2,000 ft, feet (§4.2.8).
@@ -262,11 +265,8 @@ impl FlightRef {
                     .map(|(be, bn, _)| (be - ve, bn - vn, t1 - t0))
             })
             .map_or(f64::NAN, |(de, dn, dt)| {
-                if speed > 0.0 {
-                    (de * vn - dn * ve).abs() / speed / (dt as f64 / 1e9)
-                } else {
-                    f64::NAN
-                }
+                // At a speed of zero this is 0 / 0, which is the NaN of "cannot be formed".
+                (de * vn - dn * ve).abs() / speed / (dt as f64 / 1e9)
             });
         Some(RefState {
             alt_ft: a0 + (a1 - a0) * w,
@@ -396,8 +396,8 @@ pub(crate) fn flight_rows(
 /// R5 of one flight at the thresholds of [`CORR_THRESHOLDS_M`].
 pub(crate) fn flight_corr(pts: &[&GridPt], fref: &FlightRef, corr: &mut [Corr; 2]) {
     for (c, thr) in corr.iter_mut().zip(CORR_THRESHOLDS_M) {
-        // Per sample: tracked, and the directions held (bit 0 ahead, 1 backward, 2 right, 3 left).
-        let marks: Vec<Option<u8>> = pts
+        // Per sample: tracked, and the directions held (ahead, backward, right, left).
+        let marks: Vec<Option<[bool; 4]>> = pts
             .iter()
             .enumerate()
             .map(|(k, g)| {
@@ -407,24 +407,19 @@ pub(crate) fn flight_corr(pts: &[&GridPt], fref: &FlightRef, corr: &mut [Corr; 2
                     g.err_e_m * hx + g.err_n_m * hy,
                     g.err_e_m * hy - g.err_n_m * hx,
                 );
-                Some(
-                    u8::from(along > thr)
-                        | u8::from(along < -thr) << 1
-                        | u8::from(across > thr) << 2
-                        | u8::from(across < -thr) << 3,
-                )
+                Some([along > thr, along < -thr, across > thr, across < -thr])
             })
             .collect();
         c.samples += marks.iter().flatten().count() as u64;
         let mut involved = vec![false; marks.len()];
-        for bit in 0..4u8 {
+        for dir in 0..4 {
             let mut start: Option<usize> = None;
             for k in 0..=marks.len() {
                 let held = marks
                     .get(k)
                     .copied()
                     .flatten()
-                    .is_some_and(|m| m >> bit & 1 == 1);
+                    .is_some_and(|m| m.get(dir).copied() == Some(true));
                 let broken = pts.get(k).is_none_or(|g| g.seg_start);
                 if held && !broken && start.is_some() {
                     continue;
@@ -450,9 +445,10 @@ pub(crate) fn proximity(rows: &[(f64, f64, i64)], sums: &mut [SumSq; 2]) {
     by_lat.sort_by(|a, b| oa_math::cmp_canon_f64(a.0, b.0).then(a.2.cmp(&b.2)));
     for (i, a) in by_lat.iter().enumerate() {
         let f = frame_new(a.0, a.1);
-        let band = PROX_M[0] / 110_000.0;
         for b in by_lat.iter().skip(i + 1) {
-            if b.0 - a.0 > band {
+            // The band only skips pairs that are too far apart anyway; the distance tests below
+            // decide, so a pair at exactly the band's edge (about 18.9 km) is excluded either way.
+            if b.0 - a.0 > PROX_BAND_DEG {
                 break;
             }
             let (e, n) = project(&f, b.0, b.1);

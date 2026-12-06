@@ -8,29 +8,29 @@ The bars are read from docs/BENCHMARKS.md. Verdict rules are in tools/gen_scorec
 | Metric | Unit | Ours | Floor | Legacy | Best published | Verdict |
 |---|---|---|---|---|---|---|
 | Measurement interval (R1) | s | no evidence yet | 4 s | unknown, see U1 | unknown, see U2 | unknown (no evidence yet) |
-| Probability of update, global (R2) | % | 100 % | 99 % global, counting reports with a data age of 7 s or less; 97 % for every flight | unknown, see U3 | unknown, see U4 | meets (no numeric legacy, best published) |
-| Probability of update, lowest flight (R2) | % | 100 % | 97 % or more for 100 % of the flights; any flight below is investigated (R22) | unknown, see U5 | unknown, see U6 | meets (no numeric legacy, best published) |
-| Missed positions in long gaps (R3) | % | 0 % | 0.5 % | unknown, see U7 | unknown, see U8 | meets (no numeric legacy, best published) |
-| Horizontal position RMS, per flight (R4) | m | 13.6 m | below 230 m per flight; 210 m or less global | unknown, see U9 | IMM filter 59 % lower than a constant-velocity Kalman filter; no absolute value | meets (no numeric legacy, best published) |
-| Correlated errors, 3 or more reports (R5) | % (over 555 m) | 0 % (over 555 m) | 0.03 % or less over 555 m | unknown, see U10 | unknown, see U11 | meets (no numeric legacy, best published) |
-| Relative time of applicability, nearby aircraft (R6) | s RMS | 0.097 s RMS | 0.3 s RMS or less within 6 NM | unknown, see U12 | unknown, see U13 | meets (no numeric legacy, best published) |
-| Probability of update of pressure altitude with correct value (R7) | % | 100 % | 96 % or more global | unknown, see U14 | unknown, see U15 | meets (no numeric legacy, best published) |
+| Probability of update, global (R2) | % | 100 % | 99 % global, counting reports with a data age of 7 s or less; 97 % for every flight | unknown, see U3 | unknown, see U4 | meets (synthetic; no numeric legacy, best published) |
+| Probability of update, lowest flight (R2) | % | 100 % | 97 % or more for 100 % of the flights; any flight below is investigated (R22) | unknown, see U5 | unknown, see U6 | meets (synthetic; no numeric legacy, best published) |
+| Missed positions in long gaps (R3) | % | 0 % | 0.5 % | unknown, see U7 | unknown, see U8 | meets (synthetic; no numeric legacy, best published) |
+| Horizontal position RMS, per flight (R4) | m | 13.6 m | below 230 m per flight; 210 m or less global | unknown, see U9 | IMM filter 59 % lower than a constant-velocity Kalman filter; no absolute value | meets (synthetic; no numeric legacy, best published) |
+| Correlated errors, 3 or more reports (R5) | % (over 555 m) | 0 % (over 555 m) | 0.03 % or less over 555 m | unknown, see U10 | unknown, see U11 | meets (synthetic; no numeric legacy, best published) |
+| Relative time of applicability, nearby aircraft (R6) | s RMS | 0.097 s RMS | 0.3 s RMS or less within 6 NM | unknown, see U12 | unknown, see U13 | meets (synthetic; no numeric legacy, best published) |
+| Probability of update of pressure altitude with correct value (R7) | % | 100 % | 96 % or more global | unknown, see U14 | unknown, see U15 | meets (synthetic; no numeric legacy, best published) |
 | Forwarded pressure altitude mean data age (R8) | s | no evidence yet | 4 s or less mean age | unknown, see U16 | unknown, see U17 | unknown (no evidence yet) |
-| Incorrect forwarded pressure altitude (R10) | % | 0 % | 0.1 % or less incorrect | unknown, see U18 | unknown, see U19 | meets (no numeric legacy, best published) |
-| Pressure altitude within 200 ft, stable flights (R11) | % | 100 % | 200 ft or less in 99.9 % of the cases for stable flights | unknown, see U20 | unknown, see U21 | meets (no numeric legacy, best published) |
-| Pressure altitude within 300 ft, climbing or descending flights (R11) | % | 100 % | 300 ft or less in 98.5 % of the cases for climbing or descending flights | unknown, see U22 | unknown, see U23 | meets (no numeric legacy, best published) |
+| Incorrect forwarded pressure altitude (R10) | % | 0 % | 0.1 % or less incorrect | unknown, see U18 | unknown, see U19 | meets (synthetic; no numeric legacy, best published) |
+| Pressure altitude within 200 ft, stable flights (R11) | % | 100 % | 200 ft or less in 99.9 % of the cases for stable flights | unknown, see U20 | unknown, see U21 | meets (synthetic; no numeric legacy, best published) |
+| Pressure altitude within 300 ft, climbing or descending flights (R11) | % | 100 % | 300 ft or less in 98.5 % of the cases for climbing or descending flights | unknown, see U22 | unknown, see U23 | meets (synthetic; no numeric legacy, best published) |
 | Emergency/SPI change delay (R12) | s | no evidence yet | 7.5 s or less | unknown, see U24 | unknown, see U25 | unknown (no evidence yet) |
 | Identity change delay (R13) | s | not measured by the card | 15 s or less for 100 % of the cases | unknown, see U26 | unknown, see U27 | unknown (the card did not measure it) |
 | Identity correct, lowest flight (R14) | % | not measured by the card | more than 98 % per flight | unknown, see U28 | unknown, see U29 | unknown (the card did not measure it) |
 | Incorrect aircraft identity (R15) | % | not measured by the card | 0.1 % or less | unknown, see U30 | unknown, see U31 | unknown (the card did not measure it) |
-| Vertical rate RMS, stable flights (R16) | ft/min | 0.18 ft/min | 250 ft/min or less for stable flights | unknown, see U32 | unknown, see U33 | meets (no numeric legacy, best published) |
-| Vertical rate RMS, climbing or descending flights (R16) | ft/min | 30.08 ft/min | 500 ft/min or less for climbing or descending flights | unknown, see U34 | unknown, see U35 | meets (no numeric legacy, best published) |
-| Speed RMS, straight flight (R17) | m/s | 0.33 m/s | 4 m/s or less on a straight line | unknown, see U36 | IMM filter 77 % lower than a constant-velocity Kalman filter; no absolute value | meets (no numeric legacy, best published) |
-| Speed RMS, turns (R17) | m/s | 1.86 m/s | 8 m/s or less in a turn | unknown, see U37 | unknown, see U38 | meets (no numeric legacy, best published) |
-| Heading RMS, straight flight (R18) | degrees | 0.39 degrees | 10 degrees or less on a straight line | unknown, see U39 | unknown, see U40 | meets (no numeric legacy, best published) |
-| Heading RMS, turns (R18) | degrees | 5.18 degrees | 25 degrees or less in a turn | unknown, see U41 | unknown, see U42 | meets (no numeric legacy, best published) |
+| Vertical rate RMS, stable flights (R16) | ft/min | 0.18 ft/min | 250 ft/min or less for stable flights | unknown, see U32 | unknown, see U33 | meets (synthetic; no numeric legacy, best published) |
+| Vertical rate RMS, climbing or descending flights (R16) | ft/min | 30.08 ft/min | 500 ft/min or less for climbing or descending flights | unknown, see U34 | unknown, see U35 | meets (synthetic; no numeric legacy, best published) |
+| Speed RMS, straight flight (R17) | m/s | 0.33 m/s | 4 m/s or less on a straight line | unknown, see U36 | IMM filter 77 % lower than a constant-velocity Kalman filter; no absolute value | meets (synthetic; no numeric legacy, best published) |
+| Speed RMS, turns (R17) | m/s | 1.86 m/s | 8 m/s or less in a turn | unknown, see U37 | unknown, see U38 | meets (synthetic; no numeric legacy, best published) |
+| Heading RMS, straight flight (R18) | degrees | 0.39 degrees | 10 degrees or less on a straight line | unknown, see U39 | unknown, see U40 | meets (synthetic; no numeric legacy, best published) |
+| Heading RMS, turns (R18) | degrees | 5.18 degrees | 25 degrees or less in a turn | unknown, see U41 | unknown, see U42 | meets (synthetic; no numeric legacy, best published) |
 | False target density (R19) | per 100 NM2 over 720 intervals | no evidence yet | 2 per 100 NM2 over 720 intervals | unknown, see U43 | unknown, see U44 | unknown (no evidence yet) |
-| Falsely confirmed tracks near true tracks, within 9 NM (R20) | per hour | 0 per hour | 1 per hour or less within 9 NM | unknown, see U45 | unknown, see U46 | meets (no numeric legacy, best published) |
+| Falsely confirmed tracks near true tracks, within 9 NM (R20) | per hour | 0 per hour | 1 per hour or less within 9 NM | unknown, see U45 | unknown, see U46 | meets (synthetic; no numeric legacy, best published) |
 | Continuity (R21) | critical failures per hour | no evidence yet | 2.5e-05 critical failures per hour | unknown, see U47 | unknown, see U48 | unknown (no evidence yet) |
 | Spoof detection | % detected | no evidence yet | unknown, see U49 | unknown, see U50 | 95 % or more detection (NDSS 2021); false positives 0 to 1.06e-3 (LoVe 2023) | unknown (no evidence yet) |
 | Capacity | tracks per centre | no evidence yet | unknown, see U51 | ERAM: 1,900 tracks, 64 radars per centre | Target, not a published result: all 20 centres in real time on one machine (ROADMAP M9) | unknown (no evidence yet) |
