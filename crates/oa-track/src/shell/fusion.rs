@@ -317,7 +317,7 @@ impl<T, const N: usize> DerefMut for RadarStatsArray<T, N> {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FusionStats {
     pub adsb_in: u64,
-    /// Birth join (DRAFT; [`fusion_set_birth_join`]): candidates joined to a young track of
+    /// Birth join (OA-TRK-435; [`fusion_set_birth_join`]): candidates joined to a young track of
     /// another radar, and the candidates that were not, by the first test they failed.
     pub join_made: u64,
     pub join_blocked_none: u64,
@@ -1019,7 +1019,7 @@ pub struct Fusion {
     /// back to them whenever it reaches the tracker's capacity).
     keyinfo: FixedMap<u32, KeyInfo>,
     cands: Vec<Cand>,
-    /// The birth join's tables; `None` (the default) with it off ([`fusion_set_birth_join`]).
+    /// The birth join's tables; `None` with it turned off ([`fusion_set_birth_join`]).
     birth_join: Option<birth_join::JoinState>,
     next_serial: u32,
     stats: FusionStats,
@@ -1244,7 +1244,7 @@ fn fusion_new_profile(
         brute_coarse: false,
         keyinfo: FixedMap::new(KEY_TABLE_SLOTS),
         cands: Vec::with_capacity(MAX_CANDIDATES),
-        birth_join: None,
+        birth_join: Some(birth_join::join_state_new()),
         next_serial: 0,
         stats,
         network_profile,
@@ -11018,7 +11018,7 @@ mod tests {
         assert_eq!(fusion_stats(&f).code_conflict_table_full, 0);
     }
 
-    // ---- the birth join (DRAFT) ----------------------------------------------------------------
+    // ---- the birth join ----------------------------------------------------------------
 
     const JOIN_CODE: u16 = 0o4321;
 
@@ -11054,14 +11054,28 @@ mod tests {
         f.tracks.len()
     }
 
+    // REQ: OA-TRK-435
     #[test]
-    fn the_birth_join_is_off_by_default_and_costs_nothing() {
-        let f = one_aircraft((Some(JOIN_CODE), Some(JOIN_CODE)), (20_000, 20_000), false);
-        assert!(f.birth_join.is_none());
+    fn the_birth_join_is_on_by_default_and_reserves_nothing_before_the_first_radar_plot() {
+        let f = make_fusion_sites(&[SITE, SITE_EAST], 64);
+        assert!(f.birth_join.is_some());
         assert_eq!(fusion_birth_join_bytes(&f), 0);
-        assert_eq!(fusion_stats(&f).join_made, 0);
+        assert_eq!(fusion_network_owned_bytes(&f), f.stats.network_fusion_owned_bytes);
+        // ADS-B reports alone reserve nothing for it either.
+        let mut g = make_fusion_sites(&[SITE, SITE_EAST], 64);
+        fusion_adsb(&mut g, &adsb_fix(0x00AB_CDEF, 0));
+        assert_eq!(fusion_birth_join_bytes(&g), 0);
+        // Radar plots reserve the tables once.
+        let on = one_aircraft((Some(JOIN_CODE), Some(JOIN_CODE)), (20_000, 20_000), true);
+        assert!(fusion_birth_join_bytes(&on) > 0);
+        // Turned off, the tables are gone and nothing is joined.
+        let off = one_aircraft((Some(JOIN_CODE), Some(JOIN_CODE)), (20_000, 20_000), false);
+        assert!(off.birth_join.is_none());
+        assert_eq!(fusion_birth_join_bytes(&off), 0);
+        assert_eq!(fusion_stats(&off).join_made, 0);
     }
 
+    // REQ: OA-TRK-435
     #[test]
     fn one_aircraft_on_one_discrete_code_gets_one_track_with_the_join_on() {
         let off = one_aircraft((Some(JOIN_CODE), Some(JOIN_CODE)), (20_000, 20_000), false);
@@ -11072,6 +11086,7 @@ mod tests {
         assert!(fusion_birth_join_bytes(&on) > 0);
     }
 
+    // REQ: OA-TRK-435
     #[test]
     fn no_code_a_shared_code_or_two_codes_is_no_join() {
         for (codes, name) in [
@@ -11090,6 +11105,7 @@ mod tests {
         assert_eq!(fusion_stats(&f).join_made, 0);
     }
 
+    // REQ: OA-TRK-435
     #[test]
     fn a_missing_or_distant_altitude_is_no_join_whatever_the_code() {
         // A radar with no altitude makes no candidate at all, so nothing is left to join.
@@ -11103,6 +11119,7 @@ mod tests {
         assert_eq!(fusion_stats(&f).join_made, 1);
     }
 
+    // REQ: OA-TRK-435
     #[test]
     fn two_aircraft_a_scan_apart_on_one_code_each_in_one_radar_are_not_one_track_when_far() {
         // 6 km apart is outside the gate: both radars keep their own track.
@@ -11126,6 +11143,7 @@ mod tests {
         assert_eq!(live(&f), 2);
     }
 
+    // REQ: OA-TRK-435
     #[test]
     fn a_join_is_undone_by_another_discrete_code_and_its_plots_are_freed() {
         let mut f = make_fusion_sites(&[SITE, SITE_EAST], 64);
@@ -11164,19 +11182,22 @@ mod tests {
         assert!(!birth_join::join_frees(&f, key + 1, 1));
     }
 
+    // REQ: OA-TRK-435
     #[test]
     fn the_watch_table_is_bounded_and_counts_the_joins_it_could_not_watch() {
         let mut f = make_fusion_sites(&[SITE, SITE_EAST], 64);
         fusion_set_birth_join(&mut f, true);
+        birth_join::join_record(&mut f, KEY_RADAR_BASE + 999, 1, 0, JOIN_CODE);
         let cap = f.birth_join.as_ref().unwrap().joins_capacity();
+        assert!(cap >= crate::fusion_params::JOINS_MAX);
         for i in 0..(crate::fusion_params::JOINS_MAX as u32 + 10) {
             birth_join::join_record(&mut f, KEY_RADAR_BASE + i, 1, 0, JOIN_CODE);
         }
         assert_eq!(f.birth_join.as_ref().unwrap().joins_capacity(), cap);
-        assert_eq!(fusion_stats(&f).join_table_full, 10);
+        assert_eq!(fusion_stats(&f).join_table_full, 11);
         assert_eq!(
             fusion_stats(&f).join_made,
-            crate::fusion_params::JOINS_MAX as u64 + 10
+            crate::fusion_params::JOINS_MAX as u64 + 11
         );
     }
 }

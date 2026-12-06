@@ -1424,6 +1424,7 @@ fn a_plot_with_no_live_track_at_all_is_counted_apart_from_one_with_no_track_near
     );
 }
 
+// REQ: OA-TRK-435
 #[test]
 fn a_raised_radars_split_flag_undoes_a_join_of_the_track_and_frees_the_joined_radars_plots() {
     let mut f = fusion();

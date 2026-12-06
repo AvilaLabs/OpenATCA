@@ -1,6 +1,6 @@
-//! The birth join: a candidate of one radar joins a young track of another radar when the
-//! evidence is that they are one aircraft (DRAFT, pending approval of the amended OA-TRK-323; off
-//! unless [`fusion_set_birth_join`] turns it on).
+//! The birth join (OA-TRK-435): a candidate of one radar joins a young track of another radar when
+//! the evidence is that they are one aircraft. On by default; [`fusion_set_birth_join`] turns it
+//! off.
 //!
 //! At start-up every radar that sees a lone aircraft makes a track of its own, and the ambiguity
 //! hold then starves them of plots. A candidate that is about to be confirmed joins the young
@@ -54,7 +54,8 @@ struct JoinPlot {
     radar: u16,
 }
 
-/// The birth join's tables, all allocated when it is turned on.
+/// The birth join's tables. Empty until the first radar plot (joins) or the first radar plot of a
+/// bucket (plots), so a run with no radar plots allocates nothing for them.
 pub(super) struct JoinState {
     joins: Vec<JoinRec>,
     plots: Vec<JoinPlot>,
@@ -74,8 +75,8 @@ impl JoinState {
 
 pub(super) fn join_state_new() -> JoinState {
     JoinState {
-        joins: Vec::with_capacity(JOINS_MAX),
-        plots: Vec::with_capacity(JOIN_PLOTS_MAX),
+        joins: Vec::new(),
+        plots: Vec::new(),
         next: 0,
         lost_until_ns: i64::MIN,
     }
@@ -89,8 +90,9 @@ pub fn fusion_birth_join_bytes(f: &Fusion) -> usize {
     })
 }
 
-/// Turns the birth join on or off. Off, the tables are dropped and the fusion is as it was
-/// without it; every call starts new tables.
+/// Turns the birth join on or off (it starts on). Off, the tables are dropped and the fusion is as
+/// it was without it; every call starts new, empty tables, which reserve their memory at the first
+/// radar plot.
 pub fn fusion_set_birth_join(f: &mut Fusion, on: bool) {
     f.birth_join = on.then(join_state_new);
     f.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(f);
@@ -184,6 +186,9 @@ pub(super) fn join_note_plots(f: &mut Fusion, radar: usize, plots: &[RadarPlot])
     let Some(st) = f.birth_join.as_mut() else {
         return;
     };
+    if !plots.is_empty() && st.plots.capacity() == 0 {
+        st.plots.reserve_exact(JOIN_PLOTS_MAX);
+    }
     for p in plots {
         let Ok(c) = plot_convert(&g, &s, p, &NO_BIAS, None, NO_ADDR) else {
             continue;
@@ -457,6 +462,9 @@ pub(super) fn join_record(f: &mut Fusion, key: u32, radar: usize, at_ns: i64, co
     let Some(st) = f.birth_join.as_mut() else {
         return;
     };
+    if st.joins.capacity() == 0 {
+        st.joins.reserve_exact(JOINS_MAX);
+    }
     st.joins
         .retain(|j| at_ns.saturating_sub(j.at_ns) <= 2 * JOIN_UNDO_NS);
     if st.joins.len() >= JOINS_MAX {

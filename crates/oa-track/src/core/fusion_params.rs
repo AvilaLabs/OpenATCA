@@ -84,7 +84,7 @@ pub const CAND_ALT_SLACK_FT: f64 = 300.0;
 /// Limit: candidates alive at once, 16,384.
 pub const MAX_CANDIDATES: usize = 16_384;
 
-// ---- Birth join (DRAFT, off unless `fusion_set_birth_join`) ----------------------------------
+// ---- Birth join (OA-TRK-435, on unless `fusion_set_birth_join` turns it off) ----------------------------------
 
 /// A candidate joins a young track of another radar only inside this chi-square (2 degrees of
 /// freedom) of their forecast positions, with the radars' bias variances added.
