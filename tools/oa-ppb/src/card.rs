@@ -64,12 +64,20 @@ pub fn figures(r: &ScoreReport) -> Vec<(&'static str, String)> {
         ("position median m", format!("{:.1}", r.error_m.p50)),
         ("position p95 m", format!("{:.1}", r.error_m.p95)),
         (
-            "update probability, share of flights meeting the limit",
-            format!("{:.4}", r.pu_meeting),
+            "update probability 5 NM (6 s), share of flights meeting the limit",
+            format!("{:.4}", r.pu[0].meeting),
         ),
         (
-            "update probability, lowest flight",
-            format!("{:.4}", r.pu_min),
+            "update probability 5 NM (6 s), lowest flight",
+            format!("{:.4}", r.pu[0].pu_min),
+        ),
+        (
+            "update probability 3 NM (5 s), share of flights meeting the limit",
+            format!("{:.4}", r.pu[1].meeting),
+        ),
+        (
+            "update probability 3 NM (5 s), lowest flight",
+            format!("{:.4}", r.pu[1].pu_min),
         ),
         ("swaps, strong, 12 s or less", r.swaps_near.to_string()),
         ("swaps, strong, longer", r.swaps_far.to_string()),
