@@ -681,47 +681,74 @@ fn summarize(
         if let Some(f0) = vis.first() {
             firsts.push((first.t - f0.t) as f64 / 1e9);
         }
-        let mut last_tracked: Option<i64> = None;
-        let mut any_gap = false;
-        for s in &vis {
-            if s.primary.is_some() {
-                if let Some(l) = last_tracked {
-                    let gap = s.t - l;
-                    if gap > p.gap_ns {
-                        rep.gaps_over += 1;
-                        any_gap = true;
-                        gaps.push(gap as f64 / 1e9);
-                        if rep.gap_examples.len() < EXAMPLES {
-                            rep.gap_examples.push(Example {
-                                time_ns: l,
-                                text: format!(
-                                    "{}: aircraft {} (code {}) untracked {} s",
-                                    format_utc(l),
-                                    hex(tr.icao),
-                                    code_text(
-                                        truth_at(tr, l, p.bracket_ns).map_or(NONE_CODE, |q| q.code)
-                                    ),
-                                    gap / NS
-                                ),
-                            });
-                        }
-                    }
-                }
-                last_tracked = Some(s.t);
-            }
-        }
+        let any_gap = continuity(tr, v, p, rep, &mut gaps);
         rep.aircraft_with_gap += usize::from(any_gap);
-        if let (Some(l), Some(end)) = (last_tracked, vis.last()) {
-            if end.t - l > p.gap_ns {
-                rep.lost_for_good += 1;
-            }
-        }
     }
     rep.first_track_s = pct(firsts);
     rep.gap_s = pct(gaps);
     key_summary(ix, p, &acc.keys, rep);
     ref_summary(p, &acc.ref_pts, rep);
     flag_summary(ix, run, &acc.keys, rep);
+}
+
+/// Gaps in the tracking of one aircraft. A stretch of scoring times is unbroken while the aircraft
+/// is scored at each (no hole in the ADS-B reports, on the ground or out of sight of the radars
+/// ends it); a gap is a tracked time and the next tracked time of one stretch more than
+/// `gap_ns` apart, and a stretch that ends more than `gap_ns` after its last tracked time is lost.
+/// Returns whether the aircraft had a gap.
+fn continuity(
+    tr: &Truth,
+    v: &[Sample],
+    p: &ScoreParams,
+    rep: &mut ScoreReport,
+    gaps: &mut Vec<f64>,
+) -> bool {
+    let mut any_gap = false;
+    let mut last_tracked: Option<i64> = None;
+    let mut last_seen: i64 = 0;
+    let mut prev_t: Option<i64> = None;
+    let end_stretch = |last_tracked: &mut Option<i64>, last_seen: i64, rep: &mut ScoreReport| {
+        if last_tracked.is_some_and(|l| last_seen - l > p.gap_ns) {
+            rep.lost_for_good += 1;
+        }
+        *last_tracked = None;
+    };
+    for s in v {
+        if prev_t.is_some_and(|pt| s.t - pt > 2 * p.step_ns) || !s.visible {
+            end_stretch(&mut last_tracked, last_seen, rep);
+        }
+        prev_t = Some(s.t);
+        if !s.visible {
+            continue;
+        }
+        last_seen = s.t;
+        if s.primary.is_none() {
+            continue;
+        }
+        if let Some(l) = last_tracked {
+            let gap = s.t - l;
+            if gap > p.gap_ns {
+                rep.gaps_over += 1;
+                any_gap = true;
+                gaps.push(gap as f64 / 1e9);
+                if rep.gap_examples.len() < EXAMPLES {
+                    rep.gap_examples.push(Example {
+                        time_ns: l,
+                        text: format!(
+                            "{}: aircraft {} (code {}) untracked {} s",
+                            format_utc(l),
+                            hex(tr.icao),
+                            code_text(truth_at(tr, l, p.bracket_ns).map_or(NONE_CODE, |q| q.code)),
+                            gap / NS
+                        ),
+                    });
+                }
+            }
+        }
+        last_tracked = Some(s.t);
+    }
+    end_stretch(&mut last_tracked, last_seen, rep);
+    any_gap
 }
 
 fn key_summary(
@@ -1221,5 +1248,90 @@ mod speed_tests {
         assert!((v - 25.0).abs() < 1e-6, "{v}");
         // Outside the track nothing is known.
         assert!(speed_mps(&mk(25.0), 200 * NS, b).is_none());
+    }
+}
+
+#[cfg(test)]
+mod continuity_tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+    use super::*;
+
+    fn sample(t_s: i64, visible: bool, tracked: bool) -> Sample {
+        Sample {
+            t: t_s * NS,
+            visible,
+            primary: tracked.then_some((1, 0.0, None)),
+            dups: 0,
+        }
+    }
+
+    fn run(v: &[Sample]) -> (usize, usize, Vec<f64>, bool) {
+        let tr = Truth {
+            icao: 7,
+            pts: Vec::new(),
+        };
+        let mut rep = ScoreReport::default();
+        let mut gaps = Vec::new();
+        let any = continuity(&tr, v, &DEFAULT_SCORE, &mut rep, &mut gaps);
+        (rep.gaps_over, rep.lost_for_good, gaps, any)
+    }
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn a_gap_is_more_than_36_s_between_tracked_times_of_one_stretch() {
+        // Tracked at 0 s and 36 s: 36 s is not over the limit. 42 s is.
+        let at = |gap: i64| {
+            let mut v = vec![sample(0, true, true)];
+            let mut t = 6;
+            while t < gap {
+                v.push(sample(t, true, false));
+                t += 6;
+            }
+            v.push(sample(gap, true, true));
+            run(&v)
+        };
+        assert_eq!(at(36), (0, 0, vec![], false));
+        assert_eq!(at(42), (1, 0, vec![42.0], true));
+        assert_eq!(at(24).0, 0);
+    }
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn a_time_out_of_sight_or_a_hole_in_the_reports_ends_the_stretch() {
+        // Tracked, then out of sight for two minutes, then tracked: not a gap.
+        let mut v = vec![sample(0, true, true), sample(6, true, true)];
+        for t in (12..=120).step_by(6) {
+            v.push(sample(t, false, false));
+        }
+        v.push(sample(126, true, true));
+        assert_eq!(run(&v), (0, 0, vec![], false));
+        // A hole of more than two steps between samples does the same.
+        let v = vec![sample(0, true, true), sample(18, true, true)];
+        assert_eq!(run(&v).0, 0);
+        let v = vec![sample(0, true, true), sample(200, true, true)];
+        assert_eq!(run(&v), (0, 0, vec![], false));
+    }
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn a_stretch_that_ends_untracked_for_over_36_s_is_lost() {
+        let mut v = vec![sample(0, true, true)];
+        for t in (6..=42).step_by(6) {
+            v.push(sample(t, true, false));
+        }
+        assert_eq!(run(&v), (0, 1, vec![], false));
+        // Seen untracked for exactly 36 s after its last track: not lost.
+        let mut v = vec![sample(0, true, true)];
+        for t in (6..=36).step_by(6) {
+            v.push(sample(t, true, false));
+        }
+        assert_eq!(run(&v).1, 0);
+        // Never tracked: nothing to lose.
+        assert_eq!(run(&[sample(0, true, false), sample(6, true, false)]).1, 0);
     }
 }

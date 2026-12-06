@@ -908,6 +908,8 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
 - **OA-PPB-009** The measurement run uses the network fusion with registration off, the plots of
   every radar (not the ADS-B sensor) in time order a second at a time, and the ADS-B reports only
   when asked. It scores position error (median, 95th and 99th percentile, per radar by the plot a
-  row's newest measurement came from), gaps over 36 s, duplicates, swaps, tracks with no aircraft or
+  row's newest measurement came from), gaps over 36 s between tracked times of one unbroken stretch of
+  scoring times (a hole in the ADS-B reports, time on the ground or out of sight of the radars ends
+  a stretch), duplicates, swaps, tracks with no aircraft or
   STARS track point, radar-only traffic from the STARS track points and the rows carrying the
   radars-split and code-conflict flags. The report quotes no row of the file.
