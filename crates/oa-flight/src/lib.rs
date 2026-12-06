@@ -29,6 +29,8 @@
 //!   applied quietly. A second plan for one flight, and one aircraft address or flight key claimed
 //!   by two live flights, are listed as [`Conflict`]s. A flight leaves the table only through
 //!   [`flights_remove`] or [`flights_sweep`], each of which writes a [`Removal`] first.
+//! * A point-out between two positions is not part of the record: it never changes the owner,
+//!   the handoff or a stamp. [`PointOutBook`] holds the open ones beside the table.
 //! * Memory is fixed at [`flights_new`]: flights, three hash indexes and three bounded logs. A
 //!   full table refuses new flights (it never evicts); a full log counts what it could not
 //!   list; the counts stay exact.
@@ -56,6 +58,7 @@ extern crate alloc;
 mod apply;
 mod beacon;
 mod index;
+mod pointout;
 mod table;
 pub mod trajectory;
 mod types;
@@ -65,6 +68,11 @@ pub use beacon::{
     bank_assign, bank_check, bank_code_of, bank_held, bank_parse, bank_release, bank_size,
     bank_sync, bank_synthetic, code_is_discrete, code_is_reserved, BankError, BankRefusal,
     BankStats, CodeBank, CODE_MAX, MAX_RANGES, RESERVED_RANGES, SYNTHETIC_BANK,
+};
+pub use pointout::{
+    po_approve, po_cancel, po_check, po_len, po_new, po_next_expired, po_open, po_refuse,
+    po_request, PoEvent, PoRefusal, PoState, PoSubject, PoTransition, PointOut, PointOutBook,
+    PO_CAPACITY, PO_TIMEOUT_MS,
 };
 pub use table::{
     flight_get, flight_index_cells, flight_is_flying, flight_is_live, flight_key_index_cells,
