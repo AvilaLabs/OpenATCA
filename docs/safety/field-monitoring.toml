@@ -1,0 +1,535 @@
+# Field monitoring targets, one entry per hazard of docs/safety/hazard-log.json (PROGRAM_SAFETY_PLAN.md,
+# section 10, row w5-06). Read by .github/scripts/field_monitoring.py, which checks that every hazard
+# has an entry and that every counter named here exists in the code, and writes
+# docs/safety/FIELD_MONITORING.md.
+#
+# An indicator is a counter or report the code already has. Its target says what reading raises an
+# alarm. `basis` is where the target comes from:
+#   requirement  a requirement (`source` names it) sets the reading or the reaction;
+#   measured     a measured baseline (`source` names the run);
+#   ours         ours, unsourced: `why` says why there is no source and `next` the step that gives one.
+# No figure is given that has no basis. Where the reading that matters has no counter, the hazard has
+# `gap` entries: `no indicator yet`, the smallest counter that would give one, and the hazard-log open
+# item (a HOLE, revisit: true) that tracks it. No counter is built by this file.
+#
+# kind: field = `pub <name>:` in `file`; fn = `fn <name>` in `file`; variant = an enum variant named
+# `<name>` in `file`. `lands_with` marks a counter on a branch that has not landed; the check skips
+# it and says so, until the entry is edited to drop the mark.
+
+[[hazard]]
+id = "HZ-AIRSPACE-001"
+  [[hazard.indicator]]
+  means = "A loaded adaptation set differs from the issued one or from the one on disk."
+  names = ["loaded_adaptation_sha256", "disk_adaptation_sha256"]
+  kind = "field"
+  file = "crates/oa-techops/src/lib.rs"
+  target = "The two digests equal the issued digest in every processor report; any difference is an alarm."
+  basis = "ours"
+  why = "PROGRAM_SAFETY_PLAN.md section 9 states the check, and checking every processor on facility hardware is deployment work not yet done, so no requirement or baseline sets the reading."
+  next = "Fix the reading when the first facility processors report: every report equals the issued digest."
+  [[hazard.indicator]]
+  means = "Airspace areas and charts the floors could not use."
+  names = ["areas_refused", "chart_absent", "blocks_misaligned"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/msaw_provider/floors.rs"
+  target = "Rate per hour alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No in-service baseline exists; the system has not run in service."
+  next = "Record the first quarter of reports, then set the figure and replace this text."
+
+[[hazard]]
+id = "HZ-ARCHIVE-001"
+  [[hazard.indicator]]
+  means = "A truncated or damaged compressed file, and refused frames, in a replayed archive."
+  names = ["gzip", "errors", "errors_unlisted"]
+  kind = "field"
+  file = "crates/oa-feed/src/shell/replay.rs"
+  target = "Any entry in `gzip`, or any `errors_unlisted`, is an alarm: the archive is not presented as complete."
+  basis = "ours"
+  why = "No requirement states a count; the reports exist, and zero damaged files is the only reading that lets an archive be called complete."
+  next = "Confirm with the first archives replayed in service; relax only with a reason recorded."
+  [[hazard.gap]]
+  missing = "Members of an archive that are missing or repeated while the stream still decodes."
+  counter = "members_expected_vs_read"
+  counts = "Members the archive's own index lists against members read, as one number per archive."
+  hole = "FIELD-MON-ARCHIVE-MEMBERS"
+
+[[hazard]]
+id = "HZ-CA-001"
+  [[hazard.indicator]]
+  means = "Conflict alert work left undone or inputs lost: the net reads degraded."
+  names = ["out_of_order", "rows_over_capacity", "tracks_unscanned", "candidates_dropped", "not_evaluated", "eval_failed", "suppressions_dropped", "rows_bad"]
+  kind = "field"
+  file = "crates/oa-ca/src/types.rs"
+  target = "Any shortfall in a cycle degrades the net and is published as degraded; the alarm is the published state."
+  basis = "requirement"
+  source = "OA-CA-010, OA-CA-011, OA-CA-014"
+  [[hazard.indicator]]
+  means = "Fixed tables of the console near or at capacity, including the alert tables."
+  names = ["warnings", "fulls"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/fill_monitor.rs"
+  target = "A table warns at 80 % of its capacity and clears below 70 %; a full table is its own state."
+  basis = "requirement"
+  source = "OA-REG-083 (the 80 % and 70 % are Avila Labs' own choice; no FAA source gives them)"
+  [[hazard.indicator]]
+  means = "Alerts that open on brief or borderline geometry, flicker, or open late: each closed alert's life and time to loss at its first cycle."
+  names = ["start_ns", "end_ns", "ttl_first_s", "loss_ns", "presented_ns"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/ca_onset.rs"
+  target = "Rate of alerts shorter than a limit, and of alerts first seen inside a time to loss, alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "The ledger measures what each candidate presentation rule would do on recorded traffic and no nuisance-alert rate has been measured on it (hazard-log open item WORKLOAD-ALERT-ONSET)."
+  next = "Run the ledger over the first field quarter and set both figures from it."
+
+[[hazard]]
+id = "HZ-COORDINATION-001"
+  [[hazard.indicator]]
+  means = "Coordination messages refused at the flight driver: wrong source, order, time or unknown flight."
+  names = ["adapter_refusals", "source_mismatch_refusals", "event_order_refusals", "invalid_timestamps", "future_snapshot_refusals", "unknown_flight_queries", "owner_change_requires_take"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/flight.rs"
+  target = "Rate per hour alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No in-service baseline exists; the system has not run in service."
+  next = "Record the first quarter of reports, then set the figure."
+  [[hazard.indicator]]
+  means = "Handoffs that failed, were retracted, or left a flight with conflicting state."
+  names = ["handoffs_failed", "handoffs_retracted", "conflicts", "conflicts_unlisted"]
+  kind = "field"
+  file = "crates/oa-flight/src/types.rs"
+  target = "Any `conflicts_unlisted` is an alarm (a conflict that was counted and not recorded); the others against the first field quarter."
+  basis = "ours"
+  why = "No requirement states a count, and there is no in-service baseline."
+  next = "Set the figures from the first quarter of reports."
+  [[hazard.gap]]
+  missing = "A peer facility's picture differing from ours after a handoff or coordination message."
+  counter = "coordination_peer_state_differs"
+  counts = "Coordination exchanges whose acknowledged state differs from the state we sent, one count per exchange."
+  hole = "FIELD-MON-COORDINATION-PEER"
+
+[[hazard]]
+id = "HZ-CUTOVER-001"
+  [[hazard.indicator]]
+  means = "Differences between the legacy and the candidate output in a reconcile, and whether the candidate is ready."
+  names = ["differences", "diffs", "ready"]
+  kind = "field"
+  file = "crates/oa-migration-switch/src/lib.rs"
+  target = "A flip needs `ready`, and any difference reported after a flip is an alarm."
+  basis = "requirement"
+  source = "OA-AUDIT-005, OA-AUDIT-014 (the flip is authorised on evidence and recorded)"
+  [[hazard.indicator]]
+  means = "Records in one stream and not the other, differing pairs, and families with incomplete coverage in the shadow comparison."
+  names = ["legacy_only", "candidate_only", "different_pairs", "coverage_incomplete_families", "out_of_order_side_families"]
+  kind = "field"
+  file = "crates/oa-migration-shadow/src/lib.rs"
+  target = "Zero in the window that supports a flip; any other value is shown to the reviewer with the flip decision."
+  basis = "requirement"
+  source = "OA-MIG-401 (the comparator refuses partial, missing, stale, duplicate, out-of-order or gapped evidence)"
+
+[[hazard]]
+id = "HZ-DISPLAY-001"
+  [[hazard.indicator]]
+  means = "Safety banner and frame state the display could not show completely or in time."
+  names = ["frozen", "record_incomplete", "time_inconsistent", "banner_hidden", "targets_under_banner", "text_clipped", "not_provided"]
+  kind = "field"
+  file = "crates/oa-display/src/core/safety.rs"
+  target = "Any `banner_hidden`, `targets_under_banner` or `frozen` frame is an alarm; the others against the first field quarter."
+  basis = "ours"
+  why = "No requirement states a count; a hidden banner or a frozen frame is the hazard itself, so zero is the reading for those."
+  next = "Set the other figures from the first quarter of reports."
+  [[hazard.indicator]]
+  means = "Data blocks whose text rows overlap, and tracks the picture refused or could not place."
+  names = ["block_row_overlaps"]
+  kind = "fn"
+  file = "crates/oa-display/src/core/traffic.rs"
+  target = "Reported per frame in the replay tool; the figure for service is not set."
+  basis = "requirement"
+  source = "OA-DSP-106 (the count is required; no limit is)"
+  [[hazard.indicator]]
+  means = "Traffic the display refused, found malformed or inconsistent, or could not project."
+  names = ["refused", "malformed", "inconsistent", "invalid_position", "unprojectable", "off_screen"]
+  kind = "field"
+  file = "crates/oa-display/src/core/traffic.rs"
+  target = "Any `malformed`, `inconsistent`, `invalid_position` or `unprojectable` is an alarm; `refused` and `off_screen` against the first field quarter."
+  basis = "ours"
+  why = "No requirement states a count; a track the display cannot draw is the hazard itself."
+  next = "Set the figures for `refused` and `off_screen` from the first quarter of reports."
+
+[[hazard]]
+id = "HZ-DISPLAY-002"
+  [[hazard.indicator]]
+  means = "Text cut by a frame too small for it, and a legend cut."
+  names = ["text_clipped"]
+  kind = "field"
+  file = "crates/oa-display/src/core/safety.rs"
+  target = "Any clipped text on the safety banner is an alarm."
+  basis = "ours"
+  why = "No requirement states a count; clipped safety text is the hazard's own cause, so zero is the reading."
+  next = "Confirm on the first facility display."
+  [[hazard.indicator]]
+  means = "The scene legend cut off."
+  names = ["legend_cut"]
+  kind = "field"
+  file = "crates/oa-display/src/core/scene.rs"
+  target = "Any cut legend is an alarm."
+  basis = "requirement"
+  source = "OA-DSP-034"
+  [[hazard.gap]]
+  missing = "Text too small or too dim for the viewing distance."
+  counter = "text_below_floor_frames"
+  counts = "Frames drawn with any text row under the configured minimum height in pixels, or under the configured contrast, one count per frame."
+  hole = "FIELD-MON-DISPLAY-LEGIBILITY"
+
+[[hazard]]
+id = "HZ-ENTRY-001"
+  [[hazard.indicator]]
+  means = "Every controller entry accepted, refused, expired or undone, in the durable audit chain."
+  names = ["Refused", "Expired", "Undone"]
+  kind = "variant"
+  file = "tools/oa-regional-session/src/entry_audit.rs"
+  target = "Refusals, expiries and undos per shift alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No in-service baseline exists; per-person sign-on is later work, so entries name the unit."
+  next = "Count the audit chain's entries by result over the first quarter and set the figure."
+  [[hazard.indicator]]
+  means = "Entries the flight state refused, removals it blocked, and refusals not listed."
+  names = ["refused", "removals_blocked", "refusals_unlisted"]
+  kind = "field"
+  file = "crates/oa-flight/src/types.rs"
+  target = "Any `refusals_unlisted` is an alarm (a refusal that was counted and not recorded); the others against the first field quarter."
+  basis = "ours"
+  why = "No requirement states a count, and there is no in-service baseline."
+  next = "Set the figures from the first quarter of reports."
+
+[[hazard]]
+id = "HZ-EVIDENCE-001"
+  [[hazard.indicator]]
+  means = "Telemetry a processor lost, and the digests of the release, firmware, running image and adaptation it reports."
+  names = ["telemetry_loss_events", "release_manifest_sha256", "running_image_sha256"]
+  kind = "field"
+  file = "crates/oa-techops/src/lib.rs"
+  target = "Any telemetry loss event, or an image digest that is not the release's, is an alarm and is listed in the evidence package."
+  basis = "ours"
+  why = "No requirement states the reading; an evidence package with a gap is the hazard itself."
+  next = "Confirm against the first release shipped with evidence."
+  [[hazard.indicator]]
+  means = "Records the quarantine queue held, and manual events lost because the queue was full."
+  names = ["queue_full_manual_events", "acknowledged", "queued"]
+  kind = "field"
+  file = "crates/oa-quarantine/src/lib.rs"
+  target = "Any `queue_full_manual_events` is an alarm."
+  basis = "requirement"
+  source = "OA-REG-083 (a full table is its own state and is reported)"
+
+[[hazard]]
+id = "HZ-FEED-001"
+  [[hazard.indicator]]
+  means = "Frames missing, repeated, regressed or rejected on a feed, and its latency."
+  names = ["gaps", "missing", "duplicates", "regressions", "rejects", "lat_max_ms", "last_message_recv_ns"]
+  kind = "field"
+  file = "crates/oa-feed/src/core/health.rs"
+  target = "Age of `last_message_recv_ns`, and the rates of the others, alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No requirement states a staleness limit or a rate for a feed, and there is no in-service baseline."
+  next = "Set the age limit and the rates from the first quarter of feed reports."
+  [[hazard.indicator]]
+  means = "STDDS records with errors, dropped errors and unknown content."
+  names = ["records_with_errors", "errors_dropped", "unknown", "unknown_overflow", "status_dropped"]
+  kind = "field"
+  file = "crates/oa-stdds/src/stats.rs"
+  target = "Any `errors_dropped` or `unknown_overflow` is an alarm (a loss not listed); the others against the first field quarter."
+  basis = "ours"
+  why = "No requirement states a count."
+  next = "Set the figures from the first quarter of reports."
+
+[[hazard]]
+id = "HZ-FLIGHTDATA-001"
+  [[hazard.indicator]]
+  means = "Flight rows the adapter could not give a status, owner or complete handoff to."
+  names = ["no_status", "owner_unknown", "handoff_incomplete", "handoff_unknown_unit", "doubt_rows"]
+  kind = "field"
+  file = "crates/oa-flight-sfdps/src/adapter.rs"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No in-service baseline exists; the system has not run in service."
+  next = "Record the first quarter of reports, then set the figures."
+  [[hazard.indicator]]
+  means = "Trajectory evidence from another reporting centre, flight or time than the one asked for."
+  names = ["foreign_gufi", "foreign_aircraft_address", "foreign_reporting_centre", "future_source", "invalid_identity", "duplicates", "conflicts"]
+  kind = "field"
+  file = "crates/oa-flight/src/trajectory.rs"
+  target = "Any `invalid_identity` or `conflicts` is an alarm; the others against the first field quarter."
+  basis = "ours"
+  why = "No requirement states a count."
+  next = "Set the figures from the first quarter of reports."
+  [[hazard.indicator]]
+  means = "TFMS messages rejected or with unknown words, units or paths."
+  names = ["rejects", "field_errors", "unknown_words", "unknown_units", "unknown_paths"]
+  kind = "field"
+  file = "crates/oa-tfms/src/stats.rs"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No in-service baseline exists."
+  next = "Set the figures from the first quarter of reports."
+
+[[hazard]]
+id = "HZ-FLIGHTOPS-001"
+  [[hazard.indicator]]
+  means = "Flight updates refused, conflicting, or applied unchanged, and handoffs implicit or retracted."
+  names = ["refused", "conflicts", "conflicts_unlisted", "handoffs_implicit", "handoffs_retracted", "handoffs_failed", "lag_raised"]
+  kind = "field"
+  file = "crates/oa-flight/src/types.rs"
+  target = "Any `conflicts_unlisted` is an alarm; the others against the first field quarter."
+  basis = "ours"
+  why = "No requirement states a count, and there is no in-service baseline."
+  next = "Set the figures from the first quarter of reports."
+  [[hazard.indicator]]
+  means = "Predicted routes or times offered for another flight than the one named."
+  names = ["foreign_gufi", "invalid_time_order", "over_capacity_unexamined"]
+  kind = "field"
+  file = "crates/oa-flight/src/trajectory.rs"
+  target = "Any `over_capacity_unexamined` is an alarm (evidence left unexamined); the others against the first field quarter."
+  basis = "ours"
+  why = "No requirement states a count."
+  next = "Set the figures from the first quarter of reports."
+
+[[hazard]]
+id = "HZ-GEOMETRY-001"
+  [[hazard.indicator]]
+  means = "Conversions and covariances the tracker refused or could not represent."
+  names = ["numerical_refused", "rows_unrepresentable", "nan_covariance"]
+  kind = "field"
+  file = "crates/oa-track-core/src/types.rs"
+  target = "Any nonzero value is an alarm: a numeric result that is not representable is refused and counted, never accepted."
+  basis = "requirement"
+  source = "OA-TRK-312, OA-TRK-345"
+  [[hazard.indicator]]
+  means = "Scans the bounded first-track scan and its exact check disagreed on."
+  names = ["tracker_shadow_check_counts"]
+  kind = "fn"
+  file = "crates/oa-track-core/src/tracker.rs"
+  target = "The second number of the pair is always 0; any other value is an alarm."
+  basis = "requirement"
+  source = "the function's own documentation (\"The second is always 0\")"
+  [[hazard.gap]]
+  missing = "A coordinate, distance or projection accepted with an incorrect result, which no refusal counter sees."
+  counter = "geometry_cross_check_disagree"
+  counts = "Results that differ between the primary computation and an independent one (the dissimilar-thread proposal of PROGRAM_SAFETY_PLAN.md), one count per result."
+  hole = "FIELD-MON-GEOMETRY-CROSS-CHECK"
+
+[[hazard]]
+id = "HZ-MSAW-001"
+  [[hazard.indicator]]
+  means = "Altitude, coverage and altimeter evidence the net lacked: the net reads degraded."
+  names = ["alt_missing", "alt_stale", "alt_loss", "protection_lost", "protection_lost_open", "no_coverage", "qnh_missing", "rows_over_capacity", "over_budget", "wide_degrade", "rows_lost_upstream"]
+  kind = "field"
+  file = "crates/oa-msaw/src/types.rs"
+  target = "Any of these in a cycle degrades the net and is published as degraded; the alarm is the published state, and `protection_lost_open` (an alert held open without altitude) is an alarm in itself."
+  basis = "requirement"
+  source = "OA-MSAW-003, OA-MSAW-004, OA-MSAW-017, OA-MSAW-044, OA-MSAW-045"
+  [[hazard.indicator]]
+  means = "Terrain warning episodes: alerts opened and track cycles below the floor."
+  names = ["opened", "violations", "suppressed"]
+  kind = "field"
+  file = "crates/oa-msaw/src/types.rs"
+  target = "Episodes per month reviewed against the incident reports of the same period; no figure yet."
+  basis = "ours"
+  why = "There is no in-service baseline, and what counts as an expected number of episodes depends on the facility's traffic."
+  next = "Review the first quarter's episodes against the facility's own terrain and approach record, then set the figure."
+
+[[hazard]]
+id = "HZ-NET-STATE-001"
+  [[hazard.indicator]]
+  means = "Nets and feeds the banner shows, hidden banner lines, and targets drawn under the banner."
+  names = ["nets_shown", "feeds_shown", "banner_hidden", "targets_under_banner", "record_incomplete", "not_provided"]
+  kind = "field"
+  file = "crates/oa-display/src/core/safety.rs"
+  target = "A frame in which a net is degraded or unavailable and `banner_hidden` is nonzero is an alarm."
+  basis = "requirement"
+  source = "OA-CA-011 (each cycle publishes the net's state; the display must show it)"
+  [[hazard.indicator]]
+  means = "Rows the safety nets did not receive, and warnings the session raised."
+  names = ["ca_input_short", "ca_work_short", "msaw_over_budget", "msaw_open_table_refused", "warnings"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/scale_run.rs"
+  target = "Any nonzero value means a net ran degraded in that run and is shown on the scope."
+  basis = "requirement"
+  source = "OA-CA-011, OA-MSAW-017"
+
+[[hazard]]
+id = "HZ-STRUCTURED-INPUT-001"
+  [[hazard.indicator]]
+  means = "METARs refused, and altimeter settings that disagree with the raw text or are missing."
+  names = ["refused", "altim_disagree", "altim_missing", "altim_no_raw"]
+  kind = "field"
+  file = "crates/oa-awc/src/metar.rs"
+  target = "Rates per day alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No requirement states a count, and there is no in-service baseline."
+  next = "Set the figures from the first quarter of reports."
+  [[hazard.indicator]]
+  means = "IWXXM constructs the decoder did not support or refused."
+  names = ["unsupported_constructs", "refused_constructs"]
+  kind = "field"
+  file = "crates/oa-iwxxm/src/decode.rs"
+  target = "Any `refused_constructs` is an alarm; `unsupported_constructs` against the first field quarter."
+  basis = "ours"
+  why = "No requirement states a count."
+  next = "Set the figure from the first quarter of reports."
+  [[hazard.indicator]]
+  means = "Fields and values a surveillance trace decoder did not know, and overflow of that record."
+  names = ["unknown_fields", "unknown_values", "unknown_overflow"]
+  kind = "field"
+  file = "crates/oa-adsb/src/lib.rs"
+  target = "Any `unknown_overflow` is an alarm (a loss not listed); the others against the first field quarter."
+  basis = "ours"
+  why = "No requirement states a count."
+  next = "Set the figures from the first quarter of reports."
+
+[[hazard]]
+id = "HZ-SURV-ASSOC-001"
+  [[hazard.indicator]]
+  means = "Radar plots refused a track as farther than an aircraft can fly since its last update, outside the gate of a track that had coasted, on another discrete code, or on a track that had refused its jumps; and plots dropped for a key that ended in their bucket."
+  names = ["pairs_refused_speed", "pairs_refused_coast", "pairs_refused_code", "pairs_refused_latched", "plots_stale_key"]
+  kind = "field"
+  file = "crates/oa-track/src/shell/fusion.rs"
+  lands_with = "wip/no-hop-2"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "The offline card measures wandering keys and swaps on four recordings, which are not service traffic, and no in-service baseline exists."
+  next = "Record the five counters over the first field quarter and set the figures; revisit the thresholds with recordings not used to set them (hazard-log open item NOHOP-THRESHOLDS-UNVALIDATED)."
+  [[hazard.indicator]]
+  means = "Plots the tracker found too far to be the same object, and tracks it re-anchored."
+  names = ["jump_rejected", "resyncs"]
+  kind = "field"
+  file = "crates/oa-track-core/src/types.rs"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "requirement"
+  source = "OA-TRK-313, OA-TRK-346 (a jump is counted and leaves the filter unchanged; no rate is set)"
+  [[hazard.indicator]]
+  means = "Hard-keyed plots the track did not match, radars disagreeing on a code, and radar tracks retired or blocked by address adoption."
+  names = ["hard_mismatch", "radar_disagree", "code_conflict_onsets", "adopt_retired", "adopt_retire_refused", "adopt_blocked"]
+  kind = "field"
+  file = "crates/oa-track/src/shell/fusion.rs"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "OA-TRK-429 and OA-TRK-443 define the counters and set no rate, and no in-service baseline exists."
+  next = "Set the figures from the first quarter of reports."
+
+[[hazard]]
+id = "HZ-SURV-INPUT-001"
+  [[hazard.indicator]]
+  means = "Radar records the decoder refused: unknown source, missing position or time, out of range, outside the window, unusable code or altitude."
+  names = ["unknown_source", "missing_position", "missing_time", "out_of_range", "outside_window", "mode_a_unusable", "altitude_unusable"]
+  kind = "field"
+  file = "crates/oa-track/src/core/cat048.rs"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No requirement states a rate, and there is no in-service baseline."
+  next = "Set the figures from the first quarter of reports."
+  [[hazard.indicator]]
+  means = "Malformed radar blocks and bytes left unread."
+  names = ["malformed_blocks", "malformed_bytes_unread", "malformed"]
+  kind = "field"
+  file = "crates/oa-track/src/shell/cat048.rs"
+  target = "Any `malformed_bytes_unread` is an alarm (data lost without a decode); the others against the first field quarter."
+  basis = "ours"
+  why = "No requirement states a count."
+  next = "Set the figures from the first quarter of reports."
+  [[hazard.indicator]]
+  means = "ADS-B reports with low quality, an invalid squawk, or a refused velocity."
+  names = ["low_quality", "squawk_invalid", "velocity_refused", "position_accuracy_unknown"]
+  kind = "field"
+  file = "crates/oa-track/src/shell/adsb.rs"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "requirement"
+  source = "OA-ADSB-176 (an invalid squawk is no code and is counted; no rate is set)"
+
+[[hazard]]
+id = "HZ-SURV-STATE-001"
+  [[hazard.indicator]]
+  means = "Tracks refused for capacity, filters refused or with an unusable covariance, and rows not computable."
+  names = ["capacity_refused", "numerical_refused", "nan_covariance", "rows_uncertain", "rows_unrepresentable"]
+  kind = "field"
+  file = "crates/oa-track-core/src/types.rs"
+  target = "Any `capacity_refused`, `numerical_refused`, `nan_covariance` or `rows_unrepresentable` is an alarm; `rows_uncertain` against the first field quarter."
+  basis = "requirement"
+  source = "OA-TRK-312, OA-TRK-345, OA-REG-083 (the track table full is reported)"
+  [[hazard.indicator]]
+  means = "Tracks the fusion refused to start, and its keys' bookkeeping overflow."
+  names = ["track_refused", "keyinfo_overflow", "assign_log_overflow"]
+  kind = "field"
+  file = "crates/oa-track/src/shell/fusion.rs"
+  target = "Any nonzero value is an alarm."
+  basis = "ours"
+  why = "No requirement states a count; each is a loss the fusion counts and cannot recover."
+  next = "Confirm on the first facility traffic."
+
+[[hazard]]
+id = "HZ-SURV-TIME-001"
+  [[hazard.indicator]]
+  means = "Reports late for their window, ahead of the clock, held, or stepping back in time, and ticks skipped."
+  names = ["late_window", "late_ring", "time_future_dropped", "time_held", "time_steps_back", "ticks_skipped"]
+  kind = "field"
+  file = "crates/oa-track-core/src/types.rs"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "requirement"
+  source = "OA-TRK-196, OA-TRK-199 (each is counted; no rate is set)"
+  [[hazard.indicator]]
+  means = "Plots the fusion skipped as stale or took late."
+  names = ["late", "stale_plots_skipped"]
+  kind = "field"
+  file = "crates/oa-track/src/shell/fusion.rs"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No requirement states a rate, and there is no in-service baseline."
+  next = "Set the figures from the first quarter of reports."
+  [[hazard.indicator]]
+  means = "Coasting tracks listed, shown, and expired on the display."
+  names = ["listed", "shown", "expired"]
+  kind = "field"
+  file = "crates/oa-display/src/core/coast_list.rs"
+  target = "Rates per hour alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No requirement states a rate, and there is no in-service baseline."
+  next = "Set the figures from the first quarter of reports."
+
+[[hazard]]
+id = "HZ-TERRAIN-001"
+  [[hazard.indicator]]
+  means = "Terrain and obstacle data the floors found absent, missing, void, misaligned or refused."
+  names = ["terrain_absent", "terrain_missing", "terrain_nodata", "terrain_misaligned", "terrain_refused", "tiles_absent", "tiles_refused", "tiles_void_refused", "chart_absent"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/msaw_provider/floors.rs"
+  target = "Any nonzero value for an area the net is meant to cover is an alarm: no coverage gives no floor and the net reads degraded."
+  basis = "requirement"
+  source = "OA-MSAW-004, OA-MSAW-044"
+  [[hazard.indicator]]
+  means = "Track cycles with at least one path point without terrain or obstacle coverage."
+  names = ["no_coverage"]
+  kind = "field"
+  file = "crates/oa-msaw/src/types.rs"
+  target = "Any nonzero value in a covered area is an alarm and degrades the net."
+  basis = "requirement"
+  source = "OA-MSAW-004"
+
+[[hazard]]
+id = "HZ-WEATHER-001"
+  [[hazard.indicator]]
+  means = "Altimeter settings missing, a fallback or standard setting used, or a station's reading disagreeing with the raw report."
+  names = ["missing", "fallback", "standard", "cold", "altim_disagree", "altim_missing", "skipped_no_altimeter"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/msaw_provider/qnh.rs"
+  target = "Rates per day alarmed against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No requirement states a rate, and there is no in-service baseline."
+  next = "Set the figures from the first quarter of reports."
+  [[hazard.indicator]]
+  means = "Rows the terrain warning judged without an altimeter setting."
+  names = ["qnh_missing"]
+  kind = "field"
+  file = "crates/oa-msaw/src/types.rs"
+  target = "Any nonzero value is counted, listed and lowers the allowance."
+  basis = "requirement"
+  source = "OA-MSAW-045"

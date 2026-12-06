@@ -4903,6 +4903,30 @@
       "type": "UNMET",
       "id": "WORKLOAD-STATUS-PRIORITY",
       "detail": "No rule that status or mode text can never displace or hide an active alert, and failure lines do not name the next step. Mitigates HZ-DISPLAY-001 and HZ-NET-STATE-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "FIELD-MON-ARCHIVE-MEMBERS",
+      "detail": "Field monitoring (w5-06) has no indicator yet for archive members that are missing or repeated while the stream still decodes. Smallest counter that would give one: members_expected_vs_read, counting the members the archive's own index lists against the members read, one number per archive. Nothing is built by the monitoring row. Mitigates HZ-ARCHIVE-001 when closed.",
+      "revisit": true
+    },
+    {
+      "type": "UNMET",
+      "id": "FIELD-MON-COORDINATION-PEER",
+      "detail": "Field monitoring (w5-06) has no indicator yet for a peer facility's state differing from ours after a coordination exchange. Smallest counter that would give one: coordination_peer_state_differs, counting the exchanges whose acknowledged state differs from the state sent. Nothing is built by the monitoring row. Mitigates HZ-COORDINATION-001 when closed.",
+      "revisit": true
+    },
+    {
+      "type": "UNMET",
+      "id": "FIELD-MON-DISPLAY-LEGIBILITY",
+      "detail": "Field monitoring (w5-06) has no indicator yet for text too small or too dim to read. Smallest counter that would give one: text_below_floor_frames, counting the frames drawn with a text row under the configured minimum height or contrast. Nothing is built by the monitoring row. Mitigates HZ-DISPLAY-002 when closed.",
+      "revisit": true
+    },
+    {
+      "type": "UNMET",
+      "id": "FIELD-MON-GEOMETRY-CROSS-CHECK",
+      "detail": "Field monitoring (w5-06) has no indicator yet for a geometry result accepted with an incorrect value. Smallest counter that would give one: geometry_cross_check_disagree, counting the results that differ between the primary computation and an independent one. Nothing is built by the monitoring row. Mitigates HZ-GEOMETRY-001 when closed.",
+      "revisit": true
     }
   ],
   "hazards": [

@@ -250,6 +250,10 @@ jobs:
           print("\n".join(rows))
           with summary.open("a") as output: output.write("\n### Clippy size ratchet diagnostics\n\n" + "\n".join(rows) + "\n")
           PY
+      - name: Field monitoring covers every hazard with counters that exist
+        run: |
+          python3 .github/scripts/test_field_monitoring.py
+          python3 .github/scripts/field_monitoring.py check
       - name: Workflow actions are pinned to commit SHAs
         run: |
           python3 .github/scripts/test_check_workflow_pins.py
