@@ -3110,14 +3110,12 @@ fn write_preferences(path: &Path, file: &crate::signin::PreferenceFile) -> Resul
     let mut name = path.as_os_str().to_owned();
     name.push(".new");
     let beside = PathBuf::from(name);
-    // seal-allow: removes this run's own leftover temporary file after the path refusal.
     match std::fs::remove_file(&beside) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
     write_new(&beside, file.to_text().as_bytes())?;
-    // seal-allow: renames the file just written over the preference file the caller named.
     std::fs::rename(&beside, path).map_err(|e| e.to_string())
 }
 
