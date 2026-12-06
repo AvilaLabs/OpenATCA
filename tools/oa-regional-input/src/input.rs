@@ -860,6 +860,17 @@ pub fn set_aside_non_utf8(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// the two optional trailers add 4.
 const MAX_STACK_FIELDS: usize = 32;
 
+/// The tab-separated fields of `line` put into `stack`, and how many: `None` when there are more
+/// than the stack holds.
+fn fields_on_stack<'a>(line: &'a str, stack: &mut [&'a str; MAX_STACK_FIELDS]) -> Option<usize> {
+    let mut count = 0usize;
+    for field in line.split('\t') {
+        *stack.get_mut(count)? = field;
+        count += 1;
+    }
+    Some(count)
+}
+
 /// As [`parse_event_line`], and whether the row was a position whose altitude was outside the
 /// bounds and was dropped (the position is kept): the caller counts it as `altitude_out_of_range`.
 pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), InputError> {
@@ -872,25 +883,13 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
     // The fields sit in a stack array, so a row is read without allocating; a row of more fields
     // than the array holds (every kind refuses it by its count) is read from a vector.
     let mut stack = [""; MAX_STACK_FIELDS];
-    let mut stacked = 0usize;
-    let mut spill: Vec<&str> = Vec::new();
-    for field in line.split('\t') {
-        if spill.is_empty() && stacked < MAX_STACK_FIELDS {
-            if let Some(slot) = stack.get_mut(stacked) {
-                *slot = field;
-                stacked += 1;
-            }
-        } else {
-            if spill.is_empty() {
-                spill.extend_from_slice(stack.get(..stacked).unwrap_or(&[]));
-            }
-            spill.push(field);
+    let spill: Vec<&str>;
+    let mut parts: &[&str] = match fields_on_stack(line, &mut stack) {
+        Some(count) => stack.get(..count).unwrap_or(&[]),
+        None => {
+            spill = line.split('\t').collect();
+            &spill
         }
-    }
-    let mut parts: &[&str] = if spill.is_empty() {
-        stack.get(..stacked).unwrap_or(&[])
-    } else {
-        &spill
     };
     let source_message_id =
         if parts.len() >= 2 && parts.get(parts.len() - 2).copied() == Some("SRCMSG") {
@@ -914,11 +913,11 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
     if parts.len() < 9 {
         return Err(InputError::BadFieldCount);
     }
-    if part(&parts, 0)? != "v1" {
+    if part(parts, 0)? != "v1" {
         return Err(InputError::BadVersion);
     }
-    let receipt_ns = parse_i64(part(&parts, 1)?)?;
-    let source_ns = parse_i64(part(&parts, 2)?)?;
+    let receipt_ns = parse_i64(part(parts, 1)?)?;
+    let source_ns = parse_i64(part(parts, 2)?)?;
     let input_receipt_ns = raw_input_receipt_ns.unwrap_or(receipt_ns);
     // The time envelope is checked before parsing identity or body payload, including malformed
     // rows. Renaming a sealed input to a neutral path cannot bypass the timed-row guard.
@@ -928,15 +927,15 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
     {
         return Err(InputError::SealedTimestamp);
     }
-    let sequence = parse_u64(part(&parts, 3)?)?;
+    let sequence = parse_u64(part(parts, 3)?)?;
     if source_message_id.is_some_and(|message_id| message_id > sequence) {
         return Err(InputError::InvalidOperation);
     }
-    let source = parse_source(part(&parts, 4)?)?;
-    let flight_gufi = parse_hex_u128(part(&parts, 5)?)?;
-    let aircraft_address = parse_hex_u32(part(&parts, 6)?)?;
-    let kind_name = part(&parts, 8)?;
-    let centre_text = part(&parts, 7)?;
+    let source = parse_source(part(parts, 4)?)?;
+    let flight_gufi = parse_hex_u128(part(parts, 5)?)?;
+    let aircraft_address = parse_hex_u32(part(parts, 6)?)?;
+    let kind_name = part(parts, 8)?;
+    let centre_text = part(parts, 7)?;
     let centre = alphanumeric_field::<4>(centre_text)?;
     // ADS-B carries an aircraft address, not a GUFI. Preserve explicit absence instead of
     // requiring a normalizer to manufacture a flight identity for raw surveillance.
@@ -949,7 +948,7 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
     let address_required = matches!(
         kind_name,
         "POS" | "GROUND" | "GROUND_UNKNOWN" | "COMMAND" | "ROUTE" | "FILED_ROUTE" | "CURSOR"
-    ) || (kind_name == "FLIGHT" && part(&parts, 9)? == "ADDRESS");
+    ) || (kind_name == "FLIGHT" && part(parts, 9)? == "ADDRESS");
     if aircraft_address == 0 && address_required {
         return Err(InputError::EmptyIdentity);
     }
@@ -978,7 +977,7 @@ pub fn parse_event_line_counted(line: &str) -> Result<(NormalizedEvent, bool), I
         return Err(InputError::InvalidOperation);
     }
     let mut altitude_out_of_range = false;
-    let kind = parse_event_kind(kind_name, &parts, &mut altitude_out_of_range)?;
+    let kind = parse_event_kind(kind_name, parts, &mut altitude_out_of_range)?;
     let event = NormalizedEvent {
         input_receipt_ns,
         receipt_ns,
@@ -1035,6 +1034,27 @@ mod tests {
             parse_event_line(&trailer).unwrap_err(),
             InputError::InvalidOperation
         );
+    }
+
+    // The stack holds 32 fields exactly: 1, 31 and 32 fields are on it, in order, and 33 are not.
+    // Mutation killed: the bound compared the wrong way or off by one.
+    // REQ: OA-REG-081
+    #[test]
+    fn the_stack_holds_exactly_the_most_fields_and_no_more() {
+        let row = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join("\t");
+        for n in [1usize, 2, 31, 32] {
+            let line = row(n);
+            let mut stack = [""; super::MAX_STACK_FIELDS];
+            assert_eq!(super::fields_on_stack(&line, &mut stack), Some(n));
+            assert_eq!(
+                stack.get(n - 1).copied(),
+                Some((n - 1).to_string().as_str())
+            );
+            assert_eq!(stack.first().copied(), Some("0"));
+        }
+        let line = row(33);
+        let mut stack = [""; super::MAX_STACK_FIELDS];
+        assert_eq!(super::fields_on_stack(&line, &mut stack), None);
     }
 
     // REQ: OA-REG-072
