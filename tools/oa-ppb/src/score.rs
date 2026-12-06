@@ -48,6 +48,8 @@ pub struct ScoreParams {
     pub gap_ns: i64,
     /// A radar-only reference aircraft needs this many track points.
     pub min_ref_points: usize,
+    /// An aircraft slower than this over 20 s is on the ground and is not scored, m/s.
+    pub min_speed_mps: f64,
 }
 
 /// 1.5 NM, 1000 ft, a 6 s grid, ADS-B reports at most 10 s apart, a track state at most 5 s old,
@@ -63,6 +65,7 @@ pub const DEFAULT_SCORE: ScoreParams = ScoreParams {
     ref_gate_m: 4_000.0,
     gap_ns: 36 * NS,
     min_ref_points: 10,
+    min_speed_mps: 25.0,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -135,6 +138,22 @@ fn truth_at(tr: &Truth, t: i64, bracket: i64) -> Option<Pos> {
         alt,
         code: if a.code != NONE_CODE { a.code } else { b.code },
     })
+}
+
+/// Ground speed over the 20 s centred on `t`, m/s, from the ADS-B positions at `t - 10 s` and
+/// `t + 10 s` (or `t` itself where one is missing); `None` when neither side is known.
+fn speed_mps(tr: &Truth, t: i64, bracket: i64) -> Option<f64> {
+    let half = 10 * NS;
+    let a = truth_at(tr, t - half, bracket);
+    let b = truth_at(tr, t + half, bracket);
+    let mid = truth_at(tr, t, bracket);
+    let (p, q, dt) = match (a, mid, b) {
+        (Some(a), _, Some(b)) => (a, b, 2.0 * half as f64),
+        (Some(a), Some(m), None) => (a, m, half as f64),
+        (None, Some(m), Some(b)) => (m, b, half as f64),
+        _ => return None,
+    };
+    Some(dist_m((p.lat, p.lon), (q.lat, q.lon)) / (dt / 1e9))
 }
 
 /// Horizontal distance, metres, on the local plane.
@@ -514,6 +533,12 @@ fn grid_step(ix: &Index<'_>, p: &ScoreParams, run: &RunResult, t: i64, acc: &mut
                     .any(|&(la, lo2)| dist_m((q.lat, q.lon), (la, lo2)) <= p.gate_m)
             })
         });
+        let moving = ix
+            .truths
+            .get(ai)
+            .and_then(|tr| speed_mps(tr, t, p.bracket_ns))
+            .is_some_and(|v| v >= p.min_speed_mps);
+        let visible = visible && moving;
         let mut s = Sample {
             t,
             visible,
@@ -941,8 +966,8 @@ pub fn render(r: &ScoreReport, p: &ScoreParams, label: &str) -> String {
     let _ = writeln!(s, "== {label} ==");
     let _ = writeln!(
         s,
-        "join: position within {:.0} m and {:.0} ft, codes not differing, track state at most {} s old, ADS-B reports at most {} s apart, scoring every {} s",
-        p.gate_m, p.gate_alt_ft, p.stale_ns / NS, p.bracket_ns / NS, p.step_ns / NS
+        "join: position within {:.0} m and {:.0} ft, codes not differing, track state at most {} s old, ADS-B reports at most {} s apart, scoring every {} s; aircraft scored only while a radar plot is within the gate and they move at {:.0} m/s or more over 20 s",
+        p.gate_m, p.gate_alt_ft, p.stale_ns / NS, p.bracket_ns / NS, p.step_ns / NS, p.min_speed_mps
     );
     let _ = writeln!(
         s,
@@ -1154,5 +1179,47 @@ mod tests {
             format_utc(1_709_164_800_000_000_000),
             "2024-02-29 00:00:00Z"
         );
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+    use super::*;
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn an_aircraft_slower_than_the_floor_over_20_s_is_on_the_ground() {
+        // One degree of latitude per 111,195 m on the sphere used here; 200 m in 20 s is 10 m/s.
+        let per_m = 1.0 / EARTH_R_M.to_radians();
+        let mk = |v: f64| Truth {
+            icao: 1,
+            pts: (0..60)
+                .map(|s| TruthPt {
+                    t: i64::from(s) * NS,
+                    lat: v * f64::from(s) * per_m,
+                    lon: 0.0,
+                    alt: NONE_ALT,
+                    code: NONE_CODE,
+                })
+                .collect(),
+        };
+        let b = 10 * NS;
+        let v = speed_mps(&mk(10.0), 30 * NS, b).unwrap();
+        assert!((v - 10.0).abs() < 1e-6, "{v}");
+        let v = speed_mps(&mk(25.0), 30 * NS, b).unwrap();
+        assert!((v - 25.0).abs() < 1e-6, "{v}");
+        // Near an end of the track only one side is known: the other half is used.
+        let v = speed_mps(&mk(25.0), 55 * NS, b).unwrap();
+        assert!((v - 25.0).abs() < 1e-6, "{v}");
+        let v = speed_mps(&mk(25.0), 3 * NS, b).unwrap();
+        assert!((v - 25.0).abs() < 1e-6, "{v}");
+        // Outside the track nothing is known.
+        assert!(speed_mps(&mk(25.0), 200 * NS, b).is_none());
     }
 }
