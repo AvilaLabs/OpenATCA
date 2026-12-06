@@ -12367,6 +12367,16 @@
           "test_name": "the_confirmed_list_always_equals_a_scan_of_the_states_through_random_sequences"
         },
         {
+          "requirement_id": "OA-TRK-435",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "a_rolled_back_move_restores_the_state_the_ring_and_the_filter_and_keeps_the_track_listed"
+        },
+        {
+          "requirement_id": "OA-TRK-435",
+          "file": "crates/oa-track-core/src/tracker.rs",
+          "test_name": "a_full_output_table_counts_every_row_of_the_skipped_ticks_of_every_confirmed_track"
+        },
+        {
           "requirement_id": "OA-TRK-419",
           "file": "crates/oa-track/tests/network_scale.rs",
           "test_name": "one_track_per_aircraft_across_unit_boundaries_at_120_sites"
