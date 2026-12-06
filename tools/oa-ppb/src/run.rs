@@ -64,7 +64,14 @@ pub struct RegSummary {
 }
 
 fn adsb_measurement(r: &AdsReport) -> Option<Measurement> {
-    let var = (ADSB_SIGMA_M * ADSB_SIGMA_M) as f32;
+    // The file carries no NACp. The registration estimator takes a reference only when its
+    // sigma is inside the NACp 9 bound (about 12 m), so a run with registration on says the
+    // reports are that good (`OA_PPB_ADSB_SIGMA_M`, metres).
+    let sigma = std::env::var("OA_PPB_ADSB_SIGMA_M")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(ADSB_SIGMA_M);
+    let var = (sigma * sigma) as f32;
     Some(Measurement {
         toa_ns: r.time_ns,
         pos_cov_m2: [var, 0.0, var],
