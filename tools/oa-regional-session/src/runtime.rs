@@ -3571,6 +3571,13 @@ fn execute(
     )?;
     let automation = automation_status(runtime.selected_mode, &current_feeds);
     runtime.last_automation = automation;
+    // Tracking failed (OA-DSP-132): decided here, once, from this frame's events, so that the frame
+    // that trips it is already the raw picture. Only a console that selected surveillance has one.
+    let raw_picture = surveillance::surveillance_evaluate_tracking(
+        &mut runtime.surveillance,
+        batch.receipt_ns,
+        runtime.selected_mode == RegionalAutomationMode::Surveillance,
+    );
     let unavailable_reason = match automation.degradation {
         AutomationDegradation::OperatorSelectedFlightDataOnly => {
             Some(surveillance::ProductUnavailableReason::OperatorSelectedFlightDataOnly)
@@ -3582,6 +3589,11 @@ fn execute(
             Some(surveillance::ProductUnavailableReason::FusionUnavailable)
         }
         AutomationDegradation::None => None,
+    };
+    let unavailable_reason = if raw_picture {
+        Some(surveillance::ProductUnavailableReason::TrackingFailed)
+    } else {
+        unavailable_reason
     };
     let flight_cutoff_ms = route::receipt_cutoff_ms(batch.receipt_ns)?;
     let mut buffers = runtime
@@ -3691,7 +3703,7 @@ fn execute(
         let surveillance = surveillance::surveillance_finish_with_route_conform(
             &mut runtime.surveillance,
             None,
-            automation.effective == EffectiveAutomationMode::Surveillance,
+            automation.effective == EffectiveAutomationMode::Surveillance && !raw_picture,
             unavailable_reason,
             &mut select_traffic_detail,
             track_health_period_ns,
@@ -3993,6 +4005,18 @@ fn execute(
         frame: Some(frame),
         audit,
     })
+}
+
+/// Makes the session's tracker take nothing while `on`, as a failed one would (the drill of the
+/// raw picture, OA-DSP-132).
+pub fn regional_inject_tracker_failure(runtime: &mut RegionalRuntime, on: bool) {
+    surveillance::surveillance_inject_tracker_failure(&mut runtime.surveillance, on);
+}
+
+/// The raw picture's state: whether the last frame was drawn as it, the counts and the log of the
+/// changes between tracks and raw positions, oldest first.
+pub fn regional_raw_fallback(runtime: &RegionalRuntime) -> &crate::raw_fallback::RawFallback {
+    surveillance::surveillance_raw_fallback(&runtime.surveillance)
 }
 
 /// Runs one clock/input cutoff. Source-only phase candidates return an error without advancing the

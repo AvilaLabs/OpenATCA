@@ -1145,6 +1145,7 @@
     "OA-FLT-065",
     "OA-FLT-066",
     "OA-DSP-131",
+    "OA-DSP-132",
     "OA-TRK-431",
     "OA-XML-030",
     "OA-NASR-007",
@@ -13239,7 +13240,8 @@
         "OA-REG-061",
         "OA-TRK-416",
         "OA-TRK-417",
-        "OA-REG-075"
+        "OA-REG-075",
+        "OA-DSP-132"
       ],
       "source_refs": [
         {
@@ -13547,6 +13549,91 @@
           "requirement_id": "OA-REG-075",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "unconfirmed_first_report_expires_counted_and_unshown"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "unmarking_clears_only_the_named_flag_and_counts_the_targets_that_had_it"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "five_reports_with_none_taken_trip_it_in_that_frame_and_four_do_not"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "it_returns_on_exactly_the_recovery_frame_and_any_bad_frame_restarts_the_count"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_frame_with_no_report_taken_is_not_healthy_and_does_not_count"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_console_that_stops_showing_surveillance_ends_the_picture_and_logs_it"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_stale_output_with_reports_arriving_trips_it_at_exactly_the_limit"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "the_first_report_after_a_long_gap_is_not_a_stale_output"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "no_report_arriving_is_an_outage_and_not_a_tracking_failure"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "the_table_keeps_the_newest_report_of_each_address_and_is_bounded"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_report_is_refused_and_counted_only_while_the_drill_is_on_and_is_kept_either_way"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_report_older_than_the_keep_time_is_dropped_and_the_age_line_still_reads_the_newest"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "the_log_is_bounded_and_counts_what_it_cannot_hold"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/scale_drill.rs",
+          "test_name": "the_drill_passes_a_run_that_steps_down_at_once_and_returns_on_the_stated_frame"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/scale_drill.rs",
+          "test_name": "a_second_with_no_report_does_not_count_toward_the_recovery"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/scale_drill.rs",
+          "test_name": "the_drill_fails_a_blank_frame_and_a_raw_frame_without_the_notice"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/scale_drill.rs",
+          "test_name": "the_synthetic_load_steps_down_in_the_first_failed_frame_and_returns_on_the_stated_one"
+        },
+        {
+          "requirement_id": "OA-DSP-132",
+          "file": "tools/oa-regional-session/src/scale_drill.rs",
+          "test_name": "the_flag_reads_from_and_to_and_refuses_the_rest"
         }
       ],
       "proof_refs": [
@@ -21650,6 +21737,12 @@
       "function": "plot_to_track_association_and_identity",
       "hazard_id": "HZ-SURV-ASSOC-001",
       "rationale": "Two radars reporting different codes on one track can mean two aircraft drawn as one; the tag says so on the data block, in the block's ink, without changing the track or hiding any alert."
+    },
+    {
+      "id": "OA-DSP-132",
+      "function": "surveillance_track_state_and_numeric_integrity",
+      "hazard_id": "HZ-SURV-STATE-001",
+      "rationale": "When tracking fails, track availability is silently absent and the scope would go blank. The scope draws the latest raw reports as bare positions under a banner with the age of the newest report, the track nets say they are not running, and tracks return only after 10 healthy frames, so a controller is told of the degraded state and is not shown a conflict-alert picture that is no longer being computed."
     },
     {
       "id": "OA-TRK-431",

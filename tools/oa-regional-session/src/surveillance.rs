@@ -390,6 +390,8 @@ pub struct Surveillance {
     down: [bool; 5],
     track_down: bool,
     track_measurement_seen_ns: Option<i64>,
+    /// The raw picture's table and the step-down decision (OA-DSP-132).
+    raw: crate::raw_fallback::RawFallback,
     measurement_rejections: u64,
     previous_ns: Option<i64>,
     frames: usize,
@@ -628,6 +630,10 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
         s.ground_transitions.len(),
         "BTreeMap: entries only, node overhead and spare capacity not visible",
     );
+    let (raw_obs, raw_log) = s.raw.rows_for_accounting();
+    rows.vec(RUNTIME, "raw_fallback observations", raw_obs);
+    rows.vec(RUNTIME, "raw_fallback log", raw_log);
+    rows.vec(RUNTIME, "raw_fallback policies", &s.raw.policies);
     rows.vec(RUNTIME, "traffic_blocks", &s.traffic_blocks);
     rows.vec(RUNTIME, "symbol_only_targets", &s.symbol_only_targets);
     rows.vec(RUNTIME, "notice_lost_tracks", &s.notice_lost_tracks);
@@ -887,6 +893,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         down: source.down,
         track_down: source.track_down,
         track_measurement_seen_ns: source.track_measurement_seen_ns,
+        raw: source.raw.clone(),
         measurement_rejections: source.measurement_rejections,
         previous_ns: source.previous_ns,
         frames: source.frames,
@@ -1641,6 +1648,8 @@ pub enum ProductUnavailableReason {
     OperatorSelectedFlightDataOnly,
     SurveillanceFeedUnavailable,
     FusionUnavailable,
+    /// Tracking failed and the scope is the raw picture (OA-DSP-132).
+    TrackingFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2047,6 +2056,7 @@ pub fn surveillance_new_with_profile_and_ca(
         ground_transitions_unmatched: 0,
         ground_transitions_stale: 0,
         track_measurement_seen_ns: None,
+        raw: crate::raw_fallback::RawFallback::new(profile.max_tracks),
         measurement_rejections: 0,
         profile,
         tracker_drop_after_ns: tracker_config.drop_after_ns,
@@ -2519,11 +2529,13 @@ fn new_regional_scope(
         texts: status_aux_text_rows()?
             + profile.max_tracks * oa_display::core::alert_markers::ALERT_TEXTS_PER_MARKER
             + family_text_rows
-            + profile.max_open_alerts,
+            + profile.max_open_alerts
+            + oa_scope_replay::frame::RAW_FAILURE_BANNER_ROWS,
         text_bytes: status_aux_text_bytes()?
             + profile.max_tracks * oa_display::core::alert_markers::ALERT_TEXT_BYTES_PER_MARKER
             + family_text_bytes
-            + profile.max_open_alerts * CA_LABEL_BYTES,
+            + profile.max_open_alerts * CA_LABEL_BYTES
+            + RAW_FAILURE_TEXT_BYTES,
     };
     let caps = oa_display::traffic::caps_add(&scope.list.caps, &interaction_caps).map_err(err)?;
     scope.list = oa_display::list::list_new(caps).map_err(err)?;
@@ -2808,6 +2820,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.ground_transitions_applied = 0;
     s.ground_transitions_unmatched = 0;
     s.ground_transitions_stale = 0;
+    s.raw.begin_frame();
     s.previous_ns = Some(time_ns);
     s.frames += 1; // bounded above before the operation
     s.completed = false;
@@ -2963,6 +2976,43 @@ pub fn surveillance_vertical_rate_out_of_range(s: &Surveillance) -> u64 {
     s.vertical_rate_out_of_range
 }
 
+/// Whether the tracker took a report: it applied it, started a track or re-filtered one.
+fn raw_took_report(before: &TrackerStats, after: &TrackerStats) -> bool {
+    after.applied > before.applied
+        || after.started > before.started
+        || after.refiltered > before.refiltered
+        || after.resyncs > before.resyncs
+}
+
+/// A step back of the source clock drops what was kept per address.
+fn clear_after_time_step_back(s: &mut Surveillance) {
+    s.first_reports.clear();
+    s.baro_seen.clear();
+    s.track_callsigns.clear();
+    s.alt_conform.clear();
+    s.ground_transitions.clear();
+}
+
+/// Decides, once for the frame at `time_ns`, whether tracking has failed and the scope is the raw
+/// picture (OA-DSP-132). Call after the frame's events are applied and before it is finished.
+///
+/// `enabled` is false when the console did not select surveillance: it shows none, so it shows no
+/// raw picture either, and a picture in force ends (logged as a mode change).
+pub fn surveillance_evaluate_tracking(s: &mut Surveillance, time_ns: i64, enabled: bool) -> bool {
+    s.raw.evaluate(time_ns, enabled)
+}
+
+/// The raw picture's counts and log.
+pub fn surveillance_raw_fallback(s: &Surveillance) -> &crate::raw_fallback::RawFallback {
+    &s.raw
+}
+
+/// Makes the tracker refuse every position report while `on` (a drill of the step-down; the
+/// reports still reach the raw picture).
+pub fn surveillance_inject_tracker_failure(s: &mut Surveillance, on: bool) {
+    s.raw.set_injected_failure(on);
+}
+
 /// Adds the shadow-scan checks the tracker made since `before` to the step's stage counts.
 fn note_shadow_scans(tracker: &oa_track::Tracker, before: (u64, u64)) {
     let after = oa_track::tracker_shadow_scan_counts(tracker);
@@ -3012,32 +3062,38 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
                 } else {
                     0
                 });
-            tracker_update(
-                &mut s.tracker,
-                &Measurement {
-                    toa_ns: event.source_ns,
-                    pos_cov_m2: [pos_var, 0.0, pos_var],
-                    vel_cov_m2s2: [vel_var, 0.0, vel_var],
-                    vel_east_mps: east_mmps as f32 / 1000.0,
-                    vel_north_mps: north_mmps as f32 / 1000.0,
-                    lat_e7: latitude_e7,
-                    lon_e7: longitude_e7,
-                    alt_ft: altitude_ft.unwrap_or(NONE_I32),
-                    vrate_fpm: vertical_rate_fpm.unwrap_or(NONE_I32),
-                    addr: event.identity.aircraft_address,
-                    alt_quant_ft: 25,
-                    sensor: 1,
-                    // The tracker keeps the newest observed code with its source time, does not
-                    // clear it on a report without one, and drops it with the track. Absent is
-                    // `NO_IDENT`, never a 0000 placeholder.
-                    ident: squawk.unwrap_or(NO_IDENT),
-                    flags: measurement_flags,
-                    category: 0,
-                    vel_lag_s: accuracy.vel_lag_ms as f32 / 1000.0,
-                },
-                &mut s.drain,
-            );
+            // A drill makes the tracker take nothing, as a failed one would.
+            let at = (event.source_ns, latitude_e7, longitude_e7);
+            let injected = s.raw.note_report(event.identity.aircraft_address, at);
+            if !injected {
+                tracker_update(
+                    &mut s.tracker,
+                    &Measurement {
+                        toa_ns: event.source_ns,
+                        pos_cov_m2: [pos_var, 0.0, pos_var],
+                        vel_cov_m2s2: [vel_var, 0.0, vel_var],
+                        vel_east_mps: east_mmps as f32 / 1000.0,
+                        vel_north_mps: north_mmps as f32 / 1000.0,
+                        lat_e7: latitude_e7,
+                        lon_e7: longitude_e7,
+                        alt_ft: altitude_ft.unwrap_or(NONE_I32),
+                        vrate_fpm: vertical_rate_fpm.unwrap_or(NONE_I32),
+                        addr: event.identity.aircraft_address,
+                        alt_quant_ft: 25,
+                        sensor: 1,
+                        // The tracker keeps the newest observed code with its source time, does not
+                        // clear it on a report without one, and drops it with the track. Absent is
+                        // `NO_IDENT`, never a 0000 placeholder.
+                        ident: squawk.unwrap_or(NO_IDENT),
+                        flags: measurement_flags,
+                        category: 0,
+                        vel_lag_s: accuracy.vel_lag_ms as f32 / 1000.0,
+                    },
+                    &mut s.drain,
+                );
+            }
             let after = *tracker_stats(&s.tracker);
+            s.raw.note_offered(raw_took_report(&before, &after));
             note_shadow_scans(&s.tracker, shadow_before);
             s.loss
                 .note_measurement(&before, &after, event.identity.aircraft_address);
@@ -3047,11 +3103,7 @@ pub fn surveillance_event(s: &mut Surveillance, event: &NormalizedEvent) -> Resu
             // conservatively: only this accepted altitude can seed new freshness evidence.
             note_first_report(s, event, (latitude_e7, longitude_e7), &before, &after);
             if after.time_steps_back > before.time_steps_back {
-                s.first_reports.clear();
-                s.baro_seen.clear();
-                s.track_callsigns.clear();
-                s.alt_conform.clear();
-                s.ground_transitions.clear();
+                clear_after_time_step_back(s);
             } else if after.started > before.started
                 || after.init_implausible > before.init_implausible
                 || after.init_window_expired > before.init_window_expired
@@ -4227,6 +4279,25 @@ fn msaw_stage(
     Some(cycle)
 }
 
+/// What the nets do while the scope is the raw picture: nothing runs, each reports `Unavailable`
+/// in the state table (OA-DSP-132).
+fn raw_picture_nets(s: &mut Surveillance, time_ns: i64) -> Result<oa_ca::CycleOut, String> {
+    let report = NetReport::Unavailable {
+        reason: Reason::Maintenance,
+    };
+    for net in std::iter::once(NetId::ConflictAlert).chain(s.msaw.is_some().then_some(NetId::Msaw))
+    {
+        state_report(&mut s.states, net, report, time_ns, time_ns)
+            .map_err(|e| format!("tracking-failed net report refused: {e:?}"))?;
+    }
+    Ok(oa_ca::CycleOut {
+        stats: oa_ca::CycleStats::default(),
+        report,
+        work_short: 0,
+        input_short: 0,
+    })
+}
+
 fn run_frame_products(
     s: &mut Surveillance,
     mut context: ProductCycleContext<'_, '_, '_>,
@@ -4282,37 +4353,46 @@ fn run_frame_products(
         }
     }
     crate::alert_control::housekeeping(&mut s.inhibits, &mut s.ended_controls, context.time_ns);
-    let msaw = msaw_stage(s, context.time_ns, context.msaw_rows);
-    let msaw = msaw.transpose()?;
-    let ca_mark = stage_clock::enter(Stage::ConflictAlert);
-    let ca = ca_cycle_with_inhibits(
-        &mut s.ca,
-        context.time_ns,
-        context.ca_rows,
-        &mut s.alerts,
-        &mut s.events,
-        &mut s.states,
-        &mut s.inhibits,
-    );
-    stage_clock::leave(ca_mark);
-    end_pairs_without_alert(s, context.tracks, context.time_ns);
-    if let Some(ledger) = s.ca_onsets.as_mut() {
-        ledger.observe(
+    // Tracking has failed (OA-DSP-132): the nets that read tracks do not run, say so in the state
+    // table, and show no alert, as when a net's input is lost. Their open alerts stay as they were
+    // and are not shown; the first cycle after the return to tracks carries on from them.
+    let raw = s.raw.is_active();
+    let (msaw, ca) = if raw {
+        (None, raw_picture_nets(s, context.time_ns)?)
+    } else {
+        let msaw = msaw_stage(s, context.time_ns, context.msaw_rows);
+        let msaw = msaw.transpose()?;
+        let ca_mark = stage_clock::enter(Stage::ConflictAlert);
+        let ca = ca_cycle_with_inhibits(
+            &mut s.ca,
             context.time_ns,
-            ca_open(&s.ca),
-            &s.alerts.items,
-            ca.stats.rows_lost_upstream > 0,
+            context.ca_rows,
+            &mut s.alerts,
+            &mut s.events,
+            &mut s.states,
+            &mut s.inhibits,
         );
-    }
-    degrade_for_development_settings(s, context.time_ns, ca.report)?;
+        stage_clock::leave(ca_mark);
+        end_pairs_without_alert(s, context.tracks, context.time_ns);
+        if let Some(ledger) = s.ca_onsets.as_mut() {
+            ledger.observe(
+                context.time_ns,
+                ca_open(&s.ca),
+                &s.alerts.items,
+                ca.stats.rows_lost_upstream > 0,
+            );
+        }
+        degrade_for_development_settings(s, context.time_ns, ca.report)?;
+        (msaw, ca)
+    };
     let ca_presented: Vec<_> = ca_open(&s.ca)
         .iter()
-        .filter(|alert| alert.flags & oa_ca::AF_SUPPRESSED == 0)
+        .filter(|alert| !raw && alert.flags & oa_ca::AF_SUPPRESSED == 0)
         .copied()
         .collect();
     let ca_suppressed_open: Vec<_> = ca_open(&s.ca)
         .iter()
-        .filter(|alert| alert.flags & oa_ca::AF_SUPPRESSED != 0)
+        .filter(|alert| !raw && alert.flags & oa_ca::AF_SUPPRESSED != 0)
         .copied()
         .collect();
     // A refused cycle loaded no rows: what is held is an earlier cycle's.
@@ -4526,7 +4606,13 @@ fn build_scope(
     ca_inhibited: &[u32],
 ) -> Result<oa_scope_replay::frame::FrameInfo, String> {
     let prepare_mark = stage_clock::enter(Stage::ScopePrepare);
-    let convert = replay_prepare(&mut s.scope, store, &Callsigns::default(), context.time_ns);
+    let mut convert = replay_prepare(&mut s.scope, store, &Callsigns::default(), context.time_ns);
+    // Tracking has failed (OA-DSP-132): the targets are the raw reports, bare, and nothing of the
+    // tracker's is drawn.
+    let raw_picture = s.raw.is_active();
+    if raw_picture {
+        convert = prepare_raw_scope(s, context.time_ns)?;
+    }
     stage_clock::leave(prepare_mark);
     let marks_mark = stage_clock::enter(Stage::ScopeMarks);
     let mut scene = if context.include_surveillance {
@@ -4559,7 +4645,7 @@ fn build_scope(
                 flash: flash_at(flash_clock_ns(context.time_ns)),
                 ..BlockMarks::default()
             });
-    replay_build_prepared(
+    let info = replay_build_prepared(
         &mut s.scope,
         &convert,
         context.time_ns,
@@ -4571,7 +4657,11 @@ fn build_scope(
             newest_track_ns: (newest_track != i64::MIN).then_some(newest_track),
             frozen_limit_ns: s.profile.frozen_limit_ns,
             use_reserved_status_header: true,
-            traffic_block_policies: context.traffic_block_policies,
+            traffic_block_policies: if raw_picture {
+                Some(&s.raw.policies)
+            } else {
+                context.traffic_block_policies
+            },
             probe: s.probe_banner,
             ca_inhibited,
             ca_r95_clamped: if context.include_surveillance {
@@ -4583,7 +4673,85 @@ fn build_scope(
         context.ownership,
         marks.as_ref(),
     )
-    .map_err(err)
+    .map_err(err)?;
+    if raw_picture {
+        let age = raw_age_line(s.raw.newest_age_ns(context.time_ns));
+        oa_scope_replay::frame::replay_raw_failure_banner(&mut s.scope, RAW_FAILURE_BANNER, &age)
+            .map_err(err)?;
+    }
+    Ok(info)
+}
+
+/// Bytes the raw picture's two lines may take: the notice, and the age line at its longest.
+const RAW_FAILURE_TEXT_BYTES: usize = RAW_FAILURE_BANNER.len() + 40;
+
+/// The notice of the raw picture (OA-DSP-132).
+pub const RAW_FAILURE_BANNER: &str = "TRACKING FAILED - RAW POSITIONS ONLY";
+
+/// The line under the notice: the age of the newest position report, to a tenth of a second.
+fn raw_age_line(age_ns: Option<i64>) -> String {
+    match age_ns {
+        Some(age) => format!(
+            "NEWEST REPORT {}.{} S OLD",
+            age / 1_000_000_000,
+            age / 100_000_000 % 10
+        ),
+        None => "NO POSITION REPORT RECEIVED".to_owned(),
+    }
+}
+
+/// Fills the scope's targets with the bare raw positions of the frame, and the symbol-only block
+/// policies that go with them. The conversion count it returns is what the stamp and the frame
+/// report: the targets put in, those off the map and the positions that were invalid.
+fn prepare_raw_scope(
+    s: &mut Surveillance,
+    time_ns: i64,
+) -> Result<oa_scope_replay::rows::ConvertStats, String> {
+    use oa_display::core::traffic::{NO_ALT, NO_U16};
+    let (mut t_ns, mut addr) = (Vec::new(), Vec::new());
+    let (mut lat_e7, mut lon_e7) = (Vec::new(), Vec::new());
+    for (a, t, lat, lon) in s.raw.observations() {
+        addr.push(a);
+        t_ns.push(t);
+        lat_e7.push(lat);
+        lon_e7.push(lon);
+    }
+    let none_alt = vec![NO_ALT; addr.len()];
+    let none_u16 = vec![NO_U16; addr.len()];
+    let columns = oa_scope_replay::raw::RawObservationColumns {
+        t_ns: &t_ns,
+        addr: &addr,
+        lat_e7: &lat_e7,
+        lon_e7: &lon_e7,
+        alt_ft: &none_alt,
+        gs_dkt: &none_u16,
+        track_ddeg: &none_u16,
+    };
+    let stats =
+        oa_scope_replay::frame::replay_prepare_raw(&mut s.scope, &columns, time_ns).map_err(err)?;
+    s.raw.policies.clear();
+    s.raw
+        .policies
+        .extend(targets_columns(&s.scope.set).addr.iter().map(|&address| {
+            oa_display::core::traffic::TrafficBlockPolicy {
+                address,
+                detail: oa_display::core::traffic::TrafficBlockDetail::SymbolOnly,
+                flight_callsign: None,
+                ground: oa_display::core::traffic::TrafficGround::NotReported,
+                flight_plan_in_doubt: false,
+                assigned_ft: None,
+                interim_ft: None,
+                owner_unit: None,
+            }
+        }));
+    let count = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+    Ok(oa_scope_replay::rows::ConvertStats {
+        added: count(stats.targets_admitted),
+        off_map: count(stats.off_map_positions),
+        invalid_position: count(stats.invalid_positions),
+        unprojectable: count(stats.unprojectable_positions),
+        ..Default::default()
+    })
 }
 
 /// The time of the newest measurement applied to each snapshot row's track (OA-DSP-099); a row
@@ -4687,6 +4855,7 @@ fn render_scope_frame(
     s.scope_rows = store;
     stage_clock::leave(build_mark);
     let info = built?;
+    let raw_picture = s.raw.is_active();
     let safety_stats = info
         .safety_stats
         .ok_or("regional scope omitted safety-layer accounting")?;
@@ -4704,17 +4873,24 @@ fn render_scope_frame(
         return Err("scope lost or could not represent current evidence".into());
     }
     let displayed = targets_columns(&s.scope.set);
-    check_displayed_tracks(
-        displayed.addr,
-        displayed.lat_e7,
-        displayed.lon_e7,
-        context.tracks,
-    )?;
+    // The raw picture's targets are reports, not tracks.
+    if !raw_picture {
+        check_displayed_tracks(
+            displayed.addr,
+            displayed.lat_e7,
+            displayed.lon_e7,
+            context.tracks,
+        )?;
+    }
     s.traffic_blocks.clear();
     s.symbol_only_targets.clear();
     s.symbol_only_targets.extend(blockless_targets(
         &displayed,
-        context.traffic_block_policies,
+        if raw_picture {
+            Some(&s.raw.policies)
+        } else {
+            context.traffic_block_policies
+        },
     ));
     let mut counts = BlockCounts::default();
     let declutter_mark = stage_clock::enter(Stage::Declutter);
@@ -5438,6 +5614,7 @@ fn scope_warnings(list: &DisplayList) -> Result<Vec<String>, String> {
             continue;
         }
         if [
+            "TRACKING FAILED",
             "FEED ",
             "PICTURE ",
             "MSAW ",
