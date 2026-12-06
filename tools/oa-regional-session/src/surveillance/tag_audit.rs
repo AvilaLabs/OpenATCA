@@ -21,7 +21,8 @@
 //!   it. Or the block shows a stale identity: a callsign the address once reported but not its
 //!   newest report's, which is what a track restart leaves behind; or it shows the address in hex
 //!   while the address's report at the time of the track's last update carried a callsign.
-//!   A block hidden by the declutter is drifted when a leader line still leaves its symbol.
+//!   A block hidden by the declutter is drifted when its own leader line is still on the frame, the
+//!   one the traffic build recorded or the one the declutter drew for it.
 //!
 //! A block that shows no identity row (an altitude-only block) is checked for drift and position
 //! only. Nothing here changes a frame, a hash or a decision.
@@ -31,8 +32,9 @@ use oa_display::core::font::TextBounds;
 use oa_display::core::project::project;
 use oa_display::core::text::{text_new, text_str};
 use oa_display::core::traffic::{
-    block_leader, block_span, ident_text, is_tag_line, targets_columns, LAYER_LEADER, T_COAST,
-    T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED, T_MOVE_UNCONFIRMED, T_UNCERTAIN, UNKNOWN_OWNER_MARK,
+    block_leader, block_span, ident_text, is_alert_tag_line, is_tag_line, targets_columns,
+    LAYER_LEADER, T_COAST, T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED, T_MOVE_UNCONFIRMED, T_UNCERTAIN,
+    UNKNOWN_OWNER_MARK,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -366,6 +368,8 @@ pub struct Drawn {
     pub rows_seen: String,
     /// The target has no block rows at all (a symbol-only target).
     pub no_rows: bool,
+    /// The block's first row is a row of alert tags: the placer does not hold it to the leader cap.
+    pub alerted: bool,
 }
 
 /// A leader line, 1/16 pixel.
@@ -446,27 +450,33 @@ fn gap(point: i32, lo: i32, hi: i32) -> i32 {
     (lo - point).max(point - hi).max(0)
 }
 
-/// A block the declutter hid with a leader line still leaving its symbol (`ends`: the far ends of
-/// the lines that start in the symbol), whether the traffic build drew the line or the declutter.
-fn hidden_leader_finding(t: &Drawn, ends: &[(i32, i32)]) -> Option<Finding> {
-    if t.bounds.is_some() || t.no_rows {
+/// A block the declutter hid whose own leader line is still on the frame: the line the traffic build
+/// recorded for it, or the one the declutter drew for it ([`Drawn::own_leader`]).
+fn hidden_leader_finding(t: &Drawn) -> Option<Finding> {
+    if t.bounds.is_some() || t.no_rows || !t.own_leader.is_some_and(leader_on_frame) {
         return None;
     }
-    let end = ends.first().copied()?;
     Some(Finding {
         class: Class::HiddenLeader,
         address: t.address,
         other: None,
         text: format!(
-            "no block text is drawn, a leader line to {:?} px leaves the symbol",
-            (end.0 / 16, end.1 / 16)
+            "no block text is drawn, a leader line {:?} px is",
+            t.own_leader
+                .map(|l| (l.0 / 16, l.1 / 16, l.2 / 16, l.3 / 16))
         ),
     })
 }
 
-/// A block farther from its symbol than the leader cap, however it is joined.
+/// Whether any end of the line lies on the frame (not off its top or left edge).
+fn leader_on_frame(line: Leader) -> bool {
+    (line.0 >= 0 && line.1 >= 0) || (line.2 >= 0 && line.3 >= 0)
+}
+
+/// A block farther from its symbol than the leader cap, however it is joined, unless it has alert
+/// tags, which the placer does not hold to the cap.
 fn too_far_finding(t: &Drawn, distance: f64) -> Option<Finding> {
-    if distance <= f64::from(super::MAX_LEADER_PX) {
+    if t.alerted || distance <= f64::from(super::MAX_LEADER_PX) {
         return None;
     }
     Some(Finding {
@@ -670,7 +680,7 @@ impl Audit {
                 }
             }
             let ends = grid.ends_of(t);
-            if let Some(finding) = hidden_leader_finding(t, &ends) {
+            if let Some(finding) = hidden_leader_finding(t) {
                 findings.push(finding);
             }
             if let Some(bounds) = t.bounds {
@@ -974,6 +984,7 @@ pub fn drawn_blocks(s: &Surveillance) -> Option<(Vec<Drawn>, Vec<Leader>)> {
     let list = &s.scope.list;
     let projection = &s.scope.view.proj;
     let mut drawn = Vec::with_capacity(targets.addr.len());
+    let pushed: BTreeMap<u32, u32> = s.block_grid.pushed_leaders.iter().copied().collect();
     for (i, &address) in targets.addr.iter().enumerate() {
         let (Some(&lat_e7), Some(&lon_e7)) = (targets.lat_e7.get(i), targets.lon_e7.get(i)) else {
             continue;
@@ -1025,14 +1036,26 @@ pub fn drawn_blocks(s: &Surveillance) -> Option<(Vec<Drawn>, Vec<Leader>)> {
             meas_age_s: targets.meas_age_s.get(i).copied().unwrap_or(0),
             r95_m: targets.r95_m.get(i).copied().unwrap_or(0.0),
             track_ns: tracker_last_update_ns(&s.tracker, address).unwrap_or(i64::MAX),
-            own_leader: block_leader(&s.scope.spans, i).and_then(|row| {
-                Some((
-                    *list.lines.x0.get(row)?,
-                    *list.lines.y0.get(row)?,
-                    *list.lines.x1.get(row)?,
-                    *list.lines.y1.get(row)?,
-                ))
+            alerted: span.is_some_and(|(start, _)| {
+                list.texts.colour.get(start) == Some(&oa_display::core::palette::ALERT)
+                    && is_alert_tag_line(text_at(list, start))
             }),
+            own_leader: block_leader(&s.scope.spans, i)
+                .or_else(|| {
+                    // A line the declutter drew for a block the build drew none for.
+                    let (start, _) = span?;
+                    pushed
+                        .get(&u32::try_from(start).ok()?)
+                        .map(|&line| line as usize)
+                })
+                .and_then(|row| {
+                    Some((
+                        *list.lines.x0.get(row)?,
+                        *list.lines.y0.get(row)?,
+                        *list.lines.x1.get(row)?,
+                        *list.lines.y1.get(row)?,
+                    ))
+                }),
             rows_seen: span.map_or(String::new(), |(start, rows)| {
                 (start..start + rows)
                     .map(|row| {
@@ -1114,6 +1137,7 @@ mod tests {
                 y1: 520,
             }),
             no_rows: false,
+            alerted: false,
             // The track carries the callsign its row shows; a row that is an address has none.
             column_callsign: row.map_or([0; 8], |row| {
                 let row = row.trim_end_matches('*');
@@ -1345,21 +1369,56 @@ mod tests {
         let over = run(&[at(661)], &led(661), &b);
         assert_eq!(counts(&over), vec![0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]);
         assert!(over.examples(Class::TooFar)[0].text.contains("161 px"));
-        // A hidden block is judged by the lines that leave its symbol, wherever they were drawn, so a
-        // line the build never recorded for it counts as well.
-        let hidden = drawn(1, 410_000_000, -870_000_000, None);
-        let hidden_count =
-            |leaders: &[Leader]| counts(&run(std::slice::from_ref(&hidden), leaders, &b))[9];
-        assert_eq!(hidden_count(&[(8100, 8000, 8400, 8000)]), 1);
-        assert_eq!(hidden_count(&[]), 0);
-        // A line parked off the frame has no length and leads nowhere.
-        assert_eq!(hidden_count(&[(-256, -256, -256, -256)]), 0);
-        assert_eq!(hidden_count(&[(8100, 8000, 8101, 8000)]), 0);
-        assert_eq!(hidden_count(&[(8100, 8000, 8116, 8000)]), 0);
-        assert_eq!(hidden_count(&[(8100, 8000, 8117, 8000)]), 1);
-        // A line of another symbol is not its own.
-        assert_eq!(hidden_count(&[(16000, 16000, 16300, 16000)]), 0);
-        // The symbol box is 9 px up and left of the centre and 10 down and right, edges included.
+        // A hidden block is judged by its own leader line, the build's or the declutter's.
+        let mut hidden = drawn(1, 410_000_000, -870_000_000, None);
+        let hidden_count = |t: &Drawn| counts(&run(std::slice::from_ref(t), &[], &b))[9];
+        hidden.own_leader = Some((8100, 8000, 8400, 8000));
+        assert_eq!(hidden_count(&hidden), 1);
+        // One parked off the frame is not on it; one with an end still on the frame is.
+        hidden.own_leader = Some((-256, -256, -256, -256));
+        assert_eq!(hidden_count(&hidden), 0);
+        hidden.own_leader = Some((-256, -256, 0, 0));
+        assert_eq!(hidden_count(&hidden), 1);
+        hidden.own_leader = Some((0, 0, -256, -256));
+        assert_eq!(hidden_count(&hidden), 1);
+        hidden.own_leader = Some((-256, 0, -256, 0));
+        assert_eq!(hidden_count(&hidden), 0);
+        hidden.own_leader = Some((0, -256, 0, -256));
+        assert_eq!(hidden_count(&hidden), 0);
+        hidden.own_leader = None;
+        assert_eq!(hidden_count(&hidden), 0);
+        // A target with no block rows at all is not a hidden block, and a drawn one is not hidden.
+        let mut tag_only = drawn(1, 410_000_000, -870_000_000, None);
+        tag_only.no_rows = true;
+        tag_only.own_leader = Some((8100, 8000, 8400, 8000));
+        assert_eq!(hidden_count(&tag_only), 0);
+        let mut shown = drawn(1, 410_000_000, -870_000_000, Some("000001"));
+        shown.own_leader = Some((8100, 8000, 8300, 8000));
+        assert_eq!(hidden_count(&shown), 0);
+        // A block with alert tags is not held to the cap: 161 px out it is no finding, and 161 px
+        // out without them it is.
+        let mut alerted = at(661);
+        alerted.alerted = true;
+        assert_eq!(counts(&run(&[alerted], &led(661), &b)), vec![0; 11]);
+    }
+
+    // A leader line is the target's own only when it starts inside the target's symbol box, 9 px up
+    // and left of the centre and 10 down and right, edges included.
+    // REQ: OA-REG-085
+    #[test]
+    fn a_leader_is_a_targets_own_when_it_starts_inside_its_symbol_box() {
+        let b = book(&[(1, report(410_000_000, -870_000_000, None))]);
+        let far = {
+            let mut t = drawn(1, 410_000_000, -870_000_000, Some("000001"));
+            t.bounds = Some(TextBounds {
+                x0: 600,
+                y0: 480,
+                x1: 660,
+                y1: 520,
+            });
+            t
+        };
+        // Centre (500, 500) px. A line from each edge of the box, ending at the text.
         for (start, own) in [
             ((491 * 16, 500 * 16), true),
             ((491 * 16 - 1, 500 * 16), false),
@@ -1370,22 +1429,27 @@ mod tests {
             ((500 * 16, 510 * 16), true),
             ((500 * 16, 510 * 16 + 1), false),
         ] {
-            let line = [(start.0, start.1, start.0 + 3200, start.1)];
-            assert_eq!(hidden_count(&line), u64::from(own), "{start:?}");
+            let line = [(start.0, start.1, 600 * 16, 500 * 16)];
+            let detached = counts(&run(std::slice::from_ref(&far), &line, &b))[6];
+            assert_eq!(detached, u64::from(!own), "{start:?}");
         }
-        // A target with no block rows at all is not a hidden block.
-        let mut tag_only = hidden.clone();
-        tag_only.no_rows = true;
+        // A line that has no length is no line, one pixel included; a longer one is.
+        let line = |end: i32| [(500 * 16, 500 * 16, end, 500 * 16)];
+        let near = {
+            let mut t = far.clone();
+            t.bounds = Some(TextBounds {
+                x0: 520,
+                y0: 480,
+                x1: 580,
+                y1: 520,
+            });
+            t
+        };
         assert_eq!(
-            counts(&run(&[tag_only], &[(8100, 8000, 8400, 8000)], &b))[9],
+            counts(&run(&[near.clone()], &line(500 * 16 + 16), &b))[6],
             0
         );
-        // A drawn block is not hidden.
-        let shown = drawn(1, 410_000_000, -870_000_000, Some("000001"));
-        assert_eq!(
-            counts(&run(&[shown], &[(8100, 8000, 8300, 8000)], &b))[9],
-            0
-        );
+        assert_eq!(counts(&run(&[near], &line(500 * 16 + 17), &b))[6], 1);
     }
 
     // A block 100 px from its symbol with no leader line is detached; with a leader line from the
