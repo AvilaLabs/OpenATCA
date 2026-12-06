@@ -4128,3 +4128,108 @@ fn block_row_overlaps_counts_each_pair_of_blocks_once() {
     let (clear, p) = long_rows(&[(0, 0), (260, 0)]);
     assert_eq!(overlaps_with(&clear, &p, &[]).0, 0);
 }
+
+// The measured box hangs from the same anchor as the nominal one: to the right of an east block, to
+// the left of a west one, about the middle of a block above. An odd width shows the rounding.
+// REQ: OA-DSP-106
+#[test]
+fn a_measured_block_box_hangs_from_the_nominal_anchor_by_its_alignment() {
+    let nominal = |dir| block_box_px(dir, 1, BLOCK_SIZE);
+    let (e, w, n) = (
+        nominal(LeaderDir::E),
+        nominal(LeaderDir::W),
+        nominal(LeaderDir::N),
+    );
+    assert_eq!(
+        block_box_measured(LeaderDir::E, 1, BLOCK_SIZE, 181, 54),
+        [e[0], e[1], e[0] + 181, e[1] + 54]
+    );
+    assert_eq!(
+        block_box_measured(LeaderDir::W, 1, BLOCK_SIZE, 181, 54),
+        [w[2] - 181, w[1], w[2], w[1] + 54]
+    );
+    let m = (n[0] + n[2]) / 2;
+    assert_eq!(
+        block_box_measured(LeaderDir::N, 1, BLOCK_SIZE, 181, 54),
+        [(2 * m - 181) / 2, n[1], (2 * m + 181) / 2, n[1] + 54]
+    );
+    // Concrete figures at the default size, length 1: east starts 14 px right of the symbol.
+    assert_eq!(e[0], 14);
+    assert_eq!(
+        block_box_measured(LeaderDir::E, 1, BLOCK_SIZE, 100, 54),
+        [14, e[1], 114, e[1] + 54]
+    );
+    assert_eq!(
+        block_box_measured(LeaderDir::W, 1, BLOCK_SIZE, 100, 54),
+        [-114, w[1], -14, w[1] + 54]
+    );
+    let c = block_box_measured(LeaderDir::N, 1, BLOCK_SIZE, 101, 54);
+    assert_eq!((c[0], c[2]), (-50, 50));
+}
+
+// The extent of a block is the width of its longest row and the height of its rows, and a target
+// with no block has none.
+// REQ: OA-DSP-106
+#[test]
+fn the_measured_extent_of_a_block_is_its_longest_row_by_its_rows() {
+    let (set, p) = long_rows(&[(0, 0)]);
+    let (mut scratch, _) = scratch_and_out(1);
+    let mut spans = block_spans_new(1);
+    let mut l = list_new(traffic_caps(1, &DEFAULT_STYLE).unwrap()).unwrap();
+    build_traffic_marked(
+        &mut l,
+        &p,
+        &oa_geo::wgs84(),
+        &set,
+        &DEFAULT_STYLE,
+        &mut spans,
+        &BlockMarks::default(),
+    )
+    .unwrap();
+    assert_eq!(measured_size(&scratch, 10), None, "nothing measured yet");
+    block_sizes(&l, &spans, &set, &mut scratch);
+    assert_eq!(
+        measured_size(&scratch, 10),
+        Some(BlockSize {
+            address: 10,
+            w: 180,
+            h: 54
+        })
+    );
+    assert_eq!(measured_size(&scratch, 11), None);
+    // A target with no rows has no extent.
+    let none = block_spans_from_rows(&[(0, 0)]);
+    block_sizes(&l, &none, &set, &mut scratch);
+    assert_eq!(measured_size(&scratch, 10), None);
+}
+
+// Two blocks whose hulls overlap but whose rows do not (a short row beside a long one) do not
+// count: only intersecting rows do.
+// REQ: OA-DSP-040
+#[test]
+fn block_row_overlaps_needs_intersecting_rows_not_overlapping_hulls() {
+    let mut l = list_new(ListCaps {
+        lines: 0,
+        rects: 0,
+        circles: 0,
+        polylines: 0,
+        poly_vertices: 0,
+        texts: 8,
+        text_bytes: 128,
+    })
+    .unwrap();
+    let mut put = |x: i32, y: i32, s: &str| {
+        push_text(&mut l, (x * 16, y * 16), 10, ALIGN_LEFT, pal::TEXT, 0, s).unwrap();
+    };
+    // Block A: a short row over a long one. Block B: a short row inside A's hull, beside the short
+    // row and above the long one.
+    put(0, 0, "AAAA");
+    put(0, 14, "AAAAAAAAAAAA");
+    put(60, 0, "BB");
+    let spans = block_spans_from_rows(&[(0, 2), (2, 1)]);
+    assert_eq!(block_row_overlaps(&l, &spans), 0);
+    // Moving B down onto the long row makes the rows meet.
+    let mut l2 = l.clone();
+    l2.texts.y[2] = 14 * 16;
+    assert_eq!(block_row_overlaps(&l2, &spans), 1);
+}
