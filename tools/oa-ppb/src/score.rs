@@ -50,6 +50,10 @@ pub struct ScoreParams {
     pub min_ref_points: usize,
     /// An aircraft slower than this over 20 s is on the ground and is not scored, m/s.
     pub min_speed_mps: f64,
+    /// A track's newest plot backs a claim when it is within the gate of the aircraft, m.
+    pub backing_gate_m: f64,
+    /// Swaps with a gap up to this are reported apart from longer ones, ns.
+    pub swap_near_ns: i64,
 }
 
 /// 1.5 NM, 1000 ft, a 6 s grid, ADS-B reports at most 10 s apart, a track state at most 5 s old,
@@ -66,6 +70,8 @@ pub const DEFAULT_SCORE: ScoreParams = ScoreParams {
     gap_ns: 36 * NS,
     min_ref_points: 10,
     min_speed_mps: 25.0,
+    backing_gate_m: 2_778.0,
+    swap_near_ns: 12 * NS,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -221,7 +227,11 @@ fn track_state(out: &TrackOutput, rows: &[usize], t: i64, stale: i64) -> Option<
 }
 
 fn compatible(p: &ScoreParams, track: &Pos, truth: &Pos) -> bool {
-    let code_ok = track.code == NONE_CODE || truth.code == NONE_CODE || track.code == truth.code;
+    let code_ok = if track.code == NONE_CODE {
+        truth.code == NONE_CODE
+    } else {
+        truth.code == NONE_CODE || track.code == truth.code
+    };
     let alt_ok = track.alt == NONE_ALT
         || truth.alt == NONE_ALT
         || f64::from((track.alt - truth.alt).abs()) <= p.gate_alt_ft;
@@ -278,7 +288,11 @@ pub struct ScoreReport {
     pub duplicate_sum: usize,
     pub aircraft_with_duplicates: usize,
     pub duplicate_points: usize,
-    pub swaps: usize,
+    /// Every change between runs of at least two scoring times, whatever the gap.
+    pub swaps_loose: usize,
+    /// Changes between two strong runs, by the gap between them: 12 s or less, and longer.
+    pub swaps_near: usize,
+    pub swaps_far: usize,
     pub tracks_total: usize,
     pub tracks_alive_3: usize,
     pub tracks_claiming: usize,
@@ -314,7 +328,8 @@ struct KeyAcc {
     inside: u32,
     claimed: u32,
     ref_hits: u32,
-    seq: Vec<(i64, u32)>,
+    /// Scoring time, claimed aircraft, and whether the track's newest plot backs the claim.
+    seq: Vec<(i64, u32, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -517,7 +532,8 @@ fn grid_step(ix: &Index<'_>, p: &ScoreParams, run: &RunResult, t: i64, acc: &mut
             Some((ai, d)) => {
                 a.claimed += 1;
                 if let Some(tr) = ix.truths.get(ai) {
-                    a.seq.push((t, tr.icao));
+                    let backed = backs_claim(ix, p, run, *k, s.row, t, ai);
+                    a.seq.push((t, tr.icao, backed));
                 }
                 claimants.entry(ai).or_default().push((*k, d, s.row));
             }
@@ -815,34 +831,141 @@ fn key_summary(
                 }
             }
         }
-        // Swaps: runs of one aircraft of at least two scoring times; a change between runs.
-        let mut runs: Vec<(u32, i64)> = Vec::new();
-        for chunk in a.seq.chunk_by(|x, y| x.1 == y.1) {
-            if chunk.len() >= 2 {
-                if let Some(&(t, ic)) = chunk.first() {
-                    if runs.last().is_none_or(|r| r.0 != ic) {
-                        runs.push((ic, t));
-                    }
-                }
+        let (loose, strong) = swap_runs(&a.seq, p);
+        rep.swaps_loose += loose;
+        for (a0, end0, a1, start1) in strong {
+            let gap = start1 - end0;
+            if gap <= p.swap_near_ns {
+                rep.swaps_near += 1;
+            } else {
+                rep.swaps_far += 1;
+            }
+            if rep.swap_examples.len() < EXAMPLES {
+                rep.swap_examples.push(Example {
+                    time_ns: end0,
+                    text: format!(
+                        "{} to {}: track {k:#x} moves from aircraft {} to aircraft {}, {} s apart",
+                        format_utc(end0),
+                        format_utc(start1),
+                        hex(a0),
+                        hex(a1),
+                        gap / NS
+                    ),
+                });
             }
         }
-        for w in runs.windows(2) {
-            if let [a0, a1] = w {
-                rep.swaps += 1;
-                if rep.swap_examples.len() < EXAMPLES {
-                    rep.swap_examples.push(Example {
-                        time_ns: a1.1,
-                        text: format!(
-                            "{}: track {k:#x} moves from aircraft {} to aircraft {}",
-                            format_utc(a1.1),
-                            hex(a0.0),
-                            hex(a1.0)
-                        ),
-                    });
+    }
+}
+
+/// Identity changes of one track from its claims, one per scoring time in time order. Returns the
+/// loose count (a change between runs of one aircraft of at least two entries, gaps in time
+/// ignored) and the strong changes `(from, end of its run, to, start of its run)`: between two
+/// runs of at least two consecutive steps, each at least half backed by the track's newest plot,
+/// of different aircraft, with no strong run between them.
+fn swap_runs(seq: &[(i64, u32, bool)], p: &ScoreParams) -> (usize, Vec<(u32, i64, u32, i64)>) {
+    let mut runs: Vec<(u32, i64)> = Vec::new();
+    for chunk in seq.chunk_by(|x, y| x.1 == y.1) {
+        if chunk.len() >= 2 {
+            if let Some(&(t, ic, _)) = chunk.first() {
+                if runs.last().is_none_or(|r| r.0 != ic) {
+                    runs.push((ic, t));
                 }
             }
         }
     }
+    let loose = runs.len().saturating_sub(1);
+    // Strong runs: same aircraft, each step one grid step after the one before.
+    let mut strong: Vec<(u32, i64, i64)> = Vec::new();
+    let mut i = 0;
+    while let Some(&(t0, ic, _)) = seq.get(i) {
+        let mut j = i + 1;
+        while seq
+            .get(j)
+            .zip(seq.get(j - 1))
+            .is_some_and(|(n, o)| n.1 == ic && n.0 - o.0 == p.step_ns)
+        {
+            j += 1;
+        }
+        let len = j - i;
+        let backed = seq
+            .get(i..j)
+            .map_or(0, |c| c.iter().filter(|e| e.2).count());
+        if len >= 2 && backed * 2 >= len {
+            let end = seq.get(j - 1).map_or(t0, |e| e.0);
+            strong.push((ic, t0, end));
+        }
+        i = j;
+    }
+    let mut out = Vec::new();
+    for w in strong.windows(2) {
+        if let [a, b] = w {
+            if a.0 != b.0 {
+                out.push((a.0, a.2, b.0, b.1));
+            }
+        }
+    }
+    (loose, out)
+}
+
+/// Whether the track's newest plot at `t` backs its claim on aircraft `ai`: the track is keyed by
+/// that aircraft's own address, or its newest applied plot is at most `visible_ns` old and
+/// within `backing_gate_m` of the aircraft at the plot's time.
+fn backs_claim(
+    ix: &Index<'_>,
+    p: &ScoreParams,
+    run: &RunResult,
+    key: u32,
+    row: usize,
+    t: i64,
+    ai: usize,
+) -> bool {
+    let Some(tr) = ix.truths.get(ai) else {
+        return false;
+    };
+    if key == tr.icao {
+        return true;
+    }
+    let rows = ix.keys.get(&key).map_or(&[][..], Vec::as_slice);
+    let at = rows.partition_point(|&r| r <= row);
+    for &r in rows.get(..at).unwrap_or(&[]).iter().rev() {
+        let Some(&rt) = ix.out.t_ns.get(r) else {
+            return false;
+        };
+        if t - rt > 2 * p.visible_ns {
+            return false;
+        }
+        let Some(&m) = ix.out.meas_ns.get(r) else {
+            continue;
+        };
+        if !run.plot_radar.contains_key(&(m, key)) {
+            continue;
+        }
+        if !plot_is_recent(t - m, p) {
+            return false;
+        }
+        let Some(q) = truth_at(tr, m, p.bracket_ns) else {
+            return false;
+        };
+        let lo = ix.plots.partition_point(|x| x.0 < m);
+        return ix
+            .plots
+            .get(lo..)
+            .unwrap_or(&[])
+            .iter()
+            .take_while(|x| x.0 == m)
+            .any(|x| plot_is_near(dist_m((q.lat, q.lon), (x.1, x.2)), p));
+    }
+    false
+}
+
+/// A plot backs a claim when it is at most `visible_ns` old.
+fn plot_is_recent(age_ns: i64, p: &ScoreParams) -> bool {
+    age_ns <= p.visible_ns
+}
+
+/// A plot backs a claim when it is within `backing_gate_m` of the aircraft.
+fn plot_is_near(d_m: f64, p: &ScoreParams) -> bool {
+    d_m <= p.backing_gate_m
 }
 
 fn ref_summary(p: &ScoreParams, ref_pts: &BTreeMap<u32, Vec<(i64, bool)>>, rep: &mut ScoreReport) {
@@ -1034,7 +1157,14 @@ pub fn render(r: &ScoreReport, p: &ScoreParams, label: &str) -> String {
         "duplicates: sum over aircraft of the most tracks at once beyond one {}, aircraft with any {}, scoring points with any {}",
         r.duplicate_sum, r.aircraft_with_duplicates, r.duplicate_points
     );
-    let _ = writeln!(s, "identity swaps: {}", r.swaps);
+    let _ = writeln!(
+        s,
+        "identity swaps (between two strong runs of at least two steps, each half backed by the track's newest plot): {} with a gap of {} s or less, {} longer; loose (any change between runs, any gap) {}",
+        r.swaps_near,
+        p.swap_near_ns / NS,
+        r.swaps_far,
+        r.swaps_loose
+    );
     let _ = writeln!(
         s,
         "tracks {}: alive 3+ scoring times {}, claiming an ADS-B aircraft {}, radar-only traffic (near a STARS track point at half their times or more) {}, on a Mode 3/A code inside the cover with no ADS-B aircraft or STARS track point near {}, false (inside the cover, no code, nothing near) {}, mostly outside the ADS-B cover (radius {:.0} m, 99th percentile of the ADS-B reports from the ADS-B site) and so not judged {}",
@@ -1102,11 +1232,16 @@ mod tests {
         assert!(compatible(&p, &pos(10_000, 0o1234), &pos(10_000, 0o1234)));
         // Different codes, both present: not.
         assert!(!compatible(&p, &pos(10_000, 0o1234), &pos(10_000, 0o1235)));
-        // A missing code on either side does not reject.
-        assert!(compatible(
+        // A codeless track claims no coded aircraft; a codeless aircraft takes any track.
+        assert!(!compatible(
             &p,
             &pos(10_000, NONE_CODE),
             &pos(10_000, 0o1235)
+        ));
+        assert!(compatible(
+            &p,
+            &pos(10_000, NONE_CODE),
+            &pos(10_000, NONE_CODE)
         ));
         assert!(compatible(
             &p,
@@ -1363,5 +1498,103 @@ mod print_tests {
         assert_eq!(empty, "  radar X: n 0, median none, p95 none, p99 none\n");
         let one = row_of_pct("all", &pct(vec![88.4]));
         assert_eq!(one, "  all: n 1, median 88 m, p95 88 m, p99 88 m\n");
+    }
+}
+
+#[cfg(test)]
+mod swap_tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+    use super::*;
+
+    /// `n` steps of aircraft `ic` from step `from`, every one backed or none.
+    fn steps(ic: u32, from: i64, n: i64, backed: bool) -> Vec<(i64, u32, bool)> {
+        (0..n).map(|i| ((from + i) * 6 * NS, ic, backed)).collect()
+    }
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn a_plot_backs_a_claim_up_to_13_s_old_and_1_5_nm_away() {
+        let p = DEFAULT_SCORE;
+        assert!(plot_is_recent(13 * NS, &p));
+        assert!(!plot_is_recent(13 * NS + 1, &p));
+        assert!(plot_is_recent(0, &p));
+        assert!(plot_is_near(2_778.0, &p));
+        assert!(!plot_is_near(2_778.1, &p));
+        assert!(plot_is_near(0.0, &p));
+    }
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn a_swap_is_between_two_strong_runs_and_is_stamped_end_to_start() {
+        let p = DEFAULT_SCORE;
+        let mut s = steps(1, 0, 3, true);
+        s.extend(steps(2, 4, 2, true));
+        // Run one ends at step 2 (12 s), run two starts at step 4 (24 s): 12 s apart.
+        let (loose, strong) = swap_runs(&s, &p);
+        assert_eq!(strong, vec![(1, 12 * NS, 2, 24 * NS)]);
+        assert_eq!(loose, 1);
+        // Back to back: 6 s apart.
+        let mut s = steps(1, 0, 2, true);
+        s.extend(steps(2, 2, 2, true));
+        assert_eq!(swap_runs(&s, &p).1, vec![(1, 6 * NS, 2, 12 * NS)]);
+    }
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn a_run_needs_two_consecutive_steps() {
+        let p = DEFAULT_SCORE;
+        // One step then a hole of a step: not a run of two consecutive steps.
+        let mut s = vec![(0, 1, true), (12 * NS, 1, true)];
+        s.extend(steps(2, 4, 2, true));
+        assert_eq!(swap_runs(&s, &p).1, vec![]);
+        // Loose ignores the hole in time: the two entries of aircraft 1 are a run for it.
+        assert_eq!(swap_runs(&s, &p).0, 1);
+        // A run of one entry is no run for either count.
+        let mut s = steps(1, 0, 1, true);
+        s.extend(steps(2, 1, 2, true));
+        assert_eq!(swap_runs(&s, &p), (0, vec![]));
+    }
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn a_run_needs_half_its_steps_backed_by_the_newest_plot() {
+        let p = DEFAULT_SCORE;
+        let half = |first: bool, second: bool| {
+            let mut s = vec![(0, 1, first), (6 * NS, 1, second)];
+            s.extend(steps(2, 3, 2, true));
+            swap_runs(&s, &p).1.len()
+        };
+        assert_eq!(half(true, false), 1, "one of two is half");
+        assert_eq!(half(false, true), 1);
+        assert_eq!(half(false, false), 0, "none of two is below half");
+        // One backed of three is below half; two of three is above.
+        let third = |b: [bool; 3]| {
+            let mut s: Vec<_> = (0..3).map(|i| (i * 6 * NS, 1, b[i as usize])).collect();
+            s.extend(steps(2, 4, 2, true));
+            swap_runs(&s, &p).1.len()
+        };
+        assert_eq!(third([true, false, false]), 0);
+        assert_eq!(third([true, true, false]), 1);
+    }
+
+    // REQ: OA-PPB-008
+    #[test]
+    fn a_weak_run_between_strong_ones_is_skipped_and_the_same_aircraft_is_no_swap() {
+        let p = DEFAULT_SCORE;
+        // 1 strong, 3 weak, 2 strong: swap from 1 to 2, the weak run between is not counted.
+        let mut s = steps(1, 0, 2, true);
+        s.extend(steps(3, 2, 2, false));
+        s.extend(steps(2, 4, 2, true));
+        assert_eq!(swap_runs(&s, &p).1, vec![(1, 6 * NS, 2, 24 * NS)]);
+        // 1, weak 3, 1 again: no change of aircraft between strong runs.
+        let mut s = steps(1, 0, 2, true);
+        s.extend(steps(3, 2, 2, false));
+        s.extend(steps(1, 4, 2, true));
+        assert_eq!(swap_runs(&s, &p).1, vec![]);
     }
 }
