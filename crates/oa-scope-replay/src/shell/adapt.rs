@@ -146,10 +146,12 @@ pub fn radar_work_notice(previous: &FusionStats, current: &FusionStats) -> Optio
 }
 
 /// The scope banner of radar number `radar` (its place in the fusion's site list) when its
-/// registration is suspect: held on its last good estimate (OA-TRK-074), with the number of times
-/// it has been raised; `None` when it is not. The feed name is `R` and the number.
-pub fn registration_suspect_notice(radar: usize, st: &RegState) -> Option<FeedStatus> {
-    if !st.suspect {
+/// registration is suspect: held on its last good estimate (OA-TRK-074), or not converging: no
+/// reference taken though its prior has widened to the largest (OA-TRK-445), with the number of
+/// times it has been raised; `None` when it is neither (suspect first when both). The feed name
+/// is `R` and the number.
+pub fn registration_notice(radar: usize, st: &RegState) -> Option<FeedStatus> {
+    if !st.suspect && !st.not_converging {
         return None;
     }
     // The number in seven decimal digits, right aligned, then without its leading zeros.
@@ -169,8 +171,14 @@ pub fn registration_suspect_notice(radar: usize, st: &RegState) -> Option<FeedSt
     }
     Some(FeedStatus {
         name,
-        state: FeedState::RegistrationSuspect {
-            events: st.suspect_events,
+        state: if st.suspect {
+            FeedState::RegistrationSuspect {
+                events: st.suspect_events,
+            }
+        } else {
+            FeedState::RegistrationNotConverging {
+                events: st.not_converging_events,
+            }
         },
     })
 }

@@ -587,13 +587,22 @@ fn make_trajs(seed: u64, scn: &Scn) -> Vec<Traj> {
 }
 
 /// Per radar, a (range m, azimuth deg) bias drawn from the registration prior times `scale`, or
-/// zeros.
-fn make_biases(seed: u64, scn: &Scn, n: usize, on: bool, scale: f64) -> Vec<(f64, f64)> {
+/// zeros; the first radar's is `first` when that is given.
+fn make_biases(
+    seed: u64,
+    scn: &Scn,
+    n: usize,
+    on: bool,
+    scale: f64,
+    first: Option<(f64, f64)>,
+) -> Vec<(f64, f64)> {
     let mut rng = Rng::from_stream(seed, scn.id, 7);
     (0..n)
-        .map(|_| {
+        .map(|i| {
             let (a, b) = (rng.normal(), rng.normal());
-            if on {
+            if let (0, Some(f)) = (i, first) {
+                f
+            } else if on {
                 (
                     scale * REG_PRIOR_SIGMA_RANGE_M * a,
                     scale * REG_PRIOR_SIGMA_AZ_DEG * b,
@@ -781,7 +790,7 @@ fn run_world(
     var: &Variant,
 ) -> Result<Run, String> {
     let drops = dropouts(seed, scn);
-    let biases = make_biases(seed, scn, sites.len(), var.bias, 1.0);
+    let biases = make_biases(seed, scn, sites.len(), var.bias, 1.0, None);
     let plots: Vec<Vec<RadarPlot>> = sites
         .iter()
         .enumerate()

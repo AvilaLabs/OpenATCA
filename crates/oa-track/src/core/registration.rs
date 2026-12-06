@@ -10,9 +10,14 @@
 //! forward model (`radar::polar_of`). The measurement variance is the plot's random error
 //! (range or azimuth sigma, range quantum) plus the reference track's own position variance
 //! projected on the radial or tangential direction, plus the height term, so an imprecise
-//! reference counts less. The starting variance is the assumed prior
-//! ([`crate::core::fusion_params::REG_PRIOR_SIGMA_RANGE_M`]); no sourced bias exists, so the prior is a
-//! stated assumption and the report sweeps the true bias instead.
+//! reference counts less. The starting variance is the prior
+//! ([`crate::core::fusion_params::REG_PRIOR_SIGMA_RANGE_M`], 75 m and 0.12 degree, ours from 20
+//! measured radars: OA-TRK-445), and a radar's plots are widened by it until references narrow it.
+//! A radar that has taken no reference and whose agreeing references the gate refuses, all on one
+//! side, is further from its stations than the prior says: after [`REG_WIDEN_AFTER_GATED`]
+//! such residuals on an axis the prior of that axis doubles in sigma, up to
+//! [`REG_PRIOR_SIGMA_RANGE_MAX_M`] and [`REG_PRIOR_SIGMA_AZ_MAX_DEG`]; at the largest, another run
+//! raises [`RegState::not_converging`].
 //!
 //! A residual more than [`REG_GATE_SIGMAS`] standard deviations from the estimate is rejected
 //! and counted (a wrong association or an outlier must not pull the estimate). The estimate is
@@ -84,12 +89,13 @@
 use crate::core::fusion_params::{
     REG_AGREE_SIGMAS, REG_CUSUM_CLIP, REG_CUSUM_H, REG_CUSUM_K, REG_DEFAULT_SCAN_NS,
     REG_GATE_SIGMAS, REG_LIMIT_AZ_DEG, REG_LIMIT_RANGE_M, REG_MIN_REFS, REG_PRIOR_SIGMA_AZ_DEG,
-    REG_PRIOR_SIGMA_RANGE_M, REG_Q_AZ_DEG2_PER_S, REG_Q_RANGE_M2_PER_S, REG_RATE_ARM_NS,
-    REG_RATE_ARM_SIGMA_AZ_DEG, REG_RATE_ARM_SIGMA_M, REG_RATE_LIMIT_AZ_DEG_PER_MIN,
-    REG_RATE_LIMIT_RANGE_M_PER_MIN, REG_RATE_WINDOW_NS, REG_REF_MEMORY, REG_REF_MIN_SAMPLES,
-    REG_REF_SLOTS, REG_REF_SLOTS_MAX, REG_REF_STALE_SCANS, REG_REF_WINDOW_NS, REG_STABLE_SCANS,
-    REG_STABLE_SIGMAS, REG_SUSPECT_BIRTHS, REG_SUSPECT_CLEAR_NS, REG_SUSPECT_CLEAR_RESIDUALS,
-    REG_SUSPECT_HOLD_NS, REG_SUSPECT_SIGMAS,
+    REG_PRIOR_SIGMA_AZ_MAX_DEG, REG_PRIOR_SIGMA_RANGE_M, REG_PRIOR_SIGMA_RANGE_MAX_M,
+    REG_Q_AZ_DEG2_PER_S, REG_Q_RANGE_M2_PER_S, REG_RATE_ARM_NS, REG_RATE_ARM_SIGMA_AZ_DEG,
+    REG_RATE_ARM_SIGMA_M, REG_RATE_LIMIT_AZ_DEG_PER_MIN, REG_RATE_LIMIT_RANGE_M_PER_MIN,
+    REG_RATE_WINDOW_NS, REG_REF_MEMORY, REG_REF_MIN_SAMPLES, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
+    REG_REF_STALE_SCANS, REG_REF_WINDOW_NS, REG_STABLE_SCANS, REG_STABLE_SIGMAS,
+    REG_SUSPECT_BIRTHS, REG_SUSPECT_CLEAR_NS, REG_SUSPECT_CLEAR_RESIDUALS, REG_SUSPECT_HOLD_NS,
+    REG_SUSPECT_SIGMAS, REG_WIDEN_AFTER_GATED, REG_WIDEN_FACTOR,
 };
 use crate::core::radar::{polar_of, Bias, RadarGeom, RadarPlot, RadarSite, FT_M};
 
@@ -187,6 +193,21 @@ pub struct RegState {
     pub suspect_episode_ns: i64,
     /// Steps of the estimate cut back by the rate limit, either axis.
     pub rate_clipped: u64,
+    /// Steps by which the prior was widened because the references were refused by the gate on
+    /// one side, with no reference taken (`REG_WIDEN_AFTER_GATED`), either axis.
+    pub widened: u64,
+    /// No reference has been taken though the prior has widened to its largest and the gate has
+    /// refused `REG_WIDEN_AFTER_GATED` more agreeing residuals on one side: the radar's bias is
+    /// beyond what registration can reach. Clears when a reference is taken.
+    pub not_converging: bool,
+    /// Times `not_converging` was raised.
+    pub not_converging_events: u64,
+    /// Runs of refused residuals on each axis since the last step: their count and the side
+    /// they were on (+1 or -1).
+    gate_n_r: u32,
+    gate_side_r: i8,
+    gate_n_a: u32,
+    gate_side_a: i8,
     /// Times of the newest radar-only tracks that started where a dissenting reference's plots
     /// fall (see [`reg_dissenters`]), oldest first; `i64::MIN` for none.
     births: [i64; REG_SUSPECT_BIRTHS],
@@ -286,6 +307,9 @@ pub fn reg_new_with(slots: usize, scan_ns: i64) -> RegState {
         suspect_raised_ns: i64::MIN,
         suspect_episode_ns: i64::MIN,
         rate_clipped: 0,
+        widened: 0,
+        not_converging: false,
+        not_converging_events: 0,
         births: [i64::MIN; REG_SUSPECT_BIRTHS],
         quiet_ns: i64::MIN,
         sup_n: 0,
@@ -295,6 +319,10 @@ pub fn reg_new_with(slots: usize, scan_ns: i64) -> RegState {
         sup_m2_a: 0.0,
         sup_var_r: 0.0,
         sup_var_a: 0.0,
+        gate_n_r: 0,
+        gate_side_r: 0,
+        gate_n_a: 0,
+        gate_side_a: 0,
         anchor: None,
         limited_until_ns: i64::MIN,
         in_use_ns: i64::MIN,
@@ -411,6 +439,9 @@ pub fn reg_update(r: &mut RegState, t_ns: i64, z: &Residual) -> bool {
         || da.abs() > REG_GATE_SIGMAS * sa
     {
         r.rejected += 1;
+        if dr.is_finite() && da.is_finite() {
+            note_gated(r, (dr, da), (REG_GATE_SIGMAS * sr, REG_GATE_SIGMAS * sa));
+        }
         return false;
     }
     let kr = r.var_range_m2 / (r.var_range_m2 + z.var_range_m2);
@@ -429,7 +460,89 @@ pub fn reg_update(r: &mut RegState, t_ns: i64, z: &Residual) -> bool {
     r.range_m = cr;
     r.az_deg = ca;
     r.used += 1;
+    r.not_converging = false;
     true
+}
+
+/// The residual `z` of a reference whose plot the wide gate of the association refused, so it never
+/// reached [`reg_offer`]: counted toward the widening of the prior ([`REG_WIDEN_AFTER_GATED`])
+/// when the radar has taken no reference, and used for nothing else.
+pub fn reg_note_refused(r: &mut RegState, z: &Residual) {
+    let (dr, da) = (z.range_m - r.range_m, z.az_deg - r.az_deg);
+    if !(dr.is_finite() && da.is_finite() && z.var_range_m2 > 0.0 && z.var_az_deg2 > 0.0) {
+        return;
+    }
+    let gate = (
+        REG_GATE_SIGMAS * oa_ieee::sqrt(r.var_range_m2 + z.var_range_m2),
+        REG_GATE_SIGMAS * oa_ieee::sqrt(r.var_az_deg2 + z.var_az_deg2),
+    );
+    note_gated(r, (dr, da), gate);
+}
+
+/// The side of `d` (+1, -1), or 0 for none.
+fn side(d: f64) -> i8 {
+    if d > 0.0 {
+        1
+    } else if d < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// A residual the gate refused, `(dr, da)` from the estimate against `(gr, ga)` the gate. While
+/// the radar has taken no reference, a run of [`REG_WIDEN_AFTER_GATED`] on one axis all on the
+/// same side is a bias beyond the prior, not noise: the prior of that axis widens one step
+/// ([`REG_WIDEN_FACTOR`], at most [`REG_PRIOR_SIGMA_RANGE_MAX_M`] and
+/// [`REG_PRIOR_SIGMA_AZ_MAX_DEG`]); a run at the largest raises [`RegState::not_converging`].
+fn note_gated(r: &mut RegState, d: (f64, f64), gate: (f64, f64)) {
+    if r.used != 0 {
+        return;
+    }
+    let (nr, sr) = gated_run(r.gate_n_r, r.gate_side_r, d.0, gate.0);
+    (r.gate_n_r, r.gate_side_r) = (nr, sr);
+    let (na, sa) = gated_run(r.gate_n_a, r.gate_side_a, d.1, gate.1);
+    (r.gate_n_a, r.gate_side_a) = (na, sa);
+    let mut stuck = false;
+    if r.gate_n_r >= REG_WIDEN_AFTER_GATED {
+        let cap = REG_PRIOR_SIGMA_RANGE_MAX_M * REG_PRIOR_SIGMA_RANGE_MAX_M;
+        stuck |= widen(&mut r.var_range_m2, cap, &mut r.widened);
+        (r.gate_n_r, r.gate_side_r) = (0, 0);
+    }
+    if r.gate_n_a >= REG_WIDEN_AFTER_GATED {
+        let cap = REG_PRIOR_SIGMA_AZ_MAX_DEG * REG_PRIOR_SIGMA_AZ_MAX_DEG;
+        stuck |= widen(&mut r.var_az_deg2, cap, &mut r.widened);
+        (r.gate_n_a, r.gate_side_a) = (0, 0);
+    }
+    if stuck && !r.not_converging {
+        r.not_converging = true;
+        r.not_converging_events += 1;
+    }
+}
+
+/// One axis's run of refused residuals after one more at `d` against its gate `gate`: the new
+/// count and side. A residual inside the gate on this axis (the other axis was what refused it)
+/// leaves the run as it was; one on the other side starts a new run.
+fn gated_run(n: u32, side_was: i8, d: f64, gate: f64) -> (u32, i8) {
+    if d.abs() <= gate {
+        return (n, side_was);
+    }
+    let s = side(d);
+    if s == side_was {
+        (n.saturating_add(1), s)
+    } else {
+        (1, s)
+    }
+}
+
+/// Widens a variance one step, up to `cap`; returns whether it was already at the cap.
+fn widen(var: &mut f64, cap: f64, count: &mut u64) -> bool {
+    if *var >= cap {
+        return true;
+    }
+    *var = oa_math::min_f64(*var * REG_WIDEN_FACTOR * REG_WIDEN_FACTOR, cap);
+    *count += 1;
+    false
 }
 
 /// What [`reg_offer`] did with a residual.
@@ -1503,6 +1616,95 @@ mod tests {
             az_deg,
             var_az_deg2,
         }
+    }
+
+    /// `n` residuals from `reg_update` at range `dr` and azimuth `da`, variances 100 m^2 and
+    /// 0.01 deg^2.
+    fn refuse(r: &mut RegState, n: u32, dr: f64, da: f64) {
+        for _ in 0..n {
+            assert!(!reg_update(r, 0, &resid_of(dr, 100.0, da, 0.01)));
+        }
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn a_run_of_refused_residuals_on_one_side_widens_the_range_prior_one_step() {
+        let mut r = reg_new();
+        // Gate: 4 sqrt(5,625 + 100) = 302.6 m. 400 m is out, 300 m is in.
+        refuse(&mut r, REG_WIDEN_AFTER_GATED - 1, 400.0, 0.0);
+        assert_eq!((r.widened, r.var_range_m2), (0, 5_625.0));
+        refuse(&mut r, 1, 400.0, 0.0);
+        assert_eq!((r.widened, r.var_range_m2), (1, 22_500.0));
+        assert_eq!((r.gate_n_r, r.gate_side_r), (0, 0));
+        assert_eq!(r.var_az_deg2, 0.0144);
+        assert!(!r.not_converging);
+        // The widened prior takes the 400 m residual: gate 4 sqrt(22,500 + 100) = 601 m.
+        assert!(reg_update(&mut r, 0, &resid_of(400.0, 100.0, 0.0, 0.01)));
+        assert_eq!(r.used, 1);
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn a_run_on_the_azimuth_axis_widens_the_azimuth_prior_alone() {
+        let mut r = reg_new();
+        // Gate: 4 sqrt(0.0144 + 0.01) = 0.625 deg. 0.8 is out.
+        refuse(&mut r, REG_WIDEN_AFTER_GATED, 0.0, -0.8);
+        assert_eq!((r.widened, r.var_range_m2), (1, 5_625.0));
+        assert!((r.var_az_deg2 - 0.0576).abs() < 1e-12, "{}", r.var_az_deg2);
+        // Gate now 4 sqrt(0.0576 + 0.01) = 1.04 deg.
+        assert!(reg_update(&mut r, 0, &resid_of(0.0, 100.0, -0.8, 0.01)));
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn residuals_that_change_side_or_stay_inside_the_gate_widen_nothing() {
+        let mut r = reg_new();
+        for k in 0..4 * REG_WIDEN_AFTER_GATED {
+            let side = if k % 2 == 0 { 400.0 } else { -400.0 };
+            refuse(&mut r, 1, side, 0.0);
+        }
+        assert_eq!((r.widened, r.var_range_m2, r.gate_n_r), (0, 5_625.0, 1));
+        // Nineteen on one side, then one inside the gate: a reference is taken, and nothing widens.
+        let mut r = reg_new();
+        refuse(&mut r, REG_WIDEN_AFTER_GATED - 1, 400.0, 0.0);
+        assert!(reg_update(&mut r, 0, &resid_of(0.0, 100.0, 0.0, 0.01)));
+        assert_eq!((r.widened, r.used), (0, 1));
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn at_the_largest_prior_another_run_raises_not_converging_once_and_a_reference_clears_it() {
+        let mut r = reg_new();
+        // 75 m, 150 m, then 250 m (capped), where the gate is 4 sqrt(62,500 + 100) = 1,001 m.
+        refuse(&mut r, REG_WIDEN_AFTER_GATED, 2_000.0, 0.0);
+        assert_eq!((r.widened, r.var_range_m2), (1, 22_500.0));
+        refuse(&mut r, REG_WIDEN_AFTER_GATED, 2_000.0, 0.0);
+        assert_eq!((r.widened, r.var_range_m2), (2, 62_500.0));
+        assert!(!r.not_converging);
+        refuse(&mut r, REG_WIDEN_AFTER_GATED - 1, 2_000.0, 0.0);
+        assert!(!r.not_converging);
+        refuse(&mut r, 1, 2_000.0, 0.0);
+        assert_eq!(
+            (r.not_converging, r.not_converging_events, r.widened),
+            (true, 1, 2)
+        );
+        refuse(&mut r, 3 * REG_WIDEN_AFTER_GATED, 2_000.0, 0.0);
+        assert_eq!((r.not_converging, r.not_converging_events), (true, 1));
+        assert_eq!(r.var_range_m2, 62_500.0);
+        // A residual inside the gate is a reference taken: the status clears, the count stays.
+        assert!(reg_update(&mut r, 0, &resid_of(900.0, 100.0, 0.0, 0.01)));
+        assert_eq!((r.not_converging, r.not_converging_events), (false, 1));
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn a_radar_that_has_taken_a_reference_does_not_widen() {
+        let mut r = reg_new();
+        assert!(reg_update(&mut r, 0, &resid_of(0.0, 100.0, 0.0, 0.01)));
+        let var = r.var_range_m2;
+        refuse(&mut r, 3 * REG_WIDEN_AFTER_GATED, 400.0, 0.0);
+        assert_eq!((r.widened, r.var_range_m2, r.gate_n_r), (0, var, 0));
+        assert!(!r.not_converging);
     }
 
     // REQ: OA-TRK-445

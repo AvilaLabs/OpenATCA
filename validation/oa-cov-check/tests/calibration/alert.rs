@@ -411,20 +411,22 @@ fn run_pair(cell: &Cell, seed: u64) -> Result<PairOut, String> {
 
 /// One pair through the tracker, conflict alert and the reference.
 pub(super) fn run_geo(g: &Geo, scn: &Scn, diff: bool, seed: u64) -> Result<PairOut, String> {
-    run_geo_scaled(g, scn, diff, seed, 1.0)
+    run_geo_scaled(g, scn, diff, seed, 1.0, None)
 }
 
-/// [`run_geo`] with each radar's bias drawn from `scale` times the registration prior.
+/// [`run_geo`] with each radar's bias drawn from `scale` times the registration prior, and the
+/// first radar's fixed at `first` when that is given.
 fn run_geo_scaled(
     g: &Geo,
     scn: &Scn,
     diff: bool,
     seed: u64,
     scale: f64,
+    first: Option<(f64, f64)>,
 ) -> Result<PairOut, String> {
     let frame = frame_new(39.0, -98.0);
     let sites = make_sites(&frame, &g.xy, AltMode::Base);
-    let biases = make_biases(seed, scn, sites.len(), true, scale);
+    let biases = make_biases(seed, scn, sites.len(), true, scale, first);
     let drops = &g.drops;
     let plots: Vec<Vec<RadarPlot>> = sites
         .iter()
@@ -842,37 +844,44 @@ fn alert_outcome_table() {
     );
 }
 
-/// The same worlds with every radar's bias drawn from twice the registration prior: reported, not
-/// bound, to show how the alert degrades when the radars are worse aligned than the prior says.
+/// The same worlds with every radar's bias drawn from twice the registration prior, and with the
+/// first radar fixed at 300 m (beyond the gate of the prior, so it takes references only through
+/// the widening) and the others drawn from the prior: reported, not bound, to show how the alert
+/// degrades when the radars are worse aligned than the prior says.
 // REQ: OA-TRK-445
 #[test]
-fn alert_outcome_at_twice_the_prior_is_reported() {
-    let mut res = Vec::new();
-    for (ci, cell) in all_cells().into_iter().enumerate() {
-        let mut pairs = Vec::new();
-        for k in 0..PAIRS_PER_CELL {
-            let seed = 1_000 * (ci as u64 + 1) + k;
-            let g = make_geo(seed, &cell);
-            pairs.push(
-                run_geo_scaled(&g, &cell.scn(), cell.diff, seed, 2.0)
-                    .unwrap_or_else(|e| panic!("{}: {e}", cell.name())),
-            );
+fn alert_outcome_at_twice_the_prior_and_with_a_300_m_radar_is_reported() {
+    for (name, scale, first) in [
+        ("twice the prior", 2.0, None),
+        ("one radar 300 m off", 1.0, Some((300.0, 0.0))),
+    ] {
+        let mut res = Vec::new();
+        for (ci, cell) in all_cells().into_iter().enumerate() {
+            let mut pairs = Vec::new();
+            for k in 0..PAIRS_PER_CELL {
+                let seed = 1_000 * (ci as u64 + 1) + k;
+                let g = make_geo(seed, &cell);
+                pairs.push(
+                    run_geo_scaled(&g, &cell.scn(), cell.diff, seed, scale, first)
+                        .unwrap_or_else(|e| panic!("{}: {e}", cell.name())),
+                );
+            }
+            assert_eq!(pairs.len() as u64, PAIRS_PER_CELL, "{}", cell.name());
+            res.push((cell, pairs));
         }
-        assert_eq!(pairs.len() as u64, PAIRS_PER_CELL, "{}", cell.name());
-        res.push((cell, pairs));
+        let violating: Vec<&PairOut> = res
+            .iter()
+            .filter(|(c, _)| c.cpa_nm * NM_M < 9260.0)
+            .flat_map(|(_, v)| v.iter())
+            .collect();
+        assert_eq!(violating.len(), 1_440);
+        let missed = violating.iter().filter(|x| real_lead(x).is_none()).count();
+        let diff = diffs(&violating);
+        let worst = diff.iter().copied().fold(0.0, f64::min);
+        let late = diff.iter().filter(|&&x| x < -LATE_S).count();
+        println!(
+            "at {name}: {} violating pairs, {missed} with no alert on the real tracks, worst single pair {worst:.0} s against the reference, {late} later than {LATE_S:.0} s",
+            violating.len()
+        );
     }
-    let violating: Vec<&PairOut> = res
-        .iter()
-        .filter(|(c, _)| c.cpa_nm * NM_M < 9260.0)
-        .flat_map(|(_, v)| v.iter())
-        .collect();
-    assert_eq!(violating.len(), 1_440);
-    let missed = violating.iter().filter(|x| real_lead(x).is_none()).count();
-    let diff = diffs(&violating);
-    let worst = diff.iter().copied().fold(0.0, f64::min);
-    let late = diff.iter().filter(|&&x| x < -LATE_S).count();
-    println!(
-        "at twice the prior: {} violating pairs, {missed} with no alert on the real tracks, worst single pair {worst:.0} s against the reference, {late} later than {LATE_S:.0} s",
-        violating.len()
-    );
 }

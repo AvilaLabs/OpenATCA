@@ -169,6 +169,12 @@ pub enum FeedState {
     RegistrationSuspect {
         events: u64,
     },
+    /// A radar has taken no ADS-B reference though its prior has widened to its largest: its bias
+    /// is beyond what registration can reach (OA-TRK-445); `events` is the number of times it has
+    /// been raised. The feed name is the radar.
+    RegistrationNotConverging {
+        events: u64,
+    },
 }
 
 /// One feed: its name (ASCII, zero padded) and state.
@@ -435,6 +441,13 @@ pub fn feed_line(b: &mut TextBuf, f: &FeedStatus) {
         FeedState::InvalidHealth => (" HEALTH INCONSISTENT", None),
         FeedState::RegistrationSuspect { events } => {
             text_push_str(b, "REG SUSPECT ");
+            text_push_str(b, text_of(&f.name));
+            text_push_str(b, " ");
+            push_capped(b, events, SHOW_MAX);
+            return;
+        }
+        FeedState::RegistrationNotConverging { events } => {
+            text_push_str(b, "REG NOT CONVERGING ");
             text_push_str(b, text_of(&f.name));
             text_push_str(b, " ");
             push_capped(b, events, SHOW_MAX);
@@ -1306,6 +1319,7 @@ pub(crate) fn reserved_header_maximum_width(
         FeedState::CoverageLimited,
         FeedState::InvalidHealth,
         FeedState::RegistrationSuspect { events: u64::MAX },
+        FeedState::RegistrationNotConverging { events: u64::MAX },
     ] {
         feed_line(
             &mut text,

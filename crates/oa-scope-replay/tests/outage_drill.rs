@@ -1632,6 +1632,7 @@ impl Drill {
                     || s.starts_with("PICTURE ")
                     || s.starts_with("MSAW ")
                     || s.starts_with("REG SUSPECT ")
+                    || s.starts_with("REG NOT CONVERGING ")
             })
             .collect();
         if let Some(expected) = expected_warnings {
@@ -3029,23 +3030,23 @@ fn radar_processing_loss_appears_on_a_fresh_scope() {
 // REQ: OA-DSP-073
 #[test]
 fn a_suspect_radar_registration_appears_on_a_fresh_scope_with_its_count() {
-    use oa_scope_replay::adapt::registration_suspect_notice;
+    use oa_scope_replay::adapt::registration_notice;
     use oa_track::registration::reg_new_with;
 
     let mut st = reg_new_with(4, 4 * S);
-    assert!(registration_suspect_notice(3, &st).is_none());
+    assert!(registration_notice(3, &st).is_none());
     st.suspect = true;
     st.suspect_events = 2;
-    let notice = registration_suspect_notice(3, &st).unwrap();
+    let notice = registration_notice(3, &st).unwrap();
     assert_eq!(notice.name, *b"R3\0\0\0\0\0\0");
     assert_eq!(notice.state, FeedState::RegistrationSuspect { events: 2 });
     // The number of the radar is in full, up to seven digits, and the count is the raised count.
     assert_eq!(
-        registration_suspect_notice(0, &st).unwrap().name,
+        registration_notice(0, &st).unwrap().name,
         *b"R0\0\0\0\0\0\0"
     );
     assert_eq!(
-        registration_suspect_notice(1_234_567, &st).unwrap().name,
+        registration_notice(1_234_567, &st).unwrap().name,
         *b"R1234567"
     );
 
@@ -3061,6 +3062,45 @@ fn a_suspect_radar_registration_appears_on_a_fresh_scope_with_its_count() {
     d.offer(A, 1, 1);
     d.offer(B, 2, 1);
     d.frame(1, &["REG SUSPECT R3 2"]);
+}
+
+// REQ: OA-DSP-073
+// REQ: OA-TRK-445
+#[test]
+fn a_radar_whose_registration_is_not_converging_appears_on_a_fresh_scope_with_its_count() {
+    use oa_scope_replay::adapt::registration_notice;
+    use oa_track::registration::reg_new_with;
+
+    let mut st = reg_new_with(4, 4 * S);
+    st.not_converging = true;
+    st.not_converging_events = 3;
+    let notice = registration_notice(3, &st).unwrap();
+    assert_eq!(notice.name, *b"R3\0\0\0\0\0\0");
+    assert_eq!(
+        notice.state,
+        FeedState::RegistrationNotConverging { events: 3 }
+    );
+    // Suspect, when it is raised too, is what the banner says.
+    st.suspect = true;
+    st.suspect_events = 1;
+    assert_eq!(
+        registration_notice(3, &st).unwrap().state,
+        FeedState::RegistrationSuspect { events: 1 }
+    );
+
+    let mut d = Drill::new();
+    for net in NETS {
+        state_report(&mut d.states, net, NetReport::Running, EPOCH, EPOCH).unwrap();
+    }
+    d.warmup();
+    d.offer(A, 1, 0);
+    d.offer(B, 2, 0);
+    d.frame(0, &[]);
+    st.suspect = false;
+    d.feeds[1] = registration_notice(3, &st).unwrap();
+    d.offer(A, 1, 1);
+    d.offer(B, 2, 1);
+    d.frame(1, &["REG NOT CONVERGING R3 3"]);
 }
 
 // This is a process fault injection over synthetic records; it does not claim production

@@ -4887,6 +4887,18 @@
     },
     {
       "type": "UNMET",
+      "id": "REG-FIRST-LIE-BAND",
+      "revisit": true,
+      "detail": "A lie told by a majority of references from the first report, all displaced by one amount, is learned as the radar's bias when it is up to about 400 m in range (the gate of the 75 m prior); the estimate is pulled by almost the whole lie and the published history holds it. Lies of about 410 to 450 m are learned, raised suspect and taken back, with one ghost track more than registration off (7 against 6 in the scenario); 550 m and more are refused. With the earlier 250 m prior the learned band was up to about 800 m. Revisit after 0.1.0, and at once for any facility whose estimated bias exceeds the largest of the table of OA-TRK-445 (150 m, 0.2216 degree) or any radar that raises registration not converging. Mitigates HZ-SURV-ASSOC-001 when closed (OA-TRK-445, OA-TRK-074)."
+    },
+    {
+      "type": "UNMET",
+      "id": "REG-UNADDRESSED-NO-WIDENING",
+      "revisit": true,
+      "detail": "The widening of the prior and the registration not converging status are fed by references whose plots carry a Mode S address and whose plots the wide gate or the estimator's gate refuses. A radar whose plots carry no address reaches them only through the association gate, which a bias of about 550 m or more (in the scenario, 2 km, or 0.8 degree with 400 m) keeps from ever applying a plot to its reference: such a radar keeps the 75 m prior, takes no reference and says nothing. Revisit after 0.1.0. Mitigates HZ-SURV-ASSOC-001 when closed (OA-TRK-445)."
+    },
+    {
+      "type": "UNMET",
       "id": "WORKLOAD-ALERT-ONSET",
       "detail": "A conflict alert opens on the first cycle in conflict (OA-CA-012); no persistence or confirmation for borderline geometry, no severity grade, and no nuisance-alert rate measured on recorded traffic. Mitigates HZ-CA-001 when closed."
     },
@@ -13500,7 +13512,52 @@
         {
           "requirement_id": "OA-TRK-445",
           "file": "validation/oa-cov-check/tests/calibration/alert.rs",
-          "test_name": "alert_outcome_at_twice_the_prior_is_reported"
+          "test_name": "alert_outcome_at_twice_the_prior_and_with_a_300_m_radar_is_reported"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_run_of_refused_residuals_on_one_side_widens_the_range_prior_one_step"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_run_on_the_azimuth_axis_widens_the_azimuth_prior_alone"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "residuals_that_change_side_or_stay_inside_the_gate_widen_nothing"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "at_the_largest_prior_another_run_raises_not_converging_once_and_a_reference_clears_it"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "crates/oa-track/src/core/registration.rs",
+          "test_name": "a_radar_that_has_taken_a_reference_does_not_widen"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_radar_biased_beyond_the_prior_takes_its_references_through_the_widening"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_radar_two_kilometres_off_reaches_the_largest_prior_and_raises_not_converging"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "crates/oa-track/src/shell/fusion.rs",
+          "test_name": "a_radar_within_the_prior_widens_nothing"
+        },
+        {
+          "requirement_id": "OA-TRK-445",
+          "file": "crates/oa-scope-replay/tests/outage_drill.rs",
+          "test_name": "a_radar_whose_registration_is_not_converging_appears_on_a_fresh_scope_with_its_count"
         }
       ],
       "proof_refs": [

@@ -295,16 +295,41 @@
   12.1 / -0.0488 and 4.3 / -0.0478, NYG 11.5 / -0.1954 and 16.9 / -0.1984, PHL 51.7 / 0.0025 and 38.4 / 0.0108, QBE 136.4 /
   -0.0160 and 150.0 / -0.0176, QBN -87.3 / 0.0334 and -83.0 / 0.0365, QIE 72.0 / 0.0302 and 66.7 / 0.0305, QPL -97.1 /
   -0.0057 and -86.5 / -0.0043, RIC -4.8 / 0.2187 and 9.9 / 0.2216. Twenty radars are few and the table holds the recordings'
-  radars only: a radar worse aligned than 150 m is outside it, and registration reaches it only through its references.
+  radars only.
+  - **Widening.** With the 75 m prior the gate on a reference (four sigma, about 300 m and 0.65 degree) refuses a radar
+    biased beyond it for good. While a radar has taken no reference, `REG_WIDEN_AFTER_GATED` (20) consecutive refused
+    residuals of references on one axis, all on one side (a consistent bias, not noise; a residual on the other side
+    restarts the run, one inside the gate on that axis leaves it), widen the prior of that axis one step: sigma times 2,
+    at most 250 m and 0.25 degree, the earlier prior, whose gate is about 1 km and 1 degree. The refused residuals are those of the
+    estimator's own gate and those of Mode S plots the wide gate of the association refused (`HARD_GATE_CHI2`; the reference
+    must be eligible); a radar that is refused 20 more at the largest raises `RegState::not_converging` (counted in
+    `not_converging_events`, cleared when a reference is taken), shown on the scope as `REG NOT CONVERGING <radar> <count>`
+    (`FeedState::RegistrationNotConverging`, `registration_notice` of the replay adapter, `REGISTRATION_NOT_CONVERGING_<n>` in
+    the session's logs). The 20 is a guess: no radar of the four recordings was widened. The widening takes no reference by
+    itself: a reference is still taken only when the references agree, are stable and pass the gate. A single reference
+    that tells a consistent lie can widen the prior (its refused plots are all on one side); that costs the updates the
+    earlier prior cost and nothing more. In the registration scenario of `fusion.rs` a true bias of 400 m with 0.8
+    degree, of 700 m and of 1,200 m (plots with addresses) are learned to within 5 m and 0.005 degree after one, one and two
+    widenings; a bias of 2 km widens twice, takes no reference and raises not converging.
   - **Measured.** With the earlier 250 m prior a Sarasota radar with registration on and nothing applied (no reference
     taken in the scored pass) had a 5 NM update probability of 0.376 against 0.624 with registration off; with the
     prior removed (zero spread until a reference) it equalled registration off and one conflict-alert calibration pair
-    was 11 s later than its reference, over the 10 s bound; with this prior the figures are in the evidence below.
+    was 11 s later than its reference, over the 10 s bound; with this prior the calibration holds (below).
   - **Conflict alert.** The calibration of `oa-cov-check` (round 4) draws each radar's bias from this prior and keeps its
     bound (no violating pair missed or warned of more than 10 s after the reference): the worst of 1,440 pairs is 8 s
-    later. A reported case at twice the prior (not bound): none missed, the worst 8 s later, none later than 10 s.
-  - **Spoofing.** The scenarios of OA-TRK-074 start their lie after two minutes of honest reports: a lie that comes first
-    lies beyond four sigma of the prior (about 300 m) and no plot takes it for a reference.
+    later. Reported, not bound: at twice the prior none missed, the worst 8 s later, none later than 10 s; with the first
+    radar fixed at 300 m (beyond the gate of the prior) and the others drawn from it, none missed, the worst 8 s later.
+  - **Spoofing.** A lie told by a majority of references from the first report, one amount for all: up to about 400 m it lies
+    inside the gate of the prior and is learned in full (the estimate is pulled by almost the whole lie, 100 m to 390 m in
+    the scenario; with the 250 m prior the learned band was up to about 800 m); at about 410 to 450 m it is learned,
+    raised suspect and taken back, with one ghost track more than registration off (7 against 6); at 550 m and more it is
+    refused (no reference taken, nothing published) and a refused lie cannot widen the prior beyond the 1 km gate of
+    the largest. These are holes, `REG-FIRST-LIE-BAND` in the hazard log (`revisit: true`), with the revisit
+    triggers: any facility whose estimated bias exceeds the largest of the table (150 m, 0.2216 degree), or any radar that raises
+    not converging. A second, `REG-UNADDRESSED-NO-WIDENING`: a radar whose plots carry no Mode S address meets the widening
+    only through the association gate, which a bias of about 550 m or more keeps from applying a plot to its reference, so
+    such a radar takes no reference and says nothing. The scenarios of OA-TRK-074 that tell the lie after two minutes of
+    honest reports keep the honest estimate.
 - **OA-TRK-419** The fusion network profile takes up to 68 work units of 8 radars (544 sources), keeps
   each radar's own sensor id, and keys sources past 255 apart from those below.
   - **Across units.** An aircraft whose plots move from one unit's radars to another's keeps one
@@ -747,6 +772,9 @@
     suspect raised and never cleared while it goes on. A real step of 300 m after ninety minutes is
     followed in 111 s with nothing suspect. Without the limits the 1 km lie pulled the bias to -893 m and
     displaced the radar-only track by 959 m.
+  - **Hole.** A lie that a majority of references tell from the first report, one amount for all, is learned in full when
+    it is up to about 400 m (the gate of the 75 m prior of OA-TRK-445), taken back after suspect at about 410 to 450 m, and refused
+    from about 550 m; see `REG-FIRST-LIE-BAND` in the hazard log (`revisit: true`) and OA-TRK-445 for the revisit triggers.
   - **Shown.** A suspect radar is shown as `REG SUSPECT <radar> <count>` wherever the scope shows radar
     health (OA-DSP-073).
 - **OA-TRK-075** A step change of a radar's bias (a realignment, 50 m and 0.05 degree to 200 m and 0.2

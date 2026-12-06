@@ -94,6 +94,17 @@ pub const REG_PRIOR_SIGMA_RANGE_M: f64 = 75.0;
 /// Prior standard deviation of a radar's azimuth bias, degrees. Ours, from the same 20 radars:
 /// the largest is 0.2216 degree (RIC), 2 sigma of 0.1108, rounded up to 0.12.
 pub const REG_PRIOR_SIGMA_AZ_DEG: f64 = 0.12;
+/// The largest the prior of a radar that cannot take a reference widens to, range (metres) and
+/// azimuth (degrees): the earlier assumed prior, four sigma of which (1 km, 1 degree) is how far
+/// a reference may lie from a radar's plots and still be taken.
+pub const REG_PRIOR_SIGMA_RANGE_MAX_M: f64 = 250.0;
+pub const REG_PRIOR_SIGMA_AZ_MAX_DEG: f64 = 0.25;
+/// How many residuals of references that agree, with no reference taken yet, the gate must refuse
+/// on one axis, all on the same side, before the prior of that axis is widened one step. A guess:
+/// on the four recordings no radar was refused this often before it took a reference.
+pub const REG_WIDEN_AFTER_GATED: u32 = 20;
+/// A widening step multiplies the prior sigma by this, up to the largest above.
+pub const REG_WIDEN_FACTOR: f64 = 2.0;
 /// Random-walk density of the range bias, m^2 per second (0.03 m per root second). A bias that
 /// is mechanical alignment drifts slowly; set from the stability of a real radar once data
 /// exists; the simulator's bias is constant.

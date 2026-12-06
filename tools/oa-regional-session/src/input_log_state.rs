@@ -404,6 +404,10 @@ fn feed(w: &mut DigestWriter, value: &FeedStatus) {
             w.u8(11);
             w.u64(*events);
         }
+        FeedState::RegistrationNotConverging { events } => {
+            w.u8(12);
+            w.u64(*events);
+        }
     }
 }
 

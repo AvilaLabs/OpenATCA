@@ -108,8 +108,8 @@ use crate::radar_split::{
     SPLIT_EVIDENCE_MAX, SPLIT_RECORDS_MAX,
 };
 use crate::registration::{
-    reg_at_dissenter, reg_bias, reg_dissenters, reg_new_with, reg_note_birth, reg_offer,
-    reg_predict, reg_residual, reg_sample, RegSample, RegState, Residual,
+    reg_at_dissenter, reg_bias, reg_dissenters, reg_new_with, reg_note_birth, reg_note_refused,
+    reg_offer, reg_predict, reg_residual, reg_sample, RegSample, RegState, Residual,
 };
 use crate::shell::tracker::{
     check_advance_time, tracker_advance, tracker_clear_radars_split, tracker_end_key,
@@ -140,6 +140,9 @@ pub const HOW_INIT: u8 = 2;
 /// Set on the `how` of a plot the association gave to a track and the tracker did not apply (a
 /// jump or another refusal), in the log only.
 pub const HOW_UNAPPLIED: u8 = 0x80;
+/// The `how` of a Mode S plot the wide gate refused, when it carries the residual of an eligible
+/// reference for the registration of its radar; never in the log.
+const HOW_REFUSED: u8 = 3;
 
 /// The radius, metres, within which a plot no track took is matched to its nearest radar-only
 /// track as evidence of a second object (3 NM), when the radar's plot error does not make it wider.
@@ -2629,8 +2632,16 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
             if tracker_note_radar_disagreement(&mut f.tracker, p.addr, until) {
                 f.stats.radar_disagree += 1;
             }
+            // A refused plot of an eligible reference still tells a radar that has taken none how
+            // far from its references it is (the widening of OA-TRK-445).
+            let refused = (f.cfg.registration && reg_eligible(f, p.addr, &row, p))
+                .then(|| residual_for(f, radar, &row, p))
+                .flatten();
             if let Some(d) = dec.get_mut(j) {
                 d.kind = D_MISMATCH;
+                if refused.is_some() {
+                    (d.how, d.resid) = (HOW_REFUSED, refused);
+                }
             }
             log_forensic_if_enabled!(
                 f,
@@ -4256,7 +4267,11 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                     for (j, dj) in rs.dec.iter().enumerate() {
                         if let (Some(z), Some(p)) = (dj.resid, rs.plots.get(j)) {
                             if let Some(st) = f.reg.get_mut(r) {
-                                reg_offer(st, p.time_ns, dj.key, &z);
+                                if dj.how == HOW_REFUSED {
+                                    reg_note_refused(st, &z);
+                                } else {
+                                    reg_offer(st, p.time_ns, dj.key, &z);
+                                }
                             }
                         }
                     }
@@ -7507,6 +7522,132 @@ mod tests {
             );
             assert_eq!((on.suspect_events, on.suspect_held), (0, 0));
             assert!(!on.suspect);
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// The estimator of the radar after the registration world with a true bias of `(b_r, b_a)`,
+    /// the plots of the ADS-B aircraft carrying their addresses or not.
+    fn bias_run(b_r: f64, b_a: f64, addressed: bool) -> RegState {
+        let lines = spoof_lines();
+        let first = lines[0].label;
+        let (mut plots, adsb) =
+            registration_world_over(&lines, SPOOF_SCANS, b_r, b_a, &[], &|_, x, y| (x, y));
+        if addressed {
+            for p in plots.iter_mut().filter(|p| p.label != first) {
+                p.addr = p.label;
+            }
+        }
+        let mut f = make_fusion(|c| c.registration = true);
+        run(&mut f, &plots, &adsb);
+        fusion_registration(&f, 0).unwrap().0.clone()
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn a_radar_biased_beyond_the_prior_takes_its_references_through_the_widening() {
+        // The gate of a 75 m prior is about 300 m and 0.65 degree on the plots of the references.
+        for (b_r, b_a, widened) in [(400.0, 0.8, 1), (700.0, 0.0, 1), (1_200.0, 0.0, 2)] {
+            let st = bias_run(b_r, b_a, true);
+            assert!(st.used > 1_000, "{b_r} {b_a}: used {}", st.used);
+            assert!(
+                (st.range_m - b_r).abs() < 5.0,
+                "{b_r} {b_a}: {}",
+                st.range_m
+            );
+            assert!(
+                (st.az_deg - b_a).abs() < 0.005,
+                "{b_r} {b_a}: {}",
+                st.az_deg
+            );
+            assert_eq!(st.widened, widened, "{b_r} {b_a}");
+            assert!(!st.not_converging, "{b_r} {b_a}");
+        }
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn a_radar_two_kilometres_off_reaches_the_largest_prior_and_raises_not_converging() {
+        let st = bias_run(2_000.0, 0.0, true);
+        assert_eq!((st.used, st.widened), (0, 2));
+        assert!(
+            (st.var_range_m2 - 250.0 * 250.0).abs() < 10.0,
+            "{}",
+            st.var_range_m2
+        );
+        assert!(st.not_converging);
+        assert_eq!(st.not_converging_events, 1);
+        assert_eq!((st.range_m, st.az_deg), (0.0, 0.0));
+    }
+
+    // REQ: OA-TRK-445
+    #[test]
+    fn a_radar_within_the_prior_widens_nothing() {
+        for addressed in [false, true] {
+            let st = bias_run(80.0, 0.05, addressed);
+            assert!(st.used > 1_000);
+            assert_eq!(
+                (st.widened, st.not_converging_events),
+                (0, 0),
+                "{addressed}"
+            );
+        }
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_first_lie_a_majority_tells_is_learned_up_to_about_four_hundred_metres() {
+        // KNOWN HOLE (OA-TRK-445, OA-TRK-074, revisit): a lie of up to about 400 m, told from the
+        // first report by five of eight references, lies inside the gate of the prior and is learned
+        // as the radar's bias. The 250 m prior learned lies up to about 800 m.
+        let bias = (80.0, 0.05);
+        let lines = spoof_lines();
+        for d in [100.0, 200.0, 390.0] {
+            let lie = move |_: f64, x: f64, y: f64| outward(d, x, y);
+            let on = spoof_run(&lines, SPOOF_SCANS, bias, &LIARS, &lie, true);
+            assert!(on.used > 1_000, "{d}: {}", on.used);
+            assert!(
+                (on.range_m - (bias.0 - d)).abs() < 15.0,
+                "{d}: {}",
+                on.range_m
+            );
+            assert_eq!(on.suspect_events, 0, "{d}");
+        }
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_first_lie_of_four_hundred_and_ten_metres_is_withheld_and_one_of_a_kilometre_is_refused() {
+        let bias = (80.0, 0.05);
+        let lines = spoof_lines();
+        let honest = spoof_run(&lines, SPOOF_SCANS, bias, &[], &|_, x, y| (x, y), true);
+        let mut failures = Vec::new();
+        for d in [410.0, 430.0, 550.0, 1_000.0, 2_000.0] {
+            let lie = move |_: f64, x: f64, y: f64| outward(d, x, y);
+            let off = spoof_run(&lines, SPOOF_SCANS, bias, &LIARS, &lie, false);
+            let on = spoof_run(&lines, SPOOF_SCANS, bias, &LIARS, &lie, true);
+            // At 410 m one ghost track more than with registration off is started (7 against 6)
+            // before the lie is taken back: a hole recorded with the band of OA-TRK-445.
+            if d > 410.0 {
+                failures.extend(judge_spoof(
+                    &format!("first lie {d} m"),
+                    bias,
+                    &honest,
+                    &off,
+                    &on,
+                ));
+            }
+            // The estimate is not pulled, and no estimate stands in the history but the prior's.
+            assert!(on.range_m.abs() < 5.0, "{d}: {}", on.range_m);
+            if d < 500.0 {
+                assert!(on.suspect_events >= 1, "{d}");
+            } else {
+                assert_eq!(
+                    (on.used, on.published, on.suspect_events),
+                    (0, None, 0),
+                    "{d}"
+                );
+            }
         }
         assert!(failures.is_empty(), "{failures:#?}");
     }

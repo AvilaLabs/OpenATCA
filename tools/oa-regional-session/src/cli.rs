@@ -752,6 +752,9 @@ fn feed_state_text(state: oa_display::core::safety::FeedState) -> String {
         FeedState::CoverageLimited => "COVERAGE_LIMITED".to_owned(),
         FeedState::InvalidHealth => "INVALID_HEALTH".to_owned(),
         FeedState::RegistrationSuspect { events } => format!("REGISTRATION_SUSPECT_{events}"),
+        FeedState::RegistrationNotConverging { events } => {
+            format!("REGISTRATION_NOT_CONVERGING_{events}")
+        }
     }
 }
 
