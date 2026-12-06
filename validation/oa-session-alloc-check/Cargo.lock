@@ -87,6 +87,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-build-info"
+version = "0.0.1"
+dependencies = [
+ "oa-sealed",
+ "oa-sha256",
+]
+
+[[package]]
 name = "oa-ca"
 version = "0.0.1"
 dependencies = [
@@ -274,6 +282,7 @@ dependencies = [
  "oa-audit-core",
  "oa-audit-log",
  "oa-awc",
+ "oa-build-info",
  "oa-ca",
  "oa-display",
  "oa-display-present",

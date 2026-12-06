@@ -87,6 +87,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-build-info"
+version = "0.0.1"
+dependencies = [
+ "oa-sealed",
+ "oa-sha256",
+]
+
+[[package]]
 name = "oa-ca"
 version = "0.0.1"
 dependencies = [
@@ -274,6 +282,7 @@ dependencies = [
  "oa-audit-core",
  "oa-audit-log",
  "oa-awc",
+ "oa-build-info",
  "oa-ca",
  "oa-display",
  "oa-display-present",
@@ -374,14 +383,6 @@ name = "oa-sector-plan"
 version = "0.0.1"
 
 [[package]]
-name = "oa-whole-alloc-check"
-version = "0.0.0"
-dependencies = [
- "oa-regional-session",
- "oa-sha256",
-]
-
-[[package]]
 name = "oa-sha256"
 version = "0.0.1"
 
@@ -469,6 +470,14 @@ dependencies = [
  "oa-sealed",
  "oa-sha256",
  "oa-time-window",
+]
+
+[[package]]
+name = "oa-whole-alloc-check"
+version = "0.0.0"
+dependencies = [
+ "oa-regional-session",
+ "oa-sha256",
 ]
 
 [[package]]
