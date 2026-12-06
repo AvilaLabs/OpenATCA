@@ -4967,9 +4967,10 @@ fn render_scope_frame(
         .checked_add(second_yield?)
         .ok_or("map label yield count overflow")?;
     map_labels_yielded = map_labels_yielded
-        .checked_add(yield_map_labels_against_appended_text(
+        .checked_add(yield_map_labels_pooled(
             &mut s.scope.list,
             appended_text_start,
+            &mut s.block_grid.spare_map_rows,
         )?)
         .ok_or("map label yield count overflow")?;
     s.map_labels_yielded = map_labels_yielded;
@@ -7047,6 +7048,7 @@ fn text_row_bounds_for(list: &DisplayList, row: usize, text: &str) -> Result<Tex
     ))
 }
 
+#[cfg(test)]
 fn collect_map_text_rows(list: &DisplayList) -> Result<Vec<(usize, TextBounds)>, String> {
     let wanted = list
         .texts
@@ -7351,15 +7353,25 @@ fn yield_map_labels_in_bounds(
 
 /// Yield only colliding map rows against newly appended higher-priority text. The appended range
 /// is bounded by the marker and status presenters; the full text table is scanned once.
+#[cfg(test)]
 fn yield_map_labels_against_appended_text(
     list: &mut DisplayList,
     appended_start: usize,
+) -> Result<usize, String> {
+    yield_map_labels_pooled(list, appended_start, &mut Vec::new())
+}
+
+/// As [`yield_map_labels_against_appended_text`], reading the map rows into the grid's buffer.
+fn yield_map_labels_pooled(
+    list: &mut DisplayList,
+    appended_start: usize,
+    map_rows: &mut Vec<(usize, TextBounds)>,
 ) -> Result<usize, String> {
     let row_count = list.texts.x.len();
     if appended_start > row_count {
         return Err("appended text range starts after the display list".into());
     }
-    let mut map_rows = collect_map_text_rows(list)?;
+    fill_map_text_rows(list, map_rows)?;
     let mut obstacles = Vec::new();
     for row in 0..row_count {
         if text_at(list, row).is_empty() {
@@ -7378,7 +7390,7 @@ fn yield_map_labels_against_appended_text(
             obstacles.push(text_row_bounds(list, row)?);
         }
     }
-    yield_map_labels_in_bounds(list, &mut map_rows, &obstacles)
+    yield_map_labels_in_bounds(list, map_rows, &obstacles)
 }
 
 /// Where one group's block goes. The tests can run the exhaustive placement in its place.
@@ -8334,8 +8346,11 @@ fn surveillance_present_controls_inner(
     let tail_mark = stage_clock::enter(Stage::ControlsTail);
     append_unplaced_marks(&mut s.scope.list, &counts)?;
     keep_marks(&mut counts, &mut s.block_grid);
-    let newly_yielded =
-        yield_map_labels_against_appended_text(&mut s.scope.list, priority_text_start)?;
+    let newly_yielded = yield_map_labels_pooled(
+        &mut s.scope.list,
+        priority_text_start,
+        &mut s.block_grid.spare_map_rows,
+    )?;
     s.map_labels_yielded = s
         .map_labels_yielded
         .checked_add(traffic_yielded)
