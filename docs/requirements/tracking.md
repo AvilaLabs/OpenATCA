@@ -853,7 +853,7 @@ This check is a library. No product binary runs it yet, and it never removes or 
     than two radars have applied plots, or as before. Evidence that another track explains does not stand: when a
     radar-only track applies a plot of a radar it applied a plot of within the last `RADAR_DISAGREE_SCANS` scans of
     that radar (one new to the radar explains nothing), a run of that radar on another track (up to 4 tracks
-    looked at for each applied plot) that is not silent for more than that many scans, and whose newest plot the
+    looked at for each applied plot; a plot with more holders counts `reject_explain_cap_hit`) that is not silent for more than that many scans, and whose newest plot the
     applied plot agrees with (its offset from that track's prediction, on the same covariance and the same 18.4,
     taken as one more plot of the run), is dropped, and a raised flag that no pair of applied fits and no run
     holds any longer is cleared there (`reject_explained_runs`, `reject_flag_cleared_explained`). A rejected plot never moves a track or the mark: the mark is
@@ -890,7 +890,7 @@ This check is a library. No product binary runs it yet, and it never removes or 
     that count stays 0. The rejected plots used (`reject_used_unassigned`, `reject_used_held`, `reject_used_unapplied`, of which
     `reject_ended_runs` lay within reach and ended a run) and ignored (`reject_ignored_late`, `_invalid`,
     `_capacity`, `_addressed`, `_no_track_yet`, `_no_track`, `_lost_assignment`, `_other_track`, `_no_record`, `_unusable`,
-    `_out_of_order`, `_table_full`, `_feeding`, `_search_cap`) `reject_evidence_evicted` (a fifth radar's run taking the place of another's), `reject_explained_runs` and `reject_flag_cleared_explained`
+    `_out_of_order`, `_table_full`, `_feeding`, `_search_cap`) `reject_evidence_evicted` (a fifth radar's run taking the place of another's), `reject_explained_runs`, `reject_flag_cleared_explained` and `reject_explain_cap_hit`
     are counted while the detector is on.
   - **Limits.** The repository gives no figure for the bias registration leaves, so the 50 m and 0.05 degree
     figures are the test's. Two aircraft too close for the radars' plot noise and bias are not seen (seen from
@@ -1013,6 +1013,40 @@ This check is a library. No product binary runs it yet, and it never removes or 
     the same 19 keys and 1,854 rows (run 47594417474), and in the tag-alert report (run 47594423986, against
     47589707205) one run of the near 0.2 NM two-aircraft cell no longer has a tagged track (1 of 100 before, 0
     after); its alerts are the same.
+  - **What the flagged rows were (6 Dec 2026).** The pair reports class each flagged output row, in the run's own
+    terms, at its second: an aircraft hidden (its last 3 plots, from its fifth, applied by no track); both
+    aircraft on the flagged track (it holds at least 2 applied plots of each in the 36 s before); the other
+    aircraft on a track of its own within 1 NM of the flagged track, with none hidden; or none of these. A stretch
+    is a run of flagged rows of one class on one key not more than 14 s apart. Seed set 0 [set 1], flagging only
+    (same code as run 47598957302; the figures are from the report run on the same commit):
+
+    | Cell | Hidden | Both on the flagged track | Other on its own track within 1 NM | Neither |
+    |---|---|---|---|---|
+    | near 926 m, rows | 7,422 [6,326] (70% [71%]) | 143 [78] | 909 [688] (8.6% [7.7%]) | 2,149 [1,865] (20% [21%]) |
+    | near 926 m, median stretch | 49 s [61 s] over 90 [73] | 11 s [12 s] over 15 [8] | 12 s [12 s] over 73 [54] | 24 s [24 s] over 89 [70] |
+    | far 2778 m, rows | 227 [67] (1.1% [0.3%]) | 18,335 [19,490] (92% [93%]) | 0 [0] | 1,455 [1,436] (7.3% [6.8%]) |
+    | far 2778 m, median stretch | 25 s [12 s] over 8 [5] | 108 s [109 s] over 153 [155] | none | 12 s [12 s] over 95 [98] |
+
+    At near 926 m about 70% of the flagged rows are rows where an aircraft was hidden, which the flag is for, and
+    9% are on a correct track with the other aircraft tracked beside it (a stretch of 12 s, one scan). The 20%
+    with neither are rows where the other aircraft has no track of its own and none of its last 3 plots were all
+    unapplied, mostly the first scans of a run of rejected plots; they are right in the sense that the second
+    aircraft had no track, and are not counted as nuisance. At far 2778 m nearly every flagged row is on a track
+    that holds plots of both aircraft, which is the case the flag is for; the aircraft are 1.5 NM apart, so no row
+    can have the other aircraft's track within 1 NM.
+  - **The flags that remain on own tracks (6 Dec 2026).** In 5 of the 27 near 926 m runs (seeds 4, 12, 26, 50, 51
+    of set 0) the other aircraft was a candidate, not yet a track. Its plots were jump-rejected on the flagged
+    track or no track's, so they kept making a run of 3 on it; the candidate takes 4 hits to become a track (a
+    plot a scan), and a track that does not exist cannot explain anything. Seed 4: run of 3 full at 118 s, flag
+    up at 142.0 s, the other aircraft's track made at 142.1 s and the flag cleared at that plot. Seed 12: up at 106.0 s,
+    track made at 130.1 s, cleared there (24 s). Seed 26: up at 106.0 s, track made at 118.1 s, cleared there (12
+    s). Seed 50: the same, cleared at 118.1 s. Seed 51: up at 178.0 s, the track made at 214.1 s, cleared there
+    (36 s; one of its plots, at 190.1 s, was again jump-rejected on the flagged track and kept the run fresh). So the rule
+    works as built; the flag lasts from three scans after the run to the scan the other aircraft's track is
+    made. Counting a candidate's agreeing hits as explaining the run would remove these, and is not done.
+  - **The cap.** `reject_explain_cap_hit` counts each applied plot that found more than 4 other tracks holding
+    a fresh run of its radar. It is 0 in every cell of `radar_split_report` (2 seed sets of 200 runs each), in the
+    300-target mixed world (run 47598185132) and in the planted pairs (local run of the same commit, 3 modes).
   - **Limit of detection by geometry.** The detector compares the fit of one radar's plots with the fit of
     another's, at the middle of their common span, on the sum of the two fits' covariances and the two radars'
     registration allowance (50 m and 0.05 degrees a radar). The expected statistic of two aircraft a distance
