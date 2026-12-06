@@ -904,7 +904,7 @@ fn the_synthetic_scene_is_deterministic_and_matches_its_golden_hash() {
 // speed left line 2.
 // Re-recorded when the velocity vector became its own control, off by default, and each block got
 // its leader line (east, length 1: the block where it was, a line to it).
-const GOLDEN: &str = "f62ba60796bafe493a91fbacb0f7c856411b3260e4cdb6891e3203fb53c01b69";
+const GOLDEN: &str = "688d0ceedf68844751d774eb309fcdfb2e35e2085e428281788b37f437c81890";
 
 // REQ: OA-DSP-045
 #[test]
