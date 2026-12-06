@@ -86,6 +86,9 @@ pub(crate) struct BlockGrid {
     /// The summed-area table of the symbol boxes (see [`BlockGrid::add_symbol`]); empty when the
     /// grid was made for no targets.
     sat: Vec<i32>,
+    /// One row of the first running sum while the table is finished, made with the table so a
+    /// frame allocates nothing for it; as wide as a table row, empty when the table is.
+    count_row: Vec<i32>,
     /// Width and height of the table in this pass, in entries; zero when the table is off.
     sat_w: usize,
     sat_h: usize,
@@ -215,6 +218,14 @@ impl BlockGrid {
         Ok(Self {
             heads: vec![NIL; heads],
             sat: vec![0; sat_len],
+            count_row: vec![
+                0;
+                if sat_len == 0 {
+                    0
+                } else {
+                    sat_dims(width, height)?.1
+                }
+            ],
             sat_w: 0,
             sat_h: 0,
             sat_key: None,
@@ -463,7 +474,11 @@ impl BlockGrid {
         // the row of the first sum (the symbols covering each pixel) as the row above left it, and
         // each row of the second sum is the running sum along the row of the first, plus the
         // second sum's row above.
-        let mut count = vec![0i32; w];
+        let count = self
+            .count_row
+            .get_mut(..w)
+            .ok_or("data block index count row is narrower than the table")?;
+        count.fill(0);
         for r in 0..h {
             let (above, rest) = table.split_at_mut(r * w);
             let row = rest
