@@ -12,7 +12,7 @@
 //! state is unknown (a recording holds no surface information), as it is for a session that has
 //! no ground transitions.
 
-use crate::incident_msaw::{msaw_open, msaw_track_of, MsawSummary};
+use crate::incident_msaw::{msaw_open, msaw_track_of, AltClock, MsawSummary};
 use crate::reader::NM_M;
 use crate::truth::{dist_m, Point, Truth, NS};
 use oa_ca::{
@@ -401,6 +401,7 @@ pub fn analyse_with(
     };
     let mut a = Analysis::default();
     let seconds = by_second(out);
+    let mut clock = AltClock::default();
     let mut terrain = match (msaw, seconds.keys().next()) {
         (Some(manifest), Some(first)) => Some(msaw_open(manifest, first * NS)?),
         _ => None,
@@ -428,7 +429,13 @@ pub fn analyse_with(
             &mut states,
         );
         if let Some(t) = terrain.as_mut() {
-            let mut mrows: Vec<_> = idx.iter().filter_map(|&i| msaw_track_of(out, i)).collect();
+            let mut mrows: Vec<_> = idx
+                .iter()
+                .filter_map(|&i| {
+                    let age = clock.age_s(*out.addr.get(i)?, *out.alt_var_ft2.get(i)?, cycle_ns);
+                    msaw_track_of(out, i, age)
+                })
+                .collect();
             mrows.sort_unstable_by_key(|r| r.addr);
             t.cycle(cycle_ns, &mrows, &mut states)?;
         }

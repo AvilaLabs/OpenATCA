@@ -9,7 +9,7 @@
 
 use oa_ppb::incident::{analyse, analyse_with, Analysis, Params};
 use oa_ppb::incident_cmd::{parse, render};
-use oa_ppb::incident_msaw::{msaw_track_of, MsawRec, MsawSummary};
+use oa_ppb::incident_msaw::{msaw_track_of, AltClock, MsawRec, MsawSummary};
 use oa_ppb::reader::AdsReport;
 use oa_ppb::truth::Truth;
 use oa_track::{output_new, output_push, OutRow, TrackOutput, NO_IDENT, NO_IDENT_NS};
@@ -277,7 +277,7 @@ fn the_row_of_a_fused_track_maps_flags_altitude_and_rate_as_the_session_does() {
     );
     r.vrate_fpm = -700.0;
     output_push(&mut out, &r);
-    let t = msaw_track_of(&out, 0).unwrap();
+    let t = msaw_track_of(&out, 0, 3.0).unwrap();
     assert_eq!(t.addr, 7);
     assert_eq!(t.alt_ft, 4_000.0);
     assert_eq!(t.vrate_fpm, -700.0);
@@ -286,18 +286,19 @@ fn the_row_of_a_fused_track_maps_flags_altitude_and_rate_as_the_session_does() {
         oa_msaw::F_COAST | oa_msaw::F_UNCERTAIN | oa_msaw::F_IDENTITY_UNCONFIRMED
     );
     assert_eq!(t.ground, oa_msaw::GROUND_UNKNOWN);
-    assert!(t.alt_age_s.is_nan() && t.alt_change_10s_ft.is_nan() && t.ground_ft.is_nan());
+    assert_eq!(t.alt_age_s, 3.0);
+    assert!(t.alt_change_10s_ft.is_nan() && t.ground_ft.is_nan());
     // No altitude on the row, or a rate no better known than the limit: not a number.
     let mut r = row(8, 0, f32::NAN, O_TICK);
     r.vrate_fpm = -700.0;
     output_push(&mut out, &r);
-    let t = msaw_track_of(&out, 1).unwrap();
+    let t = msaw_track_of(&out, 1, 3.0).unwrap();
     assert!(t.alt_ft.is_nan() && t.vrate_fpm.is_nan());
     let mut r = row(9, 0, 4_000.0, TICK);
     r.vrate_var_fps2 = 1.0e6;
     output_push(&mut out, &r);
-    assert!(msaw_track_of(&out, 2).unwrap().vrate_fpm.is_nan());
-    assert!(msaw_track_of(&out, 3).is_none());
+    assert!(msaw_track_of(&out, 2, 3.0).unwrap().vrate_fpm.is_nan());
+    assert!(msaw_track_of(&out, 3, 3.0).is_none());
 }
 
 fn episode(addr: u32, start: i64, end: i64, warning: Option<i64>) -> MsawRec {
@@ -413,4 +414,48 @@ fn the_msaw_option_takes_a_path_and_needs_one() {
     assert_eq!(a.msaw, Some(PathBuf::from("m.tsv")));
     assert!(parse(&["--msaw".into()]).is_err());
     assert_eq!(parse(&[]).unwrap().msaw, None);
+}
+
+// REQ: OA-PPB-013
+#[test]
+fn the_altitude_clock_ages_a_track_whose_altitude_variance_only_grows() {
+    let mut c = AltClock::default();
+    // The first sight is fresh; a variance that does not grow is a measurement.
+    assert_eq!(c.age_s(1, 100.0, 10 * NS), 0.0);
+    assert_eq!(c.age_s(1, 100.0, 11 * NS), 0.0);
+    assert_eq!(c.age_s(1, 90.0, 12 * NS), 0.0);
+    // Three seconds of growth are three seconds of age; the age counts from the last second
+    // the variance did not grow.
+    assert_eq!(c.age_s(1, 101.0, 13 * NS), 1.0);
+    assert_eq!(c.age_s(1, 103.0, 14 * NS), 2.0);
+    assert_eq!(c.age_s(1, 106.0, 15 * NS), 3.0);
+    // A measurement resets it; another track has its own clock.
+    assert_eq!(c.age_s(1, 100.0, 16 * NS), 0.0);
+    assert_eq!(c.age_s(2, 500.0, 16 * NS), 0.0);
+}
+
+// REQ: OA-PPB-013
+#[test]
+fn a_track_with_no_altitude_measurement_for_long_is_not_warned_on_its_extrapolated_altitude() {
+    // The same track below the floor, but its altitude variance grows every second: its altitude
+    // is 41 s old at the end, past the 30 s hold, so it is not monitored once it is older.
+    let mut out = output_new(10_000);
+    for sec in 0..=40i64 {
+        let mut r = row(0xA0_0001, sec, 500.0, TICK);
+        r.alt_var_ft2 = 100.0 + sec as f32;
+        output_push(&mut out, &r);
+    }
+    let a = analyse_with(
+        &out,
+        &truth(),
+        &params(Some(0xA0_0001)),
+        Some(&manifest("stale")),
+    )
+    .unwrap();
+    let m = a.msaw.unwrap();
+    // Fresh to 12 s, extrapolated to 30 s (judged), stale past it (not judged): the alert opens
+    // in the first 30 s and the later rows are not evaluated.
+    assert_eq!(m.rows, 41);
+    assert_eq!(m.evaluated, 31, "{m:?}");
+    assert_eq!(m.episodes.len(), 1);
 }

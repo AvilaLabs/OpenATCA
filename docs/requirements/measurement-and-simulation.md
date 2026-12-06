@@ -961,8 +961,9 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   tile directory, the obstacle files and optionally the chart, each named beside the manifest). It gives the
   service the rows of each second sorted by address, as the session does at a cutoff, built from the fused row
   the way the conflict alert's are (position, velocity, radius, the altitude and rate only where the row has
-  them, the coast, uncertain and unconfirmed-identity flags, the ground state unknown, the altitude age
-  unknown), through the one service and the configuration the session builds, so that a recording holds no
+  them, the coast, uncertain and unconfirmed-identity flags, the ground state unknown, the altitude age,
+  taken as the seconds since its variance last failed to grow, which stands for the time of the last barometric report
+  that a fused row does not carry, through the one service and the configuration the session builds, so that a recording holds no
   altimeter setting and the service lowers the altitude by its allowance and counts the row. A manifest that
   does not load, or a service that does not evaluate a cycle, is an error or a counted failure, never a silent
   skip. The report gives, beside the conflict alert's, the cycles, the failures, the terrain tiles and chart

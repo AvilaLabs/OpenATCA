@@ -4,7 +4,7 @@
 //! (configuration, terrain tiles, chart). Shell (B1, B3). Aggregates and timings only.
 //!
 //! The altitude given is the tracker's, which on a recording is the pressure altitude of the
-//! Mode C report; the recording holds no altimeter setting, so the service lowers it by its
+//! Mode C report, aged by [`AltClock`]; the recording holds no altimeter setting, so the service lowers it by its
 //! allowance and counts the rows (`qnh_missing`). The ground state is unknown, as it is in a
 //! session with no ground transitions.
 
@@ -87,8 +87,28 @@ pub fn msaw_open(manifest: &Path, first_ns: i64) -> Result<MsawRun, String> {
     })
 }
 
-/// The terrain-warning row of fused track `i`.
-pub fn msaw_track_of(out: &TrackOutput, i: usize) -> Option<MsawTrack> {
+/// How long each track's altitude has gone without a measurement. A fused row carries no time of
+/// its last barometric report, so the clock reads it from the altitude variance: a measurement
+/// does not let it grow, a second without one always does.
+#[derive(Debug, Default)]
+pub struct AltClock {
+    seen: HashMap<u32, (f32, i64)>,
+}
+
+impl AltClock {
+    /// The age of the altitude of `addr` at `t_ns`, seconds, given the variance of the row.
+    pub fn age_s(&mut self, addr: u32, var_ft2: f32, t_ns: i64) -> f32 {
+        let entry = self.seen.entry(addr).or_insert((var_ft2, t_ns));
+        if var_ft2 <= entry.0 * (1.0 + 1e-4) {
+            entry.1 = t_ns;
+        }
+        entry.0 = var_ft2;
+        ((t_ns - entry.1) as f64 / 1e9) as f32
+    }
+}
+
+/// The terrain-warning row of fused track `i`, its altitude `alt_age_s` seconds old.
+pub fn msaw_track_of(out: &TrackOutput, i: usize, alt_age_s: f32) -> Option<MsawTrack> {
     let flags = *out.flags.get(i)?;
     let mut f = 0;
     if flags & O_COAST != 0 {
@@ -121,7 +141,7 @@ pub fn msaw_track_of(out: &TrackOutput, i: usize) -> Option<MsawTrack> {
         },
         flags: f,
         ground: GROUND_UNKNOWN,
-        alt_age_s: f32::NAN,
+        alt_age_s,
         alt_change_10s_ft: f32::NAN,
         ground_ft: f32::NAN,
     })
