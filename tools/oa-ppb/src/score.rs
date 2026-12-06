@@ -329,6 +329,13 @@ pub struct ScoreReport {
     pub stars_dups: r20::StarsDups,
     /// Span of the run, hours.
     pub span_h: f64,
+    /// Keys with at least [`WANDER_JUMPS`] implied jumps over [`WANDER_MPS`] within [`WANDER_DT_S`]
+    /// between consecutive reports.
+    pub wander_keys: usize,
+    /// ESASSP R2 flights with an update period, the share meeting the limit, and the lowest.
+    pub pu_flights: u64,
+    pub pu_meeting: f64,
+    pub pu_min: f64,
     pub note: Vec<String>,
 }
 
@@ -1113,6 +1120,10 @@ fn esassp_block(
         }
     }
     let card = score_tracks_ident(&truth, &idents, &run.out, &DEFAULT_PARAMS);
+    rep.wander_keys = wandering_keys(ix, run);
+    rep.pu_flights = card.esassp.pu_flights;
+    rep.pu_meeting = card.esassp.pu_meeting;
+    rep.pu_min = card.esassp.pu_min;
     rep.r20_library = [
         card.esassp.false_near_3nm,
         card.esassp.false_near_5nm,
@@ -1145,6 +1156,52 @@ fn row_of_pct(name: &str, p: &Pct) -> String {
     )
 }
 
+/// Implied speed above which two consecutive reports of a key are a jump, m/s.
+const WANDER_MPS: f64 = 500.0;
+/// Reports further apart than this are not compared, s.
+const WANDER_DT_S: i64 = 12;
+/// Jumps that make a key a wanderer.
+const WANDER_JUMPS: usize = 5;
+
+/// Jumps between consecutive reports `(time ns, lat, lon)`: further apart than 0 and at most
+/// [`WANDER_DT_S`], at an implied speed over [`WANDER_MPS`].
+fn jumps(points: &[(i64, f64, f64)]) -> usize {
+    points
+        .windows(2)
+        .filter(|w| {
+            let (Some(&(t0, la0, lo0)), Some(&(t1, la1, lo1))) = (w.first(), w.get(1)) else {
+                return false;
+            };
+            let dt = t1 - t0;
+            dt > 0
+                && dt <= WANDER_DT_S * NS
+                && dist_m((la0, lo0), (la1, lo1)) / (dt as f64 / 1e9) > WANDER_MPS
+        })
+        .count()
+}
+
+/// Keys with [`WANDER_JUMPS`] or more jumps between consecutive non-tick rows.
+fn wandering_keys(ix: &Index<'_>, run: &RunResult) -> usize {
+    let mut n = 0;
+    for rows in ix.keys.values() {
+        let mut pts = Vec::new();
+        for &r in rows {
+            if run.out.flags.get(r).is_none_or(|f| f & O_TICK != 0) {
+                continue;
+            }
+            if let (Some(&t), Some(&la), Some(&lo)) = (
+                run.out.t_ns.get(r),
+                run.out.lat_e7.get(r),
+                run.out.lon_e7.get(r),
+            ) {
+                pts.push((t, f64::from(la) / 1e7, f64::from(lo) / 1e7));
+            }
+        }
+        n += usize::from(jumps(&pts) >= WANDER_JUMPS);
+    }
+    n
+}
+
 fn r20_line(label: &str, c: &r20::R20Counts, hours: f64) -> String {
     let per_h = |n: u64| if hours > 0.0 { n as f64 / hours } else { 0.0 };
     format!(
@@ -1166,6 +1223,30 @@ fn r20_text(r: &ScoreReport) -> String {
         "ADS-B (slow aircraft too) plus STARS Established tracks",
         &r.r20_stars,
         r.span_h,
+    );
+    let lit = |near: u64, coded: u64, dup: usize| (coded as usize + dup, near);
+    let (l9, _) = lit(
+        r.r20_stars.near_9nm,
+        r.r20_stars.near_9nm_coded,
+        r.stars_dups.extra_tracks + r.stars_dups.ads_extra_tracks,
+    );
+    let (l7, _) = lit(
+        r.r20_stars.near_7nm,
+        r.r20_stars.near_7nm_coded,
+        r.stars_dups.extra_tracks + r.stars_dups.ads_extra_tracks,
+    );
+    let per_h = |n: usize| {
+        if r.span_h > 0.0 {
+            n as f64 / r.span_h
+        } else {
+            0.0
+        }
+    };
+    let _ = writeln!(
+        s,
+        "  R20 read literally (ADS-B plus STARS truth, duplicates counted as false, tracks without a code left out): within 9 NM {l9} ({:.2}/h), within 7 NM {l7} ({:.2}/h); the 7 NM figure adds all duplicates, which have no distance",
+        per_h(l9),
+        per_h(l7)
     );
     let _ = writeln!(
         s,
@@ -1268,6 +1349,20 @@ mod tests {
         clippy::indexing_slicing
     )]
     use super::*;
+
+    // REQ: OA-PPB-011
+    #[test]
+    fn a_jump_is_over_500_mps_within_12_s() {
+        // 0.01 degree of latitude is 1,111.95 m.
+        let p = |t_s: i64, dlat: f64| (t_s * NS, dlat, 0.0);
+        assert_eq!(jumps(&[p(0, 0.0), p(2, 0.01)]), 1, "556 m/s");
+        assert_eq!(jumps(&[p(0, 0.0), p(3, 0.01)]), 0, "371 m/s");
+        assert_eq!(jumps(&[p(0, 0.0), p(12, 0.1)]), 1, "12 s apart");
+        assert_eq!(jumps(&[p(0, 0.0), p(13, 0.2)]), 0, "13 s apart");
+        assert_eq!(jumps(&[p(1, 0.0), p(1, 0.5)]), 0, "same time");
+        assert_eq!(jumps(&[p(0, 0.0), p(2, 0.01), p(4, 0.0), p(6, 0.01)]), 3);
+        assert_eq!(WANDER_JUMPS, 5);
+    }
 
     fn pos(alt: i32, code: u16) -> Pos {
         Pos {

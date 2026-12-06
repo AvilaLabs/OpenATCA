@@ -4,12 +4,18 @@
 //! ```text
 //! ppb-run inspect FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME]
 //! ppb-run score   FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME] [--calibrate] [--only withheld|included]
+//! ppb-run card LIST
+//! ppb-run card-diff BEFORE AFTER
 //! ```
+//!
+//! `card` prints the scorecard of each capture of LIST (lines of name, file and ADS-B names
+//! separated by tabs; keep the list local); `card-diff` sets two such outputs side by side.
 //!
 //! `TIME` is the file's own form, such as `Apr 12 2024 20:00:00.000`. `score` runs the fusion on
 //! the radar plots alone and again with the ADS-B reports added, and prints each scored. The data
 //! files are read, never copied; the report quotes no row.
 
+use oa_ppb::card;
 use oa_ppb::inspect::{counts_report, sites_report};
 use oa_ppb::plane::PlaneMap;
 use oa_ppb::reader::{read_capture, Options};
@@ -19,6 +25,25 @@ use oa_ppb::score::{render, score, DEFAULT_SCORE};
 use oa_ppb::sites::fit_sites;
 use std::io::BufReader;
 use std::path::Path;
+
+/// The card of one capture of the list: the network fusion without the ADS-B reports, scored
+/// against them.
+fn card_of(e: &card::Entry) -> Result<String, Box<dyn std::error::Error>> {
+    let opts = Options {
+        ads_sensors: e.ads.split(',').map(str::to_owned).collect(),
+        ..Options::default()
+    };
+    let file = oa_sealed::open(Path::new(&e.path))?;
+    let cap = read_capture(&mut BufReader::with_capacity(1 << 20, file), &opts)?;
+    let map = PlaneMap::fit(cap.header.ref_lat_deg, cap.header.ref_lon_deg, &cap.plane)
+        .ok_or("plane map fit failed")?;
+    let fits = fit_sites(&cap, &map);
+    let res = run(&cap, &fits, false, false)?;
+    Ok(card::block(
+        &e.name,
+        &score(&cap, &map, &fits, &res, &DEFAULT_SCORE),
+    ))
+}
 
 fn main() {
     if let Err(e) = real_main() {
@@ -30,6 +55,23 @@ fn main() {
 fn real_main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("");
+    if cmd == "card-diff" {
+        let (Some(x), Some(y)) = (args.get(1), args.get(2)) else {
+            return Err("usage: ppb-run card-diff BEFORE AFTER".into());
+        };
+        print!(
+            "{}",
+            card::diff(&std::fs::read_to_string(x)?, &std::fs::read_to_string(y)?)
+        );
+        return Ok(());
+    }
+    if cmd == "card" {
+        let list = args.get(1).ok_or("usage: ppb-run card LIST")?;
+        for e in card::parse_list(&std::fs::read_to_string(list)?)? {
+            print!("{}", card_of(&e)?);
+        }
+        return Ok(());
+    }
     let path = args
         .get(1)
         .ok_or("usage: ppb-run (inspect|score) FILE [options]")?;

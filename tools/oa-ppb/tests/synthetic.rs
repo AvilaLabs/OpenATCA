@@ -313,6 +313,9 @@ fn a_radar_run_without_ads_b_tracks_every_flight_once() {
     // The two radar-only flights are STARS aircraft, each with one track of ours.
     assert_eq!(rep.stars_dups.aircraft, 2, "{text}");
     assert_eq!(rep.stars_dups.extra_tracks, 0, "{text}");
+    assert_eq!(rep.wander_keys, 0, "{text}");
+    let card = oa_ppb::card::block("synthetic", &rep);
+    assert!(card.contains("wandering keys\t0\n"), "{card}");
     assert!(text.contains("R20 against ADS-B truth only"), "{text}");
 }
 

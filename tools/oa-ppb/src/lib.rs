@@ -4,6 +4,7 @@
 //! files stay outside the repository and are only ever read.
 
 pub mod calendar;
+pub mod card;
 pub mod header;
 pub mod inspect;
 pub mod plane;

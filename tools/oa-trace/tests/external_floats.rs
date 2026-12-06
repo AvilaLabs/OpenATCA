@@ -6,6 +6,11 @@ use std::path::Path;
 
 const ALLOW: &[Allow] = &[
     Allow {
+        file: "tools/oa-ppb/src/card.rs",
+        needle: "let v: f64 = s.trim().parse().ok()?;",
+        reason: "reads back a figure this tool printed; the next line refuses a value that is not finite",
+    },
+    Allow {
         file: "tools/oa-ppb/src/row.rs",
         needle: "let v: f64 = s.trim().parse().ok()?;",
         reason: "the one float read of a file field: the next line refuses a value that is not finite",

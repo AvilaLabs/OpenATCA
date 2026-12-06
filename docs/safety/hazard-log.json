@@ -4567,6 +4567,12 @@
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
       "register_clause": "The falsely confirmed tracks near a true track of EUROCONTROL-SPEC-0147 Ed 1.3 (R20, 4.2.16) are counted twice, with at least 3 reports, within 9 NM and within 7 NM of a truth point, away from any, and with fewer reports. The first count uses the library scorer's truth, the radar-visible moving ADS-B aircraft, and equals the library's own count. The second adds the ADS-B aircraft a radar sees that are slow and the STARS Established track points (the nearest point of each STARS track within 3 s of the scoring time, with its Mode 3/A code and Mode C): a track within 1,852 m and 500 ft of a point claims it unless both codes are present and differ. STARS aircraft with more than one of our tracks at once are reported as duplicates. Track records that are not Established are kept apart and only flag how many of the near tracks lie within 4 km of one at half their scoring times; they are never truth."
+    },
+    {
+      "id": "OA-PPB-011",
+      "function": "synthetic_truth_and_offline_scoring",
+      "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
+      "register_clause": "The scorecard prints, for each capture of a list kept locally (name, file and ADS-B sensor names on a line, tab separated), the position median and 95th percentile, the update probability (share of flights meeting the limit and the lowest flight), the strong swaps by gap, the aircraft with a duplicate, the aircraft never tracked, the gaps over the gap limit, R20 per hour against the ADS-B truth, against ADS-B plus STARS, and read literally (duplicates counted as false, tracks without a code left out), and the wandering keys, those with at least 5 jumps between consecutive reports of over 500 m/s implied speed within 12 s. A second command sets two cards side by side with the change of each figure. The card quotes no row of the file."
     }
   ],
   "unclassified_requirement_policy": {

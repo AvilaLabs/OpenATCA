@@ -31,6 +31,10 @@ pub struct R20Counts {
     /// Of the near ones, tracks on at least half their scoring times within 4 km of a STARS
     /// record that is not Established (flagged, never truth).
     pub near_pending_stars: u64,
+    /// Of the near ones, those that carry a Mode 3/A code at some row (the spec's false target
+    /// reports carry an identity; a track with none is assessed locally and left out here).
+    pub near_9nm_coded: u64,
+    pub near_7nm_coded: u64,
 }
 
 /// STARS aircraft with more than one of our tracks on them at once.
@@ -40,6 +44,8 @@ pub struct StarsDups {
     pub aircraft_with_duplicate: usize,
     /// Sum over STARS aircraft of the most tracks at once beyond one.
     pub extra_tracks: usize,
+    /// The same count over the ADS-B aircraft of the truth.
+    pub ads_extra_tracks: usize,
 }
 
 struct Tp {
@@ -48,7 +54,11 @@ struct Tp {
     alt: i32,
     code: u16,
     stars: Option<u32>,
+    /// The aircraft: the STARS track number, or the ADS-B aircraft index with bit 40 set.
+    who: u64,
 }
+
+const ADS_WHO: u64 = 1 << 40;
 
 /// What the truth is: ADS-B only (as the library), or with the slow ADS-B aircraft and STARS.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,6 +107,7 @@ fn truth_by_time(
                     alt: q.alt,
                     code: NONE_CODE,
                     stars: None,
+                    who: ADS_WHO | ai as u64,
                 });
             }
         }
@@ -131,6 +142,7 @@ fn truth_by_time(
                         alt: r.alt_ft,
                         code: r.code,
                         stars: Some(no),
+                        who: u64::from(no),
                     });
                 }
             }
@@ -157,7 +169,7 @@ pub fn r20(
 ) -> (R20Counts, StarsDups) {
     let truth = truth_by_time(ix, p, samples, kind, run.first_ns, run.last_ns);
     let mut acc: BTreeMap<u32, Acc> = BTreeMap::new();
-    let mut dup_max: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut dup_max: BTreeMap<u64, usize> = BTreeMap::new();
     let mut seen_stars: BTreeSet<u32> = BTreeSet::new();
     let pending: BTreeMap<i64, Vec<usize>> = {
         let mut m: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
@@ -177,7 +189,7 @@ pub fn r20(
             }
         }
         let bin = t.div_euclid(p.step_ns);
-        let mut users: HashMap<u32, usize> = HashMap::new();
+        let mut users: HashMap<u64, usize> = HashMap::new();
         for (&k, rows) in &ix.keys {
             let Some(s) = track_state(ix.out, rows, t, p.stale_ns) else {
                 continue;
@@ -188,7 +200,7 @@ pub fn r20(
             });
             a.alive += 1;
             let here = (s.pos.lat, s.pos.lon);
-            let mut best: Option<(f64, Option<u32>)> = None;
+            let mut best: Option<(f64, u64)> = None;
             let mut m = f64::INFINITY;
             for c in near_cells(s.pos.lat, s.pos.lon) {
                 for &i in hash.get(&c).map_or(&[][..], Vec::as_slice) {
@@ -196,16 +208,14 @@ pub fn r20(
                     let d = dist_m(here, (q.lat, q.lon));
                     m = m.min(d);
                     if claims(d, s.pos.alt, s.pos.code, q) && best.is_none_or(|(bd, _)| d < bd) {
-                        best = Some((d, q.stars));
+                        best = Some((d, q.who));
                     }
                 }
             }
             match best {
-                Some((_, stars)) => {
+                Some((_, who)) => {
                     a.claimed = true;
-                    if let Some(no) = stars {
-                        *users.entry(no).or_default() += 1;
-                    }
+                    *users.entry(who).or_default() += 1;
                 }
                 None => {
                     // The nearest truth over the whole 9 NM vicinity, not only the cells above.
@@ -252,15 +262,34 @@ pub fn r20(
         } else if a.near_m <= 9.0 * NM_M {
             counts.near_9nm += 1;
             counts.near_7nm += u64::from(a.near_m <= 7.0 * NM_M);
+            let coded = ix
+                .keys
+                .get(k)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .any(|&r| ix.out.ident.get(r).is_some_and(|&c| c != NONE_CODE));
+            counts.near_9nm_coded += u64::from(coded);
+            counts.near_7nm_coded += u64::from(coded && a.near_m <= 7.0 * NM_M);
             counts.near_pending_stars += u64::from(a.pending_near * 2 >= a.alive);
         } else {
             counts.away += 1;
         }
     }
+    let stars_only = || {
+        dup_max
+            .iter()
+            .filter(|(w, _)| **w < ADS_WHO)
+            .map(|(_, n)| *n)
+    };
     let dups = StarsDups {
         aircraft: seen_stars.len(),
-        aircraft_with_duplicate: dup_max.values().filter(|&&n| n > 0).count(),
-        extra_tracks: dup_max.values().sum(),
+        aircraft_with_duplicate: stars_only().filter(|&n| n > 0).count(),
+        extra_tracks: stars_only().sum(),
+        ads_extra_tracks: dup_max
+            .iter()
+            .filter(|(w, _)| **w >= ADS_WHO)
+            .map(|(_, n)| *n)
+            .sum(),
     };
     (counts, dups)
 }
@@ -276,6 +305,7 @@ mod tests {
             alt,
             code,
             stars,
+            who: 0,
         }
     }
 
