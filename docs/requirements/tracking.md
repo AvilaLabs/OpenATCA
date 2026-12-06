@@ -1029,9 +1029,8 @@ This check is a library. No product binary runs it yet, and it never removes or 
 
     At near 926 m about 70% of the flagged rows are rows where an aircraft was hidden, which the flag is for, and
     9% are on a correct track with the other aircraft tracked beside it (a stretch of 12 s, one scan). The 20%
-    with neither are rows where the other aircraft has no track of its own and none of its last 3 plots were all
-    unapplied, mostly the first scans of a run of rejected plots; they are right in the sense that the second
-    aircraft had no track, and are not counted as nuisance. At far 2778 m nearly every flagged row is on a track
+    with neither are rows where no aircraft met the hidden test (its last 3 plots all unapplied) and the other
+    aircraft's track was not within 1 NM; the report does not say more of them. At far 2778 m nearly every flagged row is on a track
     that holds plots of both aircraft, which is the case the flag is for; the aircraft are 1.5 NM apart, so no row
     can have the other aircraft's track within 1 NM.
   - **The flags that remain on own tracks (6 Dec 2026).** In 5 of the 27 near 926 m runs (seeds 4, 12, 26, 50, 51
