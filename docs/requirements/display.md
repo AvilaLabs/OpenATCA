@@ -1348,6 +1348,18 @@ frame of their feed has been fed (as the ADS-B table is).
     apart from every data colour in every colour-vision type and from the alert and caution hues. An area wholly off
     the picture, or with a position the projection cannot place, is not drawn and is counted. The outline is no
     fill and carries no label.
+- **OA-DSP-141** A data block shows the tag `PO` while a point-out is open between the position of the scope and
+  another, on the scope of the sending position and of the receiving one and on no other. It is in the row of the state
+  tags below the altitude (so a block with no state tag has a row of `PO`, and one with `CST` has `CST PO`), in the
+  block's own colour, solid: it is a coordination mark, not an alert, so it is not in the red row of the alert tags and
+  does not flash. `PO` is one of the tags that `is_tag_line` knows, so a placer that keeps the tag row keeps it. The
+  position of the scope is the sectors the console holds when it holds any, else the profile's scope unit; with
+  neither, nothing is marked. The marks are set from the point-outs open at the end of each cutoff and are in a
+  frame only when one is open: a frame with none open, or none joining the scope, is the frame it was, and the
+  status strip rows are not touched.
+  - **Tests.** `crates/oa-display/tests/pointout_tag.rs`,
+    `tools/oa-regional-session/src/surveillance/tests/pointout_tests.rs` and
+    `tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs`.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.
@@ -1375,6 +1387,25 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-UI-025** Each entry shows its own result on the console row for 5 recorded seconds: the preview followed by `ACCEPTED`, `UNDONE` or `REFUSED: <reason>`.
 - **OA-UI-026** Every accepted, refused, expired and undone controller entry is appended to the `oa_audit_log` chain before it takes effect, with the actor unit, the flight's full identity, the intent, the prior value, the new value, the result, the recorded time and the wall and monotonic clock readings; each record says `PRINCIPAL UNAUTHENTICATED` because the unit, not a named person, stands in for the principal. An entry whose record cannot be appended is refused and the flight is unchanged; a flight-data refusal after the record was written is appended as a second record. The console journal keeps its own rows, including `PREVIEW`, `UNDO`, `TAKE_PENDING`, `TAKE_EXPIRED` and `RESULT`.
 - **OA-UI-027** The queue stores, with each entry, the value it replaces; the bridge captures it from the flight view just before applying the entry. The last accepted entry, with the actor and a fingerprint of the field it changed, is kept in the interaction state for undo. Replaying a script that includes undo gives identical state.
+- **OA-UI-028** The operated console takes four point-out entries, in the grammar of the handoff entries (a verb and one
+  unit, 1 or 2, the same refusals for anything else): `PO_REQUEST unit` asks that unit, `PO_APPROVE unit` and
+  `PO_REFUSE unit` answer with the actor's own unit, and `PO_CANCEL unit` cancels the actor's request to that unit.
+  They are typed intents (`RequestPointOut`, `ApprovePointOut`, `RefusePointOut`, `CancelPointOut`) that go through
+  the selection, freshness and identity checks of every entry, and the same recorded COMMAND row. Only the owner of
+  the flight asks, and not of its own position; an owner in doubt (`OWNER IN DOUBT`) cannot. The previews are
+  `AAL123 PO -> SECTOR2`, `AAL123 PO APPROVE FROM SECTOR1`, `AAL123 PO REFUSE FROM SECTOR1` and
+  `AAL123 PO CANCEL -> SECTOR2`. Each refusal is the result row `REFUSED: ` and the reason in upper case: `POINT-OUT
+  ALREADY OPEN TO THAT POSITION`, `NO POINT-OUT FOR THIS FLIGHT AND POSITION`, `INVALID POINT-OUT POSITION`,
+  `POINT-OUT CAPACITY REACHED`, `OPERATOR UNIT HAS NO AUTHORITY FOR THIS REQUEST` and `UNKNOWN LOCAL CONTROLLER UNIT`.
+  An entry is tried on a copy of the book, its record is appended to the chain before the book takes it, and an
+  entry whose record cannot be appended changes nothing (OA-UI-026). Every entry is accepted or refused on the
+  chain with its intent; the prior and new values are the position asked and the unit that answers. The last
+  accepted entry for `UNDO` is the point-out, and `UNDO` is refused as `UNDO REFUSED: CANNOT RESTORE`.
+  - **Tests.** `tools/oa-regional-session/tests/point_out.rs`, `tools/oa-regional-session/tests/operator_point_out.rs`
+    and `crates/oa-display/tests/pointout_tag.rs`.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entry POINT-OUT-NAM-RUNTIME). The ICD carries a
+    point-out between facilities (POI, PLA, POA and POJ, NAS-IC-21009205 Rev G 3.7.1 to 3.7.4, in `oa-nam`), but the
+    session takes point-outs between its own positions only: no adapter turns those messages into these entries.
 
 ## Experimental workstation core (oa-workstation)
 

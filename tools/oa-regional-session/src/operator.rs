@@ -553,6 +553,10 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
         ["HO_ACCEPT", unit] => Ok(Action::Intent(Intent::AcceptHandoff(parse_unit(unit)?))),
         ["HO_TAKE", unit] => Ok(Action::Intent(Intent::TakeHandoff(parse_unit(unit)?))),
         ["HO_CANCEL", unit] => Ok(Action::Intent(Intent::CancelHandoff(parse_unit(unit)?))),
+        ["PO_REQUEST", unit] => Ok(Action::Intent(Intent::RequestPointOut(parse_unit(unit)?))),
+        ["PO_APPROVE", unit] => Ok(Action::Intent(Intent::ApprovePointOut(parse_unit(unit)?))),
+        ["PO_REFUSE", unit] => Ok(Action::Intent(Intent::RefusePointOut(parse_unit(unit)?))),
+        ["PO_CANCEL", unit] => Ok(Action::Intent(Intent::CancelPointOut(parse_unit(unit)?))),
         _ => Err("unknown or malformed console action".into()),
     }
 }

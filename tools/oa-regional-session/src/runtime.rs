@@ -3540,6 +3540,13 @@ fn execute(
         .try_reserve_exact(budget.limit().min(batch.events.len()))
         .map_err(|_| "runtime quarantine output allocation refused")?;
     runtime.stale_offer = None;
+    // A point-out that has waited its time ends, on the audit chain, before this cutoff's entries.
+    commands::expire_pointouts(
+        &mut runtime.flights,
+        runtime.entry_audit.as_mut(),
+        batch.receipt_ns,
+        runtime.entry_stamp,
+    );
     let mut frame_started = false;
     let mut order_cursor = flight::flight_order_cursor(&runtime.flights);
     let mut flight_operations = Vec::with_capacity(budget.limit().min(batch.events.len()));
@@ -3846,6 +3853,11 @@ fn execute(
         .as_deref()
         .and_then(|sectors| sectors.scope().map(|position| sectors.held_by(&position)));
     surveillance::set_scope_sectors(&mut runtime.surveillance, held_sectors);
+    // The point-outs open at the end of the cutoff, for the `PO` tag of the positions they join.
+    surveillance::set_pointout_pending(
+        &mut runtime.surveillance,
+        commands::pending_pointouts(&runtime.flights),
+    );
     // The ownership line is drawn for the explicitly selected flight only, with the control
     // redraw (`present_runtime_controls`), so the frame finish takes none. Per-flight snapshots
     // below preserve every owner; no arbitrary 'first' flight is promoted to selection.
@@ -4499,6 +4511,11 @@ pub fn regional_set_entry_audit(
     runtime.entry_audit = Some(audit);
 }
 
+/// The point-outs open between positions at the end of the last cutoff (OA-FLT-068).
+pub fn regional_pointouts(runtime: &RegionalRuntime) -> &oa_flight::PointOutBook {
+    flight::flight_pointouts(&runtime.flights)
+}
+
 /// Sets the clock readings the next cutoff's entry records carry. The caller reads the clocks
 /// once and logs them with the cutoff; the runtime reads none.
 pub fn regional_set_entry_stamp(runtime: &mut RegionalRuntime, stamp: crate::entry_audit::Stamp) {
@@ -4844,6 +4861,7 @@ mod transaction_tests {
     mod frame_buffer_runtime_tests;
     mod measurement_age_tests;
     mod overflow_pixels;
+    mod pointout_tag_tests;
     mod step_refusal_tests;
     mod track_loss_tests;
 

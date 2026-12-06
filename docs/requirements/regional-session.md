@@ -359,6 +359,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   noise does not fail it. It is a regression guard and says nothing of the facility's own
   requirement, which the facility's response time is to be set against when it gives it.
 
+- **OA-REG-091** A point-out entry is in the input log as its own intent tags (9 to 12, `RequestPointOut`,
+  `ApprovePointOut`, `RefusePointOut`, `CancelPointOut`, each with its unit as four bytes) and as a `COMMAND`
+  row (`PO_REQUEST`, `PO_APPROVE`, `PO_REFUSE`, `PO_CANCEL`), so a session rebuilt from its log reaches the same
+  book, the same results and the same frame digests, and the evidence of a replay matches the live evidence. The
+  book is copied with the flight driver at a checkpoint. A session that makes no point-out writes no byte and has no
+  digest that it did not have before: the book is not read by the flight table's digest, and the scope marks are
+  empty. An open point-out whose scope is not a party to it changes no frame digest.
+  - **Tests.** `tools/oa-regional-session/tests/point_out.rs`, `tools/oa-regional-session/tests/operator_point_out.rs`
+    and the codec table in `tools/oa-regional-session/src/input_log_codec_tests.rs`.
 ## Recorded-day streaming (oa-regional-session)
 
 - **OA-REG-081** A session frame makes a bounded number of allocator calls after warm-up, and the address

@@ -760,6 +760,26 @@ fn parse_event_kind(
                         .parse()
                         .map_err(|_| InputError::InvalidInteger)?,
                 ),
+                ("PO_REQUEST", 15) => Intent::RequestPointOut(
+                    part(parts, 14)?
+                        .parse()
+                        .map_err(|_| InputError::InvalidInteger)?,
+                ),
+                ("PO_APPROVE", 15) => Intent::ApprovePointOut(
+                    part(parts, 14)?
+                        .parse()
+                        .map_err(|_| InputError::InvalidInteger)?,
+                ),
+                ("PO_REFUSE", 15) => Intent::RefusePointOut(
+                    part(parts, 14)?
+                        .parse()
+                        .map_err(|_| InputError::InvalidInteger)?,
+                ),
+                ("PO_CANCEL", 15) => Intent::CancelPointOut(
+                    part(parts, 14)?
+                        .parse()
+                        .map_err(|_| InputError::InvalidInteger)?,
+                ),
                 _ => return Err(InputError::InvalidOperation),
             };
             EventKind::Operator(OperatorCommand {

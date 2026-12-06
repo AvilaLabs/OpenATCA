@@ -1612,6 +1612,17 @@ pub struct BlockSource {
 /// inside the nine pixels the placer keeps clear around a symbol.
 pub const SOURCE_TICK_PX: i32 = 3;
 
+/// A track whose block shows a pending point-out: the tag `PO` joins the state tags of the block
+/// (the row after the altitude), solid, in the block's own colour. It is a coordination mark, not
+/// an alert, so it is not in the red row of the alert tags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockPointOut {
+    pub address: u32,
+}
+
+/// The tag of a pending point-out. Our own short text: no ERAM reference names one.
+pub const POINT_OUT_TAG: &str = "PO";
+
 /// What a frame adds to the data blocks, by aircraft address. Each slice is strictly increasing by
 /// address and need not cover every target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1630,6 +1641,8 @@ pub struct BlockMarks<'a> {
     pub leaders: &'a [BlockLeader],
     /// Tracks with one surveillance source, for the symbol's form.
     pub sources: &'a [BlockSource],
+    /// Tracks with a point-out pending between this position and another, for the `PO` tag.
+    pub pointouts: &'a [BlockPointOut],
     /// Text size of the notices at the bottom left, pixels; `None` is [`NOTICE_SIZE`].
     pub notice_px: Option<u8>,
 }
@@ -1643,6 +1656,8 @@ struct BlockExtras<'a> {
     /// `None`: ownership unknown.
     owner: Option<Ownership>,
     source: Option<TrackSource>,
+    /// Show [`POINT_OUT_TAG`] among the state tags.
+    pointout: bool,
     place: BlockPlace,
     block_px: u8,
     /// Draw [`UNKNOWN_OWNER_MARK`] on this block.
@@ -2054,10 +2069,26 @@ pub fn doubt_tags_text(b: &mut TextBuf, flags: u16, meas_age_s: u16, r95_unknown
     tags_text(b, flags & DOUBT_FLAGS, meas_age_s, false, r95_unknown);
 }
 
-/// The tags [`tags_text`] can write, in its order.
-const TAG_WORDS: [&str; 17] = [
-    "CST", "OLD?", "UNC", "CS?", "RADAR?", "MOV?", "ID?", "2AC?", "FP?", "LQ", "GND", "GND?", "CI",
-    "RCAP", "DUP", "R95?", "REACQ",
+/// The tags [`tags_text`] can write, in its order, then the point-out tag the block adds.
+const TAG_WORDS: [&str; 18] = [
+    "CST",
+    "OLD?",
+    "UNC",
+    "CS?",
+    "RADAR?",
+    "MOV?",
+    "ID?",
+    "2AC?",
+    "FP?",
+    "LQ",
+    "GND",
+    "GND?",
+    "CI",
+    "RCAP",
+    "DUP",
+    "R95?",
+    "REACQ",
+    POINT_OUT_TAG,
 ];
 
 /// True when `word` is the age that follows `OLD`: whole seconds 30 to 99, or `99+`.
@@ -2536,6 +2567,12 @@ fn draw_data_block(
     } else {
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
     }
+    if extras.pointout {
+        if !text_is_empty(&text) {
+            text_push_char(&mut text, b' ');
+        }
+        text_push_str(&mut text, POINT_OUT_TAG);
+    }
     block_line(list, &mut at, &text, ink, align, bpx, stats)?;
     text_clear(&mut text);
     // Line 3 of a full block: the computer ID and the ground speed.
@@ -2772,6 +2809,9 @@ fn marks_check(marks: &BlockMarks<'_>) -> Result<(), DisplayError> {
     if !sorted_by(marks.assigned, |e| e.address) {
         return bad("assigned altitudes are not strictly address-sorted");
     }
+    if !sorted_by(marks.pointouts, |e| e.address) {
+        return bad("point-out marks are not strictly address-sorted");
+    }
     Ok(())
 }
 
@@ -2790,6 +2830,7 @@ fn extras_for<'a>(
         assigned: entry_of(marks.assigned, addr, |e| e.address),
         owner,
         source: entry_of(marks.sources, addr, |e| e.address).map(|e| e.source),
+        pointout: entry_of(marks.pointouts, addr, |e| e.address).is_some(),
         place: block_place(
             c,
             own.map_or(st.leader_dir, |l| l.dir),

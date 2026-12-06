@@ -2,9 +2,10 @@
 //! alerts of the frame and the flight view's altitudes, folded into the marks the scope build
 //! takes. Display only: nothing here reaches an alert decision. Class: shell.
 
+use crate::commands::PendingPointOut;
 use oa_display::core::traffic::{
-    AlertState, AssignedAltitude, BlockAlertMark, BlockOwnership, Ownership, TrafficBlockPolicy,
-    FLASH_HALF_PERIOD_NS,
+    AlertState, AssignedAltitude, BlockAlertMark, BlockOwnership, BlockPointOut, Ownership,
+    TrafficBlockPolicy, FLASH_HALF_PERIOD_NS,
 };
 
 /// What the frame hands the scope build beyond its targets, each slice strictly increasing by
@@ -14,6 +15,7 @@ pub(crate) struct SceneMarks {
     pub alerts: Vec<BlockAlertMark>,
     pub assigned: Vec<AssignedAltitude>,
     pub ownership: Vec<BlockOwnership>,
+    pub pointouts: Vec<BlockPointOut>,
 }
 
 /// The time the flash phase is taken at for a frame at `time_ns`. A session frame is dated on a
@@ -98,6 +100,33 @@ pub(crate) fn held_ownership_marks_into(
     policies: &[TrafficBlockPolicy],
 ) {
     ownership_into(marks, policies, |owner| held.contains(&owner));
+}
+
+/// The aircraft with a point-out open between this scope's position and another (OA-DSP-141), into
+/// `marks` (emptied first), ascending by address with one row each. The position is the sectors
+/// the console holds when it holds any, else the profile's scope unit; with neither, nobody is
+/// marked. The sending and the receiving position both see the tag, no other does.
+pub(crate) fn pointout_marks_into(
+    marks: &mut Vec<BlockPointOut>,
+    pending: &[PendingPointOut],
+    held: Option<&[[u8; 8]]>,
+    scope_unit: Option<[u8; 8]>,
+) {
+    let ours = |unit: [u8; 8]| match held {
+        Some(held) => held.contains(&unit),
+        None => scope_unit == Some(unit),
+    };
+    marks.clear();
+    marks.extend(
+        pending
+            .iter()
+            .filter(|open| ours(open.from) || ours(open.to))
+            .map(|open| BlockPointOut {
+                address: open.address,
+            }),
+    );
+    marks.sort_unstable_by_key(|entry| entry.address);
+    marks.dedup_by_key(|entry| entry.address);
 }
 
 /// The tags and assigned altitudes of one frame, into `out` (each column emptied first, so a frame

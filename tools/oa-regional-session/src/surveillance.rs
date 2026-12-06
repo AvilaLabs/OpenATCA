@@ -5,7 +5,9 @@ use crate::block_grid::{
     BlockGrid, PlaceMask, BLOCK_GRID_TEXT_ENTRIES, BLOCK_KIND_LABEL, BLOCK_KIND_PLACED,
     BLOCK_KIND_PRIORITY, BLOCK_KIND_SYMBOL,
 };
-use crate::block_marks::{flash_clock_ns, held_ownership_marks_into, scene_marks_into, SceneMarks};
+use crate::block_marks::{
+    flash_clock_ns, held_ownership_marks_into, pointout_marks_into, scene_marks_into, SceneMarks,
+};
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
 use crate::stage_clock::{self, Stage};
 use crate::track_counts::{
@@ -475,6 +477,9 @@ pub struct Surveillance {
     /// a sector config and the console has said which position it is. When set, a flight is owned
     /// if its owner is one of these, instead of the profile's `scope_unit`.
     scope_sectors: Option<Vec<[u8; 8]>>,
+    /// The open point-outs between positions, set at each cutoff; the scope marks the ones that
+    /// join its position. Display only: nothing here is read by a safety net.
+    pointout_pending: Vec<crate::commands::PendingPointOut>,
     /// Aircraft whose first report the tracker holds unconfirmed, drawn as a plain display-only
     /// symbol until the tracker confirms the track or the report ages out. Display only: nothing
     /// here is read by the tracker, conflict alert or terrain warning.
@@ -972,6 +977,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         crda: source.crda.clone(),
         sua: source.sua.clone(),
         scope_sectors: source.scope_sectors.clone(),
+        pointout_pending: source.pointout_pending.clone(),
         first_reports: source.first_reports.clone(),
         first_reports_enabled: source.first_reports_enabled,
         first_reports_expired: source.first_reports_expired,
@@ -2072,6 +2078,7 @@ pub fn surveillance_new_with_profile_and_ca(
         crda: None,
         sua: None,
         scope_sectors: None,
+        pointout_pending: Vec::new(),
         first_reports: BTreeMap::new(),
         first_reports_enabled: true,
         first_reports_expired: 0,
@@ -4691,6 +4698,16 @@ fn build_scope(
         scene.assigned.clear();
         scene.ownership.clear();
     }
+    if context.include_surveillance {
+        pointout_marks_into(
+            &mut scene.pointouts,
+            &s.pointout_pending,
+            s.scope_sectors.as_deref(),
+            s.profile.scope_unit,
+        );
+    } else {
+        scene.pointouts.clear();
+    }
     if let (true, Some(held)) = (context.include_surveillance, s.scope_sectors.as_deref()) {
         held_ownership_marks_into(
             &mut scene.ownership,
@@ -4699,17 +4716,20 @@ fn build_scope(
         );
     }
     stage_clock::leave(marks_mark);
-    let marks =
-        (!scene.alerts.is_empty() || !scene.assigned.is_empty() || !scene.ownership.is_empty())
-            .then(|| BlockMarks {
-                alerts: &scene.alerts,
-                assigned: &scene.assigned,
-                ownership: &scene.ownership,
-                // The session has no acknowledge input: a tag flashes with the frame time for as long as
-                // its alert is open. The altitude tag is solid (acknowledged).
-                flash: flash_at(flash_clock_ns(context.time_ns)),
-                ..BlockMarks::default()
-            });
+    let marks = (!scene.alerts.is_empty()
+        || !scene.assigned.is_empty()
+        || !scene.ownership.is_empty()
+        || !scene.pointouts.is_empty())
+    .then(|| BlockMarks {
+        alerts: &scene.alerts,
+        assigned: &scene.assigned,
+        ownership: &scene.ownership,
+        pointouts: &scene.pointouts,
+        // The session has no acknowledge input: a tag flashes with the frame time for as long as
+        // its alert is open. The altitude tag is solid (acknowledged).
+        flash: flash_at(flash_clock_ns(context.time_ns)),
+        ..BlockMarks::default()
+    });
     let built = replay_build_prepared(
         &mut s.scope,
         &convert,
@@ -5246,6 +5266,14 @@ fn loss_row_with_lead_lines(
 /// Sets the sectors the position of this scope holds, or none (OA-FLT-063).
 pub(crate) fn set_scope_sectors(s: &mut Surveillance, held: Option<Vec<[u8; 8]>>) {
     s.scope_sectors = held;
+}
+
+/// Sets the point-outs open at this cutoff (OA-DSP-141).
+pub(crate) fn set_pointout_pending(
+    s: &mut Surveillance,
+    pending: Vec<crate::commands::PendingPointOut>,
+) {
+    s.pointout_pending = pending;
 }
 
 /// The ghosts of one frame as the display draws them, and the text for the track-loss row. Room
@@ -8686,6 +8714,7 @@ mod tests {
     mod frame_index_tests;
     mod furniture_tests;
     mod overlap_tests;
+    mod pointout_tests;
     mod seventh_a_tests;
 
     use oa_airspace::core::model::{self, Model};

@@ -245,7 +245,7 @@ target with no invented fix deadline. Only explicit route restrictions impose fi
 `COMMAND` carries plan ID, expected target generation, displayed frame sequence, local actor ID,
 and a typed operation/value. Development actor IDs 1 and 2 map to `SECTOR1` and `SECTOR2`.
 Operations are `ASSIGNED`, `UNASSIGNED`, `INTERIM`, `CLEAR_INTERIM`, `HO_OFFER`, `HO_ACCEPT`,
-`HO_TAKE`, `HO_CANCEL`. Handoff values name stable unit IDs. A request must match the exact
+`HO_TAKE`, `HO_CANCEL`, `PO_REQUEST`, `PO_APPROVE`, `PO_REFUSE`, `PO_CANCEL`. Handoff values name stable unit IDs. A request must match the exact
 visible flight/address/centre/plan/generation and a fresh track; the bridge then rechecks the
 authoritative flight and actor's ownership/offer authority. Ambiguous, stale or unauthorized
 requests are recorded as refusals. This local actor registry is not network authentication.
@@ -340,7 +340,7 @@ oa-regional-console --input FILE --snapshot FILE --out NEW_DIR \
 
 The bounded ASCII action grammar is `NEXT`, `SELECT ADDRESS`, `ACTOR 1|2`, `ASSIGNED ft`,
 `UNASSIGNED`, `INTERIM ft`, `CLEAR_INTERIM`, `HO_OFFER unit`, `HO_ACCEPT unit`, `HO_TAKE unit`,
-`HO_CANCEL unit`, and `QUIT`. `SELECT` requires one unique, currently displayed, positively bound
+`HO_CANCEL unit`, `PO_REQUEST unit`, `PO_APPROVE unit`, `PO_REFUSE unit`, `PO_CANCEL unit`, and `QUIT`. `SELECT` requires one unique, currently displayed, positively bound
 full identity. Every command captures that view's generation, frame sequence, identity, plan, and
 explicit actor; selection is cleared after advancing a receipt, so stale commands are refused.
 Queued local events are inserted after upstream flight updates and before route updates. Their

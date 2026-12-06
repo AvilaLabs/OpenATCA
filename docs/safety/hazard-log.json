@@ -1152,6 +1152,12 @@
     "OA-DSP-130",
     "OA-FLT-065",
     "OA-FLT-066",
+    "OA-FLT-068",
+    "OA-FLT-069",
+    "OA-FLT-070",
+    "OA-UI-028",
+    "OA-DSP-141",
+    "OA-REG-091",
     "OA-DSP-133",
     "OA-DSP-136",
     "OA-DSP-131",
@@ -4741,6 +4747,24 @@
     },
     {
       "type": "UNMET",
+      "id": "POINT-OUT-OURS",
+      "revisit": true,
+      "detail": "The point-out of OA-FLT-068 to OA-FLT-070 is our own design: the handbook text (JO 7110.65) was not read for it, the 60 s limit is our own, and no procedure quoted in the repository gives one. Revisit after 0.1.0: check it against the handbook and the ICD's point-out timing. Mitigates HZ-ENTRY-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "POINT-OUT-UNDO",
+      "revisit": true,
+      "detail": "A point-out cannot be undone (UNDO says UNDO REFUSED: CANNOT RESTORE); its owner cancels it with PO_CANCEL. Revisit after 0.1.0: decide whether UNDO should cancel an unanswered request. Mitigates HZ-ENTRY-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "POINT-OUT-NAM-RUNTIME",
+      "revisit": true,
+      "detail": "Point-outs between facilities (POI, PLA, POA and POJ of the ICD, in oa-nam) are not carried by the session: no adapter maps them to the point-out entries of OA-UI-028, so a point-out to another facility is made by voice. Revisit after 0.1.0: an adapter beside nam_handoff, with the ICD defining no cancel and no timeout of its own. Mitigates HZ-ENTRY-001 when closed."
+    },
+    {
+      "type": "UNMET",
       "id": "WORKLOAD-ALERT-ONSET",
       "detail": "A conflict alert opens on the first cycle in conflict (OA-CA-012); no persistence or confirmation for borderline geometry, no severity grade, and no nuisance-alert rate measured on recorded traffic. Mitigates HZ-CA-001 when closed."
     },
@@ -8215,7 +8239,13 @@
         "OA-UI-025",
         "OA-UI-026",
         "OA-DSP-112",
-        "OA-FLT-066"
+        "OA-FLT-066",
+        "OA-FLT-068",
+        "OA-FLT-069",
+        "OA-FLT-070",
+        "OA-UI-028",
+        "OA-DSP-141",
+        "OA-REG-091"
       ],
       "source_refs": [
         {
@@ -8443,6 +8473,71 @@
           "requirement_id": "OA-FLT-066",
           "file": "tools/oa-regional-session/src/signin_tests.rs",
           "test_name": "the_log_record_round_trips_and_refuses_what_it_did_not_write"
+        },
+        {
+          "requirement_id": "OA-FLT-068",
+          "file": "crates/oa-flight/tests/pointout.rs",
+          "test_name": "a_request_opens_one_point_out_and_says_what_it_did"
+        },
+        {
+          "requirement_id": "OA-FLT-068",
+          "file": "crates/oa-flight/tests/pointout.rs",
+          "test_name": "one_open_point_out_per_flight_per_receiving_position"
+        },
+        {
+          "requirement_id": "OA-FLT-068",
+          "file": "crates/oa-flight/tests/pointout.rs",
+          "test_name": "refused_requests_say_why_in_exact_words_and_change_nothing"
+        },
+        {
+          "requirement_id": "OA-FLT-069",
+          "file": "crates/oa-flight/tests/pointout.rs",
+          "test_name": "the_timeout_edge_is_exact"
+        },
+        {
+          "requirement_id": "OA-FLT-069",
+          "file": "tools/oa-regional-session/tests/point_out.rs",
+          "test_name": "an_unanswered_point_out_expires_on_the_chain_at_the_limit_and_not_before"
+        },
+        {
+          "requirement_id": "OA-FLT-070",
+          "file": "crates/oa-flight/tests/pointout.rs",
+          "test_name": "the_book_is_full_at_its_capacity_and_refuses_without_dropping"
+        },
+        {
+          "requirement_id": "OA-FLT-070",
+          "file": "crates/oa-flight/tests/pointout.rs",
+          "test_name": "a_point_out_never_touches_the_flight_table"
+        },
+        {
+          "requirement_id": "OA-UI-028",
+          "file": "tools/oa-regional-session/tests/point_out.rs",
+          "test_name": "every_refusal_says_why_in_exact_words_and_leaves_the_book_alone"
+        },
+        {
+          "requirement_id": "OA-UI-028",
+          "file": "tools/oa-regional-session/tests/operator_point_out.rs",
+          "test_name": "the_four_commands_take_one_unit_and_nothing_else"
+        },
+        {
+          "requirement_id": "OA-DSP-141",
+          "file": "crates/oa-display/tests/pointout_tag.rs",
+          "test_name": "a_pending_point_out_adds_one_po_row_after_the_altitude_and_nothing_else"
+        },
+        {
+          "requirement_id": "OA-DSP-141",
+          "file": "tools/oa-regional-session/src/surveillance/tests/pointout_tests.rs",
+          "test_name": "the_sending_and_the_receiving_scope_carry_the_tag_and_no_other"
+        },
+        {
+          "requirement_id": "OA-REG-091",
+          "file": "tools/oa-regional-session/tests/point_out.rs",
+          "test_name": "the_same_entries_give_the_same_book_results_and_frame_digests"
+        },
+        {
+          "requirement_id": "OA-REG-091",
+          "file": "tools/oa-regional-session/tests/operator_point_out.rs",
+          "test_name": "a_session_with_point_outs_replays_from_its_log_with_identical_evidence"
         }
       ],
       "proof_refs": []
@@ -22206,6 +22301,42 @@
       "function": "controller_entry_binding",
       "hazard_id": "HZ-ENTRY-001",
       "rationale": "A position taken by the wrong controller, a relief that leaves a position empty or unrecorded, a replay under another registry, or a preference that moves a safety setting would let an entry or a scope setting be attributed to or made by someone who did not hold the position."
+    },
+    {
+      "id": "OA-FLT-068",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "A point-out that a second request doubles, an answer taken from the wrong position, or an entry that changes the owner or a handoff would let a flight be worked from a position that was never given it, or hide who holds it."
+    },
+    {
+      "id": "OA-FLT-069",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "A point-out that never ends, or ends a tick early or late, would leave a coordination open that the receiving controller never saw or has already lost, and a flight shown as pointed out that is not."
+    },
+    {
+      "id": "OA-FLT-070",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "A full book that drops an open point-out, or one that disturbs the flight table, would lose a coordination without a record or move the flight digests a replay is checked by."
+    },
+    {
+      "id": "OA-UI-028",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "A point-out entry that is accepted without the identity checks, applied before its record is on the chain, or undone as if it were an ordinary edit would let a coordination be made by or attributed to someone who did not make it."
+    },
+    {
+      "id": "OA-DSP-141",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "A point-out mark drawn on a position that is not a party, left after the point-out ended, or missing on the receiving position would show a controller that a flight is coordinated when it is not, or hide that it is."
+    },
+    {
+      "id": "OA-REG-091",
+      "function": "controller_entry_binding",
+      "hazard_id": "HZ-ENTRY-001",
+      "rationale": "A point-out entry that a replay does not reach, or an open point-out that moves a digest of a scope not party to it, would make the record disagree with the session that made it."
     },
     {
       "id": "OA-DSP-133",

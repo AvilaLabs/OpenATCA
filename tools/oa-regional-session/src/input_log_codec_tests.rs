@@ -365,6 +365,10 @@ fn intent_slot(intent: &Intent) -> usize {
         Intent::TakeHandoff(_) => 6,
         Intent::CancelHandoff(_) => 7,
         Intent::UndoLast => 8,
+        Intent::RequestPointOut(_) => 9,
+        Intent::ApprovePointOut(_) => 10,
+        Intent::RefusePointOut(_) => 11,
+        Intent::CancelPointOut(_) => 12,
     }
 }
 
@@ -385,10 +389,26 @@ fn intents() -> Vec<(Intent, Vec<u8>)> {
         (Intent::TakeHandoff(9), B::default().u8(6).u32(9).done()),
         (Intent::CancelHandoff(10), B::default().u8(7).u32(10).done()),
         (Intent::UndoLast, vec![8]),
+        (
+            Intent::RequestPointOut(11),
+            B::default().u8(9).u32(11).done(),
+        ),
+        (
+            Intent::ApprovePointOut(12),
+            B::default().u8(10).u32(12).done(),
+        ),
+        (
+            Intent::RefusePointOut(13),
+            B::default().u8(11).u32(13).done(),
+        ),
+        (
+            Intent::CancelPointOut(14),
+            B::default().u8(12).u32(14).done(),
+        ),
     ]
 }
 
-// REQ: OA-REG-078
+// REQ: OA-REG-078, OA-REG-091
 #[test]
 fn every_intent_has_its_exact_bytes_and_an_unknown_tag_is_refused() {
     let rows = intents();
@@ -396,12 +416,12 @@ fn every_intent_has_its_exact_bytes_and_an_unknown_tag_is_refused() {
         rows.iter()
             .map(|(i, _)| intent_slot(i))
             .collect::<BTreeSet<_>>(),
-        (0..9).collect()
+        (0..13).collect()
     );
     for (intent, bytes) in &rows {
         check(intent, bytes, encode_intent, decode_intent);
     }
-    refuses(&[9], decode_intent, CodecError::UnknownTag("intent", 9));
+    refuses(&[13], decode_intent, CodecError::UnknownTag("intent", 13));
     refuses(&[255], decode_intent, CodecError::UnknownTag("intent", 255));
 }
 
@@ -636,11 +656,11 @@ fn unknown_tags_and_bad_flags_are_refused_with_their_names() {
         .u32(1)
         .u32(2)
         .u32(3)
-        .u8(9);
+        .u8(13);
     refuses(
         &at(&operator.done()),
         decode_event,
-        CodecError::UnknownTag("intent", 9),
+        CodecError::UnknownTag("intent", 13),
     );
     let mut bad_flag = event_head(0, None).done();
     bad_flag[32] = 2;

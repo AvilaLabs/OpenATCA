@@ -319,3 +319,42 @@
     then `brightness`, `profile`, `range`, `centre` lines, each once, values the scope would take); an unreadable file
     is refused by line, sign-in goes on with the position's own settings and says so, and that file is never rewritten.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.
+
+## Point-out between positions (oa-flight)
+
+The behaviour below is Avila Labs' own. No definition of a point-out from the controller handbook (JO 7110.65) is
+quoted in this repository, and none is claimed: the handbook text was not read for this work and the FAA's
+site was not fetched. A point-out is built here as a request from the position that owns a flight to another
+position, which approves or refuses it, with the radio staying with the owner (`docs/M4_DESIGN.md` section 5).
+
+- **OA-FLT-068** `oa_flight::pointout` is a pure core with no input, output or clock: the caller supplies the
+  time. A request opens one point-out of one flight, named in full (GUFI, address, centre and plan ID), from the
+  requesting position to the receiving one; the receiving position approves or refuses it and the requesting
+  position cancels it, each ending it. A flight has one open point-out per receiving position and may have
+  others to other positions at the same time; a second request to the same position is refused whoever makes it.
+  A position naming no unit, or the same unit on both sides, is refused. An answer from any position but the
+  receiving one, a cancel from any but the requesting one, and an answer to a flight with none open, are refused
+  as no point-out for the flight and position. Every request, approval, refusal, cancel and expiry returns a
+  transition (the event, the state before and after, the flight, the two positions, the time requested and the
+  time it happened) for the caller to audit, and a refusal returns a reason with fixed upper-case wording and
+  changes nothing. A point-out never changes an owner, a handoff or a stamp of the flight table.
+  - **Tests.** `crates/oa-flight/tests/pointout.rs`.
+- **OA-FLT-069** A point-out waits `PO_TIMEOUT_MS`, 60 000 ms, for an answer. The value is our own: no procedure
+  quoted in this repository gives one. It is expired when the time since the request is at least that:
+  at 59 999 ms it can be approved, refused or cancelled, at 60 000 ms it cannot and is expired. A clock before the
+  request expires nothing, and no time overflows. `po_next_expired` ends the first open one that is due, and the
+  session ends every one that is due at the start of each cutoff, and before it reads the book for a point-out
+  entry, each as an expired entry on the audit chain (OA-UI-026) before it leaves the book; a record that cannot
+  be appended leaves it open to the next cutoff.
+  - **Tests.** `crates/oa-flight/tests/pointout.rs`, `tools/oa-regional-session/tests/point_out.rs`, and the
+    cutoff test in `tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs`.
+- **OA-FLT-070** The book of open point-outs is a fixed 64 records of 80 bytes and never grows: a request to a full
+  book is refused as capacity reached, drops nothing and leaves the book as it was; an ending frees one slot. The
+  book is held beside the flight table and is not read by its digest, so a session that makes no point-out has
+  every digest it had. `po_check` finds a book that is unsound: a slot in a state no open point-out has, a
+  position missing or repeated, a time before the epoch, a free slot with leftovers, or two open for one flight
+  and position.
+  - **Tests.** `crates/oa-flight/tests/pointout.rs` and the unit test in `crates/oa-flight/src/pointout.rs`.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries POINT-OUT-OURS, POINT-OUT-UNDO). The
+    behaviour, the 60 s limit and the refusal wording are ours and not checked against the handbook text; a
+    point-out cannot be undone (`UNDO` says `UNDO REFUSED: CANNOT RESTORE`), it is cancelled by its owner.

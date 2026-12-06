@@ -166,10 +166,34 @@ fn one_open_point_out_per_flight_per_receiving_position() {
 fn refused_requests_say_why_in_exact_words_and_change_nothing() {
     let mut book = po_new();
     for (from, to, now, why, text) in [
-        (A, A, 1, PoRefusal::BadPosition, "INVALID POINT-OUT POSITION"),
-        (NONE, B, 1, PoRefusal::BadPosition, "INVALID POINT-OUT POSITION"),
-        (A, NONE, 1, PoRefusal::BadPosition, "INVALID POINT-OUT POSITION"),
-        (A, B, -1, PoRefusal::BadTime, "POINT-OUT TIME BEFORE THE EPOCH"),
+        (
+            A,
+            A,
+            1,
+            PoRefusal::BadPosition,
+            "INVALID POINT-OUT POSITION",
+        ),
+        (
+            NONE,
+            B,
+            1,
+            PoRefusal::BadPosition,
+            "INVALID POINT-OUT POSITION",
+        ),
+        (
+            A,
+            NONE,
+            1,
+            PoRefusal::BadPosition,
+            "INVALID POINT-OUT POSITION",
+        ),
+        (
+            A,
+            B,
+            -1,
+            PoRefusal::BadTime,
+            "POINT-OUT TIME BEFORE THE EPOCH",
+        ),
     ] {
         let err = po_request(&mut book, flight(1), from, to, now).unwrap_err();
         assert_eq!(err, why);
@@ -208,7 +232,11 @@ fn the_timeout_edge_is_exact() {
         };
         assert_eq!(run(edge - 1), (Ok(event), 0), "{event:?} one ms before");
         assert_eq!(run(edge), (Err(PoRefusal::TimedOut), 1), "{event:?} at");
-        assert_eq!(run(edge + 1), (Err(PoRefusal::TimedOut), 1), "{event:?} after");
+        assert_eq!(
+            run(edge + 1),
+            (Err(PoRefusal::TimedOut), 1),
+            "{event:?} after"
+        );
     }
     let mut book = po_new();
     po_request(&mut book, flight(1), A, B, 10_000).unwrap();

@@ -75,6 +75,14 @@ pub enum Intent {
     AcceptHandoff(u32),
     TakeHandoff(u32),
     CancelHandoff(u32),
+    /// Ask the named unit to point-out acceptance of the flight (the owner's request).
+    RequestPointOut(u32),
+    /// The named unit, the actor's own, approves the open point-out to it.
+    ApprovePointOut(u32),
+    /// The named unit, the actor's own, refuses the open point-out to it.
+    RefusePointOut(u32),
+    /// The owner cancels its open point-out to the named unit.
+    CancelPointOut(u32),
     /// Reverse the actor's last accepted entry (LS-603); the bridge builds the reverse request.
     UndoLast,
 }
@@ -763,6 +771,22 @@ pub fn entry_preview(input: &PreviewInput<'_>, intent: Intent) -> crate::core::t
             text_push_str(&mut line, input.unit_name);
         }
         Intent::CancelHandoff(_) => text_push_str(&mut line, "HO CANCEL"),
+        Intent::RequestPointOut(_) => {
+            text_push_str(&mut line, "PO -> ");
+            text_push_str(&mut line, input.unit_name);
+        }
+        Intent::ApprovePointOut(_) => {
+            text_push_str(&mut line, "PO APPROVE FROM ");
+            text_push_str(&mut line, input.unit_name);
+        }
+        Intent::RefusePointOut(_) => {
+            text_push_str(&mut line, "PO REFUSE FROM ");
+            text_push_str(&mut line, input.unit_name);
+        }
+        Intent::CancelPointOut(_) => {
+            text_push_str(&mut line, "PO CANCEL -> ");
+            text_push_str(&mut line, input.unit_name);
+        }
         Intent::UndoLast => text_push_str(&mut line, "UNDO LAST ENTRY"),
     }
     line

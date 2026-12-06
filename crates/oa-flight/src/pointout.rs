@@ -164,9 +164,9 @@ fn is_unit(unit: &[u8; 8]) -> bool {
     unit.first().is_some_and(|b| *b != 0)
 }
 
-/// True when `entry` has waited [`PO_TIMEOUT_MS`] or more at `now_ms`. A clock that reads before
+/// True when the open `entry` has waited [`PO_TIMEOUT_MS`] or more at `now_ms`. A clock that reads before
 /// the request never expires it.
-fn due(entry: &PointOut, now_ms: i64) -> bool {
+pub fn po_due(entry: &PointOut, now_ms: i64) -> bool {
     now_ms
         .checked_sub(entry.requested_ms)
         .is_some_and(|waited| waited >= PO_TIMEOUT_MS)
@@ -254,7 +254,7 @@ fn po_end(
     if acts_for != *actor {
         return Err(PoRefusal::NoneOpen);
     }
-    if due(slot, now_ms) {
+    if po_due(slot, now_ms) {
         return Err(PoRefusal::TimedOut);
     }
     let after = match event {
@@ -304,7 +304,7 @@ pub fn po_next_expired(book: &mut PointOutBook, now_ms: i64) -> Option<PoTransit
     let slot = book
         .slots
         .iter_mut()
-        .find(|s| s.state == PoState::Open && due(s, now_ms))?;
+        .find(|s| s.state == PoState::Open && po_due(s, now_ms))?;
     let done = transition(slot, PoEvent::Expire, PoState::Expired, now_ms);
     *slot = FREE;
     Some(done)

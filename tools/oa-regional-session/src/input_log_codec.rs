@@ -387,6 +387,22 @@ pub(crate) fn encode_intent(enc: &mut Enc, intent: &Intent) {
             enc.u32(unit);
         }
         Intent::UndoLast => enc.u8(8),
+        Intent::RequestPointOut(unit) => {
+            enc.u8(9);
+            enc.u32(unit);
+        }
+        Intent::ApprovePointOut(unit) => {
+            enc.u8(10);
+            enc.u32(unit);
+        }
+        Intent::RefusePointOut(unit) => {
+            enc.u8(11);
+            enc.u32(unit);
+        }
+        Intent::CancelPointOut(unit) => {
+            enc.u8(12);
+            enc.u32(unit);
+        }
     }
 }
 
@@ -402,6 +418,10 @@ pub(crate) fn decode_intent(dec: &mut Dec<'_>) -> Result<Intent, CodecError> {
         6 => Intent::TakeHandoff(dec.u32()?),
         7 => Intent::CancelHandoff(dec.u32()?),
         8 => Intent::UndoLast,
+        9 => Intent::RequestPointOut(dec.u32()?),
+        10 => Intent::ApprovePointOut(dec.u32()?),
+        11 => Intent::RefusePointOut(dec.u32()?),
+        12 => Intent::CancelPointOut(dec.u32()?),
         _ => return Err(CodecError::UnknownTag("intent", tag)),
     })
 }

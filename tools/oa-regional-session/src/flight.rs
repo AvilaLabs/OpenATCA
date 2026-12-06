@@ -123,6 +123,9 @@ pub struct FlightDriver {
     /// Live flights the bank has refused and that hold no code now, kept so the count is a length
     /// and not a scan. Empty without a bank; reserved at the table's capacity when one is loaded.
     unplaced: Vec<oa_flight::FlightKey>,
+    /// The open point-outs between positions. Not part of the flight table: a point-out never
+    /// changes an owner, a handoff or a stamp, so no table digest reads it.
+    pointouts: oa_flight::PointOutBook,
 }
 
 /// Offers every table of the flight table to the start-time memory check.
@@ -169,6 +172,7 @@ pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, St
         capacity: driver.capacity,
         bank: driver.bank.clone(),
         unplaced: driver.unplaced.clone(),
+        pointouts: driver.pointouts.clone(),
     })
 }
 
@@ -581,7 +585,19 @@ pub fn flight_driver_new_bounded(
         capacity: config.flight_capacity,
         bank: None,
         unplaced: Vec::new(),
+        pointouts: oa_flight::po_new(),
     })
+}
+
+/// The open point-outs between positions.
+pub fn flight_pointouts(driver: &FlightDriver) -> &oa_flight::PointOutBook {
+    &driver.pointouts
+}
+
+/// The open point-outs, replaced as a whole by the controller bridge once the entry that changed
+/// them is on the audit chain.
+pub(crate) fn flight_pointouts_set(driver: &mut FlightDriver, book: oa_flight::PointOutBook) {
+    driver.pointouts = book;
 }
 
 pub fn flight_driver_capacity(driver: &FlightDriver) -> usize {
