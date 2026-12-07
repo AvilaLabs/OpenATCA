@@ -31,6 +31,8 @@
     "OA-A7-006",
     "OA-A7-007",
     "OA-A7-008",
+    "OA-A7-009",
+    "OA-A7-010",
     "OA-ADAPT-001",
     "OA-ADAPT-002",
     "OA-ADAPT-003",
@@ -1179,7 +1181,8 @@
     "OA-REG-089",
     "OA-SHA-005",
     "OA-DSP-142",
-    "OA-NAM-040"
+    "OA-NAM-040",
+    "OA-NAM-041"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -4809,7 +4812,7 @@
       "type": "UNMET",
       "id": "POINT-OUT-NAM-RUNTIME",
       "revisit": true,
-      "detail": "Point-outs between facilities (POI, PLA, POA and POJ of the ICD, in oa-nam) are not carried by the session: no adapter maps them to the point-out entries of OA-UI-028, so a point-out to another facility is made by voice. Revisit after 0.1.0: an adapter beside nam_handoff, with the ICD defining no cancel and no timeout of its own. Mitigates HZ-ENTRY-001 when closed."
+      "detail": "Point-outs between facilities (POI, PLA, POA and POJ of the ICD, in oa-nam) have an adapter beside nam_handoff (OA-A7-010) that applies them to the point-out book, but the regional runtime does not call it, so the session does not carry them and a point-out to another facility is made by voice. The ICD defines no cancel and no timeout of its own. Revisit after 0.1.0: wire the adapter into the runtime, the input log and the audit chain. Mitigates HZ-ENTRY-001 when closed."
     },
     {
       "type": "UNMET",
@@ -4939,6 +4942,60 @@
     },
     {
       "type": "UNMET",
+      "id": "NAM-TOC-NO-FLIGHT-STATE",
+      "revisit": true,
+      "detail": "A TOC from the origin maps to no flight operation, because the flight table has only the offered and accepted handoff states and none between accepted and taken, so the flight table does not show that the origin has transferred control. Revisit after 0.1.0: add a transferred state if the ICD state table needs one. Mitigates HZ-COORDINATION-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-CONTROL-ICD-REFERENCE-ASSUMED",
+      "revisit": true,
+      "detail": "The repository holds no text of the NAM TOC and AOC procedure beyond their field tables, so OA-A7-009 assumes that each references the handoff's RTI and that the AOC follows the TOC. Revisit after 0.1.0: check the reference and the order against Part II 3.8 and change the adapter if they differ. Mitigates HZ-COORDINATION-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-CONTROL-TIME-NOT-APPLIED",
+      "revisit": true,
+      "detail": "The time in Field 13 of a TOC or AOC is not read by OA-A7-009: NAM carries no absolute time, and the supplied capture times are the only clock. Revisit after 0.1.0: record the stated time of transfer beside the take. Mitigates HZ-COORDINATION-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-CONTROL-NO-TIMEOUT",
+      "revisit": true,
+      "detail": "No timeout is synthesized for an AOC that does not follow a TOC, so a flight whose target never assumes control stays accepted with the origin as owner. The ICD limit is not known to the repository. Revisit after 0.1.0: add the limit and the recovery when the ICD gives one. Mitigates HZ-COORDINATION-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-HANDOFF-NOT-IN-RUNTIME",
+      "revisit": true,
+      "detail": "The NAM handoff adapter, with the TOC and AOC of OA-A7-009, is a library: the regional runtime does not receive RTI, RTA, TOC or AOC and so does not call it. Revisit after 0.1.0: wire the adapter into the runtime with the session ingress. Mitigates HZ-COORDINATION-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-POINTOUT-NOT-LOGGED",
+      "revisit": true,
+      "detail": "A point-out applied by the adapter of OA-A7-010 is not on the audit chain and not in the input log, because the regional runtime does not call it, so it would not replay and has no entry record. Revisit after 0.1.0: carry the NAM message as a logged input and give it an audit record as an operator entry has. Mitigates HZ-COORDINATION-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-POINTOUT-LRM-NOT-MAPPED",
+      "revisit": true,
+      "detail": "An LRM that answers a POI is not mapped by OA-A7-010: the session admits only a PLA as the correlated answer to a POI, so a refusal of the POI at the protocol level leaves the point-out open until the book's 60 s expiry. Revisit after 0.1.0: map the correlated LRM to a refusal. Mitigates HZ-COORDINATION-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-POINTOUT-PLA-NO-RETARGET",
+      "revisit": true,
+      "detail": "A PLA names the sector that will take the point-out, as an RLA does for a handoff, but the point-out book cannot re-aim an open entry, so OA-A7-010 accepts a PLA only for the sector the POI named and refuses any other. Revisit after 0.1.0: cancel and reopen to the routed unit, or let the core re-aim. Mitigates HZ-COORDINATION-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-POINTOUT-NO-CANCEL",
+      "revisit": true,
+      "detail": "The ICD gives the requesting facility no cancel for a POI, so OA-A7-010 maps none, and a POI that is unwanted ends only at the book's 60 s expiry, OpenATCA's own value. Revisit after 0.1.0 if the ICD or the operator procedure defines one. Mitigates HZ-COORDINATION-001 when closed."
+    },
+    {
+      "type": "UNMET",
       "id": "WORKLOAD-ALERT-ONSET",
       "detail": "A conflict alert opens on the first cycle in conflict (OA-CA-012); no persistence or confirmation for borderline geometry, no severity grade, and no nuisance-alert rate measured on recorded traffic. Mitigates HZ-CA-001 when closed."
     },
@@ -5010,6 +5067,24 @@
       "id": "NAM-ESTIMATE-NO-DATE",
       "revisit": true,
       "detail": "The boundary estimate time of OA-NAM-040 is an hour and minute as the message wrote it, with no date and no midnight context, so an estimate across midnight or one that is a day old cannot be told from a current one. Revisit after 0.1.0: resolve it against the receipt time and expire it. Mitigates HZ-FLIGHTDATA-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-CPL-ESTIMATE-NOT-KEPT",
+      "revisit": true,
+      "detail": "The Field 14 boundary estimate that a CPL carries is not kept: OA-NAM-041 applies only the route of a CPL, so a CPL leaves the plan's earlier estimate dropped and stores none. Revisit after 0.1.0: keep the CPL estimate as an EST does. Mitigates HZ-FLIGHTDATA-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-CPL-AIRCRAFT-DATA-NOT-APPLIED",
+      "revisit": true,
+      "detail": "A CPL carries the aircraft identification (callsign), flight rules and type, aircraft type, wake category, equipment and Field 18 data, and a MOD carries Field 22 amendments other than Field 15, that OA-NAM-041 does not apply: they are neither stored nor reported, and a CPL or MOD whose callsign differs from the plan's is not refused, because the flight core models none of them and the plan is named by the supplied key. Revisit after 0.1.0: store them or refuse a message that carries any, and refuse a callsign mismatch. Mitigates HZ-FLIGHTDATA-001 when closed."
+    },
+    {
+      "type": "UNMET",
+      "id": "NAM-CPL-AIRPORT-MISMATCH-CODE",
+      "revisit": true,
+      "detail": "A CPL for a held plan, or a MOD, that names other airports than the plan is refused as UnknownPlan with the manual-coordination LRM, because the code table has no entry for a plan identity conflict. Revisit after 0.1.0: carry a specific reason to the sender. Mitigates HZ-FLIGHTDATA-001 when closed."
     }
   ],
   "hazards": [
@@ -6502,6 +6577,8 @@
         "OA-A7-006",
         "OA-A7-007",
         "OA-A7-008",
+        "OA-A7-009",
+        "OA-A7-010",
         "OA-NAM-001",
         "OA-NAM-002",
         "OA-NAM-003",
@@ -6550,7 +6627,7 @@
         },
         {
           "document": "docs/requirements/inputs.md",
-          "locator": "OA-A7-006 through OA-A7-008 in the ACC-to-ACC framed-byte peer fixture section"
+          "locator": "OA-A7-006 through OA-A7-009 and OA-A7-010 in the ACC-to-ACC framed-byte peer fixture section"
         },
         {
           "document": "docs/requirements/inputs.md",
@@ -6617,6 +6694,61 @@
           "requirement_id": "OA-A7-008",
           "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
           "test_name": "encoded_session_sequence_and_response_correlation_gate_flight_mapping"
+        },
+        {
+          "requirement_id": "OA-A7-009",
+          "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+          "test_name": "a_toc_then_an_aoc_after_an_accepted_handoff_take_control_for_the_target_unit"
+        },
+        {
+          "requirement_id": "OA-A7-009",
+          "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+          "test_name": "only_a_handoff_the_target_accepted_has_a_control_state"
+        },
+        {
+          "requirement_id": "OA-A7-009",
+          "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+          "test_name": "control_messages_out_of_order_from_the_wrong_peer_or_for_another_handoff_are_refused_unchanged"
+        },
+        {
+          "requirement_id": "OA-A7-009",
+          "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+          "test_name": "a_control_message_with_only_the_sender_or_only_the_receiver_wrong_is_refused"
+        },
+        {
+          "requirement_id": "OA-A7-009",
+          "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
+          "test_name": "a_toc_is_checked_for_time_and_sequence_as_an_aoc_is"
+    },
+    {
+          "requirement_id": "OA-A7-010",
+          "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+          "test_name": "a_poi_opens_the_point_out_and_a_poa_or_a_poj_ends_it_through_the_book"
+        },
+        {
+          "requirement_id": "OA-A7-010",
+          "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+          "test_name": "a_poi_that_does_not_match_the_target_is_refused_and_the_book_is_unchanged"
+        },
+        {
+          "requirement_id": "OA-A7-010",
+          "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+          "test_name": "an_answer_from_the_wrong_peer_for_another_poi_or_of_the_wrong_kind_is_refused_unchanged"
+        },
+        {
+          "requirement_id": "OA-A7-010",
+          "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+          "test_name": "an_answer_after_the_book_timeout_or_for_a_point_out_no_longer_open_is_the_books_refusal"
+        },
+        {
+          "requirement_id": "OA-A7-010",
+          "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+          "test_name": "the_same_messages_give_the_same_book_and_transitions"
+        },
+        {
+          "requirement_id": "OA-A7-010",
+          "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
+          "test_name": "a_poi_with_no_sector_leaves_the_sector_of_the_answer_unchecked"
         },
         {
           "requirement_id": "OA-NAM-001",
@@ -10564,6 +10696,7 @@
         "OA-TFMS-030",
         "OA-NAM-039",
         "OA-NAM-040",
+        "OA-NAM-041",
         "OA-FLT-048"
       ],
       "source_refs": [
@@ -10590,6 +10723,10 @@
         {
           "document": "docs/requirements/inputs.md",
           "locator": "OA-NAM-040"
+        },
+        {
+          "document": "docs/requirements/inputs.md",
+          "locator": "OA-NAM-041"
         }
       ],
       "verification_refs": [
@@ -11272,6 +11409,36 @@
           "requirement_id": "OA-NAM-040",
           "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
           "test_name": "a_chg_of_the_route_or_the_estimate_drops_the_estimate_and_any_other_chg_keeps_it"
+        },
+        {
+          "requirement_id": "OA-NAM-041",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+          "test_name": "a_cpl_files_a_plan_as_an_fpl_does"
+        },
+        {
+          "requirement_id": "OA-NAM-041",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+          "test_name": "a_cpl_for_a_held_plan_replaces_its_route_and_keeps_one_plan"
+        },
+        {
+          "requirement_id": "OA-NAM-041",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+          "test_name": "a_cpl_naming_other_airports_than_the_held_plan_is_refused_and_changes_nothing"
+        },
+        {
+          "requirement_id": "OA-NAM-041",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+          "test_name": "a_mod_amends_the_route_of_the_held_plan"
+        },
+        {
+          "requirement_id": "OA-NAM-041",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+          "test_name": "a_route_that_does_not_resolve_is_refused_with_the_item_15_lrm_and_changes_nothing"
+        },
+        {
+          "requirement_id": "OA-NAM-041",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs",
+          "test_name": "a_cpl_or_mod_that_replaces_the_route_drops_the_held_estimate_and_another_mod_keeps_it"
         },
         {
           "requirement_id": "OA-STD-044",
@@ -16485,6 +16652,18 @@
       "function": "acc_to_acc_flight_coordination_interface",
       "hazard_id": "HZ-COORDINATION-001",
       "rationale": "Engineering safety candidate: bypassing session admission or hiding sequence/correlation status could expose invalid coordination data. The adapter requires an opaque token from the NAM session, counts delivered sequence gaps while keeping those messages visible, and refuses mapper operations for duplicate, wrong-peer, discarded, unmatched-LRM, or unmatched-response actions. Tests are synthetic; no operational transport, timing, or ownership assurance is claimed."
+    },
+    {
+      "id": "OA-A7-009",
+      "function": "acc_to_acc_flight_coordination_interface",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "Engineering safety candidate: a TOC or AOC applied to a handoff that was not accepted, out of order, from the wrong peer or for another handoff could move flight ownership to the wrong unit, and a control state handed out twice could take one handoff twice. The adapter gives a control state once, and only to a handoff the target accepted, takes ownership only on the target's AOC after the origin's TOC, requires both to reference the handoff's RTI and name its peers, applies the capture-time and sequence checks of every other event, and refuses anything else with the state unchanged. Tests are synthetic; this does not establish live transport, the ICD's own state table, a timeout, or operational approval."
+    },
+    {
+      "id": "OA-A7-010",
+      "function": "acc_to_acc_flight_coordination_interface",
+      "hazard_id": "HZ-COORDINATION-001",
+      "rationale": "Engineering safety candidate: a POI, POA or POJ applied to the wrong flight or units, from the wrong peer, out of order or after the point-out ended could open, approve or refuse a point-out that no controller asked for or answered. The adapter acts only on session-admitted messages for the flight and units the caller names, requires the answer from the POI's destination to its origin and to reference the POI, applies the book's own transitions and timeout, and refuses anything else with the book and state unchanged. Tests are synthetic; this does not establish live transport, the audit and replay of a NAM point-out, or operational approval."
     },
     {
       "id": "OA-ADAPT-001",
@@ -23379,6 +23558,12 @@
       "function": "flight_plan_and_coordination_message_ingestion",
       "hazard_id": "HZ-FLIGHTDATA-001",
       "rationale": "Engineering safety candidate: a boundary estimate kept against the wrong plan, one that outlives its cancelled plan, or one that is applied from an out-of-order or unadmitted delivery could present a wrong crossing time or level for a flight. The runtime applies EST and ABI only from session-admitted deliveries to a held, uncancelled plan named by the supplied full key, keeps at most one per plan, drops it with the plan, and changes no flight, route or plan state. Tests are synthetic; this does not establish live transport, operational use of the estimate, facility qualification, or operational approval."
+    },
+    {
+      "id": "OA-NAM-041",
+      "function": "flight_plan_and_coordination_message_ingestion",
+      "hazard_id": "HZ-FLIGHTDATA-001",
+      "rationale": "Engineering safety candidate: a CPL or MOD applied to the wrong plan, or one whose route is converted by a second parser or repaired when it does not resolve, could bind a wrong route to a flight, and a route change that leaves the old boundary estimate in place could show a stale crossing. The runtime applies a CPL and a MOD only from session-admitted deliveries, to the plan the supplied full key names, requires a CPL for a held plan and a MOD to name that plan's own airports, passes the route through the one Item 15 resolver, drops the plan's estimate when the route is replaced, and refuses an unresolvable route with a correlated LRM that changes no flight, route or plan state. Tests are synthetic; this does not establish live transport, the data CPL and MOD carry beyond the route, facility qualification, or operational approval."
     }
   ],
   "unresolved_requirement_assessments": []

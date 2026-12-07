@@ -1582,8 +1582,9 @@ frame of their feed has been fed (as the ADS-B table is).
     and `crates/oa-display/tests/pointout_tag.rs`.
   - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries POINT-OUT-NAM-RUNTIME and
     POINT-OUT-UNDO). The ICD carries a
-    point-out between facilities (POI, PLA, POA and POJ, NAS-IC-21009205 Rev G 3.7.1 to 3.7.4, in `oa-nam`), but the
-    session takes point-outs between its own positions only: no adapter turns those messages into these entries.
+    point-out between facilities (POI, PLA, POA and POJ, NAS-IC-21009205 Rev G 3.7.1 to 3.7.4, in `oa-nam`). An adapter
+    (OA-A7-010) applies those messages to these entries, but the session does not call it yet, so it takes
+    point-outs between its own positions only.
 
 ## Experimental workstation core (oa-workstation)
 

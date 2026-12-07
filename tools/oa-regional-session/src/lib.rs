@@ -67,6 +67,7 @@ pub mod msaw_bridge;
 mod msaw_provider;
 pub mod nam_flight;
 pub mod nam_handoff;
+pub mod nam_pointout;
 pub mod operator;
 pub mod performance;
 pub mod probe_cycle;

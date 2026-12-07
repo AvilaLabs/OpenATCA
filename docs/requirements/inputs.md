@@ -1474,6 +1474,22 @@ raw bytes. The decisions where the specification leaves room are listed in the `
   framed-session ingress through the regional runtime flight and route stores. This does not
   establish a preferred-route or restriction database, operational network delivery, FAA approval,
   facility qualification, or a source-backed live full-day result.
+- **OA-NAM-041** The regional shell applies an admitted CPL or MOD with the same admission, order, history, context
+  and capacity refusals as the flight-plan messages of OA-NAM-039, and through the same Item 15 resolver and route
+  revision, with no second route parser. A CPL for a plan that is not held, or is cancelled, files it as an FPL does
+  (the CPL's Fields 13 and 16 give its airports and Field 15 its route; a CPL has no departure time); a CPL for a
+  held plan, and a MOD, amend it as a CHG does, and must name the plan's own departure and destination airports. A
+  MOD replaces the route only when its Field 22 amendments hold one Field 15, and a MOD for a plan that is unknown
+  is `UnknownPlan` and for one that is cancelled `CancelledPlan`. A route that does not resolve is refused with the
+  Item 15 LRM for the received kind and is never repaired; every refusal is a correlated LRM that changes no flight,
+  route or plan. Accepted deliveries give a correlated LAM, and the same messages give the same replies, plans and
+  route revisions. When a CPL or MOD replaces the route of a held plan, the plan's boundary estimate (OA-NAM-040) is
+  dropped, because it is then stale; a MOD that changes no route keeps it.
+  - **Tests.** `tools/oa-regional-session/src/nam_flight/tests/cpl_mod_tests.rs`, `crates/oa-nam/tests/icao_item15.rs`.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries NAM-CPL-ESTIMATE-NOT-KEPT,
+    NAM-CPL-AIRCRAFT-DATA-NOT-APPLIED and NAM-CPL-AIRPORT-MISMATCH-CODE). The Field 14 estimate of a CPL is not kept,
+    the aircraft data of a CPL and the non-route amendments of a MOD are not applied, and a plan identity conflict
+    is refused with the manual-coordination code.
 
 - **OA-NAM-040** The regional shell applies an admitted EST or ABI the same way as the flight-plan messages of
   OA-NAM-039: only from an opaque session-admitted delivery, only to the held, uncancelled plan that the supplied
@@ -1534,6 +1550,34 @@ raw bytes. The decisions where the specification leaves room are listed in the `
   ingress gap counter; they are not silently discarded. Wrong-peer, discarded, unmatched-LRM and
   unmatched-response actions produce no flight operation. The adapter keeps no second
   message-number cursor and does not replace NAM timeout or acknowledgement behavior.
+- **OA-A7-009** The handoff adapter gives a control state once, and only to a handoff the target accepted (an RTA
+  from the target); an open, failed or retracted handoff has none, and a second request for it gives nothing. A TOC
+  from the origin to the target that references the handoff's RTI, from a session-admitted delivery, moves the state
+  on and maps to no flight operation. An AOC from the target to the origin after the TOC maps to the take: the
+  target's unit becomes the owner. A message out of order, from the wrong peer (sender or receiver), for another
+  RTI, of another kind, with a capture time or sequence that any other handoff event would refuse, or after the AOC
+  is refused and leaves the state as it was. Field 13's time is not applied and no timeout is synthesized.
+  - **Tests.** `tools/oa-regional-session/tests/nam_handoff_adapter.rs`.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries NAM-TOC-NO-FLIGHT-STATE,
+    NAM-CONTROL-ICD-REFERENCE-ASSUMED, NAM-CONTROL-TIME-NOT-APPLIED, NAM-CONTROL-NO-TIMEOUT and
+    NAM-HANDOFF-NOT-IN-RUNTIME). A TOC changes no flight state, the reference and order are assumed from the field
+    tables, the stated time and any timeout are not used, and the regional runtime does not call the adapter.
+- **OA-A7-010** The point-out adapter, beside the handoff adapter, applies the NAM point-out messages to the
+  point-out book of OA-FLT-068 to OA-FLT-071 for the exact flight subject and units the caller names; it infers
+  nothing from Field 07's SSR code or the callsign. A session-admitted POI whose header facility agrees with its
+  Field 31, and whose sector is the one expected, opens a point-out from the origin's unit to the destination's. The
+  destination's PLA, which the session correlates to the POI, acknowledges it and changes nothing; its sector must be
+  the one the POI named. The destination's POA approves and its POJ refuses, through the book's own transitions. An
+  answer for another POI, from or to another facility, of another kind, out of order, after the close, or with a
+  capture time or sequence the handoff adapter would refuse is refused, and so is a book refusal (already open, no
+  free slot, no such point-out, timed out), each leaving the book and the state as they were. The ICD gives a
+  point-out no cancel and no timeout: none is mapped, and the book's 60 s expiry ends an unanswered one. The
+  runtime does not yet call the adapter.
+  - **Tests.** `tools/oa-regional-session/tests/nam_pointout_adapter.rs`.
+  - **Holes.** Revisit after 0.1.0 (`revisit: true`, hazard-log entries POINT-OUT-NAM-RUNTIME,
+    NAM-POINTOUT-NOT-LOGGED, NAM-POINTOUT-LRM-NOT-MAPPED, NAM-POINTOUT-PLA-NO-RETARGET and NAM-POINTOUT-NO-CANCEL).
+    The adapter is a library: it is not in the runtime, the input log or the audit chain, an LRM to a POI and a PLA
+    for another sector are not mapped, and there is no cancel.
 
 ## M7 per-input quarantine (`oa-quarantine`)
 

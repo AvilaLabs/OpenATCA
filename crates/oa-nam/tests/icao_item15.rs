@@ -100,6 +100,29 @@ fn filed_change_classifies_fpl_chg_dla_and_cnl_route_effects() {
     assert_eq!(filed_change(&cnl), Ok(FiledChange::Cancel));
 }
 
+// REQ: OA-NAM-041
+#[test]
+fn filed_change_classifies_cpl_and_mod_route_effects() {
+    let cpl = parse(b"(CPLKZHU/MMTY005-UAL1021/A2173-IX-A320/M-SE3HIRWXZ/SB2-KIAD-MAM/2042F350-N0420F350 MAM UJ35 AVSAR DCT-MMMX-PBN/D2 NAV/RNVD1E2A1 DOF/121130)").unwrap();
+    assert!(matches!(filed_change(&cpl), Ok(FiledChange::Replace(_))));
+    let mut no_route = cpl.clone();
+    no_route.f15 = None;
+    assert_eq!(filed_change(&no_route), Err(Item15Reject::MissingItem15));
+    let amend =
+        parse(b"(MODKZMP/CZWG776KZMP/CZWG603-AAL72-KSEA-CYOW-15/N0120F350 KSEA DCT CYOW)").unwrap();
+    assert_eq!(amend.header.kind, Kind::Mod);
+    assert!(matches!(filed_change(&amend), Ok(FiledChange::Replace(_))));
+    let callsign = parse(b"(MODKZMP/CZWG776KZMP/CZWG603-AAL72-KSEA-CYOW-07/AAL73)").unwrap();
+    assert_eq!(filed_change(&callsign), Ok(FiledChange::NoRouteChange));
+    let mut duplicate = amend.clone();
+    let again = duplicate.f22.clone();
+    duplicate.f22.extend(again);
+    assert_eq!(
+        filed_change(&duplicate),
+        Err(Item15Reject::DuplicateItem15Amendment)
+    );
+}
+
 // REQ: OA-NAM-037
 #[test]
 fn dla_uses_public_appendix3_fields_and_carries_no_route_update() {

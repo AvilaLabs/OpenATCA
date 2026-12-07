@@ -49,6 +49,8 @@ pub struct NamSessionIngress {
 pub enum NamAdmission {
     Deliver(session::Seq),
     CorrelatedRtiResponse,
+    /// A PLA the session correlated to the outstanding POI it answers.
+    CorrelatedPoiResponse,
 }
 
 /// Opaque token proving a complete frame was parsed and admitted by `oa-nam::session::step`.
@@ -60,6 +62,11 @@ pub struct SessionAcceptedMessage {
 }
 
 /// Read the parsed message carried by an opaque token; callers still cannot construct tokens.
+/// Whether the token is a PLA the session correlated to an outstanding POI.
+pub const fn accepted_answers_poi(accepted: &SessionAcceptedMessage) -> bool {
+    matches!(accepted.admission, NamAdmission::CorrelatedPoiResponse)
+}
+
 pub const fn accepted_message(accepted: &SessionAcceptedMessage) -> &Message {
     &accepted.message
 }
@@ -69,7 +76,7 @@ pub const fn accepted_message(accepted: &SessionAcceptedMessage) -> &Message {
 pub const fn accepted_delivery_seq(accepted: &SessionAcceptedMessage) -> Option<session::Seq> {
     match accepted.admission {
         NamAdmission::Deliver(seq) => Some(seq),
-        NamAdmission::CorrelatedRtiResponse => None,
+        NamAdmission::CorrelatedRtiResponse | NamAdmission::CorrelatedPoiResponse => None,
     }
 }
 
@@ -153,6 +160,12 @@ pub fn nam_session_ingress_receive(
         }] if *header == message.header && matches!(message.header.kind, Kind::Rla | Kind::Lrm) => {
             Some(NamAdmission::CorrelatedRtiResponse)
         }
+        [session::Action::Response {
+            header,
+            answers: Kind::Poi,
+        }] if *header == message.header && message.header.kind == Kind::Pla => {
+            Some(NamAdmission::CorrelatedPoiResponse)
+        }
         _ => None,
     };
     let accepted = admission.map(|admission| SessionAcceptedMessage { message, admission });
@@ -177,10 +190,14 @@ pub struct RtiBinding {
 
 /// Accepted RTI plus the flight-side handoff phase. NAM sequence state remains owned by the
 /// associated `NamSessionIngress` rather than a second adapter cursor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffState {
     binding: RtiBinding,
     phase: HandoffPhase,
+    /// Whether the handoff closed because the target accepted it (an RTA from the target).
+    accepted: bool,
+    /// Whether the control state has been given out: it is given out once.
+    control_given: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +212,37 @@ impl HandoffState {
     pub const fn rti_id(&self) -> MsgId {
         self.binding.rti_id
     }
+
+    /// The control-transfer state that follows this handoff, only when the target accepted it. A
+    /// handoff that failed, was retracted or is still open has none, so a TOC or AOC for it has
+    /// nowhere to go.
+    pub fn control(&mut self) -> Option<ControlState> {
+        if self.accepted && !self.control_given {
+            self.control_given = true;
+            Some(ControlState {
+                binding: self.binding,
+                phase: ControlPhase::AwaitingToc,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+/// The transfer of control that follows an accepted handoff: a TOC from the origin, then an AOC
+/// from the target. The order and the reference to the RTI are assumed from the message tables
+/// (Rev G Part II 3.8 gives the fields); the procedure text has not been checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlState {
+    binding: RtiBinding,
+    phase: ControlPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControlPhase {
+    AwaitingToc,
+    AwaitingAoc,
+    Done,
 }
 
 /// Caller-supplied exact target and unit mapping for a newly received RTI. The caller must
@@ -222,14 +270,9 @@ struct NamEventTime {
     sequence: u64,
 }
 
-fn event(
-    message: &Message,
-    key: FlightKey,
-    operation: HandoffOperation,
-    from_unit: [u8; 8],
-    to_unit: [u8; 8],
-    time: NamEventTime,
-) -> Result<NormalizedEvent, NamHandoffError> {
+/// The capture time and sequence an event needs: whole milliseconds, receipt not before source,
+/// a nonzero sequence and a named sender.
+fn check_time(message: &Message, time: NamEventTime) -> Result<(), NamHandoffError> {
     if time.source_ns < 0
         || time.receipt_ns < time.source_ns
         || time.source_ns % 1_000_000 != 0
@@ -240,6 +283,18 @@ fn event(
     if time.sequence == 0 || message.header.id.sender.0 == [0; 4] {
         return Err(NamHandoffError::InvalidSequence);
     }
+    Ok(())
+}
+
+fn event(
+    message: &Message,
+    key: FlightKey,
+    operation: HandoffOperation,
+    from_unit: [u8; 8],
+    to_unit: [u8; 8],
+    time: NamEventTime,
+) -> Result<NormalizedEvent, NamHandoffError> {
+    check_time(message, time)?;
     Ok(NormalizedEvent {
         receipt_ns: time.receipt_ns,
         input_receipt_ns: time.receipt_ns,
@@ -272,7 +327,7 @@ fn parse_one_frame(bytes: &[u8]) -> Result<Message, NamHandoffError> {
     parse(message).map_err(|_| NamHandoffError::InvalidMessage)
 }
 
-fn destination(message: &Message) -> Result<Field31, NamHandoffError> {
+pub(crate) fn destination(message: &Message) -> Result<Field31, NamHandoffError> {
     message
         .f31
         .clone()
@@ -296,7 +351,9 @@ pub fn receive_rti(
         NamAdmission::Deliver(session::Seq::Duplicate) => {
             return Err(NamHandoffError::SessionNotAdmitted)
         }
-        NamAdmission::CorrelatedRtiResponse => return Err(NamHandoffError::SessionNotAdmitted),
+        NamAdmission::CorrelatedRtiResponse | NamAdmission::CorrelatedPoiResponse => {
+            return Err(NamHandoffError::SessionNotAdmitted)
+        }
     }
     if message.header.kind != Kind::Rti {
         return Err(NamHandoffError::UnexpectedKind);
@@ -332,6 +389,8 @@ pub fn receive_rti(
         HandoffState {
             binding,
             phase: HandoffPhase::AwaitingResponse,
+            accepted: false,
+            control_given: false,
         },
         output,
     ))
@@ -443,7 +502,85 @@ pub fn receive_response(
         state.phase = HandoffPhase::Routed;
     }
     if matches!(message.header.kind, Kind::Rta | Kind::Lrm) {
+        state.accepted = operation == Some(HandoffOperation::Accept);
         state.phase = HandoffPhase::Closed;
     }
+    Ok(translated)
+}
+
+/// Translate a TOC or AOC for an accepted handoff. A TOC from the origin to the target is checked
+/// and moves the state on; the flight table has no state between accepted and taken, so it maps to
+/// no operation. An AOC from the target to the origin, after the TOC, is the take: the target's
+/// unit becomes the owner. Both must reference the handoff's RTI, come from a session-admitted
+/// delivery, and name the peers the handoff names; Field 13's time is not applied, because NAM
+/// carries no absolute time and the supplied capture times are the only clock.
+pub fn receive_control(
+    accepted: &SessionAcceptedMessage,
+    state: &mut ControlState,
+    source_ns: i64,
+    receipt_ns: i64,
+    sequence: u64,
+) -> Result<Option<NormalizedEvent>, NamHandoffError> {
+    let binding = state.binding;
+    let message = &accepted.message;
+    match accepted.admission {
+        NamAdmission::Deliver(
+            session::Seq::First | session::Seq::InOrder | session::Seq::Gap(_),
+        ) => {}
+        _ => return Err(NamHandoffError::SessionNotAdmitted),
+    }
+    if state.phase == ControlPhase::Done {
+        return Err(NamHandoffError::ClosedHandoff);
+    }
+    if message.header.reference != Some(binding.rti_id) {
+        return Err(NamHandoffError::ReferenceMismatch);
+    }
+    let id = message.header.id;
+    let (expected_sender, expected_receiver, wanted, next) = match message.header.kind {
+        Kind::Toc => (
+            binding.origin,
+            binding.destination,
+            ControlPhase::AwaitingToc,
+            ControlPhase::AwaitingAoc,
+        ),
+        Kind::Aoc => (
+            binding.destination,
+            binding.origin,
+            ControlPhase::AwaitingAoc,
+            ControlPhase::Done,
+        ),
+        _ => return Err(NamHandoffError::UnexpectedKind),
+    };
+    if id.sender.0 != expected_sender || id.receiver.0 != expected_receiver {
+        return Err(NamHandoffError::WrongPeer);
+    }
+    if state.phase != wanted {
+        return Err(NamHandoffError::InvalidTransition);
+    }
+    let translated = if message.header.kind == Kind::Aoc {
+        Some(event(
+            message,
+            binding.key,
+            HandoffOperation::Take,
+            binding.origin_unit,
+            binding.destination_unit,
+            NamEventTime {
+                source_ns,
+                receipt_ns,
+                sequence,
+            },
+        )?)
+    } else {
+        check_time(
+            message,
+            NamEventTime {
+                source_ns,
+                receipt_ns,
+                sequence,
+            },
+        )?;
+        None
+    };
+    state.phase = next;
     Ok(translated)
 }

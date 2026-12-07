@@ -253,13 +253,24 @@ pub fn nam_flight_apply(
     }
     if !matches!(
         message.header.kind,
-        Kind::Fpl | Kind::Chg | Kind::Dla | Kind::Cnl | Kind::Est | Kind::Abi
+        Kind::Fpl
+            | Kind::Chg
+            | Kind::Dla
+            | Kind::Cnl
+            | Kind::Est
+            | Kind::Abi
+            | Kind::Cpl
+            | Kind::Mod
     ) {
         return fail(NamFlightReject::WrongMessageKind);
     }
     let plan_index = runtime.plan_index(context.key, context.plan_id);
     let existing = plan_index.and_then(|index| runtime.plans.get(index));
-    let reusable_plan_index = if message.header.kind == Kind::Fpl {
+    let kind = effective_kind(
+        message.header.kind,
+        existing.is_some_and(|plan| !plan.cancelled),
+    );
+    let reusable_plan_index = if kind == Kind::Fpl {
         if let Some(index) = plan_index {
             let reusable = runtime.plans.get(index).is_some_and(|plan| {
                 plan.cancelled
@@ -282,30 +293,44 @@ pub fn nam_flight_apply(
     } else {
         None
     };
-    if message.header.kind == Kind::Fpl
-        && runtime.plans.len() >= runtime.capacity
-        && reusable_plan_index.is_none()
+    if kind == Kind::Fpl && runtime.plans.len() >= runtime.capacity && reusable_plan_index.is_none()
     {
         return fail(NamFlightReject::FlightRuntimeRefusal);
     }
     if matches!(
-        message.header.kind,
+        kind,
         Kind::Chg | Kind::Dla | Kind::Cnl | Kind::Est | Kind::Abi
     ) && existing.is_none()
     {
         return fail(NamFlightReject::UnknownPlan);
     }
-    if existing.is_some_and(|plan| plan.cancelled) && message.header.kind != Kind::Fpl {
+    if existing.is_some_and(|plan| plan.cancelled) && kind != Kind::Fpl {
         return fail(NamFlightReject::CancelledPlan);
+    }
+
+    // A CPL for a plan already held and a MOD name its airports: they must be the plan's own.
+    if matches!(message.header.kind, Kind::Cpl | Kind::Mod)
+        && kind == Kind::Chg
+        && existing.is_none_or(|plan| {
+            message
+                .f13
+                .is_none_or(|field| field.aerodrome.0 != plan.departure_airport)
+                || message
+                    .f16
+                    .as_ref()
+                    .is_none_or(|field| field.aerodrome.0 != plan.destination_airport)
+        })
+    {
+        return fail(NamFlightReject::UnknownPlan);
     }
 
     let staged_route = match filed_change(message) {
         Ok(FiledChange::Replace(field)) => {
-            let departure = match message.header.kind {
+            let departure = match kind {
                 Kind::Fpl => message.f13.map(|field| field.aerodrome.0),
                 _ => existing.map(|plan| plan.departure_airport),
             };
-            let destination = match message.header.kind {
+            let destination = match kind {
                 Kind::Fpl => message.f16.as_ref().map(|field| field.aerodrome.0),
                 _ => existing.map(|plan| plan.destination_airport),
             };
@@ -382,7 +407,7 @@ pub fn nam_flight_apply(
         None
     };
 
-    let staged_retirement = if message.header.kind == Kind::Cnl {
+    let staged_retirement = if kind == Kind::Cnl {
         match route::route_stage_retirement(
             routes,
             context.route_key,
@@ -396,7 +421,7 @@ pub fn nam_flight_apply(
     };
 
     let existing_status = existing.map_or(context.plan_status, |plan| plan.status);
-    let operation = match message.header.kind {
+    let operation = match kind {
         Kind::Fpl => FlightOperation::SetPlanByKey {
             key: context.key,
             plan_id: context.plan_id,
@@ -498,7 +523,7 @@ pub fn nam_flight_apply(
         return fail(NamFlightReject::FlightRuntimeRefusal);
     }
     route::advance_route_history_watermark(routes, now_ms);
-    match message.header.kind {
+    match kind {
         Kind::Fpl => {
             let Some((_, departure_airport, destination_airport, preferred_route)) = staged_route
             else {
@@ -534,7 +559,7 @@ pub fn nam_flight_apply(
                     }
                 }
             }
-            if estimate::change_makes_stale(message) {
+            if staged_route.is_some() || estimate::change_makes_stale(message) {
                 runtime.drop_estimate(context.key, context.plan_id);
             }
         }
@@ -825,6 +850,17 @@ fn accepted_reply(
     }
 }
 
+/// The kind the plan's state treats a message as. A CPL for a plan that is held and not cancelled
+/// amends it as a CHG does, and otherwise files it as an FPL does; a MOD amends as a CHG.
+fn effective_kind(kind: Kind, live_plan: bool) -> Kind {
+    match kind {
+        Kind::Cpl if live_plan => Kind::Chg,
+        Kind::Cpl => Kind::Fpl,
+        Kind::Mod => Kind::Chg,
+        other => other,
+    }
+}
+
 fn nam_route_reject(reason: RouteReject) -> Item15Reject {
     match reason {
         RouteReject::MalformedGroup => Item15Reject::MalformedGroup,
@@ -1065,6 +1101,8 @@ mod tests {
             Kind::Fpl => parse(b"(FPLCZUL/KZBW043-N12345-IG-C172/L-SD/C-CYST2055-N0120F350 CYSC DCT KMPV-KMPV0053-EET/KZBW0003)").expect("FPL fixture parses"),
             Kind::Chg => parse(b"(CHGKZMP/CZWG776KZMP/CZWG603-AAL72-KSEA2042-CYOW-RMK/ROUTE UPDATE-15/N0120F350 KSEA DCT CYOW)").expect("CHG fixture parses"),
             Kind::Dla => parse(b"(DLAKZMP/CZWG776KZMP/CZWG603-KLM671-LIRF0900-LYDU-0)").expect("DLA fixture parses"),
+            Kind::Cpl => parse(b"(CPLKZHU/MMTY005-UAL1021/A2173-IX-A320/M-SE3HIRWXZ/SB2-KIAD-MAM/2042F350-N0420F350 MAM UJ35 AVSAR DCT-MMMX-PBN/D2 NAV/RNVD1E2A1 DOF/121130)").expect("CPL fixture parses"),
+            Kind::Mod => parse(b"(MODKZMP/CZWG776KZMP/CZWG603-AAL72-KSEA-CYOW-15/N0120F350 KSEA DCT CYOW)").expect("MOD fixture parses"),
             Kind::Cnl => parse(b"(CNLKZHU/MMZT776KZHU/MMZT603-UAL1021-KIAD0818-MMEX-0)").expect("CNL fixture parses"),
             Kind::Est => parse(b"(ESTKZMP/CZWG992KZMP/CZWG991-DAL122/A4322-KFAR-HML/2042F350-CYOW)").expect("EST fixture parses"),
             Kind::Abi => parse(b"(ABIKZWY/CZQM005-IBE6175/A2537-LEMD-41N040W/0700F330-CYUL-9/B744/H-15/M084F350 41N030W 41N040W 41N050W 40N060W 38N065W DANER A699 MAPLE DCT GOALL)").expect("ABI fixture parses"),
@@ -1095,6 +1133,39 @@ mod tests {
                 });
                 let field = result.f15.as_mut().expect("FPL Field 15");
                 field.route = vec!["FIXA".into(), "FIXB".into()];
+            }
+            Kind::Cpl => {
+                result.f13 = Some(Field13 {
+                    aerodrome: Aerodrome(*b"KAAA"),
+                    time: None,
+                });
+                result.f16 = Some(Field16 {
+                    aerodrome: Aerodrome(*b"KBBB"),
+                    eet: None,
+                    alternates: Vec::new(),
+                });
+                let field = result.f15.as_mut().expect("CPL Field 15");
+                field.route = vec!["FIXA".into(), "FIXB".into()];
+            }
+            Kind::Mod => {
+                result.f13 = Some(Field13 {
+                    aerodrome: Aerodrome(*b"KAAA"),
+                    time: None,
+                });
+                result.f16 = Some(Field16 {
+                    aerodrome: Aerodrome(*b"KBBB"),
+                    eet: None,
+                    alternates: Vec::new(),
+                });
+                let field = result
+                    .f22
+                    .iter_mut()
+                    .find_map(|amendment| match &mut amendment.data {
+                        AmendData::F15(field) => Some(field),
+                        _ => None,
+                    })
+                    .expect("MOD Field 15");
+                field.route = vec!["FIXA".into(), "FIXC".into()];
             }
             Kind::Chg => {
                 let field = result
@@ -2083,5 +2154,6 @@ mod tests {
         }
     }
 
+    mod cpl_mod_tests;
     mod estimate_tests;
 }

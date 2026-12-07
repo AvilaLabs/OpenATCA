@@ -36,11 +36,16 @@ MAX_PROOF_REFS_PER_HAZARD = 16
 MAX_REFERENCES = MAX_HAZARDS * (MAX_VERIFICATION_REFS_PER_HAZARD + MAX_PROOF_REFS_PER_HAZARD)
 MAX_MITIGATIONS = 1_320
 MAX_WORK_UNITS = 28_000
-# Current tables total 490,336 bytes; today's conservative estimate is
-# 1,525,329 bytes after worst-case CSV quoting, Markdown escaping and framing.
-# The 2 MiB ceiling leaves about 36% headroom over that computed bound while
-# limiting staged output memory to a small fixed amount.
-MAX_GENERATED_BYTES = 2 * 1024 * 1024
+# The output limit follows from the collection caps, like the reference limit above,
+# so it never needs raising by hand as requirements are added. On 7 Dec 2026, with
+# 22 hazards and 1,166 requirement rows, the conservative estimate (worst-case CSV
+# quoting, Markdown escaping and framing) was 2,093,493 bytes, almost all of it the
+# SSAR table at about 1,597 bytes a row; the rendered tables are about a quarter of
+# the estimate. Scaled to the caps (MAX_HAZARDS hazards, MAX_REQUIREMENTS rows) the
+# estimate is about 2.37 MB, and 4 MiB leaves about 75% headroom over that while
+# keeping staged output memory small and fixed. Raising MAX_REQUIREMENTS means
+# checking this bound again.
+MAX_GENERATED_BYTES = 4 * 1024 * 1024
 
 
 def _preflight_json(raw, source):

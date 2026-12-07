@@ -92,16 +92,16 @@ pub enum FiledChange<'a> {
     NoRouteChange,
 }
 
-/// Item 15 effects of the four flight-plan messages. DLA is delay-only; CNL cancels; FPL
-/// replaces; CHG replaces only when its amendments contain Field 15.
+/// Item 15 effects of the flight-plan messages. DLA is delay-only; CNL cancels; FPL and CPL
+/// replace; CHG and MOD replace only when their amendments contain Field 15.
 pub fn filed_change(message: &Message) -> Result<FiledChange<'_>, Item15Reject> {
     match message.header.kind {
-        Kind::Fpl => message
+        Kind::Fpl | Kind::Cpl => message
             .f15
             .as_ref()
             .map(FiledChange::Replace)
             .ok_or(Item15Reject::MissingItem15),
-        Kind::Chg => {
+        Kind::Chg | Kind::Mod => {
             let mut field15 = None;
             for amendment in &message.f22 {
                 if let AmendData::F15(field) = &amendment.data {
