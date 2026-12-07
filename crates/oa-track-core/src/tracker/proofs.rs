@@ -1284,6 +1284,14 @@ fn decide_rejected_as_the_real_path(t: &mut Tracker, slot: usize, m: &Measuremen
     Step::Rejected
 }
 
+/// `set_state` without the sorted list of confirmed slots: only the state column. The list is
+/// outside what the transaction capture holds and what this harness claims; its upkeep, with
+/// the binary search and the shifts, is tested (`tracker.rs`), and left in, its loops over a
+/// symbolic range do not finish within the time or memory of the proof.
+fn set_state_column_only(t: &mut Tracker, slot: usize, state: u8) {
+    put(&mut t.state, slot, state);
+}
+
 /// The same refusal of `filter_apply` (the counter goes to the scratch statistics it is given).
 fn filter_apply_rejects_as_the_real_path(
     f: &mut Filter,
@@ -1396,6 +1404,7 @@ fn not_applied_scenario(t: &mut Tracker) -> (TrackTxn, TrackTxn, i64, Measuremen
 #[kani::stub(decide, decide_rejected_as_the_real_path)]
 #[kani::stub(filter_miss_m, any_miss)]
 #[kani::stub(filter_apply, filter_apply_rejects_as_the_real_path)]
+#[kani::stub(set_state, set_state_column_only)]
 fn update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_scalars_and_counters(
 ) {
     let mut t = proof_tracker_with_pool(CONFIRMED, 1);

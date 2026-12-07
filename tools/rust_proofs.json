@@ -373,7 +373,7 @@
     },
     {
       "id": "large-move-decision-rejected",
-      "requirement": "OA-TRK-354: update_in_order_held with a report that is not applied: the move, the move's own columns, the counters that change (jump_rejected one more, at most one of moves_old_path_votes and moves_decision_rejected one more, moves_old_path_unpredictable never) and the old-path vote time are as before apart from the named counters, changed as the real rejected path changes them (default configuration: resync off and the run of refusals below RESYNC_AFTER; the pool snapshot and the other columns are tested, not proved; not: applied or large-move reports, ticks, forecasts, late replay). decide, filter_apply and filter_miss_m are stubs. Symbolic: the move's start time, the vote time or none, the report's time (a 1000 ns window) and flags and the distances; every other column is at one fixed value; disagree_until_ns, expected_ns and newest_update_ns at their default only. Ring loops are bounded by the constant RING_DEPTH.",
+      "requirement": "OA-TRK-354: update_in_order_held with a report that is not applied: the move, the move's own columns, the counters that change (jump_rejected one more, at most one of moves_old_path_votes and moves_decision_rejected one more, moves_old_path_unpredictable never) and the old-path vote time are as before apart from the named counters, changed as the real rejected path changes them (default configuration: resync off and the run of refusals below RESYNC_AFTER; the pool snapshot and the other columns are tested, not proved; not: applied or large-move reports, ticks, forecasts, late replay). decide, filter_apply, filter_miss_m and set_state (the state column only, not the list of confirmed slots) are stubs. Symbolic: the move's start time, the vote time or none, the report's time (a 1000 ns window) and flags and the distances; every other column is at one fixed value; disagree_until_ns, expected_ns and newest_update_ns at their default only. Ring loops are bounded by the constant RING_DEPTH.",
       "package": "oa-track-core",
       "harness": "tracker::proofs::update_in_order_held_with_a_report_that_is_not_applied_changes_only_the_refusals_scalars_and_counters",
       "enabled": true,
@@ -387,7 +387,8 @@
       "stub_summaries": [
         "decide does what the real rejected path does to the track (one more jump rejection, one more in the filter's run of refusals, the report remembered as the start of a consistent run). Holds for the default configuration (resync_consistent_k 2) when the filter's run of consistent refusals is empty and the refusal does not complete RESYNC_AFTER.",
         "filter_miss_m returns any distance, so every verdict of resolve_decide.",
-        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics)."
+        "filter_apply refuses the report as the real path does (the counter goes to its scratch statistics).",
+        "set_state sets the state column only, without the sorted list of confirmed slots (the list is not in the capture; its upkeep is tested)."
       ],
       "cfgs": [],
       "harness_timeout_seconds": 2000,
