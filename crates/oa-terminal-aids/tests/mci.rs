@@ -672,3 +672,18 @@ fn the_counts_give_each_reason_its_own_count_and_sum_the_judged_and_the_total() 
     assert_eq!(m.count(Reason::NoAltitude), 0);
     assert_eq!((m.judged(), m.total()), (2, 3));
 }
+
+// The radius a pair is widened by is held to the cap, and a radius that is not finite or is
+// negative is the cap.
+// REQ: OA-DSP-134
+#[test]
+fn the_held_radius_is_the_radius_up_to_the_cap_and_the_cap_otherwise() {
+    use oa_terminal_aids::mci::{held_r95, MAX_R95_M};
+    assert_eq!(held_r95(0.0), 0.0);
+    assert_eq!(held_r95(123.5), 123.5);
+    assert_eq!(held_r95(MAX_R95_M), MAX_R95_M);
+    assert_eq!(held_r95(MAX_R95_M + 0.001), MAX_R95_M);
+    assert_eq!(held_r95(f64::INFINITY), MAX_R95_M);
+    assert_eq!(held_r95(f64::NAN), MAX_R95_M);
+    assert_eq!(held_r95(-0.001), MAX_R95_M);
+}

@@ -1433,7 +1433,7 @@ frame of their feed has been fed (as the ADS-B table is).
     the Aleutians is the true distance); the poles are out of scope. The error of this plane grows with the square of
     the separation and was not measured beyond 100 km. The trigonometry is `oa_math`'s, so a pair at a boundary is
     the same on every machine. Per frame at most 200,000 pairs are formed, screened out or not (our own choice; the measurement
-    predicted 951 a frame on average) and the controlled tracks not reached are counted `PairBudget` with the frame counted; the
+    predicted 951 a frame on average) and the controlled tracks not reached (an ambiguous one included) are counted `PairBudget` with the frame counted; the
     budget is checked before each controlled track, so a frame can overshoot it by one track's pairs, and the tracks
     are taken in table order and not by risk; at most
     256 alerts are kept and the rest counted; an episode is a pair newly in alert. The report gives the counts of

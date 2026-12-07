@@ -22,7 +22,7 @@
 //! entering, by the worst of its pairs) or by the reason it was not: `TrackUnreliable` for a
 //! track the tracker marks as moved without confirmation or contradicted by a radar, `NoFlags`
 //! for a track with no flag row, `PairBudget` for a controlled track the frame's pair budget did
-//! not reach, `AmbiguousFlight`, and the library's reasons. A coasting or uncertain track is judged and its limits are
+//! not reach (an ambiguous one included: the budget is why it was not looked at), `AmbiguousFlight`, and the library's reasons. A coasting or uncertain track is judged and its limits are
 //! widened as conflict alert widens them. So `Counts::total` of the two sides is the tracks seen.
 //!
 //! A pair is formed only when the untracked target can reach the controlled one: its offsets now
@@ -32,7 +32,7 @@
 //! a pair is never formed beyond it (the reach is shorter than the travel for the fastest aircraft
 //! at the longest look-ahead, a limit of the search that is ours). A formed pair is then screened
 //! on its own: when its distance now exceeds the limit plus its two radii plus its relative speed
-//! times the look-ahead it cannot come inside, and is counted screened out and not predicted. Untracked targets are sorted by latitude once a frame and each controlled track looks at
+//! times the look-ahead plus a metre of margin it cannot come inside, and is counted screened out and not predicted. Untracked targets are sorted by latitude once a frame and each controlled track looks at
 //! the band of latitudes it can reach, so the work is the controlled tracks times the targets in
 //! their bands, not every track against every volume, and alerts come in controlled-track order
 //! then latitude order of the untracked targets. A frame stops forming pairs at
@@ -342,10 +342,14 @@ fn add_counts(total: &mut Counts, frame: &Counts) {
     total.entering = total.entering.saturating_add(frame.entering);
 }
 
-/// The 95 % radius the library widens a pair by: held to [`mci::MAX_R95_M`].
+/// The 95 % radius the library widens a pair by, from the library's own rule.
 fn held_r95(t: &Target) -> f64 {
-    t.r95_m.min(mci::MAX_R95_M)
+    mci::held_r95(t.r95_m)
 }
+
+/// Metres added to the screen's bound so that no pair the solver would alert on is dropped by
+/// rounding between this plane's offsets and the solver's own arithmetic.
+const SCREEN_MARGIN_M: f64 = 1.0;
 
 fn speed_of(t: &Target) -> f64 {
     oa_math::hypot(t.vx_mps, t.vy_mps)
@@ -608,14 +612,10 @@ impl MciSession {
             if self.frame.pairs_formed >= MAX_PAIRS_PER_FRAME {
                 // The rest are counted, so every controlled track is on one line of the counts.
                 self.frame.budget_hit = true;
-                for rest in controlled.iter().skip(index) {
+                for _ in controlled.iter().skip(index) {
                     self.frame
                         .controlled
-                        .add(&Judgement::NotJudged(if rest.ambiguous {
-                            Reason::AmbiguousFlight
-                        } else {
-                            Reason::PairBudget
-                        }));
+                        .add(&Judgement::NotJudged(Reason::PairBudget));
                 }
                 break;
             }
@@ -643,7 +643,11 @@ impl MciSession {
                     u.target.vy_mps - c.target.vy_mps,
                 ) * params.look_ahead_s;
                 if oa_math::hypot(east_m, north_m)
-                    > params.h_m + held_r95(&c.target) + held_r95(&u.target) + closing_m
+                    > params.h_m
+                        + held_r95(&c.target)
+                        + held_r95(&u.target)
+                        + closing_m
+                        + SCREEN_MARGIN_M
                 {
                     self.frame.pairs_screened_out += 1;
                     continue;

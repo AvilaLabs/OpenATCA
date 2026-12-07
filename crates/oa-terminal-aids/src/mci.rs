@@ -273,7 +273,9 @@ pub fn screen_untracked(t: &Target, p: &Params) -> Result<(), Reason> {
     }
 }
 
-fn held_r95(r95_m: f64) -> f64 {
+/// The 95 % radius the library widens a pair by: the given radius held to [`MAX_R95_M`], and
+/// [`MAX_R95_M`] for one that is not finite or is negative.
+pub fn held_r95(r95_m: f64) -> f64 {
     if r95_m.is_finite() && r95_m >= 0.0 {
         oa_math::min_f64(r95_m, MAX_R95_M)
     } else {

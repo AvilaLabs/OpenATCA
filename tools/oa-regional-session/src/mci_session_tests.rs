@@ -345,6 +345,16 @@ fn the_pair_budget_stops_at_exactly_its_size_and_one_short_of_it_does_not() {
     assert_eq!(f.controlled.count(Reason::PairBudget), 1);
     assert_eq!(f.controlled.total(), 2);
     assert_eq!(s.totals().frames_budget_hit, 1);
+    // An ambiguous controlled track the budget did not reach is counted by the budget.
+    let mut s = MciSession::new(&config(), 0);
+    let mut tracks = vec![at(1, 0, 5_000), at(2, 0, 5_000)];
+    tracks.extend((0..budget).map(|i| at(1_000 + i, 1_000, 30_000)));
+    let flags = vec![0; tracks.len()];
+    let f = run(&mut s, &tracks, &flags, &[1, 2, 2]);
+    assert!(f.budget_hit);
+    assert_eq!(f.controlled.count(Reason::PairBudget), 1);
+    assert_eq!(f.controlled.count(Reason::AmbiguousFlight), 0);
+    assert_eq!(f.controlled.total(), 2);
     // One pair short: the second controlled track forms its pairs too.
     let mut s = MciSession::new(&config(), 0);
     let mut tracks = vec![at(1, 0, 5_000), at(2, 0, 5_000)];
@@ -358,7 +368,8 @@ fn the_pair_budget_stops_at_exactly_its_size_and_one_short_of_it_does_not() {
 
 // A track two plans claim is still controlled: the intruders near it are alerted, and it is counted
 // `AmbiguousFlight` on the controlled side in place of what its pairs came to. One that cannot be
-// judged (unconfirmed, no flag row, over the pair budget) is counted by its ambiguity too.
+// judged (unconfirmed, no flag row) is counted by its ambiguity too; one the pair budget did not reach is counted
+// `PairBudget`.
 // REQ: OA-DSP-134
 #[test]
 fn an_address_two_plans_claim_is_controlled_and_counted_ambiguous() {
@@ -558,6 +569,30 @@ fn a_formed_pair_that_cannot_close_is_screened_out_and_counted_apart_from_the_pr
     let f = run(&mut s, &[c, far], &[0, 0], &[1]);
     assert_eq!((f.pairs_formed, f.pairs_screened_out, f.pairs), (1, 1, 0));
     assert_eq!(f.alerts.len(), 0);
+    // The bound has a metre of margin: 5,000 m is the limit (no radius). On a diagonal inside
+    // the reach box, 5,000.5 m is still predicted (and clear) and 5,001.5 m is screened out.
+    let diagonal = |d: f64| {
+        let leg = d / std::f64::consts::SQRT_2;
+        let mut u = north_of(2, leg, 0);
+        let mid_lat = 41.3 + leg / 111_194.926_644_6 / 2.0;
+        let east_deg = leg / (111_194.926_644_6 * mid_lat.to_radians().cos());
+        u.lon_e7 += (east_deg * 1.0e7).round() as i32;
+        u
+    };
+    let f = run(
+        &mut s,
+        &[north_of(1, 0.0, 0), diagonal(5_000.5)],
+        &[0, 0],
+        &[1],
+    );
+    assert_eq!((f.pairs_formed, f.pairs_screened_out, f.pairs), (1, 0, 1));
+    let f = run(
+        &mut s,
+        &[north_of(1, 0.0, 0), diagonal(5_001.5)],
+        &[0, 0],
+        &[1],
+    );
+    assert_eq!((f.pairs_formed, f.pairs_screened_out, f.pairs), (1, 1, 0));
     // The east component of the relative velocity counts too: the controlled track flying east
     // at 100 m/s and the other north at 100 m/s close at 141 m/s, 8,484 m in 60 s.
     let mut c = north_of(1, 0.0, 0);
@@ -569,7 +604,7 @@ fn a_formed_pair_that_cannot_close_is_screened_out_and_counted_apart_from_the_pr
     // The report names the three counts.
     let text = report(s.totals());
     assert!(
-        text.contains("pairs formed 5, screened out 3, predicted 2"),
+        text.contains("pairs formed 7, screened out 4, predicted 3"),
         "{text}"
     );
 }
@@ -600,23 +635,27 @@ fn the_reach_and_the_screen_drop_no_pair_the_solver_would_alert() {
     };
     let mut rng = Lcg(7);
     let mut alerts_seen = 0;
-    for scene in 0..300 {
+    for scene in 0..3_000 {
         let mut s = MciSession::new(&config(), 0);
-        let mut c = at(1, 0, 5_000);
+        // From the equator to 70 degrees north, so the east scale changes with the scene.
+        let lat_c = rng.next(0.0, 700_000_000.0) as i32;
+        let mut c = track(1, lat_c, -860_000_000, 5_000);
         c.east_mmps = rng.next(-200.0, 200.0) as i32 * 1_000;
         c.north_mmps = rng.next(-200.0, 200.0) as i32 * 1_000;
-        c.r95_mm = rng.next(0.0, 7_000.0) as u32 * 1_000;
+        // Past the library's cap on a radius for some, so the held radius is used.
+        c.r95_mm = rng.next(0.0, 12_000.0) as u32 * 1_000;
         let mut tracks = vec![c];
-        for n in 0..12 {
-            let mut u = at(
+        for n in 0..16 {
+            let mut u = track(
                 10 + n,
-                rng.next(-1_500_000.0, 1_500_000.0) as i32,
+                lat_c + rng.next(-1_500_000.0, 1_500_000.0) as i32,
+                -860_000_000,
                 rng.next(4_800.0, 5_200.0) as i32,
             );
             u.lon_e7 += rng.next(-2_000_000.0, 2_000_000.0) as i32;
             u.east_mmps = rng.next(-250.0, 250.0) as i32 * 1_000;
             u.north_mmps = rng.next(-250.0, 250.0) as i32 * 1_000;
-            u.r95_mm = rng.next(0.0, 7_000.0) as u32 * 1_000;
+            u.r95_mm = rng.next(0.0, 12_000.0) as u32 * 1_000;
             tracks.push(u);
         }
         let flags = vec![0; tracks.len()];
@@ -664,7 +703,7 @@ fn the_reach_and_the_screen_drop_no_pair_the_solver_would_alert() {
         alerts_seen += want.len();
     }
     assert!(
-        alerts_seen > 100,
+        alerts_seen > 1_000,
         "{alerts_seen} alerts: the sweep reaches the edge"
     );
 }
