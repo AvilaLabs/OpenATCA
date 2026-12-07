@@ -1596,9 +1596,11 @@ mod tests {
         assert!(made.hash.iter().all(|v| v.is_empty()));
         let none = incremental_none(&spec);
         assert_eq!(incremental_room(&none), (0, 0));
-        let bytes: usize = [&none.hash, &none.hits]
+        let bytes: usize = none
+            .hash
             .iter()
-            .flat_map(|t| t.iter().map(|v| v.capacity() * 8))
+            .map(|v| v.capacity() * 8)
+            .chain(none.hits.iter().map(|v| v.capacity() * 4))
             .chain(none.span.iter().map(|v| v.capacity()))
             .chain(none.layer.iter().map(|v| v.capacity()))
             .chain([none.marks.capacity(), none.held.capacity()])
