@@ -356,7 +356,7 @@ fn read_bytes(path: &std::path::Path) -> Vec<u8> {
 
 // The same run with the digests of the commands' redraws taken after the frame is shown writes
 // the log and the evidence file it writes with them taken at once: the same bytes.
-// REQ: OA-DSP-134
+// REQ: OA-DSP-142
 #[test]
 fn a_run_with_the_digests_taken_after_the_flip_writes_the_same_log_and_evidence() {
     let mut files = Vec::new();

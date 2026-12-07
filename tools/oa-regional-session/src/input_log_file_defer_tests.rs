@@ -112,7 +112,7 @@ fn plan(load: &ScaleLoad, shown: bool) -> Vec<Op> {
 // compared with taking it at once: after every frame, after none (a later input settles the
 // ones held, and a third control input finds two held), and with a new input arriving between
 // the redraw and the digest.
-// REQ: OA-DSP-134
+// REQ: OA-DSP-142
 #[test]
 fn the_log_and_evidence_of_a_run_are_the_same_bytes_with_the_digests_taken_after_the_frame() {
     let load = load();
@@ -135,7 +135,7 @@ fn the_log_and_evidence_of_a_run_are_the_same_bytes_with_the_digests_taken_after
 
 // The evidence line of a record that waits for its digest is written before the line of any later
 // record: with one held, a refused input (it redraws nothing) and a step follow it in the file.
-// REQ: OA-DSP-134
+// REQ: OA-DSP-142
 #[test]
 fn a_line_that_waits_is_written_before_the_lines_of_later_records() {
     let load = load();
@@ -173,7 +173,7 @@ fn a_line_that_waits_is_written_before_the_lines_of_later_records() {
 
 // A digest that fails is the line the failure would have been had the digest been taken at once,
 // in its place; one that is gone, or never taken before the log closed, is a line too.
-// REQ: OA-DSP-134
+// REQ: OA-DSP-142
 #[test]
 fn a_digest_that_fails_or_is_lost_is_written_as_a_refusal_in_its_place() {
     let load = load();

@@ -1871,7 +1871,7 @@ mod tests {
     // after: bands above and below the saved rows, bands that join them, a band too wide to
     // save, and a whole draw; two frames are held at once, and a frame no redraw touched is the
     // buffer itself.
-    // REQ: OA-DSP-134
+    // REQ: OA-DSP-142
     #[test]
     fn a_frame_held_for_its_digest_is_hashed_as_it_was_whatever_is_drawn_after() {
         let mut held_total = 0;
@@ -1989,7 +1989,7 @@ mod tests {
 
     // A failure to hash a held frame is the error the caller gets, in the place of that frame's
     // digest, and nothing stays held.
-    // REQ: OA-DSP-134
+    // REQ: OA-DSP-142
     #[test]
     fn a_held_frame_that_cannot_be_hashed_gives_its_error_in_its_place() {
         let (spec, _, _) = fixed_world();
