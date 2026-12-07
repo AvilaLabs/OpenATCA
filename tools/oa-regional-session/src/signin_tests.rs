@@ -381,7 +381,7 @@ fn an_offer_without_a_briefing_is_refused_after_the_other_checks() {
     let empty = crate::signin::SignInSession::new(&registry());
     assert_eq!(
         plan_for_test(&empty, &cur, &offer("BRAVO", NO_BRIEFING)).unwrap_err(),
-        "no controller is signed in at unit 1 to relieve"
+        "no controller is signed in at unit 1 to relieve; use SIGNIN"
     );
     let held = session_at("ALPHA");
     assert_eq!(

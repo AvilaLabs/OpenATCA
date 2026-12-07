@@ -18092,7 +18092,7 @@ mod tests {
         s.notice_log_stopped = Some(7);
         append_data_block_notice_with(&mut s, 0).unwrap();
         assert!(
-            row_of(&s).starts_with("INPUT LOG STOPPED 7 | ISR 12 | ALT UAL1 DAL22 | RTE +1 | "),
+            row_of(&s).starts_with("INPUT LOG STOPPED 7 | ISR 12 | ALT UAL1 DAL22 | RTE SWA3 | "),
             "{}",
             row_of(&s)
         );

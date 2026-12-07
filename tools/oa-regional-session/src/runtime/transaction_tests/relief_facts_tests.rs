@@ -49,7 +49,7 @@ fn a_frame_more_than_one_period_behind_the_session_is_refused() {
         regional_step(&mut runtime, &scan(second)).expect("scan");
     }
     let frame = regional_step(&mut runtime, &scan(3)).expect("scan");
-    let no_holder = "no controller is signed in at unit 1 to relieve";
+    let no_holder = "no controller is signed in at unit 1 to relieve; use SIGNIN";
     assert_eq!(facts(&runtime, &frame).unwrap_err(), no_holder);
     regional_step(&mut runtime, &scan(4)).expect("scan");
     assert_eq!(
@@ -89,7 +89,7 @@ fn a_raw_fallback_that_changed_between_the_frame_and_the_offer_is_refused() {
     );
     assert_eq!(
         facts(&runtime, &raw).unwrap_err(),
-        "no controller is signed in at unit 1 to relieve"
+        "no controller is signed in at unit 1 to relieve; use SIGNIN"
     );
 }
 

@@ -2749,8 +2749,9 @@ pub fn regional_relief_facts(
     let position = *crate::commands::UNITS
         .get(at)
         .ok_or("the position must be unit 1 or 2")?;
-    let outgoing = regional_signin_holder(runtime, unit)
-        .ok_or_else(|| format!("no controller is signed in at unit {unit} to relieve"))?;
+    let outgoing = regional_signin_holder(runtime, unit).ok_or_else(|| {
+        format!("no controller is signed in at unit {unit} to relieve; use SIGNIN")
+    })?;
     let sectors_held = runtime
         .sectors
         .as_deref()
