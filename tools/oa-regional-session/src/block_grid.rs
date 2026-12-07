@@ -404,6 +404,8 @@ impl BlockGrid {
             self.sat_w = 0;
             self.sat_h = 0;
             self.sat_key = None;
+            // The counts are this pass's: those of the passes before are not.
+            self.middles.fill(0);
             for (id, &bounds) in boxes.iter().enumerate() {
                 self.count_middle(bounds);
                 self.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
@@ -1375,6 +1377,77 @@ mod tests {
             }
         }
         assert!(yes > 100 && yes <= blocked, "{yes} of {blocked}");
+    }
+
+    /// The count of symbol middles each cell holds for `boxes`, by the definition.
+    fn middles_by_definition(grid: &BlockGrid, boxes: &[TextBounds]) -> Vec<u16> {
+        let mut counts = vec![0u16; grid.cols * grid.rows];
+        for b in boxes {
+            if b.x1 <= b.x0 || b.y1 <= b.y0 {
+                continue;
+            }
+            let (mx, my) = (b.x0 + (b.x1 - b.x0) / 2, b.y0 + (b.y1 - b.y0) / 2);
+            if mx < 0 || my < 0 {
+                continue;
+            }
+            let (col, row) = (
+                usize::try_from(mx / BLOCK_GRID_CELL_PX).unwrap(),
+                usize::try_from(my / BLOCK_GRID_CELL_PX).unwrap(),
+            );
+            if col < grid.cols && row < grid.rows {
+                counts[row * grid.cols + col] += 1;
+            }
+        }
+        counts
+    }
+
+    // Mutation killed: counting a pass's symbol middles on top of those of the passes before when the
+    // symbols are few (listed in the grid and not summed in the table), so that a cell with no
+    // symbol in this pass says it has one.
+    // Derivation: a pass with one symbol whose middle is in the cell at columns and rows 3 (pixels
+    // 96 to 127), then a pass with none there. After each pass every cell holds exactly the count of
+    // the middles of that pass's boxes, and a query wholly over the cell finds a symbol in the first
+    // pass and none in the second. The same holds when a pass of many symbols (the table built)
+    // comes between the two few-symbol passes, and for a dense pass after a sparse one.
+    // REQ: OA-REG-089
+    #[test]
+    fn the_middle_counts_are_those_of_this_pass_alone_whatever_the_passes_before() {
+        let cell = TextBounds {
+            x0: 96,
+            y0: 96,
+            x1: 128,
+            y1: 128,
+        };
+        let dense: Vec<TextBounds> = (0..420)
+            .map(|i| sym(500 + (i % 20) * 19, 300 + (i / 20) * 14))
+            .collect();
+        let passes: [(&str, Vec<TextBounds>, bool); 4] = [
+            (
+                "sparse with a symbol in the cell",
+                vec![sym(112, 112)],
+                true,
+            ),
+            (
+                "sparse with none in it",
+                vec![sym(600, 400), sym(30, 500)],
+                false,
+            ),
+            ("dense", dense, false),
+            ("sparse again", vec![sym(700, 100)], false),
+        ];
+        let mut grid = BlockGrid::new(2_000, 800, 600, 100_000).unwrap();
+        grid.always_table = false;
+        for (name, boxes, in_cell) in &passes {
+            grid.begin_keeping_symbols(800, 600).unwrap();
+            grid.list_symbols(boxes, 0).unwrap();
+            let counts = middles_by_definition(&grid, boxes);
+            assert_eq!(
+                &grid.middles[..grid.cols * grid.rows],
+                &counts[..],
+                "{name}: the counts are this pass's"
+            );
+            assert_eq!(grid.symbol_in_whole_cell(cell), *in_cell, "{name}");
+        }
     }
 
     // Mutation killed: keeping the table, and telling the caller so, when the view's top changed or
