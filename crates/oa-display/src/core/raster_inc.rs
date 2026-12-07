@@ -320,21 +320,31 @@ fn draw_row(c: &mut Canvas<'_>, l: &DisplayList, t: usize, i: u32) {
     }
 }
 
+/// What a whole draw is made from: the row order, the cached background and the key it is cached
+/// under.
+pub struct Caches<'a> {
+    pub scratch: &'a mut RasterScratch,
+    pub cache: &'a mut StaticCache,
+    pub key: &'a StaticKey,
+}
+
 /// [`rasterize_cached`], drawing only the rows that changed since the list this state holds when
 /// that is possible. The pixels are those of drawing the whole list, and `Drawn` says which rows
 /// of the buffer were written. The caller applies the session's brightness to those rows, and
 /// takes the digest with [`frame_digest_incremental`].
-#[allow(clippy::too_many_arguments)]
 pub fn rasterize_incremental(
     l: &DisplayList,
     spec: &FrameSpec,
     buf: &mut [u8],
-    scratch: &mut RasterScratch,
-    cache: &mut StaticCache,
-    key: &StaticKey,
+    caches: &mut Caches<'_>,
     inc: &mut Incremental,
     brightness: Brightness,
 ) -> Result<Drawn, RenderError> {
+    let Caches {
+        scratch,
+        cache,
+        key,
+    } = caches;
     prepare(l, spec, buf.len())?;
     let height = i64::from(spec.height);
     let usable = spec.height < u32::from(u16::MAX) && *spec == inc.spec;
@@ -777,9 +787,13 @@ mod tests {
                 &l,
                 &spec,
                 &mut buf,
-                &mut scratch,
-                &mut cache,
-                &key,
+                &mut Caches {
+                    scratch: &mut scratch,
+
+                    cache: &mut cache,
+
+                    key: &key,
+                },
                 &mut inc,
                 b,
             )
@@ -883,9 +897,13 @@ mod tests {
             &l,
             &spec,
             &mut buf,
-            &mut scratch,
-            &mut cache,
-            &key,
+            &mut Caches {
+                scratch: &mut scratch,
+
+                cache: &mut cache,
+
+                key: &key,
+            },
             &mut inc,
             b,
         )
@@ -897,9 +915,13 @@ mod tests {
             &l,
             &spec,
             &mut buf,
-            &mut scratch,
-            &mut cache,
-            &key,
+            &mut Caches {
+                scratch: &mut scratch,
+
+                cache: &mut cache,
+
+                key: &key,
+            },
             &mut inc,
             b,
         )
@@ -914,9 +936,13 @@ mod tests {
             &l,
             &spec,
             &mut buf,
-            &mut scratch,
-            &mut cache,
-            &key,
+            &mut Caches {
+                scratch: &mut scratch,
+
+                cache: &mut cache,
+
+                key: &key,
+            },
             &mut inc,
             dim,
         )
@@ -953,7 +979,19 @@ mod tests {
                     scratch: &mut RasterScratch,
                     cache: &mut StaticCache,
                     inc: &mut Incremental| {
-            rasterize_incremental(l, &spec, buf, scratch, cache, &key, inc, b).unwrap()
+            rasterize_incremental(
+                l,
+                &spec,
+                buf,
+                &mut Caches {
+                    scratch,
+                    cache,
+                    key: &key,
+                },
+                inc,
+                b,
+            )
+            .unwrap()
         };
         assert_eq!(
             draw(&l, &mut buf, &mut scratch, &mut cache, &mut inc),
@@ -1014,9 +1052,13 @@ mod tests {
                 &l,
                 &spec,
                 &mut buf,
-                &mut scratch,
-                &mut cache,
-                &key,
+                &mut Caches {
+                    scratch: &mut scratch,
+
+                    cache: &mut cache,
+
+                    key: &key,
+                },
                 &mut inc,
                 b,
             )

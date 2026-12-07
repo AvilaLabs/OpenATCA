@@ -33,7 +33,7 @@ use oa_display::core::raster_cache::{
 };
 use oa_display::core::raster_inc::{
     frame_digest_incremental, incremental_counts, incremental_invalidate, incremental_new,
-    rasterize_incremental, Drawn, Incremental,
+    rasterize_incremental, Caches, Drawn, Incremental,
 };
 use oa_display::core::safety::{
     build_safety_with, safety_caps, FeedStatus, SafetyScene, SafetyStats, LAYER_BANNER,
@@ -1003,9 +1003,11 @@ pub fn replay_raster_incremental(
         &r.list,
         &r.spec,
         &mut r.buf,
-        &mut r.raster,
-        &mut r.static_cache,
-        &key,
+        &mut Caches {
+            scratch: &mut r.raster,
+            cache: &mut r.static_cache,
+            key: &key,
+        },
         &mut r.inc,
         brightness,
     )?)
