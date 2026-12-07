@@ -666,9 +666,12 @@ fn expiry_record(done: &PoTransition, now_ns: i64, stamp: Stamp) -> EntryRecord<
     }
 }
 
+/// The two positions of a point-out that stays open because its end could not be recorded.
+pub(crate) type Unrecorded = Vec<([u8; 8], [u8; 8])>;
+
 /// Ends every open point-out that has waited its time at `now_ns`, each one on the audit chain
-/// before it leaves the book. A record that cannot be appended leaves that point-out open, and the
-/// next cutoff tries again.
+/// before it leaves the book. A record that cannot be appended leaves that point-out open, the
+/// others are still tried, and the next cutoff tries again.
 pub(crate) fn expire_pointouts(
     driver: &mut FlightDriver,
     mut audit: Option<&mut AlertControlAudit>,
@@ -676,37 +679,47 @@ pub(crate) fn expire_pointouts(
     stamp: Stamp,
 ) {
     let now_ms = millis_of(now_ns);
+    let mut kept: Vec<oa_flight::PointOut> = Vec::new();
     loop {
         let book = flight::flight_pointouts(driver);
-        if !oa_flight::po_open(book).any(|open| oa_flight::po_due(open, now_ms)) {
-            return;
-        }
         let mut next = book.clone();
-        let Some(done) = oa_flight::po_next_expired(&mut next, now_ms) else {
-            return;
+        let Some(done) = oa_flight::po_next_expired_except(&mut next, now_ms, &kept) else {
+            break;
         };
         if let Some(audit) = audit.as_deref_mut() {
             if append_entry(audit, &expiry_record(&done, now_ns, stamp)).is_err() {
-                return;
+                kept.extend(left_open(book, &next));
+                continue;
             }
         }
         flight::flight_pointouts_set(driver, next);
     }
 }
 
+/// The entries of `book` that `next` no longer holds: the one a step just took out.
+fn left_open(book: &PointOutBook, next: &PointOutBook) -> Vec<oa_flight::PointOut> {
+    oa_flight::po_open(book)
+        .filter(|open| !oa_flight::po_open(next).any(|kept| kept == *open))
+        .copied()
+        .collect()
+}
+
 /// Ends every open point-out whose flight is no longer what it was asked about (its owner is not the
-/// requester, its handoff state moved, its plan or address is not the same, or it is gone), each on
-/// the audit chain before it leaves the book. A record that cannot be appended leaves it open to
-/// the next cutoff.
+/// requester, its handoff state moved, its plan or address is not the same, it holds no view for the
+/// centre, or it is gone), each on the audit chain before it leaves the book. A record that cannot
+/// be appended leaves that one open, the others are still tried, and the next cutoff tries again;
+/// the positions of those left open are returned.
 pub(crate) fn end_stale_pointouts(
     driver: &mut FlightDriver,
     mut audit: Option<&mut AlertControlAudit>,
     now_ns: i64,
     stamp: Stamp,
-) {
+) -> Unrecorded {
     let now_ms = millis_of(now_ns);
+    let mut kept: Vec<oa_flight::PointOut> = Vec::new();
     while oa_flight::po_len(flight::flight_pointouts(driver)) > 0 {
-        let mut next = flight::flight_pointouts(driver).clone();
+        let book = flight::flight_pointouts(driver);
+        let mut next = book.clone();
         let grounds: Vec<oa_flight::PoGround> = oa_flight::po_open(&next)
             .filter_map(|open| {
                 let ground = |basis, no_view| oa_flight::PoGround {
@@ -722,18 +735,39 @@ pub(crate) fn end_stale_pointouts(
                 }
             })
             .collect();
-        let Some((done, why)) = oa_flight::po_next_stale(&mut next, now_ms, &grounds) else {
-            return;
+        let Some((done, why)) = oa_flight::po_next_stale_except(&mut next, now_ms, &grounds, &kept)
+        else {
+            break;
         };
         if let Some(audit) = audit.as_deref_mut() {
             let mut record = expiry_record(&done, now_ns, stamp);
             record.result = EntryResult::Ended(why.text());
             if append_entry(audit, &record).is_err() {
-                return;
+                kept.extend(left_open(book, &next));
+                continue;
             }
         }
         flight::flight_pointouts_set(driver, next);
     }
+    kept.iter().map(|open| (open.from, open.to)).collect()
+}
+
+/// The positions of the point-outs that are open only because their end could not be recorded:
+/// those the sweep just left (`stale`) and those that have waited their time and are still here.
+pub(crate) fn unrecorded_pointouts(
+    driver: &FlightDriver,
+    mut stale: Unrecorded,
+    now_ns: i64,
+) -> Unrecorded {
+    let now_ms = millis_of(now_ns);
+    stale.extend(
+        oa_flight::po_open(flight::flight_pointouts(driver))
+            .filter(|open| oa_flight::po_due(open, now_ms))
+            .map(|open| (open.from, open.to)),
+    );
+    stale.sort_unstable();
+    stale.dedup();
+    stale
 }
 
 /// A point-out that is open, as the scope draws it: the aircraft and the two positions.
@@ -749,8 +783,8 @@ pub(crate) struct PendingPointOut {
 ///
 /// The mark is tied to the flight, not to the address alone: a point-out is drawn only while
 /// exactly one flight claims the address it was made on (a second claimant would put the mark on a
-/// block that may be the other flight) and the flight still has the plan, owner and handoff state it
-/// was asked in. The sweep that precedes this ends those that no longer fit; the filter here keeps
+/// block that may be the other flight) and the flight still has the plan, address, owner and handoff
+/// state it was asked in. The sweep that precedes this ends those that no longer fit; the filter here keeps
 /// the mark off a point-out whose end could not be appended and so is still open.
 pub(crate) fn pending_pointouts(driver: &FlightDriver) -> Vec<PendingPointOut> {
     oa_flight::po_open(flight::flight_pointouts(driver))
@@ -759,6 +793,7 @@ pub(crate) fn pending_pointouts(driver: &FlightDriver) -> Vec<PendingPointOut> {
                 |(basis, claimants)| {
                     claimants == 1
                         && basis.plan_id == open.subject.plan_id
+                        && basis.address == open.subject.address
                         && basis.owner == open.from
                         && basis.handoff == open.handoff
                 },
@@ -1760,5 +1795,61 @@ mod tests {
             refusal
         )));
         assert!(!outcome_accepted(&outcome(None, refusal)));
+    }
+
+    const ONE: [u8; 8] = *b"SECTOR1\0";
+    const TWO: [u8; 8] = *b"SECTOR2\0";
+
+    fn po_view(owner: [u8; 8], handoff: u8) -> SharedFlightView {
+        let mut v = view();
+        v.owner_unit = owner;
+        v.handoff_state = handoff;
+        v
+    }
+
+    fn po_book(view: &SharedFlightView) -> PointOutBook {
+        let mut book = oa_flight::po_new();
+        let subject = PoSubject {
+            gufi: view.gufi,
+            address: view.address,
+            centre: view.centre,
+            plan_id: view.plan_id,
+        };
+        oa_flight::po_request_during(&mut book, subject, ONE, TWO, view.handoff_state, 1_000)
+            .unwrap();
+        book
+    }
+
+    // An answer is taken only on what the flight is now. Each case changes one thing of the flight
+    // from what the point-out was asked about, and the answer, an approval or a refusal, is
+    // refused in the words of a point-out that is not open; the control is taken.
+    // REQ: OA-FLT-071
+    #[test]
+    fn an_answer_is_refused_when_the_owner_handoff_plan_or_address_is_not_what_it_was_asked() {
+        let asked = po_view(ONE, oa_flight::HO_NONE);
+        let book = po_book(&asked);
+        let none_open = oa_flight::PoRefusal::NoneOpen.message();
+        let mut other_plan = asked;
+        other_plan.plan_id = *b"PLAN00000002";
+        let mut other_address = asked;
+        other_address.address = ADDRESS + 1;
+        let changed = [
+            ("owner", po_view(TWO, oa_flight::HO_NONE)),
+            ("handoff", po_view(ONE, oa_flight::HO_OFFERED)),
+            ("plan", other_plan),
+            ("address", other_address),
+        ];
+        for intent in [Intent::ApprovePointOut(2), Intent::RefusePointOut(2)] {
+            let taken = plan_pointout(&book, intent, 2, TWO, &asked, 2_000);
+            assert!(taken.is_ok(), "{intent:?} on the flight as asked");
+            for (what, now) in &changed {
+                let refused = plan_pointout(&book, intent, 2, TWO, now, 2_000).err();
+                assert_eq!(refused.as_deref(), Some(none_open), "{intent:?} {what}");
+            }
+            let mut doubt = asked;
+            doubt.doubt = oa_flight::DOUBT_OWNER;
+            let refused = plan_pointout(&book, intent, 2, TWO, &doubt, 2_000).err();
+            assert_eq!(refused.as_deref(), Some("owner in doubt"), "{intent:?}");
+        }
     }
 }

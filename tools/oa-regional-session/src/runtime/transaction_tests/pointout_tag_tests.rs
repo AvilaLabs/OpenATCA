@@ -310,3 +310,127 @@ fn the_sweep_ends_a_point_out_on_a_flight_with_no_view_here_and_draws_no_tag() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A point-out of the flight as asked, but with one thing of `subject` or the book entry changed.
+fn open_with(runtime: &mut RegionalRuntime, subject: oa_flight::PoSubject, handoff: u8) {
+    let mut book = flight::flight_pointouts(&runtime.flights).clone();
+    oa_flight::po_request_during(&mut book, subject, ONE, TWO, handoff, 2_000).unwrap();
+    flight::flight_pointouts_set(&mut runtime.flights, book);
+}
+
+// A point-out whose end cannot be recorded is drawn only while every thing it was asked about is
+// as it was: the plan, the address, the owner, the handoff state and exactly one claimant. Each
+// case changes one, with the audit broken so the point-out stays open, and draws nothing; the
+// control with nothing changed is drawn.
+// REQ: OA-FLT-071, OA-DSP-141
+#[test]
+fn each_thing_a_point_out_was_asked_about_keeps_its_mark_off_when_it_changed() {
+    let marks = |subject: oa_flight::PoSubject, handoff: u8, second_claimant: bool| {
+        let mut runtime = runtime_with_flight(Some(ONE));
+        if second_claimant {
+            regional_step(
+                &mut runtime,
+                &with_flights(3, flight_rows(3, 2, TRACK_ADDRESS, "SECTOR1")),
+            )
+            .expect("a second flight claims the address");
+        }
+        with_broken_audit(&mut runtime);
+        open_with(&mut runtime, subject, handoff);
+        regional_step(&mut runtime, &scan(4)).expect("scan");
+        assert_eq!(open(&runtime), 1, "the end is not recorded");
+        commands::pending_pointouts(&runtime.flights).len()
+    };
+    let asked = subject();
+    let mut plan = asked;
+    plan.plan_id = *b"PLAN00000009";
+    let mut address = asked;
+    address.address = TRACK_ADDRESS + 1;
+    assert_eq!(marks(asked, oa_flight::HO_NONE, false), 1, "control");
+    assert_eq!(marks(plan, oa_flight::HO_NONE, false), 0, "plan");
+    assert_eq!(marks(address, oa_flight::HO_NONE, false), 0, "address");
+    assert_eq!(marks(asked, oa_flight::HO_OFFERED, false), 0, "handoff");
+    assert_eq!(
+        marks(asked, oa_flight::HO_NONE, true),
+        0,
+        "a second claimant"
+    );
+}
+
+/// The strip rows of the frame that read `PO END NOT RECORDED`.
+fn not_recorded_rows(runtime: &RegionalRuntime) -> Vec<String> {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("text rows")
+        .into_iter()
+        .filter(|row| row.text.contains("PO END NOT RECORDED"))
+        .map(|row| row.text)
+        .collect()
+}
+
+// Two point-outs of one flight are stale, the first from a position the chain does not know (its
+// record is refused) and the second from SECTOR2 (its record is written). The sweep goes on past
+// the first: the second is ended on the chain, the first stays open, and the positions that are
+// party to the first read the count on the strip while the other does not.
+// REQ: OA-FLT-071, OA-DSP-141
+#[test]
+fn the_sweep_goes_on_past_a_failed_record_and_the_party_reads_the_count_on_the_strip() {
+    let rows = |unit: Option<[u8; 8]>| {
+        let mut runtime = runtime_with_flight(unit);
+        let dir = std::env::temp_dir().join(format!(
+            "oa-po-two-stale-{}-{}",
+            std::process::id(),
+            unit.map_or(0, |u| u[6])
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).expect("create synthetic output directory");
+        runtime.entry_audit = Some(crate::alert_control::AlertControlAudit {
+            audit_log: dir.join("entry-audit.log"),
+            checkpoint: oa_audit_core::genesis(),
+            registry: crate::entry_audit::local_unit_registry().expect("registry"),
+        });
+        // Neither sender owns the flight (SECTOR1 does): both have gone stale.
+        let mut book = flight::flight_pointouts(&runtime.flights).clone();
+        oa_flight::po_request(&mut book, subject(), THREE, ONE, 2_000).unwrap();
+        oa_flight::po_request(&mut book, subject(), TWO, THREE, 2_000).unwrap();
+        flight::flight_pointouts_set(&mut runtime.flights, book);
+        regional_step(&mut runtime, &scan(3)).expect("scan");
+        let left: Vec<([u8; 8], [u8; 8])> =
+            oa_flight::po_open(flight::flight_pointouts(&runtime.flights))
+                .map(|open| (open.from, open.to))
+                .collect();
+        assert_eq!(left, [(THREE, ONE)], "the first stays, the second is ended");
+        let audit = runtime.entry_audit.as_ref().expect("audit");
+        let mut texts = Vec::new();
+        oa_audit_log::shell::read_records(&audit.audit_log, audit.checkpoint, &mut |record| {
+            texts.push(
+                String::from_utf8_lossy(
+                    &record.event.details[..usize::from(record.event.details_len)],
+                )
+                .into_owned(),
+            );
+        })
+        .expect("the chain verifies");
+        assert_eq!(texts.len(), 1, "{texts:?}");
+        assert!(
+            texts[0].contains("result\tENDED: OWNER CHANGED\n") && texts[0].contains("unit\t2\n"),
+            "{}",
+            texts[0]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+        not_recorded_rows(&runtime)
+    };
+    assert_eq!(
+        rows(Some(ONE)),
+        ["PO END NOT RECORDED 1"],
+        "the receiver of the first"
+    );
+    assert_eq!(
+        rows(Some(THREE)),
+        ["PO END NOT RECORDED 1"],
+        "the sender of the first"
+    );
+    assert!(
+        rows(Some(TWO)).is_empty(),
+        "a position the first is not about"
+    );
+    assert!(rows(None).is_empty(), "a scope with no position");
+}

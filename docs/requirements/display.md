@@ -1357,7 +1357,7 @@ frame of their feed has been fed (as the ADS-B table is).
   it holds any, else the profile's scope unit; with neither, nothing is marked. The marks are set from the point-outs
   open at the end of each cutoff, after the ones whose flight changed have ended (OA-FLT-071), and are tied to the
   flight and not to the address alone: a point-out marks a block only while exactly one flight claims its address.
-  A frame with none open, or none joining the scope, is the frame it was, and the status strip rows are not touched.
+  A frame with none open, or none joining the scope, is the frame it was, and the status strip rows are not touched unless a point-out end is not recorded (OA-FLT-071).
   A symbol-only block (no altitude and no flight shown) is not given the row: it holds only the doubt tags and the
   layout counts the symbol-only targets that have none as blockless, so a row there would move other blocks; the
   point-out is still in the entry's result and on the chain.

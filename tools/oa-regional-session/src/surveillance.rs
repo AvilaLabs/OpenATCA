@@ -488,6 +488,9 @@ pub struct Surveillance {
     /// The open point-outs between positions, set at each cutoff; the scope marks the ones that
     /// join its position. Display only: nothing here is read by a safety net.
     pointout_pending: Vec<crate::commands::PendingPointOut>,
+    /// The positions of the point-outs that are open only because their end could not be recorded
+    /// (OA-FLT-071); the strip tells the positions that are party to one how many there are.
+    pointout_unrecorded: crate::commands::Unrecorded,
     /// Aircraft whose first report the tracker holds unconfirmed, drawn as a plain display-only
     /// symbol until the tracker confirms the track or the report ages out. Display only: nothing
     /// here is read by the tracker, conflict alert or terrain warning.
@@ -989,6 +992,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         sua: source.sua.clone(),
         scope_sectors: source.scope_sectors.clone(),
         pointout_pending: source.pointout_pending.clone(),
+        pointout_unrecorded: source.pointout_unrecorded.clone(),
         first_reports: source.first_reports.clone(),
         first_reports_enabled: source.first_reports_enabled,
         first_reports_expired: source.first_reports_expired,
@@ -2093,6 +2097,7 @@ pub fn surveillance_new_with_profile_and_ca(
         sua: None,
         scope_sectors: None,
         pointout_pending: Vec::new(),
+        pointout_unrecorded: Vec::new(),
         first_reports: BTreeMap::new(),
         first_reports_enabled: true,
         first_reports_expired: 0,
@@ -5166,14 +5171,7 @@ fn append_data_block_notice_with(s: &mut Surveillance, unaudited: u64) -> Result
         || codes_text.is_some()
     {
         let lost = alert_track_lost_text(&s.notice_lost_tracks);
-        let mut lead: Vec<String> = s
-            .notice_log_stopped
-            .map(log_stopped_text)
-            .into_iter()
-            .collect();
-        if unaudited > 0 {
-            lead.push(alert_end_not_audited_text(unaudited));
-        }
+        let lead = lead_lines(s, s.notice_log_stopped, unaudited);
         let text = crate::strip_row::fit_row(
             &crate::strip_row::RowParts {
                 lead,
@@ -5195,18 +5193,14 @@ fn append_data_block_notice_with(s: &mut Surveillance, unaudited: u64) -> Result
     }
     // The route lines that may give way (ended, put off) lead the row, fitted to what the lead
     // lines leave.
-    let lead = s
-        .notice_log_stopped
-        .map_or(0, |n| log_stopped_text(n).len() + 3)
-        + if unaudited > 0 {
-            alert_end_not_audited_text(unaudited).len() + 3
-        } else {
-            0
-        };
+    let lead: usize = lead_lines(s, s.notice_log_stopped, unaudited)
+        .iter()
+        .map(|line| line.len() + 3)
+        .sum();
     let route = status.lines(max.saturating_sub(lead));
     let routed = !route.is_empty();
     loss.splice(0..0, route);
-    if s.notice_log_stopped.is_some() || unaudited > 0 {
+    if s.notice_log_stopped.is_some() || unaudited > 0 || pointouts_unrecorded_here(s) > 0 {
         let text = loss_row_with_lead_lines(s, &loss, s.notice_log_stopped, unaudited, max);
         push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
     } else if !loss.is_empty() {
@@ -5247,11 +5241,7 @@ fn loss_row_with_lead_lines(
     unaudited: u64,
     max: usize,
 ) -> String {
-    let mut lead: Vec<String> = Vec::new();
-    lead.extend(unlogged.map(log_stopped_text));
-    if unaudited > 0 {
-        lead.push(alert_end_not_audited_text(unaudited));
-    }
+    let lead = lead_lines(s, unlogged, unaudited);
     let keep_first =
         |text: &str| alert_track_lost_text(&s.notice_lost_tracks).as_deref() == Some(text);
     let mut parts: Vec<&str> = loss.iter().map(String::as_str).collect();
@@ -5280,6 +5270,45 @@ fn loss_row_with_lead_lines(
 /// Sets the sectors the position of this scope holds, or none (OA-FLT-063).
 pub(crate) fn set_scope_sectors(s: &mut Surveillance, held: Option<Vec<[u8; 8]>>) {
     s.scope_sectors = held;
+}
+
+/// Sets the point-outs left open this cutoff because their end could not be recorded (OA-FLT-071).
+pub(crate) fn set_pointout_unrecorded(s: &mut Surveillance, left: crate::commands::Unrecorded) {
+    s.pointout_unrecorded = left;
+}
+
+/// The strip line for point-outs whose end is not on the chain: how many this position is party to.
+pub(crate) fn pointout_not_recorded_text(count: u64) -> String {
+    format!("PO END NOT RECORDED {count}")
+}
+
+/// How many of the point-outs left open are between this scope's position and another: the sectors
+/// the console holds when it holds any, else the profile's scope unit; with neither, none.
+fn pointouts_unrecorded_here(s: &Surveillance) -> u64 {
+    let ours = |unit: [u8; 8]| match s.scope_sectors.as_deref() {
+        Some(held) => held.contains(&unit),
+        None => s.profile.scope_unit == Some(unit),
+    };
+    let count = s
+        .pointout_unrecorded
+        .iter()
+        .filter(|(from, to)| ours(*from) || ours(*to))
+        .count();
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+/// The lines that lead the track-loss row, each only when it applies: the stopped input log, the
+/// alert ends not on the chain, and the point-out ends not on the chain.
+fn lead_lines(s: &Surveillance, unlogged: Option<u64>, unaudited: u64) -> Vec<String> {
+    let mut lead: Vec<String> = unlogged.map(log_stopped_text).into_iter().collect();
+    if unaudited > 0 {
+        lead.push(alert_end_not_audited_text(unaudited));
+    }
+    let po = pointouts_unrecorded_here(s);
+    if po > 0 {
+        lead.push(pointout_not_recorded_text(po));
+    }
+    lead
 }
 
 /// Sets the point-outs open at this cutoff (OA-DSP-141).

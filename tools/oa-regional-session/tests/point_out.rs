@@ -753,6 +753,42 @@ fn an_answer_in_the_cutoff_of_an_owner_change_is_refused_as_no_point_out() {
     assert!(pointouts(&engine).is_empty(), "and it ended with the owner");
 }
 
+// REQ: OA-FLT-071
+#[test]
+fn an_answer_in_the_cutoff_of_a_handoff_offer_is_refused_as_no_point_out() {
+    let (mut engine, frame) = ready(true);
+    let frame = enter(&mut engine, &frame, 3, 1, "PO_REQUEST", Some("2"));
+    assert_eq!(result_of(&frame), "ACCEPTED");
+    // One cutoff holds the offer, which moves the handoff state, and then the approval of the
+    // point-out that was asked before it.
+    let offer = command(&frame, 4 * SECOND, 120, 1, "HO_OFFER", Some("2"));
+    let approve = command(&frame, 4 * SECOND, 121, 2, "PO_APPROVE", Some("2"));
+    let frame = regional_step(
+        &mut engine,
+        &ReceiptBatch {
+            receipt_ns: 4 * SECOND,
+            source_clock_regressions: 0,
+            events: vec![position(4 * SECOND, 8), offer, approve],
+        },
+    )
+    .expect("frame");
+    assert_eq!(
+        frame
+            .controller_dispatches
+            .iter()
+            .map(|d| d.result.clone())
+            .collect::<Vec<_>>(),
+        [
+            "ACCEPTED",
+            "REFUSED: NO POINT-OUT FOR THIS FLIGHT AND POSITION"
+        ]
+    );
+    assert!(
+        pointouts(&engine).is_empty(),
+        "and it ended with the handoff"
+    );
+}
+
 // REQ: OA-FLT-071, OA-UI-028
 #[test]
 fn an_answer_is_refused_while_the_owner_is_in_doubt_and_the_point_out_stays_open() {

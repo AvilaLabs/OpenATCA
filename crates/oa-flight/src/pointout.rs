@@ -367,10 +367,20 @@ pub fn po_cancel(
 /// Expires the first open point-out that has waited [`PO_TIMEOUT_MS`] at `now_ms`, if any. The
 /// caller calls it until it returns `None`, auditing each transition.
 pub fn po_next_expired(book: &mut PointOutBook, now_ms: i64) -> Option<PoTransition> {
+    po_next_expired_except(book, now_ms, &[])
+}
+
+/// As [`po_next_expired`], passing over the entries in `kept`: those the caller could not record
+/// and so keeps open. With them named, one that cannot be recorded does not hide the ones after it.
+pub fn po_next_expired_except(
+    book: &mut PointOutBook,
+    now_ms: i64,
+    kept: &[PointOut],
+) -> Option<PoTransition> {
     let slot = book
         .slots
         .iter_mut()
-        .find(|s| s.state == PoState::Open && po_due(s, now_ms))?;
+        .find(|s| s.state == PoState::Open && po_due(s, now_ms) && !kept.contains(&*s))?;
     let done = transition(slot, PoEvent::Expire, PoState::Expired, now_ms);
     *slot = FREE;
     Some(done)
@@ -403,8 +413,19 @@ pub fn po_next_stale(
     now_ms: i64,
     grounds: &[PoGround],
 ) -> Option<(PoTransition, PoEnd)> {
+    po_next_stale_except(book, now_ms, grounds, &[])
+}
+
+/// As [`po_next_stale`], passing over the entries in `kept`: those the caller could not record and
+/// so keeps open. With them named, one that cannot be recorded does not hide the ones after it.
+pub fn po_next_stale_except(
+    book: &mut PointOutBook,
+    now_ms: i64,
+    grounds: &[PoGround],
+    kept: &[PointOut],
+) -> Option<(PoTransition, PoEnd)> {
     let (at, why) = book.slots.iter().enumerate().find_map(|(at, s)| {
-        if s.state != PoState::Open {
+        if s.state != PoState::Open || kept.contains(s) {
             return None;
         }
         let ground = grounds

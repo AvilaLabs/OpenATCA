@@ -70,10 +70,10 @@ pub use beacon::{
     BankStats, CodeBank, CODE_MAX, MAX_RANGES, RESERVED_RANGES, SYNTHETIC_BANK,
 };
 pub use pointout::{
-    po_approve, po_cancel, po_check, po_due, po_len, po_new, po_next_expired, po_next_stale,
-    po_open, po_refuse, po_request, po_request_during, po_stale_reason, PoBasis, PoEnd, PoEvent,
-    PoGround, PoRefusal, PoState, PoSubject, PoTransition, PointOut, PointOutBook, PO_CAPACITY,
-    PO_TIMEOUT_MS,
+    po_approve, po_cancel, po_check, po_due, po_len, po_new, po_next_expired,
+    po_next_expired_except, po_next_stale, po_next_stale_except, po_open, po_refuse, po_request,
+    po_request_during, po_stale_reason, PoBasis, PoEnd, PoEvent, PoGround, PoRefusal, PoState,
+    PoSubject, PoTransition, PointOut, PointOutBook, PO_CAPACITY, PO_TIMEOUT_MS,
 };
 pub use table::{
     flight_get, flight_index_cells, flight_is_flying, flight_is_live, flight_key_index_cells,

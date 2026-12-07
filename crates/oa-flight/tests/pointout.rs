@@ -516,3 +516,50 @@ fn no_view_is_judged_before_every_other_ground() {
     assert_eq!((done.subject, why), (flight(2), PoEnd::PlanReplaced));
     assert_eq!(po_len(&book), 0);
 }
+
+// Derivation: three flights are stale in slot order 1, 2, 3. With flight 1 named as kept, the
+// next one ended is flight 2, then 3, then none, and flight 1 stays open; the same holds for the
+// entries that have waited their time. Without a kept entry the first in slot order goes first.
+// REQ: OA-FLT-071
+#[test]
+fn an_entry_the_caller_keeps_does_not_hide_the_ones_after_it() {
+    let mut book = po_new();
+    for n in 1..=3 {
+        po_request(&mut book, flight(n), A, B, 1_000).unwrap();
+    }
+    let grounds: Vec<PoGround> = (1..=3)
+        .map(|n| {
+            let mut b = basis_of(n);
+            b.owner = C;
+            ground(n, b)
+        })
+        .collect();
+    let first = *po_open(&book).next().unwrap();
+    let mut stale = book.clone();
+    assert_eq!(
+        po_next_stale_except(&mut stale, 2_000, &grounds, &[])
+            .unwrap()
+            .0
+            .subject,
+        flight(1)
+    );
+    let kept = [first];
+    for n in [2, 3] {
+        let (done, why) = po_next_stale_except(&mut book, 2_000, &grounds, &kept).unwrap();
+        assert_eq!((done.subject, why), (flight(n), PoEnd::OwnerChanged));
+    }
+    assert!(po_next_stale_except(&mut book, 2_000, &grounds, &kept).is_none());
+    assert_eq!(po_len(&book), 1);
+
+    let mut book = po_new();
+    for n in 1..=3 {
+        po_request(&mut book, flight(n), A, B, 1_000).unwrap();
+    }
+    let due = 1_000 + PO_TIMEOUT_MS;
+    for n in [2, 3] {
+        let done = po_next_expired_except(&mut book, due, &kept).unwrap();
+        assert_eq!(done.subject, flight(n));
+    }
+    assert!(po_next_expired_except(&mut book, due, &kept).is_none());
+    assert_eq!(po_len(&book), 1);
+}
