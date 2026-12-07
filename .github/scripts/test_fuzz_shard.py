@@ -136,7 +136,11 @@ class FuzzShardTests(unittest.TestCase):
                 shard._bounded_bytes(Path(tmp), 1024, "test directory")
 
     def test_ci_uses_checked_enumeration_five_shards_cache_and_unique_artifacts(self):
-        workflow = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        # fuzz-smoke and arm run after landing (after-land.yml); check and debug-assertions gate it (ci.yml).
+        workflow = "\n".join(
+            (REPO / ".github" / "workflows" / name).read_text(encoding="utf-8")
+            for name in ("after-land.yml", "ci.yml")
+        )
         start = workflow.index("  fuzz-smoke:")
         boundary = re.search(r"\n  [a-z][a-z0-9-]*:\n", workflow[start + 1 :])
         end = len(workflow) if boundary is None else start + 1 + boundary.start()

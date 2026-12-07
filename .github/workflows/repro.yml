@@ -14,7 +14,8 @@ on:
   schedule:
     - cron: '17 4 * * 1'
   push:
-    branches: ['train/**', 'wip/repro-**']
+    # After landing (7 Dec 2026): on each push to main, weekly, on dispatch and on wip/repro-* branches.
+    branches: [main, 'wip/repro-**']
 concurrency:
   # A newer push to the same non-main branch supersedes the older run; main always finishes.
   group: repro-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}

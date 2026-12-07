@@ -95,10 +95,13 @@ its releases.
 3. Work-in-progress branches (`wip/**`) run no CI of their own. A change is checked on a copy pushed to
    `train/<name>-check`, and a change ready to land goes on a train branch (`train/**`). A newer push to
    the same branch cancels the older run there; runs on `main` are never cancelled.
-4. Both workflows, `ci` and `Rust assurance`, must succeed on the train's exact commit. CI checks
-   formatting, clippy, tests on x86-64 and AArch64, debug assertions, a fuzz smoke run,
+4. The landing gate, workflow `ci`, must succeed on the train's exact commit. It checks
+   formatting, clippy, the workspace's tests on x86-64 in release and with debug assertions,
    requirements traceability (`oa-trace`), the dependency layering check, allocation checks and
-   the hazard-to-mitigation links. Rust assurance runs the proof harnesses.
+   the hazard-to-mitigation links. The heavier checks (mutation testing, AArch64 tests, fuzz smoke,
+   memory, response time, time budgets, portability in `after land`; the proof harnesses in
+   `Rust assurance`; the cross-host build) run on each push to `main` and nightly. A failure there is
+   a defect on `main`, fixed the same day, and a release's commit must have all of them green.
 5. `main` is fast-forwarded to that commit and nothing else. If `main` moved in the meantime,
    the train is rebased and checked again.
 
@@ -165,7 +168,7 @@ structured method for issuing them. Ours:
 - Each release states the commit, toolchain and build host, so a third party can repeat the
   build and compare digests with the release attachments.
 - **Cross-host check** (`.github/workflows/repro.yml`, on dispatch, weekly and on pushes to
-  `train/**`). The release artifact is the static `x86_64-unknown-linux-musl` build. The check
+  `main`). The release artifact is the static `x86_64-unknown-linux-musl` build. The check
   builds every workspace binary of it in release mode with toolchain 1.89.0 on ubuntu-22.04 and
   on ubuntu-24.04, from different checkout paths and home directories, plus the wasm demo, and
   compares the SHA-256 of each. The binary list is read from the member manifests

@@ -66,8 +66,8 @@ and missing required covers.
   assertion, such as one in a dead branch, is still allowed.
 
 **What runs when** ([rust-proofs.yml](../.github/workflows/rust-proofs.yml)):
-- A push or pull request runs the push-tier proofs of the changed packages and of every package
-  that depends on them.
+- A push to `main` runs the push-tier proofs of the changed packages and of every package
+  that depends on them (after landing; a lane changing proofs can dispatch the workflow on its ref first).
 - The full registry, nightly tier included, runs on the schedule (05:17 UTC daily) and on
   manual dispatch. The nightly tier holds the heavy tracker-state proofs (large-move, late-replay,
   snapshot, and any other oa-track-core proof over 60 s) and anything

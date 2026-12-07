@@ -82,6 +82,7 @@ class ReleasePreflightTests(unittest.TestCase):
         self.assertEqual(result, 0, err)
         self.assertIn("ci.yml run=17 attempt=1 success", out)
         self.assertIn("rust-proofs.yml run=17 attempt=1 success", out)
+        self.assertIn("after-land.yml run=17 attempt=1 success", out)
         self.assertEqual(counts(), (2, 0))
 
     def test_success_resolves_annotated_tag(self) -> None:

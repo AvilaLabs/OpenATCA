@@ -2694,10 +2694,12 @@ fn the_pinned_toolchain_is_the_one_ci_installs() {
     );
     let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
     assert!(manifest.contains("rust-version = \"1.89\""));
-    // the fuzz workspace sits under the root: it names its own nightly, the one CI installs
+    // the fuzz workspace sits under the root: it names its own nightly, the one the fuzz smoke job
+    // installs (after landing, in after-land.yml, since 7 Dec 2026)
     let fuzz = fs::read_to_string(root.join("fuzz/rust-toolchain.toml")).unwrap();
     assert!(fuzz.contains("channel = \"nightly-2026-08-21\""), "{fuzz}");
-    assert!(ci.contains("rustup toolchain install nightly-2026-08-21"));
+    let after_land = fs::read_to_string(root.join(".github/workflows/after-land.yml")).unwrap();
+    assert!(after_land.contains("rustup toolchain install nightly-2026-08-21"));
 }
 
 // ---------------------------------------------------------------------------------------------

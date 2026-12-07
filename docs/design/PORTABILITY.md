@@ -57,13 +57,13 @@ executable (PORTABILITY-BUILD-ID). The drill builds every runner from the same c
 
 ## The drill
 
-Jobs `portability-export` and `portability-replay` in `.github/workflows/ci.yml`. The synthetic scale load (500
+Jobs `portability-export` and `portability-replay` in `.github/workflows/after-land.yml`. The synthetic scale load (500
 aircraft, 70 cutoffs, scope drawn) is run and exported on ubuntu-24.04 x86-64 and replayed there; the bundle goes to
 an aarch64 runner and to an ubuntu-22.04 x86-64 runner, which build the bundle program themselves and verify and
 replay it. `check_portability.py` compares record count, state digest and pixel digest with the receipt. The job is
-in `ci.yml` because it is a pass or fail check on every push; `measure.yml` is for numbers. It runs on every train
-branch, including the `train/<name>-check` copies work branches use, unlike the `arm` job, since the code it guards
-(the log, the replay, the display) changes often and a break should show before landing. Only the repository's synthetic load is used. A last job, `portability`, names the three runners
+in `after-land.yml` because it is a pass or fail check on every landing and nightly; `measure.yml` is for numbers.
+A branch that changes the log, the replay or the display can run it before landing by dispatching that workflow on
+its ref. Only the repository's synthetic load is used. A last job, `portability`, names the three runners
 and fails unless both jobs passed, so a runner that does not run cannot pass the drill; the checker also requires 70
 records and a non-zero pixel digest. The receipt's number that the other runners pin comes from the same artifact as
 the bundle, so the drill shows reproducibility across CPUs and not authenticity. A bundle of a run without the scope has

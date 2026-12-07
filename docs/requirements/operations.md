@@ -191,7 +191,7 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   - **Check.** `.github/workflows/repro.yml` builds every product binary and the browser demo in
     release on two runner images, from different checkout paths and home directories, and fails
     unless every SHA-256 matches. It names each differing binary with its ELF sections and first
-    differing offsets. It runs on every train and weekly.
+    differing offsets. It runs on every push to main and weekly.
   - **No build-machine paths.** The released binaries name no checkout directory, cargo home or
     toolchain home of the machine that built them. The same workflow scans every section of them
     and fails on any. Panic locations name source files either relative to the workspace or under the

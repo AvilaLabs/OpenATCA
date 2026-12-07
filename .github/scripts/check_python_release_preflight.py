@@ -13,7 +13,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 API_ROOT = "https://api.github.com"
 EXPECTED_REPOSITORY = "AvilaLabs/OpenATCA"
-WORKFLOWS = ("ci.yml", "rust-proofs.yml")
+# The release bar: the landing gate, the after-landing checks and the proofs, all green on the commit.
+WORKFLOWS = ("ci.yml", "after-land.yml", "rust-proofs.yml")
 MAX_RESPONSE_BYTES = 1_000_000
 MAX_TAG_DEPTH = 5
 TAG_PATTERN = re.compile(r"openatca-python-v[0-9]+\.[0-9]+\.[0-9]+\Z")

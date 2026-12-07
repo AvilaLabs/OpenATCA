@@ -341,10 +341,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   before presenting), the display driver's own copy into its write-combined buffer (timed here as an ordinary
   memory copy), queued flight entries that wait for the next cutoff, and the console's own profile (12,288 tracks,
   memory written at start). Input response is measured at 5,000 and 10,000 synthetic aircraft by the
-  `response-limit` job of `.github/workflows/ci.yml` (OA-REG-088).
+  `response-limit` job of `.github/workflows/after-land.yml` (OA-REG-088).
 
 - **OA-REG-088** The screen time of OA-REG-080 has a limit of 250 ms on its 95th percentile, per kind of command, at
-  5,000 and 10,000 synthetic aircraft: the `response-limit` job of `.github/workflows/ci.yml` runs
+  5,000 and 10,000 synthetic aircraft: the `response-limit` job of `.github/workflows/after-land.yml` runs
   `regional-scale-load --input-response` once at each size on a GitHub runner (500 ms between cutoffs, 240
   commands, 60 of each kind), and the `response_limit` input of `.github/workflows/measure.yml` runs it three times
   at each size; the limit was set from those three runs. In either, `.github/scripts/check_response_limit.py` fails the job when, in any run, a command
@@ -646,7 +646,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     build id names a commit and does not bind the bundle to an executable or its source.
   - **Tests.** `bundle_tests.rs`, `the_limits_of_a_bundle_are_the_logs_own_and_the_boundary_is_exact` (the limits as
     constants, and a file one byte over a limit refused while one at the limit is read).
-- **OA-REG-095** The portability drill, the `portability` jobs of `.github/workflows/ci.yml`. On an x86-64 runner of
+- **OA-REG-095** The portability drill, the `portability` jobs of `.github/workflows/after-land.yml`. On an x86-64 runner of
   ubuntu-24.04 the synthetic scale load (500 aircraft, 10 s of warm-up, 60 s measured, scope drawn) is run with
   `regional-scale-load --recovery DIR --keep --render` and exported, and the bundle is verified and replayed there. The
   bundle is then verified and replayed, by programs built on that machine from the same commit, on an aarch64 runner

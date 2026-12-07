@@ -83,9 +83,9 @@ memory error.
 
 ## In CI
 
-The `fuzz-smoke` job in [ci.yml](../.github/workflows/ci.yml) runs every target for 60 seconds
+The `fuzz-smoke` job in [after-land.yml](../.github/workflows/after-land.yml) runs every target for 60 seconds
 from the committed seeds, in five shards, with a 2 GiB RSS limit
-(`.github/scripts/run_fuzz_shard.py`). It runs on main, `train/**` and pull requests. A smoke
+(`.github/scripts/run_fuzz_shard.py`). It runs on every push to main and nightly. A smoke
 run shows that each target builds and runs. It is not a campaign.
 
 ## Targets
