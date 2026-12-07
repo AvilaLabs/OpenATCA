@@ -92,8 +92,9 @@ its releases.
    not landed. A maintainer lands every change, whoever wrote it.
 2. It is checked against `docs/RULESET.md`. Changes to safety-related code get an independent
    review by someone who did not write it.
-3. Work-in-progress branches (`wip/**`) run the CI `check` and `test` jobs. A change ready to land goes on a
-   train branch (`train/**`).
+3. Work-in-progress branches (`wip/**`) run no CI of their own. A change is checked on a copy pushed to
+   `train/<name>-check`, and a change ready to land goes on a train branch (`train/**`). A newer push to
+   the same branch cancels the older run there; runs on `main` are never cancelled.
 4. Both workflows, `ci` and `Rust assurance`, must succeed on the train's exact commit. CI checks
    formatting, clippy, tests on x86-64 and AArch64, debug assertions, a fuzz smoke run,
    requirements traceability (`oa-trace`), the dependency layering check, allocation checks and

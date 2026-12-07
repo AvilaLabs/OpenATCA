@@ -1,9 +1,15 @@
 name: ci
 on:
   push:
-    branches: [main, 'train/**', 'wip/**']
+    # Work branches run CI through a train/<name>-check copy, so a wip push does not queue a second
+    # full run of the same commit beside it.
+    branches: [main, 'train/**']
     tags: ['**']
   pull_request:
+concurrency:
+  # A newer push to the same non-main branch supersedes the older run; main always finishes.
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name == 'push' }}
 permissions:
   contents: read
 env:
@@ -613,8 +619,8 @@ jobs:
   # x86-64 runner, then verified and replayed cold from its log on that runner, on an aarch64 runner and on a second
   # x86-64 image, and the three replays must give the export's record count, state digest and pixel digest. It is a
   # job of ci.yml and not of measure.yml because it passes or fails a requirement on every push and every train; it
-  # takes the minutes of a small load. Unlike `arm` it also runs on wip/** branches, because a branch that changes
-  # the log, the replay or the display needs to see it break there. Synthetic data only: no FAA data goes to CI.
+  # takes the minutes of a small load. Unlike `arm` it also runs on the train/<name>-check copies of work branches,
+  # because a branch that changes the log, the replay or the display needs to see it break before landing. Synthetic data only: no FAA data goes to CI.
   portability-export:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

@@ -15,6 +15,10 @@ on:
     - cron: '17 4 * * 1'
   push:
     branches: ['train/**', 'wip/repro-**']
+concurrency:
+  # A newer push to the same non-main branch supersedes the older run; main always finishes.
+  group: repro-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name == 'push' }}
 permissions:
   contents: read
 jobs:

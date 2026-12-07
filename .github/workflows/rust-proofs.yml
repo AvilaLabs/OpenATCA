@@ -1,8 +1,9 @@
 name: Rust assurance
 on:
   push:
-    # Work branches too: proof code that no longer compiles is found there, not on the train.
-    branches: [main, 'train/**', 'wip/**']
+    # Work branches run through their train/<name>-check copy, so proof code that no longer compiles
+    # is still found before landing.
+    branches: [main, 'train/**']
   pull_request:
   schedule:
     - cron: "17 5 * * *"
@@ -16,6 +17,10 @@ on:
         description: "Kani solver override: cadical, kissat, minisat, bitwuzla, cvc5, z3 or bin=<path> (empty: the registered one)"
         required: false
         default: ""
+concurrency:
+  # A newer push to the same non-main branch supersedes the older run; main always finishes.
+  group: proofs-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name == 'push' }}
 permissions:
   contents: read
 jobs:
