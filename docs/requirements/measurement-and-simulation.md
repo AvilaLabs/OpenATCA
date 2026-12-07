@@ -1040,3 +1040,15 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   measurement says so in its verdict. It runs in the `check` job of `ci.yml`. The `scale-memory` job of
   `measure.yml` prints the live-track count of its 10,000-aircraft load for this table. Evidence is public or
   synthetic data only.
+
+- **OA-MEAS-005** Disaster floor (row w5-12): one surviving node with a single core and 64 MB of memory carries
+  10,000 aircraft of the synthetic CONUS load with tracking, conflict alert and terrain warning on, in real time
+  and with nothing lost. The step "Disaster floor" of the `memory-limit` job in `after-land.yml` (every push to
+  main and nightly) runs `regional-scale-load --variant conus --aircraft 10000 --seconds 90 --msaw` held to one
+  core (`taskset -c 0`) and to 64 MB of resident memory with no swap (a cgroup v2 scope with `MemoryMax=64M` and
+  `MemorySwapMax=0`), and fails if the process is killed or ends in an error, if frame compute p99 is missing or
+  reaches 1,000 ms, or if any loss counter is set. 10,000 aircraft is above the real whole-US peak held in one
+  process (7,378 live tracks, 17 Nov 2026). `docs/DISASTER_FLOOR.md` holds the sweep that set the figure (2 Dec
+  2026, laptop core: 10,000 aircraft at 112.6 ms p99, killed for memory at 12,000). Not covered: the real recorded
+  hour on one core, drawing the scope, and the count of facilities one node carries, which follows from each
+  facility's share of the national load.

@@ -146,6 +146,48 @@ jobs:
             echo "::error::peak resident ${hwm} KiB is over the ${MEMORY_LIMIT_KIB} KiB limit (row w2-10)"
             exit 1
           fi
+      - name: "Disaster floor: 10,000 aircraft on one core in 64 MB (row w5-12)"
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/floor.out"
+          # One core by taskset, 64 MB resident with no swap by a cgroup v2 scope. An address-space limit is not
+          # the requirement, so there is no fallback to one.
+          if ! sudo systemd-run --scope --quiet -p MemoryMax=64M true 2> "$RUNNER_TEMP/floor.scope"; then
+            cat "$RUNNER_TEMP/floor.scope"
+            echo "::error::a cgroup v2 memory scope is not available on this runner; the 64 MB limit cannot be applied (row w5-12)"
+            exit 1
+          fi
+          rc=0
+          sudo systemd-run --scope --quiet --uid="$(id -u)" --gid="$(id -g)" -p MemoryMax=64M -p MemorySwapMax=0 \
+            -E OPENATCA_DATA="$OPENATCA_DATA" -- \
+            taskset -c 0 target/release/regional-scale-load --variant conus --aircraft 10000 --seconds 90 --msaw \
+            > "$out" 2> "$RUNNER_TEMP/floor.err" || rc=$?
+          cat "$out"
+          cat "$RUNNER_TEMP/floor.err"
+          grep -m1 'model name' /proc/cpuinfo | tee -a "$GITHUB_STEP_SUMMARY"
+          if (( rc != 0 )); then
+            echo "::error::the 10,000-aircraft run on one core in 64 MB ended with exit status ${rc} (137 is killed for memory) (row w5-12)"
+            exit 1
+          fi
+          # The same reading of the program's output as tools/measure/disaster_floor.sh: the p99 of the
+          # "frame compute ms" line, and every counter line the program marks LOSS.
+          p99=$(awk '/^ *frame compute ms/{for(i=1;i<=NF;i++)if($i=="p99")print $(i+1)}' "$out")
+          rss=$(awk '/peak RSS MiB/{print $NF}' "$out")
+          loss=$(grep 'LOSS' "$out" | cut -c1-36 | sed -E 's/^ +//; s/ +$//' | paste -sd, - || true)
+          printf 'disaster floor: 10,000 aircraft, 1 core, 64 MB: frame p99 %s ms, peak RSS %s MiB, loss counters: %s\n' \
+            "${p99:--}" "${rss:--}" "${loss:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ -z "$p99" ]]; then
+            echo "::error::the frame compute p99 is missing from the output (row w5-12)"
+            exit 1
+          fi
+          if ! awk -v p="$p99" 'BEGIN{exit !(p < 1000)}'; then
+            echo "::error::frame compute p99 ${p99} ms is not under 1000 ms (row w5-12)"
+            exit 1
+          fi
+          if [[ -n "$loss" ]]; then
+            echo "::error::loss counters are set: ${loss} (row w5-12)"
+            exit 1
+          fi
       # Row w2-43: one real recorded adsb.lol hour (validation/real-hour) through the same program, with its own
       # limit pinned beside the file. Same job as the synthetic load so the build is shared. The download is
       # refused unless its SHA-256 is the pinned one. A missing release is only forgiven on a wip branch.

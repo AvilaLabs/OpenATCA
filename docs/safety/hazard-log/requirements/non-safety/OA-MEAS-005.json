@@ -1,0 +1,6 @@
+{
+  "id": "OA-MEAS-005",
+  "function": "offline_benchmark_scorecard_generation",
+  "rationale": "This is a continuous-integration check that runs the offline synthetic load under a one-core and 64 MB limit and fails on a kill, a slow frame or a loss counter; it changes no product code or output and has no runtime aircraft-state or operator-output path.",
+  "register_clause": "The disaster floor step fails unless the synthetic 10,000-aircraft load runs to its end on one core in 64 MB of resident memory with no swap, with frame compute p99 under 1,000 ms and no loss counter set."
+}

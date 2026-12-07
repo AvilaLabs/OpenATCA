@@ -53,3 +53,11 @@ launch was 6.4 down to 4.5 in the first sweep and 4.1 down to 3.1 in the second.
 
 Not measured: the real 13 Nov whole-US clip. The clip runner is not on this base
 (`oa-regional-session run` here needs a full adaptation package and the rendered profiles).
+
+## Requirement and CI check
+
+OA-MEAS-005 holds the figure of 10,000 aircraft on one core in 64 MB. The `memory-limit` job of `after-land.yml`
+checks it on every push to main and nightly, with the same program and options as the sweep above, a cgroup v2
+memory limit and no swap.
+
+First CI run: run 47859019314 (7 Dec 2026), runner CPU Intel(R) Xeon(R) 6975P-C, frame compute p99 70.8 ms, peak RSS 65 MiB (the program's own reading), no loss counter set.
