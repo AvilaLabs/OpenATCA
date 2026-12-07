@@ -1522,6 +1522,15 @@ frame of their feed has been fed (as the ADS-B table is).
   and hashes from the last state above the first row changed since. Every table is allocated once, with the list.
   A check mode (`--check-redraws`) draws and hashes the whole list beside each redraw and fails the frame on a
   differing byte or digest; the tests run it over a scale load, every cutoff step and command.
+  The digest of a control redraw may be taken after the frame is shown (`FileLog::defer_digests`, the
+  `--digests-after` option of the response measure): the redraw holds its frame, a later band redraw first saves the
+  rows it is about to overwrite (up to an eighth of the frame's rows, else the frame is hashed then), and the digest is
+  that of the buffer with the saved rows put back, which is the frame as it was shown. Two frames can be held; a
+  third, a whole draw, or any input that is not a control redraw takes the held digests first. The evidence file is
+  the same bytes in the same order as with the digests taken at once: each held record's line is written, in record
+  order, before the line of any later record that is not itself held and before the next frame record. A digest
+  that fails is written as the refusal the failure would have been, a frame that is gone as a refusal that says so, and
+  a log that closes with a line waiting writes a refusal for it; no line is dropped.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.
