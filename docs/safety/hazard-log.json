@@ -11241,6 +11241,21 @@
         {
           "requirement_id": "OA-NAM-040",
           "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "an_est_out_of_order_is_refused_and_leaves_the_estimate_as_it_was"
+        },
+        {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "a_chg_with_other_amendments_beside_a_route_or_estimate_change_still_drops_the_estimate"
+        },
+        {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
+          "test_name": "a_refused_chg_leaves_the_estimate_in_place"
+        },
+        {
+          "requirement_id": "OA-NAM-040",
+          "file": "tools/oa-regional-session/src/nam_flight/tests/estimate_tests.rs",
           "test_name": "two_plans_keep_their_own_estimates_through_replace_and_cancel_of_one"
         },
         {

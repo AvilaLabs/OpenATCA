@@ -478,3 +478,76 @@ fn a_chg_of_the_route_or_the_estimate_drops_the_estimate_and_any_other_chg_keeps
     assert_eq!(rig.estimate(), held, "another change keeps it");
     assert_eq!(nam_flight_estimate_count(&rig.runtime), 1);
 }
+
+// REQ: OA-NAM-040
+#[test]
+fn a_chg_with_other_amendments_beside_a_route_or_estimate_change_still_drops_the_estimate() {
+    let chg_of = |amended: &[u8]| {
+        let mut chg = parse(amended).expect("CHG parses");
+        chg.header.id = message(Kind::Chg, 1).header.id;
+        chg
+    };
+    let other =
+        || chg_of(b"(CHGKZMP/CZWG776KZMP/CZWG603-AAL72-KSEA2042-CYOW-RMK/TEXT-18/RMK/NOTE)");
+    let estimate =
+        || chg_of(b"(CHGKZMP/CZWG776KZMP/CZWG603-AAL72-KSEA2042-CYOW-RMK/TEXT-14/HML/2042F350)");
+    // The route amendment after another amendment, then before it.
+    let route_last = || {
+        let mut chg = other();
+        chg.f22.extend(message(Kind::Chg, 1).f22);
+        chg
+    };
+    let route_first = || {
+        let mut chg = message(Kind::Chg, 1);
+        chg.f22.extend(other().f22);
+        chg
+    };
+    let estimate_last = || {
+        let mut chg = other();
+        chg.f22.extend(estimate().f22);
+        chg
+    };
+    let estimate_first = || {
+        let mut chg = estimate();
+        chg.f22.extend(other().f22);
+        chg
+    };
+    let cases: [Message; 4] = [
+        route_last(),
+        route_first(),
+        estimate_last(),
+        estimate_first(),
+    ];
+    for chg in cases {
+        let mut rig = Rig::new();
+        assert!(rig.send(Kind::Fpl).applied);
+        assert!(rig.send(Kind::Est).applied);
+        assert!(rig.estimate().is_some());
+        let result = rig.send_message(chg, context(40, 140));
+        assert!(result.applied, "{:?}", result.rejection);
+        assert_eq!(rig.estimate(), None);
+    }
+}
+
+// REQ: OA-NAM-040
+#[test]
+fn a_refused_chg_leaves_the_estimate_in_place() {
+    let mut rig = Rig::new();
+    assert!(rig.send(Kind::Fpl).applied);
+    assert!(rig.send(Kind::Est).applied);
+    let held = rig.estimate();
+    assert!(held.is_some());
+    let mut bad = message(Kind::Chg, 1);
+    bad.f22
+        .iter_mut()
+        .find_map(|amendment| match &mut amendment.data {
+            AmendData::F15(field) => Some(field),
+            _ => None,
+        })
+        .expect("CHG Field 15")
+        .route = vec!["FIXA".into(), "MISSING".into()];
+    let result = rig.send_message(bad, context(40, 140));
+    assert!(!result.applied);
+    assert_eq!(result.reply.header.kind, Kind::Lrm);
+    assert_eq!(rig.estimate(), held, "a refused change keeps the estimate");
+}
