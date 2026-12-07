@@ -176,7 +176,7 @@ fn a_replay_with_the_same_file_matches_and_another_file_or_none_is_refused_by_na
     let error = replay(&log, Some(other)).unwrap_err();
     assert!(
         error.contains(&format!(
-            "crda config {} is not the one the log was written under, {}",
+            "crda config {} is not the one the log was written under, {}; start with the config the log was written under",
             oa_sha256::to_hex(&other.sha256()),
             oa_sha256::to_hex(&c.sha256())
         )),

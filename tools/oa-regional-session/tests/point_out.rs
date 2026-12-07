@@ -520,7 +520,10 @@ fn a_point_out_takes_the_undo_of_the_entry_before_it_and_cannot_be_undone_itself
     // The last accepted entry is the point-out: UNDO is refused, and so the assigned altitude
     // before it can no longer be undone either (it is not restored, and not lost).
     let frame = enter(&mut engine, &frame, 5, 1, "UNDO", None);
-    assert_eq!(result_of(&frame), "UNDO REFUSED: CANNOT RESTORE");
+    assert_eq!(
+        result_of(&frame),
+        "UNDO REFUSED: CANNOT RESTORE - ENTER A NEW ONE"
+    );
     assert_eq!(pointouts(&engine).len(), 1);
     assert_eq!(view_of(&frame).assigned.a_ft, 31_000);
 }
@@ -537,7 +540,10 @@ fn a_request_on_an_owner_in_doubt_is_refused() {
     );
     let mut frame = step(&mut engine, doubt);
     frame = enter(&mut engine, &frame, 4, 1, "PO_REQUEST", Some("2"));
-    assert_eq!(result_of(&frame), "REFUSED: OWNER IN DOUBT");
+    assert_eq!(
+        result_of(&frame),
+        "REFUSED: OWNER IN DOUBT; REPORT TO TECHNICIAN"
+    );
     assert!(pointouts(&engine).is_empty());
 }
 
@@ -808,7 +814,11 @@ fn an_answer_is_refused_while_the_owner_is_in_doubt_and_the_point_out_stays_open
     let mut frame = frame;
     for (second, op) in [(5, "PO_APPROVE"), (6, "PO_REFUSE")] {
         frame = enter(&mut engine, &frame, second, 2, op, Some("2"));
-        assert_eq!(result_of(&frame), "REFUSED: OWNER IN DOUBT", "{op}");
+        assert_eq!(
+            result_of(&frame),
+            "REFUSED: OWNER IN DOUBT; REPORT TO TECHNICIAN",
+            "{op}"
+        );
         assert_eq!(pointouts(&engine).len(), 1, "{op}");
     }
 }

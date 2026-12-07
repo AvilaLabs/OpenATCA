@@ -653,32 +653,46 @@ fn create_reason(
     let text = match error {
         InhibitError::NoMaxConfigured => {
             if matches!(request, AlertControlRequest::TerrainInhibit { .. }) {
-                "facility policy sets no terrain inhibit duration limit"
+                "facility policy sets no terrain inhibit duration limit; REPORT TO TECHNICIAN"
             } else {
-                "facility policy sets no area inhibit duration limit"
+                "facility policy sets no area inhibit duration limit; REPORT TO TECHNICIAN"
             }
         }
         InhibitError::NoStartHorizonConfigured => {
-            "facility policy sets no area inhibit start horizon"
+            "facility policy sets no area inhibit start horizon; REPORT TO TECHNICIAN"
         }
-        InhibitError::NoExtentConfigured => "facility policy sets no area inhibit extent limit",
-        InhibitError::EndNotAfterStart => "the end is not after the start",
-        InhibitError::StartTooFar => "the start is beyond the facility start horizon",
-        InhibitError::AreaTooLarge => "the area exceeds the facility extent limit",
-        InhibitError::EventLogFull => "the inhibit event log is full",
+        InhibitError::NoExtentConfigured => {
+            "facility policy sets no area inhibit extent limit; REPORT TO TECHNICIAN"
+        }
+        InhibitError::EndNotAfterStart => {
+            "the end is not after the start; give an end after the start"
+        }
+        InhibitError::StartTooFar => {
+            "the start is beyond the facility start horizon; give an earlier start"
+        }
+        InhibitError::AreaTooLarge => {
+            "the area exceeds the facility extent limit; give a smaller area"
+        }
+        InhibitError::EventLogFull => "the inhibit event log is full; REPORT TO TECHNICIAN",
         InhibitError::IdsExhausted | InhibitError::AlertControlIdsExhausted => {
-            "control identifiers are exhausted"
+            "control identifiers are exhausted; REPORT TO TECHNICIAN"
         }
-        InhibitError::AlreadyExpired => "the window has already ended",
-        InhibitError::TooLong => "the duration exceeds the facility maximum",
+        InhibitError::AlreadyExpired => {
+            "the window has already ended; give a window that has not ended"
+        }
+        InhibitError::TooLong => {
+            "the duration exceeds the facility maximum; give a shorter duration"
+        }
         InhibitError::BadPolygon(why) => return format!("invalid area: {why}"),
-        InhibitError::BadBand => "the altitude band is inverted",
-        InhibitError::EmptyReason => "a reason is required",
-        InhibitError::EmptyAuthor => "a principal is required",
+        InhibitError::BadBand => "the altitude band is inverted; give the lower altitude first",
+        InhibitError::EmptyReason => "a reason is required; give a reason",
+        InhibitError::EmptyAuthor => "a principal is required; REPORT TO TECHNICIAN",
         InhibitError::BadText(why) => return format!("invalid text: {why}"),
-        InhibitError::TableFull => "the inhibit table is full",
-        InhibitError::AlertControlFull => "the suppression table is full",
-        InhibitError::AlertControlWorkLimit => "the suppression lookup budget is too small",
+        InhibitError::TableFull => "the inhibit table is full; REPORT TO TECHNICIAN",
+        InhibitError::AlertControlFull => "the suppression table is full; REPORT TO TECHNICIAN",
+        InhibitError::AlertControlWorkLimit => {
+            "the suppression lookup budget is too small; REPORT TO TECHNICIAN"
+        }
         InhibitError::BadAlertControl => {
             let duration = match request {
                 AlertControlRequest::PairSuppress { duration_ns, .. }
@@ -686,9 +700,9 @@ fn create_reason(
                 _ => None,
             };
             match (request, policy.max_alert_suppression_ns) {
-                (_, None) => "facility policy permits no alert suppression",
+                (_, None) => "facility policy permits no alert suppression; REPORT TO TECHNICIAN",
                 (_, Some(max)) if duration.is_some_and(|d| d > max) => {
-                    "the duration exceeds the facility maximum suppression"
+                    "the duration exceeds the facility maximum suppression; give a shorter duration"
                 }
                 (_, Some(_)) if duration.is_some_and(|d| d <= 0) => "the duration must be positive",
                 (
@@ -700,7 +714,7 @@ fn create_reason(
                 (AlertControlRequest::GroupSuppress { .. }, Some(_))
                     if !policy.allow_military_group_suppression =>
                 {
-                    "facility policy does not permit group suppression"
+                    "facility policy does not permit group suppression; REPORT TO TECHNICIAN"
                 }
                 (AlertControlRequest::GroupSuppress { members, .. }, Some(_))
                     if members.len() < 2 || members.len() > GROUP_TRACK_CAP =>
@@ -708,9 +722,9 @@ fn create_reason(
                     "a group needs two to 64 tracks"
                 }
                 (AlertControlRequest::GroupSuppress { .. }, Some(_)) => {
-                    "the group has a zero or repeated track, or the same group is already suppressed"
+                    "the group has a zero or repeated track, or the same group is already suppressed; check the tracks"
                 }
-                _ => "the pair is invalid, or the same alert is already suppressed",
+                _ => "the pair is invalid, or the same alert is already suppressed; check the two ids",
             }
         }
     };
@@ -759,7 +773,9 @@ fn apply(
                 .iter()
                 .find(|a| a.addr_a.min(a.addr_b) == lo && a.addr_a.max(a.addr_b) == hi)
             else {
-                return Err("no open conflict alert between those tracks".to_owned());
+                return Err(
+                    "no open conflict alert between those tracks; check the two ids".to_owned(),
+                );
             };
             let end_ns = now_ns
                 .checked_add(*duration_ns)
@@ -849,7 +865,7 @@ fn apply(
         AlertControlRequest::Remove { kind, id } => {
             if let Some(actual) = removal_mismatch(trial, *kind, *id, now_ns) {
                 return Err(format!(
-                    "control {id} is a {actual} control, not a {} control",
+                    "control {id} is a {actual} control, not a {} control; give the control's own kind",
                     kind.word()
                 ));
             }
@@ -868,9 +884,15 @@ fn apply(
                     start_ns: now_ns,
                     end_ns: now_ns,
                 }),
-                Err(RemoveError::NotFound) => Err("no such control in force".to_owned()),
-                Err(RemoveError::EventLogFull) => Err("the inhibit event log is full".to_owned()),
-                Err(RemoveError::BadAuthor) => Err("a principal is required".to_owned()),
+                Err(RemoveError::NotFound) => {
+                    Err("no such control in force; check the id".to_owned())
+                }
+                Err(RemoveError::EventLogFull) => {
+                    Err("the inhibit event log is full; REPORT TO TECHNICIAN".to_owned())
+                }
+                Err(RemoveError::BadAuthor) => {
+                    Err("a principal is required; REPORT TO TECHNICIAN".to_owned())
+                }
             }
         }
     }
@@ -1041,26 +1063,35 @@ pub(crate) fn run(
     cmd: &AlertControlCommand,
 ) -> Result<AlertControlReceipt, AlertControlRefusal> {
     if cmd.principal == 0 || cmd.time_ns == 0 {
-        return Err(refuse("audit principal and timestamp must be positive"));
+        return Err(refuse(
+            "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
+        ));
     }
     let role = oa_audit_core::authorize_principal(
         &audit.registry,
         cmd.principal,
         Action::AlertAcknowledge,
     )
-    .map_err(|error| refuse(format!("alert control principal refused: {error:?}")))?;
-    let now_ns = i64::try_from(cmd.time_ns).map_err(|_| refuse("command time overflows"))?;
+    .map_err(|error| {
+        refuse(format!(
+            "alert control principal refused: {error:?}; REPORT TO TECHNICIAN"
+        ))
+    })?;
+    let now_ns = i64::try_from(cmd.time_ns)
+        .map_err(|_| refuse("command time overflows; REPORT TO TECHNICIAN"))?;
     if oa_sealed::in_sealed_window(now_ns) {
-        return Err(refuse("command time is in a sealed window"));
+        return Err(refuse(
+            "command time is in a sealed window; REPORT TO TECHNICIAN",
+        ));
     }
     let author = format!("P{}", cmd.principal);
     let planned = plan(cmd, open, now_ns);
     let outcome = if let Some(claimed) = cmd.role.filter(|claimed| *claimed != role) {
         Err(format!(
-            "the principal's role is {role:?}, not the {claimed:?} claimed"
+            "the principal's role is {role:?}, not the {claimed:?} claimed; REPORT TO TECHNICIAN"
         ))
     } else if clock_ns.is_some_and(|clock| now_ns < clock) {
-        Err("the command is dated before the session clock".to_owned())
+        Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
     } else {
         // Note what ended before the command's own expiry pass would drop it unseen.
         housekeeping(inhibits, ended, now_ns);
@@ -1080,7 +1111,11 @@ pub(crate) fn run(
                 audit_event(cmd.principal, role, &planned, cmd, Ok(&applied)).map_err(refuse)?;
             let (checkpoint, receipt) =
                 crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event)
-                    .map_err(|error| refuse(format!("alert control audit append: {error:?}")))?;
+                    .map_err(|error| {
+                        refuse(format!(
+                            "alert control audit append: {error:?}; REPORT TO TECHNICIAN"
+                        ))
+                    })?;
             audit.checkpoint = checkpoint;
             *inhibits = *trial;
             housekeeping_quiet(inhibits, ended, now_ns);
@@ -1105,7 +1140,7 @@ pub(crate) fn run(
                     })
                 }
                 Err(error) => Err(refuse(format!(
-                    "{reason}; the refusal could not be audited: {error:?}"
+                    "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
                 ))),
             }
         }
@@ -1165,53 +1200,71 @@ mod tests {
         let fixed = [
             (
                 InhibitError::NoMaxConfigured,
-                "facility policy sets no area inhibit duration limit",
+                "facility policy sets no area inhibit duration limit; REPORT TO TECHNICIAN",
             ),
             (
                 InhibitError::NoStartHorizonConfigured,
-                "facility policy sets no area inhibit start horizon",
+                "facility policy sets no area inhibit start horizon; REPORT TO TECHNICIAN",
             ),
             (
                 InhibitError::NoExtentConfigured,
-                "facility policy sets no area inhibit extent limit",
+                "facility policy sets no area inhibit extent limit; REPORT TO TECHNICIAN",
             ),
             (
                 InhibitError::EndNotAfterStart,
-                "the end is not after the start",
+                "the end is not after the start; give an end after the start",
             ),
             (
                 InhibitError::StartTooFar,
-                "the start is beyond the facility start horizon",
+                "the start is beyond the facility start horizon; give an earlier start",
             ),
             (
                 InhibitError::AreaTooLarge,
-                "the area exceeds the facility extent limit",
+                "the area exceeds the facility extent limit; give a smaller area",
             ),
-            (InhibitError::EventLogFull, "the inhibit event log is full"),
+            (
+                InhibitError::EventLogFull,
+                "the inhibit event log is full; REPORT TO TECHNICIAN",
+            ),
             (
                 InhibitError::IdsExhausted,
-                "control identifiers are exhausted",
+                "control identifiers are exhausted; REPORT TO TECHNICIAN",
             ),
             (
                 InhibitError::AlertControlIdsExhausted,
-                "control identifiers are exhausted",
+                "control identifiers are exhausted; REPORT TO TECHNICIAN",
             ),
-            (InhibitError::AlreadyExpired, "the window has already ended"),
+            (
+                InhibitError::AlreadyExpired,
+                "the window has already ended; give a window that has not ended",
+            ),
             (
                 InhibitError::TooLong,
-                "the duration exceeds the facility maximum",
+                "the duration exceeds the facility maximum; give a shorter duration",
             ),
-            (InhibitError::BadBand, "the altitude band is inverted"),
-            (InhibitError::EmptyReason, "a reason is required"),
-            (InhibitError::EmptyAuthor, "a principal is required"),
-            (InhibitError::TableFull, "the inhibit table is full"),
+            (
+                InhibitError::BadBand,
+                "the altitude band is inverted; give the lower altitude first",
+            ),
+            (
+                InhibitError::EmptyReason,
+                "a reason is required; give a reason",
+            ),
+            (
+                InhibitError::EmptyAuthor,
+                "a principal is required; REPORT TO TECHNICIAN",
+            ),
+            (
+                InhibitError::TableFull,
+                "the inhibit table is full; REPORT TO TECHNICIAN",
+            ),
             (
                 InhibitError::AlertControlFull,
-                "the suppression table is full",
+                "the suppression table is full; REPORT TO TECHNICIAN",
             ),
             (
                 InhibitError::AlertControlWorkLimit,
-                "the suppression lookup budget is too small",
+                "the suppression lookup budget is too small; REPORT TO TECHNICIAN",
             ),
         ];
         for (error, text) in fixed {
@@ -1228,15 +1281,15 @@ mod tests {
         };
         assert_eq!(
             bad(&none, &pair_request(S)),
-            "facility policy permits no alert suppression"
+            "facility policy permits no alert suppression; REPORT TO TECHNICIAN"
         );
         assert_eq!(
             bad(&open, &pair_request(10 * S + 1)),
-            "the duration exceeds the facility maximum suppression"
+            "the duration exceeds the facility maximum suppression; give a shorter duration"
         );
         assert_eq!(
             bad(&open, &pair_request(10 * S)),
-            "the pair is invalid, or the same alert is already suppressed"
+            "the pair is invalid, or the same alert is already suppressed; check the two ids"
         );
         assert_eq!(
             bad(&open, &pair_request(0)),
@@ -1257,7 +1310,7 @@ mod tests {
         closed.allow_military_group_suppression = false;
         assert_eq!(
             bad(&closed, &group_request(vec![1, 2], military, S)),
-            "facility policy does not permit group suppression"
+            "facility policy does not permit group suppression; REPORT TO TECHNICIAN"
         );
         assert_eq!(
             bad(&open, &group_request(vec![1], military, S)),
@@ -1269,15 +1322,15 @@ mod tests {
         );
         assert_eq!(
             bad(&open, &group_request((1..=64).collect(), military, S)),
-            "the group has a zero or repeated track, or the same group is already suppressed"
+            "the group has a zero or repeated track, or the same group is already suppressed; check the tracks"
         );
         assert_eq!(
             bad(&open, &group_request(vec![1, 2], military, S)),
-            "the group has a zero or repeated track, or the same group is already suppressed"
+            "the group has a zero or repeated track, or the same group is already suppressed; check the tracks"
         );
         assert_eq!(
             bad(&open, &area_request()),
-            "the pair is invalid, or the same alert is already suppressed"
+            "the pair is invalid, or the same alert is already suppressed; check the two ids"
         );
     }
 

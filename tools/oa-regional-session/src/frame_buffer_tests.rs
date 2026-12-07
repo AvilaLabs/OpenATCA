@@ -75,7 +75,7 @@ fn a_refused_view_build_leaves_the_output_empty_and_stale_buffers_do_not_show() 
     let refused = current_views_into(&prior, &[], &mut next, 0, &mut by_address, &mut out);
     assert_eq!(
         refused.expect_err("capacity 0"),
-        "controller view capacity exceeded"
+        "controller view capacity exceeded; REPORT TO TECHNICIAN"
     );
     assert!(out.is_empty());
     // Stale rows in dirty buffers are not read: the result is the fresh one.

@@ -172,7 +172,7 @@ fn the_holds_notice_is_drawn_in_the_alert_colour_and_no_notice_draws_nothing() {
         "EFC PASSED 1",
         "HOLD FLIGHT GONE 1",
         HOLD_BOTH,
-        "HOLD LIST NOT SHOWN: the session clock is before a hold's last change",
+        "HOLD LIST NOT SHOWN: the clock is before the last change; REPORT TO TECHNICIAN",
     ] {
         let mut s = loss_session(4);
         loss_frame(&mut s, 1, &[(0, 1)]);

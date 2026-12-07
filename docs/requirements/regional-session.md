@@ -924,3 +924,27 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `oa-display` `tests/safety.rs` (the line `MSAW ALSO: TERRAIN NOT LOADED 35`; a count of zero is no line; on a line full
     of two other reasons the notice is left out and the tail says one) and `oa-safety` `tests/safety.rs` (the code 16
     and its 18-character text).
+- **OA-REG-102** Every failure or refusal text the scope, the console or the technician can show names what to do
+  next, or says why nothing is to be done. `docs/operations/messages.toml` has one row for each text of the
+  display's entry and refusal tables, console and tool errors and banners (`crates/oa-display/src/core`) and of the
+  regional session's operator, hold, sector, sign-in, special-use, view, alert-control, CRDA and MCI texts
+  (`tools/oa-regional-session/src`), with its id, text, the condition that shows it, the next action and the source.
+  A text either says its next action (`in_text`), was changed to say it (`changed`), needs none (`no_action`, the
+  refusal is the answer) or is held with why (`held`). Where the right action is a facility procedure we do not know,
+  the text ends `REPORT TO TECHNICIAN` and the row says why. A refusal reason of the display is `REFUSED: <reason> -
+  <next action>`, and its longest is drawn on the 800 by 600 scope, the smallest the console takes.
+  - **Held.** Banner lines of the safety display (feeds, nets, frozen picture, record, probe, display error) and the
+    surveillance state words do not yet end `REPORT TO TECHNICIAN`: the extra 23 characters of the widest line move
+    the reserved header width from 778 to 962 px, which two tests pin (`the_reserved_header_is_as_wide_as_the_widest_banner_line`,
+    `profile_width_covers_reachable_safety_text_and_rejects_unrenderable_family_budgets`). Each held row carries the
+    action it will name.
+  - **Check.** `tools/gen_messages.py --check` reads the listed source files outside their test modules and fails
+    when a message literal has no row, when a row's text is no longer in its source, when a failure has no way of
+    naming its action, when a technician row lacks `REPORT TO TECHNICIAN` in its text or its why, or when
+    `docs/operations/MESSAGES.md`, generated from the table, is stale. A literal that is not a message (a name, a
+    word of a longer line) is a `[[label]]` with why.
+  - **Tests.** `tools/test_gen_messages.py` (a complete table passes; a new literal with no row, a stale row, a
+    failure with no way, a technician row without its text or why, a held row without why, a repeated id or text,
+    a text over 110 characters, and a label without why each fail; the real table and page are current),
+    `core::interaction::tests::every_refusal_names_what_to_do_next_and_is_drawn_on_the_smallest_scope`, run in the
+    `check` job beside the capacity table test.

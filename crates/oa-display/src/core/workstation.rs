@@ -325,7 +325,7 @@ pub fn build_r_side(
         let (text, colour) = match receipt.outcome {
             EntryOutcome::Applied => ("OPENATCA ENTRY APPLIED", palette::TEXT),
             EntryOutcome::Unchanged => ("OPENATCA ENTRY UNCHANGED", palette::DIM_TEXT),
-            EntryOutcome::Refused => ("OPENATCA ENTRY REFUSED", palette::ALERT),
+            EntryOutcome::Refused => ("OPENATCA ENTRY REFUSED - SEE CONSOLE", palette::ALERT),
         };
         push_text(
             list,

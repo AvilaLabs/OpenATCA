@@ -445,7 +445,7 @@ pub fn expected_text(kind: Kind, first: u32, other: u32) -> String {
         Kind::Refused => "ACTOR must be 1 or 2".to_owned(),
         Kind::DisplayOnly => "RBL SET".to_owned(),
         Kind::Audited => format!(
-            "CA_SUPPRESS {first:08X} {other:08X} REFUSED: no open conflict alert between those tracks"
+            "CA_SUPPRESS {first:08X} {other:08X} REFUSED: no open conflict alert between those tracks; check the two ids"
         ),
     }
 }

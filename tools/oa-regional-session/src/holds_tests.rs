@@ -91,7 +91,10 @@ fn without_limits_every_command_is_refused_with_its_words_and_audited() {
         &enter(key_gufi(1), 10, Efc::NotStated),
     )
     .unwrap_err();
-    assert_eq!(refusal.reason, "hold limits not configured");
+    assert_eq!(
+        refusal.reason,
+        "hold limits not configured; start with --hold-efc-warn-s and --hold-max-efc-ahead-s"
+    );
     assert_eq!(refusal.reason, NOT_CONFIGURED);
     assert!(refusal.audited);
     assert_eq!(count_records(&a), 1);
@@ -109,13 +112,13 @@ fn the_unaudited_refusals_name_their_reason_and_write_no_record() {
     zero.principal = 0;
     assert_eq!(
         go(zero).unwrap_err().reason,
-        "audit principal and timestamp must be positive"
+        "audit principal and timestamp must be positive; REPORT TO TECHNICIAN"
     );
     let mut no_time = enter(key_gufi(1), 10, Efc::NotStated);
     no_time.time_ns = 0;
     assert_eq!(
         go(no_time).unwrap_err().reason,
-        "audit principal and timestamp must be positive"
+        "audit principal and timestamp must be positive; REPORT TO TECHNICIAN"
     );
     let mut monitor = enter(key_gufi(1), 10, Efc::NotStated);
     monitor.principal = 2;
@@ -149,7 +152,7 @@ fn a_command_before_the_session_clock_is_refused_and_one_at_it_is_taken() {
     .unwrap_err();
     assert_eq!(
         before.reason,
-        "the command is dated before the session clock"
+        "the command is dated before the session clock; REPORT TO TECHNICIAN"
     );
     assert!(before.audited);
     assert!(session.as_ref().unwrap().is_empty());
@@ -210,7 +213,7 @@ fn flight_numbers_are_never_reused_and_a_stale_cancel_is_refused() {
         },
     ))
     .unwrap_err();
-    assert_eq!(none.reason, "the flight has no hold");
+    assert_eq!(none.reason, "the flight has no hold; enter the hold first");
     // A flight the flight table does not hold cannot be entered.
     let missing = go(enter(key_gufi(9), 16, Efc::NotStated)).unwrap_err();
     assert_eq!(missing.reason, "the flight is not in the flight table");
@@ -590,7 +593,10 @@ fn a_gone_flight_a_refused_list_and_an_empty_table_give_their_notices() {
     // A clock before the last change (at 11 s) is refused by the library, and the notice says so.
     assert_eq!(
         live.cutoff_notice(10 * S, &present.lookup()),
-        Some("HOLD LIST NOT SHOWN: the session clock is before a hold's last change".to_owned())
+        Some(
+            "HOLD LIST NOT SHOWN: the clock is before the last change; REPORT TO TECHNICIAN"
+                .to_owned()
+        )
     );
     let (both, present2, _b) = two_holds(50, 5000);
     present2.0.borrow_mut().retain(|g| *g != 2);

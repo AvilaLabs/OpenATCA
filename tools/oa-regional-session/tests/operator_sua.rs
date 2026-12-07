@@ -317,7 +317,7 @@ fn a_command_the_run_cannot_take_is_refused_in_words() {
     assert_eq!(
         sua_rows(&run.journal),
         [
-            "SUA requires an ACTOR",
+            "SUA requires an ACTOR; enter ACTOR 1 or ACTOR 2",
             "SUA REFUSED: R-9999 is not an area this run carries",
             "SUA REFUSED: W-100 is not an area this run carries",
             "SUA UNIT 1 R-3401A ACTIVE (WAS INACTIVE) AUDIT 3"

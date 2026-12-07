@@ -208,7 +208,9 @@ fn parse_entries(text: &str) -> Result<Vec<Entry>, String> {
         }
     }
     if out.is_empty() {
-        return Err("SUA file names no area and does not say ALL".to_owned());
+        return Err(
+            "SUA file names no area and does not say ALL; name an area or say ALL".to_owned(),
+        );
     }
     Ok(out)
 }
@@ -217,13 +219,13 @@ fn parse_entries(text: &str) -> Result<Vec<Entry>, String> {
 pub fn parse_file(bytes: &[u8]) -> Result<SuaConfig, String> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(format!(
-            "SUA file is {} bytes, over the {MAX_FILE_BYTES} allowed",
+            "SUA file is {} bytes, over the {MAX_FILE_BYTES} allowed; shorten the file and start again",
             bytes.len()
         ));
     }
     let text = std::str::from_utf8(bytes).map_err(|e| {
         format!(
-            "SUA file line {} is not UTF-8",
+            "SUA file line {} is not UTF-8; correct the file and start again",
             crate::input::utf8_error_line(bytes, &e)
         )
     })?;
@@ -335,7 +337,7 @@ impl SuaSet {
                 Entry::Area(id, status) => {
                     let mut area = found.get(&id).cloned().ok_or_else(|| {
                         format!(
-                            "SUA file names {}, which the airspace model lacks",
+                            "SUA file names {}, which the airspace model lacks; remove the area from the file",
                             id_text(&id)
                         )
                     })?;
@@ -550,21 +552,30 @@ pub(crate) fn run(
     cmd: &SuaCommand,
 ) -> Result<SuaReceipt, SuaRefusal> {
     if cmd.principal == 0 || cmd.time_ns <= 0 {
-        return Err(refuse("audit principal and timestamp must be positive"));
+        return Err(refuse(
+            "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
+        ));
     }
     if !(1..=2).contains(&cmd.principal) {
         return Err(refuse("the position must be unit 1 or 2"));
     }
     let role =
         oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
-            .map_err(|error| refuse(format!("SUA principal refused: {error:?}")))?;
-    let time_ns = u64::try_from(cmd.time_ns).map_err(|_| refuse("command time overflows"))?;
+            .map_err(|error| {
+                refuse(format!(
+                    "SUA principal refused: {error:?}; REPORT TO TECHNICIAN"
+                ))
+            })?;
+    let time_ns = u64::try_from(cmd.time_ns)
+        .map_err(|_| refuse("command time overflows; REPORT TO TECHNICIAN"))?;
     if oa_sealed::in_sealed_window(cmd.time_ns) {
-        return Err(refuse("command time is in a sealed window"));
+        return Err(refuse(
+            "command time is in a sealed window; REPORT TO TECHNICIAN",
+        ));
     }
     let outcome = match outcome {
         Ok(_) if clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
-            Err("the command is dated before the session clock".to_owned())
+            Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
         }
         other => other,
     };
@@ -597,9 +608,9 @@ pub(crate) fn run(
         }
         Err(error) => Err(match outcome {
             // The record is not on the chain, so the command does not take effect.
-            Ok(_) => refuse(format!("SUA audit append: {error:?}")),
+            Ok(_) => refuse(format!("SUA audit append: {error:?}; REPORT TO TECHNICIAN")),
             Err(reason) => refuse(format!(
-                "{reason}; the refusal could not be audited: {error:?}"
+                "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
             )),
         }),
     }

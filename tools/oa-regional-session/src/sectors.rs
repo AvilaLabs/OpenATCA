@@ -35,7 +35,7 @@ use oa_sector_plan::{
 use std::fmt::Write as _;
 
 /// The reason every command gets when the run gave no sector config.
-pub const NOT_CONFIGURED: &str = "sectors not configured";
+pub const NOT_CONFIGURED: &str = "sectors not configured; start with a sector config";
 
 /// The most bytes a sector config file may hold.
 pub const MAX_CONFIG_BYTES: usize = 64 * 1024;
@@ -50,25 +50,37 @@ const IDENTS_SHOWN: usize = 3;
 /// until it has its words.
 pub fn refusal_text(reason: Refusal) -> &'static str {
     match reason {
-        Refusal::NotConfigured => "the sectors are not configured",
-        Refusal::StaleVersion => "the sectors have changed since the version given",
-        Refusal::VersionExhausted => "sector version numbers are exhausted",
-        Refusal::TargetTooLong => "the assignment has more lines than there are sectors allowed",
-        Refusal::UnknownSector => "a sector is not registered",
-        Refusal::UnknownPosition => "the position is not registered",
-        Refusal::SectorAssignedTwice => "a sector is assigned twice",
-        Refusal::SectorUnassigned => "a sector is left without a position",
-        Refusal::TooManyFlights => "there are more flights than one change examines",
-        Refusal::UnknownFlightSector => "a flight is in a sector that is not registered",
-        Refusal::UnknownHandoffSector => "a handoff goes to a sector that is not registered",
-        Refusal::UnknownFlightPosition => "a flight is owned by a position that is not registered",
-        Refusal::DuplicateFlight => "two flights carry the same number",
-        Refusal::OutputTooShort => "the plan does not fit its buffer",
-        Refusal::SectorTableFull => "the table of sectors is full",
-        Refusal::PositionTableFull => "the table of positions is full",
-        Refusal::DuplicateSector => "a sector is registered twice",
-        Refusal::DuplicatePosition => "a position is registered twice",
-        Refusal::IdNotStated => "a name is not stated",
+        Refusal::NotConfigured => "the sectors are not configured; start with a sector config",
+        Refusal::StaleVersion => {
+            "the sectors have changed since the version given; enter SECTORS and try again"
+        }
+        Refusal::VersionExhausted => "sector version numbers are exhausted; REPORT TO TECHNICIAN",
+        Refusal::TargetTooLong => {
+            "the assignment has more lines than there are sectors allowed; REPORT TO TECHNICIAN"
+        }
+        Refusal::UnknownSector => "a sector is not registered; use a registered sector",
+        Refusal::UnknownPosition => "the position is not registered; use a registered position",
+        Refusal::SectorAssignedTwice => "a sector is assigned twice; assign each sector once",
+        Refusal::SectorUnassigned => "a sector is left without a position; assign every sector",
+        Refusal::TooManyFlights => {
+            "there are more flights than one change examines; REPORT TO TECHNICIAN"
+        }
+        Refusal::UnknownFlightSector => {
+            "a flight is in a sector that is not registered; REPORT TO TECHNICIAN"
+        }
+        Refusal::UnknownHandoffSector => {
+            "a handoff goes to a sector that is not registered; REPORT TO TECHNICIAN"
+        }
+        Refusal::UnknownFlightPosition => {
+            "a flight is owned by a position that is not registered; REPORT TO TECHNICIAN"
+        }
+        Refusal::DuplicateFlight => "two flights carry the same number; REPORT TO TECHNICIAN",
+        Refusal::OutputTooShort => "the plan does not fit its buffer; REPORT TO TECHNICIAN",
+        Refusal::SectorTableFull => "the table of sectors is full; REPORT TO TECHNICIAN",
+        Refusal::PositionTableFull => "the table of positions is full; REPORT TO TECHNICIAN",
+        Refusal::DuplicateSector => "a sector is registered twice; register each sector once",
+        Refusal::DuplicatePosition => "a position is registered twice; register each position once",
+        Refusal::IdNotStated => "a name is not stated; give a name",
         Refusal::AlreadyConfigured => "the sectors are already configured",
     }
 }
@@ -116,13 +128,13 @@ pub struct SectorConfig {
 pub fn parse_config(bytes: &[u8]) -> Result<SectorConfig, String> {
     if bytes.len() > MAX_CONFIG_BYTES {
         return Err(format!(
-            "sector config is {} bytes, over the {MAX_CONFIG_BYTES} allowed",
+            "sector config is {} bytes, over the {MAX_CONFIG_BYTES} allowed; shorten the file and start again",
             bytes.len()
         ));
     }
     let text = std::str::from_utf8(bytes).map_err(|e| {
         format!(
-            "sector config line {}: not UTF-8",
+            "sector config line {}: not UTF-8; correct the file and start again",
             crate::input::utf8_error_line(bytes, &e)
         )
     })?;
@@ -143,20 +155,28 @@ pub fn parse_config(bytes: &[u8]) -> Result<SectorConfig, String> {
             ["sector", name] => {
                 let id = parse_name(name).map_err(fail)?;
                 if config.sectors.contains(&id) {
-                    return Err(fail(format!("sector {name} is repeated")));
+                    return Err(fail(format!(
+                        "sector {name} is repeated; name each sector once"
+                    )));
                 }
                 if config.sectors.len() >= MAX_SECTORS {
-                    return Err(fail(format!("more than {MAX_SECTORS} sectors")));
+                    return Err(fail(format!(
+                        "more than {MAX_SECTORS} sectors; remove sectors"
+                    )));
                 }
                 config.sectors.push(id);
             }
             ["position", name] => {
                 let id = parse_name(name).map_err(fail)?;
                 if config.positions.contains(&id) {
-                    return Err(fail(format!("position {name} is repeated")));
+                    return Err(fail(format!(
+                        "position {name} is repeated; name each position once"
+                    )));
                 }
                 if config.positions.len() >= MAX_POSITIONS {
-                    return Err(fail(format!("more than {MAX_POSITIONS} positions")));
+                    return Err(fail(format!(
+                        "more than {MAX_POSITIONS} positions; remove positions"
+                    )));
                 }
                 config.positions.push(id);
             }
@@ -164,13 +184,19 @@ pub fn parse_config(bytes: &[u8]) -> Result<SectorConfig, String> {
                 let s = parse_name(sector).map_err(fail)?;
                 let p = parse_name(position).map_err(fail)?;
                 if !config.sectors.contains(&s) {
-                    return Err(fail(format!("sector {sector} is not declared")));
+                    return Err(fail(format!(
+                        "sector {sector} is not declared; declare it first"
+                    )));
                 }
                 if !config.positions.contains(&p) {
-                    return Err(fail(format!("position {position} is not declared")));
+                    return Err(fail(format!(
+                        "position {position} is not declared; declare it first"
+                    )));
                 }
                 if config.initial.iter().any(|a| a.sector == s) {
-                    return Err(fail(format!("sector {sector} is assigned twice")));
+                    return Err(fail(format!(
+                        "sector {sector} is assigned twice; assign each sector once"
+                    )));
                 }
                 config.initial.push(Assignment {
                     sector: s,
@@ -185,10 +211,10 @@ pub fn parse_config(bytes: &[u8]) -> Result<SectorConfig, String> {
         }
     }
     if config.sectors.is_empty() {
-        return Err("sector config names no sector".into());
+        return Err("sector config names no sector; add one and start again".into());
     }
     if config.positions.is_empty() {
-        return Err("sector config names no position".into());
+        return Err("sector config names no position; add one and start again".into());
     }
     Ok(config)
 }
@@ -488,7 +514,7 @@ impl SectorSession {
         if !self.has_position(&position) {
             self.scope = None;
             return Err(format!(
-                "{} is not a position in the sector config",
+                "{} is not a position in the sector config; use a position the config names",
                 name_text(&position)
             ));
         }
@@ -502,7 +528,7 @@ impl SectorSession {
             Ok(())
         } else {
             Err(format!(
-                "sector config {} is not the one the log was written under, {}",
+                "sector config {} is not the one the log was written under, {}; start with the config the log was written under",
                 oa_sha256::to_hex(&self.sha256),
                 oa_sha256::to_hex(logged)
             ))
@@ -568,7 +594,7 @@ fn classify(plan: &SectorPlan, number: u64, fact: &FlightFact) -> Class {
 fn evaluate(plan: &SectorPlan, facts: &[FlightFact]) -> Result<Evaluation, String> {
     if facts.len() > MAX_FLIGHTS {
         return Err(format!(
-            "the flight table holds {} flights, over the {MAX_FLIGHTS} a sector change takes",
+            "the flight table holds {} flights, over the {MAX_FLIGHTS} a sector change takes; REPORT TO TECHNICIAN",
             facts.len()
         ));
     }
@@ -605,10 +631,16 @@ fn target_of(plan: &SectorPlan, request: &SectorRequest) -> Result<Vec<Assignmen
         SectorRequest::Move { sectors, to, .. } => {
             for (i, sector) in sectors.iter().enumerate() {
                 if sectors.iter().take(i).any(|earlier| earlier == sector) {
-                    return Err(format!("sector {} is named twice", name_text(sector)));
+                    return Err(format!(
+                        "sector {} is named twice; name each sector once",
+                        name_text(sector)
+                    ));
                 }
                 if plan.holder_of(sector).is_none() {
-                    return Err(format!("sector {} is not registered", name_text(sector)));
+                    return Err(format!(
+                        "sector {} is not registered; use a registered sector",
+                        name_text(sector)
+                    ));
                 }
             }
             Ok((0..plan.sector_count())
@@ -828,19 +860,28 @@ pub(crate) fn run(
     cmd: &SectorCommand,
 ) -> Result<SectorReceipt, SectorRefusal> {
     if cmd.principal == 0 || cmd.time_ns <= 0 {
-        return Err(refuse("audit principal and timestamp must be positive"));
+        return Err(refuse(
+            "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
+        ));
     }
     let role =
         oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
-            .map_err(|error| refuse(format!("sector principal refused: {error:?}")))?;
-    let time_ns = u64::try_from(cmd.time_ns).map_err(|_| refuse("command time overflows"))?;
+            .map_err(|error| {
+                refuse(format!(
+                    "sector principal refused: {error:?}; REPORT TO TECHNICIAN"
+                ))
+            })?;
+    let time_ns = u64::try_from(cmd.time_ns)
+        .map_err(|_| refuse("command time overflows; REPORT TO TECHNICIAN"))?;
     if oa_sealed::in_sealed_window(cmd.time_ns) {
-        return Err(refuse("command time is in a sealed window"));
+        return Err(refuse(
+            "command time is in a sealed window; REPORT TO TECHNICIAN",
+        ));
     }
     let tried = match session.as_deref() {
         None => Err(NOT_CONFIGURED.to_owned()),
         Some(_) if clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
-            Err("the command is dated before the session clock".to_owned())
+            Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
         }
         Some(live) => {
             let mut trial = live.state.clone();
@@ -875,9 +916,11 @@ pub(crate) fn run(
         }
         Err(error) => Err(match outcome {
             // The record is not on the chain, so the command does not take effect.
-            Ok(_) => refuse(format!("sector audit append: {error:?}")),
+            Ok(_) => refuse(format!(
+                "sector audit append: {error:?}; REPORT TO TECHNICIAN"
+            )),
             Err(reason) => refuse(format!(
-                "{reason}; the refusal could not be audited: {error:?}"
+                "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
             )),
         }),
     }

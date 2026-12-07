@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// The reason every command gets when the run gave no controller registry.
-pub const NOT_CONFIGURED: &str = "sign-in not configured";
+pub const NOT_CONFIGURED: &str = "sign-in not configured; start with a controller registry";
 
 /// The most bytes a controller registry may hold.
 pub const MAX_REGISTRY_BYTES: usize = 16 * 1024;
@@ -88,7 +88,7 @@ impl ControllerRegistry {
 pub fn parse_registry(bytes: &[u8]) -> Result<ControllerRegistry, String> {
     if bytes.len() > MAX_REGISTRY_BYTES {
         return Err(format!(
-            "controller registry is {} bytes, over the {MAX_REGISTRY_BYTES} allowed",
+            "controller registry is {} bytes, over the {MAX_REGISTRY_BYTES} allowed; shorten the file and start again",
             bytes.len()
         ));
     }
@@ -106,10 +106,15 @@ pub fn parse_registry(bytes: &[u8]) -> Result<ControllerRegistry, String> {
             ["controller", name] => {
                 let id = parse_name(name).map_err(fail)?;
                 if names.contains(&id) {
-                    return Err(fail(format!("controller {} is repeated", clean(name, 8))));
+                    return Err(fail(format!(
+                        "controller {} is repeated; name each controller once",
+                        clean(name, 8)
+                    )));
                 }
                 if names.len() >= MAX_CONTROLLERS {
-                    return Err(fail(format!("more than {MAX_CONTROLLERS} controllers")));
+                    return Err(fail(format!(
+                        "more than {MAX_CONTROLLERS} controllers; remove controllers"
+                    )));
                 }
                 names.push(id);
             }
@@ -122,7 +127,7 @@ pub fn parse_registry(bytes: &[u8]) -> Result<ControllerRegistry, String> {
         }
     }
     if names.is_empty() {
-        return Err("controller registry names no controller".into());
+        return Err("controller registry names no controller; add one and start again".into());
     }
     names.sort_unstable();
     Ok(ControllerRegistry {
@@ -186,7 +191,10 @@ fn set_preference(prefs: &mut Preferences, fields: &[&str]) -> Result<(), String
             if !(-900_000_000..=900_000_000).contains(&lat)
                 || !(-1_800_000_000..=1_800_000_000).contains(&lon)
             {
-                return Err("centre is outside the globe".into());
+                return Err(
+                    "centre is outside the globe; give a latitude and longitude on the globe"
+                        .into(),
+                );
             }
             set_once(&mut prefs.centre, (lat, lon), "centre")
         }
@@ -199,7 +207,7 @@ fn set_preference(prefs: &mut Preferences, fields: &[&str]) -> Result<(), String
 
 fn set_once<T>(slot: &mut Option<T>, value: T, what: &str) -> Result<(), String> {
     if slot.is_some() {
-        return Err(format!("{what} is repeated"));
+        return Err(format!("{what} is repeated; give each once"));
     }
     *slot = Some(value);
     Ok(())
@@ -257,7 +265,7 @@ pub fn parse_preferences(
 ) -> Result<PreferenceFile, String> {
     if bytes.len() > MAX_PREFERENCE_BYTES {
         return Err(format!(
-            "preference file is {} bytes, over the {MAX_PREFERENCE_BYTES} allowed",
+            "preference file is {} bytes, over the {MAX_PREFERENCE_BYTES} allowed; shorten the file and start again",
             bytes.len()
         ));
     }
@@ -275,7 +283,7 @@ pub fn parse_preferences(
             let id = parse_name(name).map_err(fail)?;
             if !registry.contains(&id) {
                 return Err(fail(format!(
-                    "controller {} is not in the registry",
+                    "controller {} is not in the registry; use a name from the registry",
                     clean(name, 8)
                 )));
             }
@@ -283,13 +291,18 @@ pub fn parse_preferences(
                 file.entries.insert(closed, prefs);
             }
             if file.entries.contains_key(&id) {
-                return Err(fail(format!("controller {} is repeated", clean(name, 8))));
+                return Err(fail(format!(
+                    "controller {} is repeated; name each controller once",
+                    clean(name, 8)
+                )));
             }
             open = Some((id, Preferences::default()));
             continue;
         }
         let Some((_, prefs)) = open.as_mut() else {
-            return Err(fail("a setting before any controller".into()));
+            return Err(fail(
+                "a setting before any controller; put the setting after its controller line".into(),
+            ));
         };
         set_preference(prefs, &fields).map_err(fail)?;
     }
@@ -434,7 +447,7 @@ impl SignInSession {
             Ok(())
         } else {
             Err(format!(
-                "the log was written under controller registry {} and this session has {}",
+                "the log was written under controller registry {} and this session has {}; start with the registry the log was written under",
                 oa_sha256::to_hex(logged),
                 oa_sha256::to_hex(&self.sha256)
             ))
@@ -581,7 +594,7 @@ fn check_incoming(
 ) -> Result<(), String> {
     if !session.names.contains(name) {
         return Err(format!(
-            "{} is not in the controller registry",
+            "{} is not in the controller registry; use a name from the registry",
             name_text(name)
         ));
     }
@@ -615,7 +628,7 @@ fn plan_offer_step(
         } => {
             let Some(holder) = outgoing else {
                 return Err(format!(
-                    "no controller is signed in at unit {} to relieve",
+                    "no controller is signed in at unit {} to relieve; use SIGNIN",
                     cmd.principal
                 ));
             };
@@ -692,7 +705,7 @@ fn plan(
     let check_incoming = |name: &ControllerName| check_incoming(session, slot, name);
     let mut pending = session.pending;
     let (incoming, restore, saved) = match &cmd.request {
-        SignInRequest::Config { .. } => return Err("not a sign-in".into()),
+        SignInRequest::Config { .. } => return Err("not a sign-in; REPORT TO TECHNICIAN".into()),
         SignInRequest::ReliefOffer { .. } | SignInRequest::ReliefCancel => {
             return plan_offer_step(session, current, now, cmd, slot)
         }
@@ -725,7 +738,7 @@ fn plan(
         SignInRequest::ReliefAccept { incoming, restore } => {
             let Some(holder) = outgoing else {
                 return Err(format!(
-                    "no controller is signed in at unit {} to relieve",
+                    "no controller is signed in at unit {} to relieve; use SIGNIN",
                     cmd.principal
                 ));
             };
@@ -909,23 +922,34 @@ pub(crate) fn run(
     cmd: &SignInCommand,
 ) -> Result<Taken, SignInRefusal> {
     if cmd.principal == 0 || cmd.time_ns <= 0 {
-        return Err(refuse("audit principal and timestamp must be positive"));
+        return Err(refuse(
+            "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
+        ));
     }
     if matches!(cmd.request, SignInRequest::Config { .. }) {
-        return Err(refuse("a registry digest is not a sign-in"));
+        return Err(refuse(
+            "a registry digest is not a sign-in; REPORT TO TECHNICIAN",
+        ));
     }
     unit_slot(cmd.principal).map_err(refuse)?;
     let role =
         oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
-            .map_err(|error| refuse(format!("sign-in principal refused: {error:?}")))?;
-    let time_ns = u64::try_from(cmd.time_ns).map_err(|_| refuse("command time overflows"))?;
+            .map_err(|error| {
+                refuse(format!(
+                    "sign-in principal refused: {error:?}; REPORT TO TECHNICIAN"
+                ))
+            })?;
+    let time_ns = u64::try_from(cmd.time_ns)
+        .map_err(|_| refuse("command time overflows; REPORT TO TECHNICIAN"))?;
     if oa_sealed::in_sealed_window(cmd.time_ns) {
-        return Err(refuse("command time is in a sealed window"));
+        return Err(refuse(
+            "command time is in a sealed window; REPORT TO TECHNICIAN",
+        ));
     }
     let outcome = match session.as_deref() {
         None => Err(NOT_CONFIGURED.to_owned()),
         Some(_) if clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
-            Err("the command is dated before the session clock".to_owned())
+            Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
         }
         Some(live) => plan(live, scope.0, scope.1, scope.2, cmd),
     };
@@ -962,9 +986,11 @@ pub(crate) fn run(
         }
         Err(error) => Err(match outcome {
             // The record is not on the chain, so the command does not take effect.
-            Ok(_) => refuse(format!("sign-in audit append: {error:?}")),
+            Ok(_) => refuse(format!(
+                "sign-in audit append: {error:?}; REPORT TO TECHNICIAN"
+            )),
             Err(reason) => refuse(format!(
-                "{reason}; the refusal could not be audited: {error:?}"
+                "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
             )),
         }),
     }

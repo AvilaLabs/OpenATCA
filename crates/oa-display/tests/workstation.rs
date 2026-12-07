@@ -202,7 +202,11 @@ fn an_entry_receipt_adds_its_outcome_line_in_its_own_colour() {
             "OPENATCA ENTRY UNCHANGED",
             pal::DIM_TEXT,
         ),
-        (EntryOutcome::Refused, "OPENATCA ENTRY REFUSED", pal::ALERT),
+        (
+            EntryOutcome::Refused,
+            "OPENATCA ENTRY REFUSED - SEE CONSOLE",
+            pal::ALERT,
+        ),
     ] {
         let mut l = list();
         let receipt = receipt(outcome);

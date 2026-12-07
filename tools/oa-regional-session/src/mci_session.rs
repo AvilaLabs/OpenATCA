@@ -154,7 +154,7 @@ fn single(fields: &[&str], key: &str, lo: i64, hi: i64) -> Result<i64, String> {
 pub fn parse_config(bytes: &[u8]) -> Result<MciConfig, String> {
     if bytes.len() > MAX_CONFIG_BYTES {
         return Err(format!(
-            "mci config is {} bytes, over the {MAX_CONFIG_BYTES} allowed",
+            "mci config is {} bytes, over the {MAX_CONFIG_BYTES} allowed; shorten the file and start again",
             bytes.len()
         ));
     }
@@ -187,7 +187,7 @@ pub fn parse_config(bytes: &[u8]) -> Result<MciConfig, String> {
             }
         };
         if slot.is_some() {
-            return Err(fail(format!("{key} is repeated")));
+            return Err(fail(format!("{key} is repeated; give each key once")));
         }
         *slot = Some(single(&fields, key, lo, hi).map_err(fail)?);
     }

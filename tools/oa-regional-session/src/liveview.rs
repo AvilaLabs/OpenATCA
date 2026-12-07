@@ -284,21 +284,30 @@ pub(crate) fn run(
     cmd: &ViewCommand,
 ) -> Result<ViewReceipt, ViewRefusal> {
     if cmd.principal == 0 || cmd.time_ns <= 0 {
-        return Err(refuse("audit principal and timestamp must be positive"));
+        return Err(refuse(
+            "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
+        ));
     }
     if !(1..=2).contains(&cmd.principal) {
         return Err(refuse("the position must be unit 1 or 2"));
     }
     let role =
         oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
-            .map_err(|error| refuse(format!("view principal refused: {error:?}")))?;
-    let time_ns = u64::try_from(cmd.time_ns).map_err(|_| refuse("command time overflows"))?;
+            .map_err(|error| {
+                refuse(format!(
+                    "view principal refused: {error:?}; REPORT TO TECHNICIAN"
+                ))
+            })?;
+    let time_ns = u64::try_from(cmd.time_ns)
+        .map_err(|_| refuse("command time overflows; REPORT TO TECHNICIAN"))?;
     if oa_sealed::in_sealed_window(cmd.time_ns) {
-        return Err(refuse("command time is in a sealed window"));
+        return Err(refuse(
+            "command time is in a sealed window; REPORT TO TECHNICIAN",
+        ));
     }
     let outcome = match outcome {
         Ok(_) if clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
-            Err("the command is dated before the session clock".to_owned())
+            Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
         }
         other => other,
     };
@@ -320,9 +329,11 @@ pub(crate) fn run(
         }
         Err(error) => Err(match outcome {
             // The record is not on the chain, so the command does not take effect.
-            Ok(_) => refuse(format!("view audit append: {error:?}")),
+            Ok(_) => refuse(format!(
+                "view audit append: {error:?}; REPORT TO TECHNICIAN"
+            )),
             Err(reason) => refuse(format!(
-                "{reason}; the refusal could not be audited: {error:?}"
+                "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
             )),
         }),
     }

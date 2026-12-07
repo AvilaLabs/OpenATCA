@@ -28,7 +28,8 @@ use oa_hold::{
 use std::fmt::Write as _;
 
 /// The reason every command gets when the run gave no limits.
-pub const NOT_CONFIGURED: &str = "hold limits not configured";
+pub const NOT_CONFIGURED: &str =
+    "hold limits not configured; start with --hold-efc-warn-s and --hold-max-efc-ahead-s";
 
 /// One hour, one minute and one day in nanoseconds.
 const HOUR_NS: i64 = 3_600_000_000_000;
@@ -140,21 +141,25 @@ fn refuse(reason: impl Into<String>) -> HoldRefusal {
 /// compile until it has its words.
 pub fn refusal_text(reason: Refusal) -> &'static str {
     match reason {
-        Refusal::UnknownHold => "the flight has no hold",
-        Refusal::StaleVersion => "the hold has changed since the version given",
-        Refusal::VersionExhausted => "hold version numbers are exhausted",
-        Refusal::TimeWentBack => "the command is dated before the hold's last change",
+        Refusal::UnknownHold => "the flight has no hold; enter the hold first",
+        Refusal::StaleVersion => {
+            "the hold has changed since the version given; enter HOLDS and try again"
+        }
+        Refusal::VersionExhausted => "hold version numbers are exhausted; REPORT TO TECHNICIAN",
+        Refusal::TimeWentBack => {
+            "the command is dated before the hold's last change; REPORT TO TECHNICIAN"
+        }
         Refusal::NothingToWithdraw => "the hold has no EFC to withdraw",
         Refusal::HoldAlreadyExists => "the flight already has a hold; amend it",
-        Refusal::FixNotStated => "the fix is not stated",
+        Refusal::FixNotStated => "the fix is not stated; give the fix",
         Refusal::CourseOutOfRange => "the inbound course is not 1 to 360",
-        Refusal::LegZero => "the leg is zero",
+        Refusal::LegZero => "the leg is zero; give a leg above zero",
         Refusal::EfcLostByAmend => "the amendment would drop the EFC; withdraw it instead",
-        Refusal::EfcNotAfterEntry => "the EFC is not after the time of the entry",
-        Refusal::EfcTooFarAhead => "the EFC is beyond the limit ahead",
-        Refusal::TableFull => "the table of holds is full",
-        Refusal::NowBeforeLastChange => "the session clock is before a hold's last change",
-        Refusal::OutputTooShort => "the list does not fit its buffer",
+        Refusal::EfcNotAfterEntry => "the EFC is not after the time of the entry; give a later EFC",
+        Refusal::EfcTooFarAhead => "the EFC is beyond the limit ahead; give an earlier EFC",
+        Refusal::TableFull => "the table of holds is full; REPORT TO TECHNICIAN",
+        Refusal::NowBeforeLastChange => "the clock is before the last change; REPORT TO TECHNICIAN",
+        Refusal::OutputTooShort => "the list does not fit its buffer; REPORT TO TECHNICIAN",
     }
 }
 
@@ -162,9 +167,13 @@ pub fn refusal_text(reason: Refusal) -> &'static str {
 pub fn config_error_text(error: ConfigError) -> &'static str {
     match error {
         ConfigError::EfcWarnNotPositive => "hold EFC warning time must be positive",
-        ConfigError::EfcWarnTooLarge => "hold EFC warning time is over one day",
+        ConfigError::EfcWarnTooLarge => {
+            "hold EFC warning time is over one day; give one day or less"
+        }
         ConfigError::MaxEfcAheadNotPositive => "hold limit for an EFC ahead must be positive",
-        ConfigError::MaxEfcAheadTooLarge => "hold limit for an EFC ahead is over one day",
+        ConfigError::MaxEfcAheadTooLarge => {
+            "hold limit for an EFC ahead is over one day; give one day or less"
+        }
     }
 }
 
@@ -315,7 +324,7 @@ fn apply(
             let new = known.is_none();
             let handle = known.unwrap_or(state.next_handle);
             if new && handle == u64::MAX {
-                return Err("hold flight numbers are exhausted".into());
+                return Err("hold flight numbers are exhausted; REPORT TO TECHNICIAN".into());
             }
             let record = state.table.enter(&entry_of(handle, fields), p, t);
             if record.is_ok() && new {
@@ -505,19 +514,28 @@ pub(crate) fn run(
     cmd: &HoldCommand,
 ) -> Result<HoldReceipt, HoldRefusal> {
     if cmd.principal == 0 || cmd.time_ns <= 0 {
-        return Err(refuse("audit principal and timestamp must be positive"));
+        return Err(refuse(
+            "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
+        ));
     }
     let role =
         oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
-            .map_err(|error| refuse(format!("hold principal refused: {error:?}")))?;
-    let time_ns = u64::try_from(cmd.time_ns).map_err(|_| refuse("command time overflows"))?;
+            .map_err(|error| {
+                refuse(format!(
+                    "hold principal refused: {error:?}; REPORT TO TECHNICIAN"
+                ))
+            })?;
+    let time_ns = u64::try_from(cmd.time_ns)
+        .map_err(|_| refuse("command time overflows; REPORT TO TECHNICIAN"))?;
     if oa_sealed::in_sealed_window(cmd.time_ns) {
-        return Err(refuse("command time is in a sealed window"));
+        return Err(refuse(
+            "command time is in a sealed window; REPORT TO TECHNICIAN",
+        ));
     }
     let tried = match session.as_deref() {
         None => Err(NOT_CONFIGURED.to_owned()),
         Some(_) if clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
-            Err("the command is dated before the session clock".to_owned())
+            Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
         }
         Some(live) => {
             let mut trial = Box::new(live.state.clone());
@@ -553,9 +571,11 @@ pub(crate) fn run(
         }
         Err(error) => Err(match outcome {
             // The record is not on the chain, so the command does not take effect.
-            Ok(_) => refuse(format!("hold audit append: {error:?}")),
+            Ok(_) => refuse(format!(
+                "hold audit append: {error:?}; REPORT TO TECHNICIAN"
+            )),
             Err(reason) => refuse(format!(
-                "{reason}; the refusal could not be audited: {error:?}"
+                "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
             )),
         }),
     }
@@ -623,6 +643,16 @@ impl HoldList {
     }
 }
 
+/// The refusal reason as the strip notice carries it, at most 60 characters. A reason that ends in
+/// the technician's next action is cut in its words, never in that ending.
+fn notice_reason(reason: &str) -> String {
+    const NEXT: &str = "; REPORT TO TECHNICIAN";
+    match reason.strip_suffix(NEXT) {
+        Some(words) => format!("{}{NEXT}", clean(words, 60 - NEXT.len())),
+        None => clean(reason, 60),
+    }
+}
+
 impl HoldSession {
     /// The strip notice at the cutoff clock `now_ns`: none while there are no holds or nothing
     /// has passed or gone; the words `HOLD LIST NOT SHOWN` and the reason when the library
@@ -634,7 +664,7 @@ impl HoldSession {
         }
         match self.list(now_ns, lookup) {
             Ok(list) => list.notice(),
-            Err(reason) => Some(format!("HOLD LIST NOT SHOWN: {}", clean(&reason, 60))),
+            Err(reason) => Some(format!("HOLD LIST NOT SHOWN: {}", notice_reason(&reason))),
         }
     }
 

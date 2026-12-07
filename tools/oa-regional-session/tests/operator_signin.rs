@@ -145,7 +145,7 @@ fn without_a_registry_sign_in_is_refused_and_nothing_else_moves() {
     let rows = console_rows(&asked.journal);
     assert_eq!(
         rows.iter()
-            .filter(|r| r.contains("sign-in not configured"))
+            .filter(|r| r.contains("sign-in not configured; start with a controller registry"))
             .count(),
         3,
         "{rows:#?}"
@@ -186,7 +186,7 @@ fn a_controller_signs_in_and_out_and_the_actor_follows_the_position() {
             "ACTOR 1",
             "SIGNIN REFUSED: unit 1 is held by ALPHA: use RELIEF",
             "SIGNIN REFUSED: ALPHA is already signed in at unit 1",
-            "SIGNIN REFUSED: ZULU is not in the controller registry",
+            "SIGNIN REFUSED: ZULU is not in the controller registry; use a name from the registry",
             "SIGNOUT REFUSED: no controller is signed in at unit 2",
             "SIGNOUT UNIT 1 ALPHA TO NONE AUDIT 6",
             "ACTOR 1: no controller is signed in at unit 1",
@@ -234,7 +234,7 @@ fn a_relief_hands_the_position_over_in_one_record_and_loses_nothing_owned() {
             "RELIEF REFUSED: ALPHA already holds unit 1",
             "RELIEF 1 ALPHA TO CHARLIE OFFERED AUDIT 5 | READ: BRIEF 1 1 TO 28 | ACCEPT RELIEF 1 CHARLIE IN 300 S",
             "ACCEPT RELIEF UNIT 1 ALPHA TO CHARLIE AUDIT 6",
-            "RELIEF REFUSED: no controller is signed in at unit 1 to relieve",
+            "RELIEF REFUSED: no controller is signed in at unit 1 to relieve; use SIGNIN",
         ],
         "{rows:#?}"
     );
@@ -604,7 +604,7 @@ fn an_accept_without_a_matching_open_offer_is_refused_and_a_cancel_withdraws() {
         "CANCEL RELIEF REFUSED: no relief is offered at unit 1",
         "ACCEPT RELIEF REFUSED: the relief offered at unit 1 is to BRAVO, not CHARLIE",
         "CANCEL RELIEF UNIT 1 OFFER WITHDRAWN AUDIT",
-        "ACCEPT RELIEF REFUSED: no controller is signed in at unit 2 to relieve",
+        "ACCEPT RELIEF REFUSED: no controller is signed in at unit 2 to relieve; use SIGNIN",
     ] {
         assert!(text.contains(want), "{want}\n{text}");
     }
@@ -719,14 +719,14 @@ fn a_refused_offer_at_an_empty_position_is_an_audit_record_and_an_input_record()
             .filter(|r| r.contains("REFUSED"))
             .map(String::as_str)
             .collect::<Vec<_>>(),
-        ["RELIEF REFUSED: no controller is signed in at unit 1 to relieve"],
+        ["RELIEF REFUSED: no controller is signed in at unit 1 to relieve; use SIGNIN"],
         "{rows:#?}"
     );
     let chain = entry_chain(&run);
     assert!(
         chain.contains("unit\t1\nevent\trelief-offer\n")
             && chain.contains(
-                "result\trefused\nrefusal\tno controller is signed in at unit 1 to relieve"
+                "result\trefused\nrefusal\tno controller is signed in at unit 1 to relieve; use SIGNIN"
             ),
         "{chain}"
     );

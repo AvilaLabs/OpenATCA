@@ -431,7 +431,7 @@ fn an_area_inhibit_hides_the_alerts_inside_it_and_expires() {
 // 6 s by a different principal (52 is a monitor and is refused, 53 may). The removal is audited as
 // its own record before it takes effect, names the principal and the kind; at the 7 s frame the
 // alert is presented again, the strip text is gone, and a second removal of the same id is
-// refused, audited, with the reason "no such control in force".
+// refused, audited, with the reason "no such control in force; check the id".
 // REQ: OA-CA-060, OA-SAF-021, OA-SAF-022, OA-AUDIT-002, OA-AUDIT-005
 #[test]
 fn each_kind_of_control_can_be_removed_and_the_alert_returns() {
@@ -506,10 +506,11 @@ fn each_kind_of_control_can_be_removed_and_the_alert_returns() {
         )
         .expect_err("a removed control cannot be removed again");
         assert!(again.audited);
-        assert_eq!(again.reason, "no such control in force");
+        assert_eq!(again.reason, "no such control in force; check the id");
         let log = records(&f);
         assert_eq!(log.len(), 3);
-        assert!(details(&log[2]).ends_with("result\trefused\nrefusal\tno such control in force\n"));
+        assert!(details(&log[2])
+            .ends_with("result\trefused\nrefusal\tno such control in force; check the id\n"));
     }
 }
 
@@ -530,7 +531,7 @@ fn a_command_the_facility_policy_refuses_is_refused_with_its_reason_and_audited_
     let cases: Vec<(AlertControlRequest, &str)> = vec![
         (
             pair_request(0, 61),
-            "the duration exceeds the facility maximum suppression",
+            "the duration exceeds the facility maximum suppression; give a shorter duration",
         ),
         (pair_request(0, 0), "the duration must be positive"),
         (
@@ -539,7 +540,7 @@ fn a_command_the_facility_policy_refuses_is_refused_with_its_reason_and_audited_
                 addr_b: 0x00ac_0002,
                 duration_ns: S,
             },
-            "no open conflict alert between those tracks",
+            "no open conflict alert between those tracks; check the two ids",
         ),
         (
             AlertControlRequest::GroupSuppress {
@@ -563,11 +564,11 @@ fn a_command_the_facility_policy_refuses_is_refused_with_its_reason_and_audited_
                 purpose: GroupSuppressPurpose::MilitarySpecialOperation,
                 duration_ns: S,
             },
-            "the group has a zero or repeated track, or the same group is already suppressed",
+            "the group has a zero or repeated track, or the same group is already suppressed; check the tracks",
         ),
         (
             area_request(121),
-            "the duration exceeds the facility maximum",
+            "the duration exceeds the facility maximum; give a shorter duration",
         ),
         (
             AlertControlRequest::AreaInhibit {
@@ -576,7 +577,7 @@ fn a_command_the_facility_policy_refuses_is_refused_with_its_reason_and_audited_
                 alt_high_ft: 40_000,
                 duration_ns: S,
             },
-            "the area exceeds the facility extent limit",
+            "the area exceeds the facility extent limit; give a smaller area",
         ),
         (
             AlertControlRequest::AreaInhibit {
@@ -585,7 +586,7 @@ fn a_command_the_facility_policy_refuses_is_refused_with_its_reason_and_audited_
                 alt_high_ft: 10_000,
                 duration_ns: S,
             },
-            "the altitude band is inverted",
+            "the altitude band is inverted; give the lower altitude first",
         ),
     ];
     for (n, (request, why)) in cases.into_iter().enumerate() {
@@ -637,15 +638,15 @@ fn the_preset_policy_decides_what_the_session_accepts() {
     };
     assert_eq!(
         refused(&mut f, group_request(2)),
-        "facility policy does not permit group suppression"
+        "facility policy does not permit group suppression; REPORT TO TECHNICIAN"
     );
     assert_eq!(
         refused(&mut f, area_request(2)),
-        "facility policy sets no area inhibit duration limit"
+        "facility policy sets no area inhibit duration limit; REPORT TO TECHNICIAN"
     );
     assert_eq!(
         refused(&mut f, pair_request(0, 6)),
-        "the duration exceeds the facility maximum suppression"
+        "the duration exceeds the facility maximum suppression; give a shorter duration"
     );
     let ok = control(&mut f, &command(51, 5, pair_request(0, 5)));
     assert_eq!(ok.end_ns, 10 * S);
@@ -660,7 +661,7 @@ fn the_preset_policy_decides_what_the_session_accepts() {
     .expect_err("no policy without an issued preset");
     assert_eq!(
         refusal.reason,
-        "facility policy permits no alert suppression"
+        "facility policy permits no alert suppression; REPORT TO TECHNICIAN"
     );
     assert!(refusal.audited);
 }
@@ -673,10 +674,18 @@ fn the_preset_policy_decides_what_the_session_accepts() {
 fn only_a_registered_principal_with_an_acknowledge_role_may_command() {
     let mut f = fixture();
     warm(&mut f.runtime);
-    let positive = "audit principal and timestamp must be positive";
+    let positive = "audit principal and timestamp must be positive; REPORT TO TECHNICIAN";
     for (principal, second, why) in [
-        (99, 5, "alert control principal refused: UnknownPrincipal"),
-        (52, 5, "alert control principal refused: RoleDenied"),
+        (
+            99,
+            5,
+            "alert control principal refused: UnknownPrincipal; REPORT TO TECHNICIAN",
+        ),
+        (
+            52,
+            5,
+            "alert control principal refused: RoleDenied; REPORT TO TECHNICIAN",
+        ),
         (0, 5, positive),
         (51, 0, positive),
     ] {
@@ -753,7 +762,7 @@ fn a_command_dated_before_the_session_clock_is_refused() {
     .expect_err("dated before the clock");
     assert_eq!(
         refusal.reason,
-        "the command is dated before the session clock"
+        "the command is dated before the session clock; REPORT TO TECHNICIAN"
     );
     assert!(refusal.audited);
     control(&mut f, &command(51, 5, pair_request(0, 3)));
@@ -1333,7 +1342,7 @@ fn a_terrain_inhibit_needs_a_facility_limit_shows_on_the_scope_and_ends() {
     let refused = refusal(&mut f, &command(51, 5, terrain_request(4)));
     assert_eq!(
         refused.reason,
-        "facility policy sets no terrain inhibit duration limit"
+        "facility policy sets no terrain inhibit duration limit; REPORT TO TECHNICIAN"
     );
     assert!(refused.audited);
     let log = records(&f);
@@ -1365,7 +1374,7 @@ fn a_terrain_inhibit_needs_a_facility_limit_shows_on_the_scope_and_ends() {
 
 // Derivation: a terrain inhibit made at 5 s for 4 s is removed at 6 s by principal 53: the record
 // names the terrain kind and the id, the scope stops showing it at the next frame, and removing it
-// a second time is refused, audited, with "no such control in force". A command that is over the
+// a second time is refused, audited, with "no such control in force; check the id". A command that is over the
 // limit by one second is refused with the duration reason.
 // REQ: OA-CA-062
 #[test]
@@ -1374,7 +1383,10 @@ fn a_terrain_inhibit_is_removed_by_id_and_the_limit_is_exact() {
     warm(&mut f.runtime);
     crate::runtime::regional_terrain_limit_for_test(&mut f.runtime, 4 * S);
     let over = refusal(&mut f, &command(51, 5, terrain_request(5)));
-    assert_eq!(over.reason, "the duration exceeds the facility maximum");
+    assert_eq!(
+        over.reason,
+        "the duration exceeds the facility maximum; give a shorter duration"
+    );
     let receipt = control(&mut f, &command(51, 5, terrain_request(4)));
     step(&mut f.runtime, 6);
     assert_eq!(msaw_rows(&f.runtime), MSAW_INHIBITED);
@@ -1396,7 +1408,7 @@ fn a_terrain_inhibit_is_removed_by_id_and_the_limit_is_exact() {
     step(&mut f.runtime, 7);
     assert_eq!(msaw_rows(&f.runtime), MSAW_PLAIN);
     let again = refusal(&mut f, &command(53, 7, remove));
-    assert_eq!(again.reason, "no such control in force");
+    assert_eq!(again.reason, "no such control in force; check the id");
     assert!(again.audited);
 }
 
@@ -1421,7 +1433,7 @@ fn a_claimed_role_must_be_the_role_the_registry_holds() {
     );
     assert_eq!(
         wrong.reason,
-        "the principal's role is Operate, not the Configure claimed"
+        "the principal's role is Operate, not the Configure claimed; REPORT TO TECHNICIAN"
     );
     assert!(wrong.audited);
     let wrong = refusal(
@@ -1430,7 +1442,7 @@ fn a_claimed_role_must_be_the_role_the_registry_holds() {
     );
     assert_eq!(
         wrong.reason,
-        "the principal's role is Configure, not the Operate claimed"
+        "the principal's role is Configure, not the Operate claimed; REPORT TO TECHNICIAN"
     );
     assert_eq!(records(&f).len(), 2);
     assert_eq!(strip_texts(&f.runtime).len(), 0, "nothing was created");
@@ -1489,7 +1501,7 @@ fn a_removal_names_the_kind_of_the_control_it_ends() {
         let refused = refusal(&mut f, &command(53, 6, remove(named, id)));
         assert_eq!(
             refused.reason,
-            format!("control {id} is a {actual} control, not a {word} control")
+            format!("control {id} is a {actual} control, not a {word} control; give the control's own kind")
         );
         assert!(refused.audited);
         let log = records(&f);

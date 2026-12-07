@@ -318,7 +318,7 @@ fn a_refused_view_build_over_dirty_buffers_leaves_the_output_empty() {
     let over = current_views_into(&prior, &flights, &mut 0, 2, &mut by_address, &mut out);
     assert_eq!(
         over.expect_err("capacity"),
-        "controller view capacity exceeded"
+        "controller view capacity exceeded; REPORT TO TECHNICIAN"
     );
     assert!(out.is_empty());
 }

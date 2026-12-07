@@ -94,7 +94,10 @@ fn every_kind_of_bad_line_is_refused_with_its_number() {
         (all.replace("base_ft 0\n", ""), "no base_ft"),
         (all.replace("horizontal_m 5000\n", ""), "no horizontal_m"),
         (all.replace("vertical_ft 1000\n", ""), "no vertical_ft"),
-        (format!("{all}base_ft 0\n"), "line 5: base_ft is repeated"),
+        (
+            format!("{all}base_ft 0\n"),
+            "line 5: base_ft is repeated; give each key once",
+        ),
         (
             all.replace("look_ahead_s 60", "look_ahead_s 601"),
             "line 1: look_ahead_s 601 is outside 0 to 600",

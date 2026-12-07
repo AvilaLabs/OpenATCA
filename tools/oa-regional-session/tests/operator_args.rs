@@ -15,7 +15,7 @@ fn parse(args: &[&str]) -> Result<(), String> {
 }
 
 fn dup(option: &str) -> String {
-    format!("unknown, duplicated or misplaced option: {option}")
+    format!("unknown, duplicated or misplaced option: {option}; correct the option and start again")
 }
 
 #[derive(Default)]

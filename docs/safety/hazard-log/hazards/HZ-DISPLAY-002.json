@@ -28,7 +28,8 @@
     "OA-DSP-140",
     "OA-DSP-145",
     "OA-DEMO-008",
-    "OA-DEMO-009"
+    "OA-DEMO-009",
+    "OA-REG-102"
   ],
   "source_refs": [
     {
@@ -806,6 +807,16 @@
       "requirement_id": "OA-DEMO-009",
       "file": "crates/oa-demo-engine/tests/scenarios.rs",
       "test_name": "a_session_replays_from_its_input_log_to_the_same_frames"
+    },
+    {
+      "requirement_id": "OA-REG-102",
+      "file": "crates/oa-display/src/core/interaction.rs",
+      "test_name": "every_refusal_names_what_to_do_next_and_is_drawn_on_the_smallest_scope"
+    },
+    {
+      "requirement_id": "OA-REG-102",
+      "file": "tools/test_gen_messages.py",
+      "test_name": "test_every_message_literal_of_the_product_has_a_row_and_the_page_is_current"
     }
   ],
   "proof_refs": []

@@ -101,23 +101,23 @@ fn the_config_file_is_read_strictly_and_every_fault_names_its_line() {
     let bad = [
         (
             "sector A\nsector A\n",
-            "sector config line 2: sector A is repeated",
+            "sector config line 2: sector A is repeated; name each sector once",
         ),
         (
             "position P\nposition P\n",
-            "sector config line 2: position P is repeated",
+            "sector config line 2: position P is repeated; name each position once",
         ),
         (
             "sector A\nposition P\nassign A P\nassign A P\n",
-            "sector config line 4: sector A is assigned twice",
+            "sector config line 4: sector A is assigned twice; assign each sector once",
         ),
         (
             "assign A P\n",
-            "sector config line 1: sector A is not declared",
+            "sector config line 1: sector A is not declared; declare it first",
         ),
         (
             "sector A\nassign A P\n",
-            "sector config line 2: position P is not declared",
+            "sector config line 2: position P is not declared; declare it first",
         ),
         (
             "sector a\n",
@@ -135,8 +135,14 @@ fn the_config_file_is_read_strictly_and_every_fault_names_its_line() {
             "\n\nSECTOR A\n",
             "sector config line 3: not sector NAME, position NAME or assign SECTOR POSITION",
         ),
-        ("position P\n", "sector config names no sector"),
-        ("sector A\n", "sector config names no position"),
+        (
+            "position P\n",
+            "sector config names no sector; add one and start again",
+        ),
+        (
+            "sector A\n",
+            "sector config names no position; add one and start again",
+        ),
     ];
     for (text, reason) in bad {
         assert_eq!(parse_config(text.as_bytes()).unwrap_err(), reason, "{text}");
@@ -145,7 +151,7 @@ fn the_config_file_is_read_strictly_and_every_fault_names_its_line() {
     let unassigned = parse_config(b"sector A\nsector B\nposition P\nassign A P\n").unwrap();
     assert_eq!(
         SectorSession::new(&unassigned).err().unwrap(),
-        "sector config: a sector is left without a position"
+        "sector config: a sector is left without a position; assign every sector"
     );
     // The limits: 128 sectors are read, the 129th is refused on its line.
     let many = |n: usize| {
@@ -158,7 +164,7 @@ fn the_config_file_is_read_strictly_and_every_fault_names_its_line() {
     assert!(parse_config(many(128).as_bytes()).is_ok());
     assert_eq!(
         parse_config(many(129).as_bytes()).unwrap_err(),
-        "sector config line 130: more than 128 sectors"
+        "sector config line 130: more than 128 sectors; remove sectors"
     );
     let positions = |n: usize| {
         let mut text = String::from("sector S\n");
@@ -170,7 +176,7 @@ fn the_config_file_is_read_strictly_and_every_fault_names_its_line() {
     assert!(parse_config(positions(128).as_bytes()).is_ok());
     assert_eq!(
         parse_config(positions(129).as_bytes()).unwrap_err(),
-        "sector config line 130: more than 128 positions"
+        "sector config line 130: more than 128 positions; remove positions"
     );
     let mut sized = b"sector A\nposition P\n".to_vec();
     sized.resize(MAX_CONFIG_BYTES, b'\n');
@@ -178,16 +184,16 @@ fn the_config_file_is_read_strictly_and_every_fault_names_its_line() {
     sized.push(b'\n');
     assert_eq!(
         parse_config(&sized).unwrap_err(),
-        "sector config is 65537 bytes, over the 65536 allowed"
+        "sector config is 65537 bytes, over the 65536 allowed; shorten the file and start again"
     );
     // The first line that is not UTF-8 is named; a later one does not change it.
     assert_eq!(
         parse_config(&[0xff]).unwrap_err(),
-        "sector config line 1: not UTF-8"
+        "sector config line 1: not UTF-8; correct the file and start again"
     );
     assert_eq!(
         parse_config(b"# note\nsector A\nposition \xC0\xAF\nsector \xFF\n").unwrap_err(),
-        "sector config line 3: not UTF-8"
+        "sector config line 3: not UTF-8; correct the file and start again"
     );
 }
 
@@ -330,7 +336,7 @@ fn an_undo_with_nothing_before_it_and_a_stale_version_are_refused_and_audited() 
     .unwrap_err();
     assert_eq!(
         stale.reason,
-        "the sectors have changed since the version given"
+        "the sectors have changed since the version given; enter SECTORS and try again"
     );
     assert!(stale.audited);
     let stale_undo = run(
@@ -343,7 +349,7 @@ fn an_undo_with_nothing_before_it_and_a_stale_version_are_refused_and_audited() 
     .unwrap_err();
     assert_eq!(
         stale_undo.reason,
-        "the sectors have changed since the version given"
+        "the sectors have changed since the version given; enter SECTORS and try again"
     );
     assert_eq!(session.as_deref().unwrap().version(), 2);
     assert_eq!(a.checkpoint.count, 4);
@@ -362,15 +368,15 @@ fn a_repeated_an_unknown_sector_and_an_unknown_position_are_refused_by_name() {
     };
     assert_eq!(
         go(mv(&["ZAU25", "ZAU26", "ZAU25"], "POS2", 1)),
-        "sector ZAU25 is named twice"
+        "sector ZAU25 is named twice; name each sector once"
     );
     assert_eq!(
         go(mv(&["ZAU99"], "POS2", 1)),
-        "sector ZAU99 is not registered"
+        "sector ZAU99 is not registered; use a registered sector"
     );
     assert_eq!(
         go(mv(&["ZAU25"], "POS9", 1)),
-        "the position is not registered"
+        "the position is not registered; use a registered position"
     );
     assert_eq!(session.as_deref().unwrap().version(), 1);
     assert_eq!(a.checkpoint.count, 3);
@@ -395,7 +401,7 @@ fn a_full_flight_table_is_taken_and_one_more_is_refused_with_both_numbers() {
     assert_eq!(
         s.plan_of(&mv(&["ZAU25"], "POS2", 1), &many(MAX_FLIGHTS + 1))
             .unwrap_err(),
-        "the flight table holds 4097 flights, over the 4096 a sector change takes"
+        "the flight table holds 4097 flights, over the 4096 a sector change takes; REPORT TO TECHNICIAN"
     );
 }
 
@@ -413,7 +419,10 @@ fn every_refusal_before_the_plan_is_in_its_order_and_audited_only_when_it_can_be
         &cmd(10, mv(&["ZAU25"], "POS2", 1)),
     )
     .unwrap_err();
-    assert_eq!(r.reason, "sectors not configured");
+    assert_eq!(
+        r.reason,
+        "sectors not configured; start with a sector config"
+    );
     assert_eq!(r.reason, NOT_CONFIGURED);
     assert!(r.audited);
     assert!(none.is_none(), "nothing is reserved without a config");
@@ -424,13 +433,13 @@ fn every_refusal_before_the_plan_is_in_its_order_and_audited_only_when_it_can_be
     zero.principal = 0;
     assert_eq!(
         go(zero, None).unwrap_err().reason,
-        "audit principal and timestamp must be positive"
+        "audit principal and timestamp must be positive; REPORT TO TECHNICIAN"
     );
     let mut no_time = cmd(10, SectorRequest::Undo { version: 1 });
     no_time.time_ns = 0;
     assert_eq!(
         go(no_time, None).unwrap_err().reason,
-        "audit principal and timestamp must be positive"
+        "audit principal and timestamp must be positive; REPORT TO TECHNICIAN"
     );
     let mut monitor = cmd(10, SectorRequest::Undo { version: 1 });
     monitor.principal = 2;
@@ -441,7 +450,7 @@ fn every_refusal_before_the_plan_is_in_its_order_and_audited_only_when_it_can_be
     let early = go(cmd(9, mv(&["ZAU27"], "POS1", 1)), Some(10 * S)).unwrap_err();
     assert_eq!(
         early.reason,
-        "the command is dated before the session clock"
+        "the command is dated before the session clock; REPORT TO TECHNICIAN"
     );
     assert!(early.audited);
     assert!(go(cmd(10, mv(&["ZAU27"], "POS1", 1)), Some(10 * S)).is_ok());
@@ -663,7 +672,10 @@ fn a_scope_is_set_cleared_and_never_kept_by_a_refused_setting() {
     s.set_scope(Some(name("POS1"))).unwrap();
     assert_eq!(s.scope(), Some(name("POS1")));
     let refused = s.set_scope(Some(name("NOPE"))).unwrap_err();
-    assert_eq!(refused, "NOPE is not a position in the sector config");
+    assert_eq!(
+        refused,
+        "NOPE is not a position in the sector config; use a position the config names"
+    );
     assert_eq!(s.scope(), None, "a refused setting leaves no scope behind");
     s.set_scope(Some(name("POS2"))).unwrap();
     s.set_scope(None).unwrap();
@@ -684,7 +696,7 @@ fn the_config_digest_is_the_files_and_another_file_is_refused_by_both_digests() 
     assert_eq!(
         error,
         format!(
-            "sector config {} is not the one the log was written under, {}",
+            "sector config {} is not the one the log was written under, {}; start with the config the log was written under",
             oa_sha256::to_hex(&sa.config_sha256()),
             oa_sha256::to_hex(&sb.config_sha256())
         )

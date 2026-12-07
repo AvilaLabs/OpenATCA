@@ -50,7 +50,7 @@ fn each_hold_limit_is_taken_once_and_a_repeat_is_refused_by_name() {
     ] {
         assert_eq!(
             args(&given).unwrap_err(),
-            format!("unknown, duplicated or misplaced option: {flag}")
+            format!("unknown, duplicated or misplaced option: {flag}; correct the option and start again")
         );
     }
 }

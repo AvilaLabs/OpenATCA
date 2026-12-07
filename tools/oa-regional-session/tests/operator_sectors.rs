@@ -112,9 +112,9 @@ fn a_controller_lists_plans_moves_and_undoes_sectors_and_a_replay_agrees() {
         "SECTORS MOVE ACCEPTED V2 AUDIT 1 | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR2 2 | +1 MORE",
         "SECTORS V2 2 | SECTOR1 SECTOR2 V2 | SECTOR2 SECTOR2 V2",
         "SECTORS UNDO ACCEPTED V3 AUDIT 2 | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR1 2 | +1 MORE",
-        "SECTORS MOVE REFUSED: sector SECTOR1 is named twice",
-        "SECTORS MOVE REFUSED: sector SECTOR9 is not registered",
-        "SECTORS MOVE REFUSED: the position is not registered",
+        "SECTORS MOVE REFUSED: sector SECTOR1 is named twice; name each sector once",
+        "SECTORS MOVE REFUSED: sector SECTOR9 is not registered; use a registered sector",
+        "SECTORS MOVE REFUSED: the position is not registered; use a registered position",
     ];
     assert_eq!(sectors, expect.iter().collect::<Vec<_>>(), "{rows:#?}");
     assert!(journal.contains("SECTORLIST\t"));
@@ -147,14 +147,14 @@ fn without_a_config_every_sector_command_is_refused_and_a_move_needs_an_actor_wi
     let rows = console_rows(&journal);
     assert_eq!(
         rows.iter()
-            .filter(|r| r.contains("sectors not configured"))
+            .filter(|r| r.contains("sectors not configured; start with a sector config"))
             .map(String::as_str)
             .collect::<Vec<_>>(),
         [
-            "sectors not configured",
-            "SECTORS PLAN REFUSED: sectors not configured",
-            "SECTORS MOVE REFUSED: sectors not configured",
-            "SECTORS UNDO REFUSED: sectors not configured",
+            "sectors not configured; start with a sector config",
+            "SECTORS PLAN REFUSED: sectors not configured; start with a sector config",
+            "SECTORS MOVE REFUSED: sectors not configured; start with a sector config",
+            "SECTORS UNDO REFUSED: sectors not configured; start with a sector config",
         ]
     );
     let config = config_file();
@@ -162,7 +162,7 @@ fn without_a_config_every_sector_command_is_refused_and_a_move_needs_an_actor_wi
         "NEXT\nNEXT\nSECTORS MOVE SECTOR1 TO SECTOR2\nQUIT\n",
         Some(&config),
     );
-    assert!(journal2.contains("SECTORS requires an ACTOR"));
+    assert!(journal2.contains("SECTORS requires an ACTOR; enter ACTOR 1 or ACTOR 2"));
     // An actor that is no position in the config is said so on its row, and nothing is logged
     // beyond the refused setting.
     let other = temp_path("other");
@@ -171,7 +171,7 @@ fn without_a_config_every_sector_command_is_refused_and_a_move_needs_an_actor_wi
     assert!(console_rows(&journal4)
         .iter()
         .any(|r| r
-            == "ACTOR 1 | NOT A SECTOR POSITION: SECTOR1 is not a position in the sector config"));
+            == "ACTOR 1 | NOT A SECTOR POSITION: SECTOR1 is not a position in the sector config; use a position the config names"));
     for (l, o) in [(&log, &output), (&log2, &output2), (&log4, &output4)] {
         let evidence = PathBuf::from(format!("{}.evidence", l.display()));
         cleanup(&[l, &evidence], o);
@@ -208,7 +208,7 @@ fn an_actor_that_is_no_position_clears_the_marks_and_a_replay_does_the_same() {
     assert!(console_rows(&journal)
         .iter()
         .any(|r| r
-            == "ACTOR 2 | NOT A SECTOR POSITION: SECTOR2 is not a position in the sector config"));
+            == "ACTOR 2 | NOT A SECTOR POSITION: SECTOR2 is not a position in the sector config; use a position the config names"));
     let evidence = PathBuf::from(format!("{}.evidence", swing_log.display()));
     let report = replay_input_log_with_sectors(
         &swing_log,
@@ -305,7 +305,7 @@ fn the_sector_config_is_one_file_named_once_and_a_bad_file_stops_the_run_by_line
     )
     .unwrap_err();
     assert!(
-        error.ends_with(": sector config line 2: sector A is repeated")
+        error.ends_with(": sector config line 2: sector A is repeated; name each sector once")
             && error.starts_with(&bad.display().to_string()),
         "{error}"
     );

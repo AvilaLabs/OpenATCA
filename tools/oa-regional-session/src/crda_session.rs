@@ -148,7 +148,7 @@ fn approach_line(fields: &[&str]) -> Result<ApproachSpec, String> {
     let ceiling = value(8, "ceiling_ft", MIN_LIMIT_FT, MAX_LIMIT_FT)?;
     if floor >= ceiling {
         return Err(format!(
-            "floor_ft={floor} is not below ceiling_ft={ceiling}"
+            "floor_ft={floor} is not below ceiling_ft={ceiling}; give a floor below the ceiling"
         ));
     }
     if fields.len() > 9 {
@@ -229,7 +229,7 @@ impl Open {
 pub fn parse_config(bytes: &[u8]) -> Result<CrdaConfig, String> {
     if bytes.len() > MAX_CONFIG_BYTES {
         return Err(format!(
-            "crda config is {} bytes, over the {MAX_CONFIG_BYTES} allowed",
+            "crda config is {} bytes, over the {MAX_CONFIG_BYTES} allowed; shorten the file and start again",
             bytes.len()
         ));
     }
@@ -280,7 +280,7 @@ pub fn parse_config(bytes: &[u8]) -> Result<CrdaConfig, String> {
                     push(&mut config, done.close()?)?;
                 }
                 if usize::from(config.count) >= MAX_PAIRS {
-                    return Err(fail(format!("more than {MAX_PAIRS} pairs")));
+                    return Err(fail(format!("more than {MAX_PAIRS} pairs; remove pairs")));
                 }
                 open = Some(Open {
                     header: number,
@@ -289,18 +289,18 @@ pub fn parse_config(bytes: &[u8]) -> Result<CrdaConfig, String> {
                 });
             }
             ["mode", ..] => {
-                let pair = open
-                    .as_mut()
-                    .ok_or_else(|| fail("mode before any pair".into()))?;
+                let pair = open.as_mut().ok_or_else(|| {
+                    fail("mode before any pair; put the mode after its pair".into())
+                })?;
                 if pair.mode.is_some() {
-                    return Err(fail("the pair's mode is repeated".into()));
+                    return Err(fail("the pair's mode is repeated; give it once".into()));
                 }
                 pair.mode = Some(mode_line(&fields).map_err(fail)?);
             }
             ["approach", ..] => {
-                let pair = open
-                    .as_mut()
-                    .ok_or_else(|| fail("approach before any pair".into()))?;
+                let pair = open.as_mut().ok_or_else(|| {
+                    fail("approach before any pair; put the approach after its pair".into())
+                })?;
                 let spec = approach_line(&fields).map_err(fail)?;
                 let repeated = config
                     .pairs()
@@ -310,13 +310,13 @@ pub fn parse_config(bytes: &[u8]) -> Result<CrdaConfig, String> {
                     .any(|a| a.name == spec.name);
                 if repeated {
                     return Err(fail(format!(
-                        "approach {} is repeated",
+                        "approach {} is repeated; name each approach once",
                         name_text(&spec.name)
                     )));
                 }
                 match pair.approaches.iter_mut().find(|slot| slot.is_none()) {
                     Some(slot) => *slot = Some(spec),
-                    None => return Err(fail("the pair has a third approach".into())),
+                    None => return Err(fail("the pair has a third approach; name two".into())),
                 }
             }
             _ => {
@@ -332,7 +332,7 @@ pub fn parse_config(bytes: &[u8]) -> Result<CrdaConfig, String> {
         push(&mut config, done.close()?)?;
     }
     if config.count == 0 {
-        return Err("crda config names no pair".into());
+        return Err("crda config names no pair; add a pair and start again".into());
     }
     Ok(config)
 }
@@ -660,7 +660,7 @@ fn geometry(index: usize, pair: &PairSpec) -> Result<PairGeometry, String> {
         let reach = distance(local) + f64::from(spec.length_m) + f64::from(spec.half_width_m);
         if reach > EXTENT_M {
             return Err(format!(
-                "{} reaches {reach} m from the pair's midpoint, past the plane's {EXTENT_M} m",
+                "{} reaches {reach} m from the pair's midpoint, past the plane's {EXTENT_M} m; shorten or move the approach",
                 label(spec)
             ));
         }
@@ -717,7 +717,7 @@ impl CrdaSession {
             Ok(())
         } else {
             Err(format!(
-                "crda config {} is not the one the log was written under, {}",
+                "crda config {} is not the one the log was written under, {}; start with the config the log was written under",
                 oa_sha256::to_hex(&self.sha256),
                 oa_sha256::to_hex(logged)
             ))

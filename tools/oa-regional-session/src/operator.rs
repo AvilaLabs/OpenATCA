@@ -212,6 +212,9 @@ pub struct NativeConsoleConfig<'a> {
     pub idle_limit_seconds: u64,
 }
 
+const MISSING_OPTION: &str = "missing option; give the option a value and start again";
+const ARGUMENT_OVERFLOW: &str = "argument index overflow; REPORT TO TECHNICIAN";
+
 /// Parse the minimal explicit console CLI. Exactly one model and one operating mode are required.
 pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut input, mut output) = (None, None);
@@ -231,9 +234,9 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let mut scalar_sha256 = false;
     let mut index = 0usize;
     while index < args.len() {
-        let key = args.get(index).ok_or("missing option")?.as_str();
+        let key = args.get(index).ok_or(MISSING_OPTION)?.as_str();
         let value = |i: &mut usize| -> Result<&str, String> {
-            *i = i.checked_add(1).ok_or("argument index overflow")?;
+            *i = i.checked_add(1).ok_or(ARGUMENT_OVERFLOW)?;
             args.get(*i)
                 .map(String::as_str)
                 .ok_or_else(|| format!("{key} requires a value"))
@@ -297,7 +300,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
                 scope = Some(parse_scope_size(value(&mut index)?)?)
             }
             "--idle" => idle = parse_idle(value(&mut index)?)?,
-            _ => return Err(format!("unknown, duplicated or misplaced option: {key}")),
+            _ => return Err(format!("unknown, duplicated or misplaced option: {key}; correct the option and start again")),
         }
         index += 1;
     }
@@ -410,17 +413,22 @@ pub fn console_scope_size(
     native: (u32, u32),
 ) -> Result<(u32, u32), String> {
     if native.0 < MIN_SCOPE_SIZE.0 || native.1 < MIN_SCOPE_SIZE.1 {
-        return Err("selected KMS mode is smaller than the 800x600 minimum scope".into());
+        return Err("selected KMS mode is smaller than the 800x600 minimum scope; choose a larger display mode".into());
     }
     let own = (native.0.min(MAX_SCOPE_SIDE), native.1.min(MAX_SCOPE_SIDE));
     let Some(want) = requested else {
         return Ok(own);
     };
     if want.0 < MIN_SCOPE_SIZE.0 || want.1 < MIN_SCOPE_SIZE.1 {
-        return Err("requested scope size is smaller than the 800x600 minimum".into());
+        return Err(
+            "requested scope size is smaller than the 800x600 minimum; give 800x600 or larger"
+                .into(),
+        );
     }
     if want.0 > own.0 || want.1 > own.1 {
-        return Err("requested scope size is larger than the display".into());
+        return Err(
+            "requested scope size is larger than the display; give a smaller --scope-size".into(),
+        );
     }
     Ok(want)
 }
@@ -617,11 +625,11 @@ pub(crate) fn ctl_row_text(command: CtlCommand, off_scope: bool) -> String {
 /// Parse and cap a script before opening any device or output path.
 pub fn parse_actions(bytes: &[u8]) -> Result<Vec<Action>, String> {
     if bytes.len() > MAX_SCRIPT_BYTES {
-        return Err("script exceeds 64 KiB".into());
+        return Err("script exceeds 64 KiB; shorten the script".into());
     }
     let text = std::str::from_utf8(bytes).map_err(|e| {
         format!(
-            "script line {} is not UTF-8",
+            "script line {} is not UTF-8; correct the script and start again",
             crate::input::utf8_error_line(bytes, &e)
         )
     })?;
@@ -631,12 +639,12 @@ pub fn parse_actions(bytes: &[u8]) -> Result<Vec<Action>, String> {
             continue;
         }
         if actions.len() >= MAX_SCRIPT_ACTIONS {
-            return Err("script exceeds 4096 actions".into());
+            return Err("script exceeds 4096 actions; shorten the script".into());
         }
         actions.push(parse_action(line)?);
     }
     if actions.is_empty() {
-        return Err("script contains no actions".into());
+        return Err("script contains no actions; put at least one action in it".into());
     }
     if actions
         .iter()
@@ -675,12 +683,12 @@ fn parse_recording_with(
     mut aside: Option<&mut SetAsideRows>,
 ) -> Result<Vec<RecordedBatch>, String> {
     if bytes.len() > MAX_RECORDING_BYTES {
-        return Err("recording exceeds 16 MiB".into());
+        return Err("recording exceeds 16 MiB; use a shorter recording".into());
     }
     let bytes = crate::input::set_aside_non_utf8(bytes);
     let text = std::str::from_utf8(&bytes).map_err(|_| "recording is not UTF-8")?;
     if text.lines().next() != Some("OA-RS\t1") {
-        return Err("expected OA-RS header".into());
+        return Err("expected OA-RS header; check that the file is a recording".into());
     }
     let mut cursor = session_cursor_new();
     let mut pending: Vec<RecordedEvent> = Vec::with_capacity(crate::MAX_EVENTS_PER_RECEIPT);
@@ -691,18 +699,24 @@ fn parse_recording_with(
             continue;
         }
         if line.len() > MAX_EVENT_LINE_BYTES && aside.is_none() {
-            return Err("recording event row exceeds input line limit".into());
+            return Err(
+                "recording event row exceeds input line limit; REPORT TO TECHNICIAN".into(),
+            );
         }
-        ordinal = ordinal.checked_add(1).ok_or("recording ordinal overflow")?;
+        ordinal = ordinal
+            .checked_add(1)
+            .ok_or("recording ordinal overflow; REPORT TO TECHNICIAN")?;
         if ordinal > crate::MAX_SESSION_EVENTS as u64 {
-            return Err("recording exceeds 100,000 normalized events".into());
+            return Err(
+                "recording exceeds 100,000 normalized events; use a shorter recording".into(),
+            );
         }
         let event = match crate::parse_event_line(line) {
             Ok(event) => event,
             Err(
                 kind @ (crate::input::InputError::SealedTimestamp
                 | crate::input::InputError::SourceAfterReceipt),
-            ) => return Err(format!("input: {kind:?}")),
+            ) => return Err(format!("input: {kind:?}; REPORT TO TECHNICIAN")),
             Err(kind) => match aside.as_deref_mut() {
                 Some(aside) => {
                     if aside.rows.len() < crate::runtime::MAX_REJECTED_ROWS {
@@ -716,7 +730,7 @@ fn parse_recording_with(
                     ordinal -= 1;
                     continue;
                 }
-                None => return Err(format!("input: {kind:?}")),
+                None => return Err(format!("input: {kind:?}; REPORT TO TECHNICIAN")),
             },
         };
         let recorded = RecordedEvent {
@@ -744,7 +758,9 @@ fn parse_recording_with(
         });
     }
     if batches.is_empty() {
-        return Err("recording contains no receipt groups".into());
+        return Err(
+            "recording contains no receipt groups; use a recording that holds receipts".into(),
+        );
     }
     Ok(batches)
 }
@@ -772,10 +788,13 @@ pub fn prepare_batch(
     journal: &mut OperatorJournal,
 ) -> Result<ReceiptBatch, String> {
     if recorded.events.len().saturating_add(commands.len()) > crate::MAX_EVENTS_PER_RECEIPT {
-        return Err("receipt batch plus queued local commands exceeds 256 events".into());
+        return Err(
+            "receipt batch plus queued local commands exceeds 256 events; REPORT TO TECHNICIAN"
+                .into(),
+        );
     }
     if commands.len() > MAX_OPERATOR_QUEUE {
-        return Err("local command queue exceeds eight".into());
+        return Err("local command queue exceeds eight; REPORT TO TECHNICIAN".into());
     }
     let mut staged: Vec<(Option<RecordedEvent>, Option<PendingCommand>)> =
         Vec::with_capacity(recorded.events.len() + commands.len());
@@ -824,11 +843,15 @@ pub fn prepare_batch(
                 command.ordinal,
             )
         } else {
-            return Err("empty staged event".into());
+            return Err("empty staged event; REPORT TO TECHNICIAN".into());
         };
         let ix = source_ix(event.source);
-        let slot = next_sequence.get_mut(ix).ok_or("source category index")?;
-        *slot = slot.checked_add(1).ok_or("source sequence overflow")?;
+        let slot = next_sequence
+            .get_mut(ix)
+            .ok_or("source category index; REPORT TO TECHNICIAN")?;
+        *slot = slot
+            .checked_add(1)
+            .ok_or("source sequence overflow; REPORT TO TECHNICIAN")?;
         let assigned = *slot;
         if original.is_some() {
             if assigned != original_sequence {
@@ -881,10 +904,10 @@ pub fn operator_journal_push(journal: &mut OperatorJournal, row: String) -> Resu
         .bytes
         .len()
         .checked_add(row.len())
-        .ok_or("operator journal size overflow")?;
+        .ok_or("operator journal size overflow; REPORT TO TECHNICIAN")?;
     if next > MAX_OPERATOR_JOURNAL_BYTES {
         journal.refused = journal.refused.saturating_add(1);
-        return Err("operator journal exceeds 16 MiB".into());
+        return Err("operator journal exceeds 16 MiB; QUIT and start a new session".into());
     }
     journal.bytes.extend_from_slice(row.as_bytes());
     Ok(())
@@ -910,14 +933,18 @@ pub fn selected_target(
     view_sequence: u32,
 ) -> Result<SelectedTarget, String> {
     if views.len() > crate::flight::MAX_DRIVER_FLIGHTS {
-        return Err("selection view exceeds the 32-flight work budget".into());
+        return Err(
+            "selection view exceeds the 32-flight work budget; REPORT TO TECHNICIAN".into(),
+        );
     }
     let mut matching = views.iter().filter(|view| view.address == address);
     let view = *matching
         .next()
-        .ok_or("selection address is not in the current controller view")?;
+        .ok_or("selection address is not in the current controller view; check the id")?;
     if matching.next().is_some() {
-        return Err("selection address is duplicated in the current view".into());
+        return Err(
+            "selection address is duplicated in the current view; REPORT TO TECHNICIAN".into(),
+        );
     }
     if view.address == 0
         || view.identity_claims != 1
@@ -925,7 +952,7 @@ pub fn selected_target(
         || view.generation == 0
     {
         return Err(
-            "selection requires one positively bound full identity and current generation".into(),
+            "selection requires one positively bound full identity and current generation; SELECT a bound flight".into(),
         );
     }
     Ok(SelectedTarget {
@@ -1282,7 +1309,10 @@ impl SessionRunner {
             }
             Evidence::Control(digest) => Ok(Digest::Now(digest)),
             Evidence::Refused(reason) => Err(reason),
-            other => Err(format!("unexpected evidence {}", other.line())),
+            other => Err(format!(
+                "unexpected evidence {}; REPORT TO TECHNICIAN",
+                other.line()
+            )),
         })
     }
 
@@ -1303,7 +1333,7 @@ impl SessionRunner {
                     .bytes()
                     .zip(other.bytes())
                     .position(|(a, b)| a != b)
-                    .ok_or("a journal row has no place for its digest")?;
+                    .ok_or("a journal row has no place for its digest; REPORT TO TECHNICIAN")?;
                 let before = self.journal.bytes.len();
                 keep(self, held)?;
                 if self.journal.bytes.len() > before {
@@ -1330,7 +1360,10 @@ impl SessionRunner {
         Ok(match self.input(input)?.evidence {
             Evidence::Control(digest) => Ok(digest),
             Evidence::Refused(reason) => Err(reason),
-            other => Err(format!("unexpected evidence {}", other.line())),
+            other => Err(format!(
+                "unexpected evidence {}; REPORT TO TECHNICIAN",
+                other.line()
+            )),
         })
     }
 
@@ -1403,9 +1436,9 @@ impl SessionRunner {
     /// Why a QUIT typed now cannot end the session, if it cannot.
     fn quit_blocker(&self) -> Option<&'static str> {
         if !self.queue.is_empty() {
-            Some("QUIT with queued local commands is unresolved")
+            Some("QUIT with queued local commands is unresolved; enter NEXT first")
         } else if self.input_loss_unresolved {
-            Some("QUIT before evdev resynchronization is incomplete")
+            Some("QUIT before evdev resynchronization is incomplete; REPORT TO TECHNICIAN")
         } else {
             None
         }
@@ -1507,7 +1540,7 @@ impl SessionRunner {
         self.next_action = self
             .next_action
             .checked_add(1)
-            .ok_or("operator action ordinal overflow")?;
+            .ok_or("operator action ordinal overflow; REPORT TO TECHNICIAN")?;
         let ordinal = self.next_action;
         let cutoff = self
             .current_frame
@@ -1600,7 +1633,7 @@ impl SessionRunner {
 
     fn advance(&mut self, ordinal: u64) -> Result<(), String> {
         let Some(recorded) = self.batches.get(self.next_batch).cloned() else {
-            self.refusal(ordinal, "no recorded receipt group remains")?;
+            self.refusal(ordinal, "no recorded receipt group remains; enter QUIT")?;
             return Ok(());
         };
         if matches!(
@@ -1621,7 +1654,7 @@ impl SessionRunner {
             for command in &refused_commands {
                 self.refusal(
                     command.ordinal,
-                    "queued command refused: receipt batch full",
+                    "queued command refused: receipt batch full; enter the command again",
                 )?;
             }
             Vec::new()
@@ -1664,7 +1697,10 @@ impl SessionRunner {
         self.watch_fill(frame.surveillance.msaw_markers);
         self.selected = None; // Every command requires selection against the newest view sequence.
         if frame.controller_dispatches.len() > crate::MAX_EVENTS_PER_RECEIPT {
-            return Err("command outcome presentation exceeds receipt work budget".into());
+            return Err(
+                "command outcome presentation exceeds receipt work budget; REPORT TO TECHNICIAN"
+                    .into(),
+            );
         }
         self.note_results(
             &queued,
@@ -1692,7 +1728,7 @@ impl SessionRunner {
                 .count();
             let refused = (frame.controller_dispatches.len() - accepted)
                 .checked_add(batch_full_refused)
-                .ok_or("command refusal count overflow")?;
+                .ok_or("command refusal count overflow; REPORT TO TECHNICIAN")?;
             format!("COMMANDS ACCEPTED {accepted} REFUSED {refused}; SELECT AGAIN")
         };
         let selection_note = self.with_results(selection_note);
@@ -1758,21 +1794,30 @@ impl SessionRunner {
             AlertControlCommand, AlertControlKind, AlertControlRequest, CA_SUPPRESS_NS,
         };
         let Some(frame) = &self.current_frame else {
-            return self.refusal(ordinal, "CA control requires a completed current frame");
+            return self.refusal(
+                ordinal,
+                "CA control requires a completed current frame; enter NEXT",
+            );
         };
         let Some(unit) = self.actor else {
-            return self.refusal(ordinal, "CA control requires an ACTOR");
+            return self.refusal(
+                ordinal,
+                "CA control requires an ACTOR; enter ACTOR 1 or ACTOR 2",
+            );
         };
         let time_ns =
             u64::try_from(frame.surveillance.time_ns).map_err(|_| "negative frame time")?;
         let view_sequence = u32::try_from(frame.sequence).map_err(|_| "view sequence overflow")?;
         let (request, text) = if let Some(other) = other {
             let Some(selected) = self.selected else {
-                return self.refusal(ordinal, "CA_SUPPRESS requires a selected flight");
+                return self.refusal(
+                    ordinal,
+                    "CA_SUPPRESS requires a selected flight; SELECT one",
+                );
             };
             let first = selected.identity.aircraft_address;
             if selected_target(&frame.controller_views, other, view_sequence).is_err() {
-                return self.refusal(ordinal, "CA_SUPPRESS: unknown flight");
+                return self.refusal(ordinal, "CA_SUPPRESS: unknown flight; check the id");
             }
             (
                 AlertControlRequest::PairSuppress {
@@ -1810,7 +1855,10 @@ impl SessionRunner {
         stamp: ClockStamp,
     ) -> Result<(), String> {
         let Some(frame) = &self.current_frame else {
-            return self.refusal(ordinal, "CA control requires a completed current frame");
+            return self.refusal(
+                ordinal,
+                "CA control requires a completed current frame; enter NEXT",
+            );
         };
         let time_ns =
             u64::try_from(frame.surveillance.time_ns).map_err(|_| "negative frame time")?;
@@ -1834,7 +1882,10 @@ impl SessionRunner {
     ) -> Result<(), String> {
         let applied = self.input(&LogInput::AlertControl(command))?;
         let Outcome::AlertControl(outcome) = applied.outcome else {
-            return Err(format!("unexpected evidence {}", applied.evidence.line()));
+            return Err(format!(
+                "unexpected evidence {}; REPORT TO TECHNICIAN",
+                applied.evidence.line()
+            ));
         };
         let line = match *outcome {
             Ok(receipt) => format!(
@@ -1860,8 +1911,10 @@ impl SessionRunner {
         let frame = self
             .current_frame
             .as_ref()
-            .ok_or("HOLD requires a completed current frame")?;
-        let selected = self.selected.ok_or("HOLD requires a selected flight")?;
+            .ok_or("HOLD requires a completed current frame; enter NEXT")?;
+        let selected = self
+            .selected
+            .ok_or("HOLD requires a selected flight; SELECT one")?;
         let view_sequence = u32::try_from(frame.sequence).map_err(|_| "view sequence overflow")?;
         let current = selected_target(
             &frame.controller_views,
@@ -1870,7 +1923,10 @@ impl SessionRunner {
         )
         .map_err(|reason| format!("HOLD selection is not current: {reason}"))?;
         if current.identity != selected.identity {
-            return Err("HOLD selection is not the flight now at that address".into());
+            return Err(
+                "HOLD selection is not the flight now at that address; SELECT the flight again"
+                    .into(),
+            );
         }
         Ok(oa_flight::key_gufi(u128::from_be_bytes(
             current.identity.gufi,
@@ -1888,7 +1944,10 @@ impl SessionRunner {
     ) -> Result<(), String> {
         use crate::hold_console::HoldAction;
         let Some(frame) = &self.current_frame else {
-            return self.refusal(ordinal, "HOLD requires a completed current frame");
+            return self.refusal(
+                ordinal,
+                "HOLD requires a completed current frame; enter NEXT",
+            );
         };
         let now_ns = frame.surveillance.time_ns;
         match action {
@@ -1897,7 +1956,7 @@ impl SessionRunner {
             _ => {}
         }
         let Some(unit) = self.actor else {
-            return self.refusal(ordinal, "HOLD requires an ACTOR");
+            return self.refusal(ordinal, "HOLD requires an ACTOR; enter ACTOR 1 or ACTOR 2");
         };
         let key = match self.selected_flight_key() {
             Ok(key) => key,
@@ -1910,7 +1969,10 @@ impl SessionRunner {
         let text = hold_label(&command.request);
         let applied = self.input(&LogInput::Hold(command))?;
         let Outcome::Hold(outcome) = applied.outcome else {
-            return Err(format!("unexpected evidence {}", applied.evidence.line()));
+            return Err(format!(
+                "unexpected evidence {}; REPORT TO TECHNICIAN",
+                applied.evidence.line()
+            ));
         };
         let line = match *outcome {
             Ok(receipt) => format!(
@@ -1976,7 +2038,7 @@ impl SessionRunner {
             HoldAction::NoEfc => HoldRequest::WithdrawEfc { flight, version },
             HoldAction::Cancel => HoldRequest::Cancel { flight, version },
             HoldAction::List | HoldAction::Stack(_) => {
-                return Err("a list is not an entry".into());
+                return Err("a list is not an entry; REPORT TO TECHNICIAN".into());
             }
         };
         Ok(HoldCommand {
@@ -1995,7 +2057,10 @@ impl SessionRunner {
                 let head = list.row().unwrap_or_else(|| "HOLDS 0".to_owned());
                 self.show_hold_lines(&head, &list.lines, "HOLDLIST", ordinal, stamp)
             }
-            Err(reason) => self.refusal(ordinal, &format!("HOLD LIST NOT SHOWN: {reason}")),
+            Err(reason) => self.refusal(
+                ordinal,
+                &format!("HOLD LIST NOT SHOWN: {}", with_next_action(&reason)),
+            ),
         }
     }
 
@@ -2011,7 +2076,10 @@ impl SessionRunner {
                 let head = format!("HOLDS {} {}", crate::holds::fix_text(fix), lines.len());
                 self.show_hold_lines(&head, &lines, "HOLDSTACK", ordinal, stamp)
             }
-            Err(reason) => self.refusal(ordinal, &format!("HOLD LIST NOT SHOWN: {reason}")),
+            Err(reason) => self.refusal(
+                ordinal,
+                &format!("HOLD LIST NOT SHOWN: {}", with_next_action(&reason)),
+            ),
         }
     }
 
@@ -2064,7 +2132,9 @@ impl SessionRunner {
         };
         match self.input(&LogInput::SignIn(command))?.outcome {
             Outcome::SignIn(outcome) => outcome.map(|_| ()).map_err(|refusal| refusal.reason),
-            _ => Err("unexpected evidence for the controller registry".into()),
+            _ => {
+                Err("unexpected evidence for the controller registry; REPORT TO TECHNICIAN".into())
+            }
         }
     }
 
@@ -2086,7 +2156,10 @@ impl SessionRunner {
             return self.relief_page(unit, page, ordinal, stamp);
         }
         let Some(frame) = &self.current_frame else {
-            return self.refusal(ordinal, "SIGNIN requires a completed current frame");
+            return self.refusal(
+                ordinal,
+                "SIGNIN requires a completed current frame; enter NEXT",
+            );
         };
         let now_ns = frame.surveillance.time_ns;
         let Some(console) = self.signin.as_ref() else {
@@ -2304,12 +2377,15 @@ impl SessionRunner {
         use crate::liveview::ViewCommand;
         let kind = action.kind;
         let Some(unit) = self.actor else {
-            return self.refusal(ordinal, &format!("{kind} requires an ACTOR"));
+            return self.refusal(
+                ordinal,
+                &format!("{kind} requires an ACTOR; enter ACTOR 1 or ACTOR 2"),
+            );
         };
         let Some(frame) = &self.current_frame else {
             return self.refusal(
                 ordinal,
-                &format!("{kind} requires a completed current frame"),
+                &format!("{kind} requires a completed current frame; enter NEXT"),
             );
         };
         let command = ViewCommand {
@@ -2345,10 +2421,13 @@ impl SessionRunner {
         stamp: ClockStamp,
     ) -> Result<(), String> {
         let Some(unit) = self.actor else {
-            return self.refusal(ordinal, "SUA requires an ACTOR");
+            return self.refusal(ordinal, "SUA requires an ACTOR; enter ACTOR 1 or ACTOR 2");
         };
         let Some(frame) = &self.current_frame else {
-            return self.refusal(ordinal, "SUA requires a completed current frame");
+            return self.refusal(
+                ordinal,
+                "SUA requires a completed current frame; enter NEXT",
+            );
         };
         let command = crate::sua::SuaCommand {
             principal: u64::from(unit),
@@ -2419,7 +2498,7 @@ impl SessionRunner {
             (Some(position), Some(false)) => {
                 self.log_scope(unit, None);
                 return format!(
-                    " | NOT A SECTOR POSITION: {} is not a position in the sector config",
+                    " | NOT A SECTOR POSITION: {} is not a position in the sector config; use a position the config names",
                     crate::sectors::name_text(&position)
                 );
             }
@@ -2441,7 +2520,7 @@ impl SessionRunner {
         };
         match self.input(&LogInput::Sector(command))?.outcome {
             Outcome::Sector(outcome) => outcome.map(|_| ()).map_err(|refusal| refusal.reason),
-            _ => Err("unexpected evidence for the sector config".into()),
+            _ => Err("unexpected evidence for the sector config; REPORT TO TECHNICIAN".into()),
         }
     }
 
@@ -2492,7 +2571,10 @@ impl SessionRunner {
         use crate::sector_console::SectorAction;
         use crate::sectors::{SectorCommand, SectorRequest};
         let Some(frame) = &self.current_frame else {
-            return self.refusal(ordinal, "SECTORS requires a completed current frame");
+            return self.refusal(
+                ordinal,
+                "SECTORS requires a completed current frame; enter NEXT",
+            );
         };
         let now_ns = frame.surveillance.time_ns;
         let version = crate::runtime::regional_sector_version(&self.runtime);
@@ -2517,7 +2599,10 @@ impl SessionRunner {
             SectorAction::Undo => ("SECTORS UNDO", SectorRequest::Undo { version }),
         };
         let Some(unit) = self.actor else {
-            return self.refusal(ordinal, "SECTORS requires an ACTOR");
+            return self.refusal(
+                ordinal,
+                "SECTORS requires an ACTOR; enter ACTOR 1 or ACTOR 2",
+            );
         };
         let command = SectorCommand {
             principal: u64::from(unit),
@@ -2585,7 +2670,10 @@ impl SessionRunner {
 
     fn select(&mut self, address: u32, ordinal: u64) -> Result<(), String> {
         let Some(frame) = &self.current_frame else {
-            return self.refusal(ordinal, "SELECT requires a completed current frame");
+            return self.refusal(
+                ordinal,
+                "SELECT requires a completed current frame; enter NEXT",
+            );
         };
         let view_sequence = u32::try_from(frame.sequence).map_err(|_| "view sequence overflow")?;
         let selected = match selected_target(&frame.controller_views, address, view_sequence) {
@@ -2676,7 +2764,10 @@ impl SessionRunner {
             return Ok(None);
         };
         if self.queue.len() >= MAX_OPERATOR_QUEUE {
-            self.refusal(ordinal, "NOT SENDABLE: local command queue is full (8)")?;
+            self.refusal(
+                ordinal,
+                "NOT SENDABLE: local command queue is full (8); enter NEXT to send them",
+            )?;
             return Ok(None);
         }
         let current_matches = self.current_frame.as_ref().is_some_and(|frame| {
@@ -2720,7 +2811,10 @@ impl SessionRunner {
         ) {
             Ok(text) => Ok(Some(text)),
             Err(reason) => {
-                self.refusal(ordinal, &format!("NOT SENDABLE: {reason}"))?;
+                self.refusal(
+                    ordinal,
+                    &format!("NOT SENDABLE: {}", with_next_action(&reason)),
+                )?;
                 Ok(None)
             }
         }
@@ -2816,14 +2910,14 @@ impl SessionRunner {
             now_micros: micros(stamp),
         };
         let Outcome::Confirm(confirmed) = self.input(&confirm)?.outcome else {
-            return Err("take confirmation returned no result".into());
+            return Err("take confirmation returned no result; REPORT TO TECHNICIAN".into());
         };
         match confirmed {
-            TakeConfirm::NoPending => self.refusal(ordinal, "NO TAKE PENDING"),
+            TakeConfirm::NoPending => self.refusal(ordinal, "NO TAKE PENDING; enter HO_TAKE first"),
             TakeConfirm::Expired(take) => self.take_expired(take, ordinal, stamp),
             TakeConfirm::Confirmed(take) => {
                 if !take_matches(self.selected, &take) {
-                    return self.refusal(ordinal, "TAKE REFUSED: SELECTION CHANGED");
+                    return self.refusal(ordinal, "TAKE REFUSED: SELECTION CHANGED; SELECT the flight and enter the take again");
                 }
                 self.queue_checked(Intent::TakeHandoff(take.unit), ordinal, stamp)
             }
@@ -3052,12 +3146,14 @@ impl SessionRunner {
         if self.console_redraws
             >= crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE
         {
-            return Err("console presentation update budget exhausted".into());
+            return Err(
+                "console presentation update budget exhausted; QUIT and start a new session".into(),
+            );
         }
         self.console_redraws = self
             .console_redraws
             .checked_add(1)
-            .ok_or("console redraw counter overflow")?;
+            .ok_or("console redraw counter overflow; REPORT TO TECHNICIAN")?;
         Ok(())
     }
 
@@ -3148,7 +3244,7 @@ impl SessionRunner {
         self.next_action = self
             .next_action
             .checked_add(1)
-            .ok_or("operator action ordinal overflow")?;
+            .ok_or("operator action ordinal overflow; REPORT TO TECHNICIAN")?;
         let ordinal = self.next_action;
         let cutoff = self
             .current_frame
@@ -3284,7 +3380,7 @@ fn init_runner_with_holds(
                         refusal.as_bytes(),
                     )?;
                     return Err(
-                        "issued adaptation startup verification refused; no model activated".into(),
+                        "issued adaptation startup verification refused; no model activated; REPORT TO TECHNICIAN".into(),
                     );
                 }
             };
@@ -3302,7 +3398,7 @@ fn init_runner_with_holds(
                         refusal.as_bytes(),
                     )?;
                     return Err(format!(
-                        "verified adaptation model did not activate; no runtime started: {reason}"
+                        "verified adaptation model did not activate; no runtime started: {reason}; REPORT TO TECHNICIAN"
                     ));
                 }
             };
@@ -3317,7 +3413,7 @@ fn init_runner_with_holds(
                 let refusal =
                     oa_adapt::local_inventory::render_processor_report_tsv("STARTUP", &report);
                 write_processor_report(&output.join("processor-report.tsv"), refusal.as_bytes())?;
-                return Err("issued adaptation startup disk recheck refused; loaded package retained and run not activated".into());
+                return Err("issued adaptation startup disk recheck refused; loaded package retained and run not activated; REPORT TO TECHNICIAN".into());
             }
             let processor_report =
                 oa_adapt::local_inventory::render_processor_report_tsv("STARTUP", &report);
@@ -3343,7 +3439,7 @@ fn init_runner_with_holds(
     if let Some(activation) = local_activation.as_ref() {
         if model_sha != activation.loaded_adaptation_sha256() {
             return Err(
-                "runtime adaptation fingerprint differs from verified startup model".into(),
+                "runtime adaptation fingerprint differs from verified startup model; REPORT TO TECHNICIAN".into(),
             );
         }
     }
@@ -3466,7 +3562,9 @@ fn close_output(
     if let Err(error) = marker_result {
         let _ = fs::remove_file(&marker);
         let _ = directory.sync_all();
-        return Err(format!("could not durably close operated session: {error}"));
+        return Err(format!(
+            "could not durably close operated session: {error}; REPORT TO TECHNICIAN"
+        ));
     }
     Ok(())
 }
@@ -3491,7 +3589,7 @@ fn finish_processor_inventory(runner: &mut SessionRunner) -> Result<(), String> 
             runner.processor_report.as_bytes(),
         )?;
         if report.status != oa_adapt::local_inventory::LocalInventoryStatus::Match {
-            return Err("issued adaptation on-demand verification found a mismatch; loaded model was retained and no completion marker was written".into());
+            return Err("issued adaptation on-demand verification found a mismatch; loaded model was retained and no completion marker was written; REPORT TO TECHNICIAN".into());
         }
     }
     Ok(())
@@ -3499,7 +3597,7 @@ fn finish_processor_inventory(runner: &mut SessionRunner) -> Result<(), String> 
 
 fn write_processor_report(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > MAX_PROCESSOR_REPORT_BYTES {
-        return Err("processor report exceeds 1 MiB bound".into());
+        return Err("processor report exceeds 1 MiB bound; REPORT TO TECHNICIAN".into());
     }
     write_new(path, bytes)
 }
@@ -3702,13 +3800,15 @@ pub fn run_script_session_with_files(
             }
         }
         if runner.current_frame.is_none() {
-            return Err("operated session completed no frame".into());
+            return Err("operated session completed no frame; REPORT TO TECHNICIAN".into());
         }
         if !runner.queue.is_empty() {
-            return Err("operated session ends with queued commands".into());
+            return Err("operated session ends with queued commands; enter NEXT first".into());
         }
         if runner.input_loss_unresolved {
-            return Err("operated session ends with unresolved input loss".into());
+            return Err(
+                "operated session ends with unresolved input loss; REPORT TO TECHNICIAN".into(),
+            );
         }
         Ok(())
     })();
@@ -3736,46 +3836,56 @@ pub(crate) fn centre_into_native(
     height: u32,
 ) -> Result<(), String> {
     let (scope_width, scope_height) = scope;
-    let row_bytes = usize::try_from(scope_width.checked_mul(4).ok_or("frame row overflow")?)
-        .map_err(|_| "frame row width")?;
-    let dst_stride = usize::try_from(width.checked_mul(4).ok_or("native row overflow")?)
-        .map_err(|_| "native row width")?;
+    let row_bytes = usize::try_from(
+        scope_width
+            .checked_mul(4)
+            .ok_or("frame row overflow; REPORT TO TECHNICIAN")?,
+    )
+    .map_err(|_| "frame row width")?;
+    let dst_stride = usize::try_from(
+        width
+            .checked_mul(4)
+            .ok_or("native row overflow; REPORT TO TECHNICIAN")?,
+    )
+    .map_err(|_| "native row width")?;
     let rows = usize::try_from(scope_height).map_err(|_| "frame height")?;
-    let expected = row_bytes.checked_mul(rows).ok_or("source frame overflow")?;
+    let expected = row_bytes
+        .checked_mul(rows)
+        .ok_or("source frame overflow; REPORT TO TECHNICIAN")?;
     if pixels.len() != expected {
-        return Err("regional pixel buffer has unexpected size".into());
+        return Err("regional pixel buffer has unexpected size; REPORT TO TECHNICIAN".into());
     }
     buffer.fill(0);
     let x = usize::try_from(
         width
             .checked_sub(scope_width)
-            .ok_or("native frame narrower than the regional frame")?
+            .ok_or("native frame narrower than the regional frame; choose a larger display mode")?
             / 2,
     )
     .map_err(|_| "native x offset")?
     .checked_mul(4)
-    .ok_or("native x byte offset overflow")?;
+    .ok_or("native x byte offset overflow; REPORT TO TECHNICIAN")?;
     let y = usize::try_from(
         height
             .checked_sub(scope_height)
-            .ok_or("native frame shorter than the regional frame")?
+            .ok_or("native frame shorter than the regional frame; choose a larger display mode")?
             / 2,
     )
     .map_err(|_| "native y offset")?;
     for row in 0..rows {
         let src_start = row
             .checked_mul(row_bytes)
-            .ok_or("source row offset overflow")?;
+            .ok_or("source row offset overflow; REPORT TO TECHNICIAN")?;
         let dst_start = (y + row)
             .checked_mul(dst_stride)
             .and_then(|v| v.checked_add(x))
-            .ok_or("native row offset overflow")?;
+            .ok_or("native row offset overflow; REPORT TO TECHNICIAN")?;
         let src = pixels
             .get(src_start..src_start + row_bytes)
-            .ok_or("source row outside frame")?;
+            .ok_or("source row outside frame; REPORT TO TECHNICIAN")?;
         let dst = buffer
             .get_mut(dst_start..dst_start + row_bytes)
-            .ok_or("native row outside buffer")?;
+            .ok_or("native row outside buffer; REPORT TO TECHNICIAN")?;
         dst.copy_from_slice(src);
     }
     Ok(())
@@ -3859,6 +3969,16 @@ fn key_ascii(event: oa_display_present::InputEvent, shifted: bool) -> Option<cha
 }
 
 /// True when the confirming entry still has the flight and generation the take was armed on.
+/// A library's reason as the console row gives it: one that has a next action of its own (after a
+/// semicolon) as it is, any other sent to the technician (OA-REG-102).
+fn with_next_action(reason: &str) -> String {
+    if reason.contains("; ") {
+        reason.to_owned()
+    } else {
+        format!("{reason}; REPORT TO TECHNICIAN")
+    }
+}
+
 fn take_matches(selected: Option<SelectedTarget>, take: &PendingTake) -> bool {
     selected.is_some_and(|selected| {
         selected.identity == take.identity && selected.view.generation == take.generation
@@ -4031,14 +4151,14 @@ pub fn run_device_session_with_files(
             width
                 .checked_mul(4)
                 .and_then(|stride| stride.checked_mul(height))
-                .ok_or("native buffer size overflow")?,
+                .ok_or("native buffer size overflow; REPORT TO TECHNICIAN")?,
         )
         .map_err(|_| "native buffer size width")?;
         if bytes == 0
             || bytes > MAX_NATIVE_BUFFER_BYTES
             || bytes > oa_display_present::MAX_FRAME_BYTES
         {
-            return Err("selected KMS mode exceeds the bounded native frame buffer".into());
+            return Err("selected KMS mode exceeds the bounded native frame buffer; choose a smaller display mode".into());
         }
         let mut pixels = vec![0u8; bytes];
         display.start().map_err(|e| format!("KMS start: {e:?}"))?;
@@ -4059,16 +4179,16 @@ pub fn run_device_session_with_files(
                 if native_polls.exhausted()
                     || start.elapsed().as_secs() >= MAX_NATIVE_SESSION_SECONDS
                 {
-                    return Err("native console session work or duration budget exhausted".into());
+                    return Err("native console session work or duration budget exhausted; start the console again".into());
                 }
                 if last_input.elapsed().as_secs() >= idle_limit_seconds {
-                    return Err("native console idle limit reached".into());
+                    return Err("native console idle limit reached; start the console again".into());
                 }
                 display
                     .service_vt(first_vt_wait_ms(display.lifecycle()))
                     .map_err(|e| format!("VT service: {e:?}"))?;
                 if display.must_terminate_owner() {
-                    return Err("KMS owner must terminate after a faulted VT transition".into());
+                    return Err("KMS owner must terminate after a faulted VT transition; REPORT TO TECHNICIAN".into());
                 }
                 let active = device_actions_enabled(display.lifecycle());
                 if !active {
@@ -4105,13 +4225,15 @@ pub fn run_device_session_with_files(
                     }
                     match evdev.read_record(25) {
                         Ok(_) => {
-                            inactive_discarded = inactive_discarded
-                                .checked_add(1)
-                                .ok_or("inactive input discard counter overflow")?
+                            inactive_discarded = inactive_discarded.checked_add(1).ok_or(
+                                "inactive input discard counter overflow; REPORT TO TECHNICIAN",
+                            )?
                         }
                         Err(error) if is_idle_input_timeout(&error) => {}
                         Err(error) => {
-                            return Err(format!("evdev input while VT inactive: {error:?}"))
+                            return Err(format!(
+                                "evdev input while VT inactive: {error:?}; REPORT TO TECHNICIAN"
+                            ))
                         }
                     }
                     continue;
@@ -4149,9 +4271,9 @@ pub fn run_device_session_with_files(
                     .map_err(|e| format!("VT service before input dispatch: {e:?}"))?;
                 if !device_actions_enabled(display.lifecycle()) {
                     if input_poll.is_ok() {
-                        inactive_discarded = inactive_discarded
-                            .checked_add(1)
-                            .ok_or("inactive input discard counter overflow")?;
+                        inactive_discarded = inactive_discarded.checked_add(1).ok_or(
+                            "inactive input discard counter overflow; REPORT TO TECHNICIAN",
+                        )?;
                     }
                     continue;
                 }
@@ -4170,7 +4292,7 @@ pub fn run_device_session_with_files(
                             &format!("{error:?}"),
                             clock_stamp(start)?,
                         )?;
-                        return Err(format!("evdev input lost: {error:?}"));
+                        return Err(format!("evdev input lost: {error:?}; REPORT TO TECHNICIAN"));
                     }
                     Ok(record) => match record.kind {
                         oa_display_present::InputRecordKind::SyncLost => {
@@ -4279,7 +4401,7 @@ pub fn run_device_session_with_files(
                                             } else {
                                                 runner.reject_input(
                                                     &format!(
-                                                        "command line exceeds {limit} ASCII bytes"
+                                                        "command line exceeds {limit} ASCII bytes; shorten the line"
                                                     ),
                                                     clock_stamp(start)?,
                                                 )?;
@@ -4313,13 +4435,18 @@ pub fn run_device_session_with_files(
                 }
             }
             if runner.current_frame.is_none() {
-                return Err("operated session completed no frame".into());
+                return Err("operated session completed no frame; REPORT TO TECHNICIAN".into());
             }
             if !runner.queue.is_empty() {
-                return Err("QUIT with queued local commands is unresolved".into());
+                return Err(
+                    "QUIT with queued local commands is unresolved; enter NEXT first".into(),
+                );
             }
             if runner.input_loss_unresolved {
-                return Err("QUIT before evdev resynchronization is incomplete".into());
+                return Err(
+                    "QUIT before evdev resynchronization is incomplete; REPORT TO TECHNICIAN"
+                        .into(),
+                );
             }
             Ok(())
         })();
@@ -4334,7 +4461,7 @@ pub fn run_device_session_with_files(
         );
         return match close_result {
             Ok(()) => Err(error),
-            Err(close_error) => Err(format!("{error}; KMS cleanup failed ({close_error:?}); dedicated owner process must terminate")),
+            Err(close_error) => Err(format!("{error}; KMS cleanup failed ({close_error:?}); dedicated owner process must terminate; REPORT TO TECHNICIAN")),
         };
     }
     close_result
@@ -4466,7 +4593,7 @@ fn load_model(source: &crate::cli::ModelSource) -> Result<(Model, [u8; 32], &'st
         ),
         crate::cli::ModelSource::IssuedPackage { .. } => {
             return Err(
-                "issued packages must be verified and activated as one runtime source".into(),
+                "issued packages must be verified and activated as one runtime source; REPORT TO TECHNICIAN".into(),
             )
         }
     };
@@ -4504,7 +4631,7 @@ fn save_frame(
     let report = format!("OA_REGIONAL_OPERATED_FRAME\t1\npixels_ppm_sha256\t{}\nrendered_frame_sha256\t{}\n{frame:#?}\n",
         oa_sha256::to_hex(&ppm_hash), oa_sha256::to_hex(&frame.surveillance.frame_sha256));
     if report.len() > MAX_FRAME_REPORT_BYTES {
-        return Err("frame report exceeds 512 KiB".into());
+        return Err("frame report exceeds 512 KiB; REPORT TO TECHNICIAN".into());
     }
     let report_hash = oa_sha256::sha256(report.as_bytes());
     write_new(
@@ -4531,11 +4658,11 @@ mod native_state_tests {
     fn a_script_that_is_not_utf8_is_refused_naming_its_first_bad_line() {
         assert_eq!(
             crate::operator::parse_actions(b"NEXT\nNEXT\n\xFF\n\xC0\xAF\n").err(),
-            Some("script line 3 is not UTF-8".to_owned())
+            Some("script line 3 is not UTF-8; correct the script and start again".to_owned())
         );
         assert_eq!(
             crate::operator::parse_actions(b"NEXT\nQUIT\xE2\x82").err(),
-            Some("script line 2 is not UTF-8".to_owned())
+            Some("script line 2 is not UTF-8; correct the script and start again".to_owned())
         );
     }
 
@@ -5512,7 +5639,10 @@ mod entry_console_tests {
         assert!(at.starts_with("input: "), "{at}");
         for over in [limit + 1, limit + 2] {
             let error = parse_recording(row(over).as_bytes()).unwrap_err();
-            assert_eq!(error, "recording event row exceeds input line limit");
+            assert_eq!(
+                error,
+                "recording event row exceeds input line limit; REPORT TO TECHNICIAN"
+            );
         }
     }
 
@@ -5872,17 +6002,17 @@ mod entry_console_tests {
     fn a_refused_control_command_changes_nothing_and_says_why() {
         let (mut runner, output) = control_runner("ca-control-refused");
         let refusals = [
-            ("CA_GROUP 99 operate 60 ABC101,ABC102 EXERCISE", "alert control principal refused: UnknownPrincipal"),
-            ("CA_GROUP 52 monitor 60 ABC101,ABC102 EXERCISE", "alert control principal refused: RoleDenied"),
-            ("CA_GROUP 0 operate 60 ABC101,ABC102 EXERCISE", "audit principal and timestamp must be positive"),
-            ("CA_GROUP 51 configure 60 ABC101,ABC102 EXERCISE", "the principal's role is Operate, not the Configure claimed"),
-            ("CA_GROUP 53 operate 60 ABC101,ABC102 EXERCISE", "the principal's role is Configure, not the Operate claimed"),
-            ("CA_GROUP 51 operate 121 ABC101,ABC102 EXERCISE", "the duration exceeds the facility maximum suppression"),
+            ("CA_GROUP 99 operate 60 ABC101,ABC102 EXERCISE", "alert control principal refused: UnknownPrincipal; REPORT TO TECHNICIAN"),
+            ("CA_GROUP 52 monitor 60 ABC101,ABC102 EXERCISE", "alert control principal refused: RoleDenied; REPORT TO TECHNICIAN"),
+            ("CA_GROUP 0 operate 60 ABC101,ABC102 EXERCISE", "audit principal and timestamp must be positive; REPORT TO TECHNICIAN"),
+            ("CA_GROUP 51 configure 60 ABC101,ABC102 EXERCISE", "the principal's role is Operate, not the Configure claimed; REPORT TO TECHNICIAN"),
+            ("CA_GROUP 53 operate 60 ABC101,ABC102 EXERCISE", "the principal's role is Configure, not the Operate claimed; REPORT TO TECHNICIAN"),
+            ("CA_GROUP 51 operate 121 ABC101,ABC102 EXERCISE", "the duration exceeds the facility maximum suppression; give a shorter duration"),
             ("CA_GROUP 51 operate 60 ABC101 EXERCISE", "a group needs two to 64 tracks"),
-            ("CA_INHIBIT 53 configure 60 0 60000 30.0,-88.0/42.0,-88.0/42.0,-86.0 EXERCISE", "the area exceeds the facility extent limit"),
-            ("CA_INHIBIT 53 configure 61 0 60000 40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0 EXERCISE", "the duration exceeds the facility maximum"),
-            ("TERRAIN_INHIBIT 53 configure 60 0 60000 40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0 EXERCISE", "facility policy sets no terrain inhibit duration limit"),
-            ("CA_REMOVE 53 configure group 1 NOTHING THERE", "no such control in force"),
+            ("CA_INHIBIT 53 configure 60 0 60000 30.0,-88.0/42.0,-88.0/42.0,-86.0 EXERCISE", "the area exceeds the facility extent limit; give a smaller area"),
+            ("CA_INHIBIT 53 configure 61 0 60000 40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0 EXERCISE", "the duration exceeds the facility maximum; give a shorter duration"),
+            ("TERRAIN_INHIBIT 53 configure 60 0 60000 40.0,-88.0/42.0,-88.0/42.0,-86.0/40.0,-86.0 EXERCISE", "facility policy sets no terrain inhibit duration limit; REPORT TO TECHNICIAN"),
+            ("CA_REMOVE 53 configure group 1 NOTHING THERE", "no such control in force; check the id"),
         ];
         for (n, (line, reason)) in refusals.iter().enumerate() {
             run(&mut runner, 0, line);
@@ -6012,7 +6142,7 @@ mod entry_console_tests {
         );
         assert!(
             last_control(&runner).ends_with(&format!(
-                "REFUSED: control {id} is a pair control, not a group control"
+                "REFUSED: control {id} is a pair control, not a group control; give the control's own kind"
             )),
             "{}",
             last_control(&runner)
@@ -6278,13 +6408,13 @@ mod entry_console_tests {
         assert!(text.contains("REFUSAL\t"));
         assert!(rows(&text, "CONSOLE")
             .iter()
-            .any(|row| row.contains("QUIT with queued local commands is unresolved")));
+            .any(|row| row
+                .contains("QUIT with queued local commands is unresolved; enter NEXT first")));
         runner.queue.clear();
         runner.input_loss_unresolved = true;
         run(&mut runner, 0, "QUIT");
-        assert!(rows(&journal(&runner), "CONSOLE")
-            .iter()
-            .any(|row| row.contains("QUIT before evdev resynchronization is incomplete")));
+        assert!(rows(&journal(&runner), "CONSOLE").iter().any(|row| row
+            .contains("QUIT before evdev resynchronization is incomplete; REPORT TO TECHNICIAN")));
         let _ = fs::remove_dir_all(output);
     }
 
@@ -6538,10 +6668,10 @@ mod entry_console_tests {
         assert!(runner.queue.is_empty());
         run(&mut runner, 15 * SECOND_US, "ENTER");
         assert_eq!(rows(&journal(&runner), "TAKE_EXPIRED").len(), 1);
-        assert!(journal(&runner).contains("TAKE EXPIRED"));
+        assert!(journal(&runner).contains("TAKE EXPIRED: ENTER THE TAKE AGAIN"));
         assert!(runner.queue.is_empty(), "an expired take is never sent");
         run(&mut runner, 16 * SECOND_US, "ENTER");
-        assert!(journal(&runner).contains("NO TAKE PENDING"));
+        assert!(journal(&runner).contains("NO TAKE PENDING; enter HO_TAKE first"));
 
         // A second entry just inside the window sends it; it takes effect at the next frame.
         run(&mut runner, 20 * SECOND_US, "HO_TAKE 2");
@@ -6657,7 +6787,7 @@ mod entry_console_tests {
         assert!(!crate::runtime::regional_take_cancel(&mut runner.runtime));
         run(&mut runner, 16 * SECOND_US, "ENTER");
         assert_eq!(rows(&journal(&runner), "TAKE_EXPIRED").len(), 1);
-        assert!(journal(&runner).contains("NO TAKE PENDING"));
+        assert!(journal(&runner).contains("NO TAKE PENDING; enter HO_TAKE first"));
         let _ = fs::remove_dir_all(output);
     }
 

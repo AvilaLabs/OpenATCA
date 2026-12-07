@@ -406,7 +406,7 @@ fn a_small_run_measures_every_kind_and_sees_every_command_in_the_pixels() {
     assert_eq!(report.samples[2].shown, "RBL SET");
     let load = ScaleLoad::new(config(20, 8, 40).run.load).addresses();
     let pair = format!(
-        "CA_SUPPRESS {:08X} {:08X} REFUSED: no open conflict alert between those tracks",
+        "CA_SUPPRESS {:08X} {:08X} REFUSED: no open conflict alert between those tracks; check the two ids",
         load[0], load[1]
     );
     assert_eq!(report.samples[3].shown, pair);

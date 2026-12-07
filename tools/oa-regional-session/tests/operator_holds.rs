@@ -88,7 +88,7 @@ fn a_controller_enters_amends_lists_and_cancels_a_hold_and_a_replay_agrees() {
         "HOLDS 1 EFC PASSED 0 DUE 0 | ABC101 KUBBS ALT NONE EFC NONE NO EFC",
         "HOLD CANCEL ACCEPTED V4 AUDIT 7",
         "HOLDS 0",
-        "HOLD CANCEL REFUSED: the flight has no hold",
+        "HOLD CANCEL REFUSED: the flight has no hold; enter the hold first",
         "HOLD KUBBS ACCEPTED V5 AUDIT 9",
     ];
     let held: Vec<_> = rows.iter().filter(|r| r.starts_with("HOLD")).collect();
@@ -124,9 +124,9 @@ fn without_limits_every_hold_command_is_refused_and_the_scope_says_nothing_of_ho
     assert_eq!(
         refused,
         [
-            "HOLD KUBBS REFUSED: hold limits not configured",
-            "hold limits not configured",
-            "HOLD LIST NOT SHOWN: hold limits not configured"
+            "HOLD KUBBS REFUSED: hold limits not configured; start with --hold-efc-warn-s and --hold-max-efc-ahead-s",
+            "hold limits not configured; start with --hold-efc-warn-s and --hold-max-efc-ahead-s",
+            "HOLD LIST NOT SHOWN: hold limits not configured; start with --hold-efc-warn-s and --hold-max-efc-ahead-s"
         ]
     );
     let evidence = PathBuf::from(format!("{}.evidence", log.display()));
@@ -139,10 +139,10 @@ fn an_unselected_flight_and_a_missing_actor_are_refused_never_guessed() {
     let script =
         "NEXT\nNEXT\nACTOR 1\nHOLD FIX=KUBBS CRS=270 TURN=R LEG=60S\nSELECT ABC101\nQUIT\n";
     let (journal, output, log) = session(script, limits());
-    assert!(journal.contains("REFUSAL\t4\tHOLD requires a selected flight"));
+    assert!(journal.contains("REFUSAL\t4\tHOLD requires a selected flight; SELECT one"));
     let script = "NEXT\nNEXT\nSELECT ABC101\nHOLD CANCEL\nQUIT\n";
     let (journal, output2, log2) = session(script, limits());
-    assert!(journal.contains("HOLD requires an ACTOR"));
+    assert!(journal.contains("HOLD requires an ACTOR; enter ACTOR 1 or ACTOR 2"));
     for (l, o) in [(&log, &output), (&log2, &output2)] {
         let evidence = PathBuf::from(format!("{}.evidence", l.display()));
         cleanup(&[l, &evidence], o);
@@ -199,11 +199,11 @@ fn the_hold_limits_are_both_or_neither_and_are_checked_at_startup() {
     );
     assert_eq!(
         args(&["--hold-efc-warn-s", "86401", "--hold-max-efc-ahead-s", "1"]).unwrap_err(),
-        "hold EFC warning time is over one day"
+        "hold EFC warning time is over one day; give one day or less"
     );
     assert_eq!(
         args(&["--hold-efc-warn-s", "1", "--hold-max-efc-ahead-s", "86401"]).unwrap_err(),
-        "hold limit for an EFC ahead is over one day"
+        "hold limit for an EFC ahead is over one day; give one day or less"
     );
     assert_eq!(
         args(&["--hold-efc-warn-s", "x", "--hold-max-efc-ahead-s", "1"]).unwrap_err(),

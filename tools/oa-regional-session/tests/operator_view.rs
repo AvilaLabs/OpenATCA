@@ -201,9 +201,9 @@ fn a_view_command_needs_an_actor() {
     assert_eq!(
         view_rows(&asked.journal),
         [
-            "RANGE requires an ACTOR",
-            "CENTRE requires an ACTOR",
-            "PROFILE requires an ACTOR"
+            "RANGE requires an ACTOR; enter ACTOR 1 or ACTOR 2",
+            "CENTRE requires an ACTOR; enter ACTOR 1 or ACTOR 2",
+            "PROFILE requires an ACTOR; enter ACTOR 1 or ACTOR 2"
         ]
     );
     assert_eq!(frames(&plain.output), frames(&asked.output));

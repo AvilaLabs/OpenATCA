@@ -83,12 +83,12 @@ fn every_kind_of_bad_line_is_refused_with_its_number() {
     let c = "approach C lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000";
     let cases: Vec<(String, &str)> = vec![
         (format!("pair\nmode tie\n{a}\n{b}\nrunway 5\n"), "line 5: not pair"),
-        (format!("pair\nmode tie\nmode tie\n{a}\n{b}\n"), "line 3: the pair's mode is repeated"),
-        (format!("pair\nmode tie\n{a}\n{b}\n{c}\n"), "line 5: the pair has a third approach"),
-        (format!("mode tie\npair\n{a}\n{b}\n"), "line 1: mode before any pair"),
-        (format!("{a}\n"), "line 1: approach before any pair"),
-        (format!("pair\nmode tie\n{a}\n{a}\n"), "line 4: approach A is repeated"),
-        (format!("pair\nmode tie\n{a}\n{b}\npair\nmode tie\n{a}\n{c}\n"), "line 7: approach A is repeated"),
+        (format!("pair\nmode tie\nmode tie\n{a}\n{b}\n"), "line 3: the pair's mode is repeated; give it once"),
+        (format!("pair\nmode tie\n{a}\n{b}\n{c}\n"), "line 5: the pair has a third approach; name two"),
+        (format!("mode tie\npair\n{a}\n{b}\n"), "line 1: mode before any pair; put the mode after its pair"),
+        (format!("{a}\n"), "line 1: approach before any pair; put the approach after its pair"),
+        (format!("pair\nmode tie\n{a}\n{a}\n"), "line 4: approach A is repeated; name each approach once"),
+        (format!("pair\nmode tie\n{a}\n{b}\npair\nmode tie\n{a}\n{c}\n"), "line 7: approach A is repeated; name each approach once"),
         (format!("pair\n{a}\n{b}\n"), "line 1: the pair has no mode"),
         (format!("\n\npair\nmode tie\n{a}\n"), "line 3: the pair has one approach, not two"),
         ("pair\nmode tie\n".to_owned(), "line 1: the pair has no approach, not two"),
@@ -110,8 +110,8 @@ fn every_kind_of_bad_line_is_refused_with_its_number() {
         ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5\n".to_owned(), "line 3: floor_ft= is missing"),
         ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=0\n".to_owned(), "line 3: ceiling_ft= is missing"),
         ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 ceiling_ft=9 floor_ft=0\n".to_owned(), "line 3: expected floor_ft=NUMBER, found ceiling_ft=9"),
-        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=100 ceiling_ft=100\n".to_owned(), "line 3: floor_ft=100 is not below ceiling_ft=100"),
-        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=101 ceiling_ft=100\n".to_owned(), "line 3: floor_ft=101 is not below ceiling_ft=100"),
+        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=100 ceiling_ft=100\n".to_owned(), "line 3: floor_ft=100 is not below ceiling_ft=100; give a floor below the ceiling"),
+        ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=101 ceiling_ft=100\n".to_owned(), "line 3: floor_ft=101 is not below ceiling_ft=100; give a floor below the ceiling"),
         ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2001 ceiling_ft=100\n".to_owned(), "line 3: floor_ft=-2001 is outside -2000 to 60000"),
         ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=0 ceiling_ft=60001\n".to_owned(), "line 3: ceiling_ft=60001 is outside -2000 to 60000"),
         ("pair\nmode tie\napproach A lat_e7=1 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=+1 ceiling_ft=60000\n".to_owned(), "line 3: floor_ft=+1 is not a whole number"),
@@ -120,8 +120,8 @@ fn every_kind_of_bad_line_is_refused_with_its_number() {
         ("pair\nmode tie\napproach A lat_e7=1.5 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000\n".to_owned(), "line 3: lat_e7=1.5 is not a whole number"),
         ("pair\nmode tie\napproach A lat_e7= lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000\n".to_owned(), "line 3: lat_e7= is not a whole number"),
         ("pair\nmode tie\napproach A lat_e7=99999999999 lon_e7=2 course_mdeg=3 length_m=4 half_width_m=5 floor_ft=-2000 ceiling_ft=60000\n".to_owned(), "line 3: lat_e7=99999999999 is outside"),
-        (String::new(), "crda config names no pair"),
-        ("# nothing\n\n".to_owned(), "crda config names no pair"),
+        (String::new(), "crda config names no pair; add a pair and start again"),
+        ("# nothing\n\n".to_owned(), "crda config names no pair; add a pair and start again"),
     ];
     for (text, expect) in &cases {
         let got = refusal(text);
@@ -215,7 +215,7 @@ fn the_file_and_the_pair_count_are_bounded() {
     let nine = refusal(&many(MAX_PAIRS + 1));
     assert!(
         nine.contains(&format!(
-            "line {}: more than {MAX_PAIRS} pairs",
+            "line {}: more than {MAX_PAIRS} pairs; remove pairs",
             MAX_PAIRS * 4 + 1
         )),
         "{nine}"
@@ -647,7 +647,7 @@ fn the_config_digest_record_is_tag_27_and_a_replay_with_another_file_is_refused_
     assert_eq!(
         refused,
         format!(
-            "crda config {} is not the one the log was written under, {}",
+            "crda config {} is not the one the log was written under, {}; start with the config the log was written under",
             oa_sha256::to_hex(&c.sha256()),
             oa_sha256::to_hex(&other.sha256())
         )

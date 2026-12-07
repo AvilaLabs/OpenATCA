@@ -135,7 +135,7 @@ fn build_current_views(
         || prior.len() > capacity
         || flights.len() > capacity
     {
-        return Err("controller view capacity exceeded".into());
+        return Err("controller view capacity exceeded; REPORT TO TECHNICIAN".into());
     }
     // (address, position in `prior`), at most `capacity` pairs of 8 bytes, dropped on return.
     for (position, row) in prior.iter().enumerate() {
@@ -203,7 +203,7 @@ pub(crate) fn current_views_scan(
         || prior.len() > capacity
         || flights.len() > capacity
     {
-        return Err("controller view capacity exceeded".into());
+        return Err("controller view capacity exceeded; REPORT TO TECHNICIAN".into());
     }
     let empty = FlightIdentity {
         gufi: [0; 16],
@@ -250,22 +250,22 @@ fn finish_queued(
 ) -> Result<(), DispatchError> {
     let Some(head) = ui::next_intent(interaction) else {
         return Err(terminal_failure(
-            "operator queue head missing after enqueue",
+            "operator queue head missing after enqueue; REPORT TO TECHNICIAN",
         ));
     };
     if head.input_sequence != seq {
         return Err(terminal_failure(
-            "operator queue head changed after enqueue",
+            "operator queue head changed after enqueue; REPORT TO TECHNICIAN",
         ));
     }
     if ui::complete_oldest(interaction, seq, outcome) != InteractionResult::Applied {
         return Err(terminal_failure(
-            "operator queue completion invariant failed",
+            "operator queue completion invariant failed; REPORT TO TECHNICIAN",
         ));
     }
     if ui::next_intent(interaction).is_some() {
         return Err(terminal_failure(
-            "operator queue retained an unexpected command after completion",
+            "operator queue retained an unexpected command after completion; REPORT TO TECHNICIAN",
         ));
     }
     Ok(())
@@ -482,7 +482,9 @@ pub fn entry_preview_text(
     let result = flight::flight_views_for_address(driver, address, centre, cutoff_ms, &mut current);
     match (result.status, current.as_slice()) {
         (FlightViewStatus::Found, [view]) => entry_preview_for_view(view, intent),
-        (status, _) => Err(format!("NO FRESH FLIGHT VIEW ({status:?})").to_uppercase()),
+        (status, _) => {
+            Err(format!("NO FRESH FLIGHT VIEW ({status:?}); REPORT TO TECHNICIAN").to_uppercase())
+        }
     }
 }
 
@@ -597,7 +599,7 @@ fn plan_pointout(
         Intent::RequestPointOut(to) => {
             // The owner is what authorises a request; a last-known owner is no answer.
             if view.in_doubt(oa_flight::DOUBT_OWNER) {
-                return Err("owner in doubt".into());
+                return Err("owner in doubt; REPORT TO TECHNICIAN".into());
             }
             if actor != view.owner_unit {
                 return Err(NO_AUTHORITY.into());
@@ -637,7 +639,7 @@ fn answer_guard(
         return Ok(()); // the core says there is none
     };
     if view.in_doubt(oa_flight::DOUBT_OWNER) {
-        return Err("owner in doubt".into());
+        return Err("owner in doubt; REPORT TO TECHNICIAN".into());
     }
     if open.from != view.owner_unit || open.handoff != view.handoff_state {
         return Err(oa_flight::PoRefusal::NoneOpen.message().to_owned());
@@ -931,14 +933,14 @@ fn apply(
     } = frame;
     if ui::next_intent(interaction).is_some() {
         return Err(terminal_failure(
-            "operator queue was nonempty before dispatch",
+            "operator queue was nonempty before dispatch; REPORT TO TECHNICIAN",
         ));
     }
     if !matches!(event.kind, EventKind::Operator(command) if command == request)
         || event.source != crate::input::SourceKind::Flight
     {
         return Err(refusal(
-            "operator bridge requires a Flight sourced typed command",
+            "operator bridge requires a Flight sourced typed command; REPORT TO TECHNICIAN",
         ));
     }
     if event.source_ns < 0
@@ -950,7 +952,7 @@ fn apply(
         || oa_sealed::in_sealed_window(event.receipt_ns)
     {
         return Err(refusal(
-            "operator timestamp is invalid, sealed, or loses millisecond precision",
+            "operator timestamp is invalid, sealed, or loses millisecond precision; REPORT TO TECHNICIAN",
         ));
     }
     let seq = u32::try_from(event.sequence)
@@ -978,13 +980,13 @@ fn apply(
     };
     if ui::next_intent(interaction).is_none_or(|head| head.input_sequence != seq) {
         return Err(terminal_failure(
-            "operator queue head changed immediately after enqueue",
+            "operator queue head changed immediately after enqueue; REPORT TO TECHNICIAN",
         ));
     }
     if request.view_sequence != view_sequence || view_sequence == 0 {
         return queued_refusal(
             interaction,
-            "operator request names a stale or unavailable frame".into(),
+            "operator request names a stale or unavailable frame; SELECT again".into(),
             true,
         );
     }
@@ -1000,7 +1002,7 @@ fn apply(
     else {
         return queued_refusal(
             interaction,
-            "operator track is no longer visible".into(),
+            "operator track is no longer visible; SELECT another".into(),
             true,
         );
     };
@@ -1037,20 +1039,20 @@ fn apply(
     }
     let Some(view) = current.first() else {
         return Err(terminal_failure(
-            "operator authoritative view missing after Found",
+            "operator authoritative view missing after Found; REPORT TO TECHNICIAN",
         ));
     };
     if identity(view) != key {
         return queued_refusal(
             interaction,
-            "operator full identity changed after displayed frame".into(),
+            "operator full identity changed after displayed frame; SELECT again".into(),
             true,
         );
     }
     if view.plan_state != oa_flight::ST_ACTIVE && view.plan_state != oa_flight::ST_DEPARTED {
         return queued_refusal(
             interaction,
-            "operator flight is not active/departed".into(),
+            "operator flight is not active/departed; REPORT TO TECHNICIAN".into(),
             false,
         );
     }
@@ -1087,7 +1089,7 @@ fn apply(
         head.input_sequence != seq || head.identity != key || head.intent != request.intent
     }) {
         return Err(terminal_failure(
-            "operator queued command does not match validated request",
+            "operator queued command does not match validated request; REPORT TO TECHNICIAN",
         ));
     }
     if let other @ InteractionResult::Refused(_) =
@@ -1102,7 +1104,7 @@ fn apply(
     trace.new_value = Some(new_value_for(effective));
     if ui::set_oldest_prior(interaction, seq, prior) != InteractionResult::Applied {
         return Err(terminal_failure(
-            "operator queued prior value was not stored",
+            "operator queued prior value was not stored; REPORT TO TECHNICIAN",
         ));
     }
     let entry_result = if request.intent == Intent::UndoLast {
@@ -1849,7 +1851,11 @@ mod tests {
             let mut doubt = asked;
             doubt.doubt = oa_flight::DOUBT_OWNER;
             let refused = plan_pointout(&book, intent, 2, TWO, &doubt, 2_000).err();
-            assert_eq!(refused.as_deref(), Some("owner in doubt"), "{intent:?}");
+            assert_eq!(
+                refused.as_deref(),
+                Some("owner in doubt; REPORT TO TECHNICIAN"),
+                "{intent:?}"
+            );
         }
     }
 }

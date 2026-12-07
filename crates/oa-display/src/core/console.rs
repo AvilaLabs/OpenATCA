@@ -120,8 +120,8 @@ pub fn parse_console(fields: &[&str]) -> Result<ConsoleAction, String> {
         ["ENTER"] => Ok(ConsoleAction::Enter),
         ["SELECT", address] => {
             let address = address.strip_prefix("0x").unwrap_or(address);
-            let parsed =
-                u32::from_str_radix(address, 16).map_err(|_| "invalid hexadecimal address")?;
+            let parsed = u32::from_str_radix(address, 16)
+                .map_err(|_| "invalid hexadecimal address; check the id")?;
             if parsed == 0 || parsed > 0x01ff_ffff {
                 return Err("SELECT requires a positive full address".into());
             }
@@ -129,8 +129,8 @@ pub fn parse_console(fields: &[&str]) -> Result<ConsoleAction, String> {
         }
         ["CA_SUPPRESS", address] => {
             let address = address.strip_prefix("0x").unwrap_or(address);
-            let parsed =
-                u32::from_str_radix(address, 16).map_err(|_| "invalid hexadecimal address")?;
+            let parsed = u32::from_str_radix(address, 16)
+                .map_err(|_| "invalid hexadecimal address; check the id")?;
             if parsed == 0 || parsed > 0x01ff_ffff {
                 return Err("CA_SUPPRESS requires a positive full address".into());
             }
@@ -403,7 +403,7 @@ mod tests {
         );
         assert_eq!(
             console("SELECT zz"),
-            Err("invalid hexadecimal address".into())
+            Err("invalid hexadecimal address; check the id".into())
         );
         assert_eq!(
             console("CA_SUPPRESS A5DCDE"),

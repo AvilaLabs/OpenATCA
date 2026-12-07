@@ -128,13 +128,13 @@ pub const ENTRY_MESSAGES: EntryMessages = EntryMessages {
     accepted: "ACCEPTED",
     refused_prefix: "REFUSED: ",
     take_pending: "TAKE PENDING: ENTER TO CONFIRM",
-    take_expired: "TAKE EXPIRED",
+    take_expired: "TAKE EXPIRED: ENTER THE TAKE AGAIN",
     undo_nothing: "UNDO REFUSED: NOTHING TO UNDO",
-    undo_not_yours: "UNDO REFUSED: NOT YOUR ENTRY",
-    undo_too_late: "UNDO REFUSED: TOO LATE",
+    undo_not_yours: "UNDO REFUSED: NOT YOUR ENTRY - ENTER A NEW ONE",
+    undo_too_late: "UNDO REFUSED: TOO LATE - ENTER A NEW ONE",
     undo_handoff_back: "UNDO REFUSED: HANDOFF BACK INSTEAD",
-    undo_changed: "UNDO REFUSED: CHANGED SINCE",
-    undo_cannot_restore: "UNDO REFUSED: CANNOT RESTORE",
+    undo_changed: "UNDO REFUSED: CHANGED SINCE - ENTER A NEW ONE",
+    undo_cannot_restore: "UNDO REFUSED: CANNOT RESTORE - ENTER A NEW ONE",
     undone: "UNDONE",
     not_sendable_prefix: "NOT SENDABLE: ",
     principal_unauthenticated: "PRINCIPAL UNAUTHENTICATED",
@@ -1064,8 +1064,8 @@ pub fn present_interaction(
         CommandOutcome::None => "CMD NONE",
         CommandOutcome::Pending => "CMD PENDING",
         CommandOutcome::Accepted => "CMD ACCEPTED",
-        CommandOutcome::Refused => "CMD REFUSED",
-        CommandOutcome::Stale => "CMD STALE",
+        CommandOutcome::Refused => "CMD REFUSED - SEE CONSOLE",
+        CommandOutcome::Stale => "CMD STALE - SELECT AGAIN",
     };
     let status = if let Some(reason) = last_refusal(state) {
         refusal_text(reason)
@@ -1175,21 +1175,76 @@ pub fn present_interaction(
 
 fn refusal_text(reason: Refusal) -> &'static str {
     match reason {
-        Refusal::NoSelection => "REFUSED: NO SELECT",
-        Refusal::RawTrackOnly => "REFUSED: RAW TRACK",
-        Refusal::ViewTooLarge => "REFUSED: VIEW LIMIT",
-        Refusal::StaleView => "REFUSED: STALE VIEW",
-        Refusal::TrackMissing => "REFUSED: TRACK GONE",
-        Refusal::DuplicateAddress => "REFUSED: DUP ADDRESS",
-        Refusal::IdentityAmbiguous => "REFUSED: AMBIGUOUS",
-        Refusal::IdentityMismatch => "REFUSED: ID MISMATCH",
-        Refusal::StaleGeneration => "REFUSED: NEW TRACK",
-        Refusal::BackwardsSequence => "REFUSED: OLD INPUT",
-        Refusal::QueueFull => "REFUSED: QUEUE FULL",
-        Refusal::CommandSequenceMismatch => "REFUSED: COMMAND MISMATCH",
-        Refusal::MalformedView => "REFUSED: BAD VIEW",
-        Refusal::NoPendingCommand => "REFUSED: NO PENDING CMD",
-        Refusal::InvalidAddress => "REFUSED: BAD ADDRESS",
-        Refusal::BackwardsSourceTime => "REFUSED: OLD TIME",
+        Refusal::NoSelection => "REFUSED: NO SELECT - SELECT A FLIGHT",
+        Refusal::RawTrackOnly => "REFUSED: RAW TRACK - SELECT A FLIGHT",
+        Refusal::ViewTooLarge => "REFUSED: VIEW LIMIT - REPORT TO TECHNICIAN",
+        Refusal::StaleView => "REFUSED: STALE VIEW - SELECT AGAIN",
+        Refusal::TrackMissing => "REFUSED: TRACK GONE - SELECT ANOTHER",
+        Refusal::DuplicateAddress => "REFUSED: DUP ADDRESS - REPORT TO TECHNICIAN",
+        Refusal::IdentityAmbiguous => "REFUSED: AMBIGUOUS - REPORT TO TECHNICIAN",
+        Refusal::IdentityMismatch => "REFUSED: ID MISMATCH - SELECT AGAIN",
+        Refusal::StaleGeneration => "REFUSED: NEW TRACK - SELECT AGAIN",
+        Refusal::BackwardsSequence => "REFUSED: OLD INPUT - REPORT TO TECHNICIAN",
+        Refusal::QueueFull => "REFUSED: QUEUE FULL - WAIT, ENTER AGAIN",
+        Refusal::CommandSequenceMismatch => "REFUSED: COMMAND MISMATCH - REPORT TO TECHNICIAN",
+        Refusal::MalformedView => "REFUSED: BAD VIEW - REPORT TO TECHNICIAN",
+        Refusal::NoPendingCommand => "REFUSED: NO PENDING CMD - REPORT TO TECHNICIAN",
+        Refusal::InvalidAddress => "REFUSED: BAD ADDRESS - CHECK THE ID",
+        Refusal::BackwardsSourceTime => "REFUSED: OLD TIME - REPORT TO TECHNICIAN",
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::core::list::{list_new, ListCaps};
+    use crate::core::project::projection_new;
+
+    const ALL: [Refusal; 16] = [
+        Refusal::NoSelection,
+        Refusal::RawTrackOnly,
+        Refusal::ViewTooLarge,
+        Refusal::StaleView,
+        Refusal::TrackMissing,
+        Refusal::DuplicateAddress,
+        Refusal::IdentityAmbiguous,
+        Refusal::IdentityMismatch,
+        Refusal::StaleGeneration,
+        Refusal::BackwardsSequence,
+        Refusal::QueueFull,
+        Refusal::CommandSequenceMismatch,
+        Refusal::MalformedView,
+        Refusal::NoPendingCommand,
+        Refusal::InvalidAddress,
+        Refusal::BackwardsSourceTime,
+    ];
+
+    // REQ: OA-REG-102
+    #[test]
+    fn every_refusal_names_what_to_do_next_and_is_drawn_on_the_smallest_scope() {
+        for (index, reason) in ALL.into_iter().enumerate() {
+            assert_eq!(reason as usize, index + 1);
+            let text = refusal_text(reason);
+            let next = text.strip_prefix("REFUSED: ").unwrap().split(" - ").nth(1);
+            assert!(next.is_some_and(|action| action.len() >= 6), "{text}");
+            let mut state = interaction_new();
+            state.last_refusal = reason as u8;
+            state.last_outcome = CommandOutcome::Refused;
+            let caps = ListCaps {
+                lines: 0,
+                rects: 4,
+                circles: 0,
+                polylines: 0,
+                poly_vertices: 0,
+                texts: 2,
+                text_bytes: 128,
+            };
+            let mut list = list_new(caps).unwrap();
+            let projection =
+                projection_new(420_000_000, -880_000_000, 100.0, 800, 600, 104).unwrap();
+            present_interaction(&state, &mut list, &projection).unwrap();
+            assert_eq!(list.texts.x.len(), 1, "{text}");
+        }
     }
 }
