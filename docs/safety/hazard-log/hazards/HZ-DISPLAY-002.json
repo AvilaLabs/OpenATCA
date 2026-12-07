@@ -25,7 +25,8 @@
     "OA-DEMO-006",
     "OA-REG-089",
     "OA-DSP-142",
-    "OA-DSP-140"
+    "OA-DSP-140",
+    "OA-DSP-145"
   ],
   "source_refs": [
     {
@@ -738,6 +739,21 @@
       "requirement_id": "OA-DSP-140",
       "file": "tools/oa-regional-session/src/surveillance.rs",
       "test_name": "the_isr_count_follows_the_stop_lines_and_leads_the_rest_on_every_path"
+    },
+    {
+      "requirement_id": "OA-DSP-145",
+      "file": "crates/oa-display/src/core/font.rs",
+      "test_name": "the_underscore_draws_its_exact_bitmap"
+    },
+    {
+      "requirement_id": "OA-DSP-145",
+      "file": "crates/oa-display/src/core/font.rs",
+      "test_name": "the_underscore_differs_from_the_hyphen_and_from_a_space"
+    },
+    {
+      "requirement_id": "OA-DSP-145",
+      "file": "crates/oa-display/src/core/font.rs",
+      "test_name": "no_command_word_or_fixed_console_text_falls_back_to_the_crossed_box"
     }
   ],
   "proof_refs": []

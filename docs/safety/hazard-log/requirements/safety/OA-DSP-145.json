@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-145",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "Engineering safety candidate: a command word or fixed console text with a character the font lacks draws a crossed box in its place, so a controller reading the echo of CA_SUPPRESS, HO_OFFER or CA_GROUP would see a mark that is not the character typed. The underscore has its own glyph, differs from the hyphen and a space by at least four cells, and the tests draw every character of the command words and fixed texts and fail on one that falls back to the box."
+}

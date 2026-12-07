@@ -21,7 +21,7 @@
 - **OA-DSP-006** The projection refuses a centre off the globe, a range outside 0.05 to 20000 NM,
   a zero-size screen, the absent-position sentinel and positions off the globe, and saturates a
   far projected point instead of overflowing; ring radii are true ground distances.
-- **OA-DSP-007** The stroke font has every character of A to Z, 0 to 9 and ` .,/-+:()*#` with the
+- **OA-DSP-007** The stroke font has every character of A to Z, 0 to 9 and ` .,/-+:()*#_` with the
   up and down arrows and `<` `>`, sorted for lookup, with every stroke on the 5 by 8 grid; lowercase folds to
   capitals and an unknown character draws a crossed box.
 - **OA-DSP-008** The easily confused characters 0 and O, 1 and I, 5 and S, 8 and B, and 2 and Z
@@ -1690,6 +1690,12 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   list without that room is refused by the list's own error. The report counts 20 traces, the rows of
   `R_SIDE_TRACES` that the caller shows in the differences list.
   - **Tests.** `crates/oa-display/tests/workstation.rs`.
+- **OA-DSP-145** Every character of every command word and fixed console text has its own glyph, so none draws as the
+  crossed box. The underscore (`CA_SUPPRESS`, `CA_RESTORE`, `CLEAR_INTERIM`, `HO_OFFER`, `PO_REQUEST` and the rest) is
+  one bar `[0, 7, 4, 7]`, on row 7 below the baseline like `,` and `|`; it is not the hyphen (row 3) or a space, and
+  differs from each in at least 4 cells. A test over the command words of the console grammar, the demo list, the
+  `oa-workstation` verbs and the fixed texts finds no character without a glyph.
+  - **Tests.** `crates/oa-display/src/core/font.rs`.
 
 ## Raw scope replay restart witness (oa-scope-replay)
 

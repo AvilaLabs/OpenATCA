@@ -12,6 +12,9 @@
 //! their corners and curves. The test `confusable_pairs_differ_by_at_least_the_stated_amount`
 //! checks every such pair mechanically.
 //!
+//! The underscore is one bar on row 7, the row below the baseline that `,` and `|` already use,
+//! so it sits under a word and cannot be taken for the hyphen on row 3.
+//!
 //! Lowercase letters draw as the capitals. A character with no glyph draws as [`MISSING`], a
 //! crossed box, so an unsupported character is visible and never silently dropped.
 
@@ -422,6 +425,10 @@ pub const GLYPHS: &[Glyph] = &[
         strokes: &[[0, 0, 4, 0], [4, 0, 0, 6], [0, 6, 4, 6]],
     },
     Glyph {
+        ch: '_',
+        strokes: &[[0, 7, 4, 7]],
+    },
+    Glyph {
         ch: '|',
         strokes: &[[2, 0, 2, 7]],
     },
@@ -574,7 +581,7 @@ mod tests {
     fn the_font_has_every_required_character_in_search_order() {
         for ch in ('A'..='Z')
             .chain('0'..='9')
-            .chain(" .,/-+:;?|()*#<>\u{2191}\u{2193}".chars())
+            .chain(" .,/-+:;?_|()*#<>\u{2191}\u{2193}".chars())
         {
             assert!(
                 GLYPHS.binary_search_by(|g| g.ch.cmp(&ch)).is_ok(),
@@ -777,6 +784,132 @@ mod tests {
         assert!(drawn > 500, "{drawn}");
         for ch in ['?', '|', ';'] {
             assert_ne!(strokes_of(ch), MISSING, "{ch:?}");
+        }
+    }
+
+    // REQ: OA-DSP-145
+    #[test]
+    fn the_underscore_draws_its_exact_bitmap() {
+        assert_eq!(strokes_of('_'), &[[0, 7, 4, 7]]);
+        // Row 7 of the 5 by 8 grid, all five columns.
+        assert_eq!(glyph_bits('_'), 0b11111u64 << 35);
+        assert_ne!(strokes_of('_'), MISSING);
+    }
+
+    // REQ: OA-DSP-145
+    #[test]
+    fn the_underscore_differs_from_the_hyphen_and_from_a_space() {
+        // At text size 12 a cell is two pixels; the stated amount is 4 cells.
+        assert_eq!(glyph_bits(' '), 0);
+        assert_eq!(distance('_', ' '), 5);
+        assert_eq!(distance('_', '-'), 8);
+        assert!(distance('_', ' ') >= 4 && distance('_', '-') >= 4);
+        for (a, b) in [('_', '-'), ('_', ' '), ('_', '.'), ('_', 'Z'), ('_', 'L')] {
+            assert!(distance(a, b) >= 4, "{a} and {b}");
+        }
+    }
+
+    // REQ: OA-DSP-145
+    #[test]
+    fn no_command_word_or_fixed_console_text_falls_back_to_the_crossed_box() {
+        // The console grammar (`console.rs`, `parse_action`), the demo words of
+        // `docs/design/WEB_DEMO.md` section (d), the `oa-workstation` verbs, and the fixed texts.
+        let words = [
+            "NEXT",
+            "QUIT",
+            "UNDO",
+            "ENTER",
+            "SELECT",
+            "CA_SUPPRESS",
+            "CA_RESTORE",
+            "ACTOR",
+            "RBL",
+            "HALO",
+            "SEP",
+            "TRAIL",
+            "LOOK",
+            "CLEAR",
+            "ALL",
+            "ASSIGNED",
+            "UNASSIGNED",
+            "INTERIM",
+            "CLEAR_INTERIM",
+            "HO_OFFER",
+            "HO_ACCEPT",
+            "HO_TAKE",
+            "HO_CANCEL",
+            "PO_REQUEST",
+            "PO_APPROVE",
+            "PO_REFUSE",
+            "PO_CANCEL",
+            "PREVIEW",
+            "HEADING",
+            "SPEED",
+            "RESUME",
+            "QF",
+            "PLAN",
+            "QU",
+            "ROUTE",
+            "QZ",
+            "ALT",
+            "QQ",
+            "TEMP",
+            "QS",
+            "SP",
+            "HO",
+            "QN",
+            "ACCEPT",
+            "CONTROL",
+            "CANCEL",
+            "VCI",
+            "DB",
+            "PO",
+            "ACKPO",
+            "RANGE",
+            "FILTER",
+            "HIST",
+            "VECTOR",
+            "WEST",
+            "EAST",
+            "NORTH",
+            "SOUTH",
+            "ACCEPTED",
+            "REFUSED:",
+            "OPENATCA R-SIDE PROTOTYPE - NOT ERAM",
+            "OPENATCA ENTRY APPLIED",
+            "OPENATCA ENTRY UNCHANGED",
+            "OPENATCA ENTRY REFUSED",
+            "OWNER IN DOUBT - ENTRY REFUSED",
+            "HANDOFF IN DOUBT - ENTRY REFUSED",
+            "INVALID FLIGHT OR SECTOR IDENTIFIER",
+            "INVALID NUMBER",
+            "VALUE OUT OF RANGE",
+            "ENTRY MUST BE ASCII, AT MOST 96 CHARACTERS",
+            "UNSUPPORTED ENTRY",
+            "HALO radius must be 0.1 to 5 NM",
+            "RBL point must be lat,lon in decimal degrees",
+            "CA_SUPPRESS requires a positive full address",
+            "DAL530 DESCENDING 11000",
+        ];
+        let mut checked = 0;
+        for word in words {
+            for ch in word.chars().filter(|c| !c.is_whitespace()) {
+                checked += 1;
+                assert_ne!(
+                    strokes_of(ch),
+                    MISSING,
+                    "{ch:?} in {word:?} draws the crossed box"
+                );
+            }
+        }
+        assert!(checked > 600, "{checked}");
+        // The drawn uppercase literals of the console and the workstation frame as well.
+        for src in [include_str!("console.rs"), include_str!("workstation.rs")] {
+            for lit in drawn_literals(src) {
+                for ch in lit.chars().filter(|c| !c.is_whitespace()) {
+                    assert_ne!(strokes_of(ch), MISSING, "{ch:?} in {lit:?}");
+                }
+            }
         }
     }
 }
