@@ -1589,9 +1589,8 @@ fn synthetic_plan_id(index: u16) -> [u8; 12] {
 /// whole and inside the range the line can say and `oa-ca` takes (up to 100 km laterally, at least 200 ft).
 fn check_ca_setting(config: &DemoEngineConfig) -> Result<(), EngineError> {
     let nm = config.ca_h_m / 1852.0;
-    let whole_nm = nm >= 1.0 && nm <= 53.0 && nm == f64::from(nm as u32);
-    let whole_ft = config.ca_v_ft >= 200.0
-        && config.ca_v_ft <= 50_000.0
+    let whole_nm = (1.0..=53.0).contains(&nm) && nm == f64::from(nm as u32);
+    let whole_ft = (200.0..=50_000.0).contains(&config.ca_v_ft)
         && config.ca_v_ft == f64::from(config.ca_v_ft as u32);
     let whole_s = config.ca_look_ahead_ns >= 1_000_000_000
         && config.ca_look_ahead_ns <= 240_000_000_000
@@ -3348,7 +3347,9 @@ mod tests {
     #[test]
     fn the_address_lookup_prefers_the_aircraft_that_is_live_now() -> Result<(), E> {
         let mut rows = level(0, 0, 30_000, 30_000);
-        rows.last_mut().map(|r| r.flags = 2);
+        if let Some(r) = rows.last_mut() {
+            r.flags = 2;
+        }
         rows.extend(level(1, 200_000, 260_000, 30_000));
         let mut engine = recorded_engine(
             rows,
@@ -3428,7 +3429,9 @@ mod tests {
     #[test]
     fn the_last_slot_exits_and_the_third_aircraft_of_a_slot_is_generation_three() -> Result<(), E> {
         let mut rows = level(127, 0, 60_000, 30_000);
-        rows.last_mut().map(|r| r.flags = 2);
+        if let Some(r) = rows.last_mut() {
+            r.flags = 2;
+        }
         rows.extend(level(5, 0, 20_000, 30_000));
         rows.extend(level(5, 150_000, 170_000, 30_000));
         rows.extend(level(5, 300_000, 320_000, 30_000));
