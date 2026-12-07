@@ -195,6 +195,29 @@ approved for public release".
 | Failover | — | ERAM and STARS: not published | Target: no lost state, no gap in surveillance updates |
 | Incident replays | — | — | Each incident in LEGACY_SHORTCOMINGS.md passes as a scenario |
 
+#### Before and after the optimization work (row w2-38)
+
+The same loads were run on the commit before the optimization work (86861d0) and on the commit
+after it (15d34a7), alternating on one GitHub runner of each kind, in `measure.yml` run
+47800786655 (7 Dec 2026). The laptop figures use the same binaries on an Intel i3-N305. Synthetic
+CONUS load, 10,000 aircraft, 600 s. The two commits give identical outputs (tracks, rows,
+reports, alerts and refusals); only the conflict-alert counter of cells scanned differs.
+
+| Load | Machine | Peak memory | Frame compute p99 | Wall time |
+|---|---|---|---|---|
+| Not drawn | x86-64, AMD EPYC 7763 | 789 to 50 MiB | 199.8 to 74.3 ms | 128 to 48.5 s |
+| Not drawn | ARM | 729 to 47 MiB | 171.5 to 73.3 ms | 111 to 47.6 s |
+| Not drawn | Laptop, Intel i3-N305 | 785 to 49 MiB | 243 to 86 ms | 134 to 53 s |
+| Drawn, terrain warning on | x86-64 | 675 to 88 MiB | 44,102 to 123 ms | |
+| Drawn, terrain warning on | ARM | | 33,488 to 114 ms | |
+
+The standalone conflict-alert cycle went from 52 to 15 ms at p99. The drawn run with terrain
+warning, which the old commit could not finish in time, now runs on main.
+
+The drawn load with terrain warning is a check after every landing on main and nightly: the
+`memory-limit` job of `after-land.yml` fails when its frame compute p99 reaches 200 ms. Its peak
+memory is printed and has no limit yet.
+
 ## 4. Numbers still needed
 
 | Need | Where | Next step |

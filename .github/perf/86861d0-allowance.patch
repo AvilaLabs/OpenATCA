@@ -1,0 +1,40 @@
+diff --git a/tools/oa-regional-session/src/msaw_bridge.rs b/tools/oa-regional-session/src/msaw_bridge.rs
+index 049bb25..fa96c40 100644
+--- a/tools/oa-regional-session/src/msaw_bridge.rs
++++ b/tools/oa-regional-session/src/msaw_bridge.rs
+@@ -403,6 +403,19 @@ pub fn regional_msaw_synthetic_for_profile(
+     regional_msaw_synthetic_with_limits(max_rows, max_rows, max_rows, max_cycles)
+ }
+ 
++pub fn regional_msaw_synthetic_for_allowance(
++    max_rows: usize,
++    open_allowance: usize,
++    max_cycles: usize,
++) -> Result<RegionalMsaw, String> {
++    regional_msaw_synthetic_with_limits(
++        max_rows,
++        max_rows,
++        open_allowance.min(max_rows),
++        max_cycles,
++    )
++}
++
+ fn regional_msaw_synthetic_with_limits(
+     max_rows: usize,
+     max_tracks: usize,
+diff --git a/tools/oa-regional-session/src/runtime.rs b/tools/oa-regional-session/src/runtime.rs
+index 9ff9201..ebbe040 100644
+--- a/tools/oa-regional-session/src/runtime.rs
++++ b/tools/oa-regional-session/src/runtime.rs
+@@ -2625,8 +2625,10 @@ pub fn regional_enable_msaw(
+ }
+ 
+ pub fn regional_enable_synthetic_msaw(runtime: &mut RegionalRuntime) -> Result<(), String> {
+-    let service = crate::msaw_bridge::regional_msaw_synthetic_for_profile(
++    let allowance = available_msaw_marker_rows(runtime)?;
++    let service = crate::msaw_bridge::regional_msaw_synthetic_for_allowance(
+         runtime.profile.surveillance.max_tracks,
++        allowance,
+         runtime.profile.surveillance.max_frames,
+     )?;
+     regional_attach_msaw(runtime, service)

@@ -21,13 +21,17 @@ on:
         description: Branch or commit to measure against its merge base with main
         required: true
       render:
-        description: Also measure with the scope drawn (--render)
+        description: Also measure with the scope drawn and terrain warning on (--render --msaw)
         type: boolean
         default: false
       memory_report:
         description: Also run the head side with --memory --stages and attach the per-structure report
         required: false
         default: 'false'
+      before_after:
+        description: 'Instead of the base/head measurement, the before/after report (row w2-38): the commit before the optimisation (86861d0) against the commit in ref, on x86-64 and ARM runners'
+        required: false
+        default: ''
       libc_compare:
         description: Instead of the base/head measurement, build regional-scale-load for gnu and musl on one runner and compare three runs each
         type: boolean
@@ -92,7 +96,7 @@ permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour && !inputs.tracking_card }}
+    if: ${{ inputs.before_after == '' && !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour && !inputs.tracking_card }}
     strategy:
       fail-fast: false
       matrix:
@@ -141,13 +145,13 @@ jobs:
           tail -n 20 "$RUNNER_TEMP/scale.out"
           # The track count the capacity table (docs/capacity) cites.
           grep -E '^ *(tracks |profile track capacity|aircraft )' "$RUNNER_TEMP/scale.out" || true
-      - name: Measure 10,000 aircraft, CONUS, 600 s, render
+      - name: Measure 10,000 aircraft, CONUS, 600 s, render, terrain warning on
         if: ${{ inputs.render }}
         env:
           SIDE: ${{ matrix.side }}
         run: |
           set -euo pipefail
-          /usr/bin/time -v target/release/regional-scale-load --variant conus --aircraft 10000 --seconds 600 --render \
+          /usr/bin/time -v target/release/regional-scale-load --variant conus --aircraft 10000 --seconds 600 --render --msaw \
             > "$RUNNER_TEMP/scale-render.out" 2> "$RUNNER_TEMP/scale-render.err"
           hwm=$(grep -F 'Maximum resident set size' "$RUNNER_TEMP/scale-render.err" | awk '{print $NF}')
           wall=$(grep -F 'Elapsed (wall clock)' "$RUNNER_TEMP/scale-render.err" | awk '{print $NF}')
@@ -848,3 +852,98 @@ jobs:
             ${{ runner.temp }}/ci.out
             ${{ runner.temp }}/ci.report
             ${{ runner.temp }}/SITES.tsv
+
+  # Row w2-38: the same synthetic loads on the commit before the optimisation and on the commit in
+  # `ref`, each built from its own tree and run with the flags of its era, alternately on one runner
+  # so the two sides share the machine. 86861d0 has no --stages, --memory or --clip and refuses
+  # --render --msaw (its terrain-warning table is as large as the track capacity, the drawn scope
+  # holds 128 alert rows), so load B runs the old side as "86861d0 + allowance patch"
+  # (.github/perf/86861d0-allowance.patch: only the allowance sizing of 57a64a3). Load A is the
+  # baseline of 2 December (10,000 aircraft, CONUS, 600 s, no render); B is that load with the scope
+  # drawn and terrain warning on, a few frames; C is the drawn load for 60 s with --stages (head only; 86861d0 has no stage
+  # clock); B and D measure 3 frames after the 30 s warm-up (D with --ca-reference), because the old side takes
+  # tens of seconds per drawn frame; E is the drawn load for 600 s, head only. Synthetic data only.
+  before-after:
+    if: ${{ inputs.before_after != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache cargo registry
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-1.89.0-before-after-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build old, old with the allowance patch, and head
+        env:
+          OLD_REF: ${{ inputs.before_after }}
+          HEAD_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          resolve() { git rev-parse --verify "origin/$1^{commit}" 2>/dev/null || git rev-parse --verify "$1^{commit}"; }
+          build() { (cd "$RUNNER_TEMP/$1" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$1" cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load) && cp "$RUNNER_TEMP/target-$1/release/regional-scale-load" "$RUNNER_TEMP/bin/$2"; }
+          git worktree add --detach "$RUNNER_TEMP/old" "$(resolve "$OLD_REF")"
+          git worktree add --detach "$RUNNER_TEMP/head" "$(resolve "$HEAD_REF")"
+          build old old
+          git -C "$RUNNER_TEMP/old" apply "$GITHUB_WORKSPACE/.github/perf/86861d0-allowance.patch"
+          build old oldp
+          build head head
+          {
+            echo "### Before/after, ${{ matrix.runner }}"
+            echo "old: $(git -C "$RUNNER_TEMP/old" log -1 --oneline) (oldp: with .github/perf/86861d0-allowance.patch)"
+            echo "head: $(git -C "$RUNNER_TEMP/head" log -1 --oneline)"
+            uname -m; lscpu | grep -i 'model name' || true
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run the loads, old and head alternately
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/ba"
+          mkdir -p "$out"
+          run() { # load side round limit-seconds args...
+            local load=$1 side=$2 round=$3 limit=$4
+            shift 4
+            # `timeout` is inside `time`, so a stopped run still reports its peak memory (exit status 124).
+            /usr/bin/time -v timeout "$limit" "$RUNNER_TEMP/bin/$side" --variant conus --aircraft 10000 "$@" \
+              > "$out/$load-$side-$round.out" 2> "$out/$load-$side-$round.err" || true
+          }
+          for round in 1 2 3; do
+            for side in old head; do run A "$side" "$round" 1500 --seconds 600; done
+          done
+          # The old side takes tens of seconds per drawn frame at 10,000 tracks, so B and D measure 3 frames
+          # after the default 30 s of warm-up, in which the load grows to 10,000 tracks.
+          for round in 1 2; do
+            for side in oldp head; do run B "$side" "$round" 1500 --seconds 3 --render --msaw --progress; done
+          done
+          for side in oldp head; do run D "$side" 1 1500 --seconds 3 --render --msaw --ca-reference --progress; done
+          for round in 1 2 3 4 5; do
+            run C head "$round" 600 --seconds 60 --render --msaw --stages
+          done
+          for round in 1 2 3; do
+            run E head "$round" 900 --seconds 600 --render --msaw
+          done
+      - name: Summarise
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/before_after.py "$RUNNER_TEMP/ba" "${{ matrix.runner }}" | tee "$RUNNER_TEMP/ba/summary.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: before-after-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/ba
+            ${{ runner.temp }}/bin
+          retention-days: 14
