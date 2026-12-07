@@ -191,8 +191,13 @@ impl FileLog {
         self.last_deferred = false;
         // A control redraw may leave its digest for after the frame is shown; any other input
         // first writes the lines that wait, so the evidence stays in the order of the records.
-        let deferrable =
-            allow_deferral && self.deferring && defers_digest(input) && self.pending_len < HELD_MAX;
+        // A log that has stopped records nothing and so writes no line to wait for: the digest is
+        // taken at once.
+        let deferrable = allow_deferral
+            && self.deferring
+            && self.session.stop().is_none()
+            && defers_digest(input)
+            && self.pending_len < HELD_MAX;
         if !deferrable {
             self.settle(runtime);
         }
@@ -200,7 +205,7 @@ impl FileLog {
         let held = regional_held_digests(runtime);
         // The runtime holds only while this is on; it was made ready by `defer_digests`.
         let _ = regional_defer_digests(runtime, deferrable);
-        let applied = self.session.apply_live(runtime, input);
+        let mut applied = self.session.apply_live(runtime, input);
         let _ = regional_defer_digests(runtime, false);
         // The record is in the log (its evidence belongs beside it) unless the append failed.
         if self.session.log().records() > record {
@@ -218,6 +223,15 @@ impl FileLog {
                 self.settle(runtime);
                 self.write_evidence(record, &applied.evidence);
             }
+        } else if deferrable
+            && regional_held_digests(runtime) > held
+            && matches!(applied.evidence, Evidence::Control(_))
+        {
+            // The log stopped on this very input, so it has no line; the digest it was to leave
+            // for later is taken now and returned in the place of the empty one.
+            applied.evidence = self.settle_with_last(runtime).1.unwrap_or_else(|| {
+                Evidence::Refused("the frame held for its digest is gone".into())
+            });
         } else {
             self.settle(runtime);
         }
@@ -253,9 +267,23 @@ impl FileLog {
     /// digest that fails is written as the refusal it would have been, so no line is dropped.
     /// Returns how many failed.
     pub fn settle(&mut self, runtime: &mut RegionalRuntime) -> usize {
+        self.settle_inner(runtime, false).0
+    }
+
+    /// As [`FileLog::settle`], and the evidence of the frame held after those that wait: the one
+    /// an input left that was not logged.
+    fn settle_with_last(&mut self, runtime: &mut RegionalRuntime) -> (usize, Option<Evidence>) {
+        self.settle_inner(runtime, true)
+    }
+
+    fn settle_inner(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        with_last: bool,
+    ) -> (usize, Option<Evidence>) {
         // A frame held for a record that was not logged has no line; it is let go here.
         if self.pending_len == 0 && regional_held_digests(runtime) == 0 {
-            return 0;
+            return (0, None);
         }
         let mut taken = regional_take_held_digests(runtime);
         let mut failed = 0;
@@ -275,9 +303,26 @@ impl FileLog {
             }
             self.write_evidence(record, &evidence);
         }
+        let last = if with_last {
+            taken
+                .get_mut(self.pending_len)
+                .and_then(Option::take)
+                .map(|digest| match digest {
+                    Ok(digest) => Evidence::Control(digest),
+                    Err(reason) => Evidence::Refused(reason),
+                })
+        } else {
+            None
+        };
         self.pending_len = 0;
         self.note_stop();
-        failed
+        (failed, last)
+    }
+
+    /// Tests: the log stops as it does at a limit or a failed write.
+    #[cfg(test)]
+    pub fn stop_for_test(&mut self, reason: &str) {
+        self.session.stop_logging(reason.into());
     }
 
     /// Writes the stop line into the evidence file the first time the log is seen stopped.

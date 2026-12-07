@@ -24,22 +24,57 @@ fn read_bytes(path: &Path) -> Vec<u8> {
     bytes
 }
 
-/// Control lines that make journal rows with a digest (CTL, SELECT-free) and console redraws, and
-/// lines that are not control redraws between them.
-fn script() -> Vec<String> {
+/// One step of a run: a console line, or text typed on the console row (which draws it at once).
+#[derive(Clone)]
+enum Step {
+    Line(String),
+    Typed(&'static str),
+}
+
+fn entry(text: impl Into<String>) -> Step {
+    Step::Line(text.into())
+}
+
+fn fixed_clock() -> ClockStamp {
+    ClockStamp {
+        wall_ms: 1_000,
+        monotonic_ns: 0,
+    }
+}
+
+fn step(runner: &mut SessionRunner, step: &Step) {
+    match step {
+        Step::Line(text) => run_line(runner, text),
+        Step::Typed(text) => assert!(runner.echo_line(text, fixed_clock()).unwrap()),
+    }
+}
+
+/// Control lines that make journal rows with a digest (CTL, SELECT) and console redraws, text
+/// typed one redraw after another past what a frame holds, and lines that are not control
+/// redraws between them.
+fn script() -> Vec<Step> {
     vec![
-        padded("CA_GROUP", "1 operate 60 ABC101,ABC102 EXERCISE", 128),
-        "HALO ABC101 25".into(),
-        "NEXT".into(),
-        padded(
+        entry(padded(
+            "CA_GROUP",
+            "1 operate 60 ABC101,ABC102 EXERCISE",
+            128,
+        )),
+        entry("HALO ABC101 25"),
+        entry("NEXT"),
+        entry("SELECT ABC101"),
+        Step::Typed("A"),
+        Step::Typed("AB"),
+        Step::Typed("ABC"),
+        Step::Typed("ABCD"),
+        entry(padded(
             "CA_INHIBIT",
             &format!("53 configure 60 0 60000 {SQUARE} EXERCISE"),
             129,
-        ),
-        "TRAIL 3".into(),
-        padded("CA_REMOVE", "53 configure group 1 EXERCISE", 1024),
-        "NEXT".into(),
-        "CLEAR ALL".into(),
+        )),
+        entry("TRAIL 3"),
+        entry(padded("CA_REMOVE", "53 configure group 1 EXERCISE", 1024)),
+        entry("NEXT"),
+        entry("CLEAR ALL"),
     ]
 }
 
@@ -47,6 +82,12 @@ fn script() -> Vec<String> {
 /// for by `settle_every` lines: the run settles after that many lines (0: only when an input that
 /// is not a control redraw, or the end, makes it).
 fn run(name: &str, deferring: bool, settle_every: usize, fail: bool) -> Left {
+    run_with(name, deferring, settle_every, fail, false)
+}
+
+/// As [`run`]; with `stopped` the input log stops before the first step, as at a limit or a failed
+/// write, and the run goes on.
+fn run_with(name: &str, deferring: bool, settle_every: usize, fail: bool, stopped: bool) -> Left {
     let log = std::env::temp_dir().join(format!("oa-defer-{name}-{}.oalog", std::process::id()));
     let (mut runner, output) = logged_runner_with(name, &log, true);
     if deferring {
@@ -55,9 +96,16 @@ fn run(name: &str, deferring: bool, settle_every: usize, fail: bool) -> Left {
     if fail {
         crate::runtime::regional_fail_held_digests(&mut runner.runtime, true);
     }
+    if stopped {
+        runner
+            .log
+            .as_mut()
+            .unwrap()
+            .stop_for_test("stopped for the test");
+    }
     let mut held = false;
-    for (n, line) in script().iter().enumerate() {
-        run_line(&mut runner, line);
+    for (n, each) in script().iter().enumerate() {
+        step(&mut runner, each);
         // A row of the journal holds the place of a digest that is still to come.
         held |= String::from_utf8_lossy(operator_journal_bytes(&runner.journal))
             .contains(&"g".repeat(64));
@@ -65,7 +113,11 @@ fn run(name: &str, deferring: bool, settle_every: usize, fail: bool) -> Left {
             runner.settle_digests().unwrap();
         }
     }
-    assert_eq!(held, deferring, "the digests waited exactly when asked to");
+    assert_eq!(
+        held,
+        deferring && !stopped,
+        "the digests waited exactly when asked to, and never with the log stopped"
+    );
     runner.finish_log().unwrap();
     assert!(runner.later.is_empty(), "every digest was put in its row");
     let left = Left {
@@ -84,7 +136,6 @@ fn steady(journal: &[u8]) -> Vec<String> {
     String::from_utf8(journal.to_vec())
         .unwrap()
         .lines()
-        .filter(|row| !row.starts_with("REFUSAL"))
         .map(|row| {
             // A console row drawn for a refusal is stamped with the clock when it is drawn.
             let mut fields: Vec<&str> = row.split('\t').collect();
@@ -146,4 +197,201 @@ fn a_digest_that_fails_after_the_flip_is_a_refusal_line_and_dashes_and_never_a_g
     assert!(evidence.contains("refused\t"), "{evidence}");
     let journal = String::from_utf8_lossy(&failed.journal).into_owned();
     assert!(journal.contains(&"-".repeat(64)));
+}
+
+/// The digest field of each journal row that has one, by row kind, in order.
+fn digest_fields(journal: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(journal)
+        .lines()
+        .filter(|row| {
+            ["CTL\t", "SELECT\t", "CONSOLE\t"]
+                .iter()
+                .any(|k| row.starts_with(k))
+        })
+        .map(|row| {
+            let fields: Vec<&str> = row.split('\t').collect();
+            (fields[0].to_owned(), (*fields.last().unwrap()).to_owned())
+        })
+        .collect()
+}
+
+// Derivation: with the log stopped, nothing is recorded and no line waits, so a control redraw, a
+// SELECT and typed text each leave the digest of their frame in their row, at once, as the run with
+// no deferral does; no row carries the zeros of an empty digest or a place held for one.
+// REQ: OA-DSP-142
+#[test]
+fn a_stopped_log_takes_each_digest_at_once_and_never_leaves_zeros() {
+    let at_once = run_with("stoponce", false, 0, false, true);
+    let later = run_with("stoplater", true, 1, false, true);
+    let rows = digest_fields(&later.journal);
+    let kinds: std::collections::BTreeSet<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        kinds.into_iter().collect::<Vec<_>>(),
+        ["CONSOLE", "CTL", "SELECT"],
+        "the script reaches each kind of row"
+    );
+    for (kind, digest) in &rows {
+        assert_eq!(digest.len(), 64, "{kind} {digest}");
+        assert!(
+            digest.bytes().all(|b| b.is_ascii_hexdigit()) && digest.bytes().any(|b| b != b'0'),
+            "{kind} {digest}"
+        );
+    }
+    assert_eq!(
+        digest_fields(&at_once.journal),
+        rows,
+        "the digests are those taken at once"
+    );
+    assert_eq!(steady(&later.journal), steady(&at_once.journal));
+}
+
+// Derivation: after the failing run, every journal row that waited for a digest holds 64 dashes
+// where the evidence has a refusal line for its record, and the other rows hold hex; the evidence
+// has the line count of the run that took its digests at once, line for line, except that a
+// refusal stands in each place.
+// REQ: OA-DSP-142
+#[test]
+fn a_failed_digest_leaves_dashes_in_its_row_and_a_refusal_in_its_place() {
+    let at_once = run("dashonce", false, 0, false);
+    let failed = run("dashfail", true, 1, true);
+    let dashes = "-".repeat(64);
+    let dashed = digest_fields(&failed.journal)
+        .iter()
+        .filter(|(_, digest)| *digest == dashes)
+        .count();
+    let evidence = String::from_utf8_lossy(&failed.evidence).into_owned();
+    let before = String::from_utf8_lossy(&at_once.evidence).into_owned();
+    let refused = evidence
+        .lines()
+        .filter(|l| l.contains("\trefused\t"))
+        .count();
+    assert!(
+        dashed >= 4 && dashed == refused,
+        "{dashed} dashed, {refused} refused"
+    );
+    assert_eq!(evidence.lines().count(), before.lines().count());
+    for (now, then) in evidence.lines().zip(before.lines()) {
+        let record = |l: &str| l.split('\t').next().unwrap().to_owned();
+        assert_eq!(record(now), record(then), "the record numbers are in order");
+        assert!(now == then || now.contains("\trefused\t"), "{now} / {then}");
+    }
+}
+
+// Derivation: a run that ends in an error with digests waiting settles them: the rows hold the
+// digests, the evidence has their lines and the log is closed. With every digest failing, the rows
+// hold dashes and the evidence a refusal for each.
+// REQ: OA-DSP-142
+#[test]
+fn a_run_that_ends_in_an_error_settles_the_digests_that_wait_and_closes_the_log() {
+    for fail in [false, true] {
+        let log = std::env::temp_dir().join(format!(
+            "oa-defer-error-{fail}-{}.oalog",
+            std::process::id()
+        ));
+        let (mut runner, output) = logged_runner_with(&format!("error{fail}"), &log, true);
+        runner.defer_digests().unwrap();
+        let earlier = digest_fields(operator_journal_bytes(&runner.journal)).len();
+        if fail {
+            crate::runtime::regional_fail_held_digests(&mut runner.runtime, true);
+        }
+        step(
+            &mut runner,
+            &entry(padded(
+                "CA_GROUP",
+                "1 operate 60 ABC101,ABC102 EXERCISE",
+                128,
+            )),
+        );
+        assert!(
+            String::from_utf8_lossy(operator_journal_bytes(&runner.journal))
+                .contains(&"g".repeat(64)),
+            "a digest waits"
+        );
+        runner.close_after_error();
+        let journal = String::from_utf8_lossy(operator_journal_bytes(&runner.journal)).into_owned();
+        assert!(
+            !journal.contains(&"g".repeat(64)) && runner.later.is_empty() && runner.log.is_none()
+        );
+        let rows = digest_fields(journal.as_bytes())[earlier..].to_vec();
+        assert!(!rows.is_empty());
+        let evidence =
+            String::from_utf8_lossy(&read_bytes(&crate::input_log_file::evidence_path(&log)))
+                .into_owned();
+        let refused = evidence
+            .lines()
+            .filter(|l| l.contains("\trefused\t"))
+            .count();
+        if fail {
+            assert!(rows.iter().all(|(_, d)| *d == "-".repeat(64)), "{rows:?}");
+            assert_eq!(refused, rows.len());
+        } else {
+            assert!(rows
+                .iter()
+                .all(|(_, d)| d.bytes().all(|b| b.is_ascii_hexdigit())));
+            assert_eq!(refused, 0, "{evidence}");
+        }
+        let _ = fs::remove_file(&log);
+        let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+        let _ = fs::remove_dir_all(output);
+    }
+}
+
+// Derivation: places waiting for a digest that cannot be settled are all filled with dashes, and
+// no other byte of the journal changes.
+// REQ: OA-DSP-142
+#[test]
+fn places_still_waiting_are_dashed_and_nothing_else() {
+    let log = std::env::temp_dir().join(format!("oa-defer-dash-{}.oalog", std::process::id()));
+    let (mut runner, output) = logged_runner_with("dash", &log, true);
+    let row = format!("CTL\t{}\n", "g".repeat(64));
+    operator_journal_push(&mut runner.journal, row.clone()).unwrap();
+    operator_journal_push(&mut runner.journal, row).unwrap();
+    let start = operator_journal_bytes(&runner.journal).len() - 2 * 69;
+    runner.later = vec![Some(start + 4), None, Some(start + 69 + 4)];
+    let before = operator_journal_bytes(&runner.journal).to_vec();
+    runner.dash_waiting();
+    let after = operator_journal_bytes(&runner.journal).to_vec();
+    assert!(runner.later.is_empty());
+    for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+        let waiting = [start + 4, start + 69 + 4]
+            .iter()
+            .any(|&at| (at..at + 64).contains(&i));
+        assert_eq!(*b, if waiting { b'-' } else { *a }, "byte {i}");
+    }
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
+}
+
+// Derivation: with the journal full, the console rows of typed text are dropped and counted, and
+// the digests their redraws left are still taken and their evidence lines written, in order,
+// with no place left holding in the journal.
+// REQ: OA-DSP-142
+#[test]
+fn a_journal_row_dropped_for_room_leaves_its_digest_taken_and_its_line_written() {
+    let log = std::env::temp_dir().join(format!("oa-defer-drop-{}.oalog", std::process::id()));
+    let (mut runner, output) = logged_runner_with("drop", &log, true);
+    runner.defer_digests().unwrap();
+    let room = MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM;
+    let have = operator_journal_bytes(&runner.journal).len();
+    operator_journal_push(&mut runner.journal, "X".repeat(room - have)).unwrap();
+    let dropped = runner.limits.rows_dropped;
+    for text in ["A", "AB", "ABC", "ABCD"] {
+        assert!(runner.echo_line(text, fixed_clock()).unwrap());
+    }
+    assert!(runner.limits.rows_dropped >= dropped + 4);
+    runner.finish_log().unwrap();
+    assert!(runner.later.is_empty());
+    assert_eq!(operator_journal_bytes(&runner.journal).len(), room);
+    let evidence =
+        String::from_utf8_lossy(&read_bytes(&crate::input_log_file::evidence_path(&log)))
+            .into_owned();
+    let controls = evidence
+        .lines()
+        .filter(|l| l.contains("\tcontrol\t"))
+        .count();
+    assert!(controls >= 4 && !evidence.contains("refused"), "{evidence}");
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
 }

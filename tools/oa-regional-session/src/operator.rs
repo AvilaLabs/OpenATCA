@@ -1321,11 +1321,31 @@ impl SessionRunner {
         if let Some(line) = self.fill.closing_line() {
             eprintln!("{line}");
         }
-        self.settle_digests()?;
+        // The log is closed whether or not the digests could be settled.
+        let settled = self.settle_digests();
+        if settled.is_err() {
+            self.dash_waiting();
+        }
         if let Some(log) = self.log.take() {
             eprintln!("{}", log.finish().line());
         }
-        Ok(())
+        settled
+    }
+
+    /// The run ended in an error: the digests that wait are settled as they would be at its end,
+    /// dashes stand for any that cannot be, and the log is closed, so the journal the run leaves
+    /// holds no placeholder and the evidence a line for every record.
+    fn close_after_error(&mut self) {
+        let _ = self.finish_log();
+    }
+
+    /// Dashes in every journal place still waiting for a digest.
+    fn dash_waiting(&mut self) {
+        for at in self.later.drain(..).flatten() {
+            if let Some(place) = self.journal.bytes.get_mut(at..at + 64) {
+                place.fill(FAILED_FILL);
+            }
+        }
     }
 
     /// The limit that stops an entry starting now, if any. A QUIT is never held by a limit.
@@ -4135,6 +4155,7 @@ pub fn run_device_session_with_files(
     })();
     let close_result = display.close();
     if let Err(error) = operation {
+        runner.close_after_error();
         let _ = write_new(
             &output.join("operator.tsv"),
             operator_journal_bytes(&runner.journal),
