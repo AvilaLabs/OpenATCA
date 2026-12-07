@@ -1172,7 +1172,10 @@
     "OA-XML-030",
     "OA-NASR-007",
     "OA-AUDIT-013",
-    "OA-AUDIT-014"
+    "OA-AUDIT-014",
+    "OA-REG-089",
+    "OA-SHA-005",
+    "OA-DSP-142"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -4584,12 +4587,6 @@
       "rationale": "Measurement tooling and a regression guard on synthetic data: a non-safety assessment. It runs outside any session, changes no product behaviour, and the limit is Avila Labs' own, not an FAA or EUROCONTROL figure."
     },
     {
-      "id": "OA-REG-089",
-      "function": "traffic_and_safety_status_display",
-      "hazard_id": "HZ-DISPLAY-002",
-      "rationale": "A console that draws a fixed 800x600 scope in the middle of a larger display leaves most of the screen unused and the traffic crowded into a small picture, so blocks are left off or overlap; a scope drawn at a size the status rows, key row and alert list were not laid out for would cut or cover them. The size is the display's own within 800x600 to 8,192 a side, the layout is checked at three sizes, the default and every existing digest are unchanged, and a replay that is not given the size its log had does not match."
-    },
-    {
       "id": "OA-REG-081",
       "function": "offline_encounter_and_migration_evaluation",
       "register_clause": "The frame's address index and the per-cutoff buffers (the newest row of each address stamped at the frame time, the live confirmed tracks, and the two address lists the loss accounting reads) is held in sorted vectors created once at the profile's track capacity and emptied after each frame, with the order, the replaced-row count and the refusals the per-frame maps gave; a frame with more rows than the capacity, or a short column, uses the earlier map walk. `validation/oa-session-alloc-check` counts the allocator calls and bytes of each measured frame of the synthetic scale load after warm-up and fails above 10 calls or 158,500 bytes at 500 aircraft, printing the digest of every frame, track and flag.",
@@ -4606,8 +4603,8 @@
       "function": "offline_encounter_and_migration_evaluation",
       "rationale": "This measures the nuisance rate of conflict alert and terrain warning on a recorded hour, reads the frames only and changes nothing the session presents, so it has no direct runtime control effect.",
       "register_clause": "`regional-nuisance --clip FILE [--msaw]` runs the clip through the regional runtime with conflict alert on a synthetic preset (5 NM and 1,000 ft everywhere, 3 NM and 1,000 ft below 10,000 ft in a box of 0.5 degree by 0.6 degree around each of 30 airports, whose reference points are those of FAA NASR `APT_BASE.csv`, 28-day cycle effective 29 October 2026; the volumes and minima are invented for the measurement, not an FAA adaptation) and, with `--msaw`, the synthetic terrain floor, and prints after the report every conflict alert and terrain warning of the run: the count, the rate per hour per 100 aircraft, the duration distribution, the alerts under 3 s and the alerts raised within 120 s of the clearing of the previous one for the same pair or aircraft, each by class. The classes are judged on the last recorded report of each aircraft, not on the tracker, and the table prints every class rule. It changes nothing the session presents. The `nuisance` input of `.github/workflows/measure.yml` runs it on the real recorded hour; it is a report and gates nothing."
-      },
-      {
+    },
+    {
       "id": "OA-PPB-010",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This reads public accident-docket radar files and scores a tracker run against their ADS-B reports; those values are evaluation inputs, never operational identity or track inputs.",
@@ -4654,14 +4651,14 @@
       "function": "offline_benchmark_scorecard_generation",
       "rationale": "This measures which lines the tests run and writes tables in continuous integration; it changes no product code or output and has no runtime aircraft-state or operator-output path.",
       "register_clause": "The coverage input of measure.yml builds the workspace tests with the compiler's own instrumentation on the stable toolchain (lines, functions, regions) and on the pinned nightly (branches), runs them, and attaches per-crate and per-file tables, safety crates first, with the lines no test ran and the 20 safety files of lowest coverage; no coverage data is committed and no threshold is set."
-      },
-      {
+    },
+    {
       "id": "OA-DSP-134",
       "function": "offline_encounter_and_migration_evaluation",
       "register_clause": "The Mode C intruder alert judges pairs of one controlled track and one untracked Mode C target against caller-supplied horizontal and vertical limits and look-ahead with the conflict-alert solver, counts every target not judged by its reason, takes no threshold from the FAA (none is public) and has no default; the regional session runs it only when given a config, draws and logs nothing, and a run with the config is byte for byte the run without it.",
       "rationale": "A non-safety assessment while the alert is not drawn, not logged and read by no safety net: it changes no product output and only counts what it would raise. When it is drawn to a controller it becomes a safety net and is reassessed."
-      },
-      {
+    },
+    {
       "id": "OA-TRK-444",
       "function": "synthetic_truth_and_offline_scoring",
       "rationale": "This scores a tracker run against synthetic or recorded truth; the values are evaluation outputs, never operational identity or track inputs.",
@@ -4757,8 +4754,8 @@
       "id": "SUA-INACTIVE-NO-EXPIRY",
       "revisit": true,
       "detail": "A special use area the controller holds inactive stays inactive until a command changes it, and the conflict probe skips it; the banner and the cycle's list say so, but nothing re-prompts or expires the status. Revisit after 0.1.0: decide a re-prompt or expiry with controller input."
-      },
-      {
+    },
+    {
       "id": "PORTABILITY-SESSION-KINDS",
       "revisit": true,
       "detail": "The facility bundle (OA-REG-091) replays only the settings of the synthetic scale load. A real session also has holds, sectors, a code bank, a special use area file, a sign-in file and the console's profile, which the bundle does not carry, so a real session cannot yet be exported and replayed on another machine. Revisit after 0.1.0: carry each of those files in the bundle under its own hash and take the runtime from them. Mitigates HZ-EVIDENCE-001 when closed."
@@ -7849,7 +7846,9 @@
         "OA-DSP-133",
         "OA-DSP-136",
         "OA-DSP-143",
-        "OA-DEMO-006"
+        "OA-DEMO-006",
+        "OA-REG-089",
+        "OA-DSP-142"
       ],
       "source_refs": [
         {
@@ -8457,6 +8456,101 @@
           "requirement_id": "OA-DEMO-006",
           "file": "crates/oa-demo-engine/src/core/mod.rs",
           "test_name": "the_ord_push_frames_keep_their_digest"
+        },
+        {
+          "requirement_id": "OA-REG-089",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "a_scope_size_is_width_x_height_from_800x600_to_8192_a_side"
+        },
+        {
+          "requirement_id": "OA-REG-089",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "the_console_draws_its_scope_at_the_display_size_within_the_minimum_and_maximum"
+        },
+        {
+          "requirement_id": "OA-REG-089",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "the_scope_is_copied_whole_at_the_display_size_and_centred_when_smaller"
+        },
+        {
+          "requirement_id": "OA-REG-089",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "the_scope_is_drawn_at_the_chosen_size_and_the_default_is_unchanged"
+        },
+        {
+          "requirement_id": "OA-REG-089",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "a_log_written_at_a_scope_size_replays_at_that_size_and_not_at_another"
+        },
+        {
+          "requirement_id": "OA-REG-089",
+          "file": "tools/oa-regional-session/src/operator.rs",
+          "test_name": "the_operator_profile_without_a_size_is_the_operator_profile"
+        },
+        {
+          "requirement_id": "OA-REG-089",
+          "file": "tools/oa-regional-session/src/scale_response_tests.rs",
+          "test_name": "a_display_size_is_the_scope_size_and_none_is_the_default_scope_in_the_default_frame"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "crates/oa-display/src/core/raster_inc.rs",
+          "test_name": "the_rows_held_for_a_primitive_cover_every_row_it_writes"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "crates/oa-display/src/core/raster_inc.rs",
+          "test_name": "every_glyph_stroke_lies_within_the_rows_the_text_extent_assumes"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "crates/oa-display/src/core/raster_inc.rs",
+          "test_name": "a_band_redraw_and_its_digest_equal_the_whole_draw_over_random_changes"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "crates/oa-display/src/core/raster_inc.rs",
+          "test_name": "a_digest_from_a_saved_state_equals_the_whole_digest_for_a_change_at_any_row"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "crates/oa-display/src/core/raster_inc.rs",
+          "test_name": "a_buffer_written_some_other_way_is_drawn_whole_and_a_band_of_the_frame_is_never_trusted"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "tools/oa-regional-session/src/scale_response_tests.rs",
+          "test_name": "every_redraw_of_a_small_run_equals_the_whole_draw_and_all_but_the_first_draw_a_band"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "crates/oa-display/src/core/raster_inc.rs",
+          "test_name": "a_frame_held_for_its_digest_is_hashed_as_it_was_whatever_is_drawn_after"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "crates/oa-display/src/core/raster_inc.rs",
+          "test_name": "a_held_frame_that_cannot_be_hashed_gives_its_error_in_its_place"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "tools/oa-regional-session/src/input_log_file_defer_tests.rs",
+          "test_name": "the_log_and_evidence_of_a_run_are_the_same_bytes_with_the_digests_taken_after_the_frame"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "tools/oa-regional-session/src/input_log_file_defer_tests.rs",
+          "test_name": "a_line_that_waits_is_written_before_the_lines_of_later_records"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "tools/oa-regional-session/src/input_log_file_defer_tests.rs",
+          "test_name": "a_digest_that_fails_or_is_lost_is_written_as_a_refusal_in_its_place"
+        },
+        {
+          "requirement_id": "OA-DSP-142",
+          "file": "tools/oa-regional-session/src/scale_response_tests.rs",
+          "test_name": "a_run_with_the_digests_taken_after_the_flip_writes_the_same_log_and_evidence"
         }
       ],
       "proof_refs": []
@@ -8922,7 +9016,8 @@
         "OA-REG-091",
         "OA-REG-092",
         "OA-REG-093",
-        "OA-AUDIT-013"
+        "OA-AUDIT-013",
+        "OA-SHA-005"
       ],
       "source_refs": [
         {
@@ -9480,6 +9575,31 @@
           "requirement_id": "OA-AUDIT-013",
           "file": "crates/oa-audit-log/src/shell/watch.rs",
           "test_name": "the_polls_of_a_partial_record_must_be_consecutive"
+        },
+        {
+          "requirement_id": "OA-SHA-005",
+          "file": "crates/oa-sha256-ni/tests/accelerated.rs",
+          "test_name": "nist_vectors_match_on_both_paths"
+        },
+        {
+          "requirement_id": "OA-SHA-005",
+          "file": "crates/oa-sha256-ni/tests/accelerated.rs",
+          "test_name": "every_length_from_0_to_1100_matches"
+        },
+        {
+          "requirement_id": "OA-SHA-005",
+          "file": "crates/oa-sha256-ni/tests/accelerated.rs",
+          "test_name": "a_message_split_anywhere_matches"
+        },
+        {
+          "requirement_id": "OA-SHA-005",
+          "file": "crates/oa-sha256-ni/tests/accelerated.rs",
+          "test_name": "random_buffers_up_to_40_mb_match"
+        },
+        {
+          "requirement_id": "OA-SHA-005",
+          "file": "crates/oa-sha256-ni/tests/forced.rs",
+          "test_name": "forcing_the_scalar_path_changes_the_path_and_not_the_digest"
         }
       ],
       "proof_refs": []
@@ -22804,6 +22924,24 @@
       "function": "migration_selector_and_rollback",
       "hazard_id": "HZ-CUTOVER-001",
       "rationale": "Engineering safety candidate: a role table longer than its fixed capacity that stopped the parser by a panic instead of a refusal could take down the process that gates a migration action. The 129th row is refused with a named error before any entry moves, wherever its id sorts; a full table of 128 rows is still accepted."
+    },
+    {
+      "id": "OA-REG-089",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "Engineering safety candidate: A console that draws a fixed 800x600 scope in the middle of a larger display leaves most of the screen unused and the traffic crowded into a small picture, so blocks are left off or overlap; a scope drawn at a size the status rows, key row and alert list were not laid out for would cut or cover them. The size is the display's own within 800x600 to 8,192 a side, the layout is checked at three sizes, the default and every existing digest are unchanged, and a replay that is not given the size its log had does not match."
+    },
+    {
+      "id": "OA-DSP-142",
+      "function": "traffic_and_safety_status_display",
+      "hazard_id": "HZ-DISPLAY-002",
+      "rationale": "Engineering safety candidate: a redraw that draws only some rows would leave a stale mark, a missing alert or an old console row on the scope if it missed a primitive that changed, and a digest hashed from a saved state would record a frame that is not the one shown if the state were stale. The rows held for a primitive are a margin over the rows it writes (tested over random primitives, far-off coordinates and every glyph), the changed primitives are found by comparing hashes of every field that reaches a pixel, the whole list is drawn whenever a static layer changed, the state is not the buffer's or a table is over its size, and the tests draw and hash the whole list beside every redraw of a scale load, step and command and fail on one differing byte or digest. A check mode does the same on a run."
+    },
+    {
+      "id": "OA-SHA-005",
+      "function": "migration_comparison_and_safety_evidence",
+      "hazard_id": "HZ-EVIDENCE-001",
+      "rationale": "Engineering safety candidate: the frame digests in the evidence are the SHA-256 of the pixels, and a hardware path that gave a different digest from the portable code would make a replay check pass or fail wrongly. The path gives the same digest by test on every length 0 to 1,100, random buffers to 40 MB, the NIST vectors and a fuzz target; it runs only on a CPU that reports the SHA extensions, and CI sets OA_REQUIRE_SHA_NI=1 so a runner that lists them must be on that path (each job's summary says whether the runner has them). It is the one place in the crate family with unsafe code (oa-sha256-ni, src/shani.rs, each block with a SAFETY comment naming the CPU feature, unsafe_op_in_unsafe_fn denied, and an allocator-gate check that no other file has unsafe). The console records the path in settings.tsv and takes --scalar-sha256 to compare."
     }
   ],
   "unresolved_requirement_assessments": []
