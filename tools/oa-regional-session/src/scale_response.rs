@@ -204,8 +204,11 @@ pub struct ResponseReport {
     pub steps: Vec<(u64, [u64; crate::stage_clock::STAGE_COUNT])>,
     /// Redraws of the session that drew only the rows that changed, and that drew the whole list.
     pub redraws: (u64, u64),
-    /// Whether the digests of the commands' frames were left off the response path.
+    /// Whether the digests of the commands' frames were taken after the frame was shown.
     pub digests_after: bool,
+    /// The time each command's digests took after its frame was shown, and how many failed.
+    pub settles: Vec<u64>,
+    pub digest_failures: u64,
 }
 
 /// The figures of `kind` in `samples`: every sample is counted, the times are over those seen.
@@ -301,6 +304,16 @@ impl ResponseReport {
                 millis_text(s.screen_p95_ns),
                 millis_text(s.screen_p99_ns),
                 millis_text(s.screen_max_ns),
+            ));
+        }
+        if self.digests_after {
+            let mut settles = self.settles.clone();
+            out.push_str(&format!(
+                "\nsettled_after_the_flip\tcommands {}\tp50_ms\t{}\tp95_ms\t{}\tfailed {}",
+                settles.len(),
+                millis_text(percentile(&mut settles, 50)),
+                millis_text(percentile(&mut settles, 95)),
+                self.digest_failures
             ));
         }
         // Every sample, in the order it ran: the interval it fell in, so a slow one can be matched
@@ -529,9 +542,6 @@ struct Console {
     fault: Fault,
     /// What each input cost since the list was last cleared.
     trace: Vec<InputCost>,
-    /// The tool entry's frame, copied where its digest is taken later; empty unless asked for.
-    snapshot: Vec<u8>,
-    digests_after: bool,
 }
 
 /// A deliberate fault in the measuring path, so a test can drive a command whose effect is missing
@@ -588,13 +598,6 @@ impl Console {
                 self.tool_drawn = Some(
                     regional_pixels(&self.runtime).is_ok_and(|p| p != self.baseline.as_slice()),
                 );
-                if self.digests_after {
-                    // The next redraw replaces these pixels, so a digest taken after the flip
-                    // needs them kept.
-                    self.snapshot.clear();
-                    self.snapshot
-                        .extend_from_slice(regional_pixels(&self.runtime)?);
-                }
                 self.row(&ctl_label(command))
             }
             Evidence::Refused(reason) => self.row(&reason),
@@ -714,8 +717,6 @@ pub fn measure_with(
         target: None,
         fault,
         trace: Vec::new(),
-        snapshot: Vec::new(),
-        digests_after: config.digests_after,
     };
     let step = |console: &mut Console, second: u32| -> Result<(u64, [u64; STAGE_COUNT]), String> {
         let stamp = crate::scale_recovery::second_stamp(second);
@@ -743,6 +744,8 @@ pub fn measure_with(
     let mut steps = Vec::new();
     let mut setups = Vec::new();
     let mut late = 0u32;
+    let mut settles = Vec::new();
+    let mut digest_failures = 0u64;
     // The native frame and the display's second buffer, made once.
     let native_len = native_size.0 as usize * native_size.1 as usize * 4;
     let mut native = vec![0u8; native_len];
@@ -787,9 +790,10 @@ pub fn measure_with(
         let console = &mut console;
         console.tool_drawn = None;
         console.trace.clear();
-        if config.digests_after {
-            crate::runtime::regional_skip_frame_digests(&mut console.runtime, true);
-        }
+        // The command's redraws are hashed after the frame is shown, when asked for.
+        console
+            .log
+            .defer_digests(&mut console.runtime, config.digests_after)?;
         let sample = time_command(kind, &expected, delivered, || {
             let shown = console.take(&line, first)?;
             let row_changed = regional_pixels(&console.runtime)
@@ -800,14 +804,19 @@ pub fn measure_with(
                 tool_drawn: console.tool_drawn,
             })
         })?;
-        if config.digests_after {
-            crate::runtime::regional_skip_frame_digests(&mut console.runtime, false);
-        }
         let mut sample = sample;
         sample.inputs = std::mem::take(&mut console.trace);
         if sample.seen {
             sample.present_ns =
                 time_present(&console.runtime, scope, &mut native, native_size, &mut back)?;
+        }
+        if config.digests_after {
+            // The frame is shown: the digests of the command's redraws are taken now, and their
+            // evidence lines written, before the next input is logged.
+            let began = Instant::now();
+            digest_failures += console.log.settle(&mut console.runtime) as u64;
+            settles.push(elapsed_ns(began, Instant::now()));
+            console.log.defer_digests(&mut console.runtime, false)?;
         }
         samples.push(sample);
     }
@@ -828,6 +837,8 @@ pub fn measure_with(
         steps,
         redraws: crate::runtime::regional_redraw_counts(&console.runtime),
         digests_after: config.digests_after,
+        settles,
+        digest_failures,
     })
 }
 

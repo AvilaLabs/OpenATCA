@@ -38,6 +38,8 @@ fn report(samples: Vec<Sample>) -> ResponseReport {
         steps: Vec::new(),
         redraws: (0, 0),
         digests_after: false,
+        settles: Vec::new(),
+        digest_failures: 0,
     }
 }
 
@@ -341,43 +343,46 @@ fn every_redraw_of_a_small_run_equals_the_whole_draw_and_all_but_the_first_draw_
     assert_eq!(wholes, 1, "{bands} bands, {wholes} whole");
 }
 
-/// The text of a file the test's own run wrote, through the guarded open.
-fn read_text(path: &std::path::Path) -> String {
+/// The bytes of a file the test's own run wrote, through the guarded open.
+fn read_bytes(path: &std::path::Path) -> Vec<u8> {
     use std::io::Read;
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     oa_sealed::open(path)
         .unwrap()
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .unwrap();
-    text
+    bytes
 }
 
-// With the digests left off the response path, the redraws of a command give the zero digest in
-// the evidence and the redraws outside a command, and the cutoff steps, their own.
-// REQ: OA-REG-080
+// The same run with the digests of the commands' redraws taken after the frame is shown writes
+// the log and the evidence file it writes with them taken at once: the same bytes.
+// REQ: OA-DSP-134
 #[test]
-fn a_run_with_the_digests_left_off_the_response_path_takes_none_for_the_commands() {
-    let mut cfg = config(20, 8, 40);
-    cfg.digests_after = true;
-    let dir = scratch("after");
-    let report = measure(&cfg, &dir).unwrap();
-    let evidence = read_text(&crate::input_log_file::evidence_path(
-        &dir.join("session.oalog"),
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(report.digests_after);
-    assert_eq!(report.exit_code(), 0);
-    let zero = format!("control\t{}", "0".repeat(64));
-    let controls: Vec<&str> = evidence
-        .lines()
-        .filter(|l| l.contains("\tcontrol\t"))
-        .collect();
-    let skipped = controls.iter().filter(|l| l.ends_with(&zero)).count();
-    // Ten redraws of the eight commands (the two display-only commands redraw twice each, and
-    // the others at most once) go unhashed; the setup redraws before them are hashed.
-    assert_eq!(skipped, 10, "{evidence}");
-    assert!(controls.len() > skipped, "{evidence}");
-    assert!(report.text().contains("digests_after_the_flip true"));
+fn a_run_with_the_digests_taken_after_the_flip_writes_the_same_log_and_evidence() {
+    let mut files = Vec::new();
+    for (name, after) in [("now", false), ("after", true)] {
+        let mut cfg = config(20, 8, 40);
+        cfg.digests_after = after;
+        let dir = scratch(name);
+        let report = measure(&cfg, &dir).unwrap();
+        assert_eq!(report.digests_after, after);
+        assert_eq!(report.exit_code(), 0);
+        assert_eq!(report.digest_failures, 0);
+        // One settle for each of the eight commands.
+        assert_eq!(report.settles.len(), if after { 8 } else { 0 });
+        assert_eq!(
+            report.text().contains("settled_after_the_flip\tcommands 8"),
+            after
+        );
+        let log = dir.join("session.oalog");
+        files.push((
+            read_bytes(&log),
+            read_bytes(&crate::input_log_file::evidence_path(&log)),
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    assert!(files[0].1.len() > 1000);
+    assert_eq!(files[0], files[1]);
 }
 
 // Derivation: 8 intervals take the four kinds twice each, in list order. Every command redraws

@@ -431,7 +431,8 @@ pub struct Surveillance {
     /// changed, so the two can be compared; empty (the default) when no one is checking.
     redraw_check: Vec<u8>,
     /// Measurement only: the frame digest is not taken (the zero digest stands in).
-    skip_digest: bool,
+    /// Control redraws hold their frame for a later digest (see [`surveillance_defer_digests`]).
+    defer_digests: bool,
     traffic_blocks: Vec<BlockGroup>,
     /// The index the declutter pass looks obstacles up in; sized once, cleared every pass.
     block_grid: BlockGrid,
@@ -960,7 +961,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         priority_text_start: source.priority_text_start,
         defer_raster_to_controls: false,
         redraw_check: Vec::new(),
-        skip_digest: false,
+        defer_digests: false,
         traffic_blocks: crate::checkpoint::clone_vec(
             &source.traffic_blocks,
             source.traffic_blocks.capacity(),
@@ -2151,7 +2152,7 @@ pub fn surveillance_new_with_profile_and_ca(
         priority_text_start: None,
         defer_raster_to_controls: false,
         redraw_check: Vec::new(),
-        skip_digest: false,
+        defer_digests: false,
         traffic_blocks: Vec::new(),
         scope_rows: RowStore::default(),
         block_grid: BlockGrid::new(
@@ -4880,7 +4881,12 @@ fn raster_incremental(s: &mut Surveillance) -> Result<(), String> {
 /// the rows that changed. With a redraw check on, the whole list is drawn and hashed beside it and
 /// the two must be the same bytes and the same digest.
 fn digest_incremental(s: &mut Surveillance) -> Result<[u8; 32], String> {
-    if s.skip_digest {
+    // A control redraw held for its digest has none yet: the caller reads the held frames after
+    // the frame is shown. A frame that cannot be held (or a check run) is hashed here.
+    if s.defer_digests
+        && s.redraw_check.is_empty()
+        && oa_scope_replay::frame::replay_hold_digest(&mut s.scope, oa_sha256_ni::hasher())
+    {
         return Ok([0; 32]);
     }
     let digest =
@@ -4910,9 +4916,34 @@ fn digest_incremental(s: &mut Surveillance) -> Result<[u8; 32], String> {
     Ok(digest)
 }
 
-/// Measurement only: takes no frame digest while on; every digest is the zero digest.
-pub(crate) fn surveillance_skip_digests(s: &mut Surveillance, on: bool) {
-    s.skip_digest = on;
+/// While on, a control redraw holds its frame instead of hashing it, and the digest is taken by
+/// [`surveillance_take_held_digests`] later, from the frame as it was. Turning it on makes room
+/// for the held frames, once.
+pub(crate) fn surveillance_defer_digests(s: &mut Surveillance, on: bool) -> Result<(), String> {
+    if on {
+        oa_scope_replay::frame::replay_enable_held_digests(&mut s.scope).map_err(err)?;
+    }
+    s.defer_digests = on;
+    Ok(())
+}
+
+#[doc(hidden)]
+pub(crate) fn surveillance_fail_held_digests(s: &mut Surveillance, on: bool) {
+    oa_scope_replay::frame::replay_fail_held_digests(&mut s.scope, on);
+}
+
+/// How many control frames are held for their digest.
+pub(crate) fn surveillance_held_digests(s: &Surveillance) -> usize {
+    oa_scope_replay::frame::replay_held_digests(&s.scope)
+}
+
+/// The digests of the held control frames, oldest first, each as the text the redraw would have
+/// given had it hashed at once; nothing is held after.
+pub(crate) fn surveillance_take_held_digests(
+    s: &mut Surveillance,
+) -> [Option<Result<[u8; 32], String>>; oa_display::core::raster_inc::HELD_MAX] {
+    oa_scope_replay::frame::replay_take_held_digests(&mut s.scope)
+        .map(|d| d.map(|d| d.map_err(err)))
 }
 
 /// How many redraws since the session began drew only the rows that changed, and how many drew

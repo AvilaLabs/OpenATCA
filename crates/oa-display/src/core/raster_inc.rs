@@ -40,6 +40,13 @@ const LINES: usize = 3;
 /// Frame rows between two saved states of the digest.
 pub const MARK_ROWS: usize = 16;
 
+/// Frames that can be shown before their digest is taken (a command's tool entry and its console row).
+pub const HELD_MAX: usize = 2;
+
+/// The saved rows of a held frame are at most this fraction of the frame's rows; a frame whose
+/// later redraws change more is hashed when they do.
+const HELD_ROWS_DIV: usize = 8;
+
 /// Rows the span of a primitive is held in: `y0 | y1 << 16`, `y0 > y1` for none.
 const NO_ROWS: u32 = 1;
 
@@ -76,6 +83,28 @@ pub struct Incremental {
     /// Redraws that drew a band, and those that drew the whole list, since the state was made.
     bands: u64,
     wholes: u64,
+    /// Frames drawn and not yet hashed, oldest first; see [`incremental_hold`].
+    held: Vec<Held>,
+    /// How many of `held` are in use.
+    held_len: usize,
+    /// Rows of a held frame that may be saved; none while holding is off.
+    held_rows: usize,
+    /// A test's way to make the next digests of held frames fail.
+    fail_held: bool,
+}
+
+/// A frame whose digest is taken later. The buffer moves on by redrawing bands; the rows a band
+/// is about to overwrite are saved first, so the frame is still the buffer with those rows put
+/// back.
+struct Held {
+    /// The first saved row, and how many are saved (the rows `lo..lo + rows` of the frame as it
+    /// was). No rows saved means the buffer is still that frame.
+    lo: usize,
+    rows: usize,
+    saved: Vec<u8>,
+    first: Sha256,
+    /// The digest, once a draw that saved nothing needed it taken.
+    done: Option<Result<Digest, RenderError>>,
 }
 
 /// How many redraws drew a band and how many drew the whole list.
@@ -140,7 +169,206 @@ pub fn incremental_new(caps: &ListCaps, spec: &FrameSpec) -> Result<Incremental,
         hashed_rows: 0,
         bands: 0,
         wholes: 0,
+        held: Vec::new(),
+        held_len: 0,
+        held_rows: 0,
+        fail_held: false,
     })
+}
+
+/// Makes room, once, for [`HELD_MAX`] frames to be held. Without it [`incremental_hold`] holds
+/// nothing and every digest is taken at once.
+pub fn incremental_hold_enable(inc: &mut Incremental) -> Result<(), RenderError> {
+    if inc.held_rows != 0 {
+        return Ok(());
+    }
+    let rows = (inc.spec.height as usize / HELD_ROWS_DIV).max(1);
+    let bytes = rows
+        .checked_mul(inc.spec.stride as usize)
+        .ok_or(RenderError::BadFrame("held rows exceed usize"))?;
+    let mut held = Vec::new();
+    held.try_reserve_exact(HELD_MAX)
+        .map_err(|_| RenderError::BadFrame("held frames could not be allocated"))?;
+    for _ in 0..HELD_MAX {
+        let mut saved = Vec::new();
+        saved
+            .try_reserve_exact(bytes)
+            .map_err(|_| RenderError::BadFrame("held frames could not be allocated"))?;
+        held.push(Held {
+            lo: 0,
+            rows: 0,
+            saved,
+            first: Sha256::new(),
+            done: None,
+        });
+    }
+    inc.held = held;
+    inc.held_len = 0;
+    inc.held_rows = rows;
+    Ok(())
+}
+
+/// Holds the frame now in the buffer: its digest is taken by [`incremental_take`], from the
+/// buffer and the rows later redraws saved. False when nothing can be held (holding is off or
+/// [`HELD_MAX`] frames are held), and the caller takes the digest itself.
+pub fn incremental_hold(inc: &mut Incremental, first: Sha256) -> bool {
+    if inc.held_rows == 0 || inc.held_len >= HELD_MAX {
+        return false;
+    }
+    let at = inc.held_len;
+    let Some(h) = inc.held.get_mut(at) else {
+        return false;
+    };
+    h.lo = 0;
+    h.rows = 0;
+    h.saved.clear();
+    h.first = first;
+    h.done = None;
+    inc.held_len += 1;
+    true
+}
+
+/// Makes the digests of the frames held from now on fail, so a test can drive a failure that has
+/// no other cause. Nothing in the product calls it.
+#[doc(hidden)]
+pub fn incremental_fail_held(inc: &mut Incremental, on: bool) {
+    inc.fail_held = on;
+}
+
+/// How many frames are held.
+pub fn incremental_held(inc: &Incremental) -> usize {
+    inc.held_len
+}
+
+/// The digest of a held frame: the buffer's rows, with its saved rows in place of the same rows.
+fn held_digest(spec: &FrameSpec, buf: &[u8], h: &Held) -> Result<Digest, RenderError> {
+    check_frame(spec, buf.len())?;
+    let (width, stride, height) = (
+        spec.width as usize,
+        spec.stride as usize,
+        spec.height as usize,
+    );
+    let mut hasher = h.first.clone();
+    for (y, row) in buf.chunks_exact(stride).take(height).enumerate() {
+        let from = if y >= h.lo && y - h.lo < h.rows {
+            h.saved.get((y - h.lo) * stride..(y - h.lo + 1) * stride)
+        } else {
+            Some(row)
+        };
+        let visible = from
+            .and_then(|r| r.get(..width * 4))
+            .ok_or(RenderError::BadFrame("short row"))?;
+        hasher.update(visible).map_err(|_| RenderError::Hash)?;
+    }
+    Ok(hasher.finalize())
+}
+
+/// Before the rows `lo..=hi` of the buffer are overwritten: every held frame keeps the rows it
+/// will need, and one that would need more than it has room for is hashed now.
+fn held_before_rows(inc: &mut Incremental, spec: &FrameSpec, buf: &[u8], lo: usize, hi: usize) {
+    let stride = spec.stride as usize;
+    let max_rows = inc.held_rows;
+    for h in inc.held.iter_mut().take(inc.held_len) {
+        if h.done.is_some() {
+            continue;
+        }
+        let (new_lo, new_hi) = if h.rows == 0 {
+            (lo, hi)
+        } else {
+            (lo.min(h.lo), hi.max(h.lo + h.rows - 1))
+        };
+        let new_rows = new_hi - new_lo + 1;
+        if new_rows > max_rows {
+            h.done = Some(held_digest(spec, buf, h));
+            h.rows = 0;
+            h.saved.clear();
+            continue;
+        }
+        let copy = |rows: std::ops::Range<usize>, into: &mut Vec<u8>, at: usize| {
+            let from = buf.get(rows.start * stride..rows.end * stride);
+            if let (Some(from), Some(to)) = (
+                from,
+                into.get_mut(at * stride..at * stride + (rows.end - rows.start) * stride),
+            ) {
+                to.copy_from_slice(from);
+            }
+        };
+        if h.rows == 0 {
+            h.saved.resize(new_rows * stride, 0);
+            copy(lo..hi + 1, &mut h.saved, 0);
+        } else {
+            let (old_lo, old_rows) = (h.lo, h.rows);
+            h.saved.resize(new_rows * stride, 0);
+            if new_lo < old_lo {
+                h.saved
+                    .copy_within(0..old_rows * stride, (old_lo - new_lo) * stride);
+                copy(new_lo..old_lo, &mut h.saved, 0);
+            }
+            if new_hi + 1 > old_lo + old_rows {
+                copy(
+                    old_lo + old_rows..new_hi + 1,
+                    &mut h.saved,
+                    old_lo + old_rows - new_lo,
+                );
+            }
+        }
+        h.lo = new_lo;
+        h.rows = new_rows;
+    }
+}
+
+/// Before the whole buffer is written some other way: every held frame is hashed now.
+pub fn incremental_resolve_held(inc: &mut Incremental, spec: &FrameSpec, buf: &[u8]) {
+    for h in inc.held.iter_mut().take(inc.held_len) {
+        if h.done.is_none() {
+            h.done = Some(held_digest(spec, buf, h));
+            h.rows = 0;
+            h.saved.clear();
+        }
+    }
+}
+
+/// The digests of the held frames, oldest first, and nothing is held after. The frame that is
+/// still the buffer is hashed from the saved states above the rows changed since the last digest
+/// (as [`frame_digest_incremental`]); the others from the buffer and their saved rows.
+pub fn incremental_take(
+    inc: &mut Incremental,
+    spec: &FrameSpec,
+    buf: &[u8],
+    out: &mut [Option<Result<Digest, RenderError>>; HELD_MAX],
+) {
+    let mut current: Option<Result<Digest, RenderError>> = None;
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = None;
+        if i >= inc.held_len {
+            continue;
+        }
+        let (done, rows, first) = match inc.held.get_mut(i) {
+            Some(h) => (h.done.take(), h.rows, h.first.clone()),
+            None => continue,
+        };
+        *slot = Some(if inc.fail_held {
+            Err(RenderError::Hash)
+        } else if let Some(d) = done {
+            d
+        } else if rows == 0 {
+            // The buffer is this frame, and so it is for every frame held after it that was not
+            // overwritten either: one digest.
+            current
+                .get_or_insert_with(|| frame_digest_incremental(spec, buf, inc, first))
+                .clone()
+        } else {
+            match inc.held.get(i) {
+                Some(h) => held_digest(spec, buf, h),
+                None => Err(RenderError::Hash),
+            }
+        });
+    }
+    for h in inc.held.iter_mut().take(inc.held_len) {
+        h.rows = 0;
+        h.saved.clear();
+    }
+    inc.held_len = 0;
 }
 
 /// Forgets the list: the buffer was written some other way, so the next redraw draws it whole.
@@ -356,6 +584,7 @@ pub fn rasterize_incremental(
     if !usable {
         inc.wholes += 1;
         inc.marks_valid = false;
+        incremental_resolve_held(inc, spec, buf);
         rasterize_cached(l, spec, buf, scratch, cache, key)?;
         return Ok(Drawn::Whole);
     }
@@ -364,6 +593,7 @@ pub fn rasterize_incremental(
         // The state could not hold the list: it is not the list's, so the next redraw is whole too.
         inc.wholes += 1;
         inc.marks_valid = false;
+        incremental_resolve_held(inc, spec, buf);
         rasterize_cached(l, spec, buf, scratch, cache, key)?;
         return Ok(Drawn::Whole);
     }
@@ -384,6 +614,7 @@ pub fn rasterize_incremental(
         }
     }
     inc.wholes += 1;
+    incremental_resolve_held(inc, spec, buf);
     rasterize_cached(l, spec, buf, scratch, cache, key)?;
     inc.dirty_from = 0;
     inc.valid = true;
@@ -423,6 +654,7 @@ fn redraw_band(
             }
         }
     }
+    held_before_rows(inc, spec, buf, lo, hi);
     let (stride, width) = (spec.stride as usize, spec.width as usize);
     for y in lo..=hi {
         let (from, to) = (y * stride, y * stride + width * 4);
@@ -1633,5 +1865,155 @@ mod tests {
         other.model = [8; 32];
         assert!(background_rows(&cache, &other, len).is_none());
         assert!(background_rows(&cache, &other, len + 1).is_none());
+    }
+
+    // A frame held for its digest is hashed as it was when held, however the buffer is redrawn
+    // after: bands above and below the saved rows, bands that join them, a band too wide to
+    // save, and a whole draw; two frames are held at once, and a frame no redraw touched is the
+    // buffer itself.
+    // REQ: OA-DSP-134
+    #[test]
+    fn a_frame_held_for_its_digest_is_hashed_as_it_was_whatever_is_drawn_after() {
+        let mut held_total = 0;
+        let mut after_bands = 0;
+        for (i, (w, h, extra, dim)) in [
+            (61u32, 47u32, 0u32, 100u8),
+            (96, 300, 5, 100),
+            (96, 300, 0, 80),
+            (33, 90, 1, 100),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let spec = FrameSpec {
+                width: w,
+                height: h,
+                stride: (w + extra) * 4,
+            };
+            let mut s = 0xC0FF_EE00_u64 ^ i as u64;
+            let static_n = 40;
+            let mut model: Vec<Prim> = (0..static_n)
+                .map(|_| rand_prim(&mut s, w, h, 0, STATIC_LAYERS))
+                .collect();
+            model.extend((0..120).map(|_| rand_prim(&mut s, w, h, STATIC_LAYERS, 16)));
+            let key = key(spec);
+            let b = brightness_new(dim).unwrap();
+            let mut scratch = raster_scratch_new(&caps()).unwrap();
+            let mut cache = static_cache_new(&spec).unwrap();
+            let mut inc = incremental_new(&caps(), &spec).unwrap();
+            // Nothing is held until holding is made ready.
+            assert!(!incremental_hold(&mut inc, Sha256::new()));
+            incremental_hold_enable(&mut inc).unwrap();
+            let mut buf = vec![PAD; frame_len(&spec)];
+            let mut expected: Vec<Digest> = Vec::new();
+            let mut out = std::array::from_fn(|_| None);
+            for step in 0..200 {
+                mutate(&mut model, &mut s, w, h, static_n);
+                let l = build(&model);
+                let drawn = rasterize_incremental(
+                    &l,
+                    &spec,
+                    &mut buf,
+                    &mut Caches {
+                        scratch: &mut scratch,
+
+                        cache: &mut cache,
+
+                        key: &key,
+                    },
+                    &mut inc,
+                    b,
+                )
+                .unwrap();
+                match drawn {
+                    Drawn::Whole => apply_brightness(&spec, &mut buf, b).unwrap(),
+                    Drawn::Rows { lo, hi } if lo <= hi => {
+                        after_bands += u64::from(!expected.is_empty());
+                        apply_brightness_rows(&spec, &mut buf, b, lo as usize, hi as usize)
+                            .unwrap();
+                    }
+                    Drawn::Rows { .. } => {}
+                }
+                let take = |inc: &mut Incremental,
+                            buf: &[u8],
+                            out: &mut [Option<Result<Digest, RenderError>>; HELD_MAX],
+                            expected: &mut Vec<Digest>| {
+                    incremental_take(inc, &spec, buf, out);
+                    for (got, want) in out.iter().zip(expected.iter()) {
+                        assert_eq!(got.as_ref().unwrap().as_ref().unwrap(), want, "step {step}");
+                    }
+                    assert_eq!(out.iter().flatten().count(), expected.len());
+                    assert_eq!(incremental_held(inc), 0);
+                    expected.clear();
+                };
+                match xorshift(&mut s) % 6 {
+                    0..=2 => {
+                        if incremental_held(&inc) == HELD_MAX {
+                            take(&mut inc, &buf, &mut out, &mut expected);
+                        }
+                        // The frame as it is now, hashed whole, is what the digest must give.
+                        expected.push(frame_digest(&spec, &buf).unwrap());
+                        assert!(incremental_hold(&mut inc, Sha256::new()));
+                        held_total += 1;
+                    }
+                    3 => take(&mut inc, &buf, &mut out, &mut expected),
+                    _ => {
+                        // A digest taken at once comes after the held ones are settled.
+                        take(&mut inc, &buf, &mut out, &mut expected);
+                        let d =
+                            frame_digest_incremental(&spec, &buf, &mut inc, Sha256::new()).unwrap();
+                        assert_eq!(d, frame_digest(&spec, &buf).unwrap(), "step {step}");
+                    }
+                }
+            }
+            take_all(&mut inc, &spec, &buf, &mut out, &expected);
+        }
+        assert!(
+            held_total > 300 && after_bands > 150,
+            "{held_total} {after_bands}"
+        );
+    }
+
+    fn take_all(
+        inc: &mut Incremental,
+        spec: &FrameSpec,
+        buf: &[u8],
+        out: &mut [Option<Result<Digest, RenderError>>; HELD_MAX],
+        expected: &[Digest],
+    ) {
+        incremental_take(inc, spec, buf, out);
+        for (got, want) in out.iter().zip(expected) {
+            assert_eq!(got.as_ref().unwrap().as_ref().unwrap(), want);
+        }
+    }
+
+    // A failure to hash a held frame is the error the caller gets, in the place of that frame's
+    // digest, and nothing stays held.
+    // REQ: OA-DSP-134
+    #[test]
+    fn a_held_frame_that_cannot_be_hashed_gives_its_error_in_its_place() {
+        let (spec, _, _) = fixed_world();
+        let buf = vec![PAD; frame_len(&spec)];
+        let mut inc = incremental_new(&caps(), &spec).unwrap();
+        incremental_hold_enable(&mut inc).unwrap();
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        // Only HELD_MAX frames are held; a third is left to the caller.
+        assert!(!incremental_hold(&mut inc, Sha256::new()));
+        incremental_fail_held(&mut inc, true);
+        let mut out = std::array::from_fn(|_| None);
+        incremental_take(&mut inc, &spec, &buf, &mut out);
+        assert!(out
+            .iter()
+            .all(|d| matches!(d, Some(Err(RenderError::Hash)))));
+        assert_eq!(incremental_held(&inc), 0);
+        incremental_fail_held(&mut inc, false);
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        incremental_take(&mut inc, &spec, &buf, &mut out);
+        assert_eq!(
+            out[0].as_ref().unwrap().as_ref().unwrap(),
+            &frame_digest(&spec, &buf).unwrap()
+        );
+        assert!(out[1].is_none());
     }
 }

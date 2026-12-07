@@ -1022,6 +1022,19 @@ fn frame_evidence(runtime: &RegionalRuntime, frame: &mut RegionalFrame) -> Evide
     }
 }
 
+/// True for the inputs whose evidence is the digest of a control redraw: the ones a log may take
+/// that digest of after the frame is shown (see `FileLog::defer_digests`).
+pub(crate) fn defers_digest(input: &LogInput) -> bool {
+    matches!(
+        input,
+        LogInput::CtlApply(_)
+            | LogInput::Select { .. }
+            | LogInput::Deselect
+            | LogInput::ClearSelection
+            | LogInput::Console(_)
+    )
+}
+
 fn control_evidence(result: Result<[u8; 32], String>) -> Applied {
     let evidence = match result {
         Ok(digest) => Evidence::Control(digest),

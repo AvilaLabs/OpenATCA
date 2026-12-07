@@ -32,8 +32,10 @@ use oa_display::core::raster_cache::{
     RasterScratch, StaticCache, StaticCacheStats, StaticKey,
 };
 use oa_display::core::raster_inc::{
-    frame_digest_incremental, incremental_counts, incremental_invalidate, incremental_new,
-    rasterize_incremental, Caches, Drawn, Incremental,
+    frame_digest_incremental, incremental_counts, incremental_fail_held, incremental_held,
+    incremental_hold, incremental_hold_enable, incremental_invalidate, incremental_new,
+    incremental_resolve_held, incremental_take, rasterize_incremental, Caches, Drawn, Incremental,
+    HELD_MAX,
 };
 use oa_display::core::safety::{
     build_safety_with, safety_caps, FeedStatus, SafetyScene, SafetyStats, LAYER_BANNER,
@@ -967,7 +969,9 @@ pub fn replay_build_prepared(
 /// the model and those layers are as they were, the rest over it. The pixels are exactly those of
 /// drawing the whole list ([`oa_display::raster::rasterize`]).
 pub fn replay_raster(r: &mut Replay) -> Result<(), ReplayError> {
-    // The pixels no longer follow the list the incremental state holds.
+    // The pixels no longer follow the list the incremental state holds, and a frame held for its
+    // digest is hashed before the buffer is written.
+    incremental_resolve_held(&mut r.inc, &r.spec, &r.buf);
     incremental_invalidate(&mut r.inc);
     let key = StaticKey {
         spec: r.spec,
@@ -1022,6 +1026,38 @@ pub fn replay_digest_incremental(
     Ok(frame_digest_incremental(
         &r.spec, &r.buf, &mut r.inc, first,
     )?)
+}
+
+/// Makes room to hold frames whose digest is taken later (once; see [`replay_hold_digest`]).
+pub fn replay_enable_held_digests(r: &mut Replay) -> Result<(), ReplayError> {
+    Ok(incremental_hold_enable(&mut r.inc)?)
+}
+
+/// Holds the frame in the buffer for [`replay_take_held_digests`] instead of hashing it; false
+/// when nothing more can be held, and the caller hashes it with [`replay_digest_incremental`].
+pub fn replay_hold_digest(r: &mut Replay, first: oa_sha256::core::sha256::Sha256) -> bool {
+    incremental_hold(&mut r.inc, first)
+}
+
+/// A test's way to make the digests of held frames fail.
+#[doc(hidden)]
+pub fn replay_fail_held_digests(r: &mut Replay, on: bool) {
+    incremental_fail_held(&mut r.inc, on);
+}
+
+/// How many frames are held for their digest.
+pub fn replay_held_digests(r: &Replay) -> usize {
+    incremental_held(&r.inc)
+}
+
+/// The digests of the held frames, oldest first, as the frames were when held; nothing is held
+/// after.
+pub fn replay_take_held_digests(
+    r: &mut Replay,
+) -> [Option<Result<oa_sha256::core::sha256::Digest, ReplayError>>; HELD_MAX] {
+    let mut out = std::array::from_fn(|_| None);
+    incremental_take(&mut r.inc, &r.spec, &r.buf, &mut out);
+    out.map(|d| d.map(|d| d.map_err(ReplayError::from)))
 }
 
 /// How many incremental redraws drew a band and how many drew the whole list.

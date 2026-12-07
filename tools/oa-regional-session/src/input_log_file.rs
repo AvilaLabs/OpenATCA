@@ -4,9 +4,13 @@
 
 use crate::fill_monitor::FillSample;
 use crate::input_log::{
-    replay_stream, Applied, Evidence, InputSide, LogFault, LogInput, LogStop, SessionLog,
+    defers_digest, replay_stream, Applied, Evidence, InputSide, LogFault, LogInput, LogStop,
+    SessionLog,
 };
-use crate::runtime::RegionalRuntime;
+use crate::runtime::{
+    regional_defer_digests, regional_held_digests, regional_take_held_digests, RegionalRuntime,
+};
+use oa_display::core::raster_inc::HELD_MAX;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -93,6 +97,11 @@ pub struct FileLog {
     evidence: BufWriter<File>,
     /// The evidence line for a stop is written once, when the stop is first seen.
     stop_written: bool,
+    /// Whether control redraws are hashed after the frame is shown (see [`FileLog::defer_digests`]).
+    deferring: bool,
+    /// The records whose evidence line waits for the digest of a held control frame, oldest first.
+    pending: [u64; HELD_MAX],
+    pending_len: usize,
 }
 
 impl FileLog {
@@ -108,6 +117,9 @@ impl FileLog {
             session,
             evidence: BufWriter::new(evidence),
             stop_written: false,
+            deferring: false,
+            pending: [0; HELD_MAX],
+            pending_len: 0,
         })
     }
 
@@ -137,18 +149,87 @@ impl FileLog {
     /// Logs, applies and records the evidence line. A log or evidence failure stops the logging,
     /// states where in the evidence file, and never the session: the input is applied either way.
     pub fn apply(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+        // A control redraw may leave its digest for after the frame is shown; any other input
+        // first writes the lines that wait, so the evidence stays in the order of the records.
+        let deferrable = self.deferring && defers_digest(input) && self.pending_len < HELD_MAX;
+        if !deferrable {
+            self.settle(runtime);
+        }
         let record = self.session.log().records();
+        let held = regional_held_digests(runtime);
+        // The runtime holds only while this is on; it was made ready by `defer_digests`.
+        let _ = regional_defer_digests(runtime, deferrable);
         let applied = self.session.apply_live(runtime, input);
+        let _ = regional_defer_digests(runtime, false);
         // The record is in the log (its evidence belongs beside it) unless the append failed.
         if self.session.log().records() > record {
-            let written = writeln!(self.evidence, "{record}\t{}", applied.evidence.line());
-            if let Err(error) = written {
-                self.session
-                    .stop_logging(format!("evidence write failed: {error}"));
+            if deferrable
+                && regional_held_digests(runtime) > held
+                && matches!(applied.evidence, Evidence::Control(_))
+            {
+                if let Some(slot) = self.pending.get_mut(self.pending_len) {
+                    *slot = record;
+                    self.pending_len += 1;
+                }
+            } else {
+                // Earlier records come first.
+                self.settle(runtime);
+                self.write_evidence(record, &applied.evidence);
             }
+        } else {
+            self.settle(runtime);
         }
         self.note_stop();
         applied
+    }
+
+    fn write_evidence(&mut self, record: u64, evidence: &Evidence) {
+        let written = writeln!(self.evidence, "{record}\t{}", evidence.line());
+        if let Err(error) = written {
+            self.session
+                .stop_logging(format!("evidence write failed: {error}"));
+        }
+    }
+
+    /// From now on a control redraw is applied and its record logged at once, and its digest is
+    /// taken by [`FileLog::settle`], from the frame as it was. The evidence is the same bytes in
+    /// the same order: each line is written before the line of any later record, and
+    /// before the next input that is not a control redraw. The caller settles after it shows the
+    /// frame. Turning it off settles.
+    pub fn defer_digests(&mut self, runtime: &mut RegionalRuntime, on: bool) -> Result<(), String> {
+        if on {
+            regional_defer_digests(runtime, true)?;
+            regional_defer_digests(runtime, false)?;
+        } else {
+            self.settle(runtime);
+        }
+        self.deferring = on;
+        Ok(())
+    }
+
+    /// Takes the digests of the frames held, and writes the evidence lines that wait for them. A
+    /// digest that fails is written as the refusal it would have been, so no line is dropped.
+    /// Returns how many failed.
+    pub fn settle(&mut self, runtime: &mut RegionalRuntime) -> usize {
+        // A frame held for a record that was not logged has no line; it is let go here.
+        if self.pending_len == 0 && regional_held_digests(runtime) == 0 {
+            return 0;
+        }
+        let mut taken = regional_take_held_digests(runtime);
+        let mut failed = 0;
+        for i in 0..self.pending_len {
+            let record = self.pending.get(i).copied().unwrap_or(0);
+            let evidence = match taken.get_mut(i).and_then(Option::take) {
+                Some(Ok(digest)) => Evidence::Control(digest),
+                Some(Err(reason)) => Evidence::Refused(reason),
+                None => Evidence::Refused("the frame held for its digest is gone".into()),
+            };
+            failed += usize::from(matches!(evidence, Evidence::Refused(_)));
+            self.write_evidence(record, &evidence);
+        }
+        self.pending_len = 0;
+        self.note_stop();
+        failed
     }
 
     /// Writes the stop line into the evidence file the first time the log is seen stopped.
@@ -185,6 +266,13 @@ impl FileLog {
     /// Flushes both files and fsyncs the evidence. A failure here is a stop like any other: it is
     /// in the summary, and the run it ends is already complete.
     pub fn finish(mut self) -> LogSummary {
+        // A frame still held has no digest to give; its line says so.
+        for i in 0..self.pending_len {
+            let record = self.pending.get(i).copied().unwrap_or(0);
+            let evidence = Evidence::Refused("the log closed before the digest was taken".into());
+            self.write_evidence(record, &evidence);
+        }
+        self.pending_len = 0;
         let mut flushed = self
             .evidence
             .flush()
@@ -355,3 +443,7 @@ fn differs(record: usize, live: &str, replayed: &str) -> String {
 #[cfg(test)]
 #[path = "input_log_file_summary_tests.rs"]
 mod summary_tests;
+
+#[cfg(test)]
+#[path = "input_log_file_defer_tests.rs"]
+mod defer_tests;

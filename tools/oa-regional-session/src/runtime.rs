@@ -4578,9 +4578,28 @@ pub fn regional_pixels(runtime: &RegionalRuntime) -> Result<&[u8], String> {
     surveillance::surveillance_pixels(&runtime.surveillance)
 }
 
-/// Measurement only: takes no frame digest while on (see `ResponseConfig::digests_after`).
-pub fn regional_skip_frame_digests(runtime: &mut RegionalRuntime, on: bool) {
-    surveillance::surveillance_skip_digests(&mut runtime.surveillance, on);
+/// While on, a control redraw holds its frame and the digest is taken later by
+/// [`regional_take_held_digests`], from the frame as it was; the first call makes room for them.
+pub fn regional_defer_digests(runtime: &mut RegionalRuntime, on: bool) -> Result<(), String> {
+    surveillance::surveillance_defer_digests(&mut runtime.surveillance, on)
+}
+
+/// A test's way to make the digests of held control frames fail. Nothing in the product calls it.
+#[doc(hidden)]
+pub fn regional_fail_held_digests(runtime: &mut RegionalRuntime, on: bool) {
+    surveillance::surveillance_fail_held_digests(&mut runtime.surveillance, on);
+}
+
+/// How many control frames are held for their digest.
+pub fn regional_held_digests(runtime: &RegionalRuntime) -> usize {
+    surveillance::surveillance_held_digests(&runtime.surveillance)
+}
+
+/// The digests of the held control frames, oldest first; nothing is held after.
+pub fn regional_take_held_digests(
+    runtime: &mut RegionalRuntime,
+) -> [Option<Result<[u8; 32], String>>; oa_display::core::raster_inc::HELD_MAX] {
+    surveillance::surveillance_take_held_digests(&mut runtime.surveillance)
 }
 
 /// How many redraws drew only the rows that changed, and how many drew the whole list.
