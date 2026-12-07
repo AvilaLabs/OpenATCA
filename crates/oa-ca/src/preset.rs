@@ -231,7 +231,7 @@ pub fn ca_preset_apply(cfg: &mut CaConfig, preset: &CaPreset) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)]
+    #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
     use super::*;
     use crate::{ca_check, MAX_VOLUMES};
@@ -341,5 +341,319 @@ mod tests {
         assert!(ca_preset_parse(edge.as_bytes(), "ZAU").is_ok());
         let one = format!("{POLICY_HEAD}inhibit_max_duration_ns=1\n");
         assert!(ca_preset_parse(one.as_bytes(), "ZAU").is_ok());
+    }
+
+    const DEFAULT_SPEC: &str =
+        "box,-900000000,900000000,-1800000000,1800000000,-1000,60000,9260,1000";
+    const TAIL: &str =
+        "max_alert_suppression_ns=60000000000\nallow_military_group_suppression=false\n";
+
+    fn body(facility: &str, default: &str, rest: &str) -> String {
+        format!("OACA-PRESET-1\nfacility={facility}\ndefault={default}\n{rest}")
+    }
+
+    fn refusal(text: &str) -> &'static str {
+        ca_preset_parse(text.as_bytes(), "ZAU").expect_err(text)
+    }
+
+    // Derivation: each way the bytes can be unfit is the one reason; the limit is 65,536 bytes, so a
+    // body of that many fails on its header (a later check) and one byte more on the limit; a body
+    // needs its end of line, and only the end of line and printable ASCII 0x20 to 0x7e.
+    // REQ: OA-CA-036
+    #[test]
+    fn bytes_that_are_empty_long_unterminated_or_not_printable_are_refused() {
+        let limit = "preset byte limit or encoding";
+        assert_eq!(ca_preset_parse(b"", "ZAU"), Err(limit));
+        let at_limit = format!("{}\n", "x".repeat(CA_PRESET_MAX_BYTES - 1));
+        assert_eq!(
+            ca_preset_parse(at_limit.as_bytes(), "ZAU"),
+            Err("preset header")
+        );
+        let over = format!("{}\n", "x".repeat(CA_PRESET_MAX_BYTES));
+        assert_eq!(ca_preset_parse(over.as_bytes(), "ZAU"), Err(limit));
+        assert_eq!(ca_preset_parse(b"OACA-PRESET-1", "ZAU"), Err(limit));
+        for bad in [b'\t', 0x1f, 0x7f, 0x80, 0xff] {
+            let mut bytes = body("ZAU", DEFAULT_SPEC, TAIL).into_bytes();
+            bytes[3] = bad;
+            assert_eq!(ca_preset_parse(&bytes, "ZAU"), Err(limit), "{bad:#x}");
+        }
+        let mut edge = body("ZAU", DEFAULT_SPEC, TAIL).into_bytes();
+        edge[3] = 0x20;
+        assert_eq!(ca_preset_parse(&edge, "ZAU"), Err("preset header"));
+        edge[3] = 0x7e;
+        assert_eq!(ca_preset_parse(&edge, "ZAU"), Err("preset header"));
+    }
+
+    // Derivation: the first four lines are fixed in order and each missing, misspelt or misplaced one
+    // is its own reason; the facility must be the expected one, 1 to 8 upper-case letters or digits.
+    // REQ: OA-CA-036
+    #[test]
+    fn the_fixed_lines_each_have_their_own_refusal() {
+        assert_eq!(refusal("OACA-PRESET-2\n"), "preset header");
+        assert_eq!(refusal("OACA-PRESET-1\n"), "preset facility");
+        assert_eq!(refusal("OACA-PRESET-1\nfac=ZAU\n"), "preset facility");
+        let mismatch = "preset facility mismatch or invalid identifier";
+        assert_eq!(refusal(&body("ZAB", DEFAULT_SPEC, TAIL)), mismatch);
+        assert_eq!(refusal(&body("zau", DEFAULT_SPEC, TAIL)), mismatch);
+        assert_eq!(
+            ca_preset_parse(body("", DEFAULT_SPEC, TAIL).as_bytes(), ""),
+            Err(mismatch)
+        );
+        assert_eq!(
+            ca_preset_parse(
+                body("ABCDEFGHI", DEFAULT_SPEC, TAIL).as_bytes(),
+                "ABCDEFGHI"
+            ),
+            Err(mismatch)
+        );
+        assert_eq!(
+            ca_preset_parse(body("A-1", DEFAULT_SPEC, TAIL).as_bytes(), "A-1"),
+            Err(mismatch)
+        );
+        assert_eq!(
+            refusal("OACA-PRESET-1\nfacility=ZAU\n"),
+            "preset default volume"
+        );
+        assert_eq!(
+            refusal("OACA-PRESET-1\nfacility=ZAU\nbox,1\n"),
+            "preset default volume"
+        );
+        let head = format!("OACA-PRESET-1\nfacility=ZAU\ndefault={DEFAULT_SPEC}\n");
+        assert_eq!(refusal(&head), "preset suppression duration");
+        assert_eq!(
+            refusal(&format!("{head}other=1\n")),
+            "preset suppression duration"
+        );
+        let duration = |v: &str| {
+            format!("{head}max_alert_suppression_ns={v}\nallow_military_group_suppression=true\n")
+        };
+        for bad in ["0", "-1", "x", "", "1.5", "9223372036854775808"] {
+            assert_eq!(
+                refusal(&duration(bad)),
+                "preset suppression duration",
+                "{bad}"
+            );
+        }
+        let one = ca_preset_parse(duration("1").as_bytes(), "ZAU").expect("one nanosecond");
+        assert_eq!(one.max_alert_suppression_ns, Some(1));
+        let none = ca_preset_parse(duration("none").as_bytes(), "ZAU").expect("none");
+        assert_eq!(none.max_alert_suppression_ns, None);
+        let max =
+            ca_preset_parse(duration("9223372036854775807").as_bytes(), "ZAU").expect("i64 max");
+        assert_eq!(max.max_alert_suppression_ns, Some(i64::MAX));
+        let policy = format!("{head}max_alert_suppression_ns=none\n");
+        assert_eq!(refusal(&policy), "preset group policy");
+        for bad in [
+            "allow_military_group_suppression=yes\n",
+            "allow_military_group_suppression=\n",
+            "allow=true\n",
+            "allow_military_group_suppression=True\n",
+        ] {
+            assert_eq!(
+                refusal(&format!("{policy}{bad}")),
+                "preset group policy",
+                "{bad}"
+            );
+        }
+        let truth = ca_preset_parse(
+            format!("{policy}allow_military_group_suppression=true\n").as_bytes(),
+            "ZAU",
+        )
+        .expect("true");
+        assert!(truth.allow_military_group_suppression);
+    }
+
+    // Derivation: a box has its own eight fields after the kind, each read in order, so a line cut
+    // after k fields names field k + 1; a field that is not an integer (or not a number, or not
+    // finite) and a ninth field are refused with their own reasons.
+    // REQ: OA-CA-036
+    #[test]
+    fn a_box_volume_names_the_first_field_that_is_missing_or_wrong() {
+        let names = [
+            "box latitude minimum",
+            "box latitude maximum",
+            "box longitude minimum",
+            "box longitude maximum",
+            "altitude minimum",
+            "altitude maximum",
+            "horizontal minimum",
+            "vertical minimum",
+        ];
+        let fields = ["1", "2", "3", "4", "5", "6", "7", "8"];
+        for (k, name) in names.iter().enumerate() {
+            let spec = std::iter::once("box")
+                .chain(fields[..k].iter().copied())
+                .collect::<Vec<_>>()
+                .join(",");
+            assert_eq!(refusal(&body("ZAU", &spec, TAIL)), *name, "{spec}");
+        }
+        let with = |index: usize, value: &str| {
+            let mut f = [
+                "-900000000",
+                "900000000",
+                "-1800000000",
+                "1800000000",
+                "-1000",
+                "60000",
+                "9260",
+                "1000",
+            ];
+            f[index] = value;
+            format!("box,{}", f.join(","))
+        };
+        for index in 0..6 {
+            assert_eq!(
+                refusal(&body("ZAU", &with(index, "x"), TAIL)),
+                "invalid integer",
+                "{index}"
+            );
+            assert_eq!(
+                refusal(&body("ZAU", &with(index, "1.5"), TAIL)),
+                "invalid integer",
+                "{index}"
+            );
+        }
+        for index in [6, 7] {
+            assert_eq!(
+                refusal(&body("ZAU", &with(index, "x"), TAIL)),
+                "invalid number",
+                "{index}"
+            );
+            assert_eq!(
+                refusal(&body("ZAU", &with(index, "inf"), TAIL)),
+                "number is not finite",
+                "{index}"
+            );
+            assert_eq!(
+                refusal(&body("ZAU", &with(index, "NaN"), TAIL)),
+                "number is not finite",
+                "{index}"
+            );
+        }
+        assert_eq!(
+            refusal(&body("ZAU", &format!("{DEFAULT_SPEC},1"), TAIL)),
+            "too many box fields"
+        );
+    }
+
+    // Derivation: the volume's own checks run after it is read: the horizontal minimum is positive
+    // and at least 0.5 NM (926 m), the vertical one positive and at least 200 ft, the altitude band
+    // not reversed; the boundary values are accepted.
+    // REQ: OA-CA-036
+    #[test]
+    fn the_volume_minima_and_band_are_checked_at_their_boundaries() {
+        let spec = |lo: i32, hi: i32, h: &str, v: &str| {
+            format!("box,-900000000,900000000,-1800000000,1800000000,{lo},{hi},{h},{v}")
+        };
+        let go = |spec: String| ca_preset_parse(body("ZAU", &spec, TAIL).as_bytes(), "ZAU");
+        assert_eq!(go(spec(0, 1, "0", "1000")), Err("volume h_m"));
+        assert_eq!(go(spec(0, 1, "-5", "1000")), Err("volume h_m"));
+        assert_eq!(
+            go(spec(0, 1, "925.9", "1000")),
+            Err("volume h_m below 0.5 NM")
+        );
+        assert!(go(spec(0, 1, "926", "1000")).is_ok());
+        assert_eq!(go(spec(0, 1, "9260", "0")), Err("volume v_ft"));
+        assert_eq!(
+            go(spec(0, 1, "9260", "199.9")),
+            Err("volume v_ft below 200 ft")
+        );
+        assert!(go(spec(0, 1, "9260", "200")).is_ok());
+        assert_eq!(
+            go(spec(2, 1, "9260", "1000")),
+            Err("volume altitude band reversed")
+        );
+        assert!(go(spec(1, 1, "9260", "1000")).is_ok());
+    }
+
+    // Derivation: a polygon has four fields then vertices `lat:lon`; a line cut early names the field;
+    // a vertex with no colon, a bad integer, fewer than 3 vertices, a collapsed one and one more than
+    // the 32 allowed are each refused; 32 vertices on a circle are accepted.
+    // REQ: OA-CA-036
+    #[test]
+    fn a_polygon_volume_names_what_is_missing_or_wrong() {
+        let go = |spec: &str| ca_preset_parse(body("ZAU", spec, TAIL).as_bytes(), "ZAU");
+        for (spec, name) in [
+            ("polygon", "altitude minimum"),
+            ("polygon,1", "altitude maximum"),
+            ("polygon,1,2", "horizontal minimum"),
+            ("polygon,1,2,3", "vertical minimum"),
+        ] {
+            assert_eq!(go(spec), Err(name), "{spec}");
+        }
+        let head = "polygon,-1000,60000,9260,1000";
+        assert_eq!(
+            go(&format!("{head},1:2,3")),
+            Err("polygon vertex separator")
+        );
+        assert_eq!(go(&format!("{head},a:2")), Err("invalid integer"));
+        assert_eq!(go(&format!("{head},1:b")), Err("invalid integer"));
+        assert_eq!(go(&format!("{head},1:2,3:4")), Err("invalid polygon"));
+        assert_eq!(go(head), Err("invalid polygon"));
+        let ring = |n: usize| {
+            (0..n)
+                .map(|i| {
+                    let a = 2.0 * std::f64::consts::PI * (i as f64) / (n as f64);
+                    format!(
+                        "{}:{}",
+                        (a.sin() * 1_000_000.0) as i32 + 415_000_000,
+                        (a.cos() * 1_000_000.0) as i32 - 879_000_000
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let ok = go(&format!("{head},{}", ring(32))).expect("32 vertices");
+        assert!(matches!(ok.default_volume.area, Area::Polygon(_)));
+        assert_eq!(
+            go(&format!("{head},{}", ring(33))),
+            Err("polygon vertex count")
+        );
+        let triangle = go(&format!("{head},{}", ring(3))).expect("triangle");
+        assert_eq!(triangle.default_volume.alt_lo_ft, -1000);
+        assert_eq!(triangle.default_volume.alt_hi_ft, 60000);
+    }
+
+    // Derivation: after the policy lines every line is a volume; one that is not is an unknown field,
+    // 32 volumes (MAX_VOLUMES) are accepted and a 33rd is refused before it is read, a bad volume is
+    // that volume's own refusal, the kind must be `box` or `polygon`, and the facility bytes are the
+    // name padded with zeros with its length.
+    // REQ: OA-CA-036
+    #[test]
+    fn volumes_after_the_policy_are_counted_bounded_and_read_by_kind() {
+        let volume = "volume=box,415400000,415600000,-880100000,-879900000,0,40000,5556,1000\n";
+        let go = |rest: &str| {
+            ca_preset_parse(
+                body("ZAU", DEFAULT_SPEC, &format!("{TAIL}{rest}")).as_bytes(),
+                "ZAU",
+            )
+        };
+        assert_eq!(go("other=1\n"), Err("unknown preset field"));
+        assert_eq!(go("volume\n"), Err("unknown preset field"));
+        assert_eq!(
+            go(&volume.repeat(MAX_VOLUMES))
+                .expect("32 volumes")
+                .n_volumes,
+            MAX_VOLUMES
+        );
+        assert_eq!(
+            go(&volume.repeat(MAX_VOLUMES + 1)),
+            Err("preset volume count")
+        );
+        let over_and_bad = format!("{}volume=circle\n", volume.repeat(MAX_VOLUMES));
+        assert_eq!(go(&over_and_bad), Err("preset volume count"));
+        assert_eq!(go("volume=circle,1\n"), Err("unknown volume kind"));
+        assert_eq!(go("volume=\n"), Err("unknown volume kind"));
+        assert_eq!(go("volume=box,1\n"), Err("box latitude maximum"));
+        let parsed = go(volume).expect("one volume");
+        assert_eq!(
+            (parsed.facility, parsed.facility_len),
+            (*b"ZAU\0\0\0\0\0", 3)
+        );
+        assert_eq!(parsed.volumes[1], parsed.default_volume);
+        let long = ca_preset_parse(body("ABCD1234", DEFAULT_SPEC, TAIL).as_bytes(), "ABCD1234")
+            .expect("8 bytes");
+        assert_eq!((long.facility, long.facility_len), (*b"ABCD1234", 8));
+        assert_eq!(long.n_volumes, 0);
     }
 }

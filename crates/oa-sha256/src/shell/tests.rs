@@ -402,3 +402,153 @@ fn length_limit_is_an_error() {
     h.total = MAX_MESSAGE_BYTES;
     assert!(matches!(h.update(b"x"), Err(MessageTooLong { .. })));
 }
+
+/// Hands out `script` one entry at a time: bytes to give, or an error to fail with. Past the end
+/// it reports the end of input.
+struct Scripted {
+    script: std::collections::VecDeque<Result<Vec<u8>, std::io::ErrorKind>>,
+}
+
+impl std::io::Read for Scripted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.script.pop_front() {
+            None => Ok(0),
+            Some(Err(kind)) => Err(std::io::Error::from(kind)),
+            Some(Ok(bytes)) => {
+                let n = bytes.len().min(buf.len());
+                buf[..n].copy_from_slice(&bytes[..n]);
+                if n < bytes.len() {
+                    self.script.push_front(Ok(bytes[n..].to_vec()));
+                }
+                Ok(n)
+            }
+        }
+    }
+}
+
+// Derivation: SHA-256 of the empty message is the FIPS 180-4 value e3b0c442...b855, and a reader
+// that is at its end at once yields that message.
+// REQ: OA-SHA-002
+#[test]
+fn an_empty_reader_is_the_empty_message_and_the_chunk_is_64_kib() {
+    assert_eq!(READ_CHUNK_LEN, 65_536);
+    let empty = sha256_reader(&b""[..]).unwrap();
+    assert_eq!(
+        to_hex(&empty),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+}
+
+// Derivation: a message of one chunk, a chunk and a byte, and two chunks is read whole through
+// buffers of exactly the chunk size, whatever the reader's own sizes, and equals the digest of the
+// slice.
+// REQ: OA-SHA-002
+#[test]
+fn a_reader_is_read_through_the_chunk_boundary_in_any_piece_size() {
+    for len in [
+        READ_CHUNK_LEN - 1,
+        READ_CHUNK_LEN,
+        READ_CHUNK_LEN + 1,
+        2 * READ_CHUNK_LEN,
+    ] {
+        let data: Vec<u8> = (0..len).map(|i| (i * 31 + 7) as u8).collect();
+        let want = sha256(&data);
+        assert_eq!(sha256_reader(&data[..]).unwrap(), want, "{len}");
+        for piece in [1usize, 63, 64, 65, READ_CHUNK_LEN + 5] {
+            let script = data.chunks(piece).map(|c| Ok(c.to_vec())).collect();
+            assert_eq!(
+                sha256_reader(Scripted { script }).unwrap(),
+                want,
+                "{len}/{piece}"
+            );
+        }
+    }
+}
+
+// Derivation: an interrupted read is tried again and loses nothing, however often it happens; a
+// zero-length answer is the end.
+// REQ: OA-SHA-002
+#[test]
+fn an_interrupted_read_is_retried_and_loses_nothing() {
+    let script = [
+        Err(std::io::ErrorKind::Interrupted),
+        Ok(b"ab".to_vec()),
+        Err(std::io::ErrorKind::Interrupted),
+        Err(std::io::ErrorKind::Interrupted),
+        Ok(b"c".to_vec()),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(sha256_reader(Scripted { script }).unwrap(), sha256(b"abc"));
+}
+
+// Derivation: any other error ends the read with the error itself, whatever was read before, and
+// its text is `sha256: read error: ` and the I/O error's own.
+// REQ: OA-SHA-002
+#[test]
+fn a_failing_reader_is_an_io_error_with_its_own_text() {
+    let script = [
+        Ok(b"abc".to_vec()),
+        Err(std::io::ErrorKind::PermissionDenied),
+    ]
+    .into_iter()
+    .collect();
+    let error = sha256_reader(Scripted { script }).unwrap_err();
+    match &error {
+        Sha256Error::Io(io) => assert_eq!(io.kind(), std::io::ErrorKind::PermissionDenied),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "sha256: read error: {}",
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+        )
+    );
+}
+
+// Derivation: a reader that says it gave one byte more than the buffer holds is refused with the
+// reason for it, as an I/O error, and not trusted.
+// REQ: OA-SHA-002
+#[test]
+fn a_reader_that_claims_more_than_the_buffer_is_refused() {
+    struct Liar;
+    impl std::io::Read for Liar {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            Ok(buf.len() + 1)
+        }
+    }
+    let error = sha256_reader(Liar).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "sha256: read error: reader returned more than it was given room for"
+    );
+    assert!(matches!(error, Sha256Error::Io(_)));
+}
+
+// Derivation: the core's refusal converts to the shell's with its limit, and both say the same
+// text: MAX_MESSAGE_BYTES is u64::MAX / 8 = 2305843009213693951.
+// REQ: OA-GEN-003
+#[test]
+fn the_length_limit_converts_and_reads_the_same_in_both_error_types() {
+    assert_eq!(MAX_MESSAGE_BYTES, 2_305_843_009_213_693_951);
+    let core = MessageTooLong {
+        limit: MAX_MESSAGE_BYTES,
+    };
+    let text = "sha256: message exceeds limit MAX_MESSAGE_BYTES (2305843009213693951 bytes)";
+    assert_eq!(core.to_string(), text);
+    let shell = Sha256Error::from(core);
+    assert!(matches!(
+        shell,
+        Sha256Error::MessageTooLong {
+            limit: 2_305_843_009_213_693_951
+        }
+    ));
+    assert_eq!(shell.to_string(), text);
+    let other = Sha256Error::from(MessageTooLong { limit: 7 });
+    assert_eq!(
+        other.to_string(),
+        "sha256: message exceeds limit MAX_MESSAGE_BYTES (7 bytes)"
+    );
+    let _: &dyn std::error::Error = &other;
+}
