@@ -522,11 +522,15 @@ This check is a library. No product binary runs it yet, and it has been run only
   - **Tests.** `crates/oa-display/src/core/console.rs`.
 - **OA-DEMO-006** The demo engine takes up to 128 aircraft at once, reports of any cadence, a caller's base map and a
   conflict alert volume of its own. A recorded demo scans every second, shows each aircraft's real address and callsign,
-  and gives a slot that a later aircraft takes a new generation and flight key; its alert volume (5 NM, 1,000 ft, 120 s
-  look-ahead for the recorded demo, 3 NM and 60 s for the ORD push) and the nets that are off are named on screen. The
-  ORD push is unchanged: its frames at seven times of the hour keep one pinned digest. A recorded setting without an
-  identity table, a slot outside the limit, a limit of zero or over 128 (60 for the ORD push), a volume that is not
-  positive or a scan interval other than the setting's own is refused.
+  and gives a slot that a later aircraft takes a new generation and flight key. Its alert volume (5 NM, 1,000 ft, 120 s
+  look-ahead for the recorded demo, 3 NM and 60 s for the ORD push), the altitude floor and the nets that are off are
+  named on screen, and the engine refuses what would make a line untrue: a report below the stated floor, a callsign that
+  is not an airline callsign, a non-whole or out-of-range alert setting (1 to 53 NM, 200 to 50,000 ft, 1 to 240 s), an
+  address live in two slots at once, a slot taken by a new aircraft within the tracker's 90 s drop time, a report before
+  its slot's first identity, and more than four aircraft per slot. The ORD push is unchanged: its frames at seven times of
+  the hour keep one pinned digest (first taken on the engine before the generalisation, 97e148f). A recorded setting without
+  an identity table, a slot outside the limit, a limit of zero or over 128 (60 for the ORD push), a volume that is not
+  positive or a scan interval other than the setting's own is refused with its own text.
   - **Tests.** `crates/oa-demo-engine/src/core/mod.rs`.
 - **OA-DEMO-007** The words of the console's entry grammar that need no console state (`NEXT`, `QUIT`, `UNDO`, `ENTER`,
   `SELECT`, `ACTOR`, the flight-data entries, the controller tools, `CA_SUPPRESS` and `CA_RESTORE`) are read by one

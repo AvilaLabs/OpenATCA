@@ -8420,7 +8420,9 @@
         {
           "requirement_id": "OA-DSP-143",
           "file": "crates/oa-display/tests/workstation.rs",
-          "test_name": "the_overlay_capacity_is_exact_and_a_list_without_it_is_refused",
+          "test_name": "the_overlay_capacity_is_exact_and_a_list_without_it_is_refused"
+        },
+        {
           "requirement_id": "OA-DEMO-006",
           "file": "crates/oa-demo-engine/src/core/mod.rs",
           "test_name": "a_recorded_engine_tracks_a_hundred_aircraft_at_once_with_reports_of_mixed_cadence"

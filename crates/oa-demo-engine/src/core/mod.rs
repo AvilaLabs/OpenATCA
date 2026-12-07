@@ -116,10 +116,13 @@ pub struct DemoEngineConfig {
     /// Aircraft indices the engine accepts, 1 to [`ENGINE_CAPACITY`]; it also sizes the tracker,
     /// the flight table and the alert tables. 60 for the ORD push.
     pub aircraft_limit: u16,
-    /// The conflict alert's volume and look-ahead, an explicit demo setting (OA-DEMO-008).
+    /// The conflict alert's volume and look-ahead, an explicit demo setting (OA-DEMO-006).
     pub ca_h_m: f64,
     pub ca_v_ft: f64,
     pub ca_look_ahead_ns: i64,
+    /// The lowest altitude a recorded report may have, feet; the screen states it, so a report below it is
+    /// refused (OA-DEMO-006). Unused for the ORD push.
+    pub floor_ft: i32,
     /// True for recorded traffic: real addresses and callsigns come from the identity table, the
     /// map is the caller's, and no ORD geometry is used (OA-DEMO-006).
     pub recorded: bool,
@@ -158,6 +161,7 @@ impl DemoEngineConfig {
             ca_h_m: 5.0 * 1852.0,
             ca_v_ft: 1000.0,
             ca_look_ahead_ns: 120_000_000_000,
+            floor_ft: 9_000,
             recorded: true,
         }
     }
@@ -193,6 +197,7 @@ impl DemoEngineConfig {
             ca_h_m: 3.0 * 1852.0,
             ca_v_ft: 1000.0,
             ca_look_ahead_ns: 60_000_000_000,
+            floor_ft: 0,
             recorded: false,
         }
     }
@@ -210,7 +215,7 @@ pub struct SlotIdentity {
 }
 
 /// The base map of a recorded demo: public lines and named points, in 1e-7 degree. It holds no
-/// FAA-derived data; the caller states its source (OA-DEMO-005).
+/// FAA-derived data; the caller states its source (OA-DEMO-006).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MapData {
     pub polylines: Vec<Vec<(i32, i32)>>,
@@ -480,6 +485,7 @@ impl DemoEngine {
                 "conflict alert volume and look-ahead must be positive",
             ));
         }
+        check_ca_setting(&config)?;
         if config.recorded {
             if identities.is_empty() {
                 return Err(EngineError::Scenario("identity table is empty"));
@@ -550,6 +556,9 @@ impl DemoEngine {
             })
             .count() as u64;
         let reports: Vec<SyntheticReport> = indexed.into_iter().map(|entry| entry.3).collect();
+        if config.recorded {
+            check_recorded(&config, cap, &identities, &reports)?;
+        }
         let earliest_report_virtual_ms = reports
             .first()
             .map(|row| row.virtual_time_ms)
@@ -998,6 +1007,7 @@ impl DemoEngine {
                 self.config.ca_h_m,
                 self.config.ca_v_ft,
                 self.config.ca_look_ahead_ns,
+                self.config.floor_ft,
             )),
         )?;
         let mut range_text = oa_display::core::text::text_new();
@@ -1077,11 +1087,18 @@ impl DemoEngine {
         }
     }
 
-    /// The slot that shows this address, if one does.
+    /// The slot that shows this address now: a live one before an exited one, and among those the latest
+    /// aircraft of the slots (one address can sit in two slots over an hour).
     fn index_of_address(&self, address: u32) -> Option<usize> {
         self.histories
             .iter()
-            .position(|h| h.present && h.address == address)
+            .enumerate()
+            .filter(|(_, h)| h.present && h.address == address)
+            .max_by_key(|(ix, h)| {
+                let live = h.len > 0 && self.exited_aircraft_mask & (1_u128 << *ix) == 0;
+                (live, h.identity_row)
+            })
+            .map(|(ix, _)| ix)
     }
 
     /// The flight key of a slot's current flight: a reused slot is a new flight, so its key moves
@@ -1568,6 +1585,139 @@ fn synthetic_plan_id(index: u16) -> [u8; 12] {
 }
 
 /// Explicit synthetic preview adaptation; these values are not ERAM/STARS facility settings.
+/// The conflict alert setting is drawn on the screen in whole nautical miles, feet and seconds, so it must be
+/// whole and inside the range the line can say and `oa-ca` takes (up to 100 km laterally, at least 200 ft).
+fn check_ca_setting(config: &DemoEngineConfig) -> Result<(), EngineError> {
+    let nm = config.ca_h_m / 1852.0;
+    let whole_nm = nm >= 1.0 && nm <= 53.0 && nm == f64::from(nm as u32);
+    let whole_ft = config.ca_v_ft >= 200.0
+        && config.ca_v_ft <= 50_000.0
+        && config.ca_v_ft == f64::from(config.ca_v_ft as u32);
+    let whole_s = config.ca_look_ahead_ns >= 1_000_000_000
+        && config.ca_look_ahead_ns <= 240_000_000_000
+        && config.ca_look_ahead_ns % 1_000_000_000 == 0;
+    if whole_nm && whole_ft && whole_s {
+        Ok(())
+    } else {
+        Err(EngineError::Config(
+            "conflict alert setting must be whole NM (1 to 53), whole feet (200 to 50000) and whole seconds (1 to 240)",
+        ))
+    }
+}
+
+/// An airline callsign: three to six letters, one to four digits, up to two letters; the pattern of the
+/// demo's cut rule, which the screen states.
+fn airline_callsign(callsign: &[u8; 8]) -> bool {
+    let len = callsign.iter().position(|b| *b == 0).unwrap_or(8);
+    let (name, tail) = callsign.split_at(len);
+    if tail.iter().any(|b| *b != 0) {
+        return false;
+    }
+    let letters = name.iter().take_while(|b| b.is_ascii_uppercase()).count();
+    let rest = name.get(letters..).unwrap_or(&[]);
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    let suffix = rest.get(digits..).unwrap_or(&[]);
+    (3..=6).contains(&letters)
+        && (1..=4).contains(&digits)
+        && suffix.len() <= 2
+        && suffix.iter().all(u8::is_ascii_uppercase)
+}
+
+/// What a recorded demo must hold for its screen to tell the truth and its tables to stay in bounds:
+/// every report at or above the stated floor, every callsign an airline callsign, every report after the
+/// first identity of its slot, a slot's next aircraft no sooner than the tracker's drop time after the last
+/// report of the one before, and no address live in two slots at once.
+fn check_recorded(
+    config: &DemoEngineConfig,
+    cap: usize,
+    identities: &[SlotIdentity],
+    reports: &[SyntheticReport],
+) -> Result<(), EngineError> {
+    // The flight table holds four flights per slot; that bound is also the 512-generation bound of the
+    // flight key, which steps by the slot count for each new aircraft of a slot.
+    if identities.len() > cap * 4 {
+        return Err(EngineError::Scenario(
+            "identity table exceeds four aircraft per slot",
+        ));
+    }
+    if identities
+        .iter()
+        .any(|row| !airline_callsign(&row.callsign))
+    {
+        return Err(EngineError::Scenario(
+            "identity callsign is not an airline callsign",
+        ));
+    }
+    if reports.iter().any(|r| r.altitude_ft < config.floor_ft) {
+        return Err(EngineError::Scenario(
+            "a report is below the stated altitude floor",
+        ));
+    }
+    let mut by_slot: Vec<Vec<usize>> = vec![Vec::new(); cap];
+    for (n, row) in identities.iter().enumerate() {
+        if let Some(list) = by_slot.get_mut(usize::from(row.index)) {
+            list.push(n);
+        }
+    }
+    let mut first = vec![i64::MAX; identities.len()];
+    let mut last = vec![i64::MIN; identities.len()];
+    for report in reports {
+        let list = by_slot.get(usize::from(report.aircraft_index));
+        let due = list.and_then(|list| {
+            list.iter().copied().rfind(|n| {
+                identities
+                    .get(*n)
+                    .is_some_and(|r| r.from_ms <= report.virtual_time_ms)
+            })
+        });
+        let Some(due) = due else {
+            return Err(EngineError::Scenario(
+                "a report precedes the first identity of its slot",
+            ));
+        };
+        if let (Some(a), Some(b)) = (first.get_mut(due), last.get_mut(due)) {
+            *a = (*a).min(report.virtual_time_ms);
+            *b = (*b).max(report.virtual_time_ms);
+        }
+    }
+    let drop_ms = config.tracker.drop_after_ns / 1_000_000;
+    for list in &by_slot {
+        let used: Vec<usize> = list
+            .iter()
+            .copied()
+            .filter(|n| last.get(*n).is_some_and(|l| *l != i64::MIN))
+            .collect();
+        for pair in used.windows(2) {
+            let gap = pair
+                .get(1)
+                .and_then(|b| first.get(*b))
+                .zip(pair.first().and_then(|a| last.get(*a)))
+                .map(|(next_first, prev_last)| next_first - prev_last);
+            if gap.is_none_or(|g| g < drop_ms) {
+                return Err(EngineError::Scenario(
+                    "a slot is reused sooner than the tracker drop time",
+                ));
+            }
+        }
+    }
+    for (i, a) in identities.iter().enumerate() {
+        for (j, b) in identities.iter().enumerate().skip(i + 1) {
+            let (Some(fa), Some(la), Some(fb), Some(lb)) =
+                (first.get(i), last.get(i), first.get(j), last.get(j))
+            else {
+                continue;
+            };
+            if a.address == b.address && *la != i64::MIN && *lb != i64::MIN && fa <= lb && fb <= la
+            {
+                return Err(EngineError::Scenario(
+                    "an address is live in two slots at once",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn demo_ca_config(config: &DemoEngineConfig, cap: usize) -> oa_ca::CaConfig {
     let volume = oa_ca::Volume {
         area: oa_ca::Area::Box {
@@ -1605,7 +1755,7 @@ fn draw_demo_safety_status(
     inhibits: &InhibitTable,
     now_ns: i64,
     alerts: u64,
-    recorded_ca: Option<(f64, f64, i64)>,
+    recorded_ca: Option<(f64, f64, i64, i32)>,
 ) -> Result<(), DisplayError> {
     use oa_display::core::palette;
     oa_display::core::safety::build_ca_status(
@@ -1618,15 +1768,19 @@ fn draw_demo_safety_status(
         ALIGN_LEFT,
     )?;
     let mut setting = oa_display::core::text::text_new();
-    if let Some((h_m, v_ft, look_ahead_ns)) = recorded_ca {
+    let mut floor_line = oa_display::core::text::text_new();
+    if let Some((h_m, v_ft, look_ahead_ns, floor_ft)) = recorded_ca {
         use oa_display::core::text::{text_push_dec, text_push_str};
         text_push_str(&mut setting, "CA DEMO SETTING ");
-        text_push_dec(&mut setting, (h_m / 1852.0 + 0.5) as u64, 1);
+        text_push_dec(&mut setting, (h_m / 1852.0) as u64, 1);
         text_push_str(&mut setting, " NM ");
-        text_push_dec(&mut setting, (v_ft + 0.5) as u64, 1);
+        text_push_dec(&mut setting, v_ft as u64, 1);
         text_push_str(&mut setting, " FT ");
         text_push_dec(&mut setting, (look_ahead_ns / 1_000_000_000) as u64, 1);
         text_push_str(&mut setting, " S LOOK-AHEAD");
+        text_push_str(&mut floor_line, "AIRLINE TRAFFIC AT ");
+        text_push_dec(&mut floor_line, u64::try_from(floor_ft).unwrap_or(0), 1);
+        text_push_str(&mut floor_line, " FT AND ABOVE FROM PUBLIC ADS-B");
     }
     let lines: [&str; 5] = if recorded_ca.is_some() {
         [
@@ -1634,7 +1788,7 @@ fn draw_demo_safety_status(
             "TERRAIN WARNING OFF - NO PUBLIC TERRAIN IN THIS DEMO",
             "ROUTE CONFORMANCE OFF - NO PUBLIC FLIGHT PLANS",
             "APPROACH AND AREA NETS OFF - NO AIRSPACE DATA",
-            "AIRLINE TRAFFIC AT 9000 FT AND ABOVE FROM PUBLIC ADS-B",
+            oa_display::core::text::text_str(&floor_line),
         ]
     } else {
         [
@@ -2912,7 +3066,7 @@ mod tests {
                 )
             })
             .collect();
-        let mut engine = recorded_engine(reports, vec![identity(0, 0, 0xA3_0001, "MAPTEST")], map)?;
+        let mut engine = recorded_engine(reports, vec![identity(0, 0, 0xA3_0001, "MAPTST1")], map)?;
         engine.advance_to(30_000)?;
         engine.render_frame()?;
         let texts: Vec<&str> = (0..engine.display_list.texts.x.len())
@@ -2939,86 +3093,469 @@ mod tests {
         Ok(())
     }
 
+    use super::EngineError as E;
+
+    fn refused(
+        config: super::DemoEngineConfig,
+        reports: Vec<super::SyntheticReport>,
+        identities: Vec<super::SlotIdentity>,
+    ) -> Option<E> {
+        super::DemoEngine::from_recorded(config, reports, identities, super::MapData::default())
+            .err()
+    }
+
+    fn recorded_config() -> super::DemoEngineConfig {
+        super::DemoEngineConfig::recorded(9, 600_000, 0, DEN_LAT, DEN_LON)
+    }
+
+    fn level(index: u16, from: i64, to: i64, altitude: i32) -> Vec<super::SyntheticReport> {
+        (from..=to)
+            .step_by(5_000)
+            .map(|t| {
+                report(
+                    index,
+                    t,
+                    DEN_LAT + i32::from(index) * 400_000,
+                    DEN_LON + t as i32 * 12,
+                    altitude,
+                    2_000,
+                    900,
+                )
+            })
+            .collect()
+    }
+
     // REQ: OA-DEMO-006
     #[test]
     fn the_engine_refuses_recorded_and_ord_settings_that_do_not_belong_together() {
-        let recorded = super::DemoEngineConfig::recorded(9, 600_000, 0, DEN_LAT, DEN_LON);
-        let report0 = report(0, 0, DEN_LAT, DEN_LON, 30_000, 2_000, 900);
-        // A recorded setting needs the recorded constructor, an identity table and a known slot.
-        assert!(super::DemoEngine::from_reports(recorded, vec![report0]).is_err());
-        assert!(super::DemoEngine::from_recorded(
-            recorded,
-            vec![report0],
-            vec![],
-            super::MapData::default()
-        )
-        .is_err());
-        let wrong_slot = vec![identity(200, 0, 1, "X")];
-        assert!(super::DemoEngine::from_recorded(
-            recorded,
-            vec![report0],
-            wrong_slot,
-            super::MapData::default()
-        )
-        .is_err());
-        let no_identity_for_slot = vec![identity(1, 0, 1, "X")];
-        assert!(super::DemoEngine::from_recorded(
-            recorded,
-            vec![report0],
-            no_identity_for_slot,
-            super::MapData::default()
-        )
-        .is_err());
+        let recorded = recorded_config();
+        let one = level(0, 0, 10_000, 30_000);
+        let who = vec![identity(0, 0, 1, "ABC1")];
         let ord = super::DemoEngineConfig::normal_ord(9, 600_000, 0, 5_000, DEN_LAT, DEN_LON);
-        assert!(super::DemoEngine::from_recorded(
-            ord,
-            vec![report0],
-            vec![identity(0, 0, 1, "X")],
-            super::MapData::default()
+        // A recorded setting needs the recorded constructor, an identity table and a known slot.
+        assert_eq!(
+            super::DemoEngine::from_reports(recorded, one.clone()).err(),
+            Some(E::Config(
+                "recorded traffic needs an identity table and a map"
+            ))
+        );
+        assert_eq!(
+            refused(ord, one.clone(), who.clone()),
+            Some(E::Config("recorded traffic needs the recorded settings"))
+        );
+        assert_eq!(
+            refused(recorded, one.clone(), vec![]),
+            Some(E::Scenario("identity table is empty"))
+        );
+        assert_eq!(
+            refused(recorded, one.clone(), vec![identity(200, 0, 1, "ABC1")]),
+            Some(E::Scenario("identity slot exceeds the aircraft limit"))
+        );
+        assert_eq!(
+            refused(recorded, one.clone(), vec![identity(1, 0, 1, "ABC1")]),
+            Some(E::Scenario(
+                "a report precedes the first identity of its slot"
+            ))
+        );
+        // Limits: zero and over the engine are refused, the engine's own 128 is accepted; the ORD push takes 60 and
+        // refuses 61.
+        let outside = Some(E::Config("aircraft_limit is outside the engine"));
+        let mut limit = recorded;
+        limit.aircraft_limit = 0;
+        assert_eq!(refused(limit, one.clone(), who.clone()), outside);
+        limit.aircraft_limit = super::ENGINE_CAPACITY as u16 + 1;
+        assert_eq!(refused(limit, one.clone(), who.clone()), outside);
+        limit.aircraft_limit = super::ENGINE_CAPACITY as u16;
+        assert_eq!(refused(limit, one.clone(), who.clone()), None);
+        let mut ord_limit = ord;
+        assert_eq!(ord_limit.aircraft_limit, 60);
+        assert!(super::DemoEngine::from_reports(
+            ord_limit,
+            vec![report(0, 0, DEN_LAT, DEN_LON, 3_000, 2_000, 900)]
         )
-        .is_err());
-        // Limits: zero, over the engine, and an ORD push over its own 60.
-        let mut zero = recorded;
-        zero.aircraft_limit = 0;
-        assert!(super::DemoEngine::from_recorded(
-            zero,
-            vec![report0],
-            vec![identity(0, 0, 1, "X")],
-            super::MapData::default()
-        )
-        .is_err());
-        let mut over = recorded;
-        over.aircraft_limit = super::ENGINE_CAPACITY as u16 + 1;
-        assert!(super::DemoEngine::from_recorded(
-            over,
-            vec![report0],
-            vec![identity(0, 0, 1, "X")],
-            super::MapData::default()
-        )
-        .is_err());
-        let mut ord_over = ord;
-        ord_over.aircraft_limit = 61;
-        assert!(super::DemoEngine::from_reports(ord_over, vec![report0]).is_err());
-        // A volume that is not positive is refused.
-        let mut flat = recorded;
-        flat.ca_h_m = 0.0;
-        assert!(super::DemoEngine::from_recorded(
-            flat,
-            vec![report0],
-            vec![identity(0, 0, 1, "X")],
-            super::MapData::default()
-        )
-        .is_err());
-        // The recorded scan is every second; the ORD push's is 5 s.
+        .is_ok());
+        ord_limit.aircraft_limit = 61;
+        assert_eq!(
+            super::DemoEngine::from_reports(ord_limit, one.clone()).err(),
+            outside
+        );
+        // The scan interval is the setting's own.
         let mut slow = recorded;
         slow.sample_interval_ms = 5_000;
-        assert!(super::DemoEngine::from_recorded(
-            slow,
-            vec![report0],
-            vec![identity(0, 0, 1, "X")],
-            super::MapData::default()
-        )
-        .is_err());
+        assert_eq!(
+            refused(slow, one.clone(), who.clone()),
+            Some(E::Config(
+                "epoch must align to milliseconds and cadence must match the prepared demo"
+            ))
+        );
+    }
+
+    // REQ: OA-DEMO-006
+    #[test]
+    fn the_alert_setting_must_be_positive_whole_and_in_range() {
+        let one = level(0, 0, 10_000, 30_000);
+        let who = vec![identity(0, 0, 1, "ABC1")];
+        let positive = Some(E::Config(
+            "conflict alert volume and look-ahead must be positive",
+        ));
+        let whole = Some(E::Config(
+            "conflict alert setting must be whole NM (1 to 53), whole feet (200 to 50000) and whole seconds (1 to 240)",
+        ));
+        let with = |edit: &dyn Fn(&mut super::DemoEngineConfig)| {
+            let mut config = recorded_config();
+            edit(&mut config);
+            refused(config, one.clone(), who.clone())
+        };
+        assert_eq!(with(&|_| {}), None);
+        assert_eq!(with(&|c| c.ca_h_m = 0.0), positive);
+        assert_eq!(with(&|c| c.ca_h_m = -1852.0), positive);
+        assert_eq!(with(&|c| c.ca_h_m = f64::NAN), positive);
+        assert_eq!(with(&|c| c.ca_h_m = f64::INFINITY), positive);
+        assert_eq!(with(&|c| c.ca_v_ft = 0.0), positive);
+        assert_eq!(with(&|c| c.ca_v_ft = f64::NAN), positive);
+        assert_eq!(with(&|c| c.ca_look_ahead_ns = 0), positive);
+        assert_eq!(with(&|c| c.ca_look_ahead_ns = -1), positive);
+        // Whole numbers only, since the screen says them in whole numbers.
+        assert_eq!(with(&|c| c.ca_h_m = 4.5 * 1852.0), whole);
+        assert_eq!(with(&|c| c.ca_h_m = 5.0 * 1852.0 + 1.0), whole);
+        assert_eq!(with(&|c| c.ca_v_ft = 1000.5), whole);
+        assert_eq!(with(&|c| c.ca_look_ahead_ns = 120_500_000_000), whole);
+        assert_eq!(with(&|c| c.ca_look_ahead_ns = 500_000_000), whole);
+        // The range the line can say and the alert takes: 1 to 53 NM, 200 to 50000 ft, 1 to 240 s, both ends in.
+        assert_eq!(with(&|c| c.ca_h_m = 1852.0), None);
+        assert_eq!(with(&|c| c.ca_h_m = 53.0 * 1852.0), None);
+        assert_eq!(with(&|c| c.ca_h_m = 54.0 * 1852.0), whole);
+        assert_eq!(with(&|c| c.ca_v_ft = 200.0), None);
+        assert_eq!(with(&|c| c.ca_v_ft = 199.0), whole);
+        assert_eq!(with(&|c| c.ca_v_ft = 50_000.0), None);
+        assert_eq!(with(&|c| c.ca_v_ft = 50_001.0), whole);
+        assert_eq!(with(&|c| c.ca_look_ahead_ns = 1_000_000_000), None);
+        assert_eq!(with(&|c| c.ca_look_ahead_ns = 240_000_000_000), None);
+        assert_eq!(with(&|c| c.ca_look_ahead_ns = 241_000_000_000), whole);
+    }
+
+    // REQ: OA-DEMO-006
+    #[test]
+    fn a_recorded_demo_that_would_say_what_is_untrue_is_refused() -> Result<(), E> {
+        let who = vec![identity(0, 0, 1, "ABC1")];
+        // The screen states the altitude floor, so a report below it is refused and one at it is not.
+        assert_eq!(
+            refused(recorded_config(), level(0, 0, 10_000, 8_975), who.clone()),
+            Some(E::Scenario("a report is below the stated altitude floor"))
+        );
+        assert_eq!(
+            refused(recorded_config(), level(0, 0, 10_000, 9_000), who.clone()),
+            None
+        );
+        let mut high = recorded_config();
+        high.floor_ft = 9_025;
+        assert_eq!(
+            refused(high, level(0, 0, 10_000, 9_000), who.clone()),
+            Some(E::Scenario("a report is below the stated altitude floor"))
+        );
+        // It says airline traffic, so each callsign is an airline callsign.
+        let text = Some(E::Scenario("identity callsign is not an airline callsign"));
+        for bad in [
+            "AB1", "ABCDEFG1", "ABC", "ABC12345", "ABC1DEF", "N123AB", "abc1", "ABC 1", "ABC1-2",
+            "",
+        ] {
+            assert_eq!(
+                refused(
+                    recorded_config(),
+                    level(0, 0, 10_000, 30_000),
+                    vec![identity(0, 0, 1, bad)]
+                ),
+                text,
+                "{bad:?}"
+            );
+        }
+        for good in [
+            "ABC1", "ABCDEF12", "UAL1305", "DAL530", "AAL1AB", "SWA4567X",
+        ] {
+            let want = if good.len() > 8 { text.clone() } else { None };
+            assert_eq!(
+                refused(
+                    recorded_config(),
+                    level(0, 0, 10_000, 30_000),
+                    vec![identity(0, 0, 1, good)]
+                ),
+                want,
+                "{good:?}"
+            );
+        }
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-006
+    #[test]
+    fn a_slot_is_reused_only_after_the_tracker_has_dropped_the_old_track() {
+        let mut config = recorded_config();
+        let drop_ms = config.tracker.drop_after_ns / 1_000_000;
+        assert_eq!(drop_ms, 90_000);
+        let two = |gap: i64| {
+            let mut rows = level(0, 0, 20_000, 30_000);
+            let next = 20_000 + gap;
+            rows.extend(level(0, next, next + 10_000, 30_000));
+            (
+                rows,
+                vec![identity(0, 0, 1, "ABC1"), identity(0, next, 2, "DEF2")],
+            )
+        };
+        let (rows, who) = two(drop_ms - 1);
+        assert_eq!(
+            refused(config, rows, who),
+            Some(E::Scenario(
+                "a slot is reused sooner than the tracker drop time"
+            ))
+        );
+        let (rows, who) = two(drop_ms);
+        assert_eq!(refused(config, rows, who), None);
+        // The drop time is the setting's own, so a longer one moves the limit.
+        config.tracker.drop_after_ns = 120_000_000_000;
+        let (rows, who) = two(drop_ms);
+        assert!(refused(config, rows, who).is_some());
+    }
+
+    // REQ: OA-DEMO-006
+    #[test]
+    fn one_address_in_two_slots_at_once_is_refused_and_one_after_the_other_is_not() {
+        let overlap = refused(
+            recorded_config(),
+            [
+                level(0, 0, 30_000, 30_000),
+                level(1, 10_000, 40_000, 30_000),
+            ]
+            .concat(),
+            vec![identity(0, 0, 7, "ABC1"), identity(1, 0, 7, "ABC1")],
+        );
+        assert_eq!(
+            overlap,
+            Some(E::Scenario("an address is live in two slots at once"))
+        );
+        let apart = refused(
+            recorded_config(),
+            [
+                level(0, 0, 30_000, 30_000),
+                level(1, 200_000, 230_000, 30_000),
+            ]
+            .concat(),
+            vec![identity(0, 0, 7, "ABC1"), identity(1, 0, 7, "ABC1")],
+        );
+        assert_eq!(apart, None);
+    }
+
+    // REQ: OA-DEMO-006
+    #[test]
+    fn the_address_lookup_prefers_the_aircraft_that_is_live_now() -> Result<(), E> {
+        let mut rows = level(0, 0, 30_000, 30_000);
+        rows.last_mut().map(|r| r.flags = 2);
+        rows.extend(level(1, 200_000, 260_000, 30_000));
+        let mut engine = recorded_engine(
+            rows,
+            vec![identity(0, 0, 7, "ABC1"), identity(1, 0, 7, "ABC1")],
+            super::MapData::default(),
+        )?;
+        engine.advance_to(20_000)?;
+        assert_eq!(
+            engine.index_of_address(7),
+            Some(0),
+            "the one that is reporting now"
+        );
+        engine.advance_to(250_000)?;
+        engine.render_frame()?;
+        assert_eq!(
+            engine.index_of_address(7),
+            Some(1),
+            "the exited one is not preferred"
+        );
+        assert_eq!(engine.index_of_address(99), None);
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-006
+    #[test]
+    fn the_identity_table_holds_four_aircraft_per_slot_and_no_more() {
+        let rows = |n: usize| {
+            let who: Vec<_> = (0..n)
+                .map(|k| identity((k % 128) as u16, k as i64 * 1_000, 100 + k as u32, "ABC1"))
+                .collect();
+            who
+        };
+        let one = level(0, 0, 10_000, 30_000);
+        assert_eq!(
+            refused(recorded_config(), one.clone(), rows(513)),
+            Some(E::Scenario("identity table exceeds four aircraft per slot"))
+        );
+        assert_ne!(
+            refused(recorded_config(), one, rows(512)),
+            Some(E::Scenario("identity table exceeds four aircraft per slot"))
+        );
+    }
+
+    // REQ: OA-DEMO-006
+    #[test]
+    fn the_tracker_is_told_eight_seconds_and_drops_after_ninety() -> Result<(), E> {
+        let config = recorded_config();
+        assert_eq!(config.tracker.expected_interval_ns, 8_000_000_000);
+        assert_eq!(config.tracker.init_interval_ns, 8_000_000_000);
+        assert_eq!(config.tracker.tick_ns, 1_000_000_000);
+        assert_eq!(config.tracker.drop_after_ns, 90_000_000_000);
+        assert_eq!(config.tracker.max_tracks, super::ENGINE_CAPACITY);
+        // A track reporting every 8 s is confirmed and shown; 89 s after the last report it is still held and
+        // 91 s after it is gone.
+        let rows = (0..=40_000)
+            .step_by(8_000)
+            .map(|t| report(0, t, DEN_LAT, DEN_LON + t as i32 * 12, 30_000, 2_000, 900))
+            .collect();
+        let mut engine = recorded_engine(
+            rows,
+            vec![identity(0, 0, 5, "ABC1")],
+            super::MapData::default(),
+        )?;
+        engine.advance_to(40_000)?;
+        engine.render_frame()?;
+        assert_eq!(engine.target_views.len(), 1);
+        engine.advance_to(129_000)?;
+        engine.render_frame()?;
+        assert_eq!(engine.target_views.len(), 1, "89 s after the last report");
+        engine.advance_to(131_000)?;
+        engine.render_frame()?;
+        assert_eq!(engine.target_views.len(), 0, "91 s after the last report");
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-006
+    #[test]
+    fn the_last_slot_exits_and_the_third_aircraft_of_a_slot_is_generation_three() -> Result<(), E> {
+        let mut rows = level(127, 0, 60_000, 30_000);
+        rows.last_mut().map(|r| r.flags = 2);
+        rows.extend(level(5, 0, 20_000, 30_000));
+        rows.extend(level(5, 150_000, 170_000, 30_000));
+        rows.extend(level(5, 300_000, 320_000, 30_000));
+        let who = vec![
+            identity(127, 0, 0xB0_0127, "ABC127"),
+            identity(5, 0, 0xB0_0001, "ABC1"),
+            identity(5, 150_000, 0xB0_0002, "ABC2"),
+            identity(5, 300_000, 0xB0_0003, "ABC3"),
+        ];
+        let mut engine = recorded_engine(rows, who, super::MapData::default())?;
+        engine.advance_to(50_000)?;
+        engine.render_frame()?;
+        assert!(engine.target_views.iter().any(|v| v.address == 0xB0_0127));
+        engine.advance_to(61_000)?;
+        engine.render_frame()?;
+        assert!(
+            !engine.target_views.iter().any(|v| v.address == 0xB0_0127),
+            "the exit flag hides it"
+        );
+        assert_ne!(engine.exited_aircraft_mask & (1_u128 << 127), 0);
+        engine.advance_to(310_000)?;
+        engine.render_frame()?;
+        let third = engine
+            .target_views
+            .iter()
+            .find(|v| v.address == 0xB0_0003)
+            .copied()
+            .ok_or(E::Scenario("no third aircraft"))?;
+        assert_eq!(third.generation, 3);
+        assert_eq!(engine.exited_aircraft_mask & (1_u128 << 5), 0);
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-006
+    #[test]
+    fn a_slot_can_be_reused_while_every_other_slot_is_in_use() -> Result<(), E> {
+        let mut rows = Vec::new();
+        let mut who = Vec::new();
+        for slot in 0..128u16 {
+            rows.extend(level(slot, 0, 400_000, 30_000 + i32::from(slot) * 25));
+            who.push(identity(slot, 0, 0xC0_0000 + u32::from(slot), "ABC1"));
+        }
+        // Slot 0 is the one reused: its first aircraft leaves at 20 s and the next comes at 200 s.
+        rows.retain(|r| r.aircraft_index != 0);
+        rows.extend(level(0, 0, 20_000, 30_000));
+        rows.extend(level(0, 200_000, 400_000, 30_000));
+        who.push(identity(0, 200_000, 0xC0_0999, "DEF2"));
+        let mut engine = recorded_engine(rows, who, super::MapData::default())?;
+        engine.advance_to(300_000)?;
+        engine.render_frame()?;
+        assert_eq!(engine.target_views.len(), 128);
+        assert!(engine.target_views.iter().any(|v| v.address == 0xC0_0999));
+        assert!(!engine.target_views.iter().any(|v| v.address == 0xC0_0000));
+        assert_eq!(engine.counters.targets_refused, 0);
+        assert_eq!(engine.counters.ca_work_short, 0);
+        Ok(())
+    }
+
+    // REQ: OA-DEMO-006
+    #[test]
+    fn the_alert_volume_has_its_edges_at_five_nm_a_thousand_feet_and_a_hundred_twenty_seconds(
+    ) -> Result<(), E> {
+        // Two aircraft side by side at 200 kt, the lateral gap and the vertical gap chosen per case.
+        let case = |gap_e7: i32, dz_ft: i32| -> Result<u64, E> {
+            let mut rows = Vec::new();
+            for t in (0..=60_000).step_by(5_000) {
+                rows.push(report(
+                    0,
+                    t,
+                    DEN_LAT,
+                    DEN_LON + t as i32 * 12,
+                    30_000,
+                    2_000,
+                    900,
+                ));
+                rows.push(report(
+                    1,
+                    t,
+                    DEN_LAT + gap_e7,
+                    DEN_LON + t as i32 * 12,
+                    30_000 + dz_ft,
+                    2_000,
+                    900,
+                ));
+            }
+            let who = vec![identity(0, 0, 1, "ABC1"), identity(1, 0, 2, "DEF2")];
+            let mut engine = recorded_engine(rows, who, super::MapData::default())?;
+            engine.advance_to(60_000)?;
+            Ok(engine.counters.ca_open_alerts)
+        };
+        assert_eq!(case(666_000, 0)?, 1, "4 NM apart");
+        assert_eq!(case(1_000_000, 0)?, 0, "6 NM apart");
+        assert_eq!(case(666_000, 500)?, 1, "500 ft apart");
+        assert_eq!(case(666_000, 1_500)?, 0, "1500 ft apart");
+        // Closing head on at 400 kt each (about 0.22 NM a second together): the closest approach is a long way ahead
+        // at the first look and inside 120 s of it later.
+        let closing = |half_gap_e7: i32| -> Result<u64, E> {
+            let mut rows = Vec::new();
+            for t in (0..=20_000).step_by(5_000) {
+                let dx = t as i32 * 24; // 400 kt east or west, in 1e-7 degree of longitude
+                rows.push(report(
+                    0,
+                    t,
+                    DEN_LAT,
+                    DEN_LON - half_gap_e7 + dx,
+                    30_000,
+                    4_000,
+                    900,
+                ));
+                rows.push(report(
+                    1,
+                    t,
+                    DEN_LAT + 20_000,
+                    DEN_LON + half_gap_e7 - dx,
+                    30_000,
+                    4_000,
+                    2_700,
+                ));
+            }
+            let who = vec![identity(0, 0, 1, "ABC1"), identity(1, 0, 2, "DEF2")];
+            let mut engine = recorded_engine(rows, who, super::MapData::default())?;
+            engine.advance_to(20_000)?;
+            Ok(engine.counters.ca_open_alerts)
+        };
+        assert_eq!(closing(3_672_000)?, 1, "inside 5 NM in about 110 s");
+        assert_eq!(closing(4_212_000)?, 0, "inside 5 NM in about 133 s");
+        Ok(())
     }
 
     // REQ: OA-DEMO-006

@@ -4652,6 +4652,18 @@ mod entry_console_tests {
     }
 
     // REQ: OA-DSP-117
+    // REQ: OA-DEMO-004
+    #[test]
+    fn the_console_does_not_know_the_demos_pilot_words() {
+        for line in ["HEADING 270", "SPEED 250", "RESUME"] {
+            assert_eq!(
+                parse_action(line),
+                Err("unknown or malformed console action".to_owned()),
+                "{line}"
+            );
+        }
+    }
+
     #[test]
     fn controller_tool_entries_parse_and_refuse_with_a_reason() {
         use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};

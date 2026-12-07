@@ -696,4 +696,19 @@ mod tests {
         assert!(parse_unit_name("").is_err());
         assert!(parse_unit_name("A").is_ok());
     }
+
+    // REQ: OA-DEMO-004
+    #[test]
+    fn a_pilot_line_of_exactly_one_hundred_twenty_eight_bytes_is_read_and_one_more_is_refused() {
+        let at = |len: usize| format!("HEADING{}270", " ".repeat(len - 10));
+        assert_eq!(at(128).len(), 128);
+        assert_eq!(
+            pilot(&at(128)),
+            Ok(DemoAction::Pilot(PilotEntry::Heading(270)))
+        );
+        assert_eq!(
+            pilot(&at(129)),
+            Err("entry must be at most 128 printable ASCII bytes".to_owned())
+        );
+    }
 }
