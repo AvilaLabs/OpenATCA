@@ -196,10 +196,15 @@ fn the_log_record_round_trips_and_refuses_what_it_did_not_write() {
         controller: name("ALPHA"),
         restore: Some(Preferences::default()),
     }));
-    round(make(SignInRequest::Relief {
+    round(make(SignInRequest::ReliefAccept {
         incoming: name("BRAVO"),
         restore: Some(full),
     }));
+    round(make(SignInRequest::ReliefOffer {
+        incoming: name("BRAVO"),
+        brief_sha256: [9; 32],
+    }));
+    round(make(SignInRequest::ReliefCancel));
     let mut enc = Enc::new();
     encode_signin_command(&mut enc, &make(SignInRequest::SignOut));
     let mut bad = enc.bytes.clone();
@@ -217,4 +222,196 @@ fn the_log_record_round_trips_and_refuses_what_it_did_not_write() {
     let mut tampered = enc.bytes.clone();
     *tampered.last_mut().unwrap() = 1;
     assert!(decode_signin_command(&mut Dec::new(&tampered)).is_err());
+}
+
+// Derivation: the two new verbs take a unit (and a name for ACCEPT) and nothing more.
+// REQ: OA-FLT-067
+#[test]
+fn accept_and_cancel_relief_parse_strictly() {
+    assert_eq!(
+        parse_signin(&["ACCEPT", "RELIEF", "2", "ALPHA"]),
+        Some(Ok(SignInAction::ReliefAccept {
+            unit: 2,
+            controller: name("ALPHA")
+        }))
+    );
+    assert_eq!(
+        parse_signin(&["CANCEL", "RELIEF", "1"]),
+        Some(Ok(SignInAction::ReliefCancel { unit: 1 }))
+    );
+    for bad in [
+        &["ACCEPT", "RELIEF", "1"][..],
+        &["ACCEPT", "RELIEF", "3", "A"],
+        &["ACCEPT", "RELIEF", "1", "a"],
+        &["CANCEL", "RELIEF"],
+        &["CANCEL", "RELIEF", "1", "A"],
+    ] {
+        assert!(matches!(parse_signin(bad), Some(Err(_))), "{bad:?}");
+    }
+    assert_eq!(parse_signin(&["ACCEPT", "OTHER", "1"]), None);
+}
+
+fn session_at(holder: &str) -> crate::signin::SignInSession {
+    let mut s = crate::signin::SignInSession::new(&registry());
+    let cur = Preferences::default();
+    s.test_apply(
+        &cur,
+        &SignInCommand {
+            principal: 1,
+            time_ns: 1,
+            request: SignInRequest::SignIn {
+                controller: name(holder),
+                restore: None,
+            },
+        },
+    )
+    .unwrap();
+    s
+}
+
+// Derivation: the offer is open at the offer time and for 300 s after, not one ns later; a
+// replacement offer is refused while open and allowed once timed out; accept after the timeout is
+// refused and changes nothing.
+// REQ: OA-FLT-067
+#[test]
+fn an_offer_times_out_after_three_hundred_seconds() {
+    use crate::signin::{plan_for_test, RELIEF_TIMEOUT_NS};
+    let mut s = session_at("ALPHA");
+    let cur = Preferences::default();
+    let offer = |t| SignInCommand {
+        principal: 1,
+        time_ns: t,
+        request: SignInRequest::ReliefOffer {
+            incoming: name("BRAVO"),
+            brief_sha256: [3; 32],
+        },
+    };
+    let accept = |t| SignInCommand {
+        principal: 1,
+        time_ns: t,
+        request: SignInRequest::ReliefAccept {
+            incoming: name("BRAVO"),
+            restore: None,
+        },
+    };
+    s.test_apply(&cur, &offer(1_000)).unwrap();
+    assert_eq!(
+        s.relief_open(1, 1_000 + RELIEF_TIMEOUT_NS),
+        Some((name("BRAVO"), 1_000 + RELIEF_TIMEOUT_NS))
+    );
+    assert_eq!(s.relief_open(1, 1_001 + RELIEF_TIMEOUT_NS), None);
+    assert!(plan_for_test(&s, &cur, &offer(2_000))
+        .unwrap_err()
+        .contains("already offered"));
+    assert!(plan_for_test(&s, &cur, &accept(1_001 + RELIEF_TIMEOUT_NS))
+        .unwrap_err()
+        .contains("timed out"));
+    assert!(plan_for_test(&s, &cur, &offer(1_001 + RELIEF_TIMEOUT_NS)).is_ok());
+    assert!(plan_for_test(&s, &cur, &accept(1_000 + RELIEF_TIMEOUT_NS)).is_ok());
+    assert_eq!(s.held_by(1), Some(name("ALPHA")));
+}
+
+// Derivation: tag 3 was an immediate relief in the logs written before the offer and accept. This
+// build never writes it and refuses to read it, by name, so an old log is not replayed as an
+// accept; the accept has tag 6 and the other tags are as they were.
+// REQ: OA-FLT-067
+#[test]
+fn the_retired_tag_three_is_refused_by_name_and_the_accept_takes_tag_six() {
+    let make = |request| SignInCommand {
+        principal: 1,
+        time_ns: 5,
+        request,
+    };
+    let mut enc = Enc::new();
+    encode_signin_command(
+        &mut enc,
+        &make(SignInRequest::ReliefAccept {
+            incoming: name("BRAVO"),
+            restore: None,
+        }),
+    );
+    // The tag follows the principal (8 bytes) and the time (8 bytes).
+    assert_eq!(enc.bytes[16], 6);
+    // A record as the old encoder wrote it: tag 3, the incoming name, the restore.
+    let mut old = enc.bytes.clone();
+    old[16] = 3;
+    let error = decode_signin_command(&mut Dec::new(&old)).unwrap_err();
+    assert_eq!(
+        error,
+        crate::input_log_codec::CodecError::RetiredTag("sign-in request", 3)
+    );
+    let text = error.text();
+    assert!(text.contains("sign-in request tag 3 is retired"), "{text}");
+    // Only the tags written are read: 0 to 2, 4 to 6; 7 is unknown, not retired.
+    for tag in [7u8, 255] {
+        let mut other = enc.bytes.clone();
+        other[16] = tag;
+        assert_eq!(
+            decode_signin_command(&mut Dec::new(&other)).unwrap_err(),
+            crate::input_log_codec::CodecError::UnknownTag("sign-in request", tag)
+        );
+    }
+    assert_eq!(
+        decode_signin_command(&mut Dec::new(&enc.bytes))
+            .unwrap()
+            .request,
+        SignInRequest::ReliefAccept {
+            incoming: name("BRAVO"),
+            restore: None
+        }
+    );
+}
+
+// Derivation: an offer without a briefing is refused after the checks that do not need one, so an
+// empty position still says it is empty, and with a position held it says the briefing was not
+// built; nothing is offered either way.
+// REQ: OA-FLT-067
+#[test]
+fn an_offer_without_a_briefing_is_refused_after_the_other_checks() {
+    use crate::signin::{plan_for_test, BRIEF_NOT_BUILT, NO_BRIEFING};
+    let cur = Preferences::default();
+    let offer = |incoming: &str, digest| SignInCommand {
+        principal: 1,
+        time_ns: 10,
+        request: SignInRequest::ReliefOffer {
+            incoming: name(incoming),
+            brief_sha256: digest,
+        },
+    };
+    let empty = crate::signin::SignInSession::new(&registry());
+    assert_eq!(
+        plan_for_test(&empty, &cur, &offer("BRAVO", NO_BRIEFING)).unwrap_err(),
+        "no controller is signed in at unit 1 to relieve"
+    );
+    let held = session_at("ALPHA");
+    assert_eq!(
+        plan_for_test(&held, &cur, &offer("ALPHA", NO_BRIEFING)).unwrap_err(),
+        "ALPHA already holds unit 1"
+    );
+    assert_eq!(
+        plan_for_test(&held, &cur, &offer("BRAVO", NO_BRIEFING)).unwrap_err(),
+        BRIEF_NOT_BUILT
+    );
+    assert!(plan_for_test(&held, &cur, &offer("BRAVO", [1; 32])).is_ok());
+}
+
+// Derivation: BRIEF takes a unit of 1 or 2 and a page of 1 or more, nothing else.
+// REQ: OA-FLT-067
+#[test]
+fn brief_parses_a_unit_and_a_page() {
+    assert_eq!(
+        parse_signin(&["BRIEF", "2", "13"]),
+        Some(Ok(SignInAction::ReliefBrief { unit: 2, page: 13 }))
+    );
+    for bad in [
+        &["BRIEF"][..],
+        &["BRIEF", "1"],
+        &["BRIEF", "3", "1"],
+        &["BRIEF", "1", "0"],
+        &["BRIEF", "1", "-1"],
+        &["BRIEF", "1", "x"],
+        &["BRIEF", "1", "1", "1"],
+    ] {
+        assert!(matches!(parse_signin(bad), Some(Err(_))), "{bad:?}");
+    }
 }

@@ -1585,6 +1585,16 @@ pub fn flight_sector_facts(driver: &FlightDriver) -> Vec<crate::sectors::FlightF
         .collect()
 }
 
+/// The identity a data block shows for the flight of a point-out, or `None` when the flight is
+/// not in the table. A read: no query is counted.
+pub(crate) fn flight_pointout_ident(
+    driver: &FlightDriver,
+    subject: &oa_flight::PoSubject,
+) -> Option<[u8; 8]> {
+    let flight = flight_get(&driver.table, &key_gufi(subject.gufi))?;
+    Some(flight_ident(&flight))
+}
+
 /// The sector the flight's open handoff goes to, or `None` when it has none or the flight is not
 /// held. Without touching any query counter.
 pub fn flight_open_handoff(driver: &FlightDriver, key: &oa_flight::FlightKey) -> Option<[u8; 8]> {

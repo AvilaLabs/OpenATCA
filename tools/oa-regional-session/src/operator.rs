@@ -1105,6 +1105,17 @@ impl LimitCounts {
     }
 }
 
+/// The longest notice a row may end with (`NO CODE n FLIGHTS`, n up to 8 digits) and its separator.
+/// The pages are cut to leave this room whatever the notice is when they are read, so a page never
+/// moves; a longer notice would cut the page's end as it cuts any row's.
+const RELIEF_NOTICE_ROOM: usize = " | NO CODE 99999999 FLIGHTS".len();
+
+/// The pages the briefing is read in: each line cut to what a console row holds after the longest
+/// notice.
+fn relief_pages(lines: &[String]) -> Vec<String> {
+    crate::relief_brief::pages(lines, MAX_ACTION_BYTES.saturating_sub(RELIEF_NOTICE_ROOM))
+}
+
 struct SessionRunner {
     runtime: RegionalRuntime,
     local_activation: Option<oa_adapt::local_inventory::LocalActivation>,
@@ -1119,6 +1130,8 @@ struct SessionRunner {
     actor: Option<u32>,
     /// The controller registry and the preferences file; none when the run gave no registry.
     signin: Option<SignInConsole>,
+    /// The pages of the briefing of the relief offered at each unit, cut once at the offer.
+    relief_pages: [Vec<String>; 2],
     queue: Vec<PendingCommand>,
     /// The flight of the last accepted entry, so `UNDO` can name it without a new selection.
     last_entry: Option<PendingCommand>,
@@ -2066,6 +2079,12 @@ impl SessionRunner {
         stamp: ClockStamp,
     ) -> Result<(), String> {
         use crate::signin::{SignInAction, SignInCommand, SignInRequest};
+        if let SignInAction::ReliefBrief { unit, page } = action {
+            if self.signin.is_none() {
+                return self.refusal(ordinal, crate::signin::NOT_CONFIGURED);
+            }
+            return self.relief_page(unit, page, ordinal, stamp);
+        }
         let Some(frame) = &self.current_frame else {
             return self.refusal(ordinal, "SIGNIN requires a completed current frame");
         };
@@ -2076,6 +2095,8 @@ impl SessionRunner {
         let saved_of = |name: &crate::signin::ControllerName| {
             console.file.as_ref().ok().and_then(|file| file.get(name))
         };
+        let mut offered: Option<crate::relief_brief::ReliefBrief> = None;
+        let mut not_built: Option<String> = None;
         let (kind, unit, request) = match action {
             SignInAction::SignIn { unit, controller } => (
                 "SIGNIN",
@@ -2086,14 +2107,25 @@ impl SessionRunner {
                 },
             ),
             SignInAction::SignOut { unit } => ("SIGNOUT", unit, SignInRequest::SignOut),
-            SignInAction::Relief { unit, controller } => (
-                "RELIEF",
+            SignInAction::Relief { unit, controller } => {
+                let (request, brief, why) =
+                    self.relief_offer(unit, controller, &frame.surveillance);
+                (offered, not_built) = (brief, why);
+                ("RELIEF", unit, request)
+            }
+            SignInAction::ReliefAccept { unit, controller } => (
+                "ACCEPT RELIEF",
                 unit,
-                SignInRequest::Relief {
+                SignInRequest::ReliefAccept {
                     incoming: controller,
                     restore: saved_of(&controller),
                 },
             ),
+            SignInAction::ReliefCancel { unit } => {
+                ("CANCEL RELIEF", unit, SignInRequest::ReliefCancel)
+            }
+            // Read above, before the console and the frame are borrowed.
+            SignInAction::ReliefBrief { .. } => return Ok(()),
         };
         let unreadable = console.file.as_ref().err().cloned();
         let command = SignInCommand {
@@ -2106,9 +2138,19 @@ impl SessionRunner {
             let line = format!("{kind} REFUSED: unexpected evidence");
             return self.update_overlay(&line, ordinal, stamp);
         };
+        if let (Ok(receipt), Some(brief)) = (&*outcome, offered) {
+            return self.show_relief_offer(unit, receipt, brief, ordinal, stamp);
+        }
         let line = match *outcome {
             Ok(receipt) => {
-                let mut line = crate::signin::receipt_line(unit, kind, &receipt);
+                let mut line = if kind == "CANCEL RELIEF" {
+                    format!(
+                        "CANCEL RELIEF UNIT {unit} OFFER WITHDRAWN AUDIT {}",
+                        receipt.audit_sequence
+                    )
+                } else {
+                    crate::signin::receipt_line(unit, kind, &receipt)
+                };
                 if kind == "SIGNOUT" && self.actor == Some(unit) {
                     self.actor = None;
                 }
@@ -2124,7 +2166,12 @@ impl SessionRunner {
                 }
                 line
             }
-            Err(refusal) => format!("{kind} REFUSED: {}", refusal.reason),
+            Err(refusal) => match not_built {
+                Some(why) if refusal.reason == crate::signin::BRIEF_NOT_BUILT => {
+                    format!("{kind} REFUSED: {why}")
+                }
+                _ => format!("{kind} REFUSED: {}", refusal.reason),
+            },
         };
         operator_journal_push(
             &mut self.journal,
@@ -2134,6 +2181,116 @@ impl SessionRunner {
             ),
         )?;
         self.update_overlay(&line, ordinal, stamp)
+    }
+
+    /// The offer request for a relief, with the briefing built from the session and the frame it
+    /// is as of (its digest goes in the record). One that cannot be built is still offered, without
+    /// a briefing, so the refusal is a controller-entry record and an input record like every other
+    /// (the position may be empty, or the frame behind the session); the reason is returned.
+    fn relief_offer(
+        &self,
+        unit: u32,
+        incoming: crate::signin::ControllerName,
+        frame: &crate::surveillance::SurveillanceFrame,
+    ) -> (
+        crate::signin::SignInRequest,
+        Option<crate::relief_brief::ReliefBrief>,
+        Option<String>,
+    ) {
+        let facts = crate::runtime::regional_relief_facts(&self.runtime, unit, incoming, frame);
+        let (brief_sha256, brief, why) = match facts {
+            Ok(facts) => {
+                let brief = crate::relief_brief::build(&facts);
+                (brief.sha256, Some(brief), None)
+            }
+            Err(reason) => (crate::signin::NO_BRIEFING, None, Some(reason)),
+        };
+        let request = crate::signin::SignInRequest::ReliefOffer {
+            incoming,
+            brief_sha256,
+        };
+        (request, brief, why)
+    }
+
+    /// The row of a taken offer. The console row is one row: it names the offer and says how to read
+    /// the briefing, a page at a time (`BRIEF`). Every line is journaled in full, and the pages are
+    /// kept, cut once here, so they do not move while the offer is read.
+    fn show_relief_offer(
+        &mut self,
+        unit: u32,
+        receipt: &crate::signin::SignInReceipt,
+        brief: crate::relief_brief::ReliefBrief,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let pages = relief_pages(&brief.lines);
+        let head = format!(
+            "RELIEF {unit} {} TO {} OFFERED AUDIT {} | READ: BRIEF {unit} 1 TO {} | ACCEPT RELIEF {unit} {} IN {} S",
+            crate::signin::holder_name(receipt.outgoing),
+            crate::signin::holder_name(receipt.incoming),
+            receipt.audit_sequence,
+            pages.len(),
+            crate::signin::holder_name(receipt.incoming),
+            crate::signin::RELIEF_TIMEOUT_NS / 1_000_000_000,
+        );
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "SIGNIN\t{ordinal}\t{}\t{}\t{head}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        for line in &brief.lines {
+            operator_journal_push(
+                &mut self.journal,
+                format!("RELIEFBRIEF\t{ordinal}\t{line}\n"),
+            )?;
+        }
+        if let Some(held) = unit
+            .checked_sub(1)
+            .and_then(|at| usize::try_from(at).ok())
+            .and_then(|at| self.relief_pages.get_mut(at))
+        {
+            *held = pages;
+        }
+        self.update_overlay(&head, ordinal, stamp)
+    }
+
+    /// `BRIEF unit page`: one page of the briefing of the offer open at the position, at the
+    /// session clock of the current frame. A read; nothing is logged beyond the console row.
+    fn relief_page(
+        &mut self,
+        unit: u32,
+        page: usize,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, "BRIEF requires a completed current frame");
+        };
+        let now_ns = frame.surveillance.time_ns;
+        if crate::runtime::regional_relief_open(&self.runtime, unit, now_ns).is_none() {
+            return self.refusal(
+                ordinal,
+                &format!("BRIEF REFUSED: no relief is offered at unit {unit}"),
+            );
+        }
+        let pages = unit
+            .checked_sub(1)
+            .and_then(|at| usize::try_from(at).ok())
+            .and_then(|at| self.relief_pages.get(at))
+            .cloned()
+            .unwrap_or_default();
+        match page.checked_sub(1).and_then(|at| pages.get(at)) {
+            Some(text) => self.update_overlay(text, ordinal, stamp),
+            None => self.refusal(
+                ordinal,
+                &format!(
+                    "BRIEF REFUSED: the briefing at unit {unit} has pages 1 to {}",
+                    pages.len()
+                ),
+            ),
+        }
     }
 
     /// A range, centre or viewing profile change, taken by the position the console acts for and
@@ -3238,6 +3395,7 @@ fn init_runner_with_holds(
         fill: crate::fill_monitor::FillMonitor::default(),
         markers_omitted: 0,
         later: Vec::new(),
+        relief_pages: [Vec::new(), Vec::new()],
     };
     runner.log_sector_config()?;
     runner.log_code_bank()?;
@@ -6556,3 +6714,44 @@ mod entry_console_tests {
 #[cfg(test)]
 #[path = "operator_seventh_tests.rs"]
 mod seventh_tests;
+
+#[cfg(test)]
+mod relief_page_tests {
+    use super::*;
+
+    // Derivation: the pages are cut once, to leave room for the longest notice, so reading them
+    // while the count of flights holding no code changes cannot move a boundary: the pages are
+    // the same for any notice, and each with the longest notice (and with none, one flight and a
+    // thousand) still fits a console row of 128 bytes with nothing cut.
+    // REQ: OA-FLT-067
+    #[test]
+    fn a_page_is_the_same_whatever_the_notice_and_fits_the_row_with_it() {
+        let lines: Vec<String> = vec![
+            "A".repeat(10),
+            "B".repeat(300),
+            "C".repeat(MAX_ACTION_BYTES),
+            String::new(),
+        ];
+        let first = relief_pages(&lines);
+        assert_eq!(first, relief_pages(&lines));
+        for notice in [
+            None,
+            crate::code_bank_session::no_code_notice(1),
+            crate::code_bank_session::no_code_notice(1000),
+            Some("NO CODE 99999999 FLIGHTS".to_owned()),
+        ] {
+            for page in &first {
+                let shown = crate::code_bank_session::with_notice(
+                    page,
+                    notice.as_deref(),
+                    MAX_ACTION_BYTES,
+                );
+                let want = notice
+                    .as_ref()
+                    .map_or(page.clone(), |n| format!("{page} | {n}"));
+                assert_eq!(shown, want);
+                assert!(shown.len() <= MAX_ACTION_BYTES);
+            }
+        }
+    }
+}

@@ -448,6 +448,12 @@ impl RawFallback {
         (&self.obs, &self.log)
     }
 
+    /// The session time of the frame the picture was last evaluated for.
+    #[must_use]
+    pub fn frame_ns(&self) -> i64 {
+        self.frame_ns
+    }
+
     /// The counts of the session so far.
     #[must_use]
     pub fn counts(&self) -> RawFallbackCounts {

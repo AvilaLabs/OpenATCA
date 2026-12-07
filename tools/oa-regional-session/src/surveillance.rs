@@ -5098,6 +5098,19 @@ fn render_ca_overlay_and_list(
     Ok(Some(stats))
 }
 
+/// Checks the targets the scope shows against the tracks, except in the raw picture, whose
+/// targets are position reports and not tracks.
+fn check_scope_tracks(
+    raw_picture: bool,
+    displayed: &oa_display::core::traffic::TargetColumns<'_>,
+    tracks: &[ObservedTrack],
+) -> Result<(), String> {
+    if raw_picture {
+        return Ok(());
+    }
+    check_displayed_tracks(displayed.addr, displayed.lat_e7, displayed.lon_e7, tracks)
+}
+
 /// Each displayed target is a track of the session, at the track's position. The first track of
 /// an address is the one compared, and the first displayed target to fail names the error.
 fn check_displayed_tracks(
@@ -5617,15 +5630,7 @@ fn render_scope_frame(
     let raw_picture = s.raw.is_active();
     let safety_stats = checked_scope_info(&info, raw_picture)?;
     let displayed = targets_columns(&s.scope.set);
-    // The raw picture's targets are reports, not tracks.
-    if !raw_picture {
-        check_displayed_tracks(
-            displayed.addr,
-            displayed.lat_e7,
-            displayed.lon_e7,
-            context.tracks,
-        )?;
-    }
+    check_scope_tracks(raw_picture, &displayed, context.tracks)?;
     s.traffic_blocks.clear();
     s.symbol_only_targets.clear();
     s.symbol_only_targets.extend(blockless_targets(

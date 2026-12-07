@@ -318,6 +318,49 @@
     position's own settings. No safety setting is read, kept or changed. The file is strict text (`controller NAME`
     then `brightness`, `profile`, `range`, `centre` lines, each once, values the scope would take); an unreadable file
     is refused by line, sign-in goes on with the position's own settings and says so, and that file is never rewritten.
+- **OA-FLT-067** A relief at a signed-in position is offered with a briefing and completes only when the incoming
+  controller accepts. Off unless the console has the controller registry (OA-FLT-066): without it the new commands are
+  refused as the others are and no byte of a frame, log or digest moves.
+  - **Offer.** `RELIEF unit NAME` records an offer and shows the briefing; the controller at the position still holds it,
+    and every other command works as before. One offer at a position at a time (`CANCEL RELIEF` first); a sign-out
+    there drops it. `CANCEL RELIEF unit` withdraws it, refused when there is none.
+  - **Accept.** `ACCEPT RELIEF unit NAME` is taken only from the controller offered, within 300 s of the offer on the
+    session clock (our choice; no order gives one). With no offer, another name or a timed-out offer it is refused with
+    the reason and nothing changes. On accept the position changes hands in one step as in OA-FLT-066.
+  - **Briefing.** Built at the offer, one line each, citing FAA Order JO 7210.3EE paragraph 2-2-4c.1 (the position
+    relief checklist items (a)(2) equipment and feed status with the raw-fallback state, (a)(9) special instructions,
+    of which the session holds the sectors held (`(a)(9) SPECIAL INSTRUCTIONS: SECTORS HELD`), (a)(10) staffing, and the
+    traffic items (d)(2) point-outs open between the position (or a sector it holds) and another (OA-FLT-068), (d)(3)
+    holds, (d)(5) pending handoffs, (d)(11) handoffs to the position, open conflict and terrain alerts, flights in
+    doubt and the NOT SHOWN counts), with 2-2-4f and 6-6-12. The checklist items the session has no state for (the
+    status information area, airport conditions, weather, NOTAMs, communications and the other items named in the
+    lines) are listed as NOT AVAILABLE, and so is flight data changes other than handoffs, which the session does not
+    track. The alert lines say the alerts are unacknowledged, as the session has no acknowledge input.
+  - **One moment.** The flights, point-outs, sectors, holds, staffing and raw-picture counts are read from the session
+    at the offer; the feeds, alerts and warnings only the last drawn frame holds. The first line states the frame as
+    `AS OF hhmmss`. The offer is refused, with the two times named, when the session is more than one frame period
+    (1 s, the tracker's output period) past that frame, or when the raw picture differs between the frame and the
+    session; the controller waits for the next frame.
+  - **Bounds.** Every list is cut at 12 entries and the rest counted as `+N MORE`: the owned, handed off and incoming
+    flights, the sectors held, the point-outs, the hold rows, the feeds and the NOT SHOWN lines. A line is at most 512 bytes (a longer one is cut and ends in `+CUT`) and a briefing at
+    most 8 KiB (lines past it are replaced by `+N MORE LINES`) whatever the session holds, so repeated offers and cancels cannot fill the 16 MiB operator journal
+    (200 are under 2 MiB).
+  - **Reading it.** The console row is one row of 128 bytes. The offer's row names the offer and says
+    `READ: BRIEF unit 1 TO N`; `BRIEF unit page` shows one page of the briefing of the offer open at that position, a
+    page being one line or, for a line longer than a row, one numbered part of it (`BRIEF page/N Lline/lines
+    [part/parts] text`), cut once at the offer, to leave room for the longest no-code notice, so they do not move while it is read, and every line can be read on the console and the parts of a line joined are the line exactly.
+    BRIEF is a read: it is refused with no offer open and nothing is logged beyond the console row. Every line is also
+    journaled in full.
+  - **Audit and log.** Offer, accept, cancel and each refusal are controller-entry audit records appended before any
+    change; the offer record carries the digest of the briefing and the timeout. An offer whose briefing could not be
+    built (an empty position, a frame behind the session) is still offered to the log, with no digest, and refused
+    there, so that refusal is an audit record and an input record like every other. Input record 30 carries each, so
+    a replay rebuilds the same offers, accepts and refusals. The accept has request tag 6. Tag 3, an immediate relief
+    in logs before this requirement, is retired: a log holding it is refused by name and never replayed as an accept.
+  - **Stated hole.** "Accepts" means the console is told that the incoming controller accepts: a typed `ACCEPT RELIEF
+    unit NAME` with the name offered. The session has no separate authentication of that controller (OA-FLT-066:
+    sign-in authenticates no one), so anyone at the console can type the accept. The briefing is shown at the console,
+    not to the incoming controller by any other path, and nothing records that the incoming controller read it.
 - **OA-FLT-042** Clearing an assigned altitude is represented as the explicit nil form with zero bounds and its own source stamp; it is not converted to VFR or an unstated altitude.
 
 ## Point-out between positions (oa-flight)

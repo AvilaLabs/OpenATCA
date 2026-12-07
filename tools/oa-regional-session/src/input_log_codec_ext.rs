@@ -589,6 +589,12 @@ fn decode_restore(dec: &mut Dec<'_>) -> Result<Option<Preferences>, CodecError> 
     Ok(has.then_some(prefs))
 }
 
+/// Sign-in request tag 3 was an immediate relief in logs written before the offer and accept
+/// (OA-FLT-067). It is never written again and never read: the accept takes the next free tag.
+pub(crate) const SIGNIN_TAG_RETIRED_RELIEF: u8 = 3;
+/// The tag of an accept of an offered relief.
+pub(crate) const SIGNIN_TAG_RELIEF_ACCEPT: u8 = 6;
+
 pub fn encode_signin_command(enc: &mut Enc, command: &SignInCommand) {
     enc.u64(command.principal);
     enc.i64(command.time_ns);
@@ -606,8 +612,17 @@ pub fn encode_signin_command(enc: &mut Enc, command: &SignInCommand) {
             encode_restore(enc, restore);
         }
         SignInRequest::SignOut => enc.u8(2),
-        SignInRequest::Relief { incoming, restore } => {
-            enc.u8(3);
+        SignInRequest::ReliefOffer {
+            incoming,
+            brief_sha256,
+        } => {
+            enc.u8(4);
+            enc.raw(incoming);
+            enc.raw(brief_sha256);
+        }
+        SignInRequest::ReliefCancel => enc.u8(5),
+        SignInRequest::ReliefAccept { incoming, restore } => {
+            enc.u8(SIGNIN_TAG_RELIEF_ACCEPT);
             enc.raw(incoming);
             encode_restore(enc, restore);
         }
@@ -624,7 +639,18 @@ pub fn decode_signin_command(dec: &mut Dec<'_>) -> Result<SignInCommand, CodecEr
             restore: decode_restore(dec)?,
         },
         2 => SignInRequest::SignOut,
-        3 => SignInRequest::Relief {
+        SIGNIN_TAG_RETIRED_RELIEF => {
+            return Err(CodecError::RetiredTag(
+                "sign-in request",
+                SIGNIN_TAG_RETIRED_RELIEF,
+            ))
+        }
+        4 => SignInRequest::ReliefOffer {
+            incoming: dec.arr()?,
+            brief_sha256: dec.arr()?,
+        },
+        5 => SignInRequest::ReliefCancel,
+        SIGNIN_TAG_RELIEF_ACCEPT => SignInRequest::ReliefAccept {
             incoming: dec.arr()?,
             restore: decode_restore(dec)?,
         },

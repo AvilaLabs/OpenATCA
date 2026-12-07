@@ -35,6 +35,18 @@ pub const NOT_CONFIGURED: &str = "sign-in not configured";
 /// The most bytes a controller registry may hold.
 pub const MAX_REGISTRY_BYTES: usize = 16 * 1024;
 
+/// How long an offered relief stays open, ns, counted on the session clock from the offer. OUR
+/// CHOICE: 5 minutes; no order gives one. A command dated later finds the offer timed out.
+pub const RELIEF_TIMEOUT_NS: i64 = 300_000_000_000;
+
+/// The digest an offer carries when the console could not build the briefing; no briefing has it.
+/// The offer is then refused with [`BRIEF_NOT_BUILT`] (after the refusals that do not need a
+/// briefing), so the refusal is an audit record and an input record like any other.
+pub const NO_BRIEFING: [u8; 32] = [0; 32];
+
+/// The reason an offer without a briefing is refused; the console row names why it was not built.
+pub const BRIEF_NOT_BUILT: &str = "the relief briefing could not be built";
+
 /// The most controllers a registry may name.
 pub const MAX_CONTROLLERS: usize = 256;
 
@@ -300,11 +312,20 @@ pub enum SignInRequest {
     },
     /// The controller at the position leaves it; the position's own settings return.
     SignOut,
-    /// The controller at the position leaves and `incoming` takes it, in one step.
-    Relief {
+    /// A relief is offered: the controller at the position stays, `incoming` is to read the briefing
+    /// whose digest is `brief_sha256` and accept. Nothing about who holds the position changes.
+    ReliefOffer {
+        incoming: ControllerName,
+        brief_sha256: [u8; 32],
+    },
+    /// The offered `incoming` accepts: the controller at the position leaves and `incoming` takes
+    /// it, in one step. Refused unless a relief to `incoming` was offered and is not timed out.
+    ReliefAccept {
         incoming: ControllerName,
         restore: Option<Preferences>,
     },
+    /// The offer at the position is withdrawn; nothing else changes.
+    ReliefCancel,
 }
 
 /// One sign-in command: the position (unit), the session time it is dated and the request.
@@ -347,6 +368,20 @@ fn refuse(reason: impl Into<String>) -> SignInRefusal {
     }
 }
 
+/// A relief offered and not yet accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingRelief {
+    incoming: ControllerName,
+    offered_ns: i64,
+    brief_sha256: [u8; 32],
+}
+
+impl PendingRelief {
+    fn open_at(&self, time_ns: i64) -> bool {
+        time_ns.saturating_sub(self.offered_ns) <= RELIEF_TIMEOUT_NS
+    }
+}
+
 /// Who holds each position, kept by the runtime.
 // A7.2: cold struct, size guard waived; one per run.
 #[derive(Clone, Debug)]
@@ -354,6 +389,7 @@ pub struct SignInSession {
     sha256: [u8; 32],
     names: Vec<ControllerName>,
     held: [Option<ControllerName>; POSITIONS],
+    pending: [Option<PendingRelief>; POSITIONS],
     /// The scope's settings when the session was set up: the position's own.
     own: Option<Preferences>,
     /// The view the scope started with, range exact: what a controller with no saved range or
@@ -376,6 +412,7 @@ impl SignInSession {
             sha256: registry.sha256,
             names: registry.names.clone(),
             held: [None; POSITIONS],
+            pending: [None; POSITIONS],
             own: None,
             own_view: None,
         }
@@ -404,10 +441,61 @@ impl SignInSession {
         }
     }
 
+    /// The controller a relief is offered to at a position and when it times out (session clock,
+    /// ns); `None` when none is open at `time_ns`.
+    pub fn relief_open(&self, unit: u32, time_ns: i64) -> Option<(ControllerName, i64)> {
+        let at = usize::try_from(unit).ok()?.checked_sub(1)?;
+        let offer = self.pending.get(at).copied().flatten()?;
+        offer.open_at(time_ns).then(|| {
+            (
+                offer.incoming,
+                offer.offered_ns.saturating_add(RELIEF_TIMEOUT_NS),
+            )
+        })
+    }
+
     /// The controller at a position (unit 1 or 2).
     pub fn held_by(&self, unit: u32) -> Option<ControllerName> {
         let at = usize::try_from(unit).ok()?.checked_sub(1)?;
         self.held.get(at).copied().flatten()
+    }
+}
+
+/// The text of a position's holder (`NONE` when empty), for the console row of an offer.
+pub fn holder_name(name: Option<ControllerName>) -> String {
+    holder_text(name)
+}
+
+/// The view the test hooks plan against.
+#[cfg(test)]
+const TEST_VIEW: ViewNow = ViewNow {
+    lat_e7: 0,
+    lon_e7: 0,
+    range_nm: 0.0,
+};
+
+/// Test hook: the plan for `cmd`, without the audit.
+#[cfg(test)]
+pub(crate) fn plan_for_test(
+    session: &SignInSession,
+    current: &Preferences,
+    cmd: &SignInCommand,
+) -> Result<(), String> {
+    plan(session, current, TEST_VIEW, false, cmd).map(|_| ())
+}
+
+/// Test hook: plans `cmd` and applies it to the session, without the audit.
+#[cfg(test)]
+impl SignInSession {
+    pub(crate) fn test_apply(
+        &mut self,
+        current: &Preferences,
+        cmd: &SignInCommand,
+    ) -> Result<(), String> {
+        let plan = plan(self, current, TEST_VIEW, false, cmd)?;
+        self.held = plan.held;
+        self.pending = plan.pending;
+        Ok(())
     }
 }
 
@@ -443,6 +531,7 @@ fn preferences_text(prefs: Option<Preferences>) -> String {
 /// What a command would change, worked out on the state as it is.
 struct Plan {
     held: [Option<ControllerName>; POSITIONS],
+    pending: [Option<PendingRelief>; POSITIONS],
     own: Preferences,
     outgoing: Option<ControllerName>,
     incoming: Option<ControllerName>,
@@ -484,6 +573,111 @@ fn not_applied(
     out
 }
 
+/// The incoming controller must be in the registry and not held at another unit.
+fn check_incoming(
+    session: &SignInSession,
+    slot: usize,
+    name: &ControllerName,
+) -> Result<(), String> {
+    if !session.names.contains(name) {
+        return Err(format!(
+            "{} is not in the controller registry",
+            name_text(name)
+        ));
+    }
+    for (other, holder) in session.held.iter().enumerate() {
+        if *holder == Some(*name) && other != slot {
+            return Err(format!(
+                "{} is already signed in at unit {}",
+                name_text(name),
+                other.saturating_add(1)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The plan of a relief offer or its cancel: only the pending offer changes, never the holder.
+fn plan_offer_step(
+    session: &SignInSession,
+    current: &Preferences,
+    now: ViewNow,
+    cmd: &SignInCommand,
+    slot: usize,
+) -> Result<Plan, String> {
+    let mut pending = session.pending;
+    let held = session.held;
+    let outgoing = held.get(slot).copied().flatten();
+    let incoming = match &cmd.request {
+        SignInRequest::ReliefOffer {
+            incoming,
+            brief_sha256,
+        } => {
+            let Some(holder) = outgoing else {
+                return Err(format!(
+                    "no controller is signed in at unit {} to relieve",
+                    cmd.principal
+                ));
+            };
+            if holder == *incoming {
+                return Err(format!(
+                    "{} already holds unit {}",
+                    name_text(incoming),
+                    cmd.principal
+                ));
+            }
+            check_incoming(session, slot, incoming)?;
+            if *brief_sha256 == NO_BRIEFING {
+                return Err(BRIEF_NOT_BUILT.to_owned());
+            }
+            if let Some(open) = session
+                .pending
+                .get(slot)
+                .copied()
+                .flatten()
+                .filter(|offer| offer.open_at(cmd.time_ns))
+            {
+                return Err(format!(
+                    "a relief to {} is already offered at unit {}: CANCEL RELIEF first",
+                    name_text(&open.incoming),
+                    cmd.principal
+                ));
+            }
+            if let Some(at) = pending.get_mut(slot) {
+                *at = Some(PendingRelief {
+                    incoming: *incoming,
+                    offered_ns: cmd.time_ns,
+                    brief_sha256: *brief_sha256,
+                });
+            }
+            Some(*incoming)
+        }
+        _ => {
+            if session.pending.get(slot).copied().flatten().is_none() {
+                return Err(format!("no relief is offered at unit {}", cmd.principal));
+            }
+            if let Some(at) = pending.get_mut(slot) {
+                *at = None;
+            }
+            None
+        }
+    };
+    Ok(Plan {
+        held,
+        pending,
+        own: session.own.unwrap_or(*current),
+        outgoing,
+        incoming,
+        saved: None,
+        not_applied: Vec::new(),
+        brightness_pct: current.brightness_pct,
+        view: ViewGoal {
+            view: now,
+            profile: None,
+        },
+    })
+}
+
 fn plan(
     session: &SignInSession,
     current: &Preferences,
@@ -495,26 +689,13 @@ fn plan(
     let own = session.own.unwrap_or(*current);
     let mut held = session.held;
     let outgoing = held.get(slot).copied().flatten();
-    let check_incoming = |name: &ControllerName| -> Result<(), String> {
-        if !session.names.contains(name) {
-            return Err(format!(
-                "{} is not in the controller registry",
-                name_text(name)
-            ));
-        }
-        for (other, holder) in session.held.iter().enumerate() {
-            if *holder == Some(*name) && other != slot {
-                return Err(format!(
-                    "{} is already signed in at unit {}",
-                    name_text(name),
-                    other.saturating_add(1)
-                ));
-            }
-        }
-        Ok(())
-    };
+    let check_incoming = |name: &ControllerName| check_incoming(session, slot, name);
+    let mut pending = session.pending;
     let (incoming, restore, saved) = match &cmd.request {
         SignInRequest::Config { .. } => return Err("not a sign-in".into()),
+        SignInRequest::ReliefOffer { .. } | SignInRequest::ReliefCancel => {
+            return plan_offer_step(session, current, now, cmd, slot)
+        }
         SignInRequest::SignIn {
             controller,
             restore,
@@ -536,9 +717,12 @@ fn plan(
                     cmd.principal
                 ));
             }
+            if let Some(at) = pending.get_mut(slot) {
+                *at = None;
+            }
             (None, None, Some(*current))
         }
-        SignInRequest::Relief { incoming, restore } => {
+        SignInRequest::ReliefAccept { incoming, restore } => {
             let Some(holder) = outgoing else {
                 return Err(format!(
                     "no controller is signed in at unit {} to relieve",
@@ -553,6 +737,31 @@ fn plan(
                 ));
             }
             check_incoming(incoming)?;
+            let Some(offer) = session.pending.get(slot).copied().flatten() else {
+                return Err(format!(
+                    "no relief is offered at unit {}: RELIEF {} {} first",
+                    cmd.principal,
+                    cmd.principal,
+                    name_text(incoming)
+                ));
+            };
+            if offer.incoming != *incoming {
+                return Err(format!(
+                    "the relief offered at unit {} is to {}, not {}",
+                    cmd.principal,
+                    name_text(&offer.incoming),
+                    name_text(incoming)
+                ));
+            }
+            if !offer.open_at(cmd.time_ns) {
+                return Err(format!(
+                    "the relief offered at unit {} timed out",
+                    cmd.principal
+                ));
+            }
+            if let Some(at) = pending.get_mut(slot) {
+                *at = None;
+            }
             (Some(*incoming), *restore, Some(*current))
         }
     };
@@ -585,6 +794,7 @@ fn plan(
         .filter(|_| profile_live);
     Ok(Plan {
         held,
+        pending,
         own,
         outgoing,
         incoming,
@@ -605,7 +815,9 @@ fn audit_event(
         SignInRequest::Config { .. } => "config",
         SignInRequest::SignIn { .. } => "sign-in",
         SignInRequest::SignOut => "sign-out",
-        SignInRequest::Relief { .. } => "relief",
+        SignInRequest::ReliefOffer { .. } => "relief-offer",
+        SignInRequest::ReliefAccept { .. } => "relief",
+        SignInRequest::ReliefCancel => "relief-cancel",
     };
     let mut details = String::from("SIGN-IN-V1\n");
     let _ = write!(details, "unit\t{}\nevent\t{kind}\n", cmd.principal);
@@ -630,10 +842,19 @@ fn audit_event(
                 "view\trange {} centre {}/{}",
                 plan.view.view.range_nm, plan.view.view.lat_e7, plan.view.view.lon_e7
             );
-            if let SignInRequest::SignIn { restore, .. } | SignInRequest::Relief { restore, .. } =
-                &cmd.request
-            {
-                let _ = writeln!(details, "restored\t{}", preferences_text(*restore));
+            match &cmd.request {
+                SignInRequest::SignIn { restore, .. }
+                | SignInRequest::ReliefAccept { restore, .. } => {
+                    let _ = writeln!(details, "restored\t{}", preferences_text(*restore));
+                }
+                SignInRequest::ReliefOffer { brief_sha256, .. } => {
+                    let _ = writeln!(
+                        details,
+                        "briefing\t{}\ntimeout_ns\t{RELIEF_TIMEOUT_NS}",
+                        oa_sha256::to_hex(brief_sha256)
+                    );
+                }
+                _ => {}
             }
         }
         Err(reason) => {
@@ -717,6 +938,7 @@ pub(crate) fn run(
                 Ok(plan) => {
                     if let Some(live) = session.as_deref_mut() {
                         live.held = plan.held;
+                        live.pending = plan.pending;
                         live.own = Some(plan.own);
                     }
                     Ok(Taken {
@@ -773,19 +995,41 @@ pub enum SignInAction {
     SignOut {
         unit: u32,
     },
+    /// `RELIEF unit NAME`: offers the relief and shows the briefing.
     Relief {
         unit: u32,
         controller: ControllerName,
     },
+    /// `ACCEPT RELIEF unit NAME`: the incoming controller takes the position.
+    ReliefAccept {
+        unit: u32,
+        controller: ControllerName,
+    },
+    /// `CANCEL RELIEF unit`: withdraws the offer.
+    ReliefCancel {
+        unit: u32,
+    },
+    /// `BRIEF unit page`: shows one page of the briefing of the offer open at the position. A read:
+    /// nothing is logged or changed.
+    ReliefBrief {
+        unit: u32,
+        page: usize,
+    },
 }
 
-/// Reads `SIGNIN unit NAME`, `SIGNOUT unit` and `RELIEF unit NAME`; `None` when the words are
-/// none of these.
+/// Reads `SIGNIN unit NAME`, `SIGNOUT unit`, `RELIEF unit NAME`, `ACCEPT RELIEF unit NAME`,
+/// `CANCEL RELIEF unit` and `BRIEF unit page`; `None` when the words are none of these.
 pub fn parse_signin(fields: &[&str]) -> Option<Result<SignInAction, String>> {
     let verb = *fields.first()?;
-    if !["SIGNIN", "SIGNOUT", "RELIEF"].contains(&verb) {
+    let relief_pair = matches!(fields, ["ACCEPT" | "CANCEL", "RELIEF", ..]);
+    if !["SIGNIN", "SIGNOUT", "RELIEF", "BRIEF"].contains(&verb) && !relief_pair {
         return None;
     }
+    let verb = if relief_pair {
+        fields.first().copied()?
+    } else {
+        verb
+    };
     let unit = |text: &str| -> Result<u32, String> {
         match text.parse::<u32>() {
             Ok(unit @ 1..=2) => Ok(unit),
@@ -808,6 +1052,25 @@ pub fn parse_signin(fields: &[&str]) -> Option<Result<SignInAction, String>> {
                     "RELIEF takes a controller of one to eight capital letters or digits".to_owned()
                 })
         }),
-        _ => Err("SIGNIN unit NAME, SIGNOUT unit or RELIEF unit NAME".to_owned()),
+        ["ACCEPT", "RELIEF", u, name] => unit(u).and_then(|unit| {
+            parse_name(name)
+                .map(|controller| SignInAction::ReliefAccept { unit, controller })
+                .map_err(|_| {
+                    "ACCEPT RELIEF takes a controller of one to eight capital letters or digits"
+                        .to_owned()
+                })
+        }),
+        ["CANCEL", "RELIEF", u] => unit(u).map(|unit| SignInAction::ReliefCancel { unit }),
+        ["BRIEF", u, page] => unit(u).and_then(|unit| {
+            page.parse::<usize>()
+                .ok()
+                .filter(|page| *page >= 1)
+                .map(|page| SignInAction::ReliefBrief { unit, page })
+                .ok_or_else(|| "BRIEF takes a page number from 1".to_owned())
+        }),
+        _ => Err(
+            "SIGNIN unit NAME, SIGNOUT unit, RELIEF unit NAME, ACCEPT RELIEF unit NAME, CANCEL RELIEF unit or BRIEF unit page"
+                .to_owned(),
+        ),
     })
 }

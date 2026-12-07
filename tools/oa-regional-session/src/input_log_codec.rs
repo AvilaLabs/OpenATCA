@@ -19,6 +19,9 @@ pub enum CodecError {
     Truncated,
     TrailingBytes,
     UnknownTag(&'static str, u8),
+    /// A tag an older log used for a record this build no longer reads: refused by name, never read
+    /// as another record.
+    RetiredTag(&'static str, u8),
     BadValue(&'static str),
 }
 
@@ -28,6 +31,9 @@ impl CodecError {
             Self::Truncated => "record body ends inside a field".into(),
             Self::TrailingBytes => "record body has bytes after its last field".into(),
             Self::UnknownTag(what, tag) => format!("unknown {what} tag {tag}"),
+            Self::RetiredTag(what, tag) => format!(
+                "{what} tag {tag} is retired: an older log's immediate RELIEF record, which this build does not replay"
+            ),
             Self::BadValue(what) => format!("invalid {what}"),
         }
     }

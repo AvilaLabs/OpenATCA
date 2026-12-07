@@ -216,7 +216,7 @@ fn a_relief_hands_the_position_over_in_one_record_and_loses_nothing_owned() {
         ..ConsoleFiles::default()
     };
     let script = "NEXT\nNEXT\nSIGNIN 1 ALPHA\nSIGNIN 2 BRAVO\nACTOR 1\nSECTORS\n\
-        RELIEF 1 BRAVO\nRELIEF 1 ALPHA\nRELIEF 1 CHARLIE\nSECTORS\nSIGNOUT 1\nRELIEF 1 ALPHA\nQUIT\n";
+        RELIEF 1 BRAVO\nRELIEF 1 ALPHA\nRELIEF 1 CHARLIE\nACCEPT RELIEF 1 CHARLIE\nSECTORS\nSIGNOUT 1\nRELIEF 1 ALPHA\nQUIT\n";
     let run = session(script, &files).unwrap();
     let rows = console_rows(&run.journal);
     let sector_rows: Vec<&String> = rows.iter().filter(|r| r.starts_with("SECTORS V")).collect();
@@ -225,14 +225,15 @@ fn a_relief_hands_the_position_over_in_one_record_and_loses_nothing_owned() {
     let mine: Vec<&str> = rows
         .iter()
         .map(String::as_str)
-        .filter(|r| r.contains("RELIEF"))
+        .filter(|r| r.contains("RELIEF") && !r.starts_with("BRIEF "))
         .collect();
     assert_eq!(
         mine,
         [
             "RELIEF REFUSED: BRAVO is already signed in at unit 2",
             "RELIEF REFUSED: ALPHA already holds unit 1",
-            "RELIEF UNIT 1 ALPHA TO CHARLIE AUDIT 5",
+            "RELIEF 1 ALPHA TO CHARLIE OFFERED AUDIT 5 | READ: BRIEF 1 1 TO 28 | ACCEPT RELIEF 1 CHARLIE IN 300 S",
+            "ACCEPT RELIEF UNIT 1 ALPHA TO CHARLIE AUDIT 6",
             "RELIEF REFUSED: no controller is signed in at unit 1 to relieve",
         ],
         "{rows:#?}"
@@ -495,5 +496,477 @@ fn a_replay_given_another_registry_or_none_is_refused() {
         &other_files,
     );
     assert!(wrong.unwrap_err().contains("differs"));
+    cleanup(&run);
+}
+
+fn relief_files<'a>(registry: &'a Path, sectors: &'a Path) -> ConsoleFiles<'a> {
+    ConsoleFiles {
+        controllers: Some(registry),
+        sector_config: Some(sectors),
+        ..ConsoleFiles::default()
+    }
+}
+
+// Derivation: RELIEF only offers. The briefing rows follow the offer, cite the paragraph, and the
+// holder is still ALPHA (ACTOR 1 and SIGNIN 1 BRAVO are still refused as held). Before an accept
+// the chain has the offer record naming the briefing digest.
+// REQ: OA-FLT-067
+#[test]
+fn a_relief_offer_shows_the_briefing_and_changes_nothing_until_accepted() {
+    let registry = file_with("registry", REGISTRY);
+    let sectors = file_with("sectors", SECTORS);
+    let files = relief_files(&registry, &sectors);
+    let run = session(
+        "NEXT\nNEXT\nSIGNIN 1 ALPHA\nRELIEF 1 BRAVO\nSIGNIN 1 BRAVO\nRELIEF 1 CHARLIE\nQUIT\n",
+        &files,
+    )
+    .unwrap();
+    let rows = console_rows(&run.journal);
+    let text = rows.join("\n");
+    assert!(
+        text.contains(
+            "RELIEF 1 ALPHA TO BRAVO OFFERED AUDIT 2 | READ: BRIEF 1 1 TO 28 | ACCEPT RELIEF 1 BRAVO IN 300 S"
+        ),
+        "{text}"
+    );
+    assert!(
+        run.journal.contains("JO 7210.3EE 2-2-4c.1(a)(d)"),
+        "{}",
+        run.journal
+    );
+    assert!(run
+        .journal
+        .contains("[2-2-4c.1(a)(9) SPECIAL INSTRUCTIONS: SECTORS HELD] SECTOR1"));
+    assert!(run.journal.contains("NOT AVAILABLE (a):"));
+    assert!(
+        text.contains("SIGNIN REFUSED: unit 1 is held by ALPHA"),
+        "{text}"
+    );
+    assert!(
+        text.contains("a relief to BRAVO is already offered at unit 1: CANCEL RELIEF first"),
+        "{text}"
+    );
+    let chain = entry_chain(&run);
+    assert!(chain.contains("briefing\t"), "{chain}");
+    assert!(!chain.contains("incoming\tBRAVO\noutgoing"), "{chain}");
+    cleanup(&run);
+}
+
+// Derivation: ABC101 is owned by SECTOR1, which unit 1 holds. SECTOR1 asks SECTOR2 for a point-out
+// (OA-FLT-068), then ALPHA offers the relief: the briefing names the open point-out with the
+// flight and both positions, in the traffic items before the holds. With none open it says so.
+// REQ: OA-FLT-067
+#[test]
+fn the_briefing_names_the_open_point_outs_of_the_position() {
+    let registry = file_with("registry", REGISTRY);
+    let sectors = file_with("sectors", SECTORS);
+    let files = relief_files(&registry, &sectors);
+    let run = session(
+        "NEXT\nNEXT\nSIGNIN 1 ALPHA\nACTOR 1\nSELECT ABC101\nPO_REQUEST 2\nNEXT\nRELIEF 1 BRAVO\nQUIT\n",
+        &files,
+    )
+    .unwrap();
+    let want = "[2-2-4c.1(d)(2) POINT OUT AIRCRAFT] OPEN 1 | ABC101 FROM SECTOR1 TO SECTOR2";
+    assert!(run.journal.contains(want), "{}", run.journal);
+    assert!(
+        !run.journal.contains("(2) POINT OUT AIRCRAFT;"),
+        "{}",
+        run.journal
+    );
+    cleanup(&run);
+    let none = session("NEXT\nNEXT\nSIGNIN 1 ALPHA\nRELIEF 1 BRAVO\nQUIT\n", &files).unwrap();
+    assert!(
+        none.journal
+            .contains("[2-2-4c.1(d)(2) POINT OUT AIRCRAFT] OPEN 0"),
+        "{}",
+        none.journal
+    );
+    cleanup(&none);
+}
+
+// Derivation: accept with no offer, to the wrong name, after a cancel, and after the 300 s timeout
+// are refused and leave ALPHA in place; the timeout is checked with a replayed session clock below.
+// REQ: OA-FLT-067
+#[test]
+fn an_accept_without_a_matching_open_offer_is_refused_and_a_cancel_withdraws() {
+    let registry = file_with("registry", REGISTRY);
+    let sectors = file_with("sectors", SECTORS);
+    let files = relief_files(&registry, &sectors);
+    let run = session(
+        "NEXT\nNEXT\nSIGNIN 1 ALPHA\nACCEPT RELIEF 1 BRAVO\nCANCEL RELIEF 1\nRELIEF 1 BRAVO\n\
+         ACCEPT RELIEF 1 CHARLIE\nCANCEL RELIEF 1\nACCEPT RELIEF 1 BRAVO\nCANCEL RELIEF 1\nACCEPT RELIEF 2 BRAVO\nQUIT\n",
+        &files,
+    )
+    .unwrap();
+    let text = console_rows(&run.journal).join("\n");
+    for want in [
+        "ACCEPT RELIEF REFUSED: no relief is offered at unit 1: RELIEF 1 BRAVO first",
+        "CANCEL RELIEF REFUSED: no relief is offered at unit 1",
+        "ACCEPT RELIEF REFUSED: the relief offered at unit 1 is to BRAVO, not CHARLIE",
+        "CANCEL RELIEF UNIT 1 OFFER WITHDRAWN AUDIT",
+        "ACCEPT RELIEF REFUSED: no controller is signed in at unit 2 to relieve",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    // ALPHA still holds the position at the end.
+    assert!(!text.contains("ACCEPT RELIEF UNIT"), "{text}");
+    cleanup(&run);
+}
+
+// Derivation: a sign-out of the outgoing controller drops the offer, so a later accept is refused.
+// REQ: OA-FLT-067
+#[test]
+fn a_sign_out_drops_an_open_offer_and_a_completed_relief_is_audited_after_the_offer() {
+    let registry = file_with("registry", REGISTRY);
+    let sectors = file_with("sectors", SECTORS);
+    let files = relief_files(&registry, &sectors);
+    let run = session(
+        "NEXT\nNEXT\nSIGNIN 1 ALPHA\nRELIEF 1 BRAVO\nSIGNOUT 1\nSIGNIN 1 ALPHA\nACCEPT RELIEF 1 BRAVO\n\
+         RELIEF 1 BRAVO\nACCEPT RELIEF 1 BRAVO\nQUIT\n",
+        &files,
+    )
+    .unwrap();
+    let text = console_rows(&run.journal).join("\n");
+    assert!(
+        text.contains("ACCEPT RELIEF REFUSED: no relief is offered at unit 1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("RELIEF UNIT 1 ALPHA TO BRAVO AUDIT 7"),
+        "{text}"
+    );
+    let chain = entry_chain(&run);
+    assert!(chain.matches("SIGN-IN-V1").count() >= 7, "{chain}");
+    // A replay from the input log matches, offer and accept included.
+    let evidence = PathBuf::from(format!("{}.evidence", run.log.display()));
+    let same = replay_input_log_with_files(
+        &run.log,
+        &ModelSource::Synthetic,
+        Some(&evidence),
+        None,
+        &files,
+    )
+    .expect("the replay matches");
+    assert!(same.contains("replay matches live evidence"), "{same}");
+    cleanup(&run);
+}
+
+// Derivation: with no registry the new commands are refused as the others are and the frames equal
+// those of a run that never typed them (the offer builds nothing without sign-in).
+// REQ: OA-FLT-067
+#[test]
+fn the_relief_commands_are_refused_without_a_registry_and_no_frame_moves() {
+    let plain = session("NEXT\nNEXT\nQUIT\n", &ConsoleFiles::default()).unwrap();
+    let asked = session(
+        "NEXT\nNEXT\nRELIEF 1 BRAVO\nACCEPT RELIEF 1 BRAVO\nCANCEL RELIEF 1\nQUIT\n",
+        &ConsoleFiles::default(),
+    )
+    .unwrap();
+    let text = console_rows(&asked.journal).join("\n");
+    assert_eq!(text.matches("sign-in not configured").count(), 3, "{text}");
+    assert_eq!(frames(&plain.output), frames(&asked.output));
+    cleanup(&plain);
+    cleanup(&asked);
+}
+
+/// The input log's records as `(kind, body)`: after the 40-byte header (the magic and
+/// the adaptation digest) each is sequence u64, kind u8, body length u32, body, chain tail 32 and
+/// digest 32.
+fn log_records(log: &Path) -> Vec<(u8, Vec<u8>)> {
+    let bytes = fs::read(log).unwrap();
+    assert_eq!(&bytes[..8], b"OAINLOG2");
+    let mut at = 40usize;
+    let mut out = Vec::new();
+    while at < bytes.len() {
+        let kind = bytes[at + 8];
+        let len = u32::from_le_bytes(bytes[at + 9..at + 13].try_into().unwrap()) as usize;
+        out.push((kind, bytes[at + 13..at + 13 + len].to_vec()));
+        at += 13 + len + 64;
+    }
+    assert_eq!(at, bytes.len());
+    out
+}
+
+/// The bodies of the input log's sign-in records (kind 30), in order.
+fn signin_records(log: &Path) -> Vec<Vec<u8>> {
+    log_records(log)
+        .into_iter()
+        .filter(|(kind, _)| *kind == 30)
+        .map(|(_, body)| body)
+        .collect()
+}
+
+fn name8(text: &str) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out[..text.len()].copy_from_slice(text.as_bytes());
+    out
+}
+
+// Derivation: an offer at an empty position is refused with the reason the console gave before
+// (the row text is word for word that of a relief there), and is a controller-entry audit record
+// and an input record 30 like every other refusal: principal 1, the frame's time, request tag 4
+// (offer), the name offered and the all-zero digest of no briefing.
+// REQ: OA-FLT-067
+#[test]
+fn a_refused_offer_at_an_empty_position_is_an_audit_record_and_an_input_record() {
+    let registry = file_with("registry", REGISTRY);
+    let sectors = file_with("sectors", SECTORS);
+    let files = relief_files(&registry, &sectors);
+    let run = session("NEXT\nNEXT\nRELIEF 1 BRAVO\nQUIT\n", &files).unwrap();
+    let rows = console_rows(&run.journal);
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.contains("REFUSED"))
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["RELIEF REFUSED: no controller is signed in at unit 1 to relieve"],
+        "{rows:#?}"
+    );
+    let chain = entry_chain(&run);
+    assert!(
+        chain.contains("unit\t1\nevent\trelief-offer\n")
+            && chain.contains(
+                "result\trefused\nrefusal\tno controller is signed in at unit 1 to relieve"
+            ),
+        "{chain}"
+    );
+    let records = signin_records(&run.log);
+    // The registry digest first, then the refused offer.
+    assert_eq!(records.len(), 2, "{records:?}");
+    let offer = &records[1];
+    assert_eq!(offer.len(), 8 + 8 + 1 + 8 + 32);
+    assert_eq!(&offer[..8], &1u64.to_le_bytes());
+    assert_eq!(offer[16], 4);
+    assert_eq!(&offer[17..25], &name8("BRAVO"));
+    assert_eq!(&offer[25..], &[0u8; 32]);
+    cleanup(&run);
+}
+
+// Derivation: the briefing is read a page at a time. Every journaled briefing line is carried
+// exactly by the pages of its line (the parts joined), each page is a console row of at most 128
+// bytes, and a page outside 1 to N, with no offer, or after the offer is cancelled is refused.
+// REQ: OA-FLT-067
+#[test]
+fn every_briefing_line_is_read_on_the_console_page_by_page() {
+    let registry = file_with("registry", REGISTRY);
+    let sectors = file_with("sectors", SECTORS);
+    let files = relief_files(&registry, &sectors);
+    let mut script = String::from("NEXT\nNEXT\nBRIEF 1 1\nSIGNIN 1 ALPHA\nRELIEF 1 BRAVO\n");
+    for page in 1..=28 {
+        script.push_str(&format!("BRIEF 1 {page}\n"));
+    }
+    script.push_str("BRIEF 1 29\nBRIEF 2 1\nCANCEL RELIEF 1\nBRIEF 1 1\nQUIT\n");
+    let run = session(&script, &files).unwrap();
+    let rows = console_rows(&run.journal);
+    let lines: Vec<&str> = run
+        .journal
+        .lines()
+        .filter(|l| l.starts_with("RELIEFBRIEF\t"))
+        .map(|l| l.splitn(3, '\t').nth(2).unwrap())
+        .collect();
+    assert!(lines.len() >= 14, "{lines:?}");
+    // Echoed typed lines start with `>`; the pages are the rows `BRIEF n/28 L...`.
+    let pages: Vec<&String> = rows.iter().filter(|r| r.contains("/28 L")).collect();
+    assert_eq!(pages.len(), 28, "{rows:#?}");
+    let mut rebuilt: Vec<String> = Vec::new();
+    for (i, page) in pages.iter().enumerate() {
+        assert!(page.len() <= 128);
+        assert!(page.starts_with(&format!("BRIEF {}/28 L", i + 1)), "{page}");
+        let mut words = page.splitn(4, ' ');
+        words.next();
+        words.next();
+        words.next();
+        let rest = words.next().unwrap_or("");
+        let (first, text) = match rest.split_once(' ') {
+            Some((p, t)) if p.len() <= 5 && p.contains('/') => (p.starts_with("1/"), t),
+            _ => (true, rest),
+        };
+        if first {
+            rebuilt.push(String::new());
+        }
+        rebuilt.last_mut().unwrap().push_str(text);
+    }
+    assert_eq!(rebuilt, lines);
+    let text = rows.join("\n");
+    for want in [
+        "BRIEF REFUSED: no relief is offered at unit 1",
+        "BRIEF REFUSED: the briefing at unit 1 has pages 1 to 28",
+        "BRIEF REFUSED: no relief is offered at unit 2",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    assert_eq!(
+        text.matches("no relief is offered at unit 1").count(),
+        2,
+        "{text}"
+    );
+    cleanup(&run);
+}
+
+/// The example recording with one more position report at 400 s, so the session clock passes the
+/// 300 s a relief offer stays open.
+fn long_session(script: &str, files: &ConsoleFiles<'_>) -> Result<Run, String> {
+    let input = temp_path("long-input");
+    let mut text = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+    )
+    .unwrap();
+    // One report a minute (the frame gap is at most 60 s) up to 400 s.
+    for (seq, second) in [
+        (13u32, 70u64),
+        (14, 130),
+        (15, 190),
+        (16, 250),
+        (17, 310),
+        (18, 370),
+        (19, 400),
+    ] {
+        let ns = second * 1_000_000_000;
+        text.push_str(&format!(
+            "v1\t{ns}\t{ns}\t{seq}\tSURVEILLANCE\t00000000000000000000000000000002\tABC102\tZAU1\tPOS\t410000000\t-869900000\t10000\t-100000\t0\t0\n"
+        ));
+    }
+    fs::write(&input, text).unwrap();
+    let script_path = temp_path("long-script");
+    fs::write(&script_path, script).unwrap();
+    let output = temp_path("long-out");
+    let log = temp_path("long-log");
+    let result = run_script_session_with_files(
+        &input,
+        &output,
+        &ModelSource::Synthetic,
+        &script_path,
+        Some(&log),
+        None,
+        files,
+    );
+    let _ = fs::remove_file(&input);
+    let _ = fs::remove_file(&script_path);
+    result?;
+    let journal = fs::read_to_string(output.join("operator.tsv")).unwrap();
+    Ok(Run {
+        journal,
+        output,
+        log,
+    })
+}
+
+// Derivation: an offer is open for 300 s of session clock; the frame at 400 s is past it, so the
+// accept typed there is refused as timed out and ALPHA still holds, and the offer made again is
+// taken (a timed-out offer does not block a new one).
+// REQ: OA-FLT-067
+#[test]
+fn an_accept_after_the_offer_timed_out_is_refused_through_the_console() {
+    let registry = file_with("registry", REGISTRY);
+    let sectors = file_with("sectors", SECTORS);
+    let files = relief_files(&registry, &sectors);
+    let mut script = String::from("NEXT\nNEXT\nSIGNIN 1 ALPHA\nRELIEF 1 BRAVO\n");
+    script.push_str(&"NEXT\n".repeat(16));
+    script.push_str("ACCEPT RELIEF 1 BRAVO\nBRIEF 1 1\nRELIEF 1 BRAVO\nQUIT\n");
+    let run = long_session(&script, &files).unwrap();
+    let text = console_rows(&run.journal).join("\n");
+    assert!(
+        text.contains("ACCEPT RELIEF REFUSED: the relief offered at unit 1 timed out"),
+        "{text}"
+    );
+    assert!(!text.contains("ACCEPT RELIEF UNIT"), "{text}");
+    assert!(
+        text.contains("BRIEF REFUSED: no relief is offered at unit 1"),
+        "{text}"
+    );
+    assert_eq!(text.matches("OFFERED AUDIT").count(), 2, "{text}");
+    cleanup(&run);
+}
+
+/// The two clock columns of a journal row masked, so two runs can be compared byte for byte.
+fn masked(journal: &str) -> String {
+    journal
+        .lines()
+        .map(|line| {
+            let mut cols: Vec<&str> = line.split('\t').collect();
+            if matches!(
+                cols.first(),
+                Some(&("ACTION" | "CONSOLE" | "QUIT" | "SIGNIN" | "VIEW"))
+            ) && cols.len() >= 4
+            {
+                cols[2] = "-";
+                cols[3] = "-";
+            }
+            cols.join("\t")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// Derivation: with no registry the new commands do what the old ones did: each is refused with
+// `sign-in not configured`, takes no sign-in record and writes no briefing or sign-in row. Two
+// runs of the same script give the same input log and journal byte for byte (the journal's two
+// clock columns masked), and the input log of the run that typed them equals that of a run that
+// typed SIGNOUT lines of the same width in their place, record for record in size.
+// REQ: OA-FLT-067
+#[test]
+fn without_a_registry_the_log_and_the_journal_are_the_same_bytes_run_to_run() {
+    let script =
+        "NEXT\nNEXT\nRELIEF 1 BRAVO\nACCEPT RELIEF 1 BRAVO\nCANCEL RELIEF 1\nBRIEF 1 1\nQUIT\n";
+    let first = session(script, &ConsoleFiles::default()).unwrap();
+    let second = session(script, &ConsoleFiles::default()).unwrap();
+    // A step record and a clock record carry clock readings, which differ run to run; every other
+    // record is the same bytes, and those are the same size.
+    let shape = |run: &Run| {
+        log_records(&run.log)
+            .into_iter()
+            .map(|(kind, body)| {
+                if kind == 1 || kind == 8 {
+                    (kind, vec![body.len() as u8])
+                } else {
+                    (kind, body)
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shape(&first), shape(&second));
+    let (a, b) = (masked(&first.journal), masked(&second.journal));
+    for (x, y) in a.lines().zip(b.lines()) {
+        assert_eq!(x, y);
+    }
+    assert_eq!(a.lines().count(), b.lines().count());
+    assert_eq!(
+        fs::read(first.output.join("entry-audit.log")).ok(),
+        fs::read(second.output.join("entry-audit.log")).ok()
+    );
+    assert!(signin_records(&first.log).is_empty());
+    for absent in ["RELIEFBRIEF", "SIGNIN\t"] {
+        assert!(!first.journal.contains(absent), "{absent}");
+    }
+    let text = console_rows(&first.journal).join("\n");
+    assert_eq!(text.matches("sign-in not configured").count(), 4, "{text}");
+    cleanup(&first);
+    cleanup(&second);
+}
+
+// Derivation: 200 offers each cancelled keep the operator journal under 2 MiB: here the whole
+// journal of the run is about 0.5 MB (2.5 KB for an offer and its cancel); and the fullest briefing
+// any session can build is at most 8 KiB (`MAX_BRIEF_BYTES`, held by the unit test with 1,024 hold
+// rows, feeds and NOT SHOWN lines), so 200 offers are at most 1.6 MiB of the 16 MiB journal however
+// full the hold list is. Every offer is taken and every cancel withdraws.
+// REQ: OA-FLT-067
+#[test]
+fn two_hundred_offers_and_cancels_leave_the_journal_under_its_bound() {
+    let registry = file_with("registry", REGISTRY);
+    let sectors = file_with("sectors", SECTORS);
+    let files = relief_files(&registry, &sectors);
+    let mut script = String::from("NEXT\nNEXT\nSIGNIN 1 ALPHA\n");
+    for _ in 0..200 {
+        script.push_str("RELIEF 1 BRAVO\nCANCEL RELIEF 1\n");
+    }
+    script.push_str("QUIT\n");
+    let run = session(&script, &files).unwrap();
+    let text = console_rows(&run.journal).join("\n");
+    assert_eq!(text.matches("OFFERED AUDIT").count(), 200);
+    assert_eq!(text.matches("OFFER WITHDRAWN").count(), 200);
+    let bytes = run.journal.len();
+    assert!(bytes < 2 * 1024 * 1024, "{bytes}");
+    const _: () =
+        assert!(200 * oa_regional_session::relief_brief::MAX_BRIEF_BYTES < 2 * 1024 * 1024);
     cleanup(&run);
 }

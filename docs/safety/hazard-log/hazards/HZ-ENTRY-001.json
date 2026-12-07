@@ -33,7 +33,8 @@
     "OA-DSP-141",
     "OA-REG-096",
     "OA-DEMO-004",
-    "OA-DEMO-007"
+    "OA-DEMO-007",
+    "OA-FLT-067"
   ],
   "source_refs": [
     {
@@ -411,6 +412,141 @@
       "requirement_id": "OA-DEMO-007",
       "file": "crates/oa-display/src/core/console.rs",
       "test_name": "a_demo_line_that_is_not_a_pilot_word_reads_as_a_console_entry"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "a_relief_offer_shows_the_briefing_and_changes_nothing_until_accepted"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "an_accept_without_a_matching_open_offer_is_refused_and_a_cancel_withdraws"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "a_sign_out_drops_an_open_offer_and_a_completed_relief_is_audited_after_the_offer"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "the_relief_commands_are_refused_without_a_registry_and_no_frame_moves"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/signin_tests.rs",
+      "test_name": "accept_and_cancel_relief_parse_strictly"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/signin_tests.rs",
+      "test_name": "an_offer_times_out_after_three_hundred_seconds"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "test_name": "every_state_item_has_its_line_with_the_paragraph_and_the_rest_is_listed_not_available"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "test_name": "missing_state_says_not_available_and_the_raw_picture_says_alerts_are_not_running"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "test_name": "a_long_list_is_cut_at_twelve_and_counted_and_the_digest_follows_the_text"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "a_refused_offer_at_an_empty_position_is_an_audit_record_and_an_input_record"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "every_briefing_line_is_read_on_the_console_page_by_page"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "an_accept_after_the_offer_timed_out_is_refused_through_the_console"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "without_a_registry_the_log_and_the_journal_are_the_same_bytes_run_to_run"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/tests/operator_signin.rs",
+      "test_name": "two_hundred_offers_and_cancels_leave_the_journal_under_its_bound"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/signin_tests.rs",
+      "test_name": "the_retired_tag_three_is_refused_by_name_and_the_accept_takes_tag_six"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/signin_tests.rs",
+      "test_name": "an_offer_without_a_briefing_is_refused_after_the_other_checks"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/signin_tests.rs",
+      "test_name": "brief_parses_a_unit_and_a_page"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "test_name": "every_list_is_cut_at_twelve_and_not_at_twelve_exactly"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "test_name": "a_briefing_of_the_fullest_session_stays_under_its_bound"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "test_name": "the_pages_carry_every_line_exactly"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "test_name": "a_line_is_ascii_whatever_a_feed_is_called"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/relief_facts_tests.rs",
+      "test_name": "a_frame_more_than_one_period_behind_the_session_is_refused"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/relief_facts_tests.rs",
+      "test_name": "a_raw_fallback_that_changed_between_the_frame_and_the_offer_is_refused"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/relief_facts_tests.rs",
+      "test_name": "the_moment_check_holds_at_one_period_and_not_one_nanosecond_past"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "test_name": "an_overlong_line_is_cut_at_its_maximum_with_a_visible_marker"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/relief_brief.rs",
+      "test_name": "the_total_is_cut_at_the_bound_with_a_count_of_the_lines_left_out"
+    },
+    {
+      "requirement_id": "OA-FLT-067",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "a_page_is_the_same_whatever_the_notice_and_fits_the_row_with_it"
     }
   ],
   "proof_refs": []

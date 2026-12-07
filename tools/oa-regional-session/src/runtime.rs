@@ -2533,6 +2533,19 @@ pub fn regional_signin_holder(runtime: &RegionalRuntime, unit: u32) -> Option<[u
     runtime.signin.as_deref().and_then(|s| s.held_by(unit))
 }
 
+/// The controller a relief is offered to at the unit and when the offer times out, or `None` when
+/// none is open at `time_ns` (OA-FLT-067).
+pub fn regional_relief_open(
+    runtime: &RegionalRuntime,
+    unit: u32,
+    time_ns: i64,
+) -> Option<([u8; 8], i64)> {
+    runtime
+        .signin
+        .as_deref()
+        .and_then(|s| s.relief_open(unit, time_ns))
+}
+
 /// The scope settings now, as a controller's preferences hold them.
 pub fn regional_current_preferences(runtime: &RegionalRuntime) -> crate::signin::Preferences {
     surveillance::surveillance_current_preferences(&runtime.surveillance)
@@ -2672,6 +2685,183 @@ fn apply_view(
         runtime.profile.surveillance.distance_mm = Some(distance_mm);
     }
     Ok(())
+}
+
+/// How far the session may be past the frame the briefing reads, ns: one frame period, the
+/// tracker's one-second output period. Past it the offer is refused and the controller waits for
+/// the next frame.
+pub const RELIEF_FRAME_PERIOD_NS: i64 = 1_000_000_000;
+
+/// Whether the frame is the moment the live state is at: the session has not moved on by more than
+/// [`RELIEF_FRAME_PERIOD_NS`], and the raw picture is the one the frame was drawn as. The briefing
+/// takes the feeds, alerts and warnings from the frame and the rest from the session, so they
+/// are of one moment only if this holds.
+fn relief_moment_check(
+    live_ns: i64,
+    frame_ns: i64,
+    live_raw: bool,
+    frame_raw: bool,
+) -> Result<(), String> {
+    if live_ns.saturating_sub(frame_ns) > RELIEF_FRAME_PERIOD_NS {
+        return Err(format!(
+            "the last frame is as of {} and the session is at {}: wait for the next frame",
+            crate::relief_brief::clock(frame_ns),
+            crate::relief_brief::clock(live_ns)
+        ));
+    }
+    if live_raw != frame_raw {
+        return Err(format!(
+            "the tracking state changed since the frame as of {}: wait for the next frame",
+            crate::relief_brief::clock(frame_ns)
+        ));
+    }
+    Ok(())
+}
+
+/// The facts for the relief briefing of the controller at `unit` by `incoming`. The flights,
+/// point-outs, sectors, holds, staffing and raw-picture counts are read from the session as it
+/// stands; the feeds, alerts and warnings only the frame last drawn holds, so the briefing says it
+/// is as of that frame and is refused when the session has moved past it (OA-FLT-067). Read only;
+/// nothing is counted.
+pub fn regional_relief_facts(
+    runtime: &RegionalRuntime,
+    unit: u32,
+    incoming: crate::signin::ControllerName,
+    frame: &surveillance::SurveillanceFrame,
+) -> Result<crate::relief_brief::ReliefFacts, String> {
+    use crate::relief_brief::{OwnedFlight, ReliefFacts};
+    use crate::sectors::{HandoffFact, OwnerFact};
+    use oa_display::core::safety::FeedState;
+    use surveillance::{ProductAvailability, ProductUnavailableReason};
+    let raw = regional_raw_fallback(runtime);
+    let frame_raw = frame.track_product
+        == ProductAvailability::Withheld(ProductUnavailableReason::TrackingFailed);
+    relief_moment_check(
+        raw.frame_ns(),
+        frame.time_ns,
+        raw.counts().active,
+        frame_raw,
+    )?;
+    let at = usize::try_from(unit)
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .ok_or("the position must be unit 1 or 2")?;
+    let position = *crate::commands::UNITS
+        .get(at)
+        .ok_or("the position must be unit 1 or 2")?;
+    let outgoing = regional_signin_holder(runtime, unit)
+        .ok_or_else(|| format!("no controller is signed in at unit {unit} to relieve"))?;
+    let sectors_held = runtime
+        .sectors
+        .as_deref()
+        .map(|sectors| sectors.held_by(&position));
+    let mine = |name: &[u8; 8]| {
+        *name == position
+            || sectors_held
+                .as_ref()
+                .is_some_and(|held| held.contains(name))
+    };
+    let mut owned = Vec::new();
+    let mut incoming_handoffs = Vec::new();
+    let mut owner_in_doubt = 0usize;
+    for fact in flight::flight_sector_facts(&runtime.flights) {
+        let (owns, owner_doubt) = match fact.owner {
+            OwnerFact::Stated(owner) => (mine(&owner), false),
+            OwnerFact::Doubtful => (false, true),
+            OwnerFact::Unstated => (false, false),
+        };
+        let handoff_doubt = fact.handoff == HandoffFact::Doubtful;
+        if let HandoffFact::Open { to } = fact.handoff {
+            if mine(&to) && !owns {
+                incoming_handoffs.push(fact.ident);
+            }
+        }
+        if owns {
+            owned.push(OwnedFlight {
+                ident: fact.ident,
+                handoff_to: match fact.handoff {
+                    HandoffFact::Open { to } => Some(to),
+                    _ => None,
+                },
+                doubtful: handoff_doubt,
+            });
+        } else if owner_doubt {
+            owner_in_doubt += 1;
+        }
+    }
+    let pointouts = oa_flight::po_open(flight::flight_pointouts(&runtime.flights))
+        .filter(|open| mine(&open.from) || mine(&open.to))
+        .map(|open| crate::relief_brief::PointOutFact {
+            ident: flight::flight_pointout_ident(&runtime.flights, &open.subject)
+                .unwrap_or_default(),
+            from: open.from,
+            to: open.to,
+        })
+        .collect();
+    let raw = raw.counts();
+    let feeds = frame
+        .feeds
+        .iter()
+        .map(|feed| {
+            let used = feed
+                .name
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(feed.name.len());
+            let name = String::from_utf8_lossy(feed.name.get(..used).unwrap_or(&[])).into_owned();
+            let state = match feed.state {
+                FeedState::Live => "LIVE".to_owned(),
+                FeedState::Slow { age_ms } => format!("SLOW {age_ms} MS"),
+                FeedState::Lost { age_ms } => format!("LOST {age_ms} MS"),
+                other => format!("{other:?}").to_uppercase(),
+            };
+            (name, state)
+        })
+        .collect();
+    let withheld = |product| matches!(product, ProductAvailability::Withheld(_));
+    let ca_running = !withheld(frame.ca_product) && !frame.surveillance_withheld;
+    let terrain_running = !withheld(frame.msaw_product) && !frame.surveillance_withheld;
+    Ok(ReliefFacts {
+        as_of_ns: frame.time_ns,
+        unit,
+        outgoing,
+        incoming,
+        staffing: [
+            regional_signin_holder(runtime, 1),
+            regional_signin_holder(runtime, 2),
+        ],
+        sectors_held,
+        owned,
+        incoming_handoffs,
+        pointouts,
+        ca_open: u32::try_from(frame.ca_open.len()).unwrap_or(u32::MAX),
+        ca_running,
+        terrain_open: frame
+            .msaw
+            .as_ref()
+            .map(|msaw| u32::try_from(msaw.open.len()).unwrap_or(u32::MAX)),
+        terrain_running,
+        holds: regional_hold_list(runtime, frame.time_ns)
+            .map(|list| list.map(|list| (list.row(), list.lines))),
+        feeds,
+        raw_active: raw.active,
+        raw_enters: raw.enters,
+        raw_exits: raw.exits,
+        not_shown: {
+            let mut shown: Vec<String> = frame
+                .warnings
+                .iter()
+                .filter(|text| text.contains("NOT SHOWN"))
+                .cloned()
+                .collect();
+            if owner_in_doubt > 0 {
+                shown.push(format!(
+                    "{owner_in_doubt} FLIGHTS WITH OWNER IN DOUBT NOT ATTRIBUTED TO ANY POSITION"
+                ));
+            }
+            shown
+        },
+    })
 }
 
 /// Gives the session its converging-runway ghosts from the caller's config (OA-DSP-130). Without
@@ -5040,6 +5230,7 @@ mod transaction_tests {
     mod measurement_age_tests;
     mod overflow_pixels;
     mod pointout_tag_tests;
+    mod relief_facts_tests;
     mod step_refusal_tests;
     mod track_loss_tests;
 

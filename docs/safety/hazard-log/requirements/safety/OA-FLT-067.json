@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-067",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A relief completed before the incoming controller has read the state of the position, or half done, or left open for ever, would hand a position over unbriefed or leave it unclear who holds it. The offer shows the briefing from live state with the paragraph of the position relief checklist each line answers and lists what the session has no state for; the position changes hands only on the incoming controller's accept, and a refused, cancelled or timed-out relief changes nothing."
+}
