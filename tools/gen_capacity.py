@@ -8,7 +8,10 @@ output, one line of it, and a regular expression whose single group is the numbe
 met, or has no measurement yet, carries a `hole` with why, the next step and `revisit = true`.
 Standard library only; nothing is measured here.
 
-Verdicts: meets (ours at least the published figure, with the ratio), below, or unmeasured (a hole says why).
+Verdicts by what the evidence holds: "capacity tested" (a load run at or above the figure, with the ratio;
+below when under it), "real peak held" (a recorded peak that was carried, not a capacity test; no ratio),
+"sites only, not at load" (a site count without the track load), or unmeasured (a hole says why). Every
+cited commit must be HEAD or an ancestor of it.
 
 Usage:
   gen_capacity.py            write docs/capacity/CAPACITY.md
@@ -16,6 +19,7 @@ Usage:
 """
 import argparse
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -26,8 +30,29 @@ OUT = Path("docs/capacity/CAPACITY.md")
 SYSTEMS = ("ERAM", "STARS")
 
 
+CLAIMS = ("capacity", "held", "sites")
+
+
 class CapacityError(Exception):
     pass
+
+
+def is_ancestor(root, commit):
+    """Whether `commit` is HEAD or in its history (git merge-base --is-ancestor)."""
+    try:
+        done = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", commit, "HEAD"],
+                              capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise CapacityError(f"cannot run git to check commit {commit[:12]}: {error}") from error
+    if done.returncode == 0:
+        return True
+    if done.returncode == 1:
+        return False
+    raise CapacityError(f"git cannot place commit {commit[:12]}: {done.stderr.strip()}")
+
+
+# Tests replace this; the check in CI runs git.
+ANCESTOR = is_ancestor
 
 
 def text(entry, key, where):
@@ -45,8 +70,10 @@ def check_source(fig, where):
     src = fig.get("source")
     if not isinstance(src, dict):
         raise CapacityError(f"{where}: no source")
-    for key in ("doc", "where", "date", "quote"):
+    for key in ("doc", "where", "date", "quote", "grade"):
         text(src, key, f"{where} source")
+    if src["grade"] not in ("primary", "secondary"):
+        raise CapacityError(f"{where}: source grade is primary or secondary")
     if words(src["quote"]) > 15:
         raise CapacityError(f"{where}: the quote is over 15 words")
     return src
@@ -63,8 +90,14 @@ def check_reason(entry, key, where):
 
 def read_evidence(root, ours, where):
     """The number the evidence gives, or an error: the file, the line and the group must all be there."""
-    for key in ("run", "commit", "window", "kind", "path", "line", "extract", "unit"):
+    for key in ("run", "commit", "window", "kind", "claim", "path", "line", "extract", "unit"):
         text(ours, key, f"{where} ours")
+    if ours["claim"] not in CLAIMS:
+        raise CapacityError(f"{where}: claim is capacity, held or sites")
+    if ours["claim"] == "held":
+        text(ours, "label", f"{where} ours")
+    if ours["claim"] == "capacity" and ours["kind"] == "recorded":
+        raise CapacityError(f"{where}: a recorded hour holds a peak, it does not test capacity; claim held")
     if not re.fullmatch(r"\d{8,}", ours["run"]):
         raise CapacityError(f"{where}: the run is not a numeric run id")
     if not re.fullmatch(r"[0-9a-f]{40}", ours["commit"]):
@@ -76,6 +109,8 @@ def read_evidence(root, ours, where):
         body = path.read_text(encoding="utf-8")
     except OSError as error:
         raise CapacityError(f"{where}: cannot read evidence {ours['path']}: {error}") from error
+    if not ANCESTOR(root, ours["commit"]):
+        raise CapacityError(f"{where}: commit {ours['commit'][:12]} is not HEAD or an ancestor of it")
     if ours["run"] not in body:
         raise CapacityError(f"{where}: evidence {ours['path']} does not name run {ours['run']}")
     if ours["line"] not in body:
@@ -120,8 +155,8 @@ def load(root, manifest):
             if ours["unit"] != fig["unit"]:
                 raise CapacityError(f"{fid}: ours is in {ours['unit']}, the figure in {fig['unit']}")
             measured.append((ours, got))
-        unmet = [o for o, got in measured if got < value]
-        if not measured or unmet:
+        tested = [got for o, got in measured if o["claim"] == "capacity"]
+        if not tested or min(tested) < value:
             hole = check_reason(fig, "hole", fid)
             if hole.get("revisit") is not True:
                 raise CapacityError(f"{fid}: a hole carries revisit = true")
@@ -164,19 +199,25 @@ def render(rows):
             continue
         src = fig["source"]
         published = f"{number(fig['value'])} {fig['unit']}"
-        source = f"{src['doc']}, {src['where']}, {src['date']}: \"{src['quote']}\""
+        source = (("[secondary source] " if src["grade"] == "secondary" else "")
+                  + f"{src['doc']}, {src['where']}, {src['date']}: \"{src['quote']}\"")
         if src.get("also"):
             source += f"; also {src['also']}"
         if not measured:
             lines.append(f"| {cell(fig['name'])} | {fig['system']} | {published} | {cell(source)} | not measured | "
                          f"none | n/a | unmeasured, see hole |")
         for ours, got in measured:
-            verdict = "meets" if got >= fig["value"] else "below"
-            if ours["kind"] != "recorded":
-                verdict += f" ({ours['kind']})"
+            if ours["claim"] == "capacity":
+                tested = "capacity tested" + (f" ({ours['kind']})" if ours["kind"] != "recorded" else "")
+                verdict = tested if got >= fig["value"] else f"below, {tested}"
+                times = f"{got / fig['value']:.2f}"
+            elif ours["claim"] == "held":
+                verdict, times = f"real peak held ({ours['label']})", "n/a"
+            else:
+                verdict, times = "sites only, not at load", "n/a"
             data = (f"run {ours['run']}, commit {ours['commit'][:12]}, {ours['kind']}: {ours['window']}")
             lines.append(f"| {cell(fig['name'])} | {fig['system']} | {published} | {cell(source)} | "
-                         f"{number(got)} {ours['unit']} | {cell(data)} | {got / fig['value']:.2f} | {verdict} |")
+                         f"{number(got)} {ours['unit']} | {cell(data)} | {times} | {verdict} |")
         if "hole" in fig:
             holes.append(fig)
     lines += ["", "## Holes (revisit after 0.1.0)", ""]
