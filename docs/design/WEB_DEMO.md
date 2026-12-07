@@ -1,0 +1,256 @@
+# Controller web demo
+
+Row w6-11. Requirements OA-DEMO-004 to OA-DEMO-010, proposed here and not yet in `docs/requirements/`
+(each needs its test before it is added, so that `oa-trace` stays green).
+
+Status: Phase A, a design and a feasibility measurement. No product code is written. It is an engineering
+design for a prototype and makes no ERAM or STARS claim (`docs/DEMO_FIDELITY.md`).
+
+## What it is
+
+A controller opens a page, runs one sector over recorded real traffic in the browser, types the everyday
+commands, sees simulated pilots answer, and sees the safety nets fire live. There are three scripted scenarios
+and free play. Everything runs in the visitor's browser from static files: Rust compiled to
+`wasm32-unknown-unknown`, no server, no account, no network after the page loads.
+
+## (a) Architecture
+
+Decision taken by measurement, below in (b): the session is built on `oa-demo-engine`, not on the operated
+console crate `oa-regional-session`. The engine already composes the product's tracker (`oa-track-core`), flight
+table (`oa-flight`), conflict alert (`oa-ca`), safety net state (`oa-safety`), workstation entries
+(`oa-workstation`) and scope renderer (`oa-display`: display list rasterised to a BGRX frame). It compiles to
+wasm32 today and has a wasm shell (`tools/oa-demo-wasm`) with a CI parity check against the native build.
+`oa-regional-session` cannot reach wasm32 without a structural split (table in (b)).
+
+```
+ recorded cut (deflate, public) ──► host JS ──► wasm  oa-web-demo (shell, cdylib, scalar ABI)
+ typed input events (key, pointer)               │
+ virtual clock ticks (1 s)                       ├─ oa-demo-engine   tracker, flights, CA, nets, workstation, raster
+                                                 ├─ oa-pilot-sim     new, core: the pilot model of (e)
+                                                 └─ oa-web-script    new, core: scenario scripts and checks
+ canvas  ◄── BGRX frame packet (1280x720) ◄──────┘
+```
+
+Crates. New: `oa-pilot-sim` (core, pure, no allocation after init) and `tools/oa-web-demo` (shell: ABI and
+asset loading, replacing `oa-demo-wasm` for this demo). Changed: `oa-demo-engine` and `oa-demo-scenario` are
+generalised from the synthetic ORD push to a recorded-report source: row type with variable cadence (the
+recording has one report per 3 to 7 s per aircraft, the engine requires exactly 5 s), a track capacity of 128
+(it is 60, with a `u64` exit mask), a map that is not CIFP geometry, and the alert volume of (c). The ORD path
+keeps its constructor and its golden digests; the existing `check_demo_wasm_parity.py` run is the proof that it
+did not change. The recorded cut is converted at build time by a native tool from the pinned OAF1 hour, so the
+browser carries no OAF, ADS-B or zstd decoder.
+
+Wasm boundary. Scalar-only ABI as in `oa-demo-wasm` (`f2_*` style): the host passes asset bytes once into
+linear memory, then calls `tick(virtual_ms)`, `key(hid, mods, down)`, `pointer(x, y, buttons, kind)`,
+`scenario(n)`, `frame() -> (offset, len)`, `log() -> (offset, len)`. JavaScript sends no aircraft truth.
+
+Render loop. The simulation clock is the recording's own time, advanced by `requestAnimationFrame` deltas
+quantised to whole 1 s ticks (speed 1x, 2x, 4x, pause). Each tick: apply due recorded reports, step the
+pilot-simulated aircraft, run the tracker and conflict alert, and on a change redraw. The frame is drawn only
+when something changed, at most 30 per second. The BGRX frame is swizzled to RGBA by one exported wasm
+function (about 0.9 M pixels) and put into the canvas with `putImageData`.
+
+Input. Keyboard HID usages and pointer events as the engine already takes them (`handle_key`,
+`handle_pointer`; `OA-DEMO-002` keeps every i32 coordinate safe). The entry line is the 96-byte workstation
+entry of `oa-workstation`.
+
+Determinism. Session time never reads a wall clock: a command takes effect at the next recorded or tick cutoff,
+as in the operated console. Every input is appended to a typed log of `(virtual_ms, kind, bytes)`. The page can
+download the log, and a log replays to the same frame digests, natively (`oa-demo-runner` style) and in Node's
+wasm (`replay_trace.mjs` style). Pilot arithmetic uses `oa-math` and `oa-ieee` only (RULESET B8).
+
+## (b) Wasm feasibility
+
+Method: `cargo check --offline --target wasm32-unknown-unknown -p CRATE`, one crate at a time, toolchain 1.89.0,
+on `origin/main` of 7 Dec 2026 (library targets where a binary of the same package cannot build). The second
+column is the unchanged tree. The third is a scratch copy outside the repository with the seam of the last column
+applied, to show what stands behind each blocker. The seam is not applied in this branch.
+
+| Crate | As is | Exact blocker | With seam |
+|---|---|---|---|
+| oa-sha256, oa-ieee, oa-math, oa-geo, oa-track-core, oa-flight, oa-ca, oa-safety, oa-workstation, oa-airspace, oa-arinc424, oa-deflate, oa-demo-scenario | pass | none | pass |
+| oa-display | pass (`--lib`) | the `oa-scope` binary needs `oa_display::cli`, which is not built on wasm32 | pass |
+| oa-demo-engine | pass (`--lib`) | its native `oa-demo-runner` binary uses `oa-sealed`, a native-only dependency by design | pass |
+| oa-demo-wasm | build script refuses | needs `OA_DEMO_SCENARIO_ASSET`, `_SHA256` and `OA_F2_SOURCE_COMMIT`; CI builds it with them | not tried |
+| oa-time-window | fail | `compile_error!("... 64-bit targets only")` | pass |
+| oa-sealed | fail | `std::os::unix::ffi::OsStrExt` (path sort), `MetadataExt` and `AsRawFd` (`verify_open_metadata`) | pass |
+| oa-adsb, oa-feed, oa-track, oa-awc, oa-dof, oa-tiff, oa-mva, oa-regional-input | fail | through `oa-time-window` and `oa-sealed`; then `size_of` assertions (`oa-feed` `Frame` is 88 bytes on 64-bit) | pass |
+| oa-hold, oa-msaw, oa-sector-plan, oa-route-conform, oa-terminal-aids, oa-nam, oa-techops, oa-audit-core, oa-quarantine | fail | the 64-bit `compile_error!` in each | pass |
+| oa-runway | fail | the guard, then `size_of::<PredictedTracks>() == 128` and four more layout assertions | pass |
+| oa-scope-replay | fail | `shell/cli.rs` and `shell/publication.rs` use `std::os::unix::fs::MetadataExt` (`nlink`, `dev`, `ino`) | fail (publication.rs) |
+| oa-regional-session | fail | `oa-techops`, `oa-audit-core`, then `oa-adapt` (unix `MetadataExt`), `oa-display-present` (DRM and evdev, `std::os::fd`), `oa-scope-replay`; its own modules call `oa-sealed` in about 30 files and `Instant::now()` (a runtime panic on wasm32-unknown-unknown) | fail |
+
+The seam used for the scratch run, and what it would cost in the tree: the 64-bit guards become the audited
+wasm32 form that `oa-demo-engine` already uses (RULESET B10 lists wasm32 exceptions in the checker; 43
+`compile_error!` lines in 29 files); 227 single-line `size_of`/`align_of` assertions get
+`#[cfg(target_pointer_width = "64")]`; `oa-sealed` swaps `as_bytes()` for `as_encoded_bytes()` (identical bytes
+on unix) and puts its inode checks behind `#[cfg(unix)]`; `oa-scope-replay` puts `cli` behind `#[cfg(unix)]`.
+Native output is unchanged by all of these, but each crate then wants its own width audit, so this is a
+programme, not a patch.
+
+What this means. The demo needs none of the failing rows: the first row, `oa-display`, `oa-demo-engine` and the
+pilot crate are enough, and they compile now. The operated console's value to the demo is its entry grammar
+(`parse_action`, `Action`, `Intent`, about 110 lines in `operator.rs`, pure) and its input-log idea. The seam
+for the grammar is to move `parse_action` and its helpers into `oa-workstation` (core, wasm-clean) and
+re-export them from `operator.rs`, so the console and the web demo parse the same text. The seam for time is not
+needed in the engine (it takes virtual time as a value); `oa-regional-session` is the only crate that reads
+`Instant`. Compiling the whole `oa-regional-session` to wasm is not recommended for this row: it needs the full
+programme above plus a split of `operator.rs`, `runtime.rs` and `surveillance.rs` (about 34,000 lines) from their
+guarded file access.
+
+## (c) Sector and traffic cut
+
+Data. `validation/real-hour/PIN`: adsb.lol, 17 Nov 2026, 21:00:00Z to 22:00:00Z, 4,505,161 reports, 360,614,480
+bytes (asset SHA-256 `d67c6678...7d77`, fetched and re-hashed for this design). Aircraft reports arrive every
+2.6 to 7.4 s in the lines checked (6.7 s median over 200 aircraft). The licence line "contains airplane data from
+adsb.lol licensed under odbl 1.0" is on the page and in the asset header.
+
+Choice. About 1,000 circle centres on a 1 degree grid over the conterminous US were scanned for circles of 60 and
+80 NM, counting aircraft present per 10 s epoch and the pairs that a 120 s straight-line prediction puts inside 5 NM
+and 1000 ft. The centre with most predicted-conflict pairs above 10,000 ft was the Colorado Front Range (20 pairs,
+mean 38 aircraft per epoch), then Los Angeles (19) and Phoenix (15); the pair count is a screen, not the product's alert. The north-east corridor has more raw reports but ranked well below on such pairs. Sector of the demo: a cylinder of radius 80 NM centred 39.40 N, 104.90 W, from 9,000 ft to
+FL450, called "OpenATCA evaluation sector 1". It is evaluation geometry, drawn by us, not an FAA sector.
+
+Cut rule, stated on screen: airborne reports with a barometric altitude of at least 9,000 ft inside the circle,
+and only aircraft whose most common callsign matches `^[A-Z]{3,6}[0-9]{1,4}[A-Z]{0,2}$` (airline and military
+callsigns). That removes N-number general aviation: with a 3,000 ft floor and no callsign rule the same circle holds 793 pairs
+under 5 NM and 900 ft, almost all of them light aircraft at 5,000 to 8,000 ft, which would bury the nets.
+
+| Floor | Rows | Aircraft | Compact | Deflate |
+|---|---|---|---|---|
+| 6,000 ft | 42,328 | 275 | 1.02 MB | 0.73 MB |
+| 9,000 ft (chosen) | 26,767 | 257 | 0.64 MB | 0.47 MB |
+| 10,000 ft | 20,854 | 244 | 0.50 MB | 0.37 MB |
+
+Compact is 24 bytes a row (10 ms time offset u32, address u32, lat and lon E7, altitude in 25 ft, speed, track,
+rate in 16 fpm). The whole hour fits, so the cut is the full 60 minutes of the chosen circle: 26,767 reports,
+257 aircraft, mean 56 and peak 76 present at once (5 s interpolation, reports less than 90 s apart). Capacity
+asked of the engine: 128 tracks.
+
+Neighbour units are fixed names WEST, EAST, NORTH and SOUTH by boundary bearing, not facility identifiers.
+
+Nets that run, and what they use. Conflict alert (`oa-ca`), 120 s look-ahead, one volume of 5 NM and 1000 ft
+(the en-route minimum of JO 7110.65, public), shown as "DEMO SETTING". Altitude conformance (`oa-track-core`) against
+altitudes the controller or script assigns. Off, and drawn as OFF with the reason: terrain warning (`oa-msaw`; no
+USGS terrain is shipped in version 1, a 15 arc-second grid of the circle is about 2 MB and is the next step),
+route conformance (no public flight plans), approach and area nets (no CIFP, no airspace). Never shown as
+running when not run (OA-DEMO-008). No CIFP, MVA or NASR file is read.
+
+Base map. Public-domain Natural Earth state lines and OurAirports airport points only. No fixes or airways
+(those are NASR).
+
+## (d) Command list, first version
+
+Entries are the prototype grammar of `oa-workstation` (OA-WS-001), already mapped to `DEMO_FIDELITY.md` rows by
+`entry_fidelity`. Responses are the console's `ACCEPTED`, `REFUSED: ...`, banner `OPENATCA R-SIDE PROTOTYPE - NOT
+ERAM` and the line `OPENATCA ENTRY APPLIED|UNCHANGED|REFUSED` (OA-DSP-143, text read from commit `fa34dec`;
+that requirement is not on `origin/main` yet, so landing it comes first). No entry is labelled with an ERAM name.
+
+| Entry | Does | Row |
+|---|---|---|
+| `QZ n id` (`ALT`) | assigned altitude, n in hundreds of feet; also the clearance to the pilot | ERAM-CMD-17 |
+| `QQ n id` (`TEMP`) | interim altitude; `QQ 0 id` clears it | ERAM-CMD-04, 16 |
+| `HO unit id` | offer handoff to WEST, EAST, NORTH or SOUTH | ERAM-CMD-03 |
+| `ACCEPT id`, `CONTROL id` | accept an offered handoff, take control | ERAM-CMD-02 |
+| `CANCEL id` | retract an offer | ERAM-R-12 |
+| `PO unit id`, `ACKPO id` | point-out and acknowledgement (neighbours answer by script) | ERAM-CMD-19 |
+| `DB n id` | data block position 1 to 9 | ERAM-CMD-01 |
+| `VECTOR n` | vector line length | ERAM-CMD-05 |
+| `RANGE n` | scope range | ERAM-CMD-14 |
+| `QU id`, `QF id` | route and flight-plan readout (from the recording: callsign, address, last report) | ERAM-CMD-06, 10 |
+| `QS text id` | fourth-line text | ERAM-CMD-18 |
+| `HIST n`, `FILTER lo hi` | trail length, altitude filter | none, OpenATCA only |
+| `UNDO`, `CA_SUPPRESS`, `HALO`, `SEP`, `RBL` | the console's undo, alert suppression and measuring tools | CMD-13 for HALO, others OpenATCA only |
+| `HDG n id`, `SPD n id`, `RESUME id` | new for the demo: heading, speed, fly present heading | none, OpenATCA only |
+
+Wheel and trackpad scroll never move the scope; range is by `RANGE` or the `-` and `=` keys.
+Not in version 1: ERAM-CMD-08, 11, 12, 15, 20 to 30 (no mapping or no use without a display toolbar).
+
+## (e) Pilot model
+
+An aircraft receives a pilot clearance (`QZ`, `HDG`, `SPD`; `QQ` and `HO` are data entries only) and leaves the
+recording at that tick, keeping its last position, groundspeed, track and altitude. From then on a fixed 1 s
+step flies it with stated numbers.
+
+| Quantity | Model |
+|---|---|
+| Position | WGS-84 geodesic advance (`oa-geo`) at groundspeed and track; no wind, no IAS or Mach conversion |
+| Turn | bank-limited: rate = g tan(25 degrees) / speed, capped 3 degrees per second; shortest way, `HDG` with L or R suffix later |
+| Climb | 2,000 fpm below FL240, 1,500 fpm above FL240 |
+| Descent | 1,500 fpm; 1,000 fpm for the last 1,000 ft; level-off with a capture of 100 ft |
+| Speed change | 1 kt per second, floor 160 kt, ceiling 340 kt (737-800 VMO as in `DEMO_SCENARIOS.md`), 250 kt below 10,000 ft |
+| Response delay | 5 s after the entry, fixed |
+| Readback | text in the response area, for example `DAL530 DESCENDING 11000` and on capture `DAL530 LEVEL 11000` |
+
+The numbers sit in one table in `oa-pilot-sim`, each with its source or "demo assumption", and appear in
+the demo's about panel. The model is not a type-specific performance model and is shown as such. A pilot never
+refuses and never busts a level, so altitude conformance fires only on recorded aircraft that deviate from a
+scripted assignment (open point: see Decisions).
+
+## (f) Scripted scenarios (times are minutes:seconds after 21:00:00Z, 17 Nov 2026)
+
+The times and numbers come from the recording at 5 s interpolation and a straight-line screen of the pair
+geometry. They are the starting point for Phase B, where the product's own `oa-ca` decides the alert times.
+
+1. Conflict alert you can resolve. DAL530 (A43B91), westbound at 265 degrees, 259 kt, descending from 12,291 ft at
+   18:20 through 11,238 at 19:30. UAL1305 (A5DCDE), southbound at 181 degrees, 235 kt, level at 9,075 to 9,100 ft.
+   Horizontal distance falls from 12 NM to 5.1 NM at 20:00 and 4.0 NM at 20:20 with 993 ft vertical, and the pair
+   stays under 5 NM and 1000 ft until past 21:40 (7 ft apart at 21:30). The alert is expected from about 19:00.
+   Resolution: `QZ 110 DAL530` once it shows, around 19:30, which stops the descent at 11,000, 1,900 ft above.
+   Pass condition: the alert ends within the 5 s hysteresis plus the response delay and does not return.
+2. Handoff. UAL499 enters the circle at 11:55 on bearing 262 degrees at FL350 and leaves at 31:50 on bearing 87
+   degrees at FL350, 20 minutes inside. At 11:35 the script offers WEST's handoff; the controller types `ACCEPT
+   UAL499`. At about 30:30 the controller types `HO EAST UAL499` and EAST accepts 10 s later by script; the data
+   block ownership and the response lines are the check.
+3. Level-off. UAL2050 enters at 15:00 at FL220 on bearing 50 degrees, passes 10,421 ft descending at 1,245 fpm at
+   26:00 and is level at 10,125 ft at 27:00 in the recording. The controller enters `QZ 100 UAL2050` at about 24:30;
+   the pilot model descends at 1,500 fpm, slows to 1,000 fpm for the last 1,000 ft, levels at 10,000 ft and reads
+   back. A second recorded aircraft, UAL1604, is level near 10,000 ft and 3.2 NM from UAL2050 at 29:15 with 121 ft
+   between them, which should raise a second alert for free play.
+
+Each scenario starts 3 minutes before its first event so the tracks are confirmed, and ends 2 minutes after.
+
+## (g) Budgets (to be measured in Phase B, enforced in CI)
+
+| Budget | Limit | Basis |
+|---|---|---|
+| First download | 4 MB total transferred (wasm 2.5 MB gzip, data 0.5 MB, map 0.3 MB, page 0.05 MB) | data measured above; wasm size is an estimate until `oa-web-demo` exists |
+| Wasm linear memory | 64 MB peak, hard cap 128 MB | frame and packet 2 x 3.7 MB; cut 1 MB; the native whole-US hour peaks at 51 MB with 4.5 M reports, ours is 1/170 of that load plus fixed tables |
+| Tick (apply reports, tracker, alert, pilots) | 8 ms at p95 on a 2020 laptop | 76 aircraft, 128 track capacity |
+| Frame (list build and raster 1280x720, swizzle, paint) | 16 ms at p95, 30 frames a second maximum | software raster of the existing display list |
+| Input to frame | 100 ms from key or click to the redrawn entry line | |
+| Reproducibility | wasm hash stable across the two CI hosts, as for `oa-demo-wasm` | `repro.yml` |
+
+No number above is a measurement of a browser run; they are limits to be shown met or revised.
+
+## (h) Out of scope
+
+Voice, real pilots or multi-player, any FAA-derived data (CIFP, MVA, NASR, sector or airspace files, flight plans,
+terminal procedures), terrain warning and route conformance in version 1, wind and type performance, handoff to a
+real neighbour, radar sources other than ADS-B, a claim of ERAM or STARS syntax or layout, saving sessions on a
+server, accounts, mobile layout, accessibility beyond keyboard entry (revisit after 0.1.0), and compiling
+`oa-regional-session` to wasm.
+
+## Requirements proposed
+
+- OA-DEMO-004 The shipped data is the public cut of the pinned adsb.lol hour and nothing FAA-derived; the cut's
+  tool records the rule, floor, circle and the SHA-256 of input and output, and the page carries the ODbL line.
+- OA-DEMO-005 The engine takes 128 tracks and recorded reports of any cadence, and the ORD path keeps its digests.
+- OA-DEMO-006 The pilot model follows the table in (e); an aircraft leaves the recording at the clearance tick and
+  its path is deterministic.
+- OA-DEMO-007 The accepted entries are those of (d); an unknown entry is refused with a text; the banner and the
+  entry outcome line are drawn on every frame.
+- OA-DEMO-008 Each net is drawn running with its setting or OFF with its reason, and none is drawn running that is not.
+- OA-DEMO-009 A session replays from its input log to the same frame digests natively and in wasm, and each of the
+  three scenarios reaches its stated outcome.
+- OA-DEMO-010 The download, memory and time budgets of (g) hold in CI.
+
+## Decisions needed
+
+1. Accept `oa-demo-engine` as "the same session" (it uses the product's tracker, alert, flight table and
+   renderer) instead of a wasm build of `oa-regional-session`, which is out of reach in this row (table in (b)).
+2. Alert volume 5 NM and 1000 ft with 120 s look-ahead, as a labelled demo setting, because no facility preset is
+   public.
+3. Whether a sim pilot may ever bust an assigned level, so that altitude conformance can fire on a controller's
+   own clearance. Recommended no for version 1.
+4. Landing OA-DSP-143 (the banner and entry line) before this work starts; it is not on `origin/main`.
