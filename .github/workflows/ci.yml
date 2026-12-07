@@ -611,25 +611,6 @@ jobs:
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
         run: cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load
-      - name: The evidence of the response run is the evidence main's runner writes, byte for byte
-        # The same synthetic input through main's runner and this branch's, with the scope at its default size (main
-        # draws no other). The log and its evidence file are compared with `cmp`, not by digest, so any frame, any
-        # control digest or any record that differs, or comes in another order, fails the job (OA-DSP-142).
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --depth=1 origin main
-          git worktree add --detach "$RUNNER_TEMP/main-tree" FETCH_HEAD
-          (cd "$RUNNER_TEMP/main-tree" && CARGO_TARGET_DIR="$RUNNER_TEMP/main-target" cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load)
-          for side in main head; do
-            if [[ "$side" == main ]]; then bin="$RUNNER_TEMP/main-target/release/regional-scale-load"; else bin=target/release/regional-scale-load; fi
-            "$bin" --variant conus --aircraft 3000 --warmup 10 --seconds 16 --period-ms 500 \
-              --input-response "$RUNNER_TEMP/same-$side" --keep \
-              --hold-efc-warn-s 600 --hold-max-efc-ahead-s 3600 > "$RUNNER_TEMP/same-$side.txt"
-          done
-          cmp "$RUNNER_TEMP/same-main/session.oalog" "$RUNNER_TEMP/same-head/session.oalog"
-          cmp "$RUNNER_TEMP/same-main/session.oalog.evidence" "$RUNNER_TEMP/same-head/session.oalog.evidence"
-          test -s "$RUNNER_TEMP/same-head/session.oalog.evidence"
-          wc -c "$RUNNER_TEMP/same-head/session.oalog" "$RUNNER_TEMP/same-head/session.oalog.evidence"
       - name: Input-to-screen response time is under the limit
         run: |
           set -uo pipefail

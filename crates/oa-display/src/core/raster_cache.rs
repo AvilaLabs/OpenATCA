@@ -79,6 +79,11 @@ pub(crate) fn background_rows<'a>(
     (c.key.as_ref() == Some(key) && c.bg.len() == len).then_some(c.bg.as_slice())
 }
 
+/// The hash of the static content the cached background was drawn from.
+pub(crate) fn background_hash(c: &StaticCache) -> u64 {
+    c.hash
+}
+
 /// Counts a frame that took its static layers from the background without the whole-list hash.
 pub(crate) fn note_background_reused(c: &mut StaticCache) {
     c.hits = c.hits.wrapping_add(1);

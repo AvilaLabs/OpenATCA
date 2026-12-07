@@ -430,8 +430,8 @@ pub struct Surveillance {
     /// A frame-sized buffer for drawing the whole list beside each redraw that drew only what
     /// changed, so the two can be compared; empty (the default) when no one is checking.
     redraw_check: Vec<u8>,
-    /// Measurement only: the frame digest is not taken (the zero digest stands in).
-    /// Control redraws hold their frame for a later digest (see [`surveillance_defer_digests`]).
+    /// Control redraws hold their frame and leave its digest to be taken after it is shown (see
+    /// [`surveillance_defer_digests`]); the digest and the evidence line are the same either way.
     defer_digests: bool,
     traffic_blocks: Vec<BlockGroup>,
     /// The index the declutter pass looks obstacles up in; sized once, cleared every pass.

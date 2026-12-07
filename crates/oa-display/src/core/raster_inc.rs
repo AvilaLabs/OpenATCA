@@ -24,8 +24,8 @@ use crate::core::list::{DisplayList, ListCaps, MAX_LAYERS};
 use crate::core::profile::Brightness;
 use crate::core::raster::{check_frame, clamp, frame_len, prepare, Canvas, FrameSpec, RenderError};
 use crate::core::raster_cache::{
-    at, background_rows, draw_circle_row, draw_line_row, draw_polyline_row, draw_rect_row,
-    draw_text_row, hash_circle, hash_line, hash_polyline, hash_rect, hash_text,
+    at, background_hash, background_rows, draw_circle_row, draw_line_row, draw_polyline_row,
+    draw_rect_row, draw_text_row, hash_circle, hash_line, hash_polyline, hash_rect, hash_text,
     note_background_reused, rasterize_cached, RasterScratch, StaticCache, StaticKey, STATIC_LAYERS,
 };
 use oa_sha256::core::sha256::{Digest, Sha256};
@@ -69,6 +69,9 @@ pub struct Incremental {
     hits: [Vec<u32>; TABLES],
     /// Whether the rows above are those of the buffer's pixels, for `spec` and `brightness`.
     valid: bool,
+    /// The hash of the static content the cached background held when the whole list was last
+    /// drawn. A band redraw copies its rows from that background, so it needs the same one.
+    static_hash: u64,
     spec: FrameSpec,
     brightness: Option<Brightness>,
     /// The hasher's state before row `MARK_ROWS * k` of the frame last hashed, for each `k`.
@@ -97,9 +100,9 @@ pub struct Incremental {
 /// is about to overwrite are saved first, so the frame is still the buffer with those rows put
 /// back.
 struct Held {
-    /// The first saved row, and how many are saved (the rows `lo..lo + rows` of the frame as it
+    /// The first saved row, and how many are saved (the rows `top..top + rows` of the frame as it
     /// was). No rows saved means the buffer is still that frame.
-    lo: usize,
+    top: usize,
     rows: usize,
     saved: Vec<u8>,
     first: Sha256,
@@ -173,6 +176,7 @@ pub fn incremental_new(caps: &ListCaps, spec: &FrameSpec) -> Result<Incremental,
         held_len: 0,
         held_rows: 0,
         fail_held: false,
+        static_hash: 0,
     })
 }
 
@@ -195,7 +199,7 @@ pub fn incremental_hold_enable(inc: &mut Incremental) -> Result<(), RenderError>
             .try_reserve_exact(bytes)
             .map_err(|_| RenderError::BadFrame("held frames could not be allocated"))?;
         held.push(Held {
-            lo: 0,
+            top: 0,
             rows: 0,
             saved,
             first: Sha256::new(),
@@ -217,7 +221,7 @@ pub fn incremental_hold(inc: &mut Incremental, first: Sha256) -> bool {
     let Some(h) = inc.held.get_mut(at) else {
         return false;
     };
-    h.lo = 0;
+    h.top = 0;
     h.rows = 0;
     h.saved.clear();
     h.first = first;
@@ -248,8 +252,8 @@ fn held_digest(spec: &FrameSpec, buf: &[u8], h: &Held) -> Result<Digest, RenderE
     );
     let mut hasher = h.first.clone();
     for (y, row) in buf.chunks_exact(stride).take(height).enumerate() {
-        let from = if y >= h.lo && y - h.lo < h.rows {
-            h.saved.get((y - h.lo) * stride..(y - h.lo + 1) * stride)
+        let from = if y >= h.top && y - h.top < h.rows {
+            h.saved.get((y - h.top) * stride..(y - h.top + 1) * stride)
         } else {
             Some(row)
         };
@@ -261,9 +265,15 @@ fn held_digest(spec: &FrameSpec, buf: &[u8], h: &Held) -> Result<Digest, RenderE
     Ok(hasher.finalize())
 }
 
-/// Before the rows `lo..=hi` of the buffer are overwritten: every held frame keeps the rows it
+/// Before the rows `top..=bottom` of the buffer are overwritten: every held frame keeps the rows it
 /// will need, and one that would need more than it has room for is hashed now.
-fn held_before_rows(inc: &mut Incremental, spec: &FrameSpec, buf: &[u8], lo: usize, hi: usize) {
+fn held_before_rows(
+    inc: &mut Incremental,
+    spec: &FrameSpec,
+    buf: &[u8],
+    top: usize,
+    bottom: usize,
+) {
     let stride = spec.stride as usize;
     let max_rows = inc.held_rows;
     for h in inc.held.iter_mut().take(inc.held_len) {
@@ -271,13 +281,9 @@ fn held_before_rows(inc: &mut Incremental, spec: &FrameSpec, buf: &[u8], lo: usi
             continue;
         }
         let (new_lo, new_hi) = if h.rows == 0 {
-            (lo, hi)
+            (top, bottom)
         } else {
-            let last = h.lo + h.rows - 1;
-            (
-                if lo < h.lo { lo } else { h.lo },
-                if hi > last { hi } else { last },
-            )
+            (top.min(h.top), bottom.max(h.top + h.rows - 1))
         };
         let new_rows = new_hi - new_lo + 1;
         if new_rows > max_rows {
@@ -297,9 +303,9 @@ fn held_before_rows(inc: &mut Incremental, spec: &FrameSpec, buf: &[u8], lo: usi
         };
         if h.rows == 0 {
             h.saved.resize(new_rows * stride, 0);
-            copy(lo..hi + 1, &mut h.saved, 0);
+            copy(top..bottom + 1, &mut h.saved, 0);
         } else {
-            let (old_lo, old_rows) = (h.lo, h.rows);
+            let (old_lo, old_rows) = (h.top, h.rows);
             h.saved.resize(new_rows * stride, 0);
             h.saved
                 .copy_within(0..old_rows * stride, (old_lo - new_lo) * stride);
@@ -310,7 +316,7 @@ fn held_before_rows(inc: &mut Incremental, spec: &FrameSpec, buf: &[u8], lo: usi
                 old_lo + old_rows - new_lo,
             );
         }
-        h.lo = new_lo;
+        h.top = new_lo;
         h.rows = new_rows;
     }
 }
@@ -595,7 +601,9 @@ pub fn rasterize_incremental(
         rasterize_cached(l, spec, buf, scratch, cache, key)?;
         return Ok(Drawn::Whole);
     }
-    if was_valid && !changes.static_layer {
+    // The background must still be the one the whole draw left: if another draw shared the
+    // cache and changed it, its rows are not those of this list, and the list is drawn whole.
+    if was_valid && !changes.static_layer && background_hash(cache) == inc.static_hash {
         let drawn = match changes.band {
             // Nothing differs: the buffer already holds the frame.
             None => Some(Drawn::Rows { lo: 1, hi: 0 }),
@@ -614,6 +622,7 @@ pub fn rasterize_incremental(
     inc.wholes += 1;
     incremental_resolve_held(inc, spec, buf);
     rasterize_cached(l, spec, buf, scratch, cache, key)?;
+    inc.static_hash = background_hash(cache);
     inc.dirty_from = 0;
     inc.valid = true;
     inc.brightness = Some(brightness);
@@ -1048,6 +1057,170 @@ mod tests {
         incremental_counts(&inc)
     }
 
+    /// A scope of `tracks` tracks (a circle, a leader line and a tag) on a static map, at
+    /// `w` x `h`: what the console draws, in the layers it draws them in.
+    fn scope_model(w: u32, h: u32, tracks: u32) -> Vec<Prim> {
+        let (w, h) = (w as i32 * 16, h as i32 * 16);
+        let mut m = vec![
+            Prim::Rect((16, 16), (w - 16, h - 16), 2, 1),
+            Prim::Line((0, 0), (w, h), 3, 1, 1),
+            Prim::Poly(
+                vec![(w / 4, h / 4), (w / 2, h / 3), (w / 3, h / 2)],
+                false,
+                3,
+                2,
+                1,
+            ),
+        ];
+        for t in 0..tracks as i32 {
+            let (x, y) = (320 + (t * 977) % (w - 640), 320 + (t * 1553) % (h - 640));
+            m.push(Prim::Circle((x, y), 48, 4, 8));
+            m.push(Prim::Line((x, y), (x + 200, y - 120), 4, 8, 1));
+            m.push(Prim::Text(
+                (x + 210, y - 120),
+                8,
+                0,
+                4,
+                9,
+                format!("AAL{t:03}"),
+            ));
+        }
+        m
+    }
+
+    // Derivation: at the console's two real sizes a scope list changes the way the console's does:
+    // every track moves, one track takes the alert colour and gives it back, a banner and its
+    // box appear at the top and go, a track is inserted in the middle of the list and another
+    // taken out (every index after it shifts), two tracks swap places, and a static line moves
+    // (a whole draw). Each frame is drawn by rows and by the whole list; the pixels and the
+    // digests are equal, and most of the steps are bands, so it is the band path that is checked.
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_region_redraw_equals_a_full_redraw_at_the_real_sizes_through_the_console_changes() {
+        for (w, h) in [(800u32, 600u32), (3840, 2160)] {
+            let spec = FrameSpec {
+                width: w,
+                height: h,
+                stride: w * 4,
+            };
+            let key = key(spec);
+            let b = brightness_new(100).unwrap();
+            let mut scratch = raster_scratch_new(&caps()).unwrap();
+            let mut cache = static_cache_new(&spec).unwrap();
+            let mut inc = incremental_new(&caps(), &spec).unwrap();
+            incremental_hold_enable(&mut inc).unwrap();
+            let mut buf = vec![0u8; frame_len(&spec)];
+            let mut whole = vec![0u8; frame_len(&spec)];
+            let mut model = scope_model(w, h, 100);
+            let banner = [
+                Prim::Rect((16, 16), (w as i32 * 16 - 16, 16 * 40), 9, 12),
+                Prim::Text((64, 16 * 12), 20, 1, 9, 13, "SURV FAILED".into()),
+            ];
+            for step in 0..14 {
+                match step {
+                    // Every track moves a little.
+                    1..=3 => {
+                        for p in model.iter_mut().skip(3) {
+                            match p {
+                                Prim::Circle(c, ..) => c.0 += 40,
+                                Prim::Line(a, b, ..) => {
+                                    a.0 += 40;
+                                    b.0 += 40;
+                                }
+                                Prim::Text(a, ..) => a.0 += 40,
+                                _ => {}
+                            }
+                        }
+                    }
+                    // One track takes the alert colour.
+                    4 => {
+                        for p in model.iter_mut().skip(3).take(3) {
+                            match p {
+                                Prim::Circle(.., c, _)
+                                | Prim::Line(.., c, _, _)
+                                | Prim::Text(.., c, _, _) => *c = 9,
+                                _ => {}
+                            }
+                        }
+                    }
+                    5 => model.extend(banner.iter().cloned()),
+                    6 => model.truncate(model.len() - 2),
+                    // A track is put in the middle of the list.
+                    7 => {
+                        let mid = 3 + 3 * 50;
+                        let t = scope_model(w, h, 1);
+                        for (i, p) in t.into_iter().skip(3).enumerate() {
+                            model.insert(mid + i, p);
+                        }
+                    }
+                    // A track in the middle is taken out.
+                    8 => {
+                        model.drain(3 + 3 * 20..3 + 3 * 21);
+                    }
+                    // Two tracks change places.
+                    9 => {
+                        for i in 0..3 {
+                            model.swap(3 + 3 * 10 + i, 3 + 3 * 60 + i);
+                        }
+                    }
+                    // The alert colour goes again.
+                    10 => {
+                        for p in model.iter_mut().skip(3).take(3) {
+                            match p {
+                                Prim::Circle(.., c, _)
+                                | Prim::Line(.., c, _, _)
+                                | Prim::Text(.., c, _, _) => *c = 4,
+                                _ => {}
+                            }
+                        }
+                    }
+                    // A static line moves: the background is drawn again.
+                    11 => {
+                        if let Prim::Line(_, b, ..) = &mut model[1] {
+                            b.0 -= 160;
+                        }
+                    }
+                    _ => {}
+                }
+                let l = build(&model);
+                let drawn = rasterize_incremental(
+                    &l,
+                    &spec,
+                    &mut buf,
+                    &mut Caches {
+                        scratch: &mut scratch,
+                        cache: &mut cache,
+                        key: &key,
+                    },
+                    &mut inc,
+                    b,
+                )
+                .unwrap();
+                if step == 11 {
+                    assert_eq!(
+                        drawn,
+                        Drawn::Whole,
+                        "{w}x{h}: a static change draws the list whole"
+                    );
+                }
+                let digest =
+                    frame_digest_incremental(&spec, &buf, &mut inc, Sha256::new()).unwrap();
+                rasterize(&l, &spec, &mut whole).unwrap();
+                assert!(buf == whole, "{w}x{h} step {step} drew {drawn:?}");
+                assert_eq!(
+                    digest,
+                    frame_digest(&spec, &whole).unwrap(),
+                    "{w}x{h} step {step}"
+                );
+            }
+            let (bands, wholes) = incremental_counts(&inc);
+            assert!(
+                bands >= 10 && wholes <= 3,
+                "{w}x{h}: {bands} bands, {wholes} wholes"
+            );
+        }
+    }
+
     // REQ: OA-DSP-142
     #[test]
     fn a_band_redraw_and_its_digest_equal_the_whole_draw_over_random_changes() {
@@ -1269,6 +1442,53 @@ mod tests {
         let mut whole = vec![0u8; frame_len(&spec)];
         rasterize(&l, &spec, &mut whole).unwrap();
         assert_eq!(buf, whole);
+    }
+
+    // Derivation: the background is drawn from the static layers of one list. If another draw
+    // shares the cache and leaves the background of a list with another line, a band of this list
+    // copied from it would hold that line; the redraw is whole instead, and its pixels are those
+    // of drawing the list alone. With nothing else drawn on the cache the next change is a band.
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_background_another_draw_replaced_is_not_copied_from_and_the_list_is_drawn_whole() {
+        let (spec, key, mut l) = fixed_world();
+        let b = brightness_new(100).unwrap();
+        let mut scratch = raster_scratch_new(&caps()).unwrap();
+        let mut cache = static_cache_new(&spec).unwrap();
+        let mut inc = incremental_new(&caps(), &spec).unwrap();
+        let mut buf = vec![0u8; frame_len(&spec)];
+        let mut draw = |l: &DisplayList, buf: &mut Vec<u8>, cache: &mut StaticCache| {
+            rasterize_incremental(
+                l,
+                &spec,
+                buf,
+                &mut Caches {
+                    scratch: &mut scratch,
+                    cache,
+                    key: &key,
+                },
+                &mut inc,
+                b,
+            )
+            .unwrap()
+        };
+        assert_eq!(draw(&l, &mut buf, &mut cache), Drawn::Whole);
+        l.texts.colour[1] = 6;
+        assert!(matches!(draw(&l, &mut buf, &mut cache), Drawn::Rows { .. }));
+        // Another list is drawn on the same cache: its static line is the background now.
+        let mut other = l.clone();
+        other.lines.x1[0] = 800;
+        let mut scratch2 = raster_scratch_new(&caps()).unwrap();
+        let mut aside = vec![0u8; frame_len(&spec)];
+        rasterize_cached(&other, &spec, &mut aside, &mut scratch2, &mut cache, &key).unwrap();
+        l.texts.colour[1] = 7;
+        assert_eq!(draw(&l, &mut buf, &mut cache), Drawn::Whole);
+        let mut whole = vec![0u8; frame_len(&spec)];
+        rasterize(&l, &spec, &mut whole).unwrap();
+        assert_eq!(buf, whole);
+        // The whole draw made the background this list's again.
+        l.texts.colour[1] = 4;
+        assert!(matches!(draw(&l, &mut buf, &mut cache), Drawn::Rows { .. }));
     }
 
     // REQ: OA-DSP-142
@@ -2072,12 +2292,12 @@ mod tests {
         let whole = frame_digest(&spec, &buf).unwrap();
         assert!(incremental_hold(&mut inc, Sha256::new()));
         held_before_rows(&mut inc, &spec, &buf, 20, 29);
-        assert_eq!((inc.held[0].lo, inc.held[0].rows), (20, 10));
+        assert_eq!((inc.held[0].top, inc.held[0].rows), (20, 10));
         assert!(inc.held[0].done.is_none());
         assert_eq!(inc.held[0].saved, rows(&buf, 20, 29));
         // The same rows again, and rows inside: nothing more to save.
         held_before_rows(&mut inc, &spec, &buf, 22, 24);
-        assert_eq!((inc.held[0].lo, inc.held[0].rows), (20, 10));
+        assert_eq!((inc.held[0].top, inc.held[0].rows), (20, 10));
         // One more row than the room.
         held_before_rows(&mut inc, &spec, &buf, 25, 32);
         assert!(inc.held[0].done.is_some());
@@ -2090,17 +2310,17 @@ mod tests {
         let mut cur = buf.clone();
         assert!(incremental_hold(&mut inc, Sha256::new()));
         held_before_rows(&mut inc, &spec, &cur, 40, 41);
-        assert_eq!((inc.held[0].lo, inc.held[0].rows), (40, 2));
+        assert_eq!((inc.held[0].top, inc.held[0].rows), (40, 2));
         assert_eq!(inc.held[0].saved, rows(&buf, 40, 41));
         // The band is drawn; the rows of the frame as it was stay saved.
         for y in 40..=41 {
             cur[y * 24..(y + 1) * 24].fill(0x11);
         }
         held_before_rows(&mut inc, &spec, &cur, 46, 47);
-        assert_eq!((inc.held[0].lo, inc.held[0].rows), (40, 8));
+        assert_eq!((inc.held[0].top, inc.held[0].rows), (40, 8));
         assert_eq!(inc.held[0].saved, rows(&buf, 40, 47));
         held_before_rows(&mut inc, &spec, &cur, 38, 38);
-        assert_eq!((inc.held[0].lo, inc.held[0].rows), (38, 10));
+        assert_eq!((inc.held[0].top, inc.held[0].rows), (38, 10));
         assert_eq!(inc.held[0].saved, rows(&buf, 38, 47));
         held_before_rows(&mut inc, &spec, &cur, 30, 30);
         assert!(inc.held[0].done.is_some());
@@ -2119,7 +2339,7 @@ mod tests {
         cur[36 * 24..39 * 24].fill(0x33);
         held_before_rows(&mut inc, &spec, &cur, 44, 45);
         cur[44 * 24..46 * 24].fill(0x44);
-        assert_eq!((inc.held[0].lo, inc.held[0].rows), (36, 10));
+        assert_eq!((inc.held[0].top, inc.held[0].rows), (36, 10));
         incremental_take(&mut inc, &spec, &cur, &mut out);
         assert_eq!(out[0].as_ref().unwrap().as_ref().unwrap(), &whole);
         // A band that starts on the row after the saved rows joins them, one row at a time.
@@ -2128,15 +2348,35 @@ mod tests {
         held_before_rows(&mut inc, &spec, &cur, 40, 41);
         cur[40 * 24..42 * 24].fill(0x55);
         held_before_rows(&mut inc, &spec, &cur, 42, 42);
-        assert_eq!((inc.held[0].lo, inc.held[0].rows), (40, 3));
+        assert_eq!((inc.held[0].top, inc.held[0].rows), (40, 3));
         assert_eq!(inc.held[0].saved, rows(&buf, 40, 42));
         held_before_rows(&mut inc, &spec, &cur, 39, 39);
-        assert_eq!((inc.held[0].lo, inc.held[0].rows), (39, 4));
+        assert_eq!((inc.held[0].top, inc.held[0].rows), (39, 4));
         assert_eq!(inc.held[0].saved, rows(&buf, 39, 42));
         cur[39 * 24..40 * 24].fill(0x66);
         cur[42 * 24..43 * 24].fill(0x66);
         incremental_take(&mut inc, &spec, &cur, &mut out);
         assert_eq!(out[0].as_ref().unwrap().as_ref().unwrap(), &whole);
+        // The room is exact: height / 8 = 10 rows are saved, an 11th row, above or below, hashes.
+        for (first, then) in [
+            ((40, 49), (50, 50)),
+            ((41, 50), (40, 40)),
+            ((40, 49), (45, 49)),
+        ] {
+            assert!(incremental_hold(&mut inc, Sha256::new()));
+            held_before_rows(&mut inc, &spec, &buf, first.0, first.1);
+            assert_eq!(
+                inc.held[0].rows, 10,
+                "{first:?} fills the room and is saved"
+            );
+            assert!(inc.held[0].done.is_none());
+            held_before_rows(&mut inc, &spec, &buf, then.0, then.1);
+            let over = then.0 < first.0 || then.1 > first.1;
+            assert_eq!(inc.held[0].done.is_some(), over, "{first:?} then {then:?}");
+            assert_eq!(inc.held[0].rows, if over { 0 } else { 10 });
+            incremental_take(&mut inc, &spec, &buf, &mut out);
+            assert_eq!(out[0].as_ref().unwrap().as_ref().unwrap(), &whole);
+        }
         // A frame already hashed is left alone by later redraws.
         assert!(incremental_hold(&mut inc, Sha256::new()));
         incremental_resolve_held(&mut inc, &spec, &buf);

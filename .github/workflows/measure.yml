@@ -73,7 +73,7 @@ on:
         required: false
         default: 'false'
       response_digests_after:
-        description: With response_limit, leave the commands' frame digests off the response path (measurement only; the evidence holds none)
+        description: With response_limit, take the commands' frame digests after the frame is shown, not before it (the evidence is the same bytes, and each digest settles at the next present)
         required: false
         default: 'false'
       view_ranges:
