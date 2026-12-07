@@ -722,8 +722,11 @@ fn a_console_alert_control_replays_from_the_log_with_its_entry_chain() {
     let _ = std::fs::remove_dir_all(&without_dir);
 }
 
-// The operated console changes the runtime only through its one logged function: outside its tests
-// the source lends the runtime mutably there, twice, and to the display-only entry preview.
+// The operated console changes the runtime only through the input log's functions: outside its tests
+// the source lends the runtime mutably to `apply_at_once` and `apply` (the console's two ways of
+// applying a logged input, each with the unlogged form the replay uses), to the log's own
+// `defer_digests` and `settle` (which take the digests of frames already drawn and change no
+// state), and to the display-only entry preview.
 // REQ: OA-REG-077
 #[test]
 fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
@@ -737,6 +740,10 @@ fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
     assert_eq!(
         lends,
         [
+            "Some(log) => log.apply_at_once(&mut self.runtime, input),",
+            "None => apply_with(&mut self.runtime, &mut self.side, input),",
+            "log.defer_digests(&mut self.runtime, true)?;",
+            "log.settle(&mut self.runtime);",
             "Some(log) => log.apply(&mut self.runtime, input),",
             "None => apply_with(&mut self.runtime, &mut self.side, input),",
             "&mut self.runtime,",
