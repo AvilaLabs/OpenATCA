@@ -741,6 +741,11 @@ FAA value.
 - **OA-DOF-013** An obstacle file is current from its currency date for 56 days. Each cycle compares its
   UTC day with each file; a file not yet in force or past day 56 degrades MSAW as
   `OBSTACLE OUT OF DATE` with the number of such files.
+- **OA-DOF-014** A session reads the obstacle zip the FAA publishes. A DOF zip may hold up to 128 entries and
+  declare up to 256 MiB in all (inclusive), and one entry, `DOF.DAT`, of at most 128 MiB is read; the published
+  national zip of the 27 Sep 2026 cycle (`DOF_260927.zip`) holds 60 entries and declares 172,350,273 bytes, of which
+  `DOF.DAT` is 85,395,330. An archive with more entries or more declared bytes is refused naming the limit, as is one
+  with no `DOF.DAT`. Before this the limits were 32 entries and 128 MiB in all, and the published zip was refused.
 
 ## M5 — Minimum vectoring and IFR altitudes (oa-mva)
 

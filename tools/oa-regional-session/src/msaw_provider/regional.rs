@@ -32,6 +32,13 @@ pub const DEFAULT_MAX_DOF_COMPRESSED_FILE_BYTES: u64 = 128 * 1024 * 1024;
 pub const DEFAULT_MAX_DOF_COMPRESSED_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 pub const DEFAULT_MAX_DOF_DATA_BYTES: u64 = 128 * 1024 * 1024;
 pub const DEFAULT_MAX_DOF_TOTAL_DATA_BYTES: u64 = 128 * 1024 * 1024;
+/// Entries a DOF zip may hold. The FAA's national zip of the 27 Sep 2026 cycle (DOF_260927.zip) holds 60:
+/// the national `DOF.DAT`, one file for each state, territory and country, the change file `CHG.DAT`
+/// and the readme. 128 is a little over twice that.
+pub const DEFAULT_MAX_DOF_ZIP_ENTRIES: usize = 128;
+/// Declared uncompressed bytes of all the entries of a DOF zip. The same zip declares 172,350,273,
+/// of which `DOF.DAT` is 85,395,330; 256 MiB is about one and a half times the whole.
+pub const DEFAULT_MAX_DOF_ZIP_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 pub const DEFAULT_MAX_DOF_RECORDS: usize = 1_000_000;
 pub const DEFAULT_MAX_DOF_COVERAGE_CELLS: u64 = 300_000;
 pub const DEFAULT_MAX_METAR_FILES: usize = 32;
@@ -433,7 +440,20 @@ fn line_count(bytes: &[u8]) -> usize {
     })
 }
 
-fn extract_dof_bounded(
+/// The limits a DOF zip is read under: the entry and total sizes of the published national zip with room
+/// to spare, and the one entry that is read, `DOF.DAT`, held to the data limit.
+pub(super) fn dof_zip_limits(limits: RegionalDataLimits) -> ZipLimits {
+    ZipLimits {
+        max_entries: DEFAULT_MAX_DOF_ZIP_ENTRIES,
+        max_entry_bytes: limits.max_dof_data_bytes,
+        max_total_bytes: DEFAULT_MAX_DOF_ZIP_TOTAL_BYTES,
+        max_ratio: oa_zip::MAX_RATIO,
+        ratio_exempt_bytes: oa_zip::RATIO_EXEMPT_BYTES,
+        max_name_bytes: oa_zip::MAX_NAME_BYTES,
+    }
+}
+
+pub(super) fn extract_dof_bounded(
     path: &Path,
     source: Vec<u8>,
     limits: RegionalDataLimits,
@@ -443,15 +463,7 @@ fn extract_dof_bounded(
         .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
     let source_evidence = evidence(RegionalSourceKind::Dof, path, &source, 0);
     if zip {
-        let zip_limits = ZipLimits {
-            max_entries: 32,
-            max_entry_bytes: limits.max_dof_data_bytes,
-            max_total_bytes: limits.max_dof_data_bytes,
-            max_ratio: oa_zip::MAX_RATIO,
-            ratio_exempt_bytes: oa_zip::RATIO_EXEMPT_BYTES,
-            max_name_bytes: oa_zip::MAX_NAME_BYTES,
-        };
-        let archive = Archive::parse_with_limits(&source, zip_limits)
+        let archive = Archive::parse_with_limits(&source, dof_zip_limits(limits))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let entry = archive
             .entries()

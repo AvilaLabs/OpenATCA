@@ -188,6 +188,7 @@
     "OA-DOF-011",
     "OA-DOF-012",
     "OA-DOF-013",
+    "OA-DOF-014",
     "OA-DSP-001",
     "OA-DSP-002",
     "OA-DSP-003",
@@ -15264,6 +15265,7 @@
         "OA-DOF-011",
         "OA-DOF-012",
         "OA-DOF-013",
+        "OA-DOF-014",
         "OA-J2K-001",
         "OA-J2K-002",
         "OA-J2K-003",
@@ -15741,6 +15743,26 @@
           "requirement_id": "OA-DOF-013",
           "file": "tools/oa-regional-session/src/msaw_bridge.rs",
           "test_name": "an_obstacle_file_is_out_of_date_the_day_after_56_days_and_before_it_is_in_force"
+        },
+        {
+          "requirement_id": "OA-DOF-014",
+          "file": "tools/oa-regional-session/src/msaw_provider/dof_zip_tests.rs",
+          "test_name": "the_limits_of_a_dof_zip_hold_the_published_zip_with_room"
+        },
+        {
+          "requirement_id": "OA-DOF-014",
+          "file": "tools/oa-regional-session/src/msaw_provider/dof_zip_tests.rs",
+          "test_name": "a_dof_zip_may_hold_128_entries_and_not_129"
+        },
+        {
+          "requirement_id": "OA-DOF-014",
+          "file": "tools/oa-regional-session/src/msaw_provider/dof_zip_tests.rs",
+          "test_name": "the_declared_bytes_of_a_dof_zip_may_total_256_mib_and_not_a_byte_more"
+        },
+        {
+          "requirement_id": "OA-DOF-014",
+          "file": "tools/oa-regional-session/src/msaw_provider/dof_zip_tests.rs",
+          "test_name": "a_dof_zip_without_dof_dat_is_refused_by_name"
         },
         {
           "requirement_id": "OA-DOF-013",
@@ -17014,6 +17036,12 @@
       "function": "terrain_obstacle_and_minimum_altitude_data",
       "hazard_id": "HZ-TERRAIN-001",
       "rationale": "An obstacle file out of date would omit obstacles built since, while MSAW read as running."
+    },
+    {
+      "id": "OA-DOF-014",
+      "function": "terrain_obstacle_and_minimum_altitude_data",
+      "hazard_id": "HZ-TERRAIN-001",
+      "rationale": "A limit that refuses the obstacle zip the FAA publishes leaves a facility to load an older or partial obstacle file, or none, while MSAW reads as running."
     },
     {
       "id": "OA-DSP-001",

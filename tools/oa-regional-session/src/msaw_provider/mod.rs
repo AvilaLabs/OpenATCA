@@ -12,3 +12,5 @@ pub mod regional;
 mod chart_load_tests;
 #[cfg(test)]
 mod cifp_load_tests;
+#[cfg(test)]
+mod dof_zip_tests;
