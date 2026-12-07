@@ -222,3 +222,73 @@ fn names_are_cut_one_whole_name_at_a_time_and_never_below_none() {
     assert_eq!(fit(0), "RTE +5");
     assert_eq!(fit_names("RTE", &names[..1], " X", 0), "RTE +1 X");
 }
+
+/// Looks the flight up in a store holding one revision per `(source_ms, message_id, text, lon_e7)`
+/// in the order given; each has the one point `(0, lon_e7)`.
+fn lookup_many(revisions: &[(i64, u64, u8, i32)]) -> (RouteAssoc, Vec<LatLon>) {
+    let v = view();
+    let mut store = route_store_new([0; 32]);
+    for &(source_ms, message_id, text, lon_e7) in revisions {
+        let mut revision = stored_route(&v, source_ms, text, &[(0, lon_e7)]);
+        revision.evidence.message_id = message_id;
+        store.revisions.push(revision);
+    }
+    let mut scratch = Vec::new();
+    let assoc = lookup_route(&store, &v, 100, &mut scratch);
+    (assoc, scratch)
+}
+
+fn at(lon_e7: i32) -> Vec<LatLon> {
+    vec![LatLon::new(0.0, f64::from(lon_e7) / 1e7).unwrap()]
+}
+
+fn route_of(text: u8) -> RouteAssoc {
+    RouteAssoc::Route {
+        version: u64::from_be_bytes([text; 8]),
+    }
+}
+
+// REQ: OA-FLT-062
+// Derivation: the newest route evidence is the later source time, then the higher message id; the
+// order the store holds them in does not matter. A tie on both keeps the first held. The route
+// with lon 1 is the one expected to win each time, the one with lon 2 the one that must lose.
+#[test]
+fn the_newest_route_evidence_wins_whatever_order_the_store_holds_it_in() {
+    const WIN: i32 = 10_000_000;
+    const LOSE: i32 = 20_000_000;
+    let same_text = |first: (i64, u64, i32), second: (i64, u64, i32)| {
+        lookup_many(&[
+            (first.0, first.1, 7, first.2),
+            (second.0, second.1, 7, second.2),
+        ])
+    };
+    let expect = (route_of(7), at(WIN));
+    // Equal source time: the higher message id wins, held first or last; an equal one keeps the first.
+    assert_eq!(same_text((10, 5, WIN), (10, 3, LOSE)), expect);
+    assert_eq!(same_text((10, 3, LOSE), (10, 5, WIN)), expect);
+    assert_eq!(same_text((10, 5, WIN), (10, 5, LOSE)), expect);
+    // A later source time wins over a higher message id of an older one.
+    assert_eq!(same_text((20, 1, WIN), (10, 9, LOSE)), expect);
+    assert_eq!(same_text((10, 9, LOSE), (20, 1, WIN)), expect);
+}
+
+// REQ: OA-FLT-062
+// Derivation: two revisions of the newest source time with different text disagree, so the route
+// is doubtful; the same text, an older source time, or a newer one, does not disagree. Each pair is
+// held both ways round so the older-then-newer and newer-then-older paths are both walked.
+#[test]
+fn only_revisions_of_the_newest_source_time_with_different_text_conflict() {
+    let doubtful = |a: (i64, u64, u8), b: (i64, u64, u8)| {
+        lookup_many(&[(a.0, a.1, a.2, 0), (b.0, b.1, b.2, 0)]).0 == RouteAssoc::Doubtful
+    };
+    // Same source time, different text: a conflict whichever message id is higher.
+    assert!(doubtful((10, 3, 7), (10, 5, 8)));
+    assert!(doubtful((10, 5, 8), (10, 3, 7)));
+    // Same source time and same text: one route, no conflict.
+    assert!(!doubtful((10, 3, 7), (10, 5, 7)));
+    assert!(!doubtful((10, 5, 7), (10, 3, 7)));
+    // Different source times with different text: the newer is the route, nothing disagrees.
+    assert!(!doubtful((10, 3, 7), (20, 3, 8)));
+    assert!(!doubtful((20, 3, 8), (10, 3, 7)));
+    assert_eq!(lookup_many(&[(20, 3, 8, 0), (10, 3, 7, 0)]).0, route_of(8));
+}

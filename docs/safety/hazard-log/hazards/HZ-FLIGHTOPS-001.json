@@ -531,6 +531,31 @@
     },
     {
       "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_conform.rs",
+      "test_name": "the_count_of_refused_long_routes_is_exact_and_counts_only_routes"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_conform.rs",
+      "test_name": "the_changed_list_never_holds_more_than_the_table_cap"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_conform.rs",
+      "test_name": "clearing_forgets_every_track_and_what_the_strip_said"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_conform_seventh_tests.rs",
+      "test_name": "the_newest_route_evidence_wins_whatever_order_the_store_holds_it_in"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
+      "file": "tools/oa-regional-session/src/route_conform_seventh_tests.rs",
+      "test_name": "only_revisions_of_the_newest_source_time_with_different_text_conflict"
+    },
+    {
+      "requirement_id": "OA-FLT-062",
       "file": "tools/oa-regional-session/src/runtime.rs",
       "test_name": "the_lookup_finds_a_route_and_names_every_way_it_does_not"
     },

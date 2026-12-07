@@ -1104,6 +1104,92 @@ mod tests {
         assert!(c.status().changed.is_empty());
         assert_eq!(c.status().lines(80), ["RTE UAL12"]);
     }
+
+    // REQ: OA-FLT-062
+    #[test]
+    fn the_count_of_refused_long_routes_is_exact_and_counts_only_routes() {
+        struct Long(RouteAssoc, usize);
+        impl RouteSource for Long {
+            fn associated(&mut self, _: u32) -> bool {
+                true
+            }
+            fn route(&mut self, _: u32, scratch: &mut Vec<LatLon>) -> RouteAssoc {
+                for _ in 0..self.1 {
+                    scratch.push(LatLon::new(0.0, 0.0).unwrap());
+                }
+                self.0
+            }
+        }
+        let long = RouteAssoc::Route { version: 1 };
+        let mut c = RouteConform::new(setup(), 4).unwrap();
+        assert_eq!(c.refused_too_long(), 0);
+        c.run(&[off(1, 1)], &[], &mut Long(long, MAX_ROUTE_POINTS + 1));
+        assert_eq!(c.refused_too_long(), 1);
+        // A doubtful answer with a long scratch is not a refused route.
+        c.run(
+            &[off(1, 2)],
+            &[],
+            &mut Long(RouteAssoc::Doubtful, MAX_ROUTE_POINTS + 1),
+        );
+        assert_eq!(c.refused_too_long(), 1);
+        c.run(
+            &[off(1, 3), off(2, 3)],
+            &[],
+            &mut Long(long, MAX_ROUTE_POINTS + 1),
+        );
+        assert_eq!(c.refused_too_long(), 3);
+    }
+
+    // REQ: OA-FLT-062
+    // Derivation: two raised alerts whose routes are both amended end on one cutoff, but the
+    // changed list never holds more than the table's cap (1), so the second is not listed.
+    #[test]
+    fn the_changed_list_never_holds_more_than_the_table_cap() {
+        let mut c = RouteConform::new(setup(), 1).unwrap();
+        c.scratch.push(LatLon::new(0.0, 0.0).unwrap());
+        c.scratch.push(LatLon::new(0.0, 1.0).unwrap());
+        c.slots.insert(1, Slot::default());
+        c.slots.insert(2, Slot::default());
+        let v1 = Some(RouteAssoc::Route { version: 1 });
+        for second in 1..=3 {
+            for address in [1, 2] {
+                c.fold(&off(address, second), v1).unwrap();
+            }
+        }
+        assert!(c.slots.values().all(|slot| slot.alert));
+        assert!(c.changed_now.is_empty());
+        let v2 = Some(RouteAssoc::Route { version: 2 });
+        c.fold(&off(1, 4), v2).unwrap();
+        assert_eq!(c.changed_now, [1]);
+        c.fold(&off(2, 4), v2).unwrap();
+        assert_eq!(c.changed_now, [1]);
+        assert!(c.slots.values().all(|slot| !slot.alert));
+    }
+
+    // REQ: OA-FLT-062
+    #[test]
+    fn clearing_forgets_every_track_and_what_the_strip_said() {
+        let mut c = RouteConform::new(setup(), 4).unwrap();
+        let mut source = all(&[7]);
+        let policies = [named(7, b"UAL12\0\0\0")];
+        for second in 1..=3 {
+            c.run(&[off(7, second)], &policies, &mut source);
+        }
+        source.version = 2;
+        c.run(&[off(7, 4)], &policies, &mut source);
+        assert_eq!(c.status().changed, ["UAL12"]);
+        assert_eq!(c.last().judged, 1);
+        c.clear();
+        assert_eq!(*c.status(), RouteStatus::default());
+        assert_eq!(c.last(), CutoffWork::default());
+        assert!(c.slots.is_empty());
+        // The flight is new again: one off-route update on the old route raises nothing.
+        source.version = 1;
+        let marks = c.run(&[off(7, 5)], &policies, &mut source);
+        assert!(marks.is_empty());
+        assert_eq!(c.last().alerts, 0);
+        assert_eq!(c.last().judged, 1);
+    }
 }
 
 #[cfg(test)]
