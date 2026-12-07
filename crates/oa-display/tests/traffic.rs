@@ -3708,6 +3708,31 @@ fn the_radius_cap_mark_is_a_tag_the_shell_sets_and_a_target_cannot_carry() {
     assert_eq!(marked, [false, true, false]);
 }
 
+// REQ: OA-DSP-146
+#[test]
+fn unmarking_clears_only_the_named_flag_and_counts_the_targets_that_had_it() {
+    let mut set = targets_new(8).unwrap();
+    for (addr, flags) in [
+        (0xA1, T_CA_INHIBITED | T_TWO_AIRCRAFT),
+        (0xA2, T_TWO_AIRCRAFT),
+        (0xA3, T_CA_INHIBITED),
+        (0xA4, T_CA_INHIBITED),
+    ] {
+        let mut t = plain(ORD.0, ORD.1);
+        t.addr = addr;
+        t.flags = flags;
+        assert!(targets_push(&mut set, &t).is_ok());
+    }
+    assert_eq!(targets_unmark(&mut set, T_CA_INHIBITED), 3);
+    let flags = targets_columns(&set).flags.to_vec();
+    assert_eq!(flags, [T_TWO_AIRCRAFT, T_TWO_AIRCRAFT, 0, 0]);
+    // Nothing left to clear: nothing counted, nothing changed.
+    assert_eq!(targets_unmark(&mut set, T_CA_INHIBITED), 0);
+    assert_eq!(targets_columns(&set).flags.to_vec(), flags);
+    assert_eq!(targets_unmark(&mut set, T_TWO_AIRCRAFT), 2);
+    assert_eq!(targets_columns(&set).flags.to_vec(), [0, 0, 0, 0]);
+}
+
 /// Draws `ts` through the full-block build and returns the frame's rows and counts.
 fn draw_all(ts: &[Target]) -> (DisplayList, TrafficStats) {
     let mut set = targets_new(ts.len().max(1)).unwrap();

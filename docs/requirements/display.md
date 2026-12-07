@@ -1531,6 +1531,57 @@ frame of their feed has been fed (as the ADS-B table is).
   order, before the line of any later record that is not itself held and before the next frame record. A digest
   that fails is written as the refusal the failure would have been, a frame that is gone as a refusal that says so, and
   a log that closes with a line waiting writes a refusal for it; no line is dropped.
+- **OA-DSP-146** When the regional session finds that tracking has failed, the scope steps down to a raw picture of the
+  latest position reports instead of going blank, says so, and returns to tracks only after tracking has been healthy
+  for a stated number of frames. The signals, thresholds and frame counts are our own choices; no FAA value or rule is
+  claimed.
+  - **Failure.** Decided once per frame, after its events, from what the session already sees. Three signals. (1) The
+    tracker refused at least 5 position reports in the frame and took none (`ALL REPORTS REFUSED`). A refusal here
+    is the tracker failing to take a report it should have (validation, a jump, a numerical failure, a full table, or
+    nothing counted at all). A duplicate, a late report and a report held by the time gate are what a reconnect replay
+    or a clock step looks like: each is counted apart (`duplicates`, `late`, `held`) and counts toward neither signal.
+    (2) The tracker panicked while applying a report in the frame (`TRACKER FAULT`). (3) Reports are
+    still arriving (the newest arrived at most 3 s before the frame time) and the tracker has taken none for 3 s or more:
+    the newest arrival is 3 s or more after the first report that arrived in the first frame, since the tracker last
+    took one, in which it took none (`OUTPUT STALE`). Both clocks are arrival (receipt) times, never a report's own
+    stamp, so a report stamped long before it arrived moves neither. A frame in which the tracker took any report
+    clears the clock, and a report it refuses after one it took in the same frame (a late or duplicate one) starts
+    nothing and does not break the count of healthy frames. A frame with no report at all is a feed outage, which the
+    feed status already reports, and is not a tracking failure. A drill can make the tracker take nothing
+    (`--inject-tracker-failure FROM,TO` on the scale tool); the reports still reach the raw picture. A tracker output
+    that cannot be built stays a refused frame, as before. HOLES, listed in the hazard log as `RAW-FALLBACK-HOLES` for
+    revisit after 0.1.0: upstream, a report rejected at staging never reaches the tracker, so a failure that rejects
+    every report there is not seen as a tracking failure; downstream, tracks the tracker took but could not emit make
+    the frame a refused frame after the decision, so that frame cannot be drawn raw. A drill is a measurement on the
+    scale tool and is not replayable from the input log.
+  - **The picture.** The newest report of each address, kept as it arrives and dropped after 4 s, drawn through the
+    offline raw reducer's own rules applied to the time each report arrived, so a report is drawn when it arrived at
+    most 3 s before the frame (exactly 3 s is drawn) and a feed whose stamps lag its arrivals is not blanked: a plain
+    position symbol, no track number, data block, leader, history, velocity or alert. A report stamped ahead of the
+    frame time, at its source or on arrival, is left out and counted, and sets no time. The banner
+    `TRACKING FAILED - RAW POSITIONS ONLY` and a line `NEWEST REPORT s.t S OLD`, the age of the newest report's own
+    source stamp (or `NO POSITION REPORT RECEIVED`), are drawn below the status header band, so no pixel of that band
+    moves. When the picture could not show some
+    positions, the line adds `n NOT SHOWN`: reports the table refused for room, targets the reducer refused for room,
+    positions not on the globe or that do not project, and addresses with two payloads at their newest time. These
+    never refuse the frame; the reducer's counts for room, age and contradiction are kept in the frame's raw stats.
+    A frame of tracks that lost a target for room is still refused. The notice is also among the frame's warnings. Reserve: two text rows.
+  - **Marks.** Point-out and ownership marks are not drawn in the raw picture, because no track anchors them. The
+    pending point-out list is kept through it and returns with the tracks. The raw frame builds its reducer columns in
+    place, so it allocates nothing once the table has been that large.
+  - **Nets.** The conflict-alert and terrain-alert cycles do not run. Their state-table entries report `Unavailable`
+    with reason `Maintenance` each frame, no alert is shown, and the frame's track, conflict-alert and terrain-alert
+    products read `Withheld(TrackingFailed)` (`TRACKING_FAILED` in the text report). Open alerts are not closed and
+    not shown: every open conflict alert and open terrain warning is counted as withheld in each raw frame, and the first
+    cycle after the return carries on from them with no new onset and no closure.
+  - **Recovery.** The picture ends on the 10th healthy frame in a row, a healthy frame being one in which the tracker
+    took a report and neither signal holds. Any other frame starts the count again. A console that no longer shows
+    surveillance ends the picture at once (cause `MODE CHANGED`).
+  - **Counted and logged.** The session keeps the frames drawn raw, the steps down, the returns, the reports left out
+    for room, the reports the drill refused, and the changes lost to a full log; each change (frame, time, direction,
+    cause) is kept, 64 at most. They are read from the runtime and printed by the scale tool; they are not in the frame,
+    so no recorded frame text moves.
+  - **Reach.** The offline raw fallback (`replay_build_raw`) is unchanged. A frame of tracks is byte for byte as before.
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

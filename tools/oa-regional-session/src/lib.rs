@@ -76,12 +76,14 @@ mod probe_segments;
 pub mod processor_inventory;
 pub mod radar_input;
 pub mod radar_merge;
+pub mod raw_fallback;
 pub mod route;
 pub mod route_conform;
 #[cfg(test)]
 mod route_session_tests;
 pub mod runtime;
 pub mod scale_clip;
+pub mod scale_drill;
 pub mod scale_heap;
 pub mod scale_load;
 #[cfg(test)]

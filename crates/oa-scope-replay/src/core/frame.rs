@@ -409,6 +409,79 @@ pub fn replay_build_raw(
     replay_build_raw_with_after_gap(r, observations, None, as_of_ns, stamp)
 }
 
+/// The text rows [`replay_raw_failure_banner`] draws.
+pub const RAW_FAILURE_BANNER_ROWS: usize = 2;
+/// Pixels between the map area's top edge and the first line of the failure banner.
+const RAW_FAILURE_GAP_PX: i32 = 4;
+
+/// Fills the target set with the bare positions of `observations` as of `as_of_ns`, for a live
+/// session whose tracking has failed: the same freshness, validity and map rules as
+/// [`replay_build_raw`] (it uses the same reducer), but the targets carry no flag, so no tag or
+/// data block text is drawn for them. Draw them with [`replay_build_prepared`] and then
+/// [`replay_raw_failure_banner`].
+pub fn replay_prepare_raw(
+    r: &mut Replay,
+    observations: &RawObservationColumns<'_>,
+    as_of_ns: i64,
+) -> Result<RawStats, ReplayError> {
+    targets_clear(&mut r.set);
+    let stats =
+        raw_targets_at_with_after_gap(observations, None, as_of_ns, &r.view.proj, &mut r.set)?;
+    oa_display::core::traffic::targets_unmark(&mut r.set, oa_display::core::traffic::T_UNCERTAIN);
+    Ok(stats)
+}
+
+/// Draws the two lines of the tracking-failure notice at the top of the map area, in the alert
+/// colour with no background (a position under the text stays visible): `banner`, and under it
+/// `age_line`. Refused, with the list left as it was, when a line does not fit the width.
+pub fn replay_raw_failure_banner(
+    r: &mut Replay,
+    banner: &str,
+    age_line: &str,
+) -> Result<(), ReplayError> {
+    let (width, height) = (r.spec.width, r.spec.height);
+    let fits = |label: &str, size: u8| {
+        let w = i64::from(text_width_units(label.chars().count()))
+            .saturating_mul(i64::from(size))
+            .saturating_add(i64::from(CAP_HEIGHT) - 1)
+            / i64::from(CAP_HEIGHT);
+        w <= i64::from(width)
+    };
+    let size = if fits(banner, RAW_BANNER_SIZE) {
+        RAW_BANNER_SIZE
+    } else {
+        RAW_BANNER_NARROW_SIZE
+    };
+    if !fits(banner, size) || !fits(age_line, RAW_NOTICE_SIZE) {
+        return Err(ReplayError::RawBannerDoesNotFit { width, height });
+    }
+    let x = i32::try_from(width / 2)
+        .unwrap_or(i32::MAX)
+        .saturating_mul(16);
+    let top = i32::try_from(r.view.proj.top_inset)
+        .unwrap_or(i32::MAX)
+        .saturating_add(RAW_FAILURE_GAP_PX);
+    for (text, y, size) in [
+        (banner, top, size),
+        (
+            age_line,
+            top + i32::from(size) + RAW_NOTICE_GAP_PX,
+            RAW_NOTICE_SIZE,
+        ),
+    ] {
+        push_text(
+            &mut r.list,
+            (x, y.saturating_mul(16)),
+            size,
+            ALIGN_CENTRE,
+            palette::ALERT,
+            LAYER_BANNER,
+            text,
+        )?;
+    }
+    Ok(())
+}
+
 /// Raw replay for a shell that has after-gap metadata alongside the stable public columns.
 pub(crate) fn replay_build_raw_with_after_gap(
     r: &mut Replay,

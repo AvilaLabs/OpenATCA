@@ -1182,7 +1182,8 @@
     "OA-SHA-005",
     "OA-DSP-142",
     "OA-NAM-040",
-    "OA-NAM-041"
+    "OA-NAM-041",
+    "OA-DSP-146"
   ],
   "non_safety_requirement_assessments": [
     {
@@ -5085,6 +5086,11 @@
       "id": "NAM-CPL-AIRPORT-MISMATCH-CODE",
       "revisit": true,
       "detail": "A CPL for a held plan, or a MOD, that names other airports than the plan is refused as UnknownPlan with the manual-coordination LRM, because the code table has no entry for a plan identity conflict. Revisit after 0.1.0: carry a specific reason to the sender. Mitigates HZ-FLIGHTDATA-001 when closed."
+    },
+    {
+      "id": "RAW-FALLBACK-HOLES",
+      "revisit": true,
+      "detail": "The raw picture that replaces a blank scope when tracking fails (OA-DSP-146) decides from what the tracker did with the reports offered to it, so two failures go unseen. Upstream: every report rejected at staging (the input check, the sealed-window check or the session's own admission) never reaches the tracker, so no refusal is counted and the scope goes blank as feed status reports, not as a raw picture. Downstream: tracks taken by the tracker but not emitted (a lost-work error building the frame's rows, a full output table) make the frame a refused frame, and the session ends terminally as before; that error comes after the frame's decision, so it cannot yet draw that frame raw. A tracker panic while it applies a report does trip the picture. A drill (--inject-tracker-failure) is a measurement on the scale tool and is not replayable from the input log. Revisit after 0.1.0: count reports refused at staging as offered, and decide the picture after the tracker's advance."
     }
   ],
   "hazards": [
@@ -6719,8 +6725,8 @@
           "requirement_id": "OA-A7-009",
           "file": "tools/oa-regional-session/tests/nam_handoff_adapter.rs",
           "test_name": "a_toc_is_checked_for_time_and_sequence_as_an_aoc_is"
-    },
-    {
+        },
+        {
           "requirement_id": "OA-A7-010",
           "file": "tools/oa-regional-session/tests/nam_pointout_adapter.rs",
           "test_name": "a_poi_opens_the_point_out_and_a_poa_or_a_poj_ends_it_through_the_book"
@@ -14904,7 +14910,8 @@
         "OA-REG-061",
         "OA-TRK-416",
         "OA-TRK-417",
-        "OA-REG-075"
+        "OA-REG-075",
+        "OA-DSP-146"
       ],
       "source_refs": [
         {
@@ -15212,6 +15219,181 @@
           "requirement_id": "OA-REG-075",
           "file": "tools/oa-regional-session/src/surveillance.rs",
           "test_name": "unconfirmed_first_report_expires_counted_and_unshown"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "crates/oa-display/tests/traffic.rs",
+          "test_name": "unmarking_clears_only_the_named_flag_and_counts_the_targets_that_had_it"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "crates/oa-scope-replay/tests/raw_prepare.rs",
+          "test_name": "the_prepared_targets_are_bare_fresh_and_replace_the_last_frame"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "crates/oa-scope-replay/tests/raw_prepare.rs",
+          "test_name": "the_failure_notice_is_two_alert_lines_and_a_line_too_wide_is_refused_whole"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "five_reports_with_none_taken_trip_it_in_that_frame_and_four_do_not"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "it_returns_on_exactly_the_recovery_frame_and_any_bad_frame_restarts_the_count"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_frame_with_no_report_taken_is_not_healthy_and_does_not_count"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_console_that_stops_showing_surveillance_ends_the_picture_and_logs_it"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_stale_output_with_reports_arriving_trips_it_at_exactly_the_limit"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_refused_report_after_accepted_ones_starts_no_stale_clock_and_keeps_the_streak"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "the_stale_output_limits_are_exact_on_both_sides_and_read_arrival_times_only"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_report_stamped_ahead_of_the_frame_is_refused_counted_and_sets_no_time"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "only_refusals_that_are_a_failure_to_take_count_toward_a_failure"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "the_reducer_columns_are_rebuilt_in_place_without_allocating"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "the_first_report_after_a_long_gap_is_not_a_stale_output"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "no_report_arriving_is_an_outage_and_not_a_tracking_failure"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "the_table_keeps_the_newest_report_of_each_address_and_is_bounded"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_report_is_refused_and_counted_only_while_the_drill_is_on_and_is_kept_either_way"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_report_older_than_the_keep_time_is_dropped_and_the_age_line_still_reads_the_newest"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "a_report_a_month_from_the_first_restarts_the_table_and_one_a_day_away_does_not"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/raw_fallback.rs",
+          "test_name": "the_log_is_bounded_and_counts_what_it_cannot_hold"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/scale_drill.rs",
+          "test_name": "the_drill_passes_a_run_that_steps_down_at_once_and_returns_on_the_stated_frame"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/scale_drill.rs",
+          "test_name": "a_second_with_no_report_does_not_count_toward_the_recovery"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/scale_drill.rs",
+          "test_name": "the_drill_fails_a_blank_frame_and_a_raw_frame_without_the_notice"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/scale_drill.rs",
+          "test_name": "the_synthetic_load_steps_down_in_the_first_failed_frame_and_returns_on_the_stated_one"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/scale_drill.rs",
+          "test_name": "the_flag_reads_from_and_to_and_refuses_the_rest"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+          "test_name": "a_late_report_refused_after_accepted_ones_never_trips_or_breaks_the_recovery"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+          "test_name": "the_raw_picture_keeps_a_report_by_arrival_age_and_the_notice_states_its_source_age"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+          "test_name": "a_reconnect_replay_of_seen_reports_is_counted_apart_and_does_not_trip"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+          "test_name": "an_alert_open_at_failure_is_withheld_through_the_raw_picture_and_carries_on_after"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+          "test_name": "a_terrain_warning_open_at_failure_is_counted_as_withheld"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+          "test_name": "the_notice_adds_how_many_positions_are_not_shown"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+          "test_name": "a_full_raw_table_is_counted_in_the_notice_and_does_not_refuse_the_frame"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+          "test_name": "invalid_and_unprojectable_raw_positions_never_reach_the_frame_checks"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+          "test_name": "the_raw_picture_nets_return_an_empty_unavailable_cycle_and_say_so_in_the_state_table"
+        },
+        {
+          "requirement_id": "OA-DSP-146",
+          "file": "tools/oa-regional-session/src/surveillance/tests/raw_fallback_tests.rs",
+          "test_name": "a_raw_frame_withholds_the_products_as_tracking_failed_and_keeps_the_pending_pointouts"
         }
       ],
       "proof_refs": [
@@ -23564,6 +23746,12 @@
       "function": "flight_plan_and_coordination_message_ingestion",
       "hazard_id": "HZ-FLIGHTDATA-001",
       "rationale": "Engineering safety candidate: a CPL or MOD applied to the wrong plan, or one whose route is converted by a second parser or repaired when it does not resolve, could bind a wrong route to a flight, and a route change that leaves the old boundary estimate in place could show a stale crossing. The runtime applies a CPL and a MOD only from session-admitted deliveries, to the plan the supplied full key names, requires a CPL for a held plan and a MOD to name that plan's own airports, passes the route through the one Item 15 resolver, drops the plan's estimate when the route is replaced, and refuses an unresolvable route with a correlated LRM that changes no flight, route or plan state. Tests are synthetic; this does not establish live transport, the data CPL and MOD carry beyond the route, facility qualification, or operational approval."
+    },
+    {
+      "id": "OA-DSP-146",
+      "function": "surveillance_track_state_and_numeric_integrity",
+      "hazard_id": "HZ-SURV-STATE-001",
+      "rationale": "When tracking fails, track availability is silently absent and the scope would go blank. The scope draws the latest raw reports as bare positions under a banner with the age of the newest report, the track nets say they are not running, and tracks return only after 10 healthy frames, so a controller is told of the degraded state and is not shown a conflict-alert picture that is no longer being computed."
     }
   ],
   "unresolved_requirement_assessments": []

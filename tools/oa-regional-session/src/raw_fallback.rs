@@ -1,0 +1,871 @@
+//! The live step-down to a raw picture when tracking fails (OA-DSP-146). Shell, one per session.
+//!
+//! The session keeps the newest position report of each address as it arrives, before and apart
+//! from the tracker. Each frame it decides from what it already sees whether tracking has failed,
+//! and holds that decision until tracking has been healthy for [`RECOVERY_FRAMES`] frames in a
+//! row. The decision is made once per frame, so the frame that trips it is already drawn raw.
+
+use oa_scope_replay::raw::RAW_STALE_CUTOFF_NS;
+
+/// Position reports the tracker refused in one frame, at least which, with none taken, is a
+/// failure. OUR CHOICE: a single refused report is ordinary (a jump, a duplicate); five
+/// in one frame with none taken is not. At the 1 s frame the real hour offers about 1,250 a frame.
+pub(crate) const FAIL_MIN_OFFERED: u32 = 5;
+/// Frames of healthy tracking in a row before the tracks come back. OUR CHOICE: 10 frames, 10 s at
+/// the 1 s cutoff; no standard gives one. A failing frame, and a frame with no report the tracker
+/// took, start the count again.
+pub(crate) const RECOVERY_FRAMES: u32 = 10;
+/// Reports arriving this long, ns, with the tracker taking none of them, is a failure (while the
+/// newest is under that old). The same 3 s as the raw picture's age cutoff.
+pub(crate) const STALE_LIMIT_NS: i64 = RAW_STALE_CUTOFF_NS;
+/// A raw report older than this is dropped from the table, ns: the picture shows nothing past
+/// [`STALE_LIMIT_NS`], so the table holds the live aircraft and not every address of the hour (a
+/// second more than the picture needs).
+const KEEP_NS: i64 = RAW_STALE_CUTOFF_NS + 1_000_000_000;
+/// Half the 32-bit millisecond range of a table entry's time.
+const HALF_RANGE_MS: i64 = 1 << 31;
+/// Changes kept in the log; later ones are counted in `log_overflow`.
+pub(crate) const LOG_CAPACITY: usize = 64;
+
+/// Why the picture changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawFallbackCause {
+    /// At least [`FAIL_MIN_OFFERED`] reports were refused by the tracker in the frame and it took
+    /// none.
+    AllReportsRefused,
+    /// Reports have arrived for [`STALE_LIMIT_NS`] or more with the tracker taking none, and the
+    /// newest is under that old.
+    OutputStale,
+    /// The tracker failed in the frame (a panic while it applied a report), whatever it offered.
+    TrackerFault,
+    /// Tracking was healthy for [`RECOVERY_FRAMES`] frames in a row.
+    Recovered,
+    /// The console stopped showing surveillance while the raw picture was in force.
+    ModeChanged,
+}
+
+/// What the tracker did with one report offered to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Offer {
+    /// It applied, started or restarted a track with the report.
+    Taken,
+    /// It did not take a report it should have: refused by validation, a jump, a numerical failure
+    /// or a full table, or nothing counted at all. The only kind that counts as failure.
+    Refused,
+    /// The same time and sensor as the newest update of the track.
+    Duplicate,
+    /// Older than the track's out-of-order window or ring: a replay of what it has seen.
+    Late,
+    /// Held by the time gate, or dropped as ahead of it: the tracker is waiting, not failing.
+    Held,
+}
+
+/// What the last raw frame left out, as the frame reports it. A7.2: cold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RawFrameStats {
+    /// Reports and positions not drawn that the notice counts: those the table refused for room,
+    /// the reducer's refusals for room, positions not on the globe or that do not project, and
+    /// addresses whose newest time has two payloads. Off-map positions are not among them.
+    pub not_shown: u32,
+    /// Addresses the reducer left out for age (older than 3 s).
+    pub stale: u32,
+    /// Addresses the reducer left out for contradictory payloads at their newest time.
+    pub conflicting: u32,
+    /// Targets the reducer's set refused for room.
+    pub refused_capacity: u32,
+}
+
+/// The columns the reducer reads, rebuilt in place each raw frame: they keep their room from frame
+/// to frame, so a raw frame allocates nothing once the table has been that large. Empty, with no
+/// room, until the first raw frame.
+// A7.2: cold struct, one per session.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RawColumns {
+    pub(crate) t_ns: Vec<i64>,
+    pub(crate) addr: Vec<u32>,
+    pub(crate) lat_e7: Vec<i32>,
+    pub(crate) lon_e7: Vec<i32>,
+    /// Altitude, ground speed and track are not known from a bare report: all unknown.
+    pub(crate) alt_ft: Vec<i32>,
+    pub(crate) unknown_u16: Vec<u16>,
+}
+
+/// One change of picture, as logged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawFallbackChange {
+    pub time_ns: i64,
+    /// The session's frame count when it changed.
+    pub frame: u64,
+    /// True for the step down to the raw picture, false for the return to tracks.
+    pub to_raw: bool,
+    pub cause: RawFallbackCause,
+}
+
+/// The newest report of one address, 16 bytes: the time is in whole milliseconds after the table's
+/// `base_ns`, so the table of a busy hour stays small.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RawObs {
+    addr: u32,
+    t_ms: u32,
+    lat_e7: i32,
+    lon_e7: i32,
+}
+
+/// The raw picture's state: the newest report of each address and the step-down decision.
+// A7.2: cold struct, one per session.
+#[derive(Clone, Debug, Default)]
+pub struct RawFallback {
+    obs: Vec<RawObs>,
+    /// The time the table's `t_ms` counts from; none while the table is empty of any report.
+    base_ns: Option<i64>,
+    capacity: usize,
+    active: bool,
+    streak: u32,
+    frame_refused: u32,
+    frame_accepted: u32,
+    /// The tracker failed while applying a report in this frame.
+    frame_fault: bool,
+    duplicates: u64,
+    late: u64,
+    held: u64,
+    faults: u64,
+    /// The arrival time of the first report, in the first frame since the tracker last took one in
+    /// which it took none; none while it takes them.
+    unaccepted_since_ns: Option<i64>,
+    /// The arrival time of the earliest report of the frame that the tracker did not take.
+    frame_first_unaccepted_ns: Option<i64>,
+    /// The arrival time of the report last noted, for the tracker's answer that follows it.
+    last_report_ns: i64,
+    newest_raw_ns: Option<i64>,
+    /// The newest source stamp of the reports kept, for the age the notice states.
+    newest_source_ns: Option<i64>,
+    /// The frame's time, which no report kept may be ahead of.
+    frame_ns: i64,
+    evaluated_at: Option<i64>,
+    frames_raw: u64,
+    enters: u64,
+    exits: u64,
+    refused_capacity: u64,
+    /// Reports the table refused for room since the frame began.
+    frame_refused_capacity: u32,
+    frame_stats: RawFrameStats,
+    columns: RawColumns,
+    /// Reports stamped ahead of the frame (at their source or on arrival), left out of the picture.
+    refused_future: u64,
+    injected_refusals: u64,
+    inject: bool,
+    log: Vec<RawFallbackChange>,
+    log_overflow: u64,
+    frame_no: u64,
+    /// The block policies of the frame's raw targets (symbol only), kept for the declutter pass.
+    pub(crate) policies: Vec<oa_display::core::traffic::TrafficBlockPolicy>,
+}
+
+impl RawFallback {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            // Reserved but not touched: a page counts once a report lands on it.
+            obs: Vec::with_capacity(capacity),
+            capacity,
+            ..Self::default()
+        }
+    }
+
+    /// Starts the frame at `time_ns`: the per-frame counts are zero.
+    pub(crate) fn begin_frame(&mut self, time_ns: i64) {
+        self.frame_ns = time_ns;
+        self.frame_refused = 0;
+        self.frame_accepted = 0;
+        self.frame_fault = false;
+        self.frame_refused_capacity = 0;
+        self.frame_first_unaccepted_ns = None;
+        self.frame_no = self.frame_no.saturating_add(1);
+    }
+
+    /// Notes a position report, as `(source time, arrival time, latitude, longitude)`, as it
+    /// arrives and before the tracker sees it. Every clock of the failure decision, and the age
+    /// that keeps a report in the picture, is the arrival time, so a report stamped at its source
+    /// long before it arrived moves none of them. A report stamped ahead of the frame, at its
+    /// source or on arrival, is counted and left out: it sets no time and is never drawn. True when the drill makes the tracker refuse it (counted).
+    pub(crate) fn note_report(&mut self, addr: u32, at: (i64, i64, i32, i32)) -> bool {
+        let (source_ns, t_ns, lat_e7, lon_e7) = at;
+        self.last_report_ns = t_ns;
+        if source_ns > self.frame_ns || t_ns > self.frame_ns {
+            self.refused_future += 1;
+        } else {
+            self.newest_source_ns = Some(
+                self.newest_source_ns
+                    .map_or(source_ns, |n| n.max(source_ns)),
+            );
+            self.keep_report(addr, t_ns, lat_e7, lon_e7);
+        }
+        if self.inject {
+            self.injected_refusals += 1;
+        }
+        self.inject
+    }
+
+    fn keep_report(&mut self, addr: u32, t_ns: i64, lat_e7: i32, lon_e7: i32) {
+        self.newest_raw_ns = Some(self.newest_raw_ns.map_or(t_ns, |n| n.max(t_ns)));
+        let Some(t_ms) = self.ms_after_base(t_ns) else {
+            // More than 24.8 days from the first report: start the table again from this one.
+            self.obs.clear();
+            self.base_ns = None;
+            self.keep_report(addr, t_ns, lat_e7, lon_e7);
+            return;
+        };
+        let row = RawObs {
+            addr,
+            t_ms,
+            lat_e7,
+            lon_e7,
+        };
+        match self.obs.binary_search_by_key(&addr, |o| o.addr) {
+            Ok(i) => {
+                if let Some(o) = self.obs.get_mut(i) {
+                    if t_ms >= o.t_ms {
+                        *o = row;
+                    }
+                }
+            }
+            Err(i) => {
+                if self.obs.len() >= self.capacity {
+                    self.refused_capacity += 1;
+                    self.frame_refused_capacity = self.frame_refused_capacity.saturating_add(1);
+                } else {
+                    self.obs.insert(i, row);
+                }
+            }
+        }
+    }
+
+    /// `t_ns` in whole milliseconds after the base. The base is set at the first report, 2^31 ms
+    /// (24.8 days) before it, so a report may be that much earlier or later than the first. None
+    /// when it is further out than that.
+    fn ms_after_base(&mut self, t_ns: i64) -> Option<u32> {
+        let base = *self
+            .base_ns
+            .get_or_insert_with(|| t_ns.saturating_sub(HALF_RANGE_MS * 1_000_000));
+        u32::try_from(t_ns.checked_sub(base)? / 1_000_000).ok()
+    }
+
+    #[cfg(test)]
+    fn row_time_ns(&self, o: &RawObs) -> i64 {
+        self.base_ns
+            .unwrap_or(0)
+            .saturating_add(i64::from(o.t_ms) * 1_000_000)
+    }
+
+    /// Notes what the tracker did with the report just noted. Only a refusal that is the tracker
+    /// failing to take a report it should have taken counts toward a failure; duplicates, late
+    /// reports and time-held reports are counted apart and count toward none.
+    pub(crate) fn note_offered(&mut self, offer: Offer) {
+        match offer {
+            Offer::Taken => self.frame_accepted = self.frame_accepted.saturating_add(1),
+            Offer::Refused => {
+                self.frame_refused = self.frame_refused.saturating_add(1);
+                let at = self.last_report_ns;
+                let first = self.frame_first_unaccepted_ns.map_or(at, |f| f.min(at));
+                self.frame_first_unaccepted_ns = Some(first);
+            }
+            Offer::Duplicate => self.duplicates += 1,
+            Offer::Late => self.late += 1,
+            Offer::Held => self.held += 1,
+        }
+    }
+
+    /// Notes that the tracker failed in this frame (a panic while it applied a report). The frame
+    /// is the raw picture, whatever else it saw.
+    pub(crate) fn note_fault(&mut self) {
+        self.frame_fault = true;
+        self.faults += 1;
+    }
+
+    /// Ends the frame's reports: one the tracker took clears the clock of the stale output, and
+    /// only a frame in which it took none starts it. A late or duplicate report refused after
+    /// accepted ones in the frame therefore starts nothing.
+    fn settle_unaccepted_since(&mut self) {
+        if self.frame_accepted >= 1 {
+            self.unaccepted_since_ns = None;
+        } else if let Some(at) = self.frame_first_unaccepted_ns {
+            self.unaccepted_since_ns.get_or_insert(at);
+        }
+    }
+
+    /// Makes the tracker refuse every report from now on, as a failed tracker would (a drill; the
+    /// reports are still kept for the raw picture).
+    pub(crate) fn set_injected_failure(&mut self, on: bool) {
+        self.inject = on;
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// The frame's decision. Done once per frame time; a second call returns the same answer.
+    pub(crate) fn evaluate(&mut self, time_ns: i64, enabled: bool) -> bool {
+        if self.evaluated_at == Some(time_ns) {
+            return self.active;
+        }
+        self.evaluated_at = Some(time_ns);
+        self.settle_unaccepted_since();
+        if !enabled {
+            if self.active {
+                self.change(time_ns, false, RawFallbackCause::ModeChanged);
+            }
+            self.prune(time_ns);
+            return false;
+        }
+        let cause = self.failure(time_ns);
+        let healthy = cause.is_none() && self.frame_accepted >= 1;
+        if !self.active {
+            if let Some(cause) = cause {
+                self.change(time_ns, true, cause);
+            }
+        } else if healthy {
+            self.streak += 1;
+            if self.streak >= RECOVERY_FRAMES {
+                self.change(time_ns, false, RawFallbackCause::Recovered);
+            }
+        } else {
+            self.streak = 0;
+        }
+        if self.active {
+            self.frames_raw += 1;
+        }
+        self.prune(time_ns);
+        self.active
+    }
+
+    fn failure(&self, time_ns: i64) -> Option<RawFallbackCause> {
+        if self.frame_fault {
+            return Some(RawFallbackCause::TrackerFault);
+        }
+        if self.frame_refused >= FAIL_MIN_OFFERED && self.frame_accepted == 0 {
+            return Some(RawFallbackCause::AllReportsRefused);
+        }
+        let newest = self.newest_raw_ns?;
+        let arriving = time_ns.saturating_sub(newest) <= STALE_LIMIT_NS;
+        let behind = newest.saturating_sub(self.unaccepted_since_ns?);
+        (arriving && behind >= STALE_LIMIT_NS).then_some(RawFallbackCause::OutputStale)
+    }
+
+    fn change(&mut self, time_ns: i64, to_raw: bool, cause: RawFallbackCause) {
+        self.active = to_raw;
+        self.streak = 0;
+        if to_raw {
+            self.enters += 1;
+        } else {
+            self.exits += 1;
+        }
+        if self.log.len() < LOG_CAPACITY {
+            self.log.push(RawFallbackChange {
+                time_ns,
+                frame: self.frame_no,
+                to_raw,
+                cause,
+            });
+        } else {
+            self.log_overflow += 1;
+        }
+    }
+
+    fn prune(&mut self, time_ns: i64) {
+        let base = self.base_ns.unwrap_or(0);
+        self.obs.retain(|o| {
+            let t_ns = base.saturating_add(i64::from(o.t_ms) * 1_000_000);
+            time_ns.saturating_sub(t_ns) <= KEEP_NS
+        });
+    }
+
+    /// The age of the newest report's source stamp at `time_ns`, ns; none before any report.
+    pub(crate) fn newest_age_ns(&self, time_ns: i64) -> Option<i64> {
+        self.newest_source_ns
+            .map(|n| time_ns.saturating_sub(n).max(0))
+    }
+
+    /// Rebuilds the reducer's columns from the kept reports, in address order, in place.
+    pub(crate) fn fill_columns(&mut self) {
+        let base = self.base_ns.unwrap_or(0);
+        let c = &mut self.columns;
+        c.t_ns.clear();
+        c.addr.clear();
+        c.lat_e7.clear();
+        c.lon_e7.clear();
+        for o in &self.obs {
+            c.t_ns
+                .push(base.saturating_add(i64::from(o.t_ms) * 1_000_000));
+            c.addr.push(o.addr);
+            c.lat_e7.push(o.lat_e7);
+            c.lon_e7.push(o.lon_e7);
+        }
+        let n = c.addr.len();
+        c.alt_ft.clear();
+        c.alt_ft.resize(n, oa_display::core::traffic::NO_ALT);
+        c.unknown_u16.clear();
+        c.unknown_u16.resize(n, oa_display::core::traffic::NO_U16);
+    }
+
+    /// The columns [`Self::fill_columns`] built.
+    pub(crate) fn columns(&self) -> oa_scope_replay::raw::RawObservationColumns<'_> {
+        let c = &self.columns;
+        oa_scope_replay::raw::RawObservationColumns {
+            t_ns: &c.t_ns,
+            addr: &c.addr,
+            lat_e7: &c.lat_e7,
+            lon_e7: &c.lon_e7,
+            alt_ft: &c.alt_ft,
+            gs_dkt: &c.unknown_u16,
+            track_ddeg: &c.unknown_u16,
+        }
+    }
+
+    /// The reducer's columns, for the memory account.
+    pub(crate) fn column_vecs(&self) -> &RawColumns {
+        &self.columns
+    }
+
+    /// The kept reports as `(address, time ns, latitude, longitude)`, by address. The time is
+    /// rounded down to the millisecond.
+    #[cfg(test)]
+    pub(crate) fn observations(&self) -> impl Iterator<Item = (u32, i64, i32, i32)> + '_ {
+        self.obs
+            .iter()
+            .map(|o| (o.addr, self.row_time_ns(o), o.lat_e7, o.lon_e7))
+    }
+
+    /// Reports the table refused for room in this frame.
+    pub(crate) fn frame_refused_capacity(&self) -> u32 {
+        self.frame_refused_capacity
+    }
+
+    /// Records what the frame's reducer left out.
+    pub(crate) fn set_frame_stats(&mut self, stats: RawFrameStats) {
+        self.frame_stats = stats;
+    }
+
+    pub(crate) fn rows_for_accounting(&self) -> (&Vec<RawObs>, &Vec<RawFallbackChange>) {
+        (&self.obs, &self.log)
+    }
+
+    /// The counts of the session so far.
+    #[must_use]
+    pub fn counts(&self) -> RawFallbackCounts {
+        RawFallbackCounts {
+            active: self.active,
+            frames_raw: self.frames_raw,
+            enters: self.enters,
+            exits: self.exits,
+            refused_capacity: self.refused_capacity,
+            refused_future: self.refused_future,
+            frame: self.frame_stats,
+            duplicates: self.duplicates,
+            late: self.late,
+            held: self.held,
+            faults: self.faults,
+            injected_refusals: self.injected_refusals,
+            log_overflow: self.log_overflow,
+        }
+    }
+
+    /// The changes so far, oldest first (at most [`LOG_CAPACITY`]).
+    #[must_use]
+    pub fn log(&self) -> &[RawFallbackChange] {
+        &self.log
+    }
+}
+
+/// The raw picture's counts, as a frame carries them. A7.2: cold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RawFallbackCounts {
+    /// The frame was drawn as the raw picture.
+    pub active: bool,
+    /// Frames drawn as the raw picture so far.
+    pub frames_raw: u64,
+    /// Steps down to the raw picture, and returns to tracks.
+    pub enters: u64,
+    pub exits: u64,
+    /// Reports not kept because the table was full.
+    pub refused_capacity: u64,
+    /// Reports stamped ahead of the frame, left out of the picture.
+    pub refused_future: u64,
+    /// What the last raw frame left out.
+    pub frame: RawFrameStats,
+    /// Reports the tracker dropped as duplicates, as late and as held by its time gate: counted
+    /// apart, and none of them is a refusal that counts toward a failure.
+    pub duplicates: u64,
+    pub late: u64,
+    pub held: u64,
+    /// Frames in which the tracker failed (a panic while it applied a report).
+    pub faults: u64,
+    /// Reports the drill made the tracker refuse.
+    pub injected_refusals: u64,
+    /// Changes not in the log because it was full.
+    pub log_overflow: u64,
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use super::*;
+
+    const S: i64 = 1_000_000_000;
+    const MS: i64 = 1_000_000;
+
+    /// One frame at second `t`: `offered` reports, `accepted` of them taken.
+    fn frame(f: &mut RawFallback, t: i64, offered: u32, accepted: u32) -> bool {
+        f.begin_frame(t * S);
+        for k in 0..offered {
+            f.note_report(k + 1, (t * S, t * S, 0, 0));
+            f.note_offered(if k < accepted {
+                Offer::Taken
+            } else {
+                Offer::Refused
+            });
+        }
+        f.evaluate(t * S, true)
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn five_reports_with_none_taken_trip_it_in_that_frame_and_four_do_not() {
+        let mut f = RawFallback::new(100);
+        assert!(!frame(&mut f, 1, 100, 100));
+        assert!(!frame(&mut f, 2, FAIL_MIN_OFFERED - 1, 0));
+        assert!(frame(&mut f, 3, FAIL_MIN_OFFERED, 0));
+        assert_eq!(f.log().len(), 1);
+        assert_eq!(f.log()[0].cause, RawFallbackCause::AllReportsRefused);
+        assert!(f.log()[0].to_raw);
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn it_returns_on_exactly_the_recovery_frame_and_any_bad_frame_restarts_the_count() {
+        let mut f = RawFallback::new(100);
+        assert!(frame(&mut f, 1, 10, 0));
+        // Nine healthy frames: still raw. The tenth: tracks.
+        for t in 2..=10 {
+            assert!(frame(&mut f, t, 10, 10), "frame {t}");
+        }
+        // A failing frame in the run starts it again.
+        assert!(frame(&mut f, 11, 10, 0));
+        for t in 12..=20 {
+            assert!(frame(&mut f, t, 10, 10), "frame {t}");
+        }
+        assert!(!frame(&mut f, 21, 10, 10));
+        let c = f.counts();
+        assert_eq!((c.enters, c.exits), (1, 1));
+        assert_eq!(c.frames_raw, 20);
+        let last = f.log().last().copied().expect("a change");
+        assert_eq!(
+            (last.to_raw, last.cause),
+            (false, RawFallbackCause::Recovered)
+        );
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn a_frame_with_no_report_taken_is_not_healthy_and_does_not_count() {
+        let mut f = RawFallback::new(100);
+        assert!(frame(&mut f, 1, 10, 0));
+        for t in 2..=6 {
+            assert!(frame(&mut f, t, 10, 10));
+        }
+        assert!(frame(&mut f, 7, 0, 0));
+        for t in 8..=16 {
+            assert!(frame(&mut f, t, 10, 10), "frame {t}");
+        }
+        assert!(!frame(&mut f, 17, 10, 10));
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn a_console_that_stops_showing_surveillance_ends_the_picture_and_logs_it() {
+        let mut f = RawFallback::new(100);
+        assert!(frame(&mut f, 1, 10, 0));
+        f.begin_frame(2 * S);
+        assert!(!f.evaluate(2 * S, false));
+        assert!(!f.is_active());
+        let last = f.log().last().copied().expect("a change");
+        assert_eq!(
+            (last.to_raw, last.cause),
+            (false, RawFallbackCause::ModeChanged)
+        );
+        // Disabled and not active: nothing is logged.
+        f.begin_frame(3 * S);
+        assert!(!f.evaluate(3 * S, false));
+        assert_eq!(f.log().len(), 2);
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn a_stale_output_with_reports_arriving_trips_it_at_exactly_the_limit() {
+        let mut f = RawFallback::new(100);
+        f.begin_frame(0);
+        f.note_report(1, (0, 0, 0, 0));
+        f.note_offered(Offer::Taken);
+        assert!(!f.evaluate(0, true));
+        // Reports go on arriving and the tracker takes none: the first not taken is at 1 s.
+        for t in 1..4 {
+            f.begin_frame(t * S);
+            f.note_report(1, (t * S, t * S, 0, 0));
+            f.note_offered(Offer::Refused);
+            assert!(!f.evaluate(t * S, true), "second {t}");
+        }
+        f.begin_frame(4 * S);
+        f.note_report(1, (4 * S, 4 * S, 0, 0));
+        f.note_offered(Offer::Refused);
+        assert!(f.evaluate(4 * S, true));
+        assert_eq!(f.log()[0].cause, RawFallbackCause::OutputStale);
+    }
+
+    // A report refused after accepted ones in the same frame starts no clock, however old its own
+    // stamp, and the frame still counts toward the return.
+    // REQ: OA-DSP-146
+    #[test]
+    fn a_refused_report_after_accepted_ones_starts_no_stale_clock_and_keeps_the_streak() {
+        let mut f = RawFallback::new(100);
+        let mixed = |f: &mut RawFallback, t: i64| {
+            f.begin_frame(t * S);
+            f.note_report(1, (t * S, t * S, 0, 0));
+            f.note_offered(Offer::Taken);
+            f.note_report(2, (t * S, t * S, 0, 0));
+            f.note_offered(Offer::Refused);
+            f.evaluate(t * S, true)
+        };
+        for t in 1..=12 {
+            assert!(!mixed(&mut f, t), "second {t}");
+        }
+        assert!(frame(&mut f, 13, 10, 0));
+        for t in 14..=22 {
+            assert!(mixed(&mut f, t), "second {t}");
+        }
+        assert!(!mixed(&mut f, 23));
+        assert_eq!(f.log().len(), 2);
+    }
+
+    /// A frame at `frame_ns` with one report, `(source, arrival)`, the tracker refused.
+    fn refused_report(f: &mut RawFallback, frame_ns: i64, source_ns: i64, arrival_ns: i64) -> bool {
+        f.begin_frame(frame_ns);
+        f.note_report(1, (source_ns, arrival_ns, 0, 0));
+        f.note_offered(Offer::Refused);
+        f.evaluate(frame_ns, true)
+    }
+
+    // The newest arrival counts as arriving at exactly 3 s before the frame and not 1 ns earlier, and
+    // the tracker has taken none for 3 s from exactly 3 s of arrivals and not 1 ns less. Source
+    // stamps are not read.
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_stale_output_limits_are_exact_on_both_sides_and_read_arrival_times_only() {
+        let trips = |newest: i64, frame: i64, source: i64| {
+            let mut f = RawFallback::new(10);
+            assert!(!refused_report(&mut f, 0, 0, 0));
+            refused_report(&mut f, frame, source, newest)
+        };
+        // Arrived 3 s before the frame, 3 s after the first: both limits met.
+        assert!(trips(3 * S, 6 * S, 3 * S));
+        // The same with a source stamp far behind the arrival: nothing changes.
+        assert!(trips(3 * S, 6 * S, 0));
+        // 1 ns past arriving.
+        assert!(!trips(3 * S, 6 * S + 1, 3 * S));
+        // 1 ns short of 3 s of arrivals.
+        assert!(!trips(3 * S - 1, 6 * S, 3 * S - 1));
+    }
+
+    // A report stamped ahead of the frame, at its source or on arrival, is counted and kept out: it
+    // sets neither the newest time nor a row. One stamped at the frame time is kept.
+    // REQ: OA-DSP-146
+    #[test]
+    fn a_report_stamped_ahead_of_the_frame_is_refused_counted_and_sets_no_time() {
+        let mut f = RawFallback::new(10);
+        f.begin_frame(10 * S);
+        f.note_report(1, (10 * S + 1, 10 * S, 5, 5));
+        f.note_report(2, (10 * S, 10 * S + 1, 6, 6));
+        assert_eq!(f.counts().refused_future, 2);
+        assert_eq!(f.observations().count(), 0);
+        assert_eq!(f.newest_age_ns(10 * S), None);
+        f.note_report(3, (10 * S, 10 * S, 7, 7));
+        assert_eq!(f.counts().refused_future, 2);
+        assert_eq!(f.observations().count(), 1);
+        assert_eq!(f.newest_age_ns(10 * S), Some(0));
+        assert_eq!(f.newest_raw_ns, Some(10 * S));
+    }
+
+    // Only a refusal that is the tracker failing to take a report counts. Five duplicates, late
+    // reports or held reports in a frame, with none taken, trip nothing and start no clock; five
+    // refusals do. Each kind is counted apart. A panic in the tracker trips the frame.
+    // REQ: OA-DSP-146
+    #[test]
+    fn only_refusals_that_are_a_failure_to_take_count_toward_a_failure() {
+        for offer in [Offer::Duplicate, Offer::Late, Offer::Held] {
+            let mut f = RawFallback::new(100);
+            for t in 1..=6 {
+                f.begin_frame(t * S);
+                for k in 0..FAIL_MIN_OFFERED + 1 {
+                    f.note_report(k + 1, (t * S, t * S, 0, 0));
+                    f.note_offered(offer);
+                }
+                assert!(!f.evaluate(t * S, true), "{offer:?} at {t}");
+            }
+            assert!(f.log().is_empty());
+            let c = f.counts();
+            let n = 6 * u64::from(FAIL_MIN_OFFERED + 1);
+            assert_eq!(
+                (c.duplicates, c.late, c.held),
+                match offer {
+                    Offer::Duplicate => (n, 0, 0),
+                    Offer::Late => (0, n, 0),
+                    _ => (0, 0, n),
+                }
+            );
+        }
+        let mut f = RawFallback::new(100);
+        assert!(frame(&mut f, 1, FAIL_MIN_OFFERED, 0));
+        let mut f = RawFallback::new(100);
+        f.begin_frame(S);
+        f.note_fault();
+        assert!(f.evaluate(S, true));
+        assert_eq!(f.log()[0].cause, RawFallbackCause::TrackerFault);
+        assert_eq!(f.counts().faults, 1);
+    }
+
+    // The reducer's columns are rebuilt in place: the same reports give the same columns, and a
+    // second fill reuses the room of the first, so a raw frame allocates nothing after the first.
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_reducer_columns_are_rebuilt_in_place_without_allocating() {
+        let mut f = RawFallback::new(10);
+        f.frame_ns = i64::MAX;
+        f.note_report(7, (S, S, 7, 70));
+        f.note_report(3, (2 * S, 2 * S, 3, 30));
+        f.fill_columns();
+        let c = f.columns();
+        assert_eq!(c.addr, [3, 7]);
+        assert_eq!(c.t_ns, [2 * S, S]);
+        assert_eq!((c.lat_e7, c.lon_e7), (&[3, 7][..], &[30, 70][..]));
+        assert_eq!(c.alt_ft, [oa_display::core::traffic::NO_ALT; 2]);
+        assert_eq!(c.gs_dkt, [oa_display::core::traffic::NO_U16; 2]);
+        let first = f.column_vecs().t_ns.as_ptr();
+        f.fill_columns();
+        assert_eq!(f.column_vecs().t_ns.as_ptr(), first);
+        assert_eq!(f.columns().addr, [3, 7]);
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_first_report_after_a_long_gap_is_not_a_stale_output() {
+        let mut f = RawFallback::new(100);
+        f.begin_frame(0);
+        f.note_report(1, (0, 0, 0, 0));
+        f.note_offered(Offer::Taken);
+        assert!(!f.evaluate(0, true));
+        // 600 s of nothing, then a report the tracker only holds, then one it takes.
+        f.begin_frame(600 * S);
+        f.note_report(2, (600 * S, 600 * S, 0, 0));
+        assert!(!f.evaluate(600 * S, true));
+        f.begin_frame(601 * S);
+        f.note_report(2, (601 * S, 601 * S, 0, 0));
+        f.note_offered(Offer::Taken);
+        assert!(!f.evaluate(601 * S, true));
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn no_report_arriving_is_an_outage_and_not_a_tracking_failure() {
+        let mut f = RawFallback::new(100);
+        assert!(!frame(&mut f, 1, 10, 10));
+        for t in 2..20 {
+            f.begin_frame(t * S);
+            assert!(!f.evaluate(t * S, true), "second {t}");
+        }
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_table_keeps_the_newest_report_of_each_address_and_is_bounded() {
+        let mut f = RawFallback::new(2);
+        f.frame_ns = i64::MAX;
+        f.note_report(5, (10 * MS, 10 * MS, 1, 1));
+        f.note_report(5, (5 * MS, 5 * MS, 2, 2));
+        f.note_report(5, (20 * MS, 20 * MS, 3, 3));
+        f.note_report(7, (MS, MS, 4, 4));
+        f.note_report(9, (MS, MS, 5, 5));
+        let rows: Vec<(u32, i64, i32)> =
+            f.observations().map(|(a, t, lat, _)| (a, t, lat)).collect();
+        assert_eq!(rows, [(5, 20 * MS, 3), (7, MS, 4)]);
+        assert_eq!(f.counts().refused_capacity, 1);
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn a_report_is_refused_and_counted_only_while_the_drill_is_on_and_is_kept_either_way() {
+        let mut f = RawFallback::new(10);
+        f.frame_ns = i64::MAX;
+        assert!(!f.note_report(1, (S, S, 0, 0)));
+        f.set_injected_failure(true);
+        assert!(f.note_report(2, (S, S, 0, 0)));
+        assert!(f.note_report(3, (S, S, 0, 0)));
+        f.set_injected_failure(false);
+        assert!(!f.note_report(4, (S, S, 0, 0)));
+        assert_eq!(f.counts().injected_refusals, 2);
+        assert_eq!(f.observations().count(), 4);
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn a_report_older_than_the_keep_time_is_dropped_and_the_age_line_still_reads_the_newest() {
+        let mut f = RawFallback::new(10);
+        f.begin_frame(KEEP_NS);
+        f.note_report(1, (0, 0, 0, 0));
+        f.note_report(2, (3 * S, 3 * S, 0, 0));
+        f.note_offered(Offer::Taken);
+        f.evaluate(KEEP_NS, true);
+        assert_eq!(f.observations().count(), 2);
+        f.begin_frame(KEEP_NS + 1);
+        f.note_offered(Offer::Taken);
+        f.evaluate(KEEP_NS + 1, true);
+        assert_eq!(f.observations().count(), 1);
+        assert_eq!(f.newest_age_ns(KEEP_NS + 1), Some(KEEP_NS + 1 - 3 * S));
+        assert_eq!(f.newest_age_ns(0), Some(0));
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn a_report_a_month_from_the_first_restarts_the_table_and_one_a_day_away_does_not() {
+        let day = 86_400 * S;
+        let mut f = RawFallback::new(10);
+        f.frame_ns = i64::MAX;
+        f.note_report(1, (100 * day, 100 * day, 1, 1));
+        f.note_report(2, (101 * day, 101 * day, 2, 2));
+        f.note_report(3, (99 * day, 99 * day, 3, 3));
+        assert_eq!(f.observations().count(), 3);
+        f.note_report(4, (131 * day, 131 * day, 4, 4));
+        let rows: Vec<u32> = f.observations().map(|(a, ..)| a).collect();
+        assert_eq!(rows, [4]);
+        let (_, t, _, _) = f.observations().next().unwrap();
+        assert_eq!(t, 131 * day);
+    }
+
+    // REQ: OA-DSP-146
+    #[test]
+    fn the_log_is_bounded_and_counts_what_it_cannot_hold() {
+        let mut f = RawFallback::new(10);
+        let mut t = 1;
+        for _ in 0..(LOG_CAPACITY / 2 + 3) {
+            assert!(frame(&mut f, t, 10, 0));
+            t += 1;
+            for _ in 0..RECOVERY_FRAMES {
+                frame(&mut f, t, 10, 10);
+                t += 1;
+            }
+        }
+        assert_eq!(f.log().len(), LOG_CAPACITY);
+        assert_eq!(f.counts().log_overflow, 6);
+    }
+}

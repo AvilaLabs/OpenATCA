@@ -1,0 +1,408 @@
+//! The raw picture's decision and its products against a real tracker and the session's nets
+//! (OA-DSP-146).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::*;
+
+const A: u32 = 0x123456;
+const FAIL_MIN: u32 = crate::raw_fallback::FAIL_MIN_OFFERED;
+
+fn session() -> Surveillance {
+    surveillance_new(test_model(), test_config(100.0)).expect("session")
+}
+
+/// One frame at second `t`: a report of `A` taken by the tracker, then `extra` further events
+/// (each `(address, source second)`), then the decision and the finish. True when the frame is the
+/// raw picture.
+fn frame(s: &mut Surveillance, t: i64, extra: &[(u32, i64)]) -> bool {
+    let time = t * SECOND_NS;
+    surveillance_begin(s, time).expect("begin");
+    let mut seq = u64::try_from(t).unwrap() * 100;
+    for (address, source) in std::iter::once((A, t)).chain(extra.iter().copied()) {
+        seq += 1;
+        let mut event = position(time, source * SECOND_NS, address, seq);
+        event.identity.flight_gufi = u128::from(address);
+        surveillance_event(s, &event).expect("event");
+    }
+    let raw = surveillance_evaluate_tracking(s, time, true);
+    let reason = raw.then_some(ProductUnavailableReason::TrackingFailed);
+    surveillance_finish_with_visibility(s, None, !raw, reason).expect("finish");
+    raw
+}
+
+// A report the tracker refuses as late, after one it took in the same frame, with a source time
+// 3 s or more behind the newest, starts no stale clock: eight such frames in a row never trip the
+// picture, and the ten frames of the return count through them.
+// REQ: OA-DSP-146
+#[test]
+fn a_late_report_refused_after_accepted_ones_never_trips_or_breaks_the_recovery() {
+    let mut s = session();
+    for t in 100..110 {
+        assert!(!frame(&mut s, t, &[(A, t - 10)]), "frame {t}");
+    }
+    assert_eq!(s.raw.counts().enters, 0);
+    // Tripped by the drill, then the same frames bring the tracks back on the tenth.
+    surveillance_inject_tracker_failure(&mut s, true);
+    let many: Vec<(u32, i64)> = (1..=FAIL_MIN).map(|k| (0x200000 + k, 110)).collect();
+    assert!(frame(&mut s, 110, &many));
+    surveillance_inject_tracker_failure(&mut s, false);
+    for t in 111..120 {
+        assert!(frame(&mut s, t, &[(A, t - 10)]), "frame {t}");
+    }
+    assert!(!frame(&mut s, 120, &[(A, 110)]));
+    let c = s.raw.counts();
+    assert_eq!((c.enters, c.exits), (1, 1));
+}
+
+/// The raw table of a session at frame `frame_ns` holding one report of `A` at the test position,
+/// with the stated source and arrival times, and the targets the picture draws from it.
+fn drawn_after(source_ns: i64, arrival_ns: i64, frame_ns: i64) -> (usize, Option<i64>) {
+    let mut s = session();
+    s.raw.begin_frame(frame_ns);
+    s.raw
+        .note_report(A, (source_ns, arrival_ns, 410_000_000, -870_000_000));
+    prepare_raw_scope(&mut s, frame_ns).expect("prepare");
+    (
+        targets_columns(&s.scope.set).addr.len(),
+        s.raw.newest_age_ns(frame_ns),
+    )
+}
+
+// The picture keeps a report by its age since arrival: one that arrived exactly 3 s before the frame
+// is drawn and one 1 ns older is not, whatever its own stamp says, so a feed whose stamps lag
+// arrival is not blanked. The notice states the newest report's source age.
+// REQ: OA-DSP-146
+#[test]
+fn the_raw_picture_keeps_a_report_by_arrival_age_and_the_notice_states_its_source_age() {
+    let t = 100 * SECOND_NS;
+    assert_eq!(drawn_after(t, t - 3 * SECOND_NS, t).0, 1);
+    assert_eq!(drawn_after(t, t - 3 * SECOND_NS - 1, t).0, 0);
+    // A stamp 20 s behind the arrival: drawn, and the notice says 20.0 s.
+    let (drawn, age) = drawn_after(t - 20 * SECOND_NS, t, t);
+    assert_eq!(drawn, 1);
+    assert_eq!(raw_age_line(age, 0), "NEWEST REPORT 20.0 S OLD");
+}
+
+/// `n` aircraft, each reporting at source second `source` and arriving in the frame at `t`.
+fn reports(s: &mut Surveillance, t: i64, source: i64, n: u32) -> bool {
+    let extra: Vec<(u32, i64)> = (1..n).map(|k| (A + k, source)).collect();
+    frame_with_first(s, t, (A, source), &extra)
+}
+
+fn frame_with_first(s: &mut Surveillance, t: i64, first: (u32, i64), extra: &[(u32, i64)]) -> bool {
+    let time = t * SECOND_NS;
+    surveillance_begin(s, time).expect("begin");
+    let mut seq = u64::try_from(t).unwrap() * 100;
+    for (address, source) in std::iter::once(first).chain(extra.iter().copied()) {
+        seq += 1;
+        let mut event = position(time, source * SECOND_NS, address, seq);
+        event.identity.flight_gufi = u128::from(address);
+        surveillance_event(s, &event).expect("event");
+    }
+    let raw = surveillance_evaluate_tracking(s, time, true);
+    let reason = raw.then_some(ProductUnavailableReason::TrackingFailed);
+    surveillance_finish_with_visibility(s, None, !raw, reason).expect("finish");
+    raw
+}
+
+// A reconnect replays reports the tracker has seen. Six aircraft's reports repeated for five
+// frames in a quiet area are duplicates, and the same six with a source far behind are late; the
+// tracker refuses none for a reason of its own, so neither trips the picture, and each is counted
+// apart.
+// REQ: OA-DSP-146
+#[test]
+fn a_reconnect_replay_of_seen_reports_is_counted_apart_and_does_not_trip() {
+    let mut s = session();
+    assert!(!reports(&mut s, 100, 100, 6));
+    assert!(!reports(&mut s, 101, 101, 6));
+    // The frame at 102 repeats the reports of 101, then of 90.
+    for t in 102..107 {
+        assert!(!reports(&mut s, t, 101, 6), "duplicates at {t}");
+    }
+    for t in 107..112 {
+        assert!(!reports(&mut s, t, 90, 6), "late at {t}");
+    }
+    let c = s.raw.counts();
+    assert_eq!(c.enters, 0);
+    assert!(c.duplicates >= 30, "{c:?}");
+    assert!(c.late >= 30, "{c:?}");
+}
+
+/// One frame of the two aircraft in conflict (same place), the second `t` of the run; `fault`
+/// makes the tracker fail in it.
+fn conflict_frame(s: &mut Surveillance, t: i64, fault: bool) -> (bool, SurveillanceFrame) {
+    let time = t * SECOND_NS;
+    surveillance_begin(s, time).expect("begin");
+    for (k, address) in [A, A + 1].into_iter().enumerate() {
+        let mut event = position(
+            time,
+            time,
+            address,
+            u64::try_from(t).unwrap() * 10 + k as u64,
+        );
+        event.identity.flight_gufi = u128::from(address);
+        surveillance_event(s, &event).expect("event");
+    }
+    if fault {
+        s.raw.note_fault();
+    }
+    let raw = surveillance_evaluate_tracking(s, time, true);
+    let reason = raw.then_some(ProductUnavailableReason::TrackingFailed);
+    let frame = surveillance_finish_with_visibility(s, None, !raw, reason).expect("finish");
+    (raw, frame)
+}
+
+// An alert open when tracking fails is withheld, not lost: every raw frame counts it, it is neither
+// closed nor opened again, and the first cycle after the return to tracks carries on from it with no
+// onset and no closure.
+// REQ: OA-DSP-146
+#[test]
+fn an_alert_open_at_failure_is_withheld_through_the_raw_picture_and_carries_on_after() {
+    let mut s = session();
+    let mut open = None;
+    for t in 1..=6 {
+        let (raw, frame) = conflict_frame(&mut s, t, false);
+        assert!(!raw);
+        open = frame.ca_open.first().copied().or(open);
+    }
+    let open = open.expect("the pair is in conflict before the failure");
+    // The failure frame and nine healthy frames: all raw, the alert counted in each.
+    let (raw, frame) = conflict_frame(&mut s, 7, true);
+    assert!(raw);
+    assert_eq!(frame.withheld_alerts, 1);
+    for t in 8..=16 {
+        let (raw, frame) = conflict_frame(&mut s, t, false);
+        assert!(raw, "frame {t}");
+        assert_eq!(frame.withheld_alerts, 1, "frame {t}");
+        assert!(frame.ca_closed.is_empty());
+        let held = oa_ca::ca_open(&s.ca);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].start_ns, open.start_ns);
+    }
+    let (raw, frame) = conflict_frame(&mut s, 17, false);
+    assert!(!raw);
+    assert_eq!(frame.withheld_alerts, 0);
+    assert!(frame.ca_closed.is_empty(), "{:?}", frame.ca_closed);
+    assert_eq!(frame.ca_open.len(), 1);
+    assert_eq!(frame.ca_open[0].start_ns, open.start_ns);
+    assert_eq!(frame.ca_open[0].end_ns, 17 * SECOND_NS);
+    assert!(frame.ca_open[0].ticks_conflict > open.ticks_conflict);
+}
+
+// A terrain warning open when tracking fails is counted as withheld in the raw frame, and is still
+// open in the service, not closed by the failure.
+// REQ: OA-DSP-146
+#[test]
+fn a_terrain_warning_open_at_failure_is_counted_as_withheld() {
+    let mut s = loss_session(8);
+    let step_frame = |s: &mut Surveillance, step: i64, fault: bool| {
+        let time = step * SECOND_NS;
+        surveillance_begin(s, time).expect("begin");
+        let mut event = position_with(
+            time,
+            0x0010_0001,
+            u64::try_from(step).unwrap(),
+            -870_000_000,
+            0,
+            Some(1_500 - 10 * i32::try_from(step).unwrap()),
+        );
+        if let EventKind::Position {
+            vertical_rate_fpm, ..
+        } = &mut event.kind
+        {
+            *vertical_rate_fpm = Some(-600);
+        }
+        surveillance_event(s, &event).expect("event");
+        if fault {
+            s.raw.note_fault();
+        }
+        let raw = surveillance_evaluate_tracking(s, time, true);
+        let reason = raw.then_some(ProductUnavailableReason::TrackingFailed);
+        let frame = surveillance_finish_with_visibility(s, None, !raw, reason).expect("finish");
+        (raw, frame)
+    };
+    let mut step = 1;
+    loop {
+        let (_, frame) = step_frame(&mut s, step, false);
+        if frame.msaw.as_ref().is_some_and(|m| !m.open.is_empty()) {
+            break;
+        }
+        step += 1;
+        assert!(step < 60, "a warning opens");
+    }
+    let (raw, frame) = step_frame(&mut s, step + 1, true);
+    assert!(raw);
+    assert_eq!(frame.withheld_msaw_records, 1);
+    assert_eq!(frame.withheld_alerts, 1);
+    let (raw, frame) = step_frame(&mut s, step + 2, false);
+    assert!(raw);
+    assert_eq!(frame.withheld_msaw_records, 1);
+}
+
+/// A raw frame at second `t` whose table is given directly, `(address, latitude, longitude)`, each
+/// arriving at the frame time. The stats of the frame, or the refusal of the frame.
+fn raw_frame_of(
+    s: &mut Surveillance,
+    t: i64,
+    reports: &[(u32, i32, i32)],
+) -> Result<crate::raw_fallback::RawFrameStats, String> {
+    let time = t * SECOND_NS;
+    surveillance_begin(s, time)?;
+    for &(address, lat, lon) in reports {
+        s.raw.note_report(address, (time, time, lat, lon));
+    }
+    s.raw.note_fault();
+    assert!(surveillance_evaluate_tracking(s, time, true));
+    surveillance_finish_with_visibility(
+        s,
+        None,
+        false,
+        Some(ProductUnavailableReason::TrackingFailed),
+    )?;
+    Ok(s.raw.counts().frame)
+}
+
+// The notice says how many positions it could not show, and nothing when none.
+// REQ: OA-DSP-146
+#[test]
+fn the_notice_adds_how_many_positions_are_not_shown() {
+    assert_eq!(
+        raw_age_line(Some(1_500_000_000), 0),
+        "NEWEST REPORT 1.5 S OLD"
+    );
+    assert_eq!(
+        raw_age_line(Some(1_500_000_000), 12),
+        "NEWEST REPORT 1.5 S OLD  12 NOT SHOWN"
+    );
+    assert_eq!(
+        raw_age_line(None, 1),
+        "NO POSITION REPORT RECEIVED  1 NOT SHOWN"
+    );
+}
+
+// A table that is full refuses the addresses it has no room for, counts them, and the frame is still
+// drawn: the count reaches the notice and the frame's stats, and the frame is not a refused one.
+// REQ: OA-DSP-146
+#[test]
+fn a_full_raw_table_is_counted_in_the_notice_and_does_not_refuse_the_frame() {
+    let mut s = session();
+    s.raw = crate::raw_fallback::RawFallback::new(2);
+    let reports: Vec<(u32, i32, i32)> =
+        (0..5).map(|k| (A + k, 410_000_000, -870_000_000)).collect();
+    let stats = raw_frame_of(&mut s, 10, &reports).expect("the frame is drawn");
+    assert_eq!(stats.not_shown, 3);
+    assert_eq!(targets_columns(&s.scope.set).addr.len(), 2);
+    let notice = (0..s.scope.list.texts.x.len())
+        .map(|row| text_at(&s.scope.list, row))
+        .find(|text| text.starts_with("NEWEST REPORT"))
+        .expect("the age line");
+    assert!(notice.ends_with("3 NOT SHOWN"), "{notice}");
+}
+
+// A position that is not on the globe, or that does not project, in the raw table cannot reach the
+// frame's checks: the frame is drawn, the position is counted as not shown, and the targets are the
+// good ones. A frame of tracks that lost a target for room is still refused.
+// REQ: OA-DSP-146
+#[test]
+fn invalid_and_unprojectable_raw_positions_never_reach_the_frame_checks() {
+    let mut s = session();
+    let stats = raw_frame_of(
+        &mut s,
+        10,
+        &[
+            (A, 410_000_000, -870_000_000),
+            (A + 1, 950_000_000, 0),
+            (A + 2, 0, 1_900_000_000),
+            (A + 3, 899_999_999, 0),
+        ],
+    )
+    .expect("the frame is drawn");
+    assert!(stats.not_shown >= 2, "{stats:?}");
+    assert_eq!(targets_columns(&s.scope.set).addr.first().copied(), Some(A));
+    let mut info = oa_scope_replay::frame::FrameInfo {
+        scene: Default::default(),
+        traffic: Default::default(),
+        convert: Default::default(),
+        refused: 0,
+        malformed: 0,
+        stamp_clipped: false,
+        ownership_clipped: false,
+        safety_stats: Some(Default::default()),
+        coast: Default::default(),
+    };
+    assert!(checked_scope_info(&info, false).is_ok());
+    info.refused = 1;
+    assert!(checked_scope_info(&info, false).is_err());
+    assert!(checked_scope_info(&info, true).is_ok());
+    info.convert.invalid_position = 1;
+    assert!(checked_scope_info(&info, true).is_err());
+}
+
+// The nets do not run in the raw picture: the cycle it returns is empty and Unavailable for
+// maintenance, and the state table says the same for the conflict-alert net, each frame.
+// REQ: OA-DSP-146
+#[test]
+fn the_raw_picture_nets_return_an_empty_unavailable_cycle_and_say_so_in_the_state_table() {
+    let mut s = session();
+    let cycle = raw_picture_nets(&mut s, 5 * SECOND_NS).expect("nets");
+    assert_eq!(
+        cycle.report,
+        NetReport::Unavailable {
+            reason: Reason::Maintenance
+        }
+    );
+    assert_eq!(cycle.stats, oa_ca::CycleStats::default());
+    assert_eq!((cycle.work_short, cycle.input_short), (0, 0));
+    let status =
+        oa_safety::net::net_status(&s.states, &s.inhibits, NetId::ConflictAlert, 5 * SECOND_NS);
+    assert_eq!(
+        status.state,
+        oa_safety::net::NetState::Unavailable {
+            reason: Reason::Maintenance
+        }
+    );
+    // With a terrain-warning service both nets say it.
+    let mut with_msaw = loss_session(8);
+    raw_picture_nets(&mut with_msaw, 5 * SECOND_NS).expect("nets");
+    for net in [NetId::ConflictAlert, NetId::Msaw] {
+        let state =
+            oa_safety::net::net_status(&with_msaw.states, &with_msaw.inhibits, net, 5 * SECOND_NS)
+                .state;
+        assert_eq!(
+            state,
+            oa_safety::net::NetState::Unavailable {
+                reason: Reason::Maintenance
+            },
+            "{net:?}"
+        );
+    }
+}
+
+// A raw frame reads `Withheld(TrackingFailed)` for the tracks and the conflict-alert product and no
+// pending point-out is lost to it; a frame of tracks reads `Available` again.
+// REQ: OA-DSP-146
+#[test]
+fn a_raw_frame_withholds_the_products_as_tracking_failed_and_keeps_the_pending_pointouts() {
+    let mut s = session();
+    let pending = vec![crate::commands::PendingPointOut {
+        address: A,
+        from: *b"SECTOR1\0",
+        to: *b"SECTOR2\0",
+    }];
+    set_pointout_pending(&mut s, pending.clone());
+    let (raw, frame) = conflict_frame(&mut s, 1, true);
+    assert!(raw);
+    let withheld = ProductAvailability::Withheld(ProductUnavailableReason::TrackingFailed);
+    assert_eq!(frame.track_product, withheld);
+    assert_eq!(frame.ca_product, withheld);
+    assert_eq!(s.pointout_pending, pending);
+    for t in 2..=10 {
+        let (raw, _) = conflict_frame(&mut s, t, false);
+        assert!(raw);
+        assert_eq!(s.pointout_pending, pending);
+    }
+    let (raw, frame) = conflict_frame(&mut s, 11, false);
+    assert!(!raw);
+    assert_eq!(frame.track_product, ProductAvailability::Available);
+    assert_eq!(s.pointout_pending, pending);
+}

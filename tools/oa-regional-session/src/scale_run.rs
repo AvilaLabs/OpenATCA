@@ -447,7 +447,7 @@ pub fn new_runtime_with_ca_preset(
     Ok(runtime)
 }
 
-fn start(
+pub(crate) fn start(
     config: &RunConfig,
     profile: RegionalRunProfile,
 ) -> Result<(ScaleLoad, RegionalRuntime), String> {

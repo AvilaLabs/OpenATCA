@@ -266,6 +266,11 @@ pub(crate) fn regional_msaw_fill(service: &RegionalMsaw) -> crate::fill_monitor:
     }
 }
 
+/// The terrain warnings open now.
+pub(crate) fn regional_msaw_open_count(service: &RegionalMsaw) -> usize {
+    oa_msaw::msaw_open_len(&service.state)
+}
+
 pub(crate) fn regional_msaw_alert_limit(service: &RegionalMsaw) -> usize {
     // `max_tracks` is the per-cycle input bound. Previously open alerts may be retained while
     // a lower-address violation enters that bound, so attachment must reserve the actual open

@@ -19,7 +19,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE]]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO]]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -298,6 +298,33 @@ fn phase_line(
     )
 }
 
+/// The drill of the raw picture on the synthetic load (`--inject-tracker-failure` without `--clip`).
+fn run_drill(args: &Args, drill: &oa_regional_session::scale_drill::Drill) -> ExitCode {
+    let variant = args.variants.first().copied().unwrap_or(LoadVariant::Conus);
+    let config = RunConfig {
+        load: LoadSpec {
+            seed: args.seed,
+            aircraft: args.aircraft,
+            variant,
+        },
+        seconds: args.seconds,
+        warmup_s: args.warmup_s,
+        render: args.render,
+        msaw: args.msaw,
+        ca_reference: false,
+    };
+    match oa_regional_session::scale_drill::run_synthetic(&config, drill) {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(text) => {
+            eprint!("{text}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let process_started = std::time::Instant::now();
     let args = match parse_args(std::env::args().skip(1)) {
@@ -363,6 +390,7 @@ fn main() -> ExitCode {
             size: args.clip.size,
             snaps: args.clip.snaps.clone(),
             out: args.clip.out.clone(),
+            drill: args.clip.drill,
             progress: args.progress,
             memory: args.memory,
             heap: args.heap,
@@ -379,6 +407,9 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         };
+    }
+    if let Some(drill) = &args.clip.drill {
+        return run_drill(&args, drill);
     }
     for variant in args.variants {
         let to_run_s = process_started.elapsed().as_secs_f64();
