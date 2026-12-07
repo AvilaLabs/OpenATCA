@@ -1,6 +1,0 @@
-# Summary lines of the scale-memory (head) job of measure.yml run 47729377805, job 146335005687, copied from the job log.
-# Branch train/capacity-check, commit 5eb0a00c9c7d2838ec897a051185de43994f0e4c, 2026-12-07. Synthetic data only: regional-scale-load --variant conus --aircraft 10000 --seconds 600.
-head: peak resident 50868 KiB (49 MiB), wall 0:39.34
-  tracks_not_shown                  min 0  p50 0  p99 0  max 0
-  profile track capacity            12288
-  tracks                            min 10000  p50 10000  p99 10000  max 10000

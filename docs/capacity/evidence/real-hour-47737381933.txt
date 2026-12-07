@@ -1,6 +1,6 @@
-# Summary lines of the real-hour job of measure.yml run 47729377805, job 146335005980, copied from the job log.
-# Branch train/capacity-check, commit 5eb0a00c9c7d2838ec897a051185de43994f0e4c, 2026-12-07. Input: validation/real-hour/PIN, the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC, regional-scale-load --clip --stages.
-real hour: peak resident 52396 KiB (51 MiB), wall 2:05.14
+# Summary lines of the real-hour job of measure.yml run 47737381933, job 146360492777, copied from the job log.
+# Workflow from train/capacity-check; code measured: ref 8745b56e150848aa5d5047d30bb97e73eba1ab14 (main), 2026-12-07. Input: validation/real-hour/PIN, the public adsb.lol hour 2026-11-17 21:00 to 22:00 UTC, regional-scale-load --clip --stages.
+real hour: peak resident 52728 KiB (51 MiB), wall 2:27.78
   profile track capacity            12288
   tracks                            min 5701  p50 7264  p99 7349  max 7378
   tentative tracks                  min 28  p50 50  p99 149  max 1351

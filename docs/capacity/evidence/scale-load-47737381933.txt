@@ -1,0 +1,6 @@
+# Summary lines of the scale-memory (head) job of measure.yml run 47737381933, job 146360493058, copied from the job log.
+# Workflow from train/capacity-check (adds the track-count print); code measured: ref 8745b56e150848aa5d5047d30bb97e73eba1ab14 (main), 2026-12-07. Synthetic data only: regional-scale-load --variant conus --aircraft 10000 --seconds 600.
+head: peak resident 50732 KiB (49 MiB), wall 0:38.62
+  tracks_not_shown                  min 0  p50 0  p99 0  max 0
+  profile track capacity            12288
+  tracks                            min 10000  p50 10000  p99 10000  max 10000
