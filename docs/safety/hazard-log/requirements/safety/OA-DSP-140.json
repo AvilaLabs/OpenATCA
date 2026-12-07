@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-140",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "The count of tracks held at 5 NM, and the 3 NM ring drawn only for an eligible aircraft, tell the controller which separation the alert applies; a count that is wrong, or a ring drawn for an aircraft held at 5 NM, would show 3 NM where the alert uses 5 NM. Both are read from the verdicts the alert's minimum uses."
+}

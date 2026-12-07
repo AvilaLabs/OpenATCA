@@ -239,6 +239,42 @@ fn range_bearing_halo_and_separation_draw_with_their_readouts() {
     }
 }
 
+// REQ: OA-DSP-140
+#[test]
+fn a_single_ring_is_drawn_without_entering_a_tool_and_only_for_a_displayed_target() {
+    let (a, b) = pair();
+    let set = set_of(&[a, b]);
+    let p = proj();
+    let caps = caps_add(
+        &traffic_caps(targets_capacity(&set), &DEFAULT_STYLE).unwrap(),
+        &ctl_caps(),
+    )
+    .unwrap();
+    let mut l = list_new(caps).unwrap();
+    build_traffic(&mut l, &p, &wgs84(), &set, &DEFAULT_STYLE).unwrap();
+    let before = l.circles.x.len();
+    let cols = targets_columns(&set);
+    // A target that is not on the scope draws nothing.
+    assert!(!append_halo(&mut l, &p, &cols, 0xC3, 30).unwrap());
+    assert_eq!(l.circles.x.len(), before);
+    // A displayed one gets the 3 NM ring the halo tool would draw, in the tool layer.
+    assert!(append_halo(&mut l, &p, &cols, 0xA1, 30).unwrap());
+    assert_eq!(l.circles.x.len(), before + 1);
+    let i = before;
+    assert_eq!(l.circles.layer[i], LAYER_CTL);
+    assert_eq!(l.circles.colour[i], pal::TARGET);
+    let mut t = CtlTools::default();
+    ctl_apply(&mut t, CtlCommand::Halo(0xA1, 30)).unwrap();
+    let (tool, _) = frame(&set, &t);
+    let j = (0..tool.circles.x.len())
+        .find(|&k| tool.circles.layer[k] == LAYER_CTL)
+        .unwrap();
+    assert_eq!(
+        (l.circles.x[i], l.circles.y[i], l.circles.r[i]),
+        (tool.circles.x[j], tool.circles.y[j], tool.circles.r[j])
+    );
+}
+
 // REQ: OA-DSP-115
 #[test]
 fn the_tools_follow_the_targets_and_a_missing_target_is_counted() {

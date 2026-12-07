@@ -20,6 +20,14 @@ pub const F_IDENTITY_UNCONFIRMED: u8 = 8;
 /// row's 95 % radius was not usable or was above the cap and was held to it (OA-CA-004). A bit the
 /// shell sets on a row is cleared when the row is loaded.
 pub const F_R95_CLAMPED: u8 = 16;
+/// [`CaTrack::flags`]: the track is not eligible for 3 NM separation (OA-CA-070). Set by the shell
+/// from its own record of the track's radar; it only ever raises a pair's horizontal minimum, and
+/// only inside a volume whose minimum is [`THREE_NM_M`].
+pub const F_SEP_INELIGIBLE: u8 = 32;
+/// 3 nautical miles, metres: a volume whose horizontal minimum is this is a 3 NM separation area.
+pub const THREE_NM_M: f64 = 5556.0;
+/// 5 nautical miles, metres: the minimum of a pair in a 3 NM area with a track not eligible.
+pub const FIVE_NM_M: f64 = 9260.0;
 
 /// [`CaTrack::ground`]: the tracker does not say.
 pub const GROUND_UNKNOWN: u8 = 0;

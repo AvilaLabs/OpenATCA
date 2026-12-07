@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "SEP-ADSB-ONLY-HELD-AT-5NM",
+  "revisit": true,
+  "detail": "A track with no radar plot (ADS-B only or WAM) is held at 5 NM inside a 3 NM area and counted ISR, because the public sources give no condition for 3 NM on ADS-B. The session has no radar fusion yet, so every track is held at 5 NM there unless a radar plot with its address was admitted. Revisit after 0.1.0 when a source states the condition. Mitigates HZ-CA-001 (a later alert than 3 NM would give is not possible; extra alerts are)."
+}

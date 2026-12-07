@@ -905,6 +905,7 @@ fn the_ghost_text_gives_way_to_every_other_part_of_the_row() {
     let row = |max: usize| {
         fit_row(
             &RowParts {
+                isr: None,
                 lead: Vec::new(),
                 alt: &alt,
                 route: &route,
@@ -929,6 +930,7 @@ fn the_ghost_text_gives_way_to_every_other_part_of_the_row() {
     let alone = |max: usize| {
         fit_row(
             &RowParts {
+                isr: None,
                 lead: Vec::new(),
                 alt: &[],
                 route: &RouteStatus::default(),

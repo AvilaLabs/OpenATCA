@@ -1582,6 +1582,24 @@ frame of their feed has been fed (as the ADS-B table is).
     cause) is kept, 64 at most. They are read from the runtime and printed by the scale tool; they are not in the frame,
     so no recorded frame text moves.
   - **Reach.** The offline raw fallback (`replay_build_raw`) is unchanged. A frame of tracks is byte for byte as before.
+
+- **OA-DSP-140** The number of tracks not eligible for 3 NM separation inside a 3 NM area (OA-CA-070) is shown as `ISR n` on
+  the status strip's track-loss row, after the stop lines (INPUT LOG STOPPED, ALERT END NOT AUDITED) and before every other notice (route, ALT, hold, CRDA, codes), never dropped or cut (the other notices give way, last first), and the selected aircraft has a 3 NM ring only where 3 NM separation applies to it: inside a
+  3 NM area and eligible. The ring is the controller's halo tool at 3.0 NM, drawn without entering a tool; an aircraft marked ISR
+  has none, and the controller's own halo can still be requested for any aircraft. The glyph, the colour and the place are our
+  own, labelled as ours; no FAA display specification of ISR was found beyond the data block text.
+  - **Source.** FAA JO 7110.65BB para 5-5-4 (STARS Fusion: fusion target symbol 3 miles; ISR displayed in the data block 5
+    miles; the note that an unexpected ISR requires the controller to move from 3 to 5 miles or other approved separation
+    as soon as feasible, and that a stabilised approach may be allowed to land) and para 5-5-7 (ISR is displayed in
+    Fusion); JO 7210.3EE para 3-6-4 (ISR is required outside the range for PAM or normal use of certified tower radar
+    displays). ERAM's 3 NM target symbol is the symbol of the 3 NM condition of 5-5-4. What in STARS sets ISR is not in
+    these pages; the rule here is OA-CA-070's.
+  - **Our own choice.** The sources put ISR in the data block. All sixteen bits of a target's flags are in use, so a tag on the
+    block needs a wider flag, which changes the target wire format and the frame digests: that is a pin decision for the owner. Until then the count is on the strip.
+  - **Not done.** The per-aircraft `ISR` tag in the data block; a tone or a message when ISR newly appears; the equipment's own
+    ISR trigger; the ERAM 3 NM target symbol's shape; a request command for the 3 NM ring beyond the halo tool. Each is a hole
+    to revisit.
+
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.
 - **OA-UI-003** Target-view operations refuse more than 4,096 rows before scanning.

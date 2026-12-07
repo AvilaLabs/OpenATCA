@@ -2,7 +2,7 @@
 //! route line (`RTE`) or the holds notice (OA-DSP-118, OA-DSP-125, OA-DSP-126). One rule fits them
 //! all; a row with none of them is not made here. Display only. Class: shell.
 //!
-//! The parts are, in order: the log lines, `ALT`, `RTE`, the holds notice, the route lines that
+//! The parts are, in order: the log lines, the ISR count, `ALT`, `RTE`, the holds notice, the route lines that
 //! may give way (`RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`), then the other notices in
 //! their order. The log lines, the lost-alert line, `ALT`, `RTE` and the holds notice are never
 //! dropped. The row is fitted by the first step that makes it fit:
@@ -17,8 +17,8 @@
 use crate::route_conform::{names_line, RouteStatus, NAMES_SHOWN};
 
 /// One text of the row and whether it may be dropped.
-struct Part {
-    text: String,
+struct Part<'a> {
+    text: std::borrow::Cow<'a, str>,
     keep: bool,
 }
 
@@ -26,6 +26,8 @@ struct Part {
 pub(crate) struct RowParts<'a> {
     /// The log-stopped and alert-end-not-audited lines.
     pub lead: Vec<String>,
+    /// The ISR count (OA-DSP-140): directly after the lead lines, never dropped or cut by the fit.
+    pub isr: Option<&'a str>,
     /// The aircraft with a level bust alert, in order.
     pub alt: &'a [String],
     /// The route conformance status.
@@ -52,7 +54,7 @@ pub(crate) fn fit_row(parts: &RowParts<'_>, max: usize) -> String {
             .iter()
             .zip(kept)
             .filter(|(_, keep)| **keep)
-            .map(|(part, _)| part.text.as_str())
+            .map(|(part, _)| part.text.as_ref())
             .collect();
         let more = format!("+{dropped} MORE NOTICES");
         if dropped > 0 {
@@ -101,6 +103,7 @@ fn last_resort(parts: &RowParts<'_>, dropped: usize) -> String {
         .filter(|(_, keep)| *keep)
         .map(|(text, _)| text.clone())
         .collect();
+    out.extend(parts.isr.map(str::to_owned));
     if !parts.alt.is_empty() {
         out.push(names_line("ALT", parts.alt, 0, ""));
     }
@@ -116,30 +119,36 @@ fn last_resort(parts: &RowParts<'_>, dropped: usize) -> String {
 }
 
 /// The parts in order, with `alt_shown` and `rte_shown` names on the two lines.
-fn texts(parts: &RowParts<'_>, alt_shown: usize, rte_shown: usize) -> Vec<Part> {
-    let mut out: Vec<Part> = parts
+fn texts<'a>(parts: &'a RowParts<'_>, alt_shown: usize, rte_shown: usize) -> Vec<Part<'a>> {
+    let mut out: Vec<Part<'a>> = parts
         .lead
         .iter()
         .map(|text| Part {
-            text: text.clone(),
+            text: text.as_str().into(),
             keep: true,
         })
         .collect();
+    if let Some(isr) = parts.isr {
+        out.push(Part {
+            text: isr.into(),
+            keep: true,
+        });
+    }
     if !parts.alt.is_empty() {
         out.push(Part {
-            text: names_line("ALT", parts.alt, alt_shown, ""),
+            text: names_line("ALT", parts.alt, alt_shown, "").into(),
             keep: true,
         });
     }
     if !parts.route.raised.is_empty() {
         out.push(Part {
-            text: names_line("RTE", &parts.route.raised, rte_shown, ""),
+            text: names_line("RTE", &parts.route.raised, rte_shown, "").into(),
             keep: true,
         });
     }
     if let Some(hold) = parts.hold {
         out.push(Part {
-            text: hold.to_owned(),
+            text: hold.into(),
             keep: true,
         });
     }
@@ -150,18 +159,19 @@ fn texts(parts: &RowParts<'_>, alt_shown: usize, rte_shown: usize) -> Vec<Part> 
                 &parts.route.changed,
                 parts.route.changed.len().min(NAMES_SHOWN),
                 " ROUTE CHANGED",
-            ),
+            )
+            .into(),
             keep: false,
         });
     }
     if parts.route.put_off > 0 {
         out.push(Part {
-            text: format!("ROUTE CHECK {} PUT OFF", parts.route.put_off),
+            text: format!("ROUTE CHECK {} PUT OFF", parts.route.put_off).into(),
             keep: false,
         });
     }
     out.extend(parts.rest.iter().map(|(text, keep)| Part {
-        text: text.clone(),
+        text: text.as_str().into(),
         keep: *keep,
     }));
     out

@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "SEP-ISR-NOT-IN-DATA-BLOCK",
+  "revisit": true,
+  "detail": "ISR is a count on the status strip, not a tag in the aircraft's data block as the sources describe, because all sixteen flag bits of a target are in use and a wider flag changes the target wire format and the frame digests (a pin decision for the owner). The 3 NM ring is the halo tool for the selected aircraft. Revisit after 0.1.0."
+}

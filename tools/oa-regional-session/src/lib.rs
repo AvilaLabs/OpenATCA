@@ -101,6 +101,7 @@ pub mod sector_console;
 pub mod sectors;
 #[cfg(test)]
 mod sectors_tests;
+pub mod separation_mode;
 pub mod signin;
 #[cfg(test)]
 mod signin_tests;

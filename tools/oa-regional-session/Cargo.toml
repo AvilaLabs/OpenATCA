@@ -36,6 +36,8 @@ oa-scope-replay = { path = "../../crates/oa-scope-replay" }
 oa-airspace = { path = "../../crates/oa-airspace" }
 # Exactly specified rounding before checked fixed-point conversions.
 oa-ieee = { path = "../../crates/oa-ieee" }
+# The geodesic distance of a track from its radar (3 NM separation eligibility, OA-CA-070).
+oa-geo = { path = "../../crates/oa-geo" }
 # Bind inputs, adaptation, source, executable and output evidence to exact bytes.
 oa-sha256 = { path = "../../crates/oa-sha256" }
 oa-sha256-ni = { path = "../../crates/oa-sha256-ni" }
@@ -128,7 +130,5 @@ path = "src/bin/regional-console.rs"
 oa-regional-input = { path = "../oa-regional-input", features = ["test-support"] }
 # The unskipped probe path, the reference the skipping probe is compared with on generated pairs.
 oa-ca = { path = "../../crates/oa-ca", features = ["probe-oracle"] }
-# F1a: construct the WGS84 ellipsoid for the real traffic-renderer declutter regression.
-oa-geo = { path = "../../crates/oa-geo" }
 oa-truth = { path = "../../crates/oa-truth" }
 # F1a: construct a valid in-memory terrain grid for the provider open-table refusal regression.

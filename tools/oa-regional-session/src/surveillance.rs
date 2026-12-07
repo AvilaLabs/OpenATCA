@@ -526,6 +526,10 @@ pub struct Surveillance {
     loss: TrackLossState,
     /// The not-shown count and the lost alerting tracks the current frame's strip carries.
     notice_tracks_not_shown: u32,
+    /// Tracks marked ISR in the last finished frame (OA-DSP-140), drawn on the track-loss row.
+    notice_isr: u32,
+    /// The session's record of radar plots and the 3 NM eligibility verdicts (OA-CA-070).
+    separation: crate::separation_mode::SeparationMode,
     notice_lost_tracks: Vec<LostAlertTrack>,
     /// The refused-input line the current frame's strip carries; none when nothing was refused.
     notice_refused_inputs: Option<String>,
@@ -1049,6 +1053,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             .transpose()?,
         loss: source.loss.clone(),
         notice_tracks_not_shown: source.notice_tracks_not_shown,
+        notice_isr: source.notice_isr,
+        separation: source.separation.checkpoint_clone()?,
         notice_lost_tracks: source.notice_lost_tracks.clone(),
         notice_refused_inputs: source.notice_refused_inputs.clone(),
         notice_log_stopped: source.notice_log_stopped,
@@ -2153,6 +2159,7 @@ impl crate::memory_guard::ReservedTables for Surveillance {
         visit("tracker.log.last_ns", &mut log.last_ns);
         visit("tracker.log.updates", &mut log.updates);
         visit("tracker.log.reason", &mut log.reason);
+        self.separation.visit_tables(visit);
         visit("alerts.items", &mut self.alerts.items);
         visit("events.items", &mut self.events.items);
         visit("drain.t_ns", &mut self.drain.t_ns);
@@ -2277,6 +2284,8 @@ pub fn surveillance_new_with_profile_and_ca(
         ca_onsets: None,
         loss: TrackLossState::default(),
         notice_tracks_not_shown: 0,
+        notice_isr: 0,
+        separation: crate::separation_mode::SeparationMode::new(&ca_config, profile.max_tracks),
         notice_lost_tracks: Vec::new(),
         notice_refused_inputs: None,
         notice_log_stopped: None,
@@ -3194,6 +3203,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.map_labels_yielded = 0;
     s.data_blocks_not_placed = 0;
     s.notice_tracks_not_shown = 0;
+    s.notice_isr = 0;
     s.notice_lost_tracks.clear();
     s.notice_refused_inputs = None;
     s.notice_log_stopped = None;
@@ -5879,6 +5889,10 @@ fn append_data_block_notice_with(s: &mut Surveillance, unaudited: u64) -> Result
         .ok_or("track-loss notice row is unavailable")?
         .max_chars();
     let status = s.notice_route.clone().unwrap_or_default();
+    // After the stop lines and before every other notice, and never dropped or cut by the row's
+    // fit: a track held at 5 NM must stay on screen.
+    let isr_buf = isr_text(s.notice_isr);
+    let isr = (s.notice_isr > 0).then(|| oa_display::core::text::text_str(&isr_buf));
     // A raised ALT or RTE line or the holds notice: one rule fits the whole row (strip_row.rs).
     let crda_text = s.crda.as_deref().and_then(|crda| crda.notice.as_deref());
     let codes_text = s.notice_codes.as_deref();
@@ -5893,6 +5907,7 @@ fn append_data_block_notice_with(s: &mut Surveillance, unaudited: u64) -> Result
         let text = crate::strip_row::fit_row(
             &crate::strip_row::RowParts {
                 lead,
+                isr,
                 alt: &s.notice_alt,
                 route: &status,
                 hold: s.notice_hold.as_deref(),
@@ -5914,11 +5929,16 @@ fn append_data_block_notice_with(s: &mut Surveillance, unaudited: u64) -> Result
     let lead: usize = lead_lines(s, s.notice_log_stopped, unaudited)
         .iter()
         .map(|line| line.len() + 3)
-        .sum();
+        .sum::<usize>()
+        + isr.map_or(0, |text| text.len() + 3);
     let route = status.lines(max.saturating_sub(lead));
     let routed = !route.is_empty();
     loss.splice(0..0, route);
-    if s.notice_log_stopped.is_some() || unaudited > 0 || pointouts_unrecorded_here(s) > 0 {
+    if s.notice_log_stopped.is_some()
+        || unaudited > 0
+        || pointouts_unrecorded_here(s) > 0
+        || isr.is_some()
+    {
         let text = loss_row_with_lead_lines(s, &loss, s.notice_log_stopped, unaudited, max);
         push_strip_notice(s, StatusStripRow::TrackLoss, &text)?;
     } else if !loss.is_empty() {
@@ -5943,6 +5963,25 @@ pub(crate) fn log_stopped_text(unlogged: u64) -> String {
     format!("INPUT LOG STOPPED {unlogged}")
 }
 
+/// The radius of the selected aircraft's 3 NM ring, tenths of a nautical mile.
+const RING_TENTHS_NM: u16 = 30;
+
+/// The strip line for tracks marked ISR: not eligible for 3 NM separation inside a 3 NM area
+/// (OA-DSP-140), counted to 999999.
+pub(crate) fn isr_text(tracks: u32) -> oa_display::core::text::TextBuf {
+    use oa_display::core::text::{text_new, text_push_char, text_push_dec, text_push_str};
+    let mut b = text_new();
+    text_push_str(&mut b, "ISR ");
+    text_push_dec(&mut b, u64::from(tracks.min(ISR_SHOWN_MAX)), 0);
+    if tracks > ISR_SHOWN_MAX {
+        text_push_char(&mut b, b'+');
+    }
+    b
+}
+
+/// The most the ISR count shows; a larger one reads `999999+`.
+const ISR_SHOWN_MAX: u32 = 999_999;
+
 /// The strip line for pair-end audit records that are not on the chain.
 pub(crate) fn alert_end_not_audited_text(unwritten: u64) -> String {
     format!("ALERT END NOT AUDITED {unwritten}")
@@ -5962,9 +6001,13 @@ fn loss_row_with_lead_lines(
     let lead = lead_lines(s, unlogged, unaudited);
     let keep_first =
         |text: &str| alert_track_lost_text(&s.notice_lost_tracks).as_deref() == Some(text);
+    // The ISR count follows the stop lines and is never dropped or cut before them.
+    let isr_buf = isr_text(s.notice_isr);
+    let isr = (s.notice_isr > 0).then(|| oa_display::core::text::text_str(&isr_buf));
     let mut parts: Vec<&str> = loss.iter().map(String::as_str).collect();
     let joined = |parts: &[&str]| {
         let mut all: Vec<&str> = lead.iter().map(String::as_str).collect();
+        all.extend(isr);
         all.extend_from_slice(parts);
         all.join(" | ")
     };
@@ -5978,6 +6021,7 @@ fn loss_row_with_lead_lines(
     }
     let mut text = joined(&parts);
     if text.len() > max {
+        parts.extend(isr);
         parts.extend(lead.iter().map(String::as_str));
         text = parts.join(" | ");
         text.truncate(max);
@@ -6488,6 +6532,9 @@ pub(crate) fn surveillance_current_warnings(s: &Surveillance) -> Result<Vec<Stri
     }
     let (data_block, loss) = strip_notice_parts(s)?;
     warnings.extend(data_block);
+    if s.notice_isr > 0 {
+        warnings.push(oa_display::core::text::text_str(&isr_text(s.notice_isr)).to_owned());
+    }
     warnings.extend(loss);
     warnings.extend(s.notice_hold.iter().cloned());
     warnings.extend(s.notice_codes.iter().cloned());
@@ -6582,7 +6629,7 @@ fn surveillance_finish_with_policy(
     let prepared = prepare_current_frame_rows(s, time_ns)?;
     let PreparedFrameRows {
         snapshot,
-        ca_rows,
+        mut ca_rows,
         mut tracks,
         mut flags,
         msaw_rows,
@@ -6593,6 +6640,12 @@ fn surveillance_finish_with_policy(
         live_without_row,
         live_now,
     } = prepared;
+    // The 3 NM verdicts: a track in a 3 NM area that is not eligible is marked for conflict alert
+    // and counted for the strip (OA-CA-070, OA-DSP-140).
+    s.separation.classify(&mut ca_rows);
+    if include_surveillance {
+        s.notice_isr = s.separation.isr_tracks();
+    }
     let FrameLoss {
         stats: stats_now,
         delta: stats_delta,
@@ -8689,6 +8742,29 @@ pub(crate) fn surveillance_defer_raster_to_controls(s: &mut Surveillance, defer:
     s.defer_raster_to_controls = defer;
 }
 
+/// Gives the 3 NM mode the radar plots admitted since the last call and each radar's feed state at
+/// `now_ns`; `sites` is read once, with the first call that has any. Not a frame: the next frame's
+/// classification reads it.
+pub(crate) fn surveillance_set_radar(
+    s: &mut Surveillance,
+    sites: Option<&crate::radar_input::RadarSites>,
+    reports: &[crate::radar_input::RadarReport],
+    feeds: &[crate::radar_input::SensorFeed],
+    now_ns: i64,
+) {
+    if let Some(sites) = sites {
+        if !s.separation.has_sites() {
+            s.separation.set_sites(sites);
+        }
+    }
+    s.separation.note(reports, feeds, now_ns);
+}
+
+/// Plots of addresses the 3 NM mode's record had no room for, the session total.
+pub(crate) fn surveillance_radar_unrecorded(s: &Surveillance) -> u64 {
+    s.separation.unrecorded()
+}
+
 pub(crate) fn surveillance_set_probe_banner(
     s: &mut Surveillance,
     banner: oa_display::core::safety::ProbeBanner,
@@ -8726,6 +8802,27 @@ pub(crate) fn surveillance_present_controls_with_final_monitor_budget(
         digest,
         stats.ok_or("final-monitor presentation statistics are unavailable")?,
     ))
+}
+
+/// The 3 NM ring of the selected aircraft, only where 3 NM separation applies to it: inside a 3 NM
+/// area and eligible (OA-DSP-140). An aircraft marked ISR has no ring, the strip says so.
+fn append_selected_ring(
+    s: &mut Surveillance,
+    interaction: &oa_display::interaction::InteractionState,
+) -> Result<(), String> {
+    if let Some(address) = oa_display::core::interaction::selected_address(interaction) {
+        if s.separation.is_eligible(address) {
+            oa_display::core::ctl_tools::append_halo(
+                &mut s.scope.list,
+                &s.scope.view.proj,
+                &targets_columns(&s.scope.set),
+                address,
+                RING_TENTHS_NM,
+            )
+            .map_err(err)?;
+        }
+    }
+    Ok(())
 }
 
 fn surveillance_present_controls_inner(
@@ -8792,6 +8889,7 @@ fn surveillance_present_controls_inner(
         )
         .map_err(err)?;
     }
+    append_selected_ring(s, interaction)?;
     oa_display::core::status_strip::append_regional_operator_rows(
         &mut s.scope.list,
         &status_plan,
@@ -17521,6 +17619,187 @@ mod tests {
         assert_eq!(row(21), "ALERT TRACK LOST UAL1");
     }
 
+    // Derivation: 12 tracks marked ISR are one part, "ISR 12", of the track-loss row, in the alert
+    // colour and in the warnings; the count stops at 999999; a frame with none marked draws no
+    // such part. The order is fixed: the stop lines (INPUT LOG STOPPED, ALERT END NOT AUDITED),
+    // then ISR, then the route, ALT, hold, CRDA and code lines and the rest. Each way the row is
+    // made (plain, with stop lines, with a routed line, with ALT or RTE raised) gives that exact
+    // prefix, also when the row is full and the others give way; the ISR part is never cut.
+    // REQ: OA-DSP-140
+    #[test]
+    fn the_isr_count_follows_the_stop_lines_and_leads_the_rest_on_every_path() {
+        use oa_display::core::text::text_str;
+        assert_eq!(text_str(&isr_text(12)), "ISR 12");
+        assert_eq!(text_str(&isr_text(999_999)), "ISR 999999");
+        assert_eq!(text_str(&isr_text(1_000_000)), "ISR 999999+");
+        assert_eq!(text_str(&isr_text(u32::MAX)), "ISR 999999+");
+        let session = |isr: u32| {
+            let mut s = loss_session(4);
+            loss_frame(&mut s, 1, &[(0, 1)]);
+            s.notice_isr = isr;
+            s.notice_tracks_not_shown = 3;
+            s.notice_lost_tracks = vec![LostAlertTrack {
+                address: 1,
+                label: "UAL1".to_owned(),
+                lost_ns: SECOND_NS,
+            }];
+            s.data_blocks_decluttered = 5;
+            s
+        };
+        let row_of = |s: &Surveillance| {
+            let rows = surveillance_text_rows(s).unwrap();
+            let hits: Vec<String> = rows
+                .iter()
+                .filter(|row| row.text.contains("ISR"))
+                .map(|row| row.text.clone())
+                .collect();
+            assert_eq!(hits.len(), 1, "{hits:?}");
+            hits[0].clone()
+        };
+        let max = {
+            let s = session(0);
+            regional_status_plan_for(&s.sizes)
+                .unwrap()
+                .row(oa_display::core::status_strip::StatusStripRow::TrackLoss)
+                .unwrap()
+                .max_chars()
+        };
+        // None marked: no part. One part alone.
+        let mut s = session(0);
+        append_data_block_notice_with(&mut s, 0).expect("no isr");
+        assert!(surveillance_text_rows(&s)
+            .unwrap()
+            .iter()
+            .all(|row| !row.text.contains("ISR")));
+        let mut s = loss_session(4);
+        loss_frame(&mut s, 1, &[(0, 1)]);
+        s.notice_isr = 12;
+        append_data_block_notice_with(&mut s, 0).expect("fits");
+        assert_eq!(row_of(&s), "ISR 12");
+        assert_eq!(drawn_colour(&s, "ISR 12"), Some(oa_display::palette::ALERT));
+        assert!(surveillance_current_warnings(&s)
+            .unwrap()
+            .iter()
+            .any(|w| w == "ISR 12"));
+        // Plain row with the other notices: ISR first, the others after it.
+        let mut s = session(12);
+        append_data_block_notice_with(&mut s, 0).unwrap();
+        let text = row_of(&s);
+        assert!(
+            text.starts_with("ISR 12 | TRACKS NOT SHOWN 3 | ALERT TRACK LOST UAL1"),
+            "{text}"
+        );
+        // Full: the others give way, the ISR part and the lost alert stay.
+        let mut s = session(999_999);
+        s.notice_refused_inputs = Some("INPUTS REFUSED ".repeat(5));
+        append_data_block_notice_with(&mut s, 0).unwrap();
+        let text = row_of(&s);
+        assert!(text.len() <= max, "{text}");
+        assert!(text.starts_with("ISR 999999 | "), "{text}");
+        // The stop lines, then ISR, with or without a full row.
+        for refused in [None, Some("INPUTS REFUSED ".repeat(5))] {
+            let mut s = session(999_999);
+            s.notice_refused_inputs = refused;
+            s.notice_log_stopped = Some(7);
+            append_data_block_notice_with(&mut s, 2).unwrap();
+            let text = row_of(&s);
+            assert!(
+                text.starts_with("INPUT LOG STOPPED 7 | ALERT END NOT AUDITED 2 | ISR 999999 | "),
+                "{text}"
+            );
+            assert!(text.len() <= max, "{text}");
+            let mut s = session(12);
+            s.notice_log_stopped = Some(7);
+            append_data_block_notice_with(&mut s, 0).unwrap();
+            assert!(row_of(&s).starts_with("INPUT LOG STOPPED 7 | ISR 12 | "));
+        }
+        // The routed path: route lines that may give way never come before ISR.
+        let mut s = session(12);
+        s.notice_route = Some(crate::route_conform::RouteStatus {
+            raised: Vec::new(),
+            changed: vec!["DAL22".to_owned()],
+            put_off: 4,
+        });
+        append_data_block_notice_with(&mut s, 0).unwrap();
+        let text = row_of(&s);
+        assert!(text.starts_with("ISR 12 | "), "{text}");
+        assert!(text.contains("ROUTE CHECK 4 PUT OFF"), "{text}");
+        // ALT or RTE raised (the fitted row) and the holds notice: the stop lines, ISR, then them.
+        let mut s = session(12);
+        s.notice_alt = vec!["UAL1".to_owned(), "DAL22".to_owned()];
+        s.notice_route = Some(crate::route_conform::RouteStatus {
+            raised: vec!["SWA3".to_owned()],
+            changed: Vec::new(),
+            put_off: 0,
+        });
+        s.notice_log_stopped = Some(7);
+        append_data_block_notice_with(&mut s, 0).unwrap();
+        assert!(
+            row_of(&s).starts_with("INPUT LOG STOPPED 7 | ISR 12 | ALT UAL1 DAL22 | RTE +1 | "),
+            "{}",
+            row_of(&s)
+        );
+        let mut s = session(12);
+        s.notice_alt = vec!["UAL1".to_owned()];
+        append_data_block_notice_with(&mut s, 0).unwrap();
+        assert!(
+            row_of(&s).starts_with("ISR 12 | ALT UAL1 | "),
+            "{}",
+            row_of(&s)
+        );
+        // Too full for anything but the parts that stay: the cut falls on the others, not on ISR.
+        let mut s = session(999_999);
+        s.notice_alt = vec!["UAL1".to_owned(); 3];
+        s.notice_refused_inputs = Some("INPUTS REFUSED ".repeat(8));
+        append_data_block_notice_with(&mut s, 0).unwrap();
+        let text = row_of(&s);
+        assert!(text.len() <= max, "{text}");
+        assert!(text.contains("ISR 999999"), "{text}");
+    }
+
+    // A transaction checkpoint of the session carries the radar record with the room it had, the
+    // count of plots it had no room for and the frame's ISR count, and the copy goes on as the
+    // original does.
+    // REQ: OA-CA-070
+    #[test]
+    fn a_checkpoint_of_the_session_carries_the_radar_record() {
+        let mut s = loss_session(4);
+        let plots: Vec<crate::radar_input::RadarReport> = (1..=6)
+            .map(|a| crate::radar_input::RadarReport {
+                address: a,
+                sensor: 0,
+                receipt_ns: 10 * SECOND_NS,
+            })
+            .collect();
+        surveillance_set_radar(&mut s, None, &plots, &[], 10 * SECOND_NS);
+        assert_eq!(surveillance_radar_unrecorded(&s), 2);
+        s.notice_isr = 3;
+        let mut copy = checkpoint_clone(&s).expect("checkpoint");
+        assert_eq!(copy.separation.snapshot(), s.separation.snapshot());
+        assert_eq!(copy.separation.room(), s.separation.room());
+        assert_eq!(surveillance_radar_unrecorded(&copy), 2);
+        assert_eq!(copy.notice_isr, 3);
+        // The same input to both: the same record and the same count.
+        let more = [crate::radar_input::RadarReport {
+            address: 2,
+            sensor: 0,
+            receipt_ns: 11 * SECOND_NS,
+        }];
+        surveillance_set_radar(&mut s, None, &more, &[], 11 * SECOND_NS);
+        surveillance_set_radar(&mut copy, None, &more, &[], 11 * SECOND_NS);
+        assert_eq!(copy.separation.snapshot(), s.separation.snapshot());
+        assert_eq!(copy.separation.room(), s.separation.room());
+        // One frame through classification on both: the same frame, marks, counts and record.
+        let (fa, fb) = (
+            loss_frame(&mut s, 12, &[(0, 1)]),
+            loss_frame(&mut copy, 12, &[(0, 1)]),
+        );
+        assert_eq!(fa.frame_sha256, fb.frame_sha256);
+        assert_eq!(s.separation.isr_tracks(), copy.separation.isr_tracks());
+        assert_eq!(s.separation.snapshot(), copy.separation.snapshot());
+        assert_eq!(s.notice_isr, copy.notice_isr);
+    }
+
     // Derivation: with 2 data blocks not placed, 5 shortened, 3 tracks not shown and one lost
     // alerting track "UAL1", the strip draws the data-block notice (24 characters) on its row and
     // the other three joined by " | " (18 + 3 + 21 + 3 + 25 = 70 characters) once, on the
@@ -20749,6 +21028,7 @@ mod reserved_tables_tests {
             "oa_track::tracker_log_tables_mut(&mut self.tracker)",
             "&mut self.alerts.items",
             "&mut self.events.items",
+            "self.separation.visit_tables(visit)",
         ] {
             assert!(visitor.contains(owner), "{owner} is not visited");
         }

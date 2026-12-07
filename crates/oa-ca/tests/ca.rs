@@ -698,6 +698,119 @@ fn a_three_nautical_mile_aircraft_alert_volume_overrides_the_five_nautical_mile_
     assert_eq!(run(30_000.0), 1, "outside: 7 km is within 5 NM");
 }
 
+// REQ: OA-CA-070
+#[test]
+fn a_track_not_eligible_for_three_miles_raises_a_three_mile_pair_to_five_and_never_lowers() {
+    let mut c = cfg();
+    c.default_volume = vol(5.0 * 1852.0, 1000.0);
+    let three = Volume {
+        area: area_box(),
+        alt_lo_ft: 0,
+        alt_hi_ft: 23_000,
+        h_m: THREE_NM_M,
+        v_ft: 1000.0,
+    };
+    c.volumes[0] = three;
+    c.n_volumes = 1;
+    let (lat, lon) = (415_000_000, -880_000_000);
+    // One definition of the area: the volume holding the point and the altitude has 3 NM.
+    assert!(in_three_nm_area(&c, lat, lon, 10_000.0));
+    assert!(in_three_nm_area(&c, lat, lon, 23_000.0));
+    assert!(!in_three_nm_area(&c, lat, lon, 23_001.0), "above the band");
+    assert!(!in_three_nm_area(&c, 300_000_000, lon, 10_000.0), "outside");
+    // The minimum: raised only in a 3 NM volume and only with an ineligible track.
+    assert_eq!(
+        pair_minima(&c, lat, lon, Some(10_000.0), false),
+        (THREE_NM_M, 1000.0)
+    );
+    assert_eq!(
+        pair_minima(&c, lat, lon, Some(10_000.0), true),
+        (FIVE_NM_M, 1000.0)
+    );
+    // The scan radius covers the raised minimum.
+    assert_eq!(volume_maxima(&c).0, FIVE_NM_M);
+    // A volume of any other minimum is untouched, above or below 5 NM, and one a metre off 3 NM
+    // is not a 3 NM volume; one within the metre is.
+    for h in [2000.0, 4000.0, 5555.0, 5557.0, 9260.0, 12_000.0] {
+        c.volumes[0].h_m = h;
+        assert_eq!(pair_minima(&c, lat, lon, Some(10_000.0), true).0, h);
+        assert!(!in_three_nm_area(&c, lat, lon, 10_000.0), "{h}");
+    }
+    for h in [5555.5, 5556.0, 5556.5] {
+        c.volumes[0].h_m = h;
+        assert_eq!(pair_minima(&c, lat, lon, Some(10_000.0), true).0, FIVE_NM_M);
+        assert!(in_three_nm_area(&c, lat, lon, 10_000.0), "{h}");
+    }
+    // The scan radius is the larger of the 5 NM and every volume's: a larger minimum stays.
+    c.volumes[0] = three;
+    c.volumes[1] = vol(12_000.0, 1000.0);
+    c.volumes[1].area = Area::Box {
+        lat_min_e7: 1_000_000,
+        lat_max_e7: 2_000_000,
+        lon_min_e7: 1_000_000,
+        lon_max_e7: 2_000_000,
+    };
+    c.n_volumes = 2;
+    assert_eq!(volume_maxima(&c).0, 12_000.0);
+    c.volumes[1].h_m = 7000.0;
+    assert_eq!(volume_maxima(&c).0, FIVE_NM_M);
+    c.n_volumes = 1;
+    c.volumes[0] = three;
+    // Through a cycle: a pass 7,000 m apart is clear for eligible tracks, an alert otherwise.
+    let run = |flags_a: u8, flags_b: u8| {
+        let mut r = rig_with(&c);
+        let mut p = [
+            trk(1, -20_000.0, 2500.0, 200.0, 0.0, 10_000.0),
+            trk(2, 20_000.0, 9500.0, -200.0, 0.0, 10_000.0),
+        ];
+        p[0].flags = flags_a;
+        p[1].flags = flags_b;
+        step(&mut r, 0, &p);
+        let n = ca_open_len(&r.st);
+        let flags = ca_open(&r.st).first().map_or(0, |a| a.flags);
+        (n, flags)
+    };
+    assert_eq!(run(0, 0), (0, 0));
+    assert_eq!(run(F_SEP_INELIGIBLE, 0).0, 1, "either track raises it");
+    assert_eq!(run(0, F_SEP_INELIGIBLE).0, 1);
+    assert_eq!(run(F_SEP_INELIGIBLE, F_SEP_INELIGIBLE).0, 1);
+    assert_eq!(
+        run(F_SEP_INELIGIBLE, 0).1,
+        0,
+        "the bit is not a doubt flag of the alert"
+    );
+    // A pair at 24,000 and 22,000 ft has a mean of 23,000, the top of the band: the volume is the
+    // 3 NM one, and the upper track (above the band, flagged by the shell because its position is
+    // inside a 3 NM area whatever the band) holds the pair at 5 NM.
+    assert!(in_three_nm_position(&c, lat, lon));
+    assert!(!in_three_nm_position(&c, 300_000_000, lon));
+    // (The vertical minimum is widened so that 2,000 ft apart counts as a loss of vertical separation.)
+    let mut tall = c;
+    tall.volumes[0].v_ft = 2500.0;
+    let band_top = |flags: u8| {
+        let mut r = rig_with(&tall);
+        let mut p = [
+            trk(1, -20_000.0, 2500.0, 200.0, 0.0, 24_000.0),
+            trk(2, 20_000.0, 9500.0, -200.0, 0.0, 22_000.0),
+        ];
+        p[0].flags = flags;
+        step(&mut r, 0, &p);
+        ca_open_len(&r.st)
+    };
+    assert_eq!(band_top(0), 0);
+    assert_eq!(band_top(F_SEP_INELIGIBLE), 1);
+    // 9,500 m apart is outside 5 NM too: still clear.
+    let mut r = rig_with(&c);
+    let p = [
+        trk(1, -20_000.0, 0.0, 200.0, 0.0, 10_000.0),
+        trk(2, 20_000.0, 9500.0, -200.0, 0.0, 10_000.0),
+    ];
+    let mut q = p;
+    q[0].flags = F_SEP_INELIGIBLE;
+    step(&mut r, 0, &q);
+    assert_eq!(ca_open_len(&r.st), 0);
+}
+
 // REQ: OA-SAF-009, OA-SAF-023, OA-CA-035
 #[test]
 fn an_area_inhibit_uses_its_altitude_and_half_open_time_window_for_conflict_alert() {

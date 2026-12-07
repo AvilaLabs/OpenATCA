@@ -78,6 +78,7 @@ fn hold_row(s: &Surveillance, loss: &[String], hold: &str, max: usize) -> String
     let lost = alert_track_lost_text(&s.notice_lost_tracks);
     crate::strip_row::fit_row(
         &crate::strip_row::RowParts {
+            isr: None,
             lead: s
                 .notice_log_stopped
                 .map(log_stopped_text)
@@ -204,6 +205,7 @@ fn crowded(
     let alt: &'static [String] = Box::leak(alt.to_vec().into_boxed_slice());
     let route: &'static crate::route_conform::RouteStatus = Box::leak(Box::new(route.clone()));
     crate::strip_row::RowParts {
+        isr: None,
         lead: vec![],
         alt,
         route,
@@ -323,6 +325,7 @@ fn alt_rte_the_holds_notice_and_a_lost_alert_all_stay_at_the_rows_width() {
     for max in [96, narrowest] {
         let row = crate::strip_row::fit_row(
             &crate::strip_row::RowParts {
+                isr: None,
                 lead: vec![log_stopped_text(7)],
                 alt: &alt,
                 route: &route,
@@ -361,6 +364,7 @@ fn a_row_too_long_at_its_shortest_cuts_the_log_lines_and_never_the_lost_alert() 
         ..Default::default()
     };
     let parts = crate::strip_row::RowParts {
+        isr: None,
         lead: vec![
             log_stopped_text(99_999_999),
             alert_end_not_audited_text(99_999_999),

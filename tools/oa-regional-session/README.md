@@ -285,11 +285,11 @@ RADAR<TAB>receipt_ns<TAB>sac<TAB>sic<TAB><lower-case hex of one CAT048 block hol
   present.
 * **Service messages.** A row's block may also be one CAT034 record (category 34, one record, I034/010 source, I034/000 message type, I034/030 time of day; the codec is `oa_asterix::cat034`). A north marker (type 1, one per antenna revolution, as a real radar sends it) is what keeps a sensor alive: liveness is never taken from plots, because a healthy radar over empty sky sends none. A sector crossing (type 2) and any other type are counted and do not change liveness. A CAT034 row is refused, and counted under the same reasons as a plot row, if its record is another site's (`source_mismatch`), has no time of day (`missing_time`), has a time of day outside the 10 s window (`outside_window`), is not exactly one record (`not_one_record`) or is malformed (`malformed_blocks`). The records with I034/050 or I034/060 (the compound system status items) are not carried and are refused as malformed.
 * **`radar-frames.tsv`.** The table is small by construction (a whole-US hour at 543 sites is a few
-  MB, not 180). After the header and four `#` column lines it has four kinds of line. `S`: a
+  MB, not 180). After the header and five `#` column lines it has five kinds of line. `S`: a
   sensor's state line, written only when its state changes (`UP`, `DEGRADED`, `LOST`; a sensor with
   no row yet has no line), with the latest north marker's receipt and the whole scans passed since.
   `M`: one line per seen sensor, with all its counts, at the first frame of each minute of frame
-  receipt time. `F`: one line per frame, totals over all sensors (sensors seen, up, degraded, lost,
+  receipt time. `D`: written at a frame when either total changes, `reports_dropped` (address-bearing plots the frame buffer had no room for) and `unrecorded` (plots of addresses the 3 NM record had no room for), both session totals. `F`: one line per frame, totals over all sensors (sensors seen, up, degraded, lost,
   rows, plots, markers, sector crossings, other service messages, refused). `T`: each seen sensor's
   final counts, then the last line `END<TAB>frames<TAB>rows<TAB>rows_after_last_frame<TAB>
   rows_naming_no_site<TAB>sensors_seen<TAB>sensors_unseen`. Every row is a plot, a service message

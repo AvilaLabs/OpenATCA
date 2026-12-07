@@ -24,7 +24,8 @@
     "OA-DSP-143",
     "OA-DEMO-006",
     "OA-REG-089",
-    "OA-DSP-142"
+    "OA-DSP-142",
+    "OA-DSP-140"
   ],
   "source_refs": [
     {
@@ -727,6 +728,16 @@
       "requirement_id": "OA-DSP-142",
       "file": "tools/oa-regional-session/src/scale_response_tests.rs",
       "test_name": "a_run_with_the_digests_taken_after_the_flip_writes_the_same_log_and_evidence"
+    },
+    {
+      "requirement_id": "OA-DSP-140",
+      "file": "crates/oa-display/tests/ctl_tools.rs",
+      "test_name": "a_single_ring_is_drawn_without_entering_a_tool_and_only_for_a_displayed_target"
+    },
+    {
+      "requirement_id": "OA-DSP-140",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_isr_count_follows_the_stop_lines_and_leads_the_rest_on_every_path"
     }
   ],
   "proof_refs": []

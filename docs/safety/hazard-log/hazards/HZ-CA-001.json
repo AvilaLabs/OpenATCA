@@ -54,7 +54,8 @@
     "OA-CA-062",
     "OA-CA-063",
     "OA-CA-064",
-    "OA-CA-065"
+    "OA-CA-065",
+    "OA-CA-070"
   ],
   "source_refs": [
     {
@@ -697,6 +698,76 @@
       "requirement_id": "OA-CA-064",
       "file": "crates/oa-ca/src/cycle.rs",
       "test_name": "the_altitude_of_a_known_rate_moves_its_drift_times_its_age_and_no_other_does"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_track_not_eligible_for_three_miles_raises_a_three_mile_pair_to_five_and_never_lowers"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "a_track_is_eligible_only_inside_the_area_with_a_fresh_plot_from_a_radar_that_is_up"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "the_newest_plot_is_kept_and_an_old_record_is_dropped"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "a_frame_marks_the_isr_rows_and_counts_them_and_lists_the_eligible"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "without_a_three_mile_area_nothing_is_marked"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "the_newest_plot_is_kept_and_an_old_record_is_dropped"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "the_range_limit_is_strictly_under_40_nm"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "a_track_above_the_band_inside_a_three_mile_area_is_not_eligible"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "the_record_never_grows_and_plots_over_its_room_are_counted"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "a_checkpoint_copy_carries_the_record_and_goes_on_alike"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "address_plots_are_held_in_the_room_given_old_ones_are_not_kept_and_the_drops_are_written"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "a_run_started_late_holds_the_same_record_as_one_that_saw_every_frame"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_checkpoint_of_the_session_carries_the_radar_record"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "a_track_below_the_floor_of_the_band_inside_the_area_gets_the_radar_check"
     }
   ],
   "proof_refs": [

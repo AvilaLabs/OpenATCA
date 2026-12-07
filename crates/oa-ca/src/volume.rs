@@ -2,7 +2,7 @@
 
 use oa_safety::geom::polygon_contains;
 
-use crate::types::{Area, CaConfig, Volume};
+use crate::types::{Area, CaConfig, Volume, FIVE_NM_M, THREE_NM_M};
 
 fn in_area(a: &Area, lat_e7: i32, lon_e7: i32) -> bool {
     match a {
@@ -63,8 +63,59 @@ pub fn volume_minima(cfg: &CaConfig, lat_e7: i32, lon_e7: i32, alt_ft: Option<f6
     }
 }
 
+/// Whether a volume is a 3 NM separation area: its horizontal minimum is 3 NM (OA-CA-070).
+fn is_three_nm(v: &Volume) -> bool {
+    is_three_nm_minimum(v.h_m)
+}
+
+/// Whether a horizontal minimum is 3 NM: within a metre of it (OA-CA-070).
+fn is_three_nm_minimum(h_m: f64) -> bool {
+    (h_m - THREE_NM_M).abs() < 1.0
+}
+
+/// Whether the point `(lat_e7, lon_e7)` at `alt_ft` is in a 3 NM separation area: the first
+/// volume of the list whose area and altitude band hold it has a horizontal minimum of 3 NM. The
+/// one definition of the area, for the pair minimum and for the display (OA-CA-070).
+pub fn in_three_nm_area(cfg: &CaConfig, lat_e7: i32, lon_e7: i32, alt_ft: f64) -> bool {
+    let n = cfg.n_volumes.min(cfg.volumes.len());
+    cfg.volumes
+        .iter()
+        .take(n)
+        .find(|v| in_area(&v.area, lat_e7, lon_e7) && in_band(v, alt_ft))
+        .is_some_and(is_three_nm)
+}
+
+/// Whether the point `(lat_e7, lon_e7)` is inside the area of any 3 NM volume, whatever its
+/// altitude band. A track above every band whose position is inside one is not eligible for 3 NM,
+/// and a pair it is in can have its mean altitude inside the band (OA-CA-070).
+pub fn in_three_nm_position(cfg: &CaConfig, lat_e7: i32, lon_e7: i32) -> bool {
+    let n = cfg.n_volumes.min(cfg.volumes.len());
+    cfg.volumes
+        .iter()
+        .take(n)
+        .any(|v| is_three_nm(v) && in_area(&v.area, lat_e7, lon_e7))
+}
+
+/// [`volume_minima`], raised to 5 NM horizontally when `either_ineligible` and the minimum is
+/// 3 NM (OA-CA-070): the larger of the two, never a lower value than the volume's.
+pub fn pair_minima(
+    cfg: &CaConfig,
+    lat_e7: i32,
+    lon_e7: i32,
+    alt_ft: Option<f64>,
+    either_ineligible: bool,
+) -> (f64, f64) {
+    let (h, z) = volume_minima(cfg, lat_e7, lon_e7, alt_ft);
+    if either_ineligible && is_three_nm_minimum(h) {
+        (FIVE_NM_M, z)
+    } else {
+        (h, z)
+    }
+}
+
 /// The largest horizontal and vertical minima of the configuration, default volume included
-/// (the radius of the candidate scan and the vertical skip use them: they can only widen).
+/// (the radius of the candidate scan and the vertical skip use them: they can only widen). With a
+/// 3 NM volume the horizontal one is at least 5 NM, the raised minimum of OA-CA-070.
 pub fn volume_maxima(cfg: &CaConfig) -> (f64, f64) {
     let n = cfg.n_volumes.min(cfg.volumes.len());
     let mut h = cfg.default_volume.h_m;
@@ -72,6 +123,9 @@ pub fn volume_maxima(cfg: &CaConfig) -> (f64, f64) {
     for v in cfg.volumes.iter().take(n) {
         if v.h_m > h {
             h = v.h_m;
+        }
+        if is_three_nm(v) {
+            h = oa_math::max_f64(h, FIVE_NM_M);
         }
         if v.v_ft > z {
             z = v.v_ft;

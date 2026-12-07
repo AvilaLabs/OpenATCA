@@ -20,9 +20,10 @@ use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
     AF_GROUND_CLOSED, AF_IDENTITY_UNCONFIRMED, AF_ONE_GROUND, AF_RADAR_ONLY, AF_RATE_UNKNOWN,
     AF_SUPPRESSED, AF_UNCERTAIN, COAST_V_ALLOWANCE_FT, F_COAST, F_IDENTITY_UNCONFIRMED,
-    F_R95_CLAMPED, F_RADAR_ONLY, F_UNCERTAIN, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM, ON_GROUND,
+    F_R95_CLAMPED, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM,
+    ON_GROUND,
 };
-use crate::volume::volume_minima;
+use crate::volume::pair_minima;
 
 use crate::cycle::CycleOut;
 
@@ -243,6 +244,22 @@ fn pair_key(a: u32, b: u32) -> u64 {
     u64::from(a) << 32 | u64::from(b)
 }
 
+/// The horizontal and vertical minima of a pair of tracks at `lat_e7`, `lon_e7`: the volume's at
+/// the pair's mean altitude, or the larger 5 NM when either track is not eligible for 3 NM
+/// separation (OA-CA-070).
+fn pair_volume_minima(
+    cfg: &CaConfig,
+    a: &CaTrack,
+    b: &CaTrack,
+    lat_e7: i32,
+    lon_e7: i32,
+) -> (f64, f64) {
+    let known = a.alt_ft.is_finite() && b.alt_ft.is_finite();
+    let mid_alt = (f64::from(a.alt_ft) + f64::from(b.alt_ft)) / 2.0;
+    let ineligible = (a.flags | b.flags) & F_SEP_INELIGIBLE != 0;
+    pair_minima(cfg, lat_e7, lon_e7, known.then_some(mid_alt), ineligible)
+}
+
 /// Midpoint of two longitudes, degrees, across the antimeridian.
 fn mid_lon(a: f64, b: f64) -> f64 {
     let mut d = b - a;
@@ -377,7 +394,7 @@ fn evaluate(
     let mid_alt = (f64::from(oi.alt_ft) + f64::from(oj.alt_ft)) / 2.0;
     let lat_e7 = oa_ieee::round((oi.lat_deg + oj.lat_deg) / 2.0 * 1.0e7) as i32;
     let lon_e7 = oa_ieee::round(mid_lon(oi.lon_deg, oj.lon_deg) * 1.0e7) as i32;
-    let (h_min, v_min) = volume_minima(&cfg, lat_e7, lon_e7, alt_known.then_some(mid_alt));
+    let (h_min, v_min) = pair_volume_minima(&cfg, &oi, &oj, lat_e7, lon_e7);
     let h_eff = h_min + f64::from(oi.r95_m) + f64::from(oj.r95_m);
     let mut v_eff = v_min;
     for o in [&oi, &oj] {

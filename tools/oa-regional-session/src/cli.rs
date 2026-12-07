@@ -2233,6 +2233,7 @@ fn render_session_frames<'runtime, 'input, 'data>(
         manifest,
         processor_report,
     } = session_output;
+    let radar_capacity = crate::runtime::regional_radar_capacity(&setup.runtime);
     let mut context = SessionFrameContext {
         runtime: &mut setup.runtime,
         batches: admission.batches,
@@ -2251,7 +2252,9 @@ fn render_session_frames<'runtime, 'input, 'data>(
         hour_summary: RecordedHourSummary::default(),
         processed_frames: 0,
         processed_warmup_frames: 0,
-        radar: admission.radar.map(crate::radar_input::RadarFrames::new),
+        radar: admission
+            .radar
+            .map(|side| crate::radar_input::RadarFrames::with_capacity(side, radar_capacity)),
         log,
     };
     if options.recorded_hour.is_some() {
@@ -2443,6 +2446,20 @@ fn render_session_batch(
     batch: ReceiptBatch,
 ) -> Result<(), String> {
     let step_started = Instant::now();
+    if let Some(radar) = context.radar.as_mut() {
+        // The 3 NM mode reads the radar plots and feeds as of this frame, before the frame is made.
+        radar.admit(batch.receipt_ns);
+        radar.update_feeds(batch.receipt_ns);
+        crate::runtime::regional_set_radar(
+            context.runtime,
+            radar.sites(),
+            radar.reports(),
+            radar.feeds(),
+            batch.receipt_ns,
+        );
+        radar.clear_reports();
+        radar.note_unrecorded(crate::runtime::regional_radar_unrecorded(context.runtime));
+    }
     let Some(frame) = run_session_cutoff(context, &batch)? else {
         return Ok(());
     };

@@ -30,6 +30,8 @@ use oa_asterix::Block;
 use oa_track::cat048::{cat048_to_plots, RadarSiteTable, SensorPlot, SessionWindow, SiteSpec};
 use oa_track::radar::RadarSite;
 
+use crate::separation_mode::FRESH_SCANS;
+
 /// The header of a recording with no radar.
 pub const RS1_HEADER: &str = "OA-RS\t1";
 /// The header of a recording that may carry radar rows.
@@ -334,7 +336,7 @@ impl RadarSites {
     }
 
     /// The period of sensor `sensor`, nanoseconds.
-    fn period_ns(&self, sensor: usize) -> i64 {
+    pub(crate) fn period_ns(&self, sensor: usize) -> i64 {
         self.rows
             .get(sensor)
             .map_or(i64::MAX, |r| period_to_ns(r.period_s))
@@ -551,7 +553,20 @@ fn admit_service(window: &SessionWindow, row: &RadarRow, counts: &mut SensorCoun
 
 /// Decodes one row into `counts` (the one CAT048 decoder, then the row-level checks; CAT034
 /// rows by [`admit_service`]). Returns true if the row was admitted: a plot or a service message.
+#[cfg(test)]
 fn admit_row(sites: &RadarSites, row: &RadarRow, counts: &mut SensorCounts) -> bool {
+    let mut address = oa_track_core::types::NO_ADDR;
+    admit_row_plot(sites, row, counts, &mut address)
+}
+
+/// [`admit_row`], also giving the aircraft address of an admitted plot in `address` (the value it
+/// holds on entry stays when the row is not a plot or the plot has none).
+fn admit_row_plot(
+    sites: &RadarSites,
+    row: &RadarRow,
+    counts: &mut SensorCounts,
+    address: &mut u32,
+) -> bool {
     counts.rows += 1;
     let (Some(table), Some(sensor)) = (sites.table_of(row.sac), sites.sensor(row.sac, row.sic))
     else {
@@ -579,6 +594,7 @@ fn admit_row(sites: &RadarSites, row: &RadarRow, counts: &mut SensorCounts) -> b
             counts.plots += 1;
             counts.mode_a_unusable += c.mode_a_unusable;
             counts.altitude_unusable += c.altitude_unusable;
+            *address = plot.plot.addr;
             return true;
         }
         counts.source_mismatch += 1;
@@ -925,11 +941,40 @@ pub struct RadarFrames<'a> {
     frames_cap: usize,
     /// The minute (frame receipt time over [`FRAMES_TOTALS_INTERVAL_NS`]) last written.
     minute: Option<i64>,
+    /// Plots with an aircraft address admitted since the last [`RadarFrames::clear_reports`];
+    /// reserved at the session's track capacity and never grown.
+    fresh: Vec<RadarReport>,
+    /// Plots with an address not kept because `fresh` was full (the session total).
+    reports_dropped: u64,
+    /// Feed state of each sensor at the last [`RadarFrames::update_feeds`], reserved at the
+    /// number of sites.
+    feeds: Vec<SensorFeed>,
+    /// The two totals the last `D` line carried.
+    shown_dropped: (u64, u64),
+    /// Plots of addresses the session's record had no room for (told by the session).
+    unrecorded: u64,
+}
+
+/// An admitted radar plot that carries an aircraft address: which radar saw it, and when. A7.2:
+/// cold struct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RadarReport {
+    pub address: u32,
+    pub sensor: u16,
+    pub receipt_ns: i64,
 }
 
 impl<'a> RadarFrames<'a> {
     pub fn new(side: &'a RadarSide) -> Self {
+        Self::with_capacity(side, 0)
+    }
+
+    /// As [`Self::new`], with room for `report_capacity` address-bearing plots between two clears
+    /// (the session's track capacity), written over so that no page is first touched in a frame.
+    pub fn with_capacity(side: &'a RadarSide, report_capacity: usize) -> Self {
         let n = side.sites.rows.len();
+        let mut fresh = Vec::with_capacity(report_capacity);
+        crate::memory_guard::Prefault::prefault(&mut fresh);
         let mut out = String::from(FRAMES_HEADER);
         out.push('\n');
         out.push_str("#F\tsequence\treceipt_ns\tsensors_seen\tup\tdegraded\tlost\trows\tplots\tmarkers\tsector_crossings\tservice_other\trefused\n");
@@ -938,6 +983,7 @@ impl<'a> RadarFrames<'a> {
             "#M\tsequence\treceipt_ns\tsac\tsic\t{COUNT_COLUMNS}\n"
         ));
         out.push_str(&format!("#T\tframes\t-\tsac\tsic\t{COUNT_COLUMNS}\n"));
+        out.push_str("#D\tsequence\treceipt_ns\treports_dropped\tunrecorded\n");
         Self {
             side,
             next: 0,
@@ -948,6 +994,11 @@ impl<'a> RadarFrames<'a> {
             frames: 0,
             frames_cap: MAX_RADAR_FRAMES_BYTES,
             minute: None,
+            fresh,
+            reports_dropped: 0,
+            feeds: Vec::with_capacity(n),
+            shown_dropped: (0, 0),
+            unrecorded: 0,
         }
     }
 
@@ -1000,7 +1051,29 @@ impl<'a> RadarFrames<'a> {
                 {
                     let markers = c.markers;
                     let is_plot_row = row.block.first() != Some(&34);
-                    let admitted = admit_row(&self.side.sites, &row, c);
+                    let mut address = oa_track_core::types::NO_ADDR;
+                    let admitted = admit_row_plot(&self.side.sites, &row, c, &mut address);
+                    // A plot older than the record keeps an address cannot make a track eligible: it
+                    // is not kept, so a long backlog (a late start) cannot fill the buffer.
+                    let keep_ns = self
+                        .side
+                        .sites
+                        .period_ns(sensor)
+                        .saturating_mul(FRESH_SCANS);
+                    if admitted
+                        && address != oa_track_core::types::NO_ADDR
+                        && r.receipt_ns >= receipt_ns.saturating_sub(keep_ns)
+                    {
+                        if self.fresh.len() < self.fresh.capacity() {
+                            self.fresh.push(RadarReport {
+                                address,
+                                sensor: u16::try_from(sensor).unwrap_or(u16::MAX),
+                                receipt_ns: r.receipt_ns,
+                            });
+                        } else {
+                            self.reports_dropped = self.reports_dropped.saturating_add(1);
+                        }
+                    }
                     t.origin.get_or_insert(r.receipt_ns);
                     if c.markers > markers {
                         t.last_marker = Some(r.receipt_ns);
@@ -1084,6 +1157,14 @@ impl<'a> RadarFrames<'a> {
         if write_minute {
             self.minute = Some(minute);
         }
+        let totals = (self.reports_dropped, self.unrecorded);
+        if totals != self.shown_dropped {
+            self.out.push_str(&format!(
+                "D\t{sequence}\t{receipt_ns}\t{}\t{}\n",
+                totals.0, totals.1
+            ));
+            self.shown_dropped = totals;
+        }
         let [up, degraded, lost, unseen_now] = tally;
         let seen = up + degraded + lost + unseen_now;
         let refused = sum.rows.saturating_sub(sum.accepted());
@@ -1143,6 +1224,66 @@ impl<'a> RadarFrames<'a> {
             self.unknown_sensor_rows
         ));
         self.out
+    }
+
+    /// Admits every radar row received at or before `receipt_ns`, as [`Self::publish_frame`] does
+    /// first; a later publish at the same or a later receipt admits the same rows once.
+    pub fn admit(&mut self, receipt_ns: i64) {
+        self.admit_through(receipt_ns);
+    }
+
+    /// The address-bearing plots admitted since the last [`Self::clear_reports`].
+    pub fn reports(&self) -> &[RadarReport] {
+        &self.fresh
+    }
+
+    /// Empties the plots, keeping the room.
+    pub fn clear_reports(&mut self) {
+        self.fresh.clear();
+    }
+
+    /// Plots not kept, the session total: the buffer was full.
+    pub fn reports_dropped(&self) -> u64 {
+        self.reports_dropped
+    }
+
+    /// Tells the table how many plots the session's record had no room for (a session total); the
+    /// next frame writes a `D` line with both totals if either changed.
+    pub fn note_unrecorded(&mut self, total: u64) {
+        self.unrecorded = total;
+    }
+
+    /// Sets the feed state of every sensor at `now_ns`, in table order. The state
+    /// [`Self::publish_frame`] writes: a sensor not yet seen is `Unseen`, and a sensor whose last
+    /// judged window was degraded is `Degraded` while it is up.
+    pub fn update_feeds(&mut self, now_ns: i64) {
+        self.feeds.clear();
+        for sensor in 0..self.side.sites.rows.len() {
+            self.roll(sensor, now_ns);
+            let period = self.side.sites.period_ns(sensor);
+            let state = match self.tracks.get(sensor) {
+                Some(t) if t.origin.is_some() => {
+                    let feed = feed_state(t.last_marker, period, now_ns);
+                    if feed == SensorFeed::Up && t.degraded {
+                        SensorFeed::Degraded
+                    } else {
+                        feed
+                    }
+                }
+                _ => SensorFeed::Unseen,
+            };
+            self.feeds.push(state);
+        }
+    }
+
+    /// The feed states set by [`Self::update_feeds`].
+    pub fn feeds(&self) -> &[SensorFeed] {
+        &self.feeds
+    }
+
+    /// The sites of the table.
+    pub fn sites(&self) -> &RadarSites {
+        &self.side.sites
     }
 
     /// The counts so far, in table order.

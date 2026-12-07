@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-070",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "A pair in a 3 NM area is alerted at 3 NM although a track is held on a radar that is not up, is far, or has no radar plot, which would make the alert later than the sources allow; the minimum is raised to 5 NM for such a track and never lowered, and only inside a volume of 3 NM. A track wrongly judged eligible keeps the volume's minimum, which is what the alert had before this rule, so the rule can only add alerts."
+}

@@ -4585,6 +4585,34 @@ pub fn regional_last_cutoff_audit(runtime: &RegionalRuntime) -> CutoffAudit {
     runtime.last_cutoff_audit
 }
 
+/// Gives the 3 NM separation mode the radar plots and feed states of the frame about to be made.
+pub(crate) fn regional_set_radar(
+    runtime: &mut RegionalRuntime,
+    sites: &crate::radar_input::RadarSites,
+    reports: &[crate::radar_input::RadarReport],
+    feeds: &[crate::radar_input::SensorFeed],
+    now_ns: i64,
+) {
+    surveillance::surveillance_set_radar(
+        &mut runtime.surveillance,
+        Some(sites),
+        reports,
+        feeds,
+        now_ns,
+    );
+}
+
+/// The number of address-bearing radar plots the 3 NM mode can hold between two frames: the
+/// session's track capacity (`max_tracks` of the surveillance profile).
+pub(crate) fn regional_radar_capacity(runtime: &RegionalRuntime) -> usize {
+    runtime.profile.surveillance.max_tracks
+}
+
+/// Plots of addresses the 3 NM mode's record had no room for, the session total.
+pub(crate) fn regional_radar_unrecorded(runtime: &RegionalRuntime) -> u64 {
+    surveillance::surveillance_radar_unrecorded(&runtime.surveillance)
+}
+
 /// Starts the conflict-alert onset measurement of a recorded hour.
 pub(crate) fn regional_enable_ca_onsets(runtime: &mut RegionalRuntime) -> Result<(), String> {
     surveillance::surveillance_enable_ca_onsets(&mut runtime.surveillance)
@@ -8173,7 +8201,7 @@ mod memory_guard_tests {
         assert_eq!(report.prefaulted_bytes, reserved - used);
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_613_600, 64, 8_613_536)
+            (8_613_920, 64, 8_613_856)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -8229,7 +8257,7 @@ mod memory_guard_tests {
         let reserved = reserved_bytes(&mut on) + reserved_bytes(&mut *probe);
         let prefaulted =
             prefault_all(&mut on).prefaulted_bytes + prefault_all(&mut *probe).prefaulted_bytes;
-        assert_eq!((reserved, prefaulted), (9_064_032, 9_063_968));
+        assert_eq!((reserved, prefaulted), (9_064_352, 9_064_288));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="

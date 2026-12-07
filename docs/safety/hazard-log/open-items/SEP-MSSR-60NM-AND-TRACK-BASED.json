@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "SEP-MSSR-60NM-AND-TRACK-BASED",
+  "revisit": true,
+  "detail": "The 60 NM limit of an MSSR and the track-based display mode of 5-5-4 are not modelled: the site table has no radar type, so 40 NM is used for every radar, and a track outside 40 NM is held at 5 NM. Revisit after 0.1.0 with a radar type in the site table."
+}

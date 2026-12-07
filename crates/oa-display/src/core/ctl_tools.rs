@@ -603,6 +603,25 @@ fn draw_sep(
     Ok(true)
 }
 
+/// Appends one halo of `tenths` of a nautical mile about target `addr`, as the tool would draw
+/// it, without entering it in the tool tables. False when the target is not on the scope or the
+/// ring does not project; nothing is appended then.
+pub fn append_halo(
+    l: &mut DisplayList,
+    proj: &Projection,
+    cols: &TargetColumns<'_>,
+    addr: u32,
+    tenths: u16,
+) -> Result<bool, DisplayError> {
+    let ell = oa_geo::wgs84();
+    let f = Frame {
+        proj,
+        ell: &ell,
+        cols,
+    };
+    draw_halo(&f, l, addr, tenths)
+}
+
 /// Appends every active tool, on the WGS-84 ellipsoid. Appends nothing when none is active.
 pub fn append_ctl_tools(
     l: &mut DisplayList,

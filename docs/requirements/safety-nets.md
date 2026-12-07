@@ -463,6 +463,50 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     minima are a synthetic preset. The terrain floor covers one box of 2 by 2 degrees at a flat 500 ft, so the
     terrain figures say nothing of nationwide terrain, obstacle or minimum vectoring altitude data. The table is a
     first measurement of this code on recorded traffic.
+- **OA-CA-070** The horizontal minimum of a pair is raised to 5 NM when either track is not eligible for 3 NM separation,
+  and is never lowered: the minimum is the larger of the volume's (OA-CA-008) and 5 NM if either track is not eligible,
+  and only where the volume's minimum is 3 NM. A volume of any other minimum, above or below 5 NM, is not touched, and the
+  candidate scan radius covers the raised minimum.
+  - **Source.** FAA JO 7110.65BB para 5-5-4 (read on faa.gov, HTML, December 2026): in ERAM, 5 miles below FL 600 and
+    3 miles up to and including FL 230 only where all of these are met: within the facility's 3 NM separation area; within
+    40 NM of the preferred radar, or 60 NM when using an MSSR, or in track-based display mode; the preferred sensor and/or
+    ADS-B is providing reliable targets; the area is facility-defined and displayable on the video map; and the aircraft
+    are displayed with the 3 NM target symbol. For STARS Fusion, 3 miles with the fusion target symbol and 5 miles
+    when ISR is displayed in the data block; single sensor ASR 3 miles under 40 miles from the antenna, 5 miles at 40 or
+    more, and single sensor MSSR 3 miles under 60 miles; STARS multi-sensor mode 5 miles. JO 7210.3EE para 3-6-2: targets from WAM may not be used for
+    3 mile separation in the En Route Automation System; para 3-6-7: multi-sensor mode does not support 3 NM separation.
+    The text quoted in the repository is limited to short phrases; the editions were those the pages named when read.
+  - **The area.** The 3 NM separation area is any conflict-alert volume whose horizontal minimum is 3 NM (OA-CA-008), taken at
+    the track's position and altitude: one adaptation definition, so the alert and the display cannot disagree
+    (`oa_ca::in_three_nm_area`). A track outside every such volume, or with no altitude, is neither eligible nor ISR, and
+    nothing is raised for it.
+  - **Eligibility.** A track inside a 3 NM area is eligible when it is at or below FL 230, its latest radar plot is from a
+    radar whose feed is up and not degraded (the feed state of `radar_input`), that plot is no more than 2 scans of that radar old,
+    and the track is less than 40 NM from that radar (geodesic distance on the WGS-84 ellipsoid; 5-5-4 says "less than", so a
+    track at exactly 40 NM is not eligible). Otherwise it is not eligible, and the conflict alert row carries `F_SEP_INELIGIBLE`.
+    Eligibility is judged on the position alone: a track whose position is inside the area of any 3 NM volume, whatever its
+    altitude and whatever that volume's altitude band (a floor included), takes the radar check, and above FL 230 it is not
+    eligible: a pair of a track at 24,000 ft and one at 22,000 ft has a mean altitude of 23,000 ft, inside a band that ends at
+    FL 230, and its minimum is then 5 NM. A track with no radar plot (ADS-B only or WAM) is not eligible: the sources
+    say ADS-B allows an expanded use of 3 NM in approved areas but give no condition for it, so it is held at 5 NM (a hole,
+    revisit). The record of plots is by aircraft address, in a flat table sorted by address, reserved once at the session's
+    track capacity (`max_tracks` of the surveillance profile: 32 in the default profile, `MAX_OFFLINE_TRACKS` = 12,288 in the
+    offline profiles), written over at the start with the other reserved tables, and never grown. A plot of an address that does
+    not fit is counted (`unrecorded`) and the track is not eligible. The plots a frame hands the record are held in a buffer of the
+    same size (`reports_dropped` counts those that did not fit), and a plot older than two scans of its radar is not kept. Both
+    totals are written to the radar frame table as a `D` line whenever either changes. Our own choice: a plot from a radar that is up within 2 scans stands for "the track's latest report is
+    from the preferred radar", which the sources state without a time.
+  - **One definition.** The flag ISR of OA-DSP-140 is exactly "inside a 3 NM area and not eligible"; the minimum and the flag
+    are read from the same bit, which is held on the session (the record of radar plots and the verdicts) and is not part of the
+    frame or the tracker's rows, so no frame digest moves. The area, the flight-level limit and the range limit have no default
+    in `oa-ca`: without a 3 NM volume nothing is marked and every pair keeps its volume's minimum. Our own choice: the synthetic
+    terminal-box preset with 3 NM below 10,000 ft is a 3 NM area, and with this rule its pairs move to 5 NM unless both tracks are
+    eligible; in a session without radar plots that is every pair in the boxes.
+  - **Not done.** The reliability test of the preferred sensor beyond its feed state; the 60 NM limit of an MSSR (the site table
+    has no radar type, 40 NM is used for all); the track-based display mode; ADS-B and WAM as a basis for 3 NM; whether a
+    facility's directive narrows the area further; the conflict probe's own minima (it keeps the default volume); the nuisance
+    measurement of `scale_nuisance`, which counts 3 NM volumes without eligibility. Each is a hole to revisit after 0.1.0.
+
 ## M5 — Minimum safe altitude warning (oa-msaw, tools/oa-msaw)
 
 Build order step 7 of docs/M5_DESIGN.md. `oa-msaw` is a core crate; the shell lookups of terrain,

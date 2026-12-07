@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "SEP-RELIABILITY-BEYOND-FEED",
+  "revisit": true,
+  "detail": "The preferred sensor's reliability is the feed state of radar_input (up, not degraded) and a plot no more than 2 scans old; no per-track quality test, no registration check and no equipment ISR trigger. Revisit after 0.1.0."
+}

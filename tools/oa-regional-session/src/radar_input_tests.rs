@@ -581,6 +581,16 @@ fn frames_write_state_changes_minute_totals_and_frame_totals_and_the_trailer_acc
     assert_eq!(lines[1][0], "#F");
     assert_eq!(lines[1].len(), 13);
     assert_eq!(lines[3].len(), 5 + 16);
+    assert_eq!(
+        lines[5],
+        [
+            "#D",
+            "sequence",
+            "receipt_ns",
+            "reports_dropped",
+            "unrecorded"
+        ]
+    );
     // State lines: 1/0 and 1/1 become UP at frame 2; 1/1 becomes LOST at frame 3 with 3 whole
     // missed scans (18 s of a 4.8 s period). Nothing else changes: no line for 1/0 afterwards.
     let states = of("S");
@@ -1230,4 +1240,144 @@ fn a_bad_radar_header_or_order_still_stops_after_a_row_is_set_aside() {
         split(&text, loader(&table)).unwrap_err(),
         RadarInputError::BadHeader
     );
+}
+
+/// A one-record plot block of site `sac`/`sic` at `time_ns` that carries aircraft address `address`.
+fn addressed(sac: u8, sic: u8, time_ns: i64, address: u32) -> Vec<u8> {
+    let ms = u32::try_from(time_ns.div_euclid(1_000_000).rem_euclid(86_400_000)).unwrap();
+    let rec = Cat048 {
+        source: SourceId { sac, sic },
+        time_of_day: Some(oa_asterix::ms_to_time128(ms) % (86_400 * 128)),
+        descriptor: Some(Trd048 {
+            typ: 2,
+            simulated: true,
+            ..Trd048::default()
+        }),
+        polar: Some(Polar {
+            rho: 2000,
+            theta: 1000,
+        }),
+        address: Some(address),
+        ..Cat048::default()
+    };
+    encode_block(&Block::Cat048(vec![rec])).unwrap()
+}
+
+// REQ: OA-CA-070
+#[test]
+fn address_plots_are_held_in_the_room_given_old_ones_are_not_kept_and_the_drops_are_written() {
+    let table = sites_text(&[A]);
+    let s = |n: i64| T0 + n * 1_000_000_000;
+    let plot =
+        |n: i64, address: u32| serialize_row(&row(s(n), 1, 0, addressed(1, 0, s(n), address)));
+    let rows = vec![
+        // 100 s old at the frame: past two scans of 12 s, not kept, not a drop.
+        plot(0, 9),
+        plot(100, 1),
+        plot(100, 2),
+        plot(100, 3),
+        plot(101, 4),
+    ];
+    let side = frames_of(&table, &rows);
+    let mut f = RadarFrames::with_capacity(&side, 2);
+    let room = f.fresh.capacity();
+    assert!(room >= 2);
+    f.admit(s(105));
+    let kept: Vec<u32> = f.reports().iter().map(|r| r.address).collect();
+    assert_eq!(kept, [1, 2][..room.min(2)].to_vec());
+    // Room for `room` plots: the rest of the four fresh ones are counted, the stale one is not.
+    assert_eq!(f.reports_dropped(), 4 - room as u64);
+    assert_eq!(f.reports()[0].receipt_ns, s(100));
+    // The buffer is emptied for the next frame and never grows.
+    f.clear_reports();
+    assert!(f.reports().is_empty());
+    assert_eq!(f.fresh.capacity(), room);
+    // Feeds: the site has had no marker yet.
+    f.update_feeds(s(105));
+    assert_eq!(f.feeds(), [SensorFeed::Unseen]);
+    // The drops and the session's unrecorded count are one `D` line when either changes.
+    f.note_unrecorded(5);
+    f.publish_frame(1, s(105)).unwrap();
+    f.publish_frame(2, s(106)).unwrap();
+    f.note_unrecorded(6);
+    f.publish_frame(3, s(107)).unwrap();
+    let text = f.finish();
+    let d: Vec<&str> = text.lines().filter(|l| l.starts_with("D\t")).collect();
+    let dropped = 4 - room as u64;
+    assert_eq!(
+        d,
+        [
+            format!("D\t1\t{}\t{dropped}\t5", s(105)),
+            format!("D\t3\t{}\t{dropped}\t6", s(107)),
+        ]
+    );
+}
+
+// REQ: OA-CA-070
+#[test]
+fn a_run_started_late_holds_the_same_record_as_one_that_saw_every_frame() {
+    let table = sites_text(&[A]);
+    let s = |n: i64| T0 + n * 1_000_000_000;
+    let mut rows = Vec::new();
+    for n in (0..=120).step_by(6) {
+        // A marker keeps the radar up; three aircraft are seen on alternate turns.
+        rows.push(serialize_row(&row(s(n), 1, 0, marker(1, 0, s(n), 1))));
+        for address in [1u32, 2, 3] {
+            if (n / 6 + i64::from(address)) % 2 == 0 {
+                rows.push(serialize_row(&row(
+                    s(n),
+                    1,
+                    0,
+                    addressed(1, 0, s(n), address),
+                )));
+            }
+        }
+    }
+    let side = frames_of(&table, &rows);
+    let cfg = crate::surveillance::regional_ca_config(
+        crate::surveillance::DEFAULT_SURVEILLANCE_PROFILE,
+        None,
+    );
+    let mode = || {
+        let mut m = crate::separation_mode::SeparationMode::new(&cfg, 8);
+        m.set_sites(side.sites());
+        m
+    };
+    // One that saw every frame.
+    let (mut seen, mut f1) = (mode(), RadarFrames::with_capacity(&side, 8));
+    for n in (0..=120).step_by(2) {
+        f1.admit(s(n));
+        f1.update_feeds(s(n));
+        seen.note(f1.reports(), f1.feeds(), s(n));
+        f1.clear_reports();
+    }
+    // One that began at 120 s with the rows already received.
+    let (mut late, mut f2) = (mode(), RadarFrames::with_capacity(&side, 8));
+    f2.admit(s(120));
+    f2.update_feeds(s(120));
+    late.note(f2.reports(), f2.feeds(), s(120));
+    assert_eq!(late.snapshot(), seen.snapshot());
+    assert!(!late.snapshot().is_empty());
+    // The late one never held more than the room it was given.
+    assert!(f2.reports().len() <= 8);
+    assert_eq!(f2.reports_dropped(), 0);
+}
+
+// REQ: OA-CA-070
+#[test]
+fn a_plot_is_kept_up_to_exactly_two_scans_old() {
+    let table = sites_text(&[A]);
+    let s = |n: i64| T0 + n * 1_000_000_000;
+    // The site turns every 12 s: 24 s is the longest age that still counts.
+    let rows = vec![
+        serialize_row(&row(s(76) - 1, 1, 0, addressed(1, 0, s(76) - 1, 1))),
+        serialize_row(&row(s(76), 1, 0, addressed(1, 0, s(76), 2))),
+        serialize_row(&row(s(100), 1, 0, addressed(1, 0, s(100), 3))),
+    ];
+    let side = frames_of(&table, &rows);
+    let mut f = RadarFrames::with_capacity(&side, 8);
+    f.admit(s(100));
+    let kept: Vec<u32> = f.reports().iter().map(|r| r.address).collect();
+    assert_eq!(kept, [2, 3]);
+    assert_eq!(f.reports_dropped(), 0);
 }

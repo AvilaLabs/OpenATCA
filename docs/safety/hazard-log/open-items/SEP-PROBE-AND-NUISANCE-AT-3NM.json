@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "SEP-PROBE-AND-NUISANCE-AT-3NM",
+  "revisit": true,
+  "detail": "The conflict probe keeps the default volume, and the nuisance measurement of scale_nuisance counts 3 NM volumes without eligibility, so both disagree with the session's alert inside a 3 NM area. Revisit after 0.1.0."
+}
