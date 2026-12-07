@@ -1275,6 +1275,15 @@ mod tests {
         let i = build(&[at(10, 8)]);
         let c = diff_and_record(&i, &mut inc, 100);
         assert_eq!((c.band, c.static_layer), (Some((58, 71)), true));
+        // A removed row on the lowest dynamic layer is not a static one; and when it comes back
+        // it is a row added, though the state still holds what it was (the same hash, layer and
+        // rows): its rows are drawn.
+        let (_, mut inc) = fresh(100);
+        diff_and_record(&build(&[at(10, 8), at(60, STATIC_LAYERS)]), &mut inc, 100);
+        let c = diff_and_record(&build(&[at(10, 8)]), &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (Some((58, 71)), false));
+        let c = diff_and_record(&build(&[at(10, 8), at(60, STATIC_LAYERS)]), &mut inc, 100);
+        assert_eq!((c.band, c.static_layer), (Some((58, 71)), false));
         // The first list's static layer shows on its own: the highest static layer, then the
         // lowest dynamic one.
         let (_, mut inc) = fresh(100);
